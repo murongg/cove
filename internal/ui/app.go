@@ -123,9 +123,12 @@ type App struct {
 	// Diff panel selection, image lightbox/cache, and Markdown options.
 	ActiveFileIdx         int
 	LightboxImagePath     string
+	LightboxImages        []string
+	LightboxIndex         int
 	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (0.25..4.0)
 	imageCache            sync.Map
 	remoteImageCache      sync.Map
+	renderingThread       *Thread
 	renderingWorktreePath string
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
 	MarkdownOpts          markdown.Options

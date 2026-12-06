@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -358,6 +359,13 @@ func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		return nil, os.ErrNotExist
 	}
 	return decodeLocalImageFile(localPath)
+}
+
+func (a *App) currentRenderThread() *Thread {
+	if a.renderingThread != nil {
+		return a.renderingThread
+	}
+	return a.activeThread()
 }
 
 func (a *App) currentRenderWorktreePath() string {
@@ -852,16 +860,128 @@ const (
 	lightboxMaxZoom float32 = 4.0
 )
 
+func normalizeLightboxTarget(target string) string {
+	s := strings.TrimSpace(target)
+	if s == "" {
+		return ""
+	}
+	if isRemoteOrDataImageURL(s) {
+		return s
+	}
+	return filepath.Clean(expandHome(s))
+}
+
+// collectThreadImages gathers all viewable images in chronological order across
+// a conversation (user image attachments, inline Markdown images, and linked
+// local image previews), deduplicated by canonical target so Left/Right
+// navigation steps cleanly through distinct images.
+func collectThreadImages(t *Thread) []string {
+	if t == nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	appendUnique := func(raw string) {
+		target := normalizeLightboxTarget(raw)
+		if target == "" || seen[target] {
+			return
+		}
+		seen[target] = true
+		out = append(out, target)
+	}
+
+	for _, m := range t.Messages {
+		if m == nil {
+			continue
+		}
+		if m.IsUser {
+			for _, att := range m.Attachments {
+				if att.IsImage && strings.TrimSpace(att.Path) != "" {
+					appendUnique(att.Path)
+				}
+			}
+			continue
+		}
+		displayText := displayMessageText(t, m)
+		if strings.TrimSpace(displayText) == "" {
+			continue
+		}
+		for _, match := range reMarkdownLinkOrImage.FindAllStringSubmatch(displayText, -1) {
+			if match[1] != "!" {
+				continue
+			}
+			cleaned := cleanMarkdownDest(match[2])
+			if isRemoteOrDataImageURL(cleaned) {
+				appendUnique(cleaned)
+				continue
+			}
+			if p := existingLocalImagePath(match[2], t.WorktreePath); p != "" {
+				appendUnique(p)
+			}
+		}
+		for _, linked := range extractLinkedLocalImages(displayText, t.WorktreePath) {
+			appendUnique(linked)
+		}
+	}
+	return out
+}
+
 func (a *App) openImageLightbox(target string) {
-	if strings.TrimSpace(target) == "" {
+	a.openImageLightboxWithList(collectThreadImages(a.currentRenderThread()), target)
+}
+
+func (a *App) openImageLightboxWithList(rawList []string, target string) {
+	normTarget := normalizeLightboxTarget(target)
+	if normTarget == "" {
 		return
 	}
-	a.LightboxImagePath = target
+	seen := make(map[string]bool, len(rawList)+1)
+	imgs := make([]string, 0, len(rawList)+1)
+	idx := -1
+	for _, item := range rawList {
+		norm := normalizeLightboxTarget(item)
+		if norm == "" || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		if norm == normTarget {
+			idx = len(imgs)
+		}
+		imgs = append(imgs, norm)
+	}
+	if idx < 0 {
+		idx = len(imgs)
+		imgs = append(imgs, normTarget)
+	}
+	a.LightboxImages = imgs
+	a.LightboxIndex = idx
+	a.LightboxImagePath = imgs[idx]
+	a.LightboxZoom = 0
+}
+
+func (a *App) stepLightboxImage(delta int) {
+	if len(a.LightboxImages) <= 1 || delta == 0 {
+		return
+	}
+	next := a.LightboxIndex + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= len(a.LightboxImages) {
+		next = len(a.LightboxImages) - 1
+	}
+	if next == a.LightboxIndex {
+		return
+	}
+	a.LightboxIndex = next
+	a.LightboxImagePath = a.LightboxImages[next]
 	a.LightboxZoom = 0
 }
 
 func (a *App) closeImageLightbox() {
 	a.LightboxImagePath = ""
+	a.LightboxImages = nil
+	a.LightboxIndex = 0
 	a.LightboxZoom = 0
 }
 
@@ -907,6 +1027,40 @@ func stepLightboxZoom(current float32, dir int) float32 {
 		}
 	}
 	return lightboxMinZoom
+}
+
+func wheelZoomFactor(dy, sensitivity float32) float32 {
+	f := float32(math.Exp(float64(-dy * sensitivity)))
+	if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) || f <= 0 {
+		return 1
+	}
+	if f < 0.5 {
+		return 0.5
+	}
+	if f > 2.0 {
+		return 2.0
+	}
+	return f
+}
+
+func (a *App) applyLightboxZoomFactor(fitScale, factor float32) {
+	if math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) || factor <= 0 || factor == 1 {
+		return
+	}
+	// Read live LightboxZoom instead of a frame-captured scalar so multiple rapid
+	// 120Hz trackpad pinch events delivered before the next frame compound cleanly.
+	cur := a.LightboxZoom
+	if cur <= 0 {
+		cur = fitScale
+	}
+	next := cur * factor
+	if next < lightboxMinZoom {
+		next = lightboxMinZoom
+	}
+	if next > lightboxMaxZoom {
+		next = lightboxMaxZoom
+	}
+	a.LightboxZoom = next
 }
 
 func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
@@ -972,13 +1126,48 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.72)).Center().Transition(components.ModalBackdropTransition)
 		if src != nil {
-			if c.Shortcut(0, ui.KeyEqual) || c.Shortcut(ui.Shift, ui.KeyEqual) {
+			// Handle trackpad pinch-to-zoom, mouse scroll wheel zoom, and
+			// Cmd/Ctrl + trackpad scroll zoom across the whole Lightbox overlay.
+			// Plain two-finger trackpad scroll returns false so ScrollBoth pans
+			// smoothly when the image is zoomed larger than the viewport.
+			backdrop.HandleInput(func(ev ui.InputEvent) bool {
+				switch {
+				case ev.Kind == ui.InputZoom:
+					a.applyLightboxZoomFactor(fitScale, ev.Scale)
+					return true
+				case ev.Kind == ui.InputScroll && !ev.Precise:
+					if ev.DY != 0 {
+						a.applyLightboxZoomFactor(fitScale, wheelZoomFactor(ev.DY, 0.004))
+					}
+					return true
+				case ev.Kind == ui.InputScroll && ev.Precise && ev.Mods&(ui.Cmd|ui.Ctrl) != 0:
+					if !ev.Momentum && ev.DY != 0 {
+						a.applyLightboxZoomFactor(fitScale, wheelZoomFactor(ev.DY, 0.006))
+					}
+					return true
+				default:
+					return false
+				}
+			})
+		}
+		// Use OverlayShortcut so Left/Right and zoom keys take priority over any
+		// previously focused TextInput behind the modal dialog.
+		if len(a.LightboxImages) > 1 {
+			if backdrop.OverlayShortcut(0, ui.KeyLeft) {
+				a.stepLightboxImage(-1)
+			}
+			if backdrop.OverlayShortcut(0, ui.KeyRight) {
+				a.stepLightboxImage(+1)
+			}
+		}
+		if src != nil {
+			if backdrop.OverlayShortcut(0, ui.KeyEqual) || backdrop.OverlayShortcut(ui.Shift, ui.KeyEqual) {
 				a.LightboxZoom = stepLightboxZoom(effectiveScale, +1)
 			}
-			if c.Shortcut(0, ui.KeyMinus) {
+			if backdrop.OverlayShortcut(0, ui.KeyMinus) {
 				a.LightboxZoom = stepLightboxZoom(effectiveScale, -1)
 			}
-			if c.Shortcut(0, ui.Key0) {
+			if backdrop.OverlayShortcut(0, ui.Key0) {
 				a.LightboxZoom = 0
 			}
 		}
@@ -991,7 +1180,7 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 			Transition(components.ModalPanelTransition).
 			Children(func() {
 				ui.Column(c.Key("img-lightbox-card")).Children(func() {
-					// Header toolbar: filename + dimensions + Zoom controls + Reveal / Open / Close.
+					// Header toolbar: filename + dimensions + Prev/Next + Zoom + Reveal / Open / Close.
 					ui.Row(c.Key("img-lightbox-head")).
 						FillWidth().
 						Padding(10, 14).
@@ -1013,6 +1202,61 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 								}
 							})
 							ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+								if len(a.LightboxImages) > 1 {
+									hasPrev := a.LightboxIndex > 0
+									prevBtn := ui.ButtonBase(c.Key("img-lightbox-prev")).
+										Size(24, 24).
+										Radius(7).
+										Center().
+										Label("‹").
+										Transition(components.HoverTransition)
+									if hasPrev {
+										prevBtn.Cursor(ui.CursorPointer)
+										if prevBtn.Hovered() {
+											prevBtn.Background(pal.SurfaceHover)
+										}
+									} else {
+										prevBtn.Opacity(0.32)
+									}
+									prevBtn.Children(func() {
+										ui.Icon(c, icons.chevronL).FontSize(12).TextColor(pal.TextSecondary)
+									})
+									if hasPrev && prevBtn.Clicked() {
+										a.stepLightboxImage(-1)
+									}
+
+									ui.Text(c, fmt.Sprintf("%d / %d", a.LightboxIndex+1, len(a.LightboxImages))).
+										Font(components.MonoFont).
+										FontSize(11).
+										TextColor(pal.TextMuted).
+										Padding(0, 4).
+										SingleLine()
+
+									hasNext := a.LightboxIndex < len(a.LightboxImages)-1
+									nextBtn := ui.ButtonBase(c.Key("img-lightbox-next")).
+										Size(24, 24).
+										Radius(7).
+										Center().
+										Label("›").
+										Transition(components.HoverTransition)
+									if hasNext {
+										nextBtn.Cursor(ui.CursorPointer)
+										if nextBtn.Hovered() {
+											nextBtn.Background(pal.SurfaceHover)
+										}
+									} else {
+										nextBtn.Opacity(0.32)
+									}
+									nextBtn.Children(func() {
+										ui.Icon(c, icons.chevronR).FontSize(12).TextColor(pal.TextSecondary)
+									})
+									if hasNext && nextBtn.Clicked() {
+										a.stepLightboxImage(+1)
+									}
+
+									ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(pal.BorderSubtle)
+								}
+
 								if src != nil {
 									zoomOutBtn := ui.ButtonBase(c.Key("img-lightbox-zoom-out")).
 										Size(24, 24).

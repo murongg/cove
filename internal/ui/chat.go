@@ -1173,6 +1173,17 @@ func (a *App) renderEmptyThreadCanvas(c *ui.Context, pal components.Palette, pan
 }
 
 func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message, isLast bool) {
+	prevThread := a.renderingThread
+	prevWorktree := a.renderingWorktreePath
+	a.renderingThread = t
+	if t != nil {
+		a.renderingWorktreePath = t.WorktreePath
+	}
+	defer func() {
+		a.renderingThread = prevThread
+		a.renderingWorktreePath = prevWorktree
+	}()
+
 	if m.IsUser {
 		ui.Row(c.Key(m.ID)).FillWidth().Children(func() {
 			ui.Spacer(c)
@@ -1194,14 +1205,6 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 		})
 		return
 	}
-
-	prevWorktree := a.renderingWorktreePath
-	if t != nil {
-		a.renderingWorktreePath = t.WorktreePath
-	}
-	defer func() {
-		a.renderingWorktreePath = prevWorktree
-	}()
 
 	msgCol := ui.Column(c.Key(m.ID)).FillWidth().Gap(10)
 	msgHovered := msgCol.Hovered()

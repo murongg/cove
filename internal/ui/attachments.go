@@ -294,7 +294,17 @@ func (a *App) renderAttachmentStrip(c *ui.Context, pal components.Palette, keyPr
 						Label(att.Name)
 					previewBtn.Children(renderContent)
 					if previewBtn.Clicked() {
-						a.openImageLightbox(att.Path)
+						if removable {
+							var composerImgs []string
+							for _, aItem := range atts {
+								if aItem.IsImage && strings.TrimSpace(aItem.Path) != "" {
+									composerImgs = append(composerImgs, aItem.Path)
+								}
+							}
+							a.openImageLightboxWithList(composerImgs, att.Path)
+						} else {
+							a.openImageLightbox(att.Path)
+						}
 					}
 				} else {
 					renderContent()
