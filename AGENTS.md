@@ -100,10 +100,11 @@ Cove uses **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`) with Git tags as 
 
 - Release builds inject the Git tag via `-ldflags "-s -w -X main.version=${TAG}"` (exposed by `cove --version`, Settings -> General -> Software updates, and `internal/updater`).
 - `scripts/package-macos.sh` derives macOS `CFBundleShortVersionString` and `CFBundleVersion` by stripping the leading `v` and any `-prerelease` suffix so `Info.plist` always stays numeric (`X.Y.Z`) for Apple codesigning and notarization.
-- **Do not rename release artifacts** without updating both `.github/workflows/release.yml` and `internal/updater.ExpectedAssetName`:
+- `scripts/package-windows.ps1` normalizes Windows installer versions to numeric `X.Y.Z` (MSI) / `X.Y.Z.0` (PE `VERSIONINFO` & Inno Setup), generates a multi-resolution `.ico` from `assets/icon.png` via `scripts/windows/makeico.go`, optionally embeds PE resources via `go-winres`, and builds the portable `.zip`, Inno Setup `-setup.exe`, and WiX v5 `.msi` installers targeting per-user `%LocalAppData%\Programs\Cove`.
+- **Do not rename release artifacts** without updating `.github/workflows/release.yml`, `scripts/package-macos.sh`, `scripts/package-windows.ps1`, and `internal/updater.ExpectedAssetName`:
   - macOS: `Cove-<tag>-macos-<arm64|amd64>.zip` (in-app updater target, stapled when notarized) and `Cove-<tag>-macos-<arm64|amd64>.dmg` (manual installer)
   - Linux: `Cove-<tag>-linux-<amd64|arm64>.tar.gz`
-  - Windows: `Cove-<tag>-windows-amd64.zip`
+  - Windows: `Cove-<tag>-windows-amd64.zip` (portable archive & in-app updater target), `Cove-<tag>-windows-amd64-setup.exe` (Inno Setup installer), and `Cove-<tag>-windows-amd64.msi` (WiX v5 MSI installer)
   - Checksums: `SHA256SUMS.txt` (required; the in-app updater verifies SHA-256 before staging)
 
 ### Cutting a Release

@@ -8,6 +8,7 @@
 /cove
 /dist/
 *.exe
+*.syso
 *.test
 *.out
 coverage.txt
