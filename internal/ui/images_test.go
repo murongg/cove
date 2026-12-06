@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -204,5 +205,336 @@ func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
 	app.openMarkdownLink(dest)
 	if gotEditor != 1 || gotPath != codeFile || gotLine != 15 || gotCol != 3 {
 		t.Fatalf("openMarkdownLink called editor with (%d, %q, %d, %d), want (1, %q, 15, 3)", gotEditor, gotPath, gotLine, gotCol, codeFile)
+	}
+}
+
+func writeSolidPNG(t *testing.T, path string, w, h int, col color.RGBA, modTime time.Time) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, col)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !modTime.IsZero() {
+		if err := os.Chtimes(path, modTime, modTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func sampleCenterRGBA(frame *image.RGBA, r ui.Rect) color.RGBA {
+	cx := int(r.X + r.W/2)
+	cy := int(r.Y + r.H/2)
+	b := frame.Bounds()
+	if cx < b.Min.X || cx >= b.Max.X || cy < b.Min.Y || cy >= b.Max.Y {
+		return color.RGBA{}
+	}
+	return frame.RGBAAt(cx, cy)
+}
+
+func TestInlineMarkdownImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "settings-preview.png")
+	t1 := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	t2 := t1.Add(5 * time.Second)
+
+	// Turn 1: solid red PNG.
+	writeSolidPNG(t, imgPath, 240, 140, color.RGBA{R: 220, G: 35, B: 35, A: 255}, t1)
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.WorktreePath = tmp
+	th.Messages = []*Message{
+		{ID: "m-u1", IsUser: true, Text: "截图看看"},
+		{ID: "m-a1", Text: "![ShotV1](" + filepath.ToSlash(imgPath) + ")"},
+	}
+
+	tester.Frame()
+	el1, ok := tester.Find("ShotV1")
+	if !ok {
+		t.Fatalf("expected inline image ShotV1 to render")
+	}
+	px1 := sampleCenterRGBA(tester.Image(), el1)
+	if px1.R < 180 || px1.B > 80 {
+		t.Fatalf("expected initial image pixel to be red, got %+v (bounds=%+v)", px1, el1)
+	}
+
+	// Turn 2: overwrite the exact same file path on disk with a solid blue PNG.
+	writeSolidPNG(t, imgPath, 240, 140, color.RGBA{R: 35, G: 90, B: 230, A: 255}, t2)
+	th.Messages = append(th.Messages,
+		&Message{ID: "m-u2", IsUser: true, Text: "更新后再截一张"},
+		&Message{ID: "m-a2", Text: "![ShotV2](" + filepath.ToSlash(imgPath) + ")"},
+	)
+
+	tester.Frame()
+	el2, ok := tester.Find("ShotV2")
+	if !ok {
+		t.Fatalf("expected inline image ShotV2 to render")
+	}
+	px2 := sampleCenterRGBA(tester.Image(), el2)
+	if px2.B < 180 || px2.R > 80 {
+		t.Fatalf("expected overwritten image pixel to be blue (fresh from disk, not stale red cache), got %+v (bounds=%+v)", px2, el2)
+	}
+
+	// Clicking an inline local Markdown image opens Cove's Lightbox.
+	if err := tester.Click("ShotV2"); err != nil {
+		t.Fatalf("click inline markdown image: %v", err)
+	}
+	if app.LightboxImagePath != imgPath {
+		t.Fatalf("expected LightboxImagePath = %q after clicking inline image, got %q", imgPath, app.LightboxImagePath)
+	}
+}
+
+func TestRelativeMarkdownImagesDoNotCollideAcrossWorktrees(t *testing.T) {
+	wtA := t.TempDir()
+	wtB := t.TempDir()
+	now := time.Now().Truncate(time.Second)
+
+	writeSolidPNG(t, filepath.Join(wtA, "preview.png"), 200, 120, color.RGBA{R: 220, G: 40, B: 40, A: 255}, now)
+	writeSolidPNG(t, filepath.Join(wtB, "preview.png"), 200, 120, color.RGBA{R: 35, G: 195, B: 75, A: 255}, now)
+
+	app, tester := newHeadlessApp(false, "en")
+	if len(app.Threads) < 2 {
+		t.Fatalf("expected at least 2 seeded threads")
+	}
+	thA, thB := app.Threads[0], app.Threads[1]
+	thA.WorktreePath = wtA
+	thA.Messages = []*Message{
+		{ID: "m-a-u1", IsUser: true, Text: "show A"},
+		{ID: "m-a-1", Text: "![ShotA](preview.png)"},
+	}
+	thB.WorktreePath = wtB
+	thB.Messages = []*Message{
+		{ID: "m-b-u1", IsUser: true, Text: "show B"},
+		{ID: "m-b-1", Text: "![ShotB](preview.png)"},
+	}
+
+	// Show both worktrees side-by-side in split panes.
+	app.openThreadInPane(app.Panes[0], thA.ID)
+	app.toggleSplitPane()
+	if len(app.Panes) < 2 {
+		t.Fatalf("expected split layout with 2 panes")
+	}
+	app.focusPane(app.Panes[1])
+	app.openThreadInPane(app.Panes[1], thB.ID)
+
+	tester.Frame()
+	elA, okA := tester.Find("ShotA")
+	elB, okB := tester.Find("ShotB")
+	if !okA || !okB {
+		t.Fatalf("expected both ShotA (%v) and ShotB (%v) to render in split panes", okA, okB)
+	}
+	frame := tester.Image()
+	pxA := sampleCenterRGBA(frame, elA)
+	pxB := sampleCenterRGBA(frame, elB)
+	if pxA.R < 180 || pxA.G > 90 {
+		t.Fatalf("expected Worktree A relative preview.png to be red, got %+v", pxA)
+	}
+	if pxB.G < 150 || pxB.R > 90 {
+		t.Fatalf("expected Worktree B relative preview.png to be green (not poisoned by Worktree A), got %+v", pxB)
+	}
+}
+
+func TestLoadCachedImageRecoversAfterMissingFileAppears(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "late-shot.png")
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.WorktreePath = tmp
+	th.Messages = []*Message{
+		{ID: "m-u1", IsUser: true, Text: "wait for file"},
+		{ID: "m-a1", Text: "![LateShot](" + filepath.ToSlash(imgPath) + ")"},
+	}
+
+	// First frame: file does not exist yet.
+	tester.Frame()
+	v, ok := app.imageCache.Load(imgPath)
+	if !ok {
+		t.Fatalf("expected missing local image attempt to be tracked in imageCache")
+	}
+	entry := v.(*cachedImage)
+	entry.mu.Lock()
+	hadSrcBefore := entry.src != nil
+	entry.mu.Unlock()
+	if hadSrcBefore {
+		t.Fatalf("expected nil image source before file exists")
+	}
+
+	// Write the image file and render again.
+	writeSolidPNG(t, imgPath, 160, 100, color.RGBA{R: 40, G: 190, B: 90, A: 255}, time.Now())
+	tester.Frame()
+	el, ok := tester.Find("LateShot")
+	if !ok {
+		t.Fatalf("expected LateShot image to render after file appears")
+	}
+	px := sampleCenterRGBA(tester.Image(), el)
+	if px.G < 150 || px.R > 90 {
+		t.Fatalf("expected LateShot to recover and render green pixels, got %+v", px)
+	}
+}
+
+func TestLinkedGalleryImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "gallery-shot.png")
+	t1 := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	t2 := t1.Add(5 * time.Second)
+
+	writeSolidPNG(t, imgPath, 240, 140, color.RGBA{R: 220, G: 40, B: 40, A: 255}, t1)
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.WorktreePath = tmp
+	th.Messages = []*Message{
+		{ID: "m-u1", IsUser: true, Text: "查看图片"},
+		{ID: "m-a1", Text: "文件：[查看预览](file://" + filepath.ToSlash(imgPath) + ")"},
+	}
+
+	tester.Frame()
+	el1, ok := tester.Find("gallery-shot.png")
+	if !ok {
+		t.Fatalf("expected linked gallery preview button to render")
+	}
+	px1 := sampleCenterRGBA(tester.Image(), el1)
+	if px1.R < 180 || px1.B > 80 {
+		t.Fatalf("expected initial gallery image to be red, got %+v", px1)
+	}
+
+	// Overwrite on disk and invalidate check timestamps without clearing cached src.
+	writeSolidPNG(t, imgPath, 240, 140, color.RGBA{R: 35, G: 95, B: 235, A: 255}, t2)
+	app.invalidateLocalImageChecks()
+	v, ok := app.imageCache.Load(imgPath)
+	if !ok {
+		t.Fatalf("expected entry to remain in imageCache")
+	}
+	entry := v.(*cachedImage)
+	entry.mu.Lock()
+	if !entry.lastChecked.IsZero() || entry.src == nil {
+		entry.mu.Unlock()
+		t.Fatalf("expected invalidateLocalImageChecks to reset lastChecked while preserving src (lastChecked=%v src=%v)", entry.lastChecked, entry.src)
+	}
+	entry.mu.Unlock()
+
+	tester.Frame()
+	el2, ok := tester.Find("gallery-shot.png")
+	if !ok {
+		t.Fatalf("expected updated linked gallery preview to render")
+	}
+	px2 := sampleCenterRGBA(tester.Image(), el2)
+	if px2.B < 180 || px2.R > 80 {
+		t.Fatalf("expected overwritten gallery image to be blue, got %+v", px2)
+	}
+}
+
+func TestInlineDataImageAndLightboxZoomControls(t *testing.T) {
+	pngBytes := writeSyntheticPNGBytes(t, 400, 240)
+	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.Messages = []*Message{
+		{ID: "m-u1", IsUser: true, Text: "展示内联 data 图片"},
+		{ID: "m-a1", Text: "![InlineDataShot](" + dataURI + ")"},
+	}
+
+	tester.Frame()
+	if err := tester.Click("InlineDataShot"); err != nil {
+		t.Fatalf("click inline data URI image: %v", err)
+	}
+	if app.LightboxImagePath != dataURI {
+		t.Fatalf("expected LightboxImagePath = data URI, got %q", app.LightboxImagePath)
+	}
+	tester.Frame()
+
+	// Initial Lightbox renders at fit scale (LightboxZoom == 0).
+	if app.LightboxZoom != 0 {
+		t.Fatalf("expected initial LightboxZoom = 0 (fit), got %v", app.LightboxZoom)
+	}
+
+	// Clicking "+" zooms in beyond 100%.
+	if err := tester.Click("+"); err != nil {
+		t.Fatalf("click lightbox zoom in (+): %v", err)
+	}
+	tester.Frame()
+	if app.LightboxZoom <= 1.0 {
+		t.Fatalf("expected LightboxZoom > 1.0 after clicking +, got %v", app.LightboxZoom)
+	}
+	zoomedIn := app.LightboxZoom
+
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.ThemeMode = 1
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-lightbox-light.png"), tester.Image())
+
+		app.ThemeMode = 2
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-lightbox-dark.png"), tester.Image())
+		app.ThemeMode = 1
+		tester.Frame()
+	}
+
+	// Clicking "−" zooms back down.
+	if err := tester.Click("−"); err != nil {
+		t.Fatalf("click lightbox zoom out (−): %v", err)
+	}
+	tester.Frame()
+	if app.LightboxZoom >= zoomedIn {
+		t.Fatalf("expected LightboxZoom < %v after clicking −, got %v", zoomedIn, app.LightboxZoom)
+	}
+
+	// Pressing Esc closes Lightbox and resets zoom.
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if app.LightboxImagePath != "" || app.LightboxZoom != 0 {
+		t.Fatalf("expected Esc to close Lightbox and reset zoom, got path=%q zoom=%v", app.LightboxImagePath, app.LightboxZoom)
+	}
+}
+
+func TestUserAttachmentChipClickOpensLightbox(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "user-shot.png")
+	writeSolidPNG(t, imgPath, 320, 200, color.RGBA{R: 60, G: 130, B: 230, A: 255}, time.Now())
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.Messages = []*Message{
+		{
+			ID:     "m-u1",
+			IsUser: true,
+			Text:   "看看这张截图",
+			Attachments: []Attachment{
+				{
+					ID:      "att-1",
+					Name:    "user-shot.png",
+					Path:    imgPath,
+					Size:    1024,
+					IsImage: true,
+					// Intentionally nil Thumb to also verify lazy thumbnail fallback + click.
+				},
+			},
+		},
+	}
+
+	tester.Frame()
+	if err := tester.Click("user-shot.png"); err != nil {
+		t.Fatalf("click user attachment chip: %v", err)
+	}
+	if app.LightboxImagePath != imgPath {
+		t.Fatalf("expected LightboxImagePath = %q after clicking attachment chip, got %q", imgPath, app.LightboxImagePath)
 	}
 }

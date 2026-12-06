@@ -121,12 +121,15 @@ type App struct {
 	WorktreeCardCollapsed map[string]bool // Collapses a worktree node and its nested agent sessions
 
 	// Diff panel selection, image lightbox/cache, and Markdown options.
-	ActiveFileIdx      int
-	LightboxImagePath  string
-	imageCache         sync.Map
-	openEditorFileFunc func(editorIdx int, path string, line, col int)
-	MarkdownOpts       markdown.Options
-	ReasoningMDOpts    markdown.Options
+	ActiveFileIdx         int
+	LightboxImagePath     string
+	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (0.25..4.0)
+	imageCache            sync.Map
+	remoteImageCache      sync.Map
+	renderingWorktreePath string
+	openEditorFileFunc    func(editorIdx int, path string, line, col int)
+	MarkdownOpts          markdown.Options
+	ReasoningMDOpts       markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner     agent.Runner
@@ -1047,6 +1050,9 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	if a.MarkdownOpts.LoadImage == nil {
 		a.MarkdownOpts.LoadImage = a.loadMarkdownImage
 	}
+	if a.MarkdownOpts.Block == nil {
+		a.MarkdownOpts.Block = a.renderMarkdownImageBlock
+	}
 	if a.MarkdownOpts.OnLink == nil {
 		a.MarkdownOpts.OnLink = a.openMarkdownLink
 	}
@@ -1064,6 +1070,9 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	a.ReasoningMDOpts.Theme = rsTheme
 	if a.ReasoningMDOpts.LoadImage == nil {
 		a.ReasoningMDOpts.LoadImage = a.loadMarkdownImage
+	}
+	if a.ReasoningMDOpts.Block == nil {
+		a.ReasoningMDOpts.Block = a.renderMarkdownImageBlock
 	}
 	if a.ReasoningMDOpts.OnLink == nil {
 		a.ReasoningMDOpts.OnLink = a.openMarkdownLink

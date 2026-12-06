@@ -254,44 +254,51 @@ func (a *App) renderAttachmentStrip(c *ui.Context, pal components.Palette, keyPr
 				Background(pal.SurfaceMuted).
 				Border(1, pal.BorderSubtle)
 			chip.Children(func() {
-				if att.IsImage && att.Thumb != nil {
-					if !removable && att.Path != "" {
-						thumbBtn := ui.ButtonBase(c.Key("open-att-"+att.ID)).
-							Size(26, 26).
-							Radius(6).
-							Clip().
-							Border(1, pal.BorderSubtle).
-							Shrink(0).
-							Cursor(ui.CursorPointer).
-							Label(att.Name)
-						thumbBtn.Children(func() {
-							ui.Image(c, att.Thumb).Size(26, 26)
-						})
-						if thumbBtn.Clicked() {
-							a.LightboxImagePath = att.Path
-						}
-					} else {
+				thumb := att.Thumb
+				if att.IsImage && thumb == nil && att.Path != "" {
+					entry := a.loadCachedImage(c, att.Path)
+					entry.mu.Lock()
+					thumb = entry.src
+					entry.mu.Unlock()
+				}
+
+				renderContent := func() {
+					if att.IsImage && thumb != nil {
 						ui.Box(c).Size(26, 26).Radius(6).Clip().Border(1, pal.BorderSubtle).Shrink(0).Children(func() {
-							ui.Image(c, att.Thumb).Size(26, 26)
+							ui.Image(c, thumb).Size(26, 26)
+						})
+					} else {
+						_, _, isCode := changedFileDirAndExt(att.Name)
+						ic := icons.file
+						if isCode {
+							ic = icons.fileCode
+						}
+						ui.Box(c).Size(24, 24).Radius(6).Background(pal.Surface).Center().Shrink(0).Children(func() {
+							ui.Icon(c, ic).FontSize(12).TextColor(pal.TextMuted)
 						})
 					}
-				} else {
-					_, _, isCode := changedFileDirAndExt(att.Name)
-					ic := icons.file
-					if isCode {
-						ic = icons.fileCode
-					}
-					ui.Box(c).Size(24, 24).Radius(6).Background(pal.Surface).Center().Shrink(0).Children(func() {
-						ui.Icon(c, ic).FontSize(12).TextColor(pal.TextMuted)
+
+					ui.Column(c).Gap(1).Children(func() {
+						ui.Text(c, truncateRunes(att.Name, 24)).FontSize(11.5).FontWeight(500).TextColor(pal.Text).SingleLine()
+						if att.Size > 0 {
+							ui.Text(c, formatByteSize(att.Size)).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+						}
 					})
 				}
 
-				ui.Column(c).Gap(1).Children(func() {
-					ui.Text(c, truncateRunes(att.Name, 24)).FontSize(11.5).FontWeight(500).TextColor(pal.Text).SingleLine()
-					if att.Size > 0 {
-						ui.Text(c, formatByteSize(att.Size)).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+				if att.IsImage && att.Path != "" {
+					previewBtn := ui.ButtonBase(c.Key("open-att-" + keyPrefix + "-" + att.ID)).
+						Gap(7).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						Label(att.Name)
+					previewBtn.Children(renderContent)
+					if previewBtn.Clicked() {
+						a.openImageLightbox(att.Path)
 					}
-				})
+				} else {
+					renderContent()
+				}
 
 				if removable {
 					rm := ui.ButtonBase(c.Key("rm-att-"+att.ID)).

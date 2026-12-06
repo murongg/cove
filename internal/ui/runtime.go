@@ -896,8 +896,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if msg.Tools != nil {
 			msg.Tools.Open = false
 		}
+		a.invalidateLocalImageChecks()
 
 	case agent.EventDone:
+		a.invalidateLocalImageChecks()
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
 		}

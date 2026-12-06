@@ -1195,6 +1195,14 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 		return
 	}
 
+	prevWorktree := a.renderingWorktreePath
+	if t != nil {
+		a.renderingWorktreePath = t.WorktreePath
+	}
+	defer func() {
+		a.renderingWorktreePath = prevWorktree
+	}()
+
 	msgCol := ui.Column(c.Key(m.ID)).FillWidth().Gap(10)
 	msgHovered := msgCol.Hovered()
 	msgCol.Children(func() {

@@ -21,12 +21,14 @@ import (
 	"cove/internal/process"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 const (
 	maxLocalImageBytes  = 20 << 20 // 20 MiB
 	maxRemoteImageBytes = 15 << 20 // 15 MiB
 	maxGalleryImages    = 8
+	imageStatInterval   = time.Second
 )
 
 var (
@@ -44,11 +46,15 @@ var (
 )
 
 type cachedImage struct {
-	mu   sync.Mutex
-	src  ui.ImageSource
-	w, h float32
-	err  error
-	done bool
+	mu          sync.Mutex
+	src         ui.ImageSource
+	w, h        float32
+	err         error
+	done        bool
+	loading     bool
+	modTime     time.Time
+	size        int64
+	lastChecked time.Time
 }
 
 func isSupportedImageExt(p string) bool {
@@ -203,10 +209,7 @@ func (a *App) resolveCodeLink(code string) (string, bool) {
 	if s == "" || len(s) > 260 || strings.ContainsAny(s, " \t\r\n") {
 		return "", false
 	}
-	var worktree string
-	if th := a.activeThread(); th != nil {
-		worktree = th.WorktreePath
-	}
+	worktree := a.currentRenderWorktreePath()
 	path, line, col := parseLocalFileRef(s, worktree)
 	if path == "" {
 		return "", false
@@ -357,19 +360,47 @@ func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 	return decodeLocalImageFile(localPath)
 }
 
-func decodeLocalImageFile(path string) (ui.ImageSource, error) {
+func (a *App) currentRenderWorktreePath() string {
+	if a.renderingWorktreePath != "" {
+		return a.renderingWorktreePath
+	}
+	if th := a.activeThread(); th != nil {
+		return th.WorktreePath
+	}
+	return ""
+}
+
+func statLocalImageFile(path string) (time.Time, int64, error) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return time.Time{}, 0, err
 	}
 	if st.IsDir() || st.Size() <= 0 || st.Size() > maxLocalImageBytes {
-		return nil, fmt.Errorf("invalid image file size: %d", st.Size())
+		return st.ModTime(), st.Size(), fmt.Errorf("invalid image file size: %d", st.Size())
+	}
+	return st.ModTime(), st.Size(), nil
+}
+
+func decodeLocalImageFileWithMeta(path string) (ui.ImageSource, float32, float32, time.Time, int64, error) {
+	modTime, size, err := statLocalImageFile(path)
+	if err != nil {
+		return nil, 0, 0, modTime, size, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, modTime, size, err
 	}
-	return ui.DecodeImage(data)
+	src, err := ui.DecodeImage(data)
+	if err != nil {
+		return nil, 0, 0, modTime, size, err
+	}
+	w, h := ui.ImageSize(src)
+	return src, w, h, modTime, size, nil
+}
+
+func decodeLocalImageFile(path string) (ui.ImageSource, error) {
+	src, _, _, _, _, err := decodeLocalImageFileWithMeta(path)
+	return src, err
 }
 
 // openMarkdownLink handles clicks on Markdown links inside assistant messages.
@@ -381,15 +412,12 @@ func (a *App) openMarkdownLink(rawURL string) {
 	if s == "" {
 		return
 	}
-	var worktree string
-	if th := a.activeThread(); th != nil {
-		worktree = th.WorktreePath
-	}
+	worktree := a.currentRenderWorktreePath()
 	localPath, line, col := parseLocalFileRef(s, worktree)
 	if localPath != "" {
 		if st, err := os.Stat(localPath); err == nil {
 			if !st.IsDir() && isSupportedImageExt(localPath) && st.Size() > 0 && st.Size() <= maxLocalImageBytes {
-				a.LightboxImagePath = localPath
+				a.openImageLightbox(localPath)
 				return
 			}
 			if !st.IsDir() && (line > 0 || isEditableCodeExt(localPath)) {
@@ -430,17 +458,128 @@ func (a *App) revealLocalFile(path string) {
 	}()
 }
 
-// loadCachedImage loads and caches a local image for inline message previews
-// and the Lightbox. In live desktop mode (a.Win != nil), decoding runs on a
-// background goroutine and triggers a redraw when ready so the UI thread never
-// stalls on disk I/O. In headless tests (a.Win == nil), decoding runs
-// synchronously so snapshots render deterministically on the first frame.
+// invalidateLocalImageChecks marks all cached local images for immediate
+// background stat revalidation on the next render without clearing their
+// current bitmaps (avoiding visual flicker when files did not change).
+func (a *App) invalidateLocalImageChecks() {
+	a.imageCache.Range(func(_, v any) bool {
+		if entry, ok := v.(*cachedImage); ok {
+			entry.mu.Lock()
+			entry.lastChecked = time.Time{}
+			entry.mu.Unlock()
+		}
+		return true
+	})
+}
+
+// loadCachedImage loads and caches a local image for inline Markdown images,
+// linked previews, and the Lightbox. Entries record file ModTime and Size so
+// overwritten or newly-written files at the same path reload instead of serving
+// stale bitmaps from earlier turns.
+//
+// In live desktop mode (a.Win != nil), both decoding and periodic stat checks
+// run on background goroutines so the UI frame never blocks on disk I/O. In
+// headless tests (a.Win == nil), stat + decoding run synchronously so snapshots
+// stay deterministic on the first frame.
 func (a *App) loadCachedImage(c *ui.Context, path string) *cachedImage {
 	v, loaded := a.imageCache.LoadOrStore(path, &cachedImage{})
 	entry := v.(*cachedImage)
+
+	if a.Win == nil {
+		if !loaded {
+			src, w, h, mod, size, err := decodeLocalImageFileWithMeta(path)
+			entry.mu.Lock()
+			entry.src, entry.w, entry.h = src, w, h
+			entry.modTime, entry.size, entry.err, entry.done = mod, size, err, true
+			entry.lastChecked = time.Now()
+			entry.mu.Unlock()
+			return entry
+		}
+		entry.mu.Lock()
+		prevMod, prevSize, prevErr := entry.modTime, entry.size, entry.err
+		entry.mu.Unlock()
+
+		mod, size, statErr := statLocalImageFile(path)
+		if statErr != nil {
+			if prevErr == nil {
+				entry.mu.Lock()
+				entry.src, entry.w, entry.h = nil, 0, 0
+				entry.modTime, entry.size, entry.err, entry.done = mod, size, statErr, true
+				entry.lastChecked = time.Now()
+				entry.mu.Unlock()
+			}
+			return entry
+		}
+		if prevErr != nil || !mod.Equal(prevMod) || size != prevSize {
+			src, w, h, decMod, decSize, err := decodeLocalImageFileWithMeta(path)
+			entry.mu.Lock()
+			entry.src, entry.w, entry.h = src, w, h
+			entry.modTime, entry.size, entry.err, entry.done = decMod, decSize, err, true
+			entry.lastChecked = time.Now()
+			entry.mu.Unlock()
+		}
+		return entry
+	}
+
+	now := time.Now()
+	entry.mu.Lock()
+	shouldRun := !entry.loading && (!entry.done || entry.lastChecked.IsZero() || now.Sub(entry.lastChecked) >= imageStatInterval)
+	isInitial := !entry.done
+	var prevMod time.Time
+	var prevSize int64
+	var prevErr error
+	if shouldRun {
+		entry.loading = true
+		entry.lastChecked = now
+		prevMod, prevSize, prevErr = entry.modTime, entry.size, entry.err
+	}
+	entry.mu.Unlock()
+
+	if shouldRun {
+		services := c.Services()
+		go func() {
+			if !isInitial {
+				mod, size, statErr := statLocalImageFile(path)
+				if statErr == nil && prevErr == nil && mod.Equal(prevMod) && size == prevSize {
+					entry.mu.Lock()
+					entry.loading = false
+					entry.mu.Unlock()
+					return
+				}
+				if statErr != nil {
+					changed := prevErr == nil
+					entry.mu.Lock()
+					if changed {
+						entry.src, entry.w, entry.h = nil, 0, 0
+						entry.modTime, entry.size, entry.err = mod, size, statErr
+					}
+					entry.loading = false
+					entry.mu.Unlock()
+					if changed {
+						services.Invalidate()
+					}
+					return
+				}
+			}
+
+			src, w, h, mod, size, err := decodeLocalImageFileWithMeta(path)
+			entry.mu.Lock()
+			entry.src, entry.w, entry.h = src, w, h
+			entry.modTime, entry.size, entry.err, entry.done = mod, size, err, true
+			entry.loading = false
+			entry.mu.Unlock()
+			services.Invalidate()
+		}()
+	}
+	return entry
+}
+
+func (a *App) loadCachedRemoteImage(c *ui.Context, rawURL string) *cachedImage {
+	v, loaded := a.remoteImageCache.LoadOrStore(rawURL, &cachedImage{})
+	entry := v.(*cachedImage)
 	if !loaded {
 		loadFn := func() {
-			src, err := decodeLocalImageFile(path)
+			src, err := a.loadMarkdownImage(rawURL)
 			var w, h float32
 			if src != nil {
 				w, h = ui.ImageSize(src)
@@ -460,6 +599,126 @@ func (a *App) loadCachedImage(c *ui.Context, path string) *cachedImage {
 		}
 	}
 	return entry
+}
+
+// markdownImagesOnly mirrors mygo/ui/markdown's imagesOnly predicate: true when
+// a paragraph contains only Image inlines (plus whitespace/breaks).
+func markdownImagesOnly(in []parser.Inline) bool {
+	n := 0
+	for k := 0; k < len(in); k = in[k].Next {
+		switch in[k].Kind {
+		case parser.Image:
+			n++
+		case parser.SoftBreak, parser.LineBreak:
+		case parser.Text:
+			if strings.TrimSpace(in[k].Text) != "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return n > 0
+}
+
+// renderMarkdownImageBlock implements markdown.Options.Block for image-only
+// paragraphs containing local files. mygo/ui/markdown caches LoadImage results
+// forever by raw URL string, which serves stale bitmaps when an agent overwrites
+// a screenshot at the same path and collides on relative paths across worktrees
+// or split panes. Rendering local image blocks directly through Cove's
+// mtime/size-validated imageCache resolves relative paths against the message's
+// own worktree on the UI thread and lets clicking open Cove's Lightbox.
+func (a *App) renderMarkdownImageBlock(c *ui.Context, d *parser.Document, i int) bool {
+	if d.Block(i).Kind != parser.Paragraph {
+		return false
+	}
+	in := d.Inlines(i)
+	if !markdownImagesOnly(in) {
+		return false
+	}
+
+	worktree := a.currentRenderWorktreePath()
+
+	phBg := ui.RGBA(0, 0, 0, 0.06)
+	phFg := ui.RGBA(128, 128, 128, 1)
+	if a.MarkdownOpts.Theme != nil {
+		phBg = a.MarkdownOpts.Theme.CodeBackground
+		phFg = a.MarkdownOpts.Theme.Muted
+	}
+
+	row := ui.Row(c.Key(fmt.Sprintf("md-img-row-%d", i))).Wrap().Gap(6.5).AlignSelf(ui.Stretch)
+	row.Children(func() {
+		for k := 0; k < len(in); k = in[k].Next {
+			n := &in[k]
+			if n.Kind != parser.Image {
+				continue
+			}
+			alt := parser.PlainText(in[k+1 : n.Next])
+			localPath := resolveLocalFilePath(n.Dest, worktree)
+			cleanedDest := cleanMarkdownDest(n.Dest)
+			lightboxTarget := localPath
+			if lightboxTarget == "" {
+				lightboxTarget = cleanedDest
+			}
+
+			var (
+				src        ui.ImageSource
+				natW, natH float32
+			)
+			if !n.Pending {
+				var entry *cachedImage
+				if localPath != "" {
+					entry = a.loadCachedImage(c, localPath)
+				} else if cleanedDest != "" {
+					entry = a.loadCachedRemoteImage(c, cleanedDest)
+				}
+				if entry != nil {
+					entry.mu.Lock()
+					src, natW, natH = entry.src, entry.w, entry.h
+					entry.mu.Unlock()
+				}
+			}
+
+			if src == nil || n.Pending {
+				label := alt
+				if label == "" {
+					if localPath != "" {
+						label = filepath.Base(localPath)
+					} else {
+						label = "Image"
+					}
+				}
+				ph := ui.Row(c.Key(fmt.Sprintf("md-img-ph-%d-%d", i, k))).
+					Padding(6.5, 10).
+					Radius(4).
+					Background(phBg).
+					Role(ui.RoleImage).
+					Label(alt)
+				ph.Children(func() {
+					ui.Text(c, label).TextColor(phFg).FontSize(12)
+				})
+				continue
+			}
+
+			img := ui.Image(c.Key(fmt.Sprintf("md-img-%d-%d", i, k)), src).
+				Radius(4).
+				MaxWidthPercent(100).
+				Label(alt)
+			if natW > 0 && natH > 0 {
+				img.AspectRatio(natW / natH)
+			}
+			if n.Title != "" {
+				img.Tooltip(n.Title)
+			}
+			if lightboxTarget != "" {
+				img.Cursor(ui.CursorPointer)
+				if img.Clicked() {
+					a.openImageLightbox(lightboxTarget)
+				}
+			}
+		}
+	})
+	return true
 }
 
 // fitImageSize scales (natW, natH) to fit within (maxW, maxH) preserving aspect
@@ -523,7 +782,7 @@ func (a *App) renderMessageImageGallery(c *ui.Context, pal components.Palette, t
 						ui.Image(c, src).Size(dispW, dispH)
 					})
 					if previewBtn.Clicked() {
-						a.LightboxImagePath = imgPath
+						a.openImageLightbox(imgPath)
 					}
 				} else if !done {
 					ui.Box(c).Size(220, 140).Background(pal.SurfaceMuted).Center().Children(func() {
@@ -563,7 +822,7 @@ func (a *App) renderMessageImageGallery(c *ui.Context, pal components.Palette, t
 							})
 						})
 						if labelBtn.Clicked() {
-							a.LightboxImagePath = imgPath
+							a.openImageLightbox(imgPath)
 						}
 
 						extBtn := ui.ButtonBase(c.Key(fmt.Sprintf("msg-img-ext-%s-%d", m.ID, idx))).
@@ -588,25 +847,95 @@ func (a *App) renderMessageImageGallery(c *ui.Context, pal components.Palette, t
 	})
 }
 
+const (
+	lightboxMinZoom float32 = 0.25
+	lightboxMaxZoom float32 = 4.0
+)
+
+func (a *App) openImageLightbox(target string) {
+	if strings.TrimSpace(target) == "" {
+		return
+	}
+	a.LightboxImagePath = target
+	a.LightboxZoom = 0
+}
+
+func (a *App) closeImageLightbox() {
+	a.LightboxImagePath = ""
+	a.LightboxZoom = 0
+}
+
+func isRemoteOrDataImageURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "data:")
+}
+
+func lightboxDisplayTitle(target string) string {
+	lower := strings.ToLower(strings.TrimSpace(target))
+	if strings.HasPrefix(lower, "data:") {
+		return "image"
+	}
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		if u, err := url.Parse(target); err == nil {
+			if base := filepath.Base(u.Path); base != "" && base != "/" && base != "." {
+				return base
+			}
+			if u.Host != "" {
+				return u.Host
+			}
+		}
+		return target
+	}
+	return filepath.Base(target)
+}
+
+func stepLightboxZoom(current float32, dir int) float32 {
+	steps := []float32{0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0}
+	if dir > 0 {
+		for _, s := range steps {
+			if s > current+0.01 {
+				return s
+			}
+		}
+		return lightboxMaxZoom
+	}
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i] < current-0.01 {
+			return steps[i]
+		}
+	}
+	return lightboxMinZoom
+}
+
 func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
 	if a.LightboxImagePath == "" {
 		return
 	}
 
-	imgPath := a.LightboxImagePath
-	baseName := filepath.Base(imgPath)
-	entry := a.loadCachedImage(c, imgPath)
+	imgTarget := a.LightboxImagePath
+	isRemoteOrData := isRemoteOrDataImageURL(imgTarget)
+	isDataURI := strings.HasPrefix(strings.ToLower(strings.TrimSpace(imgTarget)), "data:")
+	baseName := lightboxDisplayTitle(imgTarget)
+
+	var entry *cachedImage
+	if isRemoteOrData {
+		entry = a.loadCachedRemoteImage(c, imgTarget)
+	} else {
+		entry = a.loadCachedImage(c, imgTarget)
+	}
 	entry.mu.Lock()
 	src, natW, natH := entry.src, entry.w, entry.h
 	entry.mu.Unlock()
 
-	maxW := float32(760)
-	maxH := float32(580)
+	maxW := float32(840)
+	maxH := float32(620)
 	if winBounds.W > 240 {
-		maxW = winBounds.W * 0.80
+		maxW = winBounds.W * 0.88
 	}
 	if winBounds.H > 240 {
-		maxH = winBounds.H*0.78 - 56
+		maxH = winBounds.H*0.86 - 56
 	}
 	if maxW < 280 {
 		maxW = 280
@@ -615,9 +944,44 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 		maxH = 220
 	}
 
+	fitW, fitH := fitImageSize(natW, natH, maxW, maxH)
+	fitScale := float32(1)
+	if natW > 0 {
+		fitScale = fitW / natW
+	}
+	effectiveScale := fitScale
+	if a.LightboxZoom > 0 {
+		effectiveScale = a.LightboxZoom
+	}
+	dispW, dispH := fitW, fitH
+	if natW > 0 && natH > 0 {
+		dispW = max(1, natW*effectiveScale)
+		dispH = max(1, natH*effectiveScale)
+	}
+	toggleZoom := func() {
+		if a.LightboxZoom > 0 {
+			a.LightboxZoom = 0
+		} else if fitScale < 0.99 {
+			a.LightboxZoom = 1.0
+		} else {
+			a.LightboxZoom = 2.0
+		}
+	}
+
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.72)).Center().Transition(components.ModalBackdropTransition)
+		if src != nil {
+			if c.Shortcut(0, ui.KeyEqual) || c.Shortcut(ui.Shift, ui.KeyEqual) {
+				a.LightboxZoom = stepLightboxZoom(effectiveScale, +1)
+			}
+			if c.Shortcut(0, ui.KeyMinus) {
+				a.LightboxZoom = stepLightboxZoom(effectiveScale, -1)
+			}
+			if c.Shortcut(0, ui.Key0) {
+				a.LightboxZoom = 0
+			}
+		}
 		panel.
 			Radius(14).
 			Background(pal.Surface).
@@ -627,13 +991,14 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 			Transition(components.ModalPanelTransition).
 			Children(func() {
 				ui.Column(c.Key("img-lightbox-card")).Children(func() {
-					// Header toolbar: filename + dimensions + Reveal / Open / Close.
+					// Header toolbar: filename + dimensions + Zoom controls + Reveal / Open / Close.
 					ui.Row(c.Key("img-lightbox-head")).
 						FillWidth().
 						Padding(10, 14).
 						Gap(10).
 						AlignItems(ui.Center).
 						Justify(ui.SpaceBetween).
+						Background(pal.Surface).
 						BorderWidth(0, 0, 1, 0).
 						BorderColor(pal.BorderSubtle).
 						Children(func() {
@@ -647,41 +1012,101 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 										SingleLine()
 								}
 							})
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-								revealBtn := ui.ButtonBase(c.Key("img-lightbox-reveal")).
-									Padding(4, 8).
-									Radius(7).
-									Gap(5).
-									AlignItems(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("Reveal " + baseName).
-									Transition(components.HoverTransition)
-								if revealBtn.Hovered() {
-									revealBtn.Background(pal.SurfaceHover)
-								}
-								revealBtn.Children(func() {
-									ui.Icon(c, icons.folder).FontSize(12).TextColor(pal.TextSecondary)
-								})
-								if revealBtn.Clicked() {
-									a.revealLocalFile(imgPath)
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+								if src != nil {
+									zoomOutBtn := ui.ButtonBase(c.Key("img-lightbox-zoom-out")).
+										Size(24, 24).
+										Radius(7).
+										Center().
+										Cursor(ui.CursorPointer).
+										Label("−").
+										Transition(components.HoverTransition)
+									if zoomOutBtn.Hovered() {
+										zoomOutBtn.Background(pal.SurfaceHover)
+									}
+									zoomOutBtn.Children(func() {
+										ui.Text(c, "−").FontSize(13).FontWeight(500).TextColor(pal.TextSecondary).SingleLine()
+									})
+									if zoomOutBtn.Clicked() {
+										a.LightboxZoom = stepLightboxZoom(effectiveScale, -1)
+									}
+
+									pctLabel := fmt.Sprintf("%.0f%%", effectiveScale*100)
+									zoomResetBtn := ui.ButtonBase(c.Key("img-lightbox-zoom-reset")).
+										Padding(3, 7).
+										Radius(7).
+										Center().
+										Cursor(ui.CursorPointer).
+										Label(pctLabel).
+										Transition(components.HoverTransition)
+									if zoomResetBtn.Hovered() {
+										zoomResetBtn.Background(pal.SurfaceHover)
+									}
+									zoomResetBtn.Children(func() {
+										ui.Text(c, pctLabel).Font(components.MonoFont).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
+									})
+									if zoomResetBtn.Clicked() {
+										toggleZoom()
+									}
+
+									zoomInBtn := ui.ButtonBase(c.Key("img-lightbox-zoom-in")).
+										Size(24, 24).
+										Radius(7).
+										Center().
+										Cursor(ui.CursorPointer).
+										Label("+").
+										Transition(components.HoverTransition)
+									if zoomInBtn.Hovered() {
+										zoomInBtn.Background(pal.SurfaceHover)
+									}
+									zoomInBtn.Children(func() {
+										ui.Text(c, "+").FontSize(13).FontWeight(500).TextColor(pal.TextSecondary).SingleLine()
+									})
+									if zoomInBtn.Clicked() {
+										a.LightboxZoom = stepLightboxZoom(effectiveScale, +1)
+									}
+
+									ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(pal.BorderSubtle)
 								}
 
-								openBtn := ui.ButtonBase(c.Key("img-lightbox-open")).
-									Padding(4, 8).
-									Radius(7).
-									Gap(5).
-									AlignItems(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("Open " + baseName).
-									Transition(components.HoverTransition)
-								if openBtn.Hovered() {
-									openBtn.Background(pal.SurfaceHover)
+								if !isRemoteOrData {
+									revealBtn := ui.ButtonBase(c.Key("img-lightbox-reveal")).
+										Padding(4, 8).
+										Radius(7).
+										Gap(5).
+										AlignItems(ui.Center).
+										Cursor(ui.CursorPointer).
+										Label("Reveal " + baseName).
+										Transition(components.HoverTransition)
+									if revealBtn.Hovered() {
+										revealBtn.Background(pal.SurfaceHover)
+									}
+									revealBtn.Children(func() {
+										ui.Icon(c, icons.folder).FontSize(12).TextColor(pal.TextSecondary)
+									})
+									if revealBtn.Clicked() {
+										a.revealLocalFile(imgTarget)
+									}
 								}
-								openBtn.Children(func() {
-									ui.Icon(c, icons.external).FontSize(12).TextColor(pal.TextSecondary)
-								})
-								if openBtn.Clicked() {
-									a.openExternalURL(imgPath)
+
+								if !isDataURI {
+									openBtn := ui.ButtonBase(c.Key("img-lightbox-open")).
+										Padding(4, 8).
+										Radius(7).
+										Gap(5).
+										AlignItems(ui.Center).
+										Cursor(ui.CursorPointer).
+										Label("Open " + baseName).
+										Transition(components.HoverTransition)
+									if openBtn.Hovered() {
+										openBtn.Background(pal.SurfaceHover)
+									}
+									openBtn.Children(func() {
+										ui.Icon(c, icons.external).FontSize(12).TextColor(pal.TextSecondary)
+									})
+									if openBtn.Clicked() {
+										a.openExternalURL(imgTarget)
+									}
 								}
 
 								closeBtn := ui.ButtonBase(c.Key("img-lightbox-close")).
@@ -703,16 +1128,33 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 							})
 						})
 
-					// Image viewport.
+					// Image viewport: click image to toggle Fit vs 100% (or 200%), with
+					// 2D scrolling when zoomed larger than the available viewport.
 					if src != nil {
-						dispW, dispH := fitImageSize(natW, natH, maxW, maxH)
-						ui.Box(c.Key("img-lightbox-body")).
-							Padding(14).
-							Background(pal.SurfaceMuted).
-							Center().
-							Children(func() {
-								ui.Image(c, src).Size(dispW, dispH).Radius(8)
-							})
+						renderImg := func() {
+							img := ui.Image(c.Key("img-lightbox-img"), src).
+								Size(dispW, dispH).
+								Radius(8).
+								Cursor(ui.CursorPointer).
+								Label(baseName)
+							if img.Clicked() {
+								toggleZoom()
+							}
+						}
+						if dispW > maxW+1 || dispH > maxH+1 {
+							ui.ScrollBoth(c.Key("img-lightbox-scroll")).
+								Width(maxW).
+								Height(maxH).
+								Background(pal.SurfaceMuted).
+								Padding(14).
+								Children(renderImg)
+						} else {
+							ui.Box(c.Key("img-lightbox-body")).
+								Padding(14).
+								Background(pal.SurfaceMuted).
+								Center().
+								Children(renderImg)
+						}
 					} else {
 						ui.Box(c.Key("img-lightbox-loading")).
 							Size(320, 200).
@@ -726,6 +1168,6 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 			})
 	})
 	if !open {
-		a.LightboxImagePath = ""
+		a.closeImageLightbox()
 	}
 }
