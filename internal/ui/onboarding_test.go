@@ -1,0 +1,95 @@
+package coveui
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/config"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func mockCLIPath(t *testing.T, providers ...Provider) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	ext := ""
+	if runtime.GOOS == "windows" {
+		t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+		t.Setenv("PATHEXT", ".EXE")
+		ext = ".exe"
+	}
+	for _, provider := range providers {
+		name := agent.BinaryName(agent.Provider(provider)) + ext
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o700); err != nil {
+			t.Fatalf("create test CLI %s: %v", name, err)
+		}
+	}
+}
+
+func TestOnboardingSelectsDetectedCLIs(t *testing.T) {
+	mockCLIPath(t, ProviderCodex)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences("", config.DefaultPreferences())
+	app.RefreshCLIStatus()
+
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("zh-Hans")
+	if err := tester.Click("继续"); err != nil {
+		t.Fatalf("open Agent selection: %v", err)
+	}
+	if !app.EnabledAgents[ProviderCodex] || app.EnabledAgents[ProviderClaude] || app.EnabledAgents[ProviderAntigravity] {
+		t.Fatalf("expected only the detected Codex CLI to be selected, got %v", app.EnabledAgents)
+	}
+	if !tester.HasText("已选 1 项") {
+		t.Fatal("expected onboarding to show one selected Agent")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.ThemeMode = 1
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-onboarding-detected-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-onboarding-detected-dark-zh.png"), tester.Image())
+	}
+
+	if err := tester.Click("Claude"); err != nil {
+		t.Fatalf("manually select Claude: %v", err)
+	}
+	app.RefreshCLIStatus()
+	if !app.EnabledAgents[ProviderClaude] {
+		t.Fatal("expected re-detection to preserve the manual selection")
+	}
+}
+
+func TestOnboardingWithoutDetectedCLIs(t *testing.T) {
+	mockCLIPath(t)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences("", config.DefaultPreferences())
+	app.RefreshCLIStatus()
+	if count := app.enabledAgentCount(); count != 0 {
+		t.Fatalf("expected zero default selections, got %d", count)
+	}
+}
+
+func TestCLIStatusPreservesSavedAgentPreferences(t *testing.T) {
+	mockCLIPath(t, ProviderCodex)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	prefs := config.DefaultPreferences()
+	prefs.Onboarded = true
+	prefs.EnabledAgents = []string{string(ProviderClaude)}
+	app.ApplyPreferences("", prefs)
+	app.RefreshCLIStatus()
+	if !app.EnabledAgents[ProviderClaude] || app.EnabledAgents[ProviderCodex] {
+		t.Fatalf("expected only the saved Agent to be enabled, got %v", app.EnabledAgents)
+	}
+}

@@ -1009,7 +1009,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 	}
 
 	// Switch agent to Codex and start a review session inside the same worktree.
-	tab.NewModelIdx = 1 // Codex
+	tab.NewProvider = ProviderCodex
 	tab.NewModelID = "gpt-5.4"
 	tab.NewPrompt = "审查限流中间件边界条件"
 	if err := tester.Click("在 api-rate-limit 启动"); err != nil {
@@ -2558,9 +2558,8 @@ func TestRemembersLastSelectedBranchAndModelAcrossModalBlankTabAndRestart(t *tes
 
 	// 3. Opening a new blank tab also inherits the remembered provider & model.
 	blank := app.openBlankTab(app.focusedPane())
-	models := app.enabledModels()
-	if models[blank.NewModelIdx%len(models)].Provider != ProviderAntigravity || blank.NewModelID != "gemini-4-neon-high" {
-		t.Fatalf("expected blank tab to inherit Antigravity gemini-4-neon-high, got idx=%d model=%q", blank.NewModelIdx, blank.NewModelID)
+	if blank.NewProvider != ProviderAntigravity || blank.NewModelID != "gemini-4-neon-high" {
+		t.Fatalf("expected blank tab to inherit Antigravity gemini-4-neon-high, got provider=%q model=%q", blank.NewProvider, blank.NewModelID)
 	}
 
 	// 4. Reload preferences into a fresh App (simulating restart) and verify persistence.

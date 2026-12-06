@@ -785,8 +785,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 		return
 	}
 	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
-	models := a.enabledModels()
-	model := models[tab.NewModelIdx%len(models)]
+	model := a.syncBlankAgent(tab)
 	bases := a.repoBranches(repo)
 	base := bases[tab.NewBranchIdx%len(bases)]
 
@@ -894,11 +893,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 							return false
 						}
 						tab.NewPrompt = k.Text()
-						if strings.TrimSpace(tab.NewPrompt) != "" || len(tab.Attachments) > 0 {
-							a.createThreadInTab(nil, pane, tab)
+						a.createThreadInTab(nil, pane, tab)
+						if tab.NewPrompt == "" {
 							k.SetText("")
-						} else {
-							a.createThreadInTab(nil, pane, tab)
 						}
 						return true
 					})
@@ -909,6 +906,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 				tab.NewSelStart, tab.NewSelEnd = area.TextSelection()
 				tab.NewLastLen = len([]rune(tab.NewPrompt))
 
+				if model.Provider == "" {
+					a.renderAgentUnavailable(c, pal, "")
+				}
 				compact := len(a.Panes) > 1 || (a.ShowDiff && a.activeThread() != nil)
 				repoLabel := repo.Name
 				selectedModelID := tab.NewModelID
@@ -972,6 +972,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 								}
 							})
 						}
+						if model.Provider == "" {
+							return
+						}
 						modelWrap := ui.Box(c.Key("blank-mdl-" + tab.ID))
 						modelWrap.Children(func() {
 							active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
@@ -999,6 +1002,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 					})
 
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if model.Provider == "" {
+							return
+						}
 						if !compact {
 							components.Keycap(c, pal, "↵", false)
 						}
@@ -2567,6 +2573,7 @@ func (a *App) renderQueueStrip(c *ui.Context, pal components.Palette, pane *Chat
 
 func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	isRunning, liveMsg := threadActiveRun(t)
+	_, cliInstalled := a.isCLIInstalled(t.Provider)
 
 	ui.Column(c).
 		FillWidth().
@@ -2641,7 +2648,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 								tab.ComposerInput = k.Text()
 								if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 									a.steerMessageInTab(nil, pane, tab)
-									k.SetText("")
+									if tab.ComposerInput == "" {
+										k.SetText("")
+									}
 								}
 								return true
 							}
@@ -2651,7 +2660,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 							tab.ComposerInput = k.Text()
 							if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 								a.sendMessageInTab(nil, pane, tab)
-								k.SetText("")
+								if tab.ComposerInput == "" {
+									k.SetText("")
+								}
 							}
 							return true
 						})
@@ -2661,6 +2672,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 					}
 					tab.ComposerSelStart, tab.ComposerSelEnd = area.TextSelection()
 					tab.ComposerLastLen = len([]rune(tab.ComposerInput))
+					if !cliInstalled {
+						a.renderAgentUnavailable(c, pal, t.Provider)
+					}
 
 					compact := len(a.Panes) > 1
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
@@ -2706,7 +2720,7 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 							hasDraft := strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0
-							if isRunning && hasDraft {
+							if isRunning && hasDraft && cliInstalled {
 								if components.GhostButton(c, pal, a.t(c, "chat.steer"), icons.arrowUp, pal.Warning, false) {
 									a.steerMessageInTab(c, pane, tab)
 								}
@@ -2724,6 +2738,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 									a.focusPane(pane)
 									a.stopThreadRun(c, t, liveMsg)
 								}
+								return
+							}
+							if !cliInstalled {
 								return
 							}
 							if !compact {

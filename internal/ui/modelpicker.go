@@ -25,10 +25,77 @@ type ModelPickerState struct {
 }
 
 func (a *App) modelsForProvider(p Provider) []agent.ModelChoice {
+	if p == "" {
+		return nil
+	}
 	if list := a.ProviderModels[p]; len(list) > 0 {
 		return list
 	}
 	return agent.DefaultModels(agent.Provider(p))
+}
+
+func (a *App) canSelectAgent(p Provider) bool {
+	_, installed := a.isCLIInstalled(p)
+	return a.EnabledAgents[p] && installed
+}
+
+func (a *App) selectableAgents() []modelOption {
+	var agents []modelOption
+	for _, opt := range availableModels {
+		if a.canSelectAgent(opt.Provider) {
+			agents = append(agents, opt)
+		}
+	}
+	return agents
+}
+
+func (a *App) preferredAgent(agents []modelOption) modelOption {
+	for _, opt := range agents {
+		if opt.Provider == a.LastProvider {
+			return opt
+		}
+	}
+	if len(agents) > 0 {
+		return agents[0]
+	}
+	return modelOption{}
+}
+
+func (a *App) syncBlankAgent(tab *ChatTab) modelOption {
+	agents := a.selectableAgents()
+	for _, opt := range agents {
+		if opt.Provider == tab.NewProvider {
+			return opt
+		}
+	}
+	opt := a.preferredAgent(agents)
+	if opt.Provider != tab.NewProvider {
+		// Model IDs and permission modes belong to the selected provider.
+		tab.NewProvider = opt.Provider
+		tab.NewModelID = a.defaultModelIDFor(opt.Provider)
+		tab.NewEffort = a.defaultEffortFor(opt.Provider)
+		tab.NewMode = agent.DefaultPermissionMode(agent.Provider(opt.Provider))
+	}
+	return opt
+}
+
+func (a *App) agentUnavailableLabel(c *ui.Context, p Provider) string {
+	if p == "" {
+		return a.t(c, "cli.noAvailableAgent")
+	}
+	return a.tf(c, "cli.agentNotDetected", map[string]any{"agent": providerDisplayName(p)})
+}
+
+func (a *App) renderAgentUnavailable(c *ui.Context, pal components.Palette, p Provider) {
+	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Text(c, a.agentUnavailableLabel(c, p)).FontSize(12).TextColor(pal.TextSecondary)
+		if components.GhostButton(c, pal, a.t(c, "cli.openAgentSettings"), icons.sliders, pal.Text, false) {
+			a.closeModelPicker()
+			a.SettingsSearch = ""
+			a.SettingsSection = settingsSecAgents
+			a.OpenSettings()
+		}
+	})
 }
 
 func (a *App) defaultModelIDFor(p Provider) string {
@@ -162,19 +229,6 @@ func (a *App) openSimplePicker(kind string, pane *ChatPane, tab *ChatTab, anchor
 	}
 }
 
-func (a *App) activeProviderForTab(tab *ChatTab) Provider {
-	if tab != nil && tab.ThreadID != "" {
-		if th := a.threadByID(tab.ThreadID); th != nil {
-			return th.Provider
-		}
-	}
-	models := a.enabledModels()
-	if tab != nil {
-		return models[tab.NewModelIdx%len(models)].Provider
-	}
-	return models[0].Provider
-}
-
 func (a *App) renderSimplePickerPopover(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
 	if !a.SimplePicker.Open {
 		return
@@ -303,8 +357,11 @@ func (a *App) renderModePickerPopover(c *ui.Context, pal components.Palette, tab
 		prov = boundThread.Provider
 		curMode = agent.NormalizePermissionMode(agent.Provider(prov), boundThread.Mode)
 	} else {
-		models := a.enabledModels()
-		prov = models[tab.NewModelIdx%len(models)].Provider
+		prov = a.syncBlankAgent(tab).Provider
+		if prov == "" {
+			a.SimplePicker.Open = false
+			return
+		}
 		curMode = agent.NormalizePermissionMode(agent.Provider(prov), tab.NewMode)
 	}
 
@@ -420,13 +477,7 @@ func (a *App) applyPickedModel(c *ui.Context, prov Provider, modelID, effort str
 	_, _, tab := a.findPaneAndTab(a.ModelPicker.PaneID, a.ModelPicker.TabID)
 	if tab != nil {
 		if a.ModelPicker.IsBlankTab || tab.ThreadID == "" {
-			models := a.enabledModels()
-			for i, m := range models {
-				if m.Provider == prov {
-					tab.NewModelIdx = i
-					break
-				}
-			}
+			tab.NewProvider = prov
 			tab.NewModelID = modelID
 			tab.NewEffort = effort
 			tab.NewMode = agent.NormalizePermissionMode(agent.Provider(prov), tab.NewMode)
@@ -503,8 +554,7 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 	var activeProv Provider
 	var activeModelID, activeEffort string
 	if isBlank {
-		models := a.enabledModels()
-		activeProv = models[tab.NewModelIdx%len(models)].Provider
+		activeProv = a.syncBlankAgent(tab).Provider
 		activeModelID = tab.NewModelID
 		if activeModelID == "" {
 			activeModelID = a.defaultModelIDFor(activeProv)
@@ -531,27 +581,28 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 		return
 	}
 
-	enabled := a.enabledModels()
+	agents := a.selectableAgents()
 	viewingProv := activeProv
-	if isBlank {
-		provIdx := 0
-		for i, m := range enabled {
-			if m.Provider == a.ModelPicker.Provider {
-				provIdx = i
-				break
-			}
-		}
-		viewingProv = enabled[provIdx].Provider
+	if isBlank && a.canSelectAgent(a.ModelPicker.Provider) {
+		viewingProv = a.ModelPicker.Provider
 	}
 
-	choices := a.modelsForProvider(viewingProv)
+	_, installed := a.isCLIInstalled(viewingProv)
+	var choices []agent.ModelChoice
+	if installed {
+		choices = a.modelsForProvider(viewingProv)
+	}
 	if a.ModelPicker.SubmenuIdx >= len(choices) {
 		a.ModelPicker.SubmenuIdx = -1
 	}
 
 	card, px, py := anchoredPopoverCard(c, pal, "model-picker-card", a.ModelPicker.Anchor, cardW, 240, 81, winBounds)
 	card.Padding(10).Gap(8).Children(func() {
-		if isBlank {
+		if viewingProv == "" {
+			a.renderAgentUnavailable(c, pal, "")
+			return
+		}
+		if isBlank && len(agents) > 1 {
 			ui.Text(c, a.t(c, "model.pickerTitle")).
 				FontSize(12).
 				FontWeight(600).
@@ -559,8 +610,8 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 				Padding(0, 4)
 
 			provIdx := 0
-			provLabels := make([]string, len(enabled))
-			for i, m := range enabled {
+			provLabels := make([]string, len(agents))
+			for i, m := range agents {
 				provLabels[i] = m.Name
 				if m.Provider == viewingProv {
 					provIdx = i
@@ -569,7 +620,7 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 			prevIdx := provIdx
 			components.Segmented(c, pal, &provIdx, true, provLabels...)
 			if provIdx != prevIdx {
-				a.ModelPicker.Provider = enabled[provIdx].Provider
+				a.ModelPicker.Provider = agents[provIdx].Provider
 				a.ModelPicker.SubmenuIdx = -1
 				viewingProv = a.ModelPicker.Provider
 				choices = a.modelsForProvider(viewingProv)
@@ -585,6 +636,9 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 			})
 		}
 
+		if !installed {
+			a.renderAgentUnavailable(c, pal, viewingProv)
+		}
 		ui.Scroll(c.Key("model-picker-scroll")).MaxHeight(210).FillWidth().Children(func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				for i, ch := range choices {
@@ -672,7 +726,7 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 
 		if !isBlank && boundThread != nil {
 			var others []modelOption
-			for _, m := range enabled {
+			for _, m := range agents {
 				if m.Provider != viewingProv {
 					others = append(others, m)
 				}

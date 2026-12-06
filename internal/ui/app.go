@@ -1445,7 +1445,7 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
-	if t == nil {
+	if t == nil || !a.checkAgentCLI(c, t.Provider) {
 		return
 	}
 	tab.ComposerInput = ""
@@ -1478,7 +1478,7 @@ func (a *App) steerMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
-	if t == nil {
+	if t == nil || !a.checkAgentCLI(c, t.Provider) {
 		return
 	}
 	tab.ComposerInput = ""
@@ -1495,7 +1495,7 @@ func (a *App) steerMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 }
 
 func (a *App) steerQueuedMessage(c *ui.Context, pane *ChatPane, tab *ChatTab, t *Thread, idx int) {
-	if t == nil || idx < 0 || idx >= len(t.Queue) {
+	if t == nil || idx < 0 || idx >= len(t.Queue) || !a.checkAgentCLI(c, t.Provider) {
 		return
 	}
 	a.focusPane(pane)
@@ -1663,10 +1663,13 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		a.toast(c, a.t(c, "sidebar.addRepoTitle"))
 		return
 	}
+	model := a.syncBlankAgent(tab)
+	if model.Provider == "" {
+		a.toast(c, a.agentUnavailableLabel(c, ""))
+		return
+	}
 	a.focusPane(pane)
 	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
-	models := a.enabledModels()
-	model := models[tab.NewModelIdx%len(models)]
 	bases := a.repoBranches(repo)
 	base := bases[tab.NewBranchIdx%len(bases)]
 
@@ -1993,29 +1996,6 @@ func (a *App) preferredBranchIndex(r Repo) int {
 	return 0
 }
 
-func (a *App) preferredProvider() Provider {
-	models := a.enabledModels()
-	if a.LastProvider != "" {
-		for _, m := range models {
-			if m.Provider == a.LastProvider {
-				return a.LastProvider
-			}
-		}
-	}
-	return models[0].Provider
-}
-
-func (a *App) preferredModelIndex() int {
-	models := a.enabledModels()
-	want := a.preferredProvider()
-	for i, m := range models {
-		if m.Provider == want {
-			return i
-		}
-	}
-	return 0
-}
-
 func (a *App) rememberModelSelection(prov Provider, modelID, effort string, persist bool) {
 	if prov == "" {
 		return
@@ -2043,7 +2023,7 @@ func (a *App) openNewWorktreeModal(repo Repo) {
 	a.SimplePicker.Open = false
 
 	base := a.preferredBaseBranch(repo)
-	prov := a.preferredProvider()
+	prov := a.preferredAgent(a.selectableAgents()).Provider
 	a.NewWorktree = NewWorktreeModalState{
 		Open:           true,
 		RepoID:         repo.ID,
@@ -2061,6 +2041,11 @@ func (a *App) openNewWorktreeModal(repo Repo) {
 }
 
 func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
+	prov := a.NewWorktree.Provider
+	if openInTUI && !a.canSelectAgent(prov) {
+		a.toast(c, a.agentUnavailableLabel(c, ""))
+		return
+	}
 	rawBranch := strings.TrimSpace(a.NewWorktree.BranchName)
 	baseBranch := strings.TrimSpace(a.NewWorktree.BaseBranch)
 	if baseBranch == "" {
@@ -2069,9 +2054,15 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 			baseBranch = branches[0]
 		}
 	}
-	prov := a.NewWorktree.Provider
 	modelID := strings.TrimSpace(a.NewWorktree.ModelID)
 	effort := strings.TrimSpace(a.NewWorktree.Effort)
+	if prov == "" {
+		// Opening the worktree in chat creates only the Git worktree. It can
+		// keep a configured agent for when its CLI becomes available.
+		prov = a.preferredAgent(a.enabledModels()).Provider
+		modelID = a.defaultModelIDFor(prov)
+		effort = a.defaultEffortFor(prov)
+	}
 	a.NewWorktree.Open = false
 	a.NewWorktree.BranchDropOpen = false
 	a.NewWorktree.AgentDropOpen = false
@@ -2094,7 +2085,9 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 		a.RepoCollapsed[repo.ID] = false
 	}
 	a.rememberRepoBranch(repo, baseBranch)
-	a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
+	if a.NewWorktree.Provider != "" {
+		a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
+	}
 
 	wt := repo.Path + "/.worktrees/" + slug
 	if !repo.IsDemo {
