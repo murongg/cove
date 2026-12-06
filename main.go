@@ -107,6 +107,16 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				},
 			},
 			{
+				Label: t("app.menu.checkAgentUpdates"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() {
+							app.OpenAgentSettingsAndCheckUpdates()
+						})
+					}
+				},
+			},
+			{
 				Label:       t("app.menu.settings"),
 				Accelerator: "CmdOrCtrl+,",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -176,6 +186,7 @@ func main() {
 			app.Close()
 		})
 		app.StartAutoUpdateCheck()
+		app.StartAutoAgentUpdateCheck()
 	})
 
 	if err := mygo.App.Run(); err != nil {

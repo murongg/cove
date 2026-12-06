@@ -307,6 +307,9 @@ func (a *App) currentLocaleTag() string {
 	if a.Win != nil {
 		return i18n.Normalize(mygo.App.Locale())
 	}
+	if a.lastLocale != "" {
+		return a.lastLocale
+	}
 	return "en"
 }
 

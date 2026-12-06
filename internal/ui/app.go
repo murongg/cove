@@ -132,15 +132,19 @@ type App struct {
 	ReasoningMDOpts       markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
-	Runner     agent.Runner
-	HookServer *agent.HookServer
-	CLIStatus  map[agent.Provider]agent.CLIStatus
+	Runner             agent.Runner
+	HookServer         *agent.HookServer
+	CLIStatus          map[agent.Provider]agent.CLIStatus
+	AgentUpdater       *agent.CLIUpdater
+	AgentUpdates       map[Provider]*AgentUpdateEntry
+	agentUpdateChecked bool
 
 	// ID generator counter (starts above seeded fixture IDs).
 	seq int
 
 	// pendingToast delivers background goroutine feedback on the next frame.
 	pendingToast   string
+	lastLocale     string
 	pendingTabDrop *tabDropAction
 	chatAreaBounds ui.Rect
 	copiedUntil    map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
@@ -200,6 +204,7 @@ func NewApp() *App {
 		DefaultEfforts:        map[Provider]string{},
 		LastBaseBranches:      map[string]string{},
 		WorktreeCardCollapsed: map[string]bool{},
+		AgentUpdates:          map[Provider]*AgentUpdateEntry{},
 		WorkspaceName:         "Cove Workspace",
 		WorktreeRoot:          "~/.worktrees",
 		DefaultBaseBranch:     "main",
@@ -984,6 +989,7 @@ func (a *App) Close() {
 		a.Update.cancel()
 		a.Update.cancel = nil
 	}
+	a.closeAgentUpdates()
 	for _, t := range a.Threads {
 		t.cancelTurn()
 		if t.Term != nil {
@@ -1085,6 +1091,9 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 
 // View is the top-level MyGo native UI entry point rendered each frame.
 func (a *App) View(c *ui.Context) {
+	if loc := strings.TrimSpace(c.Locale()); loc != "" {
+		a.lastLocale = i18n.Normalize(loc)
+	}
 	pal := a.resolvePalette(c)
 
 	if a.pendingToast != "" {

@@ -186,6 +186,14 @@ func (a *App) buildCommandPaletteItems(c *ui.Context) []paletteItem {
 			},
 		},
 		{
+			id:       "act-check-agent-updates",
+			labelKey: "cmdPalette.checkAgentUpdates",
+			icon:     icons.arrowDown,
+			run: func(c *ui.Context) {
+				a.OpenAgentSettingsAndCheckUpdates()
+			},
+		},
+		{
 			id:       "act-open-settings",
 			labelKey: "cmdPalette.openSettings",
 			shortcut: "⌘,",

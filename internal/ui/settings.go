@@ -1,8 +1,10 @@
 package coveui
 
 import (
+	"fmt"
 	"strings"
 
+	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/i18n"
 
@@ -419,11 +421,14 @@ func (a *App) renderSettingsAppearance(c *ui.Context, pal components.Palette, q 
 }
 
 func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q string) bool {
+	if a.Win != nil && !a.agentUpdateChecked {
+		a.CheckAgentUpdates(false)
+	}
 	defaultModelLabel := a.t(c, "settings.agents.defaultModel")
 	anyMatch := false
 	for _, m := range availableModels {
 		modelText, _, _ := a.settingsDefaultModelDisplay(c, pal, m.Provider)
-		if matchesQuery(q, m.Name, m.CLI, a.t(c, m.DescKey), defaultModelLabel, modelText, "agent", "model", "default") {
+		if matchesQuery(q, m.Name, m.CLI, a.t(c, m.DescKey), defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "更新", "版本") {
 			anyMatch = true
 			break
 		}
@@ -432,46 +437,88 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 		return false
 	}
 
+	availUpdates := a.availableAgentUpdates()
+	checkingAny := a.isAnyAgentChecking()
+
 	ui.Column(c.Key("sec-agents")).FillWidth().Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Padding(0, 0, 6, 0).Children(func() {
 			ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
 				ui.Text(c, a.t(c, "settings.nav.agents")).FontSize(14).FontWeight(600).TextColor(pal.Text)
 				ui.Text(c, a.t(c, "settings.agents.subtitle")).FontSize(12).TextColor(pal.TextMuted)
 			})
-			if components.SecondaryButton(c, pal, a.t(c, "settings.agents.redetect"), icons.refresh) {
-				a.RefreshCLIStatus()
-				if a.Win != nil {
-					a.refreshModelsForProviderAsync(ProviderAntigravity)
-					a.refreshModelsForProviderAsync(ProviderCodex)
-					a.refreshModelsForProviderAsync(ProviderOpenCode)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if len(availUpdates) >= 2 {
+					if components.PrimaryButton(c.Key("agents-update-all"), pal, a.tf(c, "settings.agents.updateAll", map[string]any{"count": len(availUpdates)}), icons.arrowDown) {
+						a.UpdateAllAgents()
+					}
 				}
-			}
+				checkLabel := a.t(c, "settings.agents.checkUpdates")
+				checkBtn := ui.ButtonBase(c.Key("agents-check-updates")).
+					Padding(6, 11).
+					Radius(components.RadiusControl).
+					Background(pal.Surface).
+					Border(1, pal.Border).
+					Gap(6).
+					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
+					Shadow(0, 1, 2, 0, pal.ShadowSoft).
+					Label(checkLabel)
+				if !checkingAny && checkBtn.Hovered() {
+					checkBtn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
+				}
+				checkBtn.Transition(components.HoverTransition)
+				if !checkingAny {
+					components.ApplyPressScale(checkBtn, 0.975)
+				}
+				checkBtn.Children(func() {
+					if checkingAny {
+						ui.Spinner(c).FontSize(12).TextColor(pal.TextMuted)
+						ui.Text(c, a.t(c, "settings.agents.checking")).FontSize(12).FontWeight(400).TextColor(pal.TextSecondary).SingleLine()
+					} else {
+						ui.Icon(c, icons.refresh).FontSize(13).TextColor(pal.TextMuted)
+						ui.Text(c, checkLabel).FontSize(12).FontWeight(400).TextColor(pal.Text).SingleLine()
+					}
+				})
+				if !checkingAny && checkBtn.Clicked() {
+					a.CheckAgentUpdates(true)
+				}
+				if components.GhostButton(c.Key("agents-redetect"), pal, a.t(c, "settings.agents.redetect"), nil, pal.TextMuted, false) {
+					a.RefreshCLIStatus()
+					if a.Win != nil {
+						a.refreshModelsForProviderAsync(ProviderAntigravity)
+						a.refreshModelsForProviderAsync(ProviderCodex)
+						a.refreshModelsForProviderAsync(ProviderOpenCode)
+					}
+				}
+			})
 		})
 
 		for _, m := range availableModels {
 			desc := a.t(c, m.DescKey)
 			prov := m.Provider
 			modelText, modelIcon, modelIconColor := a.settingsDefaultModelDisplay(c, pal, prov)
-			if !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default") {
+			if !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "更新", "版本") {
 				continue
 			}
 			known, installed := a.isCLIInstalled(prov)
 			// A missing CLI appears off while its saved preference survives re-detection.
 			enabled := installed && a.EnabledAgents[prov]
 			pickerOpen := installed && a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov
+			updEntry := a.AgentUpdates[prov]
 
 			ui.Column(c.Key("agent-row-"+string(prov))).
 				FillWidth().
-				Padding(15, 0).
+				Padding(11, 0).
 				BorderWidth(0, 0, 1, 0).
 				BorderColor(pal.BorderSubtle).
-				Gap(11).
+				Gap(8).
 				Children(func() {
+					// Row 1: Identity + inline version/update state on the left; contextual action + toggle on the right.
 					ui.Row(c).
 						FillWidth().
 						AlignItems(ui.Center).
 						Justify(ui.SpaceBetween).
-						Gap(24).
+						Gap(16).
 						Children(func() {
 							ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 								ui.Box(c).
@@ -484,23 +531,24 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 									Children(func() {
 										renderProviderIcon(c, prov, 17, pal)
 									})
-								ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
-									ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+								ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 										ui.Text(c, m.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
-										ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Border(1, pal.BorderSubtle).Children(func() {
+										ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Border(1, pal.BorderSubtle).Shrink(0).Children(func() {
 											ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 										})
+										if installed {
+											a.renderAgentInlineVersionMeta(c, pal, updEntry)
+										}
 									})
-									ui.Text(c, desc).FontSize(12).TextColor(pal.TextMuted)
+									ui.Text(c, desc).FontSize(12).TextColor(pal.TextMuted).SingleLine()
 								})
 							})
-							ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-								if known {
-									if installed {
-										components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
-									} else {
-										components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "cli.missing"))
-									}
+							ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+								if installed {
+									a.renderAgentInlineUpdateControls(c, pal, m, known, updEntry)
+								} else if known {
+									components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "cli.missing"))
 								}
 								ui.Box(c.Key("agent-toggle")).Shrink(0).Disabled(!installed).Children(func() {
 									if !components.Switch(c, pal, "sw-agent-"+string(prov), &enabled, "Toggle "+m.Name) {
@@ -516,29 +564,30 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 							})
 						})
 
-					ui.Row(c).
-						FillWidth().
-						Padding(0, 0, 0, 44).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Gap(16).
-						Children(func() {
-							ui.Text(c, defaultModelLabel).FontSize(12).TextColor(pal.TextSecondary).SingleLine()
+					// Row 2: Default model selector (omitted for uninstalled CLIs to keep the list compact).
+					if installed {
+						ui.Row(c).
+							FillWidth().
+							Padding(0, 0, 0, 44).
+							AlignItems(ui.Center).
+							Justify(ui.SpaceBetween).
+							Gap(16).
+							Children(func() {
+								ui.Text(c, defaultModelLabel).FontSize(12).TextColor(pal.TextSecondary).SingleLine()
 
-							ui.Box(c.Key("agent-model-wrap-" + string(prov))).Shrink(0).Disabled(!installed).Children(func() {
-								modelTrig := ui.ButtonBase(c.Key("set-agent-model-"+string(prov))).
-									MinWidth(216).
-									MaxWidth(280).
-									Padding(6, 10).
-									Radius(components.RadiusControl).
-									Background(pal.Surface).
-									Border(1, pal.Border).
-									Justify(ui.SpaceBetween).
-									AlignItems(ui.Center).
-									Gap(8).
-									Label(m.Name + " " + defaultModelLabel)
-								if installed {
-									modelTrig.Cursor(ui.CursorPointer)
+								ui.Box(c.Key("agent-model-wrap-" + string(prov))).Shrink(0).Children(func() {
+									modelTrig := ui.ButtonBase(c.Key("set-agent-model-"+string(prov))).
+										MinWidth(204).
+										MaxWidth(268).
+										Padding(5, 10).
+										Radius(components.RadiusControl).
+										Background(pal.Surface).
+										Border(1, pal.Border).
+										Justify(ui.SpaceBetween).
+										AlignItems(ui.Center).
+										Gap(8).
+										Cursor(ui.CursorPointer).
+										Label(m.Name + " " + defaultModelLabel)
 									if pickerOpen {
 										modelTrig.BorderColor(pal.BorderStrong)
 									} else if modelTrig.Hovered() {
@@ -546,23 +595,274 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 									}
 									modelTrig.Transition(components.HoverTransition)
 									components.ApplyPressScale(modelTrig, 0.985)
-								}
-								modelTrig.Children(func() {
-									ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-										renderBrandIcon(c, modelIcon, 13, modelIconColor)
-										ui.Text(c, modelText).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+									modelTrig.Children(func() {
+										ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+											renderBrandIcon(c, modelIcon, 13, modelIconColor)
+											ui.Text(c, modelText).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+										})
+										ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
 									})
-									ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
+									if modelTrig.Clicked() {
+										a.openSettingsModelPicker(prov, modelTrig.Bounds())
+									}
 								})
-								if installed && modelTrig.Clicked() {
-									a.openSettingsModelPicker(prov, modelTrig.Bounds())
-								}
 							})
-						})
+
+						a.renderSettingsAgentUpdateLogs(c, pal, prov, updEntry)
+					}
 				})
 		}
 	})
 	return true
+}
+
+// renderAgentInlineVersionMeta draws compact version/method/status metadata
+// right beside the CLI pill on row 1, avoiding a dedicated third row.
+func (a *App) renderAgentInlineVersionMeta(c *ui.Context, pal components.Palette, entry *AgentUpdateEntry) {
+	if entry == nil {
+		return
+	}
+	methodLbl := agentInstallMethodLabel(entry.InstallMethod)
+
+	switch entry.Phase {
+	case AgentUpdateChecking:
+		ui.Spinner(c).FontSize(10).TextColor(pal.TextMuted)
+		ui.Text(c, a.t(c, "settings.agents.checking")).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+
+	case AgentUpdateAvailable:
+		curV := formatAgentVersion(entry.CurrentVersion)
+		latV := formatAgentVersion(entry.LatestVersion)
+		trans := a.tf(c, "update.versionTransition", map[string]any{"current": curV, "latest": latV})
+		ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SuccessBg).Shrink(0).Children(func() {
+			ui.Text(c, trans).Font(components.MonoFont).FontSize(11).FontWeight(500).TextColor(pal.Success).SingleLine()
+		})
+		if methodLbl != "" {
+			ui.Text(c, methodLbl).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+		}
+
+	case AgentUpdateUpdating:
+		ui.Spinner(c).FontSize(10).TextColor(pal.TextSecondary)
+		ui.Text(c, a.t(c, "settings.agents.updating")).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
+
+	case AgentUpdateUpdated:
+		ui.Icon(c, icons.check).FontSize(11).TextColor(pal.Success)
+		ver := formatAgentVersion(entry.CurrentVersion)
+		ui.Text(c, a.tf(c, "settings.agents.updatedTo", map[string]any{"version": ver})).
+			FontSize(11).FontWeight(500).TextColor(pal.Success).SingleLine()
+
+	case AgentUpdateUpToDate:
+		meta := formatAgentVersion(entry.CurrentVersion)
+		if methodLbl != "" && meta != "" {
+			meta += " · " + methodLbl
+		} else if methodLbl != "" {
+			meta = methodLbl
+		}
+		if meta != "" {
+			ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+		}
+
+	case AgentUpdateError:
+		ui.Icon(c, icons.alertCircle).FontSize(11).TextColor(pal.Danger)
+		ui.Text(c, a.t(c, "settings.agents.updateFailed")).FontSize(11).TextColor(pal.Danger).SingleLine()
+
+	default:
+		if entry.CurrentVersion != "" {
+			meta := formatAgentVersion(entry.CurrentVersion)
+			if methodLbl != "" {
+				meta += " · " + methodLbl
+			}
+			ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+		}
+	}
+}
+
+// renderAgentInlineUpdateControls draws compact update actions (Update / Cancel
+// / Retry / Check / Logs / Release Notes) right beside the enable toggle.
+func (a *App) renderAgentInlineUpdateControls(c *ui.Context, pal components.Palette, m modelOption, known bool, entry *AgentUpdateEntry) {
+	prov := m.Provider
+	phase := AgentUpdateIdle
+	if entry != nil {
+		phase = entry.Phase
+	}
+
+	if entry != nil && len(entry.Logs) > 0 {
+		logLbl := a.t(c, "settings.agents.showLogs")
+		if entry.LogsOpen {
+			logLbl = a.t(c, "settings.agents.hideLogs")
+		}
+		logBtn := ui.ButtonBase(c.Key("agent-upd-logs-toggle-"+string(prov))).
+			Padding(3, 7).
+			Radius(7).
+			Cursor(ui.CursorPointer).
+			Label(m.Name + " " + logLbl)
+		if logBtn.Hovered() {
+			logBtn.Background(pal.SurfaceHover)
+		}
+		logBtn.Transition(components.HoverTransition)
+		logBtn.Children(func() {
+			ui.Text(c, logLbl).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+		})
+		if logBtn.Clicked() {
+			entry.LogsOpen = !entry.LogsOpen
+		}
+	}
+
+	if entry != nil && entry.ReleaseURL != "" && (phase == AgentUpdateAvailable || phase == AgentUpdateUpdated) {
+		notesBtn := ui.ButtonBase(c.Key("agent-upd-notes-"+string(prov))).
+			Size(24, 24).
+			Radius(7).
+			Center().
+			Cursor(ui.CursorPointer).
+			Label(a.tf(c, "settings.agents.releaseNotesLabel", map[string]any{"agent": m.Name}))
+		if notesBtn.Hovered() {
+			notesBtn.Background(pal.SurfaceHover)
+		}
+		notesBtn.Transition(components.HoverTransition)
+		notesBtn.Children(func() {
+			ui.Icon(c, icons.external).FontSize(12).TextColor(pal.TextMuted)
+		})
+		if notesBtn.Clicked() {
+			a.openExternalURL(entry.ReleaseURL)
+		}
+	}
+
+	switch phase {
+	case AgentUpdateAvailable:
+		updBtn := ui.ButtonBase(c.Key("agent-upd-run-"+string(prov))).
+			Padding(4, 10).
+			Radius(8).
+			Background(pal.PrimaryBg).
+			TextColor(pal.PrimaryText).
+			Gap(5).
+			AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).
+			Shadow(0, 1, 2, 0, pal.ShadowSoft).
+			Label(a.tf(c, "settings.agents.updateAgentLabel", map[string]any{"agent": m.Name}))
+		if updBtn.Hovered() {
+			updBtn.Background(pal.PrimaryBg.Alpha(0.88))
+		}
+		updBtn.Transition(components.HoverTransition)
+		components.ApplyPressScale(updBtn, 0.97)
+		updBtn.Children(func() {
+			ui.Icon(c, icons.arrowDown).FontSize(11).TextColor(pal.PrimaryText)
+			ui.Text(c, a.t(c, "settings.agents.updateNow")).FontSize(12).FontWeight(400).TextColor(pal.PrimaryText).SingleLine()
+		})
+		if updBtn.Clicked() {
+			a.UpdateAgent(prov)
+		}
+
+	case AgentUpdateUpdating:
+		cancelBtn := ui.ButtonBase(c.Key("agent-upd-cancel-"+string(prov))).
+			Padding(4, 9).
+			Radius(8).
+			Background(pal.Surface).
+			Border(1, pal.Border).
+			AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).
+			Label(a.tf(c, "settings.agents.cancelUpdateLabel", map[string]any{"agent": m.Name}))
+		if cancelBtn.Hovered() {
+			cancelBtn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
+		}
+		cancelBtn.Transition(components.HoverTransition)
+		cancelBtn.Children(func() {
+			ui.Text(c, a.t(c, "rename.cancel")).FontSize(11).TextColor(pal.Text).SingleLine()
+		})
+		if cancelBtn.Clicked() {
+			a.CancelAgentUpdate(prov)
+		}
+
+	case AgentUpdateError:
+		retryBtn := ui.ButtonBase(c.Key("agent-upd-retry-"+string(prov))).
+			Padding(4, 9).
+			Radius(8).
+			Background(pal.Surface).
+			Border(1, pal.Border).
+			Gap(4).
+			AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).
+			Label(a.tf(c, "settings.agents.retryAgentLabel", map[string]any{"agent": m.Name}))
+		if retryBtn.Hovered() {
+			retryBtn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
+		}
+		retryBtn.Transition(components.HoverTransition)
+		retryBtn.Children(func() {
+			ui.Icon(c, icons.refresh).FontSize(11).TextColor(pal.TextMuted)
+			ui.Text(c, a.t(c, "update.retry")).FontSize(11).TextColor(pal.Text).SingleLine()
+		})
+		if retryBtn.Clicked() {
+			if entry != nil && entry.LatestVersion != "" && agent.IsNewerVersion(entry.CurrentVersion, entry.LatestVersion) {
+				a.UpdateAgent(prov)
+			} else {
+				a.CheckAgentUpdate(prov, true)
+			}
+		}
+
+	case AgentUpdateChecking:
+		// Inline spinner already shown beside the CLI pill.
+
+	case AgentUpdateUpToDate:
+		components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "settings.agents.upToDate"))
+		a.renderAgentCheckIconButton(c, pal, m)
+
+	case AgentUpdateUpdated:
+		a.renderAgentCheckIconButton(c, pal, m)
+
+	default:
+		if known {
+			components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
+		}
+		a.renderAgentCheckIconButton(c, pal, m)
+	}
+}
+
+func (a *App) renderAgentCheckIconButton(c *ui.Context, pal components.Palette, m modelOption) {
+	prov := m.Provider
+	chkBtn := ui.ButtonBase(c.Key("agent-upd-check-"+string(prov))).
+		Size(24, 24).
+		Radius(7).
+		Center().
+		Cursor(ui.CursorPointer).
+		Label(a.tf(c, "settings.agents.checkAgentLabel", map[string]any{"agent": m.Name}))
+	if chkBtn.Hovered() {
+		chkBtn.Background(pal.SurfaceHover)
+	}
+	chkBtn.Transition(components.HoverTransition)
+	chkBtn.Children(func() {
+		ui.Icon(c, icons.refresh).FontSize(12).TextColor(pal.TextMuted)
+	})
+	if chkBtn.Clicked() {
+		a.CheckAgentUpdate(prov, true)
+	}
+}
+
+func (a *App) renderSettingsAgentUpdateLogs(c *ui.Context, pal components.Palette, prov Provider, entry *AgentUpdateEntry) {
+	if entry == nil {
+		return
+	}
+	showError := entry.Phase == AgentUpdateError && entry.ErrorMsg != ""
+	showLogs := entry.LogsOpen && len(entry.Logs) > 0
+	if !showError && !showLogs {
+		return
+	}
+	ui.Box(c.Key("agent-upd-inset-wrap-"+string(prov))).FillWidth().Padding(0, 0, 0, 44).Children(func() {
+		components.Inset(c.Key("agent-upd-inset-"+string(prov)), pal).FillWidth().Padding(7, 10).Children(func() {
+			ui.Scroll(c.Key("agent-upd-log-scroll-" + string(prov))).MaxHeight(96).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Gap(2).Children(func() {
+					if showError {
+						ui.Text(c, entry.ErrorMsg).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger)
+					}
+					if showLogs {
+						for i, line := range entry.Logs {
+							ui.Text(c.Key(fmt.Sprintf("log-%s-%d", prov, i)), line).
+								Font(components.MonoFont).
+								FontSize(11).
+								TextColor(pal.TextSecondary)
+						}
+					}
+				})
+			})
+		})
+	})
 }
 
 func (a *App) renderSettingsWorktrees(c *ui.Context, pal components.Palette, q string) bool {

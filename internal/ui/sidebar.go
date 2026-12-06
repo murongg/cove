@@ -374,6 +374,7 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 		})
 
 		a.renderSidebarUpdatePill(c, pal)
+		a.renderSidebarAgentUpdatePill(c, pal)
 
 		// Footer: Live Hook port / runtime indicator + Settings gear.
 		ui.Row(c).
