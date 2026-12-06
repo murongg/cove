@@ -239,16 +239,16 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	if p.LastProvider != "" {
 		a.LastProvider = Provider(p.LastProvider)
 	}
-	if len(p.DefaultModels) > 0 {
-		a.DefaultModels = make(map[Provider]string, len(p.DefaultModels))
-		for k, v := range p.DefaultModels {
-			a.DefaultModels[Provider(k)] = v
+	a.DefaultModels = make(map[Provider]string, len(p.DefaultModels))
+	for k, v := range p.DefaultModels {
+		if strings.TrimSpace(v) != "" {
+			a.DefaultModels[Provider(k)] = strings.TrimSpace(v)
 		}
 	}
-	if len(p.DefaultEfforts) > 0 {
-		a.DefaultEfforts = make(map[Provider]string, len(p.DefaultEfforts))
-		for k, v := range p.DefaultEfforts {
-			a.DefaultEfforts[Provider(k)] = v
+	a.DefaultEfforts = make(map[Provider]string, len(p.DefaultEfforts))
+	for k, v := range p.DefaultEfforts {
+		if strings.TrimSpace(v) != "" {
+			a.DefaultEfforts[Provider(k)] = strings.TrimSpace(v)
 		}
 	}
 	if len(p.LastBaseBranches) > 0 {
@@ -483,7 +483,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.Panes = []*ChatPane{
 				{
 					ID:        a.nextID("pane"),
-					Tabs:      []*ChatTab{{ID: a.nextID("tab")}},
+					Tabs:      []*ChatTab{a.newBlankTab()},
 					ActiveTab: 0,
 				},
 			}
@@ -724,21 +724,21 @@ func (a *App) savePreferences() {
 		})
 	}
 	var defaultModels map[string]string
-	if len(a.DefaultModels) > 0 {
-		defaultModels = make(map[string]string, len(a.DefaultModels))
-		for k, v := range a.DefaultModels {
-			if v != "" {
-				defaultModels[string(k)] = v
+	for k, v := range a.DefaultModels {
+		if v != "" {
+			if defaultModels == nil {
+				defaultModels = make(map[string]string, len(a.DefaultModels))
 			}
+			defaultModels[string(k)] = v
 		}
 	}
 	var defaultEfforts map[string]string
-	if len(a.DefaultEfforts) > 0 {
-		defaultEfforts = make(map[string]string, len(a.DefaultEfforts))
-		for k, v := range a.DefaultEfforts {
-			if v != "" {
-				defaultEfforts[string(k)] = v
+	for k, v := range a.DefaultEfforts {
+		if v != "" {
+			if defaultEfforts == nil {
+				defaultEfforts = make(map[string]string, len(a.DefaultEfforts))
 			}
+			defaultEfforts[string(k)] = v
 		}
 	}
 	var lastBaseBranches map[string]string
@@ -798,12 +798,14 @@ func (a *App) SavePreferences() {
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
 	a.LangPicker.Open = false
+	a.closeModelPicker()
 	a.ShowSettings = true
 }
 
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
 	a.LangPicker.Open = false
+	a.closeModelPicker()
 	a.OnboardingStep = 0
 	a.ShowOnboarding = true
 }
@@ -1105,6 +1107,8 @@ func (a *App) View(c *ui.Context) {
 		if !a.CommandPalette.Open && !a.Update.ModalOpen && c.Shortcut(0, ui.KeyEscape) {
 			if a.LangPicker.Open {
 				a.LangPicker.Open = false
+			} else if a.ModelPicker.Open {
+				a.closeModelPicker()
 			} else if strings.TrimSpace(a.SettingsSearch) != "" {
 				a.SettingsSearch = ""
 			} else {
@@ -1113,6 +1117,7 @@ func (a *App) View(c *ui.Context) {
 		}
 		settingsBounds := a.renderSettingsPage(c, pal)
 		a.renderLangPickerPopover(c, pal, settingsBounds)
+		a.renderSettingsModelPickerPopover(c, pal, settingsBounds)
 		a.renderUpdateModal(c, pal)
 		a.renderCommandPalette(c, pal)
 		a.renderToastViewport(c, pal, ui.Rect{})

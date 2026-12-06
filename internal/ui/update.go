@@ -84,6 +84,7 @@ func (a *App) StartAutoUpdateCheck() {
 func (a *App) CheckForUpdates(manual bool) {
 	if manual {
 		a.LangPicker.Open = false
+		a.closeModelPicker()
 		a.CommandPalette.Open = false
 		a.Update.ModalOpen = true
 	}
