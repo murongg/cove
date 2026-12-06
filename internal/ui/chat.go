@@ -775,7 +775,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 					})
 				ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					ui.Text(c, a.t(c, "blank.noRepoTitle")).FontSize(16).FontWeight(600).TextColor(pal.Text)
-					ui.Text(c, a.t(c, "blank.noRepoSubtitle")).FontSize(12).TextColor(pal.TextMuted)
+					ui.Text(c, a.t(c, "blank.noRepoSubtitle")).FontSize(12).TextColor(pal.TextMuted).TextAlign(ui.Center)
 				})
 				if components.PrimaryButton(c, pal, a.t(c, "blank.addRepoCTA"), icons.plus) {
 					a.addLocalRepoDialog(c)

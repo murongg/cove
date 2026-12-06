@@ -15,6 +15,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -747,6 +748,56 @@ func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
 	// Sim Hook button must not be shown in live desktop runtime.
 	if err := tester.Click("模拟 Hook"); err == nil {
 		t.Fatalf("expected 模拟 Hook button to be hidden in live runtime")
+	}
+}
+
+func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locale string
+		dark   bool
+	}{
+		{name: "light-en", locale: "en"},
+		{name: "dark-en", locale: "en", dark: true},
+		{name: "light-zh", locale: "zh-Hans"},
+		{name: "dark-zh", locale: "zh-Hans", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.clearDemoData()
+			tester.Frame()
+			frame := tester.Image()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-empty-"+tc.name+".png"), frame)
+			}
+			bounds, ok := tester.Find(i18n.T(tc.locale, "blank.noRepoSubtitle"))
+			if !ok {
+				t.Fatal("empty workspace subtitle was not rendered")
+			}
+
+			// Scan up to the gap above the last line so descenders from the previous line stay out of the measurement.
+			left, right := int(bounds.X), int(bounds.X+bounds.W)
+			first, last := right, left
+			for y := int(bounds.Y+bounds.H) - 1; y >= int(bounds.Y+bounds.H/2); y-- {
+				background := frame.RGBAAt(left-1, y)
+				rowHasInk := false
+				for x := left; x < right; x++ {
+					if frame.RGBAAt(x, y) != background {
+						first, last = min(first, x), max(last, x)
+						rowHasInk = true
+					}
+				}
+				if !rowHasInk && first <= last {
+					break
+				}
+			}
+			if bounds.H < 24 || first > last {
+				t.Fatal("expected subtitle to wrap onto a second line")
+			}
+			if offset := (first + last - left - right) / 2; offset < -6 || offset > 6 {
+				t.Errorf("second line is %d px from the center of the subtitle box", offset)
+			}
+		})
 	}
 }
 
