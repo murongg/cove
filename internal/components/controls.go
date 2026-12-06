@@ -265,10 +265,12 @@ func Switch(c *ui.Context, pal Palette, key string, value *bool, label string) b
 		Background(trackBg).
 		AlignItems(ui.Center).
 		Justify(ui.Start).
-		Cursor(ui.CursorPointer).
 		Shrink(0).
 		Label(label).
 		Transition(HoverTransition)
+	if !btn.IsDisabled() {
+		btn.Cursor(ui.CursorPointer)
+	}
 	ApplyPressScale(btn, 0.95)
 	btn.Children(func() {
 		thumb := ui.Box(c).

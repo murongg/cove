@@ -526,6 +526,59 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	}
 }
 
+func TestSettingsAgentAvailability(t *testing.T) {
+	mockCLIPath(t, ProviderCodex)
+	app, tester := newHeadlessApp(false, "en")
+	app.EnabledAgents[ProviderClaude] = false
+	app.RefreshCLIStatus()
+	app.OpenSettings()
+	app.SettingsSection = settingsSecAgents
+	tester.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-settings-agent-availability-light.png"), tester.Image())
+		app.ThemeMode = 2
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-settings-agent-availability-dark.png"), tester.Image())
+	}
+
+	for _, tc := range []struct {
+		label    string
+		provider Provider
+		enabled  bool
+	}{
+		{"Toggle Claude", ProviderClaude, false},
+		{"Toggle Antigravity", ProviderAntigravity, true},
+	} {
+		toggle, ok := tester.Find(tc.label)
+		if !ok {
+			t.Fatalf("expected switch %q to be shown", tc.label)
+		}
+		tester.ClickAt(toggle.X+toggle.W/2, toggle.Y+toggle.H/2)
+		if app.EnabledAgents[tc.provider] != tc.enabled {
+			t.Fatalf("clicking a missing Agent changed the %s preference", tc.provider)
+		}
+	}
+	if err := tester.Click("Toggle Codex"); err != nil {
+		t.Fatalf("click the last available Agent switch: %v", err)
+	}
+	if !app.EnabledAgents[ProviderCodex] {
+		t.Fatal("expected the last available Agent to remain enabled")
+	}
+
+	mockCLIPath(t, ProviderCodex, ProviderClaude)
+	if err := tester.Click("Re-detect"); err != nil {
+		t.Fatalf("re-detect Agent CLIs: %v", err)
+	}
+	if err := tester.Click("Toggle Claude"); err != nil {
+		t.Fatalf("toggle Claude after detection: %v", err)
+	}
+	if !app.EnabledAgents[ProviderClaude] {
+		t.Fatal("expected to enable Claude after detection")
+	}
+}
+
 type mockAgentRunner struct {
 	mu       sync.Mutex
 	requests []agent.RunRequest

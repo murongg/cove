@@ -60,8 +60,20 @@ func TestOnboardingSelectsDetectedCLIs(t *testing.T) {
 		savePNG(t, filepath.Join(dir, "cove-onboarding-detected-dark-zh.png"), tester.Image())
 	}
 
+	missing, ok := tester.Find("Claude")
+	if !ok {
+		t.Fatal("expected missing Claude CLI to be shown")
+	}
+	tester.ClickAt(missing.X+missing.W/2, missing.Y+missing.H/2)
+	if app.EnabledAgents[ProviderClaude] {
+		t.Fatal("clicking a missing Agent must not select it")
+	}
+
+	mockCLIPath(t, ProviderCodex, ProviderClaude)
+	app.RefreshCLIStatus()
+	tester.Frame()
 	if err := tester.Click("Claude"); err != nil {
-		t.Fatalf("manually select Claude: %v", err)
+		t.Fatalf("select Claude after detection: %v", err)
 	}
 	app.RefreshCLIStatus()
 	if !app.EnabledAgents[ProviderClaude] {
@@ -77,6 +89,18 @@ func TestOnboardingWithoutDetectedCLIs(t *testing.T) {
 	app.RefreshCLIStatus()
 	if count := app.enabledAgentCount(); count != 0 {
 		t.Fatalf("expected zero default selections, got %d", count)
+	}
+
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("en")
+	if err := tester.Click("Continue"); err != nil {
+		t.Fatalf("open Agent selection: %v", err)
+	}
+	if err := tester.Click("Get started (0)"); err != nil {
+		t.Fatalf("finish onboarding without installed Agents: %v", err)
+	}
+	if app.ShowOnboarding {
+		t.Fatal("expected onboarding to finish when no CLI can be selected")
 	}
 }
 

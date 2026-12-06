@@ -444,7 +444,9 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 				continue
 			}
 			prov := m.Provider
-			enabled := a.EnabledAgents[prov]
+			known, installed := a.isCLIInstalled(prov)
+			// A missing CLI appears off while its saved preference survives re-detection.
+			enabled := installed && a.EnabledAgents[prov]
 			ui.Row(c.Key("agent-row-"+string(prov))).
 				FillWidth().
 				Padding(15, 0).
@@ -476,21 +478,24 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 						})
 					})
 					ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-						if known, installed := a.isCLIInstalled(prov); known {
+						if known {
 							if installed {
 								components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
 							} else {
 								components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "cli.missing"))
 							}
 						}
-						if components.Switch(c, pal, "sw-agent-"+string(prov), &enabled, "Toggle "+m.Name) {
+						ui.Box(c.Key("agent-toggle")).Shrink(0).Disabled(!installed).Children(func() {
+							if !components.Switch(c, pal, "sw-agent-"+string(prov), &enabled, "Toggle "+m.Name) {
+								return
+							}
 							if !enabled && a.enabledAgentCount() <= 1 {
 								c.Toast(a.t(c, "settings.agents.keepOne"))
 								return
 							}
 							a.EnabledAgents[prov] = enabled
 							a.savePreferences()
-						}
+						})
 					})
 				})
 		}

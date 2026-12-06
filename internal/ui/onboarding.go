@@ -23,7 +23,7 @@ func (a *App) enabledModels() []modelOption {
 func (a *App) enabledAgentCount() int {
 	n := 0
 	for _, m := range availableModels {
-		if a.EnabledAgents[m.Provider] {
+		if a.canSelectAgent(m.Provider) {
 			n++
 		}
 	}
@@ -32,8 +32,13 @@ func (a *App) enabledAgentCount() int {
 
 func (a *App) completeOnboarding(c *ui.Context) {
 	if a.enabledAgentCount() == 0 {
-		c.Toast(a.t(c, "onboarding.selectAtLeastOne"))
-		return
+		// Finishing setup must still be possible when every Agent card is disabled.
+		for _, m := range availableModels {
+			if _, installed := a.isCLIInstalled(m.Provider); installed {
+				c.Toast(a.t(c, "onboarding.selectAtLeastOne"))
+				return
+			}
+		}
 	}
 	a.ShowOnboarding = false
 	a.OnboardingStep = 0
@@ -231,7 +236,8 @@ func (a *App) renderOnboardingAgentsStep(c *ui.Context, pal components.Palette) 
 
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		for _, m := range availableModels {
-			checked := a.EnabledAgents[m.Provider]
+			known, installed := a.isCLIInstalled(m.Provider)
+			checked := installed && a.EnabledAgents[m.Provider]
 			card := ui.ButtonBase(c.Key("ob-agent-"+string(m.Provider))).
 				FillWidth().
 				Padding(13, 15).
@@ -239,8 +245,12 @@ func (a *App) renderOnboardingAgentsStep(c *ui.Context, pal components.Palette) 
 				Justify(ui.SpaceBetween).
 				AlignItems(ui.Center).
 				Gap(12).
-				Cursor(ui.CursorPointer).
+				Disabled(!installed).
+				DimDisabled(false).
 				Label(m.Name)
+			if installed {
+				card.Cursor(ui.CursorPointer)
+			}
 			if checked {
 				card.Background(pal.SurfaceMuted).Border(1.5, pal.Text)
 			} else {
@@ -270,7 +280,7 @@ func (a *App) renderOnboardingAgentsStep(c *ui.Context, pal components.Palette) 
 							ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.Background).Border(1, pal.BorderSubtle).Children(func() {
 								ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 							})
-							if known, installed := a.isCLIInstalled(m.Provider); known {
+							if known {
 								if installed {
 									components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
 								} else {
@@ -284,6 +294,9 @@ func (a *App) renderOnboardingAgentsStep(c *ui.Context, pal components.Palette) 
 
 				// Multi-select monochrome checkbox.
 				chk := ui.Box(c).Size(20, 20).Radius(6).Center().Shrink(0)
+				if !installed {
+					chk.Opacity(0.5)
+				}
 				if checked {
 					chk.Background(pal.PrimaryBg).Children(func() {
 						ui.Icon(c, icons.check).FontSize(12).TextColor(pal.PrimaryText)
