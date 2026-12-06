@@ -109,7 +109,7 @@ func (a *App) composerModelLabel(c *ui.Context, p Provider, modelID, effort stri
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(c, p, modelID, effort)
 	name := baseLbl
-	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity {
+	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode {
 		name = provName + " · " + name
 	}
 	if effLbl != "" {
@@ -524,14 +524,17 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 		activeEffort = boundThread.Effort
 	}
 
-	const cardW float32 = 318
+	enabled := a.enabledModels()
+	cardW := float32(318)
+	if isBlank && len(enabled) > 3 {
+		cardW = 384
+	}
 
 	if components.MenuBackdrop(c, "model-picker-backdrop", 80) {
 		a.closeModelPicker()
 		return
 	}
 
-	enabled := a.enabledModels()
 	viewingProv := activeProv
 	if isBlank {
 		provIdx := 0

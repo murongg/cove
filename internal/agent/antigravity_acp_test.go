@@ -31,6 +31,7 @@ func TestHelperACPServer(t *testing.T) {
 
 	var sid string
 	var sawMode, sawModel, sawImage bool
+	var lastModeID, lastModelID string
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -83,10 +84,20 @@ func TestHelperACPServer(t *testing.T) {
 			})
 
 		case "session/set_mode":
+			var p struct {
+				ModeID string `json:"modeId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			lastModeID = p.ModeID
 			sawMode = true
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/set_model":
+			var p struct {
+				ModelID string `json:"modelId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			lastModelID = p.ModelID
 			sawModel = true
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
@@ -211,6 +222,9 @@ func TestHelperACPServer(t *testing.T) {
 					},
 				})
 				reply := fmt.Sprintf("PR created (mode=%v model=%v img=%v opt=%s)", sawMode, sawModel, sawImage, chosenOption)
+				if scenario == "opencode_env" {
+					reply = fmt.Sprintf("OpenCode ok (mode=%s model=%s perm=%s opt=%s)", lastModeID, lastModelID, os.Getenv("OPENCODE_PERMISSION"), chosenOption)
+				}
 				write(map[string]any{
 					"jsonrpc": "2.0",
 					"method":  "session/update",

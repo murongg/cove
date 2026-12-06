@@ -604,6 +604,9 @@ func (a *App) renderAggregateStatusIcon(c *ui.Context, pal components.Palette, t
 
 func shortModelTag(th *Thread) string {
 	id := strings.ToLower(strings.TrimSpace(th.ModelID))
+	if idx := strings.LastIndex(id, "/"); idx >= 0 && idx+1 < len(id) {
+		id = id[idx+1:]
+	}
 	switch {
 	case id == "":
 		if th.Provider == ProviderAntigravity {
@@ -659,6 +662,8 @@ func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag str
 			title = "Antigravity"
 		case ProviderCodex:
 			title = "Codex"
+		case ProviderOpenCode:
+			title = "OpenCode"
 		default:
 			title = "Claude"
 		}

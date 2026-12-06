@@ -128,7 +128,7 @@ func TestWindowsBackgroundCommandsAreWindowless(t *testing.T) {
 		}
 	}
 
-	for _, provider := range []agent.Provider{agent.ProviderCodex, agent.ProviderClaude, agent.ProviderAntigravity} {
+	for _, provider := range []agent.Provider{agent.ProviderCodex, agent.ProviderClaude, agent.ProviderAntigravity, agent.ProviderOpenCode} {
 		t.Run(string(provider), func(t *testing.T) {
 			req := agent.RunRequest{Provider: provider, WorktreePath: dir, Prompt: "sample prompt"}
 			handle, err := agent.NewExecRunner().Start(t.Context(), req, nil)

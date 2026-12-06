@@ -419,27 +419,27 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 		}
 	}
 
-	// Now Claude + Antigravity should be enabled (2 selected), Codex disabled.
-	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] {
+	// Now Claude + Antigravity + OpenCode should be enabled (3 selected), Codex disabled.
+	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] {
 		t.Fatalf("unexpected enabled agents map: %+v", app.EnabledAgents)
 	}
 
 	// Finish onboarding and verify workspace opens + preferences persisted.
-	if err := tester.Click("进入 Cove (2)"); err != nil {
-		t.Fatalf("click 进入 Cove (2): %v", err)
+	if err := tester.Click("进入 Cove (3)"); err != nil {
+		t.Fatalf("click 进入 Cove (3): %v", err)
 	}
 	if app.ShowOnboarding {
 		t.Fatalf("expected ShowOnboarding false after completion")
 	}
-	if got := len(app.enabledModels()); got != 2 {
-		t.Fatalf("expected 2 enabled models, got %d", got)
+	if got := len(app.enabledModels()); got != 3 {
+		t.Fatalf("expected 3 enabled models, got %d", got)
 	}
 
 	saved, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("reload saved prefs: %v", err)
 	}
-	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 2 {
+	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 3 {
 		t.Fatalf("unexpected persisted prefs: %+v", saved)
 	}
 }
@@ -490,7 +490,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load persisted settings: %v", err)
 	}
-	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 2 {
+	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 3 {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 
@@ -3158,6 +3158,77 @@ func TestSplitStorageMigratesLegacyPrefsAndCleansDeletedThreads(t *testing.T) {
 	}
 	if !config.HasThreadMessagesFile(prefsPath, "th-10") {
 		t.Fatalf("expected remaining session file threads/th-10.json preserved")
+	}
+}
+
+func TestOpenCodeModelPickerModeAndHandoff(t *testing.T) {
+	// 1. Blank tab: select OpenCode provider + model + permission mode in Light and Dark themes.
+	app, tester := newHeadlessApp(false, "en")
+	if err := tester.Click("New"); err != nil {
+		t.Fatalf("click New: %v", err)
+	}
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatalf("open blank model picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("OpenCode"); err != nil {
+		t.Fatalf("select OpenCode tab: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-opencode-picker-light.png"), tester.Image())
+	}
+	if err := tester.Click("DeepSeek Reasoner"); err != nil {
+		t.Fatalf("pick DeepSeek Reasoner: %v", err)
+	}
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	models := app.enabledModels()
+	if models[tab.NewModelIdx%len(models)].Provider != ProviderOpenCode {
+		t.Fatalf("expected blank tab provider OpenCode, got %s", models[tab.NewModelIdx%len(models)].Provider)
+	}
+	if tab.NewModelID != "deepseek/deepseek-reasoner" {
+		t.Fatalf("expected blank tab model deepseek/deepseek-reasoner, got %q", tab.NewModelID)
+	}
+	if tab.NewMode != agent.ModeOpenCodeBuild {
+		t.Fatalf("expected normalized default OpenCode mode build, got %q", tab.NewMode)
+	}
+
+	// Open OpenCode permission mode picker in Dark mode and choose Plan.
+	app.ThemeMode = 2
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("Build ▾"); err != nil {
+		t.Fatalf("open OpenCode mode picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-opencode-mode-dark.png"), tester.Image())
+	}
+	if err := tester.Click("Plan"); err != nil {
+		t.Fatalf("select OpenCode Plan mode: %v", err)
+	}
+	if tab.NewMode != agent.ModeOpenCodePlan {
+		t.Fatalf("expected OpenCode mode plan, got %q", tab.NewMode)
+	}
+
+	// 2. Handoff an active Claude thread to OpenCode in the same worktree.
+	app2, tester2 := newHeadlessApp(false, "en")
+	orig := app2.activeThread()
+	if err := tester2.Click("Claude ▾"); err != nil {
+		t.Fatalf("open bound model picker: %v", err)
+	}
+	if err := tester2.Click("OpenCode"); err != nil {
+		t.Fatalf("click OpenCode handoff button: %v", err)
+	}
+	handoff := app2.activeThread()
+	if handoff.ID == orig.ID || handoff.Provider != ProviderOpenCode {
+		t.Fatalf("expected OpenCode handoff thread, got id=%s provider=%s", handoff.ID, handoff.Provider)
+	}
+	if handoff.WorktreePath != orig.WorktreePath || handoff.Branch != orig.Branch {
+		t.Fatalf("expected handoff to preserve worktree/branch, got %s / %s", handoff.WorktreePath, handoff.Branch)
+	}
+	if tag := shortModelTag(&Thread{Provider: ProviderOpenCode, ModelID: "deepseek/deepseek-reasoner"}); tag != "deepseek…" {
+		t.Fatalf("expected shortModelTag to strip provider prefix, got %q", tag)
 	}
 }
 

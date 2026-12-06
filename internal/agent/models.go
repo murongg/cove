@@ -122,6 +122,14 @@ func DefaultModels(p Provider) []ModelChoice {
 				},
 			},
 		}
+	case ProviderOpenCode:
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "opencode"},
+			{ID: "anthropic/claude-sonnet-4-5", Label: "Claude Sonnet 4.5", IconKind: "claude"},
+			{ID: "openai/gpt-5", Label: "GPT-5", IconKind: "codex"},
+			{ID: "google/gemini-2.5-pro", Label: "Gemini 2.5 Pro", IconKind: "gemini"},
+			{ID: "deepseek/deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "opencode"},
+		}
 	default: // ProviderClaude
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "claude"},
@@ -222,6 +230,52 @@ func ParseCodexModelsCache(raw []byte) ([]ModelChoice, error) {
 		})
 	}
 	return out, nil
+}
+
+// FetchOpenCodeModels queries `opencode models` to discover live provider/model
+// identifiers configured in the user's OpenCode installation.
+func FetchOpenCodeModels(ctx context.Context) ([]ModelChoice, error) {
+	bin, err := ResolveCLI("opencode")
+	if err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, "models")
+	process.HideConsoleWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	parsed := ParseOpenCodeModels(string(out))
+	if len(parsed) == 0 {
+		return nil, nil
+	}
+	return append([]ModelChoice{{ID: "", Label: "Default (CLI)", IconKind: "opencode"}}, parsed...), nil
+}
+
+// ParseOpenCodeModels parses `provider/model` lines emitted by `opencode models`
+// into deduplicated ModelChoices while ignoring blank lines or non-model chatter.
+func ParseOpenCodeModels(raw string) []ModelChoice {
+	seen := map[string]bool{}
+	var out []ModelChoice
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+		id := fields[0]
+		if !strings.Contains(id, "/") || strings.HasPrefix(id, "-") || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, ModelChoice{
+			ID:       id,
+			Label:    id,
+			IconKind: inferIconKindWithFallback(id, id, "opencode"),
+		})
+	}
+	return out
 }
 
 // FetchAntigravityModels queries `agy models` to discover live models and
@@ -389,16 +443,20 @@ func variantLabelFromParen(label string) string {
 }
 
 func inferIconKind(id, label string) string {
+	return inferIconKindWithFallback(id, label, "antigravity")
+}
+
+func inferIconKindWithFallback(id, label, fallback string) string {
 	low := strings.ToLower(id + " " + label)
 	switch {
 	case strings.Contains(low, "claude"):
 		return "claude"
 	case strings.Contains(low, "gemini"):
 		return "gemini"
-	case strings.Contains(low, "gpt") || strings.Contains(low, "codex") || strings.HasPrefix(low, "o3"):
+	case strings.Contains(low, "gpt") || strings.Contains(low, "codex") || strings.HasPrefix(low, "o3") || strings.Contains(low, "/o3") || strings.Contains(low, "/o4"):
 		return "codex"
 	default:
-		return "antigravity"
+		return fallback
 	}
 }
 

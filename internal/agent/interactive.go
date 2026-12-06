@@ -10,6 +10,7 @@ import (
 type InteractiveSpec struct {
 	Command []string // Full argv starting with executable path or binary name
 	Display string   // Human-readable shell command preview (uses short binary name)
+	Env     []string // Optional provider-specific environment overrides
 }
 
 // BuildInteractiveCommand constructs the interactive TUI argv for a provider,
@@ -28,6 +29,7 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	}
 
 	var args []string
+	var env []string
 	model := strings.TrimSpace(req.Model)
 	effort := strings.TrimSpace(req.Effort)
 	switch req.Provider {
@@ -80,6 +82,23 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 			args = append(args, "--mode", "auto")
 		}
 
+	case ProviderOpenCode:
+		if req.SessionID != "" {
+			args = append(args, "--session", req.SessionID)
+		}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		switch NormalizePermissionMode(ProviderOpenCode, req.Mode) {
+		case ModeOpenCodePlan:
+			args = append(args, "--agent", "plan")
+		case ModeOpenCodeAllowAll:
+			args = append(args, "--agent", "build")
+			env = append(env, "OPENCODE_PERMISSION="+openCodeAllowAllPermission)
+		default: // ModeOpenCodeBuild
+			args = append(args, "--agent", "build")
+		}
+
 	default: // ProviderClaude
 		if req.SessionID != "" {
 			args = append(args, "--resume", req.SessionID)
@@ -102,5 +121,6 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	return InteractiveSpec{
 		Command: cmd,
 		Display: display,
+		Env:     env,
 	}, nil
 }

@@ -17,7 +17,7 @@ func TestPreferencesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load missing file: %v", err)
 	}
-	if got.Onboarded || got.Locale != "" || len(got.EnabledAgents) != 3 {
+	if got.Onboarded || got.Locale != "" || len(got.EnabledAgents) != 4 {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
 

@@ -185,11 +185,13 @@ func NewApp() *App {
 			ProviderClaude:      true,
 			ProviderCodex:       true,
 			ProviderAntigravity: true,
+			ProviderOpenCode:    true,
 		},
 		ProviderModels: map[Provider][]agent.ModelChoice{
 			ProviderClaude:      agent.DefaultModels(agent.ProviderClaude),
 			ProviderCodex:       agent.DefaultModels(agent.ProviderCodex),
 			ProviderAntigravity: agent.DefaultModels(agent.ProviderAntigravity),
+			ProviderOpenCode:    agent.DefaultModels(agent.ProviderOpenCode),
 		},
 		DefaultModels:         map[Provider]string{},
 		DefaultEfforts:        map[Provider]string{},

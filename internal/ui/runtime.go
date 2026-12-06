@@ -59,6 +59,16 @@ func (a *App) EnableLiveRuntime() {
 			})
 		}
 	}()
+	go func() {
+		if models, err := agent.FetchOpenCodeModels(context.Background()); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderOpenCode] = models
+			})
+		}
+	}()
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
@@ -220,6 +230,17 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 						a.ProviderModels = map[Provider][]agent.ModelChoice{}
 					}
 					a.ProviderModels[ProviderCodex] = models
+				})
+			}
+		}()
+	case ProviderOpenCode:
+		go func() {
+			if models, err := agent.FetchOpenCodeModels(context.Background()); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderOpenCode] = models
 				})
 			}
 		}()
@@ -1419,6 +1440,9 @@ func (a *App) ensureAgentTUI(c *ui.Context, th *Thread, restart bool) {
 			"COVE_HOOK_URL="+a.HookServer.ThreadURL(th.ID),
 			"COVE_THREAD_ID="+th.ID,
 		)
+	}
+	if len(resolvedSpec.Env) > 0 {
+		env = append(env, resolvedSpec.Env...)
 	}
 
 	term, err := a.openAgentTerminal(th.WorktreePath, resolvedSpec.Command, env)

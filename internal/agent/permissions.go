@@ -39,6 +39,13 @@ const (
 	ModeAgyBypass      PermissionMode = "bypass"
 )
 
+// Native OpenCode CLI (`opencode acp` / `--agent <mode>` / `OPENCODE_PERMISSION`) modes.
+const (
+	ModeOpenCodeBuild    PermissionMode = "build"
+	ModeOpenCodePlan     PermissionMode = "plan"
+	ModeOpenCodeAllowAll PermissionMode = "allow-all"
+)
+
 // PermissionOption describes one selectable native permission mode for a CLI provider.
 type PermissionOption struct {
 	ID       PermissionMode
@@ -104,6 +111,28 @@ func PermissionChoices(p Provider) []PermissionOption {
 				FlagHint: "--dangerously-skip-permissions",
 				LabelKey: "perm.agy.bypass",
 				DescKey:  "perm.agy.bypassDesc",
+				Danger:   true,
+			},
+		}
+	case ProviderOpenCode:
+		return []PermissionOption{
+			{
+				ID:       ModeOpenCodeBuild,
+				FlagHint: "--agent build",
+				LabelKey: "perm.opencode.build",
+				DescKey:  "perm.opencode.buildDesc",
+			},
+			{
+				ID:       ModeOpenCodePlan,
+				FlagHint: "--agent plan",
+				LabelKey: "perm.opencode.plan",
+				DescKey:  "perm.opencode.planDesc",
+			},
+			{
+				ID:       ModeOpenCodeAllowAll,
+				FlagHint: `OPENCODE_PERMISSION`,
+				LabelKey: "perm.opencode.allowAll",
+				DescKey:  "perm.opencode.allowAllDesc",
 				Danger:   true,
 			},
 		}
@@ -177,7 +206,7 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeCodexReadOnly
 		case "ask", "manual", "accept-edits", "acceptedits", "workspace-write":
 			return ModeCodexWorkspaceWrite
-		case "bypass", "bypasspermissions", "yolo":
+		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
 			return ModeCodexBypass
 		default:
 			return ModeCodexApproveForMe
@@ -188,10 +217,19 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeAgyPlan
 		case "ask", "manual", "acceptedits", "accept-edits", "workspace-write":
 			return ModeAgyAcceptEdits
-		case "bypass", "bypasspermissions", "yolo":
+		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
 			return ModeAgyBypass
 		default:
 			return ModeAgyAuto
+		}
+	case ProviderOpenCode:
+		switch low {
+		case "plan", "read-only", "readonly":
+			return ModeOpenCodePlan
+		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
+			return ModeOpenCodeAllowAll
+		default:
+			return ModeOpenCodeBuild
 		}
 	default: // ProviderClaude
 		switch low {
@@ -203,7 +241,7 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeClaudeAcceptEdits
 		case "dontask":
 			return ModeClaudeDontAsk
-		case "bypass", "bypasspermissions", "yolo":
+		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
 			return ModeClaudeBypass
 		default:
 			return ModeClaudeAuto

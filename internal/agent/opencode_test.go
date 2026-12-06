@@ -1,0 +1,217 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestOpenCodeACPTurnPermissionsAndEnv(t *testing.T) {
+	workDir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_env")
+
+	var (
+		mu       sync.Mutex
+		events   []Event
+		approved bool
+		handle   *RunHandle
+	)
+	var handleReady = make(chan struct{})
+
+	h, err := startOpenCodeACPWithArgs(
+		context.Background(),
+		exe,
+		[]string{"-test.run=^TestHelperACPServer$"},
+		RunRequest{
+			Provider:     ProviderOpenCode,
+			WorktreePath: workDir,
+			Prompt:       "Run tests and inspect the repo",
+			Model:        "anthropic/claude-sonnet-4-5",
+			Mode:         ModeOpenCodeAllowAll,
+		},
+		func(ev Event) {
+			mu.Lock()
+			events = append(events, ev)
+			needApprove := ev.Kind == EventApproval && !approved
+			if needApprove {
+				approved = true
+			}
+			mu.Unlock()
+			if needApprove {
+				go func(apID string) {
+					<-handleReady
+					if !handle.ResolveApproval(apID, ApprovalAllowOnce) {
+						t.Errorf("ResolveApproval(%q) returned false", apID)
+					}
+				}(ev.ApprovalID)
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("startOpenCodeACPWithArgs: %v", err)
+	}
+	handle = h
+	close(handleReady)
+
+	select {
+	case <-h.Done():
+	case <-time.After(10 * time.Second):
+		h.Cancel()
+		t.Fatal("timed out waiting for OpenCode ACP turn to complete")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	var (
+		gotSession  string
+		gotApproval *Event
+		gotText     strings.Builder
+		gotDone     bool
+	)
+	for i := range events {
+		ev := events[i]
+		switch ev.Kind {
+		case EventSession:
+			gotSession = ev.SessionID
+		case EventApproval:
+			cp := ev
+			gotApproval = &cp
+		case EventText:
+			gotText.WriteString(ev.Text)
+		case EventDone:
+			gotDone = true
+		case EventError:
+			t.Fatalf("unexpected EventError: %s", ev.Err)
+		}
+	}
+
+	if gotSession != "acp-sess-101" {
+		t.Fatalf("expected session acp-sess-101, got %q", gotSession)
+	}
+	if gotApproval == nil {
+		t.Fatal("expected EventApproval from OpenCode ACP server")
+	}
+	if !strings.Contains(gotApproval.ApprovalNote, "OpenCode") && !strings.Contains(gotApproval.ApprovalNote, "Create pull request") {
+		t.Fatalf("expected OpenCode approval note, got %q", gotApproval.ApprovalNote)
+	}
+	if !strings.Contains(gotText.String(), `perm={"*":"allow"}`) {
+		t.Fatalf("expected OPENCODE_PERMISSION env echoed by helper, got %q", gotText.String())
+	}
+	if !strings.Contains(gotText.String(), "mode=build") {
+		t.Fatalf("expected session/set_mode build, got %q", gotText.String())
+	}
+	if !strings.Contains(gotText.String(), "model=anthropic/claude-sonnet-4-5") {
+		t.Fatalf("expected session/set_model anthropic/claude-sonnet-4-5, got %q", gotText.String())
+	}
+	if !gotDone {
+		t.Fatal("expected EventDone at end of OpenCode ACP turn")
+	}
+}
+
+func TestOpenCodePlanModeAndEnv(t *testing.T) {
+	if got := openCodeACPModeID(RunRequest{Provider: ProviderOpenCode, Mode: ModeOpenCodePlan}); got != "plan" {
+		t.Fatalf("expected plan modeId, got %q", got)
+	}
+	if got := openCodeACPModeID(RunRequest{Provider: ProviderOpenCode, Mode: ModeOpenCodeBuild}); got != "build" {
+		t.Fatalf("expected build modeId, got %q", got)
+	}
+	if env := buildOpenCodeACPEnv(RunRequest{Provider: ProviderOpenCode, Mode: ModeOpenCodeBuild}); len(env) != 0 {
+		t.Fatalf("expected no extra env for build mode, got %v", env)
+	}
+	if env := buildOpenCodeACPEnv(RunRequest{Provider: ProviderOpenCode, Mode: ModeOpenCodePlan}); len(env) != 0 {
+		t.Fatalf("expected no extra env for plan mode, got %v", env)
+	}
+	env := buildOpenCodeACPEnv(RunRequest{Provider: ProviderOpenCode, Mode: ModeOpenCodeAllowAll})
+	if len(env) != 1 || env[0] != `OPENCODE_PERMISSION={"*":"allow"}` {
+		t.Fatalf("unexpected allow-all env: %v", env)
+	}
+}
+
+func TestParseOpenCodeModels(t *testing.T) {
+	raw := strings.Join([]string{
+		"",
+		"anthropic/claude-sonnet-4-5",
+		"openai/gpt-5",
+		"google/gemini-2.5-pro",
+		"deepseek/deepseek-reasoner",
+		"anthropic/claude-sonnet-4-5", // duplicate
+		"not-a-model-line",
+		"openrouter/qwen/qwen3-coder",
+	}, "\n")
+
+	models := ParseOpenCodeModels(raw)
+	if len(models) != 5 {
+		t.Fatalf("expected 5 parsed models, got %d: %+v", len(models), models)
+	}
+	if models[0].ID != "anthropic/claude-sonnet-4-5" || models[0].IconKind != "claude" {
+		t.Fatalf("unexpected model[0]: %+v", models[0])
+	}
+	if models[1].ID != "openai/gpt-5" || models[1].IconKind != "codex" {
+		t.Fatalf("unexpected model[1]: %+v", models[1])
+	}
+	if models[2].ID != "google/gemini-2.5-pro" || models[2].IconKind != "gemini" {
+		t.Fatalf("unexpected model[2]: %+v", models[2])
+	}
+	if models[3].ID != "deepseek/deepseek-reasoner" || models[3].IconKind != "opencode" {
+		t.Fatalf("unexpected model[3]: %+v", models[3])
+	}
+	if models[4].ID != "openrouter/qwen/qwen3-coder" || models[4].IconKind != "opencode" {
+		t.Fatalf("unexpected model[4]: %+v", models[4])
+	}
+}
+
+func TestOpenCodePermissionsAndInteractiveCommand(t *testing.T) {
+	choices := PermissionChoices(ProviderOpenCode)
+	if len(choices) != 3 {
+		t.Fatalf("expected 3 OpenCode permission choices, got %d", len(choices))
+	}
+	if DefaultPermissionMode(ProviderOpenCode) != ModeOpenCodeBuild {
+		t.Fatalf("expected default OpenCode mode build, got %q", DefaultPermissionMode(ProviderOpenCode))
+	}
+	if got := NormalizePermissionMode(ProviderOpenCode, ModePlan); got != ModeOpenCodePlan {
+		t.Fatalf("expected plan normalization -> %q, got %q", ModeOpenCodePlan, got)
+	}
+	if got := NormalizePermissionMode(ProviderOpenCode, ModeClaudeBypass); got != ModeOpenCodeAllowAll {
+		t.Fatalf("expected bypass normalization -> %q, got %q", ModeOpenCodeAllowAll, got)
+	}
+	if got := NormalizePermissionMode(ProviderClaude, ModeOpenCodeAllowAll); got != ModeClaudeBypass {
+		t.Fatalf("expected allow-all -> Claude bypass, got %q", got)
+	}
+
+	spec, err := BuildInteractiveCommand(RunRequest{
+		Provider:  ProviderOpenCode,
+		SessionID: "ses_abc",
+		Model:     "deepseek/deepseek-reasoner",
+		Mode:      ModeOpenCodePlan,
+	}, false)
+	if err != nil {
+		t.Fatalf("BuildInteractiveCommand(opencode plan): %v", err)
+	}
+	want := "opencode --session ses_abc --model deepseek/deepseek-reasoner --agent plan"
+	if spec.Display != want {
+		t.Fatalf("Display = %q, want %q", spec.Display, want)
+	}
+	if len(spec.Env) != 0 {
+		t.Fatalf("expected no env for plan mode, got %v", spec.Env)
+	}
+
+	specAllow, err := BuildInteractiveCommand(RunRequest{
+		Provider: ProviderOpenCode,
+		Mode:     ModeOpenCodeAllowAll,
+	}, false)
+	if err != nil {
+		t.Fatalf("BuildInteractiveCommand(opencode allow-all): %v", err)
+	}
+	if len(specAllow.Env) != 1 || specAllow.Env[0] != `OPENCODE_PERMISSION={"*":"allow"}` {
+		t.Fatalf("expected OPENCODE_PERMISSION env in interactive spec, got %v", specAllow.Env)
+	}
+}

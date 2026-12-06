@@ -1020,6 +1020,8 @@ func (a *App) renderEmptyThreadCanvas(c *ui.Context, pal components.Palette, pan
 			agentName = "Antigravity"
 		case ProviderCodex:
 			agentName = "Codex"
+		case ProviderOpenCode:
+			agentName = "OpenCode"
 		default:
 			agentName = "Claude"
 		}
