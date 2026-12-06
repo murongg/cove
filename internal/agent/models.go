@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -130,6 +131,15 @@ func DefaultModels(p Provider) []ModelChoice {
 			{ID: "google/gemini-2.5-pro", Label: "Gemini 2.5 Pro", IconKind: "gemini"},
 			{ID: "deepseek/deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "opencode"},
 		}
+	case ProviderHermes:
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "hermes"},
+			{ID: "anthropic/claude-sonnet-4-6", Label: "Claude Sonnet 4.6", IconKind: "claude"},
+			{ID: "openai/gpt-5", Label: "GPT-5", IconKind: "codex"},
+			{ID: "google/gemini-2.5-pro", Label: "Gemini 2.5 Pro", IconKind: "gemini"},
+			{ID: "deepseek/deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "hermes"},
+			{ID: "nousresearch/hermes-4-405b", Label: "Hermes 4 405B", IconKind: "hermes"},
+		}
 	default: // ProviderClaude
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "claude"},
@@ -230,6 +240,148 @@ func ParseCodexModelsCache(raw []byte) ([]ModelChoice, error) {
 		})
 	}
 	return out, nil
+}
+
+// FetchHermesModels reads Hermes Agent's local config.yaml (from $HERMES_HOME,
+// ~/.hermes, or %LOCALAPPDATA%\hermes on Windows) and prepends the user's
+// configured primary and fallback models ahead of the curated built-in defaults.
+func FetchHermesModels() ([]ModelChoice, error) {
+	var candidates []string
+	if hermesHome := strings.TrimSpace(os.Getenv("HERMES_HOME")); hermesHome != "" {
+		candidates = append(candidates, filepath.Join(hermesHome, "config.yaml"))
+	} else {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates, filepath.Join(home, ".hermes", "config.yaml"))
+		}
+		if runtime.GOOS == "windows" {
+			if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+				candidates = append(candidates, filepath.Join(localAppData, "hermes", "config.yaml"))
+			}
+		}
+	}
+
+	var raw []byte
+	var lastErr error
+	for _, path := range candidates {
+		b, err := os.ReadFile(path)
+		if err == nil {
+			raw = b
+			lastErr = nil
+			break
+		}
+		lastErr = err
+	}
+	if len(raw) == 0 {
+		return nil, lastErr
+	}
+	parsed := ParseHermesConfigModels(raw)
+	if len(parsed) == 0 {
+		return nil, nil
+	}
+
+	defaults := DefaultModels(ProviderHermes)
+	out := make([]ModelChoice, 0, len(parsed)+len(defaults))
+	out = append(out, ModelChoice{ID: "", Label: "Default (CLI)", IconKind: "hermes"})
+	seen := map[string]bool{"": true}
+	for _, m := range parsed {
+		if m.ID == "" || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	for _, m := range defaults {
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// ParseHermesConfigModels extracts configured model IDs from Hermes's
+// config.yaml (`model.default` / `model.model` / scalar `model:` and
+// `fallback_providers[].model`) without pulling in a full YAML dependency.
+func ParseHermesConfigModels(raw []byte) []ModelChoice {
+	var (
+		section string
+		seen    = map[string]bool{}
+		out     []ModelChoice
+	)
+	addModel := func(val string) {
+		id := cleanYAMLScalar(val)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, ModelChoice{
+			ID:       id,
+			Label:    id,
+			IconKind: inferIconKindWithFallback(id, id, "hermes"),
+		})
+	}
+
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if indent == 0 {
+			if rest, ok := strings.CutPrefix(trimmed, "model:"); ok {
+				if val := cleanYAMLScalar(rest); val != "" {
+					addModel(val)
+					section = ""
+				} else {
+					section = "model"
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "fallback_providers:") {
+				section = "fallback_providers"
+				continue
+			}
+			section = ""
+			continue
+		}
+
+		switch section {
+		case "model":
+			if rest, ok := strings.CutPrefix(trimmed, "default:"); ok {
+				addModel(rest)
+			} else if rest, ok := strings.CutPrefix(trimmed, "model:"); ok {
+				addModel(rest)
+			}
+		case "fallback_providers":
+			entry := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
+			if rest, ok := strings.CutPrefix(entry, "model:"); ok {
+				addModel(rest)
+			}
+		}
+	}
+	return out
+}
+
+func cleanYAMLScalar(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') {
+		q := s[0]
+		if end := strings.IndexByte(s[1:], q); end >= 0 {
+			return strings.TrimSpace(s[1 : 1+end])
+		}
+	}
+	if idx := strings.Index(s, " #"); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimSpace(s)
+	if s == "null" || s == "~" || s == `""` || s == "''" {
+		return ""
+	}
+	return s
 }
 
 // FetchOpenCodeModels queries `opencode models` to discover live provider/model

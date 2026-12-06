@@ -34,6 +34,7 @@ type iconSet struct {
 	gemini       *ui.SVG
 	antigravity  *ui.SVG
 	opencode     *ui.SVG
+	hermes       *ui.SVG
 	external     *ui.SVG
 	split        *ui.SVG
 	chatIcon     *ui.SVG
@@ -111,7 +112,9 @@ func loadIcons() iconSet {
 		antigravity: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="#3186FF"/><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-g0)"/><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-g1)"/><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-g2)"/><defs><radialGradient gradientUnits="userSpaceOnUse" id="agy-g0" cx="15.8" cy="4.2" r="9.5"><stop stop-color="#FC413D"/><stop offset="1" stop-color="#FC413D" stop-opacity="0"/></radialGradient><radialGradient gradientUnits="userSpaceOnUse" id="agy-g1" cx="9.2" cy="3.6" r="8.2"><stop stop-color="#FBBC04"/><stop offset="1" stop-color="#FBBC04" stop-opacity="0"/></radialGradient><radialGradient gradientUnits="userSpaceOnUse" id="agy-g2" cx="4.8" cy="11.4" r="9.2"><stop stop-color="#00B95C"/><stop offset="1" stop-color="#00B95C" stop-opacity="0"/></radialGradient></defs></svg>`),
 		// OpenCode's geometric square-cornered "O" mark with muted lower counter block.
 		// Uses currentColor so it stays crisp in both Light and Dark themes.
-		opencode:     mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4 2.5h16v19H4v-19zm3.5 3.5v12h9V6h-9z" fill="currentColor" fill-rule="evenodd"/><rect x="7.5" y="13" width="9" height="5" fill="currentColor" fill-opacity="0.35"/></svg>`),
+		opencode: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4 2.5h16v19H4v-19zm3.5 3.5v12h9V6h-9z" fill="currentColor" fill-rule="evenodd"/><rect x="7.5" y="13" width="9" height="5" fill="currentColor" fill-opacity="0.35"/></svg>`),
+		// Hermes winged caduceus emblem in monochrome currentColor for crisp Light/Dark rendering.
+		hermes:       mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="4.5" r="2" fill="currentColor"/><line x1="12" y1="6.5" x2="12" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 7.2C7.4 5 4.2 4.8 1.8 6.5c1.8.8 3.2 2 3.8 3.6 1.5-.7 3-.7 4.4-.2V7.2z" fill="currentColor"/><path d="M14 7.2c2.6-2.2 5.8-2.4 8.2-.7-1.8.8-3.2 2-3.8 3.6-1.5-.7-3-.7-4.4-.2V7.2z" fill="currentColor"/><path d="M8.2 12.2c0 2.2 7.6 2.2 7.6 4.6 0 1.4-1.7 2.2-3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15.8 12.2c0 2.2-7.6 2.2-7.6 4.6 0 1.4 1.7 2.2 3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`),
 		external:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`),
 		split:        mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="12" y1="4" x2="12" y2="20"/></svg>`),
 		chatIcon:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`),
@@ -152,6 +155,8 @@ func providerIcon(p Provider) *ui.SVG {
 		return icons.antigravity
 	case ProviderOpenCode:
 		return icons.opencode
+	case ProviderHermes:
+		return icons.hermes
 	default:
 		return icons.claude
 	}
@@ -159,7 +164,7 @@ func providerIcon(p Provider) *ui.SVG {
 
 func providerColor(p Provider, pal components.Palette) ui.Color {
 	switch p {
-	case ProviderCodex, ProviderOpenCode:
+	case ProviderCodex, ProviderOpenCode, ProviderHermes:
 		return pal.Text
 	case ProviderAntigravity:
 		return pal.GeminiBrand
@@ -178,6 +183,8 @@ func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, ui.Col
 		return icons.codex, pal.Text
 	case "opencode":
 		return icons.opencode, pal.Text
+	case "hermes":
+		return icons.hermes, pal.Text
 	default:
 		return icons.antigravity, pal.GeminiBrand
 	}

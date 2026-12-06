@@ -35,7 +35,7 @@ func TestModelPickersShowDetectedAgents(t *testing.T) {
 			if !tester.HasText("Mock Model") {
 				t.Fatal("expected the detected Agent's model list")
 			}
-			for _, label := range []string{"Claude", "Antigravity", "OpenCode"} {
+			for _, label := range []string{"Claude", "Antigravity", "OpenCode", "Hermes"} {
 				if _, found := tester.Find(label); found {
 					t.Errorf("found a selector for undetected Agent %s", label)
 				}

@@ -665,6 +665,8 @@ func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag str
 			title = "Codex"
 		case ProviderOpenCode:
 			title = "OpenCode"
+		case ProviderHermes:
+			title = "Hermes"
 		default:
 			title = "Claude"
 		}

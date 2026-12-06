@@ -94,6 +94,7 @@ func TestClassifyInstallPath(t *testing.T) {
 		{[]string{"/Users/dev/.config/yarn/global/node_modules/.bin/claude"}, InstallMethodYarn},
 		{[]string{"/Users/dev/.local/bin/claude"}, InstallMethodNative},
 		{[]string{"/Users/dev/.opencode/bin/opencode"}, InstallMethodNative},
+		{[]string{"/Users/dev/.hermes/bin/hermes"}, InstallMethodNative},
 		{[]string{"/Applications/Antigravity.app/Contents/Resources/app/bin/agy"}, InstallMethodNative},
 		{[]string{"/usr/local/bin/custom-cli"}, InstallMethodUnknown},
 	}
@@ -172,6 +173,15 @@ func TestResolveUpdatePlan(t *testing.T) {
 	if plan.Command != "/Users/dev/.opencode/bin/opencode" || strings.Join(plan.Args, " ") != "upgrade" {
 		t.Fatalf("unexpected opencode plan: %+v", plan)
 	}
+
+	// Hermes uses built-in `hermes update`.
+	plan, err = ResolveUpdatePlan(ProviderHermes, "/Users/dev/.local/bin/hermes", InstallMethodNative, fakeLook(nil))
+	if err != nil {
+		t.Fatalf("hermes plan: %v", err)
+	}
+	if plan.Command != "/Users/dev/.local/bin/hermes" || strings.Join(plan.Args, " ") != "update" || plan.DisplayCommand != "hermes update" {
+		t.Fatalf("unexpected hermes plan: %+v", plan)
+	}
 }
 
 func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
@@ -191,6 +201,8 @@ func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
 					return jsonResponse(403, `{"message":"rate limit"}`), nil
 				case "https://registry.npmjs.org/opencode-ai/latest":
 					return jsonResponse(200, `{"version":"1.20.2"}`), nil
+				case "https://api.github.com/repos/NousResearch/hermes-agent/releases/latest":
+					return jsonResponse(200, `{"tag_name":"v0.24.1","html_url":"https://github.com/NousResearch/hermes-agent/releases/tag/v0.24.1"}`), nil
 				default:
 					return textResponse(404, "not found"), nil
 				}
@@ -220,6 +232,12 @@ func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
 	latest, url, err = u.CheckLatestVersion(context.Background(), ProviderOpenCode, "1.19.4")
 	if err != nil || latest != "1.20.2" || url == "" {
 		t.Fatalf("opencode fallback = (%q, %q, %v), want 1.20.2", latest, url, err)
+	}
+
+	// Hermes from GitHub Releases.
+	latest, url, err = u.CheckLatestVersion(context.Background(), ProviderHermes, "0.23.0")
+	if err != nil || latest != "0.24.1" || !strings.Contains(url, "NousResearch/hermes-agent") {
+		t.Fatalf("hermes latest = (%q, %q, %v), want 0.24.1", latest, url, err)
 	}
 }
 

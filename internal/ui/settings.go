@@ -488,6 +488,7 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 						a.refreshModelsForProviderAsync(ProviderAntigravity)
 						a.refreshModelsForProviderAsync(ProviderCodex)
 						a.refreshModelsForProviderAsync(ProviderOpenCode)
+						a.refreshModelsForProviderAsync(ProviderHermes)
 					}
 				}
 			})

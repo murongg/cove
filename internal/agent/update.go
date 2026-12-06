@@ -298,7 +298,7 @@ func classifyInstallPath(paths ...string) InstallMethod {
 		return InstallMethodYarn
 	case hasAny("/node_modules/", "/.nvm/", "/.npm-global/", "/.npm-packages/", "/.npm/", "/.volta/", "/.fnm/", "/appdata/roaming/npm/", "/appdata/local/npm/", "/program files/nodejs/"):
 		return InstallMethodNpm
-	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
+	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.hermes/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
 		return InstallMethodNative
 	default:
 		return InstallMethodUnknown
@@ -423,6 +423,18 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			DisplayCommand: "opencode upgrade",
 		}, nil
 
+	case ProviderHermes:
+		if strings.TrimSpace(binPath) == "" {
+			return UpdatePlan{}, errors.New("hermes binary not found")
+		}
+		return UpdatePlan{
+			Provider:       provider,
+			Method:         InstallMethodNative,
+			Command:        binPath,
+			Args:           []string{"update"},
+			DisplayCommand: "hermes update",
+		}, nil
+
 	default:
 		return UpdatePlan{}, fmt.Errorf("unsupported agent provider: %s", provider)
 	}
@@ -493,6 +505,9 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 			return "", "", err
 		}
 		return ver, "https://github.com/anomalyco/opencode/releases", nil
+
+	case ProviderHermes:
+		return u.fetchGitHubLatest(ctx, "NousResearch/hermes-agent")
 
 	default:
 		return "", "", fmt.Errorf("unsupported provider %s", provider)

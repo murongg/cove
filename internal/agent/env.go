@@ -64,6 +64,7 @@ func commonCLIDirs(home string) []string {
 	if home != "" {
 		dirs = append(dirs,
 			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".hermes", "bin"),
 			filepath.Join(home, ".opencode", "bin"),
 			filepath.Join(home, ".antigravity", "antigravity", "bin"),
 			filepath.Join(home, ".codex", "packages", "standalone", "current", "bin"),
@@ -140,6 +141,7 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 	}
 	if home != "" {
 		addJoin(home, ".local", "bin")
+		addJoin(home, ".hermes", "bin")
 		addJoin(home, ".opencode", "bin")
 		addJoin(home, ".antigravity", "antigravity", "bin")
 		addJoin(home, ".codex", "packages", "standalone", "current", "bin")
@@ -166,6 +168,7 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 			addJoin(localAppData, "Programs", "Antigravity", "resources", "app", "bin")
 			addJoin(localAppData, "Programs", "claude")
 			addJoin(localAppData, "AnthropicClaude")
+			addJoin(localAppData, "hermes", "bin")
 		}
 		if nvmSymlink := strings.TrimSpace(getenv("NVM_SYMLINK")); nvmSymlink != "" {
 			dirs = append(dirs, nvmSymlink)

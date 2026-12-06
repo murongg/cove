@@ -690,7 +690,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 									MinHeight(20).
 									Grow(1).
 									AutoFocus()
-								if prov != ProviderCodex && prov != ProviderAntigravity {
+								if prov != ProviderCodex && prov != ProviderAntigravity && prov != ProviderOpenCode && prov != ProviderHermes {
 									return
 								}
 								refBtn := ui.ButtonBase(c.Key("nw-refresh-models")).

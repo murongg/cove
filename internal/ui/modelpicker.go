@@ -177,7 +177,7 @@ func (a *App) composerModelLabel(c *ui.Context, p Provider, modelID, effort stri
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(c, p, modelID, effort)
 	name := baseLbl
-	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode {
+	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes {
 		name = provName + " · " + name
 	}
 	if effLbl != "" {
@@ -673,8 +673,13 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 
 	agents := a.selectableAgents()
 	cardW := float32(318)
-	if isBlank && len(agents) > 3 {
-		cardW = 384
+	if isBlank {
+		switch {
+		case len(agents) >= 5:
+			cardW = 472
+		case len(agents) > 3:
+			cardW = 384
+		}
 	}
 
 	if components.MenuBackdrop(c, "model-picker-backdrop", 80) {
@@ -834,7 +839,7 @@ func (a *App) renderSettingsModelPickerPopover(c *ui.Context, pal components.Pal
 						TextColor(pal.Text).
 						SingleLine()
 				})
-				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode {
+				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode || prov == ProviderHermes {
 					refBtn := ui.ButtonBase(c.Key("set-refresh-models-"+string(prov))).
 						Size(22, 22).
 						Radius(6).

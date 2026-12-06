@@ -419,27 +419,27 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 		}
 	}
 
-	// Now Claude + Antigravity + OpenCode should be enabled (3 selected), Codex disabled.
-	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] {
+	// Now Claude + Antigravity + OpenCode + Hermes should be enabled (4 selected), Codex disabled.
+	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] {
 		t.Fatalf("unexpected enabled agents map: %+v", app.EnabledAgents)
 	}
 
 	// Finish onboarding and verify workspace opens + preferences persisted.
-	if err := tester.Click("进入 Cove (3)"); err != nil {
-		t.Fatalf("click 进入 Cove (3): %v", err)
+	if err := tester.Click("进入 Cove (4)"); err != nil {
+		t.Fatalf("click 进入 Cove (4): %v", err)
 	}
 	if app.ShowOnboarding {
 		t.Fatalf("expected ShowOnboarding false after completion")
 	}
-	if got := len(app.enabledModels()); got != 3 {
-		t.Fatalf("expected 3 enabled models, got %d", got)
+	if got := len(app.enabledModels()); got != 4 {
+		t.Fatalf("expected 4 enabled models, got %d", got)
 	}
 
 	saved, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("reload saved prefs: %v", err)
 	}
-	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 3 {
+	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 4 {
 		t.Fatalf("unexpected persisted prefs: %+v", saved)
 	}
 }
@@ -490,7 +490,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load persisted settings: %v", err)
 	}
-	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 3 {
+	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 4 {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 
@@ -1241,6 +1241,7 @@ func TestBrandIconsUseSupportedSVG(t *testing.T) {
 		"gemini":      icons.gemini,
 		"antigravity": icons.antigravity,
 		"opencode":    icons.opencode,
+		"hermes":      icons.hermes,
 	}
 	for name, svg := range brands {
 		if svg == nil {
@@ -3396,6 +3397,76 @@ func TestOpenCodeModelPickerModeAndHandoff(t *testing.T) {
 	}
 }
 
+func TestHermesModelPickerModeAndHandoff(t *testing.T) {
+	// 1. Blank tab: select Hermes provider + model + permission mode in Light and Dark themes.
+	app, tester := newHeadlessApp(false, "en")
+	if err := tester.Click("New"); err != nil {
+		t.Fatalf("click New: %v", err)
+	}
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatalf("open blank model picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("Hermes"); err != nil {
+		t.Fatalf("select Hermes tab: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-hermes-picker-light.png"), tester.Image())
+	}
+	if err := tester.Click("Hermes 4 405B"); err != nil {
+		t.Fatalf("pick Hermes 4 405B: %v", err)
+	}
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	if tab.NewProvider != ProviderHermes {
+		t.Fatalf("expected blank tab provider Hermes, got %s", tab.NewProvider)
+	}
+	if tab.NewModelID != "nousresearch/hermes-4-405b" {
+		t.Fatalf("expected blank tab model nousresearch/hermes-4-405b, got %q", tab.NewModelID)
+	}
+	if tab.NewMode != agent.ModeHermesAcceptEdits {
+		t.Fatalf("expected normalized default Hermes mode accept_edits, got %q", tab.NewMode)
+	}
+
+	// Open Hermes permission mode picker in Dark mode and choose Don't Ask.
+	app.ThemeMode = 2
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("Accept Edits ▾"); err != nil {
+		t.Fatalf("open Hermes mode picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-hermes-mode-dark.png"), tester.Image())
+	}
+	if err := tester.Click("Don't Ask"); err != nil {
+		t.Fatalf("select Hermes Don't Ask mode: %v", err)
+	}
+	if tab.NewMode != agent.ModeHermesDontAsk {
+		t.Fatalf("expected Hermes mode dont_ask, got %q", tab.NewMode)
+	}
+
+	// 2. Handoff an active Claude thread to Hermes in the same worktree.
+	app2, tester2 := newHeadlessApp(false, "en")
+	orig := app2.activeThread()
+	if err := tester2.Click("Claude ▾"); err != nil {
+		t.Fatalf("open bound model picker: %v", err)
+	}
+	if err := tester2.Click("Hermes"); err != nil {
+		t.Fatalf("click Hermes handoff button: %v", err)
+	}
+	handoff := app2.activeThread()
+	if handoff.ID == orig.ID || handoff.Provider != ProviderHermes {
+		t.Fatalf("expected Hermes handoff thread, got id=%s provider=%s", handoff.ID, handoff.Provider)
+	}
+	if handoff.WorktreePath != orig.WorktreePath || handoff.Branch != orig.Branch {
+		t.Fatalf("expected handoff to preserve worktree/branch, got %s / %s", handoff.WorktreePath, handoff.Branch)
+	}
+	if tag := shortModelTag(&Thread{Provider: ProviderHermes, ModelID: "nousresearch/hermes-4-405b"}); tag != "hermes-4…" {
+		t.Fatalf("expected shortModelTag to strip provider prefix, got %q", tag)
+	}
+}
+
 func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	th := app.activeThread()
@@ -3603,6 +3674,22 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 			app.DefaultModels[ProviderOpenCode], app.DefaultEfforts[ProviderOpenCode])
 	}
 
+	// 4b. Configure Hermes default model -> Hermes 4 405B (nousresearch/hermes-4-405b).
+	if err := tester.Click("Hermes Default model"); err != nil {
+		t.Fatalf("open Hermes default model picker: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-hermes-picker-en.png"), tester.Image())
+	}
+	if err := tester.Click("Hermes 4 405B"); err != nil {
+		t.Fatalf("click Hermes model Hermes 4 405B: %v", err)
+	}
+	if app.DefaultModels[ProviderHermes] != "nousresearch/hermes-4-405b" || app.DefaultEfforts[ProviderHermes] != "" {
+		t.Fatalf("expected Hermes default nousresearch/hermes-4-405b, got %q/%q",
+			app.DefaultModels[ProviderHermes], app.DefaultEfforts[ProviderHermes])
+	}
+
 	// Configuring other agents in Settings must not overwrite LastProvider.
 	if app.LastProvider != ProviderClaude {
 		t.Fatalf("expected LastProvider preserved as Claude, got %q", app.LastProvider)
@@ -3630,7 +3717,8 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	if saved.DefaultModels["claude"] != "opus" || saved.DefaultEfforts["claude"] != "xhigh" ||
 		saved.DefaultModels["codex"] != "gpt-5.4" || saved.DefaultEfforts["codex"] != "low" ||
 		saved.DefaultModels["antigravity"] != "gemini-4-neon-xhigh" || saved.DefaultEfforts["antigravity"] != "xhigh" ||
-		saved.DefaultModels["opencode"] != "deepseek/deepseek-reasoner" {
+		saved.DefaultModels["opencode"] != "deepseek/deepseek-reasoner" ||
+		saved.DefaultModels["hermes"] != "nousresearch/hermes-4-405b" {
 		t.Fatalf("unexpected persisted defaults: models=%+v efforts=%+v", saved.DefaultModels, saved.DefaultEfforts)
 	}
 
@@ -3640,7 +3728,8 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	if reloaded.defaultModelIDFor(ProviderClaude) != "opus" || reloaded.defaultEffortFor(ProviderClaude) != "xhigh" ||
 		reloaded.defaultModelIDFor(ProviderCodex) != "gpt-5.4" || reloaded.defaultEffortFor(ProviderCodex) != "low" ||
 		reloaded.defaultModelIDFor(ProviderAntigravity) != "gemini-4-neon-xhigh" || reloaded.defaultEffortFor(ProviderAntigravity) != "xhigh" ||
-		reloaded.defaultModelIDFor(ProviderOpenCode) != "deepseek/deepseek-reasoner" {
+		reloaded.defaultModelIDFor(ProviderOpenCode) != "deepseek/deepseek-reasoner" ||
+		reloaded.defaultModelIDFor(ProviderHermes) != "nousresearch/hermes-4-405b" {
 		t.Fatalf("unexpected reloaded defaults: models=%+v efforts=%+v", reloaded.DefaultModels, reloaded.DefaultEfforts)
 	}
 
@@ -3673,7 +3762,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 
 	// 8. Missing CLI disables the Default model trigger so it cannot open the picker.
-	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode)
+	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode, ProviderHermes)
 	app.RefreshCLIStatus()
 	tester.Frame()
 	if rect, ok := tester.Find("Codex Default model"); ok {
@@ -3694,8 +3783,8 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 	app.SettingsSearch = "默认模型"
 	tester.Frame()
-	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") {
-		t.Fatalf("expected searching '默认模型' in Settings to match all 4 agents")
+	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") || !tester.HasText("Hermes") {
+		t.Fatalf("expected searching '默认模型' in Settings to match all 5 agents")
 	}
 }
 

@@ -99,6 +99,19 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 			args = append(args, "--agent", "build")
 		}
 
+	case ProviderHermes:
+		args = append(args, "chat")
+		if req.SessionID != "" {
+			args = append(args, "--resume", req.SessionID)
+		}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		if NormalizePermissionMode(ProviderHermes, req.Mode) == ModeHermesYolo {
+			args = append(args, "--yolo")
+			env = append(env, hermesYoloEnv)
+		}
+
 	default: // ProviderClaude
 		if req.SessionID != "" {
 			args = append(args, "--resume", req.SessionID)
