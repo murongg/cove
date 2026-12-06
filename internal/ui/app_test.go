@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/i18n"
 
@@ -770,32 +771,42 @@ func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "cove-empty-"+tc.name+".png"), frame)
 			}
-			bounds, ok := tester.Find(i18n.T(tc.locale, "blank.noRepoSubtitle"))
+			subtitle := i18n.T(tc.locale, "blank.noRepoSubtitle")
+			bounds, ok := tester.Find(subtitle)
 			if !ok {
 				t.Fatal("empty workspace subtitle was not rendered")
 			}
 
-			// Scan up to the gap above the last line so descenders from the previous line stay out of the measurement.
-			left, right := int(bounds.X), int(bounds.X+bounds.W)
-			first, last := right, left
-			for y := int(bounds.Y+bounds.H) - 1; y >= int(bounds.Y+bounds.H/2); y-- {
-				background := frame.RGBAAt(left-1, y)
-				rowHasInk := false
-				for x := left; x < right; x++ {
-					if frame.RGBAAt(x, y) != background {
-						first, last = min(first, x), max(last, x)
-						rowHasInk = true
+			// Use the same fonts and geometry so fallback glyphs cannot skew an estimated center.
+			pal := components.NewPalette(tc.dark)
+			reference := func(align ui.Align) *image.RGBA {
+				ref := ui.NewTester(func(c *ui.Context) {
+					c.SetTheme(components.UITheme(pal))
+					ui.Box(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300).Children(func() {
+						ui.Text(c, subtitle).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.W).
+							FontSize(12).TextColor(pal.TextMuted).TextAlign(align)
+					})
+				}, frame.Bounds().Dx(), frame.Bounds().Dy())
+				ref.SetLocale(tc.locale)
+				return ref.Image()
+			}
+			region := image.Rect(int(bounds.X), int(bounds.Y), int(bounds.X+bounds.W), int(bounds.Y+bounds.H))
+			centered, start := reference(ui.Center), reference(ui.Start)
+			matches := func(a, b *image.RGBA) bool {
+				for y := region.Min.Y; y < region.Max.Y; y++ {
+					for x := region.Min.X; x < region.Max.X; x++ {
+						if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
+							return false
+						}
 					}
 				}
-				if !rowHasInk && first <= last {
-					break
-				}
+				return true
 			}
-			if bounds.H < 24 || first > last {
-				t.Fatal("expected subtitle to wrap onto a second line")
+			if matches(centered, start) {
+				t.Fatal("expected visibly different centered and start-aligned subtitles")
 			}
-			if offset := (first + last - left - right) / 2; offset < -6 || offset > 6 {
-				t.Errorf("second line is %d px from the center of the subtitle box", offset)
+			if !matches(frame, centered) {
+				t.Error("subtitle does not match the centered render")
 			}
 		})
 	}
