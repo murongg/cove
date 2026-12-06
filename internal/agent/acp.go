@@ -342,6 +342,24 @@ func startACP(
 			return kind == "execute" || name == "run_command" || strings.EqualFold(name, "bash")
 		}
 
+		formatACPTool := func(upd acpUpdate, rawIn json.RawMessage) (name, label, detail string) {
+			name = firstNonEmpty(upd.Name, upd.Title, "tool")
+			// Standard ACP servers (e.g. OpenCode) populate Title + Kind without Name;
+			// using Title directly avoids duplicating the path/command already embedded in it.
+			if strings.TrimSpace(upd.Name) == "" && strings.TrimSpace(upd.Title) != "" {
+				label = truncateLine(upd.Title, 64)
+				if len(rawIn) > 0 {
+					detail = truncateLine(string(rawIn), 260)
+				}
+				return name, label, detail
+			}
+			label, detail = formatTool(name, rawIn)
+			if label == name && upd.Title != "" && upd.Title != name {
+				label = fmt.Sprintf("%s %s", name, truncateLine(upd.Title, 54))
+			}
+			return name, label, detail
+		}
+
 		handleSessionUpdate := func(raw json.RawMessage) {
 			if suppressUpdates.Load() {
 				return
@@ -393,9 +411,9 @@ func startACP(
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
 
 			case "tool_call":
-				id := firstNonEmpty(upd.ToolCallID, upd.Name, "tool")
-				name := firstNonEmpty(upd.Name, upd.Title, "tool")
+				id := firstNonEmpty(upd.ToolCallID, upd.Name, upd.Title, "tool")
 				rawIn := firstNonEmptyRaw(upd.RawInput, upd.Args)
+				name, label, detail := formatACPTool(upd, rawIn)
 				var command string
 				if isExecTool(upd.Kind, name) {
 					command = toolCommand(rawIn)
@@ -404,10 +422,6 @@ func startACP(
 					if steps := parseUpdateStepsPlan(rawIn); len(steps) > 0 {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
 					}
-				}
-				label, detail := formatTool(name, rawIn)
-				if label == name && upd.Title != "" && upd.Title != name {
-					label = fmt.Sprintf("%s %s", name, truncateLine(upd.Title, 54))
 				}
 				toolsMu.Lock()
 				_, exists := tools[id]
@@ -424,7 +438,7 @@ func startACP(
 					emit(Event{
 						Kind:        EventToolStart,
 						ToolID:      id,
-						ToolKind:    classifyToolKind(name),
+						ToolKind:    classifyACPToolKind(name, upd.Kind),
 						ToolLabel:   label,
 						ToolDetail:  detail,
 						ToolCommand: command,
@@ -433,9 +447,9 @@ func startACP(
 				}
 
 			case "tool_call_update":
-				id := firstNonEmpty(upd.ToolCallID, upd.Name, "tool")
-				name := firstNonEmpty(upd.Name, upd.Title, "tool")
+				id := firstNonEmpty(upd.ToolCallID, upd.Name, upd.Title, "tool")
 				rawIn := firstNonEmptyRaw(upd.RawInput, upd.Args)
+				name, label, detail := formatACPTool(upd, rawIn)
 				var command string
 				if isExecTool(upd.Kind, name) {
 					command = toolCommand(rawIn)
@@ -444,10 +458,6 @@ func startACP(
 					if steps := parseUpdateStepsPlan(rawIn); len(steps) > 0 {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
 					}
-				}
-				label, detail := formatTool(name, rawIn)
-				if label == name && upd.Title != "" && upd.Title != name {
-					label = fmt.Sprintf("%s %s", name, truncateLine(upd.Title, 54))
 				}
 
 				toolsMu.Lock()
@@ -482,7 +492,7 @@ func startACP(
 					emit(Event{
 						Kind:        EventToolStart,
 						ToolID:      id,
-						ToolKind:    classifyToolKind(name),
+						ToolKind:    classifyACPToolKind(name, upd.Kind),
 						ToolLabel:   finalLabel,
 						ToolDetail:  detail,
 						ToolCommand: command,
@@ -771,6 +781,17 @@ func startACP(
 					"sessionId": sid,
 					"modelId":   targetModel,
 				}); mErr != nil || modelResp.Error != nil {
+					// Newer ACP servers standardize model selection on session/set_config_option.
+					if modelResp.Error != nil {
+						if cfgResp, cErr := callRPC(initCtx, "session/set_config_option", map[string]any{
+							"sessionId": sid,
+							"configId":  "model",
+							"value":     targetModel,
+						}); cErr == nil && cfgResp.Error == nil {
+							mErr = nil
+							modelResp.Error = nil
+						}
+					}
 					if mErr != nil {
 						emit(Event{Kind: EventLog, Text: cfg.Label + " set_model warning: " + mErr.Error()})
 					} else if modelResp.Error != nil {
@@ -992,6 +1013,8 @@ func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) st
 		var items []struct {
 			Type    string `json:"type"`
 			Text    string `json:"text"`
+			Path    string `json:"path"`
+			NewText string `json:"newText"`
 			Content *struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -1004,6 +1027,12 @@ func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) st
 					parts = append(parts, it.Content.Text)
 				} else if it.Text != "" {
 					parts = append(parts, it.Text)
+				} else if it.Type == "diff" && strings.TrimSpace(it.Path) != "" {
+					if strings.TrimSpace(it.NewText) != "" {
+						parts = append(parts, it.Path+"\n"+it.NewText)
+					} else {
+						parts = append(parts, it.Path)
+					}
 				}
 			}
 			if len(parts) > 0 {
@@ -1030,7 +1059,7 @@ func buildACPApprovalEvent(apID, providerName string, p acpPermissionParams, wor
 	if len(rawIn) > 0 {
 		var m map[string]any
 		if json.Unmarshal(rawIn, &m) == nil {
-			for _, k := range []string{"Path", "path", "file_path", "TargetFile", "AbsolutePath"} {
+			for _, k := range []string{"Path", "path", "file_path", "filePath", "TargetFile", "AbsolutePath"} {
 				if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
 					pathStr = strings.TrimSpace(v)
 					break
@@ -1089,6 +1118,20 @@ func buildACPApprovalEvent(apID, providerName string, p acpPermissionParams, wor
 		ApprovalParams:   params,
 		ApprovalOptions:  options,
 	}
+}
+
+func classifyACPToolKind(name, kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "edit", "delete", "move":
+		return "edit"
+	case "search", "execute", "fetch":
+		return "search"
+	case "read":
+		return "file"
+	case "think":
+		return "reasoning"
+	}
+	return classifyToolKind(name)
 }
 
 func classifyACPApprovalRisk(toolName, kind, cmd string) string {

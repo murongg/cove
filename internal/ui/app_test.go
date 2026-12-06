@@ -1187,6 +1187,7 @@ func TestBrandIconsUseSupportedSVG(t *testing.T) {
 		"codex":       icons.codex,
 		"gemini":      icons.gemini,
 		"antigravity": icons.antigravity,
+		"opencode":    icons.opencode,
 	}
 	for name, svg := range brands {
 		if svg == nil {

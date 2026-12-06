@@ -93,6 +93,14 @@ func TestHelperACPServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/set_model":
+			if scenario == "opencode_config_fallback" {
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32601, "message": "method not found"},
+				})
+				continue
+			}
 			var p struct {
 				ModelID string `json:"modelId"`
 			}
@@ -101,7 +109,67 @@ func TestHelperACPServer(t *testing.T) {
 			sawModel = true
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
+		case "session/set_config_option":
+			var p struct {
+				ConfigID string `json:"configId"`
+				Value    string `json:"value"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if p.ConfigID == "model" {
+				lastModelID = p.Value
+				sawModel = true
+			}
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+
 		case "session/prompt":
+			if scenario == "opencode_config_fallback" {
+				// Emit a standard ACP title-only tool_call + diff content block (no Name field).
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_edit_1",
+							"title":         "Edit main.go",
+							"kind":          "edit",
+							"status":        "in_progress",
+							"rawInput":      map[string]any{"filePath": "/repo/main.go"},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_edit_1",
+							"title":         "Edit main.go",
+							"kind":          "edit",
+							"status":        "completed",
+							"content": []map[string]any{
+								{"type": "diff", "path": "main.go", "oldText": "package old", "newText": "package main"},
+							},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "model=" + lastModelID},
+						},
+					},
+				})
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
 			if scenario == "max-tokens" {
 				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "max_tokens"}})
 				continue

@@ -375,7 +375,7 @@ func formatToolCall(name string, rawInput json.RawMessage) (string, string) {
 	if err := json.Unmarshal(rawInput, &m); err != nil {
 		return name, truncateLine(string(rawInput), 200)
 	}
-	for _, key := range []string{"command", "CommandLine", "file_path", "path", "Path", "AbsolutePath", "TargetFile", "pattern", "Query", "query", "url"} {
+	for _, key := range []string{"command", "CommandLine", "file_path", "filePath", "path", "Path", "AbsolutePath", "TargetFile", "pattern", "Query", "query", "url"} {
 		if v, ok := m[key].(string); ok && strings.TrimSpace(v) != "" {
 			return fmt.Sprintf("%s %s", name, truncateLine(v, 54)), truncateLine(string(rawInput), 260)
 		}

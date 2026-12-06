@@ -215,3 +215,76 @@ func TestOpenCodePermissionsAndInteractiveCommand(t *testing.T) {
 		t.Fatalf("expected OPENCODE_PERMISSION env in interactive spec, got %v", specAllow.Env)
 	}
 }
+
+func TestOpenCodeACPConfigFallbackAndTitleOnlyDiffTool(t *testing.T) {
+	workDir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_config_fallback")
+
+	var (
+		mu     sync.Mutex
+		events []Event
+	)
+	h, err := startOpenCodeACPWithArgs(
+		context.Background(),
+		exe,
+		[]string{"-test.run=^TestHelperACPServer$"},
+		RunRequest{
+			Provider:     ProviderOpenCode,
+			WorktreePath: workDir,
+			Prompt:       "Edit main.go",
+			Model:        "deepseek/deepseek-reasoner",
+			Mode:         ModeOpenCodeBuild,
+		},
+		func(ev Event) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	)
+	if err != nil {
+		t.Fatalf("startOpenCodeACPWithArgs: %v", err)
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(10 * time.Second):
+		h.Cancel()
+		t.Fatal("timed out waiting for OpenCode ACP turn")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var (
+		toolStart *Event
+		toolEnd   *Event
+		text      strings.Builder
+	)
+	for i := range events {
+		ev := events[i]
+		switch ev.Kind {
+		case EventToolStart:
+			cp := ev
+			toolStart = &cp
+		case EventToolEnd:
+			cp := ev
+			toolEnd = &cp
+		case EventText:
+			text.WriteString(ev.Text)
+		case EventError:
+			t.Fatalf("unexpected EventError: %s", ev.Err)
+		}
+	}
+	if !strings.Contains(text.String(), "model=deepseek/deepseek-reasoner") {
+		t.Fatalf("expected session/set_config_option model fallback, got %q", text.String())
+	}
+	if toolStart == nil || toolStart.ToolKind != "edit" || toolStart.ToolLabel != "Edit main.go" {
+		t.Fatalf("unexpected title-only ACP toolStart: %+v", toolStart)
+	}
+	if toolEnd == nil || !strings.Contains(toolEnd.ToolDetail, "main.go\npackage main") {
+		t.Fatalf("expected clean diff detail from ACP diff content block, got %+v", toolEnd)
+	}
+}
