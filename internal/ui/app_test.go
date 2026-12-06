@@ -3396,6 +3396,120 @@ func TestOpenCodeModelPickerModeAndHandoff(t *testing.T) {
 	}
 }
 
+func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	th := app.activeThread()
+	th.Provider = ProviderOpenCode
+	th.Messages = []*Message{
+		{ID: "u-tool-io", IsUser: true, Text: "检查仓库状态"},
+		{ID: "a-tool-io", ThinkingLive: true},
+	}
+	msg := th.Messages[1]
+
+	// 1. Live shell tool starts as bare "shell", then updates to the actual command while still running.
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:      agent.EventToolStart,
+		ToolID:    "oc-sh-1",
+		ToolKind:  "command",
+		ToolLabel: "shell",
+	}, nil, false)
+	tester.Frame()
+	if !tester.HasText("shell") {
+		t.Fatalf("expected initial running shell label")
+	}
+
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:        agent.EventToolUpdate,
+		ToolID:      "oc-sh-1",
+		ToolKind:    "command",
+		ToolLabel:   "git status --short",
+		ToolCommand: "git status --short",
+		ToolDetail:  "command: git status --short",
+	}, nil, false)
+	tester.Frame()
+	if !tester.HasText("git status --short") {
+		t.Fatalf("expected live shell label update while running")
+	}
+
+	exitZero := 0
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:         agent.EventToolEnd,
+		ToolID:       "oc-sh-1",
+		ToolKind:     "command",
+		ToolLabel:    "git status --short",
+		ToolCommand:  "git status --short",
+		ToolDetail:   "M internal/agent/acp.go\nM internal/ui/chat.go",
+		ToolExitCode: &exitZero,
+		ToolMeta:     "0.4s",
+	}, nil, false)
+
+	// 2. Grep tool shows pattern + scope on the row and clean output inside the single expanded box.
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:       agent.EventToolStart,
+		ToolID:     "oc-grep-1",
+		ToolKind:   "search",
+		ToolLabel:  "grep TODO · internal/ui",
+		ToolDetail: "pattern: TODO\npath: internal/ui",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "oc-grep-1",
+		ToolKind:   "search",
+		ToolLabel:  "grep TODO · internal/ui",
+		ToolDetail: "internal/ui/chat.go:10: // TODO: synthetic\ninternal/ui/runtime.go:42: // TODO: follow-up",
+		ToolMeta:   "0.6s",
+	}, nil, false)
+
+	// 3. Failing shell command with non-zero exit code.
+	exitFail := 1
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:        agent.EventToolStart,
+		ToolID:      "oc-sh-2",
+		ToolKind:    "command",
+		ToolLabel:   "CGO_ENABLED=0 go test ./internal/ui",
+		ToolCommand: "CGO_ENABLED=0 go test ./internal/ui",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:         agent.EventToolEnd,
+		ToolID:       "oc-sh-2",
+		ToolKind:     "command",
+		ToolLabel:    "CGO_ENABLED=0 go test ./internal/ui",
+		ToolCommand:  "CGO_ENABLED=0 go test ./internal/ui",
+		ToolDetail:   "FAIL\tcove/internal/ui\t0.8s",
+		ToolExitCode: &exitFail,
+		ToolError:    true,
+		ToolMeta:     "0.8s",
+	}, nil, false)
+
+	msg.ThinkingLive = false
+	msg.WorkOpen = true
+	msg.Tools.Open = true
+	tester.Frame()
+
+	// Verify OpenCode execute tools count as commands ("已运行 2 条命令").
+	if !tester.HasText("已运行 2 条命令") {
+		t.Fatalf("expected OpenCode execute tools to count as commands in work-log summary")
+	}
+
+	// Click grep row to expand and verify the single clean output box renders without extra section chrome.
+	if err := tester.Click("grep TODO · internal/ui"); err != nil {
+		t.Fatalf("click grep tool row: %v", err)
+	}
+	tester.Advance(250 * time.Millisecond)
+	if !tester.HasText("internal/ui/chat.go:10: // TODO: synthetic") {
+		t.Fatalf("expected grep return output rendered inside single output box")
+	}
+
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.ThemeMode = 1
+		tester.Advance(250 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-tool-io-light.png"), tester.Image())
+		app.ThemeMode = 2
+		tester.Advance(250 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-tool-io-dark.png"), tester.Image())
+	}
+}
+
 func savePNG(t *testing.T, path string, img image.Image) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

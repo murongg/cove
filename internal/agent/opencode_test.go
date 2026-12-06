@@ -288,3 +288,137 @@ func TestOpenCodeACPConfigFallbackAndTitleOnlyDiffTool(t *testing.T) {
 		t.Fatalf("expected clean diff detail from ACP diff content block, got %+v", toolEnd)
 	}
 }
+
+func TestOpenCodeACPToolParamsAndOutput(t *testing.T) {
+	workDir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_tool_lifecycle")
+
+	var (
+		mu     sync.Mutex
+		events []Event
+	)
+	h, err := startOpenCodeACPWithArgs(
+		context.Background(),
+		exe,
+		[]string{"-test.run=^TestHelperACPServer$"},
+		RunRequest{
+			Provider:     ProviderOpenCode,
+			WorktreePath: workDir,
+			Prompt:       "Inspect workspace with shell and grep",
+			Mode:         ModeOpenCodeBuild,
+		},
+		func(ev Event) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	)
+	if err != nil {
+		t.Fatalf("startOpenCodeACPWithArgs: %v", err)
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(10 * time.Second):
+		h.Cancel()
+		t.Fatal("timed out waiting for OpenCode ACP tool lifecycle turn")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	var (
+		shStart, shUpdate, shEnd       *Event
+		grepStart, grepUpdate, grepEnd *Event
+		failEnd                        *Event
+	)
+	for i := range events {
+		ev := events[i]
+		if ev.Kind == EventError {
+			t.Fatalf("unexpected EventError: %s", ev.Err)
+		}
+		cp := ev
+		switch ev.ToolID {
+		case "call_sh_1":
+			switch ev.Kind {
+			case EventToolStart:
+				shStart = &cp
+			case EventToolUpdate:
+				shUpdate = &cp
+			case EventToolEnd:
+				shEnd = &cp
+			}
+		case "call_grep_1":
+			switch ev.Kind {
+			case EventToolStart:
+				grepStart = &cp
+			case EventToolUpdate:
+				grepUpdate = &cp
+			case EventToolEnd:
+				grepEnd = &cp
+			}
+		case "call_sh_fail":
+			if ev.Kind == EventToolEnd {
+				failEnd = &cp
+			}
+		}
+	}
+
+	if shStart == nil {
+		t.Fatal("expected EventToolStart for call_sh_1")
+	}
+	if shStart.ToolKind != "command" {
+		t.Fatalf("expected execute tool to classify as command, got %q", shStart.ToolKind)
+	}
+	if shStart.ToolDetail != "" {
+		t.Fatalf("expected empty rawInput {} to not leak into ToolDetail, got detail=%q", shStart.ToolDetail)
+	}
+	if shUpdate == nil {
+		t.Fatal("expected live EventToolUpdate when in_progress rawInput arrives before output")
+	}
+	if shUpdate.ToolLabel != "go test ./..." || shUpdate.ToolCommand != "go test ./..." {
+		t.Fatalf("expected live shell label/command update, got label=%q cmd=%q", shUpdate.ToolLabel, shUpdate.ToolCommand)
+	}
+	if !strings.Contains(shUpdate.ToolDetail, "command: go test ./...") || !strings.Contains(shUpdate.ToolDetail, "description: Run synthetic test suite") {
+		t.Fatalf("expected formatted shell params while running before output, got %q", shUpdate.ToolDetail)
+	}
+	if shEnd == nil {
+		t.Fatal("expected EventToolEnd for call_sh_1")
+	}
+	if shEnd.ToolLabel != "go test ./..." || shEnd.ToolCommand != "go test ./..." {
+		t.Fatalf("expected completed shell to preserve label/command, got label=%q cmd=%q", shEnd.ToolLabel, shEnd.ToolCommand)
+	}
+	if !strings.Contains(shEnd.ToolDetail, "ok\tpkg/demo\t0.1s") {
+		t.Fatalf("expected shell output in ToolDetail, got %q", shEnd.ToolDetail)
+	}
+	if shEnd.ToolExitCode == nil || *shEnd.ToolExitCode != 0 || shEnd.ToolError {
+		t.Fatalf("expected structured exit code 0 without error, got exit=%v err=%v", shEnd.ToolExitCode, shEnd.ToolError)
+	}
+
+	if grepStart == nil || grepUpdate == nil || grepEnd == nil {
+		t.Fatalf("expected start/update/end for call_grep_1, got start=%v update=%v end=%v", grepStart != nil, grepUpdate != nil, grepEnd != nil)
+	}
+	if !strings.Contains(grepUpdate.ToolLabel, "TODO|FIXME") {
+		t.Fatalf("expected live grep label to include pattern from rawInput, got %q", grepUpdate.ToolLabel)
+	}
+	if !strings.Contains(grepEnd.ToolLabel, "TODO|FIXME") {
+		t.Fatalf("expected completed grep label to keep pattern when final update repeats bare title, got %q", grepEnd.ToolLabel)
+	}
+	if !strings.Contains(grepEnd.ToolDetail, "internal/ui/sample.go:12: // TODO: synthetic match") {
+		t.Fatalf("expected grep return output in ToolDetail, got %q", grepEnd.ToolDetail)
+	}
+
+	if failEnd == nil {
+		t.Fatal("expected EventToolEnd for call_sh_fail")
+	}
+	if !failEnd.ToolError || failEnd.ToolExitCode == nil || *failEnd.ToolExitCode != 2 {
+		t.Fatalf("expected structured exit=2 to mark ToolError, got exit=%v err=%v", failEnd.ToolExitCode, failEnd.ToolError)
+	}
+	if !strings.Contains(failEnd.ToolDetail, "checking packages...") || !strings.Contains(failEnd.ToolDetail, "vet diagnostic: synthetic issue") {
+		t.Fatalf("expected combined stdout+stderr in ToolDetail, got %q", failEnd.ToolDetail)
+	}
+}

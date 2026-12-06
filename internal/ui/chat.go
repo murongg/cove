@@ -1349,11 +1349,13 @@ func isCommandTool(item *ToolCallItem) bool {
 	if item == nil {
 		return false
 	}
-	if item.Kind == "command" || item.ExitCode != nil {
+	if item.Kind == "command" || item.ExitCode != nil || strings.TrimSpace(item.command) != "" {
 		return true
 	}
-	low := strings.ToLower(item.Label)
-	return strings.HasPrefix(low, "run ") || strings.HasPrefix(low, "run_command") || strings.HasPrefix(low, "running ")
+	low := strings.ToLower(strings.TrimSpace(item.Label))
+	return low == "shell" || low == "bash" ||
+		strings.HasPrefix(low, "shell ") || strings.HasPrefix(low, "bash ") ||
+		strings.HasPrefix(low, "run ") || strings.HasPrefix(low, "run_command") || strings.HasPrefix(low, "running ")
 }
 
 func countRealTools(g *ToolCallGroup) int {

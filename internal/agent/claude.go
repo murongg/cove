@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -368,19 +369,110 @@ func parseClaudePlanTool(name string, rawInput json.RawMessage, tasks *[]PlanSte
 }
 
 func formatToolCall(name string, rawInput json.RawMessage) (string, string) {
-	if len(rawInput) == 0 {
+	if !isMeaningfulRawJSON(rawInput) {
 		return name, ""
 	}
 	var m map[string]any
 	if err := json.Unmarshal(rawInput, &m); err != nil {
 		return name, truncateLine(string(rawInput), 200)
 	}
-	for _, key := range []string{"command", "CommandLine", "file_path", "filePath", "path", "Path", "AbsolutePath", "TargetFile", "pattern", "Query", "query", "url"} {
+	for _, key := range []string{"command", "CommandLine", "cmd", "file_path", "filePath", "path", "Path", "AbsolutePath", "TargetFile", "pattern", "glob", "include", "Query", "query", "url"} {
 		if v, ok := m[key].(string); ok && strings.TrimSpace(v) != "" {
 			return fmt.Sprintf("%s %s", name, truncateLine(v, 54)), truncateLine(string(rawInput), 260)
 		}
 	}
 	return name, truncateLine(string(rawInput), 260)
+}
+
+func isMeaningfulRawJSON(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null" && trimmed != "{}" && trimmed != "[]"
+}
+
+var toolInputKeyPriority = []string{
+	"command", "CommandLine", "cmd",
+	"pattern", "Query", "query", "include", "glob",
+	"filePath", "file_path", "path", "Path", "AbsolutePath", "TargetFile",
+	"url", "workdir", "cwd", "description", "toolSummary",
+	"offset", "limit",
+}
+
+// formatToolInput renders raw JSON tool arguments into a compact, readable
+// multi-line block so parameters remain inspectable alongside tool output.
+func formatToolInput(raw json.RawMessage) string {
+	if !isMeaningfulRawJSON(raw) {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		if len(obj) == 0 {
+			return ""
+		}
+		priority := make(map[string]int, len(toolInputKeyPriority))
+		for i, k := range toolInputKeyPriority {
+			priority[k] = i
+		}
+		keys := make([]string, 0, len(obj))
+		for k, v := range obj {
+			if v == nil {
+				continue
+			}
+			if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+				continue
+			}
+			keys = append(keys, k)
+		}
+		if len(keys) == 0 {
+			return ""
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			pi, oki := priority[keys[i]]
+			pj, okj := priority[keys[j]]
+			if oki && okj {
+				return pi < pj
+			}
+			if oki != okj {
+				return oki
+			}
+			return keys[i] < keys[j]
+		})
+		var lines []string
+		for _, k := range keys {
+			v := obj[k]
+			switch val := v.(type) {
+			case string:
+				clean := strings.ReplaceAll(val, "\r\n", "\n")
+				if strings.Contains(clean, "\n") {
+					indented := strings.ReplaceAll(strings.TrimRight(clean, "\n"), "\n", "\n  ")
+					lines = append(lines, k+":\n  "+indented)
+				} else {
+					lines = append(lines, fmt.Sprintf("%s: %s", k, strings.TrimSpace(clean)))
+				}
+			case float64, bool:
+				lines = append(lines, fmt.Sprintf("%s: %v", k, val))
+			default:
+				if compact, err := json.Marshal(val); err == nil && len(compact) <= 80 {
+					lines = append(lines, fmt.Sprintf("%s: %s", k, string(compact)))
+				} else if pretty, err := json.MarshalIndent(val, "  ", "  "); err == nil {
+					lines = append(lines, k+":\n  "+string(pretty))
+				} else {
+					lines = append(lines, fmt.Sprintf("%s: %v", k, val))
+				}
+			}
+		}
+		return truncateBlock(strings.Join(lines, "\n"), 4000)
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return truncateBlock(s, 4000)
+	}
+	var anyVal any
+	if err := json.Unmarshal(raw, &anyVal); err == nil {
+		if pretty, err := json.MarshalIndent(anyVal, "", "  "); err == nil {
+			return truncateBlock(string(pretty), 4000)
+		}
+	}
+	return truncateBlock(string(raw), 4000)
 }
 
 func toolCommand(raw json.RawMessage) string {

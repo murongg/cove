@@ -122,6 +122,154 @@ func TestHelperACPServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/prompt":
+			if scenario == "opencode_tool_lifecycle" {
+				// 1. Shell tool starts pending with bare title "shell" and empty rawInput.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_sh_1",
+							"title":         "shell",
+							"kind":          "execute",
+							"status":        "pending",
+							"rawInput":      map[string]any{},
+						},
+					},
+				})
+				// 2. Shell tool enters in_progress with populated rawInput (no output yet).
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_sh_1",
+							"title":         "shell",
+							"kind":          "execute",
+							"status":        "in_progress",
+							"rawInput": map[string]any{
+								"command":     "go test ./...",
+								"description": "Run synthetic test suite",
+							},
+						},
+					},
+				})
+				// 3. Shell tool completes with structured rawOutput + metadata.exit (omitting rawInput/title).
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_sh_1",
+							"status":        "completed",
+							"rawOutput": map[string]any{
+								"output":   "ok\tpkg/demo\t0.1s",
+								"metadata": map[string]any{"exit": 0},
+							},
+						},
+					},
+				})
+				// 4. Grep tool starts pending with bare title "grep" and empty rawInput.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_grep_1",
+							"title":         "grep",
+							"kind":          "search",
+							"status":        "pending",
+							"rawInput":      map[string]any{},
+						},
+					},
+				})
+				// 5. Grep tool updates in_progress with pattern/path/include (bare title stays "grep").
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_grep_1",
+							"title":         "grep",
+							"kind":          "search",
+							"status":        "in_progress",
+							"rawInput": map[string]any{
+								"pattern": "TODO|FIXME",
+								"path":    "internal/ui",
+								"include": "*.go",
+							},
+						},
+					},
+				})
+				// 6. Grep tool completes with content text and bare title (no rawInput repeated).
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_grep_1",
+							"title":         "grep",
+							"status":        "completed",
+							"content": []map[string]any{
+								{
+									"type": "content",
+									"content": map[string]any{
+										"type": "text",
+										"text": "internal/ui/sample.go:12: // TODO: synthetic match",
+									},
+								},
+							},
+						},
+					},
+				})
+				// 7. Failing shell command with stdout + stderr + structured non-zero exit code.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_sh_fail",
+							"title":         "shell",
+							"kind":          "execute",
+							"status":        "in_progress",
+							"rawInput":      map[string]any{"command": "go vet ./..."},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_sh_fail",
+							"status":        "completed",
+							"rawOutput": map[string]any{
+								"stdout":   "checking packages...",
+								"stderr":   "vet diagnostic: synthetic issue",
+								"metadata": map[string]any{"exit": 2},
+							},
+						},
+					},
+				})
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
 			if scenario == "opencode_config_fallback" {
 				// Emit a standard ACP title-only tool_call + diff content block (no Name field).
 				write(map[string]any{
@@ -438,7 +586,7 @@ func TestAntigravityACPInteractiveApproval(t *testing.T) {
 				gotThinking = true
 			}
 		case EventToolStart:
-			gotToolStart = ev.ToolID == "call_pr_1" && ev.ToolKind == "search" &&
+			gotToolStart = ev.ToolID == "call_pr_1" && ev.ToolKind == "command" &&
 				ev.ToolCommand == "gh pr create --repo demo/repo"
 		case EventToolEnd:
 			gotToolEnd = ev.ToolID == "call_pr_1" && ev.ToolExitCode != nil && *ev.ToolExitCode == 0

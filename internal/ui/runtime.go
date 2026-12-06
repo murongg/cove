@@ -789,6 +789,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 			msg.Tools.Items = append(msg.Tools.Items, target)
 		}
+		if ev.ToolKind != "" {
+			target.Kind = ev.ToolKind
+		}
 		if ev.ToolCommand != "" {
 			target.command = ev.ToolCommand
 		}

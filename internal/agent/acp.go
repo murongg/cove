@@ -75,19 +75,25 @@ type acpPlanEntry struct {
 	Status  string `json:"status"`
 }
 
+type acpToolLocation struct {
+	Path string `json:"path"`
+	Line *int   `json:"line,omitempty"`
+}
+
 type acpUpdate struct {
-	SessionUpdate string          `json:"sessionUpdate"`
-	Text          string          `json:"text"`
-	Content       json.RawMessage `json:"content"`
-	Entries       []acpPlanEntry  `json:"entries"`
-	ToolCallID    string          `json:"toolCallId"`
-	Name          string          `json:"name"`
-	Title         string          `json:"title"`
-	Kind          string          `json:"kind"`
-	Status        string          `json:"status"`
-	Args          json.RawMessage `json:"args"`
-	RawInput      json.RawMessage `json:"rawInput"`
-	RawOutput     json.RawMessage `json:"rawOutput"`
+	SessionUpdate string            `json:"sessionUpdate"`
+	Text          string            `json:"text"`
+	Content       json.RawMessage   `json:"content"`
+	Entries       []acpPlanEntry    `json:"entries"`
+	ToolCallID    string            `json:"toolCallId"`
+	Name          string            `json:"name"`
+	Title         string            `json:"title"`
+	Kind          string            `json:"kind"`
+	Status        string            `json:"status"`
+	Args          json.RawMessage   `json:"args"`
+	RawInput      json.RawMessage   `json:"rawInput"`
+	RawOutput     json.RawMessage   `json:"rawOutput"`
+	Locations     []acpToolLocation `json:"locations"`
 }
 
 type acpPermissionParams struct {
@@ -113,8 +119,15 @@ type acpPermissionOption struct {
 
 type acpToolTracker struct {
 	name      string
+	title     string
+	kind      string
+	rawInput  json.RawMessage
+	locations []acpToolLocation
 	label     string
-	detail    string
+	input     string
+	output    string
+	command   string
+	toolKind  string
 	startedAt time.Time
 	ended     bool
 }
@@ -338,26 +351,48 @@ func startACP(
 			}
 		}
 
-		isExecTool := func(kind, name string) bool {
-			return kind == "execute" || name == "run_command" || strings.EqualFold(name, "bash")
+		isExecTool := func(kind, name, title string) bool {
+			return strings.EqualFold(kind, "execute") ||
+				name == "run_command" ||
+				strings.EqualFold(name, "bash") ||
+				strings.EqualFold(name, "shell") ||
+				strings.EqualFold(title, "bash") ||
+				strings.EqualFold(title, "shell")
 		}
 
-		formatACPTool := func(upd acpUpdate, rawIn json.RawMessage) (name, label, detail string) {
-			name = firstNonEmpty(upd.Name, upd.Title, "tool")
-			// Standard ACP servers (e.g. OpenCode) populate Title + Kind without Name;
-			// using Title directly avoids duplicating the path/command already embedded in it.
-			if strings.TrimSpace(upd.Name) == "" && strings.TrimSpace(upd.Title) != "" {
-				label = truncateLine(upd.Title, 64)
-				if len(rawIn) > 0 {
-					detail = truncateLine(string(rawIn), 260)
+		computeACPToolFields := func(rawName, rawTitle, rawKind string, rawIn json.RawMessage, locations []acpToolLocation) (name, label, input, command, toolKind string) {
+			name = firstNonEmpty(rawName, rawTitle, "tool")
+			execTool := isExecTool(rawKind, name, rawTitle)
+			if execTool {
+				command = toolCommand(rawIn)
+			}
+			input = formatToolInput(rawIn)
+			toolKind = classifyACPToolKind(name, rawKind)
+
+			// Standard ACP servers (e.g. OpenCode) populate Title + Kind without Name.
+			// Keep already-descriptive titles (containing spaces, like "Edit main.go"
+			// or a full shell command) intact to avoid duplicating arguments, while
+			// enriching bare tool names ("grep", "shell", "read") from rawInput/locations.
+			if strings.TrimSpace(rawName) == "" && strings.TrimSpace(rawTitle) != "" {
+				t := strings.TrimSpace(rawTitle)
+				if !strings.ContainsAny(t, " \t") {
+					if execTool && command != "" {
+						label = truncateLine(command, 64)
+					} else if enriched := formatBareACPToolLabel(t, rawIn, locations); enriched != "" {
+						label = enriched
+					} else {
+						label = truncateLine(t, 64)
+					}
+				} else {
+					label = truncateLine(t, 64)
 				}
-				return name, label, detail
+				return name, label, input, command, toolKind
 			}
-			label, detail = formatTool(name, rawIn)
-			if label == name && upd.Title != "" && upd.Title != name {
-				label = fmt.Sprintf("%s %s", name, truncateLine(upd.Title, 54))
+			label, _ = formatTool(name, rawIn)
+			if label == name && strings.TrimSpace(rawTitle) != "" && rawTitle != name {
+				label = fmt.Sprintf("%s %s", name, truncateLine(rawTitle, 54))
 			}
-			return name, label, detail
+			return name, label, input, command, toolKind
 		}
 
 		handleSessionUpdate := func(raw json.RawMessage) {
@@ -412,12 +447,8 @@ func startACP(
 
 			case "tool_call":
 				id := firstNonEmpty(upd.ToolCallID, upd.Name, upd.Title, "tool")
-				rawIn := firstNonEmptyRaw(upd.RawInput, upd.Args)
-				name, label, detail := formatACPTool(upd, rawIn)
-				var command string
-				if isExecTool(upd.Kind, name) {
-					command = toolCommand(rawIn)
-				}
+				rawIn := firstMeaningfulRaw(upd.RawInput, upd.Args)
+				name, label, input, command, toolKind := computeACPToolFields(upd.Name, upd.Title, upd.Kind, rawIn, upd.Locations)
 				if name == "update_steps" {
 					if steps := parseUpdateStepsPlan(rawIn); len(steps) > 0 {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
@@ -427,9 +458,15 @@ func startACP(
 				_, exists := tools[id]
 				if !exists {
 					tools[id] = &acpToolTracker{
-						name:      name,
+						name:      strings.TrimSpace(upd.Name),
+						title:     strings.TrimSpace(upd.Title),
+						kind:      strings.TrimSpace(upd.Kind),
+						rawInput:  append(json.RawMessage(nil), rawIn...),
+						locations: append([]acpToolLocation(nil), upd.Locations...),
 						label:     label,
-						detail:    detail,
+						input:     input,
+						command:   command,
+						toolKind:  toolKind,
 						startedAt: time.Now(),
 					}
 				}
@@ -438,9 +475,9 @@ func startACP(
 					emit(Event{
 						Kind:        EventToolStart,
 						ToolID:      id,
-						ToolKind:    classifyACPToolKind(name, upd.Kind),
+						ToolKind:    toolKind,
 						ToolLabel:   label,
-						ToolDetail:  detail,
+						ToolDetail:  input,
 						ToolCommand: command,
 					})
 					emit(Event{Kind: EventLog, Text: "$ " + label})
@@ -448,61 +485,91 @@ func startACP(
 
 			case "tool_call_update":
 				id := firstNonEmpty(upd.ToolCallID, upd.Name, upd.Title, "tool")
-				rawIn := firstNonEmptyRaw(upd.RawInput, upd.Args)
-				name, label, detail := formatACPTool(upd, rawIn)
-				var command string
-				if isExecTool(upd.Kind, name) {
-					command = toolCommand(rawIn)
-				}
-				if name == "update_steps" {
-					if steps := parseUpdateStepsPlan(rawIn); len(steps) > 0 {
-						emit(Event{Kind: EventPlan, PlanSteps: steps})
-					}
-				}
+				rawIn := firstMeaningfulRaw(upd.RawInput, upd.Args)
+				partial := extractACPToolOutput(upd.Content, upd.RawOutput)
 
 				toolsMu.Lock()
 				tr, exists := tools[id]
+				var prevLabel, prevInput, prevCommand, prevKind string
 				if !exists {
 					tr = &acpToolTracker{
-						name:      name,
-						label:     label,
-						detail:    detail,
+						name:      strings.TrimSpace(upd.Name),
+						title:     strings.TrimSpace(upd.Title),
+						kind:      strings.TrimSpace(upd.Kind),
+						rawInput:  append(json.RawMessage(nil), rawIn...),
+						locations: append([]acpToolLocation(nil), upd.Locations...),
 						startedAt: time.Now(),
 					}
 					tools[id] = tr
 				} else {
-					if label != "" && label != "tool" {
-						tr.label = label
+					prevLabel, prevInput, prevCommand, prevKind = tr.label, tr.input, tr.command, tr.toolKind
+					if strings.TrimSpace(upd.Name) != "" {
+						tr.name = strings.TrimSpace(upd.Name)
 					}
-					if detail != "" {
-						tr.detail = detail
+					tr.title = mergeACPTitle(tr.title, upd.Title)
+					if strings.TrimSpace(upd.Kind) != "" {
+						tr.kind = strings.TrimSpace(upd.Kind)
 					}
+					// Keep earlier rawInput when later updates omit it or send empty {}.
+					if len(rawIn) > 0 {
+						tr.rawInput = append(json.RawMessage(nil), rawIn...)
+					}
+					if len(upd.Locations) > 0 {
+						tr.locations = append([]acpToolLocation(nil), upd.Locations...)
+					}
+				}
+				resolvedName, label, input, command, toolKind := computeACPToolFields(tr.name, tr.title, tr.kind, tr.rawInput, tr.locations)
+				if label != "" && label != "tool" {
+					tr.label = label
+				}
+				if input != "" {
+					tr.input = input
+				}
+				if command != "" {
+					tr.command = command
+				}
+				if toolKind != "" {
+					tr.toolKind = toolKind
+				}
+				if partial != "" {
+					tr.output = partial
 				}
 				status := strings.ToLower(strings.TrimSpace(upd.Status))
 				shouldEnd := !tr.ended && (status == "completed" || status == "failed" || status == "cancelled" || status == "error")
 				if shouldEnd {
 					tr.ended = true
 				}
+				metaChanged := exists && (tr.label != prevLabel || tr.input != prevInput || tr.command != prevCommand || tr.toolKind != prevKind)
 				finalLabel := tr.label
-				finalDetailFallback := tr.detail
+				finalInput := tr.input
+				finalOutput := tr.output
+				finalCommand := tr.command
+				finalKind := tr.toolKind
+				mergedRawIn := append(json.RawMessage(nil), tr.rawInput...)
 				elapsed := time.Since(tr.startedAt)
 				toolsMu.Unlock()
+
+				if resolvedName == "update_steps" {
+					if steps := parseUpdateStepsPlan(mergedRawIn); len(steps) > 0 {
+						emit(Event{Kind: EventPlan, PlanSteps: steps})
+					}
+				}
 
 				if !exists {
 					emit(Event{
 						Kind:        EventToolStart,
 						ToolID:      id,
-						ToolKind:    classifyACPToolKind(name, upd.Kind),
+						ToolKind:    finalKind,
 						ToolLabel:   finalLabel,
-						ToolDetail:  detail,
-						ToolCommand: command,
+						ToolDetail:  firstNonEmpty(partial, finalInput),
+						ToolCommand: finalCommand,
 					})
 					emit(Event{Kind: EventLog, Text: "$ " + finalLabel})
 				}
 
 				if shouldEnd {
-					resDetail := firstNonEmpty(extractACPToolOutput(upd.Content, upd.RawOutput), finalDetailFallback)
-					exitCode := extractExitCode(resDetail)
+					resDetail := firstNonEmpty(partial, finalOutput, finalInput)
+					exitCode := extractACPExitCode(upd.RawOutput, resDetail)
 					failed := status == "failed" || status == "error" || (exitCode != nil && *exitCode != 0)
 					if exitCode == nil && (status == "failed" || status == "error") {
 						code := 1
@@ -517,22 +584,26 @@ func startACP(
 					emit(Event{
 						Kind:         EventToolEnd,
 						ToolID:       id,
+						ToolKind:     finalKind,
 						ToolLabel:    finalLabel,
 						ToolMeta:     meta,
 						ToolDetail:   resDetail,
-						ToolCommand:  command,
+						ToolCommand:  finalCommand,
 						ToolExitCode: exitCode,
 						ToolError:    failed,
 					})
 					emitImages(extractContentImages(upd.Content))
 					emitImages(extractContentImages(upd.RawOutput))
-				} else if partial := extractACPToolOutput(upd.Content, upd.RawOutput); partial != "" {
+				} else if partial != "" || metaChanged {
+					// Emit live updates whenever in_progress resolves bare titles/rawInput
+					// even before any stdout/content chunk arrives.
 					emit(Event{
 						Kind:        EventToolUpdate,
 						ToolID:      id,
+						ToolKind:    finalKind,
 						ToolLabel:   finalLabel,
-						ToolDetail:  partial,
-						ToolCommand: command,
+						ToolDetail:  firstNonEmpty(partial, finalOutput, finalInput),
+						ToolCommand: finalCommand,
 					})
 				}
 			}
@@ -977,6 +1048,63 @@ func firstNonEmptyRaw(vals ...json.RawMessage) json.RawMessage {
 	return nil
 }
 
+func firstMeaningfulRaw(vals ...json.RawMessage) json.RawMessage {
+	for _, v := range vals {
+		if isMeaningfulRawJSON(v) {
+			return v
+		}
+	}
+	return nil
+}
+
+func mergeACPTitle(prev, next string) string {
+	prev = strings.TrimSpace(prev)
+	next = strings.TrimSpace(next)
+	if next == "" {
+		return prev
+	}
+	// Do not let a bare completion title ("shell", "grep") overwrite a more
+	// descriptive title already received during in_progress.
+	if prev != "" && strings.ContainsAny(prev, " \t") && !strings.ContainsAny(next, " \t") {
+		return prev
+	}
+	return next
+}
+
+func formatBareACPToolLabel(tool string, rawIn json.RawMessage, locations []acpToolLocation) string {
+	if isMeaningfulRawJSON(rawIn) {
+		var m map[string]any
+		if json.Unmarshal(rawIn, &m) == nil {
+			var primaryKey, primaryVal string
+			for _, key := range []string{"command", "CommandLine", "cmd", "pattern", "Query", "query", "filePath", "file_path", "path", "Path", "AbsolutePath", "TargetFile", "url", "glob", "include", "description"} {
+				if v, ok := m[key].(string); ok && strings.TrimSpace(v) != "" {
+					primaryKey = key
+					primaryVal = strings.TrimSpace(v)
+					break
+				}
+			}
+			if primaryVal != "" {
+				arg := primaryVal
+				if primaryKey == "pattern" || primaryKey == "Query" || primaryKey == "query" || primaryKey == "glob" {
+					for _, scopeKey := range []string{"path", "Path", "filePath", "file_path", "include"} {
+						if sv, ok := m[scopeKey].(string); ok && strings.TrimSpace(sv) != "" && strings.TrimSpace(sv) != primaryVal {
+							arg = primaryVal + " · " + strings.TrimSpace(sv)
+							break
+						}
+					}
+				}
+				return truncateLine(tool+" "+arg, 64)
+			}
+		}
+	}
+	for _, loc := range locations {
+		if p := strings.TrimSpace(loc.Path); p != "" {
+			return truncateLine(tool+" "+p, 64)
+		}
+	}
+	return ""
+}
+
 func extractACPTextContent(content json.RawMessage, fallback string) string {
 	if len(content) > 0 {
 		var obj struct {
@@ -995,26 +1123,40 @@ func extractACPTextContent(content json.RawMessage, fallback string) string {
 }
 
 func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) string {
-	if len(rawOutput) > 0 {
+	if isMeaningfulRawJSON(rawOutput) {
 		var s string
 		if json.Unmarshal(rawOutput, &s) == nil && strings.TrimSpace(s) != "" {
 			return truncateBlock(s, 6000)
 		}
 		var obj map[string]any
 		if json.Unmarshal(rawOutput, &obj) == nil {
-			for _, key := range []string{"output", "content", "stdout", "text", "error", "result"} {
+			stdout, _ := obj["stdout"].(string)
+			stderr, _ := obj["stderr"].(string)
+			if strings.TrimSpace(stdout) != "" && strings.TrimSpace(stderr) != "" {
+				return truncateBlock(strings.TrimRight(stdout, "\n")+"\n"+stderr, 6000)
+			}
+			for _, key := range []string{"output", "content", "stdout", "stderr", "text", "error", "message", "result"} {
 				if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
 					return truncateBlock(v, 6000)
+				}
+			}
+			if errObj, ok := obj["error"].(map[string]any); ok {
+				if msg, ok := errObj["message"].(string); ok && strings.TrimSpace(msg) != "" {
+					return truncateBlock(msg, 6000)
 				}
 			}
 		}
 	}
 	if len(content) > 0 {
 		var items []struct {
-			Type    string `json:"type"`
-			Text    string `json:"text"`
-			Path    string `json:"path"`
-			NewText string `json:"newText"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Path     string `json:"path"`
+			NewText  string `json:"newText"`
+			Resource *struct {
+				URI  string `json:"uri"`
+				Text string `json:"text"`
+			} `json:"resource"`
 			Content *struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -1027,6 +1169,8 @@ func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) st
 					parts = append(parts, it.Content.Text)
 				} else if it.Text != "" {
 					parts = append(parts, it.Text)
+				} else if it.Resource != nil && strings.TrimSpace(it.Resource.Text) != "" {
+					parts = append(parts, it.Resource.Text)
 				} else if it.Type == "diff" && strings.TrimSpace(it.Path) != "" {
 					if strings.TrimSpace(it.NewText) != "" {
 						parts = append(parts, it.Path+"\n"+it.NewText)
@@ -1039,14 +1183,103 @@ func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) st
 				return truncateBlock(strings.Join(parts, "\n"), 6000)
 			}
 		}
-		if txt := extractToolResultText(content); txt != "" {
+		var single struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Path     string `json:"path"`
+			NewText  string `json:"newText"`
+			Resource *struct {
+				Text string `json:"text"`
+			} `json:"resource"`
+			Content *struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(content, &single) == nil {
+			switch {
+			case single.Content != nil && strings.TrimSpace(single.Content.Text) != "":
+				return truncateBlock(single.Content.Text, 6000)
+			case strings.TrimSpace(single.Text) != "":
+				return truncateBlock(single.Text, 6000)
+			case single.Resource != nil && strings.TrimSpace(single.Resource.Text) != "":
+				return truncateBlock(single.Resource.Text, 6000)
+			case single.Type == "diff" && strings.TrimSpace(single.Path) != "":
+				if strings.TrimSpace(single.NewText) != "" {
+					return truncateBlock(single.Path+"\n"+single.NewText, 6000)
+				}
+				return truncateBlock(single.Path, 6000)
+			}
+		}
+		if txt := extractToolResultText(content); txt != "" && txt != "[]" && txt != "{}" {
 			return txt
 		}
 	}
-	if len(rawOutput) > 0 {
+	if isMeaningfulRawJSON(rawOutput) {
+		var obj map[string]any
+		if json.Unmarshal(rawOutput, &obj) == nil {
+			// Avoid dumping empty/metadata-only envelopes like {"output":"","metadata":{"exit":0}}.
+			if isACPMetadataOnlyOutput(obj) {
+				return ""
+			}
+			if pretty, err := json.MarshalIndent(obj, "", "  "); err == nil {
+				return truncateBlock(string(pretty), 6000)
+			}
+		}
 		return extractToolResultText(rawOutput)
 	}
 	return ""
+}
+
+func isACPMetadataOnlyOutput(obj map[string]any) bool {
+	if len(obj) == 0 {
+		return true
+	}
+	for k, v := range obj {
+		switch k {
+		case "metadata", "exit", "exitCode", "exit_code", "code", "title", "truncated":
+			continue
+		case "output", "stdout", "stderr", "content", "text", "result", "error", "message":
+			if v == nil {
+				continue
+			}
+			if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+				continue
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func extractACPExitCode(rawOutput json.RawMessage, text string) *int {
+	if isMeaningfulRawJSON(rawOutput) {
+		var obj map[string]any
+		if json.Unmarshal(rawOutput, &obj) == nil {
+			if code := readExitCodeField(obj); code != nil {
+				return code
+			}
+			if meta, ok := obj["metadata"].(map[string]any); ok {
+				if code := readExitCodeField(meta); code != nil {
+					return code
+				}
+			}
+		}
+	}
+	return extractExitCode(text)
+}
+
+func readExitCodeField(obj map[string]any) *int {
+	for _, key := range []string{"exitCode", "exit_code", "exit", "code"} {
+		if raw, ok := obj[key]; ok {
+			if f, ok := raw.(float64); ok {
+				n := int(f)
+				return &n
+			}
+		}
+	}
+	return nil
 }
 
 func buildACPApprovalEvent(apID, providerName string, p acpPermissionParams, worktreePath string) Event {
@@ -1124,7 +1357,9 @@ func classifyACPToolKind(name, kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "edit", "delete", "move":
 		return "edit"
-	case "search", "execute", "fetch":
+	case "execute":
+		return "command"
+	case "search", "fetch":
 		return "search"
 	case "read":
 		return "file"
