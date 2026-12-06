@@ -20,6 +20,7 @@ const (
 func (a *App) closeSettings() {
 	a.ShowSettings = false
 	a.LangPicker.Open = false
+	a.closeModelPicker()
 	if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
 		a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
 	}
@@ -124,6 +125,8 @@ func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) ui.Rect 
 						if components.NavItem(c, pal, it.key, it.icon, a.t(c, it.key), active) {
 							a.SettingsSection = it.id
 							a.SettingsSearch = ""
+							a.LangPicker.Open = false
+							a.closeModelPicker()
 						}
 					}
 				})
@@ -416,9 +419,11 @@ func (a *App) renderSettingsAppearance(c *ui.Context, pal components.Palette, q 
 }
 
 func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q string) bool {
+	defaultModelLabel := a.t(c, "settings.agents.defaultModel")
 	anyMatch := false
 	for _, m := range availableModels {
-		if matchesQuery(q, m.Name, m.CLI, a.t(c, m.DescKey), "agent") {
+		modelText, _, _ := a.settingsDefaultModelDisplay(c, pal, m.Provider)
+		if matchesQuery(q, m.Name, m.CLI, a.t(c, m.DescKey), defaultModelLabel, modelText, "agent", "model", "default") {
 			anyMatch = true
 			break
 		}
@@ -435,68 +440,125 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 			})
 			if components.SecondaryButton(c, pal, a.t(c, "settings.agents.redetect"), icons.refresh) {
 				a.RefreshCLIStatus()
+				if a.Win != nil {
+					a.refreshModelsForProviderAsync(ProviderAntigravity)
+					a.refreshModelsForProviderAsync(ProviderCodex)
+					a.refreshModelsForProviderAsync(ProviderOpenCode)
+				}
 			}
 		})
 
 		for _, m := range availableModels {
 			desc := a.t(c, m.DescKey)
-			if !matchesQuery(q, m.Name, m.CLI, desc, "agent") {
+			prov := m.Provider
+			modelText, modelIcon, modelIconColor := a.settingsDefaultModelDisplay(c, pal, prov)
+			if !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default") {
 				continue
 			}
-			prov := m.Provider
 			known, installed := a.isCLIInstalled(prov)
 			// A missing CLI appears off while its saved preference survives re-detection.
 			enabled := installed && a.EnabledAgents[prov]
-			ui.Row(c.Key("agent-row-"+string(prov))).
+			pickerOpen := installed && a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov
+
+			ui.Column(c.Key("agent-row-"+string(prov))).
 				FillWidth().
 				Padding(15, 0).
 				BorderWidth(0, 0, 1, 0).
 				BorderColor(pal.BorderSubtle).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(24).
+				Gap(11).
 				Children(func() {
-					ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-						ui.Box(c).
-							Size(32, 32).
-							Radius(9).
-							Background(pal.Surface).
-							Border(1, pal.BorderSubtle).
-							Center().
-							Shrink(0).
-							Children(func() {
-								renderProviderIcon(c, prov, 17, pal)
-							})
-						ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
-							ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, m.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
-								ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Border(1, pal.BorderSubtle).Children(func() {
-									ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					ui.Row(c).
+						FillWidth().
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						Gap(24).
+						Children(func() {
+							ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+								ui.Box(c).
+									Size(32, 32).
+									Radius(9).
+									Background(pal.Surface).
+									Border(1, pal.BorderSubtle).
+									Center().
+									Shrink(0).
+									Children(func() {
+										renderProviderIcon(c, prov, 17, pal)
+									})
+								ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
+									ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+										ui.Text(c, m.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
+										ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Border(1, pal.BorderSubtle).Children(func() {
+											ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+										})
+									})
+									ui.Text(c, desc).FontSize(12).TextColor(pal.TextMuted)
 								})
 							})
-							ui.Text(c, desc).FontSize(12).TextColor(pal.TextMuted)
+							ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+								if known {
+									if installed {
+										components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
+									} else {
+										components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "cli.missing"))
+									}
+								}
+								ui.Box(c.Key("agent-toggle")).Shrink(0).Disabled(!installed).Children(func() {
+									if !components.Switch(c, pal, "sw-agent-"+string(prov), &enabled, "Toggle "+m.Name) {
+										return
+									}
+									if !enabled && a.enabledAgentCount() <= 1 {
+										c.Toast(a.t(c, "settings.agents.keepOne"))
+										return
+									}
+									a.EnabledAgents[prov] = enabled
+									a.savePreferences()
+								})
+							})
 						})
-					})
-					ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-						if known {
-							if installed {
-								components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
-							} else {
-								components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "cli.missing"))
-							}
-						}
-						ui.Box(c.Key("agent-toggle")).Shrink(0).Disabled(!installed).Children(func() {
-							if !components.Switch(c, pal, "sw-agent-"+string(prov), &enabled, "Toggle "+m.Name) {
-								return
-							}
-							if !enabled && a.enabledAgentCount() <= 1 {
-								c.Toast(a.t(c, "settings.agents.keepOne"))
-								return
-							}
-							a.EnabledAgents[prov] = enabled
-							a.savePreferences()
+
+					ui.Row(c).
+						FillWidth().
+						Padding(0, 0, 0, 44).
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						Gap(16).
+						Children(func() {
+							ui.Text(c, defaultModelLabel).FontSize(12).TextColor(pal.TextSecondary).SingleLine()
+
+							ui.Box(c.Key("agent-model-wrap-" + string(prov))).Shrink(0).Disabled(!installed).Children(func() {
+								modelTrig := ui.ButtonBase(c.Key("set-agent-model-"+string(prov))).
+									MinWidth(216).
+									MaxWidth(280).
+									Padding(6, 10).
+									Radius(components.RadiusControl).
+									Background(pal.Surface).
+									Border(1, pal.Border).
+									Justify(ui.SpaceBetween).
+									AlignItems(ui.Center).
+									Gap(8).
+									Label(m.Name + " " + defaultModelLabel)
+								if installed {
+									modelTrig.Cursor(ui.CursorPointer)
+									if pickerOpen {
+										modelTrig.BorderColor(pal.BorderStrong)
+									} else if modelTrig.Hovered() {
+										modelTrig.Background(pal.SurfaceHover)
+									}
+									modelTrig.Transition(components.HoverTransition)
+									components.ApplyPressScale(modelTrig, 0.985)
+								}
+								modelTrig.Children(func() {
+									ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+										renderBrandIcon(c, modelIcon, 13, modelIconColor)
+										ui.Text(c, modelText).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+									})
+									ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
+								})
+								if installed && modelTrig.Clicked() {
+									a.openSettingsModelPicker(prov, modelTrig.Bounds())
+								}
+							})
 						})
-					})
 				})
 		}
 	})

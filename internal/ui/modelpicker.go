@@ -15,6 +15,7 @@ import (
 // offer a one-click handoff to open another agent in the same worktree.
 type ModelPickerState struct {
 	Open        bool
+	ForSettings bool
 	PaneID      string
 	TabID       string
 	IsBlankTab  bool
@@ -461,7 +462,103 @@ func (a *App) openModelPicker(pane *ChatPane, tab *ChatTab, isBlank bool, curPro
 
 func (a *App) closeModelPicker() {
 	a.ModelPicker.Open = false
+	a.ModelPicker.ForSettings = false
 	a.ModelPicker.SubmenuIdx = -1
+}
+
+func (a *App) openSettingsModelPicker(prov Provider, anchor ui.Rect) {
+	a.LangPicker.Open = false
+	if _, installed := a.isCLIInstalled(prov); !installed {
+		a.closeModelPicker()
+		return
+	}
+	if a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov {
+		a.closeModelPicker()
+		return
+	}
+	a.ModelPicker = ModelPickerState{
+		Open:        true,
+		ForSettings: true,
+		Provider:    prov,
+		Anchor:      anchor,
+		SubmenuIdx:  -1,
+	}
+}
+
+// setDefaultModelForProvider updates a single agent's persisted default model
+// and thinking effort without disturbing LastProvider, and syncs open blank
+// tabs that were still tracking the previous default for that agent.
+func (a *App) setDefaultModelForProvider(prov Provider, modelID, effort string) {
+	if prov == "" {
+		return
+	}
+	modelID = strings.TrimSpace(modelID)
+	effort = strings.TrimSpace(effort)
+	if modelID == "" {
+		effort = ""
+	}
+	if a.DefaultModels == nil {
+		a.DefaultModels = map[Provider]string{}
+	}
+	if a.DefaultEfforts == nil {
+		a.DefaultEfforts = map[Provider]string{}
+	}
+	prevModel := a.DefaultModels[prov]
+	prevEffort := a.DefaultEfforts[prov]
+	if modelID == "" {
+		delete(a.DefaultModels, prov)
+		delete(a.DefaultEfforts, prov)
+	} else {
+		a.DefaultModels[prov] = modelID
+		if effort == "" {
+			delete(a.DefaultEfforts, prov)
+		} else {
+			a.DefaultEfforts[prov] = effort
+		}
+	}
+
+	// Propagate to untouched blank tabs bound to this provider so returning
+	// from Settings immediately reflects the newly configured default.
+	for _, pane := range a.Panes {
+		for _, tab := range pane.Tabs {
+			if tab.ThreadID != "" {
+				continue
+			}
+			tabProv := a.syncBlankAgent(tab).Provider
+			if tabProv != prov {
+				continue
+			}
+			if (tab.NewModelID == prevModel && tab.NewEffort == prevEffort) || (tab.NewModelID == "" && tab.NewEffort == "") {
+				tab.NewModelID = modelID
+				tab.NewEffort = effort
+			}
+		}
+	}
+
+	a.savePreferences()
+}
+
+// settingsDefaultModelDisplay formats the current default model label and brand
+// icon for an agent's dropdown trigger in Settings -> Agents.
+func (a *App) settingsDefaultModelDisplay(c *ui.Context, pal components.Palette, prov Provider) (string, *ui.SVG, ui.Color) {
+	modelID := a.defaultModelIDFor(prov)
+	effort := a.defaultEffortFor(prov)
+	baseLbl, effLbl := a.modelDisplayLabel(c, prov, modelID, effort)
+	label := baseLbl
+	if effLbl != "" {
+		label = baseLbl + " · " + effLbl
+	}
+	iconKind := string(prov)
+	if strings.TrimSpace(modelID) != "" {
+		for _, ch := range a.modelsForProvider(prov) {
+			if matched, _ := ch.MatchesModel(modelID, effort); matched && ch.IconKind != "" {
+				iconKind = ch.IconKind
+				break
+			}
+		}
+	}
+	ic, col := modelIconAndColor(iconKind, pal)
+	return label, ic, col
 }
 
 func (a *App) applyPickedModel(c *ui.Context, prov Provider, modelID, effort string) {
@@ -535,7 +632,7 @@ func (a *App) handoffWorktreeToAgent(c *ui.Context, pane *ChatPane, src *Thread,
 }
 
 func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
-	if !a.ModelPicker.Open {
+	if !a.ModelPicker.Open || a.ModelPicker.ForSettings {
 		return
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
@@ -642,89 +739,8 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 		if !installed {
 			a.renderAgentUnavailable(c, pal, viewingProv)
 		}
-		ui.Scroll(c.Key("model-picker-scroll")).MaxHeight(210).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Gap(2).Children(func() {
-				for i, ch := range choices {
-					idx := i
-					choice := ch
-					matched, matchedEffort := choice.MatchesModel(activeModelID, activeEffort)
-					selected := viewingProv == activeProv && matched
-					hasEfforts := len(choice.Efforts) > 0
-					subOpen := a.ModelPicker.SubmenuIdx == idx
-
-					label := choice.Label
-					if choice.ID == "" {
-						label = a.t(c, "model.default")
-					}
-					ic, icColor := modelIconAndColor(choice.IconKind, pal)
-
-					// Inline muted effort hint beside the model name (e.g. "Gemini 4 Neon  High").
-					inlineEffort := ""
-					if hasEfforts {
-						lvl := choice.DefaultEffort
-						if selected && matchedEffort != "" {
-							lvl = matchedEffort
-						}
-						if lvl != "" {
-							inlineEffort = a.localizedEffortLabel(c, lvl, lvl)
-						}
-					}
-
-					row := ui.ButtonBase(c.Key("mdl-"+string(viewingProv)+"-"+choice.ID)).
-						FillWidth().
-						Padding(8, 10).
-						Radius(9).
-						Justify(ui.SpaceBetween).
-						AlignItems(ui.Center).
-						Gap(8).
-						Cursor(ui.CursorPointer).
-						Label(label)
-					if subOpen || selected {
-						row.Background(pal.SurfaceMuted)
-					} else if row.Hovered() {
-						row.Background(pal.SurfaceHover)
-					}
-					row.Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-							renderBrandIcon(c, ic, 14, icColor)
-							ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
-							if inlineEffort != "" {
-								ui.Text(c, inlineEffort).FontSize(12).TextColor(pal.TextMuted).SingleLine()
-							}
-						})
-						if hasEfforts {
-							ui.Icon(c, icons.chevronR).FontSize(12).TextColor(pal.TextMuted)
-						} else if selected {
-							ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
-						}
-					})
-
-					if row.Hovered() {
-						if hasEfforts {
-							a.ModelPicker.SubmenuIdx = idx
-							if rb := row.Bounds(); rb.H > 0 {
-								a.ModelPicker.SubmenuTopY = rb.Y
-							} else {
-								a.ModelPicker.SubmenuTopY = py + 44
-							}
-						} else {
-							a.ModelPicker.SubmenuIdx = -1
-						}
-					}
-					if row.Clicked() {
-						if hasEfforts {
-							a.ModelPicker.SubmenuIdx = idx
-							if rb := row.Bounds(); rb.H > 0 {
-								a.ModelPicker.SubmenuTopY = rb.Y
-							} else {
-								a.ModelPicker.SubmenuTopY = py + 44
-							}
-						} else {
-							a.applyPickedModel(c, viewingProv, choice.ID, "")
-						}
-					}
-				}
-			})
+		a.renderModelChoiceList(c, pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, 210, func(modelID, effort string) {
+			a.applyPickedModel(c, viewingProv, modelID, effort)
 		})
 
 		if !isBlank && boundThread != nil {
@@ -752,71 +768,270 @@ func (a *App) renderModelPickerPopover(c *ui.Context, pal components.Palette, wi
 	})
 
 	// Floating Thinking-effort cascading side submenu card (matches reference design).
-	if a.ModelPicker.SubmenuIdx >= 0 && a.ModelPicker.SubmenuIdx < len(choices) {
-		ch := choices[a.ModelPicker.SubmenuIdx]
-		if len(ch.Efforts) > 0 {
-			const subW float32 = 178
-			subH := float32(46 + len(ch.Efforts)*34)
-			subX := px + cardW + 6
-			if winBounds.W > 0 && subX+subW+10 > winBounds.W {
-				subX = max(10, px-subW-6)
-			}
-			subY := a.ModelPicker.SubmenuTopY - 8
-			if subY < 10 {
-				subY = py
-			}
-			subX, subY = components.ClampPosition(subX, subY, subW, subH, 10, winBounds)
+	a.renderThinkingEffortSubmenu(c, pal, "eff-", viewingProv, choices, activeProv, activeModelID, activeEffort, px, py, cardW, 82, winBounds, func(modelID, effort string) {
+		a.applyPickedModel(c, viewingProv, modelID, effort)
+	})
+}
 
-			matched, matchedEffort := ch.MatchesModel(activeModelID, activeEffort)
-			isActiveGroup := viewingProv == activeProv && matched
+// renderSettingsModelPickerPopover renders the floating default-model selector
+// anchored to an agent's Default model dropdown inside Settings -> Agents.
+func (a *App) renderSettingsModelPickerPopover(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
+	if !a.ModelPicker.Open || !a.ModelPicker.ForSettings {
+		return
+	}
+	prov := a.ModelPicker.Provider
+	if _, installed := a.isCLIInstalled(prov); !installed {
+		a.closeModelPicker()
+		return
+	}
+	choices := a.modelsForProvider(prov)
+	if a.ModelPicker.SubmenuIdx >= len(choices) {
+		a.ModelPicker.SubmenuIdx = -1
+	}
 
-			components.MenuCard(c, pal, "thinking-effort-card", subX, subY, subW, 82).Padding(8).Gap(4).Children(func() {
-				ui.Row(c).FillWidth().Padding(4, 8, 6, 8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Text(c, a.t(c, "model.thinkingEffort")).FontSize(12).FontWeight(500).TextColor(pal.TextMuted).SingleLine()
-					ui.Icon(c, icons.info).FontSize(13).TextColor(pal.TextMuted)
+	activeModelID := a.defaultModelIDFor(prov)
+	activeEffort := a.defaultEffortFor(prov)
+
+	const cardW float32 = 304
+	const pad float32 = 12
+	const gap float32 = 6
+	anchor := a.ModelPicker.Anchor
+	rawX := anchor.X
+	if anchor.W > 0 {
+		rawX = anchor.X + anchor.W - cardW
+	}
+
+	ui.Overlay(c, func() {
+		if components.MenuBackdrop(c, "settings-model-picker-backdrop", 115) {
+			a.closeModelPicker()
+			return
+		}
+
+		// Prefer opening below the trigger like standard Settings dropdowns, but
+		// flip upward with explicit Top(py) when near the bottom of the window
+		// (ui.Overlay does not guarantee full-viewport bottom anchoring).
+		listH := min(float32(230), float32(len(choices)*35+max(0, len(choices)-1)*2))
+		estH := float32(54) + listH
+		rawY := anchor.Y + anchor.H + gap
+		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
+			rawY = anchor.Y - gap - estH
+		}
+		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
+		card := components.MenuCard(c, pal, "settings-model-picker-card", px, py, cardW, 116)
+
+		onSelect := func(modelID, effort string) {
+			a.setDefaultModelForProvider(prov, modelID, effort)
+			a.closeModelPicker()
+		}
+
+		card.Padding(10).Gap(8).Children(func() {
+			ui.Row(c).FillWidth().Padding(2, 4).Gap(7).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+					renderProviderIcon(c, prov, 14, pal)
+					ui.Text(c, a.tf(c, "model.selectModelFor", map[string]any{"agent": providerDisplayName(prov)})).
+						FontSize(12).
+						FontWeight(600).
+						TextColor(pal.Text).
+						SingleLine()
 				})
-
-				for _, eff := range ch.Efforts {
-					opt := eff
-					optLabel := a.localizedEffortLabel(c, opt.Level, opt.Label)
-					checked := isActiveGroup && strings.EqualFold(matchedEffort, opt.Level)
-					if !isActiveGroup && strings.EqualFold(ch.DefaultEffort, opt.Level) {
-						// Subtle visual hint only when this group is already active; keep checkmark strictly on active selection.
-						checked = false
-					}
-
-					row := ui.ButtonBase(c.Key("eff-"+ch.ID+"-"+opt.Level)).
-						FillWidth().
-						Padding(7, 8).
-						Radius(8).
-						Justify(ui.SpaceBetween).
-						AlignItems(ui.Center).
-						Gap(8).
+				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode {
+					refBtn := ui.ButtonBase(c.Key("set-refresh-models-"+string(prov))).
+						Size(22, 22).
+						Radius(6).
+						Center().
 						Cursor(ui.CursorPointer).
-						Label(optLabel)
-					if row.Hovered() {
-						row.Background(pal.SurfaceHover)
+						Label(a.t(c, "newWorktree.refreshModels"))
+					if refBtn.Hovered() {
+						refBtn.Background(pal.SurfaceHover)
 					}
-					row.Children(func() {
-						fg := pal.Text
-						weight := 400
-						if checked {
-							weight = 600
-						}
-						ui.Text(c, optLabel).FontSize(13).FontWeight(weight).TextColor(fg).SingleLine()
-						if checked {
-							ui.Icon(c, icons.check).FontSize(13).TextColor(pal.Text)
-						}
+					refBtn.Children(func() {
+						ui.Icon(c, icons.refresh).FontSize(12).TextColor(pal.TextMuted)
 					})
-					if row.Clicked() {
-						targetID := ch.ID
-						if opt.ModelID != "" {
-							targetID = opt.ModelID
-						}
-						a.applyPickedModel(c, viewingProv, targetID, opt.Level)
+					if refBtn.Clicked() {
+						a.refreshModelsForProviderAsync(prov)
 					}
 				}
 			})
-		}
+
+			a.renderModelChoiceList(c, pal, "set-mdl-", prov, choices, prov, activeModelID, activeEffort, py, 230, onSelect)
+		})
+
+		a.renderThinkingEffortSubmenu(c, pal, "set-eff-", prov, choices, prov, activeModelID, activeEffort, px, py, cardW, 117, winBounds, onSelect)
+	})
+}
+
+func (a *App) renderModelChoiceList(
+	c *ui.Context,
+	pal components.Palette,
+	keyPrefix string,
+	viewingProv Provider,
+	choices []agent.ModelChoice,
+	activeProv Provider,
+	activeModelID, activeEffort string,
+	fallbackY, maxH float32,
+	onSelect func(modelID, effort string),
+) {
+	ui.Scroll(c.Key(keyPrefix + "scroll")).MaxHeight(maxH).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			for i, ch := range choices {
+				idx := i
+				choice := ch
+				matched, matchedEffort := choice.MatchesModel(activeModelID, activeEffort)
+				selected := viewingProv == activeProv && matched
+				hasEfforts := len(choice.Efforts) > 0
+				subOpen := a.ModelPicker.SubmenuIdx == idx
+
+				label := choice.Label
+				if choice.ID == "" {
+					label = a.t(c, "model.default")
+				}
+				ic, icColor := modelIconAndColor(choice.IconKind, pal)
+
+				// Inline muted effort hint beside the model name (e.g. "Gemini 4 Neon  High").
+				inlineEffort := ""
+				if hasEfforts {
+					lvl := choice.DefaultEffort
+					if selected && matchedEffort != "" {
+						lvl = matchedEffort
+					}
+					if lvl != "" {
+						inlineEffort = a.localizedEffortLabel(c, lvl, lvl)
+					}
+				}
+
+				row := ui.ButtonBase(c.Key(keyPrefix+string(viewingProv)+"-"+choice.ID)).
+					FillWidth().
+					Padding(8, 10).
+					Radius(9).
+					Justify(ui.SpaceBetween).
+					AlignItems(ui.Center).
+					Gap(8).
+					Cursor(ui.CursorPointer).
+					Label(label)
+				if subOpen || selected {
+					row.Background(pal.SurfaceMuted)
+				} else if row.Hovered() {
+					row.Background(pal.SurfaceHover)
+				}
+				row.Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+						renderBrandIcon(c, ic, 14, icColor)
+						ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
+						if inlineEffort != "" {
+							ui.Text(c, inlineEffort).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+						}
+					})
+					if hasEfforts {
+						ui.Icon(c, icons.chevronR).FontSize(12).TextColor(pal.TextMuted)
+					} else if selected {
+						ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
+					}
+				})
+
+				if row.Hovered() {
+					if hasEfforts {
+						a.ModelPicker.SubmenuIdx = idx
+						if rb := row.Bounds(); rb.H > 0 {
+							a.ModelPicker.SubmenuTopY = rb.Y
+						} else {
+							a.ModelPicker.SubmenuTopY = fallbackY + 44
+						}
+					} else {
+						a.ModelPicker.SubmenuIdx = -1
+					}
+				}
+				if row.Clicked() {
+					if hasEfforts {
+						a.ModelPicker.SubmenuIdx = idx
+						if rb := row.Bounds(); rb.H > 0 {
+							a.ModelPicker.SubmenuTopY = rb.Y
+						} else {
+							a.ModelPicker.SubmenuTopY = fallbackY + 44
+						}
+					} else {
+						onSelect(choice.ID, "")
+					}
+				}
+			}
+		})
+	})
+}
+
+func (a *App) renderThinkingEffortSubmenu(
+	c *ui.Context,
+	pal components.Palette,
+	keyPrefix string,
+	viewingProv Provider,
+	choices []agent.ModelChoice,
+	activeProv Provider,
+	activeModelID, activeEffort string,
+	px, py, cardW float32,
+	zIndex int,
+	winBounds ui.Rect,
+	onSelect func(modelID, effort string),
+) {
+	if a.ModelPicker.SubmenuIdx < 0 || a.ModelPicker.SubmenuIdx >= len(choices) {
+		return
 	}
+	ch := choices[a.ModelPicker.SubmenuIdx]
+	if len(ch.Efforts) == 0 {
+		return
+	}
+	const subW float32 = 178
+	subH := float32(46 + len(ch.Efforts)*34)
+	subX := px + cardW + 6
+	if winBounds.W > 0 && subX+subW+10 > winBounds.W {
+		subX = max(10, px-subW-6)
+	}
+	subY := a.ModelPicker.SubmenuTopY - 8
+	if subY < 10 {
+		subY = py
+	}
+	subX, subY = components.ClampPosition(subX, subY, subW, subH, 10, winBounds)
+
+	matched, matchedEffort := ch.MatchesModel(activeModelID, activeEffort)
+	isActiveGroup := viewingProv == activeProv && matched
+
+	components.MenuCard(c, pal, keyPrefix+"card", subX, subY, subW, zIndex).Padding(8).Gap(4).Children(func() {
+		ui.Row(c).FillWidth().Padding(4, 8, 6, 8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, a.t(c, "model.thinkingEffort")).FontSize(12).FontWeight(500).TextColor(pal.TextMuted).SingleLine()
+			ui.Icon(c, icons.info).FontSize(13).TextColor(pal.TextMuted)
+		})
+
+		for _, eff := range ch.Efforts {
+			opt := eff
+			optLabel := a.localizedEffortLabel(c, opt.Level, opt.Label)
+			checked := isActiveGroup && strings.EqualFold(matchedEffort, opt.Level)
+
+			row := ui.ButtonBase(c.Key(keyPrefix+ch.ID+"-"+opt.Level)).
+				FillWidth().
+				Padding(7, 8).
+				Radius(8).
+				Justify(ui.SpaceBetween).
+				AlignItems(ui.Center).
+				Gap(8).
+				Cursor(ui.CursorPointer).
+				Label(optLabel)
+			if row.Hovered() {
+				row.Background(pal.SurfaceHover)
+			}
+			row.Children(func() {
+				weight := 400
+				if checked {
+					weight = 600
+				}
+				ui.Text(c, optLabel).FontSize(13).FontWeight(weight).TextColor(pal.Text).SingleLine()
+				if checked {
+					ui.Icon(c, icons.check).FontSize(13).TextColor(pal.Text)
+				}
+			})
+			if row.Clicked() {
+				targetID := ch.ID
+				if opt.ModelID != "" {
+					targetID = opt.ModelID
+				}
+				onSelect(targetID, opt.Level)
+			}
+		}
+	})
 }

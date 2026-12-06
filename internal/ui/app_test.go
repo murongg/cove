@@ -3396,6 +3396,195 @@ func TestOpenCodeModelPickerModeAndHandoff(t *testing.T) {
 	}
 }
 
+func TestSettingsPerAgentDefaultModel(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = prefsPath
+	app.LastProvider = ProviderClaude
+
+	// Open a blank tab before visiting Settings so we can verify live sync of
+	// untouched blank tabs when their provider's default model changes.
+	blankTab := app.openBlankTab(app.focusedPane())
+	if blankTab.NewModelID != "" || blankTab.NewEffort != "" {
+		t.Fatalf("expected initial blank tab default empty, got model=%q effort=%q", blankTab.NewModelID, blankTab.NewEffort)
+	}
+
+	// Open Settings -> Agents.
+	if err := tester.Click("Settings"); err != nil {
+		t.Fatalf("click Settings: %v", err)
+	}
+	if err := tester.Click("Agents"); err != nil {
+		t.Fatalf("click Agents nav: %v", err)
+	}
+
+	// 1. Configure Claude default model -> Claude Opus · Extra High.
+	if err := tester.Click("Claude Default model"); err != nil {
+		t.Fatalf("open Claude default model picker: %v", err)
+	}
+	if !app.ModelPicker.Open || !app.ModelPicker.ForSettings || app.ModelPicker.Provider != ProviderClaude {
+		t.Fatalf("expected Settings model picker open for Claude, got %+v", app.ModelPicker)
+	}
+	if err := tester.Click("Claude Opus"); err != nil {
+		t.Fatalf("click Claude Opus: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-agent-model-picker-en.png"), tester.Image())
+	}
+	if err := tester.Click("Extra High"); err != nil {
+		t.Fatalf("click Extra High effort: %v", err)
+	}
+	if app.ModelPicker.Open {
+		t.Fatalf("expected Settings model picker closed after selecting effort")
+	}
+	if app.DefaultModels[ProviderClaude] != "opus" || app.DefaultEfforts[ProviderClaude] != "xhigh" {
+		t.Fatalf("expected Claude default opus/xhigh, got %q/%q", app.DefaultModels[ProviderClaude], app.DefaultEfforts[ProviderClaude])
+	}
+	if blankTab.NewModelID != "opus" || blankTab.NewEffort != "xhigh" {
+		t.Fatalf("expected open blank tab to sync to Claude default opus/xhigh, got %q/%q", blankTab.NewModelID, blankTab.NewEffort)
+	}
+
+	// 2. Configure Codex default model -> GPT-5.4 · Low.
+	if err := tester.Click("Codex Default model"); err != nil {
+		t.Fatalf("open Codex default model picker: %v", err)
+	}
+	if err := tester.Click("GPT-5.4"); err != nil {
+		t.Fatalf("click GPT-5.4: %v", err)
+	}
+	if err := tester.Click("Low"); err != nil {
+		t.Fatalf("click Low: %v", err)
+	}
+	if app.DefaultModels[ProviderCodex] != "gpt-5.4" || app.DefaultEfforts[ProviderCodex] != "low" {
+		t.Fatalf("expected Codex default gpt-5.4/low, got %q/%q", app.DefaultModels[ProviderCodex], app.DefaultEfforts[ProviderCodex])
+	}
+
+	// 3. Configure Antigravity default model -> Gemini 4 Neon · Extra High (concrete ID).
+	if err := tester.Click("Antigravity Default model"); err != nil {
+		t.Fatalf("open Antigravity default model picker: %v", err)
+	}
+	if err := tester.Click("Gemini 4 Neon"); err != nil {
+		t.Fatalf("click Gemini 4 Neon: %v", err)
+	}
+	if err := tester.Click("Extra High"); err != nil {
+		t.Fatalf("click Extra High for Antigravity: %v", err)
+	}
+	if app.DefaultModels[ProviderAntigravity] != "gemini-4-neon-xhigh" || app.DefaultEfforts[ProviderAntigravity] != "xhigh" {
+		t.Fatalf("expected Antigravity default gemini-4-neon-xhigh/xhigh, got %q/%q",
+			app.DefaultModels[ProviderAntigravity], app.DefaultEfforts[ProviderAntigravity])
+	}
+
+	// 4. Configure OpenCode default model -> DeepSeek Reasoner (deepseek/deepseek-reasoner).
+	if err := tester.Click("OpenCode Default model"); err != nil {
+		t.Fatalf("open OpenCode default model picker: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-opencode-picker-en.png"), tester.Image())
+	}
+	if err := tester.Click("DeepSeek Reasoner"); err != nil {
+		t.Fatalf("click OpenCode model DeepSeek Reasoner: %v", err)
+	}
+	if app.DefaultModels[ProviderOpenCode] != "deepseek/deepseek-reasoner" || app.DefaultEfforts[ProviderOpenCode] != "" {
+		t.Fatalf("expected OpenCode default deepseek/deepseek-reasoner, got %q/%q",
+			app.DefaultModels[ProviderOpenCode], app.DefaultEfforts[ProviderOpenCode])
+	}
+
+	// Configuring other agents in Settings must not overwrite LastProvider.
+	if app.LastProvider != ProviderClaude {
+		t.Fatalf("expected LastProvider preserved as Claude, got %q", app.LastProvider)
+	}
+
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-agents-models-light-en.png"), tester.Image())
+	}
+
+	// 5. Verify Escape dismisses open Settings model picker without closing Settings.
+	if err := tester.Click("Claude Default model"); err != nil {
+		t.Fatalf("reopen Claude default model picker: %v", err)
+	}
+	tester.Key(0, ui.KeyEscape)
+	if app.ModelPicker.Open || !app.ShowSettings {
+		t.Fatalf("expected Escape to close only Settings model picker, open=%v showSettings=%v", app.ModelPicker.Open, app.ShowSettings)
+	}
+
+	// 6. Verify persistence on disk and reload into a fresh App instance.
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load preferences: %v", err)
+	}
+	if saved.DefaultModels["claude"] != "opus" || saved.DefaultEfforts["claude"] != "xhigh" ||
+		saved.DefaultModels["codex"] != "gpt-5.4" || saved.DefaultEfforts["codex"] != "low" ||
+		saved.DefaultModels["antigravity"] != "gemini-4-neon-xhigh" || saved.DefaultEfforts["antigravity"] != "xhigh" ||
+		saved.DefaultModels["opencode"] != "deepseek/deepseek-reasoner" {
+		t.Fatalf("unexpected persisted defaults: models=%+v efforts=%+v", saved.DefaultModels, saved.DefaultEfforts)
+	}
+
+	reloaded := NewApp()
+	reloaded.DisableLiveTerminal()
+	reloaded.ApplyPreferences(prefsPath, saved)
+	if reloaded.defaultModelIDFor(ProviderClaude) != "opus" || reloaded.defaultEffortFor(ProviderClaude) != "xhigh" ||
+		reloaded.defaultModelIDFor(ProviderCodex) != "gpt-5.4" || reloaded.defaultEffortFor(ProviderCodex) != "low" ||
+		reloaded.defaultModelIDFor(ProviderAntigravity) != "gemini-4-neon-xhigh" || reloaded.defaultEffortFor(ProviderAntigravity) != "xhigh" ||
+		reloaded.defaultModelIDFor(ProviderOpenCode) != "deepseek/deepseek-reasoner" {
+		t.Fatalf("unexpected reloaded defaults: models=%+v efforts=%+v", reloaded.DefaultModels, reloaded.DefaultEfforts)
+	}
+
+	// New blank tab and New Worktree modal inherit the persisted defaults.
+	reloadedTab := reloaded.newBlankTab()
+	if reloadedTab.NewModelID != "opus" || reloadedTab.NewEffort != "xhigh" {
+		t.Fatalf("expected reloaded blank tab opus/xhigh, got %q/%q", reloadedTab.NewModelID, reloadedTab.NewEffort)
+	}
+	reloaded.openNewWorktreeModal(reloaded.Repos[0])
+	if reloaded.NewWorktree.ModelID != "opus" || reloaded.NewWorktree.Effort != "xhigh" {
+		t.Fatalf("expected reloaded NewWorktree modal opus/xhigh, got %q/%q", reloaded.NewWorktree.ModelID, reloaded.NewWorktree.Effort)
+	}
+
+	// 7. Verify resetting Codex back to Default (CLI) clears persisted entry.
+	if err := tester.Click("Codex Default model"); err != nil {
+		t.Fatalf("reopen Codex default model picker: %v", err)
+	}
+	if err := tester.Click("Default (CLI)"); err != nil {
+		t.Fatalf("click Default (CLI): %v", err)
+	}
+	if app.defaultModelIDFor(ProviderCodex) != "" || app.defaultEffortFor(ProviderCodex) != "" {
+		t.Fatalf("expected Codex reset to empty default, got %q/%q", app.defaultModelIDFor(ProviderCodex), app.defaultEffortFor(ProviderCodex))
+	}
+	saved2, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("reload preferences after reset: %v", err)
+	}
+	if saved2.DefaultModels["codex"] != "" || saved2.DefaultEfforts["codex"] != "" {
+		t.Fatalf("expected Codex removed from persisted defaults, got models=%+v efforts=%+v", saved2.DefaultModels, saved2.DefaultEfforts)
+	}
+
+	// 8. Missing CLI disables the Default model trigger so it cannot open the picker.
+	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode)
+	app.RefreshCLIStatus()
+	tester.Frame()
+	if rect, ok := tester.Find("Codex Default model"); ok {
+		tester.ClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
+	}
+	if app.ModelPicker.Open {
+		t.Fatalf("expected missing Codex CLI default model trigger to stay disabled")
+	}
+	app.CLIStatus = nil
+
+	// 9. Render Dark + zh-Hans Settings -> Agents view and verify search matches "默认模型".
+	app.ThemeMode = 2
+	app.SetLocale("zh-Hans")
+	tester.SetLocale("zh-Hans")
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-agents-models-dark-zh.png"), tester.Image())
+	}
+	app.SettingsSearch = "默认模型"
+	tester.Frame()
+	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") {
+		t.Fatalf("expected searching '默认模型' in Settings to match all 4 agents")
+	}
+}
+
 func savePNG(t *testing.T, path string, img image.Image) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
