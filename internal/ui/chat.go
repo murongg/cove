@@ -785,8 +785,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 		return
 	}
 	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
-	models := a.enabledModels()
-	model := models[tab.NewModelIdx%len(models)]
+	model := a.syncBlankAgent(tab)
 	bases := a.repoBranches(repo)
 	base := bases[tab.NewBranchIdx%len(bases)]
 
@@ -894,11 +893,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 							return false
 						}
 						tab.NewPrompt = k.Text()
-						if strings.TrimSpace(tab.NewPrompt) != "" || len(tab.Attachments) > 0 {
-							a.createThreadInTab(nil, pane, tab)
+						a.createThreadInTab(nil, pane, tab)
+						if tab.NewPrompt == "" {
 							k.SetText("")
-						} else {
-							a.createThreadInTab(nil, pane, tab)
 						}
 						return true
 					})
@@ -909,6 +906,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 				tab.NewSelStart, tab.NewSelEnd = area.TextSelection()
 				tab.NewLastLen = len([]rune(tab.NewPrompt))
 
+				if model.Provider == "" {
+					a.renderAgentUnavailable(c, pal, "")
+				}
 				compact := len(a.Panes) > 1 || (a.ShowDiff && a.activeThread() != nil)
 				repoLabel := repo.Name
 				selectedModelID := tab.NewModelID
@@ -972,6 +972,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 								}
 							})
 						}
+						if model.Provider == "" {
+							return
+						}
 						modelWrap := ui.Box(c.Key("blank-mdl-" + tab.ID))
 						modelWrap.Children(func() {
 							active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
@@ -999,6 +1002,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 					})
 
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if model.Provider == "" {
+							return
+						}
 						if !compact {
 							components.Keycap(c, pal, "↵", false)
 						}
@@ -1296,7 +1302,7 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 
 		if m.InlineDiff != nil {
 			if files := inlineDiffFiles(t, m.InlineDiff); len(files) > 0 {
-				a.renderChangedFilesCard(c, pal, pane, t, m.InlineDiff, files)
+				a.renderChangedFilesCard(c, pal, pane, t, m, m.InlineDiff, files)
 			}
 		}
 
@@ -2032,7 +2038,11 @@ func changedFileDirAndExt(relPath string) (dir string, ext string, isCode bool) 
 	return dir, ext, isCode
 }
 
-func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane *ChatPane, t *Thread, block *InlineDiffBlock, files []*DiffFile) {
+// changedFilesListMaxHeight bounds the inline changed-files list inside chat turns
+// so large multi-file turns scroll inside the card instead of monopolizing the viewport.
+const changedFilesListMaxHeight float32 = 220
+
+func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane *ChatPane, t *Thread, m *Message, block *InlineDiffBlock, files []*DiffFile) {
 	if len(files) == 0 {
 		return
 	}
@@ -2094,81 +2104,95 @@ func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane
 			return
 		}
 
-		// Compact clickable file list; clicking any row jumps the right Diff drawer to that file.
-		ui.Column(c).FillWidth().Gap(2).Children(func() {
-			for i, f := range files {
-				idx := i
-				file := f
-				dir, ext, isCode := changedFileDirAndExt(file.Path)
-				fileIcon := icons.file
-				if isCode {
-					fileIcon = icons.fileCode
-				}
-
-				threadIdx := -1
-				for ti, tf := range t.Files {
-					if tf.Path == file.Path {
-						threadIdx = ti
-						break
-					}
-				}
-				isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID && threadIdx >= 0 && a.ActiveFileIdx == threadIdx
-
-				row := ui.ButtonBase(c.Key("cf-"+file.Path)).
-					FillWidth().
-					Padding(7, 8).
-					Radius(8).
-					Justify(ui.SpaceBetween).
-					AlignItems(ui.Center).
-					Gap(12).
-					Cursor(ui.CursorPointer).
-					Label(file.Name).
-					Transition(components.HoverTransition)
-				if isFocusedInDiff {
-					row.Background(pal.SurfaceMuted)
-				} else if row.Hovered() {
-					row.Background(pal.SurfaceHover)
-				}
-				components.ApplyPressScale(row, 0.992)
-				row.Children(func() {
-					ui.Row(c).Gap(9).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-						ui.Icon(c, fileIcon).FontSize(14).TextColor(pal.TextMuted).Shrink(0)
-						ui.Text(c, file.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
-					})
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-						if dir != "" {
-							ui.Text(c, dir).Font(components.MonoFont).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+		// Compact clickable file list; bounded height keeps large turns scrollable
+		// without pushing the header or surrounding chat turns off-screen.
+		// TrackScroll preserves the user's scroll position when clicking a row
+		// opens the right Diff drawer (which reparents the chat tree into ui.SplitPercent).
+		scrollSt := block.scrollState(pane.ID)
+		listPadR := float32(0)
+		if scrollSt.MaxY > 0.5 || len(files) > 6 {
+			listPadR = 12
+		}
+		ui.Scroll(c.Key("cf-list-" + pane.ID + "-" + m.ID)).
+			TrackScroll(scrollSt).
+			MaxHeight(changedFilesListMaxHeight).
+			FillWidth().
+			Children(func() {
+				ui.Column(c).FillWidth().Padding(0, listPadR, 0, 0).Gap(2).Children(func() {
+					for i, f := range files {
+						idx := i
+						file := f
+						dir, ext, isCode := changedFileDirAndExt(file.Path)
+						fileIcon := icons.file
+						if isCode {
+							fileIcon = icons.fileCode
 						}
-						if file.Added > 0 || file.Deleted > 0 {
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-								if file.Added > 0 {
-									ui.Text(c, fmt.Sprintf("+%d", file.Added)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Success).SingleLine()
-								}
-								if file.Deleted > 0 {
-									ui.Text(c, fmt.Sprintf("-%d", file.Deleted)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Danger).SingleLine()
-								}
+
+						threadIdx := -1
+						for ti, tf := range t.Files {
+							if tf.Path == file.Path {
+								threadIdx = ti
+								break
+							}
+						}
+						isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID && threadIdx >= 0 && a.ActiveFileIdx == threadIdx
+
+						row := ui.ButtonBase(c.Key("cf-"+file.Path)).
+							FillWidth().
+							Padding(7, 8).
+							Radius(8).
+							Justify(ui.SpaceBetween).
+							AlignItems(ui.Center).
+							Gap(12).
+							Cursor(ui.CursorPointer).
+							Label(file.Name).
+							Transition(components.HoverTransition)
+						if isFocusedInDiff {
+							row.Background(pal.SurfaceMuted)
+						} else if row.Hovered() {
+							row.Background(pal.SurfaceHover)
+						}
+						components.ApplyPressScale(row, 0.992)
+						row.Children(func() {
+							ui.Row(c).Gap(9).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+								ui.Icon(c, fileIcon).FontSize(14).TextColor(pal.TextMuted).Shrink(0)
+								ui.Text(c, file.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
 							})
+							ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+								if dir != "" {
+									ui.Text(c, dir).Font(components.MonoFont).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+								}
+								if file.Added > 0 || file.Deleted > 0 {
+									ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+										if file.Added > 0 {
+											ui.Text(c, fmt.Sprintf("+%d", file.Added)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Success).SingleLine()
+										}
+										if file.Deleted > 0 {
+											ui.Text(c, fmt.Sprintf("-%d", file.Deleted)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Danger).SingleLine()
+										}
+									})
+								}
+								if ext != "" {
+									ui.Text(c, "· "+ext).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+								}
+								ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
+							})
+						})
+						if row.Clicked() {
+							a.focusPane(pane)
+							block.Active = idx
+							a.ActiveThreadID = t.ID
+							a.ShowDiff = true
+							if threadIdx >= 0 {
+								a.ActiveFileIdx = threadIdx
+							} else if file.PanelDiff != nil {
+								t.Files = append(t.Files, file)
+								a.ActiveFileIdx = len(t.Files) - 1
+							}
 						}
-						if ext != "" {
-							ui.Text(c, "· "+ext).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
-						}
-						ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
-					})
-				})
-				if row.Clicked() {
-					a.focusPane(pane)
-					block.Active = idx
-					a.ActiveThreadID = t.ID
-					a.ShowDiff = true
-					if threadIdx >= 0 {
-						a.ActiveFileIdx = threadIdx
-					} else if file.PanelDiff != nil {
-						t.Files = append(t.Files, file)
-						a.ActiveFileIdx = len(t.Files) - 1
 					}
-				}
-			}
-		})
+				})
+			})
 	})
 }
 
@@ -2569,6 +2593,7 @@ func (a *App) renderQueueStrip(c *ui.Context, pal components.Palette, pane *Chat
 
 func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	isRunning, liveMsg := threadActiveRun(t)
+	_, cliInstalled := a.isCLIInstalled(t.Provider)
 
 	ui.Column(c).
 		FillWidth().
@@ -2643,7 +2668,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 								tab.ComposerInput = k.Text()
 								if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 									a.steerMessageInTab(nil, pane, tab)
-									k.SetText("")
+									if tab.ComposerInput == "" {
+										k.SetText("")
+									}
 								}
 								return true
 							}
@@ -2653,7 +2680,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 							tab.ComposerInput = k.Text()
 							if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 								a.sendMessageInTab(nil, pane, tab)
-								k.SetText("")
+								if tab.ComposerInput == "" {
+									k.SetText("")
+								}
 							}
 							return true
 						})
@@ -2663,6 +2692,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 					}
 					tab.ComposerSelStart, tab.ComposerSelEnd = area.TextSelection()
 					tab.ComposerLastLen = len([]rune(tab.ComposerInput))
+					if !cliInstalled {
+						a.renderAgentUnavailable(c, pal, t.Provider)
+					}
 
 					compact := len(a.Panes) > 1
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
@@ -2708,7 +2740,7 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 							hasDraft := strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0
-							if isRunning && hasDraft {
+							if isRunning && hasDraft && cliInstalled {
 								if components.GhostButton(c, pal, a.t(c, "chat.steer"), icons.arrowUp, pal.Warning, false) {
 									a.steerMessageInTab(c, pane, tab)
 								}
@@ -2726,6 +2758,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 									a.focusPane(pane)
 									a.stopThreadRun(c, t, liveMsg)
 								}
+								return
+							}
+							if !cliInstalled {
 								return
 							}
 							if !compact {

@@ -257,12 +257,24 @@ func (a *App) RefreshCLIStatus() {
 			agent.HydrateShellPATH()
 			status := agent.DetectCLIs()
 			a.runOnUI(func() {
-				a.CLIStatus = status
+				a.applyCLIStatus(status)
 			})
 		}()
 		return
 	}
-	a.CLIStatus = agent.DetectCLIs()
+	a.applyCLIStatus(agent.DetectCLIs())
+}
+
+func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
+	firstSetup := a.ShowOnboarding && a.CLIStatus == nil
+	a.CLIStatus = status
+	if firstSetup {
+		// Seed the wizard once so later detection preserves the user's choices.
+		a.EnabledAgents = make(map[Provider]bool, len(status))
+		for provider, cli := range status {
+			a.EnabledAgents[Provider(provider)] = cli.Installed
+		}
+	}
 }
 
 func (a *App) hookPortLabel() string {
@@ -1381,6 +1393,14 @@ func (a *App) isCLIInstalled(p Provider) (known bool, installed bool) {
 		return false, true
 	}
 	return true, st.Installed
+}
+
+func (a *App) checkAgentCLI(c *ui.Context, p Provider) bool {
+	_, installed := a.isCLIInstalled(p)
+	if !installed {
+		a.toast(c, a.agentUnavailableLabel(c, p))
+	}
+	return installed
 }
 
 // ensureSavedReposRemoved helper used when keeping slices clean.

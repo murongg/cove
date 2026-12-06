@@ -303,9 +303,16 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 	if a.NewWorktree.BaseBranch == "" && len(branches) > 0 {
 		a.NewWorktree.BaseBranch = branches[0]
 	}
-	enabled := a.enabledModels()
-	if a.NewWorktree.Provider == "" && len(enabled) > 0 {
-		a.NewWorktree.Provider = enabled[0].Provider
+	agents := a.selectableAgents()
+	if !a.canSelectAgent(a.NewWorktree.Provider) {
+		prov := a.preferredAgent(agents).Provider
+		a.NewWorktree.Provider = prov
+		a.NewWorktree.ModelID = a.defaultModelIDFor(prov)
+		a.NewWorktree.Effort = a.defaultEffortFor(prov)
+		a.NewWorktree.ModelSearch = ""
+		if prov == "" {
+			a.NewWorktree.AgentDropOpen = false
+		}
 	}
 	prov := a.NewWorktree.Provider
 	choices := a.modelsForProvider(prov)
@@ -326,7 +333,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 	}
 
 	components.Modal(c, pal, &a.NewWorktree.Open, 468, a.t(c, "newWorktree.title"), func() {
-		if c.Shortcut(ui.Cmd, ui.KeyEnter) {
+		if prov != "" && c.Shortcut(ui.Cmd, ui.KeyEnter) {
 			a.submitNewWorktreeModal(c, *repo, true)
 			return
 		}
@@ -386,6 +393,10 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 		// Agent & Model trigger (opens Orca-style floating card below without resizing modal).
 		ui.Column(c).FillWidth().Gap(5).Children(func() {
 			ui.Text(c, a.t(c, "newWorktree.agentLabel")).FontSize(11).FontWeight(500).TextColor(pal.TextMuted)
+			if prov == "" {
+				a.renderAgentUnavailable(c, pal, "")
+				return
+			}
 
 			summaryModel := a.composerModelLabel(c, prov, a.NewWorktree.ModelID, a.NewWorktree.Effort, false)
 			agentTrig := ui.ButtonBase(c.Key("nw-agent-trig")).
@@ -437,6 +448,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 				AlignItems(ui.Center).
 				Gap(8).
 				Cursor(ui.CursorPointer).
+				Disabled(prov == "").
 				Label(a.t(c, "newWorktree.openTUI"))
 			if tuiBtn.Hovered() {
 				tuiBtn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
@@ -628,7 +640,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 							BorderColor(pal.BorderSubtle).
 							AlignItems(ui.End).
 							Children(func() {
-								for _, m := range enabled {
+								for _, m := range agents {
 									opt := m
 									active := opt.Provider == prov
 									tab := ui.ButtonBase(c.Key("nw-prov-"+string(opt.Provider))).
@@ -678,6 +690,9 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 									MinHeight(20).
 									Grow(1).
 									AutoFocus()
+								if prov != ProviderCodex && prov != ProviderAntigravity {
+									return
+								}
 								refBtn := ui.ButtonBase(c.Key("nw-refresh-models")).
 									Size(22, 22).
 									Radius(6).

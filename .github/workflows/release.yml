@@ -138,20 +138,16 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
-  build-linux-windows:
-    name: Package ${{ matrix.goos }}/${{ matrix.goarch }}
+  build-linux:
+    name: Package Linux (${{ matrix.arch }})
     needs: verify
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-          - goos: linux
-            goarch: arm64
-          - goos: windows
-            goarch: amd64
+        arch:
+          - amd64
+          - arm64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -162,34 +158,91 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build and archive binary
+      - name: Build and archive Linux binary
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
           TAG: ${{ needs.verify.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist stage
           LDFLAGS="-s -w -X main.version=${TAG}"
-          if [ "${GOOS}" = "windows" ]; then
-            LDFLAGS="${LDFLAGS} -H=windowsgui"
-            go build -trimpath -ldflags "${LDFLAGS}" -o stage/Cove.exe .
-            (cd stage && zip -q "../dist/Cove-${TAG}-${GOOS}-${GOARCH}.zip" Cove.exe)
-          else
-            go build -trimpath -ldflags "${LDFLAGS}" -o stage/cove .
-            chmod +x stage/cove
-            tar -C stage -czf "dist/Cove-${TAG}-${GOOS}-${GOARCH}.tar.gz" cove
-          fi
+          go build -trimpath -ldflags "${LDFLAGS}" -o stage/cove .
+          chmod +x stage/cove
+          tar -C stage -czf "dist/Cove-${TAG}-linux-${GOARCH}.tar.gz" cove
           ls -lh dist/
 
-      - name: Upload release archive
+      - name: Upload Linux release archive
         uses: actions/upload-artifact@v4
         with:
-          name: cove-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: cove-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Package Windows (${{ matrix.arch }})
+    needs: verify
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Windows packaging tools (go-winres, WiX v5, Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          go install github.com/tc-hib/go-winres@v0.3.3
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install go-winres" }
+          $goBin = (& go env GOBIN).Trim()
+          if (-not $goBin) { $goBin = Join-Path ((& go env GOPATH).Trim()) "bin" }
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+
+          # `dotnet tool update` installs WiX when absent and stays idempotent if preinstalled.
+          dotnet tool update --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install WiX CLI" }
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:USERPROFILE ".dotnet\tools")
+
+          $hasIscc = (Get-Command iscc -ErrorAction SilentlyContinue) -or
+            (Test-Path (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe")) -or
+            (Test-Path (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"))
+          if (-not $hasIscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup" }
+          }
+
+      - name: Build Windows .zip, Inno Setup .exe, and WiX .msi
+        env:
+          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        shell: pwsh
+        run: |
+          .\scripts\package-windows.ps1 `
+            -Version "${{ needs.verify.outputs.tag }}" `
+            -Arch "${{ matrix.arch }}" `
+            -OutDir dist
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cove-windows-${{ matrix.arch }}
           path: |
-            dist/*.tar.gz
             dist/*.zip
+            dist/*-setup.exe
+            dist/*.msi
           if-no-files-found: error
 
   publish:
@@ -197,7 +250,8 @@ jobs:
     needs:
       - verify
       - build-macos
-      - build-linux-windows
+      - build-linux
+      - build-windows
     runs-on: ubuntu-latest
     steps:
       - name: Download all release artifacts

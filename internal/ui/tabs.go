@@ -87,7 +87,7 @@ type ChatTab struct {
 	NewLastLen     int
 	NewRepoIdx     int
 	NewBranchIdx   int
-	NewModelIdx    int
+	NewProvider    Provider
 	NewModelID     string
 	NewEffort      string
 	NewMode        agent.PermissionMode
@@ -287,10 +287,10 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 }
 
 func (a *App) newBlankTab() *ChatTab {
-	prov := a.preferredProvider()
+	prov := a.preferredAgent(a.selectableAgents()).Provider
 	tab := &ChatTab{
 		ID:          a.nextID("tab"),
-		NewModelIdx: a.preferredModelIndex(),
+		NewProvider: prov,
 		NewModelID:  a.defaultModelIDFor(prov),
 		NewEffort:   a.defaultEffortFor(prov),
 		NewMode:     agent.DefaultPermissionMode(agent.Provider(prov)),
