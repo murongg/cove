@@ -7,6 +7,7 @@ import (
 	"cove/internal/agent"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -167,6 +168,22 @@ type InlineDiffBlock struct {
 	Paths     []string
 	Files     []*DiffFile
 	Collapsed bool
+
+	// listScroll keeps per-pane scroll positions across layout reparenting (e.g.,
+	// toggling the right Diff drawer) without sharing one ScrollState across split panes.
+	listScroll map[string]*ui.ScrollState
+}
+
+func (b *InlineDiffBlock) scrollState(paneID string) *ui.ScrollState {
+	if b.listScroll == nil {
+		b.listScroll = make(map[string]*ui.ScrollState)
+	}
+	if s := b.listScroll[paneID]; s != nil {
+		return s
+	}
+	s := &ui.ScrollState{}
+	b.listScroll[paneID] = s
+	return s
 }
 
 // ApprovalState tracks whether an inline permission gate is still pending.

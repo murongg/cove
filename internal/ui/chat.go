@@ -1294,7 +1294,7 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 
 		if m.InlineDiff != nil {
 			if files := inlineDiffFiles(t, m.InlineDiff); len(files) > 0 {
-				a.renderChangedFilesCard(c, pal, pane, t, m.InlineDiff, files)
+				a.renderChangedFilesCard(c, pal, pane, t, m, m.InlineDiff, files)
 			}
 		}
 
@@ -2030,7 +2030,11 @@ func changedFileDirAndExt(relPath string) (dir string, ext string, isCode bool) 
 	return dir, ext, isCode
 }
 
-func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane *ChatPane, t *Thread, block *InlineDiffBlock, files []*DiffFile) {
+// changedFilesListMaxHeight bounds the inline changed-files list inside chat turns
+// so large multi-file turns scroll inside the card instead of monopolizing the viewport.
+const changedFilesListMaxHeight float32 = 220
+
+func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane *ChatPane, t *Thread, m *Message, block *InlineDiffBlock, files []*DiffFile) {
 	if len(files) == 0 {
 		return
 	}
@@ -2092,81 +2096,95 @@ func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane
 			return
 		}
 
-		// Compact clickable file list; clicking any row jumps the right Diff drawer to that file.
-		ui.Column(c).FillWidth().Gap(2).Children(func() {
-			for i, f := range files {
-				idx := i
-				file := f
-				dir, ext, isCode := changedFileDirAndExt(file.Path)
-				fileIcon := icons.file
-				if isCode {
-					fileIcon = icons.fileCode
-				}
-
-				threadIdx := -1
-				for ti, tf := range t.Files {
-					if tf.Path == file.Path {
-						threadIdx = ti
-						break
-					}
-				}
-				isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID && threadIdx >= 0 && a.ActiveFileIdx == threadIdx
-
-				row := ui.ButtonBase(c.Key("cf-"+file.Path)).
-					FillWidth().
-					Padding(7, 8).
-					Radius(8).
-					Justify(ui.SpaceBetween).
-					AlignItems(ui.Center).
-					Gap(12).
-					Cursor(ui.CursorPointer).
-					Label(file.Name).
-					Transition(components.HoverTransition)
-				if isFocusedInDiff {
-					row.Background(pal.SurfaceMuted)
-				} else if row.Hovered() {
-					row.Background(pal.SurfaceHover)
-				}
-				components.ApplyPressScale(row, 0.992)
-				row.Children(func() {
-					ui.Row(c).Gap(9).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-						ui.Icon(c, fileIcon).FontSize(14).TextColor(pal.TextMuted).Shrink(0)
-						ui.Text(c, file.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
-					})
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-						if dir != "" {
-							ui.Text(c, dir).Font(components.MonoFont).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+		// Compact clickable file list; bounded height keeps large turns scrollable
+		// without pushing the header or surrounding chat turns off-screen.
+		// TrackScroll preserves the user's scroll position when clicking a row
+		// opens the right Diff drawer (which reparents the chat tree into ui.SplitPercent).
+		scrollSt := block.scrollState(pane.ID)
+		listPadR := float32(0)
+		if scrollSt.MaxY > 0.5 || len(files) > 6 {
+			listPadR = 12
+		}
+		ui.Scroll(c.Key("cf-list-" + pane.ID + "-" + m.ID)).
+			TrackScroll(scrollSt).
+			MaxHeight(changedFilesListMaxHeight).
+			FillWidth().
+			Children(func() {
+				ui.Column(c).FillWidth().Padding(0, listPadR, 0, 0).Gap(2).Children(func() {
+					for i, f := range files {
+						idx := i
+						file := f
+						dir, ext, isCode := changedFileDirAndExt(file.Path)
+						fileIcon := icons.file
+						if isCode {
+							fileIcon = icons.fileCode
 						}
-						if file.Added > 0 || file.Deleted > 0 {
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-								if file.Added > 0 {
-									ui.Text(c, fmt.Sprintf("+%d", file.Added)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Success).SingleLine()
-								}
-								if file.Deleted > 0 {
-									ui.Text(c, fmt.Sprintf("-%d", file.Deleted)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Danger).SingleLine()
-								}
+
+						threadIdx := -1
+						for ti, tf := range t.Files {
+							if tf.Path == file.Path {
+								threadIdx = ti
+								break
+							}
+						}
+						isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID && threadIdx >= 0 && a.ActiveFileIdx == threadIdx
+
+						row := ui.ButtonBase(c.Key("cf-"+file.Path)).
+							FillWidth().
+							Padding(7, 8).
+							Radius(8).
+							Justify(ui.SpaceBetween).
+							AlignItems(ui.Center).
+							Gap(12).
+							Cursor(ui.CursorPointer).
+							Label(file.Name).
+							Transition(components.HoverTransition)
+						if isFocusedInDiff {
+							row.Background(pal.SurfaceMuted)
+						} else if row.Hovered() {
+							row.Background(pal.SurfaceHover)
+						}
+						components.ApplyPressScale(row, 0.992)
+						row.Children(func() {
+							ui.Row(c).Gap(9).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+								ui.Icon(c, fileIcon).FontSize(14).TextColor(pal.TextMuted).Shrink(0)
+								ui.Text(c, file.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
 							})
+							ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+								if dir != "" {
+									ui.Text(c, dir).Font(components.MonoFont).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+								}
+								if file.Added > 0 || file.Deleted > 0 {
+									ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+										if file.Added > 0 {
+											ui.Text(c, fmt.Sprintf("+%d", file.Added)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Success).SingleLine()
+										}
+										if file.Deleted > 0 {
+											ui.Text(c, fmt.Sprintf("-%d", file.Deleted)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Danger).SingleLine()
+										}
+									})
+								}
+								if ext != "" {
+									ui.Text(c, "· "+ext).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+								}
+								ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
+							})
+						})
+						if row.Clicked() {
+							a.focusPane(pane)
+							block.Active = idx
+							a.ActiveThreadID = t.ID
+							a.ShowDiff = true
+							if threadIdx >= 0 {
+								a.ActiveFileIdx = threadIdx
+							} else if file.PanelDiff != nil {
+								t.Files = append(t.Files, file)
+								a.ActiveFileIdx = len(t.Files) - 1
+							}
 						}
-						if ext != "" {
-							ui.Text(c, "· "+ext).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
-						}
-						ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
-					})
-				})
-				if row.Clicked() {
-					a.focusPane(pane)
-					block.Active = idx
-					a.ActiveThreadID = t.ID
-					a.ShowDiff = true
-					if threadIdx >= 0 {
-						a.ActiveFileIdx = threadIdx
-					} else if file.PanelDiff != nil {
-						t.Files = append(t.Files, file)
-						a.ActiveFileIdx = len(t.Files) - 1
 					}
-				}
-			}
-		})
+				})
+			})
 	})
 }
 

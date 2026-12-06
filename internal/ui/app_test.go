@@ -2284,6 +2284,118 @@ func TestChangedFilesCardDisplaysSummaryAndOpensDiffPanel(t *testing.T) {
 	}
 }
 
+func TestChangedFilesCardBoundsHeightAndScrollsOverflow(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	if th == nil {
+		t.Fatalf("expected active thread")
+	}
+
+	const fileCount = 22
+	files := make([]*DiffFile, 0, fileCount)
+	paths := make([]string, 0, fileCount)
+	for i := 0; i < fileCount; i++ {
+		name := fmt.Sprintf("file-%02d.go", i)
+		relPath := fmt.Sprintf("internal/pkg/%s", name)
+		paths = append(paths, relPath)
+		df := newDiffFile(name, relPath, "M", "package pkg\n", fmt.Sprintf("package pkg\n// edit %d\n", i))
+		df.Added = i + 1
+		df.Deleted = 1
+		files = append(files, df)
+	}
+	th.Files = files
+	th.Messages = []*Message{
+		{
+			ID:     "m-many-files",
+			IsUser: false,
+			Text:   "Updated 22 files.",
+			InlineDiff: &InlineDiffBlock{
+				Paths: paths,
+				Files: files,
+			},
+		},
+		{
+			ID:     "m-after-card",
+			IsUser: true,
+			Text:   "AFTER_CHANGED_FILES",
+		},
+	}
+
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+
+	hdrRect, ok := tester.Find("22 个已更改的文件")
+	if !ok {
+		t.Fatalf("expected header '22 个已更改的文件' rendered")
+	}
+	afterRect, ok := tester.Find("AFTER_CHANGED_FILES")
+	if !ok {
+		t.Fatalf("expected trailing marker message rendered")
+	}
+	cardSpan := afterRect.Y - hdrRect.Y
+	if cardSpan > 320 {
+		t.Fatalf("expected changed-files card height to be bounded for %d files, got header-to-next-message span %.1f", fileCount, cardSpan)
+	}
+
+	// Overflowing rows below the bounded viewport must be clipped until scrolled.
+	if err := tester.Click("file-21.go"); err == nil {
+		t.Fatalf("expected file-21.go to be clipped outside the initial scroll viewport before scrolling")
+	}
+
+	// Scroll inside the changed-files list down to reveal the last file while keeping the header pinned.
+	firstRect, ok := tester.Find("file-00.go")
+	if !ok {
+		t.Fatalf("expected file-00.go rendered")
+	}
+	scrollX := firstRect.X + firstRect.W/2
+	scrollY := firstRect.Y + firstRect.H/2
+	beforeLastRect, _ := tester.Find("file-21.go")
+	tester.Scroll(scrollX, scrollY, 0, -900)
+	afterLastRect, _ := tester.Find("file-21.go")
+	if afterLastRect.Y >= beforeLastRect.Y {
+		// MyGo touchpad scroll sign check: try positive delta if negative did not scroll down.
+		tester.Scroll(scrollX, scrollY, 0, 900)
+		afterLastRect, _ = tester.Find("file-21.go")
+	}
+	if afterLastRect.Y >= beforeLastRect.Y {
+		t.Fatalf("expected scrolling changed-files list to move file-21.go upward (before=%.1f, after=%.1f)", beforeLastRect.Y, afterLastRect.Y)
+	}
+
+	hdrAfterScroll, ok := tester.Find("22 个已更改的文件")
+	if !ok || hdrAfterScroll.Y != hdrRect.Y {
+		t.Fatalf("expected changed-files header to stay pinned while scrolling list (before=%.1f, after=%.1f)", hdrRect.Y, hdrAfterScroll.Y)
+	}
+
+	if err := tester.Click("file-21.go"); err != nil {
+		t.Fatalf("expected file-21.go to be clickable after scrolling list: %v", err)
+	}
+	if !app.ShowDiff || app.ActiveFileIdx != fileCount-1 {
+		t.Fatalf("expected ShowDiff=true and ActiveFileIdx=%d after clicking scrolled file-21.go, got show=%v idx=%d", fileCount-1, app.ShowDiff, app.ActiveFileIdx)
+	}
+	// Opening the Diff drawer reparents the chat area; TrackScroll must keep the scrolled list offset intact.
+	paneID := app.focusedPane().ID
+	if gotY := th.Messages[0].InlineDiff.scrollState(paneID).Y; gotY <= 0 {
+		t.Fatalf("expected changed-files scroll offset preserved after opening Diff drawer, got Y=%.1f", gotY)
+	}
+
+	// Capture Light & Dark PNG snapshots when COVE_SCREENSHOT_DIR is set (show both scrolled and top views).
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.ShowDiff = false
+		app.ThemeMode = 1
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-changed-files-scroll-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-changed-files-scroll-dark-zh.png"), tester.Image())
+	}
+
+	// Verify split-pane rendering with the same thread does not cause duplicate widget keys.
+	app.ToggleSplit()
+	tester.Frame()
+}
+
 func TestNewWorktreeDropdownSearchInputsWork(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 	if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
