@@ -13,6 +13,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"cove/internal/components"
+
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -822,4 +825,93 @@ func (a *App) buildMarkdownLinkMenu(m *ui.Menu, rawURL string) {
 		m.Separator()
 		m.EditItems()
 	}
+}
+
+func (a *App) findKnownPRByURL(dest string) *PRBadge {
+	norm := normalizeURLForCompare(dest)
+	if norm == "" {
+		return nil
+	}
+	th := a.currentRenderThread()
+	if th == nil {
+		return nil
+	}
+	for i := len(th.Messages) - 1; i >= 0; i-- {
+		pr := th.Messages[i].CreatedPR
+		if pr != nil && strings.TrimSpace(pr.Title) != "" && normalizeURLForCompare(pr.URL) == norm {
+			return pr
+		}
+	}
+	return nil
+}
+
+// buildMarkdownLinkPreview implements markdown.Options.Preview so hovering a
+// local file:// link shows a clean decoded path + line anchor (instead of a
+// percent-encoded file:// URI) and hovering a known CreatedPR link shows the
+// PR title above the full URL. Other URLs return nil to use MyGo's native tip.
+func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
+	dest := cleanMarkdownDest(rawURL)
+	if dest == "" || strings.HasPrefix(dest, "#") {
+		return nil
+	}
+	lower := strings.ToLower(dest)
+	worktree := a.currentRenderWorktreePath()
+	localPath, line, col := parseLocalFileRef(dest, worktree)
+	isLocal := false
+	if localPath != "" {
+		if strings.HasPrefix(lower, "file://") {
+			isLocal = true
+		} else if st, err := os.Stat(localPath); err == nil && !st.IsDir() {
+			isLocal = true
+		}
+	}
+
+	if isLocal {
+		displayPath := shortenLocalDisplayPath(localPath, worktree)
+		if displayPath == "" {
+			displayPath = filepath.ToSlash(localPath)
+		}
+		anchor := ""
+		if u, err := url.Parse(dest); err == nil && reGitHubLineFrag.MatchString(u.Fragment) {
+			anchor = "#" + u.Fragment
+		} else if line > 0 {
+			if col > 0 {
+				anchor = fmt.Sprintf(":%d:%d", line, col)
+			} else {
+				anchor = fmt.Sprintf("#L%d", line)
+			}
+		}
+		ic := icons.file
+		if isEditableCodeExt(localPath) {
+			ic = icons.fileCode
+		}
+		label := displayPath + anchor
+		return func(tip ui.Element) {
+			pal := a.resolvePalette()
+			tip.Style(style.Padding(6, 10))
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.NoShrink(true))
+				ui.Text(label).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text))
+			})
+		}
+	}
+
+	if pr := a.findKnownPRByURL(dest); pr != nil {
+		ic := a.linkIconSVG(dest)
+		title := pr.Title
+		return func(tip ui.Element) {
+			pal := a.resolvePalette()
+			tip.Style(style.Padding(7, 10), style.MaxWidth(360))
+			ui.Column().Style(style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					if ic != nil {
+						ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.Text), style.NoShrink(true))
+					}
+					ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text))
+				})
+				ui.Text(dest).Style(style.Font(components.MonoFont), style.FontSize(10.5), style.TextColor(pal.TextMuted))
+			})
+		}
+	}
+	return nil
 }

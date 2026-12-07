@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -507,5 +510,135 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 			savePNG(t, filepath.Join(dir, "rich_links_"+mode.name+".png"), tester.Image())
 		}
+	}
+}
+
+func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	app1 := NewApp()
+	app1.DisableLiveTerminal()
+	app1.PrefsPath = prefsPath
+	repoDir := t.TempDir()
+	app1.Repos = []Repo{{
+		ID:         "repo-1",
+		Name:       "acme/demo",
+		Path:       repoDir,
+		BaseBranch: "main",
+		Branches:   []string{"main"},
+		RemoteHost: "github.com",
+		RemoteSlug: "acme/demo",
+		IsDemo:     false,
+	}}
+	app1.Threads = []*Thread{{
+		ID:           "th-1",
+		RepoID:       "repo-1",
+		Title:        "Cold start refs",
+		Branch:       "main",
+		BaseBranch:   "main",
+		WorktreePath: repoDir,
+		Messages:     []*Message{{ID: "m-1", Text: "参考 #42"}},
+	}}
+	app1.ActiveThreadID = "th-1"
+	app1.savePreferences()
+
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app2 := NewApp()
+	app2.DisableLiveTerminal()
+	app2.ApplyPreferences(prefsPath, loaded)
+	if len(app2.Repos) != 1 || app2.Repos[0].RemoteHost != "github.com" || app2.Repos[0].RemoteSlug != "acme/demo" {
+		t.Fatalf("expected reloaded app to keep RemoteHost/RemoteSlug, got %+v", app2.Repos)
+	}
+	app2.renderingThread = app2.Threads[0]
+	doc := parser.New(parser.Default)
+	doc.Set("参考 #42")
+	var ref parser.Inline
+	for _, in := range doc.Inlines(1) {
+		if in.Kind == parser.Reference {
+			ref = in
+			break
+		}
+	}
+	if dest, ok := app2.resolveMarkdownReference(ref); !ok || dest != "https://github.com/acme/demo/issues/42" {
+		t.Fatalf("cold-start resolve(#42) = (%q, %v), want github issues/42", dest, ok)
+	}
+}
+
+func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
+	wt := t.TempDir()
+	spacedFile := filepath.Join(wt, "my docs", "guide.go")
+	if err := os.MkdirAll(filepath.Dir(spacedFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spacedFile, []byte("package docs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rawFileURL := "file://" + filepath.ToSlash(filepath.Join(wt, "my%20docs", "guide.go")) + "#L12-L20"
+	rawPRURL := "https://github.com/acme/demo/pull/28"
+
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	app.ShowDiff = false
+
+	var fileIconRect, prIconRect ui.Rect
+	baseLinkIcon := app.MarkdownOpts.LinkIcon
+	if baseLinkIcon == nil {
+		baseLinkIcon = app.markdownLinkIcon
+	}
+	app.MarkdownOpts.LinkIcon = func(dest string, size float32) (markdown.InlineObject, bool) {
+		obj, ok := baseLinkIcon(dest, size)
+		if !ok {
+			return obj, false
+		}
+		origDraw := obj.Draw
+		obj.Draw = func(p *ui.Painter, r ui.Rect) {
+			switch dest {
+			case rawFileURL:
+				fileIconRect = r
+			case rawPRURL:
+				prIconRect = r
+			}
+			origDraw(p, r)
+		}
+		return obj, true
+	}
+
+	th := app.activeThread()
+	th.WorktreePath = wt
+	th.Messages = []*Message{
+		{ID: "u1", IsUser: true, Text: "预览测试"},
+		{
+			ID:   "a1",
+			Text: "- File: " + rawFileURL + "\n- PR: " + rawPRURL + "\n",
+			CreatedPR: &PRBadge{
+				Repo:   "demo",
+				Number: "28",
+				Title:  "Enrich Markdown links",
+				URL:    rawPRURL,
+			},
+		},
+	}
+	app.markChat()
+	tester.Frame()
+
+	// Hover the local file link -> tooltip should display decoded path + line range, not raw %20 URI.
+	tester.MoveTo(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
+	tester.Advance(time.Second)
+	tester.Frame()
+	if !tester.HasText("my docs/guide.go#L12-L20") {
+		t.Fatalf("expected decoded local file preview in tooltip, got texts: %q", tester.Texts())
+	}
+	if tester.HasText("my%20docs") {
+		t.Fatalf("expected percent-encoded file URI not to appear in preview tooltip: %q", tester.Texts())
+	}
+
+	// Hover the PR link matching CreatedPR -> tooltip should show the PR title alongside the full URL.
+	tester.MoveTo(ui.Point{X: prIconRect.X + prIconRect.W/2, Y: prIconRect.Y + prIconRect.H/2})
+	tester.Advance(time.Second)
+	tester.Frame()
+	if !tester.HasText("Enrich Markdown links") || !tester.HasText(rawPRURL) {
+		t.Fatalf("expected CreatedPR title + URL in preview tooltip, got texts: %q", tester.Texts())
 	}
 }

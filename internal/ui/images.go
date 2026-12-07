@@ -43,8 +43,8 @@ var (
 	reBareFileURL = regexp.MustCompile(`file://[^\s)>"'` + "`" + `]+`)
 	// Matches #L12, #L12-L34, or #L12:5 line/column fragments.
 	reHashLineFrag = regexp.MustCompile(`^L?(\d+)(?::(\d+))?(?:-L?\d+(?::\d+)?)?$`)
-	// Matches trailing :12 or :12:5 line/column suffixes on file paths.
-	reColonLineSuffix = regexp.MustCompile(`^(.*?):(\d+)(?::(\d+))?$`)
+	// Matches trailing :12, :12:5, or :12-34 line/column/range suffixes on file paths.
+	reColonLineSuffix = regexp.MustCompile(`^(.*?):(\d+)(?::(\d+)|-(\d+))?$`)
 )
 
 type cachedImage struct {
@@ -171,20 +171,28 @@ func parseLineFragment(frag string) (int, int) {
 }
 
 func splitColonLineSuffix(p string) (string, int, int) {
+	path, line, col, _ := splitColonLineRangeSuffix(p)
+	return path, line, col
+}
+
+func splitColonLineRangeSuffix(p string) (string, int, int, int) {
 	m := reColonLineSuffix.FindStringSubmatch(p)
 	if m == nil || m[1] == "" {
-		return "", 0, 0
+		return "", 0, 0, 0
 	}
 	// Avoid misinterpreting a bare Windows drive prefix like "C:" as a line suffix.
 	if len(m[1]) == 1 && ((m[1][0] >= 'A' && m[1][0] <= 'Z') || (m[1][0] >= 'a' && m[1][0] <= 'z')) {
-		return "", 0, 0
+		return "", 0, 0, 0
 	}
 	line, _ := strconv.Atoi(m[2])
-	var col int
+	var col, endLine int
 	if m[3] != "" {
 		col, _ = strconv.Atoi(m[3])
 	}
-	return m[1], line, col
+	if m[4] != "" {
+		endLine, _ = strconv.Atoi(m[4])
+	}
+	return m[1], line, col, endLine
 }
 
 func isEditableCodeExt(p string) bool {
@@ -225,9 +233,12 @@ func (a *App) resolveCodeLink(code string) (string, bool) {
 		return "", false
 	}
 	u := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+	_, _, _, endLine := splitColonLineRangeSuffix(s)
 	if line > 0 {
 		if col > 0 {
 			u += fmt.Sprintf("#L%d:%d", line, col)
+		} else if endLine > line {
+			u += fmt.Sprintf("#L%d-L%d", line, endLine)
 		} else {
 			u += fmt.Sprintf("#L%d", line)
 		}

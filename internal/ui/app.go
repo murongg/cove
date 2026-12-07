@@ -349,6 +349,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Path:       sr.Path,
 				BaseBranch: base,
 				Branches:   []string{base},
+				RemoteHost: sr.RemoteHost,
+				RemoteSlug: sr.RemoteSlug,
 				IsDemo:     false,
 			})
 		}
@@ -759,6 +761,8 @@ func (a *App) savePreferences() {
 			Name:       r.Name,
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
+			RemoteHost: r.RemoteHost,
+			RemoteSlug: r.RemoteSlug,
 		})
 	}
 
@@ -1291,6 +1295,9 @@ func (a *App) resolvePalette() components.Palette {
 	if a.MarkdownOpts.LinkMenu == nil {
 		a.MarkdownOpts.LinkMenu = a.buildMarkdownLinkMenu
 	}
+	if a.MarkdownOpts.Preview == nil {
+		a.MarkdownOpts.Preview = a.buildMarkdownLinkPreview
+	}
 	if a.MarkdownOpts.LinkIcon == nil {
 		a.MarkdownOpts.LinkIcon = a.markdownLinkIcon
 	}
@@ -1322,6 +1329,9 @@ func (a *App) resolvePalette() components.Palette {
 	if a.ReasoningMDOpts.LinkMenu == nil {
 		a.ReasoningMDOpts.LinkMenu = a.buildMarkdownLinkMenu
 	}
+	if a.ReasoningMDOpts.Preview == nil {
+		a.ReasoningMDOpts.Preview = a.buildMarkdownLinkPreview
+	}
 	if a.ReasoningMDOpts.LinkIcon == nil {
 		a.ReasoningMDOpts.LinkIcon = a.markdownLinkIcon
 	}
@@ -1346,6 +1356,9 @@ func (a *App) resolvePalette() components.Palette {
 	}
 	if a.UserMDOpts.LinkMenu == nil {
 		a.UserMDOpts.LinkMenu = a.buildMarkdownLinkMenu
+	}
+	if a.UserMDOpts.Preview == nil {
+		a.UserMDOpts.Preview = a.buildMarkdownLinkPreview
 	}
 	if a.UserMDOpts.LinkIcon == nil {
 		a.UserMDOpts.LinkIcon = a.markdownLinkIcon

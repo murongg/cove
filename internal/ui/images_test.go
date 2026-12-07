@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,10 @@ func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
 	if p2 != codeFile || l2 != 120 || c2 != 8 {
 		t.Fatalf("parseLocalFileRef(:120:8) = (%q, %d, %d), want (%q, 120, 8)", p2, l2, c2, codeFile)
 	}
+	p3, l3, c3 := parseLocalFileRef("internal/chat.go:120-140", tmp)
+	if p3 != codeFile || l3 != 120 || c3 != 0 {
+		t.Fatalf("parseLocalFileRef(:120-140) = (%q, %d, %d), want (%q, 120, 0)", p3, l3, c3, codeFile)
+	}
 
 	app := NewApp()
 	app.DisableLiveTerminal()
@@ -192,6 +197,10 @@ func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
 	dest, ok := app.resolveCodeLink("internal/chat.go:15:3")
 	if !ok || dest == "" {
 		t.Fatalf("expected resolveCodeLink to match existing code file, got (%q, %v)", dest, ok)
+	}
+	rangeDest, okRange := app.resolveCodeLink("internal/chat.go:120-140")
+	if !okRange || !strings.HasSuffix(rangeDest, "#L120-L140") {
+		t.Fatalf("expected resolveCodeLink(:120-140) to preserve #L120-L140, got (%q, %v)", rangeDest, okRange)
 	}
 	if _, ok := app.resolveCodeLink("sync.Mutex"); ok {
 		t.Fatalf("expected non-file identifier sync.Mutex not to become a CodeLink")

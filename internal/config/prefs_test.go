@@ -224,3 +224,30 @@ func TestTypographyPreferencesValidationAndRoundTrip(t *testing.T) {
 		t.Fatalf("expected clamped FontSize=%d, got %d", MaxFontSize, clamped.FontSize)
 	}
 }
+
+func TestSavedRepoRemoteRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	want := Preferences{
+		Onboarded: true,
+		Repos: []SavedRepo{
+			{
+				ID:         "repo-1",
+				Name:       "acme/demo",
+				Path:       "/tmp/demo",
+				BaseBranch: "main",
+				RemoteHost: "github.com",
+				RemoteSlug: "acme/demo",
+			},
+		},
+	}
+	if err := Save(path, want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(got.Repos) != 1 || got.Repos[0].RemoteHost != "github.com" || got.Repos[0].RemoteSlug != "acme/demo" {
+		t.Fatalf("expected persisted repo remote metadata, got %+v", got.Repos)
+	}
+}

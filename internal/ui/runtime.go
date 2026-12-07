@@ -141,9 +141,13 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 		info, err := git.InspectRepo(context.Background(), repo.Path)
 		wts, _ := git.ListWorktrees(context.Background(), repo.Path)
 		a.runOnUI(func() {
+			remoteChanged := false
 			if err == nil {
 				for i := range a.Repos {
 					if a.Repos[i].ID == repo.ID {
+						if a.Repos[i].RemoteHost != info.RemoteHost || a.Repos[i].RemoteSlug != info.RemoteSlug {
+							remoteChanged = true
+						}
 						a.Repos[i].Name = info.Name
 						a.Repos[i].BaseBranch = info.BaseBranch
 						a.Repos[i].Branches = info.Branches
@@ -152,6 +156,10 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 						break
 					}
 				}
+			}
+			if remoteChanged {
+				a.markChat()
+				a.savePreferences()
 			}
 			added := false
 			healed := false
