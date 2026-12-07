@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -318,6 +319,96 @@ func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branch string) 
 	return nil
 }
 
+// EmptyTreeSHA is Git's well-known empty tree object hash, used as the base
+// ref when diffing an initial commit created on an unborn branch.
+const EmptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+// ReflogEntry represents one entry from HEAD's reflog.
+type ReflogEntry struct {
+	SHA     string
+	Subject string
+}
+
+// HeadReflogCount returns the number of entries currently recorded in HEAD's
+// reflog, or 0 when the repository is unborn or reflogs are disabled.
+func HeadReflogCount(ctx context.Context, worktreePath string) int {
+	wt := expandHome(worktreePath)
+	out, err := runGit(ctx, wt, "rev-list", "--walk-reflogs", "--count", "HEAD")
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// HeadReflogRecent returns the n newest entries from HEAD's reflog in
+// chronological order (oldest first, newest last).
+func HeadReflogRecent(ctx context.Context, worktreePath string, n int) []ReflogEntry {
+	if n <= 0 {
+		return nil
+	}
+	wt := expandHome(worktreePath)
+	out, err := runGit(ctx, wt, "log", "-g", "-n", strconv.Itoa(n), "--format=%H%x00%gs", "HEAD")
+	if err != nil {
+		return nil
+	}
+	var rev []ReflogEntry
+	for _, line := range strings.Split(strings.TrimRight(out, "\r\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		sha, subj, ok := strings.Cut(line, "\x00")
+		if !ok || strings.TrimSpace(sha) == "" {
+			continue
+		}
+		rev = append(rev, ReflogEntry{
+			SHA:     strings.TrimSpace(sha),
+			Subject: strings.TrimSpace(subj),
+		})
+	}
+	// git log -g outputs newest-first; reverse so callers walk transitions in order.
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
+}
+
+// IsLocalCommitReflog reports whether a HEAD reflog subject represents a local
+// authoring commit (commit, amend, initial commit, cherry-pick, revert) rather
+// than upstream sync, branch switching, reset, or rebase. Git keeps these
+// reflog action prefixes in ASCII regardless of locale.
+func IsLocalCommitReflog(subject string) bool {
+	s := strings.TrimSpace(subject)
+	return strings.HasPrefix(s, "commit:") ||
+		strings.HasPrefix(s, "commit (initial):") ||
+		strings.HasPrefix(s, "commit (amend):") ||
+		strings.HasPrefix(s, "commit (cherry-pick):") ||
+		strings.HasPrefix(s, "commit (revert):") ||
+		strings.HasPrefix(s, "cherry-pick:") ||
+		strings.HasPrefix(s, "revert:")
+}
+
+// CommitTimestamp returns the Unix committer timestamp (%ct) for rev.
+func CommitTimestamp(ctx context.Context, worktreePath, rev string) (int64, bool) {
+	rev = strings.TrimSpace(rev)
+	if rev == "" {
+		return 0, false
+	}
+	wt := expandHome(worktreePath)
+	out, err := runGit(ctx, wt, "show", "-s", "--format=%ct", rev)
+	if err != nil {
+		return 0, false
+	}
+	ts, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return ts, true
+}
+
 // HeadSHA returns the current HEAD commit hash for worktreePath, or "" if the
 // repository has no commits yet.
 func HeadSHA(ctx context.Context, worktreePath string) string {
@@ -361,6 +452,74 @@ func DiffSinceRef(ctx context.Context, worktreePath, compareRef string) ([]FileC
 		ref = "HEAD"
 	}
 	return diffAgainstRef(ctx, worktreePath, ref)
+}
+
+// DiffBetweenRefs compares two committed trees (fromRef -> toRef) without
+// reading uncommitted working-tree files. Supports EmptyTreeSHA as fromRef.
+func DiffBetweenRefs(ctx context.Context, worktreePath, fromRef, toRef string) ([]FileChange, error) {
+	fromRef = strings.TrimSpace(fromRef)
+	toRef = strings.TrimSpace(toRef)
+	if fromRef == "" {
+		fromRef = EmptyTreeSHA
+	}
+	if toRef == "" {
+		return nil, nil
+	}
+	wt := expandHome(worktreePath)
+	if st, err := os.Stat(wt); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("worktree directory not found: %s", wt)
+	}
+	diffOut, err := runGit(ctx, wt, "-c", "core.quotepath=false", "diff", "--name-status", fromRef, toRef)
+	if err != nil {
+		return nil, err
+	}
+	var changes []FileChange
+	seen := map[string]struct{}{}
+	for _, line := range strings.Split(diffOut, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		status := fields[0]
+		rel := strings.TrimSpace(fields[len(fields)-1])
+		if rel == "" {
+			continue
+		}
+		if _, dup := seen[rel]; dup {
+			continue
+		}
+		seen[rel] = struct{}{}
+		kind := "M"
+		switch {
+		case strings.HasPrefix(status, "A"):
+			kind = "A"
+		case strings.HasPrefix(status, "D"):
+			kind = "D"
+		}
+		var oldText, newText string
+		if kind != "A" {
+			if out, showErr := runGit(ctx, wt, "show", fromRef+":"+rel); showErr == nil {
+				oldText = sanitizeTextContent(out)
+			}
+		}
+		if kind != "D" {
+			if out, showErr := runGit(ctx, wt, "show", toRef+":"+rel); showErr == nil {
+				newText = sanitizeTextContent(out)
+			}
+		}
+		changes = append(changes, FileChange{
+			Name:       filepath.Base(rel),
+			Path:       rel,
+			ChangeKind: kind,
+			OldContent: oldText,
+			NewContent: newText,
+		})
+	}
+	return changes, nil
 }
 
 func diffAgainstRef(ctx context.Context, worktreePath, compareRef string) ([]FileChange, error) {

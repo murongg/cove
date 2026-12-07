@@ -611,14 +611,13 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	startedAt := th.StartedAt
 
 	go func() {
-		var beforeHead string
-		var beforeSnap map[string]string
-		hasBaseline := false
+		baseline := turnDiffBaseline{StartedAt: startedAt}
 		if !isDemo && wtPath != "" {
-			beforeHead = git.HeadSHA(turnCtx, wtPath)
+			baseline.Head = git.HeadSHA(turnCtx, wtPath)
+			baseline.ReflogCount = git.HeadReflogCount(turnCtx, wtPath)
 			if changes, err := git.StatusAndDiffs(turnCtx, wtPath, baseBranch); err == nil {
-				beforeSnap = fileChangesSnapshot(changes)
-				hasBaseline = true
+				baseline.Snap = fileChangesSnapshot(changes)
+				baseline.Valid = true
 			}
 		}
 
@@ -637,10 +636,10 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			a.runOnUI(func() {
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
-					a.applyAgentEventWithBaseline(th, msg, ev, beforeHead, beforeSnap, hasBaseline)
+					a.applyAgentEventWithBaseline(th, msg, ev, baseline)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
-					a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeHead, beforeSnap, hasBaseline, false)
+					a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
 				}
 			})
 		})
@@ -672,11 +671,22 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	}()
 }
 
-func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
-	a.applyAgentEventWithBaseline(th, msg, ev, "", beforeDiffSnap, hasDiffBaseline)
+type turnDiffBaseline struct {
+	Head        string
+	ReflogCount int
+	StartedAt   time.Time
+	Snap        map[string]string
+	Valid       bool
 }
 
-func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, beforeHead string, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
+func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
+	a.applyAgentEventWithBaseline(th, msg, ev, turnDiffBaseline{
+		Snap:  beforeDiffSnap,
+		Valid: hasDiffBaseline,
+	})
+}
+
+func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
 	if !th.StartedAt.IsZero() {
 		d := time.Since(th.StartedAt).Round(time.Second)
 		th.Elapsed = fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
@@ -960,7 +970,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		if !th.IsDemo {
 			a.savePreferences()
-			a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeHead, beforeDiffSnap, hasDiffBaseline, false)
+			a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
 		}
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
@@ -1117,14 +1127,15 @@ func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
 // refreshThreadDiffsAsync re-reads Git status & diffs for a real worktree and
 // updates the right-hand Changes inspector (never attaching an inline card).
 func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify bool) {
-	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, "", nil, false, notify)
+	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, turnDiffBaseline{}, notify)
 }
 
 // refreshThreadDiffsWithBaselineAsync refreshes th.Files and attaches a
-// self-contained changed-files card to attachToMsg whenever files changed during
-// the turn — including when the agent ran `git commit` inside the same turn
-// (causing HEAD to advance and working-tree `git diff HEAD` to become empty).
-func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, beforeHead string, beforeSnap map[string]string, hasBaseline bool, notify bool) {
+// self-contained changed-files card to attachToMsg whenever files were actually
+// modified or locally committed during the turn — ignoring upstream syncs
+// (`git pull`, `git merge --ff-only`, `git checkout`, `git reset`, `git rebase`)
+// that move HEAD without local file edits.
+func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, baseline turnDiffBaseline, notify bool) {
 	if th == nil || th.IsDemo {
 		return
 	}
@@ -1134,39 +1145,20 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 		ctx := context.Background()
 		changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch)
 		if err != nil {
-			if notify {
-				a.runOnUI(func() {
+			a.runOnUI(func() {
+				if notify {
 					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
-				})
-			}
+				}
+				if a.onDiffRefreshDone != nil {
+					a.onDiffRefreshDone()
+				}
+			})
 			return
 		}
 
 		var turnChanges []git.FileChange
-		if attachToMsg != nil && hasBaseline {
-			afterHead := git.HeadSHA(ctx, wtPath)
-			if beforeHead != "" && afterHead != "" && afterHead != beforeHead {
-				// HEAD advanced during this turn (agent committed/amended). Diff against
-				// beforeHead when it is an ancestor so every committed + uncommitted edit
-				// from this turn is captured; fall back to HEAD~1 if the branch was rebased.
-				ref := beforeHead
-				if !git.IsAncestor(ctx, wtPath, beforeHead, afterHead) {
-					ref = "HEAD~1"
-				}
-				if committed, diffErr := git.DiffSinceRef(ctx, wtPath, ref); diffErr == nil {
-					turnChanges = committed
-				}
-			} else {
-				changedSet := make(map[string]struct{})
-				for _, p := range diffChangedPaths(beforeSnap, changes) {
-					changedSet[p] = struct{}{}
-				}
-				for _, ch := range changes {
-					if _, ok := changedSet[ch.Path]; ok {
-						turnChanges = append(turnChanges, ch)
-					}
-				}
-			}
+		if attachToMsg != nil && baseline.Valid {
+			turnChanges = computeTurnChanges(ctx, wtPath, baseline, changes)
 		}
 
 		a.runOnUI(func() {
@@ -1195,8 +1187,166 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 				}
 				a.savePreferences()
 			}
+			if a.onDiffRefreshDone != nil {
+				a.onDiffRefreshDone()
+			}
 		})
 	}()
+}
+
+type commitSpan struct {
+	from string
+	to   string
+}
+
+// computeTurnChanges derives the exact file changes produced by a turn.
+//
+// When HEAD moved during the turn, we inspect HEAD's reflog transitions instead
+// of blindly diffing beforeHead..HEAD: fast-forward merges, pulls, checkouts,
+// resets, and rebases advance HEAD without local authoring and must not
+// attribute upstream commits to the turn's Changed Files card.
+func computeTurnChanges(ctx context.Context, wtPath string, base turnDiffBaseline, afterChanges []git.FileChange) []git.FileChange {
+	afterHead := git.HeadSHA(ctx, wtPath)
+	if afterHead == base.Head {
+		return filterChangedFromBaseline(base.Snap, afterChanges)
+	}
+
+	afterReflogCount := git.HeadReflogCount(ctx, wtPath)
+	if afterReflogCount > base.ReflogCount {
+		entries := git.HeadReflogRecent(ctx, wtPath, afterReflogCount-base.ReflogCount)
+		if len(entries) > 0 && entries[len(entries)-1].SHA == afterHead {
+			spans := extractLocalCommitSpans(base.Head, entries)
+			if len(spans) == 0 {
+				// HEAD only moved via upstream sync / branch switch / reset / rebase.
+				// Still surface any uncommitted edits authored after the sync.
+				return filterChangedFromBaseline(base.Snap, afterChanges)
+			}
+			return diffLocalCommitSpans(ctx, wtPath, spans, afterHead, base.Snap, afterChanges)
+		}
+	}
+
+	// Fallback when reflogs are disabled (core.logAllRefUpdates=false): avoid
+	// attributing pre-existing upstream commits whose committer timestamp
+	// predates the turn.
+	if afterCT, ok := git.CommitTimestamp(ctx, wtPath, afterHead); ok && !base.StartedAt.IsZero() && afterCT < base.StartedAt.Unix()-1 {
+		return filterChangedFromBaseline(base.Snap, afterChanges)
+	}
+	ref := base.Head
+	if ref == "" {
+		ref = git.EmptyTreeSHA
+	}
+	committed, err := git.DiffSinceRef(ctx, wtPath, ref)
+	if err != nil {
+		return filterChangedFromBaseline(base.Snap, afterChanges)
+	}
+	return filterUnchangedPreexistingDirty(committed, base.Snap, afterChanges)
+}
+
+func extractLocalCommitSpans(beforeHead string, entries []git.ReflogEntry) []commitSpan {
+	var spans []commitSpan
+	prevSHA := beforeHead
+	for _, e := range entries {
+		if git.IsLocalCommitReflog(e.Subject) {
+			from := prevSHA
+			if from == "" {
+				from = git.EmptyTreeSHA
+			}
+			if len(spans) > 0 && spans[len(spans)-1].to == prevSHA {
+				spans[len(spans)-1].to = e.SHA
+			} else {
+				spans = append(spans, commitSpan{from: from, to: e.SHA})
+			}
+		}
+		prevSHA = e.SHA
+	}
+	return spans
+}
+
+func diffLocalCommitSpans(ctx context.Context, wtPath string, spans []commitSpan, afterHead string, beforeSnap map[string]string, afterChanges []git.FileChange) []git.FileChange {
+	// Common case: one contiguous local-commit span ending at HEAD (covers
+	// single/multi commit, amend, pull-then-commit, and commit+uncommitted edit).
+	if len(spans) == 1 && spans[0].to == afterHead {
+		committed, err := git.DiffSinceRef(ctx, wtPath, spans[0].from)
+		if err != nil {
+			return filterChangedFromBaseline(beforeSnap, afterChanges)
+		}
+		return filterUnchangedPreexistingDirty(committed, beforeSnap, afterChanges)
+	}
+
+	// Mixed sequence (e.g. local commit followed by upstream merge/checkout):
+	// diff each local span independently so intervening upstream commits stay excluded.
+	byPath := make(map[string]git.FileChange)
+	var order []string
+	upsert := func(list []git.FileChange) {
+		for _, ch := range list {
+			if _, exists := byPath[ch.Path]; !exists {
+				order = append(order, ch.Path)
+			}
+			byPath[ch.Path] = ch
+		}
+	}
+
+	endedAtHead := false
+	for i, sp := range spans {
+		if i == len(spans)-1 && sp.to == afterHead {
+			endedAtHead = true
+			if committed, err := git.DiffSinceRef(ctx, wtPath, sp.from); err == nil {
+				upsert(filterUnchangedPreexistingDirty(committed, beforeSnap, afterChanges))
+			}
+			continue
+		}
+		if committed, err := git.DiffBetweenRefs(ctx, wtPath, sp.from, sp.to); err == nil {
+			upsert(committed)
+		}
+	}
+	if !endedAtHead {
+		upsert(filterChangedFromBaseline(beforeSnap, afterChanges))
+	}
+
+	out := make([]git.FileChange, 0, len(order))
+	for _, p := range order {
+		out = append(out, byPath[p])
+	}
+	return out
+}
+
+func filterChangedFromBaseline(beforeSnap map[string]string, afterChanges []git.FileChange) []git.FileChange {
+	changedSet := make(map[string]struct{})
+	for _, p := range diffChangedPaths(beforeSnap, afterChanges) {
+		changedSet[p] = struct{}{}
+	}
+	var out []git.FileChange
+	for _, ch := range afterChanges {
+		if _, ok := changedSet[ch.Path]; ok {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+// filterUnchangedPreexistingDirty excludes files that were already dirty before
+// the turn AND remain uncommitted with the exact same content signature after
+// the turn (so unrelated pre-existing edits aren't swept into a committed turn).
+func filterUnchangedPreexistingDirty(committed []git.FileChange, beforeSnap map[string]string, afterChanges []git.FileChange) []git.FileChange {
+	if len(beforeSnap) == 0 || len(afterChanges) == 0 {
+		return committed
+	}
+	stillUnchanged := make(map[string]struct{})
+	for _, ch := range afterChanges {
+		if prevSig, existed := beforeSnap[ch.Path]; existed && fileChangeSignature(ch) == prevSig {
+			stillUnchanged[ch.Path] = struct{}{}
+		}
+	}
+	if len(stillUnchanged) == 0 {
+		return committed
+	}
+	out := make([]git.FileChange, 0, len(committed))
+	for _, ch := range committed {
+		if _, skip := stillUnchanged[ch.Path]; !skip {
+			out = append(out, ch)
+		}
+	}
+	return out
 }
 
 func fileChangeSignature(ch git.FileChange) string {

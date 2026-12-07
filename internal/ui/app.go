@@ -155,6 +155,7 @@ type App struct {
 	// demand; tests disable both to stay deterministic and headless.
 	openTerminal      func(dir string, env []string) (*terminal.Terminal, error)
 	openAgentTerminal func(dir string, command []string, env []string) (*terminal.Terminal, error)
+	onDiffRefreshDone func()
 }
 
 // NewApp initializes Cove with Arc UI Pro sample worktree data and two open

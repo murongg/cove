@@ -3003,6 +3003,267 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	}
 }
 
+type actionTurnRunner struct {
+	run func()
+}
+
+func (r *actionTurnRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if r.run != nil {
+			r.run()
+		}
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Done."})
+		onEvent(agent.Event{Kind: agent.EventDone})
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func runSyntheticGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s: %v (%s)", args, dir, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func setupRepoWithUpstreamCommit(t *testing.T) (workDir, otherDir string) {
+	t.Helper()
+	tmp := t.TempDir()
+	remoteDir := filepath.Join(tmp, "remote.git")
+	workDir = filepath.Join(tmp, "work")
+	otherDir = filepath.Join(tmp, "other")
+
+	runSyntheticGit(t, tmp, "init", "--bare", "-b", "main", remoteDir)
+	runSyntheticGit(t, tmp, "clone", remoteDir, workDir)
+	if err := os.WriteFile(filepath.Join(workDir, "base.go"), []byte("package demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSyntheticGit(t, workDir, "add", "base.go")
+	runSyntheticGit(t, workDir, "commit", "-m", "init")
+	runSyntheticGit(t, workDir, "push", "-u", "origin", "main")
+
+	// Simulate another contributor pushing upstream changes to origin/main.
+	runSyntheticGit(t, tmp, "clone", remoteDir, otherDir)
+	if err := os.WriteFile(filepath.Join(otherDir, "upstream_a.go"), []byte("package demo\n\nfunc A() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherDir, "upstream_b.go"), []byte("package demo\n\nfunc B() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSyntheticGit(t, otherDir, "add", "upstream_a.go", "upstream_b.go")
+	runSyntheticGit(t, otherDir, "commit", "-m", "upstream release")
+	runSyntheticGit(t, otherDir, "push", "origin", "main")
+	return workDir, otherDir
+}
+
+func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message {
+	t.Helper()
+	app, _ := newHeadlessApp(true, "zh-Hans")
+	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
+	app.Runner = &actionTurnRunner{run: action}
+	diffDone := make(chan struct{}, 4)
+	app.onDiffRefreshDone = func() {
+		select {
+		case diffDone <- struct{}{}:
+		default:
+		}
+	}
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = repoDir
+	th.BaseBranch = "main"
+	th.Files = nil
+	th.Messages = nil
+	for i := range app.Repos {
+		if app.Repos[i].ID == th.RepoID {
+			app.Repos[i].IsDemo = false
+			app.Repos[i].Path = repoDir
+		}
+	}
+
+	msg := &Message{ID: "msg-turn", ThinkingLive: true}
+	th.Messages = append(th.Messages, msg)
+	app.launchAgentTurn(th, msg, "run git action")
+
+	select {
+	case <-diffDone:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for post-turn diff refresh")
+	}
+	app.testMu.Lock()
+	defer app.testMu.Unlock()
+	return msg
+}
+
+func TestChangedFilesCardIgnoresUpstreamFastForwardMerge(t *testing.T) {
+	workDir, _ := setupRepoWithUpstreamCommit(t)
+
+	// Reproduces fetching and fast-forwarding to origin/main without making local edits.
+	msg := runHeadlessTurnOnRepo(t, workDir, func() {
+		runSyntheticGit(t, workDir, "fetch", "origin")
+		runSyntheticGit(t, workDir, "merge", "--ff-only", "origin/main")
+	})
+
+	if msg.InlineDiff != nil {
+		t.Fatalf("expected no Changed Files card for upstream fast-forward merge, got %+v", msg.InlineDiff.Paths)
+	}
+}
+
+func TestChangedFilesCardScopesToLocalEditsAfterPull(t *testing.T) {
+	t.Run("uncommitted edit after pull", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			runSyntheticGit(t, workDir, "fetch", "origin")
+			runSyntheticGit(t, workDir, "merge", "--ff-only", "origin/main")
+			if err := os.WriteFile(filepath.Join(workDir, "local_only.go"), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "local_only.go" {
+			t.Fatalf("expected Changed Files card scoped strictly to local_only.go, got %+v", msg.InlineDiff)
+		}
+	})
+
+	t.Run("committed edit after pull", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			runSyntheticGit(t, workDir, "fetch", "origin")
+			runSyntheticGit(t, workDir, "merge", "--ff-only", "origin/main")
+			if err := os.WriteFile(filepath.Join(workDir, "local_commit.go"), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runSyntheticGit(t, workDir, "add", "local_commit.go")
+			runSyntheticGit(t, workDir, "commit", "-m", "feat: add local_commit.go")
+		})
+		if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "local_commit.go" {
+			t.Fatalf("expected Changed Files card scoped strictly to local_commit.go, got %+v", msg.InlineDiff)
+		}
+	})
+}
+
+func TestChangedFilesCardIgnoresBranchSwitch(t *testing.T) {
+	workDir, _ := setupRepoWithUpstreamCommit(t)
+	runSyntheticGit(t, workDir, "fetch", "origin")
+
+	msg := runHeadlessTurnOnRepo(t, workDir, func() {
+		runSyntheticGit(t, workDir, "checkout", "-b", "inspect-upstream", "origin/main")
+	})
+
+	if msg.InlineDiff != nil {
+		t.Fatalf("expected no Changed Files card for branch switch, got %+v", msg.InlineDiff.Paths)
+	}
+}
+
+func TestChangedFilesCardCapturesLocalCommitFollowedByUpstreamMerge(t *testing.T) {
+	workDir, _ := setupRepoWithUpstreamCommit(t)
+
+	msg := runHeadlessTurnOnRepo(t, workDir, func() {
+		if err := os.WriteFile(filepath.Join(workDir, "my_fix.go"), []byte("package demo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runSyntheticGit(t, workDir, "add", "my_fix.go")
+		runSyntheticGit(t, workDir, "commit", "-m", "fix: add my_fix.go")
+		runSyntheticGit(t, workDir, "fetch", "origin")
+		runSyntheticGit(t, workDir, "merge", "--no-edit", "origin/main")
+	})
+
+	if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "my_fix.go" {
+		t.Fatalf("expected Changed Files card scoped strictly to my_fix.go, got %+v", msg.InlineDiff)
+	}
+}
+
+func TestChangedFilesCardAmendAndPreexistingDirtyIsolation(t *testing.T) {
+	t.Run("message-only amend produces no changed files", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			runSyntheticGit(t, workDir, "commit", "--amend", "-m", "reword init")
+		})
+		if msg.InlineDiff != nil {
+			t.Fatalf("expected no Changed Files card for message-only amend, got %+v", msg.InlineDiff.Paths)
+		}
+	})
+
+	t.Run("amend with file edit reports only newly edited file", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			if err := os.WriteFile(filepath.Join(workDir, "amended.go"), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runSyntheticGit(t, workDir, "add", "amended.go")
+			runSyntheticGit(t, workDir, "commit", "--amend", "--no-edit")
+		})
+		if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "amended.go" {
+			t.Fatalf("expected Changed Files card scoped strictly to amended.go, got %+v", msg.InlineDiff)
+		}
+	})
+
+	t.Run("untouched preexisting dirty file stays excluded on commit turn", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		if err := os.WriteFile(filepath.Join(workDir, "preexisting.go"), []byte("package demo\n// dirty before turn\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			if err := os.WriteFile(filepath.Join(workDir, "turn_edit.go"), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runSyntheticGit(t, workDir, "add", "turn_edit.go")
+			runSyntheticGit(t, workDir, "commit", "-m", "feat: turn edit")
+		})
+		if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "turn_edit.go" {
+			t.Fatalf("expected Changed Files card scoped strictly to turn_edit.go, got %+v", msg.InlineDiff)
+		}
+	})
+
+	t.Run("reflog disabled fallback ignores older upstream commit", func(t *testing.T) {
+		workDir, otherDir := setupRepoWithUpstreamCommit(t)
+		// Create an older upstream commit (backdated) and disable reflogs in workDir.
+		if err := os.WriteFile(filepath.Join(otherDir, "old_upstream.go"), []byte("package demo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("git", "add", "old_upstream.go")
+		cmd.Dir = otherDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git add: %v (%s)", err, string(out))
+		}
+		cmd = exec.Command("git", "commit", "-m", "old upstream")
+		cmd.Dir = otherDir
+		oldDate := time.Now().Add(-2 * time.Hour).Format(time.RFC3339)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+			"GIT_AUTHOR_DATE="+oldDate,
+			"GIT_COMMITTER_DATE="+oldDate,
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git commit: %v (%s)", err, string(out))
+		}
+		runSyntheticGit(t, otherDir, "push", "origin", "main")
+		runSyntheticGit(t, workDir, "config", "core.logAllRefUpdates", "false")
+
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			runSyntheticGit(t, workDir, "fetch", "origin")
+			runSyntheticGit(t, workDir, "merge", "--ff-only", "origin/main")
+		})
+		if msg.InlineDiff != nil {
+			t.Fatalf("expected no Changed Files card with reflog disabled on older upstream pull, got %+v", msg.InlineDiff.Paths)
+		}
+	})
+}
+
 type controllableTurn struct {
 	prompt    string
 	release   chan struct{}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -281,5 +282,122 @@ func TestDiffSinceRefCapturesCommittedTurnEdits(t *testing.T) {
 	}
 	if !found["hello.go"] || !found["added.go"] {
 		t.Fatalf("expected hello.go and added.go in DiffSinceRef, got %+v", committed)
+	}
+}
+
+func TestHeadReflogHelpersAndDiffBetweenRefs(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "remote.git")
+	work := filepath.Join(tmp, "work")
+	other := filepath.Join(tmp, "other")
+
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	run(tmp, "init", "--bare", "-b", "main", remote)
+	run(tmp, "clone", remote, work)
+	if err := os.WriteFile(filepath.Join(work, "base.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(work, "add", "base.txt")
+	run(work, "commit", "-m", "init")
+	run(work, "push", "-u", "origin", "main")
+
+	// Push an upstream commit from another clone.
+	run(tmp, "clone", remote, other)
+	if err := os.WriteFile(filepath.Join(other, "upstream.txt"), []byte("from upstream\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(other, "add", "upstream.txt")
+	run(other, "commit", "-m", "upstream change")
+	run(other, "push", "origin", "main")
+
+	// Fast-forward work to origin/main, then make a local commit.
+	beforeCount := HeadReflogCount(ctx, work)
+	if beforeCount <= 0 {
+		t.Fatalf("expected positive reflog count, got %d", beforeCount)
+	}
+	run(work, "fetch", "origin")
+	run(work, "merge", "--ff-only", "origin/main")
+	afterPullSHA := HeadSHA(ctx, work)
+
+	if err := os.WriteFile(filepath.Join(work, "local.txt"), []byte("local edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(work, "add", "local.txt")
+	run(work, "commit", "-m", "local edit")
+	afterCommitSHA := HeadSHA(ctx, work)
+
+	afterCount := HeadReflogCount(ctx, work)
+	if afterCount-beforeCount != 2 {
+		t.Fatalf("expected 2 new reflog entries, got %d (before=%d after=%d)", afterCount-beforeCount, beforeCount, afterCount)
+	}
+	recent := HeadReflogRecent(ctx, work, afterCount-beforeCount)
+	if len(recent) != 2 {
+		t.Fatalf("expected 2 recent reflog entries, got %+v", recent)
+	}
+	if recent[0].SHA != afterPullSHA || IsLocalCommitReflog(recent[0].Subject) {
+		t.Fatalf("expected first entry to be non-local merge fast-forward, got %+v", recent[0])
+	}
+	if recent[1].SHA != afterCommitSHA || !IsLocalCommitReflog(recent[1].Subject) {
+		t.Fatalf("expected second entry to be local commit, got %+v", recent[1])
+	}
+
+	between, err := DiffBetweenRefs(ctx, work, afterPullSHA, afterCommitSHA)
+	if err != nil {
+		t.Fatalf("DiffBetweenRefs: %v", err)
+	}
+	if len(between) != 1 || between[0].Path != "local.txt" || between[0].ChangeKind != "A" {
+		t.Fatalf("expected only local.txt added between pull and commit, got %+v", between)
+	}
+
+	if ts, ok := CommitTimestamp(ctx, work, afterCommitSHA); !ok || ts <= 0 {
+		t.Fatalf("expected valid commit timestamp, got ts=%d ok=%v", ts, ok)
+	}
+}
+
+func TestIsLocalCommitReflog(t *testing.T) {
+	cases := []struct {
+		subject string
+		want    bool
+	}{
+		{"commit: add feature", true},
+		{"commit (initial): init", true},
+		{"commit (amend): refine message", true},
+		{"commit (cherry-pick): port fix", true},
+		{"commit (revert): undo commit", true},
+		{"cherry-pick: port fix", true},
+		{"revert: undo commit", true},
+		{"merge origin/main: Fast-forward", false},
+		{"merge origin/main: Merge made by the 'ort' strategy.", false},
+		{"pull: Fast-forward", false},
+		{"pull --no-rebase: Merge made by the 'ort' strategy.", false},
+		{"commit (merge): Merge remote-tracking branch 'origin/main'", false},
+		{"checkout: moving from feat/a to main", false},
+		{"reset: moving to origin/main", false},
+		{"rebase (start): checkout origin/main", false},
+		{"rebase (pick): replay commit", false},
+		{"rebase (finish): returning to refs/heads/feat/a", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := IsLocalCommitReflog(tc.subject); got != tc.want {
+			t.Errorf("IsLocalCommitReflog(%q) = %v, want %v", tc.subject, got, tc.want)
+		}
 	}
 }
