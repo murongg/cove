@@ -903,6 +903,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.PlanSteps = steps
 		}
 
+	case agent.EventQuestions:
+		if len(ev.Questions) > 0 {
+			msg.Questions = newQuestionCardState(ev.Questions, true)
+		}
+
 	case agent.EventUsage:
 		if ev.Usage != nil {
 			msg.Usage = &MessageUsage{

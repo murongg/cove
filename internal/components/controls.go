@@ -420,3 +420,36 @@ func SettingRow(pal Palette, title, description string, control func()) {
 		ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(control)
 	})
 }
+
+// SelectionIndicator renders a calm monochrome radio (single-select) or
+// checkbox (multi-select) indicator matching DESIGN.md contrast tokens.
+func SelectionIndicator(pal Palette, selected, multi bool, checkIcon *ui.SVG) {
+	radius := float32(8)
+	if multi {
+		radius = 4
+	}
+	attrs := []s.Attr{
+		s.Width(15),
+		s.Height(15),
+		s.Radius(radius),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+		HoverTransition,
+	}
+	if selected {
+		attrs = append(attrs, s.Background(pal.PrimaryBg))
+	} else {
+		attrs = append(attrs, s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong))
+	}
+	ui.Box().Style(attrs...).Children(func() {
+		if !selected {
+			return
+		}
+		if multi && checkIcon != nil {
+			ui.Icon(checkIcon).Style(s.FontSize(10), s.TextColor(pal.PrimaryText))
+			return
+		}
+		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(pal.PrimaryText))
+	})
+}

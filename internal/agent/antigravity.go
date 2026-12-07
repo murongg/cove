@@ -255,6 +255,11 @@ func newAntigravityParser() func(string, func(Event)) {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
 					}
 				}
+				if strings.EqualFold(toolName, "ask_question") {
+					if qs := ParseStructuredQuestions(params); len(qs) > 0 {
+						emit(Event{Kind: EventQuestions, Questions: qs})
+					}
+				}
 				label, detail := formatAgyToolCall(toolName, params)
 
 				if !startedTools[toolID] {

@@ -503,6 +503,11 @@ func startACP(
 				status := strings.ToLower(strings.TrimSpace(upd.Status))
 				isTerminal := status == "completed" || status == "failed" || status == "cancelled" || status == "error"
 				partial := extractACPToolOutput(upd.Content, upd.RawOutput)
+				if strings.EqualFold(name, "ask_question") || strings.EqualFold(name, "AskUserQuestion") {
+					if qs := ParseStructuredQuestions(rawIn); len(qs) > 0 {
+						emit(Event{Kind: EventQuestions, Questions: qs})
+					}
+				}
 				toolsMu.Lock()
 				_, exists := tools[id]
 				if !exists {
@@ -628,6 +633,11 @@ func startACP(
 
 				if steps := parseACPToolPlan(resolvedName, mergedRawIn); len(steps) > 0 {
 					emit(Event{Kind: EventPlan, PlanSteps: steps})
+				}
+				if strings.EqualFold(resolvedName, "ask_question") || strings.EqualFold(resolvedName, "AskUserQuestion") {
+					if qs := ParseStructuredQuestions(mergedRawIn); len(qs) > 0 {
+						emit(Event{Kind: EventQuestions, Questions: qs})
+					}
 				}
 
 				if !exists {

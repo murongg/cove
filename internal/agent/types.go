@@ -41,6 +41,7 @@ const (
 	EventToolUpdate
 	EventToolEnd
 	EventPlan
+	EventQuestions
 	EventUsage
 	EventStatus
 	EventApproval
@@ -106,6 +107,7 @@ type Event struct {
 	ToolExitCode     *int
 	ToolError        bool
 	PlanSteps        []PlanStep
+	Questions        []QuestionItem
 	Usage            *UsageStats
 	ApprovalID       string
 	ApprovalHeadline string

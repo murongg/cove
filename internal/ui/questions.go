@@ -1,0 +1,670 @@
+package coveui
+
+import (
+	"fmt"
+	"strings"
+
+	"cove/internal/agent"
+	"cove/internal/components"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// QuestionAnswerState tracks the user's in-progress or submitted selection for
+// a single QuestionItem inside a Message.
+type QuestionAnswerState struct {
+	Selected      []bool
+	OtherSelected bool
+	OtherText     string
+
+	otherSig *ui.Signal[string]
+}
+
+func (a *QuestionAnswerState) ensureOtherSig() *ui.Signal[string] {
+	if a.otherSig == nil {
+		a.otherSig = ui.NewSignal(a.OtherText)
+	} else if a.otherSig.Peek() != a.OtherText {
+		a.otherSig.Set(a.OtherText)
+	}
+	return a.otherSig
+}
+
+// QuestionCardState holds a parsed or structured questionnaire attached to an
+// assistant message along with per-question selection state.
+type QuestionCardState struct {
+	SourceText string
+	Parsed     bool
+	Structured bool
+	BeforeText string
+	AfterText  string
+	Questions  []agent.QuestionItem
+	Answers    []QuestionAnswerState
+	Submitted  bool
+
+	// rev notifies reactive regions inside this card (header progress, option
+	// highlights, and footer controls) without remounting focused Other inputs.
+	rev *ui.Signal[int]
+}
+
+func (s *QuestionCardState) ensureRev() *ui.Signal[int] {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(0)
+	}
+	return s.rev
+}
+
+func (s *QuestionCardState) bump() {
+	sig := s.ensureRev()
+	sig.Set(sig.Peek() + 1)
+}
+
+func newQuestionCardState(questions []agent.QuestionItem, structured bool) *QuestionCardState {
+	answers := make([]QuestionAnswerState, len(questions))
+	for i, q := range questions {
+		answers[i] = QuestionAnswerState{
+			Selected: make([]bool, len(q.Options)),
+		}
+	}
+	return &QuestionCardState{
+		Parsed:     true,
+		Structured: structured,
+		Questions:  questions,
+		Answers:    answers,
+	}
+}
+
+func (s *QuestionCardState) ensureAnswerSlices() {
+	if len(s.Answers) != len(s.Questions) {
+		next := make([]QuestionAnswerState, len(s.Questions))
+		copy(next, s.Answers)
+		s.Answers = next
+	}
+	for i, q := range s.Questions {
+		if len(s.Answers[i].Selected) != len(q.Options) {
+			sel := make([]bool, len(q.Options))
+			copy(sel, s.Answers[i].Selected)
+			s.Answers[i].Selected = sel
+		}
+	}
+}
+
+func (s *QuestionCardState) toggleOption(qIdx, optIdx int) {
+	if qIdx < 0 || qIdx >= len(s.Questions) {
+		return
+	}
+	s.ensureAnswerSlices()
+	q := s.Questions[qIdx]
+	ans := &s.Answers[qIdx]
+	if optIdx < 0 || optIdx >= len(ans.Selected) {
+		return
+	}
+	if q.MultiSelect {
+		ans.Selected[optIdx] = !ans.Selected[optIdx]
+		s.bump()
+		return
+	}
+	for i := range ans.Selected {
+		ans.Selected[i] = i == optIdx
+	}
+	ans.OtherSelected = false
+	s.bump()
+}
+
+func (s *QuestionCardState) toggleOther(qIdx int) {
+	if qIdx < 0 || qIdx >= len(s.Questions) {
+		return
+	}
+	s.ensureAnswerSlices()
+	q := s.Questions[qIdx]
+	ans := &s.Answers[qIdx]
+	if q.MultiSelect {
+		ans.OtherSelected = !ans.OtherSelected
+		s.bump()
+		return
+	}
+	for i := range ans.Selected {
+		ans.Selected[i] = false
+	}
+	ans.OtherSelected = true
+	s.bump()
+}
+
+func (s *QuestionCardState) hasRecommended() bool {
+	for _, q := range s.Questions {
+		for _, opt := range q.Options {
+			if opt.Recommended {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *QuestionCardState) allRecommendedSelected() bool {
+	s.ensureAnswerSlices()
+	sawAny := false
+	for qi, q := range s.Questions {
+		ans := s.Answers[qi]
+		for oi, opt := range q.Options {
+			if opt.Recommended {
+				sawAny = true
+				if !ans.Selected[oi] {
+					return false
+				}
+			}
+		}
+	}
+	return sawAny
+}
+
+func (s *QuestionCardState) selectRecommended() {
+	s.ensureAnswerSlices()
+	for qi, q := range s.Questions {
+		hasRec := false
+		for _, opt := range q.Options {
+			if opt.Recommended {
+				hasRec = true
+				break
+			}
+		}
+		if !hasRec {
+			continue
+		}
+		ans := &s.Answers[qi]
+		if !q.MultiSelect {
+			ans.OtherSelected = false
+		}
+		for oi, opt := range q.Options {
+			if q.MultiSelect {
+				if opt.Recommended {
+					ans.Selected[oi] = true
+				}
+			} else {
+				ans.Selected[oi] = opt.Recommended
+			}
+		}
+	}
+	s.bump()
+}
+
+func (s *QuestionCardState) questionAnswered(qIdx int) bool {
+	if qIdx < 0 || qIdx >= len(s.Questions) {
+		return false
+	}
+	s.ensureAnswerSlices()
+	ans := s.Answers[qIdx]
+	for _, sel := range ans.Selected {
+		if sel {
+			return true
+		}
+	}
+	return ans.OtherSelected && strings.TrimSpace(ans.OtherText) != ""
+}
+
+func (s *QuestionCardState) answeredCount() int {
+	n := 0
+	for i := range s.Questions {
+		if s.questionAnswered(i) {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *QuestionCardState) formatReply(otherLabel string) string {
+	s.ensureAnswerSlices()
+	if strings.TrimSpace(otherLabel) == "" {
+		otherLabel = "Other"
+	}
+	multiQ := len(s.Questions) > 1
+	var blocks []string
+	for qi, q := range s.Questions {
+		ans := s.Answers[qi]
+		var chosen []string
+		for oi, opt := range q.Options {
+			if oi < len(ans.Selected) && ans.Selected[oi] {
+				chosen = append(chosen, fmt.Sprintf("[%d] %s", opt.Number, opt.Label))
+			}
+		}
+		if ans.OtherSelected && strings.TrimSpace(ans.OtherText) != "" {
+			chosen = append(chosen, fmt.Sprintf("%s: %s", otherLabel, strings.TrimSpace(ans.OtherText)))
+		}
+		if len(chosen) == 0 {
+			continue
+		}
+		if !multiQ {
+			blocks = append(blocks, strings.Join(chosen, "\n"))
+			continue
+		}
+		header := fmt.Sprintf("%d. %s", qi+1, q.Prompt)
+		if strings.TrimSpace(q.Prompt) == "" {
+			header = fmt.Sprintf("%d.", qi+1)
+		}
+		blocks = append(blocks, header+"\n"+strings.Join(chosen, "\n"))
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+// resolveMessageQuestions returns the prose before the questionnaire, an
+// optional QuestionCardState, and any prose after it. Parsing is deferred until
+// streaming finishes and cached per message text so steady frames stay O(1).
+func resolveMessageQuestions(m *Message, displayText string) (string, *QuestionCardState, string) {
+	if m == nil || m.IsUser || m.ThinkingLive {
+		return displayText, nil, ""
+	}
+	if m.Questions != nil && m.Questions.Structured {
+		if m.Questions.SourceText != displayText {
+			m.Questions.SourceText = displayText
+			if parsed, ok := agent.ExtractQuestionPrompt(displayText); ok {
+				m.Questions.BeforeText = parsed.BeforeText
+				m.Questions.AfterText = parsed.AfterText
+			} else {
+				m.Questions.BeforeText = displayText
+				m.Questions.AfterText = ""
+			}
+		}
+		if len(m.Questions.Questions) > 0 {
+			return m.Questions.BeforeText, m.Questions, m.Questions.AfterText
+		}
+		return displayText, nil, ""
+	}
+
+	if m.Questions == nil || !m.Questions.Parsed || m.Questions.SourceText != displayText {
+		if parsed, ok := agent.ExtractQuestionPrompt(displayText); ok && len(parsed.Questions) > 0 {
+			st := newQuestionCardState(parsed.Questions, false)
+			st.SourceText = displayText
+			st.BeforeText = parsed.BeforeText
+			st.AfterText = parsed.AfterText
+			m.Questions = st
+		} else {
+			m.Questions = &QuestionCardState{
+				SourceText: displayText,
+				Parsed:     true,
+			}
+		}
+	}
+
+	if m.Questions == nil || len(m.Questions.Questions) == 0 {
+		return displayText, nil, ""
+	}
+	return m.Questions.BeforeText, m.Questions, m.Questions.AfterText
+}
+
+func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard *QuestionCardState) {
+	if qCard == nil || t == nil {
+		return
+	}
+	reply := strings.TrimSpace(qCard.formatReply(a.t("chat.questionOther")))
+	if reply == "" {
+		return
+	}
+	if !a.checkAgentCLI(t.Provider) {
+		return
+	}
+	a.focusPane(pane)
+	qCard.Submitted = true
+
+	if busy, _ := threadActiveRun(t); busy {
+		t.Queue = append(t.Queue, QueuedMessage{
+			ID:   a.nextID("qm"),
+			Text: reply,
+		})
+		if a.uiCtx != nil {
+			a.uiCtx.Toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
+		}
+		a.Sync()
+		return
+	}
+	a.dispatchPromptToThread(tab, t, reply, nil, nil)
+	a.Sync()
+}
+
+func (a *App) renderQuestionCard(
+	pal components.Palette,
+	pane *ChatPane,
+	tab *ChatTab,
+	t *Thread,
+	m *Message,
+	qCard *QuestionCardState,
+	isLast bool,
+) {
+	if qCard == nil || len(qCard.Questions) == 0 {
+		return
+	}
+	qCard.ensureAnswerSlices()
+	revSig := qCard.ensureRev()
+
+	// Only the latest completed message in an idle thread stays interactive so
+	// historical question cards remain calm, read-only transcript entries.
+	interactive := isLast && !m.ThinkingLive && !qCard.Submitted && t != nil && t.Status != StatusRunning
+	total := len(qCard.Questions)
+
+	title := a.t("chat.questionTitle")
+	if total > 1 {
+		title = a.t("chat.questionsTitle")
+	}
+
+	cardAttrs := []style.Attr{style.Padding(16), style.Gap(14)}
+	if !interactive {
+		cardAttrs = append(cardAttrs, style.BorderColor(pal.BorderSubtle))
+	}
+	components.Card(pal).Key("qcard-" + pane.ID + "-" + m.ID).Style(cardAttrs...).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
+				ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+			})
+			switch {
+			case qCard.Submitted:
+				ui.Text(a.t("chat.questionAnswered")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Success), style.SingleLine(true))
+			case interactive:
+				ui.Dynamic(func() {
+					_ = revSig.Get()
+					for i := range qCard.Answers {
+						if qCard.Answers[i].otherSig != nil {
+							_ = qCard.Answers[i].otherSig.Get()
+						}
+					}
+					answered := qCard.answeredCount()
+					progColor := pal.TextMuted
+					if answered == total {
+						progColor = pal.Success
+					}
+					progText := a.tf("chat.questionProgress", map[string]any{"answered": answered, "total": total})
+					ui.Text(progText).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(progColor), style.SingleLine(true))
+				})
+			}
+		})
+
+		for qi, q := range qCard.Questions {
+			qIdx := qi
+			question := q
+			ans := &qCard.Answers[qIdx]
+
+			if qIdx > 0 {
+				components.Divider(pal).Key(fmt.Sprintf("qdiv-%s-%s-%d", pane.ID, m.ID, qIdx))
+			}
+
+			ui.Column().Key(fmt.Sprintf("qsec-%s-%s-%d", pane.ID, m.ID, qIdx)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				if strings.TrimSpace(question.Prompt) != "" || question.MultiSelect {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Start)).Children(func() {
+						if total > 1 {
+							ui.Text(fmt.Sprintf("%d.", qIdx+1)).Style(
+								style.Font(pal.EffectiveMonoFont()),
+								style.FontSize(12.5),
+								style.FontWeight(500),
+								style.TextColor(pal.TextMuted),
+								style.NoShrink(true),
+							)
+						}
+						if strings.TrimSpace(question.Prompt) != "" {
+							ui.Text(question.Prompt).Style(
+								style.FontSize(13),
+								style.FontWeight(500),
+								style.TextColor(pal.Text),
+								style.Grow(1),
+								style.MinWidth(0),
+							)
+						}
+						if question.MultiSelect {
+							components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.t("chat.questionMultiSelect"))
+						}
+					})
+				}
+
+				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					ui.Dynamic(func() {
+						_ = revSig.Get()
+						for oi, opt := range question.Options {
+							optIdx := oi
+							option := opt
+							selected := optIdx < len(ans.Selected) && ans.Selected[optIdx]
+							rowKey := fmt.Sprintf("qopt-%s-%s-%d-%d", pane.ID, m.ID, qIdx, optIdx)
+
+							if interactive {
+								btnAttrs := []style.Attr{
+									style.Width(style.Fill),
+									style.Padding(9, 12),
+									style.Radius(components.RadiusControl),
+									style.Gap(10),
+									style.Align(style.Start),
+									style.Justify(style.Start),
+									style.Cursor(style.CursorPointer),
+									style.BorderWidth(1),
+									components.PressScale(0.992),
+									components.HoverTransition,
+								}
+								if selected {
+									btnAttrs = append(btnAttrs, style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong))
+								} else {
+									btnAttrs = append(btnAttrs,
+										style.Background(pal.Background),
+										style.BorderColor(pal.Border),
+										style.Hover(style.Background(pal.SurfaceHover), style.BorderColor(pal.BorderStrong)),
+									)
+								}
+								ui.ButtonBase().
+									Key(rowKey).
+									Label(fmt.Sprintf("%d. %s", option.Number, option.Label)).
+									Style(btnAttrs...).
+									OnClick(func() {
+										a.focusPane(pane)
+										qCard.toggleOption(qIdx, optIdx)
+									}).
+									Children(func() {
+										ui.Box().Style(style.Margin(2, 0, 0, 0), style.NoShrink(true)).Children(func() {
+											components.SelectionIndicator(pal, selected, question.MultiSelect, icons.check)
+										})
+										idxColor := pal.TextMuted
+										if selected {
+											idxColor = pal.Text
+										}
+										ui.Text(fmt.Sprintf("%d", option.Number)).Style(
+											style.Font(pal.EffectiveMonoFont()),
+											style.FontSize(11.5),
+											style.FontWeight(500),
+											style.TextColor(idxColor),
+											style.Margin(1, 0, 0, 0),
+											style.SingleLine(true),
+											style.NoShrink(true),
+										)
+										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+											ui.Text(option.Label).Style(style.FontSize(12.5), style.TextColor(pal.Text))
+											if option.Description != "" {
+												ui.Text(option.Description).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
+											}
+										})
+										if option.Recommended {
+											components.Badge(pal.SuccessBg, pal.Success, a.t("chat.questionRecommended"))
+										}
+									})
+							} else {
+								rowAttrs := []style.Attr{
+									style.Width(style.Fill),
+									style.Padding(7, 11),
+									style.Radius(components.RadiusControl),
+									style.Gap(9),
+									style.Align(style.Start),
+									style.BorderWidth(1),
+								}
+								if selected {
+									rowAttrs = append(rowAttrs, style.Background(pal.SurfaceMuted), style.BorderColor(pal.Border))
+								} else {
+									rowAttrs = append(rowAttrs, style.Background(pal.Background), style.BorderColor(pal.BorderSubtle))
+								}
+								ui.Row().Key(rowKey).Style(rowAttrs...).Children(func() {
+									if selected {
+										ui.Icon(icons.check).Style(style.FontSize(12), style.TextColor(pal.Success), style.Margin(2, 0, 0, 0), style.NoShrink(true))
+									} else {
+										ui.Text(fmt.Sprintf("%d", option.Number)).Style(
+											style.Font(pal.EffectiveMonoFont()),
+											style.FontSize(11.5),
+											style.TextColor(pal.TextMuted),
+											style.Margin(1, 0, 0, 0),
+											style.SingleLine(true),
+											style.NoShrink(true),
+										)
+									}
+									txtColor := pal.TextSecondary
+									if selected {
+										txtColor = pal.Text
+									}
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+										ui.Text(option.Label).Style(style.FontSize(12.5), style.TextColor(txtColor))
+										if option.Description != "" {
+											ui.Text(option.Description).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
+										}
+									})
+									if option.Recommended {
+										components.Badge(pal.SuccessBg, pal.Success, a.t("chat.questionRecommended"))
+									}
+								})
+							}
+						}
+					})
+
+					// Built-in "Other" free-text choice (matching ask_question's contract).
+					// Kept outside the option ui.Dynamic so typing in TextField never
+					// remounts or blurs the input.
+					if interactive && !question.HasOther {
+						otherKey := fmt.Sprintf("qother-%s-%s-%d", pane.ID, m.ID, qIdx)
+						otherSig := ans.ensureOtherSig()
+						ui.Watch(otherSig.Get, func(v, _ string) {
+							ans.OtherText = v
+							if strings.TrimSpace(v) != "" && !ans.OtherSelected {
+								ans.OtherSelected = true
+								qCard.bump()
+							}
+						})
+
+						ui.Column().Key(otherKey).Style(
+							style.Width(style.Fill),
+							style.Padding(9, 12),
+							style.Radius(components.RadiusControl),
+							style.Gap(8),
+							style.BorderWidth(1),
+							style.Background(func() style.Color {
+								_ = revSig.Get()
+								if ans.OtherSelected {
+									return pal.SurfaceMuted
+								}
+								return pal.Background
+							}),
+							style.BorderColor(func() style.Color {
+								_ = revSig.Get()
+								if ans.OtherSelected {
+									return pal.BorderStrong
+								}
+								return pal.Border
+							}),
+							style.Hover(style.BorderColor(pal.BorderStrong)),
+							components.HoverTransition,
+						).Children(func() {
+							ui.ButtonBase().
+								Key(otherKey+"-btn").
+								Label(a.t("chat.questionOther")).
+								Style(
+									style.Width(style.Fill),
+									style.Gap(10),
+									style.Align(style.Center),
+									style.Justify(style.Start),
+									style.Cursor(style.CursorPointer),
+								).
+								OnClick(func() {
+									a.focusPane(pane)
+									qCard.toggleOther(qIdx)
+								}).
+								Children(func() {
+									ui.Dynamic(func() {
+										_ = revSig.Get()
+										components.SelectionIndicator(pal, ans.OtherSelected, question.MultiSelect, icons.check)
+									})
+									ui.Text(a.t("chat.questionOther")).Style(style.FontSize(12.5), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+								})
+
+							ui.Show(func() bool {
+								_ = revSig.Get()
+								return ans.OtherSelected
+							}, func() {
+								components.TextField(
+									pal,
+									fmt.Sprintf("qother-in-%s-%s-%d", pane.ID, m.ID, qIdx),
+									otherSig,
+									a.t("chat.questionOtherPlaceholder"),
+								)
+							})
+						})
+					} else if !interactive && ans.OtherSelected && strings.TrimSpace(ans.OtherText) != "" {
+						ui.Row().
+							Key(fmt.Sprintf("qother-ro-%s-%s-%d", pane.ID, m.ID, qIdx)).
+							Style(
+								style.Width(style.Fill),
+								style.Padding(7, 11),
+								style.Radius(components.RadiusControl),
+								style.Gap(9),
+								style.Align(style.Start),
+								style.Background(pal.SurfaceMuted),
+								style.BorderWidth(1),
+								style.BorderColor(pal.Border),
+							).
+							Children(func() {
+								ui.Icon(icons.check).Style(style.FontSize(12), style.TextColor(pal.Success), style.Margin(2, 0, 0, 0), style.NoShrink(true))
+								ui.Text(a.t("chat.questionOther")+": "+strings.TrimSpace(ans.OtherText)).Style(
+									style.FontSize(12.5),
+									style.TextColor(pal.Text),
+									style.Grow(1),
+									style.MinWidth(0),
+								)
+							})
+					}
+				})
+			})
+		}
+
+		if interactive {
+			ui.Dynamic(func() {
+				_ = revSig.Get()
+				for i := range qCard.Answers {
+					if qCard.Answers[i].otherSig != nil {
+						_ = qCard.Answers[i].otherSig.Get()
+					}
+				}
+				answered := qCard.answeredCount()
+				ui.Row().Key("qfoot-"+pane.ID+"-"+m.ID).Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+						if qCard.hasRecommended() && !qCard.allRecommendedSelected() {
+							components.GhostButton(pal, a.t("chat.questionUseRecommended"), icons.sparkles, pal.TextSecondary, false).
+								Key("qrec-" + pane.ID + "-" + m.ID).
+								OnClick(func() {
+									a.focusPane(pane)
+									qCard.selectRecommended()
+								})
+						}
+					})
+
+					if answered > 0 {
+						components.PrimaryButton(pal, a.t("chat.questionSubmit"), icons.send).
+							Key("qsub-" + pane.ID + "-" + m.ID).
+							OnClick(func() {
+								a.submitQuestionCard(pane, tab, t, qCard)
+							})
+					} else {
+						ui.Row().Key("qsub-dis-"+pane.ID+"-"+m.ID).Style(
+							style.Padding(6, 13),
+							style.Radius(components.RadiusControl),
+							style.Background(pal.SurfaceMuted),
+							style.BorderWidth(1),
+							style.BorderColor(pal.BorderSubtle),
+							style.Gap(6),
+							style.Align(style.Center),
+						).Children(func() {
+							ui.Icon(icons.send).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
+							ui.Text(a.t("chat.questionSubmit")).Style(style.FontSize(12), style.FontWeight(400), style.TextColor(pal.TextMuted), style.SingleLine(true))
+						})
+					}
+				})
+			})
+		}
+	})
+}

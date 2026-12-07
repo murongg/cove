@@ -1621,11 +1621,15 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		doneSig := m.ensureDoneSig()
 		ui.Show(func() bool {
 			_ = textSig.Get()
-			return displayMessageText(t, m) != ""
+			_ = doneSig.Get()
+			beforeText, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
+			return beforeText != ""
 		}, func() {
 			markdown.Stream(func() string {
 				_ = textSig.Get()
-				return displayMessageText(t, m)
+				_ = doneSig.Get()
+				beforeText, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
+				return beforeText
 			}, doneSig, &a.MarkdownOpts).Style(style.FontWeight(300))
 		})
 
@@ -1633,6 +1637,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			_ = a.sig.chatRev.Get()
 			_ = a.sig.diffRev.Get()
 			_ = a.sig.locale.Get()
+			_ = doneSig.Get()
 			prevThread := a.renderingThread
 			prev := a.renderingWorktreePath
 			a.renderingThread = t
@@ -1645,6 +1650,14 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			}()
 
 			displayText := displayMessageText(t, m)
+			_, qCard, afterText := resolveMessageQuestions(m, displayText)
+			isLast := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
+			if qCard != nil {
+				a.renderQuestionCard(pal, pane, tab, t, m, qCard, isLast)
+			}
+			if afterText != "" {
+				markdown.View(afterText, &a.MarkdownOpts).Style(style.FontWeight(300))
+			}
 			if displayText != "" {
 				a.renderMessageImageGallery(pal, t, m, displayText)
 			}
@@ -1662,8 +1675,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderApprovalCard(pal, pane, t, m, ap)
 			}
 
-			isLast := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
-			hasText := strings.TrimSpace(displayText) != ""
+			hasText := strings.TrimSpace(displayText) != "" || qCard != nil
 			if !m.ThinkingLive && hasText {
 				canRetry := isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
 				actions := ui.Row().Key("msg-act-"+m.ID).Style(

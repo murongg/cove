@@ -172,6 +172,11 @@ func newClaudeParser() func(string, func(Event)) {
 					if steps := parseClaudePlanTool(blk.Name, blk.Input, &claudeTasks); len(steps) > 0 {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
 					}
+					if strings.EqualFold(blk.Name, "AskUserQuestion") {
+						if qs := ParseStructuredQuestions(blk.Input); len(qs) > 0 {
+							emit(Event{Kind: EventQuestions, Questions: qs})
+						}
+					}
 					label, detail := formatClaudeToolCall(blk.Name, blk.Input)
 					var command string
 					if strings.EqualFold(blk.Name, "Bash") {

@@ -233,6 +233,7 @@ type Message struct {
 	Tools             *ToolCallGroup
 	PlanSteps         []PlanStep
 	PlanOpen          bool
+	Questions         *QuestionCardState
 	Usage             *MessageUsage
 	InlineDiff        *InlineDiffBlock
 	CreatedPR         *PRBadge
