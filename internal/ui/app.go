@@ -68,11 +68,12 @@ type App struct {
 	OnLocaleChanged func(locale string)
 
 	// Per-provider selectable models (populated with defaults + live `agy models`)
-	// and user's last-picked provider, model, thinking effort, and per-repo base branch.
+	// and user's last-picked provider, model, thinking effort, permission mode, and per-repo base branch.
 	ProviderModels   map[Provider][]agent.ModelChoice
 	LastProvider     Provider
 	DefaultModels    map[Provider]string
 	DefaultEfforts   map[Provider]string
+	DefaultModes     map[Provider]agent.PermissionMode
 	LastBaseBranches map[string]string
 
 	// ActiveThreadID tracks the thread reflected in the right Diff panel and
@@ -229,6 +230,7 @@ func NewApp() *App {
 		},
 		DefaultModels:         map[Provider]string{},
 		DefaultEfforts:        map[Provider]string{},
+		DefaultModes:          map[Provider]agent.PermissionMode{},
 		LastBaseBranches:      map[string]string{},
 		WorktreeCardCollapsed: map[string]bool{},
 		AgentUpdates:          map[Provider]*AgentUpdateEntry{},
@@ -288,6 +290,13 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	for k, v := range p.DefaultEfforts {
 		if strings.TrimSpace(v) != "" {
 			a.DefaultEfforts[Provider(k)] = strings.TrimSpace(v)
+		}
+	}
+	a.DefaultModes = make(map[Provider]agent.PermissionMode, len(p.DefaultModes))
+	for k, v := range p.DefaultModes {
+		prov := Provider(k)
+		if prov != "" && strings.TrimSpace(v) != "" {
+			a.DefaultModes[prov] = agent.NormalizePermissionMode(agent.Provider(prov), agent.PermissionMode(v))
 		}
 	}
 	if len(p.LastBaseBranches) > 0 {
@@ -795,6 +804,15 @@ func (a *App) savePreferences() {
 			defaultEfforts[string(k)] = v
 		}
 	}
+	var defaultModes map[string]string
+	for k, v := range a.DefaultModes {
+		if k != "" && v != "" {
+			if defaultModes == nil {
+				defaultModes = make(map[string]string, len(a.DefaultModes))
+			}
+			defaultModes[string(k)] = string(agent.NormalizePermissionMode(agent.Provider(k), v))
+		}
+	}
 	var lastBaseBranches map[string]string
 	if len(a.LastBaseBranches) > 0 {
 		lastBaseBranches = make(map[string]string, len(a.LastBaseBranches))
@@ -812,6 +830,7 @@ func (a *App) savePreferences() {
 		LastProvider:      string(a.LastProvider),
 		DefaultModels:     defaultModels,
 		DefaultEfforts:    defaultEfforts,
+		DefaultModes:      defaultModes,
 		LastBaseBranches:  lastBaseBranches,
 		Repos:             savedRepos,
 		Threads:           savedThreads,
@@ -2157,11 +2176,13 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		effort = a.defaultEffortFor(model.Provider)
 	}
 	displayLabel := a.composerModelLabel(model.Provider, modelID, effort, false)
+	mode := agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode)
 
 	// Case 0: Lightweight conversation without a repository or Git worktree.
 	if effectiveMode == NewSessionQuick {
 		isDemo := a.Runner == nil && a.hasOnlyDemoRepos()
 		a.rememberModelSelection(model.Provider, modelID, effort, !isDemo)
+		a.rememberModeSelection(model.Provider, mode, !isDemo)
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
 			ThinkingLive: !isDemo && a.Runner != nil,
@@ -2174,7 +2195,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ModelID:    modelID,
 			Effort:     effort,
 			ModelLabel: displayLabel,
-			Mode:       agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+			Mode:       mode,
 			Status:     StatusRunning,
 			Elapsed:    "0m 00s",
 			IsDemo:     isDemo,
@@ -2215,7 +2236,9 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	base := bases[tab.NewBranchIdx%len(bases)]
 	slug := a.branchSlugForPrompt(titleSrc)
 	branch := "task/" + slug
+	a.rememberRepoBranch(repo, base)
 	a.rememberModelSelection(model.Provider, modelID, effort, !repo.IsDemo)
+	a.rememberModeSelection(model.Provider, mode, !repo.IsDemo)
 
 	// Case 1: Main repository checkout directory (no new `git worktree add`).
 	if effectiveMode == NewSessionMainRepo {
@@ -2239,7 +2262,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ModelID:      modelID,
 			Effort:       effort,
 			ModelLabel:   displayLabel,
-			Mode:         agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+			Mode:         mode,
 			Status:       StatusRunning,
 			Elapsed:      "0m 00s",
 			IsDemo:       repo.IsDemo,
@@ -2311,7 +2334,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ModelID:      modelID,
 			Effort:       effort,
 			ModelLabel:   displayLabel,
-			Mode:         agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+			Mode:         mode,
 			Status:       StatusRunning,
 			Elapsed:      "0m 00s",
 			IsDemo:       tab.TargetIsDemo,
@@ -2364,7 +2387,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ModelID:      modelID,
 			Effort:       effort,
 			ModelLabel:   displayLabel,
-			Mode:         agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+			Mode:         mode,
 			Status:       StatusRunning,
 			Elapsed:      "0m 00s",
 			IsDemo:       false,
@@ -2398,7 +2421,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		ModelID:      modelID,
 		Effort:       effort,
 		ModelLabel:   displayLabel,
-		Mode:         agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+		Mode:         mode,
 		Status:       StatusRunning,
 		Elapsed:      "0m 02s",
 		IsDemo:       true,
@@ -2607,6 +2630,21 @@ func (a *App) rememberModelSelection(prov Provider, modelID, effort string, pers
 	}
 }
 
+func (a *App) rememberModeSelection(prov Provider, mode agent.PermissionMode, persist bool) {
+	if prov == "" {
+		return
+	}
+	norm := agent.NormalizePermissionMode(agent.Provider(prov), mode)
+	if a.DefaultModes == nil {
+		a.DefaultModes = map[Provider]agent.PermissionMode{}
+	}
+	changed := a.DefaultModes[prov] != norm
+	a.DefaultModes[prov] = norm
+	if persist && changed {
+		a.savePreferences()
+	}
+}
+
 func (a *App) openNewWorktreeModal(repo Repo) {
 	a.closeTabContextMenu()
 	a.closeModelPicker()
@@ -2659,7 +2697,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 	a.NewWorktree.AgentDropOpen = false
 
 	displayLabel := a.composerModelLabel(prov, modelID, effort, false)
-	mode := agent.DefaultPermissionMode(agent.Provider(prov))
+	mode := a.defaultModeFor(prov)
 	if a.RepoCollapsed != nil {
 		a.RepoCollapsed[repo.ID] = false
 	}

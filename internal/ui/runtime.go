@@ -179,6 +179,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 					WorktreePath: wt.Path,
 					Provider:     defModel.Provider,
 					ModelLabel:   defModel.Label,
+					Mode:         a.defaultModeFor(defModel.Provider),
 					Status:       StatusReady,
 					IsDemo:       false,
 				}
@@ -407,10 +408,6 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		a.Repos = nil
 		a.Threads = nil
 		a.ActiveThreadID = ""
-		for _, p := range a.Panes {
-			p.Tabs = []*ChatTab{{ID: a.nextID("tab")}}
-			p.ActiveTab = 0
-		}
 	}
 
 	for i, existing := range a.Repos {
@@ -432,6 +429,14 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		IsDemo:     false,
 	}
 	a.Repos = append([]Repo{repo}, a.Repos...)
+	if allDemo {
+		// Create replacement blank tabs after a.Repos is populated so newBlankTab
+		// selects NewSessionWorktree and the new repo's preferred base branch.
+		for _, p := range a.Panes {
+			p.Tabs = []*ChatTab{a.newBlankTab()}
+			p.ActiveTab = 0
+		}
+	}
 	return repo
 }
 

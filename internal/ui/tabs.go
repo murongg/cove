@@ -312,7 +312,7 @@ func (a *App) focusedPane() *ChatPane {
 	if len(a.Panes) == 0 {
 		p := &ChatPane{
 			ID:   a.nextID("pane"),
-			Tabs: []*ChatTab{{ID: a.nextID("tab")}},
+			Tabs: []*ChatTab{a.newBlankTab()},
 		}
 		a.Panes = []*ChatPane{p}
 		a.FocusedPane = 0
@@ -399,7 +399,7 @@ func (a *App) newBlankTab() *ChatTab {
 		NewProvider:    prov,
 		NewModelID:     a.defaultModelIDFor(prov),
 		NewEffort:      a.defaultEffortFor(prov),
-		NewMode:        agent.DefaultPermissionMode(agent.Provider(prov)),
+		NewMode:        a.defaultModeFor(prov),
 	}
 	if len(a.Repos) > 0 {
 		tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[0])
@@ -584,7 +584,7 @@ func (a *App) toggleSplitPane() {
 	}
 	right := &ChatPane{
 		ID:        a.nextID("pane"),
-		Tabs:      []*ChatTab{{ID: a.nextID("tab")}},
+		Tabs:      []*ChatTab{a.newBlankTab()},
 		ActiveTab: 0,
 	}
 	a.Panes = append(a.Panes, right)

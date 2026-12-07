@@ -76,7 +76,7 @@ func (a *App) syncBlankAgent(tab *ChatTab) modelOption {
 		tab.NewProvider = opt.Provider
 		tab.NewModelID = a.defaultModelIDFor(opt.Provider)
 		tab.NewEffort = a.defaultEffortFor(opt.Provider)
-		tab.NewMode = agent.DefaultPermissionMode(agent.Provider(opt.Provider))
+		tab.NewMode = a.defaultModeFor(opt.Provider)
 	}
 	return opt
 }
@@ -113,6 +113,15 @@ func (a *App) defaultEffortFor(p Provider) string {
 		return ""
 	}
 	return a.DefaultEfforts[p]
+}
+
+func (a *App) defaultModeFor(p Provider) agent.PermissionMode {
+	if p != "" && a.DefaultModes != nil {
+		if saved := a.DefaultModes[p]; saved != "" {
+			return agent.NormalizePermissionMode(agent.Provider(p), saved)
+		}
+	}
+	return agent.DefaultPermissionMode(agent.Provider(p))
 }
 
 func providerDisplayName(p Provider) string {
@@ -471,12 +480,11 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 					row := ui.ButtonBase().Key("perm-" + string(prov) + "-" + string(opt.ID)).Label(lbl).Style(rowAttrs...).OnClick(func() {
 						if boundThread != nil {
 							boundThread.Mode = opt.ID
-							if !boundThread.IsDemo {
-								a.savePreferences()
-							}
 						} else {
 							tab.NewMode = opt.ID
 						}
+						a.rememberModeSelection(prov, opt.ID, false)
+						a.savePreferences()
 						a.SimplePicker.Open = false
 						a.markChat()
 						a.markOverlays()
@@ -643,10 +651,17 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 	_, _, tab := a.findPaneAndTab(a.ModelPicker.PaneID, a.ModelPicker.TabID)
 	if tab != nil {
 		if a.ModelPicker.IsBlankTab || tab.ThreadID == "" {
+			prevProv := tab.NewProvider
 			tab.NewProvider = prov
 			tab.NewModelID = modelID
 			tab.NewEffort = effort
-			tab.NewMode = agent.NormalizePermissionMode(agent.Provider(prov), tab.NewMode)
+			// Prefer the target provider's remembered mode when switching vendors;
+			// fall back to normalizing the current tab mode when none is saved yet.
+			if prov != prevProv && a.DefaultModes[prov] != "" {
+				tab.NewMode = a.defaultModeFor(prov)
+			} else {
+				tab.NewMode = agent.NormalizePermissionMode(agent.Provider(prov), tab.NewMode)
+			}
 			a.rememberModelSelection(prov, modelID, effort, false)
 		} else if th := a.threadByID(tab.ThreadID); th != nil {
 			// Active sessions remain bound to their original vendor so CLI session

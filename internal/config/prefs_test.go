@@ -25,6 +25,10 @@ func TestPreferencesRoundTrip(t *testing.T) {
 		Onboarded:     true,
 		Locale:        "zh-Hans",
 		EnabledAgents: []string{"claude", "antigravity"},
+		DefaultModes: map[string]string{
+			"claude":      "plan",
+			"antigravity": "bypass",
+		},
 		Threads: []SavedThread{
 			{
 				ID:           "th-101",
@@ -57,6 +61,9 @@ func TestPreferencesRoundTrip(t *testing.T) {
 	}
 	if !loaded.Onboarded || loaded.Locale != "zh-Hans" || !slices.Equal(loaded.EnabledAgents, want.EnabledAgents) {
 		t.Fatalf("loaded prefs mismatch: got %+v want %+v", loaded, want)
+	}
+	if loaded.DefaultModes["claude"] != "plan" || loaded.DefaultModes["antigravity"] != "bypass" {
+		t.Fatalf("expected persisted DefaultModes, got %+v", loaded.DefaultModes)
 	}
 	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 2 || len(loaded.Threads[0].Messages[1].Tools) != 1 {
 		t.Fatalf("expected persisted thread messages and tools, got %+v", loaded.Threads)

@@ -132,6 +132,7 @@ type Preferences struct {
 	LastProvider      string            `json:"last_provider,omitempty"`
 	DefaultModels     map[string]string `json:"default_models,omitempty"`
 	DefaultEfforts    map[string]string `json:"default_efforts,omitempty"`
+	DefaultModes      map[string]string `json:"default_modes,omitempty"`
 	LastBaseBranches  map[string]string `json:"last_base_branches,omitempty"`
 	Repos             []SavedRepo       `json:"repos,omitempty"`
 	Threads           []SavedThread     `json:"threads,omitempty"`

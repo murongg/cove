@@ -4308,6 +4308,107 @@ func TestTypographySettingsFontSizeAndPickers(t *testing.T) {
 	}
 }
 
+func TestPermissionModeMemoryPersistsAcrossNewTabsWorktreesAndRestart(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	app.PrefsPath = prefsPath
+
+	// 1. Picking a permission mode on a bound Claude thread remembers it for Claude
+	//    and persists it to preferences.json.
+	if err := tester.Click("自动审批 ▾"); err != nil {
+		t.Fatalf("open Claude permission popover: %v", err)
+	}
+	if err := tester.Click("跳过权限"); err != nil {
+		t.Fatalf("select Claude bypassPermissions: %v", err)
+	}
+	if app.activeThread().Mode != agent.ModeClaudeBypass {
+		t.Fatalf("expected Claude thread ModeClaudeBypass, got %q", app.activeThread().Mode)
+	}
+
+	// 2. Picking a permission mode on a bound Antigravity thread remembers it for Antigravity
+	//    independently without overwriting Claude's remembered mode.
+	if err := tester.Click("Align DataTable hairlines to Arc foundation"); err != nil {
+		t.Fatalf("select Antigravity thread: %v", err)
+	}
+	if err := tester.Click("自动模式 ▾"); err != nil {
+		t.Fatalf("open Antigravity permission popover: %v", err)
+	}
+	if err := tester.Click("跳过权限"); err != nil {
+		t.Fatalf("select Antigravity bypass: %v", err)
+	}
+	if app.activeThread().Mode != agent.ModeAgyBypass {
+		t.Fatalf("expected Antigravity thread ModeAgyBypass, got %q", app.activeThread().Mode)
+	}
+
+	// 3. Opening a fresh blank tab inherits Claude's remembered mode (since LastProvider defaults to Claude).
+	blank := app.openBlankTab(app.focusedPane())
+	if blank.NewProvider != ProviderClaude || blank.NewMode != agent.ModeClaudeBypass {
+		t.Fatalf("expected blank tab to inherit Claude ModeClaudeBypass, got prov=%q mode=%q", blank.NewProvider, blank.NewMode)
+	}
+	tester.Frame()
+
+	// 4. Switching the blank tab to Antigravity picks Antigravity's remembered mode;
+	//    picking a different mode on the blank tab updates & persists Antigravity's memory.
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatalf("open blank tab model picker: %v", err)
+	}
+	if err := tester.Click("Antigravity"); err != nil {
+		t.Fatalf("switch blank picker to Antigravity: %v", err)
+	}
+	if err := tester.Click("Gemini 4 Neon"); err != nil {
+		t.Fatalf("open Gemini 4 Neon effort submenu: %v", err)
+	}
+	if err := tester.Click("超高"); err != nil {
+		t.Fatalf("pick Extra High effort: %v", err)
+	}
+	if blank.NewProvider != ProviderAntigravity || blank.NewMode != agent.ModeAgyBypass {
+		t.Fatalf("expected blank tab switched to Antigravity to inherit ModeAgyBypass, got prov=%q mode=%q", blank.NewProvider, blank.NewMode)
+	}
+	if err := tester.Click("跳过权限 ▾"); err != nil {
+		t.Fatalf("open blank Antigravity permission popover: %v", err)
+	}
+	if err := tester.Click("自动改文件"); err != nil {
+		t.Fatalf("select Antigravity accept-edits on blank tab: %v", err)
+	}
+	if blank.NewMode != agent.ModeAgyAcceptEdits {
+		t.Fatalf("expected blank tab ModeAgyAcceptEdits, got %q", blank.NewMode)
+	}
+
+	// 5. Creating a new worktree via the sidebar "+" modal inherits the remembered mode
+	//    for the selected provider (Antigravity -> accept-edits) instead of resetting to auto.
+	if err := tester.Click("在 acme/api-server 新建 Worktree"); err != nil {
+		t.Fatalf("open new worktree modal: %v", err)
+	}
+	if err := tester.Click("以对话方式打开"); err != nil {
+		t.Fatalf("submit new worktree modal: %v", err)
+	}
+	created := app.activeThread()
+	if created == nil || created.Provider != ProviderAntigravity || created.Mode != agent.ModeAgyAcceptEdits {
+		t.Fatalf("expected new worktree thread to inherit Antigravity accept-edits, got %+v", created)
+	}
+
+	// 6. Reloading preferences into a fresh App (simulating app restart) preserves
+	//    per-provider permission mode memory for both new tabs and new worktrees.
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if loaded.DefaultModes["claude"] != string(agent.ModeClaudeBypass) ||
+		loaded.DefaultModes["antigravity"] != string(agent.ModeAgyAcceptEdits) {
+		t.Fatalf("unexpected persisted DefaultModes: %+v", loaded.DefaultModes)
+	}
+	reloaded := NewApp()
+	reloaded.DisableLiveTerminal()
+	reloaded.ApplyPreferences(prefsPath, loaded)
+	reloadedTab := reloaded.newBlankTab()
+	if reloadedTab.NewProvider != ProviderAntigravity || reloadedTab.NewMode != agent.ModeAgyAcceptEdits {
+		t.Fatalf("expected reloaded blank tab Antigravity accept-edits, got prov=%q mode=%q", reloadedTab.NewProvider, reloadedTab.NewMode)
+	}
+	if got := reloaded.defaultModeFor(ProviderClaude); got != agent.ModeClaudeBypass {
+		t.Fatalf("expected reloaded Claude default mode bypassPermissions, got %q", got)
+	}
+}
+
 func savePNG(t *testing.T, path string, img image.Image) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
