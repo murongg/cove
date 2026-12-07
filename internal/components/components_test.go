@@ -4,39 +4,48 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+func checkCleanSignals(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("owned writes: %v", ow)
+	}
+}
+
 func TestSegmentedAndButtons(t *testing.T) {
-	selected := 0
+	selected := ui.NewSignal(0)
 	primaryClicks := 0
 	secondaryClicks := 0
-	chipRemoved := false
+	chipRemoved := ui.NewSignal(false)
 
 	pal := NewPalette(false)
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(UITheme(pal))
-		ui.Column(c).Fill().Padding(16).Gap(12).Children(func() {
-			Segmented(c, pal, &selected, false, "Unified", "Split")
-			if PrimaryButton(c, pal, "Confirm", nil) {
-				primaryClicks++
-			}
-			if SecondaryButton(c, pal, "Cancel", nil) {
-				secondaryClicks++
-			}
-			if !chipRemoved {
-				if RemovableChip(c, pal, "chip-1", "@file.go", nil) {
-					chipRemoved = true
-				}
-			}
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
+			Segmented(pal, selected, false, "Unified", "Split")
+			PrimaryButton(pal, "Confirm", nil).OnClick(func() { primaryClicks++ })
+			SecondaryButton(pal, "Cancel", nil).OnClick(func() { secondaryClicks++ })
+			ui.Show(func() bool { return !chipRemoved.Get() }, func() {
+				RemovableChip(pal, "chip-1", "@file.go", nil).OnClick(func() { chipRemoved.Set(true) })
+			})
 		})
 	}, 480, 320)
 
 	if err := tester.Click("Split"); err != nil {
 		t.Fatalf("click Split: %v", err)
 	}
-	if selected != 1 {
-		t.Fatalf("expected selected 1, got %d", selected)
+	if selected.Peek() != 1 {
+		t.Fatalf("expected selected 1, got %d", selected.Peek())
 	}
 
 	if err := tester.Click("Confirm"); err != nil {
@@ -56,30 +65,32 @@ func TestSegmentedAndButtons(t *testing.T) {
 	if err := tester.Click("Remove @file.go"); err != nil {
 		t.Fatalf("click removable chip: %v", err)
 	}
-	if !chipRemoved {
+	if !chipRemoved.Peek() {
 		t.Fatalf("expected chipRemoved true")
 	}
+	checkCleanSignals(t, tester)
 }
 
 func TestMenuSubmenuAndColorSwatches(t *testing.T) {
-	subOpen := false
-	colorIdx := 0
+	subOpen := ui.NewSignal(false)
+	colorIdx := ui.NewSignal(0)
 	swatches := []Swatch{
-		{Name: "None", Color: ui.Transparent},
-		{Name: "Blue", Color: ui.Hex("#3B82F6")},
-		{Name: "Green", Color: ui.Hex("#22C55E")},
+		{Name: "None", Color: s.Transparent},
+		{Name: "Blue", Color: s.Hex("#3B82F6")},
+		{Name: "Green", Color: s.Hex("#22C55E")},
 	}
 	pal := NewPalette(true)
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(UITheme(pal))
-		ui.Box(c).Fill().Background(pal.Background).Children(func() {
-			MenuCard(c, pal, "m", 16, 16, 220, 100).Children(func() {
-				MenuSubmenuTrigger(c, pal, "sub", nil, nil, "More options", &subOpen)
-				MenuDivider(c, pal)
-				if picked := ColorSwatches(c, pal, "Color", swatches, colorIdx, nil); picked >= 0 {
-					colorIdx = picked
-				}
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Background)).Children(func() {
+			MenuCard(pal, "m", 16, 16, 220, 100).Children(func() {
+				MenuSubmenuTrigger(pal, "sub", nil, nil, "More options", subOpen)
+				MenuDivider(pal)
+				ColorSwatches(pal, "Color", swatches, colorIdx.Get, nil, func(picked int) {
+					colorIdx.Set(picked)
+				})
 			})
 		})
 	}, 480, 320)
@@ -87,16 +98,17 @@ func TestMenuSubmenuAndColorSwatches(t *testing.T) {
 	if err := tester.Click("More options"); err != nil {
 		t.Fatalf("click submenu trigger: %v", err)
 	}
-	if !subOpen {
+	if !subOpen.Peek() {
 		t.Fatalf("expected submenu open")
 	}
 
 	if err := tester.Click("Color Green"); err != nil {
 		t.Fatalf("click green swatch: %v", err)
 	}
-	if colorIdx != 2 {
-		t.Fatalf("expected colorIdx 2, got %d", colorIdx)
+	if colorIdx.Peek() != 2 {
+		t.Fatalf("expected colorIdx 2, got %d", colorIdx.Peek())
 	}
+	checkCleanSignals(t, tester)
 }
 
 func TestClampPosition(t *testing.T) {
@@ -125,21 +137,20 @@ func TestEmbeddedInterFontRegistered(t *testing.T) {
 }
 
 func TestSwitchAndNavItem(t *testing.T) {
-	enabled := false
-	activeNav := "general"
+	enabled := ui.NewSignal(false)
+	activeNav := ui.NewSignal("general")
 	pal := NewPalette(false)
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(UITheme(pal))
-		ui.Column(c).Fill().Padding(16).Gap(10).Children(func() {
-			if NavItem(c, pal, "nav-gen", nil, "General", activeNav == "general") {
-				activeNav = "general"
-			}
-			if NavItem(c, pal, "nav-app", nil, "Appearance", activeNav == "appearance") {
-				activeNav = "appearance"
-			}
-			SettingRow(c, pal, "Enable alerts", "Notify when an agent pauses.", func() {
-				Switch(c, pal, "sw-alerts", &enabled, "Toggle alerts")
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10)).Children(func() {
+			NavItem(pal, "nav-gen", nil, "General", func() bool { return activeNav.Get() == "general" }).
+				OnClick(func() { activeNav.Set("general") })
+			NavItem(pal, "nav-app", nil, "Appearance", func() bool { return activeNav.Get() == "appearance" }).
+				OnClick(func() { activeNav.Set("appearance") })
+			SettingRow(pal, "Enable alerts", "Notify when an agent pauses.", func() {
+				Switch(pal, "sw-alerts", enabled, "Toggle alerts")
 			})
 		})
 	}, 520, 320)
@@ -147,57 +158,61 @@ func TestSwitchAndNavItem(t *testing.T) {
 	if err := tester.Click("Appearance"); err != nil {
 		t.Fatalf("click nav Appearance: %v", err)
 	}
-	if activeNav != "appearance" {
-		t.Fatalf("expected activeNav appearance, got %q", activeNav)
+	if activeNav.Peek() != "appearance" {
+		t.Fatalf("expected activeNav appearance, got %q", activeNav.Peek())
 	}
 
 	if err := tester.Click("Toggle alerts"); err != nil {
 		t.Fatalf("click switch: %v", err)
 	}
-	if !enabled {
+	if !enabled.Peek() {
 		t.Fatalf("expected switch toggled true")
 	}
 	// Advance frames across spring animation to verify smooth settling without panics.
 	tester.Advance(60 * time.Millisecond)
 	tester.Advance(250 * time.Millisecond)
+	checkCleanSignals(t, tester)
 }
 
 func TestSearchInputClearButton(t *testing.T) {
-	query := "rate-limit"
+	query := ui.NewSignal("rate-limit")
 	pal := NewPalette(false)
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(UITheme(pal))
-		ui.Column(c).Fill().Padding(16).Children(func() {
-			SearchInput(c, pal, &query, "Search...", nil)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16)).Children(func() {
+			SearchInput(pal, query, "Search...", nil)
 		})
 	}, 420, 140)
 
 	if err := tester.Click("Clear search"); err != nil {
 		t.Fatalf("click Clear search: %v", err)
 	}
-	if query != "" {
-		t.Fatalf("expected query cleared, got %q", query)
+	if query.Peek() != "" {
+		t.Fatalf("expected query cleared, got %q", query.Peek())
 	}
 	if err := tester.Click("Clear search"); err == nil {
 		t.Fatalf("expected Clear search button hidden when query is empty")
 	}
+	checkCleanSignals(t, tester)
 }
 
 func TestSegmentedAndNavItemSlidingThumbNeverOccludesText(t *testing.T) {
-	selected := 0
-	activeNav := "General"
+	selected := ui.NewSignal(0)
+	activeNav := ui.NewSignal("General")
 	pal := NewPalette(false)
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(UITheme(pal))
-		ui.Column(c).Fill().Background(pal.Stage).Padding(16).Gap(16).Children(func() {
-			Segmented(c, pal, &selected, true, "All", "Waiting", "Running")
-			ui.Column(c).Width(200).Gap(4).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Stage), s.Padding(16), s.Gap(16)).Children(func() {
+			Segmented(pal, selected, true, "All", "Waiting", "Running")
+			ui.Column().Style(s.Width(200), s.Gap(4)).Children(func() {
 				for _, name := range []string{"General", "Appearance", "Agents"} {
-					if NavItem(c, pal, "nav-"+name, nil, name, activeNav == name) {
-						activeNav = name
-					}
+					n := name
+					NavItem(pal, "nav-"+n, nil, n, func() bool { return activeNav.Get() == n }).
+						OnClick(func() { activeNav.Set(n) })
 				}
 			})
 		})
@@ -259,14 +274,16 @@ func TestSegmentedAndNavItemSlidingThumbNeverOccludesText(t *testing.T) {
 
 	tester.Advance(300 * time.Millisecond)
 	assertHasVisibleDarkText("Agents", "nav-settled-agents")
+	checkCleanSignals(t, tester)
 }
 
 func TestTextShimmerSweepsHighlightAcrossFrames(t *testing.T) {
 	pal := NewPalette(true)
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(UITheme(pal))
-		ui.Box(c).Fill().Background(pal.Background).Padding(16).Children(func() {
-			TextShimmer(c, pal, "run_command go test ./internal/...", true, 12, 400)
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Background), s.Padding(16)).Children(func() {
+			TextShimmer(pal, "run_command go test ./internal/...", true, 12, 400)
 		})
 	}, 420, 64)
 
@@ -287,4 +304,5 @@ func TestTextShimmerSweepsHighlightAcrossFrames(t *testing.T) {
 	if diffPixels < 20 {
 		t.Fatalf("expected TextShimmer gradient sweep to animate glyph brightness across frames, got only %d changed pixels", diffPixels)
 	}
+	checkCleanSignals(t, tester)
 }

@@ -1,33 +1,39 @@
 package components
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // Modal renders an Arc-styled centered modal dialog with a dimmed backdrop,
-// hairline border, and soft floating shadow. Pressing Escape closes *open via
+// hairline border, and soft floating shadow. Pressing Escape closes open via
 // DialogBase's overlay shortcut stack so nested dropdown overlays dismiss first.
-func Modal(c *ui.Context, pal Palette, open *bool, width float32, title string, body func()) {
-	if !*open {
-		return
-	}
-	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.28)).Center().Transition(ModalBackdropTransition)
-		panel.
-			Width(width).
-			Padding(18).
-			Radius(RadiusPanel).
-			Background(pal.Surface).
-			Border(1, pal.Border).
-			Shadow(0, 16, 40, 0, pal.ShadowSoft).
-			Transition(ModalPanelTransition).
-			Children(func() {
-				ui.Column(c).FillWidth().Gap(12).Children(func() {
-					if title != "" {
-						ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(pal.Text)
-					}
-					if body != nil {
-						body()
-					}
-				})
+func Modal(pal Palette, open *ui.Signal[bool], width float32, title string, body func()) {
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(
+			s.Background(s.RGBA(0, 0, 0, 0.28)),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			ModalBackdropTransition,
+		)
+		panel.Style(
+			s.Width(width),
+			s.Padding(18),
+			s.Radius(RadiusPanel),
+			s.Background(pal.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(pal.Border),
+			s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: pal.ShadowSoft}),
+			ModalPanelTransition,
+		).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				if title != "" {
+					ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+				}
+				if body != nil {
+					body()
+				}
 			})
+		})
 	})
 }

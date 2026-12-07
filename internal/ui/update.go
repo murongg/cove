@@ -16,6 +16,7 @@ import (
 	"cove/internal/updater"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -294,7 +295,7 @@ func (a *App) updateProgressPct() int {
 
 // renderSidebarUpdatePill draws a quiet, clickable update pill above the
 // sidebar footer whenever a newer release is available, downloading, or ready.
-func (a *App) renderSidebarUpdatePill(c *ui.Context, pal components.Palette) {
+func (a *App) renderSidebarUpdatePill(pal components.Palette) {
 	if !a.shouldShowSidebarUpdatePill() {
 		return
 	}
@@ -302,269 +303,273 @@ func (a *App) renderSidebarUpdatePill(c *ui.Context, pal components.Palette) {
 	var label string
 	switch a.Update.Phase {
 	case UpdateDownloading, UpdateVerifying:
-		label = a.tf(c, "update.sidebarDownloading", map[string]any{"pct": a.updateProgressPct()})
+		label = a.tf("update.sidebarDownloading", map[string]any{"pct": a.updateProgressPct()})
 	case UpdateReady:
-		label = a.t(c, "update.sidebarReady")
+		label = a.t("update.sidebarReady")
 	default:
 		ver := ""
 		if a.Update.Release != nil {
 			ver = a.Update.Release.Version
 		}
-		label = a.tf(c, "update.sidebarPill", map[string]any{"version": ver})
+		label = a.tf("update.sidebarPill", map[string]any{"version": ver})
 	}
 
 	// Outer padded wrapper avoids combining FillWidth() with horizontal Margin().
-	ui.Box(c.Key("sidebar-update-wrap")).FillWidth().Padding(0, 10, 6, 10).Shrink(0).Children(func() {
-		btn := ui.ButtonBase(c.Key("sidebar-update-pill")).
-			FillWidth().
-			Padding(7, 10).
-			Radius(10).
-			Background(pal.Surface).
-			Border(1, pal.Border).
-			Justify(ui.SpaceBetween).
-			AlignItems(ui.Center).
-			Gap(8).
-			Cursor(ui.CursorPointer).
-			Label(label)
-		if a.Update.Phase == UpdateReady {
-			btn.Background(pal.SuccessBg).BorderColor(pal.Success.Alpha(0.35))
-		} else if btn.Hovered() {
-			btn.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
+	ui.Box().Key("sidebar-update-wrap").Style(s.Width(s.Fill), s.Padding(0, 10, 6, 10), s.NoShrink(true)).Children(func() {
+		btnAttrs := []s.Attr{
+			s.Width(s.Fill),
+			s.Padding(7, 10),
+			s.Radius(10),
+			s.BorderWidth(1),
+			s.Justify(s.SpaceBetween),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Cursor(s.CursorPointer),
+			components.PressScale(0.98),
+			components.HoverTransition,
 		}
-		btn.Transition(components.HoverTransition)
-		components.ApplyPressScale(btn, 0.98)
+		if a.Update.Phase == UpdateReady {
+			btnAttrs = append(btnAttrs, s.Background(pal.SuccessBg), s.BorderColor(pal.Success.Alpha(0.35)))
+		} else {
+			btnAttrs = append(btnAttrs, s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+		}
+		btn := ui.ButtonBase().Key("sidebar-update-pill").Label(label).Style(btnAttrs...).OnClick(func() {
+			a.Update.ModalOpen = true
+			a.markOverlays()
+		})
 		btn.Children(func() {
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+			ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 				switch a.Update.Phase {
 				case UpdateDownloading, UpdateVerifying:
-					ui.Spinner(c).FontSize(11).TextColor(pal.TextSecondary)
+					ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
 				case UpdateReady:
-					ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
+					ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
 				default:
-					ui.Box(c).Size(7, 7).Radius(components.RadiusPill).Background(pal.Success).Shrink(0)
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
 				}
 				fg := pal.Text
 				if a.Update.Phase == UpdateReady {
 					fg = pal.Success
 				}
-				ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine().Grow(1).MinWidth(0)
+				ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 			})
-			ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
+			ui.Icon(icons.chevronR).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 		})
-		if btn.Clicked() {
-			a.Update.ModalOpen = true
-		}
 	})
 }
 
 // renderUpdateModal draws the Software Update modal overlay above either the
 // main workspace or the Settings page.
-func (a *App) renderUpdateModal(c *ui.Context, pal components.Palette) {
-	if !a.Update.ModalOpen {
-		return
-	}
-
-	components.Modal(c, pal, &a.Update.ModalOpen, 496, a.t(c, "update.modalTitle"), func() {
-		rel := a.Update.Release
-		curVer := a.currentAppVersion()
-		releasesURL := a.updaterClient().ReleasesPageURL()
-		if rel != nil && rel.HTMLURL != "" {
-			releasesURL = rel.HTMLURL
-		}
-
-		switch a.Update.Phase {
-		case UpdateChecking, UpdateIdle:
-			ui.Row(c).FillWidth().Padding(14, 4).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c).FontSize(16).TextColor(pal.TextSecondary)
-				ui.Column(c).Gap(3).Children(func() {
-					ui.Text(c, a.t(c, "update.checking")).FontSize(13).FontWeight(600).TextColor(pal.Text)
-					ui.Text(c, curVer).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted)
-				})
-			})
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				if components.SecondaryButton(c, pal, a.t(c, "update.later"), nil) {
-					a.Update.ModalOpen = false
-				}
-			})
-
-		case UpdateUpToDate:
-			ui.Row(c).FillWidth().Padding(8, 2).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(36, 36).Radius(10).Background(pal.SuccessBg).Center().Shrink(0).Children(func() {
-					ui.Icon(c, icons.check).FontSize(16).TextColor(pal.Success)
-				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Text(c, a.t(c, "update.upToDateTitle")).FontSize(14).FontWeight(600).TextColor(pal.Text)
-					bodyKey := "update.upToDateBody"
-					if a.Update.NoReleaseYet {
-						bodyKey = "update.noReleaseBody"
-					}
-					ui.Text(c, a.tf(c, bodyKey, map[string]any{"version": curVer})).FontSize(12).TextColor(pal.TextMuted)
-				})
-			})
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
-				if components.GhostButton(c, pal, a.t(c, "update.openReleases"), icons.external, pal.TextMuted, false) {
-					a.openExternalURL(releasesURL)
-				}
-				if components.PrimaryButton(c, pal, a.t(c, "update.later"), nil) {
-					a.Update.ModalOpen = false
-				}
-			})
-
-		case UpdateAvailable, UpdateDownloading, UpdateVerifying:
-			latestVer := ""
-			if rel != nil {
-				latestVer = rel.Version
+func (a *App) renderUpdateModal(pal components.Palette) {
+	components.Modal(pal, a.sig.updateModalOpen, 496, a.t("update.modalTitle"), func() {
+		ui.Dynamic(func() {
+			a.sig.overlayRev.Get()
+			rel := a.Update.Release
+			curVer := a.currentAppVersion()
+			releasesURL := a.updaterClient().ReleasesPageURL()
+			if rel != nil && rel.HTMLURL != "" {
+				releasesURL = rel.HTMLURL
 			}
-			// Header: Cove logo + release title + version pill.
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Image(c, icons.logo).Size(34, 34).Shrink(0)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(c, a.tf(c, "update.availableTitle", map[string]any{"version": latestVer})).
-						FontSize(14).FontWeight(600).TextColor(pal.Text)
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Padding(2, 7).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Children(func() {
-							ui.Text(c, a.tf(c, "update.versionTransition", map[string]any{
-								"current": curVer,
-								"latest":  latestVer,
-							})).Font(components.MonoFont).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
+
+			switch a.Update.Phase {
+			case UpdateChecking, UpdateIdle:
+				ui.Row().Style(s.Width(s.Fill), s.Padding(14, 4), s.Gap(12), s.Align(s.Center)).Children(func() {
+					ui.Spinner().Style(s.FontSize(16), s.TextColor(pal.TextSecondary))
+					ui.Column().Style(s.Gap(3)).Children(func() {
+						ui.Text(a.t("update.checking")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+						ui.Text(curVer).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted))
+					})
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+					components.SecondaryButton(pal, a.t("update.later"), nil).OnClick(func() {
+						a.Update.ModalOpen = false
+						a.markOverlays()
+					})
+				})
+
+			case UpdateUpToDate:
+				ui.Row().Style(s.Width(s.Fill), s.Padding(8, 2), s.Gap(12), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(36), s.Height(36), s.Radius(10), s.Background(pal.SuccessBg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						ui.Icon(icons.check).Style(s.FontSize(16), s.TextColor(pal.Success))
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(a.t("update.upToDateTitle")).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+						bodyKey := "update.upToDateBody"
+						if a.Update.NoReleaseYet {
+							bodyKey = "update.noReleaseBody"
+						}
+						ui.Text(a.tf(bodyKey, map[string]any{"version": curVer})).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					})
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+					components.GhostButton(pal, a.t("update.openReleases"), icons.external, pal.TextMuted, false).OnClick(func() {
+						a.openExternalURL(releasesURL)
+					})
+					components.PrimaryButton(pal, a.t("update.later"), nil).OnClick(func() {
+						a.Update.ModalOpen = false
+						a.markOverlays()
+					})
+				})
+
+			case UpdateAvailable, UpdateDownloading, UpdateVerifying:
+				latestVer := ""
+				if rel != nil {
+					latestVer = rel.Version
+				}
+				// Header: Cove logo + release title + version pill.
+				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+					ui.Image(icons.logo).Style(s.Width(34), s.Height(34), s.NoShrink(true))
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+						ui.Text(a.tf("update.availableTitle", map[string]any{"version": latestVer})).
+							Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Box().Style(s.Padding(2, 7), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
+								ui.Text(a.tf("update.versionTransition", map[string]any{
+									"current": curVer,
+									"latest":  latestVer,
+								})).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+							})
+							if rel != nil && rel.AssetSize > 0 {
+								ui.Text(formatByteSize(rel.AssetSize)).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							}
 						})
-						if rel != nil && rel.AssetSize > 0 {
-							ui.Text(c, formatByteSize(rel.AssetSize)).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
-						}
-					})
-				})
-			})
-
-			// Scrollable release notes card.
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Text(c, a.t(c, "update.releaseNotes")).FontSize(11).FontWeight(500).TextColor(pal.TextMuted)
-				components.Inset(c, pal).FillWidth().Padding(10, 12).Children(func() {
-					ui.Scroll(c.Key("update-notes-scroll")).MaxHeight(180).FillWidth().Children(func() {
-						notes := ""
-						if rel != nil {
-							notes = strings.TrimSpace(rel.Notes)
-						}
-						if notes == "" {
-							ui.Text(c, a.t(c, "update.noNotes")).FontSize(12).TextColor(pal.TextMuted)
-						} else {
-							markdown.View(c, notes, &a.ReasoningMDOpts)
-						}
-					})
-				})
-			})
-
-			if a.Update.Phase == UpdateDownloading || a.Update.Phase == UpdateVerifying {
-				pct := a.updateProgressPct()
-				statusText := a.tf(c, "update.downloading", map[string]any{"version": latestVer})
-				if a.Update.Phase == UpdateVerifying {
-					statusText = a.t(c, "update.verifying")
-					pct = 100
-				}
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, statusText).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary).SingleLine()
-						if a.Update.Phase == UpdateDownloading && a.Update.Total > 0 {
-							ui.Text(c, fmt.Sprintf("%s / %s · %d%%", formatByteSize(a.Update.Downloaded), formatByteSize(a.Update.Total), pct)).
-								Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
-						}
-					})
-					// Progress track + fill bar.
-					track := ui.Box(c).FillWidth().Height(6).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Clip()
-					trackW := track.Bounds().W
-					track.Children(func() {
-						fillW := trackW * float32(pct) / 100
-						if fillW < 6 && pct > 0 {
-							fillW = 6
-						}
-						if fillW > 0 {
-							ui.Box(c).Height(6).Width(fillW).Radius(components.RadiusPill).Background(pal.PrimaryBg)
-						}
 					})
 				})
 
-				ui.Row(c).FillWidth().Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {
-					if components.SecondaryButton(c, pal, a.t(c, "rename.cancel"), nil) {
-						a.CancelUpdateDownload()
+				// Scrollable release notes card.
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Text(a.t("update.releaseNotes")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
+					components.Inset(pal).Style(s.Width(s.Fill), s.Padding(10, 12)).Children(func() {
+						ui.ScrollView().Key("update-notes-scroll").Style(s.MaxHeight(180), s.Width(s.Fill)).Children(func() {
+							notes := ""
+							if rel != nil {
+								notes = strings.TrimSpace(rel.Notes)
+							}
+							if notes == "" {
+								ui.Text(a.t("update.noNotes")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+							} else {
+								markdown.View(notes, &a.ReasoningMDOpts)
+							}
+						})
+					})
+				})
+
+				if a.Update.Phase == UpdateDownloading || a.Update.Phase == UpdateVerifying {
+					pct := a.updateProgressPct()
+					statusText := a.tf("update.downloading", map[string]any{"version": latestVer})
+					if a.Update.Phase == UpdateVerifying {
+						statusText = a.t("update.verifying")
+						pct = 100
 					}
-				})
-			} else {
-				hasAsset := rel != nil && rel.AssetURL != ""
-				if !hasAsset {
-					ui.Text(c, a.t(c, "update.noAssetHint")).FontSize(12).TextColor(pal.TextMuted)
-				}
-				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
-					if components.GhostButton(c, pal, a.t(c, "update.skipVersion"), nil, pal.TextMuted, false) {
-						if rel != nil {
-							a.SkippedVersion = rel.Version
-							a.savePreferences()
-						}
-						a.Update.ModalOpen = false
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+							ui.Text(statusText).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+							if a.Update.Phase == UpdateDownloading && a.Update.Total > 0 {
+								ui.Textf("%s / %s · %d%%", formatByteSize(a.Update.Downloaded), formatByteSize(a.Update.Total), pct).
+									Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							}
+						})
+						// Progress track + fill bar.
+						ui.Box().Style(s.Width(s.Fill), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted), s.Overflow(s.Clip)).Children(func() {
+							if pct > 0 {
+								ui.Box().Style(s.Height(6), s.Width(s.Percent(float32(pct))), s.MinWidth(6), s.Radius(components.RadiusPill), s.Background(pal.PrimaryBg))
+							}
+						})
+					})
+
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+						components.SecondaryButton(pal, a.t("rename.cancel"), nil).OnClick(func() {
+							a.CancelUpdateDownload()
+							a.markOverlays()
+						})
+					})
+				} else {
+					hasAsset := rel != nil && rel.AssetURL != ""
+					if !hasAsset {
+						ui.Text(a.t("update.noAssetHint")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					}
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						if components.SecondaryButton(c, pal, a.t(c, "update.later"), nil) {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+						components.GhostButton(pal, a.t("update.skipVersion"), nil, pal.TextMuted, false).OnClick(func() {
+							if rel != nil {
+								a.SkippedVersion = rel.Version
+								a.savePreferences()
+							}
 							a.Update.ModalOpen = false
-						}
-						if hasAsset {
-							if components.PrimaryButton(c, pal, a.t(c, "update.downloadAndInstall"), icons.arrowDown) {
-								a.StartUpdateDownload()
+							a.markOverlays()
+							a.markSidebar()
+						})
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							components.SecondaryButton(pal, a.t("update.later"), nil).OnClick(func() {
+								a.Update.ModalOpen = false
+								a.markOverlays()
+							})
+							if hasAsset {
+								components.PrimaryButton(pal, a.t("update.downloadAndInstall"), icons.arrowDown).OnClick(func() {
+									a.StartUpdateDownload()
+									a.markOverlays()
+								})
+							} else {
+								components.PrimaryButton(pal, a.t("update.openReleases"), icons.external).OnClick(func() {
+									a.openExternalURL(releasesURL)
+								})
 							}
-						} else {
-							if components.PrimaryButton(c, pal, a.t(c, "update.openReleases"), icons.external) {
-								a.openExternalURL(releasesURL)
-							}
-						}
-					})
-				})
-			}
-
-		case UpdateReady:
-			latestVer := ""
-			if a.Update.Staged != nil {
-				latestVer = a.Update.Staged.Version
-			} else if rel != nil {
-				latestVer = rel.Version
-			}
-			ui.Row(c).FillWidth().Padding(8, 2).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(36, 36).Radius(10).Background(pal.SuccessBg).Center().Shrink(0).Children(func() {
-					ui.Icon(c, icons.check).FontSize(16).TextColor(pal.Success)
-				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Text(c, a.tf(c, "update.readyTitle", map[string]any{"version": latestVer})).FontSize(14).FontWeight(600).TextColor(pal.Text)
-					ui.Text(c, a.t(c, "update.readyBody")).FontSize(12).TextColor(pal.TextMuted)
-				})
-			})
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Padding(4, 0, 0, 0).Children(func() {
-				if components.SecondaryButton(c, pal, a.t(c, "update.later"), nil) {
-					a.Update.ModalOpen = false
-				}
-				if components.PrimaryButton(c, pal, a.t(c, "update.restartAndUpdate"), icons.refresh) {
-					a.ApplyStagedUpdate()
-				}
-			})
-
-		case UpdateError:
-			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				ui.Text(c, a.t(c, "update.errorTitle")).FontSize(13).FontWeight(600).TextColor(pal.Danger)
-				if a.Update.ErrorMsg != "" {
-					components.Inset(c, pal).FillWidth().Padding(8, 10).Children(func() {
-						ui.Text(c, a.Update.ErrorMsg).Font(components.MonoFont).FontSize(11).TextColor(pal.TextSecondary)
+						})
 					})
 				}
-			})
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
-				if components.GhostButton(c, pal, a.t(c, "update.openReleases"), icons.external, pal.TextMuted, false) {
-					a.openExternalURL(releasesURL)
+
+			case UpdateReady:
+				latestVer := ""
+				if a.Update.Staged != nil {
+					latestVer = a.Update.Staged.Version
+				} else if rel != nil {
+					latestVer = rel.Version
 				}
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if components.SecondaryButton(c, pal, a.t(c, "update.later"), nil) {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(8, 2), s.Gap(12), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(36), s.Height(36), s.Radius(10), s.Background(pal.SuccessBg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						ui.Icon(icons.check).Style(s.FontSize(16), s.TextColor(pal.Success))
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(a.tf("update.readyTitle", map[string]any{"version": latestVer})).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+						ui.Text(a.t("update.readyBody")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					})
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+					components.SecondaryButton(pal, a.t("update.later"), nil).OnClick(func() {
 						a.Update.ModalOpen = false
-					}
-					if components.PrimaryButton(c, pal, a.t(c, "update.retry"), icons.refresh) {
-						a.CheckForUpdates(true)
+						a.markOverlays()
+					})
+					components.PrimaryButton(pal, a.t("update.restartAndUpdate"), icons.refresh).OnClick(func() {
+						a.ApplyStagedUpdate()
+						a.markOverlays()
+					})
+				})
+
+			case UpdateError:
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					ui.Text(a.t("update.errorTitle")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Danger))
+					if a.Update.ErrorMsg != "" {
+						components.Inset(pal).Style(s.Width(s.Fill), s.Padding(8, 10)).Children(func() {
+							ui.Text(a.Update.ErrorMsg).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextSecondary))
+						})
 					}
 				})
-			})
-		}
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+					components.GhostButton(pal, a.t("update.openReleases"), icons.external, pal.TextMuted, false).OnClick(func() {
+						a.openExternalURL(releasesURL)
+					})
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						components.SecondaryButton(pal, a.t("update.later"), nil).OnClick(func() {
+							a.Update.ModalOpen = false
+							a.markOverlays()
+						})
+						components.PrimaryButton(pal, a.t("update.retry"), icons.refresh).OnClick(func() {
+							a.CheckForUpdates(true)
+							a.markOverlays()
+						})
+					})
+				})
+			}
+		})
 	})
 }
 

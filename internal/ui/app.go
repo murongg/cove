@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cove/internal/agent"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -140,16 +142,21 @@ type App struct {
 	seq int
 
 	// pendingToast delivers background goroutine feedback on the next frame.
-	pendingToast   string
-	pendingTabDrop *tabDropAction
-	chatAreaBounds ui.Rect
-	copiedUntil    map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
-	confirmUntil   map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
-	testMu         sync.Mutex
-	persistOnce    sync.Once
-	persistMu      sync.Mutex
-	persistWG      sync.WaitGroup
-	persistCh      chan func()
+	pendingToast    string
+	pendingTabDrop  *tabDropAction
+	chatAreaBounds  ui.Rect
+	rootEl          ui.Element
+	chatWrapEl      ui.Element
+	copiedUntil     map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
+	confirmUntil    map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
+	uiCtx           *ui.Context
+	sig             appSignals
+	testMu          sync.Mutex
+	deferSignalSync atomic.Bool
+	persistOnce     sync.Once
+	persistMu       sync.Mutex
+	persistWG       sync.WaitGroup
+	persistCh       chan func()
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
@@ -493,6 +500,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		}
 		a.FocusedPane = 0
 	}
+	a.Sync()
 }
 
 func modelLabelFor(p Provider) string {
@@ -803,6 +811,7 @@ func (a *App) OpenSettings() {
 	a.LangPicker.Open = false
 	a.closeModelPicker()
 	a.ShowSettings = true
+	a.Sync()
 }
 
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
@@ -811,6 +820,7 @@ func (a *App) OpenOnboarding() {
 	a.closeModelPicker()
 	a.OnboardingStep = 0
 	a.ShowOnboarding = true
+	a.Sync()
 }
 
 // DisableLiveTerminal disables spawning real PTY subprocesses (useful in
@@ -846,25 +856,42 @@ func (a *App) SetLocale(tag string) {
 	}
 }
 
-func (a *App) lang(c *ui.Context) string {
+func (a *App) lang() string {
 	if a.LocaleOverride != "" {
 		return i18n.Normalize(a.LocaleOverride)
 	}
-	if c == nil {
-		return a.currentLocaleTag()
+	if a.uiCtx != nil {
+		return i18n.Normalize(a.uiCtx.Locale())
 	}
-	return i18n.Normalize(c.Locale())
+	return a.currentLocaleTag()
 }
 
-func (a *App) markCopied(c *ui.Context, key string) {
+func (a *App) markCopied(key string) {
+	c := a.uiCtx
 	if a.copiedUntil == nil {
 		a.copiedUntil = map[string]time.Time{}
 	}
-	a.copiedUntil[key] = c.Now().Add(1600 * time.Millisecond)
-	c.After(1600 * time.Millisecond)
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
+	expiry := now.Add(1600 * time.Millisecond)
+	a.copiedUntil[key] = expiry
+	a.markChat()
+	a.markSettings()
+	if c != nil {
+		c.After(1600*time.Millisecond, func() {
+			if cur, ok := a.copiedUntil[key]; ok && !cur.After(expiry) {
+				delete(a.copiedUntil, key)
+				a.markChat()
+				a.markSettings()
+			}
+		})
+	}
 }
 
-func (a *App) isCopied(c *ui.Context, key string) bool {
+func (a *App) isCopied(key string) bool {
+	c := a.uiCtx
 	if a.copiedUntil == nil {
 		return false
 	}
@@ -872,24 +899,43 @@ func (a *App) isCopied(c *ui.Context, key string) bool {
 	if !ok {
 		return false
 	}
-	rem := until.Sub(c.Now())
-	if rem > 0 {
-		c.After(rem)
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
+	if until.After(now) {
 		return true
 	}
 	delete(a.copiedUntil, key)
 	return false
 }
 
-func (a *App) armConfirm(c *ui.Context, key string) {
+func (a *App) armConfirm(key string) {
+	c := a.uiCtx
 	if a.confirmUntil == nil {
 		a.confirmUntil = map[string]time.Time{}
 	}
-	a.confirmUntil[key] = c.Now().Add(3 * time.Second)
-	c.After(3 * time.Second)
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
+	expiry := now.Add(3 * time.Second)
+	a.confirmUntil[key] = expiry
+	a.markChat()
+	a.markSidebar()
+	if c != nil {
+		c.After(3*time.Second, func() {
+			if cur, ok := a.confirmUntil[key]; ok && !cur.After(expiry) {
+				delete(a.confirmUntil, key)
+				a.markChat()
+				a.markSidebar()
+			}
+		})
+	}
 }
 
-func (a *App) isConfirmArmed(c *ui.Context, key string) bool {
+func (a *App) isConfirmArmed(key string) bool {
+	c := a.uiCtx
 	if a.confirmUntil == nil {
 		return false
 	}
@@ -897,9 +943,11 @@ func (a *App) isConfirmArmed(c *ui.Context, key string) bool {
 	if !ok {
 		return false
 	}
-	rem := until.Sub(c.Now())
-	if rem > 0 {
-		c.After(rem)
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
+	if until.After(now) {
 		return true
 	}
 	delete(a.confirmUntil, key)
@@ -908,26 +956,28 @@ func (a *App) isConfirmArmed(c *ui.Context, key string) bool {
 
 func (a *App) clearConfirm(key string) {
 	delete(a.confirmUntil, key)
+	a.markChat()
+	a.markSidebar()
 }
 
-func (a *App) toast(c *ui.Context, msg string) {
-	if c != nil {
-		c.Toast(msg)
+func (a *App) toast(msg string) {
+	if a.uiCtx != nil {
+		a.uiCtx.Toast(msg)
 		return
 	}
 	a.pendingToast = msg
 }
 
-func (a *App) t(c *ui.Context, key string) string {
-	return i18n.T(a.lang(c), key)
+func (a *App) t(key string) string {
+	return i18n.T(a.lang(), key)
 }
 
-func (a *App) tf(c *ui.Context, key string, args map[string]any) string {
-	return i18n.Tf(a.lang(c), key, args)
+func (a *App) tf(key string, args map[string]any) string {
+	return i18n.Tf(a.lang(), key, args)
 }
 
-func (a *App) toggleLocale(c *ui.Context) {
-	a.SetLocale(i18n.NextLocale(a.lang(c)))
+func (a *App) toggleLocale() {
+	a.SetLocale(i18n.NextLocale(a.lang()))
 	a.savePreferences()
 }
 
@@ -1028,17 +1078,12 @@ func (a *App) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, a.seq)
 }
 
-func (a *App) resolvePalette(c *ui.Context) components.Palette {
-	dark := c.Theme().Dark
-	switch a.ThemeMode {
-	case 1:
-		dark = false
-	case 2:
-		dark = true
-	}
-	pal := components.NewPalette(dark)
-	uiTheme := components.UITheme(pal)
-	c.SetTheme(uiTheme)
+func (a *App) resolvePalette() components.Palette {
+	c := ui.Current()
+	a.applyWindowTheme(c, a.ThemeMode)
+	pal := components.AdaptivePalette()
+	uiTheme := components.UITheme(components.NewPalette(false))
+
 	mdTheme := markdown.DefaultTheme(uiTheme)
 	mdTheme.Font = components.UIFont
 	mdTheme.CodeFont = components.MonoFont
@@ -1083,9 +1128,14 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	return pal
 }
 
-// View is the top-level MyGo native UI entry point rendered each frame.
-func (a *App) View(c *ui.Context) {
-	pal := a.resolvePalette(c)
+// View is the top-level MyGo 1.0 retained UI entry point. It runs once when
+// the window mounts; all reactive updates flow through signals.
+func (a *App) View() {
+	c := ui.Current()
+	a.uiCtx = c
+	a.ensureSignals()
+	pal := a.resolvePalette()
+	a.bindFieldEffects(c)
 
 	if a.pendingToast != "" {
 		msg := a.pendingToast
@@ -1093,78 +1143,141 @@ func (a *App) View(c *ui.Context) {
 		c.Toast(msg)
 	}
 
-	if a.ShowOnboarding {
-		a.renderOnboarding(c, pal)
-		a.renderToastViewport(c, pal, ui.Rect{})
-		return
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyK) {
+	// Global desktop shortcuts live on the root retained view and check active
+	// screen state inside each handler so shortcuts never duplicate or leak.
+	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
+		if a.ShowOnboarding {
+			return
+		}
 		if a.CommandPalette.Open {
 			a.closeCommandPalette()
 		} else {
 			a.OpenCommandPalette()
 		}
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyComma) {
+		a.markOverlays()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
+		if a.ShowOnboarding {
+			return
+		}
 		if a.ShowSettings {
 			a.closeSettings()
 		} else {
 			a.OpenSettings()
 		}
-	}
-	if a.ShowSettings {
-		if !a.CommandPalette.Open && !a.Update.ModalOpen && c.Shortcut(0, ui.KeyEscape) {
+		a.markScreen()
+	})
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if a.ShowOnboarding {
+			return
+		}
+		if a.ShowSettings {
+			if a.CommandPalette.Open || a.Update.ModalOpen {
+				return
+			}
 			if a.LangPicker.Open {
 				a.LangPicker.Open = false
+				a.markOverlays()
 			} else if a.ModelPicker.Open {
 				a.closeModelPicker()
+				a.markOverlays()
 			} else if strings.TrimSpace(a.SettingsSearch) != "" {
 				a.SettingsSearch = ""
+				a.markSettings()
 			} else {
 				a.closeSettings()
+				a.markScreen()
 			}
+			return
 		}
-		settingsBounds := a.renderSettingsPage(c, pal)
-		a.renderLangPickerPopover(c, pal, settingsBounds)
-		a.renderSettingsModelPickerPopover(c, pal, settingsBounds)
-		a.renderUpdateModal(c, pal)
-		a.renderCommandPalette(c, pal)
-		a.renderToastViewport(c, pal, ui.Rect{})
-		return
-	}
+		if a.LightboxImagePath != "" {
+			a.closeImageLightbox()
+			a.markOverlays()
+		} else if a.TabMenu.Open {
+			a.closeTabContextMenu()
+			a.markOverlays()
+		} else if a.ModelPicker.Open {
+			a.closeModelPicker()
+			a.markOverlays()
+		} else if a.SimplePicker.Open {
+			a.SimplePicker.Open = false
+			a.markOverlays()
+		} else if a.LangPicker.Open {
+			a.LangPicker.Open = false
+			a.markOverlays()
+		}
+	})
 
-	// Global desktop shortcuts.
-	if c.Shortcut(ui.Cmd, ui.KeyB) {
+	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
 		a.SidebarHidden = !a.SidebarHidden
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyD) {
+		a.markScreen()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
 		a.ShowDiff = !a.ShowDiff
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyT) || c.Shortcut(ui.Cmd, ui.KeyN) {
+		a.markScreen()
+		a.markDiff()
+	})
+	openNewTab := func() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
 		a.openBlankTab(a.focusedPane())
+		a.markTabs()
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyW) {
+	ui.Shortcut(ui.Cmd, ui.KeyT, openNewTab)
+	ui.Shortcut(ui.Cmd, ui.KeyN, openNewTab)
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
 		p := a.focusedPane()
 		a.closeTab(p, p.ActiveTab)
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyR) {
+		a.markPanes()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
 		p := a.focusedPane()
 		if tab := p.currentTab(); tab != nil {
-			a.startRenameTab(a.lang(c), p, tab)
+			a.startRenameTab(a.lang(), p, tab)
+			a.markOverlays()
 		}
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyBackslash) {
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
 		a.toggleSplitPane()
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyBracketLeft) && a.canNavBack() {
+		a.markPanes()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
+		if a.ShowOnboarding || a.ShowSettings || !a.canNavBack() {
+			return
+		}
 		a.navBack()
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyBracketRight) && a.canNavForward() {
+		a.markTabs()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyBracketRight, func() {
+		if a.ShowOnboarding || a.ShowSettings || !a.canNavForward() {
+			return
+		}
 		a.navForward()
-	}
+		a.markTabs()
+	})
 	tabNumKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-	for idx, k := range tabNumKeys {
-		if c.Shortcut(ui.Cmd, k) {
+	for i, key := range tabNumKeys {
+		idx := i
+		ui.Shortcut(ui.Cmd, key, func() {
+			if a.ShowOnboarding || a.ShowSettings {
+				return
+			}
 			p := a.focusedPane()
 			if len(p.Tabs) > 0 {
 				target := idx
@@ -1173,143 +1286,209 @@ func (a *App) View(c *ui.Context) {
 				}
 				p.ActiveTab = target
 				a.focusPane(p)
+				a.markTabs()
 			}
-			break
-		}
+		})
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyBackquote) {
+	ui.Shortcut(ui.Ctrl, ui.KeyBackquote, func() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
 		if tab := a.activeTab(); tab != nil {
-			a.toggleTerminalTrayForTab(c, tab)
+			a.toggleTerminalTrayForTab(tab)
+			a.markChat()
 		}
+	})
+
+	root := ui.Box().Style(
+		style.Width(style.Fill),
+		style.Height(style.Fill),
+		style.Background(pal.Background),
+		style.Font(components.UIFont),
+		style.FontWeight(style.Light),
+	)
+	a.rootEl = root
+
+	screenMode := func() string {
+		loc := a.sig.locale.Get()
+		// Read c.Locale() so window locale changes (e.g. Tester.SetLocale) re-render localized text.
+		winLoc := c.Locale()
+		if a.sig.showOnboarding.Get() {
+			return "onboarding:" + loc + ":" + winLoc
+		}
+		if a.sig.showSettings.Get() {
+			return "settings:" + loc + ":" + winLoc
+		}
+		return "workspace:" + loc + ":" + winLoc
 	}
 
-	root := ui.Box(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300)
-	winBounds := root.Bounds()
 	root.Children(func() {
-		if a.SidebarHidden {
-			a.renderMainArea(c, pal)
-		} else {
-			ui.Split(c, &a.SidebarWidth,
-				func() { a.renderSidebar(c, pal) },
-				func() { a.renderMainArea(c, pal) },
-			).SplitReset(260).Fill()
-		}
+		ui.DynamicOn(screenMode, func(mode string) {
+			switch {
+			case strings.HasPrefix(mode, "onboarding:"):
+				a.renderOnboarding(pal)
+			case strings.HasPrefix(mode, "settings:"):
+				a.renderSettingsPage(pal)
+			default:
+				ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
+					func() { a.renderMainArea(pal) },
+					func() {
+						ui.Split(a.sig.sidebarWidth,
+							func() { a.renderSidebar(pal) },
+							func() { a.renderMainArea(pal) },
+						).Reset(260).Style(style.Width(style.Fill), style.Height(style.Fill))
+					},
+				)
+			}
+		})
 
-		a.renderTabContextMenu(c, pal, winBounds)
-		a.renderModelPickerPopover(c, pal, winBounds)
-		a.renderSimplePickerPopover(c, pal, winBounds)
-		a.renderLangPickerPopover(c, pal, winBounds)
-		a.renderUpdateModal(c, pal)
-		a.renderImageLightbox(c, pal, winBounds)
-		a.renderCommandPalette(c, pal)
-		a.renderToastViewport(c, pal, winBounds)
+		// Floating overlays, popovers, and modals stay outside the main workspace
+		// layout tree and mount/unmount independently via their own signals.
+		a.renderTabContextMenu(pal)
+		a.renderModelPickerPopover(pal)
+		a.renderSimplePickerPopover(pal)
+		a.renderLangPickerPopover(pal)
+		a.renderUpdateModal(pal)
+		a.renderImageLightbox(pal)
+		a.renderCommandPalette(pal)
+		a.renderToastViewport(pal)
 	})
+}
+
+func (a *App) currentWinBounds() ui.Rect {
+	if a.rootEl.Valid() {
+		if r := a.rootEl.Bounds(); r.W > 0 && r.H > 0 {
+			return r
+		}
+	}
+	if a.uiCtx != nil {
+		sz := a.uiCtx.Size().Peek()
+		return ui.Rect{W: sz.Width, H: sz.Height}
+	}
+	return ui.Rect{W: 1320, H: 840}
 }
 
 // renderToastViewport replaces MyGo's default bottom-of-window toast bar so
 // notifications appear at the top-center of the active content pane without
 // obscuring the composer or Send button.
-func (a *App) renderToastViewport(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
-	topPad := float32(16)
-	var leftPad, rightPad float32
-	switch {
-	case a.ShowOnboarding:
-		topPad = 18
-	case a.ShowSettings:
-		topPad = 18
-		leftPad = 240
-	default:
-		topPad = 96
-		if a.chatAreaBounds.W > 0 && winBounds.W > 0 {
-			leftPad = max(0, a.chatAreaBounds.X)
-			rightPad = max(0, winBounds.W-(a.chatAreaBounds.X+a.chatAreaBounds.W))
-		} else if a.SidebarWidth > 0 {
-			leftPad = a.SidebarWidth
-		}
-	}
-
-	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.
-			Padding(topPad, rightPad, 0, leftPad).
-			Justify(ui.Start).
-			AlignItems(ui.Center).
-			Gap(8)
-		for _, t := range toasts {
-			toast := ui.ToastBase(c, t)
-			toast.Root.
-				Row().
-				AlignItems(ui.Center).
-				Gap(10).
-				Padding(8, 14).
-				Radius(10).
-				Background(pal.Surface).
-				Border(1, pal.BorderStrong).
-				Shadow(0, 8, 24, 0, pal.ShadowSoft).
-				Transition(components.ToastTransition)
-			toast.Root.Children(func() {
-				ui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
-				if t.Action != "" {
-					act := toast.ActionButton().
-						Padding(3, 8).
-						Radius(6).
-						Background(pal.PrimaryBg).
-						Cursor(ui.CursorPointer).
-						Label(t.Action)
-					act.Children(func() {
-						ui.Text(c, t.Action).FontSize(11).FontWeight(500).TextColor(pal.PrimaryText).SingleLine()
+func (a *App) renderToastViewport(pal components.Palette) {
+	ui.ToastViewportBase(
+		func(viewport ui.Element) {
+			// PassThrough + absolute inset positioning ensures the toast layer never
+			// intercepts pointer hits on the tab bar, subheader, or sidebar behind it.
+			viewport.PassThrough(true).Style(
+				style.Position(style.Absolute),
+				style.Dynamic(func() style.Attr {
+					topPad := float32(16)
+					var leftPad, rightPad float32
+					switch {
+					case a.sig.showOnboarding.Get():
+						topPad = 18
+					case a.sig.showSettings.Get():
+						topPad = 18
+						leftPad = 240
+					default:
+						topPad = 96
+						winBounds := a.currentWinBounds()
+						chatBounds := a.chatAreaBounds
+						if a.chatWrapEl.Valid() {
+							if r := a.chatWrapEl.Bounds(); r.W > 0 {
+								chatBounds = r
+							}
+						}
+						if chatBounds.W > 0 && winBounds.W > 0 {
+							leftPad = max(0, chatBounds.X)
+							rightPad = max(0, winBounds.W-(chatBounds.X+chatBounds.W))
+						} else if !a.sig.sidebarHidden.Get() {
+							leftPad = a.sig.sidebarWidth.Get()
+						}
+					}
+					return style.Of(style.Top(topPad), style.Left(leftPad), style.Right(rightPad))
+				}),
+				style.Justify(style.Start),
+				style.Align(style.Center),
+				style.Gap(8),
+			)
+		},
+		func(toast ui.ToastParts) {
+			toast.Root.Style(
+				style.Direction(style.Horizontal),
+				style.Align(style.Center),
+				style.Gap(10),
+				style.Padding(8, 14),
+				style.Radius(10),
+				style.Background(pal.Surface),
+				style.BorderWidth(1),
+				style.BorderColor(pal.BorderStrong),
+				style.Shadow(style.BoxShadow{Y: 8, Blur: 24, Color: pal.ShadowSoft}),
+				components.ToastTransition,
+			).Children(func() {
+				ui.Text(toast.Toast.Title).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+				if toast.Toast.Action != "" {
+					toast.ActionButton().Label(toast.Toast.Action).Style(
+						style.Padding(3, 8),
+						style.Radius(6),
+						style.Background(pal.PrimaryBg),
+						style.Cursor(style.CursorPointer),
+					).Children(func() {
+						ui.Text(toast.Toast.Action).Style(style.FontSize(11), style.FontWeight(style.Medium), style.TextColor(pal.PrimaryText), style.SingleLine(true))
 					})
 				}
 			})
+		},
+	)
+}
+
+func (a *App) renderMainArea(pal components.Palette) {
+	ui.Show(func() bool { return a.sig.showDiff.Get() },
+		func() {
+			ui.SplitPercent(a.sig.diffChatPct,
+				func() { a.renderChatPanes(pal) },
+				func() { a.renderDiffPanel(pal) },
+			).Reset(62).Style(style.Width(style.Fill), style.Height(style.Fill))
+		},
+		func() {
+			a.renderChatPanes(pal)
+		},
+	)
+}
+
+func (a *App) renderChatPanes(pal components.Palette) {
+	wrap := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+	a.chatWrapEl = wrap
+	ui.Effect(func() {
+		_ = wrap.Size().Get()
+		if r := wrap.Bounds(); r.W > 0 {
+			a.chatAreaBounds = r
 		}
 	})
-}
-
-func (a *App) renderMainArea(c *ui.Context, pal components.Palette) {
-	showDiff := a.ShowDiff && a.activeThread() != nil
-	if !showDiff {
-		a.renderChatPanes(c, pal)
-		return
-	}
-	chatPct := float32(62)
-	if a.DiffWidth > 0 {
-		chatPct = max(35, min(78, 100-(a.DiffWidth/11.5)))
-	}
-	ui.SplitPercent(c, &chatPct,
-		func() { a.renderChatPanes(c, pal) },
-		func() { a.renderDiffPanel(c, pal) },
-	).SplitReset(62).Fill()
-	a.DiffWidth = (100 - chatPct) * 11.5
-}
-
-func (a *App) renderChatPanes(c *ui.Context, pal components.Palette) {
-	a.pendingTabDrop = nil
-	wrap := ui.Box(c).Fill()
-	a.chatAreaBounds = wrap.Bounds()
 	wrap.Children(func() {
-		if len(a.Panes) <= 1 {
-			a.renderChatPane(c, pal, a.focusedPane(), 0)
-			return
+		paneMode := func() int {
+			if a.sig.paneCount.Get() <= 1 {
+				return 0
+			}
+			if a.sig.splitVertical.Get() {
+				return 2
+			}
+			return 1
 		}
-		if a.SplitVertical {
-			ui.SplitVerticalPercent(c, &a.ChatSplitPct,
-				func() { a.renderChatPane(c, pal, a.Panes[0], 0) },
-				func() { a.renderChatPane(c, pal, a.Panes[1], 1) },
-			).SplitReset(50).Fill()
-			return
-		}
-		ui.SplitPercent(c, &a.ChatSplitPct,
-			func() { a.renderChatPane(c, pal, a.Panes[0], 0) },
-			func() { a.renderChatPane(c, pal, a.Panes[1], 1) },
-		).SplitReset(50).Fill()
+		ui.DynamicOn(paneMode, func(mode int) {
+			switch mode {
+			case 0:
+				a.renderChatPane(pal, 0)
+			case 2:
+				ui.SplitVerticalPercent(a.sig.chatSplitPct,
+					func() { a.renderChatPane(pal, 0) },
+					func() { a.renderChatPane(pal, 1) },
+				).Reset(50).Style(style.Width(style.Fill), style.Height(style.Fill))
+			default:
+				ui.SplitPercent(a.sig.chatSplitPct,
+					func() { a.renderChatPane(pal, 0) },
+					func() { a.renderChatPane(pal, 1) },
+				).Reset(50).Style(style.Width(style.Fill), style.Height(style.Fill))
+			}
+		})
 	})
-	// Apply deferred tab reorder/move/split after both panes finish rendering
-	// so collapsing a split pane never invalidates a sibling callback mid-frame.
-	if a.pendingTabDrop != nil {
-		act := *a.pendingTabDrop
-		a.pendingTabDrop = nil
-		a.applyTabDrop(act)
-		c.Invalidate()
-	}
 }
 
 func (a *App) selectThread(id string) {
@@ -1377,7 +1556,7 @@ func (a *App) navForward() {
 	}
 }
 
-func (a *App) toggleTerminalTrayForTab(c *ui.Context, tab *ChatTab) {
+func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 	tab.ShowTray = !tab.ShowTray
 	if !tab.ShowTray || tab.ThreadID == "" {
 		return
@@ -1396,7 +1575,7 @@ func (a *App) toggleTerminalTrayForTab(c *ui.Context, tab *ChatTab) {
 	term, err := a.openTerminal(t.WorktreePath, termEnv)
 	if err != nil {
 		t.TermErr = err.Error()
-		c.Toast(a.tf(c, "toast.termFallback", map[string]any{"err": err.Error()}))
+		a.toast(a.tf("toast.termFallback", map[string]any{"err": err.Error()}))
 		return
 	}
 	t.Term = term
@@ -1452,7 +1631,8 @@ func formatPromptDisplay(text string, refs []string) string {
 	return strings.Join(tags, " ")
 }
 
-func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
+func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
+	c := a.uiCtx
 	text := strings.TrimSpace(tab.ComposerInput)
 	atts := cloneAttachments(tab.Attachments)
 	refs := append([]string(nil), tab.QuotedRefs...)
@@ -1461,7 +1641,7 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || !a.checkAgentCLI(c, t.Provider) {
+	if t == nil || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	tab.ComposerInput = ""
@@ -1476,16 +1656,17 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			Attachments: atts,
 		})
 		if c != nil {
-			c.Toast(a.tf(c, "toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
+			c.Toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
 		}
 		return
 	}
-	a.dispatchPromptToThread(c, tab, t, text, refs, atts)
+	a.dispatchPromptToThread(tab, t, text, refs, atts)
 }
 
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
 // immediately sends the composer draft as the next turn.
-func (a *App) steerMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
+func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
+	c := a.uiCtx
 	text := strings.TrimSpace(tab.ComposerInput)
 	atts := cloneAttachments(tab.Attachments)
 	refs := append([]string(nil), tab.QuotedRefs...)
@@ -1494,7 +1675,7 @@ func (a *App) steerMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || !a.checkAgentCLI(c, t.Provider) {
+	if t == nil || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	tab.ComposerInput = ""
@@ -1504,14 +1685,15 @@ func (a *App) steerMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	if busy, liveMsg := threadActiveRun(t); busy {
 		a.cancelActiveTurnForSteer(t, liveMsg)
 		if c != nil {
-			c.Toast(a.t(c, "toast.steeredMessage"))
+			c.Toast(a.t("toast.steeredMessage"))
 		}
 	}
-	a.dispatchPromptToThread(c, tab, t, text, refs, atts)
+	a.dispatchPromptToThread(tab, t, text, refs, atts)
 }
 
-func (a *App) steerQueuedMessage(c *ui.Context, pane *ChatPane, tab *ChatTab, t *Thread, idx int) {
-	if t == nil || idx < 0 || idx >= len(t.Queue) || !a.checkAgentCLI(c, t.Provider) {
+func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx int) {
+	c := a.uiCtx
+	if t == nil || idx < 0 || idx >= len(t.Queue) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	a.focusPane(pane)
@@ -1520,10 +1702,10 @@ func (a *App) steerQueuedMessage(c *ui.Context, pane *ChatPane, tab *ChatTab, t 
 	if busy, liveMsg := threadActiveRun(t); busy {
 		a.cancelActiveTurnForSteer(t, liveMsg)
 		if c != nil {
-			c.Toast(a.t(c, "toast.steeredMessage"))
+			c.Toast(a.t("toast.steeredMessage"))
 		}
 	}
-	a.dispatchPromptToThread(c, tab, t, qm.Text, qm.QuotedRefs, qm.Attachments)
+	a.dispatchPromptToThread(tab, t, qm.Text, qm.QuotedRefs, qm.Attachments)
 }
 
 func (a *App) moveQueuedMessage(t *Thread, from, to int) {
@@ -1552,6 +1734,7 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 	tab.ComposerInput = qm.Text
 	tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
 	tab.Attachments = cloneAttachments(qm.Attachments)
+	a.Sync()
 }
 
 func (a *App) removeQueuedMessage(t *Thread, idx int) {
@@ -1577,7 +1760,8 @@ func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
 	t.TerminalLogs = append(t.TerminalLogs, "↯ interrupted by steered prompt")
 }
 
-func (a *App) dispatchPromptToThread(c *ui.Context, tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
+func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
+	c := a.uiCtx
 	if t == nil {
 		return
 	}
@@ -1640,7 +1824,7 @@ func (a *App) dispatchPromptToThread(c *ui.Context, tab *ChatTab, t *Thread, tex
 	tgID := a.nextID("tg")
 	replyText := i18n.Tf(a.currentLocaleTag(), "reply.updatedFile", map[string]any{"file": targetFile})
 	if c != nil {
-		replyText = a.tf(c, "reply.updatedFile", map[string]any{"file": targetFile})
+		replyText = a.tf("reply.updatedFile", map[string]any{"file": targetFile})
 	}
 
 	t.Messages = append(t.Messages, &Message{
@@ -1668,20 +1852,20 @@ func (a *App) dispatchPromptToThread(c *ui.Context, tab *ChatTab, t *Thread, tex
 	t.TerminalLogs = append(t.TerminalLogs, "✓ Updated "+targetFile+" and verified tests.")
 }
 
-func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
+func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	prompt := strings.TrimSpace(tab.NewPrompt)
 	atts := cloneAttachments(tab.Attachments)
 	if prompt == "" && len(atts) == 0 {
-		a.toast(c, a.t(c, "toast.emptyPrompt"))
+		a.toast(a.t("toast.emptyPrompt"))
 		return
 	}
 	if len(a.Repos) == 0 {
-		a.toast(c, a.t(c, "sidebar.addRepoTitle"))
+		a.toast(a.t("sidebar.addRepoTitle"))
 		return
 	}
 	model := a.syncBlankAgent(tab)
 	if model.Provider == "" {
-		a.toast(c, a.agentUnavailableLabel(c, ""))
+		a.toast(a.agentUnavailableLabel(""))
 		return
 	}
 	a.focusPane(pane)
@@ -1706,7 +1890,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	if effort == "" {
 		effort = a.defaultEffortFor(model.Provider)
 	}
-	displayLabel := a.composerModelLabel(c, model.Provider, modelID, effort, false)
+	displayLabel := a.composerModelLabel(model.Provider, modelID, effort, false)
 	a.rememberRepoBranch(repo, base)
 	a.rememberModelSelection(model.Provider, modelID, effort, !repo.IsDemo)
 
@@ -1750,7 +1934,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			},
 		}
 		if th.IsDemo || a.Runner == nil {
-			reply.Text = a.tf(c, "reply.openedInWorktree", map[string]any{
+			reply.Text = a.tf("reply.openedInWorktree", map[string]any{
 				"branch": targetBranch,
 				"model":  displayLabel,
 			})
@@ -1838,7 +2022,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			{
 				ID:           a.nextID("msg-a"),
 				ThinkingLive: true,
-				Text: a.tf(c, "reply.startedWorktree", map[string]any{
+				Text: a.tf("reply.startedWorktree", map[string]any{
 					"repo":   repo.Name,
 					"branch": branch,
 					"model":  model.Label,
@@ -1875,7 +2059,8 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	a.ActiveFileIdx = 0
 }
 
-func (a *App) simulateBackgroundHook(c *ui.Context) {
+func (a *App) simulateBackgroundHook() {
+	c := a.uiCtx
 	var target *Thread
 	for _, t := range a.Threads {
 		if t.ID != a.ActiveThreadID {
@@ -1893,12 +2078,12 @@ func (a *App) simulateBackgroundHook(c *ui.Context) {
 	target.Status = StatusWaiting
 	target.Messages = append(target.Messages, &Message{
 		ID:   a.nextID("msg-hook"),
-		Text: a.t(c, "reply.hookPushPrompt"),
+		Text: a.t("reply.hookPushPrompt"),
 		Approvals: []*ApprovalCard{{
 			ID:       a.nextID("ap"),
 			Risk:     "high",
 			Headline: headline,
-			Note:     a.t(c, "reply.hookPushNote"),
+			Note:     a.t("reply.hookPushNote"),
 			Params: []ApprovalParam{
 				{Key: "Worktree", Value: target.WorktreePath},
 				{Key: "Branch", Value: target.Branch},
@@ -1908,8 +2093,8 @@ func (a *App) simulateBackgroundHook(c *ui.Context) {
 	})
 	tid := target.ID
 	c.ToastAction(
-		a.tf(c, "toast.hookWaiting", map[string]any{"title": target.Title}),
-		a.t(c, "toast.hookAction"),
+		a.tf("toast.hookWaiting", map[string]any{"title": target.Title}),
+		a.t("toast.hookAction"),
 		func() { a.selectThread(tid) },
 	)
 }
@@ -2056,10 +2241,10 @@ func (a *App) openNewWorktreeModal(repo Repo) {
 	}
 }
 
-func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
+func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 	prov := a.NewWorktree.Provider
 	if openInTUI && !a.canSelectAgent(prov) {
-		a.toast(c, a.agentUnavailableLabel(c, ""))
+		a.toast(a.agentUnavailableLabel(""))
 		return
 	}
 	rawBranch := strings.TrimSpace(a.NewWorktree.BranchName)
@@ -2095,7 +2280,7 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 		branch = "feat/" + slug
 	}
 
-	displayLabel := a.composerModelLabel(c, prov, modelID, effort, false)
+	displayLabel := a.composerModelLabel(prov, modelID, effort, false)
 	mode := agent.DefaultPermissionMode(agent.Provider(prov))
 	if a.RepoCollapsed != nil {
 		a.RepoCollapsed[repo.ID] = false
@@ -2138,13 +2323,13 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 		th.WorktreeCreating = true
 		a.createStandaloneWorktreeAsync(repo, th, openInTUI)
 	} else if openInTUI {
-		a.ensureAgentTUI(c, th, false)
+		a.ensureAgentTUI(th, false)
 	}
 }
 
 // deleteSessionOnly removes a single agent conversation inside a multi-session
 // worktree without deleting the underlying Git worktree or branch on disk.
-func (a *App) deleteSessionOnly(c *ui.Context, id string) {
+func (a *App) deleteSessionOnly(id string) {
 	t := a.threadByID(id)
 	if t == nil {
 		return
@@ -2173,7 +2358,7 @@ func (a *App) deleteSessionOnly(c *ui.Context, id string) {
 	_ = title
 }
 
-func (a *App) deleteThreadByID(c *ui.Context, id string) {
+func (a *App) deleteThreadByID(id string) {
 	t := a.threadByID(id)
 	if t == nil {
 		return
@@ -2219,13 +2404,13 @@ func (a *App) deleteThreadByID(c *ui.Context, id string) {
 	_ = branch
 }
 
-func (a *App) deleteActiveWorktree(c *ui.Context) {
-	a.deleteThreadByID(c, a.ActiveThreadID)
+func (a *App) deleteActiveWorktree() {
+	a.deleteThreadByID(a.ActiveThreadID)
 }
 
 // removeRepo unregisters a repository from Cove's sidebar and closes its open
 // session tabs without deleting any files or Git worktrees on disk.
-func (a *App) removeRepo(c *ui.Context, repoID string) {
+func (a *App) removeRepo(repoID string) {
 	repo := a.repoByID(repoID)
 	if repo == nil {
 		return

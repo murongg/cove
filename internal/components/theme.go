@@ -3,42 +3,47 @@
 // native ui package.
 package components
 
-import "github.com/egoist/mygo/ui"
+import (
+	"sync"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // Palette holds Arc UI Pro OKLCH tokens for light and dark appearances:
 // calm monochrome neutrality, crisp hairlines, and surgical semantic tones.
 type Palette struct {
 	Dark bool
 
-	Stage         ui.Color // subtle canvas behind cards and sidebars
-	Background    ui.Color // primary content background
-	Surface       ui.Color // elevated card / composer / menu surface
-	SurfaceMuted  ui.Color // inset blocks, segmented tracks, user bubbles
-	SurfaceHover  ui.Color
-	SurfaceActive ui.Color
+	Stage         s.Color // subtle canvas behind cards and sidebars
+	Background    s.Color // primary content background
+	Surface       s.Color // elevated card / composer / menu surface
+	SurfaceMuted  s.Color // inset blocks, segmented tracks, user bubbles
+	SurfaceHover  s.Color
+	SurfaceActive s.Color
 
-	Border       ui.Color
-	BorderSubtle ui.Color
-	BorderStrong ui.Color
+	Border       s.Color
+	BorderSubtle s.Color
+	BorderStrong s.Color
 
-	Text          ui.Color
-	TextSecondary ui.Color
-	TextMuted     ui.Color
+	Text          s.Color
+	TextSecondary s.Color
+	TextMuted     s.Color
 
-	PrimaryBg   ui.Color // solid monochrome CTA fill
-	PrimaryText ui.Color
+	PrimaryBg   s.Color // solid monochrome CTA fill
+	PrimaryText s.Color
 
-	Success   ui.Color
-	SuccessBg ui.Color
-	Warning   ui.Color
-	WarningBg ui.Color
-	Danger    ui.Color
-	DangerBg  ui.Color
+	Success   s.Color
+	SuccessBg s.Color
+	Warning   s.Color
+	WarningBg s.Color
+	Danger    s.Color
+	DangerBg  s.Color
 
-	ClaudeBrand ui.Color
-	GeminiBrand ui.Color
-	ShadowSoft  ui.Color
-	ShadowThumb ui.Color
+	ClaudeBrand s.Color
+	GeminiBrand s.Color
+	ShadowSoft  s.Color
+	ShadowThumb s.Color
 }
 
 // Structural design tokens shared across all components.
@@ -54,28 +59,28 @@ const (
 // NewPalette returns the Arc UI Pro neutral OKLCH palette for light or dark mode.
 func NewPalette(dark bool) Palette {
 	if dark {
-		bg := ui.Oklch(0.19, 0, 0)
-		surface := ui.Oklch(0.215, 0, 0)
-		muted := ui.Oklch(0.255, 0, 0)
-		fg := ui.Oklch(0.935, 0, 0)
-		succ := ui.Oklch(0.79, 0.14, 162)
-		warn := ui.Oklch(0.83, 0.12, 78)
-		errC := ui.Oklch(0.71, 0.155, 8)
+		bg := s.Oklch(0.19, 0, 0)
+		surface := s.Oklch(0.215, 0, 0)
+		muted := s.Oklch(0.255, 0, 0)
+		fg := s.Oklch(0.935, 0, 0)
+		succ := s.Oklch(0.79, 0.14, 162)
+		warn := s.Oklch(0.83, 0.12, 78)
+		errC := s.Oklch(0.71, 0.155, 8)
 		return Palette{
 			Dark:          true,
-			Stage:         ui.Oklch(0.165, 0, 0),
+			Stage:         s.Oklch(0.165, 0, 0),
 			Background:    bg,
 			Surface:       surface,
 			SurfaceMuted:  muted,
 			SurfaceHover:  fg.Alpha(0.055),
 			SurfaceActive: fg.Alpha(0.095),
-			Border:        ui.Oklch(0.295, 0, 0),
-			BorderSubtle:  ui.Oklch(0.255, 0, 0),
-			BorderStrong:  ui.Oklch(0.40, 0, 0),
+			Border:        s.Oklch(0.295, 0, 0),
+			BorderSubtle:  s.Oklch(0.255, 0, 0),
+			BorderStrong:  s.Oklch(0.40, 0, 0),
 			Text:          fg,
-			TextSecondary: ui.Oklch(0.77, 0, 0),
-			TextMuted:     ui.Oklch(0.64, 0, 0),
-			PrimaryBg:     ui.Oklch(0.93, 0, 0),
+			TextSecondary: s.Oklch(0.77, 0, 0),
+			TextMuted:     s.Oklch(0.64, 0, 0),
+			PrimaryBg:     s.Oklch(0.93, 0, 0),
 			PrimaryText:   bg,
 			Success:       succ,
 			SuccessBg:     succ.Alpha(0.14),
@@ -83,33 +88,33 @@ func NewPalette(dark bool) Palette {
 			WarningBg:     warn.Alpha(0.14),
 			Danger:        errC,
 			DangerBg:      errC.Alpha(0.14),
-			ClaudeBrand:   ui.Oklch(0.72, 0.14, 38),
-			GeminiBrand:   ui.Oklch(0.74, 0.14, 245),
-			ShadowSoft:    ui.RGBA(0, 0, 0, 0.24),
-			ShadowThumb:   ui.RGBA(0, 0, 0, 0.28),
+			ClaudeBrand:   s.Oklch(0.72, 0.14, 38),
+			GeminiBrand:   s.Oklch(0.74, 0.14, 245),
+			ShadowSoft:    s.RGBA(0, 0, 0, 0.24),
+			ShadowThumb:   s.RGBA(0, 0, 0, 0.28),
 		}
 	}
 
-	bg := ui.Oklch(1.0, 0, 0)
-	fg := ui.Oklch(0.19, 0, 0)
-	succ := ui.Oklch(0.50, 0.12, 162)
-	warn := ui.Oklch(0.55, 0.12, 68)
-	errC := ui.Oklch(0.53, 0.18, 10)
+	bg := s.Oklch(1.0, 0, 0)
+	fg := s.Oklch(0.19, 0, 0)
+	succ := s.Oklch(0.50, 0.12, 162)
+	warn := s.Oklch(0.55, 0.12, 68)
+	errC := s.Oklch(0.53, 0.18, 10)
 	return Palette{
 		Dark:          false,
-		Stage:         ui.Oklch(0.978, 0, 0),
+		Stage:         s.Oklch(0.978, 0, 0),
 		Background:    bg,
 		Surface:       bg,
-		SurfaceMuted:  ui.Oklch(0.962, 0, 0),
+		SurfaceMuted:  s.Oklch(0.962, 0, 0),
 		SurfaceHover:  fg.Alpha(0.045),
 		SurfaceActive: fg.Alpha(0.08),
-		Border:        ui.Oklch(0.925, 0, 0),
-		BorderSubtle:  ui.Oklch(0.955, 0, 0),
-		BorderStrong:  ui.Oklch(0.82, 0, 0),
+		Border:        s.Oklch(0.925, 0, 0),
+		BorderSubtle:  s.Oklch(0.955, 0, 0),
+		BorderStrong:  s.Oklch(0.82, 0, 0),
 		Text:          fg,
-		TextSecondary: ui.Oklch(0.46, 0, 0),
-		TextMuted:     ui.Oklch(0.56, 0, 0),
-		PrimaryBg:     ui.Oklch(0.22, 0, 0),
+		TextSecondary: s.Oklch(0.46, 0, 0),
+		TextMuted:     s.Oklch(0.56, 0, 0),
+		PrimaryBg:     s.Oklch(0.22, 0, 0),
 		PrimaryText:   bg,
 		Success:       succ,
 		SuccessBg:     succ.Alpha(0.11),
@@ -117,11 +122,53 @@ func NewPalette(dark bool) Palette {
 		WarningBg:     warn.Alpha(0.12),
 		Danger:        errC,
 		DangerBg:      errC.Alpha(0.11),
-		ClaudeBrand:   ui.Oklch(0.64, 0.14, 38),
-		GeminiBrand:   ui.Oklch(0.58, 0.15, 245),
-		ShadowSoft:    ui.RGBA(0, 0, 0, 0.055),
-		ShadowThumb:   ui.RGBA(0, 0, 0, 0.075),
+		ClaudeBrand:   s.Oklch(0.64, 0.14, 38),
+		GeminiBrand:   s.Oklch(0.58, 0.15, 245),
+		ShadowSoft:    s.RGBA(0, 0, 0, 0.055),
+		ShadowThumb:   s.RGBA(0, 0, 0, 0.075),
 	}
+}
+
+var (
+	adaptivePaletteOnce sync.Once
+	adaptivePaletteVal  Palette
+)
+
+// AdaptivePalette returns a Palette whose tokens use style.LightDark so every
+// element follows the window's light/dark theme at paint time without bindings
+// or remounting. Cached once so style.LightDark registers each token pair once.
+func AdaptivePalette() Palette {
+	adaptivePaletteOnce.Do(func() {
+		l := NewPalette(false)
+		d := NewPalette(true)
+		adaptivePaletteVal = Palette{
+			Stage:         s.LightDark(l.Stage, d.Stage),
+			Background:    s.LightDark(l.Background, d.Background),
+			Surface:       s.LightDark(l.Surface, d.Surface),
+			SurfaceMuted:  s.LightDark(l.SurfaceMuted, d.SurfaceMuted),
+			SurfaceHover:  s.LightDark(l.SurfaceHover, d.SurfaceHover),
+			SurfaceActive: s.LightDark(l.SurfaceActive, d.SurfaceActive),
+			Border:        s.LightDark(l.Border, d.Border),
+			BorderSubtle:  s.LightDark(l.BorderSubtle, d.BorderSubtle),
+			BorderStrong:  s.LightDark(l.BorderStrong, d.BorderStrong),
+			Text:          s.LightDark(l.Text, d.Text),
+			TextSecondary: s.LightDark(l.TextSecondary, d.TextSecondary),
+			TextMuted:     s.LightDark(l.TextMuted, d.TextMuted),
+			PrimaryBg:     s.LightDark(l.PrimaryBg, d.PrimaryBg),
+			PrimaryText:   s.LightDark(l.PrimaryText, d.PrimaryText),
+			Success:       s.LightDark(l.Success, d.Success),
+			SuccessBg:     s.LightDark(l.SuccessBg, d.SuccessBg),
+			Warning:       s.LightDark(l.Warning, d.Warning),
+			WarningBg:     s.LightDark(l.WarningBg, d.WarningBg),
+			Danger:        s.LightDark(l.Danger, d.Danger),
+			DangerBg:      s.LightDark(l.DangerBg, d.DangerBg),
+			ClaudeBrand:   s.LightDark(l.ClaudeBrand, d.ClaudeBrand),
+			GeminiBrand:   s.LightDark(l.GeminiBrand, d.GeminiBrand),
+			ShadowSoft:    s.LightDark(l.ShadowSoft, d.ShadowSoft),
+			ShadowThumb:   s.LightDark(l.ShadowThumb, d.ShadowThumb),
+		}
+	})
+	return adaptivePaletteVal
 }
 
 // UITheme adapts MyGo's native ui.Theme so built-in widgets (editor.DiffView,

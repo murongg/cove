@@ -9,12 +9,12 @@ import (
 )
 
 func dragPointer(tt *ui.Tester, fromX, fromY, toX, toY float32) {
-	tt.Press(fromX, fromY)
+	tt.Press(ui.Point{X: fromX, Y: fromY}, 0)
 	for k := 1; k <= 5; k++ {
 		f := float32(k) / 5
-		tt.Move(fromX+(toX-fromX)*f, fromY+(toY-fromY)*f)
+		tt.MoveTo(ui.Point{X: fromX + (toX-fromX)*f, Y: fromY + (toY-fromY)*f})
 	}
-	tt.Release(toX, toY)
+	tt.Release(ui.Point{X: toX, Y: toY})
 }
 
 func tabIDs(p *ChatPane) []string {
@@ -105,10 +105,10 @@ func TestTabDragReorderWithinPane(t *testing.T) {
 	// Escape cancels an in-progress drag without changing tab order.
 	t1Rect, _ = tester.Find("Tab Add rate limiting to the public API")
 	t3Rect, _ = tester.Find("Tab Third Tab")
-	tester.Press(t1Rect.X+t1Rect.W/2, t1Rect.Y+t1Rect.H/2)
-	tester.Move(t3Rect.X+t3Rect.W*0.85, t3Rect.Y+t3Rect.H/2)
+	tester.Press(ui.Point{X: t1Rect.X + t1Rect.W/2, Y: t1Rect.Y + t1Rect.H/2}, 0)
+	tester.MoveTo(ui.Point{X: t3Rect.X + t3Rect.W*0.85, Y: t3Rect.Y + t3Rect.H/2})
 	tester.Key(0, ui.KeyEscape)
-	tester.Release(t3Rect.X+t3Rect.W*0.85, t3Rect.Y+t3Rect.H/2)
+	tester.Release(ui.Point{X: t3Rect.X + t3Rect.W*0.85, Y: t3Rect.Y + t3Rect.H/2})
 	if got := tabIDs(app.Panes[0]); !equalStrings(got, want) {
 		t.Fatalf("after Escape cancel: got %v, want %v", got, want)
 	}
@@ -221,13 +221,13 @@ func TestTabDragBetweenSplitPanesAndVisualPreview(t *testing.T) {
 			rightX := area.X + area.W*0.88
 			rightY := area.Y + 44 + (area.H-44)*0.5
 
-			tester.Press(t2Rect.X+t2Rect.W/2, t2Rect.Y+t2Rect.H/2)
-			tester.Move(t2Rect.X+t2Rect.W/2+20, t2Rect.Y+t2Rect.H/2+40)
-			tester.Move(rightX, rightY)
+			tester.Press(ui.Point{X: t2Rect.X + t2Rect.W/2, Y: t2Rect.Y + t2Rect.H/2}, 0)
+			tester.MoveTo(ui.Point{X: t2Rect.X + t2Rect.W/2 + 20, Y: t2Rect.Y + t2Rect.H/2 + 40})
+			tester.MoveTo(ui.Point{X: rightX, Y: rightY})
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "cove-tab-drag-split-preview-"+tc.name+".png"), tester.Image())
 			}
-			tester.Release(rightX, rightY)
+			tester.Release(ui.Point{X: rightX, Y: rightY})
 
 			if len(app.Panes) != 2 {
 				t.Fatalf("expected 2 panes after split drag, got %d", len(app.Panes))
@@ -242,12 +242,12 @@ func TestTabDragBetweenSplitPanesAndVisualPreview(t *testing.T) {
 			if !ok {
 				t.Fatal("tab-2 not found in right pane")
 			}
-			tester.Press(t3Rect.X+t3Rect.W/2, t3Rect.Y+t3Rect.H/2)
-			tester.Move(t2Rect.X+8, t2Rect.Y+t2Rect.H/2)
+			tester.Press(ui.Point{X: t3Rect.X + t3Rect.W/2, Y: t3Rect.Y + t3Rect.H/2}, 0)
+			tester.MoveTo(ui.Point{X: t2Rect.X + 8, Y: t2Rect.Y + t2Rect.H/2})
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "cove-tab-drag-bar-preview-"+tc.name+".png"), tester.Image())
 			}
-			tester.Release(t2Rect.X+8, t2Rect.Y+t2Rect.H/2)
+			tester.Release(ui.Point{X: t2Rect.X + 8, Y: t2Rect.Y + t2Rect.H/2})
 
 			if got := tabIDs(app.Panes[0]); !equalStrings(got, []string{"tab-1"}) {
 				t.Fatalf("pane 0 tabs = %v, want [tab-1]", got)

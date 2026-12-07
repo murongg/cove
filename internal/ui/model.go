@@ -180,12 +180,12 @@ func (b *InlineDiffBlock) scrollState(paneID string) *ui.ScrollState {
 	if b.listScroll == nil {
 		b.listScroll = make(map[string]*ui.ScrollState)
 	}
-	if s := b.listScroll[paneID]; s != nil {
-		return s
+	if st := b.listScroll[paneID]; st != nil {
+		return st
 	}
-	s := &ui.ScrollState{}
-	b.listScroll[paneID] = s
-	return s
+	st := ui.NewScrollState()
+	b.listScroll[paneID] = st
+	return st
 }
 
 // ApprovalState tracks whether an inline permission gate is still pending.
@@ -237,6 +237,33 @@ type Message struct {
 	Approvals         []*ApprovalCard
 	outcome           agent.TurnOutcome
 	textNeedsBreak    bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
+
+	textSig *ui.Signal[string]
+	doneSig *ui.Signal[bool]
+}
+
+func (m *Message) ensureTextSig() *ui.Signal[string] {
+	if m.textSig == nil {
+		m.textSig = ui.NewSignal(m.Text)
+	}
+	return m.textSig
+}
+
+func (m *Message) ensureDoneSig() *ui.Signal[bool] {
+	if m.doneSig == nil {
+		m.doneSig = ui.NewSignal(!m.ThinkingLive)
+	}
+	return m.doneSig
+}
+
+func (m *Message) syncSignals() {
+	if m.textSig != nil && m.textSig.Peek() != m.Text {
+		m.textSig.Set(m.Text)
+	}
+	done := !m.ThinkingLive
+	if m.doneSig != nil && m.doneSig.Peek() != done {
+		m.doneSig.Set(done)
+	}
 }
 
 // QueuedMessage is a pending user prompt waiting to execute once the active

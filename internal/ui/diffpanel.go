@@ -1,73 +1,92 @@
 package coveui
 
 import (
-	"fmt"
-
 	"cove/internal/components"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
-func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
-	t := a.activeThread()
+func (a *App) renderDiffPanel(pal components.Palette) {
+	c := ui.Current()
+	bar := c.TitleBar()
 
-	ui.Column(c.Key("diff-drawer")).Fill().Background(pal.Surface).Transition(components.SidePanelRightTransition).Children(func() {
+	ui.Column().Key("diff-drawer").Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(pal.Surface),
+		components.SidePanelRightTransition,
+	).Children(func() {
 		// Header: Changes + stats + Unified/Split segmented control + close button.
-		bar := c.TitleBar()
-		padR := max(float32(14), bar.Right+10)
-		ui.Row(c).
-			Height(max(float32(40), bar.Height)).
-			Padding(0, padR, 0, 14).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.BorderSubtle).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(8).
-			DragWindow().
-			Shrink(0).
-			Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, a.t(c, "diff.changes")).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
+		ui.Row().DragWindow().Style(
+			s.Height(func() s.Length { return s.Px(max(float32(40), bar.Get().Height)) }),
+			s.Padding(func() s.Edges { return s.Pad(0, max(float32(14), bar.Get().Right+10), 0, 14) }),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(pal.BorderSubtle),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(8),
+			s.NoShrink(true),
+		).Children(func() {
+			ui.Dynamic(func() {
+				a.sig.diffRev.Get()
+				t := a.activeThread()
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text(a.t("diff.changes")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
 					if t != nil {
 						add, del := t.diffStats()
-						ui.Row(c).Gap(4).Children(func() {
-							ui.Text(c, fmt.Sprintf("+%d", add)).Font(components.MonoFont).FontSize(11).TextColor(pal.Success).SingleLine().ContentTransition(ui.ContentTransition{Numeric: true})
+						ui.Row().Style(s.Gap(4)).Children(func() {
+							ui.Textf("+%d", add).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
+								s.Font(components.MonoFont),
+								s.FontSize(11),
+								s.TextColor(pal.Success),
+								s.SingleLine(true),
+							)
 							if del > 0 {
-								ui.Text(c, fmt.Sprintf("-%d", del)).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger).SingleLine().ContentTransition(ui.ContentTransition{Numeric: true})
+								ui.Textf("-%d", del).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
+									s.Font(components.MonoFont),
+									s.FontSize(11),
+									s.TextColor(pal.Danger),
+									s.SingleLine(true),
+								)
 							}
 						})
 					}
 				})
+			})
 
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Dynamic(func() {
+					a.sig.diffRev.Get()
+					t := a.activeThread()
 					if t != nil && !t.IsDemo {
-						if components.IconButton(c, pal, a.t(c, "diff.refresh"), icons.refresh, false) {
+						components.IconButton(pal, a.t("diff.refresh"), icons.refresh, false).OnClick(func() {
 							a.refreshThreadDiffsAsync(t, nil, true)
-						}
-					}
-					components.Segmented(c, pal, &a.DiffLayout, false, a.t(c, "diff.unified"), a.t(c, "diff.split"))
-					if components.IconButton(c, pal, a.t(c, "diff.closePanel"), icons.closeX, false) {
-						a.ShowDiff = false
+						})
 					}
 				})
+				components.Segmented(pal, a.sig.diffLayout, false, a.t("diff.unified"), a.t("diff.split"))
+				components.IconButton(pal, a.t("diff.closePanel"), icons.closeX, false).OnClick(func() {
+					a.ShowDiff = false
+					a.markScreen()
+				})
 			})
+		})
 
-		if t == nil {
-			ui.Column(c).Grow(1).FillWidth().Center().Gap(6).Children(func() {
-				ui.Text(c, a.t(c, "diff.emptyTitle")).FontSize(13).FontWeight(500).TextColor(pal.Text)
-				ui.Text(c, a.t(c, "diff.emptySubtitle")).FontSize(12).TextColor(pal.TextMuted)
-			})
-			return
-		}
-
-		if len(t.Files) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Center().Gap(6).Children(func() {
-				ui.Text(c, a.t(c, "diff.emptyTitle")).FontSize(13).FontWeight(500).TextColor(pal.Text)
-				ui.Text(c, a.t(c, "diff.emptySubtitle")).FontSize(12).TextColor(pal.TextMuted)
-			})
-		} else {
-			if a.ActiveFileIdx >= len(t.Files) {
+		// Body: file list + active diff viewer.
+		ui.Dynamic(func() {
+			a.sig.diffRev.Get()
+			layout := a.sig.diffLayout.Get()
+			t := a.activeThread()
+			if t == nil || len(t.Files) == 0 {
+				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text))
+					ui.Text(a.t("diff.emptySubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+				})
+				return
+			}
+			if a.ActiveFileIdx < 0 || a.ActiveFileIdx >= len(t.Files) {
 				a.ActiveFileIdx = 0
 			}
 			cur := t.Files[a.ActiveFileIdx]
@@ -78,104 +97,115 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 			}
 
 			// Changed Files List.
-			ui.Scroll(c).
-				MaxHeight(136).
-				FillWidth().
-				Padding(8, 10).
-				Background(pal.Stage).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.BorderSubtle).
-				Shrink(0).
-				Children(func() {
-					ui.Column(c).FillWidth().Gap(3).Children(func() {
-						for i, f := range t.Files {
-							active := i == a.ActiveFileIdx
-							kindColor := pal.Warning
-							if f.ChangeKind == "A" {
-								kindColor = pal.Success
-							} else if f.ChangeKind == "D" {
-								kindColor = pal.Danger
-							}
-
-							row := ui.ButtonBase(c.Key("panel-"+f.Path)).
-								FillWidth().
-								Padding(rowPadV, 9).
-								Radius(8).
-								Justify(ui.SpaceBetween).
-								AlignItems(ui.Center).
-								Gap(8).
-								Cursor(ui.CursorPointer).
-								Label(f.Path)
-							if active {
-								row.Background(pal.Surface).Border(1, pal.Border)
-							} else {
-								row.Border(1, ui.Transparent)
-								if row.Hovered() {
-									row.Background(pal.SurfaceHover)
-								}
-							}
-							row.Transition(components.HoverTransition)
-							components.ApplyPressScale(row, 0.985)
-							row.Children(func() {
-								ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-									ui.Text(c, f.ChangeKind).Font(components.MonoFont).FontSize(11).FontWeight(600).TextColor(kindColor).SingleLine()
-									ui.Text(c, f.Path).Font(components.MonoFont).FontSize(11).TextColor(pal.Text).SingleLine()
-								})
-								ui.Row(c).Gap(4).Shrink(0).Children(func() {
-									ui.Text(c, fmt.Sprintf("+%d", f.Added)).Font(components.MonoFont).FontSize(11).TextColor(pal.Success).SingleLine()
-									if f.Deleted > 0 {
-										ui.Text(c, fmt.Sprintf("-%d", f.Deleted)).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger).SingleLine()
-									}
-								})
-							})
-							if row.Clicked() {
-								a.ActiveFileIdx = i
-							}
+			ui.ScrollView().Style(
+				s.MaxHeight(136),
+				s.Width(s.Fill),
+				s.Padding(8, 10),
+				s.Background(pal.Stage),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(pal.BorderSubtle),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					for i, f := range t.Files {
+						idx := i
+						file := f
+						active := idx == a.ActiveFileIdx
+						kindColor := pal.Warning
+						if file.ChangeKind == "A" {
+							kindColor = pal.Success
+						} else if file.ChangeKind == "D" {
+							kindColor = pal.Danger
 						}
-					})
-				})
 
-			// Active File Bar + Quote into Chat button.
-			ui.Row(c).
-				Padding(7, 12).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.BorderSubtle).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Shrink(0).
-				Children(func() {
-					ui.Text(c, cur.Path).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
-					if components.GhostButton(c, pal, a.t(c, "diff.quoteInChat"), nil, pal.Text, false) {
-						a.addQuoteRefToTab(a.activeTab(), cur.Name)
+						attrs := []s.Attr{
+							s.Width(s.Fill),
+							s.Padding(rowPadV, 9),
+							s.Radius(8),
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Cursor(s.CursorPointer),
+							s.BorderWidth(1),
+							components.PressScale(0.985),
+							components.HoverTransition,
+						}
+						if active {
+							attrs = append(attrs, s.Background(pal.Surface), s.BorderColor(pal.Border))
+						} else {
+							attrs = append(attrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						row := ui.ButtonBase().Key("panel-" + file.Path).Label(file.Path).Style(attrs...).OnClick(func() {
+							a.ActiveFileIdx = idx
+							a.markDiff()
+						})
+						row.Children(func() {
+							ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+								ui.Text(file.ChangeKind).Style(s.Font(components.MonoFont), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(kindColor), s.SingleLine(true))
+								ui.Text(file.Path).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
+							})
+							ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
+								ui.Textf("+%d", file.Added).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.Success), s.SingleLine(true))
+								if file.Deleted > 0 {
+									ui.Textf("-%d", file.Deleted).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.Danger), s.SingleLine(true))
+								}
+							})
+						})
 					}
 				})
+			})
+
+			// Active File Bar + Quote into Chat button.
+			ui.Row().Style(
+				s.Padding(7, 12),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(pal.BorderSubtle),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(8),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Text(cur.Path).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				components.GhostButton(pal, a.t("diff.quoteInChat"), nil, pal.Text, false).OnClick(func() {
+					a.addQuoteRefToTab(a.activeTab(), cur.Name)
+					a.markChat()
+				})
+			})
 
 			// Native GPU DiffView (supports Unified & Split layouts).
-			if a.DiffLayout == 1 {
-				cur.PanelDiff.Layout = editor.DiffSplit
-			} else {
-				cur.PanelDiff.Layout = editor.DiffUnified
+			wantLayout := editor.DiffUnified
+			if layout == 1 {
+				wantLayout = editor.DiffSplit
 			}
-			editor.DiffView(c, cur.PanelDiff).Grow(1).FillWidth()
-		}
+			if cur.PanelDiff.Layout != wantLayout {
+				cur.PanelDiff.Layout = wantLayout
+				cur.PanelDiff.Refresh()
+			}
+			editor.DiffView(cur.PanelDiff).Style(s.Grow(1), s.Width(s.Fill))
+		})
 
 		// Worktree Lifecycle Footer (always visible even when 0 files changed).
-		ui.Row(c).
-			Padding(10, 12).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.BorderSubtle).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(8).
-			Shrink(0).
-			Children(func() {
-				if components.GhostButton(c, pal, a.t(c, "diff.deleteWorktree"), nil, pal.Danger, false) {
+		ui.Row().Style(
+			s.Padding(10, 12),
+			s.BorderWidth(1, 0, 0, 0),
+			s.BorderColor(pal.BorderSubtle),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(8),
+			s.NoShrink(true),
+		).Children(func() {
+			components.GhostButton(pal, a.t("diff.deleteWorktree"), nil, pal.Danger, false).OnClick(func() {
+				if t := a.activeThread(); t != nil {
 					a.requestDeleteWorktree(t)
-				}
-				if components.SecondaryButton(c, pal, a.t(c, "diff.commitPush"), nil) {
-					a.openCommitModal(t)
+					a.markOverlays()
 				}
 			})
+			components.SecondaryButton(pal, a.t("diff.commitPush"), nil).OnClick(func() {
+				if t := a.activeThread(); t != nil {
+					a.openCommitModal(t)
+					a.markOverlays()
+				}
+			})
+		})
 	})
 }

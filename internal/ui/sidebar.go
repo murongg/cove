@@ -1,12 +1,12 @@
 package coveui
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 
 	"cove/internal/components"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -79,472 +79,496 @@ func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
 	if a.WorktreeCardCollapsed != nil {
 		a.WorktreeCardCollapsed[g.key] = false
 	}
+	a.Sync()
 }
 
-func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
-	curTab := a.activeTab()
-	activeThreadID := ""
-	if curTab != nil {
-		activeThreadID = curTab.ThreadID
-	}
+func (a *App) renderSidebar(pal components.Palette) {
+	c := ui.Current()
+	bar := c.TitleBar()
 
-	ui.Column(c.Key("sidebar-drawer")).Fill().Background(pal.Stage).Transition(components.SidePanelLeftTransition).Children(func() {
-		// Unified Orca-style 40px top titlebar strip: sits flush beside the tab
-		// bar hairline with macOS traffic lights on the left, Cove mark, sidebar
-		// toggle, and Back/Forward thread navigation arrows on the right.
-		bar := c.TitleBar()
-		topH := max(float32(40), bar.Height)
-		padL := float32(12)
-		if bar.Left > 0 {
-			padL = bar.Left + 8
-		}
-		ui.Row(c).
-			Height(topH).
-			Padding(0, 8, 0, padL).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.BorderSubtle).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(6).
-			DragWindow().
-			Shrink(0).
-			Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if bar.Left == 0 {
-						ui.Image(c, icons.logo).Size(20, 20).Shrink(0)
-					}
-					ui.Text(c, "Cove").FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
-					if components.IconButton(c, pal, a.t(c, "tab.toggleSidebarLabel"), icons.panelLeft, false) {
-						a.SidebarHidden = true
-					}
+	hoverActionAnim := ui.Animate(&ui.Transition{
+		Animation: components.AnimFast,
+		Colors:    true,
+		Opacity:   true,
+		Pose:      true,
+	})
+	_ = hoverActionAnim
+
+	ui.Column().Key("sidebar-drawer").Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(pal.Stage),
+		components.SidePanelLeftTransition,
+	).Children(func() {
+		// Unified Orca-style 40px top titlebar strip.
+		ui.Row().DragWindow().Style(
+			s.Height(func() s.Length { return s.Px(max(float32(40), bar.Get().Height)) }),
+			s.Padding(func() s.Edges {
+				padL := float32(12)
+				if l := bar.Get().Left; l > 0 {
+					padL = l + 8
+				}
+				return s.Pad(0, 8, 0, padL)
+			}),
+			s.BorderColor(pal.BorderSubtle),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(6),
+			s.NoShrink(true),
+			s.BorderWidth(0, 0, 1, 0),
+		).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
+					ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
 				})
-				ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Text("Cove").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+				components.IconButton(pal, a.t("tab.toggleSidebarLabel"), icons.panelLeft, false).OnClick(func() {
+					a.SidebarHidden = true
+					a.markScreen()
+				})
+			})
+			ui.Dynamic(func() {
+				a.sig.sidebarRev.Get()
+				a.sig.tabsRev.Get()
+				ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					canBack := a.canNavBack()
-					backBtn := ui.ButtonBase(c.Key("nav-back")).
-						Size(24, 24).
-						Radius(6).
-						Center().
-						Cursor(ui.CursorPointer).
-						Label(a.t(c, "sidebar.navBack"))
-					if canBack && backBtn.Hovered() {
-						backBtn.Background(pal.SurfaceHover)
+					backAttrs := []s.Attr{
+						s.Width(24),
+						s.Height(24),
+						s.Radius(6),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						components.HoverTransition,
 					}
-					backBtn.Transition(components.HoverTransition)
 					if canBack {
-						components.ApplyPressScale(backBtn, 0.92)
+						backAttrs = append(backAttrs, s.Opacity(1), s.Hover(s.Background(pal.SurfaceHover)), components.PressScale(0.92))
+					} else {
+						backAttrs = append(backAttrs, s.Opacity(0.32))
 					}
-					backOp := float32(0.32)
-					if canBack {
-						backOp = 1
-					}
-					components.ApplyHoverFade(backBtn, backOp)
-					backBtn.Children(func() {
-						ui.Icon(c, icons.arrowLeft).FontSize(12).TextColor(pal.TextMuted)
+					backBtn := ui.ButtonBase().Key("nav-back").Label(a.t("sidebar.navBack")).Style(backAttrs...).OnClick(func() {
+						if a.canNavBack() {
+							a.navBack()
+							a.Sync()
+						}
 					})
-					if canBack && backBtn.Clicked() {
-						a.navBack()
-					}
+					backBtn.Children(func() {
+						ui.Icon(icons.arrowLeft).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					})
 
 					canFwd := a.canNavForward()
-					fwdBtn := ui.ButtonBase(c.Key("nav-forward")).
-						Size(24, 24).
-						Radius(6).
-						Center().
-						Cursor(ui.CursorPointer).
-						Label(a.t(c, "sidebar.navForward"))
-					if canFwd && fwdBtn.Hovered() {
-						fwdBtn.Background(pal.SurfaceHover)
+					fwdAttrs := []s.Attr{
+						s.Width(24),
+						s.Height(24),
+						s.Radius(6),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						components.HoverTransition,
 					}
-					fwdBtn.Transition(components.HoverTransition)
 					if canFwd {
-						components.ApplyPressScale(fwdBtn, 0.92)
+						fwdAttrs = append(fwdAttrs, s.Opacity(1), s.Hover(s.Background(pal.SurfaceHover)), components.PressScale(0.92))
+					} else {
+						fwdAttrs = append(fwdAttrs, s.Opacity(0.32))
 					}
-					fwdOp := float32(0.32)
-					if canFwd {
-						fwdOp = 1
-					}
-					components.ApplyHoverFade(fwdBtn, fwdOp)
-					fwdBtn.Children(func() {
-						ui.Icon(c, icons.arrowRight).FontSize(12).TextColor(pal.TextMuted)
+					fwdBtn := ui.ButtonBase().Key("nav-forward").Label(a.t("sidebar.navForward")).Style(fwdAttrs...).OnClick(func() {
+						if a.canNavForward() {
+							a.navForward()
+							a.Sync()
+						}
 					})
-					if canFwd && fwdBtn.Clicked() {
-						a.navForward()
-					}
+					fwdBtn.Children(func() {
+						ui.Icon(icons.arrowRight).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					})
 				})
 			})
+		})
 
 		// Compact workspace actions (+ Repo / + New) + Search + Status Filter.
-		ui.Column(c).Padding(10, 12, 12, 12).Gap(8).Shrink(0).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-				if components.GhostButton(c, pal, a.t(c, "sidebar.addRepo"), nil, pal.TextMuted, false) {
-					a.addLocalRepoDialog(c)
-				}
-				if components.SecondaryButton(c, pal, a.t(c, "sidebar.new"), icons.plus) {
+		// Kept retained so typing in SearchInput never resets focus or caret.
+		ui.Column().Style(s.Padding(10, 12, 12, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+				components.GhostButton(pal, a.t("sidebar.addRepo"), nil, pal.TextMuted, false).OnClick(func() {
+					a.addLocalRepoDialog()
+					a.Sync()
+				})
+				components.SecondaryButton(pal, a.t("sidebar.new"), icons.plus).OnClick(func() {
 					a.openBlankTab(a.focusedPane())
-				}
+					a.Sync()
+				})
 			})
-			components.SearchInput(c, pal, &a.SearchQuery, a.t(c, "sidebar.searchPlaceholder"), icons.search)
-			components.Segmented(c, pal, &a.StatusFilter, true,
-				a.t(c, "sidebar.filterAll"),
-				a.t(c, "sidebar.filterWaiting"),
-				a.t(c, "sidebar.filterRunning"),
+			components.SearchInput(pal, a.sig.searchQuery, a.t("sidebar.searchPlaceholder"), icons.search)
+			components.Segmented(pal, a.sig.statusFilter, true,
+				a.t("sidebar.filterAll"),
+				a.t("sidebar.filterWaiting"),
+				a.t("sidebar.filterRunning"),
 			)
 		})
 
 		// Repo -> Worktree -> Agent Sessions 3-level indented tree hierarchy.
-		ui.Scroll(c).Grow(1).FillWidth().Padding(0, 10, 12, 10).Children(func() {
-			ui.Column(c).FillWidth().Gap(12).Children(func() {
-				if len(a.Repos) == 0 {
-					// Keep the sidebar empty state lightweight; the main canvas displays the primary Add Repository CTA.
-					ui.Column(c).FillWidth().Padding(24, 12).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, a.t(c, "sidebar.emptyReposTitle")).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary)
-						ui.Text(c, a.t(c, "sidebar.emptyReposSubtitle")).FontSize(11).TextColor(pal.TextMuted)
-					})
-					return
-				}
-				var removeRepoID string
-				var refreshRepo *Repo
-				var newWorktreeRepo *Repo
-				q := strings.ToLower(strings.TrimSpace(a.SearchQuery))
-				for _, repo := range a.Repos {
-					repoCopy := repo
-					var matched []*Thread
-					for _, th := range a.Threads {
-						if th.RepoID != repo.ID {
-							continue
-						}
-						if a.StatusFilter == 1 && th.Status != StatusWaiting {
-							continue
-						}
-						if a.StatusFilter == 2 && th.Status != StatusRunning {
-							continue
-						}
-						if q != "" && !strings.Contains(strings.ToLower(th.Title), q) && !strings.Contains(strings.ToLower(th.Branch), q) {
-							continue
-						}
-						matched = append(matched, th)
+		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(0, 10, 12, 10)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				ui.Dynamic(func() {
+					a.sig.sidebarRev.Get()
+					q := strings.ToLower(strings.TrimSpace(a.sig.searchQuery.Get()))
+					statusFilter := a.sig.statusFilter.Get()
+
+					curTab := a.activeTab()
+					activeThreadID := ""
+					if curTab != nil {
+						activeThreadID = curTab.ThreadID
 					}
 
-					groups := a.groupThreadsByWorktree(repo, matched, activeThreadID)
-					if a.RepoCollapsed == nil {
-						a.RepoCollapsed = map[string]bool{}
+					if len(a.Repos) == 0 {
+						ui.Column().Style(s.Width(s.Fill), s.Padding(24, 12), s.Gap(4), s.Align(s.Center)).Children(func() {
+							ui.Text(a.t("sidebar.emptyReposTitle")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.TextSecondary))
+							ui.Text(a.t("sidebar.emptyReposSubtitle")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+						})
+						return
 					}
-					repoCollapsed := q == "" && a.RepoCollapsed[repo.ID]
 
-					ui.Column(c.Key(repo.ID)).FillWidth().Gap(3).Children(func() {
-						repoHdr := ui.Row(c.Key("repo-hdr-"+repo.ID)).Padding(2, 4, 2, 2).Radius(7).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Transition(components.HoverTransition)
-						repoHovered := repoHdr.Hovered()
-						if repoHovered {
-							repoHdr.Background(pal.SurfaceHover)
-						}
-						repoHdr.Children(func() {
-							toggleBtn := ui.ButtonBase(c.Key("toggle-repo-"+repo.ID)).
-								Grow(1).
-								MinWidth(0).
-								Padding(3, 4).
-								Radius(6).
-								Gap(5).
-								AlignItems(ui.Center).
-								Justify(ui.Start).
-								Cursor(ui.CursorPointer).
-								Label(repo.Name)
-							toggleBtn.Children(func() {
-								components.AnimatedChevron(c, icons.chevronR, !repoCollapsed, 10, pal.TextMuted)
-								ui.Icon(c, icons.folder).FontSize(12).TextColor(pal.TextMuted)
-								ui.Text(c, repo.Name).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary).SingleLine().Grow(1).MinWidth(0)
-							})
-							if toggleBtn.Clicked() {
-								a.RepoCollapsed[repo.ID] = !a.RepoCollapsed[repo.ID]
+					for _, repo := range a.Repos {
+						repoCopy := repo
+						var matched []*Thread
+						for _, th := range a.Threads {
+							if th.RepoID != repo.ID {
+								continue
 							}
-							ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-								refBtn := ui.ButtonBase(c.Key("sync-repo-"+repo.ID)).
-									Size(18, 18).
-									Radius(5).
-									Center().
-									Cursor(ui.CursorPointer).
-									Label(a.tf(c, "sidebar.syncRepo", map[string]any{"name": repo.Name})).
-									Transition(components.HoverTransition)
-								if refBtn.Hovered() {
-									refBtn.Background(pal.SurfaceActive)
-								}
-								refOp := float32(0)
-								if repoHovered || refBtn.Hovered() {
-									refOp = 1
-								}
-								components.ApplyHoverFade(refBtn, refOp)
-								components.ApplyPressScale(refBtn, 0.9)
-								refBtn.Children(func() {
-									ui.Icon(c, icons.refresh).FontSize(10).TextColor(pal.TextMuted)
-								})
-								if refBtn.Clicked() {
-									refreshRepo = &repoCopy
-								}
+							if statusFilter == 1 && th.Status != StatusWaiting {
+								continue
+							}
+							if statusFilter == 2 && th.Status != StatusRunning {
+								continue
+							}
+							if q != "" && !strings.Contains(strings.ToLower(th.Title), q) && !strings.Contains(strings.ToLower(th.Branch), q) {
+								continue
+							}
+							matched = append(matched, th)
+						}
 
-								rmKey := "rm-repo-" + repo.ID
-								rmArmed := a.isConfirmArmed(c, rmKey)
-								rmBtn := ui.ButtonBase(c.Key(rmKey)).
-									Radius(5).
-									Center().
-									Cursor(ui.CursorPointer).
-									Label(a.tf(c, "sidebar.removeRepo", map[string]any{"name": repo.Name})).
-									Transition(components.StatusMorphTransition)
-								if rmArmed {
-									rmBtn.Padding(2, 6).Background(pal.Danger)
-								} else {
-									rmBtn.Size(18, 18)
-									if rmBtn.Hovered() {
-										rmBtn.Background(pal.SurfaceActive)
+						groups := a.groupThreadsByWorktree(repo, matched, activeThreadID)
+						if a.RepoCollapsed == nil {
+							a.RepoCollapsed = map[string]bool{}
+						}
+						repoCollapsed := q == "" && a.RepoCollapsed[repo.ID]
+
+						ui.Column().Key(repo.ID).Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+							repoHdr := ui.Row().Key("repo-hdr-"+repo.ID).Group().Style(
+								s.Padding(2, 4, 2, 2),
+								s.Radius(7),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+								s.Gap(4),
+								s.Hover(s.Background(pal.SurfaceHover)),
+								components.HoverTransition,
+							)
+							repoHdr.Children(func() {
+								toggleBtn := ui.ButtonBase().Key("toggle-repo-"+repo.ID).Label(repo.Name).Style(
+									s.Grow(1),
+									s.MinWidth(0),
+									s.Padding(3, 4),
+									s.Radius(6),
+									s.Gap(5),
+									s.Align(s.Center),
+									s.Justify(s.Start),
+									s.Cursor(s.CursorPointer),
+								).OnClick(func() {
+									a.RepoCollapsed[repoCopy.ID] = !a.RepoCollapsed[repoCopy.ID]
+									a.markSidebar()
+								})
+								toggleBtn.Children(func() {
+									components.AnimatedChevron(icons.chevronR, !repoCollapsed, 10, pal.TextMuted)
+									ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+									ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+								})
+								ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+									refBtn := ui.ButtonBase().Key("sync-repo-"+repo.ID).
+										Label(a.tf("sidebar.syncRepo", map[string]any{"name": repo.Name})).
+										Style(
+											s.Width(18),
+											s.Height(18),
+											s.Radius(5),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											s.Opacity(0),
+											s.GroupHover(s.Opacity(1)),
+											s.Hover(s.Opacity(1), s.Background(pal.SurfaceActive)),
+											components.PressScale(0.9),
+											ui.Animate(&ui.Transition{Animation: components.AnimFast, Colors: true, Opacity: true, Pose: true}),
+										).
+										OnClick(func() {
+											a.refreshRepoWorktrees(repoCopy)
+											a.markSidebar()
+										})
+									refBtn.Children(func() {
+										ui.Icon(icons.refresh).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
+									})
+
+									rmKey := "rm-repo-" + repo.ID
+									rmArmed := a.isConfirmArmed(rmKey)
+									rmAttrs := []s.Attr{
+										s.Radius(5),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Cursor(s.CursorPointer),
+										components.PressScale(0.92),
+										ui.Animate(&ui.Transition{Animation: components.AnimSpring, Colors: true, Opacity: true, Pose: true}),
 									}
-								}
-								rmOp := float32(0)
-								if rmArmed || repoHovered || rmBtn.Hovered() {
-									rmOp = 1
-								}
-								components.ApplyHoverFade(rmBtn, rmOp)
-								components.ApplyPressScale(rmBtn, 0.92)
-								rmBtn.Children(func() {
 									if rmArmed {
-										ui.Text(c, a.t(c, "common.confirmRemove")).FontSize(10).FontWeight(500).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+										rmAttrs = append(rmAttrs, s.Padding(2, 6), s.Background(pal.Danger), s.Opacity(1))
 									} else {
-										ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
+										rmAttrs = append(rmAttrs, s.Width(18), s.Height(18), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1), s.Background(pal.SurfaceActive)))
 									}
-								})
-								if rmBtn.Clicked() {
-									if rmArmed {
-										a.clearConfirm(rmKey)
-										removeRepoID = repo.ID
-									} else {
-										a.armConfirm(c, rmKey)
-									}
-								}
+									rmBtn := ui.ButtonBase().Key(rmKey).
+										Label(a.tf("sidebar.removeRepo", map[string]any{"name": repo.Name})).
+										Style(rmAttrs...).
+										OnClick(func() {
+											if rmArmed {
+												a.clearConfirm(rmKey)
+												a.removeRepo(repoCopy.ID)
+												a.Sync()
+											} else {
+												a.armConfirm(rmKey)
+											}
+										})
+									rmBtn.Children(func() {
+										if rmArmed {
+											ui.Text(a.t("common.confirmRemove")).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.SingleLine(true))
+										} else {
+											ui.Icon(icons.closeX).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
+										}
+									})
 
-								addWtBtn := ui.ButtonBase(c.Key("add-wt-"+repo.ID)).
-									Size(18, 18).
-									Radius(5).
-									Center().
-									Cursor(ui.CursorPointer).
-									Label(a.tf(c, "sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name})).
-									Transition(components.HoverTransition)
-								if addWtBtn.Hovered() {
-									addWtBtn.Background(pal.SurfaceActive)
-								}
-								components.ApplyPressScale(addWtBtn, 0.9)
-								addWtBtn.Children(func() {
-									ui.Icon(c, icons.plus).FontSize(11).TextColor(pal.TextMuted)
-								})
-								if addWtBtn.Clicked() {
-									newWorktreeRepo = &repoCopy
-								}
+									addWtBtn := ui.ButtonBase().Key("add-wt-"+repo.ID).
+										Label(a.tf("sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name})).
+										Style(
+											s.Width(18),
+											s.Height(18),
+											s.Radius(5),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(pal.SurfaceActive)),
+											components.PressScale(0.9),
+											components.HoverTransition,
+										).
+										OnClick(func() {
+											a.openNewWorktreeModal(repoCopy)
+											a.markOverlays()
+										})
+									addWtBtn.Children(func() {
+										ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+									})
 
-								ui.Text(c, fmt.Sprintf("%d", len(groups))).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine().Padding(0, 2)
+									ui.Textf("%d", len(groups)).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Padding(0, 2))
+								})
+							})
+
+							if repoCollapsed {
+								return
+							}
+
+							if len(groups) == 0 {
+								emptyKey := "sidebar.noMatches"
+								if q == "" && statusFilter == 0 {
+									emptyKey = "sidebar.emptyWorktrees"
+								}
+								ui.Text(a.t(emptyKey)).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.Padding(6, 10))
+								return
+							}
+
+							// Indent worktrees cleanly under their parent repository.
+							ui.Column().Key("repo-wts-"+repo.ID).Style(
+								s.Width(s.Fill),
+								s.Padding(0, 0, 0, 10),
+								s.Gap(4),
+								components.DisclosureTransition,
+							).Children(func() {
+								for _, grp := range groups {
+									a.renderWorktreeGroup(pal, grp, activeThreadID)
+								}
 							})
 						})
-
-						if repoCollapsed {
-							return
-						}
-
-						if len(groups) == 0 {
-							emptyKey := "sidebar.noMatches"
-							if q == "" && a.StatusFilter == 0 {
-								emptyKey = "sidebar.emptyWorktrees"
-							}
-							ui.Text(c, a.t(c, emptyKey)).FontSize(12).TextColor(pal.TextMuted).Padding(6, 10)
-							return
-						}
-
-						// Indent worktrees cleanly under their parent repository so Level 1 -> Level 2 is unmistakable.
-						ui.Column(c.Key("repo-wts-"+repo.ID)).FillWidth().Padding(0, 0, 0, 10).Gap(4).Transition(components.DisclosureTransition).Children(func() {
-							for _, grp := range groups {
-								a.renderWorktreeGroup(c, pal, grp, activeThreadID)
-							}
-						})
-					})
-				}
-				if newWorktreeRepo != nil {
-					a.openNewWorktreeModal(*newWorktreeRepo)
-				}
-				if refreshRepo != nil {
-					a.refreshRepoWorktrees(c, *refreshRepo)
-				}
-				if removeRepoID != "" {
-					a.removeRepo(c, removeRepoID)
-				}
+					}
+				})
 			})
 		})
 
-		a.renderSidebarUpdatePill(c, pal)
+		ui.Dynamic(func() {
+			a.sig.sidebarRev.Get()
+			a.sig.overlayRev.Get()
+			a.renderSidebarUpdatePill(pal)
+		})
 
 		// Footer: Live Hook port / runtime indicator + Settings gear.
-		ui.Row(c).
-			Padding(10, 12).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.BorderSubtle).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Shrink(0).
-			Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(components.RadiusPill).Background(pal.Success)
+		ui.Dynamic(func() {
+			a.sig.sidebarRev.Get()
+			ui.Row().Style(
+				s.Padding(10, 12),
+				s.BorderColor(pal.BorderSubtle),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.NoShrink(true),
+				s.BorderWidth(1, 0, 0, 0),
+			).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Success))
 					footLbl := "mygo · native"
 					if port := a.hookPortLabel(); port != "" {
-						footLbl = a.tf(c, "sidebar.hookLive", map[string]any{"port": port})
+						footLbl = a.tf("sidebar.hookLive", map[string]any{"port": port})
 					}
-					ui.Text(c, footLbl).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					ui.Text(footLbl).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
-				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
 					if a.Runner == nil {
-						if components.GhostButton(c, pal, a.t(c, "sidebar.simulateHook"), nil, pal.TextMuted, false) {
-							a.simulateBackgroundHook(c)
-						}
+						components.GhostButton(pal, a.t("sidebar.simulateHook"), nil, pal.TextMuted, false).OnClick(func() {
+							a.simulateBackgroundHook()
+							a.Sync()
+						})
 					}
-					if components.IconButton(c, pal, a.t(c, "settings.title"), icons.settings, a.ShowSettings) {
+					components.IconButton(pal, a.t("settings.title"), icons.settings, a.ShowSettings).OnClick(func() {
 						a.OpenSettings()
-					}
+						a.Sync()
+					})
 				})
 			})
+		})
 	})
 }
 
-func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *worktreeGroup, activeThreadID string) {
+func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, activeThreadID string) {
 	if a.WorktreeCardCollapsed == nil {
 		a.WorktreeCardCollapsed = map[string]bool{}
 	}
 	cardCollapsed := strings.TrimSpace(a.SearchQuery) == "" && a.WorktreeCardCollapsed[g.key]
 
-	box := ui.Column(c.Key("wt-" + g.key)).
-		FillWidth().
-		Gap(2)
-	wtHovered := box.Hovered()
-
-	var removeSessionID string
+	box := ui.Column().Key("wt-"+g.key).Group().Style(s.Width(s.Fill), s.Gap(2))
 	box.Children(func() {
-		// Level 2 — Worktree row: single left chevron + branch icon + short branch name,
-		// with compact diff stats and hover-only actions (+ / trash) on the right.
-		hdrRow := ui.Row(c.Key("wt-row-"+g.key)).
-			FillWidth().
-			Padding(3, 4, 3, 2).
-			Radius(7).
-			Gap(4).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Transition(components.HoverTransition)
-		rowHovered := hdrRow.Hovered()
-		if rowHovered {
-			hdrRow.Background(pal.SurfaceHover)
-		}
+		// Level 2 — Worktree row: single left chevron + branch icon + short branch name.
+		hdrRow := ui.Row().Key("wt-row-"+g.key).Style(
+			s.Width(s.Fill),
+			s.Padding(3, 4, 3, 2),
+			s.Radius(7),
+			s.Gap(4),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Hover(s.Background(pal.SurfaceHover)),
+			components.HoverTransition,
+		)
 		hdrRow.Children(func() {
-			foldBtn := ui.ButtonBase(c.Key("wt-fold-"+g.key)).
-				Size(18, 18).
-				Radius(5).
-				Center().
-				Cursor(ui.CursorPointer).
-				Shrink(0).
-				Label(a.tf(c, "sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})).
-				Transition(components.HoverTransition)
-			if foldBtn.Hovered() {
-				foldBtn.Background(pal.SurfaceActive)
-			}
-			components.ApplyPressScale(foldBtn, 0.9)
+			foldBtn := ui.ButtonBase().Key("wt-fold-"+g.key).
+				Label(a.tf("sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})).
+				Style(
+					s.Width(18),
+					s.Height(18),
+					s.Radius(5),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.NoShrink(true),
+					s.Hover(s.Background(pal.SurfaceActive)),
+					components.PressScale(0.9),
+					components.HoverTransition,
+				).
+				OnClick(func() {
+					a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
+					a.markSidebar()
+				})
 			foldBtn.Children(func() {
-				components.AnimatedChevron(c, icons.chevronR, !cardCollapsed, 10, pal.TextMuted)
+				components.AnimatedChevron(icons.chevronR, !cardCollapsed, 10, pal.TextMuted)
 			})
-			if foldBtn.Clicked() {
-				a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
-			}
 
-			hdrBtn := ui.ButtonBase(c.Key("wt-hdr-"+g.key)).
-				Grow(1).
-				MinWidth(0).
-				Padding(2, 2).
-				Radius(6).
-				Gap(5).
-				AlignItems(ui.Center).
-				Justify(ui.Start).
-				Cursor(ui.CursorPointer).
-				Label(g.shortBranch)
+			hdrBtn := ui.ButtonBase().Key("wt-hdr-"+g.key).
+				Label(g.shortBranch).
+				Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Padding(2, 2),
+					s.Radius(6),
+					s.Gap(5),
+					s.Align(s.Center),
+					s.Justify(s.Start),
+					s.Cursor(s.CursorPointer),
+				).
+				OnClick(func() {
+					if len(g.threads) > 0 {
+						a.selectThread(g.threads[0].ID)
+						a.Sync()
+					}
+				})
 			hdrBtn.Children(func() {
 				branchCol := pal.TextMuted
 				nameCol := pal.TextSecondary
-				nameWeight := 400
+				nameWeight := s.Regular
 				if g.containsActive {
 					branchCol = pal.Text
 					nameCol = pal.Text
-					nameWeight = 500
+					nameWeight = s.Medium
 				}
-				ui.Icon(c, icons.branch).FontSize(12).TextColor(branchCol)
-				ui.Text(c, g.shortBranch).
-					FontSize(12).
-					FontWeight(nameWeight).
-					TextColor(nameCol).
-					SingleLine().
-					Grow(1).
-					MinWidth(0)
+				ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(branchCol))
+				ui.Text(g.shortBranch).Style(s.FontSize(12), s.FontWeight(nameWeight), s.TextColor(nameCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 			})
-			if hdrBtn.Clicked() {
-				if len(g.threads) > 0 {
-					a.selectThread(g.threads[0].ID)
-				}
-			}
 
-			ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				if cardCollapsed && len(g.threads) > 1 {
-					ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(1, 5).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Children(func() {
-						a.renderAggregateStatusIcon(c, pal, g.threads)
-						ui.Text(c, fmt.Sprintf("%d", len(g.threads))).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+					ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Padding(1, 5), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
+						a.renderAggregateStatusIcon(pal, g.threads)
+						ui.Textf("%d", len(g.threads)).Style(s.Font(components.MonoFont), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 					})
 				}
 				if g.added > 0 || g.deleted > 0 {
-					ui.Text(c, fmt.Sprintf("+%d", g.added)).Font(components.MonoFont).FontSize(10).TextColor(pal.Success).SingleLine()
+					ui.Textf("+%d", g.added).Style(s.Font(components.MonoFont), s.FontSize(10), s.TextColor(pal.Success), s.SingleLine(true))
 					if g.deleted > 0 {
-						ui.Text(c, fmt.Sprintf("-%d", g.deleted)).Font(components.MonoFont).FontSize(10).TextColor(pal.Danger).SingleLine()
+						ui.Textf("-%d", g.deleted).Style(s.Font(components.MonoFont), s.FontSize(10), s.TextColor(pal.Danger), s.SingleLine(true))
 					}
 				}
-				delBtn := ui.ButtonBase(c.Key("wt-del-"+g.key)).
-					Size(18, 18).
-					Radius(5).
-					Center().
-					Cursor(ui.CursorPointer).
-					Label(a.tf(c, "sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch})).
-					Transition(components.HoverTransition)
-				if delBtn.Hovered() {
-					delBtn.Background(pal.SurfaceActive)
-				}
-				delOp := float32(0)
-				if wtHovered || rowHovered || delBtn.Hovered() {
-					delOp = 1
-				}
-				components.ApplyHoverFade(delBtn, delOp)
-				components.ApplyPressScale(delBtn, 0.9)
+				delBtn := ui.ButtonBase().Key("wt-del-"+g.key).
+					Label(a.tf("sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch})).
+					Style(
+						s.Width(18),
+						s.Height(18),
+						s.Radius(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Opacity(0),
+						s.GroupHover(s.Opacity(1)),
+						s.Hover(s.Opacity(1), s.Background(pal.SurfaceActive)),
+						components.PressScale(0.9),
+						ui.Animate(&ui.Transition{Animation: components.AnimFast, Colors: true, Opacity: true, Pose: true}),
+					).
+					OnClick(func() {
+						if len(g.threads) > 0 {
+							a.requestDeleteWorktree(g.threads[0])
+							a.markOverlays()
+						}
+					})
 				delBtn.Children(func() {
-					ui.Icon(c, icons.trash).FontSize(10).TextColor(pal.TextMuted)
+					ui.Icon(icons.trash).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
 				})
-				if delBtn.Clicked() && len(g.threads) > 0 {
-					a.requestDeleteWorktree(g.threads[0])
-				}
 
-				addBtn := ui.ButtonBase(c.Key("wt-add-"+g.key)).
-					Size(18, 18).
-					Radius(5).
-					Center().
-					Cursor(ui.CursorPointer).
-					Label(a.tf(c, "sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch})).
-					Transition(components.HoverTransition)
-				if addBtn.Hovered() {
-					addBtn.Background(pal.SurfaceActive)
-				}
-				addOp := float32(0.45)
-				if wtHovered || rowHovered || addBtn.Hovered() {
-					addOp = 1
-				}
-				components.ApplyHoverFade(addBtn, addOp)
-				components.ApplyPressScale(addBtn, 0.9)
+				addBtn := ui.ButtonBase().Key("wt-add-"+g.key).
+					Label(a.tf("sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch})).
+					Style(
+						s.Width(18),
+						s.Height(18),
+						s.Radius(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Opacity(0.45),
+						s.GroupHover(s.Opacity(1)),
+						s.Hover(s.Opacity(1), s.Background(pal.SurfaceActive)),
+						components.PressScale(0.9),
+						ui.Animate(&ui.Transition{Animation: components.AnimFast, Colors: true, Opacity: true, Pose: true}),
+					).
+					OnClick(func() {
+						a.openNewSessionInWorktree(g)
+					})
 				addBtn.Children(func() {
-					ui.Icon(c, icons.plus).FontSize(10).TextColor(pal.TextMuted)
+					ui.Icon(icons.plus).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
 				})
-				if addBtn.Clicked() {
-					a.openNewSessionInWorktree(g)
-				}
 			})
 		})
 
@@ -552,37 +576,33 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 			return
 		}
 
-		// Level 3 — Agent sessions nested directly under the worktree chevron via a
-		// 1px vertical guide rail (no secondary "N agents" collapse header).
-		// Use an outer padded wrapper instead of FillWidth()+left Margin so active
-		// session pills stay flush inside the sidebar's right boundary.
+		// Level 3 — Agent sessions nested directly under the worktree chevron.
 		railColor := pal.BorderSubtle
 		if g.containsActive {
 			railColor = pal.Border
 		}
-		ui.Box(c.Key("wt-children-wrap-"+g.key)).FillWidth().Padding(1, 0, 2, 10).Transition(components.DisclosureTransition).Children(func() {
-			ui.Column(c.Key("wt-children-"+g.key)).
-				FillWidth().
-				Padding(1, 0, 1, 8).
-				BorderWidth(0, 0, 0, 1).
-				BorderColor(railColor).
-				Gap(2).
-				Children(func() {
-					showQuickRemove := len(g.threads) > 1
-					for _, th := range g.threads {
-						if a.renderSessionRow(c, pal, th, g.shortBranch, th.ID == activeThreadID, showQuickRemove) {
-							removeSessionID = th.ID
-						}
-					}
-				})
+		ui.Box().Key("wt-children-wrap-"+g.key).Style(
+			s.Width(s.Fill),
+			s.Padding(1, 0, 2, 10),
+			components.DisclosureTransition,
+		).Children(func() {
+			ui.Column().Key("wt-children-"+g.key).Style(
+				s.Width(s.Fill),
+				s.Padding(1, 0, 1, 8),
+				s.BorderColor(railColor),
+				s.Gap(2),
+				s.BorderWidth(0, 0, 0, 1),
+			).Children(func() {
+				showQuickRemove := len(g.threads) > 1
+				for _, th := range g.threads {
+					a.renderSessionRow(pal, th, g.shortBranch, th.ID == activeThreadID, showQuickRemove)
+				}
+			})
 		})
 	})
-	if removeSessionID != "" {
-		a.deleteSessionOnly(c, removeSessionID)
-	}
 }
 
-func (a *App) renderAggregateStatusIcon(c *ui.Context, pal components.Palette, threads []*Thread) {
+func (a *App) renderAggregateStatusIcon(pal components.Palette, threads []*Thread) {
 	hasWaiting := false
 	hasRunning := false
 	for _, th := range threads {
@@ -594,11 +614,11 @@ func (a *App) renderAggregateStatusIcon(c *ui.Context, pal components.Palette, t
 	}
 	switch {
 	case hasWaiting:
-		ui.Box(c).Size(7, 7).Radius(components.RadiusPill).Background(pal.Warning)
+		ui.Box().Style(s.Width(7), s.Height(7), s.Radius(components.RadiusPill), s.Background(pal.Warning))
 	case hasRunning:
-		ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
+		ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 	default:
-		ui.Icon(c, icons.check).FontSize(11).TextColor(pal.Success)
+		ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
 	}
 }
 
@@ -674,119 +694,108 @@ func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag str
 	return title, tag
 }
 
-func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread, worktreeShortBranch string, active, showQuickRemove bool) (wantRemove bool) {
+func (a *App) renderSessionRow(pal components.Palette, th *Thread, worktreeShortBranch string, active, showQuickRemove bool) {
 	padV := float32(5)
 	if a.CompactDensity {
 		padV = 3
 	}
 	displayTitle, modelTag := sessionDisplayLabel(th, worktreeShortBranch)
-	wrap := ui.Row(c.Key("sess-"+th.ID)).
-		FillWidth().
-		Padding(padV, 7).
-		Radius(7).
-		Gap(5).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween)
-	rowHovered := wrap.Hovered()
-	if active {
-		wrap.Background(pal.Surface).
-			Border(1, pal.BorderSubtle).
-			Shadow(0, 1, 2, 0, pal.ShadowSoft)
-	} else {
-		wrap.Border(1, ui.Transparent)
-		if rowHovered {
-			wrap.Background(pal.SurfaceHover)
-		}
+	wrapAttrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Padding(padV, 7),
+		s.Radius(7),
+		s.Gap(5),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.BorderWidth(1),
+		components.HoverTransition,
 	}
-	wrap.Transition(components.HoverTransition)
-
+	if active {
+		wrapAttrs = append(wrapAttrs,
+			s.Background(pal.Surface),
+			s.BorderColor(pal.BorderSubtle),
+			s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft}),
+		)
+	} else {
+		wrapAttrs = append(wrapAttrs,
+			s.BorderColor(s.Transparent),
+			s.Hover(s.Background(pal.SurfaceHover)),
+		)
+	}
+	wrap := ui.Row().Key("sess-" + th.ID).Group().Style(wrapAttrs...)
 	wrap.Children(func() {
-		sel := ui.ButtonBase(c.Key("sess-sel-" + th.ID)).
-			Grow(1).
-			MinWidth(0).
-			Gap(6).
-			AlignItems(ui.Center).
-			Justify(ui.Start).
-			Cursor(ui.CursorPointer).
-			Label(displayTitle)
+		sel := ui.ButtonBase().Key("sess-sel-"+th.ID).Label(displayTitle).Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.Gap(6),
+			s.Align(s.Center),
+			s.Justify(s.Start),
+			s.Cursor(s.CursorPointer),
+		).OnClick(func() {
+			a.selectThread(th.ID)
+			a.Sync()
+		})
 		sel.Children(func() {
 			switch th.Status {
 			case StatusWaiting:
-				ui.Box(c).Size(6, 6).Radius(components.RadiusPill).Background(pal.Warning).Shrink(0)
+				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Warning), s.NoShrink(true))
 			case StatusRunning:
-				ui.Spinner(c).FontSize(10).TextColor(pal.TextMuted)
+				ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextMuted))
 			default:
-				ui.Icon(c, icons.check).FontSize(10).TextColor(pal.Success)
+				ui.Icon(icons.check).Style(s.FontSize(10), s.TextColor(pal.Success))
 			}
-			renderProviderIcon(c, th.Provider, 13, pal)
+			renderProviderIcon(th.Provider, 13, pal)
 			titleColor := pal.TextSecondary
-			weight := 400
+			weight := s.Regular
 			if active {
 				titleColor = pal.Text
-				weight = 500
+				weight = s.Medium
 			}
-			ui.Text(c, displayTitle).
-				FontSize(12).
-				FontWeight(weight).
-				TextColor(titleColor).
-				SingleLine().
-				Grow(1).
-				MinWidth(0)
+			ui.Text(displayTitle).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(titleColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
-		if sel.Clicked() {
-			a.selectThread(th.ID)
-		}
 
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			if th.Status == StatusWaiting {
-				components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "sidebar.badgeWaiting"))
+				components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.badgeWaiting"))
 			} else if modelTag != "" {
-				ui.Text(c, modelTag).
-					Font(components.MonoFont).
-					FontSize(10).
-					TextColor(pal.TextMuted).
-					SingleLine()
+				ui.Text(modelTag).Style(s.Font(components.MonoFont), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			}
 			if showQuickRemove {
 				rmKey := "rm-sess-" + th.ID
-				rmArmed := a.isConfirmArmed(c, rmKey)
-				rmBtn := ui.ButtonBase(c.Key(rmKey)).
-					Radius(5).
-					Center().
-					Cursor(ui.CursorPointer).
-					Label(a.tf(c, "sidebar.removeSession", map[string]any{"title": displayTitle})).
-					Transition(components.StatusMorphTransition)
+				rmArmed := a.isConfirmArmed(rmKey)
+				rmAttrs := []s.Attr{
+					s.Radius(5),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					components.PressScale(0.92),
+					ui.Animate(&ui.Transition{Animation: components.AnimSpring, Colors: true, Opacity: true, Pose: true}),
+				}
 				if rmArmed {
-					rmBtn.Padding(2, 6).Background(pal.Danger)
+					rmAttrs = append(rmAttrs, s.Padding(2, 6), s.Background(pal.Danger), s.Opacity(1))
 				} else {
-					rmBtn.Size(18, 18)
-					if rmBtn.Hovered() {
-						rmBtn.Background(pal.SurfaceHover)
-					}
+					rmAttrs = append(rmAttrs, s.Width(18), s.Height(18), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1), s.Background(pal.SurfaceHover)))
 				}
-				rmOp := float32(0)
-				if rmArmed || rowHovered || rmBtn.Hovered() {
-					rmOp = 1
-				}
-				components.ApplyHoverFade(rmBtn, rmOp)
-				components.ApplyPressScale(rmBtn, 0.92)
+				rmBtn := ui.ButtonBase().Key(rmKey).
+					Label(a.tf("sidebar.removeSession", map[string]any{"title": displayTitle})).
+					Style(rmAttrs...).
+					OnClick(func() {
+						if rmArmed {
+							a.clearConfirm(rmKey)
+							a.deleteSessionOnly(th.ID)
+							a.Sync()
+						} else {
+							a.armConfirm(rmKey)
+						}
+					})
 				rmBtn.Children(func() {
 					if rmArmed {
-						ui.Text(c, a.t(c, "common.confirmRemove")).FontSize(10).FontWeight(500).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+						ui.Text(a.t("common.confirmRemove")).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.SingleLine(true))
 					} else {
-						ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
+						ui.Icon(icons.closeX).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
 					}
 				})
-				if rmBtn.Clicked() {
-					if rmArmed {
-						a.clearConfirm(rmKey)
-						wantRemove = true
-					} else {
-						a.armConfirm(c, rmKey)
-					}
-				}
 			}
 		})
 	})
-	return wantRemove
 }

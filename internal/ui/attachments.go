@@ -12,6 +12,7 @@ import (
 	"cove/internal/components"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -126,13 +127,14 @@ func (a *App) removeAttachmentFromTab(tab *ChatTab, id string) {
 // handleComposerPaste intercepts Cmd+V / Ctrl+V / Edit->Paste on chat textareas.
 // Copied local files (Finder Cmd+C) and clipboard images (screenshots / Copy Image)
 // are attached as composer chips and saved to disk; plain text falls through untouched.
-func (a *App) handleComposerPaste(svc ui.Services, tab *ChatTab, text string) bool {
-	if tab == nil {
+func (a *App) handleComposerPaste(c *ui.Context, tab *ChatTab, text string) bool {
+	if tab == nil || c == nil {
 		return false
 	}
-	data := svc.ReadClipboardData(transfer.FileList, transfer.URIList, transfer.PNG)
+	data := c.Clipboard().Data(transfer.FileList, transfer.URIList, transfer.PNG)
 	if files, err := data.Files(); err == nil && len(files) > 0 {
 		if a.addAttachmentPathsToTab(tab, files) > 0 {
+			a.markChat()
 			return true
 		}
 	}
@@ -141,13 +143,17 @@ func (a *App) handleComposerPaste(svc ui.Services, tab *ChatTab, text string) bo
 		// so copying styled text from documents/spreadsheets still pastes text as expected.
 		trimmed := strings.TrimSpace(text)
 		if trimmed == "" || isLikelyImageURL(trimmed) {
-			return a.addPastedPNGToTab(tab, pngBytes)
+			if a.addPastedPNGToTab(tab, pngBytes) {
+				a.markChat()
+				return true
+			}
+			return false
 		}
 	}
 	return false
 }
 
-func (a *App) openAttachmentPickerForTab(c *ui.Context, tab *ChatTab) {
+func (a *App) openAttachmentPickerForTab(tab *ChatTab) {
 	if tab == nil {
 		return
 	}
@@ -158,7 +164,7 @@ func (a *App) openAttachmentPickerForTab(c *ui.Context, tab *ChatTab) {
 		}
 		return
 	}
-	title := a.t(c, "chat.attachFiles")
+	title := a.t("chat.attachFiles")
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:   a.Win,
@@ -239,24 +245,27 @@ func cloneAttachments(atts []Attachment) []Attachment {
 
 // renderAttachmentStrip renders compact image thumbnail pills and file chips
 // inside a composer (removable) or user message bubble (read-only).
-func (a *App) renderAttachmentStrip(c *ui.Context, pal components.Palette, keyPrefix string, atts []Attachment, removable bool) (removeID string) {
+func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, atts []Attachment, removable bool, onRemove func(string)) {
 	if len(atts) == 0 {
-		return ""
+		return
 	}
-	ui.Row(c.Key(keyPrefix)).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+	ui.Row().Key(keyPrefix).Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 		for _, item := range atts {
 			att := item
-			chip := ui.Row(c.Key(keyPrefix+"-"+att.ID)).
-				Padding(4, 8, 4, 5).
-				Radius(9).
-				Gap(7).
-				AlignItems(ui.Center).
-				Background(pal.SurfaceMuted).
-				Border(1, pal.BorderSubtle)
+			chip := ui.Row().Key(keyPrefix+"-"+att.ID).
+				Style(
+					style.Padding(4, 8, 4, 5),
+					style.Radius(9),
+					style.Gap(7),
+					style.Align(style.Center),
+					style.Background(pal.SurfaceMuted),
+					style.BorderWidth(1),
+					style.BorderColor(pal.BorderSubtle),
+				)
 			chip.Children(func() {
 				thumb := att.Thumb
 				if att.IsImage && thumb == nil && att.Path != "" {
-					entry := a.loadCachedImage(c, att.Path)
+					entry := a.loadCachedImage(att.Path)
 					entry.mu.Lock()
 					thumb = entry.src
 					entry.mu.Unlock()
@@ -264,8 +273,17 @@ func (a *App) renderAttachmentStrip(c *ui.Context, pal components.Palette, keyPr
 
 				renderContent := func() {
 					if att.IsImage && thumb != nil {
-						ui.Box(c).Size(26, 26).Radius(6).Clip().Border(1, pal.BorderSubtle).Shrink(0).Children(func() {
-							ui.Image(c, thumb).Size(26, 26)
+						src := thumb
+						ui.Box().Style(
+							style.Width(26),
+							style.Height(26),
+							style.Radius(6),
+							style.Overflow(style.Clip),
+							style.BorderWidth(1),
+							style.BorderColor(pal.BorderSubtle),
+							style.NoShrink(true),
+						).Children(func() {
+							ui.Image(func() ui.ImageSource { return src }).Style(style.Width(26), style.Height(26))
 						})
 					} else {
 						_, _, isCode := changedFileDirAndExt(att.Name)
@@ -273,53 +291,64 @@ func (a *App) renderAttachmentStrip(c *ui.Context, pal components.Palette, keyPr
 						if isCode {
 							ic = icons.fileCode
 						}
-						ui.Box(c).Size(24, 24).Radius(6).Background(pal.Surface).Center().Shrink(0).Children(func() {
-							ui.Icon(c, ic).FontSize(12).TextColor(pal.TextMuted)
+						ui.Box().Style(
+							style.Width(24),
+							style.Height(24),
+							style.Radius(6),
+							style.Background(pal.Surface),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 						})
 					}
 
-					ui.Column(c).Gap(1).Children(func() {
-						ui.Text(c, truncateRunes(att.Name, 24)).FontSize(11.5).FontWeight(500).TextColor(pal.Text).SingleLine()
+					ui.Column().Style(style.Gap(1)).Children(func() {
+						ui.Text(truncateRunes(att.Name, 24)).Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
 						if att.Size > 0 {
-							ui.Text(c, formatByteSize(att.Size)).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+							ui.Text(formatByteSize(att.Size)).Style(style.Font(components.MonoFont), style.FontSize(10), style.TextColor(pal.TextMuted), style.SingleLine(true))
 						}
 					})
 				}
 
 				if att.IsImage && att.Path != "" {
-					previewBtn := ui.ButtonBase(c.Key("open-att-" + keyPrefix + "-" + att.ID)).
-						Gap(7).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label(att.Name)
+					previewBtn := ui.ButtonBase().Key("open-att-"+keyPrefix+"-"+att.ID).
+						Label(att.Name).
+						Style(style.Gap(7), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+						OnClick(func() {
+							a.openImageLightbox(att.Path)
+							a.markOverlays()
+						})
 					previewBtn.Children(renderContent)
-					if previewBtn.Clicked() {
-						a.openImageLightbox(att.Path)
-					}
 				} else {
 					renderContent()
 				}
 
 				if removable {
-					rm := ui.ButtonBase(c.Key("rm-att-"+att.ID)).
-						Size(18, 18).
-						Radius(components.RadiusPill).
-						Center().
-						Cursor(ui.CursorPointer).
-						Label(a.tf(c, "chat.removeAttachment", map[string]any{"name": att.Name})).
-						Transition(components.HoverTransition)
-					if rm.Hovered() {
-						rm.Background(pal.SurfaceHover)
-					}
+					attID := att.ID
+					rm := ui.ButtonBase().Key("rm-att-"+attID).
+						Label(a.tf("chat.removeAttachment", map[string]any{"name": att.Name})).
+						Style(
+							style.Width(18),
+							style.Height(18),
+							style.Radius(components.RadiusPill),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(pal.SurfaceHover)),
+							components.HoverTransition,
+						).
+						OnClick(func() {
+							if onRemove != nil {
+								onRemove(attID)
+							}
+						})
 					rm.Children(func() {
-						ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
+						ui.Icon(icons.closeX).Style(style.FontSize(10), style.TextColor(pal.TextMuted))
 					})
-					if rm.Clicked() {
-						removeID = att.ID
-					}
 				}
 			})
 		}
 	})
-	return removeID
 }

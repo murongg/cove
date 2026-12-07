@@ -1,12 +1,15 @@
 package components
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // Swatch describes one circular color option in a ColorSwatches picker.
 // A transparent Color represents "no color" and renders noneIcon instead.
 type Swatch struct {
 	Name  string
-	Color ui.Color
+	Color s.Color
 }
 
 // ClampX keeps a floating overlay of width w inside container bounds
@@ -29,178 +32,205 @@ func ClampPosition(x, y, w, h, pad float32, container ui.Rect) (float32, float32
 }
 
 // MenuBackdrop renders a full-window transparent click-away layer behind a
-// floating menu. Returns true when left-clicked or right-clicked.
-func MenuBackdrop(c *ui.Context, key string, zIndex int) bool {
-	b := ui.ButtonBase(c.Key(key)).
-		Absolute().
-		Left(0).
-		Top(0).
-		Fill().
-		ZIndex(zIndex).
-		Label("Dismiss menu")
-	return b.Clicked() || b.RightClicked()
+// floating menu. Calls onDismiss when left-clicked or right-clicked.
+func MenuBackdrop(key string, zIndex int, onDismiss func()) ui.Element {
+	return ui.ButtonBase().Key(key).Label("Dismiss menu").Style(
+		s.Position(s.Absolute),
+		s.Left(0),
+		s.Top(0),
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.ZIndex(zIndex),
+	).OnClick(func() {
+		if onDismiss != nil {
+			onDismiss()
+		}
+	}).OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 1 && onDismiss != nil {
+			onDismiss()
+		}
+	})
 }
 
 // MenuCard creates a positioned floating context-menu container with Arc
 // rounded corners, hairline border, and elevated shadow.
-func MenuCard(c *ui.Context, pal Palette, key string, x, y, width float32, zIndex int) ui.Element {
-	return ui.Column(c.Key(key)).
-		Absolute().
-		Left(x).
-		Top(y).
-		Width(width).
-		Padding(6).
-		Radius(14).
-		Background(pal.Surface).
-		Border(1, pal.Border).
-		Shadow(0, 12, 32, 0, pal.ShadowSoft).
-		ZIndex(zIndex).
-		Transition(PopoverDownTransition)
+func MenuCard(pal Palette, key string, x, y, width float32, zIndex int) ui.Element {
+	return ui.Column().Key(key).Style(
+		s.Position(s.Absolute),
+		s.Left(x),
+		s.Top(y),
+		s.Width(width),
+		s.Padding(6),
+		s.Radius(14),
+		s.Background(pal.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(pal.Border),
+		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: pal.ShadowSoft}),
+		s.ZIndex(zIndex),
+		PopoverDownTransition,
+	)
 }
 
 // MenuCardBottom creates a bottom-anchored floating menu container whose bottom
 // edge sits `bottom` DIPs above the window bottom. Leaving Top unset lets
 // MyGo measure intrinsic content height so upward popovers stay flush above
 // their trigger even as row counts change.
-func MenuCardBottom(c *ui.Context, pal Palette, key string, x, bottom, width float32, zIndex int) ui.Element {
-	return ui.Column(c.Key(key)).
-		Absolute().
-		Left(x).
-		Bottom(bottom).
-		Width(width).
-		Padding(6).
-		Radius(14).
-		Background(pal.Surface).
-		Border(1, pal.Border).
-		Shadow(0, 12, 32, 0, pal.ShadowSoft).
-		ZIndex(zIndex).
-		Transition(PopoverUpTransition)
+func MenuCardBottom(pal Palette, key string, x, bottom, width float32, zIndex int) ui.Element {
+	return ui.Column().Key(key).Style(
+		s.Position(s.Absolute),
+		s.Left(x),
+		s.Bottom(bottom),
+		s.Width(width),
+		s.Padding(6),
+		s.Radius(14),
+		s.Background(pal.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(pal.Border),
+		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: pal.ShadowSoft}),
+		s.ZIndex(zIndex),
+		PopoverUpTransition,
+	)
 }
 
 // MenuItem renders a standard context menu row with leading icon, label, and
-// optional right-aligned shortcut hint. If onHover is non-nil it fires while
-// the pointer rests over the row (useful to close sibling submenus).
-func MenuItem(c *ui.Context, pal Palette, key string, icon *ui.SVG, label, shortcut string, onHover func()) bool {
-	row := ui.ButtonBase(c.Key(key)).
-		FillWidth().
-		Padding(7, 10).
-		Radius(9).
-		Justify(ui.SpaceBetween).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label(label)
-	if row.Hovered() {
-		if onHover != nil {
-			onHover()
-		}
-		row.Background(pal.SurfaceHover)
-	}
-	row.Transition(HoverTransition)
-	ApplyPressScale(row, 0.985)
-	row.Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			if icon != nil {
-				ui.Icon(c, icon).FontSize(14).TextColor(pal.TextSecondary)
+// optional right-aligned shortcut hint. If onHover is non-nil it fires when
+// the pointer enters the row (useful to close sibling submenus).
+func MenuItem(pal Palette, key string, icon *ui.SVG, label, shortcut string, onHover func()) ui.Element {
+	row := ui.ButtonBase().Key(key).Label(label).Style(
+		s.Width(s.Fill),
+		s.Padding(7, 10),
+		s.Radius(9),
+		s.Justify(s.SpaceBetween),
+		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(pal.SurfaceHover)),
+		PressScale(0.985),
+		HoverTransition,
+	)
+	if onHover != nil {
+		row.OnHover(func(in bool) {
+			if in {
+				onHover()
 			}
-			ui.Text(c, label).FontSize(13).TextColor(pal.Text).SingleLine()
+		})
+	}
+	row.Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			if icon != nil {
+				ui.Icon(icon).Style(s.FontSize(14), s.TextColor(pal.TextSecondary))
+			}
+			ui.Text(label).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true))
 		})
 		if shortcut != "" {
-			ui.Text(c, shortcut).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+			ui.Text(shortcut).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
 		}
 	})
-	return row.Clicked()
+	return row
 }
 
 // MenuSubmenuTrigger renders a menu row with a trailing chevron that opens a
 // child submenu on hover or click.
-func MenuSubmenuTrigger(c *ui.Context, pal Palette, key string, icon, chevron *ui.SVG, label string, open *bool) {
-	row := ui.ButtonBase(c.Key(key)).
-		FillWidth().
-		Padding(7, 10).
-		Radius(9).
-		Justify(ui.SpaceBetween).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label(label)
-	if row.Hovered() {
-		*open = true
-	}
-	if *open || row.Hovered() {
-		row.Background(pal.SurfaceActive)
-	}
-	row.Transition(HoverTransition)
-	row.Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			if icon != nil {
-				ui.Icon(c, icon).FontSize(14).TextColor(pal.TextSecondary)
+func MenuSubmenuTrigger(pal Palette, key string, icon, chevron *ui.SVG, label string, open *ui.Signal[bool]) ui.Element {
+	row := ui.ButtonBase().Key(key).Label(label).Style(
+		s.Width(s.Fill),
+		s.Padding(7, 10),
+		s.Radius(9),
+		s.Justify(s.SpaceBetween),
+		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if open.Get() {
+				return pal.SurfaceActive
 			}
-			ui.Text(c, label).FontSize(13).TextColor(pal.Text).SingleLine()
+			return s.Transparent
+		}),
+		s.Hover(s.Background(pal.SurfaceActive)),
+		HoverTransition,
+	).OnHover(func(in bool) {
+		if in {
+			open.Set(true)
+		}
+	}).OnClick(func() {
+		// Keep open on click rather than toggling: pointer entry fires OnHover(true)
+		// immediately before OnClick, so toggling here would close a submenu just opened by hover.
+		open.Set(true)
+	})
+	row.Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			if icon != nil {
+				ui.Icon(icon).Style(s.FontSize(14), s.TextColor(pal.TextSecondary))
+			}
+			ui.Text(label).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true))
 		})
 		if chevron != nil {
-			ui.Icon(c, chevron).FontSize(13).TextColor(pal.TextMuted)
+			ui.Icon(chevron).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
 		}
 	})
-	if row.Clicked() {
-		*open = !*open
-	}
+	return row
 }
 
 // MenuDivider renders a 1px hairline separator spaced for menu sections.
-func MenuDivider(c *ui.Context, pal Palette) {
-	Divider(c, pal).Margin(4, 2)
+func MenuDivider(pal Palette) {
+	Divider(pal).Style(s.Margin(4, 2))
 }
 
 // ColorSwatches renders a titled horizontal row of circular color swatches and
-// returns the newly selected index (or -1 if unchanged this frame).
-func ColorSwatches(c *ui.Context, pal Palette, title string, swatches []Swatch, selected int, noneIcon *ui.SVG) int {
-	picked := -1
-	ui.Column(c).FillWidth().Padding(4, 8, 6, 8).Gap(8).Children(func() {
+// calls onPick with the selected index when clicked.
+func ColorSwatches(pal Palette, title string, swatches []Swatch, selected func() int, noneIcon *ui.SVG, onPick func(int)) {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(4, 8, 6, 8), s.Gap(8)).Children(func() {
 		if title != "" {
-			ui.Text(c, title).FontSize(11).TextColor(pal.TextMuted).Padding(2, 2, 0, 2)
+			ui.Text(title).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Padding(2, 2, 0, 2))
 		}
-		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			for i, spec := range swatches {
 				idx := i
-				isSel := selected == idx
-				sw := ui.ButtonBase(c.Key("swatch-"+spec.Name)).
-					Size(20, 20).
-					Radius(RadiusPill).
-					Center().
-					Cursor(ui.CursorPointer).
-					Label(title + " " + spec.Name)
-				if isSel {
-					sw.Border(1.5, pal.Text)
-				} else if sw.Hovered() {
-					sw.Border(1.5, pal.BorderStrong)
+				sp := spec
+				isSel := func() bool {
+					return selected != nil && selected() == idx
 				}
-				sw.Transition(HoverTransition)
-				hoverTarget := float32(1)
-				if sw.Pressed() {
-					hoverTarget = 0.92
-				} else if sw.Hovered() {
-					hoverTarget = 1.12
-				}
-				if s := sw.AnimateTo("sw-scale", hoverTarget, AnimSpring); s != 1 {
-					sw.Scale(s, s)
-				}
-				sw.Children(func() {
-					if spec.Color == ui.Transparent {
-						if noneIcon != nil {
-							ui.Icon(c, noneIcon).FontSize(14).TextColor(pal.TextMuted)
+				sw := ui.ButtonBase().Key("swatch-"+sp.Name).Label(title+" "+sp.Name).Style(
+					s.Width(20),
+					s.Height(20),
+					s.Radius(RadiusPill),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.BorderWidth(func() float32 {
+						if isSel() {
+							return 1.5
 						}
-					} else {
-						dotSize := float32(14)
-						if isSel {
-							dotSize = 12
+						return 0
+					}),
+					s.BorderColor(func() s.Color {
+						if isSel() {
+							return pal.Text
 						}
-						ui.Box(c).Size(dotSize, dotSize).Radius(RadiusPill).Background(spec.Color)
+						return s.Transparent
+					}),
+					s.Hover(s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong), s.Scale(1.12)),
+					s.Pressed(s.Scale(0.92)),
+					ui.Animate(&ui.Transition{Animation: AnimSpring, Colors: true, Pose: true}),
+				).OnClick(func() {
+					if onPick != nil {
+						onPick(idx)
 					}
 				})
-				if sw.Clicked() {
-					picked = idx
-				}
+				sw.Children(func() {
+					if !sp.Color.IsSet() || sp.Color == s.Transparent {
+						if noneIcon != nil {
+							ui.Icon(noneIcon).Style(s.FontSize(14), s.TextColor(pal.TextMuted))
+						}
+					} else {
+						dotSize := func() s.Length {
+							if isSel() {
+								return s.Px(12)
+							}
+							return s.Px(14)
+						}
+						ui.Box().Style(s.Width(dotSize), s.Height(dotSize), s.Radius(RadiusPill), s.Background(sp.Color))
+					}
+				})
 			}
 		})
 	})
-	return picked
 }

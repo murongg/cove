@@ -51,10 +51,12 @@ func TestOnboardingSelectsDetectedCLIs(t *testing.T) {
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-onboarding-detected-light-zh.png"), tester.Image())
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-onboarding-detected-dark-zh.png"), tester.Image())
@@ -64,13 +66,14 @@ func TestOnboardingSelectsDetectedCLIs(t *testing.T) {
 	if !ok {
 		t.Fatal("expected missing Claude CLI to be shown")
 	}
-	tester.ClickAt(missing.X+missing.W/2, missing.Y+missing.H/2)
+	tester.ClickAt(ui.Point{X: missing.X + missing.W/2, Y: missing.Y + missing.H/2})
 	if app.EnabledAgents[ProviderClaude] {
 		t.Fatal("clicking a missing Agent must not select it")
 	}
 
 	mockCLIPath(t, ProviderCodex, ProviderClaude)
 	app.RefreshCLIStatus()
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("Claude"); err != nil {
 		t.Fatalf("select Claude after detection: %v", err)

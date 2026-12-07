@@ -1,9 +1,12 @@
 package components
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 type segmentedMatch struct {
-	ptr *int
+	sig *ui.Signal[int]
 }
 
 type navItemMatch struct{}
@@ -11,121 +14,136 @@ type navItemMatch struct{}
 // Segmented renders Arc UI's muted pill track with a spring-animated sliding
 // raised thumb (via MyGo's Match layoutId transition). Set stretch=true to fill
 // the available width evenly, or stretch=false to hug labels without truncating.
-func Segmented(c *ui.Context, pal Palette, selected *int, stretch bool, labels ...string) {
-	row := ui.Row(c).
-		Padding(3).
-		Gap(2).
-		Radius(11).
-		Background(pal.SurfaceMuted).
-		Border(1, pal.BorderSubtle).
-		AlignItems(ui.Center).
-		Shrink(0)
-	if stretch {
-		row.FillWidth()
+func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...string) {
+	rowAttrs := []s.Attr{
+		s.Padding(3),
+		s.Gap(2),
+		s.Radius(11),
+		s.Background(pal.SurfaceMuted),
+		s.BorderWidth(1),
+		s.BorderColor(pal.BorderSubtle),
+		s.Align(s.Center),
+		s.NoShrink(true),
 	}
-	row.Children(func() {
-		for i, lbl := range labels {
-			active := *selected == i
-			btn := ui.ButtonBase(c.Key(lbl)).
-				Padding(4, 10).
-				Radius(8).
-				Justify(ui.Center).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Shrink(0).
-				Label(lbl)
-			if stretch {
-				btn.Grow(1)
-			}
-			fg := pal.TextMuted
-			if active {
-				btn.ZIndex(0)
-				fg = pal.Text
-			} else {
+	if stretch {
+		rowAttrs = append(rowAttrs, s.Width(s.Fill))
+	}
+	ui.Row().Style(rowAttrs...).Children(func() {
+		for idx, lbl := range labels {
+			i := idx
+			label := lbl
+			isActive := func() bool { return selected.Get() == i }
+			btnAttrs := []s.Attr{
+				s.Padding(4, 10),
+				s.Radius(8),
+				s.Justify(s.Center),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
 				// Keep inactive segment labels at ZIndex(1) so the sliding thumb
 				// glides cleanly behind sibling text without ever occluding it.
-				btn.ZIndex(1)
-				if btn.Hovered() {
-					btn.Background(pal.SurfaceHover.Alpha(0.55))
-					fg = pal.Text
-				}
+				s.ZIndex(func() int {
+					if isActive() {
+						return 0
+					}
+					return 1
+				}),
+				s.TextColor(func() s.Color {
+					if isActive() {
+						return pal.Text
+					}
+					return pal.TextMuted
+				}),
+				s.Hover(s.Background(pal.SurfaceHover.Alpha(0.55)), s.TextColor(pal.Text)),
+				PressScale(0.97),
+				HoverTransition,
 			}
-			btn.Transition(HoverTransition)
-			ApplyPressScale(btn, 0.97)
+			if stretch {
+				btnAttrs = append(btnAttrs, s.Grow(1))
+			}
+			btn := ui.ButtonBase().Key(label).Label(label).Style(btnAttrs...).OnClick(func() {
+				selected.Set(i)
+			})
 			btn.Children(func() {
-				if active {
-					// Sliding raised thumb matched across siblings via the selected pointer.
+				ui.Show(isActive, func() {
+					// Sliding raised thumb matched across siblings via the selected signal.
 					// PassThrough prevents pointer interception; ZIndex(-1) guarantees it
 					// always paints under the label text (still above the track background).
-					ui.Box(c.Key("seg-thumb")).
-						Absolute().
-						Left(0).
-						Top(0).
-						Fill().
-						ZIndex(-1).
-						PassThrough().
-						Radius(8).
-						Background(pal.Surface).
-						Border(1, pal.BorderSubtle).
-						Shadow(0, 1, 2, 0, pal.ShadowThumb).
-						Transition(ui.ElementTransition{
-							Animation: &AnimSpring,
+					ui.Box().Key("seg-thumb").PassThrough(true).Style(
+						s.Position(s.Absolute),
+						s.Left(0),
+						s.Top(0),
+						s.Width(s.Fill),
+						s.Height(s.Fill),
+						s.ZIndex(-1),
+						s.Radius(8),
+						s.Background(pal.Surface),
+						s.BorderWidth(1),
+						s.BorderColor(pal.BorderSubtle),
+						s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowThumb}),
+						ui.Animate(&ui.Transition{
+							Animation: AnimSpring,
 							Position:  true,
 							Size:      true,
-							Match:     segmentedMatch{ptr: selected},
-						})
-				}
-				w := 300
-				if active {
-					w = 400
-				}
-				ui.Text(c, lbl).ZIndex(1).FontSize(12).FontWeight(w).TextColor(fg).SingleLine()
+							Match:     segmentedMatch{sig: selected},
+						}),
+					)
+				})
+				ui.Text(label).Style(
+					s.ZIndex(1),
+					s.FontSize(12),
+					s.FontWeight(func() s.Weight {
+						if isActive() {
+							return s.Regular
+						}
+						return s.Light
+					}),
+					s.SingleLine(true),
+				)
 			})
-			if btn.Clicked() {
-				*selected = i
-			}
 		}
 	})
 }
 
 // StatusPill renders a compact rounded pill badge that smoothly morphs its
 // size, tint, icon, and label across live agent state transitions.
-func StatusPill(c *ui.Context, bg, fg ui.Color, icon *ui.SVG, spinning bool, label string) {
-	ui.Row(c).
-		Padding(4, 9).
-		Gap(5).
-		Radius(RadiusPill).
-		Background(bg).
-		AlignItems(ui.Center).
-		Shrink(0).
-		Transition(StatusMorphTransition).
-		Children(func() {
-			if spinning {
-				ui.Spinner(c).FontSize(11).TextColor(fg)
-			} else if icon != nil {
-				ui.Icon(c, icon).FontSize(12).TextColor(fg).ContentTransition(ui.ContentTransition{})
-			}
-			txt := ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
-			if spinning {
-				txt.Opacity(LivePulseOpacity(c))
-			}
-		})
+func StatusPill(bg, fg s.Color, icon *ui.SVG, spinning bool, label string) {
+	ui.Row().Style(
+		s.Padding(4, 9),
+		s.Gap(5),
+		s.Radius(RadiusPill),
+		s.Background(bg),
+		s.Align(s.Center),
+		s.NoShrink(true),
+		StatusMorphTransition,
+	).Children(func() {
+		if spinning {
+			ui.Spinner().Style(s.FontSize(11), s.TextColor(fg))
+		} else if icon != nil {
+			ui.Icon(icon).ContentTransition(ui.ContentTransition{}).Style(s.FontSize(12), s.TextColor(fg))
+		}
+		txtAttrs := []s.Attr{s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true)}
+		if spinning {
+			txtAttrs = append(txtAttrs, s.Opacity(LivePulseOpacity()))
+		}
+		ui.Text(label).Style(txtAttrs...)
+	})
 }
 
 // Badge renders a tiny tinted pill label (such as a compact status tag).
-func Badge(c *ui.Context, bg, fg ui.Color, label string) {
-	ui.Box(c).
-		Padding(2, 7).
-		Radius(RadiusPill).
-		Background(bg).
-		Shrink(0).
-		Children(func() {
-			ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(fg).SingleLine()
-		})
+func Badge(bg, fg s.Color, label string) {
+	ui.Box().Style(
+		s.Padding(2, 7),
+		s.Radius(RadiusPill),
+		s.Background(bg),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true))
+	})
 }
 
 // Keycap renders a tiny tactile keyboard hint matching Arc UI's Approvals and Composer.
-func Keycap(c *ui.Context, pal Palette, text string, inverted bool) {
+func Keycap(pal Palette, text string, inverted bool) {
 	bg := pal.Surface
 	fg := pal.TextMuted
 	bd := pal.Border
@@ -134,239 +152,271 @@ func Keycap(c *ui.Context, pal Palette, text string, inverted bool) {
 		fg = pal.PrimaryText
 		bd = pal.PrimaryText.Alpha(0.24)
 	}
-	ui.Box(c).
-		Padding(2, 5).
-		Radius(5).
-		Background(bg).
-		Border(1, bd).
-		Children(func() {
-			ui.Text(c, text).Font(MonoFont).FontSize(11).TextColor(fg).SingleLine()
-		})
+	ui.Box().Style(
+		s.Padding(2, 5),
+		s.Radius(5),
+		s.Background(bg),
+		s.BorderWidth(1),
+		s.BorderColor(bd),
+	).Children(func() {
+		ui.Text(text).Style(s.Font(MonoFont), s.FontSize(11), s.TextColor(fg), s.SingleLine(true))
+	})
 }
 
 // RemovableChip renders a dismissible monospace pill (e.g. quoted @file tags).
-// Returns true when clicked to remove.
-func RemovableChip(c *ui.Context, pal Palette, key, text string, closeIcon *ui.SVG) bool {
-	chip := ui.ButtonBase(c.Key(key)).
-		Padding(3, 9).
-		Radius(RadiusPill).
-		Background(pal.Surface).
-		Border(1, pal.Border).
-		Gap(6).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label("Remove " + text)
-	if chip.Hovered() {
-		chip.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
-	}
-	chip.Transition(ChipTransition)
-	ApplyPressScale(chip, 0.96)
+func RemovableChip(pal Palette, key, text string, closeIcon *ui.SVG) ui.Element {
+	chip := ui.ButtonBase().Key(key).Label("Remove "+text).Style(
+		s.Padding(3, 9),
+		s.Radius(RadiusPill),
+		s.Background(pal.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(pal.Border),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)),
+		PressScale(0.96),
+		ChipTransition,
+	)
 	chip.Children(func() {
-		ui.Text(c, text).Font(MonoFont).FontSize(11).TextColor(pal.Text).SingleLine()
+		ui.Text(text).Style(s.Font(MonoFont), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
 		if closeIcon != nil {
-			ui.Icon(c, closeIcon).FontSize(11).TextColor(pal.TextMuted)
+			ui.Icon(closeIcon).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 		}
 	})
-	return chip.Clicked()
+	return chip
 }
 
 // SearchInput renders an elevated single-line search field with a leading icon,
 // subtle focus border elevation, and a 1-click clear button when non-empty.
-func SearchInput(c *ui.Context, pal Palette, value *string, placeholder string, searchIcon *ui.SVG) ui.Element {
-	var in ui.Element
-	box := ui.Row(c).
-		Padding(6, 10).
-		Gap(7).
-		Radius(RadiusControl).
-		Background(pal.Surface).
-		Border(1, pal.Border).
-		AlignItems(ui.Center).
-		Transition(HoverTransition)
-	if box.FocusWithin() {
-		box.BorderColor(pal.BorderStrong).Shadow(0, 0, 0, 2, pal.Border.Alpha(0.45))
-	} else if box.Hovered() {
-		box.BorderColor(pal.BorderStrong)
-	}
+func SearchInput(pal Palette, value *ui.Signal[string], placeholder string, searchIcon *ui.SVG) *ui.TextInputElement {
+	var in *ui.TextInputElement
+	box := ui.Row().Group().Style(
+		s.Padding(6, 10),
+		s.Gap(7),
+		s.Radius(RadiusControl),
+		s.Background(pal.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(pal.Border),
+		s.Align(s.Center),
+		s.Hover(s.BorderColor(pal.BorderStrong)),
+		s.FocusWithin(
+			s.BorderColor(pal.BorderStrong),
+			s.Shadow(s.BoxShadow{Spread: 2, Color: pal.Border.Alpha(0.45)}),
+		),
+		HoverTransition,
+	)
 	box.Children(func() {
 		if searchIcon != nil {
-			iconCol := pal.TextMuted
-			if box.FocusWithin() {
-				iconCol = pal.TextSecondary
-			}
-			ui.Icon(c, searchIcon).FontSize(13).TextColor(iconCol)
+			ui.Icon(searchIcon).Style(
+				s.FontSize(13),
+				s.TextColor(pal.TextMuted),
+				s.GroupFocusWithin(s.TextColor(pal.TextSecondary)),
+			)
 		}
-		in = ui.TextInputBase(c, value).
-			Placeholder(placeholder).
-			PlaceholderColor(pal.TextMuted).
-			FontSize(12).
-			TextColor(pal.Text).
-			Grow(1)
-		if value != nil && *value != "" {
-			clearBtn := ui.ButtonBase(c.Key("search-clear")).
-				Size(16, 16).
-				Radius(RadiusPill).
-				Center().
-				Background(pal.SurfaceMuted).
-				Cursor(ui.CursorPointer).
-				Shrink(0).
-				Label("Clear search")
-			if clearBtn.Hovered() {
-				clearBtn.Background(pal.SurfaceActive)
-			}
-			clearBtn.Transition(HoverTransition)
-			ApplyPressScale(clearBtn, 0.9)
-			clearBtn.Children(func() {
-				ui.Text(c, "×").FontSize(11).FontWeight(500).TextColor(pal.TextMuted).SingleLine()
+		in = ui.TextInputBase(value).Placeholder(placeholder)
+		in.Style(
+			s.PlaceholderColor(pal.TextMuted),
+			s.FontSize(12),
+			s.TextColor(pal.Text),
+			s.Grow(1),
+		)
+		ui.Show(func() bool { return value != nil && value.Get() != "" }, func() {
+			clearBtn := ui.ButtonBase().Key("search-clear").Label("Clear search").Style(
+				s.Width(16),
+				s.Height(16),
+				s.Radius(RadiusPill),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(pal.SurfaceMuted),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
+				s.Hover(s.Background(pal.SurfaceActive)),
+				PressScale(0.9),
+				HoverTransition,
+			).OnClick(func() {
+				value.Set("")
 			})
-			if clearBtn.Clicked() {
-				*value = ""
-			}
-		}
+			clearBtn.Children(func() {
+				ui.Text("×").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			})
+		})
 	})
 	return in
 }
 
 // TextField renders a crisp Arc-styled single-line text input suitable for
 // dialogs and settings forms with smooth focus ring elevation.
-func TextField(c *ui.Context, pal Palette, key string, value *string, placeholder string) ui.Element {
-	in := ui.TextInputBase(c.Key(key), value).
-		Placeholder(placeholder).
-		PlaceholderColor(pal.TextMuted).
-		Padding(8, 11).
-		Radius(RadiusControl).
-		Background(pal.Background).
-		Border(1, pal.Border).
-		FontSize(13).
-		TextColor(pal.Text).
-		FillWidth().
-		Transition(HoverTransition)
-	if in.Focused() {
-		in.BorderColor(pal.BorderStrong).Shadow(0, 0, 0, 2, pal.Border.Alpha(0.45))
-	} else if in.Hovered() {
-		in.BorderColor(pal.BorderStrong)
-	}
+func TextField(pal Palette, key string, value *ui.Signal[string], placeholder string) *ui.TextInputElement {
+	in := ui.TextInputBase(value).Placeholder(placeholder)
+	in.Key(key).Style(
+		s.PlaceholderColor(pal.TextMuted),
+		s.Padding(8, 11),
+		s.Radius(RadiusControl),
+		s.Background(pal.Background),
+		s.BorderWidth(1),
+		s.BorderColor(pal.Border),
+		s.FontSize(13),
+		s.TextColor(pal.Text),
+		s.Width(s.Fill),
+		s.Hover(s.BorderColor(pal.BorderStrong)),
+		s.Focused(
+			s.BorderColor(pal.BorderStrong),
+			s.Shadow(s.BoxShadow{Spread: 2, Color: pal.Border.Alpha(0.45)}),
+		),
+		HoverTransition,
+	)
 	return in
 }
 
 // Switch renders a calm monochrome pill toggle switch with a spring-animated
-// sliding thumb and smooth track color interpolation. Returns true when toggled.
-func Switch(c *ui.Context, pal Palette, key string, value *bool, label string) bool {
-	on := *value
-	trackBg := pal.BorderStrong
-	targetX := float32(0)
-	if on {
-		trackBg = pal.PrimaryBg
-		targetX = 18
-	}
-	btn := ui.ButtonBase(c.Key(key)).
-		Size(40, 22).
-		Padding(3).
-		Radius(RadiusPill).
-		Background(trackBg).
-		AlignItems(ui.Center).
-		Justify(ui.Start).
-		Shrink(0).
-		Label(label).
-		Transition(HoverTransition)
-	if !btn.IsDisabled() {
-		btn.Cursor(ui.CursorPointer)
-	}
-	ApplyPressScale(btn, 0.95)
-	btn.Children(func() {
-		thumb := ui.Box(c).
-			Size(16, 16).
-			Radius(RadiusPill).
-			Background(pal.PrimaryText).
-			Shadow(0, 1, 2, 0, pal.ShadowThumb)
-		x := thumb.AnimateTo("thumb-x", targetX, AnimSpring)
-		if x != 0 {
-			thumb.Translate(x, 0)
+// sliding thumb and smooth track color interpolation.
+func Switch(pal Palette, key string, value *ui.Signal[bool], label string, onToggle ...func(bool)) ui.Element {
+	btn := ui.ButtonBase().Key(key).Label(label).Style(
+		s.Width(40),
+		s.Height(22),
+		s.Padding(3),
+		s.Radius(RadiusPill),
+		s.Background(func() s.Color {
+			if value.Get() {
+				return pal.PrimaryBg
+			}
+			return pal.BorderStrong
+		}),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+		s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		s.Disabled(s.Cursor(s.CursorDefault)),
+		PressScale(0.95),
+		HoverTransition,
+	).OnClick(func() {
+		next := !value.Peek()
+		value.Set(next)
+		for _, fn := range onToggle {
+			if fn != nil {
+				fn(next)
+			}
 		}
 	})
-	if btn.Clicked() {
-		*value = !on
-		return true
-	}
-	return false
+	btn.Children(func() {
+		ui.Box().Style(
+			s.Width(16),
+			s.Height(16),
+			s.Radius(RadiusPill),
+			s.Background(pal.PrimaryText),
+			s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowThumb}),
+			s.X(func() float32 {
+				if value.Get() {
+					return 18
+				}
+				return 0
+			}),
+			ui.Animate(&ui.Transition{Animation: AnimSpring, Pose: true}),
+		)
+	})
+	return btn
 }
 
 // NavItem renders a settings-sidebar navigation row with a spring-matched
 // sliding rounded pill surface when active.
-func NavItem(c *ui.Context, pal Palette, key string, icon *ui.SVG, label string, active bool) bool {
-	fg := pal.TextSecondary
-	btn := ui.ButtonBase(c.Key(key)).
-		FillWidth().
-		Padding(8, 12).
-		Radius(RadiusControl).
-		Gap(10).
-		AlignItems(ui.Center).
-		Justify(ui.Start).
-		Cursor(ui.CursorPointer).
-		Label(label)
-	if active {
-		btn.ZIndex(0)
-		fg = pal.Text
-	} else {
+func NavItem[B ui.BoolValue](pal Palette, key string, icon *ui.SVG, label string, active B) ui.Element {
+	var isActive func() bool
+	switch v := any(active).(type) {
+	case bool:
+		isActive = func() bool { return v }
+	case func() bool:
+		isActive = v
+	case *ui.Signal[bool]:
+		isActive = v.Get
+	case *ui.Memo[bool]:
+		isActive = v.Get
+	}
+
+	btn := ui.ButtonBase().Key(key).Label(label).Style(
+		s.Width(s.Fill),
+		s.Padding(8, 12),
+		s.Radius(RadiusControl),
+		s.Gap(10),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+		s.Cursor(s.CursorPointer),
 		// Keep inactive nav labels above ZIndex(0) so the sliding active pill
 		// glides smoothly behind sibling text rather than painting over it.
-		btn.ZIndex(1)
-		if btn.Hovered() {
-			fg = pal.Text
-			btn.Background(pal.SurfaceHover)
-		}
-	}
-	btn.Transition(HoverTransition)
-	ApplyPressScale(btn, 0.985)
+		s.ZIndex(func() int {
+			if isActive() {
+				return 0
+			}
+			return 1
+		}),
+		s.TextColor(func() s.Color {
+			if isActive() {
+				return pal.Text
+			}
+			return pal.TextSecondary
+		}),
+		s.Hover(s.Background(pal.SurfaceHover), s.TextColor(pal.Text)),
+		PressScale(0.985),
+		HoverTransition,
+	)
 	btn.Children(func() {
-		if active {
-			ui.Box(c.Key("nav-pill")).
-				Absolute().
-				Left(0).
-				Top(0).
-				Fill().
-				ZIndex(-1).
-				PassThrough().
-				Radius(RadiusControl).
-				Background(pal.Surface).
-				Border(1, pal.Border).
-				Shadow(0, 1, 2, 0, pal.ShadowSoft).
-				Transition(ui.ElementTransition{
-					Animation: &AnimSpring,
+		ui.Show(isActive, func() {
+			ui.Box().Key("nav-pill").PassThrough(true).Style(
+				s.Position(s.Absolute),
+				s.Left(0),
+				s.Top(0),
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.ZIndex(-1),
+				s.Radius(RadiusControl),
+				s.Background(pal.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(pal.Border),
+				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft}),
+				ui.Animate(&ui.Transition{
+					Animation: AnimSpring,
 					Position:  true,
 					Size:      true,
 					Match:     navItemMatch{},
-				})
-		}
+				}),
+			)
+		})
 		if icon != nil {
-			ui.Icon(c, icon).ZIndex(1).FontSize(14).TextColor(fg)
+			ui.Icon(icon).Style(s.ZIndex(1), s.FontSize(14))
 		}
-		w := 300
-		if active {
-			w = 400
-		}
-		ui.Text(c, label).ZIndex(1).FontSize(13).FontWeight(w).TextColor(fg).SingleLine()
+		ui.Text(label).Style(
+			s.ZIndex(1),
+			s.FontSize(13),
+			s.FontWeight(func() s.Weight {
+				if isActive() {
+					return s.Regular
+				}
+				return s.Light
+			}),
+			s.SingleLine(true),
+		)
 	})
-	return btn.Clicked()
+	return btn
 }
 
 // SettingRow renders the two-column Arc Settings row: title + muted description
 // on the left, control slot on the right, separated by a 1px bottom hairline.
-func SettingRow(c *ui.Context, pal Palette, title, description string, control func()) {
-	ui.Row(c).
-		FillWidth().
-		Padding(16, 0).
-		Gap(24).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.BorderSubtle).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, title).FontSize(13).FontWeight(400).TextColor(pal.Text)
-				if description != "" {
-					ui.Text(c, description).FontSize(12).TextColor(pal.TextMuted)
-				}
-			})
-			ui.Row(c).AlignItems(ui.Center).Shrink(0).Children(control)
+func SettingRow(pal Palette, title, description string, control func()) {
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(16, 0),
+		s.Gap(24),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(pal.BorderSubtle),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+	).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+			ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(pal.Text))
+			if description != "" {
+				ui.Text(description).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+			}
 		})
+		ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(control)
+	})
 }

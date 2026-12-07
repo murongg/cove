@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -39,235 +40,292 @@ var (
 		},
 	}
 
-	// HoverTransition smoothly interpolates background, border, and elevation shadows
-	// across hover/active states without shifting layout geometry.
-	HoverTransition = ui.ElementTransition{
-		Duration: 130 * time.Millisecond,
-		Ease:     ui.EaseOut,
-		Colors:   true,
-		Shadows:  true,
-	}
+	// HoverTransition smoothly interpolates background, border, elevation shadows,
+	// and press scale across hover/active/pressed states without shifting layout.
+	HoverTransition = ui.Animate(&ui.Transition{
+		Animation: AnimFast,
+		Colors:    true,
+		Shadow:    true,
+		Pose:      true,
+	})
 
 	// ModalBackdropTransition fades modal backdrops in and out gently.
-	ModalBackdropTransition = ui.ElementTransition{
-		Duration:     150 * time.Millisecond,
-		ExitDuration: 110 * time.Millisecond,
-		Ease:         ui.EaseOut,
-		Enter:        &ui.Motion{Opacity: 0},
-		Exit:         &ui.Motion{Opacity: 0},
-	}
+	ModalBackdropTransition = s.Of(
+		s.Enter(s.Opacity(0)),
+		s.Exit(s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut},
+			ExitDuration: 110 * time.Millisecond,
+			Opacity:      true,
+		}),
+	)
 
 	// ModalPanelTransition springs centered dialogs into focus with subtle lift and scale.
-	ModalPanelTransition = ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: 110 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Y: 8, Scale: 0.97, Opacity: 0},
-		Exit:         &ui.Motion{Y: 6, Scale: 0.98, Opacity: 0},
-	}
+	ModalPanelTransition = s.Of(
+		s.Enter(s.Y(8), s.Scale(0.97), s.Opacity(0)),
+		s.Exit(s.Y(6), s.Scale(0.98), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    AnimPanel,
+			ExitDuration: 110 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// PopoverDownTransition animates menus and dropdowns opening downward from a trigger.
-	PopoverDownTransition = ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: 100 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Y: -6, Scale: 0.97, Opacity: 0},
-		Exit:         &ui.Motion{Y: -4, Scale: 0.98, Opacity: 0},
-	}
+	PopoverDownTransition = s.Of(
+		s.Enter(s.Y(-6), s.Scale(0.97), s.Opacity(0)),
+		s.Exit(s.Y(-4), s.Scale(0.98), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    AnimPanel,
+			ExitDuration: 100 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// PopoverUpTransition animates composer popovers opening upward above a trigger.
-	PopoverUpTransition = ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: 100 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Y: 6, Scale: 0.97, Opacity: 0},
-		Exit:         &ui.Motion{Y: 4, Scale: 0.98, Opacity: 0},
-	}
+	PopoverUpTransition = s.Of(
+		s.Enter(s.Y(6), s.Scale(0.97), s.Opacity(0)),
+		s.Exit(s.Y(4), s.Scale(0.98), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    AnimPanel,
+			ExitDuration: 100 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// ToastTransition drops floating toast banners smoothly from the top edge.
-	ToastTransition = ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: 130 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Y: -10, Scale: 0.96, Opacity: 0},
-		Exit:         &ui.Motion{Y: -8, Scale: 0.96, Opacity: 0},
-	}
+	ToastTransition = s.Of(
+		s.Enter(s.Y(-10), s.Scale(0.96), s.Opacity(0)),
+		s.Exit(s.Y(-8), s.Scale(0.96), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    AnimPanel,
+			ExitDuration: 130 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// FloatingPillTransition lifts floating overlays like the "Scroll to bottom" pill.
-	FloatingPillTransition = ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: 120 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Y: 8, Scale: 0.94, Opacity: 0},
-		Exit:         &ui.Motion{Y: 6, Scale: 0.95, Opacity: 0},
-	}
+	FloatingPillTransition = s.Of(
+		s.Enter(s.Y(8), s.Scale(0.94), s.Opacity(0)),
+		s.Exit(s.Y(6), s.Scale(0.95), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    AnimPanel,
+			ExitDuration: 120 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// DisclosureTransition smoothly reveals collapsible content without zero-height
 	// clipping on frame 0 so immediate clicks in keyboard workflows and headless tests
 	// remain responsive while still gliding gently in live frames.
-	DisclosureTransition = ui.ElementTransition{
-		Duration:     160 * time.Millisecond,
-		ExitDuration: 110 * time.Millisecond,
-		Ease:         ui.EaseOut,
-		Enter:        &ui.Motion{Y: -4, Opacity: 0},
-		Exit:         &ui.Motion{Y: -3, Opacity: 0},
-	}
+	DisclosureTransition = s.Of(
+		s.Enter(s.Y(-4), s.Opacity(0)),
+		s.Exit(s.Y(-3), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut},
+			ExitDuration: 110 * time.Millisecond,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// TrayTransition slides bottom drawers (like the Ghostty terminal tray) cleanly up/down.
-	TrayTransition = ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: 130 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{Y: 16, Opacity: 0},
-		Exit:         &ui.Motion{Y: 16, Opacity: 0},
-	}
+	TrayTransition = s.Of(
+		s.Enter(s.Y(16), s.Opacity(0)),
+		s.Exit(s.Y(16), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    AnimPanel,
+			ExitDuration: 130 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// ChipTransition animates removable chips (e.g. @file tags) entering and leaving.
-	ChipTransition = ui.ElementTransition{
-		Duration:     140 * time.Millisecond,
-		ExitDuration: 100 * time.Millisecond,
-		Ease:         ui.EaseOut,
-		Colors:       true,
-		Enter:        &ui.Motion{Scale: 0.92, Opacity: 0},
-		Exit:         &ui.Motion{Scale: 0.92, Opacity: 0},
-	}
+	ChipTransition = s.Of(
+		s.Enter(s.Scale(0.92), s.Opacity(0)),
+		s.Exit(s.Scale(0.92), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut},
+			ExitDuration: 100 * time.Millisecond,
+			Colors:       true,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// SidePanelLeftTransition glides the left sidebar in and out smoothly on Cmd+B.
-	SidePanelLeftTransition = ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: 140 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{X: -20, Opacity: 0},
-		Exit:         &ui.Motion{X: -20, Opacity: 0},
-	}
+	SidePanelLeftTransition = s.Of(
+		s.Enter(s.X(-20), s.Opacity(0)),
+		s.Exit(s.X(-20), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    AnimPanel,
+			ExitDuration: 140 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// SidePanelRightTransition glides the right Diff drawer in and out smoothly on Cmd+D.
-	SidePanelRightTransition = ui.ElementTransition{
-		Animation:    &AnimPanel,
-		ExitDuration: 140 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Enter:        &ui.Motion{X: 24, Opacity: 0},
-		Exit:         &ui.Motion{X: 24, Opacity: 0},
-	}
+	SidePanelRightTransition = s.Of(
+		s.Enter(s.X(24), s.Opacity(0)),
+		s.Exit(s.X(24), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    AnimPanel,
+			ExitDuration: 140 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Pose:         true,
+			Opacity:      true,
+		}),
+	)
 
 	// StatusMorphTransition smoothly morphs pill semantic colors and shadows
 	// across Ready, Running, and Waiting states without mid-transition text clipping.
-	StatusMorphTransition = ui.ElementTransition{
-		Animation: &AnimSpring,
+	StatusMorphTransition = ui.Animate(&ui.Transition{
+		Animation: AnimSpring,
 		Colors:    true,
-		Shadows:   true,
-	}
+		Shadow:    true,
+	})
 )
 
-// LivePulseOpacity returns a gentle breathing opacity (0.48..1.0) for active
-// streaming/running labels and schedules the next animation frame while active.
-func LivePulseOpacity(c *ui.Context) float32 {
-	c.AnimationFrame()
-	sec := float64(c.Now().UnixNano()) / 1e9
-	wave := 0.5 * (1 + math.Cos(sec*math.Pi*1.35))
-	return float32(0.48 + 0.52*wave)
+// PressScale returns a pressed-state scale attribute. Pair with HoverTransition
+// (which already animates Pose) or another Pose transition.
+func PressScale(pressedScale float32) s.Attr {
+	return s.Pressed(s.Scale(pressedScale))
+}
+
+// LivePulseOpacity creates a gentle breathing opacity (0.48..1.0) binding for
+// active streaming/running labels, driven by MyGo's retained animation loop.
+func LivePulseOpacity() func() float32 {
+	loop := ui.Loop(1480*time.Millisecond, ui.Linear)
+	return func() float32 {
+		wave := 0.5 * (1 + math.Cos(float64(loop.Get())*2*math.Pi))
+		return float32(0.48 + 0.52*wave)
+	}
 }
 
 // TextShimmer renders single-line text with an Arc UI metallic light-sweep
 // shimmer traveling continuously left-to-right across the glyphs. A muted base
 // text layer preserves full legibility while an overlaid highlight copy is
-// revealed through a GPU LinearGradient alpha mask driven by c.AnimationFrame().
-func TextShimmer(c *ui.Context, pal Palette, text string, mono bool, fontSize float32, fontWeight int) ui.Element {
-	c.AnimationFrame()
-	const periodSec = 1.9
+// revealed through a GPU LinearGradient alpha mask driven by ui.Loop.
+func TextShimmer(pal Palette, text string, mono bool, fontSize float32, fontWeight int) ui.Element {
+	const period = 1900 * time.Millisecond
 	const halfBand float32 = 0.24
-	sec := float64(c.Now().UnixNano()) / 1e9
-	phase := float32(math.Mod(sec, periodSec) / periodSec)
-	center := -halfBand + phase*(1+2*halfBand)
-
-	stops := make([]ui.GradientStop, 11)
-	for i := range stops {
-		pos := float32(i) / float32(len(stops)-1)
-		var alpha float32
-		dist := float32(math.Abs(float64(pos - center)))
-		if dist < halfBand {
-			alpha = float32(0.5 * (1 + math.Cos(math.Pi*float64(dist/halfBand))))
-		}
-		stops[i] = ui.GradientStop{
-			Color: ui.RGBA(255, 255, 255, alpha),
-			At:    pos,
-		}
-	}
+	phase := ui.Loop(period, ui.Linear)
 
 	baseCol := pal.TextMuted
-	hiCol := pal.Text
-	if pal.Dark {
-		hiCol = ui.Hex("#FFFFFF")
+	hiCol := s.LightDark(NewPalette(false).Text, s.Hex("#FFFFFF"))
+	if !pal.Text.Themed() {
+		if pal.Dark {
+			hiCol = s.Hex("#FFFFFF")
+		} else {
+			hiCol = pal.Text
+		}
 	}
 
-	styleText := func(el ui.Element, col ui.Color) ui.Element {
-		el.FontSize(fontSize).TextColor(col).SingleLine()
+	textStyle := func(col s.Color) s.Attr {
+		attrs := []s.Attr{s.FontSize(fontSize), s.TextColor(col), s.SingleLine(true)}
 		if mono {
-			el.Font(MonoFont)
+			attrs = append(attrs, s.Font(MonoFont))
 		}
 		if fontWeight > 0 {
-			el.FontWeight(fontWeight)
+			attrs = append(attrs, s.FontWeight(s.Weight(fontWeight)))
 		}
-		return el
+		return s.Of(attrs...)
 	}
 
-	wrap := ui.Box(c).MinWidth(0)
+	wrap := ui.Box().Style(s.MinWidth(0))
 	wrap.Children(func() {
-		styleText(ui.Text(c, text), baseCol)
+		ui.Text(text).Style(textStyle(baseCol))
 
 		// PassThrough prevents the shimmer overlay from intercepting clicks on
 		// parent disclosure buttons (e.g. "工作中…" or tool rows).
-		shine := ui.Box(c).
-			Absolute().
-			Left(0).
-			Top(0).
-			Right(0).
-			Bottom(0).
-			PassThrough().
-			MaskLinearGradient(ui.LinearGradient{
-				Angle: 105,
-				Stops: stops,
-			})
+		shine := ui.Box().PassThrough(true).Style(
+			s.Position(s.Absolute),
+			s.Left(0),
+			s.Top(0),
+			s.Right(0),
+			s.Bottom(0),
+		)
 		shine.Children(func() {
-			styleText(ui.Text(c, text), hiCol)
+			ui.Text(text).Style(textStyle(hiCol))
+		})
+		ui.Effect(func() {
+			p := phase.Get()
+			center := -halfBand + p*(1+2*halfBand)
+			stops := make([]ui.GradientStop, 11)
+			for i := range stops {
+				pos := float32(i) / float32(len(stops)-1)
+				var alpha float32
+				dist := float32(math.Abs(float64(pos - center)))
+				if dist < halfBand {
+					alpha = float32(0.5 * (1 + math.Cos(math.Pi*float64(dist/halfBand))))
+				}
+				stops[i] = ui.GradientStop{
+					Color: s.RGBA(255, 255, 255, alpha),
+					At:    pos,
+				}
+			}
+			shine.Mask(ui.Mask{
+				Image: ui.LinearGradient{
+					Angle: 105,
+					Stops: stops,
+				},
+			})
 		})
 	})
 	return wrap
 }
 
-// ApplyPressScale gives a button or interactive card subtle spring compression
-// while held down, returning cleanly to 1.0 on release.
-func ApplyPressScale(el ui.Element, pressedScale float32) {
-	target := float32(1)
-	if el.Pressed() {
-		target = pressedScale
-	}
-	s := el.AnimateTo("press-scale", target, AnimFast)
-	if s != 1 {
-		el.Scale(s, s)
-	}
-}
-
-// ApplyHoverFade smoothly interpolates an element's opacity toward target
-// (e.g. hover-revealed row actions, tab close buttons, message action bars).
-func ApplyHoverFade(el ui.Element, target float32) {
-	op := el.AnimateTo("hover-fade", target, AnimFade)
-	if op < 0.999 {
-		el.Opacity(op)
-	}
-}
-
 // AnimatedChevron renders a right-pointing chevron SVG that smoothly rotates
 // 0° (collapsed) <-> 90° (expanded) with a crisp spring instead of snapping.
-func AnimatedChevron(c *ui.Context, chevronRight *ui.SVG, expanded bool, size float32, color ui.Color) ui.Element {
-	deg := float32(0)
-	if expanded {
-		deg = 90
+func AnimatedChevron[B ui.BoolValue](chevronRight *ui.SVG, expanded B, size float32, color s.Color) ui.Element {
+	var rotAttr s.Attr
+	switch v := any(expanded).(type) {
+	case bool:
+		deg := float32(0)
+		if v {
+			deg = 90
+		}
+		rotAttr = s.Rotate(deg)
+	case func() bool:
+		rotAttr = s.Rotate(func() float32 {
+			if v() {
+				return 90
+			}
+			return 0
+		})
+	case *ui.Signal[bool]:
+		rotAttr = s.Rotate(func() float32 {
+			if v.Get() {
+				return 90
+			}
+			return 0
+		})
+	case *ui.Memo[bool]:
+		rotAttr = s.Rotate(func() float32 {
+			if v.Get() {
+				return 90
+			}
+			return 0
+		})
 	}
-	ic := ui.Icon(c, chevronRight).FontSize(size).TextColor(color)
-	angle := ic.AnimateTo("chev-rot", deg, AnimSpring)
-	if angle != 0 {
-		ic.Rotate(angle)
-	}
-	return ic
+	return ui.Icon(chevronRight).Style(
+		s.FontSize(size),
+		s.TextColor(color),
+		rotAttr,
+		ui.Animate(&ui.Transition{Animation: AnimSpring, Pose: true}),
+	)
 }

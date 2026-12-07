@@ -19,6 +19,7 @@ import (
 	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -170,7 +171,7 @@ func TestInlineBlocksAndTerminalTray(t *testing.T) {
 	assistant := th.Messages[1]
 
 	// Chat threads open scrolled to the latest message at bottom; scroll to top to interact with the first turn's reasoning block.
-	app.activeTab().ChatScroll.Y = 0
+	app.activeTab().chatScroll().ScrollTo(0, 0)
 	tester.Frame()
 
 	// Expand the unified "Worked for 4s" work-log, then expand the nested "Reasoning" item inside the vertical rail.
@@ -189,6 +190,7 @@ func TestInlineBlocksAndTerminalTray(t *testing.T) {
 
 	// Scroll back to bottom so the changed-files card below the expanded work-log is visible.
 	app.activeTab().ForceScrollBottom = true
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("routes.go"); err != nil {
 		t.Fatalf("click routes.go changed-files row: %v", err)
@@ -276,6 +278,7 @@ func TestTabContextMenuAndSubmenuBothLocales(t *testing.T) {
 				t.Fatalf("expected split submenu open")
 			}
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(260 * time.Millisecond)
 				savePNG(t, filepath.Join(dir, "cove-ctxmenu-"+tc.name+".png"), tester.Image())
 			}
 
@@ -337,6 +340,7 @@ func TestTabContextMenuPinColorCopyRenameCloseOthers(t *testing.T) {
 		t.Fatalf("expected rename modal open")
 	}
 	app.RenameTab.Draft = "限流改造"
+	app.Sync()
 	if err := tester.Click("保存"); err != nil {
 		t.Fatalf("click save rename: %v", err)
 	}
@@ -345,6 +349,7 @@ func TestTabContextMenuPinColorCopyRenameCloseOthers(t *testing.T) {
 	}
 
 	app.openBlankTab(app.Panes[0])
+	tester.Frame()
 	if err := tester.RightClick("Tab 限流改造"); err != nil {
 		t.Fatalf("right-click renamed tab: %v", err)
 	}
@@ -468,6 +473,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 		t.Fatalf("expected ThemeMode 2 (Dark), got %d", app.ThemeMode)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-settings-dark-en.png"), tester.Image())
 	}
 
@@ -533,11 +539,13 @@ func TestSettingsAgentAvailability(t *testing.T) {
 	app.RefreshCLIStatus()
 	app.OpenSettings()
 	app.SettingsSection = settingsSecAgents
+	app.Sync()
 	tester.Frame()
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-settings-agent-availability-light.png"), tester.Image())
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-settings-agent-availability-dark.png"), tester.Image())
@@ -555,7 +563,7 @@ func TestSettingsAgentAvailability(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected switch %q to be shown", tc.label)
 		}
-		tester.ClickAt(toggle.X+toggle.W/2, toggle.Y+toggle.H/2)
+		tester.ClickAt(ui.Point{X: toggle.X + toggle.W/2, Y: toggle.Y + toggle.H/2})
 		if app.EnabledAgents[tc.provider] != tc.enabled {
 			t.Fatalf("clicking a missing Agent changed the %s preference", tc.provider)
 		}
@@ -832,19 +840,19 @@ func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
 
 			// Use the same fonts and geometry so fallback glyphs cannot skew an estimated center.
 			pal := components.NewPalette(tc.dark)
-			reference := func(align ui.Align) *image.RGBA {
-				ref := ui.NewTester(func(c *ui.Context) {
+			reference := func(align style.Alignment) *image.RGBA {
+				ref := ui.NewTester(func() {
+					c := ui.Current()
 					c.SetTheme(components.UITheme(pal))
-					ui.Box(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300).Children(func() {
-						ui.Text(c, subtitle).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.W).
-							FontSize(12).TextColor(pal.TextMuted).TextAlign(align)
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background), style.Font(components.UIFont), style.FontWeight(300)).Children(func() {
+						ui.Text(subtitle).Style(style.Position(style.Absolute), style.Left(bounds.X), style.Top(bounds.Y), style.Width(bounds.W), style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(align))
 					})
-				}, frame.Bounds().Dx(), frame.Bounds().Dy())
+				}, float32(frame.Bounds().Dx()), float32(frame.Bounds().Dy()))
 				ref.SetLocale(tc.locale)
 				return ref.Image()
 			}
 			region := image.Rect(int(bounds.X), int(bounds.Y), int(bounds.X+bounds.W), int(bounds.Y+bounds.H))
-			centered, start := reference(ui.Center), reference(ui.Start)
+			centered, start := reference(style.Center), reference(style.Start)
 			matches := func(a, b *image.RGBA) bool {
 				for y := region.Min.Y; y < region.Max.Y; y++ {
 					for x := region.Min.X; x < region.Max.X; x++ {
@@ -1002,21 +1010,24 @@ func TestChatAutoScrollsToBottomOnNewContent(t *testing.T) {
 			Text: "Streaming paragraph line 1\n\nStreaming paragraph line 2\n\nStreaming paragraph line 3",
 		})
 	}
+	app.Sync()
 	tester.SetLocale("en") // render frame with newly appended messages
-	if tab.ChatScroll.MaxY <= 0 {
-		t.Fatalf("expected scrollable chat overflow (MaxY > 0), got %v", tab.ChatScroll.MaxY)
+	if tab.chatScroll().MaxY() <= 0 {
+		t.Fatalf("expected scrollable chat overflow (MaxY > 0), got %v", tab.chatScroll().MaxY())
 	}
-	if tab.ChatScroll.Y < tab.ChatScroll.MaxY-1 {
-		t.Fatalf("expected auto-scroll to follow bottom (Y=%.1f, MaxY=%.1f)", tab.ChatScroll.Y, tab.ChatScroll.MaxY)
+	if tab.chatScroll().Y() < tab.chatScroll().MaxY()-1 {
+		t.Fatalf("expected auto-scroll to follow bottom (Y=%.1f, MaxY=%.1f)", tab.chatScroll().Y(), tab.chatScroll().MaxY())
 	}
 
 	// Simulate user manually scrolling back to the top; streaming more text must
 	// respect the user's position instead of yanking them down.
-	tab.ChatScroll.Y = 0
+	tab.chatScroll().ScrollTo(0, 0)
+	tester.Frame()
 	th.Messages[len(th.Messages)-1].Text += "\n\nMore streamed output"
+	app.Sync()
 	tester.SetLocale("en")
-	if tab.ChatScroll.Y > 1 {
-		t.Fatalf("expected manual scroll-up position preserved while reading, got Y=%.1f", tab.ChatScroll.Y)
+	if tab.chatScroll().Y() > 1 {
+		t.Fatalf("expected manual scroll-up position preserved while reading, got Y=%.1f", tab.chatScroll().Y())
 	}
 
 	// Stop the active turn then send a fresh user message -> forces snap back to bottom.
@@ -1024,11 +1035,13 @@ func TestChatAutoScrollsToBottomOnNewContent(t *testing.T) {
 		t.Fatalf("click Stop: %v", err)
 	}
 	tab.ComposerInput = "Follow-up question"
+	app.Sync()
+	tester.Frame()
 	if err := tester.Click("Send"); err != nil {
 		t.Fatalf("click Send: %v", err)
 	}
-	if tab.ChatScroll.Y < tab.ChatScroll.MaxY-1 {
-		t.Fatalf("expected sending a message to snap back to bottom (Y=%.1f, MaxY=%.1f)", tab.ChatScroll.Y, tab.ChatScroll.MaxY)
+	if tab.chatScroll().Y() < tab.chatScroll().MaxY()-1 {
+		t.Fatalf("expected sending a message to snap back to bottom (Y=%.1f, MaxY=%.1f)", tab.chatScroll().Y(), tab.chatScroll().MaxY())
 	}
 }
 
@@ -1178,7 +1191,7 @@ func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 
 	// Chat threads start scrolled to bottom; scroll to top to inspect the first turn's tool group header.
-	app.activeTab().ChatScroll.Y = 0
+	app.activeTab().chatScroll().ScrollTo(0, 0)
 	tester.Frame()
 
 	// Expand unified Chinese work-log -> verify categorized tool summary & nested 推理 + multiline tool output.
@@ -1350,15 +1363,17 @@ func TestChatCopyRetryAndScrollToBottomButton(t *testing.T) {
 			Text: "Paragraph one.\n\nParagraph two.\n\nParagraph three.",
 		})
 	}
-	tester.SetLocale("zh-Hans")
-	tab.ChatScroll.Y = 0
-	tester.SetLocale("zh-Hans")
+	app.Sync()
+	tester.Frame()
+	tab.chatScroll().ScrollTo(0, 0)
+	tester.Frame()
+	tester.Frame()
 
 	if err := tester.Click("回到底部"); err != nil {
 		t.Fatalf("expected floating 回到底部 button when scrolled up: %v", err)
 	}
-	if tab.ChatScroll.Y < tab.ChatScroll.MaxY-1 {
-		t.Fatalf("expected 回到底部 to snap to bottom (Y=%.1f, MaxY=%.1f)", tab.ChatScroll.Y, tab.ChatScroll.MaxY)
+	if tab.chatScroll().Y() < tab.chatScroll().MaxY()-1 {
+		t.Fatalf("expected 回到底部 to snap to bottom (Y=%.1f, MaxY=%.1f)", tab.chatScroll().Y(), tab.chatScroll().MaxY())
 	}
 }
 
@@ -2100,6 +2115,7 @@ func TestArcUIInteractionsCommandPaletteCopyConfirmAndApprovalKey(t *testing.T) 
 		savePNG(t, filepath.Join(dir, "cove-command-palette-zh.png"), tester.Image())
 	}
 	app.CommandPalette.Query = "外观"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("设置 · 外观"); err != nil {
 		t.Fatalf("click filtered Command Palette item: %v", err)
@@ -2168,6 +2184,7 @@ func TestEmptyThreadCanvasDisplaysAndFillsComposer(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 	th := app.activeThread()
 	th.Messages = nil
+	app.Sync()
 	tester.Frame()
 	tester.Advance(220 * time.Millisecond)
 
@@ -2177,10 +2194,12 @@ func TestEmptyThreadCanvasDisplaysAndFillsComposer(t *testing.T) {
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-empty-thread-light-zh.png"), tester.Image())
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-empty-thread-dark-zh.png"), tester.Image())
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 	}
 
@@ -2375,6 +2394,7 @@ func TestChangedFilesCardBoundsHeightAndScrollsOverflow(t *testing.T) {
 		},
 	}
 
+	app.Sync()
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
 
@@ -2404,11 +2424,11 @@ func TestChangedFilesCardBoundsHeightAndScrollsOverflow(t *testing.T) {
 	scrollX := firstRect.X + firstRect.W/2
 	scrollY := firstRect.Y + firstRect.H/2
 	beforeLastRect, _ := tester.Find("file-21.go")
-	tester.Scroll(scrollX, scrollY, 0, -900)
+	tester.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, -900)
 	afterLastRect, _ := tester.Find("file-21.go")
 	if afterLastRect.Y >= beforeLastRect.Y {
 		// MyGo touchpad scroll sign check: try positive delta if negative did not scroll down.
-		tester.Scroll(scrollX, scrollY, 0, 900)
+		tester.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, 900)
 		afterLastRect, _ = tester.Find("file-21.go")
 	}
 	if afterLastRect.Y >= beforeLastRect.Y {
@@ -2428,7 +2448,7 @@ func TestChangedFilesCardBoundsHeightAndScrollsOverflow(t *testing.T) {
 	}
 	// Opening the Diff drawer reparents the chat area; TrackScroll must keep the scrolled list offset intact.
 	paneID := app.focusedPane().ID
-	if gotY := th.Messages[0].InlineDiff.scrollState(paneID).Y; gotY <= 0 {
+	if gotY := th.Messages[0].InlineDiff.scrollState(paneID).Y(); gotY <= 0 {
 		t.Fatalf("expected changed-files scroll offset preserved after opening Diff drawer, got Y=%.1f", gotY)
 	}
 
@@ -2636,6 +2656,7 @@ func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
 	}
 	msg.WorkOpen = true
 	msg.Tools.Open = true
+	app.Sync()
 	tester.Frame()
 	if !tester.HasText("✓ 已批准") {
 		t.Fatalf("expected '✓ 已批准' badge inside expanded work-log tool row")
@@ -2857,6 +2878,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	// Expand work-log so we can also assert failed tool badge and subagent row render.
 	msg.WorkOpen = true
 	msg.Tools.Open = true
+	app.Sync()
 
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
@@ -3075,6 +3097,7 @@ func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 
 	// 1. Start Turn 1.
 	tab.ComposerInput = "first task"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("发送"); err != nil {
 		t.Fatalf("send first task: %v", err)
@@ -3086,11 +3109,13 @@ func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 
 	// 2. While Turn 1 is running, queue two follow-up prompts (no cancellation).
 	tab.ComposerInput = "second task"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("排队"); err != nil {
 		t.Fatalf("queue second task: %v", err)
 	}
 	tab.ComposerInput = "third task"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("排队"); err != nil {
 		t.Fatalf("queue third task: %v", err)
@@ -3128,10 +3153,10 @@ func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 	}
 	sx, sy := src.X+src.W/2, src.Y+src.H/2
 	dx, dy := dst.X+dst.W/2, dst.Y+dst.H/2
-	tester.Press(sx, sy)
-	tester.Move(sx, sy-8)
-	tester.Move(dx, dy)
-	tester.Release(dx, dy)
+	tester.Press(ui.Point{X: sx, Y: sy}, 0)
+	tester.MoveTo(ui.Point{X: sx, Y: sy - 8})
+	tester.MoveTo(ui.Point{X: dx, Y: dy})
+	tester.Release(ui.Point{X: dx, Y: dy})
 	tester.Frame()
 	if th.Queue[0].Text != "third task" || th.Queue[1].Text != "second task" {
 		t.Fatalf("expected drag-reordered queue [third task, second task], got %+v", th.Queue)
@@ -3191,6 +3216,7 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 
 	// 1. Start Turn 1.
 	tab.ComposerInput = "slow refactor"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("发送"); err != nil {
 		t.Fatalf("send slow refactor: %v", err)
@@ -3199,6 +3225,7 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 
 	// 2. Steer directly from composer -> cancels Turn 1 and immediately starts Turn 2.
 	tab.ComposerInput = "urgent hotfix"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("插队"); err != nil {
 		t.Fatalf("steer urgent hotfix: %v", err)
@@ -3224,6 +3251,7 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 
 	// 3. Queue another prompt, then click Stop -> Turn 2 stops and queued item stays waiting (no auto-drain on explicit Stop).
 	tab.ComposerInput = "later cleanup"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("排队"); err != nil {
 		t.Fatalf("queue later cleanup: %v", err)
@@ -3317,7 +3345,7 @@ func TestSplitStorageMigratesLegacyPrefsAndCleansDeletedThreads(t *testing.T) {
 	}
 
 	// Deleting th-20 removes threads/th-20.json automatically while keeping threads/th-10.json intact.
-	app.deleteSessionOnly(nil, "th-20")
+	app.deleteSessionOnly("th-20")
 	if config.HasThreadMessagesFile(prefsPath, "th-20") {
 		t.Fatalf("expected deleted session file threads/th-20.json to be removed")
 	}
@@ -3484,6 +3512,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	msg.ThinkingLive = false
 	msg.WorkOpen = true
 	msg.Tools.Open = true
+	app.Sync()
 	tester.Frame()
 
 	// Verify OpenCode execute tools count as commands ("已运行 2 条命令").
@@ -3519,6 +3548,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	// Open a blank tab before visiting Settings so we can verify live sync of
 	// untouched blank tabs when their provider's default model changes.
 	blankTab := app.openBlankTab(app.focusedPane())
+	tester.Frame()
 	if blankTab.NewModelID != "" || blankTab.NewEffort != "" {
 		t.Fatalf("expected initial blank tab default empty, got model=%q effort=%q", blankTab.NewModelID, blankTab.NewEffort)
 	}
@@ -3675,9 +3705,10 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	// 8. Missing CLI disables the Default model trigger so it cannot open the picker.
 	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode)
 	app.RefreshCLIStatus()
+	app.Sync()
 	tester.Frame()
 	if rect, ok := tester.Find("Codex Default model"); ok {
-		tester.ClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
+		tester.ClickAt(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	}
 	if app.ModelPicker.Open {
 		t.Fatalf("expected missing Codex CLI default model trigger to stay disabled")

@@ -4,6 +4,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/i18n"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,12 +31,15 @@ func (a *App) enabledAgentCount() int {
 	return n
 }
 
-func (a *App) completeOnboarding(c *ui.Context) {
+func (a *App) completeOnboarding() {
+	c := ui.Current()
 	if a.enabledAgentCount() == 0 {
 		// Finishing setup must still be possible when every Agent card is disabled.
 		for _, m := range availableModels {
 			if _, installed := a.isCLIInstalled(m.Provider); installed {
-				c.Toast(a.t(c, "onboarding.selectAtLeastOne"))
+				if c != nil {
+					c.Toast(a.t("onboarding.selectAtLeastOne"))
+				}
 				return
 			}
 		}
@@ -43,57 +47,74 @@ func (a *App) completeOnboarding(c *ui.Context) {
 	a.ShowOnboarding = false
 	a.OnboardingStep = 0
 	a.savePreferences()
+	a.markScreen()
 }
 
-func (a *App) renderOnboarding(c *ui.Context, pal components.Palette) {
-	ui.Box(c).Fill().Background(pal.Stage).Font(components.UIFont).FontWeight(300).Center().Padding(24).DragWindow().Children(func() {
-		ui.Column(c).
-			Width(520).
-			Padding(28).
-			Gap(22).
-			Radius(components.RadiusSurface).
-			Background(pal.Surface).
-			Border(1, pal.Border).
-			Shadow(0, 14, 36, 0, pal.ShadowSoft).
-			Children(func() {
+func (a *App) renderOnboarding(pal components.Palette) {
+	c := ui.Current()
+	ui.Box().DragWindow().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(pal.Stage),
+		s.Font(components.UIFont),
+		s.FontWeight(s.Light),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Padding(24),
+	).Children(func() {
+		ui.Column().Style(
+			s.Width(520),
+			s.Padding(28),
+			s.Gap(22),
+			s.Radius(components.RadiusSurface),
+			s.Background(pal.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(pal.Border),
+			s.Shadow(s.BoxShadow{X: 0, Y: 14, Blur: 36, Spread: 0, Color: pal.ShadowSoft}),
+		).Children(func() {
+			ui.Dynamic(func() {
+				a.sig.onboardingRev.Get()
+				isDark := c.Theme().Dark
 				// Top header: Cove mark + step pills + theme toggle.
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
-						ui.Image(c, icons.logo).Size(28, 28).Shrink(0)
-						ui.Text(c, "Cove").FontSize(15).FontWeight(600).TextColor(pal.Text).SingleLine()
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Row().Style(s.Gap(9), s.Align(s.Center)).Children(func() {
+						ui.Image(icons.logo).Style(s.Width(28), s.Height(28), s.NoShrink(true))
+						ui.Text("Cove").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
 					})
 
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						a.renderOnboardingSteps(c, pal)
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						a.renderOnboardingSteps(pal)
 						themeIcon := icons.moon
-						if pal.Dark {
+						if isDark {
 							themeIcon = icons.sun
 						}
-						if components.IconButton(c, pal, a.t(c, "tab.toggleThemeLabel"), themeIcon, false) {
-							if pal.Dark {
+						components.IconButton(pal, a.t("tab.toggleThemeLabel"), themeIcon, false).OnClick(func() {
+							if c.Theme().Dark {
 								a.ThemeMode = 1
 							} else {
 								a.ThemeMode = 2
 							}
-						}
+							a.markOnboarding()
+						})
 					})
 				})
 
 				if a.OnboardingStep == 0 {
-					a.renderOnboardingLanguageStep(c, pal)
+					a.renderOnboardingLanguageStep(pal)
 				} else {
-					a.renderOnboardingAgentsStep(c, pal)
+					a.renderOnboardingAgentsStep(pal)
 				}
 			})
+		})
 	})
 }
 
-func (a *App) renderOnboardingSteps(c *ui.Context, pal components.Palette) {
+func (a *App) renderOnboardingSteps(pal components.Palette) {
 	steps := []string{
-		"1 · " + a.t(c, "onboarding.stepLang"),
-		"2 · " + a.t(c, "onboarding.stepAgents"),
+		"1 · " + a.t("onboarding.stepLang"),
+		"2 · " + a.t("onboarding.stepAgents"),
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 		for i, lbl := range steps {
 			active := a.OnboardingStep == i
 			bg := pal.SurfaceMuted
@@ -102,222 +123,251 @@ func (a *App) renderOnboardingSteps(c *ui.Context, pal components.Palette) {
 				bg = pal.PrimaryBg
 				fg = pal.PrimaryText
 			}
-			ui.Box(c.Key("ob-step-"+lbl)).
-				Padding(3, 9).
-				Radius(components.RadiusPill).
-				Background(bg).
-				Transition(components.HoverTransition).
-				Children(func() {
-					ui.Text(c, lbl).FontSize(11).FontWeight(500).TextColor(fg).SingleLine()
-				})
+			ui.Box().Key("ob-step-"+lbl).Style(
+				s.Padding(3, 9),
+				s.Radius(components.RadiusPill),
+				s.Background(bg),
+				components.HoverTransition,
+			).Children(func() {
+				ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true))
+			})
 		}
 	})
 }
 
-func (a *App) renderOnboardingLanguageStep(c *ui.Context, pal components.Palette) {
+func (a *App) renderOnboardingLanguageStep(pal components.Palette) {
+	c := ui.Current()
 	detected := i18n.NativeName(c.Locale())
 
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, a.t(c, "onboarding.langTitle")).FontSize(18).FontWeight(600).TextColor(pal.Text)
-		ui.Text(c, a.t(c, "onboarding.langSubtitle")).FontSize(12).TextColor(pal.TextMuted)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		ui.Text(a.t("onboarding.langTitle")).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+		ui.Text(a.t("onboarding.langSubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 	})
 
 	renderRadio := func(selected bool) {
-		radio := ui.Box(c).Size(16, 16).Radius(components.RadiusPill).Center().Shrink(0)
 		if selected {
-			radio.Background(pal.PrimaryBg).Children(func() {
-				ui.Box(c).Size(5, 5).Radius(components.RadiusPill).Background(pal.PrimaryText)
+			ui.Box().Style(
+				s.Width(16),
+				s.Height(16),
+				s.Radius(components.RadiusPill),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+				s.Background(pal.PrimaryBg),
+			).Children(func() {
+				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(components.RadiusPill), s.Background(pal.PrimaryText))
 			})
 		} else {
-			radio.Border(1.5, pal.BorderStrong)
+			ui.Box().Style(
+				s.Width(16),
+				s.Height(16),
+				s.Radius(components.RadiusPill),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+				s.BorderWidth(1.5),
+				s.BorderColor(pal.BorderStrong),
+			)
 		}
 	}
 
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		// Full-width "Follow System" option.
 		sysSelected := a.LocaleOverride == ""
-		sysTitle := a.t(c, "onboarding.langSystem")
-		sysCard := ui.ButtonBase(c.Key("ob-lang-Auto")).
-			FillWidth().
-			Padding(11, 14).
-			Radius(13).
-			Justify(ui.SpaceBetween).
-			AlignItems(ui.Center).
-			Gap(12).
-			Cursor(ui.CursorPointer).
-			Label(sysTitle)
-		if sysSelected {
-			sysCard.Background(pal.SurfaceMuted).Border(1.5, pal.Text)
-		} else {
-			sysCard.Background(pal.Surface).Border(1, pal.Border)
-			if sysCard.Hovered() {
-				sysCard.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
-			}
+		sysTitle := a.t("onboarding.langSystem")
+		sysAttrs := []s.Attr{
+			s.Width(s.Fill),
+			s.Padding(11, 14),
+			s.Radius(13),
+			s.Justify(s.SpaceBetween),
+			s.Align(s.Center),
+			s.Gap(12),
+			s.Cursor(s.CursorPointer),
+			components.PressScale(0.985),
+			components.HoverTransition,
 		}
-		sysCard.Transition(components.HoverTransition)
-		components.ApplyPressScale(sysCard, 0.985)
+		if sysSelected {
+			sysAttrs = append(sysAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
+		} else {
+			sysAttrs = append(sysAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+		}
+		sysCard := ui.ButtonBase().Key("ob-lang-Auto").Label(sysTitle).Style(sysAttrs...).OnClick(func() {
+			a.SetLocale("")
+			a.markScreen()
+		})
 		sysCard.Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, sysTitle).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
-					ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.Background).Border(1, pal.BorderSubtle).Children(func() {
-						ui.Text(c, "Auto").Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text(sysTitle).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle)).Children(func() {
+						ui.Text("Auto").Style(s.Font(components.MonoFont), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 					})
 				})
-				ui.Text(c, a.tf(c, "onboarding.langSystemDesc", map[string]any{"detected": detected})).FontSize(12).TextColor(pal.TextMuted)
+				ui.Text(a.tf("onboarding.langSystemDesc", map[string]any{"detected": detected})).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 			})
 			renderRadio(sysSelected)
 		})
-		if sysCard.Clicked() {
-			a.SetLocale("")
-		}
 
 		// Compact 2-column grid of all bundled display languages.
 		locales := i18n.AllLocales()
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			for i := 0; i < len(locales); i += 2 {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					for j := i; j < i+2 && j < len(locales); j++ {
 						loc := locales[j]
 						selected := a.LocaleOverride == loc.Tag
-						card := ui.ButtonBase(c.Key("ob-lang-"+loc.Tag)).
-							Grow(1).
-							MinWidth(0).
-							Padding(10, 12).
-							Radius(12).
-							Justify(ui.SpaceBetween).
-							AlignItems(ui.Center).
-							Gap(8).
-							Cursor(ui.CursorPointer).
-							Label(loc.NativeName)
-						if selected {
-							card.Background(pal.SurfaceMuted).Border(1.5, pal.Text)
-						} else {
-							card.Background(pal.Surface).Border(1, pal.Border)
-							if card.Hovered() {
-								card.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
-							}
+						cardAttrs := []s.Attr{
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Padding(10, 12),
+							s.Radius(12),
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Cursor(s.CursorPointer),
+							components.PressScale(0.985),
+							components.HoverTransition,
 						}
-						card.Transition(components.HoverTransition)
-						components.ApplyPressScale(card, 0.985)
+						if selected {
+							cardAttrs = append(cardAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
+						} else {
+							cardAttrs = append(cardAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+						}
+						card := ui.ButtonBase().Key("ob-lang-" + loc.Tag).Label(loc.NativeName).Style(cardAttrs...).OnClick(func() {
+							a.SetLocale(loc.Tag)
+							a.markScreen()
+						})
 						card.Children(func() {
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, loc.NativeName).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
-								ui.Text(c, loc.Tag).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Text(loc.NativeName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+								ui.Text(loc.Tag).Style(s.Font(components.MonoFont), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							})
 							renderRadio(selected)
 						})
-						if card.Clicked() {
-							a.SetLocale(loc.Tag)
-						}
 					}
 				})
 			}
 		})
 	})
 
-	ui.Row(c).FillWidth().Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {
-		if components.PrimaryButton(c, pal, a.t(c, "onboarding.continue"), icons.arrowRight) {
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+		components.PrimaryButton(pal, a.t("onboarding.continue"), icons.arrowRight).OnClick(func() {
 			a.OnboardingStep = 1
-		}
+			a.markOnboarding()
+		})
 	})
 }
 
-func (a *App) renderOnboardingAgentsStep(c *ui.Context, pal components.Palette) {
+func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 	selectedCount := a.enabledAgentCount()
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
-			ui.Text(c, a.t(c, "onboarding.agentsTitle")).FontSize(18).FontWeight(600).TextColor(pal.Text)
-			ui.Text(c, a.t(c, "onboarding.agentsSubtitle")).FontSize(12).TextColor(pal.TextMuted)
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+			ui.Text(a.t("onboarding.agentsTitle")).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+			ui.Text(a.t("onboarding.agentsSubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 		})
-		components.Badge(c, pal.SurfaceMuted, pal.TextSecondary, a.tf(c, "onboarding.selectedCount", map[string]any{"count": selectedCount}))
+		components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.tf("onboarding.selectedCount", map[string]any{"count": selectedCount}))
 	})
 
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		for _, m := range availableModels {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		for _, item := range availableModels {
+			m := item
 			known, installed := a.isCLIInstalled(m.Provider)
 			checked := installed && a.EnabledAgents[m.Provider]
-			card := ui.ButtonBase(c.Key("ob-agent-"+string(m.Provider))).
-				FillWidth().
-				Padding(13, 15).
-				Radius(14).
-				Justify(ui.SpaceBetween).
-				AlignItems(ui.Center).
-				Gap(12).
-				Disabled(!installed).
-				DimDisabled(false).
-				Label(m.Name)
+			cardAttrs := []s.Attr{
+				s.Width(s.Fill),
+				s.Padding(13, 15),
+				s.Radius(14),
+				s.Justify(s.SpaceBetween),
+				s.Align(s.Center),
+				s.Gap(12),
+				components.PressScale(0.985),
+				components.HoverTransition,
+			}
 			if installed {
-				card.Cursor(ui.CursorPointer)
+				cardAttrs = append(cardAttrs, s.Cursor(s.CursorPointer))
 			}
 			if checked {
-				card.Background(pal.SurfaceMuted).Border(1.5, pal.Text)
+				cardAttrs = append(cardAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
 			} else {
-				card.Background(pal.Surface).Border(1, pal.Border)
-				if card.Hovered() {
-					card.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
-				}
+				cardAttrs = append(cardAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
 			}
-			card.Transition(components.HoverTransition)
-			components.ApplyPressScale(card, 0.985)
+			card := ui.ButtonBase().Key("ob-agent-" + string(m.Provider)).
+				Disabled(!installed).
+				DimDisabled(false).
+				Label(m.Name).
+				Style(cardAttrs...).
+				OnClick(func() {
+					a.EnabledAgents[m.Provider] = !checked
+					a.markOnboarding()
+				})
 			card.Children(func() {
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-					ui.Box(c).
-						Size(34, 34).
-						Radius(10).
-						Background(pal.Background).
-						Border(1, pal.BorderSubtle).
-						Center().
-						Shrink(0).
-						Children(func() {
-							renderProviderIcon(c, m.Provider, 18, pal)
-						})
+				ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Box().Style(
+						s.Width(34),
+						s.Height(34),
+						s.Radius(10),
+						s.Background(pal.Background),
+						s.BorderWidth(1),
+						s.BorderColor(pal.BorderSubtle),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
+						renderProviderIcon(m.Provider, 18, pal)
+					})
 
-					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, m.Name).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
-							ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.Background).Border(1, pal.BorderSubtle).Children(func() {
-								ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+							ui.Text(m.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+							ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle)).Children(func() {
+								ui.Text(m.CLI).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							})
 							if known {
 								if installed {
-									components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
+									components.Badge(pal.SuccessBg, pal.Success, a.t("cli.installed"))
 								} else {
-									components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "cli.missing"))
+									components.Badge(pal.WarningBg, pal.Warning, a.t("cli.missing"))
 								}
 							}
 						})
-						ui.Text(c, a.t(c, m.DescKey)).FontSize(12).TextColor(pal.TextMuted)
+						ui.Text(a.t(m.DescKey)).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					})
 				})
 
 				// Multi-select monochrome checkbox.
-				chk := ui.Box(c).Size(20, 20).Radius(6).Center().Shrink(0)
+				chkAttrs := []s.Attr{
+					s.Width(20),
+					s.Height(20),
+					s.Radius(6),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+				}
 				if !installed {
-					chk.Opacity(0.5)
+					chkAttrs = append(chkAttrs, s.Opacity(0.5))
 				}
 				if checked {
-					chk.Background(pal.PrimaryBg).Children(func() {
-						ui.Icon(c, icons.check).FontSize(12).TextColor(pal.PrimaryText)
+					chkAttrs = append(chkAttrs, s.Background(pal.PrimaryBg))
+					ui.Box().Style(chkAttrs...).Children(func() {
+						ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.PrimaryText))
 					})
 				} else {
-					chk.Border(1.5, pal.BorderStrong)
+					chkAttrs = append(chkAttrs, s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong))
+					ui.Box().Style(chkAttrs...)
 				}
 			})
-			if card.Clicked() {
-				a.EnabledAgents[m.Provider] = !checked
-			}
 		}
 	})
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(4, 0, 0, 0).Children(func() {
-		if components.SecondaryButton(c, pal, a.t(c, "onboarding.back"), icons.arrowLeft) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 0, 0, 0)).Children(func() {
+		components.SecondaryButton(pal, a.t("onboarding.back"), icons.arrowLeft).OnClick(func() {
 			a.OnboardingStep = 0
-		}
-		finishLabel := a.tf(c, "onboarding.finish", map[string]any{"count": selectedCount})
-		if components.PrimaryButton(c, pal, finishLabel, icons.arrowRight) {
-			a.completeOnboarding(c)
-		}
+			a.markOnboarding()
+		})
+		finishLabel := a.tf("onboarding.finish", map[string]any{"count": selectedCount})
+		components.PrimaryButton(pal, finishLabel, icons.arrowRight).OnClick(func() {
+			a.completeOnboarding()
+		})
 	})
 }

@@ -77,7 +77,8 @@ func TestUnavailableSessionKeepsDraft(t *testing.T) {
 	tab, thread := app.activeTab(), app.activeThread()
 	before := len(thread.Messages)
 	tab.ComposerInput = "Synthetic draft"
-	app.sendMessageInTab(nil, app.focusedPane(), tab)
+	app.sendMessageInTab(app.focusedPane(), tab)
+	app.Sync()
 	tester.Frame()
 	if tab.ComposerInput != "Synthetic draft" || len(thread.Messages) != before {
 		t.Fatal("expected to keep the draft outside the conversation until the CLI is available")

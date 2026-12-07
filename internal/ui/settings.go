@@ -6,6 +6,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/i18n"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,172 +26,181 @@ func (a *App) closeSettings() {
 		a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
 	}
 	a.savePreferences()
+	a.markScreen()
 }
 
-func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) ui.Rect {
-	focusSearch := false
-
+func (a *App) renderSettingsPage(pal components.Palette) {
+	c := ui.Current()
 	bar := c.TitleBar()
-	topH := max(float32(40), bar.Height)
-	padL := float32(12)
-	if bar.Left > 0 {
-		padL = bar.Left + 8
+
+	topH := func() s.Length { return s.Px(max(float32(40), bar.Get().Height)) }
+	topPad := func() s.Edges {
+		padL := float32(12)
+		if l := bar.Get().Left; l > 0 {
+			padL = l + 8
+		}
+		return s.Pad(0, 10, 0, padL)
 	}
 
 	// Full-height split layout matching native macOS System Settings & Cove's
 	// main workspace: the left navigation rail extends seamlessly behind the
 	// traffic lights while the right content pane stays open and borderless.
-	root := ui.Row(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300).AlignItems(ui.Stretch)
-	winBounds := root.Bounds()
-	root.Children(func() {
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(pal.Background),
+		s.Font(components.UIFont),
+		s.FontWeight(s.Light),
+		s.Align(s.Stretch),
+	).Children(func() {
 		// Left navigation sidebar (full window height, seamless under traffic lights).
-		ui.Column(c).
-			Width(240).
-			FillHeight().
-			BorderWidth(0, 1, 0, 0).
-			BorderColor(pal.BorderSubtle).
-			Background(pal.Stage).
-			Shrink(0).
-			Children(func() {
-				// Top 40px draggable chrome bar aligned with macOS traffic lights.
-				ui.Row(c).
-					Height(topH).
-					FillWidth().
-					Padding(0, 10, 0, padL).
-					AlignItems(ui.Center).
-					Gap(6).
-					DragWindow().
-					Shrink(0).
-					Children(func() {
-						backBtn := ui.ButtonBase(c.Key("settings-back")).
-							Padding(4, 8, 4, 6).
-							Radius(7).
-							AlignItems(ui.Center).
-							Gap(6).
-							Cursor(ui.CursorPointer).
-							Label(a.t(c, "settings.back"))
-						if backBtn.Hovered() {
-							backBtn.Background(pal.SurfaceHover)
-						}
-						backBtn.Children(func() {
-							ui.Icon(c, icons.arrowLeft).FontSize(13).TextColor(pal.TextMuted)
-							ui.Text(c, a.t(c, "settings.title")).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
-						})
-						if backBtn.Clicked() {
-							a.closeSettings()
-						}
-					})
-
-				// Compact sidebar search input with ⌘K hint (matches main sidebar rhythm).
-				ui.Box(c).FillWidth().Padding(8, 12, 8, 12).Shrink(0).Children(func() {
-					ui.Row(c).
-						FillWidth().
-						Padding(6, 9).
-						Gap(6).
-						Radius(9).
-						Background(pal.Surface).
-						Border(1, pal.Border).
-						AlignItems(ui.Center).
-						Children(func() {
-							ui.Icon(c, icons.search).FontSize(12).TextColor(pal.TextMuted)
-							searchIn := ui.TextInputBase(c.Key("settings-search"), &a.SettingsSearch).
-								Placeholder(a.t(c, "settings.searchPlaceholder")).
-								PlaceholderColor(pal.TextMuted).
-								FontSize(12).
-								TextColor(pal.Text).
-								Grow(1)
-							if focusSearch {
-								searchIn.Focus()
-							}
-							components.Keycap(c, pal, "⌘K", false)
-						})
+		ui.Column().Style(
+			s.Width(240),
+			s.Height(s.Fill),
+			s.BorderColor(pal.BorderSubtle),
+			s.Background(pal.Stage),
+			s.NoShrink(true),
+			s.BorderWidth(0, 1, 0, 0),
+		).Children(func() {
+			// Top 40px draggable chrome bar aligned with macOS traffic lights.
+			ui.Row().DragWindow().Style(
+				s.Height(topH),
+				s.Width(s.Fill),
+				s.Padding(topPad),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.NoShrink(true),
+			).Children(func() {
+				backBtn := ui.ButtonBase().Key("settings-back").Label(a.t("settings.back")).Style(
+					s.Padding(4, 8, 4, 6),
+					s.Radius(7),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(pal.SurfaceHover)),
+					components.HoverTransition,
+				).OnClick(func() {
+					a.closeSettings()
 				})
-
-				// Section navigation items.
-				ui.Column(c).FillWidth().Padding(4, 10, 12, 10).Gap(2).Children(func() {
-					type navDef struct {
-						id   int
-						key  string
-						icon *ui.SVG
-					}
-					items := []navDef{
-						{settingsSecGeneral, "settings.nav.general", icons.sliders},
-						{settingsSecAppearance, "settings.nav.appearance", icons.paletteIcon},
-						{settingsSecAgents, "settings.nav.agents", icons.terminal},
-						{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
-						{settingsSecNotifications, "settings.nav.notifications", icons.bell},
-					}
-					for _, it := range items {
-						active := a.SettingsSearch == "" && a.SettingsSection == it.id
-						if components.NavItem(c, pal, it.key, it.icon, a.t(c, it.key), active) {
-							a.SettingsSection = it.id
-							a.SettingsSearch = ""
-							a.LangPicker.Open = false
-							a.closeModelPicker()
-						}
-					}
+				backBtn.Children(func() {
+					ui.Icon(icons.arrowLeft).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+					ui.Text(a.t("settings.title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
 				})
 			})
 
+			// Compact sidebar search input with ⌘K hint (retained while Settings stays open).
+			ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12, 8, 12), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(6, 9),
+					s.Gap(6),
+					s.Radius(9),
+					s.Background(pal.Surface),
+					s.BorderWidth(1),
+					s.BorderColor(pal.Border),
+					s.Align(s.Center),
+				).Children(func() {
+					ui.Icon(icons.search).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					ui.TextInputBase(a.sig.settingsSearch).
+						Placeholder(a.t("settings.searchPlaceholder")).
+						Key("settings-search").
+						Style(s.PlaceholderColor(pal.TextMuted), s.FontSize(12), s.TextColor(pal.Text), s.Grow(1))
+					components.Keycap(pal, "⌘K", false)
+				})
+			})
+
+			// Section navigation items.
+			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 10, 12, 10), s.Gap(2)).Children(func() {
+				type navDef struct {
+					id   int
+					key  string
+					icon *ui.SVG
+				}
+				items := []navDef{
+					{settingsSecGeneral, "settings.nav.general", icons.sliders},
+					{settingsSecAppearance, "settings.nav.appearance", icons.paletteIcon},
+					{settingsSecAgents, "settings.nav.agents", icons.terminal},
+					{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
+					{settingsSecNotifications, "settings.nav.notifications", icons.bell},
+				}
+				for _, item := range items {
+					it := item
+					components.NavItem(pal, it.key, it.icon, a.t(it.key), func() bool {
+						return a.sig.settingsSearch.Get() == "" && a.sig.settingsSection.Get() == it.id
+					}).OnClick(func() {
+						a.SettingsSection = it.id
+						a.SettingsSearch = ""
+						a.LangPicker.Open = false
+						a.closeModelPicker()
+						a.markSettings()
+					})
+				}
+			})
+		})
+
 		// Right scrollable settings content with a clean borderless top drag region.
-		ui.Column(c).Grow(1).FillHeight().Background(pal.Background).Children(func() {
-			ui.Box(c).FillWidth().Height(topH).DragWindow().Shrink(0)
+		ui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Background(pal.Background)).Children(func() {
+			ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(topH), s.NoShrink(true))
 
-			ui.Scroll(c.Key("settings-scroll")).Grow(1).FillWidth().Padding(6, 44, 32, 44).Children(func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Column(c).FillWidth().MaxWidth(720).Gap(32).Padding(0, 0, 32, 0).Children(func() {
-						q := strings.ToLower(strings.TrimSpace(a.SettingsSearch))
-						matchedAny := false
+			ui.ScrollView().Key("settings-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(6, 44, 32, 44)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Gap(32), s.Padding(0, 0, 32, 0)).Children(func() {
+						ui.Dynamic(func() {
+							a.sig.settingsRev.Get()
+							a.sig.overlayRev.Get()
+							sec := a.sig.settingsSection.Get()
+							q := strings.ToLower(strings.TrimSpace(a.sig.settingsSearch.Get()))
+							matchedAny := false
 
-						showSec := func(sec int) bool {
-							if q != "" {
-								return true
+							showSec := func(target int) bool {
+								if q != "" {
+									return true
+								}
+								// Match reference layout: General view shows General followed by
+								// Appearance right below; other tabs focus their own section cleanly.
+								if sec == settingsSecGeneral {
+									return target == settingsSecGeneral || target == settingsSecAppearance
+								}
+								return sec == target
 							}
-							// Match reference layout: General view shows General followed by
-							// Appearance right below; other tabs focus their own section cleanly.
-							if a.SettingsSection == settingsSecGeneral {
-								return sec == settingsSecGeneral || sec == settingsSecAppearance
-							}
-							return a.SettingsSection == sec
-						}
 
-						if showSec(settingsSecGeneral) {
-							if a.renderSettingsGeneral(c, pal, q) {
-								matchedAny = true
+							if showSec(settingsSecGeneral) {
+								if a.renderSettingsGeneral(pal, q) {
+									matchedAny = true
+								}
 							}
-						}
-						if showSec(settingsSecAppearance) {
-							if a.renderSettingsAppearance(c, pal, q) {
-								matchedAny = true
+							if showSec(settingsSecAppearance) {
+								if a.renderSettingsAppearance(pal, q) {
+									matchedAny = true
+								}
 							}
-						}
-						if showSec(settingsSecAgents) {
-							if a.renderSettingsAgents(c, pal, q) {
-								matchedAny = true
+							if showSec(settingsSecAgents) {
+								if a.renderSettingsAgents(pal, q) {
+									matchedAny = true
+								}
 							}
-						}
-						if showSec(settingsSecWorktrees) {
-							if a.renderSettingsWorktrees(c, pal, q) {
-								matchedAny = true
+							if showSec(settingsSecWorktrees) {
+								if a.renderSettingsWorktrees(pal, q) {
+									matchedAny = true
+								}
 							}
-						}
-						if showSec(settingsSecNotifications) {
-							if a.renderSettingsNotifications(c, pal, q) {
-								matchedAny = true
+							if showSec(settingsSecNotifications) {
+								if a.renderSettingsNotifications(pal, q) {
+									matchedAny = true
+								}
 							}
-						}
 
-						if !matchedAny && q != "" {
-							ui.Column(c).FillWidth().Padding(40, 0).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, a.t(c, "settings.noResults")).FontSize(13).TextColor(pal.TextMuted)
-							})
-						}
+							if !matchedAny && q != "" {
+								ui.Column().Style(s.Width(s.Fill), s.Padding(40, 0), s.Align(s.Center)).Children(func() {
+									ui.Text(a.t("settings.noResults")).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+								})
+							}
+						})
 					})
 				})
 			})
 		})
 	})
-	return winBounds
 }
 
 func matchesQuery(q string, fields ...string) bool {
@@ -205,21 +215,22 @@ func matchesQuery(q string, fields ...string) bool {
 	return false
 }
 
-func renderSettingsSectionHeader(c *ui.Context, pal components.Palette, title, subtitle string) {
-	ui.Column(c).FillWidth().Gap(4).Padding(0, 0, 6, 0).Children(func() {
-		ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(pal.Text)
-		ui.Text(c, subtitle).FontSize(12).TextColor(pal.TextMuted)
+func renderSettingsSectionHeader(pal components.Palette, title, subtitle string) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(0, 0, 6, 0)).Children(func() {
+		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+		ui.Text(subtitle).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 	})
 }
 
-func (a *App) renderSettingsGeneral(c *ui.Context, pal components.Palette, q string) bool {
-	nameTitle, nameDesc := a.t(c, "settings.general.workspaceName"), a.t(c, "settings.general.workspaceNameDesc")
-	langTitle, langDesc := a.t(c, "settings.general.language"), a.t(c, "settings.general.languageDesc")
-	edTitle, edDesc := a.t(c, "settings.general.editor"), a.t(c, "settings.general.editorDesc")
-	updTitle := a.t(c, "settings.general.updates")
-	updDesc := a.tf(c, "settings.general.updatesDesc", map[string]any{"version": a.currentAppVersion()})
-	autoUpdTitle, autoUpdDesc := a.t(c, "settings.general.autoUpdate"), a.t(c, "settings.general.autoUpdateDesc")
-	obTitle, obDesc := a.t(c, "settings.general.setupGuide"), a.t(c, "settings.general.setupGuideDesc")
+func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
+	c := ui.Current()
+	nameTitle, nameDesc := a.t("settings.general.workspaceName"), a.t("settings.general.workspaceNameDesc")
+	langTitle, langDesc := a.t("settings.general.language"), a.t("settings.general.languageDesc")
+	edTitle, edDesc := a.t("settings.general.editor"), a.t("settings.general.editorDesc")
+	updTitle := a.t("settings.general.updates")
+	updDesc := a.tf("settings.general.updatesDesc", map[string]any{"version": a.currentAppVersion()})
+	autoUpdTitle, autoUpdDesc := a.t("settings.general.autoUpdate"), a.t("settings.general.autoUpdateDesc")
+	obTitle, obDesc := a.t("settings.general.setupGuide"), a.t("settings.general.setupGuideDesc")
 
 	showName := matchesQuery(q, nameTitle, nameDesc)
 	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "简体", "繁體", "日本語", "한국어", "español", "français", "deutsch", "language", "locale")
@@ -231,121 +242,133 @@ func (a *App) renderSettingsGeneral(c *ui.Context, pal components.Palette, q str
 		return false
 	}
 
-	ui.Column(c.Key("sec-general")).FillWidth().Children(func() {
-		renderSettingsSectionHeader(c, pal, a.t(c, "settings.nav.general"), a.t(c, "settings.general.subtitle"))
+	ui.Column().Key("sec-general").Style(s.Width(s.Fill)).Children(func() {
+		renderSettingsSectionHeader(pal, a.t("settings.nav.general"), a.t("settings.general.subtitle"))
 
 		if showName {
-			components.SettingRow(c, pal, nameTitle, nameDesc, func() {
-				ui.Box(c).Width(250).Children(func() {
-					in := components.TextField(c, pal, "set-ws-name", &a.WorkspaceName, "Cove Workspace")
-					if in.Submitted() {
+			components.SettingRow(pal, nameTitle, nameDesc, func() {
+				ui.Box().Style(s.Width(250)).Children(func() {
+					components.TextField(pal, "set-ws-name", a.sig.workspaceName, "Cove Workspace").OnSubmit(func() {
+						a.WorkspaceName = a.sig.workspaceName.Peek()
 						if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
 							a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
 						}
 						a.savePreferences()
-					}
+					})
 				})
 			})
 		}
 
 		if showLang {
-			components.SettingRow(c, pal, langTitle, langDesc, func() {
-				curLabel := a.t(c, "settings.general.langAuto") + " (" + i18n.NativeName(c.Locale()) + ")"
+			components.SettingRow(pal, langTitle, langDesc, func() {
+				curLabel := a.t("settings.general.langAuto") + " (" + i18n.NativeName(c.Locale()) + ")"
 				if a.LocaleOverride != "" {
 					curLabel = i18n.NativeName(a.LocaleOverride)
 				}
-				langTrig := ui.ButtonBase(c.Key("set-lang-trig")).
-					MinWidth(188).
-					Padding(7, 11).
-					Radius(components.RadiusControl).
-					Background(pal.Surface).
-					Border(1, pal.Border).
-					Justify(ui.SpaceBetween).
-					AlignItems(ui.Center).
-					Gap(10).
-					Cursor(ui.CursorPointer).
-					Label(langTitle + " " + curLabel)
-				if a.LangPicker.Open {
-					langTrig.BorderColor(pal.BorderStrong)
-				} else if langTrig.Hovered() {
-					langTrig.Background(pal.SurfaceHover)
+				trigAttrs := []s.Attr{
+					s.MinWidth(188),
+					s.Padding(7, 11),
+					s.Radius(components.RadiusControl),
+					s.Background(pal.Surface),
+					s.BorderWidth(1),
+					s.Justify(s.SpaceBetween),
+					s.Align(s.Center),
+					s.Gap(10),
+					s.Cursor(s.CursorPointer),
+					components.PressScale(0.985),
+					components.HoverTransition,
 				}
-				langTrig.Transition(components.HoverTransition)
-				components.ApplyPressScale(langTrig, 0.985)
-				langTrig.Children(func() {
-					ui.Text(c, curLabel).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
-					ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
-				})
-				if langTrig.Clicked() {
+				if a.LangPicker.Open {
+					trigAttrs = append(trigAttrs, s.BorderColor(pal.BorderStrong))
+				} else {
+					trigAttrs = append(trigAttrs, s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
+				}
+				var langTrig ui.Element
+				langTrig = ui.ButtonBase().Key("set-lang-trig").Label(langTitle + " " + curLabel).Style(trigAttrs...).OnClick(func() {
 					a.LangPicker.Anchor = langTrig.Bounds()
 					a.LangPicker.Open = !a.LangPicker.Open
-				}
+					a.markOverlays()
+				})
+				langTrig.Children(func() {
+					ui.Text(curLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+				})
 			})
 		}
 
 		if showEd {
-			components.SettingRow(c, pal, edTitle, edDesc, func() {
-				prev := a.ExternalEditor
-				components.Segmented(c, pal, &a.ExternalEditor, false, "VS Code", "Cursor", "Zed")
-				if a.ExternalEditor != prev {
-					a.savePreferences()
-				}
+			components.SettingRow(pal, edTitle, edDesc, func() {
+				edSig := ui.NewSignal(a.ExternalEditor)
+				ui.Watch(edSig.Get, func(v, _ int) {
+					if a.ExternalEditor != v {
+						a.ExternalEditor = v
+						a.sig.externalEditor.Set(v)
+						a.savePreferences()
+					}
+				})
+				components.Segmented(pal, edSig, false, "VS Code", "Cursor", "Zed")
 			})
 		}
 
 		if showUpd {
-			components.SettingRow(c, pal, updTitle, updDesc, func() {
+			components.SettingRow(pal, updTitle, updDesc, func() {
 				switch a.Update.Phase {
 				case UpdateReady:
-					if components.PrimaryButton(c, pal, a.t(c, "update.restartAndUpdate"), icons.refresh) {
+					components.PrimaryButton(pal, a.t("update.restartAndUpdate"), icons.refresh).OnClick(func() {
 						a.ApplyStagedUpdate()
-					}
+						a.markOverlays()
+					})
 				case UpdateAvailable:
 					ver := ""
 					if a.Update.Release != nil {
 						ver = a.Update.Release.Version
 					}
-					if components.PrimaryButton(c, pal, a.tf(c, "update.sidebarPill", map[string]any{"version": ver}), icons.arrowDown) {
+					components.PrimaryButton(pal, a.tf("update.sidebarPill", map[string]any{"version": ver}), icons.arrowDown).OnClick(func() {
 						a.Update.ModalOpen = true
-					}
+						a.markOverlays()
+					})
 				case UpdateDownloading, UpdateVerifying:
-					if components.SecondaryButton(c, pal, a.tf(c, "update.sidebarDownloading", map[string]any{"pct": a.updateProgressPct()}), nil) {
+					components.SecondaryButton(pal, a.tf("update.sidebarDownloading", map[string]any{"pct": a.updateProgressPct()}), nil).OnClick(func() {
 						a.Update.ModalOpen = true
-					}
+						a.markOverlays()
+					})
 				default:
-					if components.SecondaryButton(c, pal, a.t(c, "update.checkNow"), icons.refresh) {
+					components.SecondaryButton(pal, a.t("update.checkNow"), icons.refresh).OnClick(func() {
 						a.CheckForUpdates(true)
-					}
+						a.markOverlays()
+					})
 				}
 			})
 		}
 
 		if showAutoUpd {
-			components.SettingRow(c, pal, autoUpdTitle, autoUpdDesc, func() {
-				autoEnabled := !a.DisableAutoUpdate
-				if components.Switch(c, pal, "set-auto-update", &autoEnabled, "Toggle "+autoUpdTitle) {
-					a.DisableAutoUpdate = !autoEnabled
+			components.SettingRow(pal, autoUpdTitle, autoUpdDesc, func() {
+				autoSig := ui.NewSignal(!a.DisableAutoUpdate)
+				components.Switch(pal, "set-auto-update", autoSig, "Toggle "+autoUpdTitle, func(on bool) {
+					a.DisableAutoUpdate = !on
+					a.sig.disableAutoUpdate.Set(a.DisableAutoUpdate)
 					a.savePreferences()
-				}
+				})
 			})
 		}
 
 		if showOb {
-			components.SettingRow(c, pal, obTitle, obDesc, func() {
-				if components.SecondaryButton(c, pal, a.t(c, "settings.general.reopenGuide"), nil) {
+			components.SettingRow(pal, obTitle, obDesc, func() {
+				components.SecondaryButton(pal, a.t("settings.general.reopenGuide"), nil).OnClick(func() {
 					a.ShowSettings = false
 					a.OpenOnboarding()
-				}
+					a.Sync()
+				})
 			})
 		}
 	})
 	return true
 }
 
-func (a *App) renderSettingsAppearance(c *ui.Context, pal components.Palette, q string) bool {
-	themeTitle, themeDesc := a.t(c, "settings.appearance.theme"), a.t(c, "settings.appearance.themeDesc")
-	densTitle, densDesc := a.t(c, "settings.appearance.density"), a.t(c, "settings.appearance.densityDesc")
-	diffTitle, diffDesc := a.t(c, "settings.appearance.diffLayout"), a.t(c, "settings.appearance.diffLayoutDesc")
+func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
+	themeTitle, themeDesc := a.t("settings.appearance.theme"), a.t("settings.appearance.themeDesc")
+	densTitle, densDesc := a.t("settings.appearance.density"), a.t("settings.appearance.densityDesc")
+	diffTitle, diffDesc := a.t("settings.appearance.diffLayout"), a.t("settings.appearance.diffLayoutDesc")
 
 	showTheme := matchesQuery(q, themeTitle, themeDesc, "light", "dark", "system")
 	showDens := matchesQuery(q, densTitle, densDesc, "compact", "comfortable")
@@ -354,11 +377,11 @@ func (a *App) renderSettingsAppearance(c *ui.Context, pal components.Palette, q 
 		return false
 	}
 
-	ui.Column(c.Key("sec-appearance")).FillWidth().Children(func() {
-		renderSettingsSectionHeader(c, pal, a.t(c, "settings.nav.appearance"), a.t(c, "settings.appearance.subtitle"))
+	ui.Column().Key("sec-appearance").Style(s.Width(s.Fill)).Children(func() {
+		renderSettingsSectionHeader(pal, a.t("settings.nav.appearance"), a.t("settings.appearance.subtitle"))
 
 		if showTheme {
-			components.SettingRow(c, pal, themeTitle, themeDesc, func() {
+			components.SettingRow(pal, themeTitle, themeDesc, func() {
 				// Map ThemeMode (0 System, 1 Light, 2 Dark) to visual order: Light | Dark | System.
 				segIdx := 2
 				switch a.ThemeMode {
@@ -367,63 +390,75 @@ func (a *App) renderSettingsAppearance(c *ui.Context, pal components.Palette, q 
 				case 2:
 					segIdx = 1
 				}
-				prev := segIdx
-				components.Segmented(c, pal, &segIdx, false,
-					a.t(c, "settings.appearance.themeLight"),
-					a.t(c, "settings.appearance.themeDark"),
-					a.t(c, "settings.appearance.themeSystem"),
-				)
-				if segIdx != prev {
-					switch segIdx {
+				themeSeg := ui.NewSignal(segIdx)
+				ui.Watch(themeSeg.Get, func(idx, _ int) {
+					nextMode := 0
+					switch idx {
 					case 0:
-						a.ThemeMode = 1
+						nextMode = 1
 					case 1:
-						a.ThemeMode = 2
-					default:
-						a.ThemeMode = 0
+						nextMode = 2
 					}
-					a.savePreferences()
-				}
+					if a.ThemeMode != nextMode {
+						a.ThemeMode = nextMode
+						a.sig.themeMode.Set(nextMode)
+						a.savePreferences()
+					}
+				})
+				components.Segmented(pal, themeSeg, false,
+					a.t("settings.appearance.themeLight"),
+					a.t("settings.appearance.themeDark"),
+					a.t("settings.appearance.themeSystem"),
+				)
 			})
 		}
 
 		if showDens {
-			components.SettingRow(c, pal, densTitle, densDesc, func() {
+			components.SettingRow(pal, densTitle, densDesc, func() {
 				densIdx := 0
 				if a.CompactDensity {
 					densIdx = 1
 				}
-				prev := densIdx
-				components.Segmented(c, pal, &densIdx, false,
-					a.t(c, "settings.appearance.comfortable"),
-					a.t(c, "settings.appearance.compact"),
+				densSeg := ui.NewSignal(densIdx)
+				ui.Watch(densSeg.Get, func(idx, _ int) {
+					next := idx == 1
+					if a.CompactDensity != next {
+						a.CompactDensity = next
+						a.sig.compactDensity.Set(next)
+						a.savePreferences()
+					}
+				})
+				components.Segmented(pal, densSeg, false,
+					a.t("settings.appearance.comfortable"),
+					a.t("settings.appearance.compact"),
 				)
-				if densIdx != prev {
-					a.CompactDensity = densIdx == 1
-					a.savePreferences()
-				}
 			})
 		}
 
 		if showDiff {
-			components.SettingRow(c, pal, diffTitle, diffDesc, func() {
-				prev := a.DiffLayout
-				components.Segmented(c, pal, &a.DiffLayout, false, a.t(c, "diff.unified"), a.t(c, "diff.split"))
-				if a.DiffLayout != prev {
-					a.savePreferences()
-				}
+			components.SettingRow(pal, diffTitle, diffDesc, func() {
+				diffSeg := ui.NewSignal(a.DiffLayout)
+				ui.Watch(diffSeg.Get, func(idx, _ int) {
+					if a.DiffLayout != idx {
+						a.DiffLayout = idx
+						a.sig.diffLayout.Set(idx)
+						a.savePreferences()
+					}
+				})
+				components.Segmented(pal, diffSeg, false, a.t("diff.unified"), a.t("diff.split"))
 			})
 		}
 	})
 	return true
 }
 
-func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q string) bool {
-	defaultModelLabel := a.t(c, "settings.agents.defaultModel")
+func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
+	c := ui.Current()
+	defaultModelLabel := a.t("settings.agents.defaultModel")
 	anyMatch := false
 	for _, m := range availableModels {
-		modelText, _, _ := a.settingsDefaultModelDisplay(c, pal, m.Provider)
-		if matchesQuery(q, m.Name, m.CLI, a.t(c, m.DescKey), defaultModelLabel, modelText, "agent", "model", "default") {
+		modelText, _, _ := a.settingsDefaultModelDisplay(pal, m.Provider)
+		if matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, "agent", "model", "default") {
 			anyMatch = true
 			break
 		}
@@ -432,26 +467,28 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 		return false
 	}
 
-	ui.Column(c.Key("sec-agents")).FillWidth().Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Padding(0, 0, 6, 0).Children(func() {
-			ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, a.t(c, "settings.nav.agents")).FontSize(14).FontWeight(600).TextColor(pal.Text)
-				ui.Text(c, a.t(c, "settings.agents.subtitle")).FontSize(12).TextColor(pal.TextMuted)
+	ui.Column().Key("sec-agents").Style(s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(0, 0, 6, 0)).Children(func() {
+			ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(a.t("settings.nav.agents")).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+				ui.Text(a.t("settings.agents.subtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 			})
-			if components.SecondaryButton(c, pal, a.t(c, "settings.agents.redetect"), icons.refresh) {
+			components.SecondaryButton(pal, a.t("settings.agents.redetect"), icons.refresh).OnClick(func() {
 				a.RefreshCLIStatus()
 				if a.Win != nil {
 					a.refreshModelsForProviderAsync(ProviderAntigravity)
 					a.refreshModelsForProviderAsync(ProviderCodex)
 					a.refreshModelsForProviderAsync(ProviderOpenCode)
 				}
-			}
+				a.markSettings()
+			})
 		})
 
-		for _, m := range availableModels {
-			desc := a.t(c, m.DescKey)
+		for _, item := range availableModels {
+			m := item
+			desc := a.t(m.DescKey)
 			prov := m.Provider
-			modelText, modelIcon, modelIconColor := a.settingsDefaultModelDisplay(c, pal, prov)
+			modelText, modelIcon, modelIconColor := a.settingsDefaultModelDisplay(pal, prov)
 			if !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default") {
 				continue
 			}
@@ -460,115 +497,115 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 			enabled := installed && a.EnabledAgents[prov]
 			pickerOpen := installed && a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov
 
-			ui.Column(c.Key("agent-row-"+string(prov))).
-				FillWidth().
-				Padding(15, 0).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.BorderSubtle).
-				Gap(11).
-				Children(func() {
-					ui.Row(c).
-						FillWidth().
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Gap(24).
-						Children(func() {
-							ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-								ui.Box(c).
-									Size(32, 32).
-									Radius(9).
-									Background(pal.Surface).
-									Border(1, pal.BorderSubtle).
-									Center().
-									Shrink(0).
-									Children(func() {
-										renderProviderIcon(c, prov, 17, pal)
-									})
-								ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
-									ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, m.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
-										ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Border(1, pal.BorderSubtle).Children(func() {
-											ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
-										})
-									})
-									ui.Text(c, desc).FontSize(12).TextColor(pal.TextMuted)
+			ui.Column().Key("agent-row-"+string(prov)).Style(
+				s.Width(s.Fill),
+				s.Padding(15, 0),
+				s.BorderColor(pal.BorderSubtle),
+				s.Gap(11),
+				s.BorderWidth(0, 0, 1, 0),
+			).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(24)).Children(func() {
+					ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Box().Style(
+							s.Width(32),
+							s.Height(32),
+							s.Radius(9),
+							s.Background(pal.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(pal.BorderSubtle),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.NoShrink(true),
+						).Children(func() {
+							renderProviderIcon(prov, 17, pal)
+						})
+						ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+								ui.Text(m.Name).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+								ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle)).Children(func() {
+									ui.Text(m.CLI).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 								})
 							})
-							ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-								if known {
-									if installed {
-										components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
-									} else {
-										components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "cli.missing"))
-									}
+							ui.Text(desc).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+					})
+					ui.Row().Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						if known {
+							if installed {
+								components.Badge(pal.SuccessBg, pal.Success, a.t("cli.installed"))
+							} else {
+								components.Badge(pal.WarningBg, pal.Warning, a.t("cli.missing"))
+							}
+						}
+						ui.Box().Key("agent-toggle").Disabled(!installed).Style(s.NoShrink(true)).Children(func() {
+							swSig := ui.NewSignal(enabled)
+							components.Switch(pal, "sw-agent-"+string(prov), swSig, "Toggle "+m.Name, func(next bool) {
+								if !next && a.enabledAgentCount() <= 1 {
+									swSig.Set(true)
+									c.Toast(a.t("settings.agents.keepOne"))
+									return
 								}
-								ui.Box(c.Key("agent-toggle")).Shrink(0).Disabled(!installed).Children(func() {
-									if !components.Switch(c, pal, "sw-agent-"+string(prov), &enabled, "Toggle "+m.Name) {
-										return
-									}
-									if !enabled && a.enabledAgentCount() <= 1 {
-										c.Toast(a.t(c, "settings.agents.keepOne"))
-										return
-									}
-									a.EnabledAgents[prov] = enabled
-									a.savePreferences()
-								})
+								a.EnabledAgents[prov] = next
+								a.savePreferences()
+								a.markSettings()
 							})
 						})
-
-					ui.Row(c).
-						FillWidth().
-						Padding(0, 0, 0, 44).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Gap(16).
-						Children(func() {
-							ui.Text(c, defaultModelLabel).FontSize(12).TextColor(pal.TextSecondary).SingleLine()
-
-							ui.Box(c.Key("agent-model-wrap-" + string(prov))).Shrink(0).Disabled(!installed).Children(func() {
-								modelTrig := ui.ButtonBase(c.Key("set-agent-model-"+string(prov))).
-									MinWidth(216).
-									MaxWidth(280).
-									Padding(6, 10).
-									Radius(components.RadiusControl).
-									Background(pal.Surface).
-									Border(1, pal.Border).
-									Justify(ui.SpaceBetween).
-									AlignItems(ui.Center).
-									Gap(8).
-									Label(m.Name + " " + defaultModelLabel)
-								if installed {
-									modelTrig.Cursor(ui.CursorPointer)
-									if pickerOpen {
-										modelTrig.BorderColor(pal.BorderStrong)
-									} else if modelTrig.Hovered() {
-										modelTrig.Background(pal.SurfaceHover)
-									}
-									modelTrig.Transition(components.HoverTransition)
-									components.ApplyPressScale(modelTrig, 0.985)
-								}
-								modelTrig.Children(func() {
-									ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-										renderBrandIcon(c, modelIcon, 13, modelIconColor)
-										ui.Text(c, modelText).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
-									})
-									ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
-								})
-								if installed && modelTrig.Clicked() {
-									a.openSettingsModelPicker(prov, modelTrig.Bounds())
-								}
-							})
-						})
+					})
 				})
+
+				ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(16)).Children(func() {
+					ui.Text(defaultModelLabel).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+
+					ui.Box().Key("agent-model-wrap-" + string(prov)).Disabled(!installed).Style(s.NoShrink(true)).Children(func() {
+						trigAttrs := []s.Attr{
+							s.MinWidth(216),
+							s.MaxWidth(280),
+							s.Padding(6, 10),
+							s.Radius(components.RadiusControl),
+							s.Background(pal.Surface),
+							s.BorderWidth(1),
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(8),
+						}
+						if installed {
+							trigAttrs = append(trigAttrs, s.Cursor(s.CursorPointer), components.PressScale(0.985), components.HoverTransition)
+							if pickerOpen {
+								trigAttrs = append(trigAttrs, s.BorderColor(pal.BorderStrong))
+							} else {
+								trigAttrs = append(trigAttrs, s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
+							}
+						} else {
+							trigAttrs = append(trigAttrs, s.BorderColor(pal.Border))
+						}
+						var modelTrig ui.Element
+						modelTrig = ui.ButtonBase().Key("set-agent-model-" + string(prov)).
+							Label(m.Name + " " + defaultModelLabel).
+							Style(trigAttrs...)
+						if installed {
+							modelTrig.OnClick(func() {
+								a.openSettingsModelPicker(prov, modelTrig.Bounds())
+							})
+						}
+						modelTrig.Children(func() {
+							ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+								renderBrandIcon(modelIcon, 13, modelIconColor)
+								ui.Text(modelText).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							})
+							ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+					})
+				})
+			})
 		}
 	})
 	return true
 }
 
-func (a *App) renderSettingsWorktrees(c *ui.Context, pal components.Palette, q string) bool {
-	rootT, rootD := a.t(c, "settings.worktrees.root"), a.t(c, "settings.worktrees.rootDesc")
-	baseT, baseD := a.t(c, "settings.worktrees.baseBranch"), a.t(c, "settings.worktrees.baseBranchDesc")
-	setupT, setupD := a.t(c, "settings.worktrees.setupScript"), a.t(c, "settings.worktrees.setupScriptDesc")
+func (a *App) renderSettingsWorktrees(pal components.Palette, q string) bool {
+	rootT, rootD := a.t("settings.worktrees.root"), a.t("settings.worktrees.rootDesc")
+	baseT, baseD := a.t("settings.worktrees.baseBranch"), a.t("settings.worktrees.baseBranchDesc")
+	setupT, setupD := a.t("settings.worktrees.setupScript"), a.t("settings.worktrees.setupScriptDesc")
 
 	sRoot := matchesQuery(q, rootT, rootD, "worktree", "git")
 	sBase := matchesQuery(q, baseT, baseD, "branch", "main")
@@ -577,32 +614,35 @@ func (a *App) renderSettingsWorktrees(c *ui.Context, pal components.Palette, q s
 		return false
 	}
 
-	ui.Column(c.Key("sec-worktrees")).FillWidth().Children(func() {
-		renderSettingsSectionHeader(c, pal, a.t(c, "settings.nav.worktrees"), a.t(c, "settings.worktrees.subtitle"))
+	ui.Column().Key("sec-worktrees").Style(s.Width(s.Fill)).Children(func() {
+		renderSettingsSectionHeader(pal, a.t("settings.nav.worktrees"), a.t("settings.worktrees.subtitle"))
 
 		if sRoot {
-			components.SettingRow(c, pal, rootT, rootD, func() {
-				ui.Box(c).Width(250).Children(func() {
-					if components.TextField(c, pal, "set-wt-root", &a.WorktreeRoot, "~/.worktrees").Submitted() {
+			components.SettingRow(pal, rootT, rootD, func() {
+				ui.Box().Style(s.Width(250)).Children(func() {
+					components.TextField(pal, "set-wt-root", a.sig.worktreeRoot, "~/.worktrees").OnSubmit(func() {
+						a.WorktreeRoot = a.sig.worktreeRoot.Peek()
 						a.savePreferences()
-					}
+					})
 				})
 			})
 		}
 		if sBase {
-			components.SettingRow(c, pal, baseT, baseD, func() {
-				ui.Box(c).Width(250).Children(func() {
-					if components.TextField(c, pal, "set-base-branch", &a.DefaultBaseBranch, "main").Submitted() {
+			components.SettingRow(pal, baseT, baseD, func() {
+				ui.Box().Style(s.Width(250)).Children(func() {
+					components.TextField(pal, "set-base-branch", a.sig.defaultBaseBranch, "main").OnSubmit(func() {
+						a.DefaultBaseBranch = a.sig.defaultBaseBranch.Peek()
 						a.savePreferences()
-					}
+					})
 				})
 			})
 		}
 		if sSetup {
-			components.SettingRow(c, pal, setupT, setupD, func() {
-				if components.Switch(c, pal, "sw-setup", &a.RunSetupScript, setupT) {
+			components.SettingRow(pal, setupT, setupD, func() {
+				components.Switch(pal, "sw-setup", a.sig.runSetupScript, setupT, func(next bool) {
+					a.RunSetupScript = next
 					a.savePreferences()
-				}
+				})
 			})
 		}
 	})
@@ -632,11 +672,12 @@ func (a *App) claudeHookSnippet() string {
 }`
 }
 
-func (a *App) renderSettingsNotifications(c *ui.Context, pal components.Palette, q string) bool {
-	apT, apD := a.t(c, "settings.notifications.approval"), a.t(c, "settings.notifications.approvalDesc")
-	cpT, cpD := a.t(c, "settings.notifications.complete"), a.t(c, "settings.notifications.completeDesc")
-	ptT, ptD := a.t(c, "settings.notifications.hookPort"), a.t(c, "settings.notifications.hookPortDesc")
-	hkT, hkD := a.t(c, "settings.notifications.hookSetup"), a.t(c, "settings.notifications.hookSetupDesc")
+func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool {
+	c := ui.Current()
+	apT, apD := a.t("settings.notifications.approval"), a.t("settings.notifications.approvalDesc")
+	cpT, cpD := a.t("settings.notifications.complete"), a.t("settings.notifications.completeDesc")
+	ptT, ptD := a.t("settings.notifications.hookPort"), a.t("settings.notifications.hookPortDesc")
+	hkT, hkD := a.t("settings.notifications.hookSetup"), a.t("settings.notifications.hookSetupDesc")
 
 	sAp := matchesQuery(q, apT, apD, "approval", "hook")
 	sCp := matchesQuery(q, cpT, cpD, "complete")
@@ -646,29 +687,32 @@ func (a *App) renderSettingsNotifications(c *ui.Context, pal components.Palette,
 		return false
 	}
 
-	ui.Column(c.Key("sec-notifications")).FillWidth().Children(func() {
-		renderSettingsSectionHeader(c, pal, a.t(c, "settings.nav.notifications"), a.t(c, "settings.notifications.subtitle"))
+	ui.Column().Key("sec-notifications").Style(s.Width(s.Fill)).Children(func() {
+		renderSettingsSectionHeader(pal, a.t("settings.nav.notifications"), a.t("settings.notifications.subtitle"))
 
 		if sAp {
-			components.SettingRow(c, pal, apT, apD, func() {
-				if components.Switch(c, pal, "sw-notify-ap", &a.NotifyApproval, apT) {
+			components.SettingRow(pal, apT, apD, func() {
+				components.Switch(pal, "sw-notify-ap", a.sig.notifyApproval, apT, func(next bool) {
+					a.NotifyApproval = next
 					a.savePreferences()
-				}
+				})
 			})
 		}
 		if sCp {
-			components.SettingRow(c, pal, cpT, cpD, func() {
-				if components.Switch(c, pal, "sw-notify-cp", &a.NotifyComplete, cpT) {
+			components.SettingRow(pal, cpT, cpD, func() {
+				components.Switch(pal, "sw-notify-cp", a.sig.notifyComplete, cpT, func(next bool) {
+					a.NotifyComplete = next
 					a.savePreferences()
-				}
+				})
 			})
 		}
 		if sPt {
-			components.SettingRow(c, pal, ptT, ptD, func() {
-				ui.Box(c).Width(140).Children(func() {
-					if components.TextField(c, pal, "set-hook-port", &a.HookPort, "54912").Submitted() {
+			components.SettingRow(pal, ptT, ptD, func() {
+				ui.Box().Style(s.Width(140)).Children(func() {
+					components.TextField(pal, "set-hook-port", a.sig.hookPort, "54912").OnSubmit(func() {
+						a.HookPort = a.sig.hookPort.Peek()
 						a.savePreferences()
-					}
+					})
 				})
 			})
 		}
@@ -677,43 +721,42 @@ func (a *App) renderSettingsNotifications(c *ui.Context, pal components.Palette,
 			if a.HookServer != nil {
 				endpoint = a.HookServer.BaseURL() + "/hook/<thread-id>"
 			}
-			components.SettingRow(c, pal, hkT, hkD+"\n"+endpoint, func() {
-				hookCopied := a.isCopied(c, "copy-hook-json")
-				copyBtn := ui.ButtonBase(c.Key("copy-hook-json")).
-					Padding(6, 11).
-					Radius(components.RadiusControl).
-					Background(pal.Surface).
-					Border(1, pal.Border).
-					Gap(6).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Shadow(0, 1, 2, 0, pal.ShadowSoft).
-					Label(a.t(c, "settings.notifications.copyHookConfig")).
-					Transition(components.StatusMorphTransition)
-				if hookCopied {
-					copyBtn.Background(pal.SuccessBg).BorderColor(pal.Success.Alpha(0.35))
-				} else if copyBtn.Hovered() {
-					copyBtn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
+			components.SettingRow(pal, hkT, hkD+"\n"+endpoint, func() {
+				hookCopied := a.isCopied("copy-hook-json")
+				btnAttrs := []s.Attr{
+					s.Padding(6, 11),
+					s.Radius(components.RadiusControl),
+					s.BorderWidth(1),
+					s.Gap(6),
+					s.Align(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft}),
+					components.PressScale(0.97),
+					components.StatusMorphTransition,
 				}
-				components.ApplyPressScale(copyBtn, 0.97)
+				if hookCopied {
+					btnAttrs = append(btnAttrs, s.Background(pal.SuccessBg), s.BorderColor(pal.Success.Alpha(0.35)))
+				} else {
+					btnAttrs = append(btnAttrs, s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)))
+				}
+				copyBtn := ui.ButtonBase().Key("copy-hook-json").Label(a.t("settings.notifications.copyHookConfig")).Style(btnAttrs...).OnClick(func() {
+					c.WriteClipboard(a.claudeHookSnippet())
+					a.markCopied("copy-hook-json")
+				})
 				copyBtn.Children(func() {
 					ic := icons.copyIcon
 					fg := pal.Text
 					icCol := pal.TextMuted
-					lbl := a.t(c, "settings.notifications.copyHookConfig")
+					lbl := a.t("settings.notifications.copyHookConfig")
 					if hookCopied {
 						ic = icons.check
 						fg = pal.Success
 						icCol = pal.Success
-						lbl = a.t(c, "common.copied")
+						lbl = a.t("common.copied")
 					}
-					ui.Icon(c, ic).FontSize(13).TextColor(icCol).ContentTransition(ui.ContentTransition{})
-					ui.Text(c, lbl).FontSize(12).FontWeight(400).TextColor(fg).SingleLine()
+					ui.Icon(ic).ContentTransition(ui.ContentTransition{}).Style(s.FontSize(13), s.TextColor(icCol))
+					ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(fg), s.SingleLine(true))
 				})
-				if copyBtn.Clicked() {
-					c.WriteClipboard(a.claudeHookSnippet())
-					a.markCopied(c, "copy-hook-json")
-				}
 			})
 		}
 	})

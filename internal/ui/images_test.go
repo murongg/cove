@@ -141,6 +141,7 @@ func TestChatRendersLinkedImagePreviewAndLightbox(t *testing.T) {
 		},
 	}
 
+	app.Sync()
 	tester.Frame()
 	if _, ok := tester.Find("portrait_demo.jpg"); !ok {
 		t.Fatalf("expected linked image preview caption portrait_demo.jpg to render")
@@ -260,6 +261,7 @@ func TestInlineMarkdownImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 		{ID: "m-a1", Text: "![ShotV1](" + filepath.ToSlash(imgPath) + ")"},
 	}
 
+	app.Sync()
 	tester.Frame()
 	el1, ok := tester.Find("ShotV1")
 	if !ok {
@@ -277,6 +279,7 @@ func TestInlineMarkdownImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 		&Message{ID: "m-a2", Text: "![ShotV2](" + filepath.ToSlash(imgPath) + ")"},
 	)
 
+	app.Sync()
 	tester.Frame()
 	el2, ok := tester.Find("ShotV2")
 	if !ok {
@@ -359,6 +362,7 @@ func TestLoadCachedImageRecoversAfterMissingFileAppears(t *testing.T) {
 	}
 
 	// First frame: file does not exist yet.
+	app.Sync()
 	tester.Frame()
 	v, ok := app.imageCache.Load(imgPath)
 	if !ok {
@@ -374,6 +378,7 @@ func TestLoadCachedImageRecoversAfterMissingFileAppears(t *testing.T) {
 
 	// Write the image file and render again.
 	writeSolidPNG(t, imgPath, 160, 100, color.RGBA{R: 40, G: 190, B: 90, A: 255}, time.Now())
+	app.Sync()
 	tester.Frame()
 	el, ok := tester.Find("LateShot")
 	if !ok {
@@ -401,6 +406,7 @@ func TestLinkedGalleryImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 		{ID: "m-a1", Text: "文件：[查看预览](file://" + filepath.ToSlash(imgPath) + ")"},
 	}
 
+	app.Sync()
 	tester.Frame()
 	el1, ok := tester.Find("gallery-shot.png")
 	if !ok {
@@ -426,6 +432,7 @@ func TestLinkedGalleryImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 	}
 	entry.mu.Unlock()
 
+	app.Sync()
 	tester.Frame()
 	el2, ok := tester.Find("gallery-shot.png")
 	if !ok {
@@ -448,6 +455,7 @@ func TestInlineDataImageAndLightboxZoomControls(t *testing.T) {
 		{ID: "m-a1", Text: "![InlineDataShot](" + dataURI + ")"},
 	}
 
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("InlineDataShot"); err != nil {
 		t.Fatalf("click inline data URI image: %v", err)
@@ -474,17 +482,20 @@ func TestInlineDataImageAndLightboxZoomControls(t *testing.T) {
 
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		tester.Frame()
 		savePNG(t, filepath.Join(dir, "cove-lightbox-light.png"), tester.Image())
 
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		tester.Frame()
 		savePNG(t, filepath.Join(dir, "cove-lightbox-dark.png"), tester.Image())
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 	}
 
@@ -530,6 +541,7 @@ func TestUserAttachmentChipClickOpensLightbox(t *testing.T) {
 		},
 	}
 
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("user-shot.png"); err != nil {
 		t.Fatalf("click user attachment chip: %v", err)

@@ -21,7 +21,6 @@ import (
 	"cove/internal/process"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 // EnableLiveRuntime attaches the production local CLI runner (claude, codex,
@@ -122,6 +121,7 @@ func (a *App) clearDemoData() {
 		}
 	}
 	a.FocusedPane = 0
+	a.Sync()
 }
 
 // syncRealRepoAsync refreshes local branches and discovers any existing linked
@@ -185,7 +185,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 
 // refreshRepoWorktrees rescans branches, linked Git worktrees, and active
 // diffs for a repository on demand from the sidebar header.
-func (a *App) refreshRepoWorktrees(c *ui.Context, repo Repo) {
+func (a *App) refreshRepoWorktrees(repo Repo) {
 	if repo.IsDemo {
 		return
 	}
@@ -275,6 +275,10 @@ func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
 			a.EnabledAgents[Provider(provider)] = cli.Installed
 		}
 	}
+	a.markChat()
+	a.markSettings()
+	a.markOnboarding()
+	a.markOverlays()
 }
 
 func (a *App) hookPortLabel() string {
@@ -292,12 +296,23 @@ func (a *App) hookPortLabel() string {
 // thread when running live, or serializes them safely in headless tests.
 func (a *App) runOnUI(fn func()) {
 	if a.Win != nil {
-		a.Win.Update(fn)
+		a.Win.Update(func() {
+			fn()
+			a.Sync()
+		})
 		return
 	}
 	a.testMu.Lock()
-	defer a.testMu.Unlock()
+	a.deferSignalSync.Store(true)
 	fn()
+	a.deferSignalSync.Store(false)
+	ctx := a.uiCtx
+	a.testMu.Unlock()
+	if ctx != nil {
+		// Marshal signal updates back onto the UI thread so background goroutines
+		// never mutate reactive signals off-thread during headless Tester runs.
+		ctx.Post(a.Sync)
+	}
 }
 
 func (a *App) currentLocaleTag() string {
@@ -322,11 +337,11 @@ func (a *App) notifyDesktop(title, body string) {
 
 // addLocalRepoDialog opens the native OS folder picker and registers the
 // selected directory as a real local Git repository.
-func (a *App) addLocalRepoDialog(c *ui.Context) {
+func (a *App) addLocalRepoDialog() {
 	if a.Win == nil {
 		return
 	}
-	title := a.t(c, "sidebar.addRepoTitle")
+	title := a.t("sidebar.addRepoTitle")
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:    a.Win,
@@ -454,9 +469,9 @@ func (a *App) permissionModeOption(prov Provider, mode agent.PermissionMode) age
 	return agent.PermissionOptionFor(agent.Provider(prov), mode)
 }
 
-func (a *App) permissionModeLabel(c *ui.Context, prov Provider, mode agent.PermissionMode) string {
+func (a *App) permissionModeLabel(prov Provider, mode agent.PermissionMode) string {
 	opt := a.permissionModeOption(prov, mode)
-	return a.t(c, opt.LabelKey)
+	return a.t(opt.LabelKey)
 }
 
 // createStandaloneWorktreeAsync creates an isolated Git worktree on disk from
@@ -497,7 +512,7 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 				}
 			}
 			if wantsTUI {
-				a.ensureAgentTUI(nil, th, true)
+				a.ensureAgentTUI(th, true)
 			}
 		})
 	}()
@@ -677,6 +692,20 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 }
 
 func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, beforeHead string, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
+	defer func() {
+		if a.deferSignalSync.Load() {
+			return
+		}
+		if msg != nil {
+			msg.syncSignals()
+		}
+		a.markChat()
+		switch ev.Kind {
+		case agent.EventDone, agent.EventError, agent.EventApproval, agent.EventToolStart, agent.EventToolEnd:
+			a.markTabs()
+			a.markSidebar()
+		}
+	}()
 	if !th.StartedAt.IsZero() {
 		d := time.Since(th.StartedAt).Round(time.Second)
 		th.Elapsed = fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
@@ -965,7 +994,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
 			th.Queue = th.Queue[1:]
-			a.dispatchPromptToThread(nil, nil, th, next.Text, next.QuotedRefs, next.Attachments)
+			a.dispatchPromptToThread(nil, th, next.Text, next.QuotedRefs, next.Attachments)
 			return
 		}
 		if a.NotifyComplete && msg.outcome == "" {
@@ -1097,7 +1126,7 @@ func (th *Thread) cancelTurn() {
 	th.Status = StatusReady
 }
 
-func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
+func (a *App) stopThreadRun(th *Thread, m *Message) {
 	if th.runningMessage != nil {
 		m = th.runningMessage
 	}
@@ -1105,10 +1134,10 @@ func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
 	if m != nil {
 		m.outcome = agent.TurnCancelled
 		m.finishStream()
-		a.appendAgentStatus(m, a.t(c, "reply.agentStopped"))
+		a.appendAgentStatus(m, a.t("reply.agentStopped"))
 	}
 	th.Status = StatusReady
-	th.TerminalLogs = append(th.TerminalLogs, "■ "+a.t(c, "reply.agentStopped"))
+	th.TerminalLogs = append(th.TerminalLogs, "■ "+a.t("reply.agentStopped"))
 	if !th.IsDemo {
 		a.savePreferences()
 	}
@@ -1228,7 +1257,7 @@ func diffChangedPaths(before map[string]string, after []git.FileChange) []string
 	return changed
 }
 
-func (a *App) commitAndPushThread(c *ui.Context, th *Thread, message string, push bool) {
+func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 	if th == nil {
 		return
 	}
@@ -1238,9 +1267,9 @@ func (a *App) commitAndPushThread(c *ui.Context, th *Thread, message string, pus
 	}
 	if th.IsDemo {
 		if push {
-			c.Toast(a.tf(c, "toast.committed", map[string]any{"branch": th.Branch}))
+			a.toast(a.tf("toast.committed", map[string]any{"branch": th.Branch}))
 		} else {
-			c.Toast(a.tf(c, "toast.committedLocal", map[string]any{"branch": th.Branch}))
+			a.toast(a.tf("toast.committedLocal", map[string]any{"branch": th.Branch}))
 		}
 		return
 	}
@@ -1261,12 +1290,12 @@ func (a *App) commitAndPushThread(c *ui.Context, th *Thread, message string, pus
 	}()
 }
 
-func (a *App) openThreadInIDE(c *ui.Context, th *Thread) {
+func (a *App) openThreadInIDE(th *Thread) {
 	if th == nil || th.IsDemo {
 		return
 	}
 	if err := git.OpenInEditor(a.ExternalEditor, th.WorktreePath); err != nil {
-		c.Toast(a.tf(c, "toast.editorError", map[string]any{"err": err.Error()}))
+		a.toast(a.tf("toast.editorError", map[string]any{"err": err.Error()}))
 	}
 }
 
@@ -1400,10 +1429,10 @@ func (a *App) isCLIInstalled(p Provider) (known bool, installed bool) {
 	return true, st.Installed
 }
 
-func (a *App) checkAgentCLI(c *ui.Context, p Provider) bool {
+func (a *App) checkAgentCLI(p Provider) bool {
 	_, installed := a.isCLIInstalled(p)
 	if !installed {
-		a.toast(c, a.agentUnavailableLabel(c, p))
+		a.toast(a.agentUnavailableLabel(p))
 	}
 	return installed
 }
@@ -1415,7 +1444,8 @@ func removeRepoByID(repos []Repo, id string) []Repo {
 
 // ensureAgentTUI launches (or restarts) the interactive CLI TUI inside a
 // dedicated libghostty-vt PTY for th, resuming th.SessionID when present.
-func (a *App) ensureAgentTUI(c *ui.Context, th *Thread, restart bool) {
+func (a *App) ensureAgentTUI(th *Thread, restart bool) {
+	c := a.uiCtx
 	if th == nil {
 		return
 	}

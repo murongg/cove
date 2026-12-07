@@ -106,7 +106,7 @@ func TestComposerPasteImageFilesDragDropAndSend(t *testing.T) {
 
 	// 5. Drag & drop a file onto the composer surface.
 	if b, ok := tester.Find(placeholder); ok {
-		if !tester.DropFiles(b.X+b.W/2, b.Y+b.H/2, dropPath) {
+		if !tester.DropFiles(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}, dropPath) {
 			t.Fatalf("expected composer surface to accept dropped files")
 		}
 		tester.Frame()
@@ -129,10 +129,12 @@ func TestComposerPasteImageFilesDragDropAndSend(t *testing.T) {
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-composer-attachments-dark-zh.png"), tester.Image())
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-composer-attachments-light-zh.png"), tester.Image())
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 	}

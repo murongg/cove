@@ -3,6 +3,7 @@ package coveui
 import (
 	"cove/internal/components"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -155,7 +156,7 @@ func providerIcon(p Provider) *ui.SVG {
 	}
 }
 
-func providerColor(p Provider, pal components.Palette) ui.Color {
+func providerColor(p Provider, pal components.Palette) style.Color {
 	switch p {
 	case ProviderCodex, ProviderOpenCode:
 		return pal.Text
@@ -166,7 +167,7 @@ func providerColor(p Provider, pal components.Palette) ui.Color {
 	}
 }
 
-func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, ui.Color) {
+func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, style.Color) {
 	switch iconKind {
 	case "gemini":
 		return icons.gemini, pal.GeminiBrand
@@ -184,68 +185,70 @@ func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, ui.Col
 // renderBrandIcon draws a vendor or model logo SVG in its native brand colors
 // and gradients via ui.Image. Monochrome marks using currentColor (OpenAI/Codex)
 // inherit fallbackColor so they stay crisp in both Light and Dark themes.
-func renderBrandIcon(c *ui.Context, icon *ui.SVG, size float32, fallbackColor ui.Color) {
+func renderBrandIcon(icon *ui.SVG, size float32, fallbackColor style.Color) {
 	if icon == nil {
 		return
 	}
-	ui.Image(c, icon).Size(size, size).TextColor(fallbackColor).Shrink(0)
+	ui.Image(icon).Style(style.Width(size), style.Height(size), style.TextColor(fallbackColor), style.NoShrink(true))
 }
 
-func renderProviderIcon(c *ui.Context, p Provider, size float32, pal components.Palette) {
-	renderBrandIcon(c, providerIcon(p), size, providerColor(p, pal))
+func renderProviderIcon(p Provider, size float32, pal components.Palette) {
+	renderBrandIcon(providerIcon(p), size, providerColor(p, pal))
 }
 
 // brandGhostButton mirrors components.GhostButton for model selector triggers
 // while rendering the leading provider mark in full native SVG colors.
-func brandGhostButton(c *ui.Context, pal components.Palette, label string, p Provider, active bool) bool {
-	textColor := pal.TextSecondary
-	btn := ui.ButtonBase(c).
-		Padding(5, 9).
-		Radius(components.RadiusControl).
-		Gap(6).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label(label)
-	if active {
-		btn.Background(pal.SurfaceActive)
-		textColor = pal.Text
-	} else if btn.Hovered() {
-		btn.Background(pal.SurfaceHover)
-		textColor = pal.Text
+func brandGhostButton(pal components.Palette, label string, p Provider, active bool) ui.Element {
+	fg := pal.TextSecondary
+	attrs := []style.Attr{
+		style.Padding(5, 9),
+		style.Radius(components.RadiusControl),
+		style.Gap(6),
+		style.Align(style.Center),
+		style.Cursor(style.CursorPointer),
+		components.HoverTransition,
 	}
+	if active {
+		fg = pal.Text
+		attrs = append(attrs, style.Background(pal.SurfaceActive), style.TextColor(fg))
+	} else {
+		attrs = append(attrs, style.TextColor(fg), style.Hover(style.Background(pal.SurfaceHover), style.TextColor(pal.Text)))
+	}
+	btn := ui.ButtonBase().Label(label).Style(attrs...)
 	btn.Children(func() {
-		renderProviderIcon(c, p, 13, pal)
+		renderProviderIcon(p, 13, pal)
 		if label != "" {
-			w := 300
+			w := style.Light
 			if active {
-				w = 400
+				w = style.Regular
 			}
-			ui.Text(c, label).FontSize(12).FontWeight(w).TextColor(textColor).SingleLine()
+			ui.Text(label).Style(style.FontSize(12), style.FontWeight(w), style.SingleLine(true))
 		}
 	})
-	return btn.Clicked()
+	return btn
 }
 
 // brandSecondaryButton mirrors components.SecondaryButton for agent handoff
 // pills while keeping each vendor's official brand logo in full color.
-func brandSecondaryButton(c *ui.Context, pal components.Palette, label string, p Provider) bool {
-	btn := ui.ButtonBase(c).
-		Padding(6, 11).
-		Radius(components.RadiusControl).
-		Background(pal.Surface).
-		Border(1, pal.Border).
-		TextColor(pal.Text).
-		Gap(6).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Shadow(0, 1, 2, 0, pal.ShadowSoft).
-		Label(label)
-	if btn.Hovered() {
-		btn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
-	}
+func brandSecondaryButton(pal components.Palette, label string, p Provider) ui.Element {
+	btn := ui.ButtonBase().Label(label).Style(
+		style.Padding(6, 11),
+		style.Radius(components.RadiusControl),
+		style.Background(pal.Surface),
+		style.BorderWidth(1),
+		style.BorderColor(pal.Border),
+		style.TextColor(pal.Text),
+		style.Gap(6),
+		style.Align(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft}),
+		style.Hover(style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong)),
+		components.PressScale(0.975),
+		components.HoverTransition,
+	)
 	btn.Children(func() {
-		renderProviderIcon(c, p, 13, pal)
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+		renderProviderIcon(p, 13, pal)
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
 	})
-	return btn.Clicked()
+	return btn
 }

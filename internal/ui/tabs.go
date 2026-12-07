@@ -7,6 +7,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/i18n"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,18 +24,18 @@ const (
 // tabColorKeys maps swatch index -> i18n key + color.
 var tabColorKeys = []struct {
 	key   string
-	color ui.Color
+	color s.Color
 }{
-	{"color.none", ui.Transparent},
-	{"color.blue", ui.Hex("#3B82F6")},
-	{"color.purple", ui.Hex("#A855F7")},
-	{"color.pink", ui.Hex("#EC4899")},
-	{"color.red", ui.Hex("#EF4444")},
-	{"color.orange", ui.Hex("#F97316")},
-	{"color.yellow", ui.Hex("#EAB308")},
-	{"color.green", ui.Hex("#22C55E")},
-	{"color.teal", ui.Hex("#14B8A6")},
-	{"color.slate", ui.Hex("#94A3B8")},
+	{"color.none", s.Transparent},
+	{"color.blue", s.Hex("#3B82F6")},
+	{"color.purple", s.Hex("#A855F7")},
+	{"color.pink", s.Hex("#EC4899")},
+	{"color.red", s.Hex("#EF4444")},
+	{"color.orange", s.Hex("#F97316")},
+	{"color.yellow", s.Hex("#EAB308")},
+	{"color.green", s.Hex("#22C55E")},
+	{"color.teal", s.Hex("#14B8A6")},
+	{"color.slate", s.Hex("#94A3B8")},
 }
 
 func localizedTabColors(locale string) []components.Swatch {
@@ -48,11 +49,11 @@ func localizedTabColors(locale string) []components.Swatch {
 	return out
 }
 
-func tabColorAt(idx int) ui.Color {
+func tabColorAt(idx int) s.Color {
 	if idx > 0 && idx < len(tabColorKeys) {
 		return tabColorKeys[idx].color
 	}
-	return ui.Transparent
+	return s.Transparent
 }
 
 // ChatTab represents a single open tab inside a ChatPane. When ThreadID is
@@ -73,8 +74,8 @@ type ChatTab struct {
 	ShowTray          bool
 	TrayInput         string
 	ViewMode          int // 0 = Chat, 1 = Interactive TUI
-	ChatScroll        ui.ScrollState
-	TrayScroll        ui.ScrollState
+	ChatScroll        *ui.ScrollState
+	TrayScroll        *ui.ScrollState
 	LastContentSig    int
 	LastTrayLines     int
 	ForceScrollBottom bool
@@ -99,6 +100,81 @@ type ChatTab struct {
 	TargetBaseBranch   string
 	TargetWorktreePath string
 	TargetIsDemo       bool
+
+	// Retained 1.0 signals synced with tab draft/tray fields so inputs stay
+	// mounted without losing focus, selection, or IME composition.
+	composerSig  *ui.Signal[string]
+	trayInputSig *ui.Signal[string]
+	newPromptSig *ui.Signal[string]
+	showTraySig  *ui.Signal[bool]
+	viewModeSig  *ui.Signal[int]
+}
+
+func (t *ChatTab) chatScroll() *ui.ScrollState {
+	if t.ChatScroll == nil {
+		t.ChatScroll = ui.NewScrollState()
+	}
+	return t.ChatScroll
+}
+
+func (t *ChatTab) trayScroll() *ui.ScrollState {
+	if t.TrayScroll == nil {
+		t.TrayScroll = ui.NewScrollState()
+	}
+	return t.TrayScroll
+}
+
+func (t *ChatTab) ensureComposerSig() *ui.Signal[string] {
+	if t.composerSig == nil {
+		t.composerSig = ui.NewSignal(t.ComposerInput)
+	}
+	return t.composerSig
+}
+
+func (t *ChatTab) ensureTrayInputSig() *ui.Signal[string] {
+	if t.trayInputSig == nil {
+		t.trayInputSig = ui.NewSignal(t.TrayInput)
+	}
+	return t.trayInputSig
+}
+
+func (t *ChatTab) ensureNewPromptSig() *ui.Signal[string] {
+	if t.newPromptSig == nil {
+		t.newPromptSig = ui.NewSignal(t.NewPrompt)
+	}
+	return t.newPromptSig
+}
+
+func (t *ChatTab) ensureShowTraySig() *ui.Signal[bool] {
+	if t.showTraySig == nil {
+		t.showTraySig = ui.NewSignal(t.ShowTray)
+	}
+	return t.showTraySig
+}
+
+func (t *ChatTab) ensureViewModeSig() *ui.Signal[int] {
+	if t.viewModeSig == nil {
+		t.viewModeSig = ui.NewSignal(t.ViewMode)
+	}
+	return t.viewModeSig
+}
+
+func (t *ChatTab) syncSignals() {
+	if t.composerSig != nil && t.composerSig.Peek() != t.ComposerInput {
+		t.composerSig.Set(t.ComposerInput)
+	}
+	if t.trayInputSig != nil && t.trayInputSig.Peek() != t.TrayInput {
+		t.trayInputSig.Set(t.TrayInput)
+	}
+	if t.newPromptSig != nil && t.newPromptSig.Peek() != t.NewPrompt {
+		t.newPromptSig.Set(t.NewPrompt)
+	}
+	if t.showTraySig != nil && t.showTraySig.Peek() != t.ShowTray {
+		t.showTraySig.Set(t.ShowTray)
+	}
+	if t.viewModeSig != nil && t.viewModeSig.Peek() != t.ViewMode {
+		t.viewModeSig.Set(t.ViewMode)
+	}
 }
 
 // ChatPane is one chat column with its own tab strip and active tab index.
@@ -106,9 +182,16 @@ type ChatPane struct {
 	ID           string
 	Tabs         []*ChatTab
 	ActiveTab    int
-	TabScroll    ui.ScrollState
+	TabScroll    *ui.ScrollState
 	LastTabCount int
-	tabBounds    []ui.Rect
+	tabEls       []ui.Element
+}
+
+func (p *ChatPane) tabScroll() *ui.ScrollState {
+	if p.TabScroll == nil {
+		p.TabScroll = ui.NewScrollState()
+	}
+	return p.TabScroll
 }
 
 // tabDragPayload identifies the tab currently being dragged within the window.
@@ -259,6 +342,9 @@ func (a *App) focusPane(p *ChatPane) {
 		a.ActiveFileIdx = 0
 		a.recordNav(tab.ThreadID)
 	}
+	a.markTabs()
+	a.markSidebar()
+	a.markDiff()
 }
 
 // openThreadInPane focuses an existing tab for threadID in pane, or replaces
@@ -272,11 +358,13 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 	for i, tab := range p.Tabs {
 		if tab.ThreadID == threadID {
 			p.ActiveTab = i
+			a.Sync()
 			return
 		}
 	}
 	if cur := p.currentTab(); cur != nil && cur.ThreadID == "" && cur.NewPrompt == "" && cur.CustomTitle == "" {
 		cur.ThreadID = threadID
+		a.Sync()
 		return
 	}
 	p.Tabs = append(p.Tabs, &ChatTab{
@@ -284,6 +372,7 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 		ThreadID: threadID,
 	})
 	p.ActiveTab = len(p.Tabs) - 1
+	a.Sync()
 }
 
 func (a *App) newBlankTab() *ChatTab {
@@ -307,6 +396,7 @@ func (a *App) openBlankTab(p *ChatPane) *ChatTab {
 	tab := a.newBlankTab()
 	p.Tabs = append(p.Tabs, tab)
 	p.ActiveTab = len(p.Tabs) - 1
+	a.markTabs()
 	return tab
 }
 
@@ -327,10 +417,12 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 			}
 			a.SplitVertical = false
 			a.syncActiveThreadFromFocus()
+			a.Sync()
 			return
 		}
 		p.Tabs = []*ChatTab{a.newBlankTab()}
 		p.ActiveTab = 0
+		a.Sync()
 		return
 	}
 	if p.ActiveTab >= len(p.Tabs) {
@@ -339,6 +431,7 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 	if a.paneIndex(p) == a.FocusedPane {
 		a.syncActiveThreadFromFocus()
 	}
+	a.Sync()
 }
 
 // closeOtherTabs closes all unpinned tabs in pane except keepIdx.
@@ -386,6 +479,7 @@ func (a *App) togglePinTab(p *ChatPane, tabIdx int) {
 			break
 		}
 	}
+	a.markTabs()
 }
 
 // moveTabToSplit moves a tab into a new or existing split pane in dir
@@ -425,6 +519,7 @@ func (a *App) moveTabToSplit(srcPane *ChatPane, tabIdx int, dir SplitDirection) 
 		a.ChatSplitPct = 50
 		a.ShowDiff = false
 		a.syncActiveThreadFromFocus()
+		a.Sync()
 		return
 	}
 
@@ -439,6 +534,7 @@ func (a *App) moveTabToSplit(srcPane *ChatPane, tabIdx int, dir SplitDirection) 
 	dst.ActiveTab = len(dst.Tabs) - 1
 	a.FocusedPane = targetIdx
 	a.syncActiveThreadFromFocus()
+	a.Sync()
 }
 
 // toggleSplitPane toggles between single-pane and side-by-side two-pane chat.
@@ -449,6 +545,7 @@ func (a *App) toggleSplitPane() {
 		a.FocusedPane = 0
 		a.SplitVertical = false
 		a.syncActiveThreadFromFocus()
+		a.Sync()
 		return
 	}
 	right := &ChatPane{
@@ -461,6 +558,7 @@ func (a *App) toggleSplitPane() {
 	a.SplitVertical = false
 	a.ChatSplitPct = 50
 	a.ShowDiff = false
+	a.Sync()
 }
 
 func (a *App) openTabContextMenu(p *ChatPane, tab *ChatTab, anchor ui.Rect) {
@@ -472,11 +570,13 @@ func (a *App) openTabContextMenu(p *ChatPane, tab *ChatTab, anchor ui.Rect) {
 		Y:                anchor.Y + anchor.H + 4,
 		ShowSplitSubmenu: false,
 	}
+	a.markOverlays()
 }
 
 func (a *App) closeTabContextMenu() {
 	a.TabMenu.Open = false
 	a.TabMenu.ShowSplitSubmenu = false
+	a.markOverlays()
 }
 
 func (a *App) startRenameTab(locale string, p *ChatPane, tab *ChatTab) {
@@ -490,6 +590,7 @@ func (a *App) startRenameTab(locale string, p *ChatPane, tab *ChatTab) {
 		TabID:  tab.ID,
 		Draft:  a.tabTitle(locale, tab),
 	}
+	a.markOverlays()
 }
 
 func (a *App) commitRenameTab() {
@@ -501,6 +602,8 @@ func (a *App) commitRenameTab() {
 		tab.CustomTitle = a.RenameTab.Draft
 	}
 	a.RenameTab.Open = false
+	a.markTabs()
+	a.markOverlays()
 }
 
 func (a *App) syncActiveThreadFromFocus() {
@@ -642,6 +745,7 @@ func (a *App) moveTabToPaneAt(srcPaneID, srcTabID, dstPaneID string, rawIdx int)
 		srcPane.ActiveTab = len(srcPane.Tabs) - 1
 	}
 	a.focusPane(dstPane)
+	a.Sync()
 }
 
 func (a *App) isPaneDropNoOp(srcPaneID, srcTabID string, dstPane *ChatPane, zone paneDropZone) bool {
@@ -724,10 +828,12 @@ func (a *App) dropTabOnPane(srcPaneID, srcTabID string, dstPane *ChatPane, zone 
 func (a *App) applyTabDrop(act tabDropAction) {
 	if act.InsertIdx >= 0 {
 		a.moveTabToPaneAt(act.SrcPaneID, act.SrcTabID, act.DstPaneID, act.InsertIdx)
+		a.Sync()
 		return
 	}
 	dstPane := a.findPaneByID(act.DstPaneID)
 	a.dropTabOnPane(act.SrcPaneID, act.SrcTabID, dstPane, act.Zone)
+	a.Sync()
 }
 
 // removeThreadFromTabs cleans up tabs referencing a deleted worktree thread.
