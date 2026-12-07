@@ -505,3 +505,79 @@ func TestSidebarPinnedSessionPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("expected pinned quick chat restored, got %+v", reloaded.Threads)
 	}
 }
+
+func TestSidebarVisualHierarchyPopulatedAndEmptyRepos(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		dark           bool
+		locale         string
+		toggleProjects string
+		emptyWorktrees string
+		emptyChats     string
+	}{
+		{
+			name:           "dark-zh",
+			dark:           true,
+			locale:         "zh-Hans",
+			toggleProjects: "展开或折叠项目分组",
+			emptyWorktrees: "暂无 Worktree，点右上角「新建」开始",
+			emptyChats:     "暂无对话，点右侧 + 开始",
+		},
+		{
+			name:           "light-en",
+			dark:           false,
+			locale:         "en",
+			toggleProjects: "Toggle Projects section",
+			emptyWorktrees: "No worktrees yet — click New",
+			emptyChats:     "No chats yet — click + to start",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.Repos = append(app.Repos, Repo{
+				ID:         "repo-empty",
+				Name:       "acme/empty-service",
+				Path:       "~/code/empty-service",
+				BaseBranch: "main",
+				IsDemo:     true,
+			})
+			app.markSidebar()
+			tester.Frame()
+
+			if !tester.HasText("acme/empty-service") {
+				t.Fatalf("expected empty repo acme/empty-service rendered")
+			}
+			if !tester.HasText(tc.emptyWorktrees) {
+				t.Fatalf("expected empty repo hint %q rendered", tc.emptyWorktrees)
+			}
+			if !tester.HasText(tc.emptyChats) {
+				t.Fatalf("expected empty chats hint %q rendered", tc.emptyChats)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-hierarchy-"+tc.name+".png"), tester.Image())
+			}
+
+			// Collapsing the empty repo hides its nested empty-worktree hint.
+			if err := tester.Click("acme/empty-service"); err != nil {
+				t.Fatalf("click empty repo to collapse: %v", err)
+			}
+			if !app.RepoCollapsed["repo-empty"] {
+				t.Fatalf("expected repo-empty collapsed")
+			}
+			if tester.HasText(tc.emptyWorktrees) {
+				t.Fatalf("expected empty worktree hint hidden when repo collapsed")
+			}
+
+			// Collapsing the Projects section hides all nested repositories.
+			if err := tester.Click(tc.toggleProjects); err != nil {
+				t.Fatalf("click %q to collapse projects: %v", tc.toggleProjects, err)
+			}
+			if !app.ProjectsSectionCollapsed {
+				t.Fatalf("expected Projects section collapsed")
+			}
+			if tester.HasText("acme/empty-service") {
+				t.Fatalf("expected repos hidden when Projects section collapsed")
+			}
+		})
+	}
+}

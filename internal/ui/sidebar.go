@@ -222,8 +222,8 @@ func (a *App) renderSidebar(pal components.Palette) {
 		})
 
 		// 3-section sidebar: Pinned -> Projects (Repo/Worktree/Main/Sessions) -> Chats.
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(0, 10, 12, 10)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(0, 8, 12, 8)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 				ui.Dynamic(func() {
 					a.sig.sidebarRev.Get()
 					q := strings.ToLower(strings.TrimSpace(a.sig.searchQuery.Get()))
@@ -251,8 +251,8 @@ func (a *App) renderSidebar(pal components.Palette) {
 
 					// Group 1: Pinned (置顶)
 					pinnedCollapsed := q == "" && a.PinnedSectionCollapsed
-					ui.Column().Key("sec-pinned").Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-						a.renderSidebarSectionHeader(pal, "pinned", icons.pin, a.t("sidebar.sectionPinned"), a.t("sidebar.togglePinnedSection"), len(pinnedThreads), pinnedCollapsed, "", nil, func() {
+					ui.Column().Key("sec-pinned").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						a.renderSidebarSectionHeader(pal, "pinned", a.t("sidebar.sectionPinned"), a.t("sidebar.togglePinnedSection"), len(pinnedThreads), pinnedCollapsed, "", nil, func() {
 							a.PinnedSectionCollapsed = !a.PinnedSectionCollapsed
 							a.markSidebar()
 						})
@@ -264,10 +264,10 @@ func (a *App) renderSidebar(pal components.Palette) {
 							if q != "" || statusFilter != 0 {
 								emptyKey = "sidebar.noMatches"
 							}
-							ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Padding(3, 8))
+							ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85), s.Padding(2, 6, 2, 10))
 							return
 						}
-						ui.Column().Key("sec-pinned-list").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						ui.Column().Key("sec-pinned-list").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 4), s.Gap(2)).Children(func() {
 							for _, th := range pinnedThreads {
 								a.renderSessionRow(pal, "pin-", th, th.shortBranch(), th.ID == activeThreadID, th.isQuickChat())
 							}
@@ -278,12 +278,12 @@ func (a *App) renderSidebar(pal components.Palette) {
 					projectsCollapsed := q == "" && a.ProjectsSectionCollapsed
 					ui.Column().Key("sec-projects").Style(
 						s.Width(s.Fill),
-						s.Padding(10, 0, 0, 0),
-						s.BorderColor(pal.BorderSubtle),
+						s.Padding(12, 0, 0, 0),
+						s.BorderColor(pal.Border),
 						s.BorderWidth(1, 0, 0, 0),
-						s.Gap(4),
+						s.Gap(6),
 					).Children(func() {
-						a.renderSidebarSectionHeader(pal, "projects", icons.folder, a.t("sidebar.sectionProjects"), a.t("sidebar.toggleProjectsSection"), len(a.Repos), projectsCollapsed, a.t("sidebar.addRepoTitle"), func() {
+						a.renderSidebarSectionHeader(pal, "projects", a.t("sidebar.sectionProjects"), a.t("sidebar.toggleProjectsSection"), len(a.Repos), projectsCollapsed, a.t("sidebar.addRepoTitle"), func() {
 							a.addLocalRepoDialog()
 							a.Sync()
 						}, func() {
@@ -294,10 +294,10 @@ func (a *App) renderSidebar(pal components.Palette) {
 							return
 						}
 						if len(a.Repos) == 0 {
-							ui.Text(a.t("sidebar.emptyReposTitle")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Padding(3, 8))
+							ui.Text(a.t("sidebar.emptyReposTitle")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85), s.Padding(2, 6, 2, 10))
 							return
 						}
-						ui.Column().Key("sec-projects-list").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Column().Key("sec-projects-list").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 4), s.Gap(6)).Children(func() {
 							for _, repo := range a.Repos {
 								repoCopy := repo
 								var matched []*Thread
@@ -312,12 +312,19 @@ func (a *App) renderSidebar(pal components.Palette) {
 								}
 
 								groups := a.groupThreadsByWorktree(repo, matched, activeThreadID)
+								repoContainsActive := false
+								for _, grp := range groups {
+									if grp.containsActive {
+										repoContainsActive = true
+										break
+									}
+								}
 								if a.RepoCollapsed == nil {
 									a.RepoCollapsed = map[string]bool{}
 								}
 								repoCollapsed := q == "" && a.RepoCollapsed[repo.ID]
 
-								ui.Column().Key(repo.ID).Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+								ui.Column().Key(repo.ID).Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 									repoHdr := ui.Row().Key("repo-hdr-"+repo.ID).Group().Style(
 										s.Padding(2, 4, 2, 2),
 										s.Radius(7),
@@ -343,8 +350,12 @@ func (a *App) renderSidebar(pal components.Palette) {
 										})
 										toggleBtn.Children(func() {
 											components.AnimatedChevron(icons.chevronR, !repoCollapsed, 10, pal.TextMuted)
-											ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-											ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+											folderCol := pal.TextSecondary
+											if repoContainsActive {
+												folderCol = pal.Text
+											}
+											ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(folderCol))
+											ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 										})
 										ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 											refBtn := ui.ButtonBase().Key("sync-repo-"+repo.ID).
@@ -434,25 +445,50 @@ func (a *App) renderSidebar(pal components.Palette) {
 										return
 									}
 
+									// Align the vertical guide rail directly beneath the repo chevron
+									// so both worktree groups and empty-state hints visually belong to this repo.
+									repoRailColor := pal.BorderSubtle
+									if repoContainsActive {
+										repoRailColor = pal.Border
+									}
 									if len(groups) == 0 {
 										emptyKey := "sidebar.noMatches"
 										if q == "" && statusFilter == 0 {
 											emptyKey = "sidebar.emptyWorktrees"
 										}
-										ui.Text(a.t(emptyKey)).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.Padding(6, 10))
+										ui.Box().Key("repo-empty-wrap-"+repo.ID).Style(
+											s.Width(s.Fill),
+											s.Padding(1, 0, 2, 11),
+											components.DisclosureTransition,
+										).Children(func() {
+											ui.Box().Key("repo-empty-"+repo.ID).Style(
+												s.Width(s.Fill),
+												s.Padding(3, 6, 3, 10),
+												s.BorderColor(pal.BorderSubtle),
+												s.BorderWidth(0, 0, 0, 1),
+											).Children(func() {
+												ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85))
+											})
+										})
 										return
 									}
 
-									// Indent worktrees cleanly under their parent repository.
-									ui.Column().Key("repo-wts-"+repo.ID).Style(
+									ui.Box().Key("repo-wts-wrap-"+repo.ID).Style(
 										s.Width(s.Fill),
-										s.Padding(0, 0, 0, 10),
-										s.Gap(4),
+										s.Padding(1, 0, 2, 11),
 										components.DisclosureTransition,
 									).Children(func() {
-										for _, grp := range groups {
-											a.renderWorktreeGroup(pal, grp, activeThreadID)
-										}
+										ui.Column().Key("repo-wts-"+repo.ID).Style(
+											s.Width(s.Fill),
+											s.Padding(1, 0, 1, 5),
+											s.BorderColor(repoRailColor),
+											s.BorderWidth(0, 0, 0, 1),
+											s.Gap(3),
+										).Children(func() {
+											for _, grp := range groups {
+												a.renderWorktreeGroup(pal, grp, activeThreadID)
+											}
+										})
 									})
 								})
 							}
@@ -463,12 +499,12 @@ func (a *App) renderSidebar(pal components.Palette) {
 					chatsCollapsed := q == "" && a.ChatsSectionCollapsed
 					ui.Column().Key("sec-chats").Style(
 						s.Width(s.Fill),
-						s.Padding(10, 0, 0, 0),
-						s.BorderColor(pal.BorderSubtle),
+						s.Padding(12, 0, 0, 0),
+						s.BorderColor(pal.Border),
 						s.BorderWidth(1, 0, 0, 0),
-						s.Gap(3),
+						s.Gap(5),
 					).Children(func() {
-						a.renderSidebarSectionHeader(pal, "chats", icons.chatIcon, a.t("sidebar.sectionChats"), a.t("sidebar.toggleChatsSection"), len(quickThreads), chatsCollapsed, a.t("sidebar.newQuickChat"), func() {
+						a.renderSidebarSectionHeader(pal, "chats", a.t("sidebar.sectionChats"), a.t("sidebar.toggleChatsSection"), len(quickThreads), chatsCollapsed, a.t("sidebar.newQuickChat"), func() {
 							a.openBlankTabInMode(a.focusedPane(), NewSessionQuick)
 							a.Sync()
 						}, func() {
@@ -483,10 +519,10 @@ func (a *App) renderSidebar(pal components.Palette) {
 							if q != "" || statusFilter != 0 {
 								emptyKey = "sidebar.noMatches"
 							}
-							ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Padding(3, 8))
+							ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85), s.Padding(2, 6, 2, 10))
 							return
 						}
-						ui.Column().Key("sec-chats-list").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						ui.Column().Key("sec-chats-list").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 4), s.Gap(2)).Children(func() {
 							for _, th := range quickThreads {
 								a.renderSessionRow(pal, "chat-", th, "", th.ID == activeThreadID, true)
 							}
@@ -559,10 +595,13 @@ func threadMatchesSidebarFilter(th *Thread, statusFilter int, q string) bool {
 	return true
 }
 
+// renderSidebarSectionHeader renders a top-level section label (Pinned, Projects,
+// Chats) using a label-first anatomy (title + muted count pill + trailing chevron)
+// without a leading tree chevron or folder icon, so sections read unmistakably as
+// group headers rather than peer repository rows.
 func (a *App) renderSidebarSectionHeader(
 	pal components.Palette,
 	id string,
-	icon *ui.SVG,
 	title, toggleLabel string,
 	count int,
 	collapsed bool,
@@ -572,7 +611,7 @@ func (a *App) renderSidebarSectionHeader(
 ) {
 	row := ui.Row().Key("sec-hdr-"+id).Style(
 		s.Width(s.Fill),
-		s.Padding(2, 4, 2, 2),
+		s.Padding(1, 2, 1, 0),
 		s.Radius(6),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
@@ -584,7 +623,7 @@ func (a *App) renderSidebarSectionHeader(
 		toggleBtn := ui.ButtonBase().Key("toggle-sec-"+id).Label(toggleLabel).Style(
 			s.Grow(1),
 			s.MinWidth(0),
-			s.Padding(2, 4),
+			s.Padding(3, 4),
 			s.Radius(6),
 			s.Gap(5),
 			s.Align(s.Center),
@@ -598,32 +637,52 @@ func (a *App) renderSidebarSectionHeader(
 			}
 		})
 		toggleBtn.Children(func() {
-			components.AnimatedChevron(icons.chevronR, !collapsed, 9, pal.TextMuted)
-			ui.Icon(icon).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-			ui.Text(title).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			ui.Text(title).Style(
+				s.FontSize(11),
+				s.FontWeight(s.Semibold),
+				s.LetterSpacing(0.4),
+				s.TextColor(pal.TextMuted),
+				s.SingleLine(true),
+			)
+			ui.Box().Style(
+				s.Padding(0, 5),
+				s.Radius(components.RadiusPill),
+				s.Background(pal.SurfaceMuted),
+				s.BorderWidth(1),
+				s.BorderColor(pal.Border),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Textf("%d", count).Style(
+					s.Font(pal.EffectiveMonoFont()),
+					s.FontSize(10),
+					s.TextColor(pal.TextMuted),
+					s.SingleLine(true),
+				)
+			})
+			ui.Box().Style(s.Opacity(0.65), s.NoShrink(true)).Children(func() {
+				components.AnimatedChevron(icons.chevronR, !collapsed, 8.5, pal.TextMuted)
+			})
 		})
 
-		ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			if onAdd != nil && addLabel != "" {
-				addBtn := ui.ButtonBase().Key("sec-add-"+id).Label(addLabel).Style(
-					s.Width(18),
-					s.Height(18),
-					s.Radius(5),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(pal.SurfaceActive)),
-					components.PressScale(0.9),
-					components.HoverTransition,
-				).OnClick(func() {
-					onAdd()
-				})
-				addBtn.Children(func() {
-					ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-				})
-			}
-			ui.Textf("%d", count).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Padding(0, 2))
-		})
+		if onAdd != nil && addLabel != "" {
+			addBtn := ui.ButtonBase().Key("sec-add-"+id).Label(addLabel).Style(
+				s.Width(18),
+				s.Height(18),
+				s.Radius(5),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
+				s.Hover(s.Background(pal.SurfaceActive)),
+				components.PressScale(0.9),
+				components.HoverTransition,
+			).OnClick(func() {
+				onAdd()
+			})
+			addBtn.Children(func() {
+				ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+			})
+		}
 	})
 }
 
@@ -638,7 +697,7 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 		// Level 2 — Worktree row: single left chevron + branch icon + short branch name.
 		hdrRow := ui.Row().Key("wt-row-"+g.key).Style(
 			s.Width(s.Fill),
-			s.Padding(3, 4, 3, 2),
+			s.Padding(2, 4, 2, 2),
 			s.Radius(7),
 			s.Gap(4),
 			s.Align(s.Center),
@@ -654,8 +713,8 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 			foldBtn := ui.ButtonBase().Key("wt-fold-"+g.key).
 				Label(foldLabel).
 				Style(
-					s.Width(18),
-					s.Height(18),
+					s.Width(16),
+					s.Height(16),
 					s.Radius(5),
 					s.Align(s.Center),
 					s.Justify(s.Center),
@@ -670,7 +729,7 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 					a.markSidebar()
 				})
 			foldBtn.Children(func() {
-				components.AnimatedChevron(icons.chevronR, !cardCollapsed, 10, pal.TextMuted)
+				components.AnimatedChevron(icons.chevronR, !cardCollapsed, 9.5, pal.TextMuted)
 			})
 
 			hdrBtn := ui.ButtonBase().Key("wt-hdr-"+g.key).
@@ -796,7 +855,7 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 		).Children(func() {
 			ui.Column().Key("wt-children-"+g.key).Style(
 				s.Width(s.Fill),
-				s.Padding(1, 0, 1, 8),
+				s.Padding(1, 0, 1, 5),
 				s.BorderColor(railColor),
 				s.Gap(2),
 				s.BorderWidth(0, 0, 0, 1),
@@ -912,7 +971,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 	displayTitle, modelTag := sessionDisplayLabel(th, worktreeShortBranch)
 	wrapAttrs := []s.Attr{
 		s.Width(s.Fill),
-		s.Padding(padV, 7),
+		s.Padding(padV, 6),
 		s.Radius(7),
 		s.Gap(5),
 		s.Align(s.Center),
