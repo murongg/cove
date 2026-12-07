@@ -150,24 +150,29 @@ func codexRichTool(item *codexItem, kind EventKind) (Event, bool) {
 	var detail []string
 	switch item.Type {
 	case "mcp_tool_call":
-		ev.ToolKind = classifyToolKind(item.Tool)
-		ev.ToolLabel = "MCP " + item.Tool
+		ev.ToolKind = "mcp"
+		ev.ToolAction = ToolActionMCP
+		target := item.Tool
 		if item.Server != "" {
-			ev.ToolLabel = "MCP " + item.Server + "/" + item.Tool
+			target = item.Server + " / " + item.Tool
 		}
+		ev.ToolTarget = truncateLine(target, 72)
+		ev.ToolLabel = buildSemanticFallbackLabel(ToolActionMCP, ev.ToolTarget, "", "MCP")
 		if item.Result != nil {
 			detail = append(detail, extractToolResultText(item.Result.Content), nonNullJSON(item.Result.Structured))
 		}
 		detail = append(detail, nonNullJSON(item.Arguments))
 	case "web_search":
-		ev.ToolKind = "search"
-		if item.Query != "" {
-			ev.ToolLabel = "Search " + truncateLine(item.Query, 48)
-		}
+		ev.ToolKind = "web"
+		ev.ToolAction = ToolActionWebSearch
+		ev.ToolTarget = truncateLine(item.Query, 80)
+		ev.ToolLabel = buildSemanticFallbackLabel(ToolActionWebSearch, ev.ToolTarget, "", "Web search")
 		detail = append(detail, item.Query, nonNullJSON(item.Action), nonNullJSON(item.Results))
 	case "collab_tool_call":
 		ev.ToolKind = "subagent"
-		ev.ToolLabel = item.Tool
+		ev.ToolAction = ToolActionSubagent
+		ev.ToolTarget = truncateLine(firstNonEmpty(item.Prompt, item.Tool), 64)
+		ev.ToolLabel = buildSemanticFallbackLabel(ToolActionSubagent, ev.ToolTarget, "", item.Tool)
 		detail = append(detail, nonNullJSON(item.AgentsStates), item.Prompt)
 	default:
 		return Event{}, false
@@ -278,22 +283,25 @@ func newCodexParser() func(string, func(Event)) {
 			}
 			switch ev.Item.Type {
 			case "command_execution":
-				lbl := "Run " + truncateLine(ev.Item.Command, 54)
+				cleanCmd := truncateLine(UnwrapShellCommand(ev.Item.Command), 80)
 				emit(Event{
 					Kind:        EventToolStart,
 					ToolID:      ev.Item.ID,
-					ToolKind:    "search",
-					ToolLabel:   lbl,
+					ToolKind:    "command",
+					ToolAction:  ToolActionCommand,
+					ToolTarget:  cleanCmd,
+					ToolLabel:   cleanCmd,
 					ToolDetail:  ev.Item.Command,
 					ToolCommand: ev.Item.Command,
 				})
 				emit(Event{Kind: EventLog, Text: "$ " + ev.Item.Command})
 			case "file_change":
 				emit(Event{
-					Kind:      EventToolStart,
-					ToolID:    ev.Item.ID,
-					ToolKind:  "edit",
-					ToolLabel: "Applying patch",
+					Kind:       EventToolStart,
+					ToolID:     ev.Item.ID,
+					ToolKind:   "edit",
+					ToolAction: ToolActionEdit,
+					ToolLabel:  "Applying patch",
 				})
 			case "todo_list":
 				emitTodoPlan(ev.Item.Items, emit)
@@ -318,11 +326,16 @@ func newCodexParser() func(string, func(Event)) {
 				emitAgentMessage(ev.Item.ID, ev.Item.Text, false, emit)
 			case "command_execution":
 				if detail := truncateBlock(ev.Item.AggregatedOutput, 6000); detail != "" {
+					cleanCmd := truncateLine(UnwrapShellCommand(ev.Item.Command), 80)
 					emit(Event{
-						Kind:       EventToolUpdate,
-						ToolID:     ev.Item.ID,
-						ToolLabel:  "Run " + truncateLine(ev.Item.Command, 54),
-						ToolDetail: detail,
+						Kind:        EventToolUpdate,
+						ToolID:      ev.Item.ID,
+						ToolKind:    "command",
+						ToolAction:  ToolActionCommand,
+						ToolTarget:  cleanCmd,
+						ToolLabel:   cleanCmd,
+						ToolDetail:  detail,
+						ToolCommand: ev.Item.Command,
 					})
 				}
 			case "todo_list":
@@ -364,10 +377,14 @@ func newCodexParser() func(string, func(Event)) {
 				if ev.Item.Status == "declined" {
 					meta = "denied"
 				}
+				cleanCmd := truncateLine(UnwrapShellCommand(ev.Item.Command), 80)
 				emit(Event{
 					Kind:         EventToolEnd,
 					ToolID:       ev.Item.ID,
-					ToolLabel:    "Run " + truncateLine(ev.Item.Command, 54),
+					ToolKind:     "command",
+					ToolAction:   ToolActionCommand,
+					ToolTarget:   cleanCmd,
+					ToolLabel:    cleanCmd,
 					ToolMeta:     meta,
 					ToolDetail:   detail,
 					ToolCommand:  ev.Item.Command,
@@ -376,21 +393,38 @@ func newCodexParser() func(string, func(Event)) {
 				})
 			case "file_change":
 				var paths []string
+				action := ToolActionEdit
+				allAdd := len(ev.Item.Changes) > 0
+				allDel := len(ev.Item.Changes) > 0
 				for _, ch := range ev.Item.Changes {
 					paths = append(paths, ch.Path)
+					k := strings.ToLower(strings.TrimSpace(ch.Kind))
+					if k != "add" && k != "create" && k != "created" {
+						allAdd = false
+					}
+					if k != "delete" && k != "deleted" && k != "remove" {
+						allDel = false
+					}
 				}
-				lbl := "Edited files"
+				if allAdd {
+					action = ToolActionWrite
+				} else if allDel {
+					action = ToolActionDelete
+				}
+				target := ""
 				if len(paths) == 1 {
-					lbl = "Edited " + paths[0]
+					target = paths[0]
 				} else if len(paths) > 1 {
-					lbl = fmt.Sprintf("Edited %d files", len(paths))
+					target = fmt.Sprintf("%s (+%d)", paths[0], len(paths)-1)
 				}
 				emit(Event{
 					Kind:       EventToolEnd,
 					ToolID:     ev.Item.ID,
-					ToolKind:   "edit",
-					ToolLabel:  lbl,
-					ToolDetail: firstNonEmpty(strings.Join(paths, ", "), toolError),
+					ToolKind:   KindForAction(action, "edit"),
+					ToolAction: action,
+					ToolTarget: target,
+					ToolLabel:  buildSemanticFallbackLabel(action, target, "", "Edited files"),
+					ToolDetail: firstNonEmpty(strings.Join(paths, "\n"), toolError),
 					ToolError:  failed,
 				})
 			case "error":

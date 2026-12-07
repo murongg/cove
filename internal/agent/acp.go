@@ -136,6 +136,9 @@ type acpToolTracker struct {
 	kind      string
 	rawInput  json.RawMessage
 	locations []acpToolLocation
+	action    ToolAction
+	target    string
+	summary   string
 	label     string
 	input     string
 	output    string
@@ -377,41 +380,29 @@ func startACP(
 				strings.EqualFold(title, "terminal")
 		}
 
-		computeACPToolFields := func(rawName, rawTitle, rawKind string, rawIn json.RawMessage, locations []acpToolLocation) (name, label, input, command, toolKind string) {
+		computeACPToolFields := func(rawName, rawTitle, rawKind string, rawIn json.RawMessage, locations []acpToolLocation) (name string, sem SemanticTool, input, command string) {
 			name = firstNonEmpty(rawName, rawTitle, "tool")
-			execTool := isExecTool(rawKind, name, rawTitle)
+			locPaths := make([]string, 0, len(locations))
+			for _, loc := range locations {
+				if p := strings.TrimSpace(loc.Path); p != "" {
+					locPaths = append(locPaths, p)
+				}
+			}
+			sem = SemanticizeToolCall(rawName, rawTitle, rawKind, rawIn, locPaths...)
+			execTool := sem.Action == ToolActionCommand || isExecTool(rawKind, name, rawTitle)
 			if execTool {
 				command = toolCommand(rawIn)
 			}
 			input = formatToolInput(rawIn)
-			toolKind = classifyACPToolKind(name, rawKind)
-
-			// Standard ACP servers (e.g. OpenCode, Hermes) populate Title + Kind without Name.
-			// Keep already-descriptive titles (containing spaces, like "Edit main.go"
-			// or a full shell command) intact to avoid duplicating arguments, while
-			// enriching bare tool names ("grep", "shell", "delegate_task") from rawInput/locations.
-			if strings.TrimSpace(rawName) == "" && strings.TrimSpace(rawTitle) != "" {
-				t := strings.TrimSpace(rawTitle)
-				if !strings.ContainsAny(t, " \t") {
-					if execTool && command != "" {
-						label = truncateLine(command, 64)
-					} else if enriched := formatBareACPToolLabel(t, rawIn, locations); enriched != "" {
-						label = enriched
-					} else if formatted, _ := formatTool(t, rawIn); formatted != "" && formatted != t {
-						label = truncateLine(formatted, 64)
-					} else {
-						label = truncateLine(t, 64)
-					}
-				} else {
-					label = truncateLine(t, 64)
+			// Preserve provider-specific formatting hooks (e.g. Hermes skill/memory)
+			// when semanticization fell back to generic ToolActionTool.
+			if sem.Action == ToolActionTool && formatTool != nil {
+				if customLbl, _ := formatTool(name, rawIn); customLbl != "" && customLbl != name {
+					sem.Label = truncateLine(customLbl, 64)
+					sem.Target = sem.Label
 				}
-				return name, label, input, command, toolKind
 			}
-			label, _ = formatTool(name, rawIn)
-			if label == name && strings.TrimSpace(rawTitle) != "" && rawTitle != name {
-				label = fmt.Sprintf("%s %s", name, truncateLine(rawTitle, 54))
-			}
-			return name, label, input, command, toolKind
+			return name, sem, input, command
 		}
 
 		handleSessionUpdate := func(raw json.RawMessage) {
@@ -496,7 +487,7 @@ func startACP(
 			case "tool_call":
 				id := firstNonEmpty(upd.ToolCallID, upd.Name, upd.Title, "tool")
 				rawIn := firstMeaningfulRaw(upd.RawInput, upd.Args)
-				name, label, input, command, toolKind := computeACPToolFields(upd.Name, upd.Title, upd.Kind, rawIn, upd.Locations)
+				name, sem, input, command := computeACPToolFields(upd.Name, upd.Title, upd.Kind, rawIn, upd.Locations)
 				if steps := parseACPToolPlan(name, rawIn); len(steps) > 0 {
 					emit(Event{Kind: EventPlan, PlanSteps: steps})
 				}
@@ -517,11 +508,14 @@ func startACP(
 						kind:      strings.TrimSpace(upd.Kind),
 						rawInput:  append(json.RawMessage(nil), rawIn...),
 						locations: append([]acpToolLocation(nil), upd.Locations...),
-						label:     label,
+						action:    sem.Action,
+						target:    sem.Target,
+						summary:   sem.Summary,
+						label:     sem.Label,
 						input:     input,
 						output:    partial,
 						command:   command,
-						toolKind:  toolKind,
+						toolKind:  sem.Kind,
 						startedAt: time.Now(),
 						ended:     isTerminal,
 					}
@@ -531,12 +525,15 @@ func startACP(
 					emit(Event{
 						Kind:        EventToolStart,
 						ToolID:      id,
-						ToolKind:    toolKind,
-						ToolLabel:   label,
+						ToolKind:    sem.Kind,
+						ToolAction:  sem.Action,
+						ToolTarget:  sem.Target,
+						ToolSummary: sem.Summary,
+						ToolLabel:   sem.Label,
 						ToolDetail:  input,
 						ToolCommand: command,
 					})
-					emit(Event{Kind: EventLog, Text: "$ " + label})
+					emit(Event{Kind: EventLog, Text: "$ " + sem.Label})
 					if isTerminal {
 						resDetail := firstNonEmpty(partial, input)
 						exitCode := extractACPExitCode(upd.RawOutput, resDetail)
@@ -552,8 +549,11 @@ func startACP(
 						emit(Event{
 							Kind:         EventToolEnd,
 							ToolID:       id,
-							ToolKind:     toolKind,
-							ToolLabel:    label,
+							ToolKind:     sem.Kind,
+							ToolAction:   sem.Action,
+							ToolTarget:   sem.Target,
+							ToolSummary:  sem.Summary,
+							ToolLabel:    sem.Label,
 							ToolMeta:     meta,
 							ToolDetail:   resDetail,
 							ToolCommand:  command,
@@ -572,7 +572,8 @@ func startACP(
 
 				toolsMu.Lock()
 				tr, exists := tools[id]
-				var prevLabel, prevInput, prevCommand, prevKind string
+				var prevAction ToolAction
+				var prevTarget, prevSummary, prevLabel, prevInput, prevCommand, prevKind string
 				if !exists {
 					tr = &acpToolTracker{
 						name:      strings.TrimSpace(upd.Name),
@@ -584,7 +585,8 @@ func startACP(
 					}
 					tools[id] = tr
 				} else {
-					prevLabel, prevInput, prevCommand, prevKind = tr.label, tr.input, tr.command, tr.toolKind
+					prevAction, prevTarget, prevSummary, prevLabel, prevInput, prevCommand, prevKind =
+						tr.action, tr.target, tr.summary, tr.label, tr.input, tr.command, tr.toolKind
 					if strings.TrimSpace(upd.Name) != "" {
 						tr.name = strings.TrimSpace(upd.Name)
 					}
@@ -600,9 +602,18 @@ func startACP(
 						tr.locations = append([]acpToolLocation(nil), upd.Locations...)
 					}
 				}
-				resolvedName, label, input, command, toolKind := computeACPToolFields(tr.name, tr.title, tr.kind, tr.rawInput, tr.locations)
-				if label != "" && label != "tool" {
-					tr.label = label
+				resolvedName, sem, input, command := computeACPToolFields(tr.name, tr.title, tr.kind, tr.rawInput, tr.locations)
+				if sem.Action != "" {
+					tr.action = sem.Action
+				}
+				if sem.Target != "" {
+					tr.target = sem.Target
+				}
+				if sem.Summary != "" {
+					tr.summary = sem.Summary
+				}
+				if sem.Label != "" && sem.Label != "tool" {
+					tr.label = sem.Label
 				}
 				if input != "" {
 					tr.input = input
@@ -610,8 +621,8 @@ func startACP(
 				if command != "" {
 					tr.command = command
 				}
-				if toolKind != "" {
-					tr.toolKind = toolKind
+				if sem.Kind != "" {
+					tr.toolKind = sem.Kind
 				}
 				if partial != "" {
 					tr.output = partial
@@ -621,7 +632,10 @@ func startACP(
 				if shouldEnd {
 					tr.ended = true
 				}
-				metaChanged := exists && (tr.label != prevLabel || tr.input != prevInput || tr.command != prevCommand || tr.toolKind != prevKind)
+				metaChanged := exists && (tr.action != prevAction || tr.target != prevTarget || tr.summary != prevSummary || tr.label != prevLabel || tr.input != prevInput || tr.command != prevCommand || tr.toolKind != prevKind)
+				finalAction := tr.action
+				finalTarget := tr.target
+				finalSummary := tr.summary
 				finalLabel := tr.label
 				finalInput := tr.input
 				finalOutput := tr.output
@@ -645,6 +659,9 @@ func startACP(
 						Kind:        EventToolStart,
 						ToolID:      id,
 						ToolKind:    finalKind,
+						ToolAction:  finalAction,
+						ToolTarget:  finalTarget,
+						ToolSummary: finalSummary,
 						ToolLabel:   finalLabel,
 						ToolDetail:  firstNonEmpty(partial, finalInput),
 						ToolCommand: finalCommand,
@@ -670,6 +687,9 @@ func startACP(
 						Kind:         EventToolEnd,
 						ToolID:       id,
 						ToolKind:     finalKind,
+						ToolAction:   finalAction,
+						ToolTarget:   finalTarget,
+						ToolSummary:  finalSummary,
 						ToolLabel:    finalLabel,
 						ToolMeta:     meta,
 						ToolDetail:   resDetail,
@@ -686,6 +706,9 @@ func startACP(
 						Kind:        EventToolUpdate,
 						ToolID:      id,
 						ToolKind:    finalKind,
+						ToolAction:  finalAction,
+						ToolTarget:  finalTarget,
+						ToolSummary: finalSummary,
 						ToolLabel:   finalLabel,
 						ToolDetail:  firstNonEmpty(partial, finalOutput, finalInput),
 						ToolCommand: finalCommand,

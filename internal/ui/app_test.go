@@ -192,7 +192,7 @@ func TestInlineBlocksAndTerminalTray(t *testing.T) {
 	app.activeTab().ForceScrollBottom = true
 	app.Sync()
 	tester.Frame()
-	if err := tester.Click("routes.go"); err != nil {
+	if err := tester.Click("internal/api/"); err != nil {
 		t.Fatalf("click routes.go changed-files row: %v", err)
 	}
 	if assistant.InlineDiff.Active != 1 || !app.ShowDiff || app.ActiveFileIdx != 1 {
@@ -1204,13 +1204,13 @@ func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
 	if err := tester.Click("推理"); err != nil {
 		t.Fatalf("expand 推理 inside work-log: %v", err)
 	}
-	if err := tester.Click("Read internal/api/routes.go"); err != nil {
-		t.Fatalf("expand Read internal/api/routes.go multiline output card: %v", err)
+	if err := tester.Click("读取 routes.go"); err != nil {
+		t.Fatalf("expand 读取 routes.go multiline output card: %v", err)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-worklog-expanded-zh.png"), tester.Image())
 	}
-	if err := tester.Click("已使用 2 个工具、已编辑 2 个文件"); err != nil {
+	if err := tester.Click("已读取 1 个文件、已搜索 1 次、已编辑 2 个文件"); err != nil {
 		t.Fatalf("expected categorized Chinese tool summary: %v", err)
 	}
 	if err := tester.Click("Diff 2"); err != nil {
@@ -2253,8 +2253,8 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	if tester.HasText("Reasoning body while running") {
 		t.Fatalf("expected live reasoning body collapsed by default")
 	}
-	if !tester.HasText("run_command gh issue view 810") {
-		t.Fatalf("expected live tool row visible initially")
+	if !tester.HasText("正在运行 gh issue view 810") {
+		t.Fatalf("expected live semantic tool row visible initially")
 	}
 
 	// 1. Expand and re-collapse nested Reasoning while still running.
@@ -2276,7 +2276,7 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	if err := tester.Click(groupSummary); err != nil {
 		t.Fatalf("click tool summary header to collapse during execution: %v", err)
 	}
-	if msg.Tools.Open || tester.HasText("run_command gh issue view 810") {
+	if msg.Tools.Open || tester.HasText("正在运行 gh issue view 810") {
 		t.Fatalf("expected tool rail collapsed after clicking %q during execution (Open=%v)", groupSummary, msg.Tools.Open)
 	}
 	app.applyAgentEvent(th, msg, agent.Event{
@@ -2286,11 +2286,11 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 		ToolLabel: "run_command git status --short && go test ./internal/...",
 	}, nil, false)
 	tester.Frame()
-	if msg.Tools.Open || tester.HasText("run_command gh issue view 810") {
+	if msg.Tools.Open || tester.HasText("正在运行 gh issue view 810") {
 		t.Fatalf("expected user-collapsed tool rail to stay collapsed as new tools stream in")
 	}
 	// While collapsed, the actively running command previews right beside the summary header.
-	if !tester.HasText("run_command git status --short && go test ./internal/...") {
+	if !tester.HasText("正在运行 git status --short && go test ./internal/...") {
 		t.Fatalf("expected live active command preview beside collapsed summary header")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -2306,10 +2306,10 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 
 	// Re-expand Level-1 tool group by clicking the right-hand shimmering command preview (verifies full-row hit target).
 	updatedSummary := "正在调用 3 个工具"
-	if err := tester.Click("run_command git status --short && go test ./internal/..."); err != nil {
+	if err := tester.Click("正在运行 git status --short && go test ./internal/..."); err != nil {
 		t.Fatalf("click live preview on right side of full-width header to re-expand: %v", err)
 	}
-	if !msg.Tools.Open || !tester.HasText("run_command gh issue view 810") {
+	if !msg.Tools.Open || !tester.HasText("正在运行 gh issue view 810") {
 		t.Fatalf("expected tool rail re-expanded after clicking right side of header")
 	}
 
@@ -2626,8 +2626,8 @@ func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
 	}
 
 	tester.Frame()
-	if !tester.HasText("Run gh pr create --repo demo/repo") {
-		t.Fatalf("expected interactive ApprovalCard headline to be visible")
+	if !tester.HasText("运行 gh pr create --repo demo/repo") {
+		t.Fatalf("expected localized semantic ApprovalCard headline to be visible")
 	}
 
 	if err := tester.Click("批准工具调用"); err != nil {
@@ -2898,8 +2898,8 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	if !tester.HasText("失败") {
 		t.Fatalf("expected failed non-shell tool to display red '失败' badge")
 	}
-	if !tester.HasText("subagent · Codebase Researcher") || !tester.HasText("Context compacted") {
-		t.Fatalf("expected subagent and lifecycle status rows in work-log")
+	if !tester.HasText("子 Agent") || !tester.HasText("Codebase Researcher") || !tester.HasText("上下文已压缩") {
+		t.Fatalf("expected localized semantic subagent and lifecycle status rows in work-log")
 	}
 	if !tester.HasText("14.2k tokens · $0.04") {
 		t.Fatalf("expected formatted token & cost summary in footer")
@@ -3784,8 +3784,8 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 		ToolLabel: "shell",
 	}, nil, false)
 	tester.Frame()
-	if !tester.HasText("shell") {
-		t.Fatalf("expected initial running shell label")
+	if !tester.HasText("正在运行命令") {
+		t.Fatalf("expected initial semantic running shell label")
 	}
 
 	app.applyAgentEvent(th, msg, agent.Event{
@@ -3797,8 +3797,8 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 		ToolDetail:  "command: git status --short",
 	}, nil, false)
 	tester.Frame()
-	if !tester.HasText("git status --short") {
-		t.Fatalf("expected live shell label update while running")
+	if !tester.HasText("正在运行 git status --short") {
+		t.Fatalf("expected live semantic shell label update while running")
 	}
 
 	exitZero := 0
@@ -3863,7 +3863,7 @@ func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	}
 
 	// Click grep row to expand and verify the single clean output box renders without extra section chrome.
-	if err := tester.Click("grep TODO · internal/ui"); err != nil {
+	if err := tester.Click("搜索 TODO · internal/ui"); err != nil {
 		t.Fatalf("click grep tool row: %v", err)
 	}
 	tester.Advance(250 * time.Millisecond)

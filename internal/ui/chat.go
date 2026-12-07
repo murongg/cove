@@ -1607,6 +1607,15 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
 			_ = a.sig.locale.Get()
+			// Re-bind the active worktree inside this reactive closure because signal
+			// re-evaluations run after renderMessage's defer has restored prevWorktree.
+			prev := a.renderingWorktreePath
+			if t != nil {
+				a.renderingWorktreePath = t.WorktreePath
+			}
+			defer func() {
+				a.renderingWorktreePath = prev
+			}()
 			if m.ThinkingLive || m.Reasoning != nil || m.Tools != nil {
 				a.renderWorkLog(pal, m)
 			}
@@ -1803,13 +1812,10 @@ func isCommandTool(item *ToolCallItem) bool {
 	if item == nil {
 		return false
 	}
-	if item.Kind == "command" || item.ExitCode != nil || strings.TrimSpace(item.command) != "" {
+	if item.Action == agent.ToolActionCommand || item.Kind == "command" || item.ExitCode != nil || strings.TrimSpace(item.command) != "" {
 		return true
 	}
-	low := strings.ToLower(strings.TrimSpace(item.Label))
-	return low == "shell" || low == "bash" ||
-		strings.HasPrefix(low, "shell ") || strings.HasPrefix(low, "bash ") ||
-		strings.HasPrefix(low, "run ") || strings.HasPrefix(low, "run_command") || strings.HasPrefix(low, "running ")
+	return resolveToolSemantic(item).Action == agent.ToolActionCommand
 }
 
 func countRealTools(g *ToolCallGroup) int {
@@ -1831,7 +1837,7 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 		return g.Label
 	}
 	running := false
-	var otherCount, editCount, cmdCount int
+	var otherCount, readCount, searchCount, editCount, cmdCount int
 	for _, it := range g.Items {
 		if it.Kind == "reasoning" {
 			continue
@@ -1839,11 +1845,20 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 		if it.Running {
 			running = true
 		}
+		if it.Kind == "status" {
+			otherCount++
+			continue
+		}
+		sem := resolveToolSemantic(it)
 		switch {
-		case isCommandTool(it):
+		case sem.Action == agent.ToolActionCommand || isCommandTool(it):
 			cmdCount++
-		case it.Kind == "edit":
+		case sem.Action == agent.ToolActionEdit || sem.Action == agent.ToolActionWrite || sem.Action == agent.ToolActionDelete || it.Kind == "edit":
 			editCount++
+		case sem.Action == agent.ToolActionRead:
+			readCount++
+		case sem.Action == agent.ToolActionSearch || sem.Action == agent.ToolActionFind || sem.Action == agent.ToolActionWebSearch:
+			searchCount++
 		default:
 			otherCount++
 		}
@@ -1860,6 +1875,16 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 	} else if otherCount > 1 {
 		parts = append(parts, a.tf("chat.summaryUsedTools", map[string]any{"count": otherCount}))
 	}
+	if readCount == 1 {
+		parts = append(parts, a.t("chat.summaryReadFileOne"))
+	} else if readCount > 1 {
+		parts = append(parts, a.tf("chat.summaryReadFiles", map[string]any{"count": readCount}))
+	}
+	if searchCount == 1 {
+		parts = append(parts, a.t("chat.summarySearchedOne"))
+	} else if searchCount > 1 {
+		parts = append(parts, a.tf("chat.summarySearched", map[string]any{"count": searchCount}))
+	}
 	if editCount == 1 {
 		parts = append(parts, a.t("chat.summaryEditedFileOne"))
 	} else if editCount > 1 {
@@ -1871,7 +1896,7 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 		parts = append(parts, a.tf("chat.summaryRanCmds", map[string]any{"count": cmdCount}))
 	}
 	if len(parts) > 0 {
-		return strings.Join(parts, a.t("chat.summarySep"))
+		return capitalizeLeadingASCII(strings.Join(parts, a.t("chat.summarySep")))
 	}
 	if n == 1 {
 		return a.t("chat.usedToolOne")
@@ -1894,7 +1919,7 @@ func (a *App) localizedToolMeta(meta string) string {
 	}
 }
 
-func activeWorkPreview(g *ToolCallGroup) string {
+func (a *App) activeWorkPreview(g *ToolCallGroup) string {
 	if g == nil || len(g.Items) == 0 {
 		return ""
 	}
@@ -1906,7 +1931,7 @@ func activeWorkPreview(g *ToolCallGroup) string {
 		if it.Kind == "reasoning" {
 			continue
 		}
-		lbl := strings.TrimSpace(it.Label)
+		lbl := strings.TrimSpace(a.resolveToolDisplay(it).AccessibleLabel)
 		if lbl == "" {
 			continue
 		}
@@ -2053,7 +2078,7 @@ func (a *App) renderWorkLog(pal components.Palette, m *Message) {
 		railOpen := g.Open
 		livePreview := ""
 		if m.ThinkingLive {
-			livePreview = activeWorkPreview(g)
+			livePreview = a.activeWorkPreview(g)
 		}
 		ui.Column().Key(g.ID).Style(style.Width(style.Fill), style.Gap(3), components.DisclosureTransition).Children(func() {
 			hdr := ui.ButtonBase().
@@ -2162,27 +2187,13 @@ func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, o
 }
 
 func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
-	ic := icons.wrench
+	disp := a.resolveToolDisplay(item)
+	ic := toolIconFor(disp.Kind, disp.Action)
 	icColor := pal.TextMuted
-	isCmd := isCommandTool(item)
-	switch {
-	case item.Kind == "status":
-		ic = icons.info
-	case item.Kind == "subagent":
-		ic = icons.sparkles
-	case isCmd:
-		ic = icons.terminal
-	case item.Kind == "edit":
-		ic = icons.edit
-	case item.Kind == "search":
-		ic = icons.search
-	case item.Kind == "file":
-		ic = icons.file
-	}
 	if item.Failed {
 		icColor = pal.Danger
 	}
-	detail := strings.TrimSpace(item.Detail)
+	detail := disp.ExpandedDetail
 	hasDetail := detail != ""
 	padLeft := float32(8)
 	if item.ParentID != "" {
@@ -2202,28 +2213,61 @@ func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
 				style.Hover(style.Background(pal.SurfaceHover)),
 				components.HoverTransition,
 			).
-			Label(item.Label)
+			Label(disp.AccessibleLabel)
 		row.Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(12), style.TextColor(icColor), style.NoShrink(true))
 				if item.Running {
 					fs := float32(12)
-					if isCmd {
+					if disp.TargetMono && disp.Verb == "" {
 						fs = 11.5
 					}
-					components.TextShimmer(pal, item.Label, isCmd, fs, 400).Style(style.Grow(1), style.MinWidth(0))
+					components.TextShimmer(pal, disp.AccessibleLabel, disp.TargetMono && disp.Verb == "", fs, 400).Style(style.Grow(1), style.MinWidth(0))
+				} else if disp.FileRef != nil {
+					ref := disp.FileRef
+					if disp.Verb != "" {
+						ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					}
+					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+						renderFileTypeBadge(pal, ref.Name)
+						ui.Text(ref.Name).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0))
+						if ref.LineAnchor != "" {
+							ui.Text(ref.LineAnchor).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+						}
+						if ref.Note != "" {
+							ui.Text(ref.Note).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+						}
+						if ref.Dir != "" {
+							ui.Text(ref.Dir).Style(style.FontSize(11), style.TextColor(pal.TextMuted.Alpha(0.75)), style.SingleLine(true), style.MinWidth(0))
+						}
+					})
+				} else if disp.Verb != "" && disp.Target != "" {
+					ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					targetCol := pal.TextSecondary
+					if disp.TargetPrimary {
+						targetCol = pal.Text
+					}
+					targetAttrs := []style.Attr{style.FontSize(12), style.TextColor(targetCol), style.SingleLine(true), style.Grow(1), style.MinWidth(0)}
+					if disp.TargetMono {
+						targetAttrs = append(targetAttrs, style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5))
+					}
+					ui.Text(disp.Target).Style(targetAttrs...)
 				} else {
-					lblCol := pal.Text
-					if item.Kind == "status" {
+					lbl := disp.Verb
+					if lbl == "" {
+						lbl = disp.Target
+					}
+					lblCol := pal.TextSecondary
+					if disp.Kind == "status" {
 						lblCol = pal.TextMuted
-					} else if !isCmd {
-						lblCol = pal.TextSecondary
+					} else if disp.TargetPrimary {
+						lblCol = pal.Text
 					}
 					lblAttrs := []style.Attr{style.FontSize(12), style.TextColor(lblCol), style.SingleLine(true), style.Grow(1), style.MinWidth(0)}
-					if isCmd {
+					if disp.TargetMono && disp.Verb == "" {
 						lblAttrs = append(lblAttrs, style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5))
 					}
-					ui.Text(item.Label).Style(lblAttrs...)
+					ui.Text(lbl).Style(lblAttrs...)
 				}
 			})
 			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -2652,6 +2696,7 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 
 func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thread, m *Message, ap *ApprovalCard) {
 	c := ui.Current()
+	headline := a.localizedApprovalHeadline(ap)
 	if ap.State != ApprovalPending {
 		statusText := a.t("chat.approvedBadge")
 		statusColor := pal.Success
@@ -2665,7 +2710,7 @@ func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thre
 		}
 		components.Inset(pal).Key(ap.ID).Style(style.Padding(9, 13)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(12)).Children(func() {
-				ui.Text(ap.Headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				ui.Text(headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				ui.Text(statusText).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(statusColor), style.SingleLine(true))
 			})
 		})
@@ -2709,7 +2754,7 @@ func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thre
 		})
 
 		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-			ui.Text(ap.Headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(13), style.FontWeight(500), style.TextColor(pal.Text))
+			ui.Text(headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(13), style.FontWeight(500), style.TextColor(pal.Text))
 			if strings.TrimSpace(ap.Note) != "" {
 				ui.Text(ap.Note).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 			}

@@ -867,6 +867,15 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if ev.ToolKind != "" {
 			target.Kind = ev.ToolKind
 		}
+		if ev.ToolAction != "" {
+			target.Action = ev.ToolAction
+		}
+		if ev.ToolTarget != "" {
+			target.Target = ev.ToolTarget
+		}
+		if ev.ToolSummary != "" {
+			target.Summary = ev.ToolSummary
+		}
 		if ev.ToolCommand != "" {
 			target.command = ev.ToolCommand
 		}

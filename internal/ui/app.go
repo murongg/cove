@@ -447,6 +447,10 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 							ID:       tiID,
 							ParentID: ti.ParentID,
 							Kind:     ti.Kind,
+							Action:   agent.ToolAction(ti.Action),
+							Target:   ti.Target,
+							Summary:  ti.Summary,
+							command:  ti.Command,
 							Failed:   ti.Failed,
 							Approval: ti.Approval,
 							Label:    ti.Label,
@@ -651,6 +655,10 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 					ID:       it.ID,
 					ParentID: it.ParentID,
 					Kind:     it.Kind,
+					Action:   string(it.Action),
+					Target:   it.Target,
+					Summary:  it.Summary,
+					Command:  it.command,
 					Failed:   it.Failed,
 					Approval: it.Approval,
 					Label:    it.Label,
@@ -717,8 +725,8 @@ func threadMessagesFingerprint(th *Thread) string {
 				if it.ExitCode != nil {
 					code = strconv.Itoa(*it.ExitCode)
 				}
-				writeSep(fmt.Sprintf("tc:%s:%s:%s:%t:%s:%s:%s:%s:%s",
-					it.ID, it.ParentID, it.Kind, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000)))
+				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s",
+					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000)))
 			}
 		}
 	}

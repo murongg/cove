@@ -120,7 +120,10 @@ type ReasoningBlock struct {
 type ToolCallItem struct {
 	ID       string
 	ParentID string
-	Kind     string // "reasoning", "file", "search", "edit", "command", "subagent", "status"
+	Kind     string           // "reasoning", "file", "edit", "delete", "search", "find", "command", "web", "subagent", "plan", "mcp", "status"
+	Action   agent.ToolAction // Canonical semantic action ("read", "edit", "write", "search", "command", etc.)
+	Target   string           // Clean primary subject (path, pattern · scope, unwrapped command, URL, role, etc.)
+	Summary  string           // Optional human-readable intent (e.g. Bash description / run_command toolSummary)
 	Label    string
 	Meta     string
 	Approval string // "", "approved", "denied"

@@ -46,7 +46,7 @@ func TestParseClaudeStream(t *testing.T) {
 				gotText = true
 			}
 		case EventToolStart:
-			if e.ToolID == "tu-1" && e.ToolKind == "file" {
+			if e.ToolID == "tu-1" && e.ToolKind == "file" && e.ToolAction == ToolActionRead && e.ToolTarget == "internal/api/routes.go" {
 				gotToolStart = true
 			}
 		case EventToolEnd:
@@ -86,7 +86,7 @@ func TestParseCodexStream(t *testing.T) {
 		case EventSession:
 			gotSession = e.SessionID == "codex-th-99"
 		case EventToolStart:
-			gotToolStart = e.ToolID == "cmd-1" && e.ToolKind == "search" && e.ToolCommand == "go test ./..."
+			gotToolStart = e.ToolID == "cmd-1" && e.ToolKind == "command" && e.ToolAction == ToolActionCommand && e.ToolTarget == "go test ./..." && e.ToolCommand == "go test ./..."
 		case EventToolEnd:
 			gotToolEnd = e.ToolID == "cmd-1" && e.ToolCommand == "go test ./..." && e.ToolExitCode != nil && *e.ToolExitCode == 0 && strings.Contains(e.ToolDetail, "ok")
 		case EventThinking:
@@ -129,7 +129,7 @@ func TestParseAntigravityStream(t *testing.T) {
 				gotThinking = true
 			}
 		case EventToolStart:
-			gotToolStart = e.ToolID == "agy-step-2" && e.ToolKind == "edit" && strings.Contains(e.ToolLabel, "DataTable.tsx")
+			gotToolStart = e.ToolID == "agy-step-2" && e.ToolKind == "edit" && e.ToolAction == ToolActionEdit && e.ToolTarget == "DataTable.tsx" && strings.Contains(e.ToolLabel, "DataTable.tsx")
 		case EventToolEnd:
 			gotToolEnd = e.ToolID == "agy-step-2" && e.ToolMeta == "0.4s" && strings.Contains(e.ToolDetail, "Updated 1 line")
 		case EventText:

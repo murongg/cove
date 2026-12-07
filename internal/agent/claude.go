@@ -177,21 +177,25 @@ func newClaudeParser() func(string, func(Event)) {
 							emit(Event{Kind: EventQuestions, Questions: qs})
 						}
 					}
-					label, detail := formatClaudeToolCall(blk.Name, blk.Input)
+					sem := SemanticizeToolCall(blk.Name, "", "", blk.Input)
+					detail := formatToolInput(blk.Input)
 					var command string
-					if strings.EqualFold(blk.Name, "Bash") {
+					if sem.Action == ToolActionCommand {
 						command = toolCommand(blk.Input)
 					}
 					emit(Event{
 						Kind:         EventToolStart,
 						ToolID:       blk.ID,
 						ToolParentID: env.ParentToolUseID,
-						ToolKind:     classifyToolKind(blk.Name),
-						ToolLabel:    label,
+						ToolKind:     sem.Kind,
+						ToolAction:   sem.Action,
+						ToolTarget:   sem.Target,
+						ToolSummary:  sem.Summary,
+						ToolLabel:    sem.Label,
 						ToolDetail:   detail,
 						ToolCommand:  command,
 					})
-					emit(Event{Kind: EventLog, Text: "$ " + label})
+					emit(Event{Kind: EventLog, Text: "$ " + sem.Label})
 				}
 			}
 			// Reset per-message dedupe guards after consuming the complete assistant snapshot.

@@ -99,7 +99,10 @@ type Event struct {
 	Text             string
 	ToolID           string
 	ToolParentID     string
-	ToolKind         string // "file", "search", "edit", "command", "subagent", "status"
+	ToolKind         string     // "file", "edit", "delete", "search", "find", "command", "web", "subagent", "plan", "mcp", "status"
+	ToolAction       ToolAction // Canonical semantic action ("read", "edit", "write", "search", "command", etc.)
+	ToolTarget       string     // Primary subject (path, pattern · scope, unwrapped command, URL, role, etc.)
+	ToolSummary      string     // Optional human-readable intent (e.g. Bash description / run_command toolSummary)
 	ToolLabel        string
 	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
 	ToolDetail       string
@@ -454,20 +457,10 @@ func scanLines(r io.Reader, handle func(string), report func(error)) {
 	}
 }
 
-// classifyToolKind maps tool names across Claude, Codex, and Antigravity into
-// Cove's semantic UI icon kinds ("file", "search", "edit", "subagent").
+// classifyToolKind maps tool names across Claude, Codex, Antigravity, OpenCode,
+// and Hermes into Cove's semantic UI icon kinds.
 func classifyToolKind(name string) string {
-	n := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case n == "agent" || n == "task" || strings.Contains(n, "subagent") || strings.Contains(n, "delegate_task"):
-		return "subagent"
-	case strings.Contains(n, "edit") || strings.Contains(n, "write") || strings.Contains(n, "patch") || strings.Contains(n, "replace") || strings.Contains(n, "create"):
-		return "edit"
-	case strings.Contains(n, "search") || strings.Contains(n, "grep") || strings.Contains(n, "glob") || strings.Contains(n, "find") || strings.Contains(n, "bash") || strings.Contains(n, "command") || strings.Contains(n, "exec") || strings.Contains(n, "shell") || strings.Contains(n, "terminal") || strings.HasPrefix(n, "web_") || strings.Contains(n, "browser"):
-		return "search"
-	default:
-		return "file"
-	}
+	return KindForAction(classifyToolAction(name, ""), "file")
 }
 
 // normalizePlanStatus maps provider-specific checklist statuses (Claude, Codex,

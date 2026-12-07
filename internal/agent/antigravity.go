@@ -210,13 +210,16 @@ func newAntigravityParser() func(string, func(Event)) {
 					role = firstNonEmpty(su.SubagentInfo.Role, su.SubagentInfo.TypeName, role)
 					detail = su.SubagentInfo.ConversationID
 				}
-				lbl := "subagent · " + truncateLine(role, 54)
+				target := truncateLine(role, 64)
+				lbl := buildSemanticFallbackLabel(ToolActionSubagent, target, "", "Subagent")
 				if !startedTools[toolID] {
 					startedTools[toolID] = true
 					emit(Event{
 						Kind:       EventToolStart,
 						ToolID:     toolID,
 						ToolKind:   "subagent",
+						ToolAction: ToolActionSubagent,
+						ToolTarget: target,
 						ToolLabel:  lbl,
 						ToolDetail: detail,
 					})
@@ -230,6 +233,8 @@ func newAntigravityParser() func(string, func(Event)) {
 						Kind:       EventToolEnd,
 						ToolID:     toolID,
 						ToolKind:   "subagent",
+						ToolAction: ToolActionSubagent,
+						ToolTarget: target,
 						ToolLabel:  lbl,
 						ToolMeta:   meta,
 						ToolDetail: firstNonEmpty(su.Error, detail),
@@ -260,18 +265,27 @@ func newAntigravityParser() func(string, func(Event)) {
 						emit(Event{Kind: EventQuestions, Questions: qs})
 					}
 				}
-				label, detail := formatAgyToolCall(toolName, params)
+				sem := SemanticizeToolCall(toolName, "", "", params)
+				detail := formatToolInput(params)
+				var command string
+				if sem.Action == ToolActionCommand {
+					command = toolCommand(params)
+				}
 
 				if !startedTools[toolID] {
 					startedTools[toolID] = true
 					emit(Event{
-						Kind:       EventToolStart,
-						ToolID:     toolID,
-						ToolKind:   classifyToolKind(toolName),
-						ToolLabel:  label,
-						ToolDetail: detail,
+						Kind:        EventToolStart,
+						ToolID:      toolID,
+						ToolKind:    sem.Kind,
+						ToolAction:  sem.Action,
+						ToolTarget:  sem.Target,
+						ToolSummary: sem.Summary,
+						ToolLabel:   sem.Label,
+						ToolDetail:  detail,
+						ToolCommand: command,
 					})
-					emit(Event{Kind: EventLog, Text: "$ " + label})
+					emit(Event{Kind: EventLog, Text: "$ " + sem.Label})
 				}
 
 				if strings.EqualFold(su.State, "DONE") || strings.EqualFold(su.State, "ERROR") {
@@ -289,9 +303,14 @@ func newAntigravityParser() func(string, func(Event)) {
 					emit(Event{
 						Kind:         EventToolEnd,
 						ToolID:       toolID,
-						ToolLabel:    label,
+						ToolKind:     sem.Kind,
+						ToolAction:   sem.Action,
+						ToolTarget:   sem.Target,
+						ToolSummary:  sem.Summary,
+						ToolLabel:    sem.Label,
 						ToolMeta:     meta,
 						ToolDetail:   resDetail,
+						ToolCommand:  command,
 						ToolExitCode: exitCode,
 						ToolError:    failed,
 					})
@@ -372,13 +391,16 @@ func newAntigravityParser() func(string, func(Event)) {
 							emit(Event{Kind: EventText, Text: blk.Text})
 						}
 					case "tool_use":
-						label, detail := formatToolCall(blk.Name, blk.Input)
+						sem := SemanticizeToolCall(blk.Name, "", "", blk.Input)
 						emit(Event{
-							Kind:       EventToolStart,
-							ToolID:     blk.ID,
-							ToolKind:   classifyToolKind(blk.Name),
-							ToolLabel:  label,
-							ToolDetail: detail,
+							Kind:        EventToolStart,
+							ToolID:      blk.ID,
+							ToolKind:    sem.Kind,
+							ToolAction:  sem.Action,
+							ToolTarget:  sem.Target,
+							ToolSummary: sem.Summary,
+							ToolLabel:   sem.Label,
+							ToolDetail:  formatToolInput(blk.Input),
 						})
 					}
 				}
@@ -390,15 +412,18 @@ func newAntigravityParser() func(string, func(Event)) {
 		case "tool_use", "tool_call", "tool_start":
 			name := firstNonEmpty(env.ToolName, env.Name, "tool")
 			id := firstNonEmpty(env.ToolID, env.ID, name)
-			label, detail := formatToolCall(name, env.Input)
+			sem := SemanticizeToolCall(name, "", "", env.Input)
 			emit(Event{
-				Kind:       EventToolStart,
-				ToolID:     id,
-				ToolKind:   classifyToolKind(name),
-				ToolLabel:  label,
-				ToolDetail: detail,
+				Kind:        EventToolStart,
+				ToolID:      id,
+				ToolKind:    sem.Kind,
+				ToolAction:  sem.Action,
+				ToolTarget:  sem.Target,
+				ToolSummary: sem.Summary,
+				ToolLabel:   sem.Label,
+				ToolDetail:  formatToolInput(env.Input),
 			})
-			emit(Event{Kind: EventLog, Text: "$ " + label})
+			emit(Event{Kind: EventLog, Text: "$ " + sem.Label})
 
 		case "tool_result", "tool_end":
 			id := firstNonEmpty(env.ToolID, env.ID)

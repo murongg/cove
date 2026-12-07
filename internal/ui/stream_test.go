@@ -72,11 +72,11 @@ func TestToolCompletionUsesItsID(t *testing.T) {
 
 func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 	for _, tc := range []struct {
-		locale, summary, worked string
-		dark                    bool
+		locale, firstVerb, firstTarget, summary, worked string
+		dark                                            bool
 	}{
-		{locale: "en", summary: "Used 2 tools", worked: "Worked for 1s", dark: true},
-		{locale: "zh-Hans", summary: "已使用 2 个工具", worked: "工作了 1s"},
+		{locale: "en", firstVerb: "Read", firstTarget: "example.txt", summary: "Used 1 tool, read 1 file", worked: "Worked for 1s", dark: true},
+		{locale: "zh-Hans", firstVerb: "读取", firstTarget: "example.txt", summary: "已使用 1 个工具、已读取 1 个文件", worked: "工作了 1s"},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			a, tester := newHeadlessApp(tc.dark, tc.locale)
@@ -85,20 +85,19 @@ func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 			th.Messages = []*Message{msg}
 			th.Status = StatusRunning
 			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
-			const firstTool = "Read example.txt"
-			emit(agent.Event{Kind: agent.EventToolStart, ToolID: "read", ToolLabel: firstTool})
+			emit(agent.Event{Kind: agent.EventToolStart, ToolID: "read", ToolLabel: "Read example.txt"})
 			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read"})
 			emit(agent.Event{Kind: agent.EventText, Text: "Synthetic response."})
 			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "inspect", ToolLabel: "Inspect example.json"})
 			tester.Frame()
-			if !tester.HasText(firstTool) {
+			if !tester.HasText(tc.firstVerb) || !tester.HasText(tc.firstTarget) {
 				t.Fatal("tool rows should stay visible after individual tools finish")
 			}
 
 			emit(agent.Event{Kind: agent.EventTurnCompleted})
 			tester.Frame()
 			tester.Advance(260 * time.Millisecond)
-			if msg.Tools.Open || tester.HasText(firstTool) || !tester.HasText("Synthetic response.") {
+			if msg.Tools.Open || tester.HasText(tc.firstTarget) || !tester.HasText("Synthetic response.") {
 				t.Fatal("expected the tool rows to collapse and the response to stay visible at turn completion")
 			}
 			if !tester.HasText(tc.summary) {
@@ -116,7 +115,7 @@ func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 			if err := tester.Click(tc.worked); err != nil {
 				t.Fatal(err)
 			}
-			if !tester.HasText(firstTool) {
+			if !tester.HasText(tc.firstVerb) || !tester.HasText(tc.firstTarget) {
 				t.Fatal("expected completed tool rows to remain accessible through the work log")
 			}
 		})
@@ -372,5 +371,202 @@ func TestPersistedCodexDirectivesCleanedOnRestoreAndRender(t *testing.T) {
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-codex-directive-dark.png"), tester.Image())
+	}
+}
+
+func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "prefs.json")
+
+	a, tester := newHeadlessApp(false, "zh-Hans")
+	a.PrefsPath = path
+	for i := range a.Repos {
+		a.Repos[i].IsDemo = false
+		a.Repos[i].Path = dir
+	}
+	th := a.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = dir
+	msg := &Message{ID: "m-sem", WorkDuration: "6s", WorkOpen: true}
+	th.Messages = []*Message{
+		{ID: "m-sem-u", IsUser: true, Text: "Semanticize tool calls across providers"},
+		msg,
+	}
+
+	exitZero := 0
+	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	emit(agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "t-read-ts",
+		ToolKind:   "file",
+		ToolAction: agent.ToolActionRead,
+		ToolTarget: filepath.Join(dir, "src/jobs/market-etf-flows-update.ts") + ":120-271",
+		ToolLabel:  "Read src/jobs/market-etf-flows-update.ts:120-271",
+		ToolMeta:   "0.2s",
+	})
+	emit(agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "t-read-ts-test",
+		ToolKind:   "file",
+		ToolAction: agent.ToolActionRead,
+		ToolTarget: filepath.Join(dir, "src/jobs/market-etf-flows-update.test.ts") + ":1-140",
+		ToolLabel:  "Read src/jobs/market-etf-flows-update.test.ts:1-140",
+		ToolMeta:   "0.1s",
+	})
+	emit(agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "t-read",
+		ToolKind:   "file",
+		ToolAction: agent.ToolActionRead,
+		ToolTarget: filepath.Join(dir, "internal/ui/chat.go") + ":1-200",
+		ToolLabel:  "Read internal/ui/chat.go:1-200",
+		ToolMeta:   "0.2s",
+	})
+	emit(agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "t-search",
+		ToolKind:   "search",
+		ToolAction: agent.ToolActionSearch,
+		ToolTarget: "ToolAction · " + filepath.Join(dir, "internal/agent"),
+		ToolLabel:  "Search ToolAction",
+		ToolMeta:   "0.3s",
+	})
+	emit(agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "t-write",
+		ToolKind:   "edit",
+		ToolAction: agent.ToolActionWrite,
+		ToolTarget: filepath.Join(dir, "internal/agent/tool_semantic.go"),
+		ToolLabel:  "Create internal/agent/tool_semantic.go",
+		ToolMeta:   "0.5s",
+	})
+	emit(agent.Event{
+		Kind:         agent.EventToolEnd,
+		ToolID:       "t-cmd",
+		ToolKind:     "command",
+		ToolAction:   agent.ToolActionCommand,
+		ToolTarget:   "CGO_ENABLED=0 go test ./...",
+		ToolSummary:  "Run unit test suite",
+		ToolCommand:  `/bin/zsh -lc "CGO_ENABLED=0 go test ./..."`,
+		ToolLabel:    "CGO_ENABLED=0 go test ./...",
+		ToolDetail:   "ok  cove/internal/agent 0.6s",
+		ToolExitCode: &exitZero,
+		ToolMeta:     "1.4s",
+	})
+	emit(agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "t-web",
+		ToolKind:   "web",
+		ToolAction: agent.ToolActionWebSearch,
+		ToolTarget: "golang singleflight",
+		ToolLabel:  "Web search golang singleflight",
+		ToolMeta:   "0.8s",
+	})
+	emit(agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "t-mcp",
+		ToolKind:   "mcp",
+		ToolAction: agent.ToolActionMCP,
+		ToolTarget: "github / list_issues",
+		ToolLabel:  "MCP github / list_issues",
+		ToolMeta:   "0.4s",
+	})
+
+	msg.WorkOpen = true
+	msg.Tools.Open = true
+	a.Sync()
+	tester.Frame()
+
+	// Verify Chinese semantic verbs, file-type badges, #L anchors, command summary, and categorized summary header.
+	for _, want := range []string{
+		"已使用 1 个工具、已读取 3 个文件、已搜索 2 次、已编辑 1 个文件、已运行 1 条命令",
+		"读取",
+		"TS",
+		"market-etf-flows-update.ts",
+		"#L120-271",
+		"market-etf-flows-update.test.ts",
+		"#L1-140",
+		"GO",
+		"chat.go",
+		"#L1-200",
+		"internal/ui",
+		"ToolAction · internal/agent",
+		"创建",
+		"tool_semantic.go",
+		"运行",
+		"Run unit test suite",
+		"联网搜索",
+		"golang singleflight",
+		"github / list_issues",
+	} {
+		if !tester.HasText(want) {
+			t.Fatalf("expected zh-Hans semantic UI text %q to be visible", want)
+		}
+	}
+
+	// Expand the summarized command row and verify the exact unwrapped command is preserved in detail.
+	if err := tester.Click("运行 Run unit test suite"); err != nil {
+		t.Fatalf("click summarized command row: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText("$ CGO_ENABLED=0 go test ./...") {
+		t.Fatalf("expected expanded command detail to include unwrapped shell command")
+	}
+
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-semantic-tools-zh-light.png"), tester.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-semantic-tools-zh-dark.png"), tester.Image())
+	}
+
+	// Switch language live to English and verify all semantic verbs & summary update in place.
+	a.LocaleOverride = "en"
+	a.ThemeMode = 1
+	a.Sync()
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	for _, want := range []string{
+		"Used 1 tool, read 3 files, searched 2 times, edited 1 file, ran 1 command",
+		"Read",
+		"Created",
+		"Ran",
+		"Web search",
+	} {
+		if !tester.HasText(want) {
+			t.Fatalf("expected en semantic UI text %q after live locale switch", want)
+		}
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-semantic-tools-en-light.png"), tester.Image())
+	}
+
+	// Verify persistence round-trip retains structured Action/Target/Summary/command.
+	a.savePreferences()
+	prefs, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	restored := NewApp()
+	restored.DisableLiveTerminal()
+	restored.ApplyPreferences(path, prefs)
+	var restoredCmd *ToolCallItem
+	for _, rth := range restored.Threads {
+		if rth.ID == th.ID {
+			for _, rm := range rth.Messages {
+				if rm.ID == msg.ID && rm.Tools != nil {
+					for _, it := range rm.Tools.Items {
+						if it.ID == "t-cmd" {
+							restoredCmd = it
+						}
+					}
+				}
+			}
+		}
+	}
+	if restoredCmd == nil || restoredCmd.Action != agent.ToolActionCommand || restoredCmd.Target != "CGO_ENABLED=0 go test ./..." || restoredCmd.Summary != "Run unit test suite" || restoredCmd.command == "" {
+		t.Fatalf("semantic tool fields lost after persistence round-trip: %+v", restoredCmd)
 	}
 }

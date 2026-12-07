@@ -22,6 +22,10 @@ type SavedToolItem struct {
 	ID       string `json:"id"`
 	ParentID string `json:"parent_id,omitempty"`
 	Kind     string `json:"kind"`
+	Action   string `json:"action,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+	Command  string `json:"command,omitempty"`
 	Label    string `json:"label"`
 	Meta     string `json:"meta,omitempty"`
 	Detail   string `json:"detail,omitempty"`
