@@ -131,6 +131,7 @@ type App struct {
 	renderingThread       *Thread
 	renderingWorktreePath string
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
+	notifyFunc            func(mygo.NotificationOptions)
 	MarkdownOpts          markdown.Options
 	ReasoningMDOpts       markdown.Options
 

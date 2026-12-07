@@ -159,6 +159,12 @@ func main() {
 	}
 	app.EnableLiveRuntime()
 
+	// Register before mygo.App.Run so clicking a notification (including one
+	// that launches or reactivates Cove on macOS) routes directly to its thread.
+	mygo.App.OnNotificationClick(func(id string) {
+		app.HandleNotificationClick(id)
+	})
+
 	mygo.App.WhenReady(func() {
 		if app.LocaleOverride != "" {
 			mygo.App.SetLocale(app.LocaleOverride)

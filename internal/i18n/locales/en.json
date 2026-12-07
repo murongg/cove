@@ -511,5 +511,12 @@
   "newWorktree.modeMainRepo": "Main Directory",
   "newWorktree.mainDirHint": "Runs directly in the repository checkout on branch {branch} without creating a linked worktree.",
   "reply.openedInMainRepo": "Connected {model} directly to {repo} ({branch}) in the main repository directory.",
-  "reply.startedQuickChat": "Started a lightweight conversation with {model} (no Git worktree)."
+  "reply.startedQuickChat": "Started a lightweight conversation with {model} (no Git worktree).",
+  "notify.completedTitle": "Task finished",
+  "notify.completedFallback": "Ready for review.",
+  "notify.completedTools": "Completed {count} actions · {last}",
+  "notify.failedTitle": "Run failed",
+  "notify.interruptedTitle": "Run interrupted",
+  "notify.approvalTitle": "Approval required",
+  "notify.approvalFallback": "An agent action is waiting for your approval."
 }

@@ -334,16 +334,6 @@ func (a *App) currentLocaleTag() string {
 	return "en"
 }
 
-func (a *App) notifyDesktop(title, body string) {
-	if a.Win == nil || !mygo.NotificationsSupported() {
-		return
-	}
-	mygo.NewNotification(mygo.NotificationOptions{
-		Title: title,
-		Body:  body,
-	}).Show()
-}
-
 // addLocalRepoDialog opens the native OS folder picker and registers the
 // selected directory as a real local Git repository.
 func (a *App) addLocalRepoDialog(c *ui.Context) {
@@ -695,6 +685,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				th.Status = StatusReady
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+				if a.NotifyComplete {
+					a.notifyThreadFailed(th, msg, err.Error())
+				}
 			})
 			return
 		}
@@ -915,7 +908,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		})
 		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.Title})
 		if a.NotifyApproval {
-			a.notifyDesktop("Cove · Approval required", ev.ApprovalHeadline)
+			a.notifyThreadApproval(th, ev.ApprovalID, ev.ApprovalHeadline, ev.ApprovalNote, params)
 		}
 
 	case agent.EventLog:
@@ -935,6 +928,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.outcome = agent.TurnFailed
 		}
 		if ev.Err != "" {
+			msg.lastError = ev.Err
 			if msg.Text != "" {
 				msg.Text += "\n\n"
 			}
@@ -982,6 +976,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			th.Status = StatusWaiting
 		}
 		locale := a.currentLocaleTag()
+		var interruptedReason string
 		switch msg.outcome {
 		case agent.TurnFailed:
 			th.TerminalLogs = append(th.TerminalLogs, "✕ "+i18n.T(locale, "reply.turnFailed"))
@@ -999,6 +994,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				key = "reply.turnRefused"
 			}
 			status := i18n.T(locale, key)
+			interruptedReason = status
 			th.TerminalLogs = append(th.TerminalLogs, "■ "+status)
 			a.appendAgentStatus(msg, status)
 		default:
@@ -1018,11 +1014,15 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.dispatchPromptToThread(nil, nil, th, next.Text, next.QuotedRefs, next.Attachments)
 			return
 		}
-		if a.NotifyComplete && msg.outcome == "" {
-			a.notifyDesktop("Cove · "+th.ModelLabel, i18n.Tf(a.currentLocaleTag(), "toast.agentFinished", map[string]any{
-				"model": th.ModelLabel,
-				"title": th.Title,
-			}))
+		if a.NotifyComplete {
+			switch msg.outcome {
+			case "":
+				a.notifyThreadCompleted(th, msg)
+			case agent.TurnFailed:
+				a.notifyThreadFailed(th, msg, msg.lastError)
+			case agent.TurnInterrupted:
+				a.notifyThreadInterrupted(th, msg, interruptedReason)
+			}
 		}
 	}
 }
@@ -1501,7 +1501,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			})
 			a.pendingToast = i18n.Tf(locale, "toast.hookWaiting", map[string]any{"title": th.Title})
 			if a.NotifyApproval {
-				a.notifyDesktop("Cove · Approval required", headline)
+				a.notifyThreadApproval(th, ev.ApprovalID, headline, ev.Message, nil)
 			}
 
 		case "stop":
@@ -1514,7 +1514,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			}
 			a.refreshThreadDiffsAsync(th, nil, false)
 			if a.NotifyComplete {
-				a.notifyDesktop("Cove · "+th.ModelLabel, th.Title)
+				a.notifyThreadCompleted(th, latestAssistantMessage(th))
 			}
 
 		default:

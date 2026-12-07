@@ -511,5 +511,12 @@
   "newWorktree.modeMainRepo": "主目錄",
   "newWorktree.mainDirHint": "直接在主儲存庫目前分支（{branch}）執行，不會建立額外 Worktree。",
   "reply.openedInMainRepo": "已將 {model} 直接連線至 {repo} 主目錄（{branch}）。",
-  "reply.startedQuickChat": "已使用 {model} 開啟輕量對話（未綁定 Git Worktree）。"
+  "reply.startedQuickChat": "已使用 {model} 開啟輕量對話（未綁定 Git Worktree）。",
+  "notify.completedTitle": "任務已完成",
+  "notify.completedFallback": "已就緒，可前往查看。",
+  "notify.completedTools": "已完成 {count} 項操作 · {last}",
+  "notify.failedTitle": "執行失敗",
+  "notify.interruptedTitle": "執行已中斷",
+  "notify.approvalTitle": "需要核准",
+  "notify.approvalFallback": "有待確認的 Agent 操作。"
 }

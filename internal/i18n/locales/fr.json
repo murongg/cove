@@ -511,5 +511,12 @@
   "newWorktree.modeMainRepo": "Répertoire principal",
   "newWorktree.mainDirHint": "S'exécute directement sur la branche {branch} du dépôt principal sans créer de worktree.",
   "reply.openedInMainRepo": "{model} connecté directement à {repo} ({branch}) dans le répertoire principal.",
-  "reply.startedQuickChat": "Conversation légère démarrée avec {model} (sans worktree Git)."
+  "reply.startedQuickChat": "Conversation légère démarrée avec {model} (sans worktree Git).",
+  "notify.completedTitle": "Tâche terminée",
+  "notify.completedFallback": "Prêt à être examiné.",
+  "notify.completedTools": "{count} actions terminées · {last}",
+  "notify.failedTitle": "Échec de l'exécution",
+  "notify.interruptedTitle": "Exécution interrompue",
+  "notify.approvalTitle": "Approbation requise",
+  "notify.approvalFallback": "Une action de l'agent attend votre approbation."
 }

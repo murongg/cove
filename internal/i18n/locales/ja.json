@@ -511,5 +511,12 @@
   "newWorktree.modeMainRepo": "メインディレクトリ",
   "newWorktree.mainDirHint": "Worktree を作成せず、メインリポジトリの現在ブランチ（{branch}）で直接実行します。",
   "reply.openedInMainRepo": "{model} を {repo} のメインディレクトリ（{branch}）に直接接続しました。",
-  "reply.startedQuickChat": "{model} で軽量チャットを開始しました（Git Worktree なし）。"
+  "reply.startedQuickChat": "{model} で軽量チャットを開始しました（Git Worktree なし）。",
+  "notify.completedTitle": "タスク完了",
+  "notify.completedFallback": "確認の準備ができました。",
+  "notify.completedTools": "{count} 件の操作を完了 · {last}",
+  "notify.failedTitle": "実行失敗",
+  "notify.interruptedTitle": "実行中断",
+  "notify.approvalTitle": "承認が必要",
+  "notify.approvalFallback": "Agent の操作が承認を待っています。"
 }

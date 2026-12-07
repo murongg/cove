@@ -511,5 +511,12 @@
   "newWorktree.modeMainRepo": "Hauptverzeichnis",
   "newWorktree.mainDirHint": "Läuft direkt im Haupt-Repository auf Branch {branch}, ohne ein verknüpftes Worktree zu erstellen.",
   "reply.openedInMainRepo": "{model} direkt mit {repo} ({branch}) im Hauptverzeichnis verbunden.",
-  "reply.startedQuickChat": "Leichtgewichtiger Chat mit {model} gestartet (ohne Git-Worktree)."
+  "reply.startedQuickChat": "Leichtgewichtiger Chat mit {model} gestartet (ohne Git-Worktree).",
+  "notify.completedTitle": "Aufgabe abgeschlossen",
+  "notify.completedFallback": "Bereit zur Überprüfung.",
+  "notify.completedTools": "{count} Aktionen abgeschlossen · {last}",
+  "notify.failedTitle": "Ausführung fehlgeschlagen",
+  "notify.interruptedTitle": "Ausführung unterbrochen",
+  "notify.approvalTitle": "Freigabe erforderlich",
+  "notify.approvalFallback": "Eine Agent-Aktion wartet auf deine Freigabe."
 }

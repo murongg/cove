@@ -511,5 +511,12 @@
   "newWorktree.modeMainRepo": "메인 디렉터리",
   "newWorktree.mainDirHint": "연결된 Worktree를 만들지 않고 메인 저장소의 {branch} 브랜치에서 직접 실행합니다.",
   "reply.openedInMainRepo": "{model}을(를) {repo} 메인 디렉터리({branch})에 직접 연결했습니다.",
-  "reply.startedQuickChat": "{model}(으)로 가벼운 대화를 시작했습니다(Git Worktree 없음)."
+  "reply.startedQuickChat": "{model}(으)로 가벼운 대화를 시작했습니다(Git Worktree 없음).",
+  "notify.completedTitle": "작업 완료",
+  "notify.completedFallback": "검토할 준비가 되었습니다.",
+  "notify.completedTools": "{count}개 작업 완료 · {last}",
+  "notify.failedTitle": "실행 실패",
+  "notify.interruptedTitle": "실행 중단됨",
+  "notify.approvalTitle": "승인 필요",
+  "notify.approvalFallback": "Agent 작업이 승인을 기다리고 있습니다."
 }
