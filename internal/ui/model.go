@@ -20,6 +20,7 @@ const (
 	ProviderAntigravity Provider = "antigravity"
 	ProviderOpenCode    Provider = "opencode"
 	ProviderHermes      Provider = "hermes"
+	ProviderZCode       Provider = "zcode"
 )
 
 type modelOption struct {
@@ -36,6 +37,7 @@ var availableModels = []modelOption{
 	{Provider: ProviderAntigravity, Name: "Antigravity", Label: "Antigravity", CLI: "agy", DescKey: "onboarding.agentAntigravityDesc"},
 	{Provider: ProviderOpenCode, Name: "OpenCode", Label: "OpenCode", CLI: "opencode", DescKey: "onboarding.agentOpenCodeDesc"},
 	{Provider: ProviderHermes, Name: "Hermes", Label: "Hermes", CLI: "hermes", DescKey: "onboarding.agentHermesDesc"},
+	{Provider: ProviderZCode, Name: "ZCode", Label: "ZCode", CLI: "zcode", DescKey: "onboarding.agentZCodeDesc"},
 }
 
 // ThreadStatus summarizes the live state of an agent running in a worktree.

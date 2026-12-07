@@ -269,95 +269,97 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 		components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.tf("onboarding.selectedCount", map[string]any{"count": selectedCount}))
 	})
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		for _, item := range availableModels {
-			m := item
-			known, installed := a.isCLIInstalled(m.Provider)
-			checked := installed && a.EnabledAgents[m.Provider]
-			cardAttrs := []s.Attr{
-				s.Width(s.Fill),
-				s.Padding(13, 15),
-				s.Radius(14),
-				s.Justify(s.SpaceBetween),
-				s.Align(s.Center),
-				s.Gap(12),
-				components.PressScale(0.985),
-				components.HoverTransition,
-			}
-			if installed {
-				cardAttrs = append(cardAttrs, s.Cursor(s.CursorPointer))
-			}
-			if checked {
-				cardAttrs = append(cardAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
-			} else {
-				cardAttrs = append(cardAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
-			}
-			card := ui.ButtonBase().Key("ob-agent-" + string(m.Provider)).
-				Disabled(!installed).
-				DimDisabled(false).
-				Label(m.Name).
-				Style(cardAttrs...).
-				OnClick(func() {
-					a.EnabledAgents[m.Provider] = !checked
-					a.markOnboarding()
-				})
-			card.Children(func() {
-				ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Box().Style(
-						s.Width(34),
-						s.Height(34),
-						s.Radius(10),
-						s.Background(pal.Background),
-						s.BorderWidth(1),
-						s.BorderColor(pal.BorderSubtle),
+	ui.ScrollView().Key("ob-agents-scroll").Style(s.Width(s.Fill), s.MaxHeight(460)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			for _, item := range availableModels {
+				m := item
+				known, installed := a.isCLIInstalled(m.Provider)
+				checked := installed && a.EnabledAgents[m.Provider]
+				cardAttrs := []s.Attr{
+					s.Width(s.Fill),
+					s.Padding(10, 14),
+					s.Radius(13),
+					s.Justify(s.SpaceBetween),
+					s.Align(s.Center),
+					s.Gap(12),
+					components.PressScale(0.985),
+					components.HoverTransition,
+				}
+				if installed {
+					cardAttrs = append(cardAttrs, s.Cursor(s.CursorPointer))
+				}
+				if checked {
+					cardAttrs = append(cardAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
+				} else {
+					cardAttrs = append(cardAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+				}
+				card := ui.ButtonBase().Key("ob-agent-" + string(m.Provider)).
+					Disabled(!installed).
+					DimDisabled(false).
+					Label(m.Name).
+					Style(cardAttrs...).
+					OnClick(func() {
+						a.EnabledAgents[m.Provider] = !checked
+						a.markOnboarding()
+					})
+				card.Children(func() {
+					ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Box().Style(
+							s.Width(34),
+							s.Height(34),
+							s.Radius(10),
+							s.Background(pal.Background),
+							s.BorderWidth(1),
+							s.BorderColor(pal.BorderSubtle),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.NoShrink(true),
+						).Children(func() {
+							renderProviderIcon(m.Provider, 18, pal)
+						})
+
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+							ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+								ui.Text(m.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+								ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle)).Children(func() {
+									ui.Text(m.CLI).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								})
+								if known {
+									if installed {
+										components.Badge(pal.SuccessBg, pal.Success, a.t("cli.installed"))
+									} else {
+										components.Badge(pal.WarningBg, pal.Warning, a.t("cli.missing"))
+									}
+								}
+							})
+							ui.Text(a.t(m.DescKey)).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+					})
+
+					// Multi-select monochrome checkbox.
+					chkAttrs := []s.Attr{
+						s.Width(20),
+						s.Height(20),
+						s.Radius(6),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.NoShrink(true),
-					).Children(func() {
-						renderProviderIcon(m.Provider, 18, pal)
-					})
-
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
-							ui.Text(m.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
-							ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle)).Children(func() {
-								ui.Text(m.CLI).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-							})
-							if known {
-								if installed {
-									components.Badge(pal.SuccessBg, pal.Success, a.t("cli.installed"))
-								} else {
-									components.Badge(pal.WarningBg, pal.Warning, a.t("cli.missing"))
-								}
-							}
+					}
+					if !installed {
+						chkAttrs = append(chkAttrs, s.Opacity(0.5))
+					}
+					if checked {
+						chkAttrs = append(chkAttrs, s.Background(pal.PrimaryBg))
+						ui.Box().Style(chkAttrs...).Children(func() {
+							ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.PrimaryText))
 						})
-						ui.Text(a.t(m.DescKey)).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					})
+					} else {
+						chkAttrs = append(chkAttrs, s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong))
+						ui.Box().Style(chkAttrs...)
+					}
 				})
-
-				// Multi-select monochrome checkbox.
-				chkAttrs := []s.Attr{
-					s.Width(20),
-					s.Height(20),
-					s.Radius(6),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-				}
-				if !installed {
-					chkAttrs = append(chkAttrs, s.Opacity(0.5))
-				}
-				if checked {
-					chkAttrs = append(chkAttrs, s.Background(pal.PrimaryBg))
-					ui.Box().Style(chkAttrs...).Children(func() {
-						ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.PrimaryText))
-					})
-				} else {
-					chkAttrs = append(chkAttrs, s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong))
-					ui.Box().Style(chkAttrs...)
-				}
-			})
-		}
+			}
+		})
 	})
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 0, 0, 0)).Children(func() {

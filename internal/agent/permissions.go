@@ -54,6 +54,15 @@ const (
 	ModeHermesYolo        PermissionMode = "yolo"
 )
 
+// Native ZCode CLI (`zcode --mode <mode>` / `app-server --stdio`) modes.
+const (
+	ModeZCodeBuild   PermissionMode = "build"
+	ModeZCodeEdit    PermissionMode = "edit"
+	ModeZCodePlan    PermissionMode = "plan"
+	ModeZCodeGuarded PermissionMode = "guarded"
+	ModeZCodeYolo    PermissionMode = "yolo"
+)
+
 // PermissionOption describes one selectable native permission mode for a CLI provider.
 type PermissionOption struct {
 	ID       PermissionMode
@@ -172,6 +181,40 @@ func PermissionChoices(p Provider) []PermissionOption {
 				Danger:   true,
 			},
 		}
+	case ProviderZCode:
+		return []PermissionOption{
+			{
+				ID:       ModeZCodeBuild,
+				FlagHint: "--mode build",
+				LabelKey: "perm.zcode.build",
+				DescKey:  "perm.zcode.buildDesc",
+			},
+			{
+				ID:       ModeZCodeEdit,
+				FlagHint: "--mode edit",
+				LabelKey: "perm.zcode.edit",
+				DescKey:  "perm.zcode.editDesc",
+			},
+			{
+				ID:       ModeZCodePlan,
+				FlagHint: "--mode plan",
+				LabelKey: "perm.zcode.plan",
+				DescKey:  "perm.zcode.planDesc",
+			},
+			{
+				ID:       ModeZCodeGuarded,
+				FlagHint: "--mode guarded",
+				LabelKey: "perm.zcode.guarded",
+				DescKey:  "perm.zcode.guardedDesc",
+			},
+			{
+				ID:       ModeZCodeYolo,
+				FlagHint: "--mode yolo",
+				LabelKey: "perm.zcode.yolo",
+				DescKey:  "perm.zcode.yoloDesc",
+				Danger:   true,
+			},
+		}
 	default: // ProviderClaude
 		return []PermissionOption{
 			{
@@ -269,7 +312,7 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		}
 	case ProviderHermes:
 		switch low {
-		case "ask", "manual", "plan", "read-only", "readonly", "default":
+		case "ask", "manual", "plan", "read-only", "readonly", "default", "guarded":
 			return ModeHermesDefault
 		case "dontask", "dont_ask":
 			return ModeHermesDontAsk
@@ -278,13 +321,26 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		default:
 			return ModeHermesAcceptEdits
 		}
+	case ProviderZCode:
+		switch low {
+		case "plan", "read-only", "readonly":
+			return ModeZCodePlan
+		case "edit", "accept-edits", "acceptedits", "accept_edits", "workspace-write":
+			return ModeZCodeEdit
+		case "ask", "manual", "default", "guarded":
+			return ModeZCodeGuarded
+		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall", "dontask", "dont_ask":
+			return ModeZCodeYolo
+		default:
+			return ModeZCodeBuild
+		}
 	default: // ProviderClaude
 		switch low {
 		case "plan", "read-only", "readonly":
 			return ModeClaudePlan
-		case "ask", "manual", "default":
+		case "ask", "manual", "default", "guarded":
 			return ModeClaudeManual
-		case "accept-edits", "acceptedits", "accept_edits", "workspace-write":
+		case "accept-edits", "acceptedits", "accept_edits", "workspace-write", "edit":
 			return ModeClaudeAcceptEdits
 		case "dontask", "dont_ask":
 			return ModeClaudeDontAsk

@@ -43,7 +43,7 @@ func TestOnboardingSelectsDetectedCLIs(t *testing.T) {
 	if err := tester.Click("继续"); err != nil {
 		t.Fatalf("open Agent selection: %v", err)
 	}
-	if !app.EnabledAgents[ProviderCodex] || app.EnabledAgents[ProviderClaude] || app.EnabledAgents[ProviderAntigravity] || app.EnabledAgents[ProviderOpenCode] || app.EnabledAgents[ProviderHermes] {
+	if !app.EnabledAgents[ProviderCodex] || app.EnabledAgents[ProviderClaude] || app.EnabledAgents[ProviderAntigravity] || app.EnabledAgents[ProviderOpenCode] || app.EnabledAgents[ProviderHermes] || app.EnabledAgents[ProviderZCode] {
 		t.Fatalf("expected only the detected Codex CLI to be selected, got %v", app.EnabledAgents)
 	}
 	if !tester.HasText("已选 1 项") {

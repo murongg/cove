@@ -832,6 +832,9 @@ func (a *App) renderAggregateStatusIcon(pal components.Palette, threads []*Threa
 
 func shortModelTag(th *Thread) string {
 	id := strings.ToLower(strings.TrimSpace(th.ModelID))
+	if idx := strings.LastIndex(id, "::"); idx >= 0 && idx+2 < len(id) {
+		id = id[idx+2:]
+	}
 	if idx := strings.LastIndex(id, "/"); idx >= 0 && idx+1 < len(id) {
 		id = id[idx+1:]
 	}
@@ -894,6 +897,8 @@ func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag str
 			title = "OpenCode"
 		case ProviderHermes:
 			title = "Hermes"
+		case ProviderZCode:
+			title = "ZCode"
 		default:
 			title = "Claude"
 		}

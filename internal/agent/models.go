@@ -140,6 +140,17 @@ func DefaultModels(p Provider) []ModelChoice {
 			{ID: "deepseek/deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "hermes"},
 			{ID: "nousresearch/hermes-4-405b", Label: "Hermes 4 405B", IconKind: "hermes"},
 		}
+	case ProviderZCode:
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "zcode"},
+			{ID: "GLM-5.3", Label: "GLM-5.3", IconKind: "zcode"},
+			{ID: "GLM-5.3-Flash", Label: "GLM-5.3 Flash", IconKind: "zcode"},
+			{ID: "GLM-5.1", Label: "GLM-5.1", IconKind: "zcode"},
+			{ID: "GLM-5", Label: "GLM-5", IconKind: "zcode"},
+			{ID: "GLM-5-Turbo", Label: "GLM-5 Turbo", IconKind: "zcode"},
+			{ID: "GLM-4.7", Label: "GLM-4.7", IconKind: "zcode"},
+			{ID: "GLM-4.7-Flash", Label: "GLM-4.7 Flash", IconKind: "zcode"},
+		}
 	default: // ProviderClaude
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "claude"},
@@ -298,6 +309,156 @@ func FetchHermesModels() ([]ModelChoice, error) {
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// FetchZCodeModels reads ZCode's local provider_config.json / config.json
+// (from $ZCODE_HOME or ~/.zcode) and prepends the user's configured default
+// and personal models ahead of the built-in GLM defaults.
+func FetchZCodeModels() ([]ModelChoice, error) {
+	var baseDirs []string
+	if zcodeHome := strings.TrimSpace(os.Getenv("ZCODE_HOME")); zcodeHome != "" {
+		baseDirs = append(baseDirs, zcodeHome)
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		baseDirs = append(baseDirs, filepath.Join(home, ".zcode"))
+	}
+
+	var parsed []ModelChoice
+	seen := map[string]bool{}
+	var lastErr error
+	foundAny := false
+	for _, base := range baseDirs {
+		for _, rel := range []string{
+			filepath.Join("v2", "provider_config.json"),
+			filepath.Join("v2", "config.json"),
+			filepath.Join("cli", "config.json"),
+		} {
+			raw, err := os.ReadFile(filepath.Join(base, rel))
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			foundAny = true
+			for _, m := range ParseZCodeConfigModels(raw) {
+				if m.ID == "" || seen[m.ID] {
+					continue
+				}
+				seen[m.ID] = true
+				parsed = append(parsed, m)
+			}
+		}
+	}
+	if !foundAny {
+		return nil, lastErr
+	}
+	if len(parsed) == 0 {
+		return nil, nil
+	}
+
+	defaults := DefaultModels(ProviderZCode)
+	out := make([]ModelChoice, 0, len(parsed)+len(defaults))
+	out = append(out, ModelChoice{ID: "", Label: "Default (CLI)", IconKind: "zcode"})
+	outSeen := map[string]bool{"": true}
+	for _, m := range parsed {
+		if outSeen[m.ID] {
+			continue
+		}
+		outSeen[m.ID] = true
+		out = append(out, m)
+	}
+	for _, m := range defaults {
+		if outSeen[m.ID] {
+			continue
+		}
+		outSeen[m.ID] = true
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// ParseZCodeConfigModels extracts configured model IDs from ZCode's v2
+// provider_config.json / config.json and legacy cli/config.json files.
+func ParseZCodeConfigModels(raw []byte) []ModelChoice {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Config *struct {
+			DefaultModelSelection *struct {
+				ProviderID string `json:"providerId"`
+				ModelID    string `json:"modelId"`
+			} `json:"defaultModelSelection"`
+			ProviderConfigRules *struct {
+				ProviderRules []struct {
+					ProviderID string `json:"providerId"`
+					Config     *struct {
+						PersonalModelIDs []string `json:"personalModelIds"`
+						ModelIDs         []string `json:"modelIds"`
+					} `json:"config"`
+				} `json:"providerRules"`
+			} `json:"providerConfigRules"`
+		} `json:"config"`
+		DefaultModelSelection *struct {
+			ProviderID string `json:"providerId"`
+			ModelID    string `json:"modelId"`
+		} `json:"defaultModelSelection"`
+		Model *struct {
+			Main    string `json:"main"`
+			Default string `json:"default"`
+		} `json:"model"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+
+	seen := map[string]bool{}
+	var out []ModelChoice
+	addModel := func(providerID, modelID string) {
+		id := strings.TrimSpace(modelID)
+		if id == "" {
+			return
+		}
+		key := id
+		if prov := strings.TrimSpace(providerID); prov != "" && !strings.Contains(id, "::") {
+			key = prov + "::" + id
+		}
+		if seen[key] || seen[id] {
+			return
+		}
+		seen[key] = true
+		seen[id] = true
+		out = append(out, ModelChoice{
+			ID:       key,
+			Label:    id,
+			IconKind: inferIconKindWithFallback(id, id, "zcode"),
+		})
+	}
+
+	if doc.Config != nil {
+		if sel := doc.Config.DefaultModelSelection; sel != nil {
+			addModel(sel.ProviderID, sel.ModelID)
+		}
+		if rules := doc.Config.ProviderConfigRules; rules != nil {
+			for _, rule := range rules.ProviderRules {
+				if rule.Config == nil {
+					continue
+				}
+				for _, mid := range rule.Config.PersonalModelIDs {
+					addModel(rule.ProviderID, mid)
+				}
+				for _, mid := range rule.Config.ModelIDs {
+					addModel(rule.ProviderID, mid)
+				}
+			}
+		}
+	}
+	if sel := doc.DefaultModelSelection; sel != nil {
+		addModel(sel.ProviderID, sel.ModelID)
+	}
+	if doc.Model != nil {
+		addModel("", doc.Model.Main)
+		addModel("", doc.Model.Default)
+	}
+	return out
 }
 
 // ParseHermesConfigModels extracts configured model IDs from Hermes's
@@ -607,6 +768,8 @@ func inferIconKindWithFallback(id, label, fallback string) string {
 		return "gemini"
 	case strings.Contains(low, "gpt") || strings.Contains(low, "codex") || strings.HasPrefix(low, "o3") || strings.Contains(low, "/o3") || strings.Contains(low, "/o4"):
 		return "codex"
+	case strings.Contains(low, "glm") || strings.Contains(low, "zcode"):
+		return "zcode"
 	default:
 		return fallback
 	}

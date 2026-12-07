@@ -751,6 +751,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 							a.refreshModelsForProviderAsync(ProviderCodex)
 							a.refreshModelsForProviderAsync(ProviderOpenCode)
 							a.refreshModelsForProviderAsync(ProviderHermes)
+							a.refreshModelsForProviderAsync(ProviderZCode)
 						}
 						a.markSettings()
 					})

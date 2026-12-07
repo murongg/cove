@@ -1412,6 +1412,8 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 			agentName = "OpenCode"
 		case ProviderHermes:
 			agentName = "Hermes"
+		case ProviderZCode:
+			agentName = "ZCode"
 		default:
 			agentName = "Claude"
 		}

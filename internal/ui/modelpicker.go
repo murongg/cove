@@ -188,7 +188,7 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
 	name := baseLbl
-	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes {
+	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes && p != ProviderZCode {
 		name = provName + " · " + name
 	}
 	if effLbl != "" {
@@ -767,6 +767,8 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 			cardW := float32(318)
 			if isBlank {
 				switch {
+				case len(agents) >= 6:
+					cardW = 548
 				case len(agents) >= 5:
 					cardW = 472
 				case len(agents) > 3:
@@ -916,7 +918,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 					ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(prov)})).
 						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
 				})
-				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode || prov == ProviderHermes {
+				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode || prov == ProviderHermes || prov == ProviderZCode {
 					refBtn := ui.ButtonBase().Key("set-refresh-models-"+string(prov)).
 						Label(a.t("newWorktree.refreshModels")).
 						Style(

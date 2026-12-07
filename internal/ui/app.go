@@ -223,6 +223,7 @@ func NewApp() *App {
 			ProviderAntigravity: true,
 			ProviderOpenCode:    true,
 			ProviderHermes:      true,
+			ProviderZCode:       true,
 		},
 		ProviderModels: map[Provider][]agent.ModelChoice{
 			ProviderClaude:      agent.DefaultModels(agent.ProviderClaude),
@@ -230,6 +231,7 @@ func NewApp() *App {
 			ProviderAntigravity: agent.DefaultModels(agent.ProviderAntigravity),
 			ProviderOpenCode:    agent.DefaultModels(agent.ProviderOpenCode),
 			ProviderHermes:      agent.DefaultModels(agent.ProviderHermes),
+			ProviderZCode:       agent.DefaultModels(agent.ProviderZCode),
 		},
 		DefaultModels:         map[Provider]string{},
 		DefaultEfforts:        map[Provider]string{},

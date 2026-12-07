@@ -78,6 +78,16 @@ func (a *App) EnableLiveRuntime() {
 			})
 		}
 	}()
+	go func() {
+		if models, err := agent.FetchZCodeModels(); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderZCode] = models
+			})
+		}
+	}()
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
@@ -263,6 +273,17 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 						a.ProviderModels = map[Provider][]agent.ModelChoice{}
 					}
 					a.ProviderModels[ProviderHermes] = models
+				})
+			}
+		}()
+	case ProviderZCode:
+		go func() {
+			if models, err := agent.FetchZCodeModels(); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderZCode] = models
 				})
 			}
 		}()

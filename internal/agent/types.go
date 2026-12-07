@@ -28,6 +28,7 @@ const (
 	ProviderAntigravity Provider = "antigravity"
 	ProviderOpenCode    Provider = "opencode"
 	ProviderHermes      Provider = "hermes"
+	ProviderZCode       Provider = "zcode"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -212,6 +213,8 @@ func BinaryName(p Provider) string {
 		return "opencode"
 	case ProviderHermes:
 		return "hermes"
+	case ProviderZCode:
+		return "zcode"
 	default:
 		return "claude"
 	}
@@ -236,7 +239,7 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks PATH for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -276,6 +279,8 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return startOpenCodeACP(ctx, binPath, req, onEvent)
 	case ProviderHermes:
 		return startHermesACP(ctx, binPath, req, onEvent)
+	case ProviderZCode:
+		return startZCodeAppServer(ctx, binPath, req, onEvent)
 	}
 
 	var args []string

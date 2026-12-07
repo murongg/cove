@@ -66,6 +66,7 @@ func commonCLIDirs(home string) []string {
 			filepath.Join(home, ".local", "bin"),
 			filepath.Join(home, ".hermes", "bin"),
 			filepath.Join(home, ".opencode", "bin"),
+			filepath.Join(home, ".zcode", "bin"),
 			filepath.Join(home, ".antigravity", "antigravity", "bin"),
 			filepath.Join(home, ".codex", "packages", "standalone", "current", "bin"),
 			filepath.Join(home, "bin"),
@@ -99,9 +100,15 @@ func commonCLIDirs(home string) []string {
 		"/nix/var/nix/profiles/default/bin",
 	)
 	if runtime.GOOS == "darwin" {
-		dirs = append(dirs, "/Applications/Antigravity.app/Contents/Resources/app/bin")
+		dirs = append(dirs,
+			"/Applications/Antigravity.app/Contents/Resources/app/bin",
+			"/Applications/ZCode.app/Contents/Resources/glm",
+		)
 	} else if runtime.GOOS == "linux" {
-		dirs = append(dirs, "/opt/antigravity/resources/app/bin")
+		dirs = append(dirs,
+			"/opt/antigravity/resources/app/bin",
+			"/opt/ZCode/resources/glm",
+		)
 	}
 	return dirs
 }
@@ -143,6 +150,7 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 		addJoin(home, ".local", "bin")
 		addJoin(home, ".hermes", "bin")
 		addJoin(home, ".opencode", "bin")
+		addJoin(home, ".zcode", "bin")
 		addJoin(home, ".antigravity", "antigravity", "bin")
 		addJoin(home, ".codex", "packages", "standalone", "current", "bin")
 		addJoin(home, "bin")
@@ -169,6 +177,8 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 			addJoin(localAppData, "Programs", "claude")
 			addJoin(localAppData, "AnthropicClaude")
 			addJoin(localAppData, "hermes", "bin")
+			addJoin(localAppData, "Programs", "ZCode", "bin")
+			addJoin(localAppData, "Programs", "ZCode", "resources", "glm")
 		}
 		if nvmSymlink := strings.TrimSpace(getenv("NVM_SYMLINK")); nvmSymlink != "" {
 			dirs = append(dirs, nvmSymlink)

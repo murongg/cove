@@ -298,7 +298,7 @@ func classifyInstallPath(paths ...string) InstallMethod {
 		return InstallMethodYarn
 	case hasAny("/node_modules/", "/.nvm/", "/.npm-global/", "/.npm-packages/", "/.npm/", "/.volta/", "/.fnm/", "/appdata/roaming/npm/", "/appdata/local/npm/", "/program files/nodejs/"):
 		return InstallMethodNpm
-	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.hermes/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
+	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.hermes/", "/.zcode/", "/zcode.app/", "/opt/zcode/", "/programs/zcode/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
 		return InstallMethodNative
 	default:
 		return InstallMethodUnknown
@@ -435,6 +435,51 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			DisplayCommand: "hermes update",
 		}, nil
 
+	case ProviderZCode:
+		pkg := "zcode-app-cli@latest"
+		resolvedBin := binPath
+		if r, err := filepath.EvalSymlinks(binPath); err == nil && r != "" {
+			resolvedBin = r
+		}
+		if strings.Contains(strings.ToLower(strings.ReplaceAll(resolvedBin, `\`, "/")), "@zhipu/zcode") {
+			pkg = "@zhipu/zcode@latest"
+		}
+		switch method {
+		case InstallMethodHomebrewCask:
+			if plan, ok := makePkgPlan("brew", "upgrade", "--cask", "zcode"); ok {
+				return plan, nil
+			}
+		case InstallMethodHomebrew:
+			if plan, ok := makePkgPlan("brew", "upgrade", "zcode"); ok {
+				return plan, nil
+			}
+		case InstallMethodPnpm:
+			if plan, ok := makePkgPlan("pnpm", "add", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodBun:
+			if plan, ok := makePkgPlan("bun", "add", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodYarn:
+			if plan, ok := makePkgPlan("yarn", "global", "add", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodNpm:
+			if plan, ok := makePkgPlan("npm", "install", "-g", pkg); ok {
+				return plan, nil
+			}
+		}
+		if plan, ok := makePkgPlan("npm", "install", "-g", pkg); ok {
+			plan.Method = InstallMethodNpm
+			return plan, nil
+		}
+		if plan, ok := makePkgPlan("brew", "upgrade", "--cask", "zcode"); ok {
+			plan.Method = InstallMethodHomebrewCask
+			return plan, nil
+		}
+		return UpdatePlan{}, errors.New("no supported package manager (npm, pnpm, bun, yarn, or brew) found in PATH to update zcode")
+
 	default:
 		return UpdatePlan{}, fmt.Errorf("unsupported agent provider: %s", provider)
 	}
@@ -508,6 +553,16 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 
 	case ProviderHermes:
 		return u.fetchGitHubLatest(ctx, "NousResearch/hermes-agent")
+
+	case ProviderZCode:
+		if ver, url, err := u.fetchGitHubLatest(ctx, "zai-org/ZCode"); err == nil && ver != "" {
+			return ver, url, nil
+		}
+		ver, err := u.fetchNPMLatest(ctx, "zcode-app-cli")
+		if err != nil {
+			return "", "", err
+		}
+		return ver, "https://github.com/zai-org/ZCode/releases", nil
 
 	default:
 		return "", "", fmt.Errorf("unsupported provider %s", provider)
