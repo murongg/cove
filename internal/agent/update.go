@@ -672,10 +672,38 @@ func (u *CLIUpdater) RunUpdate(ctx context.Context, plan UpdatePlan, onLog func(
 		return err
 	}
 
-	var killOnce sync.Once
+	var (
+		killMu    sync.Mutex
+		reaping   bool
+		pipesDone = make(chan struct{})
+		killOnce  sync.Once
+	)
+	killSafe := func() {
+		killMu.Lock()
+		defer killMu.Unlock()
+		if !reaping {
+			killProcGroup(cmd)
+		}
+	}
 	killAll := func() {
 		killOnce.Do(func() {
-			killProcGroup(cmd)
+			killSafe()
+			// Retry process-group SIGKILL until stdout/stderr pipes close so a
+			// child that was mid-fork during the initial killpg (notably on
+			// macOS/XNU) cannot survive holding the pipes open. Guarded by
+			// killMu so no signal is sent once cmd.Wait() begins reaping the PID.
+			go func() {
+				ticker := time.NewTicker(50 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-pipesDone:
+						return
+					case <-ticker.C:
+						killSafe()
+					}
+				}
+			}()
 		})
 	}
 	stopWatch := context.AfterFunc(ctx, killAll)
@@ -718,6 +746,10 @@ func (u *CLIUpdater) RunUpdate(ctx context.Context, plan UpdatePlan, onLog func(
 	}()
 
 	wg.Wait()
+	close(pipesDone)
+	killMu.Lock()
+	reaping = true
+	killMu.Unlock()
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
