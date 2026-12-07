@@ -149,6 +149,7 @@ type App struct {
 	persistOnce    sync.Once
 	persistMu      sync.Mutex
 	persistWG      sync.WaitGroup
+	diffRefreshWG  sync.WaitGroup
 	persistCh      chan func()
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
@@ -1000,7 +1001,9 @@ func (a *App) Close() {
 		_ = a.HookServer.Close()
 		a.HookServer = nil
 	}
-	// Drain any in-flight background persistence jobs before exit.
+	// Drain in-flight background diff refreshes before persistence (since a
+	// completed refresh may enqueue a preference save) and before exit/cleanup.
+	a.diffRefreshWG.Wait()
 	a.persistWG.Wait()
 }
 

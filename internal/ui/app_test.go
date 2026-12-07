@@ -365,6 +365,7 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.ThemeMode = 1
 	app.ApplyPreferences(prefsPath, prefs)
 
@@ -643,6 +644,7 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	runner := &mockAgentRunner{doneCh: make(chan struct{}, 4)}
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.ThemeMode = 1
 	app.Runner = runner
 	app.WorktreeRoot = t.TempDir()
@@ -785,6 +787,7 @@ func TestChatToTUISwitcherAndSessionResume(t *testing.T) {
 func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.ThemeMode = 1
 	app.HookPort = "0"
 	app.EnableLiveRuntime()
@@ -1801,6 +1804,7 @@ func TestApplyPreferencesPreservesSeqAndDeduplicatesThreadIDs(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 
 	// Simulate a persisted preferences.json from an earlier launch where two threads
 	// under different repos collided on "th-105", plus another thread at "th-120".
@@ -1919,6 +1923,7 @@ func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
 	runner := &scriptedAgentRunner{doneCh: make(chan struct{}, 4)}
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.Runner = runner
 
 	repo, err := app.AddLocalRepo(repoDir)
@@ -2644,6 +2649,7 @@ func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
 
 func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
 	app, _ := newHeadlessApp(true, "zh-Hans")
+	t.Cleanup(app.Close)
 	th := app.activeThread()
 	msg := &Message{ID: "msg-stream-chunks", ThinkingLive: true}
 
@@ -3070,6 +3076,7 @@ func setupRepoWithUpstreamCommit(t *testing.T) (workDir, otherDir string) {
 func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message {
 	t.Helper()
 	app, _ := newHeadlessApp(true, "zh-Hans")
+	t.Cleanup(app.Close)
 	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
 	app.Runner = &actionTurnRunner{run: action}
 	diffDone := make(chan struct{}, 4)
@@ -3543,6 +3550,7 @@ func TestSplitStorageMigratesLegacyPrefsAndCleansDeletedThreads(t *testing.T) {
 	}
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.ApplyPreferences(prefsPath, loaded)
 
 	// ApplyPreferences must automatically split legacy inline messages out into threads/<id>.json.

@@ -469,7 +469,7 @@ func DiffBetweenRefs(ctx context.Context, worktreePath, fromRef, toRef string) (
 	if st, err := os.Stat(wt); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("worktree directory not found: %s", wt)
 	}
-	diffOut, err := runGit(ctx, wt, "-c", "core.quotepath=false", "diff", "--name-status", fromRef, toRef)
+	diffOut, err := runGit(ctx, wt, "--no-optional-locks", "-c", "core.quotepath=false", "diff", "--name-status", fromRef, toRef)
 	if err != nil {
 		return nil, err
 	}
@@ -541,8 +541,10 @@ func diffAgainstRef(ctx context.Context, worktreePath, compareRef string) ([]Fil
 		kindByPath[p] = kind
 	}
 
-	// 1. Staged + unstaged tracked changes vs HEAD.
-	if diffOut, err := runGit(ctx, wt, "-c", "core.quotepath=false", "diff", "--name-status", compareRef); err == nil {
+	// 1. Staged + unstaged tracked changes vs compareRef.
+	// --no-optional-locks prevents read-only polling from creating index.lock
+	// files that can race with concurrent agent git commands or worktree cleanup.
+	if diffOut, err := runGit(ctx, wt, "--no-optional-locks", "-c", "core.quotepath=false", "diff", "--name-status", compareRef); err == nil {
 		for _, line := range strings.Split(diffOut, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" {
@@ -566,7 +568,7 @@ func diffAgainstRef(ctx context.Context, worktreePath, compareRef string) ([]Fil
 	}
 
 	// 2. Untracked and working-tree status entries (handles fresh/unborn repos & new files).
-	if statusOut, err := runGit(ctx, wt, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall"); err == nil {
+	if statusOut, err := runGit(ctx, wt, "--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall"); err == nil {
 		for _, line := range strings.Split(statusOut, "\n") {
 			if len(line) < 4 {
 				continue

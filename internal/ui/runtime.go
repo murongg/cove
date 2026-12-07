@@ -1141,7 +1141,9 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 	}
 	wtPath := th.WorktreePath
 	baseBranch := th.BaseBranch
+	a.diffRefreshWG.Add(1)
 	go func() {
+		defer a.diffRefreshWG.Done()
 		ctx := context.Background()
 		changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch)
 		if err != nil {
