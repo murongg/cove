@@ -28,6 +28,13 @@ func TestParseToolFileRef(t *testing.T) {
 			t.Errorf("parseToolFileRef(%q) = %+v, want name=%q dir=%q line=%q note=%q",
 				tc.in, got, tc.wantName, tc.wantDir, tc.wantLine, tc.wantNote)
 		}
+		wantRel := tc.wantName
+		if tc.wantDir != "" {
+			wantRel = tc.wantDir + "/" + tc.wantName
+		}
+		if got.RelPath != wantRel {
+			t.Errorf("parseToolFileRef(%q).RelPath = %q, want %q", tc.in, got.RelPath, wantRel)
+		}
 	}
 
 	if _, ok := parseToolFileRef(""); ok {
@@ -68,6 +75,7 @@ func TestFileTypeBadgeFor(t *testing.T) {
 		{"deploy.sh", "SH", false},
 		{"schema.sql", "SQL", false},
 		{"Dockerfile", "DKR", false},
+		{"preview.png", "IMG", false},
 		{"notes.unknownext", "", false},
 	}
 	for _, tc := range cases {
@@ -76,5 +84,29 @@ func TestFileTypeBadgeFor(t *testing.T) {
 			t.Errorf("fileTypeSpecFor(%q) = {Glyph:%q IsTest:%v}, want {Glyph:%q IsTest:%v}",
 				tc.name, spec.Glyph, spec.IsTest, tc.wantText, tc.wantIsTst)
 		}
+	}
+}
+
+func TestFindDiffFileIndex(t *testing.T) {
+	files := []*DiffFile{
+		{Name: "rate_limit.go", Path: "internal/middleware/rate_limit.go"},
+		{Name: "routes.go", Path: "internal/api/routes.go"},
+		{Name: "index.ts", Path: "src/a/index.ts"},
+		{Name: "index.ts", Path: "src/b/index.ts"},
+	}
+	if got := findDiffFileIndex(files, "internal/api/routes.go"); got != 1 {
+		t.Fatalf("exact match = %d, want 1", got)
+	}
+	if got := findDiffFileIndex(files, "./internal/middleware/rate_limit.go"); got != 0 {
+		t.Fatalf("cleaned exact match = %d, want 0", got)
+	}
+	if got := findDiffFileIndex(files, "routes.go"); got != 1 {
+		t.Fatalf("unique basename fallback = %d, want 1", got)
+	}
+	if got := findDiffFileIndex(files, "index.ts"); got != -1 {
+		t.Fatalf("ambiguous basename should return -1, got %d", got)
+	}
+	if got := findDiffFileIndex(files, "src/b/index.ts"); got != 3 {
+		t.Fatalf("disambiguated path = %d, want 3", got)
 	}
 }

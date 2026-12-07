@@ -633,3 +633,88 @@ func TestLegacyTruncatedToolHistoryRendersCleanly(t *testing.T) {
 		savePNG(t, filepath.Join(dir, "cove-legacy-truncated-fix-dark.png"), tester.Image())
 	}
 }
+
+func TestClickingToolFileRowOpensRightDiffPanel(t *testing.T) {
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	if th == nil || len(th.Messages) < 2 {
+		t.Fatalf("expected seeded thread with messages")
+	}
+	msg := th.Messages[1]
+	msg.WorkOpen = true
+	msg.Tools.Open = true
+	a.ShowDiff = false
+	a.ActiveFileIdx = 0
+	a.Sync()
+	a.activeTab().chatScroll().ScrollTo(0, 0)
+	tester.Frame()
+
+	// 1. Clicking an edited file tool row opens the right Diff panel on that file.
+	if err := tester.Click("编辑 routes.go"); err != nil {
+		t.Fatalf("click 编辑 routes.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveThreadID != th.ID || a.ActiveFileIdx != 1 {
+		t.Fatalf("expected right Diff drawer open on routes.go (idx=1), got show=%v thread=%q idx=%d",
+			a.ShowDiff, a.ActiveThreadID, a.ActiveFileIdx)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-tool-file-diff-dark.png"), tester.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-tool-file-diff-light.png"), tester.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tester.Frame()
+	}
+
+	// 2. Clicking a created file tool row switches the right Diff panel to rate_limit.go.
+	if err := tester.Click("创建 rate_limit.go"); err != nil {
+		t.Fatalf("click 创建 rate_limit.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveFileIdx != 0 {
+		t.Fatalf("expected right Diff drawer switched to rate_limit.go (idx=0), got show=%v idx=%d",
+			a.ShowDiff, a.ActiveFileIdx)
+	}
+
+	// 3. Clicking a failed edit row expands its error detail instead of opening Diff.
+	a.ShowDiff = false
+	failItem := &ToolCallItem{
+		ID:     "tc-fail-edit",
+		Kind:   "edit",
+		Action: agent.ToolActionEdit,
+		Target: "internal/api/readonly.go",
+		Label:  "Edit internal/api/readonly.go",
+		Failed: true,
+		Detail: "PermissionError: file is read-only",
+	}
+	msg.Tools.Items = append(msg.Tools.Items, failItem)
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("编辑 readonly.go"); err != nil {
+		t.Fatalf("click failed edit row: %v", err)
+	}
+	if !failItem.Open || a.ShowDiff {
+		t.Fatalf("expected failed edit click to expand detail without opening Diff, got open=%v showDiff=%v", failItem.Open, a.ShowDiff)
+	}
+	// Verify snapshot-only diff file (e.g. post-commit) also opens cleanly in the right Diff drawer.
+	snapOnly := newDiffFile("snapshot.go", "internal/snap/snapshot.go", "A", "", "package snap\n")
+	msg.InlineDiff = &InlineDiffBlock{Files: []*DiffFile{snapOnly}}
+	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+		ID:     "tc-snap-write",
+		Kind:   "edit",
+		Action: agent.ToolActionWrite,
+		Target: "internal/snap/snapshot.go",
+		Label:  "Create internal/snap/snapshot.go",
+	})
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("创建 snapshot.go"); err != nil {
+		t.Fatalf("click 创建 snapshot.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveFileIdx != len(th.Files)-1 || th.Files[a.ActiveFileIdx].Path != "internal/snap/snapshot.go" {
+		t.Fatalf("expected snapshot-only file opened in right Diff panel, got show=%v idx=%d", a.ShowDiff, a.ActiveFileIdx)
+	}
+}

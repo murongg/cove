@@ -326,3 +326,88 @@ func capitalizeLeadingASCII(s string) string {
 	}
 	return s
 }
+
+func cleanRelPath(p string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	s = strings.TrimPrefix(s, "./")
+	s = strings.TrimSuffix(s, "/")
+	return s
+}
+
+// findDiffFileIndex locates relPath in files using exact normalized path matching
+// first, falling back to a unique trailing-path match when a tool only reported a
+// basename or partial subpath.
+func findDiffFileIndex(files []*DiffFile, relPath string) int {
+	target := cleanRelPath(relPath)
+	if target == "" || len(files) == 0 {
+		return -1
+	}
+	for i, f := range files {
+		if f != nil && cleanRelPath(f.Path) == target {
+			return i
+		}
+	}
+	suffix := "/" + target
+	matchIdx := -1
+	for i, f := range files {
+		if f == nil {
+			continue
+		}
+		fp := cleanRelPath(f.Path)
+		if fp == target || strings.HasSuffix(fp, suffix) {
+			if matchIdx >= 0 {
+				return -1 // ambiguous basename across multiple directories
+			}
+			matchIdx = i
+		}
+	}
+	return matchIdx
+}
+
+func findToolDiffFile(t *Thread, m *Message, relPath string) (threadIdx int, file *DiffFile) {
+	if t != nil {
+		if idx := findDiffFileIndex(t.Files, relPath); idx >= 0 {
+			return idx, t.Files[idx]
+		}
+	}
+	if m != nil && m.InlineDiff != nil && len(m.InlineDiff.Files) > 0 {
+		if idx := findDiffFileIndex(m.InlineDiff.Files, relPath); idx >= 0 {
+			return -1, m.InlineDiff.Files[idx]
+		}
+	}
+	return -1, nil
+}
+
+// openToolFileDiff opens the right-hand Changes & Diff inspector focused on
+// relPath. For real worktrees whose diff list has not refreshed yet (e.g. mid-turn),
+// it opens the drawer immediately and triggers an async git refresh to select the file.
+func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, relPath string) bool {
+	if t == nil || strings.TrimSpace(relPath) == "" {
+		return false
+	}
+	threadIdx, df := findToolDiffFile(t, m, relPath)
+	if pane != nil {
+		a.focusPane(pane)
+	}
+	a.ActiveThreadID = t.ID
+	if threadIdx >= 0 {
+		a.ShowDiff = true
+		a.ActiveFileIdx = threadIdx
+		a.Sync()
+		return true
+	}
+	if df != nil && df.PanelDiff != nil {
+		t.Files = append(t.Files, df)
+		a.ShowDiff = true
+		a.ActiveFileIdx = len(t.Files) - 1
+		a.Sync()
+		return true
+	}
+	if !t.IsDemo && strings.TrimSpace(t.WorktreePath) != "" {
+		a.ShowDiff = true
+		a.Sync()
+		a.refreshThreadDiffsAndSelectAsync(t, relPath)
+		return true
+	}
+	return false
+}

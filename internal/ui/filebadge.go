@@ -16,6 +16,7 @@ import (
 type toolFileRef struct {
 	Name       string // Basename, e.g. "chat.go"
 	Dir        string // Optional relative parent directory, e.g. "internal/ui"
+	RelPath    string // Clean relative path without line anchor, e.g. "internal/ui/chat.go"
 	LineAnchor string // Optional formatted line range, e.g. "#L1-200" or "#L42+"
 	Note       string // Optional trailing count note, e.g. "(+2)"
 }
@@ -109,6 +110,7 @@ func parseToolFileRef(raw string) (toolFileRef, bool) {
 	return toolFileRef{
 		Name:       name,
 		Dir:        dir,
+		RelPath:    cleaned,
 		LineAnchor: lineAnchor,
 		Note:       note,
 	}, true
@@ -206,6 +208,8 @@ func fileTypeSpecFor(name string) fileTypeSpec {
 		spec = fileTypeSpec{Glyph: "C++", Tone: badgeToneBlue}
 	case "proto":
 		spec = fileTypeSpec{Glyph: "PB", Tone: badgeToneCyan}
+	case "png", "jpg", "jpeg", "webp", "gif", "ico":
+		spec = fileTypeSpec{Glyph: "IMG", Tone: badgeToneEmerald}
 	default:
 		return fileTypeSpec{IsTest: isTest}
 	}

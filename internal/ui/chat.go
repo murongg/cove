@@ -1614,6 +1614,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		// and tool calls) sits cleanly above the final Markdown answer.
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
+			_ = a.sig.diffRev.Get()
 			_ = a.sig.locale.Get()
 			// Re-bind the active worktree inside this reactive closure because signal
 			// re-evaluations run after renderMessage's defer has restored prevWorktree.
@@ -1625,7 +1626,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderingWorktreePath = prev
 			}()
 			if m.ThinkingLive || m.Reasoning != nil || m.Tools != nil {
-				a.renderWorkLog(pal, m)
+				a.renderWorkLog(pal, pane, t, m)
 			}
 			if len(m.PlanSteps) > 0 {
 				a.renderPlanCard(pal, m)
@@ -1976,7 +1977,7 @@ func (a *App) workDurationFor(m *Message) string {
 // Level 1: "🔧 Used X tools, edited Y files, ran Z commands ⌄"
 // Level 2: Single vertical left guide rail containing interleaved "🧠 Reasoning"
 // prose (inline Markdown) and tool/command items (scrollable monospace cards).
-func (a *App) renderWorkLog(pal components.Palette, m *Message) {
+func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m *Message) {
 	hasTools := countRealTools(m.Tools) > 0
 	hasInterleavedReasoning := false
 	if m.Tools != nil {
@@ -2149,7 +2150,7 @@ func (a *App) renderWorkLog(pal components.Palette, m *Message) {
 							a.renderReasoningTextRow(pal, item.ID, item.Detail, &item.Open)
 							continue
 						}
-						a.renderToolRailItem(pal, item)
+						a.renderToolRailItem(pal, pane, t, m, item)
 					}
 				})
 		})
@@ -2202,7 +2203,7 @@ func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, o
 	})
 }
 
-func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
+func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thread, m *Message, item *ToolCallItem) {
 	disp := a.resolveToolDisplay(item)
 	ic := toolIconFor(disp.Kind, disp.Action)
 	icColor := pal.TextMuted
@@ -2216,118 +2217,252 @@ func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
 		padLeft = 24
 	}
 
-	ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
-		row := ui.ButtonBase().
-			Style(
-				style.Width(style.Fill),
-				style.Padding(4, 8, 4, padLeft),
-				style.Radius(7),
-				style.Justify(style.SpaceBetween),
-				style.Align(style.Center),
-				style.Gap(10),
-				style.Cursor(style.CursorPointer),
-				style.Hover(style.Background(pal.SurfaceHover)),
-				components.HoverTransition,
-			).
-			Label(disp.AccessibleLabel)
-		row.Children(func() {
-			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-				ui.Icon(ic).Style(style.FontSize(12), style.TextColor(icColor), style.NoShrink(true))
-				if item.Running {
-					fs := float32(12)
-					if disp.TargetMono && disp.Verb == "" {
-						fs = 11.5
-					}
-					components.TextShimmer(pal, disp.AccessibleLabel, disp.TargetMono && disp.Verb == "", fs, 400).Style(style.Grow(1), style.MinWidth(0))
-				} else if disp.FileRef != nil {
-					ref := disp.FileRef
-					if disp.Verb != "" {
-						ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
-					}
-					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-						renderFileTypeBadge(pal, ref.Name)
-						nameAttrs := []style.Attr{style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0)}
-						if ref.Dir != "" && len(ref.Name) <= 40 {
-							nameAttrs = append(nameAttrs, style.NoShrink(true))
-						}
-						ui.Text(ref.Name).Style(nameAttrs...)
-						if ref.LineAnchor != "" {
-							ui.Text(ref.LineAnchor).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
-						}
-						if ref.Note != "" {
-							ui.Text(ref.Note).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
-						}
-						if ref.Dir != "" {
-							ui.Text(ref.Dir).Style(style.FontSize(11), style.TextColor(pal.TextMuted.Alpha(0.75)), style.SingleLine(true), style.MinWidth(0))
-						}
-					})
-				} else if disp.Verb != "" && disp.Target != "" {
-					ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
-					targetCol := pal.TextSecondary
-					if disp.TargetPrimary {
-						targetCol = pal.Text
-					}
-					targetAttrs := []style.Attr{style.FontSize(12), style.TextColor(targetCol), style.SingleLine(true), style.Grow(1), style.MinWidth(0)}
-					if disp.TargetMono {
-						targetAttrs = append(targetAttrs, style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5))
-					}
-					ui.Text(disp.Target).Style(targetAttrs...)
-				} else {
-					lbl := disp.Verb
-					if lbl == "" {
-						lbl = disp.Target
-					}
-					lblCol := pal.TextSecondary
-					if disp.Kind == "status" {
-						lblCol = pal.TextMuted
-					} else if disp.TargetPrimary {
-						lblCol = pal.Text
-					}
-					lblAttrs := []style.Attr{style.FontSize(12), style.TextColor(lblCol), style.SingleLine(true), style.Grow(1), style.MinWidth(0)}
-					if disp.TargetMono && disp.Verb == "" {
-						lblAttrs = append(lblAttrs, style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5))
-					}
-					ui.Text(lbl).Style(lblAttrs...)
-				}
-			})
-			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				if item.Approval == "approved" {
-					ui.Text(a.t("chat.approvedBadge")).
-						Style(style.FontSize(11), style.TextColor(pal.Success), style.SingleLine(true))
-				} else if item.Approval == "denied" {
-					ui.Text(a.t("chat.deniedBadge")).
-						Style(style.FontSize(11), style.TextColor(pal.Danger), style.SingleLine(true))
-				}
-				if item.Running {
-					if meta := a.localizedToolMeta(item.Meta); meta != "" {
-						ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
-					}
-					ui.Spinner().Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-				} else if item.ExitCode != nil {
-					code := *item.ExitCode
-					codeCol := pal.TextMuted
-					if code != 0 {
-						codeCol = pal.Danger
-					}
-					ui.Text(a.tf("chat.exitCode", map[string]any{"code": code})).
-						Style(style.FontSize(11), style.TextColor(codeCol), style.SingleLine(true))
-				} else if item.Failed {
-					ui.Text(a.t("chat.toolFailed")).
-						Style(style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Danger), style.SingleLine(true))
-				} else if meta := a.localizedToolMeta(item.Meta); meta != "" && meta != a.t("chat.toolDone") {
-					ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
-				}
-				if hasDetail {
-					components.AnimatedChevron(icons.chevronR, item.Open, 11, pal.TextMuted)
-				}
-			})
-		})
-		row.OnClick(func() {
-			if hasDetail {
-				item.Open = !item.Open
-				a.markChat()
+	var diffIdx = -1
+	var diffFile *DiffFile
+	if disp.FileRef != nil {
+		diffIdx, diffFile = findToolDiffFile(t, m, disp.FileRef.RelPath)
+	}
+	isFileEdit := disp.FileRef != nil && !item.Running && !item.Failed &&
+		(disp.Action == agent.ToolActionEdit || disp.Action == agent.ToolActionWrite || disp.Action == agent.ToolActionDelete)
+	canOpenDiffOnRow := isFileEdit && (diffFile != nil || (t != nil && !t.IsDemo && strings.TrimSpace(t.WorktreePath) != ""))
+	canOpenDiffFromRead := disp.FileRef != nil && !item.Running && disp.Action == agent.ToolActionRead && diffFile != nil
+	isFocusedInDiff := diffIdx >= 0 && t != nil && a.ShowDiff && a.ActiveThreadID == t.ID && a.ActiveFileIdx == diffIdx
+
+	renderDiffStats := func(df *DiffFile) {
+		if df == nil || (df.Added == 0 && df.Deleted == 0) {
+			return
+		}
+		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			if df.Added > 0 {
+				ui.Textf("+%d", df.Added).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Success), style.SingleLine(true))
+			}
+			if df.Deleted > 0 {
+				ui.Textf("-%d", df.Deleted).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Danger), style.SingleLine(true))
 			}
 		})
+	}
+
+	renderMainContent := func() {
+		ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+			ui.Icon(ic).Style(style.FontSize(12), style.TextColor(icColor), style.NoShrink(true))
+			if item.Running {
+				fs := float32(12)
+				if disp.TargetMono && disp.Verb == "" {
+					fs = 11.5
+				}
+				components.TextShimmer(pal, disp.AccessibleLabel, disp.TargetMono && disp.Verb == "", fs, 400).Style(style.Grow(1), style.MinWidth(0))
+			} else if disp.FileRef != nil {
+				ref := disp.FileRef
+				if disp.Verb != "" {
+					ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+				}
+				ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+					renderFileTypeBadge(pal, ref.Name)
+					nameAttrs := []style.Attr{style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0)}
+					if ref.Dir != "" && len(ref.Name) <= 40 {
+						nameAttrs = append(nameAttrs, style.NoShrink(true))
+					}
+					ui.Text(ref.Name).Style(nameAttrs...)
+					if ref.LineAnchor != "" {
+						ui.Text(ref.LineAnchor).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					}
+					if ref.Note != "" {
+						ui.Text(ref.Note).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					}
+					if ref.Dir != "" {
+						ui.Text(ref.Dir).Style(style.FontSize(11), style.TextColor(pal.TextMuted.Alpha(0.75)), style.SingleLine(true), style.MinWidth(0))
+					}
+				})
+			} else if disp.Verb != "" && disp.Target != "" {
+				ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+				targetCol := pal.TextSecondary
+				if disp.TargetPrimary {
+					targetCol = pal.Text
+				}
+				targetAttrs := []style.Attr{style.FontSize(12), style.TextColor(targetCol), style.SingleLine(true), style.Grow(1), style.MinWidth(0)}
+				if disp.TargetMono {
+					targetAttrs = append(targetAttrs, style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5))
+				}
+				ui.Text(disp.Target).Style(targetAttrs...)
+			} else {
+				lbl := disp.Verb
+				if lbl == "" {
+					lbl = disp.Target
+				}
+				lblCol := pal.TextSecondary
+				if disp.Kind == "status" {
+					lblCol = pal.TextMuted
+				} else if disp.TargetPrimary {
+					lblCol = pal.Text
+				}
+				lblAttrs := []style.Attr{style.FontSize(12), style.TextColor(lblCol), style.SingleLine(true), style.Grow(1), style.MinWidth(0)}
+				if disp.TargetMono && disp.Verb == "" {
+					lblAttrs = append(lblAttrs, style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5))
+				}
+				ui.Text(lbl).Style(lblAttrs...)
+			}
+		})
+	}
+
+	renderTrailingMeta := func(includeChevron bool) {
+		ui.Row().Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			if canOpenDiffOnRow {
+				renderDiffStats(diffFile)
+			}
+			if item.Approval == "approved" {
+				ui.Text(a.t("chat.approvedBadge")).
+					Style(style.FontSize(11), style.TextColor(pal.Success), style.SingleLine(true))
+			} else if item.Approval == "denied" {
+				ui.Text(a.t("chat.deniedBadge")).
+					Style(style.FontSize(11), style.TextColor(pal.Danger), style.SingleLine(true))
+			}
+			if item.Running {
+				if meta := a.localizedToolMeta(item.Meta); meta != "" {
+					ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+				}
+				ui.Spinner().Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+			} else if item.ExitCode != nil {
+				code := *item.ExitCode
+				codeCol := pal.TextMuted
+				if code != 0 {
+					codeCol = pal.Danger
+				}
+				ui.Text(a.tf("chat.exitCode", map[string]any{"code": code})).
+					Style(style.FontSize(11), style.TextColor(codeCol), style.SingleLine(true))
+			} else if item.Failed {
+				ui.Text(a.t("chat.toolFailed")).
+					Style(style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Danger), style.SingleLine(true))
+			} else if meta := a.localizedToolMeta(item.Meta); meta != "" && meta != a.t("chat.toolDone") {
+				ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+			}
+			if includeChevron && hasDetail {
+				components.AnimatedChevron(icons.chevronR, item.Open, 11, pal.TextMuted)
+			}
+		})
+	}
+
+	ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+		if canOpenDiffOnRow || canOpenDiffFromRead {
+			// Split clickable targets into sibling buttons (never nested buttons)
+			// so clicking an edited file opens its Diff on the right while its
+			// chevron still toggles raw tool detail, and read rows keep detail
+			// expansion while exposing a one-click Diff jump button.
+			wrapAttrs := []style.Attr{
+				style.Width(style.Fill),
+				style.Radius(7),
+				style.Align(style.Center),
+				style.Gap(2),
+				components.HoverTransition,
+			}
+			if canOpenDiffOnRow && isFocusedInDiff {
+				wrapAttrs = append(wrapAttrs, style.Background(pal.SurfaceMuted))
+			}
+			ui.Row().Style(wrapAttrs...).Children(func() {
+				mainAttrs := []style.Attr{
+					style.Grow(1),
+					style.MinWidth(0),
+					style.Padding(4, 6, 4, padLeft),
+					style.Radius(7),
+					style.Justify(style.SpaceBetween),
+					style.Align(style.Center),
+					style.Gap(10),
+					style.Cursor(style.CursorPointer),
+					components.HoverTransition,
+				}
+				if !(canOpenDiffOnRow && isFocusedInDiff) {
+					mainAttrs = append(mainAttrs, style.Hover(style.Background(pal.SurfaceHover)))
+				}
+				mainBtn := ui.ButtonBase().Key("tool-main-" + item.ID).Style(mainAttrs...).Label(disp.AccessibleLabel)
+				mainBtn.Children(func() {
+					renderMainContent()
+					renderTrailingMeta(!canOpenDiffOnRow)
+				})
+				if canOpenDiffOnRow {
+					relPath := disp.FileRef.RelPath
+					mainBtn.OnClick(func() {
+						a.openToolFileDiff(pane, t, m, relPath)
+					})
+					if hasDetail {
+						expBtn := ui.ButtonBase().Key("tool-exp-"+item.ID).
+							Style(
+								style.Width(style.Px(22)),
+								style.Height(style.Px(22)),
+								style.Radius(6),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Cursor(style.CursorPointer),
+								style.NoShrink(true),
+								style.Hover(style.Background(pal.SurfaceHover)),
+								components.HoverTransition,
+							).
+							Label(disp.AccessibleLabel + " detail")
+						expBtn.Children(func() {
+							components.AnimatedChevron(icons.chevronR, item.Open, 11, pal.TextMuted)
+						})
+						expBtn.OnClick(func() {
+							item.Open = !item.Open
+							a.markChat()
+						})
+					}
+				} else {
+					mainBtn.OnClick(func() {
+						if hasDetail {
+							item.Open = !item.Open
+							a.markChat()
+						}
+					})
+					relPath := disp.FileRef.RelPath
+					diffBtnAttrs := []style.Attr{
+						style.Padding(2, 6),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Hover(style.Background(pal.SurfaceHover)),
+						components.HoverTransition,
+					}
+					if isFocusedInDiff {
+						diffBtnAttrs = append(diffBtnAttrs, style.Background(pal.SurfaceMuted))
+					}
+					diffBtn := ui.ButtonBase().Key("tool-diff-" + item.ID).Style(diffBtnAttrs...).Label("Diff " + disp.FileRef.Name)
+					diffBtn.Children(func() {
+						if diffFile.Added > 0 || diffFile.Deleted > 0 {
+							renderDiffStats(diffFile)
+						} else {
+							ui.Icon(icons.chevronR).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+						}
+					})
+					diffBtn.OnClick(func() {
+						a.openToolFileDiff(pane, t, m, relPath)
+					})
+				}
+			})
+		} else {
+			row := ui.ButtonBase().
+				Style(
+					style.Width(style.Fill),
+					style.Padding(4, 8, 4, padLeft),
+					style.Radius(7),
+					style.Justify(style.SpaceBetween),
+					style.Align(style.Center),
+					style.Gap(10),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(pal.SurfaceHover)),
+					components.HoverTransition,
+				).
+				Label(disp.AccessibleLabel)
+			row.Children(func() {
+				renderMainContent()
+				renderTrailingMeta(true)
+			})
+			row.OnClick(func() {
+				if hasDetail {
+					item.Open = !item.Open
+					a.markChat()
+				}
+			})
+		}
 
 		if item.Open && hasDetail {
 			// Orca-style bordered scrollable monospace output card aligned beneath the row text.

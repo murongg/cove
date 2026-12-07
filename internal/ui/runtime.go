@@ -1224,6 +1224,35 @@ func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify b
 	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, turnDiffBaseline{}, notify)
 }
 
+// refreshThreadDiffsAndSelectAsync refreshes th.Files in the background and
+// focuses selectRelPath in the right-hand Diff inspector once loaded.
+func (a *App) refreshThreadDiffsAndSelectAsync(th *Thread, selectRelPath string) {
+	if th == nil || th.IsDemo || !th.hasGitRepo() {
+		return
+	}
+	wtPath := th.WorktreePath
+	baseBranch := th.BaseBranch
+	a.diffRefreshWG.Add(1)
+	go func() {
+		defer a.diffRefreshWG.Done()
+		changes, err := git.StatusAndDiffs(context.Background(), wtPath, baseBranch)
+		if err != nil {
+			return
+		}
+		a.runOnUI(func() {
+			files := make([]*DiffFile, 0, len(changes))
+			for _, ch := range changes {
+				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
+			}
+			th.Files = files
+			if idx := findDiffFileIndex(th.Files, selectRelPath); idx >= 0 && a.ActiveThreadID == th.ID {
+				a.ActiveFileIdx = idx
+			}
+			a.markDiff()
+		})
+	}()
+}
+
 // refreshThreadDiffsWithBaselineAsync refreshes th.Files and attaches a
 // self-contained changed-files card to attachToMsg whenever files were actually
 // modified or locally committed during the turn — ignoring upstream syncs
