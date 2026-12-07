@@ -548,5 +548,15 @@
   "cmdPalette.fontSizeReset": "Réinitialiser la taille de police",
   "app.menu.fontSizeIncrease": "Augmenter la taille de police",
   "app.menu.fontSizeDecrease": "Réduire la taille de police",
-  "app.menu.fontSizeReset": "Réinitialiser la taille de police"
+  "app.menu.fontSizeReset": "Réinitialiser la taille de police",
+  "sidebar.sectionPinned": "Épinglés",
+  "sidebar.sectionProjects": "Projets",
+  "sidebar.sectionChats": "Discussions",
+  "sidebar.togglePinnedSection": "Basculer la section Épinglés",
+  "sidebar.toggleProjectsSection": "Basculer la section Projets",
+  "sidebar.toggleChatsSection": "Basculer la section Discussions",
+  "sidebar.emptyPinned": "Épinglez des sessions pour un accès rapide",
+  "sidebar.emptyChats": "Aucune discussion — cliquez sur + pour commencer",
+  "sidebar.pinSession": "Épingler {title}",
+  "sidebar.unpinSession": "Désépingler {title}"
 }

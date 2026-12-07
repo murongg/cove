@@ -99,6 +99,7 @@ type SavedThread struct {
 	SessionID    string         `json:"session_id,omitempty"`
 	Mode         int            `json:"mode,omitempty"`
 	ModeKey      string         `json:"mode_key,omitempty"`
+	Pinned       bool           `json:"pinned,omitempty"`
 	Messages     []SavedMessage `json:"messages,omitempty"`
 }
 

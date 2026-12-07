@@ -548,5 +548,15 @@
   "cmdPalette.fontSizeReset": "글꼴 크기 초기화",
   "app.menu.fontSizeIncrease": "글꼴 크기 키우기",
   "app.menu.fontSizeDecrease": "글꼴 크기 줄이기",
-  "app.menu.fontSizeReset": "글꼴 크기 초기화"
+  "app.menu.fontSizeReset": "글꼴 크기 초기화",
+  "sidebar.sectionPinned": "고정됨",
+  "sidebar.sectionProjects": "프로젝트",
+  "sidebar.sectionChats": "대화",
+  "sidebar.togglePinnedSection": "고정됨 섹션 접기/펼치기",
+  "sidebar.toggleProjectsSection": "프로젝트 섹션 접기/펼치기",
+  "sidebar.toggleChatsSection": "대화 섹션 접기/펼치기",
+  "sidebar.emptyPinned": "자주 쓰는 세션을 고정하세요",
+  "sidebar.emptyChats": "대화가 없습니다 — +를 눌러 시작하세요",
+  "sidebar.pinSession": "{title} 고정",
+  "sidebar.unpinSession": "{title} 고정 해제"
 }

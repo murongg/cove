@@ -548,5 +548,15 @@
   "cmdPalette.fontSizeReset": "Restablecer tamaño de fuente",
   "app.menu.fontSizeIncrease": "Aumentar tamaño de fuente",
   "app.menu.fontSizeDecrease": "Reducir tamaño de fuente",
-  "app.menu.fontSizeReset": "Restablecer tamaño de fuente"
+  "app.menu.fontSizeReset": "Restablecer tamaño de fuente",
+  "sidebar.sectionPinned": "Fijados",
+  "sidebar.sectionProjects": "Proyectos",
+  "sidebar.sectionChats": "Conversaciones",
+  "sidebar.togglePinnedSection": "Alternar sección Fijados",
+  "sidebar.toggleProjectsSection": "Alternar sección Proyectos",
+  "sidebar.toggleChatsSection": "Alternar sección Conversaciones",
+  "sidebar.emptyPinned": "Fija sesiones para acceso rápido",
+  "sidebar.emptyChats": "Sin conversaciones — pulsa + para empezar",
+  "sidebar.pinSession": "Fijar {title}",
+  "sidebar.unpinSession": "Desfijar {title}"
 }

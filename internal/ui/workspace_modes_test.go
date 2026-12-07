@@ -348,3 +348,160 @@ func TestMainRepoSessionLiveGitDiffAndSafeDeletion(t *testing.T) {
 		t.Fatalf("expected modal main-dir thread ready immediately in %q, got %+v", repo.Path, modalThread)
 	}
 }
+
+func TestSidebarThreeGroupsPinnedProjectsAndChats(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		dark           bool
+		locale         string
+		secPinned      string
+		secProjects    string
+		secChats       string
+		togglePinned   string
+		toggleProjects string
+		toggleChats    string
+		newQuickChat   string
+		startChat      string
+		pinProj        string
+		unpinProj      string
+	}{
+		{
+			name:           "light-zh",
+			dark:           false,
+			locale:         "zh-Hans",
+			secPinned:      "置顶",
+			secProjects:    "项目",
+			secChats:       "对话",
+			togglePinned:   "展开或折叠置顶分组",
+			toggleProjects: "展开或折叠项目分组",
+			toggleChats:    "展开或折叠对话分组",
+			newQuickChat:   "新建轻量对话",
+			startChat:      "开始对话",
+			pinProj:        "置顶 Add rate limiting to the public API",
+			unpinProj:      "取消置顶 Add rate limiting to the public API",
+		},
+		{
+			name:           "dark-en",
+			dark:           true,
+			locale:         "en",
+			secPinned:      "Pinned",
+			secProjects:    "Projects",
+			secChats:       "Chats",
+			togglePinned:   "Toggle Pinned section",
+			toggleProjects: "Toggle Projects section",
+			toggleChats:    "Toggle Chats section",
+			newQuickChat:   "New quick chat",
+			startChat:      "Start chat",
+			pinProj:        "Pin Add rate limiting to the public API",
+			unpinProj:      "Unpin Add rate limiting to the public API",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			tester.Frame()
+
+			for _, title := range []string{tc.secPinned, tc.secProjects, tc.secChats} {
+				if !tester.HasText(title) {
+					t.Fatalf("expected sidebar section heading %q", title)
+				}
+			}
+
+			// Clicking "+" on the Chats section opens a blank tab in Quick Chat mode.
+			if err := tester.Click(tc.newQuickChat); err != nil {
+				t.Fatalf("click %q: %v", tc.newQuickChat, err)
+			}
+			if app.activeTab().NewSessionMode != NewSessionQuick {
+				t.Fatalf("expected NewSessionQuick from Chats +, got %v", app.activeTab().NewSessionMode)
+			}
+			app.activeTab().NewPrompt = "Compare Raft and Paxos"
+			if err := tester.Click(tc.startChat); err != nil {
+				t.Fatalf("click %q: %v", tc.startChat, err)
+			}
+			firstChat := app.activeThread()
+			if firstChat == nil || !firstChat.isQuickChat() {
+				t.Fatalf("expected quick chat created, got %+v", firstChat)
+			}
+
+			// Create a second quick chat so both Pinned and Chats show live entries.
+			if err := tester.Click(tc.newQuickChat); err != nil {
+				t.Fatalf("click second %q: %v", tc.newQuickChat, err)
+			}
+			app.activeTab().NewPrompt = "Draft SQLite WAL tuning checklist"
+			if err := tester.Click(tc.startChat); err != nil {
+				t.Fatalf("click second %q: %v", tc.startChat, err)
+			}
+
+			// Pin both a project worktree session and the first quick chat.
+			if err := tester.Click(tc.pinProj); err != nil {
+				t.Fatalf("pin project session %q: %v", tc.pinProj, err)
+			}
+			app.togglePinThread(firstChat.ID)
+			tester.Frame()
+			if !app.threadByID("th-1").Pinned || !firstChat.Pinned {
+				t.Fatalf("expected both th-1 and first quick chat pinned")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-3groups-"+tc.name+".png"), tester.Image())
+			}
+
+			// Unpin project session from the Pinned section.
+			if err := tester.Click(tc.unpinProj); err != nil {
+				t.Fatalf("unpin project session %q: %v", tc.unpinProj, err)
+			}
+			if app.threadByID("th-1").Pinned {
+				t.Fatalf("expected th-1 unpinned")
+			}
+
+			// Collapse and re-expand all three sidebar sections.
+			if err := tester.Click(tc.togglePinned); err != nil {
+				t.Fatalf("toggle pinned section: %v", err)
+			}
+			if err := tester.Click(tc.toggleProjects); err != nil {
+				t.Fatalf("toggle projects section: %v", err)
+			}
+			if err := tester.Click(tc.toggleChats); err != nil {
+				t.Fatalf("toggle chats section: %v", err)
+			}
+			if !app.PinnedSectionCollapsed || !app.ProjectsSectionCollapsed || !app.ChatsSectionCollapsed {
+				t.Fatalf("expected all 3 sections collapsed, got pinned=%v projects=%v chats=%v",
+					app.PinnedSectionCollapsed, app.ProjectsSectionCollapsed, app.ChatsSectionCollapsed)
+			}
+		})
+	}
+}
+
+func TestSidebarPinnedSessionPersistsAcrossRestart(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	runner := &captureRunner{}
+
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = prefsPath
+	app.Runner = runner
+	app.clearDemoData()
+	tester.Frame()
+
+	app.activeTab().NewPrompt = "Pin me across restart"
+	if err := tester.Click("Start chat"); err != nil {
+		t.Fatalf("click Start chat: %v", err)
+	}
+	th := app.activeThread()
+	if th == nil || !th.isQuickChat() {
+		t.Fatalf("expected quick chat created, got %+v", th)
+	}
+	if th.RunHandle != nil {
+		<-th.RunHandle.Done()
+	}
+
+	app.togglePinThread(th.ID)
+	app.Close()
+
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	reloaded, _ := newHeadlessApp(false, "en")
+	reloaded.ApplyPreferences(prefsPath, loaded)
+	if len(reloaded.Threads) != 1 || !reloaded.Threads[0].Pinned || !reloaded.Threads[0].isQuickChat() {
+		t.Fatalf("expected pinned quick chat restored, got %+v", reloaded.Threads)
+	}
+}

@@ -548,5 +548,15 @@
   "cmdPalette.fontSizeReset": "Schriftgröße zurücksetzen",
   "app.menu.fontSizeIncrease": "Schriftgröße vergrößern",
   "app.menu.fontSizeDecrease": "Schriftgröße verkleinern",
-  "app.menu.fontSizeReset": "Schriftgröße zurücksetzen"
+  "app.menu.fontSizeReset": "Schriftgröße zurücksetzen",
+  "sidebar.sectionPinned": "Angepinnt",
+  "sidebar.sectionProjects": "Projekte",
+  "sidebar.sectionChats": "Gespräche",
+  "sidebar.togglePinnedSection": "Bereich Angepinnt umschalten",
+  "sidebar.toggleProjectsSection": "Bereich Projekte umschalten",
+  "sidebar.toggleChatsSection": "Bereich Gespräche umschalten",
+  "sidebar.emptyPinned": "Sitzungen für schnellen Zugriff anpinnen",
+  "sidebar.emptyChats": "Noch keine Gespräche — + zum Starten klicken",
+  "sidebar.pinSession": "{title} anpinnen",
+  "sidebar.unpinSession": "{title} loslösen"
 }

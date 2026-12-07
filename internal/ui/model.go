@@ -310,6 +310,7 @@ type Thread struct {
 	Status           ThreadStatus
 	Elapsed          string
 	StartedAt        time.Time
+	Pinned           bool
 	IsDemo           bool
 	WorktreeCreating bool // True while git worktree add is still running on disk
 	Files            []*DiffFile

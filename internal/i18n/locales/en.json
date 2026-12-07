@@ -548,5 +548,15 @@
   "cmdPalette.fontSizeReset": "Reset Font Size",
   "app.menu.fontSizeIncrease": "Increase Font Size",
   "app.menu.fontSizeDecrease": "Decrease Font Size",
-  "app.menu.fontSizeReset": "Reset Font Size"
+  "app.menu.fontSizeReset": "Reset Font Size",
+  "sidebar.sectionPinned": "Pinned",
+  "sidebar.sectionProjects": "Projects",
+  "sidebar.sectionChats": "Chats",
+  "sidebar.togglePinnedSection": "Toggle Pinned section",
+  "sidebar.toggleProjectsSection": "Toggle Projects section",
+  "sidebar.toggleChatsSection": "Toggle Chats section",
+  "sidebar.emptyPinned": "Pin sessions for quick access",
+  "sidebar.emptyChats": "No chats yet — click + to start",
+  "sidebar.pinSession": "Pin {title}",
+  "sidebar.unpinSession": "Unpin {title}"
 }

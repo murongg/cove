@@ -783,10 +783,13 @@ func TestChatToTUISwitcherAndSessionResume(t *testing.T) {
 		savePNG(t, filepath.Join(dir, "cove-tui-mode-zh.png"), tester.Image())
 	}
 
-	// Switch back to Chat view.
-	if err := tester.Click("对话"); err != nil {
-		t.Fatalf("click 对话 segment: %v", err)
+	// Switch back to Chat view via the subheader segmented button ("对话" is also
+	// a sidebar section title, so target the button role explicitly).
+	chatSeg, ok := tester.AccessByRole(ui.RoleButton, "对话")
+	if !ok {
+		t.Fatal("expected 对话 segment button in subheader")
 	}
+	tester.ClickAt(ui.Point{X: chatSeg.Bounds.X + chatSeg.Bounds.W/2, Y: chatSeg.Bounds.Y + chatSeg.Bounds.H/2})
 	if app.activeTab().ViewMode != 0 {
 		t.Fatalf("expected ViewMode 0 (Chat), got %d", app.activeTab().ViewMode)
 	}

@@ -548,5 +548,15 @@
   "cmdPalette.fontSizeReset": "フォントサイズをリセット",
   "app.menu.fontSizeIncrease": "フォントサイズを大きくする",
   "app.menu.fontSizeDecrease": "フォントサイズを小さくする",
-  "app.menu.fontSizeReset": "フォントサイズをリセット"
+  "app.menu.fontSizeReset": "フォントサイズをリセット",
+  "sidebar.sectionPinned": "ピン留め",
+  "sidebar.sectionProjects": "プロジェクト",
+  "sidebar.sectionChats": "会話",
+  "sidebar.togglePinnedSection": "ピン留めセクションを切り替え",
+  "sidebar.toggleProjectsSection": "プロジェクトセクションを切り替え",
+  "sidebar.toggleChatsSection": "会話セクションを切り替え",
+  "sidebar.emptyPinned": "よく使うセッションをピン留め",
+  "sidebar.emptyChats": "会話はまだありません — 右の + から開始",
+  "sidebar.pinSession": "{title} をピン留め",
+  "sidebar.unpinSession": "{title} のピン留めを解除"
 }

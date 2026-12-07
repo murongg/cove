@@ -548,5 +548,15 @@
   "cmdPalette.fontSizeReset": "重置字号",
   "app.menu.fontSizeIncrease": "增大字号",
   "app.menu.fontSizeDecrease": "减小字号",
-  "app.menu.fontSizeReset": "重置字号"
+  "app.menu.fontSizeReset": "重置字号",
+  "sidebar.sectionPinned": "置顶",
+  "sidebar.sectionProjects": "项目",
+  "sidebar.sectionChats": "对话",
+  "sidebar.togglePinnedSection": "展开或折叠置顶分组",
+  "sidebar.toggleProjectsSection": "展开或折叠项目分组",
+  "sidebar.toggleChatsSection": "展开或折叠对话分组",
+  "sidebar.emptyPinned": "暂无置顶会话",
+  "sidebar.emptyChats": "暂无对话，点右侧 + 开始",
+  "sidebar.pinSession": "置顶 {title}",
+  "sidebar.unpinSession": "取消置顶 {title}"
 }

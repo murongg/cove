@@ -148,9 +148,9 @@ func TestSavedThreadWorkspaceRoundTrip(t *testing.T) {
 	want := Preferences{
 		Onboarded: true,
 		Threads: []SavedThread{
-			{ID: "th-wt", RepoID: "repo-1", Title: "WT", Branch: "feat/a", WorktreePath: "/tmp/wt", Workspace: "worktree"},
+			{ID: "th-wt", RepoID: "repo-1", Title: "WT", Branch: "feat/a", WorktreePath: "/tmp/wt", Workspace: "worktree", Pinned: true},
 			{ID: "th-main", RepoID: "repo-1", Title: "Main", Branch: "main", WorktreePath: "/tmp/repo", Workspace: "main"},
-			{ID: "th-quick", Title: "Quick", Workspace: "quick"},
+			{ID: "th-quick", Title: "Quick", Workspace: "quick", Pinned: true},
 		},
 	}
 	if err := Save(path, want); err != nil {
@@ -165,6 +165,9 @@ func TestSavedThreadWorkspaceRoundTrip(t *testing.T) {
 	}
 	if got.Threads[0].Workspace != "worktree" || got.Threads[1].Workspace != "main" || got.Threads[2].Workspace != "quick" {
 		t.Fatalf("unexpected workspaces: %+v", got.Threads)
+	}
+	if !got.Threads[0].Pinned || got.Threads[1].Pinned || !got.Threads[2].Pinned {
+		t.Fatalf("unexpected pinned flags: %+v", got.Threads)
 	}
 }
 

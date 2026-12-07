@@ -129,11 +129,14 @@ type App struct {
 	NotifyComplete    bool
 	HookPort          string
 
-	// Sidebar filters & per-repo / per-worktree collapse state.
-	SearchQuery           string
-	StatusFilter          int // 0 All, 1 Waiting, 2 Running
-	RepoCollapsed         map[string]bool
-	WorktreeCardCollapsed map[string]bool // Collapses a worktree node and its nested agent sessions
+	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
+	SearchQuery              string
+	StatusFilter             int // 0 All, 1 Waiting, 2 Running
+	PinnedSectionCollapsed   bool
+	ProjectsSectionCollapsed bool
+	ChatsSectionCollapsed    bool
+	RepoCollapsed            map[string]bool
+	WorktreeCardCollapsed    map[string]bool // Collapses a worktree node and its nested agent sessions
 
 	// Diff panel selection, image lightbox/cache, and Markdown options.
 	ActiveFileIdx         int
@@ -513,6 +516,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				SessionID:    st.SessionID,
 				Mode:         mode,
 				Status:       StatusReady,
+				Pinned:       st.Pinned,
 				IsDemo:       false,
 				Messages:     restoredMsgs,
 			}
@@ -784,6 +788,7 @@ func (a *App) savePreferences() {
 			ModelLabel:   th.ModelLabel,
 			SessionID:    th.SessionID,
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
+			Pinned:       th.Pinned,
 		})
 	}
 	var defaultModels map[string]string
@@ -2797,6 +2802,18 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 
 // deleteSessionOnly removes a single agent conversation inside a multi-session
 // worktree without deleting the underlying Git worktree or branch on disk.
+func (a *App) togglePinThread(id string) {
+	t := a.threadByID(id)
+	if t == nil {
+		return
+	}
+	t.Pinned = !t.Pinned
+	if !t.IsDemo {
+		a.savePreferences()
+	}
+	a.markSidebar()
+}
+
 func (a *App) deleteSessionOnly(id string) {
 	t := a.threadByID(id)
 	if t == nil {
