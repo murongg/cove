@@ -31,7 +31,7 @@ func TestHelperACPServer(t *testing.T) {
 
 	var sid string
 	var sawMode, sawModel, sawImage bool
-	var lastModeID, lastModelID string
+	var lastModeID, lastModelID, lastEffort string
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -115,13 +115,209 @@ func TestHelperACPServer(t *testing.T) {
 				Value    string `json:"value"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
-			if p.ConfigID == "model" {
+			if scenario == "hermes_env" && p.ConfigID == "thought_level" {
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32602, "message": "unknown configId thought_level"},
+				})
+				continue
+			}
+			switch p.ConfigID {
+			case "model":
 				lastModelID = p.Value
 				sawModel = true
+			case "thought_level", "reasoning_effort":
+				lastEffort = p.Value
 			}
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/prompt":
+			if scenario == "hermes_rich_output" {
+				// 1. Streaming thinking chunk.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_thought_chunk",
+							"content":       map[string]any{"type": "text", "text": "Planning subagent delegation"},
+						},
+					},
+				})
+				// 2. Title-only Hermes delegate_task subagent call (ACP SDK omits `name`).
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_delegate_1",
+							"title":         "delegate_task",
+							"kind":          "other",
+							"status":        "in_progress",
+							"rawInput":      map[string]any{"goal": "Audit auth flow"},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_delegate_1",
+							"status":        "completed",
+							"rawOutput":     map[string]any{"summary": "No auth issues found"},
+						},
+					},
+				})
+				// 3. Single-shot completed tool_call (memory).
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_memory_1",
+							"title":         "memory",
+							"kind":          "other",
+							"status":        "completed",
+							"rawInput":      map[string]any{"action": "add", "target": "memory"},
+							"rawOutput":     map[string]any{"output": "Saved memory entry"},
+						},
+					},
+				})
+				// 4. Hermes todo tool call (populates EventPlan even without a separate plan frame).
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_todo_1",
+							"title":         "todo",
+							"kind":          "other",
+							"status":        "completed",
+							"rawInput": map[string]any{
+								"todos": []map[string]any{
+									{"id": "1", "content": "Audit auth", "status": "completed"},
+									{"id": "2", "content": "Patch handler", "status": "in_progress"},
+								},
+							},
+						},
+					},
+				})
+				// 5. Hermes patch tool with ACP diff content block.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_patch_1",
+							"title":         "patch internal/auth.go",
+							"kind":          "edit",
+							"status":        "in_progress",
+							"rawInput":      map[string]any{"path": "internal/auth.go"},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_patch_1",
+							"status":        "completed",
+							"content": []map[string]any{
+								{"type": "diff", "path": "internal/auth.go", "oldText": "return nil", "newText": "return err"},
+							},
+						},
+					},
+				})
+				// 6. ACP usage_update notification with context utilization + cost.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "usage_update",
+							"used":          1540,
+							"size":          200000,
+							"cost":          map[string]any{"amount": 0.015, "currency": "USD"},
+						},
+					},
+				})
+				// 7. Assistant message chunk with array content blocks.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content": []map[string]any{
+								{"type": "text", "text": "All checks finished."},
+							},
+						},
+					},
+				})
+				// 8. Final PromptResponse with input/output breakdown (omitting totalTokens).
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"result": map[string]any{
+						"stopReason": "end_turn",
+						"usage": map[string]any{
+							"inputTokens":  1200,
+							"outputTokens": 340,
+						},
+					},
+				})
+				continue
+			}
+			if scenario == "hermes_terminal" {
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_term_1",
+							"name":          "terminal",
+							"title":         "terminal",
+							"status":        "in_progress",
+							"rawInput":      map[string]any{"command": "go test ./pkg/sample"},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_term_1",
+							"status":        "completed",
+							"rawOutput":     map[string]any{"output": "PASS\nok pkg/sample 0.1s", "exit_code": 0},
+						},
+					},
+				})
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
 			if scenario == "opencode_tool_lifecycle" {
 				// 1. Shell tool starts pending with bare title "shell" and empty rawInput.
 				write(map[string]any{
@@ -440,6 +636,8 @@ func TestHelperACPServer(t *testing.T) {
 				reply := fmt.Sprintf("PR created (mode=%v model=%v img=%v opt=%s)", sawMode, sawModel, sawImage, chosenOption)
 				if scenario == "opencode_env" {
 					reply = fmt.Sprintf("OpenCode ok (mode=%s model=%s perm=%s opt=%s)", lastModeID, lastModelID, os.Getenv("OPENCODE_PERMISSION"), chosenOption)
+				} else if scenario == "hermes_env" {
+					reply = fmt.Sprintf("Hermes ok (mode=%s model=%s effort=%s yolo=%s opt=%s)", lastModeID, lastModelID, lastEffort, os.Getenv("HERMES_YOLO_MODE"), chosenOption)
 				}
 				write(map[string]any{
 					"jsonrpc": "2.0",

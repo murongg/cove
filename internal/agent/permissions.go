@@ -46,6 +46,14 @@ const (
 	ModeOpenCodeAllowAll PermissionMode = "allow-all"
 )
 
+// Native Hermes Agent CLI (`hermes acp` session modes + `HERMES_YOLO_MODE=1`) modes.
+const (
+	ModeHermesAcceptEdits PermissionMode = "accept_edits"
+	ModeHermesDefault     PermissionMode = "default"
+	ModeHermesDontAsk     PermissionMode = "dont_ask"
+	ModeHermesYolo        PermissionMode = "yolo"
+)
+
 // PermissionOption describes one selectable native permission mode for a CLI provider.
 type PermissionOption struct {
 	ID       PermissionMode
@@ -136,6 +144,34 @@ func PermissionChoices(p Provider) []PermissionOption {
 				Danger:   true,
 			},
 		}
+	case ProviderHermes:
+		return []PermissionOption{
+			{
+				ID:       ModeHermesAcceptEdits,
+				FlagHint: "accept_edits",
+				LabelKey: "perm.hermes.acceptEdits",
+				DescKey:  "perm.hermes.acceptEditsDesc",
+			},
+			{
+				ID:       ModeHermesDefault,
+				FlagHint: "default",
+				LabelKey: "perm.hermes.default",
+				DescKey:  "perm.hermes.defaultDesc",
+			},
+			{
+				ID:       ModeHermesDontAsk,
+				FlagHint: "dont_ask",
+				LabelKey: "perm.hermes.dontAsk",
+				DescKey:  "perm.hermes.dontAskDesc",
+			},
+			{
+				ID:       ModeHermesYolo,
+				FlagHint: "--yolo",
+				LabelKey: "perm.hermes.yolo",
+				DescKey:  "perm.hermes.yoloDesc",
+				Danger:   true,
+			},
+		}
 	default: // ProviderClaude
 		return []PermissionOption{
 			{
@@ -204,7 +240,7 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		switch low {
 		case "plan", "read-only", "readonly":
 			return ModeCodexReadOnly
-		case "ask", "manual", "accept-edits", "acceptedits", "workspace-write":
+		case "ask", "manual", "accept-edits", "acceptedits", "accept_edits", "workspace-write":
 			return ModeCodexWorkspaceWrite
 		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
 			return ModeCodexBypass
@@ -215,7 +251,7 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		switch low {
 		case "plan", "read-only", "readonly":
 			return ModeAgyPlan
-		case "ask", "manual", "acceptedits", "accept-edits", "workspace-write":
+		case "ask", "manual", "acceptedits", "accept-edits", "accept_edits", "workspace-write":
 			return ModeAgyAcceptEdits
 		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
 			return ModeAgyBypass
@@ -231,15 +267,26 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		default:
 			return ModeOpenCodeBuild
 		}
+	case ProviderHermes:
+		switch low {
+		case "ask", "manual", "plan", "read-only", "readonly", "default":
+			return ModeHermesDefault
+		case "dontask", "dont_ask":
+			return ModeHermesDontAsk
+		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
+			return ModeHermesYolo
+		default:
+			return ModeHermesAcceptEdits
+		}
 	default: // ProviderClaude
 		switch low {
 		case "plan", "read-only", "readonly":
 			return ModeClaudePlan
-		case "ask", "manual":
+		case "ask", "manual", "default":
 			return ModeClaudeManual
-		case "accept-edits", "acceptedits", "workspace-write":
+		case "accept-edits", "acceptedits", "accept_edits", "workspace-write":
 			return ModeClaudeAcceptEdits
-		case "dontask":
+		case "dontask", "dont_ask":
 			return ModeClaudeDontAsk
 		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
 			return ModeClaudeBypass

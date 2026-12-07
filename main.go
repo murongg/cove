@@ -111,6 +111,43 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				},
 			},
 			mygo.Separator(),
+			{
+				Label:       t("app.menu.fontSizeIncrease"),
+				Accelerator: "CmdOrCtrl+=",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() {
+							app.AdjustFontSize(1)
+							app.Sync()
+						})
+					}
+				},
+			},
+			{
+				Label:       t("app.menu.fontSizeDecrease"),
+				Accelerator: "CmdOrCtrl+-",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() {
+							app.AdjustFontSize(-1)
+							app.Sync()
+						})
+					}
+				},
+			},
+			{
+				Label:       t("app.menu.fontSizeReset"),
+				Accelerator: "CmdOrCtrl+0",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() {
+							app.ResetFontSize()
+							app.Sync()
+						})
+					}
+				},
+			},
+			mygo.Separator(),
 			{Label: t("app.menu.language"), Submenu: langItems},
 			{
 				Label: t("app.menu.checkUpdates"),
@@ -118,6 +155,17 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 					if app.Win != nil {
 						app.Win.Update(func() {
 							app.CheckForUpdates(true)
+							app.Sync()
+						})
+					}
+				},
+			},
+			{
+				Label: t("app.menu.checkAgentUpdates"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() {
+							app.OpenAgentSettingsAndCheckUpdates()
 							app.Sync()
 						})
 					}
@@ -172,6 +220,12 @@ func main() {
 	}
 	app.EnableLiveRuntime()
 
+	// Register before mygo.App.Run so clicking a notification (including one
+	// that launches or reactivates Cove on macOS) routes directly to its thread.
+	mygo.App.OnNotificationClick(func(id string) {
+		app.HandleNotificationClick(id)
+	})
+
 	mygo.App.WhenReady(func() {
 		if app.LocaleOverride != "" {
 			mygo.App.SetLocale(app.LocaleOverride)
@@ -199,6 +253,7 @@ func main() {
 			app.Close()
 		})
 		app.StartAutoUpdateCheck()
+		app.StartAutoAgentUpdateCheck()
 	})
 
 	if err := mygo.App.Run(); err != nil {

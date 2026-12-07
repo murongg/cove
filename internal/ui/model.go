@@ -19,6 +19,7 @@ const (
 	ProviderCodex       Provider = "codex"
 	ProviderAntigravity Provider = "antigravity"
 	ProviderOpenCode    Provider = "opencode"
+	ProviderHermes      Provider = "hermes"
 )
 
 type modelOption struct {
@@ -34,6 +35,7 @@ var availableModels = []modelOption{
 	{Provider: ProviderCodex, Name: "Codex", Label: "Codex CLI", CLI: "codex", DescKey: "onboarding.agentCodexDesc"},
 	{Provider: ProviderAntigravity, Name: "Antigravity", Label: "Antigravity", CLI: "agy", DescKey: "onboarding.agentAntigravityDesc"},
 	{Provider: ProviderOpenCode, Name: "OpenCode", Label: "OpenCode", CLI: "opencode", DescKey: "onboarding.agentOpenCodeDesc"},
+	{Provider: ProviderHermes, Name: "Hermes", Label: "Hermes", CLI: "hermes", DescKey: "onboarding.agentHermesDesc"},
 }
 
 // ThreadStatus summarizes the live state of an agent running in a worktree.
@@ -236,6 +238,7 @@ type Message struct {
 	CreatedPR         *PRBadge
 	Approvals         []*ApprovalCard
 	outcome           agent.TurnOutcome
+	lastError         string
 	textNeedsBreak    bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
 
 	textSig *ui.Signal[string]
@@ -275,7 +278,20 @@ type QueuedMessage struct {
 	Attachments []Attachment
 }
 
-// Thread maps 1:1 to a Git worktree + agent conversation + optional native terminal.
+// WorkspaceMode identifies where a Thread runs on disk.
+type WorkspaceMode string
+
+const (
+	// WorkspaceWorktree runs in an isolated linked Git worktree (default when empty).
+	WorkspaceWorktree WorkspaceMode = "worktree"
+	// WorkspaceMainRepo runs directly inside the registered repository's main checkout.
+	WorkspaceMainRepo WorkspaceMode = "main"
+	// WorkspaceQuick is a lightweight standalone conversation without a repo or worktree.
+	WorkspaceQuick WorkspaceMode = "quick"
+)
+
+// Thread maps an agent conversation (and optional native terminal) to either an
+// isolated Git worktree, a repository's main directory, or a lightweight quick chat.
 type Thread struct {
 	ID               string
 	RepoID           string
@@ -283,6 +299,7 @@ type Thread struct {
 	Branch           string
 	BaseBranch       string
 	WorktreePath     string
+	Workspace        WorkspaceMode
 	Provider         Provider
 	ModelID          string
 	Effort           string
@@ -308,6 +325,37 @@ type Thread struct {
 	savedMsgFP       string // Last persisted message fingerprint to skip unchanged per-thread disk writes
 }
 
+func (t *Thread) workspaceMode() WorkspaceMode {
+	if t == nil {
+		return WorkspaceWorktree
+	}
+	switch t.Workspace {
+	case WorkspaceMainRepo, WorkspaceQuick, WorkspaceWorktree:
+		return t.Workspace
+	default:
+		if t.RepoID == "" && strings.TrimSpace(t.WorktreePath) == "" {
+			return WorkspaceQuick
+		}
+		return WorkspaceWorktree
+	}
+}
+
+func (t *Thread) isWorktree() bool {
+	return t.workspaceMode() == WorkspaceWorktree
+}
+
+func (t *Thread) isMainRepo() bool {
+	return t.workspaceMode() == WorkspaceMainRepo
+}
+
+func (t *Thread) isQuickChat() bool {
+	return t.workspaceMode() == WorkspaceQuick
+}
+
+func (t *Thread) hasGitRepo() bool {
+	return t != nil && !t.isQuickChat() && strings.TrimSpace(t.WorktreePath) != ""
+}
+
 func (t *Thread) diffStats() (added, deleted int) {
 	for _, f := range t.Files {
 		added += f.Added
@@ -316,14 +364,17 @@ func (t *Thread) diffStats() (added, deleted int) {
 	return added, deleted
 }
 
-func (t *Thread) shortBranch() string {
-	b := t.Branch
+func shortBranchName(branch string) string {
 	for _, prefix := range []string{"feat/", "fix/", "chore/", "task/"} {
-		if strings.HasPrefix(b, prefix) {
-			return strings.TrimPrefix(b, prefix)
+		if strings.HasPrefix(branch, prefix) {
+			return strings.TrimPrefix(branch, prefix)
 		}
 	}
-	return b
+	return branch
+}
+
+func (t *Thread) shortBranch() string {
+	return shortBranchName(t.Branch)
 }
 
 func seedData() ([]Repo, []*Thread) {

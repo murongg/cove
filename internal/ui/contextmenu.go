@@ -194,7 +194,7 @@ func (a *App) renderConfirmDeleteModal(pal components.Palette) {
 
 			if a.ConfirmDelete.WorktreePath != "" {
 				components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
-					ui.Text(a.ConfirmDelete.WorktreePath).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted))
+					ui.Text(a.ConfirmDelete.WorktreePath).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted))
 				})
 			}
 
@@ -239,7 +239,7 @@ func (a *App) renderCommitModal(pal components.Palette) {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					ui.Text(a.CommitModal.Branch).Style(s.Font(components.MonoFont), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(a.CommitModal.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
 				})
 				ui.Text(a.tf("commit.fileCount", map[string]any{"count": a.CommitModal.FileCount})).
 					Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -326,25 +326,48 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			}
 		})
 
-		// Target repo badge.
+		// Target repo badge + New Worktree / Main Directory mode switcher.
 		ui.Dynamic(func() {
 			a.sig.overlayRev.Get()
 			repo := a.repoByID(a.NewWorktree.RepoID)
 			if repo == nil {
 				return
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
-				ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
-				ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+					ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				})
+				modeSig := ui.NewSignal(a.NewWorktree.TargetMode)
+				ui.Watch(modeSig.Get, func(mode, _ int) {
+					if mode != a.NewWorktree.TargetMode {
+						a.NewWorktree.TargetMode = mode
+						if mode == 1 {
+							a.NewWorktree.BranchDropOpen = false
+						}
+						a.markOverlays()
+					}
+				})
+				ui.Box().Key("nw-target-mode").Children(func() {
+					components.Segmented(pal, modeSig, false,
+						a.t("newWorktree.modeWorktree"),
+						a.t("newWorktree.modeMainRepo"),
+					)
+				})
 			})
 		})
 
-		// Branch name input (retained while modal is open so typing never resets focus).
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			ui.Text(a.t("newWorktree.branchLabel")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
-			components.TextField(pal, "new-wt-branch-input", a.sig.newWorktreeBranch, a.t("newWorktree.branchPlaceholder")).
-				OnSubmit(func() { submitModal(false) }).
-				AutoFocus()
+		// Branch name input (retained while modal is open in worktree mode so typing never resets focus).
+		ui.Show(func() bool {
+			a.sig.overlayRev.Get()
+			return a.NewWorktree.TargetMode == 0
+		}, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				ui.Text(a.t("newWorktree.branchLabel")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
+				components.TextField(pal, "new-wt-branch-input", a.sig.newWorktreeBranch, a.t("newWorktree.branchPlaceholder")).
+					OnSubmit(func() { submitModal(false) }).
+					AutoFocus()
+			})
 		})
 
 		// Dynamic triggers & footer.
@@ -371,48 +394,59 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			}
 			prov := a.NewWorktree.Provider
 
-			// Base branch trigger.
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				ui.Text(a.t("newWorktree.baseBranchLabel")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
-				brAttrs := []s.Attr{
-					s.Width(s.Fill),
-					s.Padding(8, 11),
-					s.Radius(components.RadiusControl),
-					s.Background(pal.Surface),
-					s.BorderWidth(1),
-					s.Justify(s.SpaceBetween),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Cursor(s.CursorPointer),
-					components.HoverTransition,
-				}
-				if a.NewWorktree.BranchDropOpen {
-					brAttrs = append(brAttrs, s.BorderColor(pal.BorderStrong))
-				} else {
-					brAttrs = append(brAttrs, s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
-				}
-				var brTrig ui.Element
-				brTrig = ui.ButtonBase().Key("nw-branch-trig").
-					Label(a.t("newWorktree.baseBranchLabel") + " " + a.NewWorktree.BaseBranch).
-					Style(brAttrs...).
-					OnClick(func() {
-						if b := brTrig.Bounds(); b.W > 0 {
-							a.NewWorktree.BranchAnchor = b
-						}
-						a.NewWorktree.BranchDropOpen = !a.NewWorktree.BranchDropOpen
-						if a.NewWorktree.BranchDropOpen {
-							a.NewWorktree.AgentDropOpen = false
-						}
-						a.markOverlays()
+			if a.NewWorktree.TargetMode == 1 {
+				components.Inset(pal).Style(s.Padding(10, 12), s.Gap(5)).Children(func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						ui.Text(repo.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 					})
-				brTrig.Children(func() {
-					ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-						ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						ui.Text(a.NewWorktree.BaseBranch).Style(s.Font(components.MonoFont), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
-					})
-					ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					ui.Text(a.tf("newWorktree.mainDirHint", map[string]any{"branch": repo.BaseBranch})).
+						Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary))
 				})
-			})
+			} else {
+				// Base branch trigger.
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					ui.Text(a.t("newWorktree.baseBranchLabel")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
+					brAttrs := []s.Attr{
+						s.Width(s.Fill),
+						s.Padding(8, 11),
+						s.Radius(components.RadiusControl),
+						s.Background(pal.Surface),
+						s.BorderWidth(1),
+						s.Justify(s.SpaceBetween),
+						s.Align(s.Center),
+						s.Gap(8),
+						s.Cursor(s.CursorPointer),
+						components.HoverTransition,
+					}
+					if a.NewWorktree.BranchDropOpen {
+						brAttrs = append(brAttrs, s.BorderColor(pal.BorderStrong))
+					} else {
+						brAttrs = append(brAttrs, s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
+					}
+					var brTrig ui.Element
+					brTrig = ui.ButtonBase().Key("nw-branch-trig").
+						Label(a.t("newWorktree.baseBranchLabel") + " " + a.NewWorktree.BaseBranch).
+						Style(brAttrs...).
+						OnClick(func() {
+							if b := brTrig.Bounds(); b.W > 0 {
+								a.NewWorktree.BranchAnchor = b
+							}
+							a.NewWorktree.BranchDropOpen = !a.NewWorktree.BranchDropOpen
+							if a.NewWorktree.BranchDropOpen {
+								a.NewWorktree.AgentDropOpen = false
+							}
+							a.markOverlays()
+						})
+					brTrig.Children(func() {
+						ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+							ui.Text(a.NewWorktree.BaseBranch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+						})
+						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					})
+				})
+			}
 
 			// Agent & Model trigger.
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
@@ -640,7 +674,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 										row.Children(func() {
 											ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 												ui.Icon(icons.branch).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-												ui.Text(b).Style(s.Font(components.MonoFont), s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+												ui.Text(b).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
 											})
 											if sel {
 												ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
@@ -742,7 +776,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 						ui.Dynamic(func() {
 							a.sig.overlayRev.Get()
 							prov := a.NewWorktree.Provider
-							if prov != ProviderCodex && prov != ProviderAntigravity {
+							if prov != ProviderCodex && prov != ProviderAntigravity && prov != ProviderOpenCode && prov != ProviderHermes {
 								return
 							}
 							refBtn := ui.ButtonBase().Key("nw-refresh-models").Label(a.t("newWorktree.refreshModels")).Style(
@@ -1005,7 +1039,7 @@ func (a *App) renderLangPickerPopover(pal components.Palette) {
 							}
 							ui.Text(item.NativeName).Style(s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true))
 							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-								ui.Text(item.Tag).Style(s.Font(components.MonoFont), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								ui.Text(item.Tag).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 								if selected {
 									ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))
 								}

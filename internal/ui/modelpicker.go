@@ -179,7 +179,7 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
 	name := baseLbl
-	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode {
+	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes {
 		name = provName + " · " + name
 	}
 	if effLbl != "" {
@@ -192,7 +192,7 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 // repository, base branch, or permission mode on the composer bar.
 type SimplePickerState struct {
 	Open   bool
-	Kind   string // "repo", "branch", or "mode"
+	Kind   string // "repo", "branch", "worktree", or "mode"
 	PaneID string
 	TabID  string
 	Anchor ui.Rect
@@ -261,8 +261,11 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 			})
 
 			titleKey := "picker.selectRepo"
-			if a.SimplePicker.Kind == "branch" {
+			switch a.SimplePicker.Kind {
+			case "branch":
 				titleKey = "picker.selectBranch"
+			case "worktree":
+				titleKey = "picker.selectWorktree"
 			}
 
 			card, _, _ := anchoredPopoverCard(pal, "simple-picker-card", a.SimplePicker.Anchor, cardW, 180, 81, winBounds)
@@ -294,6 +297,10 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Style(rowAttrs...).OnClick(func() {
 									tab.NewRepoIdx = idx
 									tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[idx])
+									if tab.NewSessionMode == NewSessionExistingWorktree {
+										tab.clearWorktreeTarget()
+										a.syncExistingWorktreeTarget(tab, a.Repos[idx])
+									}
 									a.SimplePicker.Open = false
 									a.markChat()
 									a.markOverlays()
@@ -312,6 +319,55 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 						}
 
 						repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+						if a.SimplePicker.Kind == "worktree" {
+							opts := a.existingWorktreesForRepo(repo.ID)
+							if len(opts) == 0 {
+								ui.Text(a.t("blank.noExistingWorktrees")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.Padding(8, 8))
+								return
+							}
+							curKey := normalizeWorktreeKey(repo.ID, tab.TargetWorktreePath, tab.TargetBranch)
+							for _, opt := range opts {
+								o := opt
+								key := normalizeWorktreeKey(o.RepoID, o.WorktreePath, o.Branch)
+								selected := tab.TargetWorktreePath != "" && key == curKey
+								rowAttrs := []s.Attr{
+									s.Width(s.Fill),
+									s.Padding(7, 9),
+									s.Radius(8),
+									s.Justify(s.SpaceBetween),
+									s.Align(s.Center),
+									s.Gap(8),
+									s.Cursor(s.CursorPointer),
+								}
+								if selected {
+									rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
+								} else {
+									rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								row := ui.ButtonBase().Key("pick-wt-" + key).Label(o.ShortBranch).Style(rowAttrs...).OnClick(func() {
+									tab.NewSessionMode = NewSessionExistingWorktree
+									tab.TargetRepoID = o.RepoID
+									tab.TargetBranch = o.Branch
+									tab.TargetBaseBranch = o.BaseBranch
+									tab.TargetWorktreePath = o.WorktreePath
+									tab.TargetIsDemo = o.IsDemo
+									a.SimplePicker.Open = false
+									a.markChat()
+									a.markOverlays()
+								})
+								row.Children(func() {
+									ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+										ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+										ui.Text(o.ShortBranch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+									})
+									if selected {
+										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
+									}
+								})
+							}
+							return
+						}
+
 						branches := a.repoBranches(repo)
 						curIdx := tab.NewBranchIdx % len(branches)
 						for i, br := range branches {
@@ -342,7 +398,7 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 							row.Children(func() {
 								ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 									ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-									ui.Text(branch).Style(s.Font(components.MonoFont), s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+									ui.Text(branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 								})
 								if selected {
 									ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
@@ -433,7 +489,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 									titleCol = pal.Danger
 								}
 								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(titleCol), s.SingleLine(true), s.NoShrink(true))
-								ui.Text(opt.FlagHint).Style(s.Font(components.MonoFont), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+								ui.Text(opt.FlagHint).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							})
 							ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 						})
@@ -477,6 +533,7 @@ func (a *App) closeModelPicker() {
 
 func (a *App) openSettingsModelPicker(prov Provider, anchor ui.Rect) {
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	if _, installed := a.isCLIInstalled(prov); !installed {
 		a.closeModelPicker()
 		return
@@ -624,6 +681,7 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 		Branch:       src.Branch,
 		BaseBranch:   src.BaseBranch,
 		WorktreePath: src.WorktreePath,
+		Workspace:    src.workspaceMode(),
 		Provider:     targetProv,
 		ModelID:      modelID,
 		Effort:       effort,
@@ -640,7 +698,9 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 	a.openThreadInPane(pane, th.ID)
 	if !th.IsDemo {
 		a.savePreferences()
-		a.refreshThreadDiffsAsync(th, nil, false)
+		if th.hasGitRepo() {
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
 	}
 	a.closeModelPicker()
 	a.Sync()
@@ -690,8 +750,13 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 
 			agents := a.selectableAgents()
 			cardW := float32(318)
-			if isBlank && len(agents) > 3 {
-				cardW = 384
+			if isBlank {
+				switch {
+				case len(agents) >= 5:
+					cardW = 472
+				case len(agents) > 3:
+					cardW = 384
+				}
 			}
 
 			components.MenuBackdrop("model-picker-backdrop", 80, func() {
@@ -836,7 +901,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 					ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(prov)})).
 						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
 				})
-				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode {
+				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode || prov == ProviderHermes {
 					refBtn := ui.ButtonBase().Key("set-refresh-models-"+string(prov)).
 						Label(a.t("newWorktree.refreshModels")).
 						Style(

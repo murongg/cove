@@ -13,6 +13,7 @@ type iconSet struct {
 	logo         *ui.SVG
 	logoMono     *ui.SVG
 	plus         *ui.SVG
+	minus        *ui.SVG
 	search       *ui.SVG
 	folder       *ui.SVG
 	branch       *ui.SVG
@@ -20,6 +21,7 @@ type iconSet struct {
 	check        *ui.SVG
 	hand         *ui.SVG
 	chevronD     *ui.SVG
+	chevronL     *ui.SVG
 	chevronR     *ui.SVG
 	file         *ui.SVG
 	fileCode     *ui.SVG
@@ -34,6 +36,7 @@ type iconSet struct {
 	gemini       *ui.SVG
 	antigravity  *ui.SVG
 	opencode     *ui.SVG
+	hermes       *ui.SVG
 	external     *ui.SVG
 	split        *ui.SVG
 	chatIcon     *ui.SVG
@@ -83,6 +86,7 @@ func loadIcons() iconSet {
 		logo:      mustSVG(`<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="cove-bg" x1="8" y1="2" x2="56" y2="62" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1E222D"/><stop offset="0.55" stop-color="#11131A"/><stop offset="1" stop-color="#090A0F"/></linearGradient><linearGradient id="cove-rim" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.24"/><stop offset="0.4" stop-color="#FFFFFF" stop-opacity="0.06"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/></linearGradient><radialGradient id="cove-glow" cx="44" cy="18" r="34" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#38BDF8" stop-opacity="0.20"/><stop offset="1" stop-color="#38BDF8" stop-opacity="0"/></radialGradient><linearGradient id="cove-top" x1="18" y1="32" x2="48.5" y2="18" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFFFFF"/><stop offset="0.24" stop-color="#FFFFFF"/><stop offset="0.65" stop-color="#67D4FA"/><stop offset="1" stop-color="#29B6F6"/></linearGradient><linearGradient id="cove-bot" x1="18" y1="32" x2="48.5" y2="46" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFFFFF"/><stop offset="0.24" stop-color="#FFFFFF"/><stop offset="0.65" stop-color="#C4B5FD"/><stop offset="1" stop-color="#9B7AF5"/></linearGradient><linearGradient id="cove-mid" x1="27.5" y1="32" x2="50" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#38BDF8"/><stop offset="0.55" stop-color="#2DD4BF"/><stop offset="1" stop-color="#34D399"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="15" fill="url(#cove-bg)"/><rect x="2" y="2" width="60" height="60" rx="15" fill="url(#cove-glow)"/><rect x="2.6" y="2.6" width="58.8" height="58.8" rx="14.4" fill="none" stroke="url(#cove-rim)" stroke-width="1.2"/><path d="M18 32C18 22.5 23.5 18 33 18H45" fill="none" stroke="url(#cove-top)" stroke-width="4.4" stroke-linecap="round"/><circle cx="45" cy="18" r="3.5" fill="url(#cove-top)"/><path d="M18 32C18 41.5 23.5 46 33 46H45" fill="none" stroke="url(#cove-bot)" stroke-width="4.4" stroke-linecap="round"/><circle cx="45" cy="46" r="3.5" fill="url(#cove-bot)"/><path d="M29.5 32H46.5" fill="none" stroke="url(#cove-mid)" stroke-width="4.4" stroke-linecap="round"/><circle cx="46.5" cy="32" r="3.5" fill="url(#cove-mid)"/><circle cx="18" cy="32" r="4.6" fill="#FFFFFF"/></svg>`),
 		logoMono:  mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M6 12C6 7.8 8.6 6 12.6 6H17.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M6 12C6 16.2 8.6 18 12.6 18H17.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M11 12H18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="6" cy="12" r="2.3" fill="currentColor"/><circle cx="18" cy="6" r="1.7" fill="currentColor"/><circle cx="18.5" cy="12" r="1.7" fill="currentColor"/><circle cx="18" cy="18" r="1.7" fill="currentColor"/></svg>`),
 		plus:      mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`),
+		minus:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>`),
 		search:    mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`),
 		folder:    mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`),
 		branch:    mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`),
@@ -90,6 +94,7 @@ func loadIcons() iconSet {
 		check:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`),
 		hand:      mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>`),
 		chevronD:  mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`),
+		chevronL:  mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`),
 		chevronR:  mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`),
 		file:      mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`),
 		fileCode:  mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="10 13 8 15 10 17"/><polyline points="14 13 16 15 14 17"/></svg>`),
@@ -110,7 +115,9 @@ func loadIcons() iconSet {
 		antigravity: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="#3186FF"/><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-g0)"/><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-g1)"/><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-g2)"/><defs><radialGradient gradientUnits="userSpaceOnUse" id="agy-g0" cx="15.8" cy="4.2" r="9.5"><stop stop-color="#FC413D"/><stop offset="1" stop-color="#FC413D" stop-opacity="0"/></radialGradient><radialGradient gradientUnits="userSpaceOnUse" id="agy-g1" cx="9.2" cy="3.6" r="8.2"><stop stop-color="#FBBC04"/><stop offset="1" stop-color="#FBBC04" stop-opacity="0"/></radialGradient><radialGradient gradientUnits="userSpaceOnUse" id="agy-g2" cx="4.8" cy="11.4" r="9.2"><stop stop-color="#00B95C"/><stop offset="1" stop-color="#00B95C" stop-opacity="0"/></radialGradient></defs></svg>`),
 		// OpenCode's geometric square-cornered "O" mark with muted lower counter block.
 		// Uses currentColor so it stays crisp in both Light and Dark themes.
-		opencode:     mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4 2.5h16v19H4v-19zm3.5 3.5v12h9V6h-9z" fill="currentColor" fill-rule="evenodd"/><rect x="7.5" y="13" width="9" height="5" fill="currentColor" fill-opacity="0.35"/></svg>`),
+		opencode: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4 2.5h16v19H4v-19zm3.5 3.5v12h9V6h-9z" fill="currentColor" fill-rule="evenodd"/><rect x="7.5" y="13" width="9" height="5" fill="currentColor" fill-opacity="0.35"/></svg>`),
+		// Hermes winged caduceus emblem in monochrome currentColor for crisp Light/Dark rendering.
+		hermes:       mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="4.5" r="2" fill="currentColor"/><line x1="12" y1="6.5" x2="12" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 7.2C7.4 5 4.2 4.8 1.8 6.5c1.8.8 3.2 2 3.8 3.6 1.5-.7 3-.7 4.4-.2V7.2z" fill="currentColor"/><path d="M14 7.2c2.6-2.2 5.8-2.4 8.2-.7-1.8.8-3.2 2-3.8 3.6-1.5-.7-3-.7-4.4-.2V7.2z" fill="currentColor"/><path d="M8.2 12.2c0 2.2 7.6 2.2 7.6 4.6 0 1.4-1.7 2.2-3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15.8 12.2c0 2.2-7.6 2.2-7.6 4.6 0 1.4 1.7 2.2 3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`),
 		external:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`),
 		split:        mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="12" y1="4" x2="12" y2="20"/></svg>`),
 		chatIcon:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`),
@@ -151,6 +158,8 @@ func providerIcon(p Provider) *ui.SVG {
 		return icons.antigravity
 	case ProviderOpenCode:
 		return icons.opencode
+	case ProviderHermes:
+		return icons.hermes
 	default:
 		return icons.claude
 	}
@@ -158,7 +167,7 @@ func providerIcon(p Provider) *ui.SVG {
 
 func providerColor(p Provider, pal components.Palette) style.Color {
 	switch p {
-	case ProviderCodex, ProviderOpenCode:
+	case ProviderCodex, ProviderOpenCode, ProviderHermes:
 		return pal.Text
 	case ProviderAntigravity:
 		return pal.GeminiBrand
@@ -177,6 +186,8 @@ func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, style.
 		return icons.codex, pal.Text
 	case "opencode":
 		return icons.opencode, pal.Text
+	case "hermes":
+		return icons.hermes, pal.Text
 	default:
 		return icons.antigravity, pal.GeminiBrand
 	}

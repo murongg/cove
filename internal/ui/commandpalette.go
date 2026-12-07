@@ -34,6 +34,7 @@ func (a *App) OpenCommandPalette() {
 	a.closeTabContextMenu()
 	a.closeModelPicker()
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	a.SimplePicker.Open = false
 	a.CommandPalette.Open = true
 	a.CommandPalette.Query = ""
@@ -76,7 +77,14 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		}
 		title, _ := sessionDisplayLabel(thread, thread.shortBranch())
 		sub := thread.shortBranch()
-		if repoName != "" {
+		if thread.isQuickChat() {
+			sub = a.t("chat.quickChatPill")
+		} else if thread.isMainRepo() {
+			sub = a.tf("blank.mainDirPill", map[string]any{"branch": thread.shortBranch()})
+			if repoName != "" {
+				sub = repoName + " · " + sub
+			}
+		} else if repoName != "" {
 			sub = repoName + " · " + sub
 		}
 		if !match(title, thread.Title, thread.Branch, repoName, string(thread.Provider), thread.ModelLabel) {
@@ -179,6 +187,33 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			},
 		},
 		{
+			id:       "act-font-size-inc",
+			labelKey: "cmdPalette.fontSizeIncrease",
+			shortcut: "⌘+",
+			icon:     icons.plus,
+			run: func() {
+				a.AdjustFontSize(1)
+			},
+		},
+		{
+			id:       "act-font-size-dec",
+			labelKey: "cmdPalette.fontSizeDecrease",
+			shortcut: "⌘-",
+			icon:     icons.minus,
+			run: func() {
+				a.AdjustFontSize(-1)
+			},
+		},
+		{
+			id:       "act-font-size-reset",
+			labelKey: "cmdPalette.fontSizeReset",
+			shortcut: "⌘0",
+			icon:     icons.refresh,
+			run: func() {
+				a.ResetFontSize()
+			},
+		},
+		{
 			id:       "act-toggle-lang",
 			labelKey: "cmdPalette.toggleLang",
 			icon:     icons.sliders,
@@ -194,6 +229,14 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			run: func() {
 				a.CheckForUpdates(true)
 				a.Sync()
+			},
+		},
+		{
+			id:       "act-check-agent-updates",
+			labelKey: "cmdPalette.checkAgentUpdates",
+			icon:     icons.arrowDown,
+			run: func() {
+				a.OpenAgentSettingsAndCheckUpdates()
 			},
 		},
 		{
@@ -467,7 +510,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 										)
 										if item.subtitle != "" {
 											ui.Text(item.subtitle).Style(
-												s.Font(components.MonoFont),
+												s.Font(pal.EffectiveMonoFont()),
 												s.FontSize(11),
 												s.TextColor(pal.TextMuted),
 												s.SingleLine(true),
@@ -510,7 +553,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 						a.CommandPalette.Query = a.sig.cmdPaletteQuery.Get()
 						a.sig.overlayRev.Get()
 						return itoa(len(a.buildCommandPaletteItems()))
-					}).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					}).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
 			})
 		})

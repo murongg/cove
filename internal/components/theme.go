@@ -4,6 +4,7 @@
 package components
 
 import (
+	"strings"
 	"sync"
 
 	s "github.com/egoist/mygo/style"
@@ -44,6 +45,38 @@ type Palette struct {
 	GeminiBrand s.Color
 	ShadowSoft  s.Color
 	ShadowThumb s.Color
+
+	UIFont   string // effective UI font stack; empty falls back to UIFont
+	MonoFont string // effective monospace font stack; empty falls back to MonoFont
+}
+
+// EffectiveUIFont returns the palette's UI font stack or the package default.
+func (p Palette) EffectiveUIFont() string {
+	if f := strings.TrimSpace(p.UIFont); f != "" {
+		return f
+	}
+	return UIFont
+}
+
+// EffectiveMonoFont returns the palette's monospace font stack or the package default.
+func (p Palette) EffectiveMonoFont() string {
+	if f := strings.TrimSpace(p.MonoFont); f != "" {
+		return f
+	}
+	return MonoFont
+}
+
+// ComposeFontStack prepends a user-chosen primary family ahead of fallback so
+// CJK, symbol, and platform system fallbacks remain intact.
+func ComposeFontStack(primary, fallback string) string {
+	p := strings.TrimSpace(primary)
+	if p == "" || p == fallback {
+		return fallback
+	}
+	if fallback == "" {
+		return p
+	}
+	return p + ", " + fallback
 }
 
 // Structural design tokens shared across all components.
@@ -92,6 +125,8 @@ func NewPalette(dark bool) Palette {
 			GeminiBrand:   s.Oklch(0.74, 0.14, 245),
 			ShadowSoft:    s.RGBA(0, 0, 0, 0.24),
 			ShadowThumb:   s.RGBA(0, 0, 0, 0.28),
+			UIFont:        UIFont,
+			MonoFont:      MonoFont,
 		}
 	}
 
@@ -126,6 +161,8 @@ func NewPalette(dark bool) Palette {
 		GeminiBrand:   s.Oklch(0.58, 0.15, 245),
 		ShadowSoft:    s.RGBA(0, 0, 0, 0.055),
 		ShadowThumb:   s.RGBA(0, 0, 0, 0.075),
+		UIFont:        UIFont,
+		MonoFont:      MonoFont,
 	}
 }
 
@@ -166,6 +203,8 @@ func AdaptivePalette() Palette {
 			GeminiBrand:   s.LightDark(l.GeminiBrand, d.GeminiBrand),
 			ShadowSoft:    s.LightDark(l.ShadowSoft, d.ShadowSoft),
 			ShadowThumb:   s.LightDark(l.ShadowThumb, d.ShadowThumb),
+			UIFont:        UIFont,
+			MonoFont:      MonoFont,
 		}
 	})
 	return adaptivePaletteVal
@@ -196,7 +235,7 @@ func UITheme(p Palette) *ui.Theme {
 	base.Success = p.Success
 	base.Focus = p.Text.Alpha(0.32)
 	base.Radius = RadiusControl
-	base.Font = UIFont
+	base.Font = p.EffectiveUIFont()
 	base.FontSize = 13
 	return base
 }

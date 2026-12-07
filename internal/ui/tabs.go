@@ -56,6 +56,16 @@ func tabColorAt(idx int) s.Color {
 	return s.Transparent
 }
 
+// NewSessionMode determines where a blank "New Chat" tab will launch its session.
+type NewSessionMode int
+
+const (
+	NewSessionWorktree         NewSessionMode = iota // Create a new isolated Git worktree
+	NewSessionExistingWorktree                       // Reuse an existing linked Git worktree
+	NewSessionMainRepo                               // Run directly in the repository's main directory
+	NewSessionQuick                                  // Lightweight conversation with no repo or worktree
+)
+
 // ChatTab represents a single open tab inside a ChatPane. When ThreadID is
 // empty, the tab renders the "New Chat / Worktree" composer canvas.
 type ChatTab struct {
@@ -81,6 +91,7 @@ type ChatTab struct {
 	ForceScrollBottom bool
 
 	// Per-tab draft state when ThreadID == "" (New Chat canvas).
+	NewSessionMode NewSessionMode
 	NewPrompt      string
 	NewPromptCaret int
 	NewSelStart    int
@@ -93,8 +104,8 @@ type ChatTab struct {
 	NewEffort      string
 	NewMode        agent.PermissionMode
 
-	// Optional existing worktree binding when user clicks "+" on a worktree in
-	// the sidebar to launch another agent session inside that same worktree.
+	// Optional existing worktree binding when user selects an existing worktree
+	// in the New Chat canvas or clicks "+" on a worktree in the sidebar.
 	TargetRepoID       string
 	TargetBranch       string
 	TargetBaseBranch   string
@@ -250,11 +261,12 @@ type CommitModalState struct {
 }
 
 // NewWorktreeModalState holds the modal for creating a standalone Git worktree
-// directly from a repository's "+" button in the sidebar (Orca style).
+// or opening a direct main-repository session from a repository's "+" button.
 type NewWorktreeModalState struct {
 	Open           bool
 	RepoID         string
 	RepoName       string
+	TargetMode     int // 0 = New Worktree, 1 = Main Directory
 	BranchName     string
 	BaseBranch     string
 	BranchDropOpen bool
@@ -377,16 +389,38 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 
 func (a *App) newBlankTab() *ChatTab {
 	prov := a.preferredAgent(a.selectableAgents()).Provider
+	mode := NewSessionWorktree
+	if len(a.Repos) == 0 {
+		mode = NewSessionQuick
+	}
 	tab := &ChatTab{
-		ID:          a.nextID("tab"),
-		NewProvider: prov,
-		NewModelID:  a.defaultModelIDFor(prov),
-		NewEffort:   a.defaultEffortFor(prov),
-		NewMode:     agent.DefaultPermissionMode(agent.Provider(prov)),
+		ID:             a.nextID("tab"),
+		NewSessionMode: mode,
+		NewProvider:    prov,
+		NewModelID:     a.defaultModelIDFor(prov),
+		NewEffort:      a.defaultEffortFor(prov),
+		NewMode:        agent.DefaultPermissionMode(agent.Provider(prov)),
 	}
 	if len(a.Repos) > 0 {
 		tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[0])
 	}
+	return tab
+}
+
+func (tab *ChatTab) clearWorktreeTarget() {
+	if tab == nil {
+		return
+	}
+	tab.TargetRepoID = ""
+	tab.TargetBranch = ""
+	tab.TargetBaseBranch = ""
+	tab.TargetWorktreePath = ""
+	tab.TargetIsDemo = false
+}
+
+func (a *App) openBlankTabInMode(p *ChatPane, mode NewSessionMode) *ChatTab {
+	tab := a.openBlankTab(p)
+	tab.NewSessionMode = mode
 	return tab
 }
 

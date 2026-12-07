@@ -85,6 +85,7 @@ func (a *App) StartAutoUpdateCheck() {
 func (a *App) CheckForUpdates(manual bool) {
 	if manual {
 		a.LangPicker.Open = false
+		a.closeFontPicker()
 		a.closeModelPicker()
 		a.CommandPalette.Open = false
 		a.Update.ModalOpen = true
@@ -377,7 +378,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 					ui.Spinner().Style(s.FontSize(16), s.TextColor(pal.TextSecondary))
 					ui.Column().Style(s.Gap(3)).Children(func() {
 						ui.Text(a.t("update.checking")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
-						ui.Text(curVer).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted))
+						ui.Text(curVer).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted))
 					})
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
@@ -427,10 +428,10 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 								ui.Text(a.tf("update.versionTransition", map[string]any{
 									"current": curVer,
 									"latest":  latestVer,
-								})).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+								})).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 							})
 							if rel != nil && rel.AssetSize > 0 {
-								ui.Text(formatByteSize(rel.AssetSize)).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								ui.Text(formatByteSize(rel.AssetSize)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							}
 						})
 					})
@@ -466,7 +467,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 							ui.Text(statusText).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 							if a.Update.Phase == UpdateDownloading && a.Update.Total > 0 {
 								ui.Textf("%s / %s · %d%%", formatByteSize(a.Update.Downloaded), formatByteSize(a.Update.Total), pct).
-									Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+									Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							}
 						})
 						// Progress track + fill bar.
@@ -549,7 +550,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 					ui.Text(a.t("update.errorTitle")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Danger))
 					if a.Update.ErrorMsg != "" {
 						components.Inset(pal).Style(s.Width(s.Fill), s.Padding(8, 10)).Children(func() {
-							ui.Text(a.Update.ErrorMsg).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextSecondary))
+							ui.Text(a.Update.ErrorMsg).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))
 						})
 					}
 				})

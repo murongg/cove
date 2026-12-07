@@ -1,6 +1,8 @@
 package coveui
 
 import (
+	"fmt"
+
 	"cove/internal/components"
 
 	s "github.com/egoist/mygo/style"
@@ -38,14 +40,14 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 						add, del := t.diffStats()
 						ui.Row().Style(s.Gap(4)).Children(func() {
 							ui.Textf("+%d", add).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
-								s.Font(components.MonoFont),
+								s.Font(pal.EffectiveMonoFont()),
 								s.FontSize(11),
 								s.TextColor(pal.Success),
 								s.SingleLine(true),
 							)
 							if del > 0 {
 								ui.Textf("-%d", del).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
-									s.Font(components.MonoFont),
+									s.Font(pal.EffectiveMonoFont()),
 									s.FontSize(11),
 									s.TextColor(pal.Danger),
 									s.SingleLine(true),
@@ -75,136 +77,185 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 		})
 
 		// Body: file list + active diff viewer.
-		ui.Dynamic(func() {
-			a.sig.diffRev.Get()
-			layout := a.sig.diffLayout.Get()
-			t := a.activeThread()
-			if t == nil || len(t.Files) == 0 {
-				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text))
-					ui.Text(a.t("diff.emptySubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+			ui.Dynamic(func() {
+				a.sig.diffRev.Get()
+				t := a.activeThread()
+				if t == nil || len(t.Files) == 0 {
+					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+						ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text))
+						ui.Text(a.t("diff.emptySubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					})
+					return
+				}
+				if a.ActiveFileIdx < 0 || a.ActiveFileIdx >= len(t.Files) {
+					a.ActiveFileIdx = 0
+				}
+				cur := t.Files[a.ActiveFileIdx]
+
+				rowPadV := float32(6)
+				if a.CompactDensity {
+					rowPadV = 4
+				}
+
+				// Changed Files List.
+				ui.ScrollView().Style(
+					s.MaxHeight(136),
+					s.Width(s.Fill),
+					s.Padding(8, 10),
+					s.Background(pal.Stage),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(pal.BorderSubtle),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+						for i, f := range t.Files {
+							idx := i
+							file := f
+							active := idx == a.ActiveFileIdx
+							kindColor := pal.Warning
+							if file.ChangeKind == "A" {
+								kindColor = pal.Success
+							} else if file.ChangeKind == "D" {
+								kindColor = pal.Danger
+							}
+
+							attrs := []s.Attr{
+								s.Width(s.Fill),
+								s.Padding(rowPadV, 9),
+								s.Radius(8),
+								s.Justify(s.SpaceBetween),
+								s.Align(s.Center),
+								s.Gap(8),
+								s.Cursor(s.CursorPointer),
+								s.BorderWidth(1),
+								components.PressScale(0.985),
+								components.HoverTransition,
+							}
+							if active {
+								attrs = append(attrs, s.Background(pal.Surface), s.BorderColor(pal.Border))
+							} else {
+								attrs = append(attrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+							}
+							row := ui.ButtonBase().Key("panel-" + file.Path).Label(file.Path).Style(attrs...).OnClick(func() {
+								a.ActiveFileIdx = idx
+								a.markDiff()
+							})
+							row.Children(func() {
+								ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+									ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(kindColor), s.SingleLine(true))
+									ui.Text(file.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
+								})
+								ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
+									ui.Textf("+%d", file.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Success), s.SingleLine(true))
+									if file.Deleted > 0 {
+										ui.Textf("-%d", file.Deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Danger), s.SingleLine(true))
+									}
+								})
+							})
+						}
+					})
 				})
-				return
-			}
-			if a.ActiveFileIdx < 0 || a.ActiveFileIdx >= len(t.Files) {
-				a.ActiveFileIdx = 0
-			}
-			cur := t.Files[a.ActiveFileIdx]
 
-			rowPadV := float32(6)
-			if a.CompactDensity {
-				rowPadV = 4
-			}
-
-			// Changed Files List.
-			ui.ScrollView().Style(
-				s.MaxHeight(136),
-				s.Width(s.Fill),
-				s.Padding(8, 10),
-				s.Background(pal.Stage),
-				s.BorderWidth(0, 0, 1, 0),
-				s.BorderColor(pal.BorderSubtle),
-				s.NoShrink(true),
-			).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-					for i, f := range t.Files {
-						idx := i
-						file := f
-						active := idx == a.ActiveFileIdx
-						kindColor := pal.Warning
-						if file.ChangeKind == "A" {
-							kindColor = pal.Success
-						} else if file.ChangeKind == "D" {
-							kindColor = pal.Danger
-						}
-
-						attrs := []s.Attr{
-							s.Width(s.Fill),
-							s.Padding(rowPadV, 9),
-							s.Radius(8),
-							s.Justify(s.SpaceBetween),
-							s.Align(s.Center),
-							s.Gap(8),
-							s.Cursor(s.CursorPointer),
-							s.BorderWidth(1),
-							components.PressScale(0.985),
-							components.HoverTransition,
-						}
-						if active {
-							attrs = append(attrs, s.Background(pal.Surface), s.BorderColor(pal.Border))
-						} else {
-							attrs = append(attrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
-						}
-						row := ui.ButtonBase().Key("panel-" + file.Path).Label(file.Path).Style(attrs...).OnClick(func() {
-							a.ActiveFileIdx = idx
-							a.markDiff()
-						})
-						row.Children(func() {
-							ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-								ui.Text(file.ChangeKind).Style(s.Font(components.MonoFont), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(kindColor), s.SingleLine(true))
-								ui.Text(file.Path).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
-							})
-							ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
-								ui.Textf("+%d", file.Added).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.Success), s.SingleLine(true))
-								if file.Deleted > 0 {
-									ui.Textf("-%d", file.Deleted).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.Danger), s.SingleLine(true))
-								}
-							})
-						})
-					}
+				// Active File Bar + Quote into Chat button.
+				ui.Row().Style(
+					s.Padding(7, 12),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(pal.BorderSubtle),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(8),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Text(cur.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					components.GhostButton(pal, a.t("diff.quoteInChat"), nil, pal.Text, false).OnClick(func() {
+						a.addQuoteRefToTab(a.activeTab(), cur.Name)
+						a.markChat()
+					})
 				})
 			})
 
-			// Active File Bar + Quote into Chat button.
+			// Native GPU DiffView (supports Unified & Split layouts).
+			// Mounted via DynamicOn(diffFileKey) with a fresh DiffState sharing Old/New
+			// buffers because MyGo's Dynamic disposes the previous mount's OnCleanup
+			// after building the replacement; reusing the same *editor.DiffState would
+			// let the old cleanup nil out the newly mounted editor context.
+			diffViewKey := func() string {
+				base := a.sig.diffFileKey.Get()
+				if base == "" {
+					return ""
+				}
+				return fmt.Sprintf("%s:%d", base, a.sig.diffLayout.Get())
+			}
+			ui.DynamicOn(diffViewKey, func(key string) {
+				if key == "" {
+					return
+				}
+				t := a.activeThread()
+				if t == nil || len(t.Files) == 0 {
+					return
+				}
+				idx := a.ActiveFileIdx
+				if idx < 0 || idx >= len(t.Files) {
+					idx = 0
+				}
+				cur := t.Files[idx]
+				wantLayout := editor.DiffUnified
+				if a.sig.diffLayout.Peek() == 1 {
+					wantLayout = editor.DiffSplit
+				}
+				prev := cur.PanelDiff
+				next := &editor.DiffState{
+					Old:           prev.Old,
+					New:           prev.New,
+					Layout:        wantLayout,
+					Inline:        prev.Inline,
+					Indicators:    prev.Indicators,
+					LineSelection: prev.LineSelection,
+					Wrap:          prev.Wrap,
+					Font:          prev.Font,
+				}
+				next.Font.Family = pal.EffectiveMonoFont()
+				cur.PanelDiff = next
+				editor.DiffView(next).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+			})
+		})
+
+		// Worktree / Main-Repo Lifecycle Footer (always visible even when 0 files changed).
+		ui.Dynamic(func() {
+			a.sig.diffRev.Get()
+			a.sig.tabsRev.Get()
+			t := a.activeThread()
 			ui.Row().Style(
-				s.Padding(7, 12),
-				s.BorderWidth(0, 0, 1, 0),
+				s.Padding(10, 12),
+				s.BorderWidth(1, 0, 0, 0),
 				s.BorderColor(pal.BorderSubtle),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
 				s.Gap(8),
 				s.NoShrink(true),
 			).Children(func() {
-				ui.Text(cur.Path).Style(s.Font(components.MonoFont), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-				components.GhostButton(pal, a.t("diff.quoteInChat"), nil, pal.Text, false).OnClick(func() {
-					a.addQuoteRefToTab(a.activeTab(), cur.Name)
-					a.markChat()
+				if t == nil || t.isWorktree() {
+					components.GhostButton(pal, a.t("diff.deleteWorktree"), nil, pal.Danger, false).OnClick(func() {
+						if cur := a.activeThread(); cur != nil {
+							a.requestDeleteWorktree(cur)
+							a.markOverlays()
+						}
+					})
+				} else {
+					components.GhostButton(pal, a.t("diff.deleteSession"), nil, pal.Danger, false).OnClick(func() {
+						if cur := a.activeThread(); cur != nil {
+							a.deleteSessionOnly(cur.ID)
+							a.Sync()
+						}
+					})
+				}
+				components.SecondaryButton(pal, a.t("diff.commitPush"), nil).OnClick(func() {
+					if cur := a.activeThread(); cur != nil {
+						a.openCommitModal(cur)
+						a.markOverlays()
+					}
 				})
-			})
-
-			// Native GPU DiffView (supports Unified & Split layouts).
-			wantLayout := editor.DiffUnified
-			if layout == 1 {
-				wantLayout = editor.DiffSplit
-			}
-			if cur.PanelDiff.Layout != wantLayout {
-				cur.PanelDiff.Layout = wantLayout
-				cur.PanelDiff.Refresh()
-			}
-			editor.DiffView(cur.PanelDiff).Style(s.Grow(1), s.Width(s.Fill))
-		})
-
-		// Worktree Lifecycle Footer (always visible even when 0 files changed).
-		ui.Row().Style(
-			s.Padding(10, 12),
-			s.BorderWidth(1, 0, 0, 0),
-			s.BorderColor(pal.BorderSubtle),
-			s.Align(s.Center),
-			s.Justify(s.SpaceBetween),
-			s.Gap(8),
-			s.NoShrink(true),
-		).Children(func() {
-			components.GhostButton(pal, a.t("diff.deleteWorktree"), nil, pal.Danger, false).OnClick(func() {
-				if t := a.activeThread(); t != nil {
-					a.requestDeleteWorktree(t)
-					a.markOverlays()
-				}
-			})
-			components.SecondaryButton(pal, a.t("diff.commitPush"), nil).OnClick(func() {
-				if t := a.activeThread(); t != nil {
-					a.openCommitModal(t)
-					a.markOverlays()
-				}
 			})
 		})
 	})

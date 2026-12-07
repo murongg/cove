@@ -27,6 +27,7 @@ const (
 	ProviderCodex       Provider = "codex"
 	ProviderAntigravity Provider = "antigravity"
 	ProviderOpenCode    Provider = "opencode"
+	ProviderHermes      Provider = "hermes"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -204,6 +205,8 @@ func BinaryName(p Provider) string {
 		return "agy"
 	case ProviderOpenCode:
 		return "opencode"
+	case ProviderHermes:
+		return "hermes"
 	default:
 		return "claude"
 	}
@@ -228,7 +231,7 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks PATH for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -266,6 +269,8 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return startAntigravityACP(ctx, binPath, req, onEvent)
 	case ProviderOpenCode:
 		return startOpenCodeACP(ctx, binPath, req, onEvent)
+	case ProviderHermes:
+		return startHermesACP(ctx, binPath, req, onEvent)
 	}
 
 	var args []string
@@ -452,11 +457,11 @@ func scanLines(r io.Reader, handle func(string), report func(error)) {
 func classifyToolKind(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	switch {
-	case n == "agent" || n == "task" || strings.Contains(n, "subagent"):
+	case n == "agent" || n == "task" || strings.Contains(n, "subagent") || strings.Contains(n, "delegate_task"):
 		return "subagent"
 	case strings.Contains(n, "edit") || strings.Contains(n, "write") || strings.Contains(n, "patch") || strings.Contains(n, "replace") || strings.Contains(n, "create"):
 		return "edit"
-	case strings.Contains(n, "search") || strings.Contains(n, "grep") || strings.Contains(n, "glob") || strings.Contains(n, "find") || strings.Contains(n, "bash") || strings.Contains(n, "command") || strings.Contains(n, "exec") || strings.Contains(n, "shell"):
+	case strings.Contains(n, "search") || strings.Contains(n, "grep") || strings.Contains(n, "glob") || strings.Contains(n, "find") || strings.Contains(n, "bash") || strings.Contains(n, "command") || strings.Contains(n, "exec") || strings.Contains(n, "shell") || strings.Contains(n, "terminal") || strings.HasPrefix(n, "web_") || strings.Contains(n, "browser"):
 		return "search"
 	default:
 		return "file"
@@ -499,6 +504,37 @@ func parseUpdateStepsPlan(raw json.RawMessage) []PlanStep {
 	out := make([]PlanStep, 0, len(payload.Steps))
 	for _, s := range payload.Steps {
 		title := strings.TrimSpace(firstNonEmpty(s.Title, s.Content))
+		if title == "" {
+			continue
+		}
+		out = append(out, PlanStep{
+			Title:  title,
+			Status: normalizePlanStatus(s.Status),
+		})
+	}
+	return out
+}
+
+// parseTodoPlan extracts PlanSteps from `todo` / `TodoWrite` tool parameters
+// (`{"todos":[{"content":"...","title":"...","status":"..."}]}`).
+func parseTodoPlan(raw json.RawMessage) []PlanStep {
+	if len(raw) == 0 {
+		return nil
+	}
+	var payload struct {
+		Todos []struct {
+			Title   string `json:"title"`
+			Content string `json:"content"`
+			Subject string `json:"subject"`
+			Status  string `json:"status"`
+		} `json:"todos"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || len(payload.Todos) == 0 {
+		return nil
+	}
+	out := make([]PlanStep, 0, len(payload.Todos))
+	for _, s := range payload.Todos {
+		title := strings.TrimSpace(firstNonEmpty(s.Content, s.Title, s.Subject))
 		if title == "" {
 			continue
 		}

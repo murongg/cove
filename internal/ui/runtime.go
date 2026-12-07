@@ -68,13 +68,23 @@ func (a *App) EnableLiveRuntime() {
 			})
 		}
 	}()
+	go func() {
+		if models, err := agent.FetchHermesModels(); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderHermes] = models
+			})
+		}
+	}()
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
 		}
 	}
 	for _, th := range a.Threads {
-		if !th.IsDemo {
+		if !th.IsDemo && th.hasGitRepo() {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -115,7 +125,7 @@ func (a *App) clearDemoData() {
 		a.Panes = []*ChatPane{
 			{
 				ID:        a.nextID("pane"),
-				Tabs:      []*ChatTab{{ID: a.nextID("tab")}},
+				Tabs:      []*ChatTab{a.newBlankTab()},
 				ActiveTab: 0,
 			},
 		}
@@ -147,7 +157,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 				// Auto-heal any saved thread whose stored WorktreePath is missing or relative
 				// (e.g. from an earlier worktree path bug) when git reports the real directory.
 				for _, th := range a.Threads {
-					if th.RepoID == repo.ID && th.Branch == wt.Branch && !th.IsDemo {
+					if th.RepoID == repo.ID && th.Branch == wt.Branch && !th.IsDemo && th.isWorktree() {
 						cur := expandHome(th.WorktreePath)
 						if st, statErr := os.Stat(cur); statErr != nil || !st.IsDir() || !filepath.IsAbs(cur) {
 							th.WorktreePath = wt.Path
@@ -191,7 +201,7 @@ func (a *App) refreshRepoWorktrees(repo Repo) {
 	}
 	a.syncRealRepoAsync(repo)
 	for _, th := range a.Threads {
-		if th.RepoID == repo.ID && !th.IsDemo {
+		if th.RepoID == repo.ID && !th.IsDemo && th.hasGitRepo() {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -241,6 +251,17 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 						a.ProviderModels = map[Provider][]agent.ModelChoice{}
 					}
 					a.ProviderModels[ProviderOpenCode] = models
+				})
+			}
+		}()
+	case ProviderHermes:
+		go func() {
+			if models, err := agent.FetchHermesModels(); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderHermes] = models
 				})
 			}
 		}()
@@ -322,17 +343,10 @@ func (a *App) currentLocaleTag() string {
 	if a.Win != nil {
 		return i18n.Normalize(mygo.App.Locale())
 	}
-	return "en"
-}
-
-func (a *App) notifyDesktop(title, body string) {
-	if a.Win == nil || !mygo.NotificationsSupported() {
-		return
+	if a.lastLocale != "" {
+		return a.lastLocale
 	}
-	mygo.NewNotification(mygo.NotificationOptions{
-		Title: title,
-		Body:  body,
-	}).Show()
+	return "en"
 }
 
 // addLocalRepoDialog opens the native OS folder picker and registers the
@@ -557,6 +571,19 @@ func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
 	a.launchAgentTurnWithImages(th, msg, prompt, nil)
 }
 
+// effectiveWorkDir returns the directory on disk where th's agent CLI or
+// terminal should execute. Quick chats have no repo/worktree path and default
+// to the user's home directory so Finder-launched .app bundles never run in "/".
+func (a *App) effectiveWorkDir(th *Thread) string {
+	if th != nil && strings.TrimSpace(th.WorktreePath) != "" {
+		return expandHome(th.WorktreePath)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	return ""
+}
+
 func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string) {
 	if a.Runner == nil {
 		return
@@ -568,7 +595,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
 
-	wtPath := expandHome(th.WorktreePath)
+	wtPath := a.effectiveWorkDir(th)
+	hasGit := th.hasGitRepo()
 	baseBranch := th.BaseBranch
 	isDemo := th.IsDemo
 	req := agent.RunRequest{
@@ -626,14 +654,13 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	startedAt := th.StartedAt
 
 	go func() {
-		var beforeHead string
-		var beforeSnap map[string]string
-		hasBaseline := false
-		if !isDemo && wtPath != "" {
-			beforeHead = git.HeadSHA(turnCtx, wtPath)
+		baseline := turnDiffBaseline{StartedAt: startedAt}
+		if !isDemo && hasGit && wtPath != "" {
+			baseline.Head = git.HeadSHA(turnCtx, wtPath)
+			baseline.ReflogCount = git.HeadReflogCount(turnCtx, wtPath)
 			if changes, err := git.StatusAndDiffs(turnCtx, wtPath, baseBranch); err == nil {
-				beforeSnap = fileChangesSnapshot(changes)
-				hasBaseline = true
+				baseline.Snap = fileChangesSnapshot(changes)
+				baseline.Valid = true
 			}
 		}
 
@@ -652,10 +679,10 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			a.runOnUI(func() {
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
-					a.applyAgentEventWithBaseline(th, msg, ev, beforeHead, beforeSnap, hasBaseline)
+					a.applyAgentEventWithBaseline(th, msg, ev, baseline)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
-					a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeHead, beforeSnap, hasBaseline, false)
+					a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
 				}
 			})
 		})
@@ -673,6 +700,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				th.Status = StatusReady
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+				if a.NotifyComplete {
+					a.notifyThreadFailed(th, msg, err.Error())
+				}
 			})
 			return
 		}
@@ -687,11 +717,22 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	}()
 }
 
-func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
-	a.applyAgentEventWithBaseline(th, msg, ev, "", beforeDiffSnap, hasDiffBaseline)
+type turnDiffBaseline struct {
+	Head        string
+	ReflogCount int
+	StartedAt   time.Time
+	Snap        map[string]string
+	Valid       bool
 }
 
-func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, beforeHead string, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
+func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
+	a.applyAgentEventWithBaseline(th, msg, ev, turnDiffBaseline{
+		Snap:  beforeDiffSnap,
+		Valid: hasDiffBaseline,
+	})
+}
+
+func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
 	defer func() {
 		if a.deferSignalSync.Load() {
 			return
@@ -896,7 +937,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		})
 		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.Title})
 		if a.NotifyApproval {
-			a.notifyDesktop("Cove · Approval required", ev.ApprovalHeadline)
+			a.notifyThreadApproval(th, ev.ApprovalID, ev.ApprovalHeadline, ev.ApprovalNote, params)
 		}
 
 	case agent.EventLog:
@@ -916,6 +957,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.outcome = agent.TurnFailed
 		}
 		if ev.Err != "" {
+			msg.lastError = ev.Err
 			if msg.Text != "" {
 				msg.Text += "\n\n"
 			}
@@ -963,6 +1005,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			th.Status = StatusWaiting
 		}
 		locale := a.currentLocaleTag()
+		var interruptedReason string
 		switch msg.outcome {
 		case agent.TurnFailed:
 			th.TerminalLogs = append(th.TerminalLogs, "✕ "+i18n.T(locale, "reply.turnFailed"))
@@ -980,6 +1023,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				key = "reply.turnRefused"
 			}
 			status := i18n.T(locale, key)
+			interruptedReason = status
 			th.TerminalLogs = append(th.TerminalLogs, "■ "+status)
 			a.appendAgentStatus(msg, status)
 		default:
@@ -989,7 +1033,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		if !th.IsDemo {
 			a.savePreferences()
-			a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeHead, beforeDiffSnap, hasDiffBaseline, false)
+			if th.hasGitRepo() {
+				a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
+			}
 		}
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
@@ -997,11 +1043,15 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.dispatchPromptToThread(nil, th, next.Text, next.QuotedRefs, next.Attachments)
 			return
 		}
-		if a.NotifyComplete && msg.outcome == "" {
-			a.notifyDesktop("Cove · "+th.ModelLabel, i18n.Tf(a.currentLocaleTag(), "toast.agentFinished", map[string]any{
-				"model": th.ModelLabel,
-				"title": th.Title,
-			}))
+		if a.NotifyComplete {
+			switch msg.outcome {
+			case "":
+				a.notifyThreadCompleted(th, msg)
+			case agent.TurnFailed:
+				a.notifyThreadFailed(th, msg, msg.lastError)
+			case agent.TurnInterrupted:
+				a.notifyThreadInterrupted(th, msg, interruptedReason)
+			}
 		}
 	}
 }
@@ -1146,56 +1196,40 @@ func (a *App) stopThreadRun(th *Thread, m *Message) {
 // refreshThreadDiffsAsync re-reads Git status & diffs for a real worktree and
 // updates the right-hand Changes inspector (never attaching an inline card).
 func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify bool) {
-	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, "", nil, false, notify)
+	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, turnDiffBaseline{}, notify)
 }
 
 // refreshThreadDiffsWithBaselineAsync refreshes th.Files and attaches a
-// self-contained changed-files card to attachToMsg whenever files changed during
-// the turn — including when the agent ran `git commit` inside the same turn
-// (causing HEAD to advance and working-tree `git diff HEAD` to become empty).
-func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, beforeHead string, beforeSnap map[string]string, hasBaseline bool, notify bool) {
-	if th == nil || th.IsDemo {
+// self-contained changed-files card to attachToMsg whenever files were actually
+// modified or locally committed during the turn — ignoring upstream syncs
+// (`git pull`, `git merge --ff-only`, `git checkout`, `git reset`, `git rebase`)
+// that move HEAD without local file edits.
+func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, baseline turnDiffBaseline, notify bool) {
+	if th == nil || th.IsDemo || !th.hasGitRepo() {
 		return
 	}
 	wtPath := th.WorktreePath
 	baseBranch := th.BaseBranch
+	a.diffRefreshWG.Add(1)
 	go func() {
+		defer a.diffRefreshWG.Done()
 		ctx := context.Background()
 		changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch)
 		if err != nil {
-			if notify {
-				a.runOnUI(func() {
+			a.runOnUI(func() {
+				if notify {
 					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
-				})
-			}
+				}
+				if a.onDiffRefreshDone != nil {
+					a.onDiffRefreshDone()
+				}
+			})
 			return
 		}
 
 		var turnChanges []git.FileChange
-		if attachToMsg != nil && hasBaseline {
-			afterHead := git.HeadSHA(ctx, wtPath)
-			if beforeHead != "" && afterHead != "" && afterHead != beforeHead {
-				// HEAD advanced during this turn (agent committed/amended). Diff against
-				// beforeHead when it is an ancestor so every committed + uncommitted edit
-				// from this turn is captured; fall back to HEAD~1 if the branch was rebased.
-				ref := beforeHead
-				if !git.IsAncestor(ctx, wtPath, beforeHead, afterHead) {
-					ref = "HEAD~1"
-				}
-				if committed, diffErr := git.DiffSinceRef(ctx, wtPath, ref); diffErr == nil {
-					turnChanges = committed
-				}
-			} else {
-				changedSet := make(map[string]struct{})
-				for _, p := range diffChangedPaths(beforeSnap, changes) {
-					changedSet[p] = struct{}{}
-				}
-				for _, ch := range changes {
-					if _, ok := changedSet[ch.Path]; ok {
-						turnChanges = append(turnChanges, ch)
-					}
-				}
-			}
+		if attachToMsg != nil && baseline.Valid {
+			turnChanges = computeTurnChanges(ctx, wtPath, baseline, changes)
 		}
 
 		a.runOnUI(func() {
@@ -1224,8 +1258,166 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 				}
 				a.savePreferences()
 			}
+			if a.onDiffRefreshDone != nil {
+				a.onDiffRefreshDone()
+			}
 		})
 	}()
+}
+
+type commitSpan struct {
+	from string
+	to   string
+}
+
+// computeTurnChanges derives the exact file changes produced by a turn.
+//
+// When HEAD moved during the turn, we inspect HEAD's reflog transitions instead
+// of blindly diffing beforeHead..HEAD: fast-forward merges, pulls, checkouts,
+// resets, and rebases advance HEAD without local authoring and must not
+// attribute upstream commits to the turn's Changed Files card.
+func computeTurnChanges(ctx context.Context, wtPath string, base turnDiffBaseline, afterChanges []git.FileChange) []git.FileChange {
+	afterHead := git.HeadSHA(ctx, wtPath)
+	if afterHead == base.Head {
+		return filterChangedFromBaseline(base.Snap, afterChanges)
+	}
+
+	afterReflogCount := git.HeadReflogCount(ctx, wtPath)
+	if afterReflogCount > base.ReflogCount {
+		entries := git.HeadReflogRecent(ctx, wtPath, afterReflogCount-base.ReflogCount)
+		if len(entries) > 0 && entries[len(entries)-1].SHA == afterHead {
+			spans := extractLocalCommitSpans(base.Head, entries)
+			if len(spans) == 0 {
+				// HEAD only moved via upstream sync / branch switch / reset / rebase.
+				// Still surface any uncommitted edits authored after the sync.
+				return filterChangedFromBaseline(base.Snap, afterChanges)
+			}
+			return diffLocalCommitSpans(ctx, wtPath, spans, afterHead, base.Snap, afterChanges)
+		}
+	}
+
+	// Fallback when reflogs are disabled (core.logAllRefUpdates=false): avoid
+	// attributing pre-existing upstream commits whose committer timestamp
+	// predates the turn.
+	if afterCT, ok := git.CommitTimestamp(ctx, wtPath, afterHead); ok && !base.StartedAt.IsZero() && afterCT < base.StartedAt.Unix()-1 {
+		return filterChangedFromBaseline(base.Snap, afterChanges)
+	}
+	ref := base.Head
+	if ref == "" {
+		ref = git.EmptyTreeSHA
+	}
+	committed, err := git.DiffSinceRef(ctx, wtPath, ref)
+	if err != nil {
+		return filterChangedFromBaseline(base.Snap, afterChanges)
+	}
+	return filterUnchangedPreexistingDirty(committed, base.Snap, afterChanges)
+}
+
+func extractLocalCommitSpans(beforeHead string, entries []git.ReflogEntry) []commitSpan {
+	var spans []commitSpan
+	prevSHA := beforeHead
+	for _, e := range entries {
+		if git.IsLocalCommitReflog(e.Subject) {
+			from := prevSHA
+			if from == "" {
+				from = git.EmptyTreeSHA
+			}
+			if len(spans) > 0 && spans[len(spans)-1].to == prevSHA {
+				spans[len(spans)-1].to = e.SHA
+			} else {
+				spans = append(spans, commitSpan{from: from, to: e.SHA})
+			}
+		}
+		prevSHA = e.SHA
+	}
+	return spans
+}
+
+func diffLocalCommitSpans(ctx context.Context, wtPath string, spans []commitSpan, afterHead string, beforeSnap map[string]string, afterChanges []git.FileChange) []git.FileChange {
+	// Common case: one contiguous local-commit span ending at HEAD (covers
+	// single/multi commit, amend, pull-then-commit, and commit+uncommitted edit).
+	if len(spans) == 1 && spans[0].to == afterHead {
+		committed, err := git.DiffSinceRef(ctx, wtPath, spans[0].from)
+		if err != nil {
+			return filterChangedFromBaseline(beforeSnap, afterChanges)
+		}
+		return filterUnchangedPreexistingDirty(committed, beforeSnap, afterChanges)
+	}
+
+	// Mixed sequence (e.g. local commit followed by upstream merge/checkout):
+	// diff each local span independently so intervening upstream commits stay excluded.
+	byPath := make(map[string]git.FileChange)
+	var order []string
+	upsert := func(list []git.FileChange) {
+		for _, ch := range list {
+			if _, exists := byPath[ch.Path]; !exists {
+				order = append(order, ch.Path)
+			}
+			byPath[ch.Path] = ch
+		}
+	}
+
+	endedAtHead := false
+	for i, sp := range spans {
+		if i == len(spans)-1 && sp.to == afterHead {
+			endedAtHead = true
+			if committed, err := git.DiffSinceRef(ctx, wtPath, sp.from); err == nil {
+				upsert(filterUnchangedPreexistingDirty(committed, beforeSnap, afterChanges))
+			}
+			continue
+		}
+		if committed, err := git.DiffBetweenRefs(ctx, wtPath, sp.from, sp.to); err == nil {
+			upsert(committed)
+		}
+	}
+	if !endedAtHead {
+		upsert(filterChangedFromBaseline(beforeSnap, afterChanges))
+	}
+
+	out := make([]git.FileChange, 0, len(order))
+	for _, p := range order {
+		out = append(out, byPath[p])
+	}
+	return out
+}
+
+func filterChangedFromBaseline(beforeSnap map[string]string, afterChanges []git.FileChange) []git.FileChange {
+	changedSet := make(map[string]struct{})
+	for _, p := range diffChangedPaths(beforeSnap, afterChanges) {
+		changedSet[p] = struct{}{}
+	}
+	var out []git.FileChange
+	for _, ch := range afterChanges {
+		if _, ok := changedSet[ch.Path]; ok {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+// filterUnchangedPreexistingDirty excludes files that were already dirty before
+// the turn AND remain uncommitted with the exact same content signature after
+// the turn (so unrelated pre-existing edits aren't swept into a committed turn).
+func filterUnchangedPreexistingDirty(committed []git.FileChange, beforeSnap map[string]string, afterChanges []git.FileChange) []git.FileChange {
+	if len(beforeSnap) == 0 || len(afterChanges) == 0 {
+		return committed
+	}
+	stillUnchanged := make(map[string]struct{})
+	for _, ch := range afterChanges {
+		if prevSig, existed := beforeSnap[ch.Path]; existed && fileChangeSignature(ch) == prevSig {
+			stillUnchanged[ch.Path] = struct{}{}
+		}
+	}
+	if len(stillUnchanged) == 0 {
+		return committed
+	}
+	out := make([]git.FileChange, 0, len(committed))
+	for _, ch := range committed {
+		if _, skip := stillUnchanged[ch.Path]; !skip {
+			out = append(out, ch)
+		}
+	}
+	return out
 }
 
 func fileChangeSignature(ch git.FileChange) string {
@@ -1258,7 +1450,7 @@ func diffChangedPaths(before map[string]string, after []git.FileChange) []string
 }
 
 func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
-	if th == nil {
+	if th == nil || !th.hasGitRepo() {
 		return
 	}
 	msg := strings.TrimSpace(message)
@@ -1291,7 +1483,7 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 }
 
 func (a *App) openThreadInIDE(th *Thread) {
-	if th == nil || th.IsDemo {
+	if th == nil || th.IsDemo || !th.hasGitRepo() {
 		return
 	}
 	if err := git.OpenInEditor(a.ExternalEditor, th.WorktreePath); err != nil {
@@ -1338,7 +1530,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			})
 			a.pendingToast = i18n.Tf(locale, "toast.hookWaiting", map[string]any{"title": th.Title})
 			if a.NotifyApproval {
-				a.notifyDesktop("Cove · Approval required", headline)
+				a.notifyThreadApproval(th, ev.ApprovalID, headline, ev.Message, nil)
 			}
 
 		case "stop":
@@ -1351,7 +1543,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			}
 			a.refreshThreadDiffsAsync(th, nil, false)
 			if a.NotifyComplete {
-				a.notifyDesktop("Cove · "+th.ModelLabel, th.Title)
+				a.notifyThreadCompleted(th, latestAssistantMessage(th))
 			}
 
 		default:
@@ -1379,7 +1571,7 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 		th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0 (in "+th.WorktreePath+")")
 		return
 	}
-	wt := expandHome(th.WorktreePath)
+	wt := a.effectiveWorkDir(th)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -1398,18 +1590,25 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 			} else {
 				th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0")
 			}
-			a.refreshThreadDiffsAsync(th, nil, false)
+			if th.hasGitRepo() {
+				a.refreshThreadDiffsAsync(th, nil, false)
+			}
 		})
 	}()
 }
 
-// removeRealWorktreeAsync cleans up the Git worktree & branch on disk for non-demo threads.
+// removeRealWorktreeAsync cleans up the Git worktree & branch on disk for non-demo
+// isolated worktree threads. Main-repo checkouts and quick chats are strictly excluded.
 func (a *App) removeRealWorktreeAsync(repo *Repo, th *Thread) {
-	if th == nil || th.IsDemo || repo == nil {
+	if th == nil || th.IsDemo || repo == nil || !th.isWorktree() {
 		return
 	}
 	repoRoot := repo.Path
 	wtPath := th.WorktreePath
+	// Defense in depth: never pass the main repository root to `git worktree remove`.
+	if filepath.Clean(expandHome(wtPath)) == filepath.Clean(expandHome(repoRoot)) {
+		return
+	}
 	branch := th.Branch
 	go func() {
 		_ = git.RemoveWorktree(context.Background(), repoRoot, wtPath, branch)
@@ -1500,7 +1699,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		env = append(env, resolvedSpec.Env...)
 	}
 
-	term, err := a.openAgentTerminal(th.WorktreePath, resolvedSpec.Command, env)
+	term, err := a.openAgentTerminal(a.effectiveWorkDir(th), resolvedSpec.Command, env)
 	if err != nil {
 		th.AgentTermErr = err.Error()
 		msg := i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()})

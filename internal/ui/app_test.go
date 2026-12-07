@@ -370,6 +370,7 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.ThemeMode = 1
 	app.ApplyPreferences(prefsPath, prefs)
 
@@ -424,27 +425,27 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 		}
 	}
 
-	// Now Claude + Antigravity + OpenCode should be enabled (3 selected), Codex disabled.
-	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] {
+	// Now Claude + Antigravity + OpenCode + Hermes should be enabled (4 selected), Codex disabled.
+	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] {
 		t.Fatalf("unexpected enabled agents map: %+v", app.EnabledAgents)
 	}
 
 	// Finish onboarding and verify workspace opens + preferences persisted.
-	if err := tester.Click("进入 Cove (3)"); err != nil {
-		t.Fatalf("click 进入 Cove (3): %v", err)
+	if err := tester.Click("进入 Cove (4)"); err != nil {
+		t.Fatalf("click 进入 Cove (4): %v", err)
 	}
 	if app.ShowOnboarding {
 		t.Fatalf("expected ShowOnboarding false after completion")
 	}
-	if got := len(app.enabledModels()); got != 3 {
-		t.Fatalf("expected 3 enabled models, got %d", got)
+	if got := len(app.enabledModels()); got != 4 {
+		t.Fatalf("expected 4 enabled models, got %d", got)
 	}
 
 	saved, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("reload saved prefs: %v", err)
 	}
-	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 3 {
+	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 4 {
 		t.Fatalf("unexpected persisted prefs: %+v", saved)
 	}
 }
@@ -496,7 +497,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load persisted settings: %v", err)
 	}
-	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 3 {
+	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 4 {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 
@@ -651,6 +652,7 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	runner := &mockAgentRunner{doneCh: make(chan struct{}, 4)}
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.ThemeMode = 1
 	app.Runner = runner
 	app.WorktreeRoot = t.TempDir()
@@ -793,6 +795,7 @@ func TestChatToTUISwitcherAndSessionResume(t *testing.T) {
 func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.ThemeMode = 1
 	app.HookPort = "0"
 	app.EnableLiveRuntime()
@@ -1254,6 +1257,7 @@ func TestBrandIconsUseSupportedSVG(t *testing.T) {
 		"gemini":      icons.gemini,
 		"antigravity": icons.antigravity,
 		"opencode":    icons.opencode,
+		"hermes":      icons.hermes,
 	}
 	for name, svg := range brands {
 		if svg == nil {
@@ -1816,6 +1820,7 @@ func TestApplyPreferencesPreservesSeqAndDeduplicatesThreadIDs(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 
 	// Simulate a persisted preferences.json from an earlier launch where two threads
 	// under different repos collided on "th-105", plus another thread at "th-120".
@@ -1934,6 +1939,7 @@ func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
 	runner := &scriptedAgentRunner{doneCh: make(chan struct{}, 4)}
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.Runner = runner
 
 	repo, err := app.AddLocalRepo(repoDir)
@@ -2340,10 +2346,12 @@ func TestChangedFilesCardDisplaysSummaryAndOpensDiffPanel(t *testing.T) {
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-changed-files-card-dark-zh.png"), tester.Image())
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-changed-files-card-light-zh.png"), tester.Image())
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 	}
@@ -2665,6 +2673,7 @@ func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
 
 func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
 	app, _ := newHeadlessApp(true, "zh-Hans")
+	t.Cleanup(app.Close)
 	th := app.activeThread()
 	msg := &Message{ID: "msg-stream-chunks", ThinkingLive: true}
 
@@ -3025,6 +3034,268 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	}
 }
 
+type actionTurnRunner struct {
+	run func()
+}
+
+func (r *actionTurnRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if r.run != nil {
+			r.run()
+		}
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Done."})
+		onEvent(agent.Event{Kind: agent.EventDone})
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func runSyntheticGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s: %v (%s)", args, dir, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func setupRepoWithUpstreamCommit(t *testing.T) (workDir, otherDir string) {
+	t.Helper()
+	tmp := t.TempDir()
+	remoteDir := filepath.Join(tmp, "remote.git")
+	workDir = filepath.Join(tmp, "work")
+	otherDir = filepath.Join(tmp, "other")
+
+	runSyntheticGit(t, tmp, "init", "--bare", "-b", "main", remoteDir)
+	runSyntheticGit(t, tmp, "clone", remoteDir, workDir)
+	if err := os.WriteFile(filepath.Join(workDir, "base.go"), []byte("package demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSyntheticGit(t, workDir, "add", "base.go")
+	runSyntheticGit(t, workDir, "commit", "-m", "init")
+	runSyntheticGit(t, workDir, "push", "-u", "origin", "main")
+
+	// Simulate another contributor pushing upstream changes to origin/main.
+	runSyntheticGit(t, tmp, "clone", remoteDir, otherDir)
+	if err := os.WriteFile(filepath.Join(otherDir, "upstream_a.go"), []byte("package demo\n\nfunc A() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherDir, "upstream_b.go"), []byte("package demo\n\nfunc B() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSyntheticGit(t, otherDir, "add", "upstream_a.go", "upstream_b.go")
+	runSyntheticGit(t, otherDir, "commit", "-m", "upstream release")
+	runSyntheticGit(t, otherDir, "push", "origin", "main")
+	return workDir, otherDir
+}
+
+func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message {
+	t.Helper()
+	app, _ := newHeadlessApp(true, "zh-Hans")
+	t.Cleanup(app.Close)
+	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
+	app.Runner = &actionTurnRunner{run: action}
+	diffDone := make(chan struct{}, 4)
+	app.onDiffRefreshDone = func() {
+		select {
+		case diffDone <- struct{}{}:
+		default:
+		}
+	}
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = repoDir
+	th.BaseBranch = "main"
+	th.Files = nil
+	th.Messages = nil
+	for i := range app.Repos {
+		if app.Repos[i].ID == th.RepoID {
+			app.Repos[i].IsDemo = false
+			app.Repos[i].Path = repoDir
+		}
+	}
+
+	msg := &Message{ID: "msg-turn", ThinkingLive: true}
+	th.Messages = append(th.Messages, msg)
+	app.launchAgentTurn(th, msg, "run git action")
+
+	select {
+	case <-diffDone:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for post-turn diff refresh")
+	}
+	app.testMu.Lock()
+	defer app.testMu.Unlock()
+	return msg
+}
+
+func TestChangedFilesCardIgnoresUpstreamFastForwardMerge(t *testing.T) {
+	workDir, _ := setupRepoWithUpstreamCommit(t)
+
+	// Reproduces fetching and fast-forwarding to origin/main without making local edits.
+	msg := runHeadlessTurnOnRepo(t, workDir, func() {
+		runSyntheticGit(t, workDir, "fetch", "origin")
+		runSyntheticGit(t, workDir, "merge", "--ff-only", "origin/main")
+	})
+
+	if msg.InlineDiff != nil {
+		t.Fatalf("expected no Changed Files card for upstream fast-forward merge, got %+v", msg.InlineDiff.Paths)
+	}
+}
+
+func TestChangedFilesCardScopesToLocalEditsAfterPull(t *testing.T) {
+	t.Run("uncommitted edit after pull", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			runSyntheticGit(t, workDir, "fetch", "origin")
+			runSyntheticGit(t, workDir, "merge", "--ff-only", "origin/main")
+			if err := os.WriteFile(filepath.Join(workDir, "local_only.go"), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "local_only.go" {
+			t.Fatalf("expected Changed Files card scoped strictly to local_only.go, got %+v", msg.InlineDiff)
+		}
+	})
+
+	t.Run("committed edit after pull", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			runSyntheticGit(t, workDir, "fetch", "origin")
+			runSyntheticGit(t, workDir, "merge", "--ff-only", "origin/main")
+			if err := os.WriteFile(filepath.Join(workDir, "local_commit.go"), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runSyntheticGit(t, workDir, "add", "local_commit.go")
+			runSyntheticGit(t, workDir, "commit", "-m", "feat: add local_commit.go")
+		})
+		if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "local_commit.go" {
+			t.Fatalf("expected Changed Files card scoped strictly to local_commit.go, got %+v", msg.InlineDiff)
+		}
+	})
+}
+
+func TestChangedFilesCardIgnoresBranchSwitch(t *testing.T) {
+	workDir, _ := setupRepoWithUpstreamCommit(t)
+	runSyntheticGit(t, workDir, "fetch", "origin")
+
+	msg := runHeadlessTurnOnRepo(t, workDir, func() {
+		runSyntheticGit(t, workDir, "checkout", "-b", "inspect-upstream", "origin/main")
+	})
+
+	if msg.InlineDiff != nil {
+		t.Fatalf("expected no Changed Files card for branch switch, got %+v", msg.InlineDiff.Paths)
+	}
+}
+
+func TestChangedFilesCardCapturesLocalCommitFollowedByUpstreamMerge(t *testing.T) {
+	workDir, _ := setupRepoWithUpstreamCommit(t)
+
+	msg := runHeadlessTurnOnRepo(t, workDir, func() {
+		if err := os.WriteFile(filepath.Join(workDir, "my_fix.go"), []byte("package demo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runSyntheticGit(t, workDir, "add", "my_fix.go")
+		runSyntheticGit(t, workDir, "commit", "-m", "fix: add my_fix.go")
+		runSyntheticGit(t, workDir, "fetch", "origin")
+		runSyntheticGit(t, workDir, "merge", "--no-edit", "origin/main")
+	})
+
+	if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "my_fix.go" {
+		t.Fatalf("expected Changed Files card scoped strictly to my_fix.go, got %+v", msg.InlineDiff)
+	}
+}
+
+func TestChangedFilesCardAmendAndPreexistingDirtyIsolation(t *testing.T) {
+	t.Run("message-only amend produces no changed files", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			runSyntheticGit(t, workDir, "commit", "--amend", "-m", "reword init")
+		})
+		if msg.InlineDiff != nil {
+			t.Fatalf("expected no Changed Files card for message-only amend, got %+v", msg.InlineDiff.Paths)
+		}
+	})
+
+	t.Run("amend with file edit reports only newly edited file", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			if err := os.WriteFile(filepath.Join(workDir, "amended.go"), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runSyntheticGit(t, workDir, "add", "amended.go")
+			runSyntheticGit(t, workDir, "commit", "--amend", "--no-edit")
+		})
+		if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "amended.go" {
+			t.Fatalf("expected Changed Files card scoped strictly to amended.go, got %+v", msg.InlineDiff)
+		}
+	})
+
+	t.Run("untouched preexisting dirty file stays excluded on commit turn", func(t *testing.T) {
+		workDir, _ := setupRepoWithUpstreamCommit(t)
+		if err := os.WriteFile(filepath.Join(workDir, "preexisting.go"), []byte("package demo\n// dirty before turn\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			if err := os.WriteFile(filepath.Join(workDir, "turn_edit.go"), []byte("package demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runSyntheticGit(t, workDir, "add", "turn_edit.go")
+			runSyntheticGit(t, workDir, "commit", "-m", "feat: turn edit")
+		})
+		if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "turn_edit.go" {
+			t.Fatalf("expected Changed Files card scoped strictly to turn_edit.go, got %+v", msg.InlineDiff)
+		}
+	})
+
+	t.Run("reflog disabled fallback ignores older upstream commit", func(t *testing.T) {
+		workDir, otherDir := setupRepoWithUpstreamCommit(t)
+		// Create an older upstream commit (backdated) and disable reflogs in workDir.
+		if err := os.WriteFile(filepath.Join(otherDir, "old_upstream.go"), []byte("package demo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("git", "add", "old_upstream.go")
+		cmd.Dir = otherDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git add: %v (%s)", err, string(out))
+		}
+		cmd = exec.Command("git", "commit", "-m", "old upstream")
+		cmd.Dir = otherDir
+		oldDate := time.Now().Add(-2 * time.Hour).Format(time.RFC3339)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+			"GIT_AUTHOR_DATE="+oldDate,
+			"GIT_COMMITTER_DATE="+oldDate,
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git commit: %v (%s)", err, string(out))
+		}
+		runSyntheticGit(t, otherDir, "push", "origin", "main")
+		runSyntheticGit(t, workDir, "config", "core.logAllRefUpdates", "false")
+
+		msg := runHeadlessTurnOnRepo(t, workDir, func() {
+			runSyntheticGit(t, workDir, "fetch", "origin")
+			runSyntheticGit(t, workDir, "merge", "--ff-only", "origin/main")
+		})
+		if msg.InlineDiff != nil {
+			t.Fatalf("expected no Changed Files card with reflog disabled on older upstream pull, got %+v", msg.InlineDiff.Paths)
+		}
+	})
+}
+
 type controllableTurn struct {
 	prompt    string
 	release   chan struct{}
@@ -3310,6 +3581,7 @@ func TestSplitStorageMigratesLegacyPrefsAndCleansDeletedThreads(t *testing.T) {
 	}
 	app := NewApp()
 	app.DisableLiveTerminal()
+	t.Cleanup(app.Close)
 	app.ApplyPreferences(prefsPath, loaded)
 
 	// ApplyPreferences must automatically split legacy inline messages out into threads/<id>.json.
@@ -3420,6 +3692,76 @@ func TestOpenCodeModelPickerModeAndHandoff(t *testing.T) {
 		t.Fatalf("expected handoff to preserve worktree/branch, got %s / %s", handoff.WorktreePath, handoff.Branch)
 	}
 	if tag := shortModelTag(&Thread{Provider: ProviderOpenCode, ModelID: "deepseek/deepseek-reasoner"}); tag != "deepseek…" {
+		t.Fatalf("expected shortModelTag to strip provider prefix, got %q", tag)
+	}
+}
+
+func TestHermesModelPickerModeAndHandoff(t *testing.T) {
+	// 1. Blank tab: select Hermes provider + model + permission mode in Light and Dark themes.
+	app, tester := newHeadlessApp(false, "en")
+	if err := tester.Click("New"); err != nil {
+		t.Fatalf("click New: %v", err)
+	}
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatalf("open blank model picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("Hermes"); err != nil {
+		t.Fatalf("select Hermes tab: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-hermes-picker-light.png"), tester.Image())
+	}
+	if err := tester.Click("Hermes 4 405B"); err != nil {
+		t.Fatalf("pick Hermes 4 405B: %v", err)
+	}
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	if tab.NewProvider != ProviderHermes {
+		t.Fatalf("expected blank tab provider Hermes, got %s", tab.NewProvider)
+	}
+	if tab.NewModelID != "nousresearch/hermes-4-405b" {
+		t.Fatalf("expected blank tab model nousresearch/hermes-4-405b, got %q", tab.NewModelID)
+	}
+	if tab.NewMode != agent.ModeHermesAcceptEdits {
+		t.Fatalf("expected normalized default Hermes mode accept_edits, got %q", tab.NewMode)
+	}
+
+	// Open Hermes permission mode picker in Dark mode and choose Don't Ask.
+	app.ThemeMode = 2
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("Accept Edits ▾"); err != nil {
+		t.Fatalf("open Hermes mode picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-hermes-mode-dark.png"), tester.Image())
+	}
+	if err := tester.Click("Don't Ask"); err != nil {
+		t.Fatalf("select Hermes Don't Ask mode: %v", err)
+	}
+	if tab.NewMode != agent.ModeHermesDontAsk {
+		t.Fatalf("expected Hermes mode dont_ask, got %q", tab.NewMode)
+	}
+
+	// 2. Handoff an active Claude thread to Hermes in the same worktree.
+	app2, tester2 := newHeadlessApp(false, "en")
+	orig := app2.activeThread()
+	if err := tester2.Click("Claude ▾"); err != nil {
+		t.Fatalf("open bound model picker: %v", err)
+	}
+	if err := tester2.Click("Hermes"); err != nil {
+		t.Fatalf("click Hermes handoff button: %v", err)
+	}
+	handoff := app2.activeThread()
+	if handoff.ID == orig.ID || handoff.Provider != ProviderHermes {
+		t.Fatalf("expected Hermes handoff thread, got id=%s provider=%s", handoff.ID, handoff.Provider)
+	}
+	if handoff.WorktreePath != orig.WorktreePath || handoff.Branch != orig.Branch {
+		t.Fatalf("expected handoff to preserve worktree/branch, got %s / %s", handoff.WorktreePath, handoff.Branch)
+	}
+	if tag := shortModelTag(&Thread{Provider: ProviderHermes, ModelID: "nousresearch/hermes-4-405b"}); tag != "hermes-4…" {
 		t.Fatalf("expected shortModelTag to strip provider prefix, got %q", tag)
 	}
 }
@@ -3633,6 +3975,22 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 			app.DefaultModels[ProviderOpenCode], app.DefaultEfforts[ProviderOpenCode])
 	}
 
+	// 4b. Configure Hermes default model -> Hermes 4 405B (nousresearch/hermes-4-405b).
+	if err := tester.Click("Hermes Default model"); err != nil {
+		t.Fatalf("open Hermes default model picker: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-hermes-picker-en.png"), tester.Image())
+	}
+	if err := tester.Click("Hermes 4 405B"); err != nil {
+		t.Fatalf("click Hermes model Hermes 4 405B: %v", err)
+	}
+	if app.DefaultModels[ProviderHermes] != "nousresearch/hermes-4-405b" || app.DefaultEfforts[ProviderHermes] != "" {
+		t.Fatalf("expected Hermes default nousresearch/hermes-4-405b, got %q/%q",
+			app.DefaultModels[ProviderHermes], app.DefaultEfforts[ProviderHermes])
+	}
+
 	// Configuring other agents in Settings must not overwrite LastProvider.
 	if app.LastProvider != ProviderClaude {
 		t.Fatalf("expected LastProvider preserved as Claude, got %q", app.LastProvider)
@@ -3660,7 +4018,8 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	if saved.DefaultModels["claude"] != "opus" || saved.DefaultEfforts["claude"] != "xhigh" ||
 		saved.DefaultModels["codex"] != "gpt-5.4" || saved.DefaultEfforts["codex"] != "low" ||
 		saved.DefaultModels["antigravity"] != "gemini-4-neon-xhigh" || saved.DefaultEfforts["antigravity"] != "xhigh" ||
-		saved.DefaultModels["opencode"] != "deepseek/deepseek-reasoner" {
+		saved.DefaultModels["opencode"] != "deepseek/deepseek-reasoner" ||
+		saved.DefaultModels["hermes"] != "nousresearch/hermes-4-405b" {
 		t.Fatalf("unexpected persisted defaults: models=%+v efforts=%+v", saved.DefaultModels, saved.DefaultEfforts)
 	}
 
@@ -3670,7 +4029,8 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	if reloaded.defaultModelIDFor(ProviderClaude) != "opus" || reloaded.defaultEffortFor(ProviderClaude) != "xhigh" ||
 		reloaded.defaultModelIDFor(ProviderCodex) != "gpt-5.4" || reloaded.defaultEffortFor(ProviderCodex) != "low" ||
 		reloaded.defaultModelIDFor(ProviderAntigravity) != "gemini-4-neon-xhigh" || reloaded.defaultEffortFor(ProviderAntigravity) != "xhigh" ||
-		reloaded.defaultModelIDFor(ProviderOpenCode) != "deepseek/deepseek-reasoner" {
+		reloaded.defaultModelIDFor(ProviderOpenCode) != "deepseek/deepseek-reasoner" ||
+		reloaded.defaultModelIDFor(ProviderHermes) != "nousresearch/hermes-4-405b" {
 		t.Fatalf("unexpected reloaded defaults: models=%+v efforts=%+v", reloaded.DefaultModels, reloaded.DefaultEfforts)
 	}
 
@@ -3703,7 +4063,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 
 	// 8. Missing CLI disables the Default model trigger so it cannot open the picker.
-	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode)
+	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode, ProviderHermes)
 	app.RefreshCLIStatus()
 	app.Sync()
 	tester.Frame()
@@ -3725,8 +4085,226 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 	app.SettingsSearch = "默认模型"
 	tester.Frame()
-	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") {
-		t.Fatalf("expected searching '默认模型' in Settings to match all 4 agents")
+	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") || !tester.HasText("Hermes") {
+		t.Fatalf("expected searching '默认模型' in Settings to match all 5 agents")
+	}
+}
+
+func TestTypographySettingsFontSizeAndPickers(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ThemeMode = 1
+	app.ApplyPreferences(prefsPath, config.Preferences{
+		Onboarded: true,
+		Locale:    "en",
+		ThemeMode: 1,
+	})
+	app.listFontFamiliesFunc = func() []ui.FontFamily {
+		return []ui.FontFamily{
+			{Name: ".SF NS"}, // internal system family should be filtered out
+			{Name: "Inter", Registered: true},
+			{Name: "Georgia"},
+			{Name: "Helvetica Neue"},
+			{Name: "JetBrains Mono", Monospaced: true},
+			{Name: "SF Mono", Monospaced: true},
+			{Name: "Fira Code", Monospaced: true},
+		}
+	}
+	app.SettingsSection = settingsSecAppearance
+	app.OpenSettings()
+
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("en")
+	tester.Frame()
+
+	// 1. Default font size (13 px) applies 1.0 zoom and hides Reset button.
+	if app.EffectiveFontSize() != config.DefaultFontSize {
+		t.Fatalf("expected default font size %d, got %d", config.DefaultFontSize, app.EffectiveFontSize())
+	}
+	if app.uiCtx.Zoom() != 1 {
+		t.Fatalf("expected initial zoom 1, got %v", app.uiCtx.Zoom())
+	}
+	if _, ok := tester.Find("Reset"); ok {
+		t.Fatalf("expected Reset button hidden at default font size")
+	}
+
+	// 2. Increase / decrease / reset via Appearance stepper controls.
+	if err := tester.Click("Increase font size"); err != nil {
+		t.Fatalf("click increase font size: %v", err)
+	}
+	if err := tester.Click("Increase font size"); err != nil {
+		t.Fatalf("click increase font size 2nd time: %v", err)
+	}
+	tester.Frame()
+	if app.EffectiveFontSize() != 15 {
+		t.Fatalf("expected font size 15, got %d", app.EffectiveFontSize())
+	}
+	wantZoom := float32(15) / float32(config.DefaultFontSize)
+	if gotZoom := app.uiCtx.Zoom(); gotZoom < wantZoom-0.01 || gotZoom > wantZoom+0.01 {
+		t.Fatalf("expected zoom ~%v, got %v", wantZoom, gotZoom)
+	}
+	if !tester.HasText("15 px") {
+		t.Fatalf("expected '15 px' readout in Appearance settings")
+	}
+	if err := tester.Click("Decrease font size"); err != nil {
+		t.Fatalf("click decrease font size: %v", err)
+	}
+	if app.EffectiveFontSize() != 14 {
+		t.Fatalf("expected font size 14 after decrease, got %d", app.EffectiveFontSize())
+	}
+	if err := tester.Click("Reset"); err != nil {
+		t.Fatalf("click Reset: %v", err)
+	}
+	if app.EffectiveFontSize() != config.DefaultFontSize {
+		t.Fatalf("expected font size reset to %d, got %d", config.DefaultFontSize, app.EffectiveFontSize())
+	}
+
+	// 3. Global Cmd+= / Cmd+- / Cmd+0 shortcuts adjust and reset font size.
+	tester.Key(ui.Cmd, ui.KeyEqual)
+	tester.Key(ui.Cmd, ui.KeyEqual)
+	if app.EffectiveFontSize() != 15 {
+		t.Fatalf("expected Cmd+= twice -> 15, got %d", app.EffectiveFontSize())
+	}
+	tester.Key(ui.Cmd, ui.KeyMinus)
+	if app.EffectiveFontSize() != 14 {
+		t.Fatalf("expected Cmd+- -> 14, got %d", app.EffectiveFontSize())
+	}
+	tester.Key(ui.Cmd, ui.Key0)
+	if app.EffectiveFontSize() != config.DefaultFontSize {
+		t.Fatalf("expected Cmd+0 -> %d, got %d", config.DefaultFontSize, app.EffectiveFontSize())
+	}
+
+	// 4. Interface font picker: hidden dot-prefixed fonts filtered, search works, selection applies.
+	if err := tester.Click("Interface font Default"); err != nil {
+		t.Fatalf("open interface font picker: %v", err)
+	}
+	if !app.FontPicker.Open || app.FontPicker.MonospacedOnly {
+		t.Fatalf("expected UI font picker open (MonospacedOnly=false), got %+v", app.FontPicker)
+	}
+	if tester.HasText(".SF NS") {
+		t.Fatalf("expected internal .SF NS font filtered from picker")
+	}
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-appearance-font-picker-light.png"), tester.Image())
+	}
+	app.FontPicker.Query = "geor"
+	app.Sync()
+	tester.Frame()
+	if !tester.HasText("Georgia") || tester.HasText("Helvetica Neue") {
+		t.Fatalf("expected font search 'geor' to filter down to Georgia")
+	}
+	if err := tester.Click("Georgia"); err != nil {
+		t.Fatalf("pick Georgia: %v", err)
+	}
+	if app.UIFont != "Georgia" || app.FontPicker.Open {
+		t.Fatalf("expected UIFont=Georgia and picker closed, got ui=%q open=%v", app.UIFont, app.FontPicker.Open)
+	}
+	tester.Frame()
+	if !strings.HasPrefix(app.MarkdownOpts.Theme.Font, "Georgia, ") {
+		t.Fatalf("expected MarkdownOpts.Theme.Font to start with Georgia, got %q", app.MarkdownOpts.Theme.Font)
+	}
+
+	// 5. Code font picker: only monospaced fonts listed; selection updates Markdown + DiffView.
+	if err := tester.Click("Code font Default"); err != nil {
+		t.Fatalf("open code font picker: %v", err)
+	}
+	if !app.FontPicker.Open || !app.FontPicker.MonospacedOnly {
+		t.Fatalf("expected code font picker open (MonospacedOnly=true), got %+v", app.FontPicker)
+	}
+	if tester.HasText("Helvetica Neue") {
+		t.Fatalf("expected proportional font Helvetica Neue excluded from code font picker")
+	}
+	if !tester.HasText("JetBrains Mono") || !tester.HasText("Fira Code") {
+		t.Fatalf("expected monospaced fonts visible in code font picker")
+	}
+	if err := tester.Click("JetBrains Mono"); err != nil {
+		t.Fatalf("pick JetBrains Mono: %v", err)
+	}
+	if app.MonoFont != "JetBrains Mono" || app.FontPicker.Open {
+		t.Fatalf("expected MonoFont=JetBrains Mono and picker closed, got mono=%q open=%v", app.MonoFont, app.FontPicker.Open)
+	}
+	tester.Frame()
+	if !strings.HasPrefix(app.MarkdownOpts.Theme.CodeFont, "JetBrains Mono, ") {
+		t.Fatalf("expected MarkdownOpts.Theme.CodeFont to start with JetBrains Mono, got %q", app.MarkdownOpts.Theme.CodeFont)
+	}
+
+	// 6. Set font size to 15 and verify persistence round-trip and DiffView font propagation.
+	app.SetFontSize(15)
+	app.persistWG.Wait()
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load preferences: %v", err)
+	}
+	if saved.FontSize != 15 || saved.UIFont != "Georgia" || saved.MonoFont != "JetBrains Mono" {
+		t.Fatalf("unexpected persisted typography: size=%d ui=%q mono=%q", saved.FontSize, saved.UIFont, saved.MonoFont)
+	}
+	reloaded := NewApp()
+	reloaded.DisableLiveTerminal()
+	reloaded.ApplyPreferences(prefsPath, saved)
+	if reloaded.EffectiveFontSize() != 15 || reloaded.UIFont != "Georgia" || reloaded.MonoFont != "JetBrains Mono" {
+		t.Fatalf("unexpected reloaded typography: size=%d ui=%q mono=%q", reloaded.EffectiveFontSize(), reloaded.UIFont, reloaded.MonoFont)
+	}
+
+	// Verify DiffView picks up the selected CodeFont when workspace is rendered.
+	app.closeSettings()
+	app.ShowDiff = true
+	app.Sync()
+	tester.Frame()
+	if th := app.activeThread(); th != nil && len(th.Files) > 0 {
+		if !strings.HasPrefix(th.Files[0].PanelDiff.Font.Family, "JetBrains Mono, ") {
+			t.Fatalf("expected DiffView Font.Family to start with JetBrains Mono, got %q", th.Files[0].PanelDiff.Font.Family)
+		}
+		if vh := th.Files[0].PanelDiff.ViewportHeight(); vh <= 0 {
+			n, ok := tester.Find("New text")
+			t.Fatalf("expected DiffView ViewportHeight > 0, got %v (hunks=%d comparing=%v findNewText=%v bounds=%+v)", vh, len(th.Files[0].PanelDiff.Hunks()), th.Files[0].PanelDiff.Comparing(), ok, n)
+		}
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-workspace-font15-light.png"), tester.Image())
+	}
+
+	// 7. Dark + zh-Hans Settings -> Appearance snapshot & search filtering.
+	app.ThemeMode = 2
+	app.SetLocale("zh-Hans")
+	tester.SetLocale("zh-Hans")
+	app.SettingsSection = settingsSecAppearance
+	app.OpenSettings()
+	app.Sync()
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-appearance-typography-dark-zh.png"), tester.Image())
+	}
+	app.SettingsSearch = "字号"
+	app.Sync()
+	tester.Frame()
+	if !tester.HasText("15 px") {
+		t.Fatalf("expected searching '字号' to keep Font size row visible")
+	}
+
+	// 8. Reset Interface font and Code font back to Default clears saved overrides.
+	app.SettingsSearch = ""
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("界面字体 Georgia"); err != nil {
+		t.Fatalf("reopen UI font picker: %v", err)
+	}
+	if err := tester.Click("系统默认"); err != nil {
+		t.Fatalf("reset UI font to default: %v", err)
+	}
+	if app.UIFont != "" {
+		t.Fatalf("expected UIFont cleared, got %q", app.UIFont)
+	}
+	if err := tester.Click("代码字体 JetBrains Mono"); err != nil {
+		t.Fatalf("reopen Code font picker: %v", err)
+	}
+	if err := tester.Click("系统默认"); err != nil {
+		t.Fatalf("reset Code font to default: %v", err)
+	}
+	if app.MonoFont != "" {
+		t.Fatalf("expected MonoFont cleared, got %q", app.MonoFont)
 	}
 }
 

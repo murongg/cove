@@ -101,7 +101,7 @@ func TestWindowsBackgroundCommandsAreWindowless(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"agy.exe", "claude.exe", "codex.exe", "opencode.exe", "editor.exe"} {
+	for _, name := range []string{"agy.exe", "claude.exe", "codex.exe", "opencode.exe", "hermes.exe", "editor.exe"} {
 		copyProbe(t, name)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -132,7 +132,7 @@ func TestWindowsBackgroundCommandsAreWindowless(t *testing.T) {
 		}
 	}
 
-	for _, provider := range []agent.Provider{agent.ProviderCodex, agent.ProviderClaude, agent.ProviderAntigravity, agent.ProviderOpenCode} {
+	for _, provider := range []agent.Provider{agent.ProviderCodex, agent.ProviderClaude, agent.ProviderAntigravity, agent.ProviderOpenCode, agent.ProviderHermes} {
 		t.Run(string(provider), func(t *testing.T) {
 			req := agent.RunRequest{Provider: provider, WorktreePath: dir, Prompt: "sample prompt"}
 			handle, err := agent.NewExecRunner().Start(t.Context(), req, nil)

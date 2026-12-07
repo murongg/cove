@@ -80,20 +80,33 @@ type acpToolLocation struct {
 	Line *int   `json:"line,omitempty"`
 }
 
+type acpUsageCost struct {
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency"`
+}
+
 type acpUpdate struct {
-	SessionUpdate string            `json:"sessionUpdate"`
-	Text          string            `json:"text"`
-	Content       json.RawMessage   `json:"content"`
-	Entries       []acpPlanEntry    `json:"entries"`
-	ToolCallID    string            `json:"toolCallId"`
-	Name          string            `json:"name"`
-	Title         string            `json:"title"`
-	Kind          string            `json:"kind"`
-	Status        string            `json:"status"`
-	Args          json.RawMessage   `json:"args"`
-	RawInput      json.RawMessage   `json:"rawInput"`
-	RawOutput     json.RawMessage   `json:"rawOutput"`
-	Locations     []acpToolLocation `json:"locations"`
+	SessionUpdate    string            `json:"sessionUpdate"`
+	Text             string            `json:"text"`
+	Content          json.RawMessage   `json:"content"`
+	Entries          []acpPlanEntry    `json:"entries"`
+	ToolCallID       string            `json:"toolCallId"`
+	Name             string            `json:"name"`
+	Title            string            `json:"title"`
+	Kind             string            `json:"kind"`
+	Status           string            `json:"status"`
+	Args             json.RawMessage   `json:"args"`
+	RawInput         json.RawMessage   `json:"rawInput"`
+	RawOutput        json.RawMessage   `json:"rawOutput"`
+	Locations        []acpToolLocation `json:"locations"`
+	Used             int               `json:"used"`
+	Size             int               `json:"size"`
+	Cost             *acpUsageCost     `json:"cost"`
+	InputTokens      int               `json:"inputTokens"`
+	OutputTokens     int               `json:"outputTokens"`
+	CachedReadTokens int               `json:"cachedReadTokens"`
+	ThoughtTokens    int               `json:"thoughtTokens"`
+	TotalTokens      int               `json:"totalTokens"`
 }
 
 type acpPermissionParams struct {
@@ -332,6 +345,8 @@ func startACP(
 			stderrMu      sync.Mutex
 			toolsMu       sync.Mutex
 			tools         = map[string]*acpToolTracker{}
+			usageMu       sync.Mutex
+			lastCostUSD   float64
 			emittedImages = map[string]bool{}
 			ioWG          sync.WaitGroup
 		)
@@ -356,8 +371,10 @@ func startACP(
 				name == "run_command" ||
 				strings.EqualFold(name, "bash") ||
 				strings.EqualFold(name, "shell") ||
+				strings.EqualFold(name, "terminal") ||
 				strings.EqualFold(title, "bash") ||
-				strings.EqualFold(title, "shell")
+				strings.EqualFold(title, "shell") ||
+				strings.EqualFold(title, "terminal")
 		}
 
 		computeACPToolFields := func(rawName, rawTitle, rawKind string, rawIn json.RawMessage, locations []acpToolLocation) (name, label, input, command, toolKind string) {
@@ -369,10 +386,10 @@ func startACP(
 			input = formatToolInput(rawIn)
 			toolKind = classifyACPToolKind(name, rawKind)
 
-			// Standard ACP servers (e.g. OpenCode) populate Title + Kind without Name.
+			// Standard ACP servers (e.g. OpenCode, Hermes) populate Title + Kind without Name.
 			// Keep already-descriptive titles (containing spaces, like "Edit main.go"
 			// or a full shell command) intact to avoid duplicating arguments, while
-			// enriching bare tool names ("grep", "shell", "read") from rawInput/locations.
+			// enriching bare tool names ("grep", "shell", "delegate_task") from rawInput/locations.
 			if strings.TrimSpace(rawName) == "" && strings.TrimSpace(rawTitle) != "" {
 				t := strings.TrimSpace(rawTitle)
 				if !strings.ContainsAny(t, " \t") {
@@ -380,6 +397,8 @@ func startACP(
 						label = truncateLine(command, 64)
 					} else if enriched := formatBareACPToolLabel(t, rawIn, locations); enriched != "" {
 						label = enriched
+					} else if formatted, _ := formatTool(t, rawIn); formatted != "" && formatted != t {
+						label = truncateLine(formatted, 64)
 					} else {
 						label = truncateLine(t, 64)
 					}
@@ -445,15 +464,45 @@ func startACP(
 			case "compact_boundary", "compaction":
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
 
+			case "usage_update":
+				var costUSD float64
+				if upd.Cost != nil && upd.Cost.Amount > 0 && (upd.Cost.Currency == "" || strings.EqualFold(upd.Cost.Currency, "USD")) {
+					costUSD = upd.Cost.Amount
+					usageMu.Lock()
+					lastCostUSD = costUSD
+					usageMu.Unlock()
+				}
+				total := upd.TotalTokens
+				if total == 0 {
+					total = upd.InputTokens + upd.OutputTokens
+				}
+				if total == 0 {
+					total = upd.Used
+				}
+				if total > 0 || costUSD > 0 {
+					emit(Event{
+						Kind: EventUsage,
+						Usage: &UsageStats{
+							InputTokens:    upd.InputTokens,
+							OutputTokens:   upd.OutputTokens,
+							CachedTokens:   upd.CachedReadTokens,
+							ThinkingTokens: upd.ThoughtTokens,
+							TotalTokens:    total,
+							CostUSD:        costUSD,
+						},
+					})
+				}
+
 			case "tool_call":
 				id := firstNonEmpty(upd.ToolCallID, upd.Name, upd.Title, "tool")
 				rawIn := firstMeaningfulRaw(upd.RawInput, upd.Args)
 				name, label, input, command, toolKind := computeACPToolFields(upd.Name, upd.Title, upd.Kind, rawIn, upd.Locations)
-				if name == "update_steps" {
-					if steps := parseUpdateStepsPlan(rawIn); len(steps) > 0 {
-						emit(Event{Kind: EventPlan, PlanSteps: steps})
-					}
+				if steps := parseACPToolPlan(name, rawIn); len(steps) > 0 {
+					emit(Event{Kind: EventPlan, PlanSteps: steps})
 				}
+				status := strings.ToLower(strings.TrimSpace(upd.Status))
+				isTerminal := status == "completed" || status == "failed" || status == "cancelled" || status == "error"
+				partial := extractACPToolOutput(upd.Content, upd.RawOutput)
 				toolsMu.Lock()
 				_, exists := tools[id]
 				if !exists {
@@ -465,9 +514,11 @@ func startACP(
 						locations: append([]acpToolLocation(nil), upd.Locations...),
 						label:     label,
 						input:     input,
+						output:    partial,
 						command:   command,
 						toolKind:  toolKind,
 						startedAt: time.Now(),
+						ended:     isTerminal,
 					}
 				}
 				toolsMu.Unlock()
@@ -481,6 +532,32 @@ func startACP(
 						ToolCommand: command,
 					})
 					emit(Event{Kind: EventLog, Text: "$ " + label})
+					if isTerminal {
+						resDetail := firstNonEmpty(partial, input)
+						exitCode := extractACPExitCode(upd.RawOutput, resDetail)
+						failed := status == "failed" || status == "error" || (exitCode != nil && *exitCode != 0)
+						if exitCode == nil && (status == "failed" || status == "error") {
+							code := 1
+							exitCode = &code
+						}
+						meta := ""
+						if status == "cancelled" {
+							meta = "stopped"
+						}
+						emit(Event{
+							Kind:         EventToolEnd,
+							ToolID:       id,
+							ToolKind:     toolKind,
+							ToolLabel:    label,
+							ToolMeta:     meta,
+							ToolDetail:   resDetail,
+							ToolCommand:  command,
+							ToolExitCode: exitCode,
+							ToolError:    failed,
+						})
+						emitImages(extractContentImages(upd.Content))
+						emitImages(extractContentImages(upd.RawOutput))
+					}
 				}
 
 			case "tool_call_update":
@@ -549,10 +626,8 @@ func startACP(
 				elapsed := time.Since(tr.startedAt)
 				toolsMu.Unlock()
 
-				if resolvedName == "update_steps" {
-					if steps := parseUpdateStepsPlan(mergedRawIn); len(steps) > 0 {
-						emit(Event{Kind: EventPlan, PlanSteps: steps})
-					}
+				if steps := parseACPToolPlan(resolvedName, mergedRawIn); len(steps) > 0 {
+					emit(Event{Kind: EventPlan, PlanSteps: steps})
 				}
 
 				if !exists {
@@ -870,11 +945,19 @@ func startACP(
 					}
 				}
 				if needEffortConfig {
-					_, _ = callRPC(initCtx, "session/set_config_option", map[string]any{
+					// Antigravity/newer ACP servers use `thought_level`, while Hermes ACP
+					// exposes `reasoning_effort`; fall back if the primary configId is rejected.
+					if effResp, eErr := callRPC(initCtx, "session/set_config_option", map[string]any{
 						"sessionId": sid,
 						"configId":  "thought_level",
 						"value":     eff,
-					})
+					}); eErr == nil && effResp.Error != nil {
+						_, _ = callRPC(initCtx, "session/set_config_option", map[string]any{
+							"sessionId": sid,
+							"configId":  "reasoning_effort",
+							"value":     eff,
+						})
+					}
 				}
 			}
 
@@ -919,7 +1002,14 @@ func startACP(
 						})
 					}
 				}
-				if pr.Usage.TotalTokens > 0 {
+				totalTokens := pr.Usage.TotalTokens
+				if totalTokens == 0 {
+					totalTokens = pr.Usage.InputTokens + pr.Usage.OutputTokens
+				}
+				usageMu.Lock()
+				costUSD := lastCostUSD
+				usageMu.Unlock()
+				if totalTokens > 0 || costUSD > 0 {
 					emit(Event{
 						Kind: EventUsage,
 						Usage: &UsageStats{
@@ -927,10 +1017,13 @@ func startACP(
 							OutputTokens:   pr.Usage.OutputTokens,
 							CachedTokens:   pr.Usage.CachedReadTokens,
 							ThinkingTokens: pr.Usage.ThoughtTokens,
-							TotalTokens:    pr.Usage.TotalTokens,
+							TotalTokens:    totalTokens,
+							CostUSD:        costUSD,
 						},
 					})
-					emit(Event{Kind: EventLog, Text: fmt.Sprintf("✓ %d tokens", pr.Usage.TotalTokens)})
+					if totalTokens > 0 {
+						emit(Event{Kind: EventLog, Text: fmt.Sprintf("✓ %d tokens", totalTokens)})
+					}
 				}
 			}
 			if doneEvent.Outcome == "" {
@@ -1114,12 +1207,38 @@ func extractACPTextContent(content json.RawMessage, fallback string) string {
 		if json.Unmarshal(content, &obj) == nil && obj.Text != "" {
 			return obj.Text
 		}
+		var arr []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(content, &arr) == nil && len(arr) > 0 {
+			var parts []string
+			for _, it := range arr {
+				if it.Text != "" {
+					parts = append(parts, it.Text)
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, "")
+			}
+		}
 		var s string
 		if json.Unmarshal(content, &s) == nil && s != "" {
 			return s
 		}
 	}
 	return fallback
+}
+
+func parseACPToolPlan(name string, rawIn json.RawMessage) []PlanStep {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "update_steps":
+		return parseUpdateStepsPlan(rawIn)
+	case "todo", "todowrite":
+		return parseTodoPlan(rawIn)
+	default:
+		return nil
+	}
 }
 
 func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) string {
@@ -1135,7 +1254,7 @@ func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) st
 			if strings.TrimSpace(stdout) != "" && strings.TrimSpace(stderr) != "" {
 				return truncateBlock(strings.TrimRight(stdout, "\n")+"\n"+stderr, 6000)
 			}
-			for _, key := range []string{"output", "content", "stdout", "stderr", "text", "error", "message", "result"} {
+			for _, key := range []string{"output", "content", "stdout", "stderr", "text", "summary", "error", "message", "result"} {
 				if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
 					return truncateBlock(v, 6000)
 				}
@@ -1383,10 +1502,10 @@ func classifyACPApprovalRisk(toolName, kind, cmd string) string {
 			return "high"
 		}
 	}
-	if lowKind == "delete" || lowKind == "execute" || strings.Contains(lowName, "command") || strings.Contains(lowName, "bash") || strings.Contains(lowName, "shell") {
+	if lowKind == "delete" || lowKind == "execute" || strings.Contains(lowName, "command") || strings.Contains(lowName, "bash") || strings.Contains(lowName, "shell") || strings.Contains(lowName, "terminal") {
 		return "high"
 	}
-	if lowKind == "edit" || strings.Contains(lowName, "edit") || strings.Contains(lowName, "write") || strings.Contains(lowName, "replace") {
+	if lowKind == "edit" || strings.Contains(lowName, "edit") || strings.Contains(lowName, "write") || strings.Contains(lowName, "replace") || strings.Contains(lowName, "patch") {
 		return "medium"
 	}
 	return "low"

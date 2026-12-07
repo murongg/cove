@@ -159,7 +159,7 @@ func Keycap(pal Palette, text string, inverted bool) {
 		s.BorderWidth(1),
 		s.BorderColor(bd),
 	).Children(func() {
-		ui.Text(text).Style(s.Font(MonoFont), s.FontSize(11), s.TextColor(fg), s.SingleLine(true))
+		ui.Text(text).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(fg), s.SingleLine(true))
 	})
 }
 
@@ -179,7 +179,7 @@ func RemovableChip(pal Palette, key, text string, closeIcon *ui.SVG) ui.Element 
 		ChipTransition,
 	)
 	chip.Children(func() {
-		ui.Text(text).Style(s.Font(MonoFont), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
+		ui.Text(text).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
 		if closeIcon != nil {
 			ui.Icon(closeIcon).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 		}

@@ -550,3 +550,201 @@ func TestUserAttachmentChipClickOpensLightbox(t *testing.T) {
 		t.Fatalf("expected LightboxImagePath = %q after clicking attachment chip, got %q", imgPath, app.LightboxImagePath)
 	}
 }
+
+func TestLightboxLeftRightNavigatesConversationImages(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Now().Truncate(time.Second)
+	img1 := filepath.Join(tmp, "01-user-att.png")
+	img2 := filepath.Join(tmp, "02-inline-md.png")
+	img3 := filepath.Join(tmp, "03-linked-gallery.png")
+	writeSolidPNG(t, img1, 200, 120, color.RGBA{R: 220, G: 50, B: 50, A: 255}, now)
+	writeSolidPNG(t, img2, 240, 140, color.RGBA{R: 40, G: 185, B: 80, A: 255}, now)
+	writeSolidPNG(t, img3, 280, 160, color.RGBA{R: 45, G: 110, B: 230, A: 255}, now)
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.WorktreePath = tmp
+	th.Messages = []*Message{
+		{
+			ID:     "m-u1",
+			IsUser: true,
+			Text:   "第一张图",
+			Attachments: []Attachment{
+				{ID: "att-nav-1", Name: "01-user-att.png", Path: img1, Size: 512, IsImage: true},
+			},
+		},
+		{
+			ID:   "m-a1",
+			Text: "内联图片：\n\n![InlineMid](" + filepath.ToSlash(img2) + ")\n\n文件：[查看第三张](file://" + filepath.ToSlash(img3) + ")",
+		},
+	}
+
+	// Open the middle image (index 1 of 3).
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("InlineMid"); err != nil {
+		t.Fatalf("click InlineMid: %v", err)
+	}
+	tester.Frame()
+	if app.LightboxImagePath != img2 || len(app.LightboxImages) != 3 || app.LightboxIndex != 1 {
+		t.Fatalf("expected lightbox at index 1/3 (%q), got path=%q idx=%d len=%d", img2, app.LightboxImagePath, app.LightboxIndex, len(app.LightboxImages))
+	}
+
+	// Zoom in before switching so we verify switching resets zoom to fit (0).
+	if err := tester.Click("+"); err != nil {
+		t.Fatalf("click zoom in: %v", err)
+	}
+	tester.Frame()
+	if app.LightboxZoom == 0 {
+		t.Fatalf("expected zoom > 0 before navigating")
+	}
+
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-lightbox-nav-light.png"), tester.Image())
+
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-lightbox-nav-dark.png"), tester.Image())
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Frame()
+	}
+
+	// Right arrow moves to image 3 (index 2) and resets zoom.
+	tester.Key(0, ui.KeyRight)
+	tester.Frame()
+	if app.LightboxImagePath != img3 || app.LightboxIndex != 2 || app.LightboxZoom != 0 {
+		t.Fatalf("after KeyRight expected img3 (idx=2, zoom=0), got path=%q idx=%d zoom=%v", app.LightboxImagePath, app.LightboxIndex, app.LightboxZoom)
+	}
+
+	// Another Right arrow clamps at last image (index 2).
+	tester.Key(0, ui.KeyRight)
+	tester.Frame()
+	if app.LightboxImagePath != img3 || app.LightboxIndex != 2 {
+		t.Fatalf("after KeyRight at end expected clamp at img3 (idx=2), got path=%q idx=%d", app.LightboxImagePath, app.LightboxIndex)
+	}
+
+	// Left arrow moves back to image 2 (index 1), then image 1 (index 0).
+	tester.Key(0, ui.KeyLeft)
+	tester.Frame()
+	if app.LightboxImagePath != img2 || app.LightboxIndex != 1 {
+		t.Fatalf("after first KeyLeft expected img2 (idx=1), got path=%q idx=%d", app.LightboxImagePath, app.LightboxIndex)
+	}
+	tester.Key(0, ui.KeyLeft)
+	tester.Frame()
+	if app.LightboxImagePath != img1 || app.LightboxIndex != 0 {
+		t.Fatalf("after second KeyLeft expected img1 (idx=0), got path=%q idx=%d", app.LightboxImagePath, app.LightboxIndex)
+	}
+
+	// Another Left arrow clamps at first image (index 0).
+	tester.Key(0, ui.KeyLeft)
+	tester.Frame()
+	if app.LightboxImagePath != img1 || app.LightboxIndex != 0 {
+		t.Fatalf("after KeyLeft at start expected clamp at img1 (idx=0), got path=%q idx=%d", app.LightboxImagePath, app.LightboxIndex)
+	}
+
+	// Clicking the on-screen "›" and "‹" buttons also switches images.
+	if err := tester.Click("›"); err != nil {
+		t.Fatalf("click lightbox next button: %v", err)
+	}
+	tester.Frame()
+	if app.LightboxImagePath != img2 || app.LightboxIndex != 1 {
+		t.Fatalf("after clicking › expected img2 (idx=1), got path=%q idx=%d", app.LightboxImagePath, app.LightboxIndex)
+	}
+	if err := tester.Click("‹"); err != nil {
+		t.Fatalf("click lightbox prev button: %v", err)
+	}
+	tester.Frame()
+	if app.LightboxImagePath != img1 || app.LightboxIndex != 0 {
+		t.Fatalf("after clicking ‹ expected img1 (idx=0), got path=%q idx=%d", app.LightboxImagePath, app.LightboxIndex)
+	}
+
+	// Esc closes lightbox and clears gallery state.
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if app.LightboxImagePath != "" || len(app.LightboxImages) != 0 || app.LightboxIndex != 0 {
+		t.Fatalf("expected Esc to clear lightbox state, got path=%q len=%d idx=%d", app.LightboxImagePath, len(app.LightboxImages), app.LightboxIndex)
+	}
+}
+
+func TestLightboxPinchAndWheelZoom(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "zoom-gesture.png")
+	writeSolidPNG(t, imgPath, 400, 240, color.RGBA{R: 60, G: 130, B: 230, A: 255}, time.Now())
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.WorktreePath = tmp
+	th.Messages = []*Message{
+		{ID: "m-u1", IsUser: true, Text: "缩放手势测试"},
+		{ID: "m-a1", Text: "![GestureShot](" + filepath.ToSlash(imgPath) + ")"},
+	}
+
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("GestureShot"); err != nil {
+		t.Fatalf("click GestureShot: %v", err)
+	}
+	tester.Frame()
+	if app.LightboxImagePath != imgPath || app.LightboxZoom != 0 {
+		t.Fatalf("expected lightbox open at fit zoom, got path=%q zoom=%v", app.LightboxImagePath, app.LightboxZoom)
+	}
+
+	pt := ui.Point{X: 640, Y: 430}
+
+	// Trackpad pinch-out zooms in smoothly and compounds across rapid events.
+	tester.Pinch(pt, 1.5)
+	tester.Pinch(pt, 1.2)
+	tester.Frame()
+	if app.LightboxZoom < 1.75 || app.LightboxZoom > 1.85 {
+		t.Fatalf("expected compounded pinch zoom around 1.80, got %v", app.LightboxZoom)
+	}
+
+	// Pinch clamps at max zoom (4.0) and min zoom (0.25).
+	tester.Pinch(pt, 10)
+	tester.Frame()
+	if app.LightboxZoom != lightboxMaxZoom {
+		t.Fatalf("expected pinch zoom clamped to %v, got %v", lightboxMaxZoom, app.LightboxZoom)
+	}
+	tester.Pinch(pt, 0.01)
+	tester.Frame()
+	if app.LightboxZoom != lightboxMinZoom {
+		t.Fatalf("expected pinch zoom clamped to %v, got %v", lightboxMinZoom, app.LightboxZoom)
+	}
+
+	// Reset to fit with Key0, then test mouse wheel up (zoom in) and down (zoom out).
+	tester.Key(0, ui.Key0)
+	tester.Frame()
+	if app.LightboxZoom != 0 {
+		t.Fatalf("expected Key0 to reset zoom to 0 (fit), got %v", app.LightboxZoom)
+	}
+
+	tester.Wheel(pt, 0, -60, false, 0)
+	tester.Frame()
+	if app.LightboxZoom <= 1.0 {
+		t.Fatalf("expected mouse wheel up (DY < 0) to zoom in > 1.0, got %v", app.LightboxZoom)
+	}
+	afterWheelUp := app.LightboxZoom
+
+	tester.Wheel(pt, 0, 120, false, 0)
+	tester.Frame()
+	if app.LightboxZoom >= afterWheelUp {
+		t.Fatalf("expected mouse wheel down (DY > 0) to zoom out below %v, got %v", afterWheelUp, app.LightboxZoom)
+	}
+	afterWheelDown := app.LightboxZoom
+
+	// Plain trackpad two-finger scroll must not alter zoom (reserved for 2D panning).
+	tester.Scroll(pt, 25, 30)
+	tester.Frame()
+	if app.LightboxZoom != afterWheelDown {
+		t.Fatalf("expected plain trackpad two-finger scroll to preserve zoom %v, got %v", afterWheelDown, app.LightboxZoom)
+	}
+}

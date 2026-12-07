@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"cove/internal/components"
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -27,6 +28,9 @@ type appSignals struct {
 
 	// Top-level screen & layout signals.
 	themeMode      *ui.Signal[int]
+	fontSize       *ui.Signal[int]
+	uiFont         *ui.Signal[string]
+	monoFont       *ui.Signal[string]
 	locale         *ui.Signal[string]
 	showOnboarding *ui.Signal[bool]
 	showSettings   *ui.Signal[bool]
@@ -79,6 +83,8 @@ type appSignals struct {
 	modelPickerOpen         *ui.Signal[bool]
 	simplePickerOpen        *ui.Signal[bool]
 	langPickerOpen          *ui.Signal[bool]
+	fontPickerOpen          *ui.Signal[bool]
+	fontPickerSearch        *ui.Signal[string]
 	lightboxOpen            *ui.Signal[bool]
 }
 
@@ -99,11 +105,14 @@ func (a *App) ensureSignals() {
 	a.sig.onboardingRev = ui.NewSignal(0)
 
 	a.sig.themeMode = ui.NewSignal(a.ThemeMode)
+	a.sig.fontSize = ui.NewSignal(a.EffectiveFontSize())
+	a.sig.uiFont = ui.NewSignal(a.EffectiveUIFont())
+	a.sig.monoFont = ui.NewSignal(a.EffectiveMonoFont())
 	a.sig.locale = ui.NewSignal(a.LocaleOverride)
 	a.sig.showOnboarding = ui.NewSignal(a.ShowOnboarding)
 	a.sig.showSettings = ui.NewSignal(a.ShowSettings)
 	a.sig.sidebarHidden = ui.NewSignal(a.SidebarHidden)
-	a.sig.showDiff = ui.NewSignal(a.ShowDiff && a.activeThread() != nil)
+	a.sig.showDiff = ui.NewSignal(a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
 	a.sig.sidebarWidth = ui.NewSignal(a.SidebarWidth)
 	a.sig.chatSplitPct = ui.NewSignal(a.ChatSplitPct)
 	a.sig.diffChatPct = ui.NewSignal(a.diffPctFromWidth())
@@ -149,6 +158,8 @@ func (a *App) ensureSignals() {
 	a.sig.modelPickerOpen = ui.NewSignal(a.ModelPicker.Open)
 	a.sig.simplePickerOpen = ui.NewSignal(a.SimplePicker.Open)
 	a.sig.langPickerOpen = ui.NewSignal(a.LangPicker.Open)
+	a.sig.fontPickerOpen = ui.NewSignal(a.FontPicker.Open)
+	a.sig.fontPickerSearch = ui.NewSignal(a.FontPicker.Query)
 	a.sig.lightboxOpen = ui.NewSignal(a.LightboxImagePath != "")
 }
 
@@ -200,11 +211,14 @@ func (a *App) syncScalarSignals() {
 		return
 	}
 	setIfDiff(a.sig.themeMode, a.ThemeMode)
+	setIfDiff(a.sig.fontSize, a.EffectiveFontSize())
+	setIfDiff(a.sig.uiFont, a.EffectiveUIFont())
+	setIfDiff(a.sig.monoFont, a.EffectiveMonoFont())
 	setIfDiff(a.sig.locale, a.LocaleOverride)
 	setIfDiff(a.sig.showOnboarding, a.ShowOnboarding)
 	setIfDiff(a.sig.showSettings, a.ShowSettings)
 	setIfDiff(a.sig.sidebarHidden, a.SidebarHidden)
-	setIfDiff(a.sig.showDiff, a.ShowDiff && a.activeThread() != nil)
+	setIfDiff(a.sig.showDiff, a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
 	setIfDiff(a.sig.sidebarWidth, a.SidebarWidth)
 	setIfDiff(a.sig.chatSplitPct, a.ChatSplitPct)
 	setIfDiff(a.sig.diffChatPct, a.diffPctFromWidth())
@@ -250,6 +264,8 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.modelPickerOpen, a.ModelPicker.Open)
 	setIfDiff(a.sig.simplePickerOpen, a.SimplePicker.Open)
 	setIfDiff(a.sig.langPickerOpen, a.LangPicker.Open)
+	setIfDiff(a.sig.fontPickerOpen, a.FontPicker.Open)
+	setIfDiff(a.sig.fontPickerSearch, a.FontPicker.Query)
 	setIfDiff(a.sig.lightboxOpen, a.LightboxImagePath != "")
 
 	for _, p := range a.Panes {
@@ -372,8 +388,14 @@ func (a *App) applyWindowTheme(c *ui.Context, mode int) {
 	if c == nil {
 		return
 	}
-	lightUI := components.UITheme(components.NewPalette(false))
-	darkUI := components.UITheme(components.NewPalette(true))
+	lightPal := components.NewPalette(false)
+	lightPal.UIFont = a.EffectiveUIFont()
+	lightPal.MonoFont = a.EffectiveMonoFont()
+	darkPal := components.NewPalette(true)
+	darkPal.UIFont = a.EffectiveUIFont()
+	darkPal.MonoFont = a.EffectiveMonoFont()
+	lightUI := components.UITheme(lightPal)
+	darkUI := components.UITheme(darkPal)
 	switch mode {
 	case 1:
 		c.SetTheme(lightUI)
@@ -391,8 +413,14 @@ func (a *App) applyWindowTheme(c *ui.Context, mode int) {
 func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() {
 		mode := a.sig.themeMode.Get()
+		_ = a.sig.uiFont.Get()
+		_ = a.sig.monoFont.Get()
 		a.ThemeMode = mode
 		a.applyWindowTheme(c, mode)
+	})
+	ui.Effect(func() {
+		size := a.sig.fontSize.Get()
+		c.SetZoom(float32(size) / float32(config.DefaultFontSize))
 	})
 	ui.Effect(func() { a.SidebarWidth = a.sig.sidebarWidth.Get() })
 	ui.Effect(func() { a.ChatSplitPct = a.sig.chatSplitPct.Get() })
@@ -428,6 +456,7 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NewWorktree.ModelSearch = a.sig.newWorktreeModelSearch.Get() })
 	ui.Effect(func() { a.Update.ModalOpen = a.sig.updateModalOpen.Get() })
 	ui.Effect(func() { a.TabMenu.ShowSplitSubmenu = a.sig.tabMenuSubmenu.Get() })
+	ui.Effect(func() { a.FontPicker.Query = a.sig.fontPickerSearch.Get() })
 	ui.Effect(func() {
 		if !a.sig.lightboxOpen.Get() && a.LightboxImagePath != "" {
 			a.closeImageLightbox()

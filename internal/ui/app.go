@@ -48,6 +48,7 @@ type App struct {
 	ModelPicker    ModelPickerState
 	SimplePicker   SimplePickerState
 	LangPicker     LangPickerState
+	FontPicker     FontPickerState
 
 	// Online software updater state, version metadata, and test hooks.
 	AppVersion        string
@@ -91,6 +92,17 @@ type App struct {
 	// Theme override: 0 follow system, 1 light, 2 dark.
 	ThemeMode int
 
+	// Typography preferences: base body size (11..18, default 13) and optional
+	// custom primary UI / monospace font families ("" = Cove defaults).
+	FontSize             int
+	UIFont               string
+	MonoFont             string
+	fontFamiliesMu       sync.Mutex
+	fontFamilies         []ui.FontFamily
+	fontFamiliesLoaded   bool
+	fontFamiliesLoading  bool
+	listFontFamiliesFunc func() []ui.FontFamily
+
 	// LocaleOverride selects a supported BCP 47 language (see i18n.Supported),
 	// or "" to follow the system/window locale reported by MyGo.
 	LocaleOverride string
@@ -125,24 +137,32 @@ type App struct {
 	// Diff panel selection, image lightbox/cache, and Markdown options.
 	ActiveFileIdx         int
 	LightboxImagePath     string
+	LightboxImages        []string
+	LightboxIndex         int
 	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (0.25..4.0)
 	imageCache            sync.Map
 	remoteImageCache      sync.Map
+	renderingThread       *Thread
 	renderingWorktreePath string
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
+	notifyFunc            func(mygo.NotificationOptions)
 	MarkdownOpts          markdown.Options
 	ReasoningMDOpts       markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
-	Runner     agent.Runner
-	HookServer *agent.HookServer
-	CLIStatus  map[agent.Provider]agent.CLIStatus
+	Runner             agent.Runner
+	HookServer         *agent.HookServer
+	CLIStatus          map[agent.Provider]agent.CLIStatus
+	AgentUpdater       *agent.CLIUpdater
+	AgentUpdates       map[Provider]*AgentUpdateEntry
+	agentUpdateChecked bool
 
 	// ID generator counter (starts above seeded fixture IDs).
 	seq int
 
 	// pendingToast delivers background goroutine feedback on the next frame.
 	pendingToast    string
+	lastLocale      string
 	pendingTabDrop  *tabDropAction
 	chatAreaBounds  ui.Rect
 	rootEl          ui.Element
@@ -156,12 +176,14 @@ type App struct {
 	persistOnce     sync.Once
 	persistMu       sync.Mutex
 	persistWG       sync.WaitGroup
+	diffRefreshWG   sync.WaitGroup
 	persistCh       chan func()
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
 	openTerminal      func(dir string, env []string) (*terminal.Terminal, error)
 	openAgentTerminal func(dir string, command []string, env []string) (*terminal.Terminal, error)
+	onDiffRefreshDone func()
 }
 
 // NewApp initializes Cove with Arc UI Pro sample worktree data and two open
@@ -196,27 +218,31 @@ func NewApp() *App {
 			ProviderCodex:       true,
 			ProviderAntigravity: true,
 			ProviderOpenCode:    true,
+			ProviderHermes:      true,
 		},
 		ProviderModels: map[Provider][]agent.ModelChoice{
 			ProviderClaude:      agent.DefaultModels(agent.ProviderClaude),
 			ProviderCodex:       agent.DefaultModels(agent.ProviderCodex),
 			ProviderAntigravity: agent.DefaultModels(agent.ProviderAntigravity),
 			ProviderOpenCode:    agent.DefaultModels(agent.ProviderOpenCode),
+			ProviderHermes:      agent.DefaultModels(agent.ProviderHermes),
 		},
 		DefaultModels:         map[Provider]string{},
 		DefaultEfforts:        map[Provider]string{},
 		LastBaseBranches:      map[string]string{},
 		WorktreeCardCollapsed: map[string]bool{},
+		AgentUpdates:          map[Provider]*AgentUpdateEntry{},
 		WorkspaceName:         "Cove Workspace",
+		FontSize:              config.DefaultFontSize,
 		WorktreeRoot:          "~/.worktrees",
 		DefaultBaseBranch:     "main",
 		RunSetupScript:        true,
 		NotifyApproval:        true,
 		NotifyComplete:        true,
 		HookPort:              "54912",
-		openTerminal:          defaultOpenTerminal,
-		openAgentTerminal:     defaultOpenAgentTerminal,
 	}
+	a.openTerminal = a.defaultOpenTerminal
+	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	return a
 }
 
@@ -231,6 +257,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.ThemeMode = p.ThemeMode
 	a.CompactDensity = p.CompactDensity
 	a.DiffLayout = p.DiffLayout
+	a.FontSize = config.ClampFontSize(p.FontSize)
+	a.UIFont = strings.TrimSpace(p.UIFont)
+	a.MonoFont = strings.TrimSpace(p.MonoFont)
 	a.WorktreeRoot = p.WorktreeRoot
 	a.DefaultBaseBranch = p.BaseBranch
 	a.RunSetupScript = p.RunSetupScript
@@ -269,7 +298,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 		}
 	}
-	if len(p.Repos) > 0 {
+	if len(p.Repos) > 0 || len(p.Threads) > 0 {
 		// Advance a.seq past every persisted numeric ID before allocating any new
 		// IDs so newly created repos/threads/messages after restart never collide
 		// with restored items (which would cause two sidebar rows to share one ID).
@@ -312,8 +341,20 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		a.Threads = nil
 		seenThreadIDs := map[string]bool{}
 		for _, st := range p.Threads {
-			if fi, err := os.Stat(expandHome(st.WorktreePath)); err != nil || !fi.IsDir() {
-				continue
+			wsMode := WorkspaceMode(st.Workspace)
+			if wsMode == "" {
+				if st.RepoID == "" && strings.TrimSpace(st.WorktreePath) == "" {
+					wsMode = WorkspaceQuick
+				} else {
+					wsMode = WorkspaceWorktree
+				}
+			}
+			// Quick chats are not bound to a repository directory on disk; only
+			// verify directory existence for worktree and main-repo sessions.
+			if wsMode != WorkspaceQuick {
+				if fi, err := os.Stat(expandHome(st.WorktreePath)); err != nil || !fi.IsDir() {
+					continue
+				}
 			}
 			prov := Provider(st.Provider)
 			if prov == "" {
@@ -455,6 +496,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Branch:       st.Branch,
 				BaseBranch:   st.BaseBranch,
 				WorktreePath: st.WorktreePath,
+				Workspace:    wsMode,
 				Provider:     prov,
 				ModelID:      st.ModelID,
 				Effort:       st.Effort,
@@ -726,6 +768,7 @@ func (a *App) savePreferences() {
 			Branch:       th.Branch,
 			BaseBranch:   th.BaseBranch,
 			WorktreePath: th.WorktreePath,
+			Workspace:    string(th.workspaceMode()),
 			Provider:     string(th.Provider),
 			ModelID:      th.ModelID,
 			Effort:       th.Effort,
@@ -777,6 +820,9 @@ func (a *App) savePreferences() {
 		ThemeMode:         a.ThemeMode,
 		CompactDensity:    a.CompactDensity,
 		DiffLayout:        a.DiffLayout,
+		FontSize:          a.EffectiveFontSize(),
+		UIFont:            strings.TrimSpace(a.UIFont),
+		MonoFont:          strings.TrimSpace(a.MonoFont),
 		WorktreeRoot:      a.WorktreeRoot,
 		BaseBranch:        a.DefaultBaseBranch,
 		RunSetupScript:    a.RunSetupScript,
@@ -809,6 +855,7 @@ func (a *App) SavePreferences() {
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	a.closeModelPicker()
 	a.ShowSettings = true
 	a.Sync()
@@ -817,6 +864,7 @@ func (a *App) OpenSettings() {
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	a.closeModelPicker()
 	a.OnboardingStep = 0
 	a.ShowOnboarding = true
@@ -860,7 +908,9 @@ func (a *App) lang() string {
 	if a.LocaleOverride != "" {
 		return i18n.Normalize(a.LocaleOverride)
 	}
-	if a.uiCtx != nil {
+	// Never read reactive uiCtx.Locale() from a background goroutine while
+	// deferSignalSync is active; fall back to lastLocale captured on the UI thread.
+	if a.uiCtx != nil && !a.deferSignalSync.Load() {
 		return i18n.Normalize(a.uiCtx.Locale())
 	}
 	return a.currentLocaleTag()
@@ -961,7 +1011,9 @@ func (a *App) clearConfirm(key string) {
 }
 
 func (a *App) toast(msg string) {
-	if a.uiCtx != nil {
+	// uiCtx.Toast mutates MyGo's reactive toast signal; defer to pendingToast
+	// when called off the UI thread so syncScalarSignals flushes it safely.
+	if a.uiCtx != nil && !a.deferSignalSync.Load() {
 		a.uiCtx.Toast(msg)
 		return
 	}
@@ -986,7 +1038,91 @@ func (a *App) ToggleSplit() {
 	a.toggleSplitPane()
 }
 
-func defaultOpenTerminal(dir string, env []string) (*terminal.Terminal, error) {
+// EffectiveFontSize returns the normalized base UI font size in [11, 18].
+func (a *App) EffectiveFontSize() int {
+	return config.ClampFontSize(a.FontSize)
+}
+
+// EffectiveUIFont returns the active UI font stack, preserving CJK/system fallbacks.
+func (a *App) EffectiveUIFont() string {
+	return components.ComposeFontStack(a.UIFont, components.UIFont)
+}
+
+// EffectiveMonoFont returns the active monospace font stack for code, diffs, and terminals.
+func (a *App) EffectiveMonoFont() string {
+	return components.ComposeFontStack(a.MonoFont, components.MonoFont)
+}
+
+// SetFontSize updates the base font size (clamped to [11, 18]) and persists it.
+func (a *App) SetFontSize(size int) {
+	clamped := config.ClampFontSize(size)
+	if a.FontSize == clamped {
+		return
+	}
+	a.FontSize = clamped
+	a.savePreferences()
+	a.markSettings()
+}
+
+// AdjustFontSize shifts the base font size by delta DIPs (e.g. +1 or -1).
+func (a *App) AdjustFontSize(delta int) {
+	a.SetFontSize(a.EffectiveFontSize() + delta)
+}
+
+// ResetFontSize restores the default 13px base font size.
+func (a *App) ResetFontSize() {
+	a.SetFontSize(config.DefaultFontSize)
+}
+
+// SetUIFont sets the primary interface font family ("" restores Cove's default).
+func (a *App) SetUIFont(family string) {
+	trimmed := strings.TrimSpace(family)
+	if a.UIFont == trimmed {
+		return
+	}
+	a.UIFont = trimmed
+	a.savePreferences()
+	a.Sync()
+}
+
+// SetMonoFont sets the primary monospace font family ("" restores Cove's default)
+// and updates any live embedded Ghostty terminals immediately.
+func (a *App) SetMonoFont(family string) {
+	trimmed := strings.TrimSpace(family)
+	if a.MonoFont == trimmed {
+		return
+	}
+	a.MonoFont = trimmed
+	a.syncTerminalFonts()
+	a.savePreferences()
+	a.Sync()
+}
+
+func (a *App) syncTerminalFonts() {
+	font := terminal.Font{Family: a.EffectiveMonoFont()}
+	for _, th := range a.Threads {
+		if th.Term != nil {
+			th.Term.SetFont(font)
+		}
+		if th.AgentTerm != nil {
+			th.AgentTerm.SetFont(font)
+		}
+	}
+}
+
+func (a *App) handleTerminalZoom(z terminal.Zoom) bool {
+	// Route Cmd+=/Cmd+-/Cmd+0 inside a focused terminal to Cove's global font
+	// size setting so terminal text stays in lockstep with c.SetZoom rather than
+	// double-scaling or diverging from the rest of the workspace.
+	if z.Reset {
+		a.ResetFontSize()
+	} else if z.Steps != 0 {
+		a.AdjustFontSize(z.Steps)
+	}
+	return true
+}
+
+func (a *App) defaultOpenTerminal(dir string, env []string) (*terminal.Terminal, error) {
 	workDir := expandHome(dir)
 	if strings.TrimSpace(workDir) == "" {
 		workDir, _ = os.Getwd()
@@ -997,11 +1133,13 @@ func defaultOpenTerminal(dir string, env []string) (*terminal.Terminal, error) {
 	return terminal.New(terminal.Options{
 		Dir:              workDir,
 		Env:              env,
+		Font:             terminal.Font{Family: a.EffectiveMonoFont()},
+		OnZoom:           a.handleTerminalZoom,
 		ShellIntegration: true,
 	})
 }
 
-func defaultOpenAgentTerminal(dir string, command []string, env []string) (*terminal.Terminal, error) {
+func (a *App) defaultOpenAgentTerminal(dir string, command []string, env []string) (*terminal.Terminal, error) {
 	workDir := expandHome(dir)
 	if strings.TrimSpace(workDir) == "" {
 		workDir, _ = os.Getwd()
@@ -1013,6 +1151,8 @@ func defaultOpenAgentTerminal(dir string, command []string, env []string) (*term
 		Command:          command,
 		Dir:              workDir,
 		Env:              env,
+		Font:             terminal.Font{Family: a.EffectiveMonoFont()},
+		OnZoom:           a.handleTerminalZoom,
 		ShellIntegration: true,
 	})
 }
@@ -1034,6 +1174,7 @@ func (a *App) Close() {
 		a.Update.cancel()
 		a.Update.cancel = nil
 	}
+	a.closeAgentUpdates()
 	for _, t := range a.Threads {
 		t.cancelTurn()
 		if t.Term != nil {
@@ -1049,7 +1190,9 @@ func (a *App) Close() {
 		_ = a.HookServer.Close()
 		a.HookServer = nil
 	}
-	// Drain any in-flight background persistence jobs before exit.
+	// Drain in-flight background diff refreshes before persistence (since a
+	// completed refresh may enqueue a preference save) and before exit/cleanup.
+	a.diffRefreshWG.Wait()
 	a.persistWG.Wait()
 }
 
@@ -1081,12 +1224,21 @@ func (a *App) nextID(prefix string) string {
 func (a *App) resolvePalette() components.Palette {
 	c := ui.Current()
 	a.applyWindowTheme(c, a.ThemeMode)
-	pal := components.AdaptivePalette()
-	uiTheme := components.UITheme(components.NewPalette(false))
+	// Scale the entire native UI crisply via MyGo's content zoom so typography,
+	// Markdown, DiffView, Ghostty terminals, icons, and fixed-height chrome stay
+	// proportionally balanced without text clipping at larger sizes.
+	c.SetZoom(float32(a.EffectiveFontSize()) / float32(config.DefaultFontSize))
 
+	pal := components.AdaptivePalette()
+	pal.UIFont = a.EffectiveUIFont()
+	pal.MonoFont = a.EffectiveMonoFont()
+	lightPal := components.NewPalette(false)
+	lightPal.UIFont = pal.UIFont
+	lightPal.MonoFont = pal.MonoFont
+	uiTheme := components.UITheme(lightPal)
 	mdTheme := markdown.DefaultTheme(uiTheme)
-	mdTheme.Font = components.UIFont
-	mdTheme.CodeFont = components.MonoFont
+	mdTheme.Font = pal.UIFont
+	mdTheme.CodeFont = pal.MonoFont
 	mdTheme.FontSize = 13.5
 	mdTheme.LineHeight = 1.55
 	mdTheme.Text = pal.Text
@@ -1106,8 +1258,8 @@ func (a *App) resolvePalette() components.Palette {
 	}
 
 	rsTheme := markdown.DefaultTheme(uiTheme)
-	rsTheme.Font = components.UIFont
-	rsTheme.CodeFont = components.MonoFont
+	rsTheme.Font = pal.UIFont
+	rsTheme.CodeFont = pal.MonoFont
 	rsTheme.FontSize = 12
 	rsTheme.LineHeight = 1.55
 	rsTheme.Text = pal.TextSecondary
@@ -1133,7 +1285,14 @@ func (a *App) resolvePalette() components.Palette {
 func (a *App) View() {
 	c := ui.Current()
 	a.uiCtx = c
+	if loc := strings.TrimSpace(c.Locale()); loc != "" {
+		a.lastLocale = i18n.Normalize(loc)
+	}
 	a.ensureSignals()
+	// Push current App fields into signals before binding effects so a View()
+	// remount (e.g. on system locale change) never overwrites App fields with
+	// stale signal values from before the remount.
+	a.syncScalarSignals()
 	pal := a.resolvePalette()
 	a.bindFieldEffects(c)
 
@@ -1167,6 +1326,28 @@ func (a *App) View() {
 		}
 		a.markScreen()
 	})
+	// Global font-size shortcuts work across main workspace and Settings, except
+	// while the image lightbox owns zoom gestures.
+	zoomIn := func() {
+		if a.ShowOnboarding || a.LightboxImagePath != "" {
+			return
+		}
+		a.AdjustFontSize(1)
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyEqual, zoomIn)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual, zoomIn)
+	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() {
+		if a.ShowOnboarding || a.LightboxImagePath != "" {
+			return
+		}
+		a.AdjustFontSize(-1)
+	})
+	ui.Shortcut(ui.Cmd, ui.Key0, func() {
+		if a.ShowOnboarding || a.LightboxImagePath != "" {
+			return
+		}
+		a.ResetFontSize()
+	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if a.ShowOnboarding {
 			return
@@ -1175,7 +1356,10 @@ func (a *App) View() {
 			if a.CommandPalette.Open || a.Update.ModalOpen {
 				return
 			}
-			if a.LangPicker.Open {
+			if a.FontPicker.Open {
+				a.closeFontPicker()
+				a.markOverlays()
+			} else if a.LangPicker.Open {
 				a.LangPicker.Open = false
 				a.markOverlays()
 			} else if a.ModelPicker.Open {
@@ -1304,7 +1488,7 @@ func (a *App) View() {
 		style.Width(style.Fill),
 		style.Height(style.Fill),
 		style.Background(pal.Background),
-		style.Font(components.UIFont),
+		style.Dynamic(func() style.Attr { return style.Font(a.sig.uiFont.Get()) }),
 		style.FontWeight(style.Light),
 	)
 	a.rootEl = root
@@ -1313,6 +1497,9 @@ func (a *App) View() {
 		loc := a.sig.locale.Get()
 		// Read c.Locale() so window locale changes (e.g. Tester.SetLocale) re-render localized text.
 		winLoc := c.Locale()
+		if trimmed := strings.TrimSpace(winLoc); trimmed != "" {
+			a.lastLocale = i18n.Normalize(trimmed)
+		}
 		if a.sig.showOnboarding.Get() {
 			return "onboarding:" + loc + ":" + winLoc
 		}
@@ -1322,35 +1509,43 @@ func (a *App) View() {
 		return "workspace:" + loc + ":" + winLoc
 	}
 
-	root.Children(func() {
-		ui.DynamicOn(screenMode, func(mode string) {
-			switch {
-			case strings.HasPrefix(mode, "onboarding:"):
-				a.renderOnboarding(pal)
-			case strings.HasPrefix(mode, "settings:"):
-				a.renderSettingsPage(pal)
-			default:
-				ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
-					func() { a.renderMainArea(pal) },
-					func() {
-						ui.Split(a.sig.sidebarWidth,
-							func() { a.renderSidebar(pal) },
-							func() { a.renderMainArea(pal) },
-						).Reset(260).Style(style.Width(style.Fill), style.Height(style.Fill))
-					},
-				)
-			}
-		})
+	fontKey := func() string {
+		return a.sig.uiFont.Get() + "\x00" + a.sig.monoFont.Get()
+	}
 
-		// Floating overlays, popovers, and modals stay outside the main workspace
-		// layout tree and mount/unmount independently via their own signals.
-		a.renderTabContextMenu(pal)
-		a.renderModelPickerPopover(pal)
-		a.renderSimplePickerPopover(pal)
-		a.renderLangPickerPopover(pal)
-		a.renderUpdateModal(pal)
-		a.renderImageLightbox(pal)
-		a.renderCommandPalette(pal)
+	root.Children(func() {
+		ui.DynamicOn(fontKey, func(_ string) {
+			activePal := a.resolvePalette()
+			ui.DynamicOn(screenMode, func(mode string) {
+				switch {
+				case strings.HasPrefix(mode, "onboarding:"):
+					a.renderOnboarding(activePal)
+				case strings.HasPrefix(mode, "settings:"):
+					a.renderSettingsPage(activePal)
+				default:
+					ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
+						func() { a.renderMainArea(activePal) },
+						func() {
+							ui.Split(a.sig.sidebarWidth,
+								func() { a.renderSidebar(activePal) },
+								func() { a.renderMainArea(activePal) },
+							).Reset(260).Style(style.Width(style.Fill), style.Height(style.Fill))
+						},
+					)
+				}
+			})
+
+			// Floating overlays, popovers, and modals stay outside the main workspace
+			// layout tree and mount/unmount independently via their own signals.
+			a.renderTabContextMenu(activePal)
+			a.renderModelPickerPopover(activePal)
+			a.renderSimplePickerPopover(activePal)
+			a.renderLangPickerPopover(activePal)
+			a.renderFontPickerPopover(activePal)
+			a.renderUpdateModal(activePal)
+			a.renderImageLightbox(activePal)
+			a.renderCommandPalette(activePal)
+		})
 		a.renderToastViewport(pal)
 	})
 }
@@ -1572,7 +1767,7 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 			"COVE_THREAD_ID="+t.ID,
 		)
 	}
-	term, err := a.openTerminal(t.WorktreePath, termEnv)
+	term, err := a.openTerminal(a.effectiveWorkDir(t), termEnv)
 	if err != nil {
 		t.TermErr = err.Error()
 		a.toast(a.tf("toast.termFallback", map[string]any{"err": err.Error()}))
@@ -1852,15 +2047,84 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 	t.TerminalLogs = append(t.TerminalLogs, "✓ Updated "+targetFile+" and verified tests.")
 }
 
+type existingWorktreeOption struct {
+	RepoID       string
+	Branch       string
+	ShortBranch  string
+	BaseBranch   string
+	WorktreePath string
+	IsDemo       bool
+}
+
+func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
+	if repoID == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []existingWorktreeOption
+	for _, th := range a.Threads {
+		if th.RepoID != repoID || !th.isWorktree() || strings.TrimSpace(th.WorktreePath) == "" {
+			continue
+		}
+		key := normalizeWorktreeKey(repoID, th.WorktreePath, th.Branch)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, existingWorktreeOption{
+			RepoID:       repoID,
+			Branch:       th.Branch,
+			ShortBranch:  th.shortBranch(),
+			BaseBranch:   th.BaseBranch,
+			WorktreePath: th.WorktreePath,
+			IsDemo:       th.IsDemo,
+		})
+	}
+	return out
+}
+
+func (a *App) syncExistingWorktreeTarget(tab *ChatTab, repo Repo) {
+	if tab == nil {
+		return
+	}
+	opts := a.existingWorktreesForRepo(repo.ID)
+	if len(opts) == 0 {
+		tab.clearWorktreeTarget()
+		return
+	}
+	if tab.TargetWorktreePath != "" && tab.TargetRepoID == repo.ID {
+		curKey := normalizeWorktreeKey(repo.ID, tab.TargetWorktreePath, tab.TargetBranch)
+		for _, o := range opts {
+			if normalizeWorktreeKey(o.RepoID, o.WorktreePath, o.Branch) == curKey {
+				return
+			}
+		}
+	}
+	first := opts[0]
+	tab.TargetRepoID = first.RepoID
+	tab.TargetBranch = first.Branch
+	tab.TargetBaseBranch = first.BaseBranch
+	tab.TargetWorktreePath = first.WorktreePath
+	tab.TargetIsDemo = first.IsDemo
+}
+
+func (a *App) hasOnlyDemoRepos() bool {
+	if len(a.Repos) == 0 {
+		return false
+	}
+	for _, r := range a.Repos {
+		if !r.IsDemo {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	prompt := strings.TrimSpace(tab.NewPrompt)
 	atts := cloneAttachments(tab.Attachments)
 	if prompt == "" && len(atts) == 0 {
 		a.toast(a.t("toast.emptyPrompt"))
-		return
-	}
-	if len(a.Repos) == 0 {
-		a.toast(a.t("sidebar.addRepoTitle"))
 		return
 	}
 	model := a.syncBlankAgent(tab)
@@ -1869,9 +2133,13 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.focusPane(pane)
-	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
-	bases := a.repoBranches(repo)
-	base := bases[tab.NewBranchIdx%len(bases)]
+
+	effectiveMode := tab.NewSessionMode
+	if len(a.Repos) == 0 {
+		effectiveMode = NewSessionQuick
+	} else if tab.TargetWorktreePath != "" && effectiveMode == NewSessionWorktree {
+		effectiveMode = NewSessionExistingWorktree
+	}
 
 	titleSrc := prompt
 	if titleSrc == "" && len(atts) > 0 {
@@ -1879,9 +2147,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	}
 	agentPrompt, imagePaths := buildAgentPromptWithAttachments(prompt, atts)
 
-	slug := a.branchSlugForPrompt(titleSrc)
 	id := a.nextID("th")
-	branch := "task/" + slug
 	modelID := strings.TrimSpace(tab.NewModelID)
 	if modelID == "" {
 		modelID = a.defaultModelIDFor(model.Provider)
@@ -1891,12 +2157,132 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		effort = a.defaultEffortFor(model.Provider)
 	}
 	displayLabel := a.composerModelLabel(model.Provider, modelID, effort, false)
-	a.rememberRepoBranch(repo, base)
+
+	// Case 0: Lightweight conversation without a repository or Git worktree.
+	if effectiveMode == NewSessionQuick {
+		isDemo := a.Runner == nil && a.hasOnlyDemoRepos()
+		a.rememberModelSelection(model.Provider, modelID, effort, !isDemo)
+		reply := &Message{
+			ID:           a.nextID("msg-a"),
+			ThinkingLive: !isDemo && a.Runner != nil,
+		}
+		th := &Thread{
+			ID:         id,
+			Title:      truncateRunes(titleSrc, 44),
+			Workspace:  WorkspaceQuick,
+			Provider:   model.Provider,
+			ModelID:    modelID,
+			Effort:     effort,
+			ModelLabel: displayLabel,
+			Mode:       agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+			Status:     StatusRunning,
+			Elapsed:    "0m 00s",
+			IsDemo:     isDemo,
+			Messages: []*Message{
+				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				reply,
+			},
+		}
+		if th.IsDemo || a.Runner == nil {
+			reply.Text = a.tf("reply.startedQuickChat", map[string]any{
+				"model": displayLabel,
+			})
+			th.Status = StatusReady
+		}
+		a.Threads = append([]*Thread{th}, a.Threads...)
+		tab.ThreadID = th.ID
+		tab.NewPrompt = ""
+		tab.Attachments = nil
+		tab.clearWorktreeTarget()
+		tab.ForceScrollBottom = true
+		a.ActiveThreadID = th.ID
+		a.ActiveFileIdx = 0
+		if !th.IsDemo {
+			a.savePreferences()
+		}
+		if !th.IsDemo && a.Runner != nil {
+			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
+		}
+		return
+	}
+
+	if len(a.Repos) == 0 {
+		a.toast(a.t("sidebar.addRepoTitle"))
+		return
+	}
+	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+	bases := a.repoBranches(repo)
+	base := bases[tab.NewBranchIdx%len(bases)]
+	slug := a.branchSlugForPrompt(titleSrc)
+	branch := "task/" + slug
 	a.rememberModelSelection(model.Provider, modelID, effort, !repo.IsDemo)
 
-	// Case 1: User clicked "+" on an existing worktree in the sidebar -> launch
-	// a new agent session inside that exact worktree (no new `git worktree add`).
-	if tab.TargetWorktreePath != "" {
+	// Case 1: Main repository checkout directory (no new `git worktree add`).
+	if effectiveMode == NewSessionMainRepo {
+		mainBranch := repo.BaseBranch
+		if mainBranch == "" {
+			mainBranch = base
+		}
+		reply := &Message{
+			ID:           a.nextID("msg-a"),
+			ThinkingLive: !repo.IsDemo && a.Runner != nil,
+		}
+		th := &Thread{
+			ID:           id,
+			RepoID:       repo.ID,
+			Title:        truncateRunes(titleSrc, 44),
+			Branch:       mainBranch,
+			BaseBranch:   mainBranch,
+			WorktreePath: repo.Path,
+			Workspace:    WorkspaceMainRepo,
+			Provider:     model.Provider,
+			ModelID:      modelID,
+			Effort:       effort,
+			ModelLabel:   displayLabel,
+			Mode:         agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+			Status:       StatusRunning,
+			Elapsed:      "0m 00s",
+			IsDemo:       repo.IsDemo,
+			Messages: []*Message{
+				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				reply,
+			},
+		}
+		if th.IsDemo || a.Runner == nil {
+			reply.Text = a.tf("reply.openedInMainRepo", map[string]any{
+				"repo":   repo.Name,
+				"branch": mainBranch,
+				"model":  displayLabel,
+			})
+			th.Status = StatusReady
+		}
+		a.Threads = append([]*Thread{th}, a.Threads...)
+		tab.ThreadID = th.ID
+		tab.NewPrompt = ""
+		tab.Attachments = nil
+		tab.clearWorktreeTarget()
+		tab.ForceScrollBottom = true
+		a.ActiveThreadID = th.ID
+		a.ActiveFileIdx = 0
+		if !th.IsDemo {
+			a.savePreferences()
+		}
+		if !th.IsDemo && a.Runner != nil {
+			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+		return
+	}
+
+	// Case 2: Existing linked worktree (chosen from canvas or sidebar "+" button).
+	if effectiveMode == NewSessionExistingWorktree {
+		if tab.TargetWorktreePath == "" {
+			a.syncExistingWorktreeTarget(tab, repo)
+		}
+		if tab.TargetWorktreePath == "" {
+			a.toast(a.t("toast.noExistingWorktree"))
+			return
+		}
 		targetRepoID := tab.TargetRepoID
 		if targetRepoID == "" {
 			targetRepoID = repo.ID
@@ -1920,6 +2306,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Branch:       targetBranch,
 			BaseBranch:   targetBase,
 			WorktreePath: tab.TargetWorktreePath,
+			Workspace:    WorkspaceWorktree,
 			Provider:     model.Provider,
 			ModelID:      modelID,
 			Effort:       effort,
@@ -1944,11 +2331,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		tab.ThreadID = th.ID
 		tab.NewPrompt = ""
 		tab.Attachments = nil
-		tab.TargetRepoID = ""
-		tab.TargetBranch = ""
-		tab.TargetBaseBranch = ""
-		tab.TargetWorktreePath = ""
-		tab.TargetIsDemo = false
+		tab.clearWorktreeTarget()
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
@@ -1960,6 +2343,9 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 
+	a.rememberRepoBranch(repo, base)
+
+	// Case 3: New isolated Git worktree.
 	if !repo.IsDemo && a.Runner != nil {
 		wt := a.computeWorktreePath(repo, slug)
 		reply := &Message{
@@ -1973,6 +2359,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Branch:       branch,
 			BaseBranch:   base,
 			WorktreePath: wt,
+			Workspace:    WorkspaceWorktree,
 			Provider:     model.Provider,
 			ModelID:      modelID,
 			Effort:       effort,
@@ -2006,6 +2393,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		Branch:       branch,
 		BaseBranch:   base,
 		WorktreePath: wt,
+		Workspace:    WorkspaceWorktree,
 		Provider:     model.Provider,
 		ModelID:      modelID,
 		Effort:       effort,
@@ -2108,7 +2496,8 @@ type ConfirmDeleteState struct {
 }
 
 func (a *App) requestDeleteWorktree(t *Thread) {
-	if t == nil {
+	// Never offer destructive worktree removal on a main repo checkout or quick chat.
+	if t == nil || !t.isWorktree() {
 		return
 	}
 	a.closeTabContextMenu()
@@ -2264,9 +2653,57 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		modelID = a.defaultModelIDFor(prov)
 		effort = a.defaultEffortFor(prov)
 	}
+	targetMode := a.NewWorktree.TargetMode
 	a.NewWorktree.Open = false
 	a.NewWorktree.BranchDropOpen = false
 	a.NewWorktree.AgentDropOpen = false
+
+	displayLabel := a.composerModelLabel(prov, modelID, effort, false)
+	mode := agent.DefaultPermissionMode(agent.Provider(prov))
+	if a.RepoCollapsed != nil {
+		a.RepoCollapsed[repo.ID] = false
+	}
+	if a.NewWorktree.Provider != "" {
+		a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
+	}
+
+	// Direct Main Directory session: attach to repo.Path without creating a worktree.
+	if targetMode == 1 {
+		mainBranch := repo.BaseBranch
+		if mainBranch == "" {
+			mainBranch = baseBranch
+		}
+		th := &Thread{
+			ID:           a.nextID("th"),
+			RepoID:       repo.ID,
+			Title:        mainBranch,
+			Branch:       mainBranch,
+			BaseBranch:   mainBranch,
+			WorktreePath: repo.Path,
+			Workspace:    WorkspaceMainRepo,
+			Provider:     prov,
+			ModelID:      modelID,
+			Effort:       effort,
+			ModelLabel:   displayLabel,
+			Mode:         mode,
+			Status:       StatusReady,
+			IsDemo:       repo.IsDemo,
+		}
+		a.Threads = append([]*Thread{th}, a.Threads...)
+		pane := a.focusedPane()
+		a.openThreadInPane(pane, th.ID)
+		if openInTUI {
+			if tab := pane.currentTab(); tab != nil {
+				tab.ViewMode = 1
+			}
+			a.ensureAgentTUI(th, false)
+		}
+		if !repo.IsDemo {
+			a.savePreferences()
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+		return
+	}
 
 	var slug, branch string
 	if rawBranch == "" {
@@ -2280,15 +2717,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		branch = "feat/" + slug
 	}
 
-	displayLabel := a.composerModelLabel(prov, modelID, effort, false)
-	mode := agent.DefaultPermissionMode(agent.Provider(prov))
-	if a.RepoCollapsed != nil {
-		a.RepoCollapsed[repo.ID] = false
-	}
 	a.rememberRepoBranch(repo, baseBranch)
-	if a.NewWorktree.Provider != "" {
-		a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
-	}
 
 	wt := repo.Path + "/.worktrees/" + slug
 	if !repo.IsDemo {
@@ -2301,6 +2730,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		Branch:       branch,
 		BaseBranch:   baseBranch,
 		WorktreePath: wt,
+		Workspace:    WorkspaceWorktree,
 		Provider:     prov,
 		ModelID:      modelID,
 		Effort:       effort,
@@ -2361,6 +2791,12 @@ func (a *App) deleteSessionOnly(id string) {
 func (a *App) deleteThreadByID(id string) {
 	t := a.threadByID(id)
 	if t == nil {
+		return
+	}
+	// Main-repo and quick-chat sessions do not own an isolated worktree; delete
+	// only the single conversation without touching sibling sessions or disk files.
+	if !t.isWorktree() {
+		a.deleteSessionOnly(id)
 		return
 	}
 	branch := t.Branch

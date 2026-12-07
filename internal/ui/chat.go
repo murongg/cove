@@ -500,7 +500,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneIdx int, 
 						a.markTabs()
 					})
 
-				if active := a.activeThread(); active != nil {
+				if active := a.activeThread(); active != nil && active.hasGitRepo() {
 					diffLbl := a.tf("tab.diffCount", map[string]any{"count": len(active.Files)})
 					components.SecondaryButton(pal, diffLbl, nil).
 						Key("toggle-diff-btn").
@@ -755,43 +755,66 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 		).
 		Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-				branchKey := "branch-" + t.ID
-				branchCopied := a.isCopied(branchKey)
-				pillAttrs := []style.Attr{
-					style.Padding(3, 8),
-					style.Gap(5),
-					style.Radius(components.RadiusPill),
-					style.Align(style.Center),
-					style.Cursor(style.CursorPointer),
-					style.Shrink(1),
-					style.MinWidth(0),
-					components.StatusMorphTransition,
-					components.PressScale(0.97),
-				}
-				if branchCopied {
-					pillAttrs = append(pillAttrs, style.Background(pal.SuccessBg))
+				if t.isQuickChat() {
+					ui.Row().Key("quick-pill-"+t.ID).
+						Style(
+							style.Padding(3, 8),
+							style.Gap(5),
+							style.Radius(components.RadiusPill),
+							style.Background(pal.SurfaceMuted),
+							style.Align(style.Center),
+							style.Shrink(1),
+							style.MinWidth(0),
+						).
+						Children(func() {
+							ui.Icon(icons.chatIcon).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+							ui.Text(a.t("chat.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+						})
 				} else {
-					pillAttrs = append(pillAttrs, style.Background(pal.SurfaceMuted), style.Hover(style.Background(pal.SurfaceHover)))
-				}
-				branchPill := ui.ButtonBase().Key("copy-branch-" + t.ID).
-					Style(pillAttrs...).
-					Label("Copy branch " + t.Branch)
-				branchPill.Children(func() {
-					ic := icons.branch
-					fg := pal.TextMuted
-					lbl := t.Branch
-					if branchCopied {
-						ic = icons.check
-						fg = pal.Success
-						lbl = a.t("common.copied")
+					branchKey := "branch-" + t.ID
+					branchCopied := a.isCopied(branchKey)
+					pillAttrs := []style.Attr{
+						style.Padding(3, 8),
+						style.Gap(5),
+						style.Radius(components.RadiusPill),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Shrink(1),
+						style.MinWidth(0),
+						components.StatusMorphTransition,
+						components.PressScale(0.97),
 					}
-					ui.Icon(ic).Style(style.FontSize(11), style.TextColor(fg)).ContentTransition(ui.ContentTransition{})
-					ui.Text(lbl).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(fg), style.SingleLine(true))
-				})
-				branchPill.OnClick(func() {
-					c.WriteClipboard(t.Branch)
-					a.markCopied(branchKey)
-				})
+					if branchCopied {
+						pillAttrs = append(pillAttrs, style.Background(pal.SuccessBg))
+					} else {
+						pillAttrs = append(pillAttrs, style.Background(pal.SurfaceMuted), style.Hover(style.Background(pal.SurfaceHover)))
+					}
+					branchPill := ui.ButtonBase().Key("copy-branch-" + t.ID).
+						Style(pillAttrs...).
+						Label("Copy branch " + t.Branch)
+					branchPill.Children(func() {
+						ic := icons.branch
+						if t.isMainRepo() {
+							ic = icons.folder
+						}
+						fg := pal.TextMuted
+						lbl := t.Branch
+						if t.isMainRepo() {
+							lbl = a.tf("blank.mainDirPill", map[string]any{"branch": t.Branch})
+						}
+						if branchCopied {
+							ic = icons.check
+							fg = pal.Success
+							lbl = a.t("common.copied")
+						}
+						ui.Icon(ic).Style(style.FontSize(11), style.TextColor(fg)).ContentTransition(ui.ContentTransition{})
+						ui.Text(lbl).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(fg), style.SingleLine(true))
+					})
+					branchPill.OnClick(func() {
+						c.WriteClipboard(t.Branch)
+						a.markCopied(branchKey)
+					})
+				}
 
 				switch t.Status {
 				case StatusWaiting:
@@ -824,20 +847,22 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					a.Sync()
 				})
 
-				if !compact {
-					components.GhostButton(pal, a.t("header.ide"), icons.external, pal.TextMuted, false).
-						Key("open-ide-" + tab.ID).
-						OnClick(func() {
-							a.focusPane(pane)
-							a.openThreadInIDE(t)
-						})
-				} else {
-					components.IconButton(pal, a.t("header.ide"), icons.external, false).
-						Key("open-ide-" + tab.ID).
-						OnClick(func() {
-							a.focusPane(pane)
-							a.openThreadInIDE(t)
-						})
+				if t.hasGitRepo() {
+					if !compact {
+						components.GhostButton(pal, a.t("header.ide"), icons.external, pal.TextMuted, false).
+							Key("open-ide-" + tab.ID).
+							OnClick(func() {
+								a.focusPane(pane)
+								a.openThreadInIDE(t)
+							})
+					} else {
+						components.IconButton(pal, a.t("header.ide"), icons.external, false).
+							Key("open-ide-" + tab.ID).
+							OnClick(func() {
+								a.focusPane(pane)
+								a.openThreadInIDE(t)
+							})
+					}
 				}
 			})
 		})
@@ -866,7 +891,7 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 					renderProviderIcon(t.Provider, 14, pal)
 					ui.Text("$ "+t.AgentTermCmd).
-						Style(style.Font(components.MonoFont), style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+						Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 					if t.AgentTerm != nil {
 						components.Badge(pal.SuccessBg, pal.Success, a.t("chat.tuiLive"))
 					} else {
@@ -904,13 +929,17 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 							}
 							ui.Text(sessionLbl).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(pal.Text), style.SingleLine(true))
 						})
-						ui.Text(t.WorktreePath).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+						trayPath := t.WorktreePath
+						if trayPath == "" {
+							trayPath = "~"
+						}
+						ui.Text(trayPath).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 					})
 
 					components.Inset(pal).Style(style.Padding(10, 12), style.Gap(4)).Children(func() {
-						ui.Text("$ "+t.AgentTermCmd).Style(style.Font(components.MonoFont), style.FontSize(12), style.TextColor(pal.Text)).Selectable()
+						ui.Text("$ "+t.AgentTermCmd).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.Text)).Selectable()
 						if t.AgentTermErr != "" {
-							ui.Text("✕ "+t.AgentTermErr).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.Danger))
+							ui.Text("✕ "+t.AgentTermErr).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Danger))
 						}
 					})
 
@@ -928,7 +957,7 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 							} else if strings.HasPrefix(line, "✕") {
 								col = pal.Danger
 							}
-							ui.Text(line).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(col)).Selectable()
+							ui.Text(line).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(col)).Selectable()
 						}
 					})
 				}
@@ -942,319 +971,427 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 	if tab == nil {
 		return
 	}
-	hasRepos := ui.NewMemo(func() bool {
-		_ = a.sig.sidebarRev.Get()
-		_ = a.sig.chatRev.Get()
-		return len(a.Repos) > 0
+	promptSig := tab.ensureNewPromptSig()
+	ui.Watch(promptSig.Get, func(v, _ string) {
+		tab.NewPrompt = v
 	})
+	dragOverSig := ui.NewSignal(false)
 
-	ui.DynamicOn(hasRepos.Get, func(ok bool) {
-		if !ok {
-			ui.Column().Key("blank-empty-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(32)).Children(func() {
-				ui.Column().Style(style.MaxWidth(440), style.Gap(16), style.Align(style.Center)).Children(func() {
-					ui.Box().
-						Style(style.Width(48), style.Height(48), style.Radius(14), style.Background(pal.SurfaceMuted), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Justify(style.Center)).
-						Children(func() {
-							ui.Icon(icons.folder).Style(style.FontSize(20), style.TextColor(pal.TextMuted))
-						})
-					ui.Column().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-						ui.Text(func() string {
-							_ = a.sig.locale.Get()
-							return a.t("blank.noRepoTitle")
-						}).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(pal.Text))
-						ui.Text(func() string {
-							_ = a.sig.locale.Get()
-							return a.t("blank.noRepoSubtitle")
-						}).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
-					})
-					ui.Dynamic(func() {
-						_ = a.sig.locale.Get()
-						components.PrimaryButton(pal, a.t("blank.addRepoCTA"), icons.plus).
-							Key("blank-add-repo-" + tab.ID).
-							OnClick(func() {
-								a.addLocalRepoDialog()
-							})
-					})
-				})
-			})
-			return
+	resolveMode := func() (hasRepos bool, effectiveMode NewSessionMode, repo Repo, base string) {
+		hasRepos = len(a.Repos) > 0
+		effectiveMode = tab.NewSessionMode
+		if !hasRepos {
+			effectiveMode = NewSessionQuick
+		} else if tab.TargetWorktreePath != "" && effectiveMode == NewSessionWorktree {
+			// Honor legacy callers that only populated TargetWorktreePath.
+			effectiveMode = NewSessionExistingWorktree
+			tab.NewSessionMode = NewSessionExistingWorktree
 		}
+		if hasRepos {
+			repo = a.Repos[tab.NewRepoIdx%len(a.Repos)]
+			bases := a.repoBranches(repo)
+			base = bases[tab.NewBranchIdx%len(bases)]
+			if effectiveMode == NewSessionExistingWorktree {
+				a.syncExistingWorktreeTarget(tab, repo)
+			}
+		}
+		return hasRepos, effectiveMode, repo, base
+	}
 
-		promptSig := tab.ensureNewPromptSig()
-		ui.Watch(promptSig.Get, func(v, _ string) {
-			tab.NewPrompt = v
-		})
-		dragOverSig := ui.NewSignal(false)
+	ui.Column().Key("blank-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+		ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.Padding(32, 24)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Dynamic(func() {
+					_ = a.sig.sidebarRev.Get()
+					_ = a.sig.chatRev.Get()
+					_ = a.sig.locale.Get()
+					hasRepos, effectiveMode, repo, _ := resolveMode()
 
-		ui.Column().Key("blank-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
-			ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.Padding(32, 24)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-					ui.Dynamic(func() {
-						_ = a.sig.locale.Get()
-						ui.Column().Style(style.Width(style.Fill), style.MaxWidth(580), style.Gap(18), style.Padding(36, 0, 12, 0), style.Align(style.Center)).Children(func() {
+					if !hasRepos {
+						ui.Column().Key("blank-empty-"+tab.ID).Style(style.MaxWidth(460), style.Gap(16), style.Padding(44, 0, 12, 0), style.Align(style.Center)).Children(func() {
 							ui.Box().
-								Style(style.Width(42), style.Height(42), style.Radius(12), style.Background(pal.SurfaceMuted), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Justify(style.Center)).
+								Style(style.Width(48), style.Height(48), style.Radius(14), style.Background(pal.SurfaceMuted), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Justify(style.Center)).
 								Children(func() {
-									ui.Icon(icons.chatIcon).Style(style.FontSize(18), style.TextColor(pal.TextMuted))
+									ui.Icon(icons.folder).Style(style.FontSize(20), style.TextColor(pal.TextMuted))
 								})
+							ui.Column().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Text(a.t("blank.noRepoTitle")).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(pal.Text))
+								ui.Text(a.t("blank.noRepoSubtitle")).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
+							})
+							components.SecondaryButton(pal, a.t("blank.addRepoCTA"), icons.plus).
+								Key("blank-add-repo-" + tab.ID).
+								OnClick(func() {
+									a.addLocalRepoDialog()
+									a.Sync()
+								})
+						})
+						return
+					}
 
-							ui.Column().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
-								ui.Text(a.t("blank.title")).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(pal.Text))
-								ui.Text(a.t("blank.subtitle")).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+					heroIcon := icons.chatIcon
+					titleKey := "blank.title"
+					subtitleKey := "blank.subtitle"
+					switch effectiveMode {
+					case NewSessionExistingWorktree:
+						heroIcon = icons.branch
+						titleKey = "blank.titleExistingWorktree"
+						subtitleKey = "blank.subtitleExistingWorktree"
+					case NewSessionMainRepo:
+						heroIcon = icons.folder
+						titleKey = "blank.titleMainRepo"
+						subtitleKey = "blank.subtitleMainRepo"
+					case NewSessionQuick:
+						heroIcon = icons.chatIcon
+						titleKey = "blank.titleQuickChat"
+						subtitleKey = "blank.subtitleQuickChat"
+					}
+
+					ui.Column().Style(style.Width(style.Fill), style.MaxWidth(580), style.Gap(18), style.Padding(28, 0, 12, 0), style.Align(style.Center)).Children(func() {
+						ui.Box().
+							Style(style.Width(42), style.Height(42), style.Radius(12), style.Background(pal.SurfaceMuted), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Justify(style.Center)).
+							Children(func() {
+								ui.Icon(heroIcon).Style(style.FontSize(18), style.TextColor(pal.TextMuted))
 							})
 
-							suggestions := []string{
-								a.t("blank.suggestion1"),
-								a.t("blank.suggestion2"),
-								a.t("blank.suggestion3"),
-								a.t("blank.suggestion4"),
+						ui.Column().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
+							ui.Text(a.t(titleKey)).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(pal.Text))
+							ui.Text(a.t(subtitleKey)).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
+						})
+
+						modeSig := ui.NewSignal(int(effectiveMode))
+						ui.Watch(modeSig.Get, func(modeIdx, _ int) {
+							nextMode := NewSessionMode(modeIdx)
+							if nextMode == tab.NewSessionMode {
+								return
 							}
-							ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(8, 0, 0, 0)).Children(func() {
-								for i := 0; i < len(suggestions); i += 2 {
-									ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-										for j := i; j < i+2 && j < len(suggestions); j++ {
-											sug := suggestions[j]
-											btn := ui.ButtonBase().Key(fmt.Sprintf("%s-sug-%d", tab.ID, j)).
-												Style(
-													style.Grow(1),
-													style.Padding(9, 13),
-													style.Radius(12),
-													style.Background(pal.Surface),
-													style.BorderWidth(1),
-													style.BorderColor(pal.Border),
-													style.Justify(style.Start),
-													style.Cursor(style.CursorPointer),
-													style.Hover(style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong)),
-													components.HoverTransition,
-													components.PressScale(0.985),
-												).
-												Label(sug)
-											btn.Children(func() {
-												ui.Text(sug).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true))
-											})
-											btn.OnClick(func() {
-												a.focusPane(pane)
-												tab.NewPrompt = sug
-												promptSig.Set(sug)
-											})
-										}
-									})
-								}
-							})
+							a.focusPane(pane)
+							a.SimplePicker.Open = false
+							tab.NewSessionMode = nextMode
+							if nextMode == NewSessionExistingWorktree {
+								a.syncExistingWorktreeTarget(tab, repo)
+							} else {
+								tab.clearWorktreeTarget()
+							}
+							a.markChat()
+							a.markOverlays()
+						})
+						ui.Box().Key("blank-mode-" + tab.ID).Children(func() {
+							components.Segmented(pal, modeSig, false,
+								a.t("blank.modeNewWorktree"),
+								a.t("blank.modeExistingWorktree"),
+								a.t("blank.modeMainRepo"),
+								a.t("blank.modeQuickChat"),
+							)
+						})
+
+						suggestions := []string{
+							a.t("blank.suggestion1"),
+							a.t("blank.suggestion2"),
+							a.t("blank.suggestion3"),
+							a.t("blank.suggestion4"),
+						}
+						ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+							for i := 0; i < len(suggestions); i += 2 {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+									for j := i; j < i+2 && j < len(suggestions); j++ {
+										sug := suggestions[j]
+										btn := ui.ButtonBase().Key(fmt.Sprintf("%s-sug-%d", tab.ID, j)).
+											Style(
+												style.Grow(1),
+												style.Padding(9, 13),
+												style.Radius(12),
+												style.Background(pal.Surface),
+												style.BorderWidth(1),
+												style.BorderColor(pal.Border),
+												style.Justify(style.Start),
+												style.Cursor(style.CursorPointer),
+												style.Hover(style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong)),
+												components.HoverTransition,
+												components.PressScale(0.985),
+											).
+											Label(sug)
+										btn.Children(func() {
+											ui.Text(sug).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+										})
+										btn.OnClick(func() {
+											a.focusPane(pane)
+											tab.NewPrompt = sug
+											promptSig.Set(sug)
+										})
+									}
+								})
+							}
 						})
 					})
 				})
 			})
+		})
 
-			ui.Column().Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				surface := components.ComposerSurface(pal).
-					Style(
-						style.MaxWidth(740),
-						style.Dynamic(func() style.Attr {
-							if dragOverSig.Get() {
-								return style.Of(style.BorderWidth(1.5), style.BorderColor(pal.PrimaryBg))
-							}
-							return style.Attr{}
-						}),
-					).
-					OnFileDrop(func(dropped []string) {
-						dragOverSig.Set(false)
-						if len(dropped) > 0 {
-							a.addAttachmentPathsToTab(tab, dropped)
-							a.markChat()
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			surface := components.ComposerSurface(pal).
+				Style(
+					style.MaxWidth(740),
+					style.Dynamic(func() style.Attr {
+						if dragOverSig.Get() {
+							return style.Of(style.BorderWidth(1.5), style.BorderColor(pal.PrimaryBg))
 						}
-					}).
-					OnFileDragOver(func(over bool) {
-						dragOverSig.Set(over)
-					})
+						return style.Attr{}
+					}),
+				).
+				OnFileDrop(func(dropped []string) {
+					dragOverSig.Set(false)
+					if len(dropped) > 0 {
+						a.addAttachmentPathsToTab(tab, dropped)
+						a.markChat()
+					}
+				}).
+				OnFileDragOver(func(over bool) {
+					dragOverSig.Set(over)
+				})
 
-				surface.Children(func() {
-					ui.Show(dragOverSig, func() {
-						ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-							ui.Text(func() string {
-								_ = a.sig.locale.Get()
-								return a.t("chat.dropToAttach")
-							}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
-						})
-					})
-
-					ui.Dynamic(func() {
-						_ = a.sig.chatRev.Get()
-						a.renderAttachmentStrip(pal, "new-att-"+tab.ID, tab.Attachments, true, func(rmID string) {
-							a.removeAttachmentFromTab(tab, rmID)
-							a.markChat()
-						})
-					})
-
-					var area *ui.TextAreaElement
-					area = ui.TextAreaBase(promptSig).
-						Placeholder(func() string {
+			surface.Children(func() {
+				ui.Show(dragOverSig, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+						ui.Text(func() string {
 							_ = a.sig.locale.Get()
-							return a.t("blank.placeholder")
-						}).
-						Lines(2, 5).
-						OnPaste(func(text string) bool {
-							ok := a.handleComposerPaste(c, tab, text)
-							if ok {
-								a.markChat()
-							}
-							return ok
-						}).
-						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key != ui.KeyEnter {
-								return false
-							}
-							if k.Mods == ui.Cmd {
-								selStart, selEnd := area.TextSelection()
-								area.ReplaceText(selStart, selEnd, "\n")
-								return true
-							}
-							if k.Mods != 0 {
-								return false
-							}
-							tab.NewPrompt = k.Text()
-							a.createThreadInTab(pane, tab)
-							if tab.NewPrompt == "" {
-								k.SetText("")
-							}
-							a.Sync()
-							return true
-						})
-					area.Key("new-ta-"+tab.ID).
-						Label(a.t("blank.placeholder")).
-						Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
+							return a.t("chat.dropToAttach")
+						}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+					})
+				})
 
-					ui.Dynamic(func() {
-						_ = a.sig.chatRev.Get()
-						_ = a.sig.panesRev.Get()
-						_ = a.sig.showDiff.Get()
-						_ = a.sig.overlayRev.Get()
-						_ = a.sig.sidebarRev.Get()
+				ui.Dynamic(func() {
+					_ = a.sig.chatRev.Get()
+					a.renderAttachmentStrip(pal, "new-att-"+tab.ID, tab.Attachments, true, func(rmID string) {
+						a.removeAttachmentFromTab(tab, rmID)
+						a.markChat()
+					})
+				})
+
+				var area *ui.TextAreaElement
+				area = ui.TextAreaBase(promptSig).
+					Placeholder(func() string {
 						_ = a.sig.locale.Get()
-						if len(a.Repos) == 0 {
-							return
+						_ = a.sig.chatRev.Get()
+						_ = a.sig.sidebarRev.Get()
+						_, effectiveMode, repo, _ := resolveMode()
+						switch effectiveMode {
+						case NewSessionExistingWorktree:
+							if tab.TargetBranch != "" {
+								return a.tf("blank.placeholderExisting", map[string]any{"branch": shortBranchName(tab.TargetBranch)})
+							}
+						case NewSessionMainRepo:
+							return a.tf("blank.placeholderMainRepo", map[string]any{"repo": repo.Name})
+						case NewSessionQuick:
+							return a.t("blank.placeholderQuick")
 						}
-						repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
-						model := a.syncBlankAgent(tab)
-						bases := a.repoBranches(repo)
-						base := bases[tab.NewBranchIdx%len(bases)]
+						return a.t("blank.placeholder")
+					}).
+					Lines(2, 5).
+					OnPaste(func(text string) bool {
+						ok := a.handleComposerPaste(c, tab, text)
+						if ok {
+							a.markChat()
+						}
+						return ok
+					}).
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key != ui.KeyEnter {
+							return false
+						}
+						if k.Mods == ui.Cmd {
+							selStart, selEnd := area.TextSelection()
+							area.ReplaceText(selStart, selEnd, "\n")
+							return true
+						}
+						if k.Mods != 0 {
+							return false
+						}
+						tab.NewPrompt = k.Text()
+						a.createThreadInTab(pane, tab)
+						if tab.NewPrompt == "" {
+							k.SetText("")
+						}
+						a.Sync()
+						return true
+					})
+				area.Key("new-ta-"+tab.ID).
+					Label(a.t("blank.placeholder")).
+					Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
 
-						if model.Provider == "" {
-							a.renderAgentUnavailable(pal, "")
-						}
-						compact := len(a.Panes) > 1 || (a.ShowDiff && a.activeThread() != nil)
-						repoLabel := repo.Name
-						selectedModelID := tab.NewModelID
-						if selectedModelID == "" {
-							selectedModelID = a.defaultModelIDFor(model.Provider)
-						}
-						selectedEffort := tab.NewEffort
-						if selectedEffort == "" {
-							selectedEffort = a.defaultEffortFor(model.Provider)
-						}
-						modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, len(a.Panes) > 1)
-						startLabel := a.t("blank.startWorktree")
+				ui.Dynamic(func() {
+					_ = a.sig.chatRev.Get()
+					_ = a.sig.panesRev.Get()
+					_ = a.sig.showDiff.Get()
+					_ = a.sig.overlayRev.Get()
+					_ = a.sig.sidebarRev.Get()
+					_ = a.sig.locale.Get()
+					_, effectiveMode, repo, base := resolveMode()
+					model := a.syncBlankAgent(tab)
+
+					if model.Provider == "" {
+						a.renderAgentUnavailable(pal, "")
+					}
+					compact := len(a.Panes) > 1 || (a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
+					repoLabel := repo.Name
+					selectedModelID := tab.NewModelID
+					if selectedModelID == "" {
+						selectedModelID = a.defaultModelIDFor(model.Provider)
+					}
+					selectedEffort := tab.NewEffort
+					if selectedEffort == "" {
+						selectedEffort = a.defaultEffortFor(model.Provider)
+					}
+					modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, len(a.Panes) > 1)
+					startLabel := a.t("blank.startWorktree")
+					switch effectiveMode {
+					case NewSessionExistingWorktree:
 						if tab.TargetBranch != "" {
-							shortTarget := tab.TargetBranch
-							for _, prefix := range []string{"feat/", "fix/", "chore/", "task/"} {
-								shortTarget = strings.TrimPrefix(shortTarget, prefix)
-							}
+							shortTarget := shortBranchName(tab.TargetBranch)
 							startLabel = a.tf("blank.startSessionInWorktree", map[string]any{"branch": truncateRunes(shortTarget, 14)})
+						} else {
+							startLabel = a.t("blank.startShort")
 						}
-						if compact {
-							if parts := strings.Split(repo.Name, "/"); len(parts) > 1 {
-								repoLabel = parts[len(parts)-1]
-							}
-							if len(a.Panes) > 1 {
-								startLabel = a.t("blank.startShort")
-							}
+					case NewSessionMainRepo:
+						startLabel = a.t("blank.startMainRepo")
+					case NewSessionQuick:
+						startLabel = a.t("blank.startQuickChat")
+					}
+					if compact {
+						if parts := strings.Split(repo.Name, "/"); len(parts) > 1 {
+							repoLabel = parts[len(parts)-1]
 						}
-						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-							ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
-								components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, len(tab.Attachments) > 0).
-									Key("blank-attach-" + tab.ID).
-									OnClick(func() {
-										a.focusPane(pane)
-										a.openAttachmentPickerForTab(tab)
+						if len(a.Panes) > 1 {
+							startLabel = a.t("blank.startShort")
+						}
+					}
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+						ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
+							components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, len(tab.Attachments) > 0).
+								Key("blank-attach-" + tab.ID).
+								OnClick(func() {
+									a.focusPane(pane)
+									a.openAttachmentPickerForTab(tab)
+								})
+							switch effectiveMode {
+							case NewSessionQuick:
+								ui.Row().
+									Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
+									Children(func() {
+										ui.Icon(icons.chatIcon).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+										ui.Text(a.t("blank.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 									})
-								if tab.TargetWorktreePath != "" {
-									// Bound to an existing worktree: display its branch pill cleanly.
-									ui.Row().
-										Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
-										Children(func() {
-											ui.Icon(icons.branch).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-											ui.Text(tab.TargetBranch).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.Text), style.SingleLine(true))
-										})
-								} else {
-									repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
-									repoWrap.Children(func() {
-										active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
-										components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
-											Key("blank-repo-btn-" + tab.ID).
-											OnClick(func() {
-												a.focusPane(pane)
-												a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
-											})
-									})
-									brWrap := ui.Box().Key("blank-br-" + tab.ID)
-									brWrap.Children(func() {
-										active := a.SimplePicker.Open && a.SimplePicker.Kind == "branch" && a.SimplePicker.TabID == tab.ID
-										components.GhostButton(pal, base+" ▾", icons.branch, pal.TextMuted, active).
-											Key("blank-br-btn-" + tab.ID).
-											OnClick(func() {
-												a.focusPane(pane)
-												a.openSimplePicker("branch", pane, tab, brWrap.Bounds())
-											})
-									})
-								}
-								if model.Provider == "" {
-									return
-								}
-								modelWrap := ui.Box().Key("blank-mdl-" + tab.ID)
-								modelWrap.Children(func() {
-									active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
-									brandGhostButton(pal, modelLabel+" ▾", model.Provider, active).
-										Key("blank-mdl-btn-" + tab.ID).
+							case NewSessionMainRepo:
+								repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
+								repoWrap.Children(func() {
+									active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
+									components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
+										Key("blank-repo-btn-" + tab.ID).
 										OnClick(func() {
 											a.focusPane(pane)
-											a.openModelPicker(pane, tab, true, model.Provider, selectedModelID, selectedEffort, modelWrap.Bounds())
+											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
 										})
 								})
-								if !compact {
-									modeOpt := a.permissionModeOption(model.Provider, tab.NewMode)
-									modeLbl := a.t(modeOpt.LabelKey)
-									modeCol := pal.TextMuted
-									if modeOpt.Danger {
-										modeCol = pal.Danger
-									}
-									modeWrap := ui.Box().Key("blank-mode-" + tab.ID)
-									modeWrap.Children(func() {
-										active := a.SimplePicker.Open && a.SimplePicker.Kind == "mode" && a.SimplePicker.TabID == tab.ID
-										components.GhostButton(pal, modeLbl+" ▾", icons.shield, modeCol, active).
-											Key("blank-mode-btn-" + tab.ID).
-											OnClick(func() {
-												a.focusPane(pane)
-												a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
-											})
+								ui.Row().
+									Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
+									Children(func() {
+										ui.Icon(icons.folder).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+										ui.Text(a.tf("blank.mainDirPill", map[string]any{"branch": repo.BaseBranch})).
+											Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text), style.SingleLine(true))
 									})
+							case NewSessionExistingWorktree:
+								repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
+								repoWrap.Children(func() {
+									active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
+									components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
+										Key("blank-repo-btn-" + tab.ID).
+										OnClick(func() {
+											a.focusPane(pane)
+											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
+										})
+								})
+								wtLabel := a.t("blank.noExistingWorktrees")
+								if tab.TargetBranch != "" {
+									wtLabel = truncateRunes(shortBranchName(tab.TargetBranch), 18)
 								}
-							})
-
-							ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-								if model.Provider == "" {
-									return
-								}
-								if !compact {
-									components.Keycap(pal, "↵", false)
-								}
-								components.PrimaryButton(pal, startLabel, icons.send).
-									Key("blank-start-" + tab.ID).
+								wtWrap := ui.Box().Key("blank-wt-" + tab.ID)
+								wtWrap.Children(func() {
+									active := a.SimplePicker.Open && a.SimplePicker.Kind == "worktree" && a.SimplePicker.TabID == tab.ID
+									components.GhostButton(pal, wtLabel+" ▾", icons.branch, pal.TextMuted, active).
+										Key("blank-wt-btn-" + tab.ID).
+										OnClick(func() {
+											a.focusPane(pane)
+											a.openSimplePicker("worktree", pane, tab, wtWrap.Bounds())
+										})
+								})
+							default: // NewSessionWorktree
+								repoWrap := ui.Box().Key("blank-repo-" + tab.ID)
+								repoWrap.Children(func() {
+									active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
+									components.GhostButton(pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active).
+										Key("blank-repo-btn-" + tab.ID).
+										OnClick(func() {
+											a.focusPane(pane)
+											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
+										})
+								})
+								brWrap := ui.Box().Key("blank-br-" + tab.ID)
+								brWrap.Children(func() {
+									active := a.SimplePicker.Open && a.SimplePicker.Kind == "branch" && a.SimplePicker.TabID == tab.ID
+									components.GhostButton(pal, base+" ▾", icons.branch, pal.TextMuted, active).
+										Key("blank-br-btn-" + tab.ID).
+										OnClick(func() {
+											a.focusPane(pane)
+											a.openSimplePicker("branch", pane, tab, brWrap.Bounds())
+										})
+								})
+							}
+							if model.Provider == "" {
+								return
+							}
+							modelWrap := ui.Box().Key("blank-mdl-" + tab.ID)
+							modelWrap.Children(func() {
+								active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
+								brandGhostButton(pal, modelLabel+" ▾", model.Provider, active).
+									Key("blank-mdl-btn-" + tab.ID).
 									OnClick(func() {
-										a.createThreadInTab(pane, tab)
-										a.Sync()
+										a.focusPane(pane)
+										a.openModelPicker(pane, tab, true, model.Provider, selectedModelID, selectedEffort, modelWrap.Bounds())
 									})
 							})
+							if !compact {
+								modeOpt := a.permissionModeOption(model.Provider, tab.NewMode)
+								modeLbl := a.t(modeOpt.LabelKey)
+								modeCol := pal.TextMuted
+								if modeOpt.Danger {
+									modeCol = pal.Danger
+								}
+								modeWrap := ui.Box().Key("blank-mode-perm-" + tab.ID)
+								modeWrap.Children(func() {
+									active := a.SimplePicker.Open && a.SimplePicker.Kind == "mode" && a.SimplePicker.TabID == tab.ID
+									components.GhostButton(pal, modeLbl+" ▾", icons.shield, modeCol, active).
+										Key("blank-mode-btn-" + tab.ID).
+										OnClick(func() {
+											a.focusPane(pane)
+											a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
+										})
+								})
+							}
+						})
+
+						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							if model.Provider == "" {
+								return
+							}
+							if !compact {
+								components.Keycap(pal, "↵", false)
+							}
+							components.PrimaryButton(pal, startLabel, icons.send).
+								Key("blank-start-" + tab.ID).
+								OnClick(func() {
+									a.createThreadInTab(pane, tab)
+									a.Sync()
+								})
 						})
 					})
 				})
@@ -1273,6 +1410,8 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 			agentName = "Codex"
 		case ProviderOpenCode:
 			agentName = "OpenCode"
+		case ProviderHermes:
+			agentName = "Hermes"
 		default:
 			agentName = "Claude"
 		}
@@ -1311,9 +1450,19 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 							renderProviderIcon(t.Provider, 22, pal)
 						})
 
-					// Title, worktree context badge, and subtitle.
+					// Title, workspace context badge, and subtitle.
 					ui.Column().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-						ui.Text(a.tf("chat.emptyTitle", map[string]any{"branch": t.shortBranch()})).
+						emptyTitle := a.tf("chat.emptyTitle", map[string]any{"branch": t.shortBranch()})
+						emptySubtitle := a.tf("chat.emptySubtitle", map[string]any{"agent": agentName})
+						switch {
+						case t.isQuickChat():
+							emptyTitle = a.t("chat.emptyTitleQuick")
+							emptySubtitle = a.tf("chat.emptySubtitleQuick", map[string]any{"agent": agentName})
+						case t.isMainRepo():
+							emptyTitle = a.tf("chat.emptyTitleMainRepo", map[string]any{"repo": repoName, "branch": t.shortBranch()})
+							emptySubtitle = a.tf("chat.emptySubtitleMainRepo", map[string]any{"agent": agentName})
+						}
+						ui.Text(emptyTitle).
 							Style(style.FontSize(17), style.FontWeight(500), style.TextColor(pal.Text))
 
 						if repoName != "" {
@@ -1321,7 +1470,7 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 								Style(style.Padding(3, 10), style.Gap(6), style.Radius(components.RadiusPill), style.Background(pal.SurfaceMuted), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Align(style.Center)).
 								Children(func() {
 									ui.Icon(icons.folder).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-									ui.Text(repoName).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+									ui.Text(repoName).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 									ui.Text("·").Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 									ui.Text(agentName).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 								})
@@ -1334,7 +1483,7 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 									Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.Opacity(components.LivePulseOpacity()))
 							})
 						} else {
-							ui.Text(a.tf("chat.emptySubtitle", map[string]any{"agent": agentName})).
+							ui.Text(emptySubtitle).
 								Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 						}
 					})
@@ -1414,6 +1563,17 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
 	c := ui.Current()
+	prevThread := a.renderingThread
+	prevWorktree := a.renderingWorktreePath
+	a.renderingThread = t
+	if t != nil {
+		a.renderingWorktreePath = t.WorktreePath
+	}
+	defer func() {
+		a.renderingThread = prevThread
+		a.renderingWorktreePath = prevWorktree
+	}()
+
 	if m.IsUser {
 		ui.Row().Key(m.ID).Style(style.Width(style.Fill)).Children(func() {
 			ui.Spacer()
@@ -1438,14 +1598,6 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		})
 		return
 	}
-
-	prevWorktree := a.renderingWorktreePath
-	if t != nil {
-		a.renderingWorktreePath = t.WorktreePath
-	}
-	defer func() {
-		a.renderingWorktreePath = prevWorktree
-	}()
 
 	msgCol := ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Gap(10))
 	msgCol.Children(func() {
@@ -1481,11 +1633,14 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			_ = a.sig.chatRev.Get()
 			_ = a.sig.diffRev.Get()
 			_ = a.sig.locale.Get()
+			prevThread := a.renderingThread
 			prev := a.renderingWorktreePath
+			a.renderingThread = t
 			if t != nil {
 				a.renderingWorktreePath = t.WorktreePath
 			}
 			defer func() {
+				a.renderingThread = prevThread
 				a.renderingWorktreePath = prev
 			}()
 
@@ -2054,7 +2209,7 @@ func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
 					}
 					lblAttrs := []style.Attr{style.FontSize(12), style.TextColor(lblCol), style.SingleLine(true), style.Grow(1), style.MinWidth(0)}
 					if isCmd {
-						lblAttrs = append(lblAttrs, style.Font(components.MonoFont), style.FontSize(11.5))
+						lblAttrs = append(lblAttrs, style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5))
 					}
 					ui.Text(item.Label).Style(lblAttrs...)
 				}
@@ -2069,7 +2224,7 @@ func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
 				}
 				if item.Running {
 					if meta := a.localizedToolMeta(item.Meta); meta != "" {
-						ui.Text(meta).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+						ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 					}
 					ui.Spinner().Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 				} else if item.ExitCode != nil {
@@ -2084,7 +2239,7 @@ func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
 					ui.Text(a.t("chat.toolFailed")).
 						Style(style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Danger), style.SingleLine(true))
 				} else if meta := a.localizedToolMeta(item.Meta); meta != "" && meta != a.t("chat.toolDone") {
-					ui.Text(meta).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+					ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 				}
 				if hasDetail {
 					components.AnimatedChevron(icons.chevronR, item.Open, 11, pal.TextMuted)
@@ -2108,7 +2263,7 @@ func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
 							Style(style.MaxHeight(220), style.Width(style.Fill), style.Padding(10, 12)).
 							Children(func() {
 								ui.Text(detail).
-									Style(style.Font(components.MonoFont), style.FontSize(11), style.LineHeight(1.45), style.TextColor(pal.TextSecondary)).
+									Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.LineHeight(1.45), style.TextColor(pal.TextSecondary)).
 									Selectable()
 							})
 					})
@@ -2119,7 +2274,7 @@ func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
 
 func (a *App) renderUsage(pal components.Palette, usage *MessageUsage) {
 	if summary := a.formatUsageSummary(usage); summary != "" {
-		ui.Text(summary).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+		ui.Text(summary).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 	}
 }
 
@@ -2182,7 +2337,7 @@ func (a *App) renderPlanCard(pal components.Palette, m *Message) {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 				ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
 				ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextSecondary), style.SingleLine(true))
-				ui.Text(progress).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+				ui.Text(progress).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 			})
 			components.AnimatedChevron(icons.chevronR, m.PlanOpen, 11, pal.TextMuted)
 		})
@@ -2360,10 +2515,10 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 				if totalAdd > 0 || totalDel > 0 {
 					ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 						if totalAdd > 0 {
-							ui.Textf("+%d", totalAdd).Style(style.Font(components.MonoFont), style.FontSize(11.5), style.TextColor(pal.Success), style.SingleLine(true))
+							ui.Textf("+%d", totalAdd).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Success), style.SingleLine(true))
 						}
 						if totalDel > 0 {
-							ui.Textf("-%d", totalDel).Style(style.Font(components.MonoFont), style.FontSize(11.5), style.TextColor(pal.Danger), style.SingleLine(true))
+							ui.Textf("-%d", totalDel).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Danger), style.SingleLine(true))
 						}
 					})
 				}
@@ -2446,20 +2601,20 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 							})
 							ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								if dir != "" {
-									ui.Text(dir).Style(style.Font(components.MonoFont), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+									ui.Text(dir).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
 								}
 								if file.Added > 0 || file.Deleted > 0 {
 									ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 										if file.Added > 0 {
-											ui.Textf("+%d", file.Added).Style(style.Font(components.MonoFont), style.FontSize(11.5), style.TextColor(pal.Success), style.SingleLine(true))
+											ui.Textf("+%d", file.Added).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Success), style.SingleLine(true))
 										}
 										if file.Deleted > 0 {
-											ui.Textf("-%d", file.Deleted).Style(style.Font(components.MonoFont), style.FontSize(11.5), style.TextColor(pal.Danger), style.SingleLine(true))
+											ui.Textf("-%d", file.Deleted).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Danger), style.SingleLine(true))
 										}
 									})
 								}
 								if ext != "" {
-									ui.Text("· "+ext).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+									ui.Text("· "+ext).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 								}
 								ui.Icon(icons.chevronR).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 							})
@@ -2498,7 +2653,7 @@ func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thre
 		}
 		components.Inset(pal).Key(ap.ID).Style(style.Padding(9, 13)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(12)).Children(func() {
-				ui.Text(ap.Headline).Style(style.Font(components.MonoFont), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				ui.Text(ap.Headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				ui.Text(statusText).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(statusColor), style.SingleLine(true))
 			})
 		})
@@ -2542,7 +2697,7 @@ func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thre
 		})
 
 		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-			ui.Text(ap.Headline).Style(style.Font(components.MonoFont), style.FontSize(13), style.FontWeight(500), style.TextColor(pal.Text))
+			ui.Text(ap.Headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(13), style.FontWeight(500), style.TextColor(pal.Text))
 			if strings.TrimSpace(ap.Note) != "" {
 				ui.Text(ap.Note).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 			}
@@ -2553,7 +2708,7 @@ func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thre
 				for _, kv := range ap.Params {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
 						ui.Text(kv.Key).Style(style.Width(78), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
-						ui.Text(kv.Value).Style(style.Font(components.MonoFont), style.FontSize(12), style.TextColor(pal.Text), style.Grow(1), style.MinWidth(0))
+						ui.Text(kv.Value).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.Text), style.Grow(1), style.MinWidth(0))
 					})
 				}
 			})
@@ -2706,8 +2861,12 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 				Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.Icon(icons.terminal).Style(style.FontSize(12), style.TextColor(pal.Text))
-						ui.Text(string(t.Provider)+" · libghostty-vt").Style(style.Font(components.MonoFont), style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
-						ui.Text(t.WorktreePath).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+						ui.Text(string(t.Provider)+" · libghostty-vt").Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+						trayPath := t.WorktreePath
+						if trayPath == "" {
+							trayPath = "~"
+						}
+						ui.Text(trayPath).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 					})
 					ui.Dynamic(func() {
 						_ = a.sig.locale.Get()
@@ -2749,7 +2908,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 							} else if strings.HasPrefix(line, "$") {
 								col = pal.Text
 							}
-							ui.Text(line).Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(col)).Selectable()
+							ui.Text(line).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(col)).Selectable()
 						}
 					})
 				})
@@ -2758,7 +2917,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 			ui.Row().
 				Style(style.Padding(6, 14), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Gap(8), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
 				Children(func() {
-					ui.Text("$").Style(style.Font(components.MonoFont), style.FontSize(12), style.TextColor(pal.TextMuted))
+					ui.Text("$").Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted))
 					ui.TextInputBase(trayInputSig).
 						Placeholder(func() string {
 							_ = a.sig.locale.Get()
@@ -2775,7 +2934,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 							a.markChat()
 						}).
 						Key("tray-in-"+tab.ID).
-						Style(style.PlaceholderColor(pal.TextMuted), style.Font(components.MonoFont), style.FontSize(12), style.TextColor(pal.Text), style.Grow(1))
+						Style(style.PlaceholderColor(pal.TextMuted), style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.Text), style.Grow(1))
 				})
 		})
 }
@@ -2877,13 +3036,13 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 							style.NoShrink(true),
 						)
 						ui.Textf("%d", idx+1).
-							Style(style.Font(components.MonoFont), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+							Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
 						ui.Text(preview).
 							Style(style.FontSize(12), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 						if len(qm.Attachments) > 0 {
 							ui.Row().Style(style.Gap(3), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								ui.Icon(icons.paperclip).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-								ui.Textf("%d", len(qm.Attachments)).Style(style.Font(components.MonoFont), style.FontSize(10.5), style.TextColor(pal.TextMuted), style.SingleLine(true))
+								ui.Textf("%d", len(qm.Attachments)).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(10.5), style.TextColor(pal.TextMuted), style.SingleLine(true))
 							})
 						}
 					})
@@ -3009,10 +3168,16 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						Placeholder(func() string {
 							_ = a.sig.chatRev.Get()
 							_ = a.sig.locale.Get()
-							if running, _ := threadActiveRun(t); running {
+							switch {
+							case func() bool { r, _ := threadActiveRun(t); return r }():
 								return a.t("chat.composerPlaceholderRunning")
+							case t.isQuickChat():
+								return a.t("chat.composerPlaceholderQuick")
+							case t.isMainRepo():
+								return a.t("chat.composerPlaceholderMainRepo")
+							default:
+								return a.t("chat.composerPlaceholder")
 							}
-							return a.t("chat.composerPlaceholder")
 						}).
 						Lines(2, 5).
 						OnPaste(func(text string) bool {
@@ -3115,13 +3280,15 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 												a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
 											})
 									})
-									components.GhostButton(pal, "@git-diff", nil, pal.TextMuted, false).
-										Key("comp-gitdiff-" + tab.ID).
-										OnClick(func() {
-											a.focusPane(pane)
-											a.addQuoteRefToTab(tab, "git-diff")
-											a.markChat()
-										})
+									if t.hasGitRepo() {
+										components.GhostButton(pal, "@git-diff", nil, pal.TextMuted, false).
+											Key("comp-gitdiff-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.addQuoteRefToTab(tab, "git-diff")
+												a.markChat()
+											})
+									}
 								}
 							})
 

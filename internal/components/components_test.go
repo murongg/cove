@@ -136,6 +136,41 @@ func TestEmbeddedInterFontRegistered(t *testing.T) {
 	}
 }
 
+func TestComposeFontStackAndPaletteFonts(t *testing.T) {
+	if got := ComposeFontStack("", UIFont); got != UIFont {
+		t.Fatalf("ComposeFontStack empty = %q, want %q", got, UIFont)
+	}
+	if got := ComposeFontStack("   ", MonoFont); got != MonoFont {
+		t.Fatalf("ComposeFontStack whitespace = %q, want %q", got, MonoFont)
+	}
+	if got := ComposeFontStack("Georgia", UIFont); got != "Georgia, "+UIFont {
+		t.Fatalf("ComposeFontStack custom = %q, want %q", got, "Georgia, "+UIFont)
+	}
+	// Avoid duplicating fallback when the caller passes an already-composed stack.
+	if got := ComposeFontStack(UIFont, UIFont); got != UIFont {
+		t.Fatalf("ComposeFontStack idempotent = %q, want %q", got, UIFont)
+	}
+
+	pal := NewPalette(false)
+	pal.UIFont = ComposeFontStack("Georgia", UIFont)
+	pal.MonoFont = ComposeFontStack("JetBrains Mono", MonoFont)
+	if pal.EffectiveUIFont() != "Georgia, "+UIFont {
+		t.Fatalf("EffectiveUIFont = %q", pal.EffectiveUIFont())
+	}
+	if pal.EffectiveMonoFont() != "JetBrains Mono, "+MonoFont {
+		t.Fatalf("EffectiveMonoFont = %q", pal.EffectiveMonoFont())
+	}
+	if th := UITheme(pal); th.Font != pal.EffectiveUIFont() {
+		t.Fatalf("UITheme.Font = %q, want %q", th.Font, pal.EffectiveUIFont())
+	}
+
+	// Zero-value Palette safely falls back to package defaults.
+	var zero Palette
+	if zero.EffectiveUIFont() != UIFont || zero.EffectiveMonoFont() != MonoFont {
+		t.Fatalf("zero Palette fallbacks broken: ui=%q mono=%q", zero.EffectiveUIFont(), zero.EffectiveMonoFont())
+	}
+}
+
 func TestSwitchAndNavItem(t *testing.T) {
 	enabled := ui.NewSignal(false)
 	activeNav := ui.NewSignal("general")

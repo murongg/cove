@@ -238,7 +238,7 @@ func TextShimmer(pal Palette, text string, mono bool, fontSize float32, fontWeig
 	textStyle := func(col s.Color) s.Attr {
 		attrs := []s.Attr{s.FontSize(fontSize), s.TextColor(col), s.SingleLine(true)}
 		if mono {
-			attrs = append(attrs, s.Font(MonoFont))
+			attrs = append(attrs, s.Font(pal.EffectiveMonoFont()))
 		}
 		if fontWeight > 0 {
 			attrs = append(attrs, s.FontWeight(s.Weight(fontWeight)))
