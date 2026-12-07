@@ -114,8 +114,10 @@ func TestQuestionCardRenderAndSubmitFlow(t *testing.T) {
 				t.Fatalf("expected raw '[1] (Recommended)' markdown text to be replaced by Question Card")
 			}
 
-			// Select one option via click, then click "Use recommended" to fill all 3.
-			if err := tester.Click("2. 东亚核心 3 语种：繁體中文 (zh-TW)、日本語 (ja)、한국어 (ko)"); err != nil {
+			// Select an option near the bottom of the card (guaranteed inside the
+			// bottom-pinned scroll viewport across macOS and Linux font metrics),
+			// then click "Use recommended" to fill all 3 questions.
+			if err := tester.Click("2. 保持 zh-CN 无前缀、/<locale>/* 前缀，同时开启首次访问自动识别/Cookie 记忆"); err != nil {
 				t.Fatalf("click option 2: %v", err)
 			}
 			if got := msg.Questions.answeredCount(); got != 1 {
