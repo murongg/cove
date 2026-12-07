@@ -85,6 +85,12 @@ func parseToolFileRef(raw string) (toolFileRef, bool) {
 		s = strings.TrimSpace(s[:m[0]])
 	}
 
+	// Legacy persisted labels truncated at 54 chars end with "…" or "..."; keep
+	// them as a single plain path rather than splitting "…" as a fake filename.
+	if strings.HasSuffix(s, "…") || strings.HasSuffix(s, "...") {
+		return toolFileRef{}, false
+	}
+
 	cleaned := strings.ReplaceAll(s, "\\", "/")
 	cleaned = strings.TrimPrefix(cleaned, "./")
 	cleaned = strings.TrimSuffix(cleaned, "/")
@@ -263,11 +269,11 @@ func fileBadgeColor(pal components.Palette, tone fileBadgeTone) style.Color {
 
 // renderFileTypeBadge renders the compact color-coded language emblem (e.g.
 // bold blue "TS", orange "TS" for test files, cyan "GO", amber "{}") inline
-// directly ahead of a filename.
+// directly ahead of a filename. Unknown extensions omit the extra icon because
+// the tool rail already displays a leading action icon.
 func renderFileTypeBadge(pal components.Palette, fileName string) {
 	spec := fileTypeSpecFor(fileName)
 	if spec.Glyph == "" {
-		ui.Icon(icons.file).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.NoShrink(true))
 		return
 	}
 	col := fileBadgeColor(pal, spec.Tone)

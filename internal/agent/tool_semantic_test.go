@@ -161,6 +161,15 @@ func TestSemanticizeToolCallProviders(t *testing.T) {
 			wantTarget: "Implement semantic layer",
 		},
 		{
+			name:       "antigravity update_steps all done ignores redundant Run update_steps title",
+			toolName:   "update_steps",
+			rawTitle:   "Run update_steps",
+			rawInput:   `{"steps":[{"title":"Inspect","status":"done"}]}`,
+			wantAction: ToolActionPlan,
+			wantKind:   "plan",
+			wantTarget: "",
+		},
+		{
 			name:       "opencode descriptive title Edit main.go",
 			rawTitle:   "Edit main.go",
 			rawKind:    "edit",
@@ -209,7 +218,8 @@ func TestParseSemanticToolLegacyLabels(t *testing.T) {
 		{"search", "grep TODO · internal/ui", "", ToolActionSearch, "TODO · internal/ui"},
 		{"search", "Searched for rate limit middleware", "", ToolActionSearch, "rate limit middleware"},
 		{"subagent", "subagent · Codebase Researcher", "", ToolActionSubagent, "Codebase Researcher"},
-		{"file", "MCP github/list_issues", "", ToolActionMCP, "github / list_issues"},
+		{"MCP github/list_issues", "MCP github/list_issues", "", ToolActionMCP, "github / list_issues"},
+		{"plan", "update_steps Run update_steps", "", ToolActionPlan, ""},
 		{"file", "Inspect example.json", "", ToolActionTool, "Inspect example.json"},
 		{"file", "Synthetic command", "", ToolActionTool, "Synthetic command"},
 	}
@@ -241,5 +251,25 @@ func TestRelativizeToolTarget(t *testing.T) {
 		if got := RelativizeToolTarget(tc.target, wt, home); got != tc.want {
 			t.Errorf("RelativizeToolTarget(%q) = %q, want %q", tc.target, got, tc.want)
 		}
+	}
+}
+
+func TestRecoverTruncatedPathFromDetail(t *testing.T) {
+	trunc := "/Users/example/.worktrees/cove/clear-inlet/internal/ui/…"
+	detail := "Made 1 replacement in /Users/example/.worktrees/cove/clear-inlet/internal/ui/chat.go starting at line 190 (+1/-1 lines)."
+	want := "/Users/example/.worktrees/cove/clear-inlet/internal/ui/chat.go"
+	if got := RecoverTruncatedPath(trunc, detail); got != want {
+		t.Fatalf("RecoverTruncatedPath = %q, want %q", got, want)
+	}
+
+	truncMid := "/Users/example/.worktrees/cove/clear-inlet/internal/age…"
+	detailMid := "Applied 3 edits (3 replacements) in /Users/example/.worktrees/cove/clear-inlet/internal/agent/acp.go (+13/-43 lines)."
+	wantMid := "/Users/example/.worktrees/cove/clear-inlet/internal/agent/acp.go"
+	if got := RecoverTruncatedPath(truncMid, detailMid); got != wantMid {
+		t.Fatalf("RecoverTruncatedPath mid = %q, want %q", got, wantMid)
+	}
+
+	if got := RecoverTruncatedPath(trunc, "Showing lines 1-20 of 20\npackage coveui"); got != trunc {
+		t.Fatalf("expected unrecoverable path to stay unchanged, got %q", got)
 	}
 }

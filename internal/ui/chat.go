@@ -2246,7 +2246,11 @@ func (a *App) renderToolRailItem(pal components.Palette, item *ToolCallItem) {
 					}
 					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 						renderFileTypeBadge(pal, ref.Name)
-						ui.Text(ref.Name).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0))
+						nameAttrs := []style.Attr{style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0)}
+						if ref.Dir != "" && len(ref.Name) <= 40 {
+							nameAttrs = append(nameAttrs, style.NoShrink(true))
+						}
+						ui.Text(ref.Name).Style(nameAttrs...)
 						if ref.LineAnchor != "" {
 							ui.Text(ref.LineAnchor).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
 						}

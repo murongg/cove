@@ -36,6 +36,11 @@ func TestParseToolFileRef(t *testing.T) {
 	if _, ok := parseToolFileRef("."); ok {
 		t.Fatal("expected '.' to return ok=false")
 	}
+	for _, truncated := range []string{"internal/ui/…", "internal/age…", "internal/ui/...", "~/go/pkg/mod/github.com/egoist/mygo@v1.0.0…"} {
+		if ref, ok := parseToolFileRef(truncated); ok {
+			t.Fatalf("expected truncated legacy path %q to return ok=false, got %+v", truncated, ref)
+		}
+	}
 }
 
 func TestFileTypeBadgeFor(t *testing.T) {

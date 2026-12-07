@@ -570,3 +570,66 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 		t.Fatalf("semantic tool fields lost after persistence round-trip: %+v", restoredCmd)
 	}
 }
+
+func TestLegacyTruncatedToolHistoryRendersCleanly(t *testing.T) {
+	dir := t.TempDir()
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	th.WorktreePath = dir
+	msg := &Message{
+		ID:           "m-legacy-trunc",
+		WorkDuration: "3s",
+		WorkOpen:     true,
+		Tools: &ToolCallGroup{
+			ID:   "tg-legacy",
+			Open: true,
+			Items: []*ToolCallItem{
+				{
+					ID:     "tc-edit-recover",
+					Kind:   "edit",
+					Label:  "edit_file " + filepath.Join(dir, "internal/ui") + "/…",
+					Detail: "Made 1 replacement in " + filepath.Join(dir, "internal/ui/chat.go") + " starting at line 10 (+1/-1 lines).",
+					Meta:   "0.3s",
+				},
+				{
+					ID:     "tc-read-trunc",
+					Kind:   "file",
+					Label:  "read_file " + filepath.Join(dir, "internal/ui") + "/…",
+					Detail: "Showing lines 1-20 of 20\npackage coveui",
+					Meta:   "0.2s",
+				},
+				{
+					ID:    "tc-plan-legacy",
+					Kind:  "file",
+					Label: "update_steps Run update_steps",
+					Meta:  "0.1s",
+				},
+			},
+		},
+	}
+	th.Messages = []*Message{
+		{ID: "m-legacy-u", IsUser: true, Text: "Legacy history check"},
+		msg,
+	}
+	a.Sync()
+	tester.Frame()
+
+	// 1. Recoverable legacy edit_file renders full file badge + basename.
+	if !tester.HasText("GO") || !tester.HasText("chat.go") {
+		t.Fatalf("expected legacy truncated edit_file to recover chat.go with GO badge")
+	}
+	// 2. Unrecoverable truncated read_file renders clean relative truncated path (never bare "…").
+	if !tester.HasText("internal/ui/…") {
+		t.Fatalf("expected unrecoverable truncated read_file to render clean relative path internal/ui/…")
+	}
+	if tester.HasText("…") && !tester.HasText("internal/ui/…") {
+		t.Fatalf("unexpected bare ellipsis filename")
+	}
+	// 3. Redundant "Run update_steps" title is stripped from plan rows.
+	if !tester.HasText("更新计划") || tester.HasText("Run update_steps") {
+		t.Fatalf("expected 更新计划 without redundant Run update_steps target")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-legacy-truncated-fix-dark.png"), tester.Image())
+	}
+}

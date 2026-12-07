@@ -167,8 +167,10 @@ func (a *App) resolveToolDisplay(item *ToolCallItem) resolvedToolDisplay {
 	summary := sem.Summary
 
 	switch sem.Action {
-	case agent.ToolActionRead, agent.ToolActionEdit, agent.ToolActionWrite,
-		agent.ToolActionDelete, agent.ToolActionSearch, agent.ToolActionFind:
+	case agent.ToolActionRead, agent.ToolActionEdit, agent.ToolActionWrite, agent.ToolActionDelete:
+		target = agent.RecoverTruncatedPath(target, detail)
+		target = agent.RelativizeToolTarget(target, expandHome(a.renderingWorktreePath), userHomeDir())
+	case agent.ToolActionSearch, agent.ToolActionFind:
 		target = agent.RelativizeToolTarget(target, expandHome(a.renderingWorktreePath), userHomeDir())
 	}
 
