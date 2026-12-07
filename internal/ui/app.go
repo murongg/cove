@@ -1275,6 +1275,7 @@ func (a *App) resolvePalette() components.Palette {
 	mdTheme.LineHeight = 1.55
 	mdTheme.Text = pal.Text
 	mdTheme.Muted = pal.TextMuted
+	mdTheme.LinkWeight = 500
 	a.MarkdownOpts.Theme = mdTheme
 	if a.MarkdownOpts.LoadImage == nil {
 		a.MarkdownOpts.LoadImage = a.loadMarkdownImage
@@ -1284,6 +1285,9 @@ func (a *App) resolvePalette() components.Palette {
 	}
 	if a.MarkdownOpts.OnLink == nil {
 		a.MarkdownOpts.OnLink = a.openMarkdownLink
+	}
+	if a.MarkdownOpts.LinkIcon == nil {
+		a.MarkdownOpts.LinkIcon = a.markdownLinkIcon
 	}
 	if a.MarkdownOpts.CodeLink == nil {
 		a.MarkdownOpts.CodeLink = a.resolveCodeLink
@@ -1296,6 +1300,7 @@ func (a *App) resolvePalette() components.Palette {
 	rsTheme.LineHeight = 1.55
 	rsTheme.Text = pal.TextSecondary
 	rsTheme.Muted = pal.TextMuted
+	rsTheme.LinkWeight = 500
 	a.ReasoningMDOpts.Theme = rsTheme
 	if a.ReasoningMDOpts.LoadImage == nil {
 		a.ReasoningMDOpts.LoadImage = a.loadMarkdownImage
@@ -1305,6 +1310,9 @@ func (a *App) resolvePalette() components.Palette {
 	}
 	if a.ReasoningMDOpts.OnLink == nil {
 		a.ReasoningMDOpts.OnLink = a.openMarkdownLink
+	}
+	if a.ReasoningMDOpts.LinkIcon == nil {
+		a.ReasoningMDOpts.LinkIcon = a.markdownLinkIcon
 	}
 	if a.ReasoningMDOpts.CodeLink == nil {
 		a.ReasoningMDOpts.CodeLink = a.resolveCodeLink

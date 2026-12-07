@@ -224,26 +224,29 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
-	ID                string
-	IsUser            bool
-	Text              string
-	Attachments       []Attachment
-	ThinkingLive      bool
-	WorkOpen          bool   // Expands the outer "Worked for Xs" work-log section after completion
-	WorkLiveCollapsed bool   // Tracks explicit user collapse while ThinkingLive is true without mutating post-turn default
-	WorkDuration      string // Elapsed duration displayed in the work-log header
-	Reasoning         *ReasoningBlock
-	Tools             *ToolCallGroup
-	PlanSteps         []PlanStep
-	PlanOpen          bool
-	Questions         *QuestionCardState
-	Usage             *MessageUsage
-	InlineDiff        *InlineDiffBlock
-	CreatedPR         *PRBadge
-	Approvals         []*ApprovalCard
-	outcome           agent.TurnOutcome
-	lastError         string
-	textNeedsBreak    bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
+	ID                 string
+	IsUser             bool
+	Text               string
+	Attachments        []Attachment
+	ThinkingLive       bool
+	WorkOpen           bool   // Expands the outer "Worked for Xs" work-log section after completion
+	WorkLiveCollapsed  bool   // Tracks explicit user collapse while ThinkingLive is true without mutating post-turn default
+	WorkDuration       string // Elapsed duration displayed in the work-log header
+	Reasoning          *ReasoningBlock
+	Tools              *ToolCallGroup
+	PlanSteps          []PlanStep
+	PlanOpen           bool
+	Questions          *QuestionCardState
+	Usage              *MessageUsage
+	InlineDiff         *InlineDiffBlock
+	CreatedPR          *PRBadge
+	Approvals          []*ApprovalCard
+	outcome            agent.TurnOutcome
+	lastError          string
+	textNeedsBreak     bool   // Inserts a single paragraph break only when tools/reasoning separate two text phases
+	mdDisplayIn        string // Cached raw display text used to avoid re-parsing Markdown link rewrites every frame
+	mdDisplayStreaming bool
+	mdDisplayOut       string
 
 	textSig *ui.Signal[string]
 	doneSig *ui.Signal[bool]
@@ -271,6 +274,19 @@ func (m *Message) syncSignals() {
 	if m.doneSig != nil && m.doneSig.Peek() != done {
 		m.doneSig.Set(done)
 	}
+}
+
+func (m *Message) formatDisplayMarkdown(raw string, streaming bool) string {
+	if m == nil {
+		return formatMarkdownGitHubLinksOpts(raw, streaming)
+	}
+	if m.mdDisplayIn == raw && m.mdDisplayStreaming == streaming && (raw == "" || m.mdDisplayOut != "") {
+		return m.mdDisplayOut
+	}
+	m.mdDisplayIn = raw
+	m.mdDisplayStreaming = streaming
+	m.mdDisplayOut = formatMarkdownGitHubLinksOpts(raw, streaming)
+	return m.mdDisplayOut
 }
 
 // QueuedMessage is a pending user prompt waiting to execute once the active

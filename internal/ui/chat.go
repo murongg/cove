@@ -1636,9 +1636,9 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		}, func() {
 			markdown.Stream(func() string {
 				_ = textSig.Get()
-				_ = doneSig.Get()
+				done := doneSig.Get()
 				beforeText, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
-				return beforeText
+				return m.formatDisplayMarkdown(beforeText, !done)
 			}, doneSig, &a.MarkdownOpts).Style(style.FontWeight(300))
 		})
 
@@ -1665,7 +1665,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderQuestionCard(pal, pane, tab, t, m, qCard, isLast)
 			}
 			if afterText != "" {
-				markdown.View(afterText, &a.MarkdownOpts).Style(style.FontWeight(300))
+				markdown.View(formatMarkdownGitHubLinks(afterText), &a.MarkdownOpts).Style(style.FontWeight(300))
 			}
 			if displayText != "" {
 				a.renderMessageImageGallery(pal, t, m, displayText)
@@ -2180,7 +2180,7 @@ func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, o
 
 		if isOpen {
 			ui.Box().Key("rs-body-"+key).Style(style.Padding(2, 8, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
-				markdown.View(body, &a.ReasoningMDOpts)
+				markdown.View(formatMarkdownGitHubLinks(body), &a.ReasoningMDOpts)
 			})
 		}
 	})

@@ -449,7 +449,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 							if notes == "" {
 								ui.Text(a.t("update.noNotes")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 							} else {
-								markdown.View(notes, &a.ReasoningMDOpts)
+								markdown.View(formatMarkdownGitHubLinks(notes), &a.ReasoningMDOpts)
 							}
 						})
 					})
