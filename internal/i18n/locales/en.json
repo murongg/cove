@@ -597,5 +597,11 @@
   "sidebar.emptyPinned": "Pin sessions for quick access",
   "sidebar.emptyChats": "No chats yet — click + to start",
   "sidebar.pinSession": "Pin {title}",
-  "sidebar.unpinSession": "Unpin {title}"
+  "sidebar.unpinSession": "Unpin {title}",
+  "link.openInBrowser": "Open in Browser",
+  "link.copyURL": "Copy Link",
+  "link.openInEditor": "Open in Editor",
+  "link.openFile": "Open File",
+  "link.revealInFinder": "Reveal in File Manager",
+  "link.copyPath": "Copy Path"
 }

@@ -452,6 +452,10 @@ func (a *App) revealLocalFile(path string) {
 	if strings.TrimSpace(path) == "" {
 		return
 	}
+	if a.revealFileFunc != nil {
+		a.revealFileFunc(path)
+		return
+	}
 	go func() {
 		var cmd *exec.Cmd
 		switch runtime.GOOS {

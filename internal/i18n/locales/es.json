@@ -597,5 +597,11 @@
   "sidebar.emptyPinned": "Fija sesiones para acceso rápido",
   "sidebar.emptyChats": "Sin conversaciones — pulsa + para empezar",
   "sidebar.pinSession": "Fijar {title}",
-  "sidebar.unpinSession": "Desfijar {title}"
+  "sidebar.unpinSession": "Desfijar {title}",
+  "link.openInBrowser": "Abrir en el navegador",
+  "link.copyURL": "Copiar enlace",
+  "link.openInEditor": "Abrir en el editor",
+  "link.openFile": "Abrir archivo",
+  "link.revealInFinder": "Mostrar en el explorador",
+  "link.copyPath": "Copiar ruta"
 }

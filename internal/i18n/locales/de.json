@@ -597,5 +597,11 @@
   "sidebar.emptyPinned": "Sitzungen für schnellen Zugriff anpinnen",
   "sidebar.emptyChats": "Noch keine Gespräche — + zum Starten klicken",
   "sidebar.pinSession": "{title} anpinnen",
-  "sidebar.unpinSession": "{title} loslösen"
+  "sidebar.unpinSession": "{title} loslösen",
+  "link.openInBrowser": "Im Browser öffnen",
+  "link.copyURL": "Link kopieren",
+  "link.openInEditor": "Im Editor öffnen",
+  "link.openFile": "Datei öffnen",
+  "link.revealInFinder": "Im Dateimanager anzeigen",
+  "link.copyPath": "Pfad kopieren"
 }

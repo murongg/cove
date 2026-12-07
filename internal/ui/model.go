@@ -54,6 +54,8 @@ type Repo struct {
 	Path       string
 	BaseBranch string
 	Branches   []string
+	RemoteHost string
+	RemoteSlug string
 	IsDemo     bool
 }
 
@@ -245,6 +247,7 @@ type Message struct {
 	lastError          string
 	textNeedsBreak     bool   // Inserts a single paragraph break only when tools/reasoning separate two text phases
 	mdDisplayIn        string // Cached raw display text used to avoid re-parsing Markdown link rewrites every frame
+	mdDisplayWorktree  string
 	mdDisplayStreaming bool
 	mdDisplayOut       string
 
@@ -276,16 +279,17 @@ func (m *Message) syncSignals() {
 	}
 }
 
-func (m *Message) formatDisplayMarkdown(raw string, streaming bool) string {
+func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool) string {
 	if m == nil {
-		return formatMarkdownGitHubLinksOpts(raw, streaming)
+		return formatMarkdownLinks(raw, worktreePath, streaming)
 	}
-	if m.mdDisplayIn == raw && m.mdDisplayStreaming == streaming && (raw == "" || m.mdDisplayOut != "") {
+	if m.mdDisplayIn == raw && m.mdDisplayWorktree == worktreePath && m.mdDisplayStreaming == streaming && (raw == "" || m.mdDisplayOut != "") {
 		return m.mdDisplayOut
 	}
 	m.mdDisplayIn = raw
+	m.mdDisplayWorktree = worktreePath
 	m.mdDisplayStreaming = streaming
-	m.mdDisplayOut = formatMarkdownGitHubLinksOpts(raw, streaming)
+	m.mdDisplayOut = formatMarkdownLinks(raw, worktreePath, streaming)
 	return m.mdDisplayOut
 }
 

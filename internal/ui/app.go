@@ -149,9 +149,11 @@ type App struct {
 	renderingThread       *Thread
 	renderingWorktreePath string
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
+	revealFileFunc        func(path string)
 	notifyFunc            func(mygo.NotificationOptions)
 	MarkdownOpts          markdown.Options
 	ReasoningMDOpts       markdown.Options
+	UserMDOpts            markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner             agent.Runner
@@ -1286,8 +1288,14 @@ func (a *App) resolvePalette() components.Palette {
 	if a.MarkdownOpts.OnLink == nil {
 		a.MarkdownOpts.OnLink = a.openMarkdownLink
 	}
+	if a.MarkdownOpts.LinkMenu == nil {
+		a.MarkdownOpts.LinkMenu = a.buildMarkdownLinkMenu
+	}
 	if a.MarkdownOpts.LinkIcon == nil {
 		a.MarkdownOpts.LinkIcon = a.markdownLinkIcon
+	}
+	if a.MarkdownOpts.Resolve == nil {
+		a.MarkdownOpts.Resolve = a.resolveMarkdownReference
 	}
 	if a.MarkdownOpts.CodeLink == nil {
 		a.MarkdownOpts.CodeLink = a.resolveCodeLink
@@ -1311,11 +1319,36 @@ func (a *App) resolvePalette() components.Palette {
 	if a.ReasoningMDOpts.OnLink == nil {
 		a.ReasoningMDOpts.OnLink = a.openMarkdownLink
 	}
+	if a.ReasoningMDOpts.LinkMenu == nil {
+		a.ReasoningMDOpts.LinkMenu = a.buildMarkdownLinkMenu
+	}
 	if a.ReasoningMDOpts.LinkIcon == nil {
 		a.ReasoningMDOpts.LinkIcon = a.markdownLinkIcon
 	}
+	if a.ReasoningMDOpts.Resolve == nil {
+		a.ReasoningMDOpts.Resolve = a.resolveMarkdownReference
+	}
 	if a.ReasoningMDOpts.CodeLink == nil {
 		a.ReasoningMDOpts.CodeLink = a.resolveCodeLink
+	}
+
+	userTheme := markdown.DefaultTheme(uiTheme)
+	userTheme.Font = pal.UIFont
+	userTheme.CodeFont = pal.MonoFont
+	userTheme.FontSize = 13
+	userTheme.LineHeight = 1.45
+	userTheme.Text = pal.Text
+	userTheme.Muted = pal.TextMuted
+	userTheme.LinkWeight = 500
+	a.UserMDOpts.Theme = userTheme
+	if a.UserMDOpts.OnLink == nil {
+		a.UserMDOpts.OnLink = a.openMarkdownLink
+	}
+	if a.UserMDOpts.LinkMenu == nil {
+		a.UserMDOpts.LinkMenu = a.buildMarkdownLinkMenu
+	}
+	if a.UserMDOpts.LinkIcon == nil {
+		a.UserMDOpts.LinkIcon = a.markdownLinkIcon
 	}
 	return pal
 }

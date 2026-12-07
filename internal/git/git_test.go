@@ -401,3 +401,26 @@ func TestIsLocalCommitReflog(t *testing.T) {
 		}
 	}
 }
+
+func TestParseGitRemote(t *testing.T) {
+	cases := []struct {
+		remote   string
+		wantHost string
+		wantSlug string
+	}{
+		{"https://github.com/acme/demo.git", "github.com", "acme/demo"},
+		{"https://www.github.com/acme/demo/", "github.com", "acme/demo"},
+		{"git@github.com:acme/demo.git", "github.com", "acme/demo"},
+		{"ssh://git@github.com:22/acme/demo.git", "github.com", "acme/demo"},
+		{"https://gitlab.com/group/sub/proj.git", "gitlab.com", "group/sub/proj"},
+		{"git@gitlab.com:group/sub/proj.git", "gitlab.com", "group/sub/proj"},
+		{"/local/path/repo", "", ""},
+		{"", "", ""},
+	}
+	for _, tc := range cases {
+		host, slug := ParseGitRemote(tc.remote)
+		if host != tc.wantHost || slug != tc.wantSlug {
+			t.Errorf("ParseGitRemote(%q) = (%q, %q), want (%q, %q)", tc.remote, host, slug, tc.wantHost, tc.wantSlug)
+		}
+	}
+}

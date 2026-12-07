@@ -597,5 +597,11 @@
   "sidebar.emptyPinned": "자주 쓰는 세션을 고정하세요",
   "sidebar.emptyChats": "대화가 없습니다 — +를 눌러 시작하세요",
   "sidebar.pinSession": "{title} 고정",
-  "sidebar.unpinSession": "{title} 고정 해제"
+  "sidebar.unpinSession": "{title} 고정 해제",
+  "link.openInBrowser": "브라우저에서 열기",
+  "link.copyURL": "링크 복사",
+  "link.openInEditor": "편집기에서 열기",
+  "link.openFile": "파일 열기",
+  "link.revealInFinder": "파일 탐색기에서 보기",
+  "link.copyPath": "경로 복사"
 }

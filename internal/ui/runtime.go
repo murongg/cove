@@ -147,6 +147,8 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 						a.Repos[i].Name = info.Name
 						a.Repos[i].BaseBranch = info.BaseBranch
 						a.Repos[i].Branches = info.Branches
+						a.Repos[i].RemoteHost = info.RemoteHost
+						a.Repos[i].RemoteSlug = info.RemoteSlug
 						break
 					}
 				}
@@ -415,6 +417,8 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 			a.Repos[i].Name = info.Name
 			a.Repos[i].BaseBranch = info.BaseBranch
 			a.Repos[i].Branches = info.Branches
+			a.Repos[i].RemoteHost = info.RemoteHost
+			a.Repos[i].RemoteSlug = info.RemoteSlug
 			a.Repos[i].IsDemo = false
 			return a.Repos[i]
 		}
@@ -426,6 +430,8 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		Path:       info.Root,
 		BaseBranch: info.BaseBranch,
 		Branches:   info.Branches,
+		RemoteHost: info.RemoteHost,
+		RemoteSlug: info.RemoteSlug,
 		IsDemo:     false,
 	}
 	a.Repos = append([]Repo{repo}, a.Repos...)

@@ -597,5 +597,11 @@
   "sidebar.emptyPinned": "尚無置頂工作階段",
   "sidebar.emptyChats": "尚無對話，點右側 + 開始",
   "sidebar.pinSession": "置頂 {title}",
-  "sidebar.unpinSession": "取消置頂 {title}"
+  "sidebar.unpinSession": "取消置頂 {title}",
+  "link.openInBrowser": "在瀏覽器中開啟",
+  "link.copyURL": "複製連結",
+  "link.openInEditor": "在編輯器中開啟",
+  "link.openFile": "開啟檔案",
+  "link.revealInFinder": "在檔案總管中顯示",
+  "link.copyPath": "複製路徑"
 }

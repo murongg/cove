@@ -24,6 +24,8 @@ type RepoInfo struct {
 	Name       string
 	BaseBranch string
 	Branches   []string
+	RemoteHost string
+	RemoteSlug string
 }
 
 // WorktreeInfo describes one linked Git worktree returned by `git worktree list`.
@@ -104,7 +106,7 @@ func InspectRepo(ctx context.Context, dir string) (RepoInfo, error) {
 		return RepoInfo{}, fmt.Errorf("not a git repository: %w", err)
 	}
 	root := strings.TrimSpace(rootOut)
-	name := repoDisplayName(ctx, root)
+	name, remoteHost, remoteSlug := repoRemoteMeta(ctx, root)
 	base := detectBaseBranch(ctx, root)
 	branches := listBranches(ctx, root, base)
 
@@ -113,36 +115,75 @@ func InspectRepo(ctx context.Context, dir string) (RepoInfo, error) {
 		Name:       name,
 		BaseBranch: base,
 		Branches:   branches,
+		RemoteHost: remoteHost,
+		RemoteSlug: remoteSlug,
 	}, nil
 }
 
-func repoDisplayName(ctx context.Context, root string) string {
+func repoRemoteMeta(ctx context.Context, root string) (displayName, host, slug string) {
 	remote, err := runGit(ctx, root, "remote", "get-url", "origin")
 	if err == nil {
-		if parsed := parseOwnerRepo(strings.TrimSpace(remote)); parsed != "" {
-			return parsed
+		raw := strings.TrimSpace(remote)
+		host, slug = ParseGitRemote(raw)
+		if slug != "" {
+			// Keep displayName compact as last two segments (owner/repo) even for
+			// nested GitLab subgroups (group/sub/repo), while preserving full slug.
+			parts := strings.Split(slug, "/")
+			if len(parts) >= 2 {
+				return parts[len(parts)-2] + "/" + parts[len(parts)-1], host, slug
+			}
+			return slug, host, slug
 		}
 	}
-	return filepath.Base(root)
+	return filepath.Base(root), "", ""
 }
 
-func parseOwnerRepo(remote string) string {
+// ParseGitRemote extracts the normalized lowercase host (e.g. "github.com",
+// "gitlab.com") and repository path slug (e.g. "owner/repo" or
+// "group/sub/repo") from an SSH or HTTP(S) Git remote URL.
+func ParseGitRemote(remote string) (host, slug string) {
+	remote = strings.TrimSpace(remote)
+	remote = strings.TrimSuffix(remote, "/")
 	remote = strings.TrimSuffix(remote, ".git")
-	if idx := strings.Index(remote, ":"); strings.HasPrefix(remote, "git@") && idx > 0 {
-		p := strings.Trim(remote[idx+1:], "/")
-		if strings.Count(p, "/") >= 1 {
-			parts := strings.Split(p, "/")
-			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
-		}
+	if remote == "" {
+		return "", ""
 	}
-	if idx := strings.Index(remote, "://"); idx >= 0 {
-		rest := remote[idx+3:]
-		parts := strings.Split(strings.Trim(rest, "/"), "/")
-		if len(parts) >= 3 {
-			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
+	// SCP-like SSH syntax: git@github.com:owner/repo
+	if !strings.Contains(remote, "://") {
+		if at := strings.Index(remote, "@"); at >= 0 {
+			rest := remote[at+1:]
+			if colon := strings.Index(rest, ":"); colon > 0 {
+				h := strings.ToLower(strings.TrimSpace(rest[:colon]))
+				h = strings.TrimPrefix(h, "www.")
+				p := strings.Trim(rest[colon+1:], "/")
+				if h != "" && strings.Count(p, "/") >= 1 {
+					return h, p
+				}
+			}
 		}
+		return "", ""
 	}
-	return ""
+	// Scheme URL: https://github.com/owner/repo or ssh://git@gitlab.com:22/group/sub/repo
+	idx := strings.Index(remote, "://")
+	rest := remote[idx+3:]
+	slash := strings.Index(rest, "/")
+	if slash <= 0 {
+		return "", ""
+	}
+	authority := rest[:slash]
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		authority = authority[at+1:]
+	}
+	if colon := strings.Index(authority, ":"); colon > 0 {
+		authority = authority[:colon]
+	}
+	h := strings.ToLower(strings.TrimSpace(authority))
+	h = strings.TrimPrefix(h, "www.")
+	p := strings.Trim(rest[slash+1:], "/")
+	if h == "" || strings.Count(p, "/") < 1 {
+		return "", ""
+	}
+	return h, p
 }
 
 func detectBaseBranch(ctx context.Context, root string) string {

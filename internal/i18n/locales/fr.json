@@ -597,5 +597,11 @@
   "sidebar.emptyPinned": "Épinglez des sessions pour un accès rapide",
   "sidebar.emptyChats": "Aucune discussion — cliquez sur + pour commencer",
   "sidebar.pinSession": "Épingler {title}",
-  "sidebar.unpinSession": "Désépingler {title}"
+  "sidebar.unpinSession": "Désépingler {title}",
+  "link.openInBrowser": "Ouvrir dans le navigateur",
+  "link.copyURL": "Copier le lien",
+  "link.openInEditor": "Ouvrir dans l'éditeur",
+  "link.openFile": "Ouvrir le fichier",
+  "link.revealInFinder": "Afficher dans le gestionnaire de fichiers",
+  "link.copyPath": "Copier le chemin"
 }

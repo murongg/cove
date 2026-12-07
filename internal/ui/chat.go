@@ -1592,7 +1592,15 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 						a.renderAttachmentStrip(pal, "msg-att-"+m.ID, m.Attachments, false, nil)
 					}
 					if strings.TrimSpace(m.Text) != "" {
-						ui.Text(m.Text).Selectable().Style(style.FontSize(13), style.TextColor(pal.Text))
+						wt := ""
+						if t != nil {
+							wt = t.WorktreePath
+						}
+						if md, ok := formatUserMessageLinksAsMarkdown(m.Text, wt); ok {
+							markdown.View(md, &a.UserMDOpts)
+						} else {
+							ui.Text(m.Text).Selectable().Style(style.FontSize(13), style.TextColor(pal.Text))
+						}
 					}
 				})
 		})
@@ -1637,8 +1645,12 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			markdown.Stream(func() string {
 				_ = textSig.Get()
 				done := doneSig.Get()
+				wt := ""
+				if t != nil {
+					wt = t.WorktreePath
+				}
 				beforeText, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
-				return m.formatDisplayMarkdown(beforeText, !done)
+				return m.formatDisplayMarkdown(beforeText, wt, !done)
 			}, doneSig, &a.MarkdownOpts).Style(style.FontWeight(300))
 		})
 
@@ -1665,7 +1677,11 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderQuestionCard(pal, pane, tab, t, m, qCard, isLast)
 			}
 			if afterText != "" {
-				markdown.View(formatMarkdownGitHubLinks(afterText), &a.MarkdownOpts).Style(style.FontWeight(300))
+				wt := ""
+				if t != nil {
+					wt = t.WorktreePath
+				}
+				markdown.View(formatMarkdownLinks(afterText, wt, false), &a.MarkdownOpts).Style(style.FontWeight(300))
 			}
 			if displayText != "" {
 				a.renderMessageImageGallery(pal, t, m, displayText)
@@ -2180,7 +2196,7 @@ func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, o
 
 		if isOpen {
 			ui.Box().Key("rs-body-"+key).Style(style.Padding(2, 8, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
-				markdown.View(formatMarkdownGitHubLinks(body), &a.ReasoningMDOpts)
+				markdown.View(formatMarkdownLinks(body, a.currentRenderWorktreePath(), false), &a.ReasoningMDOpts)
 			})
 		}
 	})
