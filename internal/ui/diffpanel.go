@@ -160,7 +160,7 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 			editor.DiffView(c, cur.PanelDiff).Grow(1).FillWidth()
 		}
 
-		// Worktree Lifecycle Footer (always visible even when 0 files changed).
+		// Worktree / Main-Repo Lifecycle Footer (always visible even when 0 files changed).
 		ui.Row(c).
 			Padding(10, 12).
 			BorderWidth(1, 0, 0, 0).
@@ -170,8 +170,14 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 			Gap(8).
 			Shrink(0).
 			Children(func() {
-				if components.GhostButton(c, pal, a.t(c, "diff.deleteWorktree"), nil, pal.Danger, false) {
-					a.requestDeleteWorktree(t)
+				if t.isWorktree() {
+					if components.GhostButton(c, pal, a.t(c, "diff.deleteWorktree"), nil, pal.Danger, false) {
+						a.requestDeleteWorktree(t)
+					}
+				} else {
+					if components.GhostButton(c, pal, a.t(c, "diff.deleteSession"), nil, pal.Danger, false) {
+						a.deleteSessionOnly(c, t.ID)
+					}
 				}
 				if components.SecondaryButton(c, pal, a.t(c, "diff.commitPush"), nil) {
 					a.openCommitModal(t)

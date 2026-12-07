@@ -135,3 +135,28 @@ func TestSplitThreadStorageLegacyLoadAndOrphanPruning(t *testing.T) {
 		t.Fatalf("expected path traversal thread ID rejected, got %q", fp)
 	}
 }
+
+func TestSavedThreadWorkspaceRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	want := Preferences{
+		Onboarded: true,
+		Threads: []SavedThread{
+			{ID: "th-wt", RepoID: "repo-1", Title: "WT", Branch: "feat/a", WorktreePath: "/tmp/wt", Workspace: "worktree"},
+			{ID: "th-main", RepoID: "repo-1", Title: "Main", Branch: "main", WorktreePath: "/tmp/repo", Workspace: "main"},
+			{ID: "th-quick", Title: "Quick", Workspace: "quick"},
+		},
+	}
+	if err := Save(path, want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(got.Threads) != 3 {
+		t.Fatalf("expected 3 threads, got %d", len(got.Threads))
+	}
+	if got.Threads[0].Workspace != "worktree" || got.Threads[1].Workspace != "main" || got.Threads[2].Workspace != "quick" {
+		t.Fatalf("unexpected workspaces: %+v", got.Threads)
+	}
+}

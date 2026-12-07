@@ -85,7 +85,7 @@ func (a *App) EnableLiveRuntime() {
 		}
 	}
 	for _, th := range a.Threads {
-		if !th.IsDemo {
+		if !th.IsDemo && th.hasGitRepo() {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -126,7 +126,7 @@ func (a *App) clearDemoData() {
 		a.Panes = []*ChatPane{
 			{
 				ID:        a.nextID("pane"),
-				Tabs:      []*ChatTab{{ID: a.nextID("tab")}},
+				Tabs:      []*ChatTab{a.newBlankTab()},
 				ActiveTab: 0,
 			},
 		}
@@ -157,7 +157,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 				// Auto-heal any saved thread whose stored WorktreePath is missing or relative
 				// (e.g. from an earlier worktree path bug) when git reports the real directory.
 				for _, th := range a.Threads {
-					if th.RepoID == repo.ID && th.Branch == wt.Branch && !th.IsDemo {
+					if th.RepoID == repo.ID && th.Branch == wt.Branch && !th.IsDemo && th.isWorktree() {
 						cur := expandHome(th.WorktreePath)
 						if st, statErr := os.Stat(cur); statErr != nil || !st.IsDir() || !filepath.IsAbs(cur) {
 							th.WorktreePath = wt.Path
@@ -201,7 +201,7 @@ func (a *App) refreshRepoWorktrees(c *ui.Context, repo Repo) {
 	}
 	a.syncRealRepoAsync(repo)
 	for _, th := range a.Threads {
-		if th.RepoID == repo.ID && !th.IsDemo {
+		if th.RepoID == repo.ID && !th.IsDemo && th.hasGitRepo() {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -566,6 +566,19 @@ func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
 	a.launchAgentTurnWithImages(th, msg, prompt, nil)
 }
 
+// effectiveWorkDir returns the directory on disk where th's agent CLI or
+// terminal should execute. Quick chats have no repo/worktree path and default
+// to the user's home directory so Finder-launched .app bundles never run in "/".
+func (a *App) effectiveWorkDir(th *Thread) string {
+	if th != nil && strings.TrimSpace(th.WorktreePath) != "" {
+		return expandHome(th.WorktreePath)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	return ""
+}
+
 func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string) {
 	if a.Runner == nil {
 		return
@@ -577,7 +590,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
 
-	wtPath := expandHome(th.WorktreePath)
+	wtPath := a.effectiveWorkDir(th)
+	hasGit := th.hasGitRepo()
 	baseBranch := th.BaseBranch
 	isDemo := th.IsDemo
 	req := agent.RunRequest{
@@ -636,7 +650,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 
 	go func() {
 		baseline := turnDiffBaseline{StartedAt: startedAt}
-		if !isDemo && wtPath != "" {
+		if !isDemo && hasGit && wtPath != "" {
 			baseline.Head = git.HeadSHA(turnCtx, wtPath)
 			baseline.ReflogCount = git.HeadReflogCount(turnCtx, wtPath)
 			if changes, err := git.StatusAndDiffs(turnCtx, wtPath, baseBranch); err == nil {
@@ -994,7 +1008,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		if !th.IsDemo {
 			a.savePreferences()
-			a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
+			if th.hasGitRepo() {
+				a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
+			}
 		}
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
@@ -1160,7 +1176,7 @@ func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify b
 // (`git pull`, `git merge --ff-only`, `git checkout`, `git reset`, `git rebase`)
 // that move HEAD without local file edits.
 func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, baseline turnDiffBaseline, notify bool) {
-	if th == nil || th.IsDemo {
+	if th == nil || th.IsDemo || !th.hasGitRepo() {
 		return
 	}
 	wtPath := th.WorktreePath
@@ -1405,7 +1421,7 @@ func diffChangedPaths(before map[string]string, after []git.FileChange) []string
 }
 
 func (a *App) commitAndPushThread(c *ui.Context, th *Thread, message string, push bool) {
-	if th == nil {
+	if th == nil || !th.hasGitRepo() {
 		return
 	}
 	msg := strings.TrimSpace(message)
@@ -1438,7 +1454,7 @@ func (a *App) commitAndPushThread(c *ui.Context, th *Thread, message string, pus
 }
 
 func (a *App) openThreadInIDE(c *ui.Context, th *Thread) {
-	if th == nil || th.IsDemo {
+	if th == nil || th.IsDemo || !th.hasGitRepo() {
 		return
 	}
 	if err := git.OpenInEditor(a.ExternalEditor, th.WorktreePath); err != nil {
@@ -1526,7 +1542,7 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 		th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0 (in "+th.WorktreePath+")")
 		return
 	}
-	wt := expandHome(th.WorktreePath)
+	wt := a.effectiveWorkDir(th)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -1545,18 +1561,25 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 			} else {
 				th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0")
 			}
-			a.refreshThreadDiffsAsync(th, nil, false)
+			if th.hasGitRepo() {
+				a.refreshThreadDiffsAsync(th, nil, false)
+			}
 		})
 	}()
 }
 
-// removeRealWorktreeAsync cleans up the Git worktree & branch on disk for non-demo threads.
+// removeRealWorktreeAsync cleans up the Git worktree & branch on disk for non-demo
+// isolated worktree threads. Main-repo checkouts and quick chats are strictly excluded.
 func (a *App) removeRealWorktreeAsync(repo *Repo, th *Thread) {
-	if th == nil || th.IsDemo || repo == nil {
+	if th == nil || th.IsDemo || repo == nil || !th.isWorktree() {
 		return
 	}
 	repoRoot := repo.Path
 	wtPath := th.WorktreePath
+	// Defense in depth: never pass the main repository root to `git worktree remove`.
+	if filepath.Clean(expandHome(wtPath)) == filepath.Clean(expandHome(repoRoot)) {
+		return
+	}
 	branch := th.Branch
 	go func() {
 		_ = git.RemoveWorktree(context.Background(), repoRoot, wtPath, branch)
@@ -1646,7 +1669,7 @@ func (a *App) ensureAgentTUI(c *ui.Context, th *Thread, restart bool) {
 		env = append(env, resolvedSpec.Env...)
 	}
 
-	term, err := a.openAgentTerminal(th.WorktreePath, resolvedSpec.Command, env)
+	term, err := a.openAgentTerminal(a.effectiveWorkDir(th), resolvedSpec.Command, env)
 	if err != nil {
 		th.AgentTermErr = err.Error()
 		msg := i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()})

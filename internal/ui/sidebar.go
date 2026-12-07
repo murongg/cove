@@ -17,6 +17,7 @@ type worktreeGroup struct {
 	shortBranch    string
 	baseBranch     string
 	worktreePath   string
+	isMainRepo     bool
 	isDemo         bool
 	threads        []*Thread
 	added          int
@@ -34,9 +35,13 @@ func normalizeWorktreeKey(repoID, wtPath, branch string) string {
 
 func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadID string) []*worktreeGroup {
 	byKey := map[string]*worktreeGroup{}
-	var order []*worktreeGroup
+	var mainOrder []*worktreeGroup
+	var wtOrder []*worktreeGroup
 	for _, th := range threads {
 		key := normalizeWorktreeKey(repo.ID, th.WorktreePath, th.Branch)
+		if th.isMainRepo() {
+			key = repo.ID + "::main::" + filepath.Clean(expandHome(th.WorktreePath))
+		}
 		g, ok := byKey[key]
 		if !ok {
 			add, del := th.diffStats()
@@ -47,12 +52,17 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 				shortBranch:  th.shortBranch(),
 				baseBranch:   th.BaseBranch,
 				worktreePath: th.WorktreePath,
+				isMainRepo:   th.isMainRepo(),
 				isDemo:       th.IsDemo,
 				added:        add,
 				deleted:      del,
 			}
 			byKey[key] = g
-			order = append(order, g)
+			if g.isMainRepo {
+				mainOrder = append(mainOrder, g)
+			} else {
+				wtOrder = append(wtOrder, g)
+			}
 		}
 		g.threads = append(g.threads, th)
 		if g.added == 0 && g.deleted == 0 {
@@ -62,7 +72,7 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 			g.containsActive = true
 		}
 	}
-	return order
+	return append(mainOrder, wtOrder...)
 }
 
 func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
@@ -71,11 +81,17 @@ func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
 	}
 	tab := a.openBlankTab(a.focusedPane())
 	tab.NewRepoIdx = a.repoIndexByID(g.repo.ID)
-	tab.TargetRepoID = g.repo.ID
-	tab.TargetBranch = g.branch
-	tab.TargetBaseBranch = g.baseBranch
-	tab.TargetWorktreePath = g.worktreePath
-	tab.TargetIsDemo = g.isDemo
+	if g.isMainRepo {
+		tab.NewSessionMode = NewSessionMainRepo
+		tab.clearWorktreeTarget()
+	} else {
+		tab.NewSessionMode = NewSessionExistingWorktree
+		tab.TargetRepoID = g.repo.ID
+		tab.TargetBranch = g.branch
+		tab.TargetBaseBranch = g.baseBranch
+		tab.TargetWorktreePath = g.worktreePath
+		tab.TargetIsDemo = g.isDemo
+	}
 	if a.WorktreeCardCollapsed != nil {
 		a.WorktreeCardCollapsed[g.key] = false
 	}
@@ -191,11 +207,36 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 			)
 		})
 
-		// Repo -> Worktree -> Agent Sessions 3-level indented tree hierarchy.
+		// Quick Chats + Repo -> Worktree/Main -> Agent Sessions tree hierarchy.
 		ui.Scroll(c).Grow(1).FillWidth().Padding(0, 10, 12, 10).Children(func() {
 			ui.Column(c).FillWidth().Gap(12).Children(func() {
+				q := strings.ToLower(strings.TrimSpace(a.SearchQuery))
+
+				var quickThreads []*Thread
+				for _, th := range a.Threads {
+					if !th.isQuickChat() {
+						continue
+					}
+					if a.StatusFilter == 1 && th.Status != StatusWaiting {
+						continue
+					}
+					if a.StatusFilter == 2 && th.Status != StatusRunning {
+						continue
+					}
+					if q != "" && !strings.Contains(strings.ToLower(th.Title), q) && !strings.Contains(strings.ToLower(th.ModelLabel), q) {
+						continue
+					}
+					quickThreads = append(quickThreads, th)
+				}
+				if len(quickThreads) > 0 {
+					a.renderQuickChatsSection(c, pal, quickThreads, activeThreadID, q)
+				}
+
 				if len(a.Repos) == 0 {
-					// Keep the sidebar empty state lightweight; the main canvas displays the primary Add Repository CTA.
+					if len(quickThreads) > 0 {
+						return
+					}
+					// Keep the sidebar empty state lightweight; the main canvas displays the Add Repository CTA and Quick Chat composer.
 					ui.Column(c).FillWidth().Padding(24, 12).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, a.t(c, "sidebar.emptyReposTitle")).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary)
 						ui.Text(c, a.t(c, "sidebar.emptyReposSubtitle")).FontSize(11).TextColor(pal.TextMuted)
@@ -205,7 +246,6 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 				var removeRepoID string
 				var refreshRepo *Repo
 				var newWorktreeRepo *Repo
-				q := strings.ToLower(strings.TrimSpace(a.SearchQuery))
 				for _, repo := range a.Repos {
 					repoCopy := repo
 					var matched []*Thread
@@ -407,6 +447,77 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 	})
 }
 
+func (a *App) renderQuickChatsSection(c *ui.Context, pal components.Palette, threads []*Thread, activeThreadID, query string) {
+	if a.RepoCollapsed == nil {
+		a.RepoCollapsed = map[string]bool{}
+	}
+	const quickKey = "__quick__"
+	collapsed := query == "" && a.RepoCollapsed[quickKey]
+	var removeSessionID string
+
+	ui.Column(c.Key("sidebar-quick-chats")).FillWidth().Gap(3).Children(func() {
+		hdr := ui.Row(c.Key("quick-hdr")).Padding(2, 4, 2, 2).Radius(7).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Transition(components.HoverTransition)
+		if hdr.Hovered() {
+			hdr.Background(pal.SurfaceHover)
+		}
+		hdr.Children(func() {
+			toggleBtn := ui.ButtonBase(c.Key("toggle-quick-chats")).
+				Grow(1).
+				MinWidth(0).
+				Padding(3, 4).
+				Radius(6).
+				Gap(5).
+				AlignItems(ui.Center).
+				Justify(ui.Start).
+				Cursor(ui.CursorPointer).
+				Label(a.t(c, "sidebar.quickChats"))
+			toggleBtn.Children(func() {
+				components.AnimatedChevron(c, icons.chevronR, !collapsed, 10, pal.TextMuted)
+				ui.Icon(c, icons.chatIcon).FontSize(12).TextColor(pal.TextMuted)
+				ui.Text(c, a.t(c, "sidebar.quickChats")).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary).SingleLine().Grow(1).MinWidth(0)
+			})
+			if toggleBtn.Clicked() {
+				a.RepoCollapsed[quickKey] = !a.RepoCollapsed[quickKey]
+			}
+
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+				addBtn := ui.ButtonBase(c.Key("add-quick-chat")).
+					Size(18, 18).
+					Radius(5).
+					Center().
+					Cursor(ui.CursorPointer).
+					Label(a.t(c, "sidebar.newQuickChat")).
+					Transition(components.HoverTransition)
+				if addBtn.Hovered() {
+					addBtn.Background(pal.SurfaceActive)
+				}
+				components.ApplyPressScale(addBtn, 0.9)
+				addBtn.Children(func() {
+					ui.Icon(c, icons.plus).FontSize(11).TextColor(pal.TextMuted)
+				})
+				if addBtn.Clicked() {
+					a.openBlankTabInMode(a.focusedPane(), NewSessionQuick)
+				}
+				ui.Text(c, fmt.Sprintf("%d", len(threads))).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine().Padding(0, 2)
+			})
+		})
+
+		if collapsed {
+			return
+		}
+		ui.Column(c.Key("quick-chat-list")).FillWidth().Padding(0, 0, 0, 10).Gap(2).Transition(components.DisclosureTransition).Children(func() {
+			for _, th := range threads {
+				if a.renderSessionRow(c, pal, th, "", th.ID == activeThreadID, true) {
+					removeSessionID = th.ID
+				}
+			}
+		})
+	})
+	if removeSessionID != "" {
+		a.deleteSessionOnly(c, removeSessionID)
+	}
+}
+
 func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *worktreeGroup, activeThreadID string) {
 	if a.WorktreeCardCollapsed == nil {
 		a.WorktreeCardCollapsed = map[string]bool{}
@@ -435,13 +546,17 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 			hdrRow.Background(pal.SurfaceHover)
 		}
 		hdrRow.Children(func() {
+			foldLabel := a.tf(c, "sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})
+			if g.isMainRepo {
+				foldLabel = a.tf(c, "sidebar.toggleMainRepo", map[string]any{"name": g.repo.Name})
+			}
 			foldBtn := ui.ButtonBase(c.Key("wt-fold-"+g.key)).
 				Size(18, 18).
 				Radius(5).
 				Center().
 				Cursor(ui.CursorPointer).
 				Shrink(0).
-				Label(a.tf(c, "sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})).
+				Label(foldLabel).
 				Transition(components.HoverTransition)
 			if foldBtn.Hovered() {
 				foldBtn.Background(pal.SurfaceActive)
@@ -473,7 +588,11 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 					nameCol = pal.Text
 					nameWeight = 500
 				}
-				ui.Icon(c, icons.branch).FontSize(12).TextColor(branchCol)
+				rowIcon := icons.branch
+				if g.isMainRepo {
+					rowIcon = icons.folder
+				}
+				ui.Icon(c, rowIcon).FontSize(12).TextColor(branchCol)
 				ui.Text(c, g.shortBranch).
 					FontSize(12).
 					FontWeight(nameWeight).
@@ -481,6 +600,9 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 					SingleLine().
 					Grow(1).
 					MinWidth(0)
+				if g.isMainRepo {
+					components.Badge(c, pal.SurfaceMuted, pal.TextMuted, a.t(c, "sidebar.mainRepoBadge"))
+				}
 			})
 			if hdrBtn.Clicked() {
 				if len(g.threads) > 0 {
@@ -501,35 +623,42 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 						ui.Text(c, fmt.Sprintf("-%d", g.deleted)).Font(components.MonoFont).FontSize(10).TextColor(pal.Danger).SingleLine()
 					}
 				}
-				delBtn := ui.ButtonBase(c.Key("wt-del-"+g.key)).
-					Size(18, 18).
-					Radius(5).
-					Center().
-					Cursor(ui.CursorPointer).
-					Label(a.tf(c, "sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch})).
-					Transition(components.HoverTransition)
-				if delBtn.Hovered() {
-					delBtn.Background(pal.SurfaceActive)
-				}
-				delOp := float32(0)
-				if wtHovered || rowHovered || delBtn.Hovered() {
-					delOp = 1
-				}
-				components.ApplyHoverFade(delBtn, delOp)
-				components.ApplyPressScale(delBtn, 0.9)
-				delBtn.Children(func() {
-					ui.Icon(c, icons.trash).FontSize(10).TextColor(pal.TextMuted)
-				})
-				if delBtn.Clicked() && len(g.threads) > 0 {
-					a.requestDeleteWorktree(g.threads[0])
+				// Main repository checkouts must never show a destructive Delete Worktree button.
+				if !g.isMainRepo {
+					delBtn := ui.ButtonBase(c.Key("wt-del-"+g.key)).
+						Size(18, 18).
+						Radius(5).
+						Center().
+						Cursor(ui.CursorPointer).
+						Label(a.tf(c, "sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch})).
+						Transition(components.HoverTransition)
+					if delBtn.Hovered() {
+						delBtn.Background(pal.SurfaceActive)
+					}
+					delOp := float32(0)
+					if wtHovered || rowHovered || delBtn.Hovered() {
+						delOp = 1
+					}
+					components.ApplyHoverFade(delBtn, delOp)
+					components.ApplyPressScale(delBtn, 0.9)
+					delBtn.Children(func() {
+						ui.Icon(c, icons.trash).FontSize(10).TextColor(pal.TextMuted)
+					})
+					if delBtn.Clicked() && len(g.threads) > 0 {
+						a.requestDeleteWorktree(g.threads[0])
+					}
 				}
 
+				addLabel := a.tf(c, "sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch})
+				if g.isMainRepo {
+					addLabel = a.tf(c, "sidebar.newSessionInMainRepo", map[string]any{"name": g.repo.Name})
+				}
 				addBtn := ui.ButtonBase(c.Key("wt-add-"+g.key)).
 					Size(18, 18).
 					Radius(5).
 					Center().
 					Cursor(ui.CursorPointer).
-					Label(a.tf(c, "sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch})).
+					Label(addLabel).
 					Transition(components.HoverTransition)
 				if addBtn.Hovered() {
 					addBtn.Background(pal.SurfaceActive)
@@ -569,7 +698,7 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 				BorderColor(railColor).
 				Gap(2).
 				Children(func() {
-					showQuickRemove := len(g.threads) > 1
+					showQuickRemove := g.isMainRepo || len(g.threads) > 1
 					for _, th := range g.threads {
 						if a.renderSessionRow(c, pal, th, g.shortBranch, th.ID == activeThreadID, showQuickRemove) {
 							removeSessionID = th.ID

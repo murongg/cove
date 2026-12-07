@@ -260,8 +260,11 @@ func (a *App) renderSimplePickerPopover(c *ui.Context, pal components.Palette, w
 	}
 
 	titleKey := "picker.selectRepo"
-	if a.SimplePicker.Kind == "branch" {
+	switch a.SimplePicker.Kind {
+	case "branch":
 		titleKey = "picker.selectBranch"
+	case "worktree":
+		titleKey = "picker.selectWorktree"
 	}
 
 	card, _, _ := anchoredPopoverCard(c, pal, "simple-picker-card", a.SimplePicker.Anchor, cardW, 180, 81, winBounds)
@@ -301,6 +304,10 @@ func (a *App) renderSimplePickerPopover(c *ui.Context, pal components.Palette, w
 						if row.Clicked() {
 							tab.NewRepoIdx = idx
 							tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[idx])
+							if tab.NewSessionMode == NewSessionExistingWorktree {
+								tab.clearWorktreeTarget()
+								a.syncExistingWorktreeTarget(tab, a.Repos[idx])
+							}
 							a.SimplePicker.Open = false
 						}
 					}
@@ -308,6 +315,53 @@ func (a *App) renderSimplePickerPopover(c *ui.Context, pal components.Palette, w
 				}
 
 				repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+				if a.SimplePicker.Kind == "worktree" {
+					opts := a.existingWorktreesForRepo(repo.ID)
+					if len(opts) == 0 {
+						ui.Text(c, a.t(c, "blank.noExistingWorktrees")).FontSize(12).TextColor(pal.TextMuted).Padding(8, 8)
+						return
+					}
+					curKey := normalizeWorktreeKey(repo.ID, tab.TargetWorktreePath, tab.TargetBranch)
+					for _, opt := range opts {
+						o := opt
+						key := normalizeWorktreeKey(o.RepoID, o.WorktreePath, o.Branch)
+						selected := tab.TargetWorktreePath != "" && key == curKey
+						row := ui.ButtonBase(c.Key("pick-wt-"+key)).
+							FillWidth().
+							Padding(7, 9).
+							Radius(8).
+							Justify(ui.SpaceBetween).
+							AlignItems(ui.Center).
+							Gap(8).
+							Cursor(ui.CursorPointer).
+							Label(o.ShortBranch)
+						if selected {
+							row.Background(pal.SurfaceMuted)
+						} else if row.Hovered() {
+							row.Background(pal.SurfaceHover)
+						}
+						row.Children(func() {
+							ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+								ui.Icon(c, icons.branch).FontSize(12).TextColor(pal.TextMuted)
+								ui.Text(c, o.ShortBranch).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+							})
+							if selected {
+								ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
+							}
+						})
+						if row.Clicked() {
+							tab.NewSessionMode = NewSessionExistingWorktree
+							tab.TargetRepoID = o.RepoID
+							tab.TargetBranch = o.Branch
+							tab.TargetBaseBranch = o.BaseBranch
+							tab.TargetWorktreePath = o.WorktreePath
+							tab.TargetIsDemo = o.IsDemo
+							a.SimplePicker.Open = false
+						}
+					}
+					return
+				}
+
 				branches := a.repoBranches(repo)
 				curIdx := tab.NewBranchIdx % len(branches)
 				for i, br := range branches {
@@ -610,6 +664,7 @@ func (a *App) handoffWorktreeToAgent(c *ui.Context, pane *ChatPane, src *Thread,
 		Branch:       src.Branch,
 		BaseBranch:   src.BaseBranch,
 		WorktreePath: src.WorktreePath,
+		Workspace:    src.workspaceMode(),
 		Provider:     targetProv,
 		ModelID:      modelID,
 		Effort:       effort,
@@ -626,7 +681,9 @@ func (a *App) handoffWorktreeToAgent(c *ui.Context, pane *ChatPane, src *Thread,
 	a.openThreadInPane(pane, th.ID)
 	if !th.IsDemo {
 		a.savePreferences()
-		a.refreshThreadDiffsAsync(th, nil, false)
+		if th.hasGitRepo() {
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
 	}
 	a.closeModelPicker()
 }

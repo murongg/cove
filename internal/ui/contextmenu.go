@@ -337,58 +337,80 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 			a.submitNewWorktreeModal(c, *repo, true)
 			return
 		}
-		// Target repo badge.
-		ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.folder).FontSize(13).TextColor(pal.TextMuted)
-			ui.Text(c, repo.Name).FontSize(12).FontWeight(600).TextColor(pal.Text).SingleLine()
-		})
-
-		// Branch name input (optional).
-		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			ui.Text(c, a.t(c, "newWorktree.branchLabel")).FontSize(11).FontWeight(500).TextColor(pal.TextMuted)
-			in := components.TextField(c, pal, "new-wt-branch-input", &a.NewWorktree.BranchName, a.t(c, "newWorktree.branchPlaceholder")).AutoFocus()
-			if in.Submitted() {
-				a.submitNewWorktreeModal(c, *repo, false)
-				return
-			}
-		})
-
-		// Base branch trigger (opens floating popover below without resizing modal).
-		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			ui.Text(c, a.t(c, "newWorktree.baseBranchLabel")).FontSize(11).FontWeight(500).TextColor(pal.TextMuted)
-			brTrig := ui.ButtonBase(c.Key("nw-branch-trig")).
-				FillWidth().
-				Padding(8, 11).
-				Radius(components.RadiusControl).
-				Background(pal.Surface).
-				Border(1, pal.Border).
-				Justify(ui.SpaceBetween).
-				AlignItems(ui.Center).
-				Gap(8).
-				Cursor(ui.CursorPointer).
-				Label(a.t(c, "newWorktree.baseBranchLabel") + " " + a.NewWorktree.BaseBranch)
-			if a.NewWorktree.BranchDropOpen {
-				brTrig.BorderColor(pal.BorderStrong)
-			} else if brTrig.Hovered() {
-				brTrig.Background(pal.SurfaceHover)
-			}
-			brTrig.Children(func() {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-					ui.Icon(c, icons.branch).FontSize(12).TextColor(pal.TextMuted)
-					ui.Text(c, a.NewWorktree.BaseBranch).Font(components.MonoFont).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
-				})
-				ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
+		// Target repo badge + New Worktree / Main Directory mode switcher.
+		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+				ui.Icon(c, icons.folder).FontSize(13).TextColor(pal.TextMuted)
+				ui.Text(c, repo.Name).FontSize(12).FontWeight(600).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
 			})
-			if b := brTrig.Bounds(); b.W > 0 {
-				a.NewWorktree.BranchAnchor = b
-			}
-			if brTrig.Clicked() {
-				a.NewWorktree.BranchDropOpen = !a.NewWorktree.BranchDropOpen
-				if a.NewWorktree.BranchDropOpen {
-					a.NewWorktree.AgentDropOpen = false
-				}
+			prevTarget := a.NewWorktree.TargetMode
+			components.Segmented(c.Key("nw-target-mode"), pal, &a.NewWorktree.TargetMode, false,
+				a.t(c, "newWorktree.modeWorktree"),
+				a.t(c, "newWorktree.modeMainRepo"),
+			)
+			if a.NewWorktree.TargetMode != prevTarget && a.NewWorktree.TargetMode == 1 {
+				a.NewWorktree.BranchDropOpen = false
 			}
 		})
+
+		if a.NewWorktree.TargetMode == 1 {
+			components.Inset(c, pal).Padding(10, 12).Gap(5).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icons.folder).FontSize(12).TextColor(pal.TextMuted)
+					ui.Text(c, repo.Path).Font(components.MonoFont).FontSize(11).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+				})
+				ui.Text(c, a.tf(c, "newWorktree.mainDirHint", map[string]any{"branch": repo.BaseBranch})).
+					FontSize(11.5).
+					TextColor(pal.TextSecondary)
+			})
+		} else {
+			// Branch name input (optional).
+			ui.Column(c).FillWidth().Gap(5).Children(func() {
+				ui.Text(c, a.t(c, "newWorktree.branchLabel")).FontSize(11).FontWeight(500).TextColor(pal.TextMuted)
+				in := components.TextField(c, pal, "new-wt-branch-input", &a.NewWorktree.BranchName, a.t(c, "newWorktree.branchPlaceholder")).AutoFocus()
+				if in.Submitted() {
+					a.submitNewWorktreeModal(c, *repo, false)
+					return
+				}
+			})
+
+			// Base branch trigger (opens floating popover below without resizing modal).
+			ui.Column(c).FillWidth().Gap(5).Children(func() {
+				ui.Text(c, a.t(c, "newWorktree.baseBranchLabel")).FontSize(11).FontWeight(500).TextColor(pal.TextMuted)
+				brTrig := ui.ButtonBase(c.Key("nw-branch-trig")).
+					FillWidth().
+					Padding(8, 11).
+					Radius(components.RadiusControl).
+					Background(pal.Surface).
+					Border(1, pal.Border).
+					Justify(ui.SpaceBetween).
+					AlignItems(ui.Center).
+					Gap(8).
+					Cursor(ui.CursorPointer).
+					Label(a.t(c, "newWorktree.baseBranchLabel") + " " + a.NewWorktree.BaseBranch)
+				if a.NewWorktree.BranchDropOpen {
+					brTrig.BorderColor(pal.BorderStrong)
+				} else if brTrig.Hovered() {
+					brTrig.Background(pal.SurfaceHover)
+				}
+				brTrig.Children(func() {
+					ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+						ui.Icon(c, icons.branch).FontSize(12).TextColor(pal.TextMuted)
+						ui.Text(c, a.NewWorktree.BaseBranch).Font(components.MonoFont).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+					})
+					ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
+				})
+				if b := brTrig.Bounds(); b.W > 0 {
+					a.NewWorktree.BranchAnchor = b
+				}
+				if brTrig.Clicked() {
+					a.NewWorktree.BranchDropOpen = !a.NewWorktree.BranchDropOpen
+					if a.NewWorktree.BranchDropOpen {
+						a.NewWorktree.AgentDropOpen = false
+					}
+				}
+			})
+		}
 
 		// Agent & Model trigger (opens Orca-style floating card below without resizing modal).
 		ui.Column(c).FillWidth().Gap(5).Children(func() {

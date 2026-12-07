@@ -380,7 +380,7 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 					a.savePreferences()
 				}
 
-				if active := a.activeThread(); active != nil {
+				if active := a.activeThread(); active != nil && active.hasGitRepo() {
 					diffLbl := a.tf(c, "tab.diffCount", map[string]any{"count": len(active.Files)})
 					if components.SecondaryButton(c, pal, diffLbl, nil) {
 						a.ShowDiff = !a.ShowDiff
@@ -585,40 +585,61 @@ func (a *App) renderThreadSubheader(c *ui.Context, pal components.Palette, pane 
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-				branchKey := "branch-" + t.ID
-				branchCopied := a.isCopied(c, branchKey)
-				branchPill := ui.ButtonBase(c.Key("copy-branch-"+t.ID)).
-					Padding(3, 8).
-					Gap(5).
-					Radius(components.RadiusPill).
-					Background(pal.SurfaceMuted).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Shrink(1).
-					MinWidth(0).
-					Label("Copy branch " + t.Branch).
-					Transition(components.StatusMorphTransition)
-				if branchCopied {
-					branchPill.Background(pal.SuccessBg)
-				} else if branchPill.Hovered() {
-					branchPill.Background(pal.SurfaceHover)
-				}
-				components.ApplyPressScale(branchPill, 0.97)
-				branchPill.Children(func() {
-					ic := icons.branch
-					fg := pal.TextMuted
-					lbl := t.Branch
+				if t.isQuickChat() {
+					ui.Row(c.Key("quick-pill-"+t.ID)).
+						Padding(3, 8).
+						Gap(5).
+						Radius(components.RadiusPill).
+						Background(pal.SurfaceMuted).
+						AlignItems(ui.Center).
+						Shrink(1).
+						MinWidth(0).
+						Children(func() {
+							ui.Icon(c, icons.chatIcon).FontSize(11).TextColor(pal.TextMuted)
+							ui.Text(c, a.t(c, "chat.quickChatPill")).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
+						})
+				} else {
+					branchKey := "branch-" + t.ID
+					branchCopied := a.isCopied(c, branchKey)
+					branchPill := ui.ButtonBase(c.Key("copy-branch-"+t.ID)).
+						Padding(3, 8).
+						Gap(5).
+						Radius(components.RadiusPill).
+						Background(pal.SurfaceMuted).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						Shrink(1).
+						MinWidth(0).
+						Label("Copy branch " + t.Branch).
+						Transition(components.StatusMorphTransition)
 					if branchCopied {
-						ic = icons.check
-						fg = pal.Success
-						lbl = a.t(c, "common.copied")
+						branchPill.Background(pal.SuccessBg)
+					} else if branchPill.Hovered() {
+						branchPill.Background(pal.SurfaceHover)
 					}
-					ui.Icon(c, ic).FontSize(11).TextColor(fg).ContentTransition(ui.ContentTransition{})
-					ui.Text(c, lbl).Font(components.MonoFont).FontSize(11).TextColor(fg).SingleLine()
-				})
-				if branchPill.Clicked() {
-					c.WriteClipboard(t.Branch)
-					a.markCopied(c, branchKey)
+					components.ApplyPressScale(branchPill, 0.97)
+					branchPill.Children(func() {
+						ic := icons.branch
+						if t.isMainRepo() {
+							ic = icons.folder
+						}
+						fg := pal.TextMuted
+						lbl := t.Branch
+						if t.isMainRepo() {
+							lbl = a.tf(c, "blank.mainDirPill", map[string]any{"branch": t.Branch})
+						}
+						if branchCopied {
+							ic = icons.check
+							fg = pal.Success
+							lbl = a.t(c, "common.copied")
+						}
+						ui.Icon(c, ic).FontSize(11).TextColor(fg).ContentTransition(ui.ContentTransition{})
+						ui.Text(c, lbl).Font(components.MonoFont).FontSize(11).TextColor(fg).SingleLine()
+					})
+					if branchPill.Clicked() {
+						c.WriteClipboard(t.Branch)
+						a.markCopied(c, branchKey)
+					}
 				}
 
 				switch t.Status {
@@ -647,15 +668,17 @@ func (a *App) renderThreadSubheader(c *ui.Context, pal components.Palette, pane 
 					}
 				}
 
-				if !compact {
-					if components.GhostButton(c, pal, a.t(c, "header.ide"), icons.external, pal.TextMuted, false) {
-						a.focusPane(pane)
-						a.openThreadInIDE(c, t)
-					}
-				} else {
-					if components.IconButton(c, pal, a.t(c, "header.ide"), icons.external, false) {
-						a.focusPane(pane)
-						a.openThreadInIDE(c, t)
+				if t.hasGitRepo() {
+					if !compact {
+						if components.GhostButton(c, pal, a.t(c, "header.ide"), icons.external, pal.TextMuted, false) {
+							a.focusPane(pane)
+							a.openThreadInIDE(c, t)
+						}
+					} else {
+						if components.IconButton(c, pal, a.t(c, "header.ide"), icons.external, false) {
+							a.focusPane(pane)
+							a.openThreadInIDE(c, t)
+						}
 					}
 				}
 			})
@@ -724,7 +747,11 @@ func (a *App) renderAgentTUIView(c *ui.Context, pal components.Palette, pane *Ch
 							}
 							ui.Text(c, sessionLbl).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
 						})
-						ui.Text(c, t.WorktreePath).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+						trayPath := t.WorktreePath
+						if trayPath == "" {
+							trayPath = "~"
+						}
+						ui.Text(c, trayPath).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 					})
 
 					components.Inset(c, pal).Padding(10, 12).Gap(4).Children(func() {
@@ -761,38 +788,72 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 	if tab == nil {
 		return
 	}
-	if len(a.Repos) == 0 {
-		ui.Column(c.Key("blank-empty-" + tab.ID)).Grow(1).FillWidth().Center().Padding(32).Children(func() {
-			ui.Column(c).MaxWidth(440).Gap(16).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).
-					Size(48, 48).
-					Radius(14).
-					Background(pal.SurfaceMuted).
-					Border(1, pal.BorderSubtle).
-					Center().
-					Children(func() {
-						ui.Icon(c, icons.folder).FontSize(20).TextColor(pal.TextMuted)
-					})
-				ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, a.t(c, "blank.noRepoTitle")).FontSize(16).FontWeight(600).TextColor(pal.Text)
-					ui.Text(c, a.t(c, "blank.noRepoSubtitle")).FontSize(12).TextColor(pal.TextMuted).TextAlign(ui.Center)
-				})
-				if components.PrimaryButton(c, pal, a.t(c, "blank.addRepoCTA"), icons.plus) {
-					a.addLocalRepoDialog(c)
-				}
-			})
-		})
-		return
+	hasRepos := len(a.Repos) > 0
+	effectiveMode := tab.NewSessionMode
+	if !hasRepos {
+		effectiveMode = NewSessionQuick
+	} else if tab.TargetWorktreePath != "" && effectiveMode == NewSessionWorktree {
+		// Honor legacy callers that only populated TargetWorktreePath.
+		effectiveMode = NewSessionExistingWorktree
+		tab.NewSessionMode = NewSessionExistingWorktree
 	}
-	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+
+	var repo Repo
+	var base string
+	if hasRepos {
+		repo = a.Repos[tab.NewRepoIdx%len(a.Repos)]
+		bases := a.repoBranches(repo)
+		base = bases[tab.NewBranchIdx%len(bases)]
+		if effectiveMode == NewSessionExistingWorktree {
+			a.syncExistingWorktreeTarget(tab, repo)
+		}
+	}
 	model := a.syncBlankAgent(tab)
-	bases := a.repoBranches(repo)
-	base := bases[tab.NewBranchIdx%len(bases)]
 
 	ui.Column(c.Key("blank-" + tab.ID)).Grow(1).FillWidth().Children(func() {
 		ui.Scroll(c).Grow(1).FillWidth().Padding(32, 24).Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(580).Gap(18).Padding(36, 0, 12, 0).AlignItems(ui.Center).Children(func() {
+				if !hasRepos {
+					ui.Column(c.Key("blank-empty-"+tab.ID)).MaxWidth(460).Gap(16).Padding(44, 0, 12, 0).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).
+							Size(48, 48).
+							Radius(14).
+							Background(pal.SurfaceMuted).
+							Border(1, pal.BorderSubtle).
+							Center().
+							Children(func() {
+								ui.Icon(c, icons.folder).FontSize(20).TextColor(pal.TextMuted)
+							})
+						ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Text(c, a.t(c, "blank.noRepoTitle")).FontSize(16).FontWeight(600).TextColor(pal.Text)
+							ui.Text(c, a.t(c, "blank.noRepoSubtitle")).FontSize(12).TextColor(pal.TextMuted).TextAlign(ui.Center)
+						})
+						if components.SecondaryButton(c, pal, a.t(c, "blank.addRepoCTA"), icons.plus) {
+							a.addLocalRepoDialog(c)
+						}
+					})
+					return
+				}
+
+				heroIcon := icons.chatIcon
+				titleKey := "blank.title"
+				subtitleKey := "blank.subtitle"
+				switch effectiveMode {
+				case NewSessionExistingWorktree:
+					heroIcon = icons.branch
+					titleKey = "blank.titleExistingWorktree"
+					subtitleKey = "blank.subtitleExistingWorktree"
+				case NewSessionMainRepo:
+					heroIcon = icons.folder
+					titleKey = "blank.titleMainRepo"
+					subtitleKey = "blank.subtitleMainRepo"
+				case NewSessionQuick:
+					heroIcon = icons.chatIcon
+					titleKey = "blank.titleQuickChat"
+					subtitleKey = "blank.subtitleQuickChat"
+				}
+
+				ui.Column(c).FillWidth().MaxWidth(580).Gap(18).Padding(28, 0, 12, 0).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).
 						Size(42, 42).
 						Radius(12).
@@ -800,13 +861,33 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 						Border(1, pal.BorderSubtle).
 						Center().
 						Children(func() {
-							ui.Icon(c, icons.chatIcon).FontSize(18).TextColor(pal.TextMuted)
+							ui.Icon(c, heroIcon).FontSize(18).TextColor(pal.TextMuted)
 						})
 
 					ui.Column(c).AlignItems(ui.Center).Gap(5).Children(func() {
-						ui.Text(c, a.t(c, "blank.title")).FontSize(16).FontWeight(600).TextColor(pal.Text)
-						ui.Text(c, a.t(c, "blank.subtitle")).FontSize(12).TextColor(pal.TextMuted)
+						ui.Text(c, a.t(c, titleKey)).FontSize(16).FontWeight(600).TextColor(pal.Text)
+						ui.Text(c, a.t(c, subtitleKey)).FontSize(12).TextColor(pal.TextMuted).TextAlign(ui.Center)
 					})
+
+					modeIdx := int(effectiveMode)
+					prevMode := modeIdx
+					components.Segmented(c.Key("blank-mode-"+tab.ID), pal, &modeIdx, false,
+						a.t(c, "blank.modeNewWorktree"),
+						a.t(c, "blank.modeExistingWorktree"),
+						a.t(c, "blank.modeMainRepo"),
+						a.t(c, "blank.modeQuickChat"),
+					)
+					if modeIdx != prevMode {
+						a.focusPane(pane)
+						a.SimplePicker.Open = false
+						tab.NewSessionMode = NewSessionMode(modeIdx)
+						effectiveMode = tab.NewSessionMode
+						if effectiveMode == NewSessionExistingWorktree {
+							a.syncExistingWorktreeTarget(tab, repo)
+						} else {
+							tab.clearWorktreeTarget()
+						}
+					}
 
 					suggestions := []string{
 						a.t(c, "blank.suggestion1"),
@@ -814,7 +895,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 						a.t(c, "blank.suggestion3"),
 						a.t(c, "blank.suggestion4"),
 					}
-					ui.Column(c).FillWidth().Gap(8).Padding(8, 0, 0, 0).Children(func() {
+					ui.Column(c).FillWidth().Gap(8).Padding(4, 0, 0, 0).Children(func() {
 						for i := 0; i < len(suggestions); i += 2 {
 							ui.Row(c).FillWidth().Gap(8).Children(func() {
 								for j := i; j < i+2 && j < len(suggestions); j++ {
@@ -848,6 +929,18 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 			})
 		})
 
+		placeholder := a.t(c, "blank.placeholder")
+		switch effectiveMode {
+		case NewSessionExistingWorktree:
+			if tab.TargetBranch != "" {
+				placeholder = a.tf(c, "blank.placeholderExisting", map[string]any{"branch": shortBranchName(tab.TargetBranch)})
+			}
+		case NewSessionMainRepo:
+			placeholder = a.tf(c, "blank.placeholderMainRepo", map[string]any{"repo": repo.Name})
+		case NewSessionQuick:
+			placeholder = a.t(c, "blank.placeholderQuick")
+		}
+
 		ui.Column(c).FillWidth().Padding(8, 22, 16, 22).AlignItems(ui.Center).Shrink(0).Children(func() {
 			svc := c.Services()
 			surface := components.ComposerSurface(c, pal).MaxWidth(740)
@@ -870,7 +963,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 				}
 				area := ui.TextAreaBase(c.Key("new-ta-"+tab.ID), &tab.NewPrompt).
 					Label(a.t(c, "blank.placeholder")).
-					Placeholder(a.t(c, "blank.placeholder")).
+					Placeholder(placeholder).
 					PlaceholderColor(pal.TextMuted).
 					FontSize(13).
 					TextColor(pal.Text).
@@ -909,7 +1002,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 				if model.Provider == "" {
 					a.renderAgentUnavailable(c, pal, "")
 				}
-				compact := len(a.Panes) > 1 || (a.ShowDiff && a.activeThread() != nil)
+				compact := len(a.Panes) > 1 || (a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
 				repoLabel := repo.Name
 				selectedModelID := tab.NewModelID
 				if selectedModelID == "" {
@@ -921,12 +1014,18 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 				}
 				modelLabel := a.composerModelLabel(c, model.Provider, selectedModelID, selectedEffort, len(a.Panes) > 1)
 				startLabel := a.t(c, "blank.startWorktree")
-				if tab.TargetBranch != "" {
-					shortTarget := tab.TargetBranch
-					for _, prefix := range []string{"feat/", "fix/", "chore/", "task/"} {
-						shortTarget = strings.TrimPrefix(shortTarget, prefix)
+				switch effectiveMode {
+				case NewSessionExistingWorktree:
+					if tab.TargetBranch != "" {
+						shortTarget := shortBranchName(tab.TargetBranch)
+						startLabel = a.tf(c, "blank.startSessionInWorktree", map[string]any{"branch": truncateRunes(shortTarget, 14)})
+					} else {
+						startLabel = a.t(c, "blank.startShort")
 					}
-					startLabel = a.tf(c, "blank.startSessionInWorktree", map[string]any{"branch": truncateRunes(shortTarget, 14)})
+				case NewSessionMainRepo:
+					startLabel = a.t(c, "blank.startMainRepo")
+				case NewSessionQuick:
+					startLabel = a.t(c, "blank.startQuickChat")
 				}
 				if compact {
 					if parts := strings.Split(repo.Name, "/"); len(parts) > 1 {
@@ -942,8 +1041,8 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 							a.focusPane(pane)
 							a.openAttachmentPickerForTab(c, tab)
 						}
-						if tab.TargetWorktreePath != "" {
-							// Bound to an existing worktree: display its branch pill cleanly.
+						switch effectiveMode {
+						case NewSessionQuick:
 							ui.Row(c).
 								Padding(4, 9).
 								Gap(5).
@@ -951,10 +1050,54 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 								Background(pal.SurfaceMuted).
 								AlignItems(ui.Center).
 								Children(func() {
-									ui.Icon(c, icons.branch).FontSize(11).TextColor(pal.TextMuted)
-									ui.Text(c, tab.TargetBranch).Font(components.MonoFont).FontSize(11).TextColor(pal.Text).SingleLine()
+									ui.Icon(c, icons.chatIcon).FontSize(11).TextColor(pal.TextMuted)
+									ui.Text(c, a.t(c, "blank.quickChatPill")).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
 								})
-						} else {
+						case NewSessionMainRepo:
+							repoWrap := ui.Box(c.Key("blank-repo-" + tab.ID))
+							repoWrap.Children(func() {
+								active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
+								if components.GhostButton(c, pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active) {
+									a.focusPane(pane)
+									a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
+								}
+							})
+							ui.Row(c).
+								Padding(4, 9).
+								Gap(5).
+								Radius(components.RadiusControl).
+								Background(pal.SurfaceMuted).
+								AlignItems(ui.Center).
+								Children(func() {
+									ui.Icon(c, icons.folder).FontSize(11).TextColor(pal.TextMuted)
+									ui.Text(c, a.tf(c, "blank.mainDirPill", map[string]any{"branch": repo.BaseBranch})).
+										Font(components.MonoFont).
+										FontSize(11).
+										TextColor(pal.Text).
+										SingleLine()
+								})
+						case NewSessionExistingWorktree:
+							repoWrap := ui.Box(c.Key("blank-repo-" + tab.ID))
+							repoWrap.Children(func() {
+								active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
+								if components.GhostButton(c, pal, repoLabel+" ▾", icons.folder, pal.TextMuted, active) {
+									a.focusPane(pane)
+									a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
+								}
+							})
+							wtLabel := a.t(c, "blank.noExistingWorktrees")
+							if tab.TargetBranch != "" {
+								wtLabel = truncateRunes(shortBranchName(tab.TargetBranch), 18)
+							}
+							wtWrap := ui.Box(c.Key("blank-wt-" + tab.ID))
+							wtWrap.Children(func() {
+								active := a.SimplePicker.Open && a.SimplePicker.Kind == "worktree" && a.SimplePicker.TabID == tab.ID
+								if components.GhostButton(c, pal, wtLabel+" ▾", icons.branch, pal.TextMuted, active) {
+									a.focusPane(pane)
+									a.openSimplePicker("worktree", pane, tab, wtWrap.Bounds())
+								}
+							})
+						default: // NewSessionWorktree
 							repoWrap := ui.Box(c.Key("blank-repo-" + tab.ID))
 							repoWrap.Children(func() {
 								active := a.SimplePicker.Open && a.SimplePicker.Kind == "repo" && a.SimplePicker.TabID == tab.ID
@@ -1061,9 +1204,19 @@ func (a *App) renderEmptyThreadCanvas(c *ui.Context, pal components.Palette, pan
 							renderProviderIcon(c, t.Provider, 22, pal)
 						})
 
-					// Title, worktree context badge, and subtitle.
+					// Title, workspace context badge, and subtitle.
 					ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Text(c, a.tf(c, "chat.emptyTitle", map[string]any{"branch": t.shortBranch()})).
+						emptyTitle := a.tf(c, "chat.emptyTitle", map[string]any{"branch": t.shortBranch()})
+						emptySubtitle := a.tf(c, "chat.emptySubtitle", map[string]any{"agent": agentName})
+						switch {
+						case t.isQuickChat():
+							emptyTitle = a.t(c, "chat.emptyTitleQuick")
+							emptySubtitle = a.tf(c, "chat.emptySubtitleQuick", map[string]any{"agent": agentName})
+						case t.isMainRepo():
+							emptyTitle = a.tf(c, "chat.emptyTitleMainRepo", map[string]any{"repo": repoName, "branch": t.shortBranch()})
+							emptySubtitle = a.tf(c, "chat.emptySubtitleMainRepo", map[string]any{"agent": agentName})
+						}
+						ui.Text(c, emptyTitle).
 							FontSize(17).
 							FontWeight(500).
 							TextColor(pal.Text)
@@ -1093,7 +1246,7 @@ func (a *App) renderEmptyThreadCanvas(c *ui.Context, pal components.Palette, pan
 									Opacity(components.LivePulseOpacity(c))
 							})
 						} else {
-							ui.Text(c, a.tf(c, "chat.emptySubtitle", map[string]any{"agent": agentName})).
+							ui.Text(c, emptySubtitle).
 								FontSize(12).
 								TextColor(pal.TextMuted)
 						}
@@ -2406,7 +2559,11 @@ func (a *App) renderTerminalTray(c *ui.Context, pal components.Palette, tab *Cha
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.terminal).FontSize(12).TextColor(pal.Text)
 						ui.Text(c, string(t.Provider)+" · libghostty-vt").Font(components.MonoFont).FontSize(11).FontWeight(500).TextColor(pal.Text).SingleLine()
-						ui.Text(c, t.WorktreePath).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+						trayPath := t.WorktreePath
+						if trayPath == "" {
+							trayPath = "~"
+						}
+						ui.Text(c, trayPath).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 					})
 					if components.GhostButton(c, pal, a.t(c, "chat.hideTray"), nil, pal.TextMuted, false) {
 						tab.ShowTray = false
@@ -2645,8 +2802,13 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 					surface.Border(1.5, pal.PrimaryBg)
 				}
 				placeholder := a.t(c, "chat.composerPlaceholder")
-				if isRunning {
+				switch {
+				case isRunning:
 					placeholder = a.t(c, "chat.composerPlaceholderRunning")
+				case t.isQuickChat():
+					placeholder = a.t(c, "chat.composerPlaceholderQuick")
+				case t.isMainRepo():
+					placeholder = a.t(c, "chat.composerPlaceholderMainRepo")
 				}
 				surface.Children(func() {
 					if dragOver {
@@ -2746,9 +2908,11 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 										a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
 									}
 								})
-								if components.GhostButton(c, pal, "@git-diff", nil, pal.TextMuted, false) {
-									a.focusPane(pane)
-									a.addQuoteRefToTab(tab, "git-diff")
+								if t.hasGitRepo() {
+									if components.GhostButton(c, pal, "@git-diff", nil, pal.TextMuted, false) {
+										a.focusPane(pane)
+										a.addQuoteRefToTab(tab, "git-diff")
+									}
 								}
 							}
 						})

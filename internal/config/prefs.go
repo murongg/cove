@@ -82,14 +82,16 @@ type SavedMessage struct {
 	WorkDuration      string             `json:"work_duration,omitempty"`
 }
 
-// SavedThread persists a real Git worktree conversation and its CLI session ID.
+// SavedThread persists a conversation and its CLI session ID (isolated Git
+// worktree, main repository directory, or lightweight no-repo quick chat).
 type SavedThread struct {
 	ID           string         `json:"id"`
-	RepoID       string         `json:"repo_id"`
+	RepoID       string         `json:"repo_id,omitempty"`
 	Title        string         `json:"title"`
-	Branch       string         `json:"branch"`
-	BaseBranch   string         `json:"base_branch"`
-	WorktreePath string         `json:"worktree_path"`
+	Branch       string         `json:"branch,omitempty"`
+	BaseBranch   string         `json:"base_branch,omitempty"`
+	WorktreePath string         `json:"worktree_path,omitempty"`
+	Workspace    string         `json:"workspace,omitempty"` // "", "worktree", "main", "quick"
 	Provider     string         `json:"provider"`
 	ModelID      string         `json:"model_id,omitempty"`
 	Effort       string         `json:"effort,omitempty"`

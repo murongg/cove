@@ -74,7 +74,14 @@ func (a *App) buildCommandPaletteItems(c *ui.Context) []paletteItem {
 		}
 		title, _ := sessionDisplayLabel(thread, thread.shortBranch())
 		sub := thread.shortBranch()
-		if repoName != "" {
+		if thread.isQuickChat() {
+			sub = a.t(c, "chat.quickChatPill")
+		} else if thread.isMainRepo() {
+			sub = a.tf(c, "blank.mainDirPill", map[string]any{"branch": thread.shortBranch()})
+			if repoName != "" {
+				sub = repoName + " · " + sub
+			}
+		} else if repoName != "" {
 			sub = repoName + " · " + sub
 		}
 		if !match(title, thread.Title, thread.Branch, repoName, string(thread.Provider), thread.ModelLabel) {

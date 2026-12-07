@@ -274,7 +274,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 		}
 	}
-	if len(p.Repos) > 0 {
+	if len(p.Repos) > 0 || len(p.Threads) > 0 {
 		// Advance a.seq past every persisted numeric ID before allocating any new
 		// IDs so newly created repos/threads/messages after restart never collide
 		// with restored items (which would cause two sidebar rows to share one ID).
@@ -317,8 +317,20 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		a.Threads = nil
 		seenThreadIDs := map[string]bool{}
 		for _, st := range p.Threads {
-			if fi, err := os.Stat(expandHome(st.WorktreePath)); err != nil || !fi.IsDir() {
-				continue
+			wsMode := WorkspaceMode(st.Workspace)
+			if wsMode == "" {
+				if st.RepoID == "" && strings.TrimSpace(st.WorktreePath) == "" {
+					wsMode = WorkspaceQuick
+				} else {
+					wsMode = WorkspaceWorktree
+				}
+			}
+			// Quick chats are not bound to a repository directory on disk; only
+			// verify directory existence for worktree and main-repo sessions.
+			if wsMode != WorkspaceQuick {
+				if fi, err := os.Stat(expandHome(st.WorktreePath)); err != nil || !fi.IsDir() {
+					continue
+				}
 			}
 			prov := Provider(st.Provider)
 			if prov == "" {
@@ -460,6 +472,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Branch:       st.Branch,
 				BaseBranch:   st.BaseBranch,
 				WorktreePath: st.WorktreePath,
+				Workspace:    wsMode,
 				Provider:     prov,
 				ModelID:      st.ModelID,
 				Effort:       st.Effort,
@@ -730,6 +743,7 @@ func (a *App) savePreferences() {
 			Branch:       th.Branch,
 			BaseBranch:   th.BaseBranch,
 			WorktreePath: th.WorktreePath,
+			Workspace:    string(th.workspaceMode()),
 			Provider:     string(th.Provider),
 			ModelID:      th.ModelID,
 			Effort:       th.Effort,
@@ -1283,7 +1297,7 @@ func (a *App) renderToastViewport(c *ui.Context, pal components.Palette, winBoun
 }
 
 func (a *App) renderMainArea(c *ui.Context, pal components.Palette) {
-	showDiff := a.ShowDiff && a.activeThread() != nil
+	showDiff := a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo()
 	if !showDiff {
 		a.renderChatPanes(c, pal)
 		return
@@ -1411,7 +1425,7 @@ func (a *App) toggleTerminalTrayForTab(c *ui.Context, tab *ChatTab) {
 			"COVE_THREAD_ID="+t.ID,
 		)
 	}
-	term, err := a.openTerminal(t.WorktreePath, termEnv)
+	term, err := a.openTerminal(a.effectiveWorkDir(t), termEnv)
 	if err != nil {
 		t.TermErr = err.Error()
 		c.Toast(a.tf(c, "toast.termFallback", map[string]any{"err": err.Error()}))
@@ -1686,15 +1700,84 @@ func (a *App) dispatchPromptToThread(c *ui.Context, tab *ChatTab, t *Thread, tex
 	t.TerminalLogs = append(t.TerminalLogs, "✓ Updated "+targetFile+" and verified tests.")
 }
 
+type existingWorktreeOption struct {
+	RepoID       string
+	Branch       string
+	ShortBranch  string
+	BaseBranch   string
+	WorktreePath string
+	IsDemo       bool
+}
+
+func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
+	if repoID == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []existingWorktreeOption
+	for _, th := range a.Threads {
+		if th.RepoID != repoID || !th.isWorktree() || strings.TrimSpace(th.WorktreePath) == "" {
+			continue
+		}
+		key := normalizeWorktreeKey(repoID, th.WorktreePath, th.Branch)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, existingWorktreeOption{
+			RepoID:       repoID,
+			Branch:       th.Branch,
+			ShortBranch:  th.shortBranch(),
+			BaseBranch:   th.BaseBranch,
+			WorktreePath: th.WorktreePath,
+			IsDemo:       th.IsDemo,
+		})
+	}
+	return out
+}
+
+func (a *App) syncExistingWorktreeTarget(tab *ChatTab, repo Repo) {
+	if tab == nil {
+		return
+	}
+	opts := a.existingWorktreesForRepo(repo.ID)
+	if len(opts) == 0 {
+		tab.clearWorktreeTarget()
+		return
+	}
+	if tab.TargetWorktreePath != "" && tab.TargetRepoID == repo.ID {
+		curKey := normalizeWorktreeKey(repo.ID, tab.TargetWorktreePath, tab.TargetBranch)
+		for _, o := range opts {
+			if normalizeWorktreeKey(o.RepoID, o.WorktreePath, o.Branch) == curKey {
+				return
+			}
+		}
+	}
+	first := opts[0]
+	tab.TargetRepoID = first.RepoID
+	tab.TargetBranch = first.Branch
+	tab.TargetBaseBranch = first.BaseBranch
+	tab.TargetWorktreePath = first.WorktreePath
+	tab.TargetIsDemo = first.IsDemo
+}
+
+func (a *App) hasOnlyDemoRepos() bool {
+	if len(a.Repos) == 0 {
+		return false
+	}
+	for _, r := range a.Repos {
+		if !r.IsDemo {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	prompt := strings.TrimSpace(tab.NewPrompt)
 	atts := cloneAttachments(tab.Attachments)
 	if prompt == "" && len(atts) == 0 {
 		a.toast(c, a.t(c, "toast.emptyPrompt"))
-		return
-	}
-	if len(a.Repos) == 0 {
-		a.toast(c, a.t(c, "sidebar.addRepoTitle"))
 		return
 	}
 	model := a.syncBlankAgent(tab)
@@ -1703,9 +1786,13 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.focusPane(pane)
-	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
-	bases := a.repoBranches(repo)
-	base := bases[tab.NewBranchIdx%len(bases)]
+
+	effectiveMode := tab.NewSessionMode
+	if len(a.Repos) == 0 {
+		effectiveMode = NewSessionQuick
+	} else if tab.TargetWorktreePath != "" && effectiveMode == NewSessionWorktree {
+		effectiveMode = NewSessionExistingWorktree
+	}
 
 	titleSrc := prompt
 	if titleSrc == "" && len(atts) > 0 {
@@ -1713,9 +1800,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	}
 	agentPrompt, imagePaths := buildAgentPromptWithAttachments(prompt, atts)
 
-	slug := a.branchSlugForPrompt(titleSrc)
 	id := a.nextID("th")
-	branch := "task/" + slug
 	modelID := strings.TrimSpace(tab.NewModelID)
 	if modelID == "" {
 		modelID = a.defaultModelIDFor(model.Provider)
@@ -1725,12 +1810,132 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		effort = a.defaultEffortFor(model.Provider)
 	}
 	displayLabel := a.composerModelLabel(c, model.Provider, modelID, effort, false)
-	a.rememberRepoBranch(repo, base)
+
+	// Case 0: Lightweight conversation without a repository or Git worktree.
+	if effectiveMode == NewSessionQuick {
+		isDemo := a.Runner == nil && a.hasOnlyDemoRepos()
+		a.rememberModelSelection(model.Provider, modelID, effort, !isDemo)
+		reply := &Message{
+			ID:           a.nextID("msg-a"),
+			ThinkingLive: !isDemo && a.Runner != nil,
+		}
+		th := &Thread{
+			ID:         id,
+			Title:      truncateRunes(titleSrc, 44),
+			Workspace:  WorkspaceQuick,
+			Provider:   model.Provider,
+			ModelID:    modelID,
+			Effort:     effort,
+			ModelLabel: displayLabel,
+			Mode:       agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+			Status:     StatusRunning,
+			Elapsed:    "0m 00s",
+			IsDemo:     isDemo,
+			Messages: []*Message{
+				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				reply,
+			},
+		}
+		if th.IsDemo || a.Runner == nil {
+			reply.Text = a.tf(c, "reply.startedQuickChat", map[string]any{
+				"model": displayLabel,
+			})
+			th.Status = StatusReady
+		}
+		a.Threads = append([]*Thread{th}, a.Threads...)
+		tab.ThreadID = th.ID
+		tab.NewPrompt = ""
+		tab.Attachments = nil
+		tab.clearWorktreeTarget()
+		tab.ForceScrollBottom = true
+		a.ActiveThreadID = th.ID
+		a.ActiveFileIdx = 0
+		if !th.IsDemo {
+			a.savePreferences()
+		}
+		if !th.IsDemo && a.Runner != nil {
+			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
+		}
+		return
+	}
+
+	if len(a.Repos) == 0 {
+		a.toast(c, a.t(c, "sidebar.addRepoTitle"))
+		return
+	}
+	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+	bases := a.repoBranches(repo)
+	base := bases[tab.NewBranchIdx%len(bases)]
+	slug := a.branchSlugForPrompt(titleSrc)
+	branch := "task/" + slug
 	a.rememberModelSelection(model.Provider, modelID, effort, !repo.IsDemo)
 
-	// Case 1: User clicked "+" on an existing worktree in the sidebar -> launch
-	// a new agent session inside that exact worktree (no new `git worktree add`).
-	if tab.TargetWorktreePath != "" {
+	// Case 1: Main repository checkout directory (no new `git worktree add`).
+	if effectiveMode == NewSessionMainRepo {
+		mainBranch := repo.BaseBranch
+		if mainBranch == "" {
+			mainBranch = base
+		}
+		reply := &Message{
+			ID:           a.nextID("msg-a"),
+			ThinkingLive: !repo.IsDemo && a.Runner != nil,
+		}
+		th := &Thread{
+			ID:           id,
+			RepoID:       repo.ID,
+			Title:        truncateRunes(titleSrc, 44),
+			Branch:       mainBranch,
+			BaseBranch:   mainBranch,
+			WorktreePath: repo.Path,
+			Workspace:    WorkspaceMainRepo,
+			Provider:     model.Provider,
+			ModelID:      modelID,
+			Effort:       effort,
+			ModelLabel:   displayLabel,
+			Mode:         agent.NormalizePermissionMode(agent.Provider(model.Provider), tab.NewMode),
+			Status:       StatusRunning,
+			Elapsed:      "0m 00s",
+			IsDemo:       repo.IsDemo,
+			Messages: []*Message{
+				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				reply,
+			},
+		}
+		if th.IsDemo || a.Runner == nil {
+			reply.Text = a.tf(c, "reply.openedInMainRepo", map[string]any{
+				"repo":   repo.Name,
+				"branch": mainBranch,
+				"model":  displayLabel,
+			})
+			th.Status = StatusReady
+		}
+		a.Threads = append([]*Thread{th}, a.Threads...)
+		tab.ThreadID = th.ID
+		tab.NewPrompt = ""
+		tab.Attachments = nil
+		tab.clearWorktreeTarget()
+		tab.ForceScrollBottom = true
+		a.ActiveThreadID = th.ID
+		a.ActiveFileIdx = 0
+		if !th.IsDemo {
+			a.savePreferences()
+		}
+		if !th.IsDemo && a.Runner != nil {
+			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+		return
+	}
+
+	// Case 2: Existing linked worktree (chosen from canvas or sidebar "+" button).
+	if effectiveMode == NewSessionExistingWorktree {
+		if tab.TargetWorktreePath == "" {
+			a.syncExistingWorktreeTarget(tab, repo)
+		}
+		if tab.TargetWorktreePath == "" {
+			a.toast(c, a.t(c, "toast.noExistingWorktree"))
+			return
+		}
 		targetRepoID := tab.TargetRepoID
 		if targetRepoID == "" {
 			targetRepoID = repo.ID
@@ -1754,6 +1959,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			Branch:       targetBranch,
 			BaseBranch:   targetBase,
 			WorktreePath: tab.TargetWorktreePath,
+			Workspace:    WorkspaceWorktree,
 			Provider:     model.Provider,
 			ModelID:      modelID,
 			Effort:       effort,
@@ -1778,11 +1984,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		tab.ThreadID = th.ID
 		tab.NewPrompt = ""
 		tab.Attachments = nil
-		tab.TargetRepoID = ""
-		tab.TargetBranch = ""
-		tab.TargetBaseBranch = ""
-		tab.TargetWorktreePath = ""
-		tab.TargetIsDemo = false
+		tab.clearWorktreeTarget()
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
@@ -1794,6 +1996,9 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		return
 	}
 
+	a.rememberRepoBranch(repo, base)
+
+	// Case 3: New isolated Git worktree.
 	if !repo.IsDemo && a.Runner != nil {
 		wt := a.computeWorktreePath(repo, slug)
 		reply := &Message{
@@ -1807,6 +2012,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			Branch:       branch,
 			BaseBranch:   base,
 			WorktreePath: wt,
+			Workspace:    WorkspaceWorktree,
 			Provider:     model.Provider,
 			ModelID:      modelID,
 			Effort:       effort,
@@ -1840,6 +2046,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		Branch:       branch,
 		BaseBranch:   base,
 		WorktreePath: wt,
+		Workspace:    WorkspaceWorktree,
 		Provider:     model.Provider,
 		ModelID:      modelID,
 		Effort:       effort,
@@ -1941,7 +2148,8 @@ type ConfirmDeleteState struct {
 }
 
 func (a *App) requestDeleteWorktree(t *Thread) {
-	if t == nil {
+	// Never offer destructive worktree removal on a main repo checkout or quick chat.
+	if t == nil || !t.isWorktree() {
 		return
 	}
 	a.closeTabContextMenu()
@@ -2097,9 +2305,57 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 		modelID = a.defaultModelIDFor(prov)
 		effort = a.defaultEffortFor(prov)
 	}
+	targetMode := a.NewWorktree.TargetMode
 	a.NewWorktree.Open = false
 	a.NewWorktree.BranchDropOpen = false
 	a.NewWorktree.AgentDropOpen = false
+
+	displayLabel := a.composerModelLabel(c, prov, modelID, effort, false)
+	mode := agent.DefaultPermissionMode(agent.Provider(prov))
+	if a.RepoCollapsed != nil {
+		a.RepoCollapsed[repo.ID] = false
+	}
+	if a.NewWorktree.Provider != "" {
+		a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
+	}
+
+	// Direct Main Directory session: attach to repo.Path without creating a worktree.
+	if targetMode == 1 {
+		mainBranch := repo.BaseBranch
+		if mainBranch == "" {
+			mainBranch = baseBranch
+		}
+		th := &Thread{
+			ID:           a.nextID("th"),
+			RepoID:       repo.ID,
+			Title:        mainBranch,
+			Branch:       mainBranch,
+			BaseBranch:   mainBranch,
+			WorktreePath: repo.Path,
+			Workspace:    WorkspaceMainRepo,
+			Provider:     prov,
+			ModelID:      modelID,
+			Effort:       effort,
+			ModelLabel:   displayLabel,
+			Mode:         mode,
+			Status:       StatusReady,
+			IsDemo:       repo.IsDemo,
+		}
+		a.Threads = append([]*Thread{th}, a.Threads...)
+		pane := a.focusedPane()
+		a.openThreadInPane(pane, th.ID)
+		if openInTUI {
+			if tab := pane.currentTab(); tab != nil {
+				tab.ViewMode = 1
+			}
+			a.ensureAgentTUI(c, th, false)
+		}
+		if !repo.IsDemo {
+			a.savePreferences()
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+		return
+	}
 
 	var slug, branch string
 	if rawBranch == "" {
@@ -2113,15 +2369,7 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 		branch = "feat/" + slug
 	}
 
-	displayLabel := a.composerModelLabel(c, prov, modelID, effort, false)
-	mode := agent.DefaultPermissionMode(agent.Provider(prov))
-	if a.RepoCollapsed != nil {
-		a.RepoCollapsed[repo.ID] = false
-	}
 	a.rememberRepoBranch(repo, baseBranch)
-	if a.NewWorktree.Provider != "" {
-		a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
-	}
 
 	wt := repo.Path + "/.worktrees/" + slug
 	if !repo.IsDemo {
@@ -2134,6 +2382,7 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 		Branch:       branch,
 		BaseBranch:   baseBranch,
 		WorktreePath: wt,
+		Workspace:    WorkspaceWorktree,
 		Provider:     prov,
 		ModelID:      modelID,
 		Effort:       effort,
@@ -2194,6 +2443,12 @@ func (a *App) deleteSessionOnly(c *ui.Context, id string) {
 func (a *App) deleteThreadByID(c *ui.Context, id string) {
 	t := a.threadByID(id)
 	if t == nil {
+		return
+	}
+	// Main-repo and quick-chat sessions do not own an isolated worktree; delete
+	// only the single conversation without touching sibling sessions or disk files.
+	if !t.isWorktree() {
+		a.deleteSessionOnly(c, id)
 		return
 	}
 	branch := t.Branch
