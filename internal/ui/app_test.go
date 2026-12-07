@@ -4057,6 +4057,218 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 }
 
+func TestTypographySettingsFontSizeAndPickers(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ThemeMode = 1
+	app.ApplyPreferences(prefsPath, config.Preferences{
+		Onboarded: true,
+		Locale:    "en",
+		ThemeMode: 1,
+	})
+	app.listFontFamiliesFunc = func() []ui.FontFamily {
+		return []ui.FontFamily{
+			{Name: ".SF NS"}, // internal system family should be filtered out
+			{Name: "Inter", Registered: true},
+			{Name: "Georgia"},
+			{Name: "Helvetica Neue"},
+			{Name: "JetBrains Mono", Monospaced: true},
+			{Name: "SF Mono", Monospaced: true},
+			{Name: "Fira Code", Monospaced: true},
+		}
+	}
+	app.SettingsSection = settingsSecAppearance
+	app.OpenSettings()
+
+	var lastZoom float32
+	tester := ui.NewTester(func(c *ui.Context) {
+		app.View(c)
+		lastZoom = c.Zoom()
+	}, 1320, 840)
+	tester.SetLocale("en")
+	tester.Frame()
+
+	// 1. Default font size (13 px) applies 1.0 zoom and hides Reset button.
+	if app.EffectiveFontSize() != config.DefaultFontSize {
+		t.Fatalf("expected default font size %d, got %d", config.DefaultFontSize, app.EffectiveFontSize())
+	}
+	if lastZoom != 1 {
+		t.Fatalf("expected initial zoom 1, got %v", lastZoom)
+	}
+	if _, ok := tester.Find("Reset"); ok {
+		t.Fatalf("expected Reset button hidden at default font size")
+	}
+
+	// 2. Increase / decrease / reset via Appearance stepper controls.
+	if err := tester.Click("Increase font size"); err != nil {
+		t.Fatalf("click increase font size: %v", err)
+	}
+	if err := tester.Click("Increase font size"); err != nil {
+		t.Fatalf("click increase font size 2nd time: %v", err)
+	}
+	tester.Frame()
+	if app.EffectiveFontSize() != 15 {
+		t.Fatalf("expected font size 15, got %d", app.EffectiveFontSize())
+	}
+	wantZoom := float32(15) / float32(config.DefaultFontSize)
+	if lastZoom < wantZoom-0.01 || lastZoom > wantZoom+0.01 {
+		t.Fatalf("expected zoom ~%v, got %v", wantZoom, lastZoom)
+	}
+	if !tester.HasText("15 px") {
+		t.Fatalf("expected '15 px' readout in Appearance settings")
+	}
+	if err := tester.Click("Decrease font size"); err != nil {
+		t.Fatalf("click decrease font size: %v", err)
+	}
+	if app.EffectiveFontSize() != 14 {
+		t.Fatalf("expected font size 14 after decrease, got %d", app.EffectiveFontSize())
+	}
+	if err := tester.Click("Reset"); err != nil {
+		t.Fatalf("click Reset: %v", err)
+	}
+	if app.EffectiveFontSize() != config.DefaultFontSize {
+		t.Fatalf("expected font size reset to %d, got %d", config.DefaultFontSize, app.EffectiveFontSize())
+	}
+
+	// 3. Global Cmd+= / Cmd+- / Cmd+0 shortcuts adjust and reset font size.
+	tester.Key(ui.Cmd, ui.KeyEqual)
+	tester.Key(ui.Cmd, ui.KeyEqual)
+	if app.EffectiveFontSize() != 15 {
+		t.Fatalf("expected Cmd+= twice -> 15, got %d", app.EffectiveFontSize())
+	}
+	tester.Key(ui.Cmd, ui.KeyMinus)
+	if app.EffectiveFontSize() != 14 {
+		t.Fatalf("expected Cmd+- -> 14, got %d", app.EffectiveFontSize())
+	}
+	tester.Key(ui.Cmd, ui.Key0)
+	if app.EffectiveFontSize() != config.DefaultFontSize {
+		t.Fatalf("expected Cmd+0 -> %d, got %d", config.DefaultFontSize, app.EffectiveFontSize())
+	}
+
+	// 4. Interface font picker: hidden dot-prefixed fonts filtered, search works, selection applies.
+	if err := tester.Click("Interface font Default"); err != nil {
+		t.Fatalf("open interface font picker: %v", err)
+	}
+	if !app.FontPicker.Open || app.FontPicker.MonospacedOnly {
+		t.Fatalf("expected UI font picker open (MonospacedOnly=false), got %+v", app.FontPicker)
+	}
+	if tester.HasText(".SF NS") {
+		t.Fatalf("expected internal .SF NS font filtered from picker")
+	}
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-appearance-font-picker-light.png"), tester.Image())
+	}
+	app.FontPicker.Query = "geor"
+	tester.Frame()
+	if !tester.HasText("Georgia") || tester.HasText("Helvetica Neue") {
+		t.Fatalf("expected font search 'geor' to filter down to Georgia")
+	}
+	if err := tester.Click("Georgia"); err != nil {
+		t.Fatalf("pick Georgia: %v", err)
+	}
+	if app.UIFont != "Georgia" || app.FontPicker.Open {
+		t.Fatalf("expected UIFont=Georgia and picker closed, got ui=%q open=%v", app.UIFont, app.FontPicker.Open)
+	}
+	tester.Frame()
+	if !strings.HasPrefix(app.MarkdownOpts.Theme.Font, "Georgia, ") {
+		t.Fatalf("expected MarkdownOpts.Theme.Font to start with Georgia, got %q", app.MarkdownOpts.Theme.Font)
+	}
+
+	// 5. Code font picker: only monospaced fonts listed; selection updates Markdown + DiffView.
+	if err := tester.Click("Code font Default"); err != nil {
+		t.Fatalf("open code font picker: %v", err)
+	}
+	if !app.FontPicker.Open || !app.FontPicker.MonospacedOnly {
+		t.Fatalf("expected code font picker open (MonospacedOnly=true), got %+v", app.FontPicker)
+	}
+	if tester.HasText("Helvetica Neue") {
+		t.Fatalf("expected proportional font Helvetica Neue excluded from code font picker")
+	}
+	if !tester.HasText("JetBrains Mono") || !tester.HasText("Fira Code") {
+		t.Fatalf("expected monospaced fonts visible in code font picker")
+	}
+	if err := tester.Click("JetBrains Mono"); err != nil {
+		t.Fatalf("pick JetBrains Mono: %v", err)
+	}
+	if app.MonoFont != "JetBrains Mono" || app.FontPicker.Open {
+		t.Fatalf("expected MonoFont=JetBrains Mono and picker closed, got mono=%q open=%v", app.MonoFont, app.FontPicker.Open)
+	}
+	tester.Frame()
+	if !strings.HasPrefix(app.MarkdownOpts.Theme.CodeFont, "JetBrains Mono, ") {
+		t.Fatalf("expected MarkdownOpts.Theme.CodeFont to start with JetBrains Mono, got %q", app.MarkdownOpts.Theme.CodeFont)
+	}
+
+	// 6. Set font size to 15 and verify persistence round-trip and DiffView font propagation.
+	app.SetFontSize(15)
+	app.persistWG.Wait()
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load preferences: %v", err)
+	}
+	if saved.FontSize != 15 || saved.UIFont != "Georgia" || saved.MonoFont != "JetBrains Mono" {
+		t.Fatalf("unexpected persisted typography: size=%d ui=%q mono=%q", saved.FontSize, saved.UIFont, saved.MonoFont)
+	}
+	reloaded := NewApp()
+	reloaded.DisableLiveTerminal()
+	reloaded.ApplyPreferences(prefsPath, saved)
+	if reloaded.EffectiveFontSize() != 15 || reloaded.UIFont != "Georgia" || reloaded.MonoFont != "JetBrains Mono" {
+		t.Fatalf("unexpected reloaded typography: size=%d ui=%q mono=%q", reloaded.EffectiveFontSize(), reloaded.UIFont, reloaded.MonoFont)
+	}
+
+	// Verify DiffView picks up the selected CodeFont when workspace is rendered.
+	app.closeSettings()
+	app.ShowDiff = true
+	tester.Frame()
+	if th := app.activeThread(); th != nil && len(th.Files) > 0 {
+		if !strings.HasPrefix(th.Files[0].PanelDiff.Font.Family, "JetBrains Mono, ") {
+			t.Fatalf("expected DiffView Font.Family to start with JetBrains Mono, got %q", th.Files[0].PanelDiff.Font.Family)
+		}
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-workspace-font15-light.png"), tester.Image())
+	}
+
+	// 7. Dark + zh-Hans Settings -> Appearance snapshot & search filtering.
+	app.ThemeMode = 2
+	app.SetLocale("zh-Hans")
+	tester.SetLocale("zh-Hans")
+	app.SettingsSection = settingsSecAppearance
+	app.OpenSettings()
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-appearance-typography-dark-zh.png"), tester.Image())
+	}
+	app.SettingsSearch = "字号"
+	tester.Frame()
+	if !tester.HasText("15 px") {
+		t.Fatalf("expected searching '字号' to keep Font size row visible")
+	}
+
+	// 8. Reset Interface font and Code font back to Default clears saved overrides.
+	app.SettingsSearch = ""
+	tester.Frame()
+	if err := tester.Click("界面字体 Georgia"); err != nil {
+		t.Fatalf("reopen UI font picker: %v", err)
+	}
+	if err := tester.Click("系统默认"); err != nil {
+		t.Fatalf("reset UI font to default: %v", err)
+	}
+	if app.UIFont != "" {
+		t.Fatalf("expected UIFont cleared, got %q", app.UIFont)
+	}
+	if err := tester.Click("代码字体 JetBrains Mono"); err != nil {
+		t.Fatalf("reopen Code font picker: %v", err)
+	}
+	if err := tester.Click("系统默认"); err != nil {
+		t.Fatalf("reset Code font to default: %v", err)
+	}
+	if app.MonoFont != "" {
+		t.Fatalf("expected MonoFont cleared, got %q", app.MonoFont)
+	}
+}
+
 func savePNG(t *testing.T, path string, img image.Image) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

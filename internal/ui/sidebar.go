@@ -376,7 +376,7 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 									newWorktreeRepo = &repoCopy
 								}
 
-								ui.Text(c, fmt.Sprintf("%d", len(groups))).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine().Padding(0, 2)
+								ui.Text(c, fmt.Sprintf("%d", len(groups))).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine().Padding(0, 2)
 							})
 						})
 
@@ -431,7 +431,7 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 					if port := a.hookPortLabel(); port != "" {
 						footLbl = a.tf(c, "sidebar.hookLive", map[string]any{"port": port})
 					}
-					ui.Text(c, footLbl).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					ui.Text(c, footLbl).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 				})
 				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 					if a.Runner == nil {
@@ -498,7 +498,7 @@ func (a *App) renderQuickChatsSection(c *ui.Context, pal components.Palette, thr
 				if addBtn.Clicked() {
 					a.openBlankTabInMode(a.focusedPane(), NewSessionQuick)
 				}
-				ui.Text(c, fmt.Sprintf("%d", len(threads))).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine().Padding(0, 2)
+				ui.Text(c, fmt.Sprintf("%d", len(threads))).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine().Padding(0, 2)
 			})
 		})
 
@@ -614,13 +614,13 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 				if cardCollapsed && len(g.threads) > 1 {
 					ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(1, 5).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Children(func() {
 						a.renderAggregateStatusIcon(c, pal, g.threads)
-						ui.Text(c, fmt.Sprintf("%d", len(g.threads))).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, fmt.Sprintf("%d", len(g.threads))).Font(pal.EffectiveMonoFont()).FontSize(10).TextColor(pal.TextMuted).SingleLine()
 					})
 				}
 				if g.added > 0 || g.deleted > 0 {
-					ui.Text(c, fmt.Sprintf("+%d", g.added)).Font(components.MonoFont).FontSize(10).TextColor(pal.Success).SingleLine()
+					ui.Text(c, fmt.Sprintf("+%d", g.added)).Font(pal.EffectiveMonoFont()).FontSize(10).TextColor(pal.Success).SingleLine()
 					if g.deleted > 0 {
-						ui.Text(c, fmt.Sprintf("-%d", g.deleted)).Font(components.MonoFont).FontSize(10).TextColor(pal.Danger).SingleLine()
+						ui.Text(c, fmt.Sprintf("-%d", g.deleted)).Font(pal.EffectiveMonoFont()).FontSize(10).TextColor(pal.Danger).SingleLine()
 					}
 				}
 				// Main repository checkouts must never show a destructive Delete Worktree button.
@@ -874,7 +874,7 @@ func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread
 				components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "sidebar.badgeWaiting"))
 			} else if modelTag != "" {
 				ui.Text(c, modelTag).
-					Font(components.MonoFont).
+					Font(pal.EffectiveMonoFont()).
 					FontSize(10).
 					TextColor(pal.TextMuted).
 					SingleLine()

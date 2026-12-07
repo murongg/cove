@@ -46,7 +46,7 @@ func (a *App) completeOnboarding(c *ui.Context) {
 }
 
 func (a *App) renderOnboarding(c *ui.Context, pal components.Palette) {
-	ui.Box(c).Fill().Background(pal.Stage).Font(components.UIFont).FontWeight(300).Center().Padding(24).DragWindow().Children(func() {
+	ui.Box(c).Fill().Background(pal.Stage).Font(pal.EffectiveUIFont()).FontWeight(300).Center().Padding(24).DragWindow().Children(func() {
 		ui.Column(c).
 			Width(520).
 			Padding(28).
@@ -161,7 +161,7 @@ func (a *App) renderOnboardingLanguageStep(c *ui.Context, pal components.Palette
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, sysTitle).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
 					ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.Background).Border(1, pal.BorderSubtle).Children(func() {
-						ui.Text(c, "Auto").Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, "Auto").Font(pal.EffectiveMonoFont()).FontSize(10).TextColor(pal.TextMuted).SingleLine()
 					})
 				})
 				ui.Text(c, a.tf(c, "onboarding.langSystemDesc", map[string]any{"detected": detected})).FontSize(12).TextColor(pal.TextMuted)
@@ -203,7 +203,7 @@ func (a *App) renderOnboardingLanguageStep(c *ui.Context, pal components.Palette
 						card.Children(func() {
 							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 								ui.Text(c, loc.NativeName).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
-								ui.Text(c, loc.Tag).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+								ui.Text(c, loc.Tag).Font(pal.EffectiveMonoFont()).FontSize(10).TextColor(pal.TextMuted).SingleLine()
 							})
 							renderRadio(selected)
 						})
@@ -278,7 +278,7 @@ func (a *App) renderOnboardingAgentsStep(c *ui.Context, pal components.Palette) 
 						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, m.Name).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
 							ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.Background).Border(1, pal.BorderSubtle).Children(func() {
-								ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+								ui.Text(c, m.CLI).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 							})
 							if known {
 								if installed {

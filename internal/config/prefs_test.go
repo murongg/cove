@@ -160,3 +160,57 @@ func TestSavedThreadWorkspaceRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected workspaces: %+v", got.Threads)
 	}
 }
+
+func TestTypographyPreferencesValidationAndRoundTrip(t *testing.T) {
+	if got := ClampFontSize(0); got != DefaultFontSize {
+		t.Fatalf("ClampFontSize(0) = %d, want %d", got, DefaultFontSize)
+	}
+	if got := ClampFontSize(8); got != MinFontSize {
+		t.Fatalf("ClampFontSize(8) = %d, want %d", got, MinFontSize)
+	}
+	if got := ClampFontSize(28); got != MaxFontSize {
+		t.Fatalf("ClampFontSize(28) = %d, want %d", got, MaxFontSize)
+	}
+	if got := ClampFontSize(15); got != 15 {
+		t.Fatalf("ClampFontSize(15) = %d, want 15", got)
+	}
+
+	path := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	def, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load missing: %v", err)
+	}
+	if def.FontSize != DefaultFontSize || def.UIFont != "" || def.MonoFont != "" {
+		t.Fatalf("unexpected typography defaults: size=%d ui=%q mono=%q", def.FontSize, def.UIFont, def.MonoFont)
+	}
+
+	want := Preferences{
+		Onboarded: true,
+		FontSize:  16,
+		UIFont:    "  PingFang SC  ",
+		MonoFont:  "  JetBrains Mono  ",
+	}
+	if err := Save(path, want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.FontSize != 16 || got.UIFont != "PingFang SC" || got.MonoFont != "JetBrains Mono" {
+		t.Fatalf("loaded typography mismatch: size=%d ui=%q mono=%q", got.FontSize, got.UIFont, got.MonoFont)
+	}
+
+	// Out-of-bounds persisted font_size is clamped safely on load.
+	raw := []byte(`{"onboarded":true,"font_size":99}`)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clamped, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load out-of-bounds: %v", err)
+	}
+	if clamped.FontSize != MaxFontSize {
+		t.Fatalf("expected clamped FontSize=%d, got %d", MaxFontSize, clamped.FontSize)
+	}
+}

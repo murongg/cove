@@ -6,6 +6,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/config"
 	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/ui"
@@ -22,6 +23,7 @@ const (
 func (a *App) closeSettings() {
 	a.ShowSettings = false
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	a.closeModelPicker()
 	if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
 		a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
@@ -42,7 +44,7 @@ func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) ui.Rect 
 	// Full-height split layout matching native macOS System Settings & Cove's
 	// main workspace: the left navigation rail extends seamlessly behind the
 	// traffic lights while the right content pane stays open and borderless.
-	root := ui.Row(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300).AlignItems(ui.Stretch)
+	root := ui.Row(c).Fill().Background(pal.Background).Font(pal.EffectiveUIFont()).FontWeight(300).AlignItems(ui.Stretch)
 	winBounds := root.Bounds()
 	root.Children(func() {
 		// Left navigation sidebar (full window height, seamless under traffic lights).
@@ -128,6 +130,7 @@ func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) ui.Rect 
 							a.SettingsSection = it.id
 							a.SettingsSearch = ""
 							a.LangPicker.Open = false
+							a.closeFontPicker()
 							a.closeModelPicker()
 						}
 					}
@@ -279,6 +282,8 @@ func (a *App) renderSettingsGeneral(c *ui.Context, pal components.Palette, q str
 					ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
 				})
 				if langTrig.Clicked() {
+					a.closeFontPicker()
+					a.closeModelPicker()
 					a.LangPicker.Anchor = langTrig.Bounds()
 					a.LangPicker.Open = !a.LangPicker.Open
 				}
@@ -348,11 +353,17 @@ func (a *App) renderSettingsAppearance(c *ui.Context, pal components.Palette, q 
 	themeTitle, themeDesc := a.t(c, "settings.appearance.theme"), a.t(c, "settings.appearance.themeDesc")
 	densTitle, densDesc := a.t(c, "settings.appearance.density"), a.t(c, "settings.appearance.densityDesc")
 	diffTitle, diffDesc := a.t(c, "settings.appearance.diffLayout"), a.t(c, "settings.appearance.diffLayoutDesc")
+	sizeTitle, sizeDesc := a.t(c, "settings.appearance.fontSize"), a.t(c, "settings.appearance.fontSizeDesc")
+	uiFontTitle, uiFontDesc := a.t(c, "settings.appearance.uiFont"), a.t(c, "settings.appearance.uiFontDesc")
+	monoFontTitle, monoFontDesc := a.t(c, "settings.appearance.monoFont"), a.t(c, "settings.appearance.monoFontDesc")
 
 	showTheme := matchesQuery(q, themeTitle, themeDesc, "light", "dark", "system")
 	showDens := matchesQuery(q, densTitle, densDesc, "compact", "comfortable")
 	showDiff := matchesQuery(q, diffTitle, diffDesc, "unified", "split", "diff")
-	if !showTheme && !showDens && !showDiff {
+	showSize := matchesQuery(q, sizeTitle, sizeDesc, "font", "size", "zoom", "scale", "typography", "字号", "字体", "大小")
+	showUIFont := matchesQuery(q, uiFontTitle, uiFontDesc, a.UIFont, "font", "family", "typeface", "interface", "sans", "字体")
+	showMonoFont := matchesQuery(q, monoFontTitle, monoFontDesc, a.MonoFont, "font", "code", "mono", "monospace", "terminal", "代码", "等宽", "字体")
+	if !showTheme && !showDens && !showDiff && !showSize && !showUIFont && !showMonoFont {
 		return false
 	}
 
@@ -414,6 +425,194 @@ func (a *App) renderSettingsAppearance(c *ui.Context, pal components.Palette, q 
 				if a.DiffLayout != prev {
 					a.savePreferences()
 				}
+			})
+		}
+
+		if showSize {
+			curSize := a.EffectiveFontSize()
+			components.SettingRow(c, pal, sizeTitle, sizeDesc, func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if curSize != config.DefaultFontSize {
+						if components.GhostButton(c.Key("set-font-size-reset"), pal, a.t(c, "settings.appearance.fontSizeReset"), nil, pal.TextMuted, false) {
+							a.ResetFontSize()
+						}
+					}
+					ui.Row(c).
+						Padding(2).
+						Gap(2).
+						Radius(components.RadiusControl).
+						Background(pal.Surface).
+						Border(1, pal.Border).
+						AlignItems(ui.Center).
+						Children(func() {
+							canDec := curSize > config.MinFontSize
+							decBtn := ui.ButtonBase(c.Key("set-font-size-dec")).
+								Size(26, 26).
+								Radius(7).
+								Center().
+								Label(a.t(c, "settings.appearance.fontSizeDecrease")).
+								Disabled(!canDec)
+							if canDec {
+								decBtn.Cursor(ui.CursorPointer)
+								if decBtn.Hovered() {
+									decBtn.Background(pal.SurfaceHover)
+								}
+								decBtn.Transition(components.HoverTransition)
+								components.ApplyPressScale(decBtn, 0.94)
+							}
+							decBtn.Children(func() {
+								fg := pal.Text
+								if !canDec {
+									fg = pal.TextMuted.Alpha(0.45)
+								}
+								ui.Icon(c, icons.minus).FontSize(12).TextColor(fg)
+							})
+							if canDec && decBtn.Clicked() {
+								a.AdjustFontSize(-1)
+							}
+
+							ui.Box(c).MinWidth(48).Center().Padding(0, 4).Children(func() {
+								ui.Text(c, fmt.Sprintf("%d px", curSize)).
+									Font(pal.EffectiveMonoFont()).
+									FontSize(12).
+									FontWeight(500).
+									TextColor(pal.Text).
+									SingleLine()
+							})
+
+							canInc := curSize < config.MaxFontSize
+							incBtn := ui.ButtonBase(c.Key("set-font-size-inc")).
+								Size(26, 26).
+								Radius(7).
+								Center().
+								Label(a.t(c, "settings.appearance.fontSizeIncrease")).
+								Disabled(!canInc)
+							if canInc {
+								incBtn.Cursor(ui.CursorPointer)
+								if incBtn.Hovered() {
+									incBtn.Background(pal.SurfaceHover)
+								}
+								incBtn.Transition(components.HoverTransition)
+								components.ApplyPressScale(incBtn, 0.94)
+							}
+							incBtn.Children(func() {
+								fg := pal.Text
+								if !canInc {
+									fg = pal.TextMuted.Alpha(0.45)
+								}
+								ui.Icon(c, icons.plus).FontSize(12).TextColor(fg)
+							})
+							if canInc && incBtn.Clicked() {
+								a.AdjustFontSize(1)
+							}
+						})
+				})
+			})
+		}
+
+		if showUIFont {
+			components.SettingRow(c, pal, uiFontTitle, uiFontDesc, func() {
+				curLabel := a.UIFont
+				if curLabel == "" {
+					curLabel = a.t(c, "settings.appearance.fontDefault")
+				}
+				open := a.FontPicker.Open && !a.FontPicker.MonospacedOnly
+				trig := ui.ButtonBase(c.Key("set-ui-font-trig")).
+					MinWidth(216).
+					MaxWidth(280).
+					Padding(7, 11).
+					Radius(components.RadiusControl).
+					Background(pal.Surface).
+					Border(1, pal.Border).
+					Justify(ui.SpaceBetween).
+					AlignItems(ui.Center).
+					Gap(10).
+					Cursor(ui.CursorPointer).
+					Label(uiFontTitle + " " + curLabel)
+				if open {
+					trig.BorderColor(pal.BorderStrong)
+				} else if trig.Hovered() {
+					trig.Background(pal.SurfaceHover)
+				}
+				trig.Transition(components.HoverTransition)
+				components.ApplyPressScale(trig, 0.985)
+				trig.Children(func() {
+					ui.Text(c, curLabel).
+						Font(pal.EffectiveUIFont()).
+						FontSize(12).
+						FontWeight(500).
+						TextColor(pal.Text).
+						SingleLine().
+						Grow(1).
+						MinWidth(0)
+					ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
+				})
+				if trig.Clicked() {
+					a.openFontPicker(false, trig.Bounds())
+				}
+			})
+		}
+
+		if showMonoFont {
+			components.SettingRow(c, pal, monoFontTitle, monoFontDesc, func() {
+				curLabel := a.MonoFont
+				if curLabel == "" {
+					curLabel = a.t(c, "settings.appearance.fontDefault")
+				}
+				open := a.FontPicker.Open && a.FontPicker.MonospacedOnly
+				trig := ui.ButtonBase(c.Key("set-mono-font-trig")).
+					MinWidth(216).
+					MaxWidth(280).
+					Padding(7, 11).
+					Radius(components.RadiusControl).
+					Background(pal.Surface).
+					Border(1, pal.Border).
+					Justify(ui.SpaceBetween).
+					AlignItems(ui.Center).
+					Gap(10).
+					Cursor(ui.CursorPointer).
+					Label(monoFontTitle + " " + curLabel)
+				if open {
+					trig.BorderColor(pal.BorderStrong)
+				} else if trig.Hovered() {
+					trig.Background(pal.SurfaceHover)
+				}
+				trig.Transition(components.HoverTransition)
+				components.ApplyPressScale(trig, 0.985)
+				trig.Children(func() {
+					ui.Text(c, curLabel).
+						Font(pal.EffectiveMonoFont()).
+						FontSize(12).
+						FontWeight(500).
+						TextColor(pal.Text).
+						SingleLine().
+						Grow(1).
+						MinWidth(0)
+					ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
+				})
+				if trig.Clicked() {
+					a.openFontPicker(true, trig.Bounds())
+				}
+			})
+		}
+
+		if showSize || showUIFont || showMonoFont {
+			ui.Box(c).FillWidth().Padding(14, 0, 0, 0).Children(func() {
+				components.Inset(c.Key("settings-font-preview"), pal).Padding(12, 14).Gap(6).Children(func() {
+					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, a.t(c, "settings.appearance.fontPreview")).FontSize(11).FontWeight(500).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, fmt.Sprintf("%d px", a.EffectiveFontSize())).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					})
+					ui.Text(c, a.t(c, "settings.appearance.fontPreviewText")).
+						Font(pal.EffectiveUIFont()).
+						FontSize(13).
+						TextColor(pal.Text)
+					ui.Text(c, `git worktree add ~/.worktrees/feat/typography -b feat/typography`).
+						Font(pal.EffectiveMonoFont()).
+						FontSize(12).
+						TextColor(pal.TextSecondary).
+						SingleLine()
+				})
 			})
 		}
 	})
@@ -536,7 +735,7 @@ func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q stri
 									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 										ui.Text(c, m.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
 										ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Border(1, pal.BorderSubtle).Shrink(0).Children(func() {
-											ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+											ui.Text(c, m.CLI).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 										})
 										if installed {
 											a.renderAgentInlineVersionMeta(c, pal, updEntry)
@@ -635,10 +834,10 @@ func (a *App) renderAgentInlineVersionMeta(c *ui.Context, pal components.Palette
 		latV := formatAgentVersion(entry.LatestVersion)
 		trans := a.tf(c, "update.versionTransition", map[string]any{"current": curV, "latest": latV})
 		ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SuccessBg).Shrink(0).Children(func() {
-			ui.Text(c, trans).Font(components.MonoFont).FontSize(11).FontWeight(500).TextColor(pal.Success).SingleLine()
+			ui.Text(c, trans).Font(pal.EffectiveMonoFont()).FontSize(11).FontWeight(500).TextColor(pal.Success).SingleLine()
 		})
 		if methodLbl != "" {
-			ui.Text(c, methodLbl).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+			ui.Text(c, methodLbl).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 		}
 
 	case AgentUpdateUpdating:
@@ -659,7 +858,7 @@ func (a *App) renderAgentInlineVersionMeta(c *ui.Context, pal components.Palette
 			meta = methodLbl
 		}
 		if meta != "" {
-			ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+			ui.Text(c, meta).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 		}
 
 	case AgentUpdateError:
@@ -672,7 +871,7 @@ func (a *App) renderAgentInlineVersionMeta(c *ui.Context, pal components.Palette
 			if methodLbl != "" {
 				meta += " · " + methodLbl
 			}
-			ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+			ui.Text(c, meta).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 		}
 	}
 }
@@ -850,12 +1049,12 @@ func (a *App) renderSettingsAgentUpdateLogs(c *ui.Context, pal components.Palett
 			ui.Scroll(c.Key("agent-upd-log-scroll-" + string(prov))).MaxHeight(96).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Gap(2).Children(func() {
 					if showError {
-						ui.Text(c, entry.ErrorMsg).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger)
+						ui.Text(c, entry.ErrorMsg).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Danger)
 					}
 					if showLogs {
 						for i, line := range entry.Logs {
 							ui.Text(c.Key(fmt.Sprintf("log-%s-%d", prov, i)), line).
-								Font(components.MonoFont).
+								Font(pal.EffectiveMonoFont()).
 								FontSize(11).
 								TextColor(pal.TextSecondary)
 						}

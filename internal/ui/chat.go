@@ -634,7 +634,7 @@ func (a *App) renderThreadSubheader(c *ui.Context, pal components.Palette, pane 
 							lbl = a.t(c, "common.copied")
 						}
 						ui.Icon(c, ic).FontSize(11).TextColor(fg).ContentTransition(ui.ContentTransition{})
-						ui.Text(c, lbl).Font(components.MonoFont).FontSize(11).TextColor(fg).SingleLine()
+						ui.Text(c, lbl).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(fg).SingleLine()
 					})
 					if branchPill.Clicked() {
 						c.WriteClipboard(t.Branch)
@@ -706,7 +706,7 @@ func (a *App) renderAgentTUIView(c *ui.Context, pal components.Palette, pane *Ch
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 					renderProviderIcon(c, t.Provider, 14, pal)
 					ui.Text(c, "$ "+t.AgentTermCmd).
-						Font(components.MonoFont).
+						Font(pal.EffectiveMonoFont()).
 						FontSize(11).
 						FontWeight(500).
 						TextColor(pal.Text).
@@ -751,13 +751,13 @@ func (a *App) renderAgentTUIView(c *ui.Context, pal components.Palette, pane *Ch
 						if trayPath == "" {
 							trayPath = "~"
 						}
-						ui.Text(c, trayPath).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, trayPath).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 					})
 
 					components.Inset(c, pal).Padding(10, 12).Gap(4).Children(func() {
-						ui.Text(c, "$ "+t.AgentTermCmd).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).Selectable()
+						ui.Text(c, "$ "+t.AgentTermCmd).Font(pal.EffectiveMonoFont()).FontSize(12).TextColor(pal.Text).Selectable()
 						if t.AgentTermErr != "" {
-							ui.Text(c, "✕ "+t.AgentTermErr).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger)
+							ui.Text(c, "✕ "+t.AgentTermErr).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Danger)
 						}
 					})
 
@@ -775,7 +775,7 @@ func (a *App) renderAgentTUIView(c *ui.Context, pal components.Palette, pane *Ch
 							} else if strings.HasPrefix(line, "✕") {
 								col = pal.Danger
 							}
-							ui.Text(c, line).Font(components.MonoFont).FontSize(11).TextColor(col).Selectable()
+							ui.Text(c, line).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(col).Selectable()
 						}
 					})
 				}
@@ -1071,7 +1071,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 								Children(func() {
 									ui.Icon(c, icons.folder).FontSize(11).TextColor(pal.TextMuted)
 									ui.Text(c, a.tf(c, "blank.mainDirPill", map[string]any{"branch": repo.BaseBranch})).
-										Font(components.MonoFont).
+										Font(pal.EffectiveMonoFont()).
 										FontSize(11).
 										TextColor(pal.Text).
 										SingleLine()
@@ -1231,7 +1231,7 @@ func (a *App) renderEmptyThreadCanvas(c *ui.Context, pal components.Palette, pan
 								AlignItems(ui.Center).
 								Children(func() {
 									ui.Icon(c, icons.folder).FontSize(11).TextColor(pal.TextMuted)
-									ui.Text(c, repoName).Font(components.MonoFont).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
+									ui.Text(c, repoName).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
 									ui.Text(c, "·").FontSize(11).TextColor(pal.TextMuted).SingleLine()
 									ui.Text(c, agentName).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
 								})
@@ -1931,7 +1931,7 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 					}
 					lblText := ui.Text(c, item.Label).FontSize(12).TextColor(lblCol).SingleLine().Grow(1).MinWidth(0)
 					if isCmd {
-						lblText.Font(components.MonoFont).FontSize(11.5)
+						lblText.Font(pal.EffectiveMonoFont()).FontSize(11.5)
 					}
 				}
 			})
@@ -1949,7 +1949,7 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 				}
 				if item.Running {
 					if meta := a.localizedToolMeta(c, item.Meta); meta != "" {
-						ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, meta).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 					}
 					ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
 				} else if item.ExitCode != nil {
@@ -1969,7 +1969,7 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 						TextColor(pal.Danger).
 						SingleLine()
 				} else if meta := a.localizedToolMeta(c, item.Meta); meta != "" && meta != a.t(c, "chat.toolDone") {
-					ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					ui.Text(c, meta).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 				}
 				if hasDetail {
 					components.AnimatedChevron(c, icons.chevronR, item.Open, 11, pal.TextMuted)
@@ -1996,7 +1996,7 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 							Padding(10, 12).
 							Children(func() {
 								ui.Text(c, detail).
-									Font(components.MonoFont).
+									Font(pal.EffectiveMonoFont()).
 									FontSize(11).
 									LineHeight(1.45).
 									TextColor(pal.TextSecondary).
@@ -2010,7 +2010,7 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 
 func (a *App) renderUsage(c *ui.Context, pal components.Palette, usage *MessageUsage) {
 	if summary := a.formatUsageSummary(c, usage); summary != "" {
-		ui.Text(c, summary).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+		ui.Text(c, summary).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 	}
 }
 
@@ -2073,7 +2073,7 @@ func (a *App) renderPlanCard(c *ui.Context, pal components.Palette, m *Message) 
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.listChecks).FontSize(13).TextColor(pal.TextMuted).Shrink(0)
 				ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary).SingleLine()
-				ui.Text(c, progress).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+				ui.Text(c, progress).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 			})
 			components.AnimatedChevron(c, icons.chevronR, m.PlanOpen, 11, pal.TextMuted)
 		})
@@ -2250,10 +2250,10 @@ func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane
 				if totalAdd > 0 || totalDel > 0 {
 					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 						if totalAdd > 0 {
-							ui.Text(c, fmt.Sprintf("+%d", totalAdd)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Success).SingleLine()
+							ui.Text(c, fmt.Sprintf("+%d", totalAdd)).Font(pal.EffectiveMonoFont()).FontSize(11.5).TextColor(pal.Success).SingleLine()
 						}
 						if totalDel > 0 {
-							ui.Text(c, fmt.Sprintf("-%d", totalDel)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Danger).SingleLine()
+							ui.Text(c, fmt.Sprintf("-%d", totalDel)).Font(pal.EffectiveMonoFont()).FontSize(11.5).TextColor(pal.Danger).SingleLine()
 						}
 					})
 				}
@@ -2328,20 +2328,20 @@ func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane
 							})
 							ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 								if dir != "" {
-									ui.Text(c, dir).Font(components.MonoFont).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+									ui.Text(c, dir).Font(pal.EffectiveMonoFont()).FontSize(12).TextColor(pal.TextMuted).SingleLine()
 								}
 								if file.Added > 0 || file.Deleted > 0 {
 									ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 										if file.Added > 0 {
-											ui.Text(c, fmt.Sprintf("+%d", file.Added)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Success).SingleLine()
+											ui.Text(c, fmt.Sprintf("+%d", file.Added)).Font(pal.EffectiveMonoFont()).FontSize(11.5).TextColor(pal.Success).SingleLine()
 										}
 										if file.Deleted > 0 {
-											ui.Text(c, fmt.Sprintf("-%d", file.Deleted)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Danger).SingleLine()
+											ui.Text(c, fmt.Sprintf("-%d", file.Deleted)).Font(pal.EffectiveMonoFont()).FontSize(11.5).TextColor(pal.Danger).SingleLine()
 										}
 									})
 								}
 								if ext != "" {
-									ui.Text(c, "· "+ext).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+									ui.Text(c, "· "+ext).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 								}
 								ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
 							})
@@ -2378,7 +2378,7 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 		}
 		components.Inset(c.Key(ap.ID), pal).Padding(9, 13).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-				ui.Text(c, ap.Headline).Font(components.MonoFont).FontSize(12).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
+				ui.Text(c, ap.Headline).Font(pal.EffectiveMonoFont()).FontSize(12).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
 				ui.Text(c, statusText).FontSize(12).FontWeight(500).TextColor(statusColor).SingleLine()
 			})
 		})
@@ -2416,7 +2416,7 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 		})
 
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, ap.Headline).Font(components.MonoFont).FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Text(c, ap.Headline).Font(pal.EffectiveMonoFont()).FontSize(13).FontWeight(500).TextColor(pal.Text)
 			if strings.TrimSpace(ap.Note) != "" {
 				ui.Text(c, ap.Note).FontSize(12).TextColor(pal.TextMuted)
 			}
@@ -2427,7 +2427,7 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 				for _, kv := range ap.Params {
 					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, kv.Key).Width(78).FontSize(12).TextColor(pal.TextMuted).SingleLine()
-						ui.Text(c, kv.Value).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).Grow(1).MinWidth(0)
+						ui.Text(c, kv.Value).Font(pal.EffectiveMonoFont()).FontSize(12).TextColor(pal.Text).Grow(1).MinWidth(0)
 					})
 				}
 			})
@@ -2558,12 +2558,12 @@ func (a *App) renderTerminalTray(c *ui.Context, pal components.Palette, tab *Cha
 				Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.terminal).FontSize(12).TextColor(pal.Text)
-						ui.Text(c, string(t.Provider)+" · libghostty-vt").Font(components.MonoFont).FontSize(11).FontWeight(500).TextColor(pal.Text).SingleLine()
+						ui.Text(c, string(t.Provider)+" · libghostty-vt").Font(pal.EffectiveMonoFont()).FontSize(11).FontWeight(500).TextColor(pal.Text).SingleLine()
 						trayPath := t.WorktreePath
 						if trayPath == "" {
 							trayPath = "~"
 						}
-						ui.Text(c, trayPath).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, trayPath).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 					})
 					if components.GhostButton(c, pal, a.t(c, "chat.hideTray"), nil, pal.TextMuted, false) {
 						tab.ShowTray = false
@@ -2590,7 +2590,7 @@ func (a *App) renderTerminalTray(c *ui.Context, pal components.Palette, tab *Cha
 						} else if strings.HasPrefix(line, "$") {
 							col = pal.Text
 						}
-						ui.Text(c, line).Font(components.MonoFont).FontSize(11).TextColor(col).Selectable()
+						ui.Text(c, line).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(col).Selectable()
 					}
 				})
 			})
@@ -2603,11 +2603,11 @@ func (a *App) renderTerminalTray(c *ui.Context, pal components.Palette, tab *Cha
 				Gap(8).
 				Shrink(0).
 				Children(func() {
-					ui.Text(c, "$").Font(components.MonoFont).FontSize(12).TextColor(pal.TextMuted)
+					ui.Text(c, "$").Font(pal.EffectiveMonoFont()).FontSize(12).TextColor(pal.TextMuted)
 					in := ui.TextInputBase(c.Key("tray-in-"+tab.ID), &tab.TrayInput).
 						Placeholder(a.t(c, "chat.trayPlaceholder")).
 						PlaceholderColor(pal.TextMuted).
-						Font(components.MonoFont).
+						Font(pal.EffectiveMonoFont()).
 						FontSize(12).
 						TextColor(pal.Text).
 						Grow(1)
@@ -2694,7 +2694,7 @@ func (a *App) renderQueueStrip(c *ui.Context, pal components.Palette, pane *Chat
 						}
 						ui.Icon(c, icons.gripVertical).FontSize(12).TextColor(gripCol).Shrink(0)
 						ui.Text(c, fmt.Sprintf("%d", idx+1)).
-							Font(components.MonoFont).
+							Font(pal.EffectiveMonoFont()).
 							FontSize(11).
 							TextColor(pal.TextMuted).
 							SingleLine().
@@ -2708,7 +2708,7 @@ func (a *App) renderQueueStrip(c *ui.Context, pal components.Palette, pane *Chat
 						if len(qm.Attachments) > 0 {
 							ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
 								ui.Icon(c, icons.paperclip).FontSize(11).TextColor(pal.TextMuted)
-								ui.Text(c, fmt.Sprintf("%d", len(qm.Attachments))).Font(components.MonoFont).FontSize(10.5).TextColor(pal.TextMuted).SingleLine()
+								ui.Text(c, fmt.Sprintf("%d", len(qm.Attachments))).Font(pal.EffectiveMonoFont()).FontSize(10.5).TextColor(pal.TextMuted).SingleLine()
 							})
 						}
 					})

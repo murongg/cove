@@ -46,6 +46,7 @@ type App struct {
 	ModelPicker    ModelPickerState
 	SimplePicker   SimplePickerState
 	LangPicker     LangPickerState
+	FontPicker     FontPickerState
 
 	// Online software updater state, version metadata, and test hooks.
 	AppVersion        string
@@ -88,6 +89,17 @@ type App struct {
 
 	// Theme override: 0 follow system, 1 light, 2 dark.
 	ThemeMode int
+
+	// Typography preferences: base body size (11..18, default 13) and optional
+	// custom primary UI / monospace font families ("" = Cove defaults).
+	FontSize             int
+	UIFont               string
+	MonoFont             string
+	fontFamiliesMu       sync.Mutex
+	fontFamilies         []ui.FontFamily
+	fontFamiliesLoaded   bool
+	fontFamiliesLoading  bool
+	listFontFamiliesFunc func() []ui.FontFamily
 
 	// LocaleOverride selects a supported BCP 47 language (see i18n.Supported),
 	// or "" to follow the system/window locale reported by MyGo.
@@ -214,15 +226,16 @@ func NewApp() *App {
 		WorktreeCardCollapsed: map[string]bool{},
 		AgentUpdates:          map[Provider]*AgentUpdateEntry{},
 		WorkspaceName:         "Cove Workspace",
+		FontSize:              config.DefaultFontSize,
 		WorktreeRoot:          "~/.worktrees",
 		DefaultBaseBranch:     "main",
 		RunSetupScript:        true,
 		NotifyApproval:        true,
 		NotifyComplete:        true,
 		HookPort:              "54912",
-		openTerminal:          defaultOpenTerminal,
-		openAgentTerminal:     defaultOpenAgentTerminal,
 	}
+	a.openTerminal = a.defaultOpenTerminal
+	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	return a
 }
 
@@ -237,6 +250,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.ThemeMode = p.ThemeMode
 	a.CompactDensity = p.CompactDensity
 	a.DiffLayout = p.DiffLayout
+	a.FontSize = config.ClampFontSize(p.FontSize)
+	a.UIFont = strings.TrimSpace(p.UIFont)
+	a.MonoFont = strings.TrimSpace(p.MonoFont)
 	a.WorktreeRoot = p.WorktreeRoot
 	a.DefaultBaseBranch = p.BaseBranch
 	a.RunSetupScript = p.RunSetupScript
@@ -796,6 +812,9 @@ func (a *App) savePreferences() {
 		ThemeMode:         a.ThemeMode,
 		CompactDensity:    a.CompactDensity,
 		DiffLayout:        a.DiffLayout,
+		FontSize:          a.EffectiveFontSize(),
+		UIFont:            strings.TrimSpace(a.UIFont),
+		MonoFont:          strings.TrimSpace(a.MonoFont),
 		WorktreeRoot:      a.WorktreeRoot,
 		BaseBranch:        a.DefaultBaseBranch,
 		RunSetupScript:    a.RunSetupScript,
@@ -828,6 +847,7 @@ func (a *App) SavePreferences() {
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	a.closeModelPicker()
 	a.ShowSettings = true
 }
@@ -835,6 +855,7 @@ func (a *App) OpenSettings() {
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	a.closeModelPicker()
 	a.OnboardingStep = 0
 	a.ShowOnboarding = true
@@ -963,7 +984,88 @@ func (a *App) ToggleSplit() {
 	a.toggleSplitPane()
 }
 
-func defaultOpenTerminal(dir string, env []string) (*terminal.Terminal, error) {
+// EffectiveFontSize returns the normalized base UI font size in [11, 18].
+func (a *App) EffectiveFontSize() int {
+	return config.ClampFontSize(a.FontSize)
+}
+
+// EffectiveUIFont returns the active UI font stack, preserving CJK/system fallbacks.
+func (a *App) EffectiveUIFont() string {
+	return components.ComposeFontStack(a.UIFont, components.UIFont)
+}
+
+// EffectiveMonoFont returns the active monospace font stack for code, diffs, and terminals.
+func (a *App) EffectiveMonoFont() string {
+	return components.ComposeFontStack(a.MonoFont, components.MonoFont)
+}
+
+// SetFontSize updates the base font size (clamped to [11, 18]) and persists it.
+func (a *App) SetFontSize(size int) {
+	clamped := config.ClampFontSize(size)
+	if a.FontSize == clamped {
+		return
+	}
+	a.FontSize = clamped
+	a.savePreferences()
+}
+
+// AdjustFontSize shifts the base font size by delta DIPs (e.g. +1 or -1).
+func (a *App) AdjustFontSize(delta int) {
+	a.SetFontSize(a.EffectiveFontSize() + delta)
+}
+
+// ResetFontSize restores the default 13px base font size.
+func (a *App) ResetFontSize() {
+	a.SetFontSize(config.DefaultFontSize)
+}
+
+// SetUIFont sets the primary interface font family ("" restores Cove's default).
+func (a *App) SetUIFont(family string) {
+	trimmed := strings.TrimSpace(family)
+	if a.UIFont == trimmed {
+		return
+	}
+	a.UIFont = trimmed
+	a.savePreferences()
+}
+
+// SetMonoFont sets the primary monospace font family ("" restores Cove's default)
+// and updates any live embedded Ghostty terminals immediately.
+func (a *App) SetMonoFont(family string) {
+	trimmed := strings.TrimSpace(family)
+	if a.MonoFont == trimmed {
+		return
+	}
+	a.MonoFont = trimmed
+	a.syncTerminalFonts()
+	a.savePreferences()
+}
+
+func (a *App) syncTerminalFonts() {
+	font := terminal.Font{Family: a.EffectiveMonoFont()}
+	for _, th := range a.Threads {
+		if th.Term != nil {
+			th.Term.SetFont(font)
+		}
+		if th.AgentTerm != nil {
+			th.AgentTerm.SetFont(font)
+		}
+	}
+}
+
+func (a *App) handleTerminalZoom(z terminal.Zoom) bool {
+	// Route Cmd+=/Cmd+-/Cmd+0 inside a focused terminal to Cove's global font
+	// size setting so terminal text stays in lockstep with c.SetZoom rather than
+	// double-scaling or diverging from the rest of the workspace.
+	if z.Reset {
+		a.ResetFontSize()
+	} else if z.Steps != 0 {
+		a.AdjustFontSize(z.Steps)
+	}
+	return true
+}
+
+func (a *App) defaultOpenTerminal(dir string, env []string) (*terminal.Terminal, error) {
 	workDir := expandHome(dir)
 	if strings.TrimSpace(workDir) == "" {
 		workDir, _ = os.Getwd()
@@ -974,11 +1076,13 @@ func defaultOpenTerminal(dir string, env []string) (*terminal.Terminal, error) {
 	return terminal.New(terminal.Options{
 		Dir:              workDir,
 		Env:              env,
+		Font:             terminal.Font{Family: a.EffectiveMonoFont()},
+		OnZoom:           a.handleTerminalZoom,
 		ShellIntegration: true,
 	})
 }
 
-func defaultOpenAgentTerminal(dir string, command []string, env []string) (*terminal.Terminal, error) {
+func (a *App) defaultOpenAgentTerminal(dir string, command []string, env []string) (*terminal.Terminal, error) {
 	workDir := expandHome(dir)
 	if strings.TrimSpace(workDir) == "" {
 		workDir, _ = os.Getwd()
@@ -990,6 +1094,8 @@ func defaultOpenAgentTerminal(dir string, command []string, env []string) (*term
 		Command:          command,
 		Dir:              workDir,
 		Env:              env,
+		Font:             terminal.Font{Family: a.EffectiveMonoFont()},
+		OnZoom:           a.handleTerminalZoom,
 		ShellIntegration: true,
 	})
 }
@@ -1066,12 +1172,19 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	case 2:
 		dark = true
 	}
+	// Scale the entire native UI crisply via MyGo's content zoom so typography,
+	// Markdown, DiffView, Ghostty terminals, icons, and fixed-height chrome stay
+	// proportionally balanced without text clipping at larger sizes.
+	c.SetZoom(float32(a.EffectiveFontSize()) / float32(config.DefaultFontSize))
+
 	pal := components.NewPalette(dark)
+	pal.UIFont = a.EffectiveUIFont()
+	pal.MonoFont = a.EffectiveMonoFont()
 	uiTheme := components.UITheme(pal)
 	c.SetTheme(uiTheme)
 	mdTheme := markdown.DefaultTheme(uiTheme)
-	mdTheme.Font = components.UIFont
-	mdTheme.CodeFont = components.MonoFont
+	mdTheme.Font = pal.UIFont
+	mdTheme.CodeFont = pal.MonoFont
 	mdTheme.FontSize = 13.5
 	mdTheme.LineHeight = 1.55
 	mdTheme.Text = pal.Text
@@ -1091,8 +1204,8 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	}
 
 	rsTheme := markdown.DefaultTheme(uiTheme)
-	rsTheme.Font = components.UIFont
-	rsTheme.CodeFont = components.MonoFont
+	rsTheme.Font = pal.UIFont
+	rsTheme.CodeFont = pal.MonoFont
 	rsTheme.FontSize = 12
 	rsTheme.LineHeight = 1.55
 	rsTheme.Text = pal.TextSecondary
@@ -1145,9 +1258,24 @@ func (a *App) View(c *ui.Context) {
 			a.OpenSettings()
 		}
 	}
+	// Global font-size shortcuts work across main workspace and Settings, except
+	// while the image lightbox owns zoom gestures.
+	if a.LightboxImagePath == "" {
+		if c.Shortcut(ui.Cmd, ui.KeyEqual) || c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual) {
+			a.AdjustFontSize(1)
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyMinus) {
+			a.AdjustFontSize(-1)
+		}
+		if c.Shortcut(ui.Cmd, ui.Key0) {
+			a.ResetFontSize()
+		}
+	}
 	if a.ShowSettings {
 		if !a.CommandPalette.Open && !a.Update.ModalOpen && c.Shortcut(0, ui.KeyEscape) {
-			if a.LangPicker.Open {
+			if a.FontPicker.Open {
+				a.closeFontPicker()
+			} else if a.LangPicker.Open {
 				a.LangPicker.Open = false
 			} else if a.ModelPicker.Open {
 				a.closeModelPicker()
@@ -1159,6 +1287,7 @@ func (a *App) View(c *ui.Context) {
 		}
 		settingsBounds := a.renderSettingsPage(c, pal)
 		a.renderLangPickerPopover(c, pal, settingsBounds)
+		a.renderFontPickerPopover(c, pal, settingsBounds)
 		a.renderSettingsModelPickerPopover(c, pal, settingsBounds)
 		a.renderUpdateModal(c, pal)
 		a.renderCommandPalette(c, pal)
@@ -1216,7 +1345,7 @@ func (a *App) View(c *ui.Context) {
 		}
 	}
 
-	root := ui.Box(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300)
+	root := ui.Box(c).Fill().Background(pal.Background).Font(pal.EffectiveUIFont()).FontWeight(300)
 	winBounds := root.Bounds()
 	root.Children(func() {
 		if a.SidebarHidden {

@@ -3,7 +3,11 @@
 // native ui package.
 package components
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // Palette holds Arc UI Pro OKLCH tokens for light and dark appearances:
 // calm monochrome neutrality, crisp hairlines, and surgical semantic tones.
@@ -39,6 +43,38 @@ type Palette struct {
 	GeminiBrand ui.Color
 	ShadowSoft  ui.Color
 	ShadowThumb ui.Color
+
+	UIFont   string // effective UI font stack; empty falls back to UIFont
+	MonoFont string // effective monospace font stack; empty falls back to MonoFont
+}
+
+// EffectiveUIFont returns the palette's UI font stack or the package default.
+func (p Palette) EffectiveUIFont() string {
+	if s := strings.TrimSpace(p.UIFont); s != "" {
+		return s
+	}
+	return UIFont
+}
+
+// EffectiveMonoFont returns the palette's monospace font stack or the package default.
+func (p Palette) EffectiveMonoFont() string {
+	if s := strings.TrimSpace(p.MonoFont); s != "" {
+		return s
+	}
+	return MonoFont
+}
+
+// ComposeFontStack prepends a user-chosen primary family ahead of fallback so
+// CJK, symbol, and platform system fallbacks remain intact.
+func ComposeFontStack(primary, fallback string) string {
+	p := strings.TrimSpace(primary)
+	if p == "" || p == fallback {
+		return fallback
+	}
+	if fallback == "" {
+		return p
+	}
+	return p + ", " + fallback
 }
 
 // Structural design tokens shared across all components.
@@ -87,6 +123,8 @@ func NewPalette(dark bool) Palette {
 			GeminiBrand:   ui.Oklch(0.74, 0.14, 245),
 			ShadowSoft:    ui.RGBA(0, 0, 0, 0.24),
 			ShadowThumb:   ui.RGBA(0, 0, 0, 0.28),
+			UIFont:        UIFont,
+			MonoFont:      MonoFont,
 		}
 	}
 
@@ -121,6 +159,8 @@ func NewPalette(dark bool) Palette {
 		GeminiBrand:   ui.Oklch(0.58, 0.15, 245),
 		ShadowSoft:    ui.RGBA(0, 0, 0, 0.055),
 		ShadowThumb:   ui.RGBA(0, 0, 0, 0.075),
+		UIFont:        UIFont,
+		MonoFont:      MonoFont,
 	}
 }
 
@@ -149,7 +189,7 @@ func UITheme(p Palette) *ui.Theme {
 	base.Success = p.Success
 	base.Focus = p.Text.Alpha(0.32)
 	base.Radius = RadiusControl
-	base.Font = UIFont
+	base.Font = p.EffectiveUIFont()
 	base.FontSize = 13
 	return base
 }

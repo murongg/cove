@@ -185,7 +185,7 @@ func (a *App) renderConfirmDeleteModal(c *ui.Context, pal components.Palette) {
 
 		if a.ConfirmDelete.WorktreePath != "" {
 			components.Inset(c, pal).Padding(8, 10).Children(func() {
-				ui.Text(c, a.ConfirmDelete.WorktreePath).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted)
+				ui.Text(c, a.ConfirmDelete.WorktreePath).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted)
 			})
 		}
 
@@ -216,7 +216,7 @@ func (a *App) renderCommitModal(c *ui.Context, pal components.Palette) {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.branch).FontSize(12).TextColor(pal.TextMuted)
-				ui.Text(c, a.CommitModal.Branch).Font(components.MonoFont).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+				ui.Text(c, a.CommitModal.Branch).Font(pal.EffectiveMonoFont()).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
 			})
 			ui.Text(c, a.tf(c, "commit.fileCount", map[string]any{"count": a.CommitModal.FileCount})).
 				FontSize(11).
@@ -357,7 +357,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 			components.Inset(c, pal).Padding(10, 12).Gap(5).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, icons.folder).FontSize(12).TextColor(pal.TextMuted)
-					ui.Text(c, repo.Path).Font(components.MonoFont).FontSize(11).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+					ui.Text(c, repo.Path).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
 				})
 				ui.Text(c, a.tf(c, "newWorktree.mainDirHint", map[string]any{"branch": repo.BaseBranch})).
 					FontSize(11.5).
@@ -396,7 +396,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 				brTrig.Children(func() {
 					ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 						ui.Icon(c, icons.branch).FontSize(12).TextColor(pal.TextMuted)
-						ui.Text(c, a.NewWorktree.BaseBranch).Font(components.MonoFont).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+						ui.Text(c, a.NewWorktree.BaseBranch).Font(pal.EffectiveMonoFont()).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
 					})
 					ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
 				})
@@ -611,7 +611,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 										row.Children(func() {
 											ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 												ui.Icon(c, icons.branch).FontSize(11).TextColor(pal.TextMuted)
-												ui.Text(c, b).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).SingleLine()
+												ui.Text(c, b).Font(pal.EffectiveMonoFont()).FontSize(12).TextColor(pal.Text).SingleLine()
 											})
 											if sel {
 												ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
@@ -956,7 +956,7 @@ func (a *App) renderLangPickerPopover(c *ui.Context, pal components.Palette, win
 					}
 					ui.Text(c, item.NativeName).FontSize(13).FontWeight(weight).TextColor(pal.Text).SingleLine()
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, item.Tag).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, item.Tag).Font(pal.EffectiveMonoFont()).FontSize(10).TextColor(pal.TextMuted).SingleLine()
 						if selected {
 							ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Text)
 						}

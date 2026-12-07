@@ -32,9 +32,9 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 					if t != nil {
 						add, del := t.diffStats()
 						ui.Row(c).Gap(4).Children(func() {
-							ui.Text(c, fmt.Sprintf("+%d", add)).Font(components.MonoFont).FontSize(11).TextColor(pal.Success).SingleLine().ContentTransition(ui.ContentTransition{Numeric: true})
+							ui.Text(c, fmt.Sprintf("+%d", add)).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Success).SingleLine().ContentTransition(ui.ContentTransition{Numeric: true})
 							if del > 0 {
-								ui.Text(c, fmt.Sprintf("-%d", del)).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger).SingleLine().ContentTransition(ui.ContentTransition{Numeric: true})
+								ui.Text(c, fmt.Sprintf("-%d", del)).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Danger).SingleLine().ContentTransition(ui.ContentTransition{Numeric: true})
 							}
 						})
 					}
@@ -118,13 +118,13 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 							components.ApplyPressScale(row, 0.985)
 							row.Children(func() {
 								ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-									ui.Text(c, f.ChangeKind).Font(components.MonoFont).FontSize(11).FontWeight(600).TextColor(kindColor).SingleLine()
-									ui.Text(c, f.Path).Font(components.MonoFont).FontSize(11).TextColor(pal.Text).SingleLine()
+									ui.Text(c, f.ChangeKind).Font(pal.EffectiveMonoFont()).FontSize(11).FontWeight(600).TextColor(kindColor).SingleLine()
+									ui.Text(c, f.Path).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Text).SingleLine()
 								})
 								ui.Row(c).Gap(4).Shrink(0).Children(func() {
-									ui.Text(c, fmt.Sprintf("+%d", f.Added)).Font(components.MonoFont).FontSize(11).TextColor(pal.Success).SingleLine()
+									ui.Text(c, fmt.Sprintf("+%d", f.Added)).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Success).SingleLine()
 									if f.Deleted > 0 {
-										ui.Text(c, fmt.Sprintf("-%d", f.Deleted)).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger).SingleLine()
+										ui.Text(c, fmt.Sprintf("-%d", f.Deleted)).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Danger).SingleLine()
 									}
 								})
 							})
@@ -145,7 +145,7 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 				Gap(8).
 				Shrink(0).
 				Children(func() {
-					ui.Text(c, cur.Path).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
+					ui.Text(c, cur.Path).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
 					if components.GhostButton(c, pal, a.t(c, "diff.quoteInChat"), nil, pal.Text, false) {
 						a.addQuoteRefToTab(a.activeTab(), cur.Name)
 					}
@@ -157,6 +157,7 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 			} else {
 				cur.PanelDiff.Layout = editor.DiffUnified
 			}
+			cur.PanelDiff.Font.Family = pal.EffectiveMonoFont()
 			editor.DiffView(c, cur.PanelDiff).Grow(1).FillWidth()
 		}
 

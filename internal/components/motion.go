@@ -203,7 +203,7 @@ func TextShimmer(c *ui.Context, pal Palette, text string, mono bool, fontSize fl
 	styleText := func(el ui.Element, col ui.Color) ui.Element {
 		el.FontSize(fontSize).TextColor(col).SingleLine()
 		if mono {
-			el.Font(MonoFont)
+			el.Font(pal.EffectiveMonoFont())
 		}
 		if fontWeight > 0 {
 			el.FontWeight(fontWeight)

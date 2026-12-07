@@ -140,7 +140,7 @@ func Keycap(c *ui.Context, pal Palette, text string, inverted bool) {
 		Background(bg).
 		Border(1, bd).
 		Children(func() {
-			ui.Text(c, text).Font(MonoFont).FontSize(11).TextColor(fg).SingleLine()
+			ui.Text(c, text).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(fg).SingleLine()
 		})
 }
 
@@ -162,7 +162,7 @@ func RemovableChip(c *ui.Context, pal Palette, key, text string, closeIcon *ui.S
 	chip.Transition(ChipTransition)
 	ApplyPressScale(chip, 0.96)
 	chip.Children(func() {
-		ui.Text(c, text).Font(MonoFont).FontSize(11).TextColor(pal.Text).SingleLine()
+		ui.Text(c, text).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.Text).SingleLine()
 		if closeIcon != nil {
 			ui.Icon(c, closeIcon).FontSize(11).TextColor(pal.TextMuted)
 		}

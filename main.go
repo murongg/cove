@@ -97,6 +97,34 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				},
 			},
 			mygo.Separator(),
+			{
+				Label:       t("app.menu.fontSizeIncrease"),
+				Accelerator: "CmdOrCtrl+=",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.AdjustFontSize(1) })
+					}
+				},
+			},
+			{
+				Label:       t("app.menu.fontSizeDecrease"),
+				Accelerator: "CmdOrCtrl+-",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.AdjustFontSize(-1) })
+					}
+				},
+			},
+			{
+				Label:       t("app.menu.fontSizeReset"),
+				Accelerator: "CmdOrCtrl+0",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.ResetFontSize() })
+					}
+				},
+			},
+			mygo.Separator(),
 			{Label: t("app.menu.language"), Submenu: langItems},
 			{
 				Label: t("app.menu.checkUpdates"),

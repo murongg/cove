@@ -102,6 +102,28 @@ type SavedThread struct {
 	Messages     []SavedMessage `json:"messages,omitempty"`
 }
 
+// Typography preference bounds (base body size in DIPs).
+const (
+	DefaultFontSize = 13
+	MinFontSize     = 11
+	MaxFontSize     = 18
+)
+
+// ClampFontSize normalizes a persisted or user-requested font size into
+// [MinFontSize, MaxFontSize], treating non-positive values as DefaultFontSize.
+func ClampFontSize(size int) int {
+	if size <= 0 {
+		return DefaultFontSize
+	}
+	if size < MinFontSize {
+		return MinFontSize
+	}
+	if size > MaxFontSize {
+		return MaxFontSize
+	}
+	return size
+}
+
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
 	Onboarded         bool              `json:"onboarded"`
@@ -118,6 +140,9 @@ type Preferences struct {
 	ThemeMode         int               `json:"theme_mode,omitempty"`      // 0 System, 1 Light, 2 Dark
 	CompactDensity    bool              `json:"compact_density,omitempty"`
 	DiffLayout        int               `json:"diff_layout,omitempty"` // 0 Unified, 1 Split
+	FontSize          int               `json:"font_size,omitempty"`   // base body size in DIPs (11..18, default 13)
+	UIFont            string            `json:"ui_font,omitempty"`     // "" = default UI font stack
+	MonoFont          string            `json:"mono_font,omitempty"`   // "" = default monospace font stack
 	WorktreeRoot      string            `json:"worktree_root,omitempty"`
 	BaseBranch        string            `json:"base_branch,omitempty"`
 	RunSetupScript    bool              `json:"run_setup_script"`
@@ -137,6 +162,7 @@ func DefaultPreferences() Preferences {
 		Locale:         "",
 		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes"},
 		WorkspaceName:  "Cove Workspace",
+		FontSize:       DefaultFontSize,
 		WorktreeRoot:   "~/.worktrees",
 		BaseBranch:     "main",
 		RunSetupScript: true,
@@ -191,6 +217,9 @@ func Load(path string) (Preferences, error) {
 	if p.HookPort == "" {
 		p.HookPort = def.HookPort
 	}
+	p.FontSize = ClampFontSize(p.FontSize)
+	p.UIFont = strings.TrimSpace(p.UIFont)
+	p.MonoFont = strings.TrimSpace(p.MonoFont)
 	for i := range p.Threads {
 		if len(p.Threads[i].Messages) == 0 && p.Threads[i].ID != "" {
 			if msgs, loadErr := LoadThreadMessages(path, p.Threads[i].ID); loadErr == nil && len(msgs) > 0 {

@@ -34,6 +34,7 @@ func (a *App) OpenCommandPalette() {
 	a.closeTabContextMenu()
 	a.closeModelPicker()
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	a.SimplePicker.Open = false
 	a.CommandPalette.Open = true
 	a.CommandPalette.Query = ""
@@ -174,6 +175,33 @@ func (a *App) buildCommandPaletteItems(c *ui.Context) []paletteItem {
 					a.ThemeMode = 2
 				}
 				a.savePreferences()
+			},
+		},
+		{
+			id:       "act-font-size-inc",
+			labelKey: "cmdPalette.fontSizeIncrease",
+			shortcut: "⌘+",
+			icon:     icons.plus,
+			run: func(c *ui.Context) {
+				a.AdjustFontSize(1)
+			},
+		},
+		{
+			id:       "act-font-size-dec",
+			labelKey: "cmdPalette.fontSizeDecrease",
+			shortcut: "⌘-",
+			icon:     icons.minus,
+			run: func(c *ui.Context) {
+				a.AdjustFontSize(-1)
+			},
+		},
+		{
+			id:       "act-font-size-reset",
+			labelKey: "cmdPalette.fontSizeReset",
+			shortcut: "⌘0",
+			icon:     icons.refresh,
+			run: func(c *ui.Context) {
+				a.ResetFontSize()
 			},
 		},
 		{
@@ -428,7 +456,7 @@ func (a *App) renderCommandPalette(c *ui.Context, pal components.Palette) {
 											MinWidth(0)
 										if item.subtitle != "" {
 											ui.Text(c, item.subtitle).
-												Font(components.MonoFont).
+												Font(pal.EffectiveMonoFont()).
 												FontSize(11).
 												TextColor(pal.TextMuted).
 												SingleLine().
@@ -469,7 +497,7 @@ func (a *App) renderCommandPalette(c *ui.Context, pal components.Palette) {
 									ui.Text(c, a.t(c, "cmdPalette.hintRun")).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 								})
 							})
-							ui.Text(c, fmt.Sprintf("%d", len(items))).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+							ui.Text(c, fmt.Sprintf("%d", len(items))).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
 						})
 				})
 		})

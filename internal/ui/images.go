@@ -822,7 +822,7 @@ func (a *App) renderMessageImageGallery(c *ui.Context, pal components.Palette, t
 									SingleLine()
 								if natW > 0 && natH > 0 {
 									ui.Text(c, fmt.Sprintf("%.0f×%.0f", natW, natH)).
-										Font(components.MonoFont).
+										Font(pal.EffectiveMonoFont()).
 										FontSize(10.5).
 										TextColor(pal.TextMuted).
 										SingleLine()
@@ -1195,7 +1195,7 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 								ui.Text(c, baseName).FontSize(12.5).FontWeight(500).TextColor(pal.Text).SingleLine()
 								if natW > 0 && natH > 0 {
 									ui.Text(c, fmt.Sprintf("%.0f×%.0f", natW, natH)).
-										Font(components.MonoFont).
+										Font(pal.EffectiveMonoFont()).
 										FontSize(11).
 										TextColor(pal.TextMuted).
 										SingleLine()
@@ -1226,7 +1226,7 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 									}
 
 									ui.Text(c, fmt.Sprintf("%d / %d", a.LightboxIndex+1, len(a.LightboxImages))).
-										Font(components.MonoFont).
+										Font(pal.EffectiveMonoFont()).
 										FontSize(11).
 										TextColor(pal.TextMuted).
 										Padding(0, 4).
@@ -1287,7 +1287,7 @@ func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBoun
 										zoomResetBtn.Background(pal.SurfaceHover)
 									}
 									zoomResetBtn.Children(func() {
-										ui.Text(c, pctLabel).Font(components.MonoFont).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
+										ui.Text(c, pctLabel).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
 									})
 									if zoomResetBtn.Clicked() {
 										toggleZoom()

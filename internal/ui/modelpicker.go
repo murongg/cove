@@ -343,7 +343,7 @@ func (a *App) renderSimplePickerPopover(c *ui.Context, pal components.Palette, w
 						row.Children(func() {
 							ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 								ui.Icon(c, icons.branch).FontSize(12).TextColor(pal.TextMuted)
-								ui.Text(c, o.ShortBranch).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+								ui.Text(c, o.ShortBranch).Font(pal.EffectiveMonoFont()).FontSize(12).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
 							})
 							if selected {
 								ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
@@ -384,7 +384,7 @@ func (a *App) renderSimplePickerPopover(c *ui.Context, pal components.Palette, w
 					row.Children(func() {
 						ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 							ui.Icon(c, icons.branch).FontSize(12).TextColor(pal.TextMuted)
-							ui.Text(c, br).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+							ui.Text(c, br).Font(pal.EffectiveMonoFont()).FontSize(12).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
 						})
 						if selected {
 							ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
@@ -469,7 +469,7 @@ func (a *App) renderModePickerPopover(c *ui.Context, pal components.Palette, tab
 									titleCol = pal.Danger
 								}
 								ui.Text(c, lbl).FontSize(12).FontWeight(600).TextColor(titleCol).SingleLine().Shrink(0)
-								ui.Text(c, opt.FlagHint).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
+								ui.Text(c, opt.FlagHint).Font(pal.EffectiveMonoFont()).FontSize(10).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
 							})
 							ui.Text(c, desc).FontSize(11).TextColor(pal.TextMuted)
 						})
@@ -522,6 +522,7 @@ func (a *App) closeModelPicker() {
 
 func (a *App) openSettingsModelPicker(prov Provider, anchor ui.Rect) {
 	a.LangPicker.Open = false
+	a.closeFontPicker()
 	if _, installed := a.isCLIInstalled(prov); !installed {
 		a.closeModelPicker()
 		return
