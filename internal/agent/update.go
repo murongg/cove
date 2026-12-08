@@ -496,7 +496,16 @@ func (u *CLIUpdater) ProbeInstalledVersion(ctx context.Context, provider Provide
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(probeCtx, binPath, "--version")
+	execBin := binPath
+	execArgs := []string{"--version"}
+	if provider == ProviderZCode {
+		var err error
+		execBin, execArgs, err = resolveZCodeExec(binPath, execArgs)
+		if err != nil {
+			return "", err
+		}
+	}
+	cmd := exec.CommandContext(probeCtx, execBin, execArgs...)
 	cmd.Stdin = bytes.NewReader(nil)
 	process.HideConsoleWindow(cmd)
 	out, err := cmd.CombinedOutput()

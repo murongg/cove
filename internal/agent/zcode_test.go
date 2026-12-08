@@ -16,6 +16,7 @@ import (
 
 func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 	workDir := t.TempDir()
+	t.Setenv("ZCODE_HOME", t.TempDir())
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -147,6 +148,7 @@ func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 
 func TestZCodeAppServerResumeAndLegacyFallback(t *testing.T) {
 	workDir := t.TempDir()
+	t.Setenv("ZCODE_HOME", t.TempDir())
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -210,6 +212,7 @@ func TestZCodeAppServerResumeAndLegacyFallback(t *testing.T) {
 
 func TestZCodeAppServerTurnFailedAndCancel(t *testing.T) {
 	workDir := t.TempDir()
+	t.Setenv("ZCODE_HOME", t.TempDir())
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -494,6 +497,7 @@ func TestZCodeCLIUpdater(t *testing.T) {
 
 func TestZCodeAppServerMultimodalImages(t *testing.T) {
 	workDir := t.TempDir()
+	t.Setenv("ZCODE_HOME", t.TempDir())
 	imgPath := filepath.Join(workDir, "shot.png")
 	// Minimal valid synthetic PNG header bytes for unit testing.
 	if err := os.WriteFile(imgPath, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x01, 0x02}, 0o600); err != nil {
@@ -562,6 +566,7 @@ func TestZCodeAppServerMultimodalImages(t *testing.T) {
 
 func TestZCodeAppServerInteractiveUserInput(t *testing.T) {
 	workDir := t.TempDir()
+	t.Setenv("ZCODE_HOME", t.TempDir())
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -638,6 +643,7 @@ func TestZCodeAppServerInteractiveUserInput(t *testing.T) {
 
 func TestZCodeAppServerInFlightSteer(t *testing.T) {
 	workDir := t.TempDir()
+	t.Setenv("ZCODE_HOME", t.TempDir())
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -784,6 +790,60 @@ func TestZCodeAppServerMCPAndHostAuthMode(t *testing.T) {
 	mu.Unlock()
 	if !strings.Contains(got, "auth=host") || !strings.Contains(got, "mcp=docs") {
 		t.Fatalf("expected auth=host and mcp=docs, got %q", got)
+	}
+}
+
+func TestZCodeCJSBundleDiscoveryInteractiveAndVersionProbe(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("POSIX shell stub test")
+	}
+	bundleDir := t.TempDir()
+	cjsPath := filepath.Join(bundleDir, "zcode.cjs")
+	if err := os.WriteFile(cjsPath, []byte("// synthetic zcode.cjs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without `node` on PATH, zcode.cjs must NOT be reported as runnable.
+	t.Setenv("PATH", bundleDir)
+	if _, err := ResolveCLI("zcode"); err == nil {
+		t.Fatal("expected ResolveCLI(zcode) to fail when zcode.cjs exists without node")
+	}
+
+	// With a synthetic `node` stub on PATH, ResolveCLI, BuildInteractiveCommand,
+	// and ProbeInstalledVersion must all execute zcode.cjs through node.
+	nodeBin := filepath.Join(bundleDir, "node")
+	stub := "#!/bin/sh\necho \"zcode 0.16.9\"\n"
+	if err := os.WriteFile(nodeBin, []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	gotPath, err := ResolveCLI("zcode")
+	if err != nil {
+		t.Fatalf("ResolveCLI(zcode) with zcode.cjs + node: %v", err)
+	}
+	if gotPath != cjsPath {
+		t.Fatalf("expected %q, got %q", cjsPath, gotPath)
+	}
+
+	spec, err := BuildInteractiveCommand(RunRequest{
+		Provider:     ProviderZCode,
+		WorktreePath: "/tmp/wt",
+		Mode:         ModeZCodePlan,
+	}, true)
+	if err != nil {
+		t.Fatalf("BuildInteractiveCommand(zcode.cjs): %v", err)
+	}
+	if len(spec.Command) < 2 || spec.Command[0] != nodeBin || spec.Command[1] != cjsPath {
+		t.Fatalf("expected [node zcode.cjs ...], got %v", spec.Command)
+	}
+
+	upd := NewCLIUpdater()
+	ver, err := upd.ProbeInstalledVersion(context.Background(), ProviderZCode, cjsPath)
+	if err != nil {
+		t.Fatalf("ProbeInstalledVersion(zcode.cjs): %v", err)
+	}
+	if ver != "0.16.9" {
+		t.Fatalf("expected probed version 0.16.9, got %q", ver)
 	}
 }
 

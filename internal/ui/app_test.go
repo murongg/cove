@@ -3916,8 +3916,14 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	if th.Status != StatusWaiting {
 		t.Fatalf("expected StatusWaiting on interactive question, got %v", th.Status)
 	}
-	liveMsg.Questions.toggleOption(0, 0)
-	app.submitQuestionCard(pane, tab, th, liveMsg.Questions)
+	// Verify the live QuestionCard is actually clickable in the rendered UI while
+	// ThinkingLive is still true (guards against interactive-mode deadlock).
+	if err := tester.Click("NDJSON stdio"); err != nil {
+		t.Fatalf("click live QuestionCard option: %v", err)
+	}
+	if err := tester.Click("Submit answers"); err != nil {
+		t.Fatalf("click live QuestionCard submit button: %v", err)
+	}
 	if gotQID != "zcode-q-1" || !strings.Contains(gotAnswer, "NDJSON stdio") {
 		t.Fatalf("expected ResolveUserInput(zcode-q-1, NDJSON stdio), got qid=%q ans=%q", gotQID, gotAnswer)
 	}

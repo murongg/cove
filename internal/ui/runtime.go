@@ -690,6 +690,11 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			return ch.Steer(steerPrompt, steerImages)
 		}
 		return false
+	}).WithSteerCheck(func() bool {
+		handleMu.Lock()
+		ch := childHandle
+		handleMu.Unlock()
+		return ch != nil && ch.CanSteer()
 	})
 	th.RunHandle = wrapperHandle
 	th.runningMessage = msg
@@ -788,7 +793,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		a.markChat()
 		switch ev.Kind {
-		case agent.EventDone, agent.EventError, agent.EventApproval, agent.EventToolStart, agent.EventToolEnd:
+		case agent.EventDone, agent.EventError, agent.EventApproval, agent.EventQuestions, agent.EventToolStart, agent.EventToolEnd:
 			a.markTabs()
 			a.markSidebar()
 		}

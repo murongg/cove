@@ -142,6 +142,13 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	}
 
 	cmd := append([]string{execBin}, args...)
+	if req.Provider == ProviderZCode {
+		if nodeBin, nodeArgs, err := resolveZCodeExec(execBin, args); err == nil {
+			cmd = append([]string{nodeBin}, nodeArgs...)
+		} else if resolvePath {
+			return InteractiveSpec{}, err
+		}
+	}
 	display := bin
 	if len(args) > 0 {
 		display += " " + strings.Join(args, " ")

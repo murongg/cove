@@ -1921,10 +1921,6 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 
 	if busy, liveMsg := threadActiveRun(t); busy {
 		if a.trySteerActiveRun(tab, t, liveMsg, text, refs, atts) {
-			if c != nil {
-				c.Toast(a.t("toast.steeredMessage"))
-			}
-			a.Sync()
 			return
 		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
@@ -1945,10 +1941,6 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	if busy, liveMsg := threadActiveRun(t); busy {
 		if a.trySteerActiveRun(tab, t, liveMsg, qm.Text, qm.QuotedRefs, qm.Attachments) {
-			if c != nil {
-				c.Toast(a.t("toast.steeredMessage"))
-			}
-			a.Sync()
 			return
 		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
@@ -1996,7 +1988,7 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 }
 
 func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text string, refs []string, atts []Attachment) bool {
-	if t == nil || t.IsDemo || t.RunHandle == nil {
+	if t == nil || t.IsDemo || t.RunHandle == nil || !t.RunHandle.CanSteer() {
 		return false
 	}
 	text = strings.TrimSpace(text)
@@ -2006,33 +1998,67 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text 
 	}
 	displayText := formatPromptDisplay(text, refs)
 	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
-	if !t.RunHandle.Steer(agentPrompt, imagePaths) {
+	expectedHandle := t.RunHandle
+
+	applySteered := func() {
+		if t.runningMessage != nil {
+			liveMsg = t.runningMessage
+		}
+		if liveMsg != nil {
+			liveMsg.finishStream()
+		}
+		t.Messages = append(t.Messages, &Message{
+			ID:          a.nextID("msg-u"),
+			IsUser:      true,
+			Text:        displayText,
+			Attachments: atts,
+		})
+		nextReply := &Message{
+			ID:           a.nextID("msg-a"),
+			ThinkingLive: true,
+		}
+		t.Messages = append(t.Messages, nextReply)
+		t.runningMessage = nextReply
+		t.Status = StatusRunning
+		t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("↯ steered active session: %q", agentPrompt))
+		if tab != nil {
+			tab.ForceScrollBottom = true
+		}
+		a.savePreferences()
+		if a.uiCtx != nil {
+			a.uiCtx.Toast(a.t("toast.steeredMessage"))
+		}
+		a.Sync()
+	}
+
+	// Never block the desktop UI frame on a stdio RPC round-trip; run Steer off
+	// the UI thread when a live window is attached and fall back cleanly if the
+	// server rejects or the turn ends before Steer arrives.
+	if a.Win != nil {
+		go func() {
+			ok := expectedHandle.Steer(agentPrompt, imagePaths)
+			a.runOnUI(func() {
+				if ok && t.RunHandle == expectedHandle {
+					applySteered()
+					return
+				}
+				if busy, curLive := threadActiveRun(t); busy {
+					a.cancelActiveTurnForSteer(t, curLive)
+				}
+				if a.uiCtx != nil {
+					a.uiCtx.Toast(a.t("toast.steeredMessage"))
+				}
+				a.dispatchPromptToThread(tab, t, text, refs, atts)
+				a.Sync()
+			})
+		}()
+		return true
+	}
+
+	if !expectedHandle.Steer(agentPrompt, imagePaths) {
 		return false
 	}
-	if t.runningMessage != nil {
-		liveMsg = t.runningMessage
-	}
-	if liveMsg != nil {
-		liveMsg.finishStream()
-	}
-	t.Messages = append(t.Messages, &Message{
-		ID:          a.nextID("msg-u"),
-		IsUser:      true,
-		Text:        displayText,
-		Attachments: atts,
-	})
-	nextReply := &Message{
-		ID:           a.nextID("msg-a"),
-		ThinkingLive: true,
-	}
-	t.Messages = append(t.Messages, nextReply)
-	t.runningMessage = nextReply
-	t.Status = StatusRunning
-	t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("↯ steered active session: %q", agentPrompt))
-	if tab != nil {
-		tab.ForceScrollBottom = true
-	}
-	a.savePreferences()
+	applySteered()
 	return true
 }
 

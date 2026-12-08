@@ -147,6 +147,7 @@ type RunHandle struct {
 	resolveApproval  func(approvalID string, decision ApprovalDecision) bool
 	resolveUserInput func(questionID string, answer string) bool
 	steer            func(prompt string, images []string) bool
+	canSteer         func() bool
 }
 
 // NewRunHandle constructs a RunHandle with custom cancellation and completion
@@ -202,6 +203,26 @@ func (h *RunHandle) WithSteer(fn func(prompt string, images []string) bool) *Run
 		h.steer = fn
 	}
 	return h
+}
+
+// WithSteerCheck attaches a dynamic predicate used by wrapper handles to report
+// whether the underlying runner currently supports live mid-flight steering.
+func (h *RunHandle) WithSteerCheck(fn func() bool) *RunHandle {
+	if h != nil {
+		h.canSteer = fn
+	}
+	return h
+}
+
+// CanSteer reports whether this RunHandle supports live mid-flight steering.
+func (h *RunHandle) CanSteer() bool {
+	if h == nil || h.steer == nil {
+		return false
+	}
+	if h.canSteer != nil {
+		return h.canSteer()
+	}
+	return true
 }
 
 // Steer injects a follow-up steering prompt directly into the active turn when
@@ -272,6 +293,22 @@ func ResolveCLI(bin string) (string, error) {
 		for _, ext := range []string{".exe", ".cmd", ".bat"} {
 			if p, err := exec.LookPath(bin + ext); err == nil && p != "" {
 				return p, nil
+			}
+		}
+	}
+	// ZCode desktop bundles ship `zcode.cjs` (not an executable `zcode` binary)
+	// inside directories hydrated onto PATH (e.g. ZCode.app/Contents/Resources/glm).
+	// Only treat `zcode.cjs` as installed when `node` is also available to run it.
+	if bin == "zcode" {
+		if _, nodeErr := ResolveCLI("node"); nodeErr == nil {
+			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+				if strings.TrimSpace(dir) == "" {
+					continue
+				}
+				cand := filepath.Join(dir, "zcode.cjs")
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					return cand, nil
+				}
 			}
 		}
 	}
