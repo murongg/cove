@@ -145,6 +145,7 @@ type App struct {
 	PreviewThreadID       string
 	previewRev            uint64
 	previewRequestSeq     uint64
+	mdPreviewOverride     map[string]bool
 	LightboxImagePath     string
 	LightboxImages        []string
 	LightboxIndex         int

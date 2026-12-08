@@ -1013,3 +1013,136 @@ func TestClickingReadRowInCleanGitWorktreeShowsBranchDiffOrPreview(t *testing.T)
 		t.Fatalf("expected Diff panel closed and PreviewFile cleared, got show=%v pf=%v", a.ShowDiff, a.activePreviewFile())
 	}
 }
+
+func TestDiffPanelMarkdownPreviewModesAndToggle(t *testing.T) {
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "docs", "DESIGN.md")
+	if err := os.MkdirAll(filepath.Dir(docPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docContent := "# Architecture Spec\n\nSummary paragraph with `inline_code` and **bold** text.\n\n- Native GPU rendering\n- Zero WebView overhead\n\n```go\nfunc Hello() string { return \"cove\" }\n```\n"
+	if err := os.WriteFile(docPath, []byte(docContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	th.WorktreePath = dir
+	th.Status = StatusReady
+	th.Files = []*DiffFile{
+		newDiffFile("PLAN.md", "docs/PLAN.md", "A", "", "# Implementation Plan\n\n1. Add Markdown preview\n2. Add toggle\n"),
+		newDiffFile("README.md", "README.md", "M", "# Cove\n\nOld tagline.\n", "# Cove\n\nNew tagline.\n"),
+		newDiffFile("OLD.md", "docs/OLD.md", "D", "# Deprecated\n", ""),
+	}
+	th.Messages = []*Message{
+		{ID: "m-md-u", IsUser: true, Text: "Review docs"},
+		{
+			ID:           "m-md-a",
+			WorkDuration: "2s",
+			WorkOpen:     true,
+			Tools: &ToolCallGroup{
+				ID:   "tg-md",
+				Open: true,
+				Items: []*ToolCallItem{
+					{
+						ID:     "tc-read-md",
+						Kind:   "file",
+						Action: agent.ToolActionRead,
+						Target: docPath,
+						Label:  "Read docs/DESIGN.md",
+						Detail: "Showing lines 1-10 of 10",
+					},
+				},
+			},
+		},
+	}
+	a.ShowDiff = false
+	a.Sync()
+	tester.Frame()
+
+	// 1. Clicking an unchanged read .md file opens rendered Markdown preview by default
+	// with 预览 / 源码 toggle (and hides 单栏/双栏).
+	if err := tester.Click("读取 DESIGN.md"); err != nil {
+		t.Fatalf("click 读取 DESIGN.md: %v", err)
+	}
+	cur := a.activeDiffPanelFile()
+	if !a.ShowDiff || cur == nil || cur.Path != "docs/DESIGN.md" {
+		t.Fatalf("expected DESIGN.md open in right panel, got show=%v cur=%+v", a.ShowDiff, cur)
+	}
+	if !a.isShowingMarkdownPreview(th, cur) {
+		t.Fatalf("expected unchanged read .md to default to rendered Markdown preview")
+	}
+	if dirOut := os.Getenv("COVE_SCREENSHOT_DIR"); dirOut != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dirOut, "cove-md-preview-dark.png"), tester.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dirOut, "cove-md-preview-light.png"), tester.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tester.Frame()
+	}
+
+	// Clicking 源码 switches unchanged .md preview to raw source; clicking 预览 switches back.
+	if err := tester.Click("源码"); err != nil {
+		t.Fatalf("click 源码 toggle: %v", err)
+	}
+	if a.isShowingMarkdownPreview(th, cur) {
+		t.Fatalf("expected 源码 toggle to switch to source view")
+	}
+	if err := tester.Click("预览"); err != nil {
+		t.Fatalf("click 预览 toggle: %v", err)
+	}
+	if !a.isShowingMarkdownPreview(th, cur) {
+		t.Fatalf("expected 预览 toggle to switch back to rendered Markdown")
+	}
+
+	// 2. Added .md file (docs/PLAN.md):
+	//    - While agent is running (StatusRunning): defaults to Diff.
+	//    - Once agent finishes (StatusReady): automatically switches to rendered Markdown preview.
+	th.Status = StatusRunning
+	a.clearPreviewFile()
+	a.ActiveFileIdx = 0
+	a.Sync()
+	tester.Frame()
+	if a.isShowingMarkdownPreview(th, th.Files[0]) {
+		t.Fatalf("expected added .md to show Diff while thread StatusRunning")
+	}
+	th.Status = StatusReady
+	a.Sync()
+	tester.Frame()
+	if !a.isShowingMarkdownPreview(th, th.Files[0]) {
+		t.Fatalf("expected added .md to default to rendered Markdown once execution finishes")
+	}
+	// User can still toggle to Diff explicitly.
+	if err := tester.Click("Diff"); err != nil {
+		t.Fatalf("click Diff toggle on added .md: %v", err)
+	}
+	if a.isShowingMarkdownPreview(th, th.Files[0]) {
+		t.Fatalf("expected clicking Diff to override added .md to Diff view")
+	}
+
+	// 3. Modified .md file (README.md): defaults to Diff even when finished, and can toggle to 预览.
+	if err := tester.Click("README.md"); err != nil {
+		t.Fatalf("select modified README.md: %v", err)
+	}
+	if a.isShowingMarkdownPreview(th, th.Files[1]) {
+		t.Fatalf("expected modified .md (ChangeKind=M) to default to Diff view")
+	}
+	if err := tester.Click("预览"); err != nil {
+		t.Fatalf("click 预览 on modified README.md: %v", err)
+	}
+	if !a.isShowingMarkdownPreview(th, th.Files[1]) {
+		t.Fatalf("expected clicking 预览 on modified README.md to render Markdown")
+	}
+
+	// 4. Deleted .md file (docs/OLD.md): never offers Markdown preview.
+	if err := tester.Click("docs/OLD.md"); err != nil {
+		t.Fatalf("select deleted docs/OLD.md: %v", err)
+	}
+	if canPreviewMarkdown(th.Files[2]) || a.isShowingMarkdownPreview(th, th.Files[2]) {
+		t.Fatalf("expected deleted .md to always stay in Diff view")
+	}
+}

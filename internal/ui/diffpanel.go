@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 func (a *App) renderDiffPanel(pal components.Palette) {
@@ -68,7 +69,17 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 						})
 					}
 				})
-				components.Segmented(pal, a.sig.diffLayout, false, a.t("diff.unified"), a.t("diff.split"))
+				ui.Dynamic(func() {
+					a.sig.diffRev.Get()
+					a.sig.diffFileKey.Get()
+					t := a.activeThread()
+					cur := a.activeDiffPanelFile()
+					hideLayoutSeg := cur != nil && (a.isShowingMarkdownPreview(t, cur) ||
+						(cur.PanelDiff != nil && cur.PanelDiff.ExpandUnchanged))
+					if !hideLayoutSeg {
+						components.Segmented(pal, a.sig.diffLayout, false, a.t("diff.unified"), a.t("diff.split"))
+					}
+				})
 				components.IconButton(pal, a.t("diff.closePanel"), icons.closeX, false).OnClick(func() {
 					a.ShowDiff = false
 					a.clearPreviewFile()
@@ -81,17 +92,13 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 			ui.Dynamic(func() {
 				a.sig.diffRev.Get()
+				a.sig.diffFileKey.Get()
 				t := a.activeThread()
 				preview := a.activePreviewFile()
-				var cur *DiffFile
-				if preview != nil {
-					cur = preview
-				} else if t != nil && len(t.Files) > 0 {
-					if a.ActiveFileIdx < 0 || a.ActiveFileIdx >= len(t.Files) {
-						a.ActiveFileIdx = 0
-					}
-					cur = t.Files[a.ActiveFileIdx]
+				if preview == nil && t != nil && len(t.Files) > 0 && (a.ActiveFileIdx < 0 || a.ActiveFileIdx >= len(t.Files)) {
+					a.ActiveFileIdx = 0
 				}
+				cur := a.activeDiffPanelFile()
 				if t == nil || cur == nil {
 					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 						ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text))
@@ -167,7 +174,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 					})
 				}
 
-				// Active File Bar + Quote into Chat button.
+				// Active File Bar + Markdown Preview/Diff toggle + Quote into Chat button.
 				ui.Row().Style(
 					s.Padding(7, 12),
 					s.BorderWidth(0, 0, 1, 0),
@@ -190,9 +197,57 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 							})
 						}
 					})
-					components.GhostButton(pal, a.t("diff.quoteInChat"), nil, pal.Text, false).OnClick(func() {
-						a.addQuoteRefToTab(a.activeTab(), cur.Name)
-						a.markChat()
+					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						if canPreviewMarkdown(cur) {
+							showingMD := a.isShowingMarkdownPreview(t, cur)
+							altLabel := a.t("diff.diffView")
+							if cur.ChangeKind == "" {
+								altLabel = a.t("diff.source")
+							}
+							renderModeBtn := func(key, label string, active bool, wantPreview bool) {
+								btnAttrs := []s.Attr{
+									s.Padding(2, 8),
+									s.Radius(6),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									s.BorderWidth(1),
+									components.HoverTransition,
+								}
+								txtCol := pal.TextMuted
+								txtWeight := s.Weight(400)
+								if active {
+									btnAttrs = append(btnAttrs, s.Background(pal.Surface), s.BorderColor(pal.BorderSubtle))
+									txtCol = pal.Text
+									txtWeight = s.Medium
+								} else {
+									btnAttrs = append(btnAttrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								btn := ui.ButtonBase().Key(key).Label(label).Style(btnAttrs...).OnClick(func() {
+									a.setMarkdownPreview(t, cur, wantPreview)
+								})
+								btn.Children(func() {
+									ui.Text(label).Style(s.FontSize(11), s.FontWeight(txtWeight), s.TextColor(txtCol), s.SingleLine(true))
+								})
+							}
+							ui.Row().Key("diff-md-toggle").Style(
+								s.Padding(2),
+								s.Gap(2),
+								s.Radius(8),
+								s.Background(pal.SurfaceMuted),
+								s.BorderWidth(1),
+								s.BorderColor(pal.BorderSubtle),
+								s.Align(s.Center),
+								s.NoShrink(true),
+							).Children(func() {
+								renderModeBtn("diff-md-preview-btn", a.t("diff.preview"), showingMD, true)
+								renderModeBtn("diff-md-alt-btn", altLabel, !showingMD, false)
+							})
+						}
+						components.GhostButton(pal, a.t("diff.quoteInChat"), nil, pal.Text, false).OnClick(func() {
+							a.addQuoteRefToTab(a.activeTab(), cur.Name)
+							a.markChat()
+						})
 					})
 				})
 			})
@@ -214,20 +269,27 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 					return
 				}
 				t := a.activeThread()
-				if t == nil {
+				cur := a.activeDiffPanelFile()
+				if t == nil || cur == nil || cur.PanelDiff == nil {
 					return
 				}
-				var cur *DiffFile
-				if pf := a.activePreviewFile(); pf != nil {
-					cur = pf
-				} else if len(t.Files) > 0 {
-					idx := a.ActiveFileIdx
-					if idx < 0 || idx >= len(t.Files) {
-						idx = 0
-					}
-					cur = t.Files[idx]
-				}
-				if cur == nil || cur.PanelDiff == nil {
+				if a.isShowingMarkdownPreview(t, cur) {
+					rawMD := cur.PanelDiff.New.String()
+					prevThread, prevWT := a.renderingThread, a.renderingWorktreePath
+					a.renderingThread, a.renderingWorktreePath = t, t.WorktreePath
+					defer func() {
+						a.renderingThread, a.renderingWorktreePath = prevThread, prevWT
+					}()
+					ui.ScrollView().Key("diff-md-preview").Style(
+						s.Grow(1),
+						s.Width(s.Fill),
+						s.MinHeight(0),
+						s.Padding(16, 20),
+						s.Background(pal.Surface),
+					).Children(func() {
+						markdown.View(formatMarkdownLinks(rawMD, t.WorktreePath, false), &a.MarkdownOpts).
+							Style(s.Width(s.Fill), s.FontWeight(300))
+					})
 					return
 				}
 				prev := cur.PanelDiff

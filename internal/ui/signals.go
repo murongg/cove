@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"cove/internal/components"
 	"cove/internal/config"
@@ -214,22 +216,107 @@ func (a *App) shouldShowDiffPanel() bool {
 	return th.hasGitRepo() || a.activePreviewFile() != nil
 }
 
-func (a *App) activeDiffFileKey() string {
-	th := a.activeThread()
-	if th == nil {
-		return ""
-	}
+func (a *App) activeDiffPanelFile() *DiffFile {
 	if pf := a.activePreviewFile(); pf != nil {
-		return fmt.Sprintf("preview:%s:%s:%d:%d", th.ID, pf.Path, a.previewRev, a.DiffLayout)
+		return pf
 	}
-	if len(th.Files) == 0 {
-		return ""
+	th := a.activeThread()
+	if th == nil || len(th.Files) == 0 {
+		return nil
 	}
 	idx := a.ActiveFileIdx
 	if idx < 0 || idx >= len(th.Files) {
 		idx = 0
 	}
-	return fmt.Sprintf("%s:%s:%d", th.ID, th.Files[idx].Path, a.DiffLayout)
+	return th.Files[idx]
+}
+
+func isMarkdownFilePath(p string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(p))) {
+	case ".md", ".markdown", ".mdx":
+		return true
+	default:
+		return false
+	}
+}
+
+func canPreviewMarkdown(cur *DiffFile) bool {
+	if cur == nil || cur.PanelDiff == nil || cur.PanelDiff.New == nil {
+		return false
+	}
+	if cur.ChangeKind == "D" {
+		return false
+	}
+	p := cur.Path
+	if p == "" {
+		p = cur.Name
+	}
+	return isMarkdownFilePath(p)
+}
+
+func defaultMarkdownPreview(th *Thread, cur *DiffFile) bool {
+	if !canPreviewMarkdown(cur) {
+		return false
+	}
+	// During active agent execution, default to Diff so live incremental edits
+	// stay easy to follow without rendered layout jumping.
+	if th != nil && th.Status == StatusRunning {
+		return false
+	}
+	// Read-only / unchanged files (ChangeKind == "") and newly created Markdown
+	// documents (ChangeKind == "A") default to rendered preview; modified files
+	// ("M") default to Diff so line-level edits are immediately reviewable.
+	return cur.ChangeKind == "" || cur.ChangeKind == "A"
+}
+
+func mdPreviewKey(th *Thread, cur *DiffFile) string {
+	tid := ""
+	if th != nil {
+		tid = th.ID
+	}
+	return tid + ":" + cleanRelPath(cur.Path)
+}
+
+func (a *App) isShowingMarkdownPreview(th *Thread, cur *DiffFile) bool {
+	if !canPreviewMarkdown(cur) {
+		return false
+	}
+	if a.mdPreviewOverride != nil {
+		if v, ok := a.mdPreviewOverride[mdPreviewKey(th, cur)]; ok {
+			return v
+		}
+	}
+	return defaultMarkdownPreview(th, cur)
+}
+
+func (a *App) setMarkdownPreview(th *Thread, cur *DiffFile, preview bool) {
+	if !canPreviewMarkdown(cur) {
+		return
+	}
+	if a.mdPreviewOverride == nil {
+		a.mdPreviewOverride = map[string]bool{}
+	}
+	a.mdPreviewOverride[mdPreviewKey(th, cur)] = preview
+	a.markDiff()
+}
+
+func (a *App) activeDiffFileKey() string {
+	th := a.activeThread()
+	cur := a.activeDiffPanelFile()
+	if th == nil || cur == nil || cur.PanelDiff == nil {
+		return ""
+	}
+	mode := "diff"
+	if a.isShowingMarkdownPreview(th, cur) {
+		mode = "md"
+	}
+	prefix := "file"
+	rev := uint64(0)
+	if pf := a.activePreviewFile(); pf != nil {
+		prefix = "preview"
+		rev = a.previewRev
+	}
+	return fmt.Sprintf("%s:%s:%s:%s:%p:%d:%d", prefix, th.ID, cur.Path, mode, cur.PanelDiff.New, rev, a.DiffLayout)
 }
 
 func bumpSig(sig *ui.Signal[int]) {
