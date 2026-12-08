@@ -614,5 +614,19 @@
   "link.openInEditor": "Open in Editor",
   "link.openFile": "Open File",
   "link.revealInFinder": "Reveal in File Manager",
-  "link.copyPath": "Copy Path"
+  "link.copyPath": "Copy Path",
+  "perm.codex.fullAccess": "Full Access",
+  "perm.codex.fullAccessDesc": "Unrestricted filesystem/network sandbox while still asking for approvals.",
+  "menu.fork": "Fork Conversation",
+  "menu.forkShort": "Fork",
+  "cmdPalette.forkConversation": "Fork Current Conversation",
+  "toast.forked": "Forked conversation: {title}",
+  "model.customPlaceholder": "Custom model ID…",
+  "model.customApply": "Use",
+  "settings.agents.authReady": "Signed in",
+  "settings.agents.authMissing": "Sign in required",
+  "chat.slashCommands": "Slash commands",
+  "chat.slashCompactDesc": "Summarize and compact conversation context",
+  "chat.slashReviewDesc": "Review changes in the current branch",
+  "chat.slashForkDesc": "Fork this conversation into a new tab"
 }

@@ -614,5 +614,19 @@
   "link.openInEditor": "エディタで開く",
   "link.openFile": "ファイルを開く",
   "link.revealInFinder": "ファイルマネージャで表示",
-  "link.copyPath": "パスをコピー"
+  "link.copyPath": "パスをコピー",
+  "perm.codex.fullAccess": "フルアクセス",
+  "perm.codex.fullAccessDesc": "サンドボックス制限を解除しつつ、承認プロンプトは維持します。",
+  "menu.fork": "会話をフォーク",
+  "menu.forkShort": "フォーク",
+  "cmdPalette.forkConversation": "現在の会話をフォーク",
+  "toast.forked": "会話をフォークしました: {title}",
+  "model.customPlaceholder": "カスタムモデル ID…",
+  "model.customApply": "適用",
+  "settings.agents.authReady": "サインイン済み",
+  "settings.agents.authMissing": "要サインイン",
+  "chat.slashCommands": "スラッシュコマンド",
+  "chat.slashCompactDesc": "会話コンテキストを要約して圧縮",
+  "chat.slashReviewDesc": "現在のブランチの変更をレビュー",
+  "chat.slashForkDesc": "この会話を新しいタブにフォーク"
 }

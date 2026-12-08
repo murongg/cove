@@ -107,6 +107,16 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 					a.markOverlays()
 				})
 
+				if tab.ThreadID != "" {
+					if th := a.threadByID(tab.ThreadID); th != nil {
+						components.MenuItem(pal, "menu-fork", icons.branch, a.t("menu.fork"), "", hideSub).OnClick(func() {
+							a.closeTabContextMenu()
+							a.forkThreadToNewTab(pane, th)
+							a.markOverlays()
+						})
+					}
+				}
+
 				components.ColorSwatches(pal, a.t("menu.tabColor"), localizedTabColors(locale), func() int { return tab.ColorIdx }, icons.noColor, func(picked int) {
 					tab.ColorIdx = picked
 					a.closeTabContextMenu()

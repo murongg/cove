@@ -39,6 +39,16 @@ func (a *App) EnableLiveRuntime() {
 		}
 	}
 	go func() {
+		if models, err := agent.FetchClaudeModels(); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderClaude] = models
+			})
+		}
+	}()
+	go func() {
 		if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
 			a.runOnUI(func() {
 				if a.ProviderModels == nil {
@@ -242,6 +252,17 @@ func (a *App) hasWorktreePath(p string) bool {
 // (agy models / Codex models_cache.json) when requested from the model picker.
 func (a *App) refreshModelsForProviderAsync(p Provider) {
 	switch p {
+	case ProviderClaude:
+		go func() {
+			if models, err := agent.FetchClaudeModels(); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderClaude] = models
+				})
+			}
+		}()
 	case ProviderAntigravity:
 		go func() {
 			if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
@@ -309,13 +330,21 @@ func (a *App) RefreshCLIStatus() {
 		go func() {
 			agent.HydrateShellPATH()
 			status := agent.DetectCLIs()
+			auth := make(map[agent.Provider]agent.AuthStatus, len(status))
+			for prov, st := range status {
+				if st.Installed {
+					auth[prov] = agent.ProbeAuthStatus(prov)
+				}
+			}
 			a.runOnUI(func() {
+				a.CLIAuth = auth
 				a.applyCLIStatus(status)
 			})
 		}()
 		return
 	}
-	a.applyCLIStatus(agent.DetectCLIs())
+	status := agent.DetectCLIs()
+	a.applyCLIStatus(status)
 }
 
 func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
@@ -624,7 +653,7 @@ func (a *App) effectiveWorkDir(th *Thread) string {
 	return ""
 }
 
-func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string) {
+func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
 	if a.Runner == nil {
 		return
 	}
@@ -635,6 +664,15 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
 
+	var filePaths []string
+	for _, list := range files {
+		filePaths = append(filePaths, list...)
+	}
+	forkSession := th.ForkPending && strings.TrimSpace(th.SessionID) != ""
+	if forkSession {
+		th.ForkPending = false
+	}
+
 	wtPath := a.effectiveWorkDir(th)
 	hasGit := th.hasGitRepo()
 	baseBranch := th.BaseBranch
@@ -644,7 +682,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		WorktreePath: wtPath,
 		Prompt:       prompt,
 		Images:       images,
+		Files:        filePaths,
 		SessionID:    th.SessionID,
+		ForkSession:  forkSession,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
 		Mode:         th.Mode,
@@ -989,14 +1029,52 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventUsage:
 		if ev.Usage != nil {
+			ctxUsed := ev.Usage.ContextUsed
+			ctxWin := ev.Usage.ContextWindow
+			if msg.Usage != nil {
+				if ctxUsed == 0 {
+					ctxUsed = msg.Usage.ContextUsed
+				}
+				if ctxWin == 0 {
+					ctxWin = msg.Usage.ContextWindow
+				}
+			}
 			msg.Usage = &MessageUsage{
 				InputTokens:    ev.Usage.InputTokens,
 				OutputTokens:   ev.Usage.OutputTokens,
 				CachedTokens:   ev.Usage.CachedTokens,
 				ThinkingTokens: ev.Usage.ThinkingTokens,
 				TotalTokens:    ev.Usage.TotalTokens,
+				ContextUsed:    ctxUsed,
+				ContextWindow:  ctxWin,
 				CostUSD:        ev.Usage.CostUSD,
 			}
+			if ctxUsed > 0 {
+				th.ContextUsed = ctxUsed
+			}
+			if ctxWin > 0 {
+				th.ContextWindow = ctxWin
+			}
+		}
+
+	case agent.EventCommands:
+		if len(ev.Commands) > 0 {
+			th.AvailableCommands = append([]agent.SlashCommand(nil), ev.Commands...)
+		}
+
+	case agent.EventSessionInfo:
+		if title := strings.TrimSpace(ev.SessionTitle); title != "" {
+			cur := strings.TrimSpace(th.Title)
+			if cur == "" || strings.EqualFold(cur, th.Branch) || strings.EqualFold(cur, th.shortBranch()) {
+				th.Title = truncateRunes(title, 48)
+				a.markTabs()
+				a.markSidebar()
+			}
+		}
+
+	case agent.EventSuggestions:
+		if len(ev.Suggestions) > 0 {
+			msg.Suggestions = append([]string(nil), ev.Suggestions...)
 		}
 
 	case agent.EventStatus:

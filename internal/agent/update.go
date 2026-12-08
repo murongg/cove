@@ -366,6 +366,16 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 
 	case ProviderCodex:
 		switch method {
+		case InstallMethodNative:
+			if strings.TrimSpace(binPath) != "" {
+				return UpdatePlan{
+					Provider:       provider,
+					Method:         InstallMethodNative,
+					Command:        binPath,
+					Args:           []string{"update"},
+					DisplayCommand: "codex update",
+				}, nil
+			}
 		case InstallMethodHomebrewCask:
 			if plan, ok := makePkgPlan("brew", "upgrade", "--cask", "codex"); ok {
 				return plan, nil
@@ -386,6 +396,21 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			if plan, ok := makePkgPlan("yarn", "global", "add", "@openai/codex@latest"); ok {
 				return plan, nil
 			}
+		case InstallMethodNpm:
+			if plan, ok := makePkgPlan("npm", "install", "-g", "@openai/codex@latest"); ok {
+				return plan, nil
+			}
+		}
+		// Modern Codex CLI ships a built-in `codex update` command; fall back to it
+		// before failing when no external package manager is available.
+		if strings.TrimSpace(binPath) != "" {
+			return UpdatePlan{
+				Provider:       provider,
+				Method:         InstallMethodNative,
+				Command:        binPath,
+				Args:           []string{"update"},
+				DisplayCommand: "codex update",
+			}, nil
 		}
 		if plan, ok := makePkgPlan("npm", "install", "-g", "@openai/codex@latest"); ok {
 			plan.Method = InstallMethodNpm

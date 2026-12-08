@@ -614,5 +614,19 @@
   "link.openInEditor": "在編輯器中開啟",
   "link.openFile": "開啟檔案",
   "link.revealInFinder": "在檔案總管中顯示",
-  "link.copyPath": "複製路徑"
+  "link.copyPath": "複製路徑",
+  "perm.codex.fullAccess": "完全存取",
+  "perm.codex.fullAccessDesc": "放開沙箱檔案與網路限制，但仍需核准高風險操作。",
+  "menu.fork": "分岔對話",
+  "menu.forkShort": "分岔",
+  "cmdPalette.forkConversation": "分岔目前對話",
+  "toast.forked": "已分岔對話：{title}",
+  "model.customPlaceholder": "輸入自訂模型 ID…",
+  "model.customApply": "套用",
+  "settings.agents.authReady": "已登入",
+  "settings.agents.authMissing": "需要登入",
+  "chat.slashCommands": "斜線命令",
+  "chat.slashCompactDesc": "摘要並壓縮目前對話上下文",
+  "chat.slashReviewDesc": "審查目前分支的程式碼變更",
+  "chat.slashForkDesc": "將目前對話分岔至新分頁"
 }

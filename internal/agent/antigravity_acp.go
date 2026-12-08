@@ -1,11 +1,19 @@
 package agent
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 func buildAntigravityACPArgs(req RunRequest) []string {
 	args := []string{"acp"}
 	if NormalizePermissionMode(ProviderAntigravity, req.Mode) == ModeAgyBypass {
 		args = append(args, "--dangerously-skip-permissions")
+	}
+	for _, dir := range req.AddDirs {
+		if d := strings.TrimSpace(dir); d != "" {
+			args = append(args, "--add-dir", d)
+		}
 	}
 	return args
 }
@@ -31,7 +39,11 @@ func antigravityACPModeID(req RunRequest) string {
 // so commands like `gh pr create` or `git push` surface Cove's native ApprovalCard
 // rather than stalling until the backend times out.
 func startAntigravityACP(ctx context.Context, binPath string, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
-	return startAntigravityACPWithArgs(ctx, binPath, buildAntigravityACPArgs(req), req, onEvent)
+	return startAntigravityACPWithPool(ctx, nil, binPath, req, onEvent)
+}
+
+func startAntigravityACPWithPool(ctx context.Context, pool *acpSessionPool, binPath string, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	return startAntigravityACPWithArgsAndPool(ctx, pool, binPath, buildAntigravityACPArgs(req), req, onEvent)
 }
 
 func startAntigravityACPWithArgs(
@@ -41,7 +53,18 @@ func startAntigravityACPWithArgs(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	return startACP(ctx, binPath, acpConfig{
+	return startAntigravityACPWithArgsAndPool(ctx, nil, binPath, args, req, onEvent)
+}
+
+func startAntigravityACPWithArgsAndPool(
+	ctx context.Context,
+	pool *acpSessionPool,
+	binPath string,
+	args []string,
+	req RunRequest,
+	onEvent func(Event),
+) (*RunHandle, error) {
+	return startACPWithPool(ctx, pool, binPath, acpConfig{
 		Label:          "agy acp",
 		ProviderName:   "Antigravity",
 		Args:           args,

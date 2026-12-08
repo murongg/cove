@@ -126,6 +126,17 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			},
 		},
 		{
+			id:       "act-fork-chat",
+			labelKey: "cmdPalette.forkConversation",
+			icon:     icons.branch,
+			run: func() {
+				a.ShowSettings = false
+				if th := a.activeThread(); th != nil {
+					a.forkThreadToNewTab(a.focusedPane(), th)
+				}
+			},
+		},
+		{
 			id:       "act-toggle-sidebar",
 			labelKey: "cmdPalette.toggleSidebar",
 			shortcut: "⌘B",

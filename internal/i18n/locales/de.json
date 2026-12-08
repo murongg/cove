@@ -614,5 +614,19 @@
   "link.openInEditor": "Im Editor öffnen",
   "link.openFile": "Datei öffnen",
   "link.revealInFinder": "Im Dateimanager anzeigen",
-  "link.copyPath": "Pfad kopieren"
+  "link.copyPath": "Pfad kopieren",
+  "perm.codex.fullAccess": "Vollzugriff",
+  "perm.codex.fullAccessDesc": "Uneingeschränkte Sandbox mit weiterhin aktiven Freigaben.",
+  "menu.fork": "Unterhaltung verzweigen",
+  "menu.forkShort": "Fork",
+  "cmdPalette.forkConversation": "Aktuelle Unterhaltung verzweigen",
+  "toast.forked": "Unterhaltung verzweigt: {title}",
+  "model.customPlaceholder": "Benutzerdefinierte Modell-ID…",
+  "model.customApply": "Übernehmen",
+  "settings.agents.authReady": "Angemeldet",
+  "settings.agents.authMissing": "Anmeldung erforderlich",
+  "chat.slashCommands": "Slash-Befehle",
+  "chat.slashCompactDesc": "Gesprächskontext zusammenfassen und komprimieren",
+  "chat.slashReviewDesc": "Änderungen im aktuellen Branch prüfen",
+  "chat.slashForkDesc": "Diese Unterhaltung in einem neuen Tab verzweigen"
 }

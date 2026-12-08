@@ -614,5 +614,19 @@
   "link.openInEditor": "Abrir en el editor",
   "link.openFile": "Abrir archivo",
   "link.revealInFinder": "Mostrar en el explorador",
-  "link.copyPath": "Copiar ruta"
+  "link.copyPath": "Copiar ruta",
+  "perm.codex.fullAccess": "Acceso total",
+  "perm.codex.fullAccessDesc": "Sandbox sin restricciones pero solicitando aprobaciones.",
+  "menu.fork": "Bifurcar conversación",
+  "menu.forkShort": "Bifurcación",
+  "cmdPalette.forkConversation": "Bifurcar conversación actual",
+  "toast.forked": "Conversación bifurcada: {title}",
+  "model.customPlaceholder": "ID de modelo personalizado…",
+  "model.customApply": "Usar",
+  "settings.agents.authReady": "Sesión iniciada",
+  "settings.agents.authMissing": "Requiere inicio de sesión",
+  "chat.slashCommands": "Comandos de barra",
+  "chat.slashCompactDesc": "Resumir y compactar el contexto de la conversación",
+  "chat.slashReviewDesc": "Revisar los cambios en la rama actual",
+  "chat.slashForkDesc": "Bifurcar esta conversación en una nueva pestaña"
 }

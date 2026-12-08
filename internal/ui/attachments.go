@@ -206,13 +206,21 @@ func isLikelyImageURL(s string) bool {
 
 // buildAgentPromptWithAttachments appends canonical local file/image paths to
 // the prompt so Claude, Codex, and Antigravity CLIs can inspect every attachment,
-// and returns image paths separately for CLIs that accept native --image flags.
+// and returns image paths separately for CLIs that accept native image blocks/flags.
 func buildAgentPromptWithAttachments(prompt string, atts []Attachment) (string, []string) {
+	p, imgs, _ := buildAgentPromptWithFiles(prompt, atts)
+	return p, imgs
+}
+
+// buildAgentPromptWithFiles returns the formatted prompt text alongside separate
+// image paths and non-image local file paths (used for ACP resource_link blocks).
+func buildAgentPromptWithFiles(prompt string, atts []Attachment) (string, []string, []string) {
 	if len(atts) == 0 {
-		return prompt, nil
+		return prompt, nil, nil
 	}
 	var lines []string
 	var images []string
+	var files []string
 	for _, att := range atts {
 		if att.Path == "" {
 			continue
@@ -221,17 +229,18 @@ func buildAgentPromptWithAttachments(prompt string, atts []Attachment) (string, 
 			images = append(images, att.Path)
 			lines = append(lines, fmt.Sprintf("[Attached image: %s]", att.Path))
 		} else {
+			files = append(files, att.Path)
 			lines = append(lines, fmt.Sprintf("[Attached file: %s]", att.Path))
 		}
 	}
 	if len(lines) == 0 {
-		return prompt, nil
+		return prompt, nil, nil
 	}
 	block := strings.Join(lines, "\n")
 	if strings.TrimSpace(prompt) == "" {
-		return block, images
+		return block, images, files
 	}
-	return prompt + "\n\n" + block, images
+	return prompt + "\n\n" + block, images, files
 }
 
 func cloneAttachments(atts []Attachment) []Attachment {

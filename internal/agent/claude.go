@@ -13,9 +13,15 @@ func buildClaudeArgs(req RunRequest) []string {
 		"--output-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
+		"--include-hook-events",
+		"--forward-subagent-text",
+		"--prompt-suggestions",
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
+		if req.ForkSession {
+			args = append(args, "--fork-session")
+		}
 	}
 	if strings.TrimSpace(req.Model) != "" {
 		args = append(args, "--model", strings.TrimSpace(req.Model))
@@ -23,9 +29,48 @@ func buildClaudeArgs(req RunRequest) []string {
 	if eff := strings.TrimSpace(req.Effort); eff != "" {
 		args = append(args, "--effort", eff)
 	}
+	for _, dir := range req.AddDirs {
+		if d := strings.TrimSpace(dir); d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
 	mode := NormalizePermissionMode(ProviderClaude, req.Mode)
 	args = append(args, "--permission-mode", string(mode))
 	args = append(args, "--", req.Prompt)
+	return args
+}
+
+func buildClaudeStreamArgs(req RunRequest) []string {
+	args := []string{
+		"-p",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--include-partial-messages",
+		"--include-hook-events",
+		"--forward-subagent-text",
+		"--prompt-suggestions",
+		"--permission-prompts", "host",
+	}
+	if req.SessionID != "" {
+		args = append(args, "--resume", req.SessionID)
+		if req.ForkSession {
+			args = append(args, "--fork-session")
+		}
+	}
+	if strings.TrimSpace(req.Model) != "" {
+		args = append(args, "--model", strings.TrimSpace(req.Model))
+	}
+	if eff := strings.TrimSpace(req.Effort); eff != "" {
+		args = append(args, "--effort", eff)
+	}
+	for _, dir := range req.AddDirs {
+		if d := strings.TrimSpace(dir); d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
+	mode := NormalizePermissionMode(ProviderClaude, req.Mode)
+	args = append(args, "--permission-mode", string(mode))
 	return args
 }
 
@@ -36,33 +81,45 @@ type claudeUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 }
 
+type claudeModelUsage struct {
+	InputTokens              int `json:"inputTokens"`
+	OutputTokens             int `json:"outputTokens"`
+	CacheReadInputTokens     int `json:"cacheReadInputTokens"`
+	CacheCreationInputTokens int `json:"cacheCreationInputTokens"`
+	ContextWindow            int `json:"contextWindow"`
+}
+
 type claudeEnvelope struct {
-	Type            string          `json:"type"`
-	Subtype         string          `json:"subtype"`
-	SessionID       string          `json:"session_id"`
-	ParentToolUseID string          `json:"parent_tool_use_id"`
-	Result          string          `json:"result"`
-	Errors          []string        `json:"errors"`
-	IsError         bool            `json:"is_error"`
-	TotalCostUSD    float64         `json:"total_cost_usd"`
-	Usage           *claudeUsage    `json:"usage"`
-	HookName        string          `json:"hook_name"`
-	HookID          string          `json:"hook_id"`
-	Output          string          `json:"output"`
-	Stdout          string          `json:"stdout"`
-	Stderr          string          `json:"stderr"`
-	ExitCode        *int            `json:"exit_code"`
-	Outcome         string          `json:"outcome"`
-	ToolUseID       string          `json:"tool_use_id"`
-	ElapsedSeconds  float64         `json:"elapsed_time_seconds"`
-	TaskID          string          `json:"task_id"`
-	TaskType        string          `json:"task_type"`
-	Status          string          `json:"status"`
-	Description     string          `json:"description"`
-	Summary         string          `json:"summary"`
-	OutputFile      string          `json:"output_file"`
-	Message         *claudeMessage  `json:"message"`
-	Event           json.RawMessage `json:"event"`
+	Type            string                      `json:"type"`
+	Subtype         string                      `json:"subtype"`
+	SessionID       string                      `json:"session_id"`
+	ParentToolUseID string                      `json:"parent_tool_use_id"`
+	Result          string                      `json:"result"`
+	Errors          []string                    `json:"errors"`
+	IsError         bool                        `json:"is_error"`
+	TotalCostUSD    float64                     `json:"total_cost_usd"`
+	Usage           *claudeUsage                `json:"usage"`
+	ModelUsage      map[string]claudeModelUsage `json:"modelUsage"`
+	HookName        string                      `json:"hook_name"`
+	HookID          string                      `json:"hook_id"`
+	Output          string                      `json:"output"`
+	Stdout          string                      `json:"stdout"`
+	Stderr          string                      `json:"stderr"`
+	ExitCode        *int                        `json:"exit_code"`
+	Outcome         string                      `json:"outcome"`
+	ToolUseID       string                      `json:"tool_use_id"`
+	ElapsedSeconds  float64                     `json:"elapsed_time_seconds"`
+	TaskID          string                      `json:"task_id"`
+	TaskType        string                      `json:"task_type"`
+	Status          string                      `json:"status"`
+	Description     string                      `json:"description"`
+	Summary         string                      `json:"summary"`
+	OutputFile      string                      `json:"output_file"`
+	Suggestion      string                      `json:"suggestion"`
+	Suggestions     []string                    `json:"suggestions"`
+	Text            string                      `json:"text"`
+	Message         *claudeMessage              `json:"message"`
+	Event           json.RawMessage             `json:"event"`
 }
 
 type claudeMessage struct {
@@ -255,14 +312,34 @@ func newClaudeParser() func(string, func(Event)) {
 				}
 			}
 
+		case "prompt_suggestion":
+			var list []string
+			if s := strings.TrimSpace(firstNonEmpty(env.Suggestion, env.Text)); s != "" {
+				list = append(list, s)
+			}
+			for _, item := range env.Suggestions {
+				if s := strings.TrimSpace(item); s != "" {
+					list = append(list, s)
+				}
+			}
+			if len(list) > 0 {
+				emit(Event{Kind: EventSuggestions, Suggestions: list})
+			}
+
 		case "result":
-			if env.Usage != nil || env.TotalCostUSD > 0 {
+			if env.Usage != nil || env.TotalCostUSD > 0 || len(env.ModelUsage) > 0 {
 				var u UsageStats
 				if env.Usage != nil {
 					u.InputTokens = env.Usage.InputTokens
 					u.OutputTokens = env.Usage.OutputTokens
 					u.CachedTokens = env.Usage.CacheReadInputTokens
-					u.TotalTokens = env.Usage.InputTokens + env.Usage.OutputTokens + env.Usage.CacheReadInputTokens + env.Usage.CacheCreationInputTokens
+					u.ContextUsed = env.Usage.InputTokens + env.Usage.CacheReadInputTokens + env.Usage.CacheCreationInputTokens
+					u.TotalTokens = u.ContextUsed + env.Usage.OutputTokens
+				}
+				for _, mu := range env.ModelUsage {
+					if mu.ContextWindow > u.ContextWindow {
+						u.ContextWindow = mu.ContextWindow
+					}
 				}
 				u.CostUSD = env.TotalCostUSD
 				emit(Event{Kind: EventUsage, Usage: &u})

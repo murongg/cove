@@ -50,7 +50,17 @@ const (
 	EventDone
 	EventError
 	EventTurnCompleted // Provider reported success while subprocess cleanup may still be pending.
+	EventCommands      // Available slash commands pushed by an agent session (e.g. ACP available_commands_update).
+	EventSessionInfo   // Session metadata updates (e.g. auto-generated title from ACP / Codex app-server).
+	EventSuggestions   // Predicted next user prompts (e.g. Claude prompt_suggestion).
 )
+
+// SlashCommand describes one dynamic slash command advertised by a CLI agent.
+type SlashCommand struct {
+	Name        string
+	Description string
+	InputHint   string
+}
 
 // TurnOutcome describes a turn that ended without completing normally.
 type TurnOutcome string
@@ -74,6 +84,8 @@ type UsageStats struct {
 	CachedTokens   int
 	ThinkingTokens int
 	TotalTokens    int
+	ContextUsed    int
+	ContextWindow  int
 	CostUSD        float64
 }
 
@@ -120,6 +132,9 @@ type Event struct {
 	ApprovalNote     string
 	ApprovalParams   []ApprovalParam
 	ApprovalOptions  []ApprovalDecision // nil means the caller provides the default controls
+	Commands         []SlashCommand
+	SessionTitle     string
+	Suggestions      []string
 	Err              string
 	Outcome          TurnOutcome
 }
@@ -130,10 +145,14 @@ type RunRequest struct {
 	WorktreePath string
 	Prompt       string
 	Images       []string
+	Files        []string // Non-image local file attachments (e.g. ACP resource_link)
 	SessionID    string
+	ForkSession  bool // Fork SessionID into a new session when supported
 	Model        string
 	Effort       string // "", "low", "medium", "high", "xhigh", "max"
 	Mode         PermissionMode
+	AddDirs      []string // Additional workspace directories the agent may access
+	WebSearch    bool     // Enable native live web search where opt-in (e.g. Codex --search)
 	HookURL      string
 	ThreadID     string
 	MCPServers   []map[string]any
@@ -332,13 +351,32 @@ func DetectCLIs() map[Provider]CLIStatus {
 	return out
 }
 
-// ExecRunner spawns real local claude, codex, or agy subprocesses with
-// process-group isolation and streams normalized Events via NDJSON stdout.
-type ExecRunner struct{}
+// ExecRunner spawns real local CLI agent subprocesses with process-group
+// isolation and streams normalized Events via ACP / app-server / stream-json.
+type ExecRunner struct {
+	acpPool *acpSessionPool
+}
 
-// NewExecRunner creates a production Runner backed by local CLI binaries.
+// NewExecRunner creates a production Runner backed by local CLI binaries and
+// a reusable ACP persistent-session pool.
 func NewExecRunner() *ExecRunner {
-	return &ExecRunner{}
+	return &ExecRunner{
+		acpPool: newACPSessionPool(),
+	}
+}
+
+// Close shuts down any idle persistent ACP worker processes held by ExecRunner.
+func (r *ExecRunner) Close() {
+	if r != nil && r.acpPool != nil {
+		r.acpPool.CloseAll()
+	}
+}
+
+// CloseThread terminates any cached persistent ACP worker bound to threadID.
+func (r *ExecRunner) CloseThread(threadID string) {
+	if r != nil && r.acpPool != nil {
+		r.acpPool.CloseThread(threadID)
+	}
 }
 
 // Start launches the provider CLI in req.WorktreePath and streams events until
@@ -350,29 +388,25 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return nil, err
 	}
 
+	var pool *acpSessionPool
+	if r != nil {
+		pool = r.acpPool
+	}
+
 	switch req.Provider {
 	case ProviderAntigravity:
-		return startAntigravityACP(ctx, binPath, req, onEvent)
+		return startAntigravityACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderOpenCode:
-		return startOpenCodeACP(ctx, binPath, req, onEvent)
+		return startOpenCodeACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderHermes:
-		return startHermesACP(ctx, binPath, req, onEvent)
+		return startHermesACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderZCode:
 		return startZCodeAppServer(ctx, binPath, req, onEvent)
-	}
-
-	var args []string
-	var parser func(line string, emit func(Event))
-	switch req.Provider {
 	case ProviderCodex:
-		args = buildCodexArgs(req)
-		parser = newCodexParser()
+		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:
-		args = buildClaudeArgs(req)
-		parser = newClaudeParser()
+		return startClaudeStream(ctx, binPath, req, onEvent)
 	}
-
-	return startSubprocess(ctx, binPath, args, req, parser, onEvent)
 }
 
 func startSubprocess(

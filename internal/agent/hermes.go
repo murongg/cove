@@ -10,7 +10,9 @@ import (
 const hermesYoloEnv = "HERMES_YOLO_MODE=1"
 
 func buildHermesACPArgs(_ RunRequest) []string {
-	return []string{"acp"}
+	// Pass --accept-hooks so unseen shell hooks in ~/.hermes/config.yaml do not
+	// hang awaiting a TTY prompt inside headless ACP sessions.
+	return []string{"acp", "--accept-hooks"}
 }
 
 func buildHermesACPEnv(req RunRequest) []string {
@@ -35,7 +37,11 @@ func hermesACPModeID(req RunRequest) string {
 // Client Protocol (`hermes acp`) JSON-RPC 2.0 stdio transport so Cove streams
 // responses, tool calls, plan updates, and interactive permission approvals.
 func startHermesACP(ctx context.Context, binPath string, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
-	return startHermesACPWithArgs(ctx, binPath, buildHermesACPArgs(req), req, onEvent)
+	return startHermesACPWithPool(ctx, nil, binPath, req, onEvent)
+}
+
+func startHermesACPWithPool(ctx context.Context, pool *acpSessionPool, binPath string, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	return startHermesACPWithArgsAndPool(ctx, pool, binPath, buildHermesACPArgs(req), req, onEvent)
 }
 
 func startHermesACPWithArgs(
@@ -45,7 +51,18 @@ func startHermesACPWithArgs(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	return startACP(ctx, binPath, acpConfig{
+	return startHermesACPWithArgsAndPool(ctx, nil, binPath, args, req, onEvent)
+}
+
+func startHermesACPWithArgsAndPool(
+	ctx context.Context,
+	pool *acpSessionPool,
+	binPath string,
+	args []string,
+	req RunRequest,
+	onEvent func(Event),
+) (*RunHandle, error) {
+	return startACPWithPool(ctx, pool, binPath, acpConfig{
 		Label:          "hermes acp",
 		ProviderName:   "Hermes",
 		Args:           args,

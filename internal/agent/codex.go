@@ -9,8 +9,12 @@ import (
 
 func buildCodexArgs(req RunRequest) []string {
 	if req.SessionID != "" {
+		subcmd := "resume"
+		if req.ForkSession {
+			subcmd = "fork"
+		}
 		args := []string{
-			"exec", "resume",
+			"exec", subcmd,
 			"--json",
 			"--skip-git-repo-check",
 		}
@@ -20,20 +24,27 @@ func buildCodexArgs(req RunRequest) []string {
 		if eff := strings.TrimSpace(req.Effort); eff != "" {
 			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
 		}
+		if req.WebSearch {
+			args = append(args, "-c", `web_search="live"`)
+		}
 		for _, img := range req.Images {
 			if strings.TrimSpace(img) != "" {
 				args = append(args, "-i", strings.TrimSpace(img))
 			}
 		}
-		// `codex exec resume` accepts --dangerously-bypass-approvals-and-sandbox
-		// and `-c sandbox_mode=...`, but does NOT accept `-s` or `--approve-for-me`.
+		// `codex exec resume` / `fork` accept --dangerously-bypass-approvals-and-sandbox
+		// and `-c sandbox_mode=...`, but do NOT accept `-s` or `--approve-for-me`.
 		switch NormalizePermissionMode(ProviderCodex, req.Mode) {
 		case ModeCodexBypass:
 			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 		case ModeCodexReadOnly:
 			args = append(args, "-c", `sandbox_mode="read-only"`)
+		case ModeCodexFullAccess:
+			args = append(args, "-c", `sandbox_mode="danger-full-access"`)
 		case ModeCodexWorkspaceWrite:
 			args = append(args, "-c", `sandbox_mode="workspace-write"`)
+		default: // ModeCodexApproveForMe
+			args = append(args, "-c", `sandbox_mode="workspace-write"`, "-c", `approval_policy="on-request"`)
 		}
 		args = append(args, req.SessionID, req.Prompt)
 		return args
@@ -53,6 +64,14 @@ func buildCodexArgs(req RunRequest) []string {
 	if eff := strings.TrimSpace(req.Effort); eff != "" {
 		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
 	}
+	if req.WebSearch {
+		args = append(args, "-c", `web_search="live"`)
+	}
+	for _, dir := range req.AddDirs {
+		if d := strings.TrimSpace(dir); d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
 	for _, img := range req.Images {
 		if strings.TrimSpace(img) != "" {
 			args = append(args, "-i", strings.TrimSpace(img))
@@ -61,6 +80,8 @@ func buildCodexArgs(req RunRequest) []string {
 	switch NormalizePermissionMode(ProviderCodex, req.Mode) {
 	case ModeCodexReadOnly:
 		args = append(args, "-s", "read-only")
+	case ModeCodexFullAccess:
+		args = append(args, "-s", "danger-full-access")
 	case ModeCodexBypass:
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	case ModeCodexWorkspaceWrite:

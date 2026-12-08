@@ -152,6 +152,8 @@ type MessageUsage struct {
 	CachedTokens   int
 	ThinkingTokens int
 	TotalTokens    int
+	ContextUsed    int
+	ContextWindow  int
 	CostUSD        float64
 }
 
@@ -242,6 +244,7 @@ type Message struct {
 	PlanOpen           bool
 	Questions          *QuestionCardState
 	Usage              *MessageUsage
+	Suggestions        []string
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
 	Approvals          []*ApprovalCard
@@ -319,37 +322,41 @@ const (
 // Thread maps an agent conversation (and optional native terminal) to either an
 // isolated Git worktree, a repository's main directory, or a lightweight quick chat.
 type Thread struct {
-	ID               string
-	RepoID           string
-	Title            string
-	Branch           string
-	BaseBranch       string
-	WorktreePath     string
-	Workspace        WorkspaceMode
-	Provider         Provider
-	ModelID          string
-	Effort           string
-	ModelLabel       string
-	SessionID        string
-	Mode             agent.PermissionMode
-	Status           ThreadStatus
-	Elapsed          string
-	StartedAt        time.Time
-	Pinned           bool
-	IsDemo           bool
-	WorktreeCreating bool // True while git worktree add is still running on disk
-	Files            []*DiffFile
-	Messages         []*Message
-	Queue            []QueuedMessage
-	TerminalLogs     []string
-	Term             *terminal.Terminal
-	TermErr          string
-	AgentTerm        *terminal.Terminal
-	AgentTermCmd     string
-	AgentTermErr     string
-	RunHandle        *agent.RunHandle
-	runningMessage   *Message
-	savedMsgFP       string // Last persisted message fingerprint to skip unchanged per-thread disk writes
+	ID                string
+	RepoID            string
+	Title             string
+	Branch            string
+	BaseBranch        string
+	WorktreePath      string
+	Workspace         WorkspaceMode
+	Provider          Provider
+	ModelID           string
+	Effort            string
+	ModelLabel        string
+	SessionID         string
+	ForkPending       bool // Next turn forks SessionID into a new child session
+	Mode              agent.PermissionMode
+	AvailableCommands []agent.SlashCommand
+	ContextUsed       int
+	ContextWindow     int
+	Status            ThreadStatus
+	Elapsed           string
+	StartedAt         time.Time
+	Pinned            bool
+	IsDemo            bool
+	WorktreeCreating  bool // True while git worktree add is still running on disk
+	Files             []*DiffFile
+	Messages          []*Message
+	Queue             []QueuedMessage
+	TerminalLogs      []string
+	Term              *terminal.Terminal
+	TermErr           string
+	AgentTerm         *terminal.Terminal
+	AgentTermCmd      string
+	AgentTermErr      string
+	RunHandle         *agent.RunHandle
+	runningMessage    *Message
+	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
 }
 
 func (t *Thread) workspaceMode() WorkspaceMode {

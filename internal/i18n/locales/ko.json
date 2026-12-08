@@ -614,5 +614,19 @@
   "link.openInEditor": "편집기에서 열기",
   "link.openFile": "파일 열기",
   "link.revealInFinder": "파일 탐색기에서 보기",
-  "link.copyPath": "경로 복사"
+  "link.copyPath": "경로 복사",
+  "perm.codex.fullAccess": "전체 접근",
+  "perm.codex.fullAccessDesc": "샌드박스 제한 없이 실행하되 승인 확인은 유지합니다.",
+  "menu.fork": "대화 분기",
+  "menu.forkShort": "분기",
+  "cmdPalette.forkConversation": "현재 대화 분기",
+  "toast.forked": "대화를 분기했습니다: {title}",
+  "model.customPlaceholder": "사용자 지정 모델 ID…",
+  "model.customApply": "적용",
+  "settings.agents.authReady": "로그인됨",
+  "settings.agents.authMissing": "로그인 필요",
+  "chat.slashCommands": "슬래시 명령",
+  "chat.slashCompactDesc": "대화 컨텍스트 요약 및 압축",
+  "chat.slashReviewDesc": "현재 브랜치 변경 사항 리뷰",
+  "chat.slashForkDesc": "이 대화를 새 탭으로 분기"
 }

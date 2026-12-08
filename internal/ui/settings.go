@@ -747,6 +747,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 					OnClick(func() {
 						a.RefreshCLIStatus()
 						if a.Win != nil {
+							a.refreshModelsForProviderAsync(ProviderClaude)
 							a.refreshModelsForProviderAsync(ProviderAntigravity)
 							a.refreshModelsForProviderAsync(ProviderCodex)
 							a.refreshModelsForProviderAsync(ProviderOpenCode)
@@ -803,6 +804,14 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 								})
 								if installed {
 									a.renderAgentInlineVersionMeta(pal, updEntry)
+									if auth, ok := a.CLIAuth[agent.Provider(prov)]; ok {
+										switch auth.State {
+										case agent.AuthStateAuthenticated:
+											components.Badge(pal.SuccessBg, pal.Success, a.t("settings.agents.authReady"))
+										case agent.AuthStateUnauthenticated:
+											components.Badge(pal.WarningBg, pal.Warning, a.t("settings.agents.authMissing"))
+										}
+									}
 								}
 							})
 							ui.Text(desc).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))

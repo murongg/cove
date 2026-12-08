@@ -28,6 +28,7 @@ const (
 	ModeCodexApproveForMe   PermissionMode = "approve-for-me"
 	ModeCodexWorkspaceWrite PermissionMode = "workspace-write"
 	ModeCodexReadOnly       PermissionMode = "read-only"
+	ModeCodexFullAccess     PermissionMode = "danger-full-access"
 	ModeCodexBypass         PermissionMode = "bypass"
 )
 
@@ -94,6 +95,13 @@ func PermissionChoices(p Provider) []PermissionOption {
 				FlagHint: "-s read-only",
 				LabelKey: "perm.codex.readOnly",
 				DescKey:  "perm.codex.readOnlyDesc",
+			},
+			{
+				ID:       ModeCodexFullAccess,
+				FlagHint: "-s danger-full-access",
+				LabelKey: "perm.codex.fullAccess",
+				DescKey:  "perm.codex.fullAccessDesc",
+				Danger:   true,
 			},
 			{
 				ID:       ModeCodexBypass,
@@ -285,6 +293,8 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeCodexReadOnly
 		case "ask", "manual", "accept-edits", "acceptedits", "accept_edits", "workspace-write":
 			return ModeCodexWorkspaceWrite
+		case "full-access", "danger-full-access", "fullaccess":
+			return ModeCodexFullAccess
 		case "bypass", "bypasspermissions", "yolo", "allow-all", "allowall":
 			return ModeCodexBypass
 		default:

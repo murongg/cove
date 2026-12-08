@@ -24,6 +24,30 @@ type ModelPickerState struct {
 	Anchor      ui.Rect
 	SubmenuIdx  int     // Index in choices whose Thinking-effort side card is open (-1 = none)
 	SubmenuTopY float32 // Vertical alignment anchor for the floating Thinking-effort card
+	CustomDraft string
+	customSig   *ui.Signal[string]
+	submenuRev  *ui.Signal[int]
+}
+
+func (m *ModelPickerState) ensureSubmenuRev() *ui.Signal[int] {
+	if m.submenuRev == nil {
+		m.submenuRev = ui.NewSignal(0)
+	}
+	return m.submenuRev
+}
+
+func (m *ModelPickerState) bumpSubmenu() {
+	sig := m.ensureSubmenuRev()
+	sig.Set(sig.Peek() + 1)
+}
+
+func (m *ModelPickerState) ensureCustomSig() *ui.Signal[string] {
+	if m.customSig == nil {
+		m.customSig = ui.NewSignal(m.CustomDraft)
+	} else if m.customSig.Peek() != m.CustomDraft {
+		m.customSig.Set(m.CustomDraft)
+	}
+	return m.customSig
 }
 
 func (a *App) modelsForProvider(p Provider) []agent.ModelChoice {
@@ -721,6 +745,105 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 	a.Sync()
 }
 
+// forkThreadToNewTab creates a new sibling conversation tab in the same worktree
+// with src's SessionID and ForkPending=true so the next turn forks the session
+// (via Claude --fork-session, Codex thread/fork, or ACP session/fork).
+func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
+	if src == nil {
+		return nil
+	}
+	var clonedMsgs []*Message
+	for _, m := range src.Messages {
+		if m == nil {
+			continue
+		}
+		cp := &Message{
+			ID:           a.nextID("msg-fk"),
+			IsUser:       m.IsUser,
+			Text:         m.Text,
+			WorkDuration: m.WorkDuration,
+		}
+		if m.Usage != nil {
+			u := *m.Usage
+			cp.Usage = &u
+		}
+		if len(m.PlanSteps) > 0 {
+			cp.PlanSteps = append([]PlanStep(nil), m.PlanSteps...)
+		}
+		clonedMsgs = append(clonedMsgs, cp)
+	}
+	title := strings.TrimSpace(src.Title)
+	if title == "" {
+		title = src.shortBranch()
+	}
+	if title == "" {
+		title = a.t("tab.newChat")
+	}
+	th := &Thread{
+		ID:                a.nextID("th"),
+		RepoID:            src.RepoID,
+		Title:             truncateRunes(title+" · "+a.t("menu.forkShort"), 48),
+		Branch:            src.Branch,
+		BaseBranch:        src.BaseBranch,
+		WorktreePath:      src.WorktreePath,
+		Workspace:         src.workspaceMode(),
+		Provider:          src.Provider,
+		ModelID:           src.ModelID,
+		Effort:            src.Effort,
+		ModelLabel:        src.ModelLabel,
+		SessionID:         src.SessionID,
+		ForkPending:       src.SessionID != "",
+		Mode:              src.Mode,
+		AvailableCommands: append([]agent.SlashCommand(nil), src.AvailableCommands...),
+		ContextUsed:       src.ContextUsed,
+		ContextWindow:     src.ContextWindow,
+		Status:            StatusReady,
+		IsDemo:            src.IsDemo,
+		Files:             src.Files,
+		Messages:          clonedMsgs,
+	}
+	a.Threads = append([]*Thread{th}, a.Threads...)
+	if pane == nil {
+		pane = a.focusedPane()
+	}
+	a.openThreadInPane(pane, th.ID)
+	if !th.IsDemo {
+		a.savePreferences()
+		if th.hasGitRepo() {
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+	}
+	a.pendingToast = a.tf("toast.forked", map[string]any{"title": th.Title})
+	a.Sync()
+	return th
+}
+
+func (a *App) renderCustomModelRow(pal components.Palette, keyPrefix string, onApply func(modelID string)) {
+	customSig := a.ModelPicker.ensureCustomSig()
+	ui.Watch(customSig.Get, func(v, _ string) {
+		a.ModelPicker.CustomDraft = v
+	})
+	submit := func() {
+		id := strings.TrimSpace(customSig.Peek())
+		if id == "" {
+			return
+		}
+		a.ModelPicker.CustomDraft = ""
+		customSig.Set("")
+		onApply(id)
+	}
+	ui.Row().Key(keyPrefix+"custom-row").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Padding(0, 2, 2, 2)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			components.TextField(pal, keyPrefix+"custom-input", customSig, a.t("model.customPlaceholder")).
+				OnSubmit(submit)
+		})
+		components.SecondaryButton(pal, a.t("model.customApply"), nil).
+			Key(keyPrefix + "custom-apply").
+			OnClick(submit)
+	})
+	components.MenuDivider(pal)
+}
+
 func (a *App) renderModelPickerPopover(pal components.Palette) {
 	ui.Show(func() bool { return a.sig.modelPickerOpen.Get() }, func() {
 		ui.Dynamic(func() {
@@ -832,6 +955,11 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				if !installed {
 					a.renderAgentUnavailable(pal, viewingProv)
 				}
+				if installed {
+					a.renderCustomModelRow(pal, "mdl-", func(customID string) {
+						a.applyPickedModel(viewingProv, customID, "")
+					})
+				}
 				a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, 210, func(modelID, effort string) {
 					a.applyPickedModel(viewingProv, modelID, effort)
 				})
@@ -860,9 +988,13 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				}
 			})
 
-			// Floating Thinking-effort cascading side submenu card (matches reference design).
-			a.renderThinkingEffortSubmenu(pal, "eff-", viewingProv, choices, activeProv, activeModelID, activeEffort, px, py, cardW, 82, winBounds, func(modelID, effort string) {
-				a.applyPickedModel(viewingProv, modelID, effort)
+			// Floating Thinking-effort cascading side submenu card (isolated reactive region
+			// so hovering model rows never remounts the primary list buttons mid-click).
+			ui.Dynamic(func() {
+				_ = a.ModelPicker.ensureSubmenuRev().Get()
+				a.renderThinkingEffortSubmenu(pal, "eff-", viewingProv, choices, activeProv, activeModelID, activeEffort, px, py, cardW, 82, winBounds, func(modelID, effort string) {
+					a.applyPickedModel(viewingProv, modelID, effort)
+				})
 			})
 		})
 	})
@@ -918,7 +1050,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 					ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(prov)})).
 						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
 				})
-				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode || prov == ProviderHermes || prov == ProviderZCode {
+				if prov == ProviderClaude || prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode || prov == ProviderHermes || prov == ProviderZCode {
 					refBtn := ui.ButtonBase().Key("set-refresh-models-"+string(prov)).
 						Label(a.t("newWorktree.refreshModels")).
 						Style(
@@ -940,9 +1072,15 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 			})
 
 			a.renderModelChoiceList(pal, "set-mdl-", prov, choices, prov, activeModelID, activeEffort, py, 230, onSelect)
+			a.renderCustomModelRow(pal, "set-mdl-", func(customID string) {
+				onSelect(customID, "")
+			})
 		})
 
-		a.renderThinkingEffortSubmenu(pal, "set-eff-", prov, choices, prov, activeModelID, activeEffort, px, py, cardW, 117, winBounds, onSelect)
+		ui.Dynamic(func() {
+			_ = a.ModelPicker.ensureSubmenuRev().Get()
+			a.renderThinkingEffortSubmenu(pal, "set-eff-", prov, choices, prov, activeModelID, activeEffort, px, py, cardW, 117, winBounds, onSelect)
+		})
 	})
 }
 
@@ -1014,22 +1152,24 @@ func (a *App) renderModelChoiceList(
 								} else {
 									a.ModelPicker.SubmenuTopY = fallbackY + 44
 								}
-								a.markOverlays()
+								// Bump only the isolated submenu signal so hovering a row never
+								// remounts the row button between mouse-move and mouse-down.
+								a.ModelPicker.bumpSubmenu()
 							}
 						} else if a.ModelPicker.SubmenuIdx != -1 {
 							a.ModelPicker.SubmenuIdx = -1
-							a.markOverlays()
+							a.ModelPicker.bumpSubmenu()
 						}
 					}).
 					OnClick(func() {
-						if hasEfforts {
+						if hasEfforts && choice.DefaultEffort != "" {
 							a.ModelPicker.SubmenuIdx = idx
 							if rb := row.Bounds(); rb.H > 0 {
 								a.ModelPicker.SubmenuTopY = rb.Y
 							} else {
 								a.ModelPicker.SubmenuTopY = fallbackY + 44
 							}
-							a.markOverlays()
+							a.ModelPicker.bumpSubmenu()
 						} else {
 							onSelect(choice.ID, "")
 						}

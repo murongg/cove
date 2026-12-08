@@ -47,6 +47,8 @@ type SavedUsage struct {
 	CachedTokens   int     `json:"cached_tokens,omitempty"`
 	ThinkingTokens int     `json:"thinking_tokens,omitempty"`
 	TotalTokens    int     `json:"total_tokens,omitempty"`
+	ContextUsed    int     `json:"context_used,omitempty"`
+	ContextWindow  int     `json:"context_window,omitempty"`
 	CostUSD        float64 `json:"cost_usd,omitempty"`
 }
 

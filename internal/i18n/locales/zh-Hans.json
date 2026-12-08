@@ -614,5 +614,19 @@
   "link.openInEditor": "在编辑器中打开",
   "link.openFile": "打开文件",
   "link.revealInFinder": "在文件夹中显示",
-  "link.copyPath": "复制路径"
+  "link.copyPath": "复制路径",
+  "perm.codex.fullAccess": "完全访问",
+  "perm.codex.fullAccessDesc": "放开沙箱文件与网络限制，但仍需审批高风险操作。",
+  "menu.fork": "分叉对话",
+  "menu.forkShort": "分叉",
+  "cmdPalette.forkConversation": "分叉当前对话",
+  "toast.forked": "已分叉对话：{title}",
+  "model.customPlaceholder": "输入自定义模型 ID…",
+  "model.customApply": "应用",
+  "settings.agents.authReady": "已登录",
+  "settings.agents.authMissing": "需登录",
+  "chat.slashCommands": "斜杠命令",
+  "chat.slashCompactDesc": "总结并压缩当前会话上下文",
+  "chat.slashReviewDesc": "审查当前分支的代码变更",
+  "chat.slashForkDesc": "将当前对话分叉到新标签页"
 }

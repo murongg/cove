@@ -1789,7 +1789,49 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			if m.CreatedPR != nil {
 				a.renderCreatedPRRow(pal, m.CreatedPR)
 			}
+
+			if isLast && !m.ThinkingLive && len(m.Suggestions) > 0 && t != nil && t.Status != StatusRunning {
+				a.renderPromptSuggestions(pal, pane, tab, t, m)
+			}
 		})
+	})
+}
+
+func (a *App) renderPromptSuggestions(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
+	ui.Row().Key("sug-"+pane.ID+"-"+m.ID).Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
+		for idx, raw := range m.Suggestions {
+			sug := strings.TrimSpace(raw)
+			if sug == "" {
+				continue
+			}
+			btn := ui.ButtonBase().Key(fmt.Sprintf("sug-btn-%s-%s-%d", pane.ID, m.ID, idx)).
+				Label(sug).
+				Style(
+					style.Padding(5, 11),
+					style.Radius(components.RadiusPill),
+					style.Background(pal.Surface),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+					style.Gap(5),
+					style.Align(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(pal.SurfaceHover), style.BorderColor(pal.BorderStrong)),
+					components.HoverTransition,
+					components.PressScale(0.98),
+				).
+				OnClick(func() {
+					a.focusPane(pane)
+					if tab != nil {
+						tab.ComposerInput = sug
+						a.sendMessageInTab(pane, tab)
+						a.Sync()
+					}
+				})
+			btn.Children(func() {
+				ui.Icon(icons.sparkles).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.NoShrink(true))
+				ui.Text(truncateRunes(sug, 64)).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+			})
+		}
 	})
 }
 
@@ -2542,25 +2584,31 @@ func (a *App) renderUsage(pal components.Palette, usage *MessageUsage) {
 	}
 }
 
-func (a *App) formatUsageSummary(u *MessageUsage) string {
-	if u == nil || (u.TotalTokens <= 0 && u.CostUSD <= 0) {
-		return ""
-	}
-	var countStr string
+func formatCompactTokens(n int) string {
 	switch {
-	case u.TotalTokens >= 1_000_000:
-		countStr = fmt.Sprintf("%.1fM", float64(u.TotalTokens)/1_000_000)
-	case u.TotalTokens >= 1_000:
-		countStr = fmt.Sprintf("%.1fk", float64(u.TotalTokens)/1_000)
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
 	default:
-		countStr = fmt.Sprintf("%d", u.TotalTokens)
+		return fmt.Sprintf("%d", n)
+	}
+}
+
+func (a *App) formatUsageSummary(u *MessageUsage) string {
+	if u == nil || (u.TotalTokens <= 0 && u.CostUSD <= 0 && u.ContextWindow <= 0) {
+		return ""
 	}
 	var parts []string
 	if u.TotalTokens > 0 {
-		parts = append(parts, a.tf("chat.tokensUsed", map[string]any{"count": countStr}))
+		parts = append(parts, a.tf("chat.tokensUsed", map[string]any{"count": formatCompactTokens(u.TotalTokens)}))
 	}
 	if u.ThinkingTokens > 0 {
 		parts = append(parts, a.tf("chat.thinkingTokensUsed", map[string]any{"count": u.ThinkingTokens}))
+	}
+	if u.ContextWindow > 0 && u.ContextUsed > 0 {
+		pct := min(100, (u.ContextUsed*100)/u.ContextWindow)
+		parts = append(parts, fmt.Sprintf("%s/%s (%d%%)", formatCompactTokens(u.ContextUsed), formatCompactTokens(u.ContextWindow), pct))
 	}
 	if u.CostUSD >= 0.005 {
 		parts = append(parts, fmt.Sprintf("$%.2f", u.CostUSD))
@@ -3389,6 +3437,11 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							}
 						})
 					}
+				})
+
+				ui.Dynamic(func() {
+					_ = a.sig.locale.Get()
+					a.renderSlashCommandMenu(pal, pane, tab, t, composerSig)
 				})
 
 				surface := components.ComposerSurface(pal).

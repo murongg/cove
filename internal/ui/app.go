@@ -159,6 +159,7 @@ type App struct {
 	Runner             agent.Runner
 	HookServer         *agent.HookServer
 	CLIStatus          map[agent.Provider]agent.CLIStatus
+	CLIAuth            map[agent.Provider]agent.AuthStatus
 	AgentUpdater       *agent.CLIUpdater
 	AgentUpdates       map[Provider]*AgentUpdateEntry
 	agentUpdateChecked bool
@@ -1226,6 +1227,9 @@ func (a *App) Close() {
 			t.AgentTerm = nil
 		}
 	}
+	if closer, ok := a.Runner.(interface{ Close() }); ok {
+		closer.Close()
+	}
 	if a.HookServer != nil {
 		_ = a.HookServer.Close()
 		a.HookServer = nil
@@ -2136,7 +2140,7 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 	}
 
 	displayText := formatPromptDisplay(text, refs)
-	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
+	agentPrompt, imagePaths, filePaths := buildAgentPromptWithFiles(displayText, atts)
 
 	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
 	if len(t.Messages) == 0 {
@@ -2175,7 +2179,7 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
-		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths)
+		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
 		return
 	}
 
@@ -3011,6 +3015,9 @@ func (a *App) deleteThreadByID(id string) {
 			continue
 		}
 		th.cancelTurn()
+		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
+			closer.CloseThread(th.ID)
+		}
 		if th.Term != nil {
 			th.Term.Close()
 			th.Term = nil
@@ -3060,6 +3067,9 @@ func (a *App) removeRepo(repoID string) {
 			continue
 		}
 		th.cancelTurn()
+		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
+			closer.CloseThread(th.ID)
+		}
 		if th.Term != nil {
 			th.Term.Close()
 			th.Term = nil

@@ -614,5 +614,19 @@
   "link.openInEditor": "Ouvrir dans l'éditeur",
   "link.openFile": "Ouvrir le fichier",
   "link.revealInFinder": "Afficher dans le gestionnaire de fichiers",
-  "link.copyPath": "Copier le chemin"
+  "link.copyPath": "Copier le chemin",
+  "perm.codex.fullAccess": "Accès complet",
+  "perm.codex.fullAccessDesc": "Sandbox sans restriction tout en demandant les approbations.",
+  "menu.fork": "Dupliquer la conversation",
+  "menu.forkShort": "Fork",
+  "cmdPalette.forkConversation": "Dupliquer la conversation actuelle",
+  "toast.forked": "Conversation dupliquée : {title}",
+  "model.customPlaceholder": "ID de modèle personnalisé…",
+  "model.customApply": "Utiliser",
+  "settings.agents.authReady": "Connecté",
+  "settings.agents.authMissing": "Connexion requise",
+  "chat.slashCommands": "Commandes slash",
+  "chat.slashCompactDesc": "Résumer et compacter le contexte de la conversation",
+  "chat.slashReviewDesc": "Examiner les modifications de la branche actuelle",
+  "chat.slashForkDesc": "Dupliquer cette conversation dans un nouvel onglet"
 }

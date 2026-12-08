@@ -151,9 +151,17 @@ func TestResolveUpdatePlan(t *testing.T) {
 		t.Fatalf("unexpected codex brew cask plan: %+v", plan)
 	}
 
-	// Codex without any package manager returns an actionable error.
-	if _, err := ResolveUpdatePlan(ProviderCodex, "/usr/local/bin/codex", InstallMethodNative, fakeLook(nil)); err == nil {
-		t.Fatalf("expected error for codex with no package manager")
+	// Codex native install uses built-in `codex update`.
+	plan, err = ResolveUpdatePlan(ProviderCodex, "/usr/local/bin/codex", InstallMethodNative, fakeLook(nil))
+	if err != nil {
+		t.Fatalf("codex native update plan: %v", err)
+	}
+	if plan.Command != "/usr/local/bin/codex" || plan.DisplayCommand != "codex update" {
+		t.Fatalf("unexpected codex native plan: %+v", plan)
+	}
+	// Codex with empty binPath and no package manager returns an actionable error.
+	if _, err := ResolveUpdatePlan(ProviderCodex, "", InstallMethodUnknown, fakeLook(nil)); err == nil {
+		t.Fatalf("expected error for codex with no binary and no package manager")
 	}
 
 	// Antigravity uses built-in `agy update`.

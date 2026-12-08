@@ -46,9 +46,19 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		if effort != "" {
 			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", effort))
 		}
+		if req.WebSearch {
+			args = append(args, "--search")
+		}
+		for _, dir := range req.AddDirs {
+			if d := strings.TrimSpace(dir); d != "" {
+				args = append(args, "--add-dir", d)
+			}
+		}
 		switch NormalizePermissionMode(ProviderCodex, req.Mode) {
 		case ModeCodexReadOnly:
 			args = append(args, "-s", "read-only")
+		case ModeCodexFullAccess:
+			args = append(args, "-s", "danger-full-access")
 		case ModeCodexBypass:
 			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 		case ModeCodexWorkspaceWrite:
@@ -71,6 +81,11 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		if effort != "" && !strings.HasSuffix(model, "-"+effort) {
 			args = append(args, "--effort", effort)
 		}
+		for _, dir := range req.AddDirs {
+			if d := strings.TrimSpace(dir); d != "" {
+				args = append(args, "--add-dir", d)
+			}
+		}
 		switch NormalizePermissionMode(ProviderAntigravity, req.Mode) {
 		case ModeAgyBypass:
 			args = append(args, "--dangerously-skip-permissions")
@@ -83,24 +98,20 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		}
 
 	case ProviderOpenCode:
+		// OpenCode v2 removed --model and --agent from the top-level interactive
+		// command (keeping them only on `opencode run`). Use v2-compatible flags
+		// (`--session`, `--auto`) and `OPENCODE_PERMISSION` so launching the TUI
+		// never exits immediately with a usage error.
 		if req.SessionID != "" {
 			args = append(args, "--session", req.SessionID)
 		}
-		if model != "" {
-			args = append(args, "--model", model)
-		}
-		switch NormalizePermissionMode(ProviderOpenCode, req.Mode) {
-		case ModeOpenCodePlan:
-			args = append(args, "--agent", "plan")
-		case ModeOpenCodeAllowAll:
-			args = append(args, "--agent", "build")
+		if NormalizePermissionMode(ProviderOpenCode, req.Mode) == ModeOpenCodeAllowAll {
+			args = append(args, "--auto")
 			env = append(env, "OPENCODE_PERMISSION="+openCodeAllowAllPermission)
-		default: // ModeOpenCodeBuild
-			args = append(args, "--agent", "build")
 		}
 
 	case ProviderHermes:
-		args = append(args, "chat")
+		args = append(args, "chat", "--tui", "--accept-hooks", "--checkpoints")
 		if req.SessionID != "" {
 			args = append(args, "--resume", req.SessionID)
 		}
@@ -136,6 +147,11 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		}
 		if effort != "" {
 			args = append(args, "--effort", effort)
+		}
+		for _, dir := range req.AddDirs {
+			if d := strings.TrimSpace(dir); d != "" {
+				args = append(args, "--add-dir", d)
+			}
 		}
 		mode := NormalizePermissionMode(ProviderClaude, req.Mode)
 		args = append(args, "--permission-mode", string(mode))

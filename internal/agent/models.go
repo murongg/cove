@@ -32,7 +32,7 @@ type ModelChoice struct {
 	Efforts       []EffortOption // Optional thinking-effort submenu choices
 }
 
-// Standard effort tiers shared across Claude and Codex models.
+// Standard effort tiers shared across Claude, Codex, OpenCode, and Hermes models.
 func standardEfforts(includeXHigh bool) []EffortOption {
 	out := []EffortOption{
 		{Level: "low", Label: "Low"},
@@ -41,6 +41,15 @@ func standardEfforts(includeXHigh bool) []EffortOption {
 	}
 	if includeXHigh {
 		out = append(out, EffortOption{Level: "xhigh", Label: "Extra High"})
+	}
+	return out
+}
+
+// claudeEfforts returns Claude Code's supported --effort tiers (including max).
+func claudeEfforts(includeMax bool) []EffortOption {
+	out := standardEfforts(true)
+	if includeMax {
+		out = append(out, EffortOption{Level: "max", Label: "Max"})
 	}
 	return out
 }
@@ -126,19 +135,19 @@ func DefaultModels(p Provider) []ModelChoice {
 	case ProviderOpenCode:
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "opencode"},
-			{ID: "anthropic/claude-sonnet-4-5", Label: "Claude Sonnet 4.5", IconKind: "claude"},
-			{ID: "openai/gpt-5", Label: "GPT-5", IconKind: "codex"},
-			{ID: "google/gemini-2.5-pro", Label: "Gemini 2.5 Pro", IconKind: "gemini"},
-			{ID: "deepseek/deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "opencode"},
+			{ID: "anthropic/claude-sonnet-4-5", Label: "Claude Sonnet 4.5", IconKind: "claude", Efforts: standardEfforts(false)},
+			{ID: "openai/gpt-5", Label: "GPT-5", IconKind: "codex", Efforts: standardEfforts(true)},
+			{ID: "google/gemini-2.5-pro", Label: "Gemini 2.5 Pro", IconKind: "gemini", Efforts: standardEfforts(false)},
+			{ID: "deepseek/deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "opencode", Efforts: standardEfforts(false)},
 		}
 	case ProviderHermes:
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "hermes"},
-			{ID: "anthropic/claude-sonnet-4-6", Label: "Claude Sonnet 4.6", IconKind: "claude"},
-			{ID: "openai/gpt-5", Label: "GPT-5", IconKind: "codex"},
-			{ID: "google/gemini-2.5-pro", Label: "Gemini 2.5 Pro", IconKind: "gemini"},
-			{ID: "deepseek/deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "hermes"},
-			{ID: "nousresearch/hermes-4-405b", Label: "Hermes 4 405B", IconKind: "hermes"},
+			{ID: "anthropic/claude-sonnet-4-6", Label: "Claude Sonnet 4.6", IconKind: "claude", Efforts: standardEfforts(true)},
+			{ID: "openai/gpt-5", Label: "GPT-5", IconKind: "codex", Efforts: standardEfforts(true)},
+			{ID: "google/gemini-2.5-pro", Label: "Gemini 2.5 Pro", IconKind: "gemini", Efforts: standardEfforts(false)},
+			{ID: "deepseek/deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "hermes", Efforts: standardEfforts(false)},
+			{ID: "nousresearch/hermes-4-405b", Label: "Hermes 4 405B", IconKind: "hermes", Efforts: standardEfforts(true)},
 		}
 	case ProviderZCode:
 		return []ModelChoice{
@@ -154,11 +163,100 @@ func DefaultModels(p Provider) []ModelChoice {
 	default: // ProviderClaude
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "claude"},
-			{ID: "opus", Label: "Claude Opus", IconKind: "claude", DefaultEffort: "high", Efforts: standardEfforts(true)},
-			{ID: "sonnet", Label: "Claude Sonnet", IconKind: "claude", DefaultEffort: "medium", Efforts: standardEfforts(true)},
+			{ID: "opus", Label: "Claude Opus", IconKind: "claude", DefaultEffort: "high", Efforts: claudeEfforts(true)},
+			{ID: "sonnet", Label: "Claude Sonnet", IconKind: "claude", DefaultEffort: "medium", Efforts: claudeEfforts(true)},
+			{ID: "fable", Label: "Claude Fable", IconKind: "claude", DefaultEffort: "high", Efforts: claudeEfforts(true)},
 			{ID: "haiku", Label: "Claude Haiku", IconKind: "claude", DefaultEffort: "low", Efforts: standardEfforts(false)},
 		}
 	}
+}
+
+// FetchClaudeModels reads Claude Code's local settings.json (from
+// $CLAUDE_CONFIG_DIR or ~/.claude) and merges any user-configured model IDs
+// ahead of the curated built-in aliases (opus, sonnet, fable, haiku).
+func FetchClaudeModels() ([]ModelChoice, error) {
+	cfgDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+	if cfgDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return nil, err
+		}
+		cfgDir = filepath.Join(home, ".claude")
+	}
+	raw, err := os.ReadFile(filepath.Join(cfgDir, "settings.json"))
+	if err != nil {
+		return nil, err
+	}
+	parsed := ParseClaudeSettingsModels(raw)
+	if len(parsed) == 0 {
+		return nil, nil
+	}
+	defaults := DefaultModels(ProviderClaude)
+	out := make([]ModelChoice, 0, len(parsed)+len(defaults))
+	out = append(out, ModelChoice{ID: "", Label: "Default (CLI)", IconKind: "claude"})
+	seen := map[string]bool{"": true}
+	for _, m := range parsed {
+		if m.ID == "" || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	for _, m := range defaults {
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// ParseClaudeSettingsModels extracts custom model IDs configured in Claude
+// Code's settings.json (`model`, `availableModels`, and `env.ANTHROPIC_MODEL`).
+func ParseClaudeSettingsModels(raw []byte) []ModelChoice {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Model           string            `json:"model"`
+		AvailableModels []string          `json:"availableModels"`
+		Env             map[string]string `json:"env"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []ModelChoice
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		// Skip built-in aliases so they retain their curated labels/defaults.
+		switch strings.ToLower(id) {
+		case "opus", "sonnet", "haiku", "fable", "default":
+			return
+		}
+		seen[id] = true
+		out = append(out, ModelChoice{
+			ID:       id,
+			Label:    id,
+			IconKind: inferIconKindWithFallback(id, id, "claude"),
+			Efforts:  claudeEfforts(true),
+		})
+	}
+	add(doc.Model)
+	if doc.Env != nil {
+		add(doc.Env["ANTHROPIC_MODEL"])
+		add(doc.Env["ANTHROPIC_DEFAULT_OPUS_MODEL"])
+		add(doc.Env["ANTHROPIC_DEFAULT_SONNET_MODEL"])
+		add(doc.Env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+	}
+	for _, m := range doc.AvailableModels {
+		add(m)
+	}
+	return out
 }
 
 // FetchCodexModels reads Codex CLI's local models_cache.json (from $CODEX_HOME
@@ -480,6 +578,7 @@ func ParseHermesConfigModels(raw []byte) []ModelChoice {
 			ID:       id,
 			Label:    id,
 			IconKind: inferIconKindWithFallback(id, id, "hermes"),
+			Efforts:  standardEfforts(true),
 		})
 	}
 
@@ -567,11 +666,14 @@ func FetchOpenCodeModels(ctx context.Context) ([]ModelChoice, error) {
 	return append([]ModelChoice{{ID: "", Label: "Default (CLI)", IconKind: "opencode"}}, parsed...), nil
 }
 
-// ParseOpenCodeModels parses `provider/model` lines emitted by `opencode models`
-// into deduplicated ModelChoices while ignoring blank lines or non-model chatter.
+// ParseOpenCodeModels parses `provider/model` (and optional `#variant`) lines
+// emitted by `opencode models` into deduplicated ModelChoices while ignoring
+// blank lines or non-model chatter.
 func ParseOpenCodeModels(raw string) []ModelChoice {
 	seen := map[string]bool{}
-	var out []ModelChoice
+	var order []string
+	groups := map[string]*ModelChoice{}
+
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) == 0 {
@@ -582,11 +684,45 @@ func ParseOpenCodeModels(raw string) []ModelChoice {
 			continue
 		}
 		seen[id] = true
-		out = append(out, ModelChoice{
-			ID:       id,
-			Label:    id,
-			IconKind: inferIconKindWithFallback(id, id, "opencode"),
-		})
+		if base, variant, hasVariant := strings.Cut(id, "#"); hasVariant && strings.TrimSpace(base) != "" && strings.TrimSpace(variant) != "" {
+			g, ok := groups[base]
+			if !ok {
+				g = &ModelChoice{
+					ID:       base,
+					Label:    base,
+					IconKind: inferIconKindWithFallback(base, base, "opencode"),
+				}
+				groups[base] = g
+				order = append(order, base)
+			}
+			v := strings.TrimSpace(variant)
+			g.Efforts = append(g.Efforts, EffortOption{
+				Level:   strings.ToLower(v),
+				Label:   EffortDisplayLabel(v),
+				ModelID: id,
+			})
+			continue
+		}
+		if _, ok := groups[id]; !ok {
+			groups[id] = &ModelChoice{
+				ID:       id,
+				Label:    id,
+				IconKind: inferIconKindWithFallback(id, id, "opencode"),
+				Efforts:  standardEfforts(false),
+			}
+			order = append(order, id)
+		}
+	}
+
+	out := make([]ModelChoice, 0, len(order))
+	for _, key := range order {
+		g := groups[key]
+		if len(g.Efforts) > 1 {
+			sort.SliceStable(g.Efforts, func(i, j int) bool {
+				return effortRank(g.Efforts[i].Level) < effortRank(g.Efforts[j].Level)
+			})
+		}
+		out = append(out, *g)
 	}
 	return out
 }

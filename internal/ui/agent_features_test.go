@@ -1,0 +1,150 @@
+package coveui
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"cove/internal/agent"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type featureCaptureRunner struct {
+	reqs []agent.RunRequest
+}
+
+func (r *featureCaptureRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	r.reqs = append(r.reqs, req)
+	done := make(chan struct{})
+	close(done)
+	if onEvent != nil {
+		onEvent(agent.Event{Kind: agent.EventSession, SessionID: "sess-captured-1"})
+		onEvent(agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{
+			{Name: "deploy", Description: "Deploy preview"},
+		}})
+		onEvent(agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Auto Generated Title"})
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Done."})
+		onEvent(agent.Event{Kind: agent.EventSuggestions, Suggestions: []string{"Add tests next"}})
+		onEvent(agent.Event{Kind: agent.EventUsage, Usage: &agent.UsageStats{
+			InputTokens:   8000,
+			OutputTokens:  2000,
+			TotalTokens:   10000,
+			ContextUsed:   10000,
+			ContextWindow: 200000,
+			CostUSD:       0.02,
+		}})
+		onEvent(agent.Event{Kind: agent.EventTurnCompleted})
+		onEvent(agent.Event{Kind: agent.EventDone})
+	}
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ShowOnboarding = false
+	app.LocaleOverride = "en"
+	runner := &featureCaptureRunner{}
+	app.Runner = runner
+
+	th := &Thread{
+		ID:         "th-feat-1",
+		Title:      "feat/demo",
+		Branch:     "feat/demo",
+		Workspace:  WorkspaceQuick,
+		Provider:   ProviderClaude,
+		ModelLabel: "Claude",
+		Mode:       agent.ModeClaudeAuto,
+		Status:     StatusReady,
+		IsDemo:     false,
+	}
+	app.Threads = []*Thread{th}
+	app.ActiveThreadID = th.ID
+	app.Panes = []*ChatPane{{
+		ID:        "pane-1",
+		Tabs:      []*ChatTab{{ID: "tab-1", ThreadID: th.ID}},
+		ActiveTab: 0,
+	}}
+	app.FocusedPane = 0
+	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+		agent.ProviderClaude: {Provider: agent.ProviderClaude, Binary: "claude", Installed: true},
+	}
+
+	tester := ui.NewTester(app.View, 1280, 820)
+	defer app.Close()
+	app.Sync()
+	tester.Frame()
+
+	// Dispatch a turn with a non-image file attachment and verify events populate thread/message.
+	app.dispatchPromptToThread(app.Panes[0].Tabs[0], th, "Check this file", nil, []Attachment{
+		{ID: "att-1", Name: "README.md", Path: "/tmp/synthetic-readme.md", IsImage: false},
+	})
+	if th.RunHandle != nil {
+		<-th.RunHandle.Done()
+	}
+	tester.Frame()
+
+	if len(runner.reqs) != 1 || len(runner.reqs[0].Files) != 1 || runner.reqs[0].Files[0] != "/tmp/synthetic-readme.md" {
+		t.Fatalf("expected non-image file passed in req.Files, got %+v", runner.reqs)
+	}
+	if th.Title != "Auto Generated Title" && th.Title != "Check this file" {
+		t.Fatalf("unexpected thread title: %q", th.Title)
+	}
+	if len(th.AvailableCommands) != 1 || th.AvailableCommands[0].Name != "deploy" {
+		t.Fatalf("expected EventCommands stored on thread, got %+v", th.AvailableCommands)
+	}
+	if th.ContextUsed != 10000 || th.ContextWindow != 200000 {
+		t.Fatalf("expected thread context window updated, got %d/%d", th.ContextUsed, th.ContextWindow)
+	}
+
+	lastMsg := th.Messages[len(th.Messages)-1]
+	summary := app.formatUsageSummary(lastMsg.Usage)
+	if !strings.Contains(summary, "10.0k/200.0k (5%)") {
+		t.Fatalf("expected context window percentage in usage summary, got %q", summary)
+	}
+	if len(lastMsg.Suggestions) != 1 || lastMsg.Suggestions[0] != "Add tests next" {
+		t.Fatalf("expected prompt suggestions on message, got %+v", lastMsg.Suggestions)
+	}
+
+	// Verify slash command filtering includes both dynamic ACP commands and built-in commands.
+	cmds := filterSlashCommands(app.slashCommandsForThread(app.Panes[0], app.Panes[0].Tabs[0], th), "/")
+	if len(cmds) < 4 {
+		t.Fatalf("expected dynamic + built-in slash commands, got %+v", cmds)
+	}
+	if matches := filterSlashCommands(app.slashCommandsForThread(app.Panes[0], app.Panes[0].Tabs[0], th), "/dep"); len(matches) != 1 || matches[0].Name != "deploy" {
+		t.Fatalf("expected /dep to match deploy command, got %+v", matches)
+	}
+
+	// Trigger slash menu rendering in Light and Dark modes without duplicate-key panics.
+	tab := app.Panes[0].Tabs[0]
+	tab.ComposerInput = "/"
+	tab.ensureComposerSig().Set("/")
+	app.ThemeMode = 1
+	app.Sync()
+	tester.Frame()
+	if !tester.HasText("/deploy") || !tester.HasText("/compact") || !tester.HasText("Add tests next") {
+		t.Fatalf("expected slash menu (/deploy, /compact) and suggestion chip rendered in frame")
+	}
+	app.ThemeMode = 2
+	app.Sync()
+	tester.Frame()
+
+	// Fork the conversation and verify the first turn passes ForkSession=true.
+	forked := app.forkThreadToNewTab(app.Panes[0], th)
+	if forked == nil || !forked.ForkPending || forked.SessionID != "sess-captured-1" {
+		t.Fatalf("expected forked thread with ForkPending=true and inherited SessionID, got %+v", forked)
+	}
+	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
+	if forked.RunHandle != nil {
+		<-forked.RunHandle.Done()
+	}
+	tester.Frame()
+
+	if len(runner.reqs) < 2 || !runner.reqs[1].ForkSession || runner.reqs[1].SessionID != "sess-captured-1" {
+		t.Fatalf("expected forked turn to pass ForkSession=true, got %+v", runner.reqs)
+	}
+	if forked.ForkPending {
+		t.Fatal("expected ForkPending cleared after first forked turn")
+	}
+}
