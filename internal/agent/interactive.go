@@ -139,6 +139,8 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 			args = append(args, "--model", model)
 		}
 		args = append(args, "--mode", zcodeModeID(req))
+	case ProviderGrok:
+		args = grokInteractiveArgs(req)
 
 	default: // ProviderClaude
 		if req.SessionID != "" {

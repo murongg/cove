@@ -228,6 +228,8 @@ func PermissionChoices(p Provider) []PermissionOption {
 				Danger:   true,
 			},
 		}
+	case ProviderGrok:
+		return []PermissionOption{{ID: ModeAsk, LabelKey: "perm.grok.default", DescKey: "perm.grok.defaultDesc"}}
 	default: // ProviderClaude
 		return []PermissionOption{
 			{
@@ -351,6 +353,8 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		default:
 			return ModeZCodeBuild
 		}
+	case ProviderGrok:
+		return ModeAsk
 	default: // ProviderClaude
 		switch low {
 		case "plan", "read-only", "readonly":

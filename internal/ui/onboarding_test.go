@@ -107,6 +107,37 @@ func TestOnboardingWithoutDetectedCLIs(t *testing.T) {
 	}
 }
 
+func TestOnboardingGrokBuild(t *testing.T) {
+	const grok Provider = "grok"
+	mockCLIPath(t, grok)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences("", config.DefaultPreferences())
+	app.RefreshCLIStatus()
+
+	tester := ui.NewTester(app.View, 880, 580)
+	tester.SetLocale("en")
+	if err := tester.Click("Continue"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("Grok Build") || !app.canSelectAgent(grok) {
+		t.Fatalf("expected detected Grok Build to be selected, got %v", app.EnabledAgents)
+	}
+	if bounds, ok := tester.Find("Get started (1)"); !ok || bounds.Y < 24 || bounds.Y+bounds.H > 556 {
+		t.Fatalf("onboarding button is outside the minimum window: %+v", bounds)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-onboarding-grok-compact-en.png"), tester.Image())
+	}
+	if err := tester.Click("Get started (1)"); err != nil {
+		t.Fatal(err)
+	}
+	tab := &ChatTab{}
+	if opt := app.syncBlankAgent(tab); opt.Provider != grok || opt.CLI != "grok" {
+		t.Fatalf("new session picked %+v; want Grok Build", opt)
+	}
+}
+
 func TestCLIStatusPreservesSavedAgentPreferences(t *testing.T) {
 	mockCLIPath(t, ProviderCodex)
 	app := NewApp()

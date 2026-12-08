@@ -270,7 +270,9 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 		components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.tf("onboarding.selectedCount", map[string]any{"count": selectedCount}))
 	})
 
-	ui.ScrollView().Key("ob-agents-scroll").Style(s.Width(s.Fill), s.MaxHeight(460)).Children(func() {
+	// Keep the footer visible when the list needs to scroll in a short window.
+	maxListHeight := min(float32(460), max(float32(120), ui.Current().Size().Get().Height-276))
+	ui.ScrollView().Key("ob-agents-scroll").Style(s.Width(s.Fill), s.MaxHeight(maxListHeight)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			for _, item := range availableModels {
 				m := item

@@ -25,6 +25,8 @@ type acpConfig struct {
 	Args             []string
 	ExtraEnv         []string
 	ModeID           string
+	AuthMethod       func(json.RawMessage) (string, error)
+	Notification     func(method, sessionID string, params json.RawMessage, emit func(Event))
 	FormatToolCall   func(name string, rawInput json.RawMessage) (label, detail string)
 	PreTurnHook      func(sessionID string) any
 	FallbackThinking func(sessionID string, preState any) []string
@@ -844,6 +846,14 @@ func startACP(
 					if msg.Method == "session/update" {
 						handleSessionUpdate(msg.Params)
 					}
+					if cfg.Notification != nil && !suppressUpdates.Load() {
+						sessionMu.Lock()
+						sid := sessionID
+						sessionMu.Unlock()
+						if sid != "" {
+							cfg.Notification(msg.Method, sid, msg.Params, emit)
+						}
+					}
 					return
 				}
 				if hasID {
@@ -905,6 +915,25 @@ func startACP(
 			}
 			if initResp.Error != nil {
 				return fmt.Errorf("%s initialize: %s", cfg.Label, initResp.Error.Message)
+			}
+			if cfg.AuthMethod != nil {
+				method, err := cfg.AuthMethod(initResp.Result)
+				if err != nil {
+					return err
+				}
+				if method != "" {
+					// Authenticate before creating or resuming a session; never open a login UI from ACP.
+					auth, err := callRPC(initCtx, "authenticate", map[string]any{
+						"methodId": method,
+						"_meta":    map[string]bool{"headless": true},
+					})
+					if err != nil {
+						return fmt.Errorf("%s authenticate: %w", cfg.Label, err)
+					}
+					if auth.Error != nil {
+						return fmt.Errorf("%s authenticate: %s", cfg.Label, auth.Error.Message)
+					}
+				}
 			}
 			emit(Event{Kind: EventLog, Text: cfg.Label + " session initialized"})
 
@@ -1398,7 +1427,7 @@ func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) st
 			if strings.TrimSpace(stdout) != "" && strings.TrimSpace(stderr) != "" {
 				return truncateBlock(strings.TrimRight(stdout, "\n")+"\n"+stderr, 6000)
 			}
-			for _, key := range []string{"output", "content", "stdout", "stderr", "text", "summary", "error", "message", "result"} {
+			for _, key := range []string{"output", "content", "stdout", "stderr", "output_for_prompt", "text", "summary", "error", "message", "result"} {
 				if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
 					return truncateBlock(v, 6000)
 				}
@@ -1501,7 +1530,7 @@ func isACPMetadataOnlyOutput(obj map[string]any) bool {
 		switch k {
 		case "metadata", "exit", "exitCode", "exit_code", "code", "title", "truncated":
 			continue
-		case "output", "stdout", "stderr", "content", "text", "result", "error", "message":
+		case "output", "stdout", "stderr", "output_for_prompt", "content", "text", "result", "error", "message":
 			if v == nil {
 				continue
 			}

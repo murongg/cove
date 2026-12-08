@@ -2875,6 +2875,11 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 		Text: "Context compacted",
 	}, nil, false)
 	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:       agent.EventStatus,
+		StatusKey:  "chat.grok.subagentFinished",
+		ToolDetail: "Checked fixture",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
 		Kind: agent.EventText,
 		Text: "All changes pushed and PR opened.",
 	}, nil, false)
@@ -2904,6 +2909,9 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	}
 	if !tester.HasText("子 Agent") || !tester.HasText("Codebase Researcher") || !tester.HasText("上下文已压缩") {
 		t.Fatalf("expected localized semantic subagent and lifecycle status rows in work-log")
+	}
+	if !tester.HasText("子代理已结束") || msg.Tools.Items[len(msg.Tools.Items)-1].Detail != "Checked fixture" {
+		t.Fatal("expected localized Grok status and its detail in the work-log")
 	}
 	if !tester.HasText("14.2k tokens · $0.04") {
 		t.Fatalf("expected formatted token & cost summary in footer")

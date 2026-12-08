@@ -194,6 +194,10 @@ func TestResolveUpdatePlan(t *testing.T) {
 	if err != nil || plan.Command != "/test/bin/pi" || strings.Join(plan.Args, " ") != "update --self" {
 		t.Fatalf("Pi plan = %+v, %v", plan, err)
 	}
+	plan, err = ResolveUpdatePlan(Provider("grok"), "/mock/bin/grok", InstallMethodNative, fakeLook(nil))
+	if err != nil || plan.Command != "/mock/bin/grok" || strings.Join(plan.Args, " ") != "update" || plan.DisplayCommand != "grok update" {
+		t.Fatalf("grok update plan = %+v, %v", plan, err)
+	}
 }
 
 func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
@@ -217,6 +221,8 @@ func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
 					return jsonResponse(200, `{"tag_name":"v0.24.1","html_url":"https://github.com/NousResearch/hermes-agent/releases/tag/v0.24.1"}`), nil
 				case "https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/latest":
 					return jsonResponse(200, `{"version":"1.2.3"}`), nil
+				case "https://x.ai/cli/unified/latest":
+					return textResponse(200, "2.0.99\n"), nil
 				default:
 					return textResponse(404, "not found"), nil
 				}
@@ -256,6 +262,10 @@ func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
 	latest, _, err = u.CheckLatestVersion(context.Background(), ProviderPi, "1.2.2")
 	if err != nil || latest != "1.2.3" {
 		t.Fatalf("Pi latest = %q, %v", latest, err)
+	}
+	latest, url, err = u.CheckLatestVersion(context.Background(), Provider("grok"), "2.0.98")
+	if err != nil || latest != "2.0.99" || url == "" {
+		t.Fatalf("grok latest = (%q, %q, %v), want 2.0.99", latest, url, err)
 	}
 }
 

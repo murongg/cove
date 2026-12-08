@@ -162,6 +162,8 @@ func DefaultModels(p Provider) []ModelChoice {
 			{ID: "GLM-4.7", Label: "GLM-4.7", IconKind: "zcode"},
 			{ID: "GLM-4.7-Flash", Label: "GLM-4.7 Flash", IconKind: "zcode"},
 		}
+	case ProviderGrok:
+		return []ModelChoice{{Label: "Default (CLI)", IconKind: "grok"}}
 	default: // ProviderClaude
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "claude"},

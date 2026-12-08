@@ -24,6 +24,7 @@ const (
 	defaultNPMRegistryBase = "https://registry.npmjs.org"
 	defaultGitHubAPIBase   = "https://api.github.com"
 	claudeGCSLatestURL     = "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest"
+	grokLatestURL          = "https://x.ai/cli/unified/latest"
 )
 
 // InstallMethod identifies how a local CLI coding agent was installed so Cove
@@ -448,16 +449,17 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			DisplayCommand: "opencode upgrade",
 		}, nil
 
-	case ProviderHermes:
+	case ProviderHermes, ProviderGrok:
+		bin := BinaryName(provider)
 		if strings.TrimSpace(binPath) == "" {
-			return UpdatePlan{}, errors.New("hermes binary not found")
+			return UpdatePlan{}, fmt.Errorf("%s binary not found", bin)
 		}
 		return UpdatePlan{
 			Provider:       provider,
 			Method:         InstallMethodNative,
 			Command:        binPath,
 			Args:           []string{"update"},
-			DisplayCommand: "hermes update",
+			DisplayCommand: bin + " update",
 		}, nil
 
 	case ProviderZCode:
@@ -600,6 +602,12 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 
 	case ProviderHermes:
 		return u.fetchGitHubLatest(ctx, "NousResearch/hermes-agent")
+	case ProviderGrok:
+		ver, err := u.fetchPlainVersion(ctx, grokLatestURL)
+		if err != nil {
+			return "", "", err
+		}
+		return ver, "https://grok.com/product/build/changelog", nil
 
 	case ProviderZCode:
 		if ver, url, err := u.fetchGitHubLatest(ctx, "zai-org/ZCode"); err == nil && ver != "" {
