@@ -4,12 +4,41 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"cove/internal/config"
 )
 
 // Tiny valid 1x1 transparent PNG.
 const synthetic1x1PNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+
+func TestInlineMediaSurvivesTempDirectoryCleanup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+
+	prefsPath, err := config.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := saveBase64Image("image/png", synthetic1x1PNGBase64)
+	if want := filepath.Join(filepath.Dir(prefsPath), "media"); filepath.Dir(path) != want {
+		t.Errorf("saved media directory = %q, want %q", filepath.Dir(path), want)
+	}
+	if err := os.RemoveAll(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err != nil {
+		t.Fatalf("saved image missing after temporary directory cleanup: %v", err)
+	}
+}
 
 func TestExtractContentImagesSupportsAnthropicACPAndMCPBlocks(t *testing.T) {
 	oldDir := mediaDirOverride
