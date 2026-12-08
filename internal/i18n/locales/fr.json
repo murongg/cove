@@ -499,7 +499,7 @@
   "chat.changedFilesOne": "1 fichier modifié",
   "chat.changedFilesCount": "{count} fichiers modifiés",
   "chat.attachFiles": "Joindre des fichiers ou images",
-  "chat.dropToAttach": "Déposez des fichiers ou images à joindre",
+  "chat.dropToAttach": "Déposez des fichiers ou dossiers à joindre",
   "chat.removeAttachment": "Retirer {name}",
   "chat.composerPlaceholderRunning": "Agent en cours… Entrée pour mettre en file, ⌘⇧↵ pour interrompre",
   "chat.queue": "File",

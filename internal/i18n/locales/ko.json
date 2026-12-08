@@ -499,7 +499,7 @@
   "chat.changedFilesOne": "변경된 파일 1개",
   "chat.changedFilesCount": "변경된 파일 {count}개",
   "chat.attachFiles": "파일 또는 이미지 첨부",
-  "chat.dropToAttach": "놓아서 파일 또는 이미지 첨부",
+  "chat.dropToAttach": "파일이나 폴더를 놓아 첨부",
   "chat.removeAttachment": "{name} 제거",
   "chat.composerPlaceholderRunning": "에이전트 실행 중… Enter로 대기열 추가, ⌘⇧↵로 즉시 끼어들기",
   "chat.queue": "대기열",

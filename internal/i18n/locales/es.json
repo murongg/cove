@@ -499,7 +499,7 @@
   "chat.changedFilesOne": "1 archivo modificado",
   "chat.changedFilesCount": "{count} archivos modificados",
   "chat.attachFiles": "Adjuntar archivos o imágenes",
-  "chat.dropToAttach": "Suelta archivos o imágenes para adjuntar",
+  "chat.dropToAttach": "Suelta archivos o carpetas para adjuntar",
   "chat.removeAttachment": "Quitar {name}",
   "chat.composerPlaceholderRunning": "Agente en ejecución… Enter para encolar, ⌘⇧↵ para interrumpir y enviar",
   "chat.queue": "Encolar",

@@ -499,7 +499,7 @@
   "chat.changedFilesOne": "1 geänderte Datei",
   "chat.changedFilesCount": "{count} geänderte Dateien",
   "chat.attachFiles": "Dateien oder Bilder anhängen",
-  "chat.dropToAttach": "Dateien oder Bilder zum Anhängen ablegen",
+  "chat.dropToAttach": "Dateien oder Ordner zum Anhängen ablegen",
   "chat.removeAttachment": "{name} entfernen",
   "chat.composerPlaceholderRunning": "Agent läuft… Enter für Warteschlange, ⌘⇧↵ zum sofortigen Vorziehen",
   "chat.queue": "Einreihen",

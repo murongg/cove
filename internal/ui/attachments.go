@@ -19,13 +19,14 @@ import (
 
 const maxThumbDecodeBytes = 16 << 20 // 16 MiB guard for thumbnail decoding
 
-// Attachment represents a pasted image, dropped file, or picked local file
-// queued in a chat composer or sent inside a user message.
+// Attachment represents a local file, folder, or pasted image queued in a
+// chat composer or sent inside a user message.
 type Attachment struct {
 	ID      string
 	Name    string
 	Path    string
 	IsImage bool
+	IsDir   bool
 	Size    int64
 	Thumb   ui.ImageSource
 }
@@ -61,20 +62,23 @@ func (a *App) addAttachmentPathsToTab(tab *ChatTab, paths []string) int {
 			continue
 		}
 		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
+		if err != nil {
 			continue
 		}
 		if slices.ContainsFunc(tab.Attachments, func(att Attachment) bool { return att.Path == p }) {
 			continue
 		}
 		att := Attachment{
-			ID:      a.nextID("att"),
-			Name:    filepath.Base(p),
-			Path:    p,
-			IsImage: isImagePath(p),
-			Size:    info.Size(),
+			ID:    a.nextID("att"),
+			Name:  filepath.Base(p),
+			Path:  p,
+			IsDir: info.IsDir(),
 		}
-		if att.IsImage && info.Size() > 0 && info.Size() <= maxThumbDecodeBytes {
+		if !att.IsDir {
+			att.IsImage = isImagePath(p)
+			att.Size = info.Size()
+		}
+		if att.IsImage && att.Size > 0 && att.Size <= maxThumbDecodeBytes {
 			if data, err := os.ReadFile(p); err == nil {
 				if img, err := ui.DecodeImage(data); err == nil {
 					att.Thumb = img
@@ -204,7 +208,7 @@ func isLikelyImageURL(s string) bool {
 	return isImagePath(lower)
 }
 
-// buildAgentPromptWithAttachments appends canonical local file/image paths to
+// buildAgentPromptWithAttachments appends canonical local attachment paths to
 // the prompt so Claude, Codex, and Antigravity CLIs can inspect every attachment,
 // and returns image paths separately for CLIs that accept native image blocks/flags.
 func buildAgentPromptWithAttachments(prompt string, atts []Attachment) (string, []string) {
@@ -225,10 +229,14 @@ func buildAgentPromptWithFiles(prompt string, atts []Attachment) (string, []stri
 		if att.Path == "" {
 			continue
 		}
-		if att.IsImage {
+		switch {
+		case att.IsDir:
+			// ACP resource links accept files, so directories travel in the prompt.
+			lines = append(lines, fmt.Sprintf("[Attached folder: %s]", att.Path))
+		case att.IsImage:
 			images = append(images, att.Path)
 			lines = append(lines, fmt.Sprintf("[Attached image: %s]", att.Path))
-		} else {
+		default:
 			files = append(files, att.Path)
 			lines = append(lines, fmt.Sprintf("[Attached file: %s]", att.Path))
 		}
@@ -297,7 +305,9 @@ func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, at
 					} else {
 						_, _, isCode := changedFileDirAndExt(att.Name)
 						ic := icons.file
-						if isCode {
+						if att.IsDir {
+							ic = icons.folder
+						} else if isCode {
 							ic = icons.fileCode
 						}
 						ui.Box().Style(

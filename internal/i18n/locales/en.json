@@ -499,7 +499,7 @@
   "chat.changedFilesOne": "1 changed file",
   "chat.changedFilesCount": "{count} changed files",
   "chat.attachFiles": "Attach files or images",
-  "chat.dropToAttach": "Drop files or images to attach",
+  "chat.dropToAttach": "Drop files or folders to attach",
   "chat.removeAttachment": "Remove {name}",
   "chat.composerPlaceholderRunning": "Agent is running… Enter to queue, ⌘⇧↵ to steer now",
   "chat.queue": "Queue",

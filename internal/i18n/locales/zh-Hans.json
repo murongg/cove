@@ -499,7 +499,7 @@
   "chat.changedFilesOne": "1 个已更改的文件",
   "chat.changedFilesCount": "{count} 个已更改的文件",
   "chat.attachFiles": "添加文件或图片",
-  "chat.dropToAttach": "松开以添加文件或图片",
+  "chat.dropToAttach": "松开以添加文件或文件夹",
   "chat.removeAttachment": "移除 {name}",
   "chat.composerPlaceholderRunning": "Agent 运行中… 回车加入队列，⌘⇧↵ 立即插队",
   "chat.queue": "排队",

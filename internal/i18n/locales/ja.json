@@ -499,7 +499,7 @@
   "chat.changedFilesOne": "1 件の変更されたファイル",
   "chat.changedFilesCount": "{count} 件の変更されたファイル",
   "chat.attachFiles": "ファイルや画像を添付",
-  "chat.dropToAttach": "ドロップしてファイルや画像を添付",
+  "chat.dropToAttach": "ドロップしてファイルやフォルダを添付",
   "chat.removeAttachment": "{name} を削除",
   "chat.composerPlaceholderRunning": "Agent 実行中… Enter でキューに追加、⌘⇧↵ で割り込み送信",
   "chat.queue": "キュー",
