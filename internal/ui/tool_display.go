@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"cove/internal/agent"
+	"cove/internal/git"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -410,4 +411,43 @@ func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, relPath st
 		return true
 	}
 	return false
+}
+
+// openToolFile opens a file referenced by a tool row: local images open inside
+// Cove's Lightbox (with thread-wide image navigation), editable code files open
+// in the configured external editor at the #L start line, and other local files
+// (PDFs, documents, media) open in the OS default application.
+func (a *App) openToolFile(t *Thread, ref *toolFileRef) bool {
+	if ref == nil {
+		return false
+	}
+	wt := ""
+	if t != nil {
+		wt = t.WorktreePath
+	}
+	absPath := resolveToolFilePath(wt, ref)
+	if absPath == "" {
+		return false
+	}
+	st, err := os.Stat(absPath)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	if isSupportedImageExt(absPath) && st.Size() > 0 && st.Size() <= maxLocalImageBytes {
+		a.openImageLightboxWithList(collectThreadImages(t), absPath)
+		a.markOverlays()
+		return true
+	}
+	startLine := parseFileStartLine(ref.LineAnchor)
+	if !isExternalDocumentExt(absPath) && (startLine > 0 || isEditableCodeExt(absPath)) {
+		if a.openEditorFileFunc != nil {
+			a.openEditorFileFunc(a.ExternalEditor, absPath, startLine, 0)
+			return true
+		}
+		if err := git.OpenFileInEditor(a.ExternalEditor, absPath, startLine, 0); err == nil {
+			return true
+		}
+	}
+	a.openExternalURL(absPath)
+	return true
 }

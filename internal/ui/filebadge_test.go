@@ -76,6 +76,8 @@ func TestFileTypeBadgeFor(t *testing.T) {
 		{"schema.sql", "SQL", false},
 		{"Dockerfile", "DKR", false},
 		{"preview.png", "IMG", false},
+		{"report.pdf", "PDF", false},
+		{"metrics.csv", "CSV", false},
 		{"notes.unknownext", "", false},
 	}
 	for _, tc := range cases {

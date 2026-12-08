@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/git"
 	"cove/internal/process"
@@ -914,6 +915,25 @@ func collectThreadImages(t *Thread) []string {
 				}
 			}
 			continue
+		}
+		if m.Tools != nil {
+			for _, it := range m.Tools.Items {
+				if it == nil || it.Kind == "reasoning" || it.Kind == "status" {
+					continue
+				}
+				sem := resolveToolSemantic(it)
+				switch sem.Action {
+				case agent.ToolActionRead, agent.ToolActionEdit, agent.ToolActionWrite:
+					raw := agent.RecoverTruncatedPath(sem.Target, it.Detail)
+					rel := agent.RelativizeToolTarget(raw, expandHome(t.WorktreePath), userHomeDir())
+					if ref, ok := parseToolFileRef(rel); ok && isSupportedImageExt(ref.Name) {
+						abs := resolveToolFilePath(t.WorktreePath, &ref)
+						if st, err := os.Stat(abs); err == nil && !st.IsDir() && st.Size() > 0 && st.Size() <= maxLocalImageBytes {
+							appendUnique(abs)
+						}
+					}
+				}
+			}
 		}
 		displayText := displayMessageText(t, m)
 		if strings.TrimSpace(displayText) == "" {

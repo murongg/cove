@@ -2,7 +2,9 @@ package coveui
 
 import (
 	"path"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"cove/internal/components"
@@ -210,6 +212,20 @@ func fileTypeSpecFor(name string) fileTypeSpec {
 		spec = fileTypeSpec{Glyph: "PB", Tone: badgeToneCyan}
 	case "png", "jpg", "jpeg", "webp", "gif", "ico":
 		spec = fileTypeSpec{Glyph: "IMG", Tone: badgeToneEmerald}
+	case "pdf":
+		spec = fileTypeSpec{Glyph: "PDF", Tone: badgeToneRed}
+	case "csv", "tsv":
+		spec = fileTypeSpec{Glyph: "CSV", Tone: badgeToneEmerald}
+	case "doc", "docx":
+		spec = fileTypeSpec{Glyph: "DOC", Tone: badgeToneBlue}
+	case "xls", "xlsx":
+		spec = fileTypeSpec{Glyph: "XLS", Tone: badgeToneEmerald}
+	case "ppt", "pptx":
+		spec = fileTypeSpec{Glyph: "PPT", Tone: badgeToneOrange}
+	case "mp4", "mov", "webm", "mkv":
+		spec = fileTypeSpec{Glyph: "VID", Tone: badgeTonePurple}
+	case "mp3", "wav", "m4a", "flac", "ogg":
+		spec = fileTypeSpec{Glyph: "AUD", Tone: badgeTonePink}
 	default:
 		return fileTypeSpec{IsTest: isTest}
 	}
@@ -292,4 +308,49 @@ func renderFileTypeBadge(pal components.Palette, fileName string) {
 		style.SingleLine(true),
 		style.NoShrink(true),
 	)
+}
+
+func parseFileStartLine(lineAnchor string) int {
+	s := strings.TrimSpace(lineAnchor)
+	if !strings.HasPrefix(s, "#L") {
+		return 0
+	}
+	rest := s[2:]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(rest[:end])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func isExternalDocumentExt(p string) bool {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(p))) {
+	case ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+		".mp4", ".mov", ".webm", ".mkv", ".mp3", ".wav", ".m4a", ".flac", ".ogg":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveToolFilePath(worktreePath string, ref *toolFileRef) string {
+	if ref == nil || strings.TrimSpace(ref.RelPath) == "" {
+		return ""
+	}
+	p := expandHome(strings.TrimSpace(ref.RelPath))
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	wt := expandHome(strings.TrimSpace(worktreePath))
+	if wt == "" {
+		return filepath.Clean(p)
+	}
+	return filepath.Clean(filepath.Join(wt, filepath.FromSlash(p)))
 }

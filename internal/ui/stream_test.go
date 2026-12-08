@@ -718,3 +718,124 @@ func TestClickingToolFileRowOpensRightDiffPanel(t *testing.T) {
 		t.Fatalf("expected snapshot-only file opened in right Diff panel, got show=%v idx=%d", a.ShowDiff, a.ActiveFileIdx)
 	}
 }
+
+func TestToolFileImageClickOpensLightboxAndNonImageOpensEditorOrOS(t *testing.T) {
+	dir := t.TempDir()
+	shotDark := filepath.Join(dir, "shot_dark.png")
+	shotLight := filepath.Join(dir, "shot_light.png")
+	if err := os.WriteFile(shotDark, writeSyntheticPNGBytes(t, 48, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shotLight, writeSyntheticPNGBytes(t, 48, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codeFile := filepath.Join(dir, "internal", "sample.go")
+	if err := os.MkdirAll(filepath.Dir(codeFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codeFile, []byte("package internal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pdfFile := filepath.Join(dir, "docs", "spec.pdf")
+	if err := os.MkdirAll(filepath.Dir(pdfFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pdfFile, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	var openedEditorPath string
+	var openedEditorLine int
+	a.openEditorFileFunc = func(_ int, p string, line, _ int) {
+		openedEditorPath = p
+		openedEditorLine = line
+	}
+	var openedExternalPath string
+	a.openURLFunc = func(u string) {
+		openedExternalPath = u
+	}
+
+	th := a.activeThread()
+	th.WorktreePath = dir
+	msg := &Message{
+		ID:           "m-file-open",
+		WorkDuration: "2s",
+		WorkOpen:     true,
+		Tools: &ToolCallGroup{
+			ID:   "tg-file-open",
+			Open: true,
+			Items: []*ToolCallItem{
+				{
+					ID:     "tc-img-1",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: shotDark,
+					Label:  "Read " + shotDark,
+					Detail: "Showing binary file of type image/png",
+				},
+				{
+					ID:     "tc-img-2",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: shotLight,
+					Label:  "Read " + shotLight,
+					Detail: "Showing binary file of type image/png",
+				},
+				{
+					ID:     "tc-code-nodetail",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: codeFile + ":42-80",
+					Label:  "Read internal/sample.go:42-80",
+				},
+				{
+					ID:     "tc-pdf",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: pdfFile,
+					Label:  "Read docs/spec.pdf",
+					Detail: "PDF metadata",
+				},
+			},
+		},
+	}
+	th.Messages = []*Message{
+		{ID: "m-file-open-u", IsUser: true, Text: "Inspect files"},
+		msg,
+	}
+	a.Sync()
+	tester.Frame()
+
+	// 1. Clicking an image tool row opens Cove's Lightbox with thread-wide image navigation.
+	if err := tester.Click("读取 shot_dark.png"); err != nil {
+		t.Fatalf("click image tool row: %v", err)
+	}
+	if a.LightboxImagePath != shotDark || len(a.LightboxImages) != 2 || a.LightboxIndex != 0 {
+		t.Fatalf("expected Lightbox open on shot_dark.png (0/2), got path=%q idx=%d len=%d",
+			a.LightboxImagePath, a.LightboxIndex, len(a.LightboxImages))
+	}
+	a.stepLightboxImage(+1)
+	if a.LightboxImagePath != shotLight || a.LightboxIndex != 1 {
+		t.Fatalf("expected Lightbox next image shot_light.png, got path=%q idx=%d", a.LightboxImagePath, a.LightboxIndex)
+	}
+	a.closeImageLightbox()
+	a.Sync()
+	tester.Frame()
+
+	// 2. Clicking a code read row with no inline detail opens the file in IDE at its #L start line.
+	if err := tester.Click("读取 sample.go #L42-80"); err != nil {
+		t.Fatalf("click code read row without detail: %v", err)
+	}
+	if openedEditorPath != codeFile || openedEditorLine != 42 {
+		t.Fatalf("expected editor opened at (%q, line 42), got (%q, line %d)", codeFile, openedEditorPath, openedEditorLine)
+	}
+
+	// 3. Clicking a non-code document (PDF) opens it in the OS default app.
+	if err := tester.Click("读取 spec.pdf"); err != nil {
+		t.Fatalf("click PDF tool row: %v", err)
+	}
+	if openedExternalPath != pdfFile {
+		t.Fatalf("expected OS external open on %q, got %q", pdfFile, openedExternalPath)
+	}
+}

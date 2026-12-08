@@ -2222,10 +2222,15 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 	if disp.FileRef != nil {
 		diffIdx, diffFile = findToolDiffFile(t, m, disp.FileRef.RelPath)
 	}
-	isFileEdit := disp.FileRef != nil && !item.Running && !item.Failed &&
+	isImageFile := disp.FileRef != nil && !item.Running && !item.Failed && isSupportedImageExt(disp.FileRef.Name)
+	isExternalDoc := disp.FileRef != nil && !item.Running && !item.Failed && isExternalDocumentExt(disp.FileRef.Name)
+	isFileEdit := disp.FileRef != nil && !item.Running && !item.Failed && !isImageFile &&
 		(disp.Action == agent.ToolActionEdit || disp.Action == agent.ToolActionWrite || disp.Action == agent.ToolActionDelete)
 	canOpenDiffOnRow := isFileEdit && (diffFile != nil || (t != nil && !t.IsDemo && strings.TrimSpace(t.WorktreePath) != ""))
-	canOpenDiffFromRead := disp.FileRef != nil && !item.Running && disp.Action == agent.ToolActionRead && diffFile != nil
+	canOpenFileDirect := disp.FileRef != nil && !item.Running && !item.Failed &&
+		(isImageFile || isExternalDoc || (!canOpenDiffOnRow && !hasDetail))
+	canOpenDiffFromRead := disp.FileRef != nil && !item.Running && !isImageFile && disp.Action == agent.ToolActionRead && diffFile != nil
+	showExternalBtn := disp.FileRef != nil && !item.Running && !item.Failed && !isImageFile && !isExternalDoc && (hasDetail || canOpenDiffOnRow)
 	isFocusedInDiff := diffIdx >= 0 && t != nil && a.ShowDiff && a.ActiveThreadID == t.ID && a.ActiveFileIdx == diffIdx
 
 	renderDiffStats := func(df *DiffFile) {
@@ -2341,12 +2346,15 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 		})
 	}
 
+	hasSplitActions := canOpenDiffOnRow || canOpenFileDirect || canOpenDiffFromRead || showExternalBtn
+
 	ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
-		if canOpenDiffOnRow || canOpenDiffFromRead {
-			// Split clickable targets into sibling buttons (never nested buttons)
-			// so clicking an edited file opens its Diff on the right while its
-			// chevron still toggles raw tool detail, and read rows keep detail
-			// expansion while exposing a one-click Diff jump button.
+		if hasSplitActions {
+			// Split clickable targets into sibling buttons (never nested buttons):
+			// - Image & document rows open directly in Lightbox / OS default app
+			// - Edited file rows open the right-hand Diff drawer
+			// - Read code rows with detail keep inline expansion plus optional Diff
+			//   jump and hover-revealed "Open in Editor" button at the #L start line.
 			wrapAttrs := []style.Attr{
 				style.Width(style.Fill),
 				style.Radius(7),
@@ -2357,7 +2365,8 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 			if canOpenDiffOnRow && isFocusedInDiff {
 				wrapAttrs = append(wrapAttrs, style.Background(pal.SurfaceMuted))
 			}
-			ui.Row().Style(wrapAttrs...).Children(func() {
+			mainHandlesDetail := !canOpenDiffOnRow && !canOpenFileDirect
+			ui.Row().Group().Style(wrapAttrs...).Children(func() {
 				mainAttrs := []style.Attr{
 					style.Grow(1),
 					style.MinWidth(0),
@@ -2375,42 +2384,32 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 				mainBtn := ui.ButtonBase().Key("tool-main-" + item.ID).Style(mainAttrs...).Label(disp.AccessibleLabel)
 				mainBtn.Children(func() {
 					renderMainContent()
-					renderTrailingMeta(!canOpenDiffOnRow)
+					renderTrailingMeta(mainHandlesDetail)
 				})
-				if canOpenDiffOnRow {
+				switch {
+				case canOpenDiffOnRow:
 					relPath := disp.FileRef.RelPath
 					mainBtn.OnClick(func() {
 						a.openToolFileDiff(pane, t, m, relPath)
 					})
-					if hasDetail {
-						expBtn := ui.ButtonBase().Key("tool-exp-"+item.ID).
-							Style(
-								style.Width(style.Px(22)),
-								style.Height(style.Px(22)),
-								style.Radius(6),
-								style.Align(style.Center),
-								style.Justify(style.Center),
-								style.Cursor(style.CursorPointer),
-								style.NoShrink(true),
-								style.Hover(style.Background(pal.SurfaceHover)),
-								components.HoverTransition,
-							).
-							Label(disp.AccessibleLabel + " detail")
-						expBtn.Children(func() {
-							components.AnimatedChevron(icons.chevronR, item.Open, 11, pal.TextMuted)
-						})
-						expBtn.OnClick(func() {
+				case canOpenFileDirect:
+					refCopy := *disp.FileRef
+					mainBtn.OnClick(func() {
+						if !a.openToolFile(t, &refCopy) && hasDetail {
 							item.Open = !item.Open
 							a.markChat()
-						})
-					}
-				} else {
+						}
+					})
+				default:
 					mainBtn.OnClick(func() {
 						if hasDetail {
 							item.Open = !item.Open
 							a.markChat()
 						}
 					})
+				}
+
+				if canOpenDiffFromRead {
 					relPath := disp.FileRef.RelPath
 					diffBtnAttrs := []style.Attr{
 						style.Padding(2, 6),
@@ -2435,6 +2434,58 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 					})
 					diffBtn.OnClick(func() {
 						a.openToolFileDiff(pane, t, m, relPath)
+					})
+				}
+
+				if showExternalBtn {
+					refCopy := *disp.FileRef
+					extLabel := a.t("link.openInEditor")
+					if !isEditableCodeExt(refCopy.Name) && parseFileStartLine(refCopy.LineAnchor) == 0 {
+						extLabel = a.t("link.openFile")
+					}
+					extBtn := ui.ButtonBase().Key("tool-ext-"+item.ID).
+						Style(
+							style.Width(style.Px(22)),
+							style.Height(style.Px(22)),
+							style.Radius(6),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
+							style.Opacity(0),
+							style.GroupHover(style.Opacity(1)),
+							style.Hover(style.Opacity(1), style.Background(pal.SurfaceHover)),
+							components.HoverTransition,
+						).
+						Label(extLabel + " " + refCopy.Name)
+					extBtn.Children(func() {
+						ui.Icon(icons.external).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+					})
+					extBtn.OnClick(func() {
+						a.openToolFile(t, &refCopy)
+					})
+				}
+
+				if !mainHandlesDetail && hasDetail {
+					expBtn := ui.ButtonBase().Key("tool-exp-"+item.ID).
+						Style(
+							style.Width(style.Px(22)),
+							style.Height(style.Px(22)),
+							style.Radius(6),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
+							style.Hover(style.Background(pal.SurfaceHover)),
+							components.HoverTransition,
+						).
+						Label(disp.AccessibleLabel + " detail")
+					expBtn.Children(func() {
+						components.AnimatedChevron(icons.chevronR, item.Open, 11, pal.TextMuted)
+					})
+					expBtn.OnClick(func() {
+						item.Open = !item.Open
+						a.markChat()
 					})
 				}
 			})
