@@ -112,7 +112,8 @@ type codexEvent struct {
 }
 
 type codexErr struct {
-	Message string `json:"message"`
+	Message           string `json:"message"`
+	AdditionalDetails string `json:"additionalDetails"`
 }
 
 // Older streams used a string where current MCP items send a message object.
@@ -128,7 +129,10 @@ func (e *codexErr) message() string {
 	if e == nil {
 		return ""
 	}
-	return e.Message
+	if e.Message != "" && e.AdditionalDetails != "" {
+		return e.Message + " (" + e.AdditionalDetails + ")"
+	}
+	return firstNonEmpty(e.Message, e.AdditionalDetails)
 }
 
 type codexTodoItem struct {

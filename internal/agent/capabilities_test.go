@@ -276,6 +276,28 @@ func TestHelperCodexAppServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": tid}}})
 		case "turn/start":
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
+			if os.Getenv("COVE_TEST_CODEX_TURN_FAILURE") == "1" {
+				write(map[string]any{
+					"method": "turn/completed",
+					"params": json.RawMessage(`{"turn":{"id":"turn-1","status":"failed","error":{"message":"Synthetic request failed","additionalDetails":"Synthetic provider detail"}}}`),
+				})
+				continue
+			}
+			hook := map[string]any{
+				"id": "hook-fixture", "eventName": "userPromptSubmit", "source": "plugin",
+				"sourcePath": "/mock/.codex/plugins/cache/sample-market/sample-plugin/1/hooks/hooks.json",
+			}
+			for _, status := range []string{"completed", "failed"} {
+				hook["status"] = "running"
+				write(map[string]any{"method": "hook/started", "params": map[string]any{"run": hook}})
+				hook["status"] = status
+				hook["entries"] = []map[string]string{{"kind": "warning", "text": "synthetic hook diagnostic"}, {"kind": "context", "text": "synthetic injected context"}}
+				write(map[string]any{"method": "hook/completed", "params": map[string]any{"run": hook}})
+				delete(hook, "entries")
+			}
+			write(map[string]any{"method": "model/rerouted", "params": json.RawMessage(`{"fromModel":"mock-model","toModel":"mock-alternate","reason":"mockReason"}`)})
+			write(map[string]any{"method": "configWarning", "params": json.RawMessage(`{"summary":"Synthetic config warning","details":"Synthetic config detail"}`)})
+			write(map[string]any{"method": "error", "params": json.RawMessage(`{"willRetry":true,"error":{"message":"Synthetic retry"}}`)})
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "thread/name/updated",
@@ -382,7 +404,7 @@ func TestHelperCodexAppServer(t *testing.T) {
 				"params": map[string]any{
 					"tokenUsage": map[string]any{
 						"total":              map[string]any{"inputTokens": 3000, "outputTokens": 500, "totalTokens": 3500},
-						"last":               map[string]any{"totalTokens": 3500},
+						"last":               map[string]any{"totalTokens": 1200},
 						"modelContextWindow": 272000,
 					},
 				},
@@ -471,6 +493,8 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 	var gotText string
 	var gotUsage *UsageStats
 	var gotPlan int
+	var hooks []Event
+	var rerouted, warning, retry bool
 	for _, ev := range events {
 		if ev.Kind == EventText {
 			gotText += ev.Text
@@ -481,15 +505,68 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 		if ev.Kind == EventPlan {
 			gotPlan = len(ev.PlanSteps)
 		}
+		if (ev.Kind == EventToolStart || ev.Kind == EventToolEnd) && ev.ToolKind == "status" {
+			hooks = append(hooks, ev)
+		}
+		if ev.Kind == EventStatus {
+			rerouted = rerouted || strings.Contains(ev.Text, "mock-model -> mock-alternate (mockReason)")
+			warning = warning || strings.Contains(ev.Text, "Synthetic config warning (Synthetic config detail)")
+			retry = retry || ev.Text == "Synthetic retry"
+		}
+		if ev.Kind == EventError {
+			t.Fatalf("a retrying diagnostic must not fail the turn: %s", ev.Err)
+		}
 	}
 	if !strings.Contains(gotText, "perm=acceptForSession db=[2] Postgres steer=Keep backwards compatibility") {
 		t.Fatalf("unexpected Codex app-server text: %q", gotText)
 	}
-	if gotUsage == nil || gotUsage.ContextWindow != 272000 || gotUsage.ContextUsed != 3500 {
-		t.Fatalf("expected ContextUsed=3500 ContextWindow=272000, got %+v", gotUsage)
+	if gotUsage == nil || gotUsage.TotalTokens != 3500 || gotUsage.ContextWindow != 272000 || gotUsage.ContextUsed != 1200 {
+		t.Fatalf("expected TotalTokens=3500 ContextUsed=1200 ContextWindow=272000, got %+v", gotUsage)
 	}
 	if gotPlan != 2 {
 		t.Fatalf("expected 2 plan steps, got %d", gotPlan)
+	}
+	if !rerouted || !warning || !retry {
+		t.Fatalf("missing Codex diagnostics, rerouted=%v warning=%v retry=%v", rerouted, warning, retry)
+	}
+	if len(hooks) != 4 || hooks[0].ToolID != hooks[1].ToolID || hooks[2].ToolID != hooks[3].ToolID || hooks[0].ToolID == hooks[2].ToolID {
+		t.Fatalf("Hook starts and completions were not paired by invocation: %+v", hooks)
+	}
+	last := hooks[3]
+	if last.Kind != EventToolEnd || !last.ToolError || last.ToolLabel != "UserPromptSubmit · sample-plugin" || !strings.Contains(last.ToolDetail, "/mock/.codex/plugins/cache/sample-market/sample-plugin/1/hooks/hooks.json") || !strings.Contains(last.ToolDetail, "hook-fixture") || !strings.Contains(last.ToolDetail, "synthetic hook diagnostic") || strings.Contains(last.ToolDetail, "synthetic injected context") {
+		t.Fatalf("Hook details should identify the source and retain only user-visible output: %+v", last)
+	}
+}
+
+func TestCodexAppServerTurnFailureDetails(t *testing.T) {
+	t.Setenv("COVE_TEST_CODEX_APPSERVER", "1")
+	t.Setenv("COVE_TEST_CODEX_TURN_FAILURE", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := make(chan string, 4)
+	h, err := startCodexAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperCodexAppServer$"}, RunRequest{Provider: ProviderCodex, WorktreePath: t.TempDir()}, func(ev Event) {
+		if ev.Kind == EventError {
+			failures <- ev.Err
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Cancel()
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for synthetic failure")
+	}
+	select {
+	case failure := <-failures:
+		if !strings.Contains(failure, "Synthetic request failed (Synthetic provider detail)") {
+			t.Fatalf("missing Codex failure detail: %q", failure)
+		}
+	default:
+		t.Fatal("expected an error event")
 	}
 }
 

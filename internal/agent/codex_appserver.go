@@ -55,6 +55,62 @@ type codexPendingQuestion struct {
 	ch          chan string
 }
 
+type codexHookRun struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	EventName     string `json:"eventName"`
+	Source        string `json:"source"`
+	SourcePath    string `json:"sourcePath"`
+	Status        string `json:"status"`
+	StatusMessage string `json:"statusMessage"`
+	Output        string `json:"output"`
+	Entries       []struct {
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	} `json:"entries"`
+}
+
+func (run codexHookRun) toolEvent(rowID string, completed bool) Event {
+	label := firstNonEmpty(run.Name, "Hook")
+	if name := run.EventName; name != "" {
+		label = strings.ToUpper(name[:1]) + name[1:]
+	}
+	path := strings.ReplaceAll(run.SourcePath, `\`, "/")
+	parts := strings.Split(path, "/")
+	source := firstNonEmpty(parts[len(parts)-1], run.Source)
+	if run.Source == "plugin" && len(parts) >= 2 {
+		source = parts[len(parts)-2]
+		if _, tail, ok := strings.Cut(path, "/plugins/cache/"); ok {
+			if segments := strings.SplitN(tail, "/", 3); len(segments) == 3 {
+				source = segments[1]
+			}
+		}
+	}
+	if source != "" {
+		label += " · " + source
+	}
+	details := []string{run.StatusMessage, run.SourcePath, run.ID, run.Output}
+	for _, entry := range run.Entries {
+		if entry.Kind != "context" {
+			details = append(details, entry.Text)
+		}
+	}
+	details = slices.DeleteFunc(details, func(s string) bool { return strings.TrimSpace(s) == "" })
+	event := Event{Kind: EventToolStart, ToolID: rowID, ToolKind: "status", ToolLabel: truncateLine(label, 100), ToolDetail: truncateBlock(strings.Join(details, "\n"), 6000)}
+	if completed {
+		event.Kind = EventToolEnd
+		switch strings.ToLower(run.Status) {
+		case "failed", "error":
+			event.ToolError = true
+		case "blocked":
+			event.ToolMeta = "denied"
+		case "stopped":
+			event.ToolMeta = "stopped"
+		}
+	}
+	return event
+}
+
 // startCodexAppServer runs OpenAI Codex over its native bidirectional JSON-RPC
 // stdio protocol (`codex app-server --stdio`) so Cove gets:
 //   - native interactive ApprovalCard prompts for command, file, and permission escalations
@@ -301,6 +357,8 @@ func startCodexAppServerWithArgs(
 			cmdOutBufs    = map[string]*strings.Builder{}
 			cmdCommands   = map[string]string{}
 			emittedImages = map[string]bool{}
+			openHooks     = map[string][]string{}
+			hookSequence  int
 			doneEvent     = Event{Kind: EventDone}
 		)
 
@@ -921,46 +979,66 @@ func startCodexAppServerWithArgs(
 
 			case "hook/started", "hook/completed":
 				var p struct {
-					Run struct {
-						ID     string `json:"id"`
-						Name   string `json:"name"`
-						Status string `json:"status"`
-						Output string `json:"output"`
-					} `json:"run"`
+					Run codexHookRun `json:"run"`
 				}
-				if json.Unmarshal(rawParams, &p) == nil && p.Run.ID != "" {
-					ev := Event{
-						Kind:       EventToolStart,
-						ToolID:     "hook-" + p.Run.ID,
-						ToolKind:   "status",
-						ToolLabel:  firstNonEmpty(p.Run.Name, "Hook"),
-						ToolDetail: truncateBlock(p.Run.Output, 6000),
+				if json.Unmarshal(rawParams, &p) != nil || p.Run.ID == "" {
+					return
+				}
+				// Codex reuses the configured hook ID for subsequent invocations.
+				completed := method == "hook/completed"
+				pending := openHooks[p.Run.ID]
+				var rowID string
+				if completed && len(pending) > 0 {
+					rowID = pending[0]
+					if len(pending) == 1 {
+						delete(openHooks, p.Run.ID)
+					} else {
+						openHooks[p.Run.ID] = pending[1:]
 					}
-					if method == "hook/completed" {
-						ev.Kind = EventToolEnd
-						ev.ToolError = strings.EqualFold(p.Run.Status, "failed") || strings.EqualFold(p.Run.Status, "error")
+				} else {
+					hookSequence++
+					rowID = fmt.Sprintf("codex-hook-%d", hookSequence)
+					if !completed {
+						openHooks[p.Run.ID] = append(pending, rowID)
 					}
-					emit(ev)
+				}
+				emit(p.Run.toolEvent(rowID, completed))
+
+			case "model/rerouted":
+				var p struct {
+					From   string `json:"fromModel"`
+					To     string `json:"toModel"`
+					Reason string `json:"reason"`
+				}
+				if json.Unmarshal(rawParams, &p) == nil && p.From != "" && p.To != "" {
+					emit(Event{Kind: EventStatus, Text: fmt.Sprintf("model rerouted: %s -> %s (%s)", p.From, p.To, p.Reason)})
+				}
+
+			case "configWarning", "warning", "deprecationNotice":
+				var p struct {
+					Message string `json:"message"`
+					Summary string `json:"summary"`
+					Details string `json:"details"`
+				}
+				if json.Unmarshal(rawParams, &p) == nil {
+					diagnostic := codexErr{Message: firstNonEmpty(p.Message, p.Summary), AdditionalDetails: p.Details}
+					if msg := diagnostic.message(); msg != "" {
+						emit(Event{Kind: EventStatus, Text: msg})
+					}
 				}
 
 			case "turn/completed":
 				var p struct {
 					Turn struct {
-						ID     string `json:"id"`
-						Status string `json:"status"`
-						Error  *struct {
-							Message string `json:"message"`
-						} `json:"error"`
+						ID     string    `json:"id"`
+						Status string    `json:"status"`
+						Error  *codexErr `json:"error"`
 					} `json:"turn"`
 				}
 				_ = json.Unmarshal(rawParams, &p)
 				switch strings.ToLower(strings.TrimSpace(p.Turn.Status)) {
 				case "failed":
-					msg := "Codex turn failed"
-					if p.Turn.Error != nil && strings.TrimSpace(p.Turn.Error.Message) != "" {
-						msg = p.Turn.Error.Message
-					}
-					finishTurn(fmt.Errorf("%s", msg))
+					finishTurn(fmt.Errorf("%s", firstNonEmpty(p.Turn.Error.message(), "Codex turn failed")))
 				case "interrupted":
 					doneEvent.Outcome = TurnInterrupted
 					finishTurn(nil)
@@ -971,12 +1049,17 @@ func startCodexAppServerWithArgs(
 
 			case "error":
 				var p struct {
-					Message string    `json:"message"`
-					Error   *codexErr `json:"error"`
+					Message   string    `json:"message"`
+					Error     *codexErr `json:"error"`
+					WillRetry bool      `json:"willRetry"`
 				}
 				_ = json.Unmarshal(rawParams, &p)
 				if msg := firstNonEmpty(p.Message, p.Error.message()); msg != "" {
-					emit(Event{Kind: EventError, Err: msg})
+					if p.WillRetry {
+						emit(Event{Kind: EventStatus, Text: msg})
+					} else {
+						emit(Event{Kind: EventError, Err: msg})
+					}
 				}
 			}
 		}
@@ -1260,6 +1343,3 @@ func buildCodexUserInputAnswers(questionIDs []string, answer string) map[string]
 	}
 	return out
 }
-
-// Keep slices import available when extending filter logic.
-var _ = slices.Contains[[]string, string]

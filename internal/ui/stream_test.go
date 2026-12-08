@@ -71,6 +71,40 @@ func TestToolCompletionUsesItsID(t *testing.T) {
 	}
 }
 
+func TestCodexHookShowsEventAndSource(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		locale := "zh-Hans"
+		if dark {
+			locale = "en"
+		}
+		t.Run(locale, func(t *testing.T) {
+			a, tester := newHeadlessApp(dark, locale)
+			th := a.activeThread()
+			th.Provider = ProviderCodex
+			msg := &Message{ID: "synthetic-turn", WorkOpen: true}
+			th.Messages = []*Message{msg}
+			th.Status = StatusReady
+			const label = "UserPromptSubmit · sample"
+			const detail = "/mock/plugins/sample/hooks.json"
+			a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-1", ToolKind: "status", ToolLabel: label, ToolDetail: detail}, nil, false)
+			tester.Frame()
+			if !tester.HasText(label) {
+				t.Fatal("Hook event and source should be visible")
+			}
+			if err := tester.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if !tester.HasText(detail) {
+				t.Fatalf("expanding the Hook should show its source path, open=%v", msg.Tools.Items[0].Open)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-codex-hook-"+locale+".png"), tester.Image())
+			}
+		})
+	}
+}
+
 func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 	for _, tc := range []struct {
 		locale, firstVerb, firstTarget, summary, worked string
