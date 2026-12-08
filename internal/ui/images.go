@@ -743,7 +743,8 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 				imgSrc := src
 				imgAttrs := []style.Attr{style.Radius(4), style.MaxWidth(style.Percent(100))}
 				if natW > 0 && natH > 0 {
-					imgAttrs = append(imgAttrs, style.AspectRatio(natW/natH))
+					// Override ui.Image's natural height so it follows the clamped width.
+					imgAttrs = append(imgAttrs, style.Height(style.Auto), style.AspectRatio(natW/natH))
 				}
 				if lightboxTarget != "" {
 					imgAttrs = append(imgAttrs, style.Cursor(style.CursorPointer))

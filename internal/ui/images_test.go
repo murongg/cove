@@ -525,6 +525,49 @@ func TestInlineDataImageAndLightboxZoomControls(t *testing.T) {
 	}
 }
 
+func TestChatMarkdownImagesKeepAspectRatioWhenWidthIsClamped(t *testing.T) {
+	tmp := t.TempDir()
+	first := filepath.Join(tmp, "first.png")
+	second := filepath.Join(tmp, "second.png")
+	const width, height = 1320, 840
+	now := time.Now()
+	writeSolidPNG(t, first, width, height, color.RGBA{R: 70, G: 140, B: 220, A: 255}, now)
+	writeSolidPNG(t, second, width, height, color.RGBA{R: 40, G: 185, B: 80, A: 255}, now)
+
+	for _, theme := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(theme.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(theme.dark, theme.locale)
+			app.activeThread().Messages = []*Message{{
+				ID:   "test-images",
+				Text: "![First screenshot](file://" + first + ")\n\n\n\n![Second screenshot](file://" + second + ")",
+			}}
+			app.Sync()
+			tester.Frame()
+
+			for _, label := range []string{"First screenshot", "Second screenshot"} {
+				r, ok := tester.Find(label)
+				if !ok || r.W <= 0 || r.W >= width {
+					t.Fatalf("expected %q to be narrower than its natural width, got %+v", label, r)
+				}
+				wantHeight := r.W * height / width
+				if r.H < wantHeight-1 || r.H > wantHeight+1 {
+					t.Errorf("%s height = %.1f at width %.1f, want %.1f", label, r.H, r.W, wantHeight)
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-chat-images-"+theme.name+".png"), tester.Image())
+			}
+		})
+	}
+}
+
 func TestUserAttachmentChipClickOpensLightbox(t *testing.T) {
 	tmp := t.TempDir()
 	imgPath := filepath.Join(tmp, "user-shot.png")
