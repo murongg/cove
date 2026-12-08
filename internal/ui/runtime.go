@@ -674,6 +674,22 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			return ch.ResolveApproval(approvalID, decision)
 		}
 		return false
+	}).WithUserInputResolver(func(questionID string, answer string) bool {
+		handleMu.Lock()
+		ch := childHandle
+		handleMu.Unlock()
+		if ch != nil {
+			return ch.ResolveUserInput(questionID, answer)
+		}
+		return false
+	}).WithSteer(func(steerPrompt string, steerImages []string) bool {
+		handleMu.Lock()
+		ch := childHandle
+		handleMu.Unlock()
+		if ch != nil {
+			return ch.Steer(steerPrompt, steerImages)
+		}
+		return false
 	})
 	th.RunHandle = wrapperHandle
 	th.runningMessage = msg
@@ -703,12 +719,16 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				finishTurn()
 			}
 			a.runOnUI(func() {
+				targetMsg := th.runningMessage
+				if targetMsg == nil {
+					targetMsg = msg
+				}
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
-					a.applyAgentEventWithBaseline(th, msg, ev, baseline)
+					a.applyAgentEventWithBaseline(th, targetMsg, ev, baseline)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
-					a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
+					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)
 				}
 			})
 		})
@@ -940,7 +960,12 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventQuestions:
 		if len(ev.Questions) > 0 {
-			msg.Questions = newQuestionCardState(ev.Questions, true)
+			st := newQuestionCardState(ev.Questions, true)
+			st.QuestionID = ev.QuestionID
+			msg.Questions = st
+			if ev.QuestionID != "" {
+				th.Status = StatusWaiting
+			}
 		}
 
 	case agent.EventUsage:

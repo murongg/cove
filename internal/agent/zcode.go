@@ -2,15 +2,18 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cove/internal/process"
@@ -46,6 +49,10 @@ type zcodePendingPerm struct {
 	ch chan ApprovalDecision
 }
 
+type zcodePendingQuestion struct {
+	ch chan string
+}
+
 func buildZCodeAppServerArgs(_ RunRequest) []string {
 	return []string{"app-server", "--stdio"}
 }
@@ -68,7 +75,8 @@ func resolveZCodeExec(binPath string, args []string) (string, []string, error) {
 
 // startZCodeAppServer runs ZCode over its native headless NDJSON stdio
 // protocol (`zcode app-server --stdio`) so Cove streams reasoning/text deltas,
-// tool lifecycles, token usage, and interactive permission approvals.
+// tool lifecycles, token usage, multimodal image inputs, interactive approvals,
+// interactive user-input questionnaires, mid-flight steering, and MCP injection.
 func startZCodeAppServer(ctx context.Context, binPath string, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 	return startZCodeAppServerWithArgs(ctx, binPath, buildZCodeAppServerArgs(req), req, onEvent)
 }
@@ -102,6 +110,9 @@ func startZCodeAppServerWithArgs(
 	if req.ThreadID != "" {
 		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
 	}
+	if authMode := strings.TrimSpace(req.AuthMode); authMode != "" {
+		env = append(env, "ZCODE_APP_SERVER_AUTH_MODE="+authMode)
+	}
 	cmd.Env = env
 	configureProcGroup(cmd)
 	process.HideConsoleWindow(cmd)
@@ -128,24 +139,31 @@ func startZCodeAppServerWithArgs(
 	}
 
 	var (
-		stdinMu      sync.Mutex
-		stdinClosed  bool
-		rpcMu        sync.Mutex
-		nextRPCID    int64
-		pendingRPC   = map[int64]chan zcodeRPCMessage{}
-		permMu       sync.Mutex
-		permSeq      int
-		pendingPerms = map[string]*zcodePendingPerm{}
-		sessionMu    sync.Mutex
-		sessionID    string
-		turnDoneOnce sync.Once
-		turnDone     = make(chan error, 1)
-		stdoutEOF    = make(chan struct{})
-		stdoutFault  = make(chan error, 1)
-		done         = make(chan struct{})
+		stdinMu          sync.Mutex
+		stdinClosed      bool
+		rpcMu            sync.Mutex
+		nextRPCID        int64
+		pendingRPC       = map[int64]chan zcodeRPCMessage{}
+		permMu           sync.Mutex
+		permSeq          int
+		pendingPerms     = map[string]*zcodePendingPerm{}
+		questionMu       sync.Mutex
+		questionSeq      int
+		pendingQuestions = map[string]*zcodePendingQuestion{}
+		sessionMu        sync.Mutex
+		sessionID        string
+		turnFinished     atomic.Bool
+		turnDoneOnce     sync.Once
+		turnDone         = make(chan error, 1)
+		stdoutEOF        = make(chan struct{})
+		stdoutFault      = make(chan error, 1)
+		done             = make(chan struct{})
 	)
 
+	modeID := zcodeModeID(req)
+
 	finishTurn := func(err error) {
+		turnFinished.Store(true)
 		turnDoneOnce.Do(func() {
 			turnDone <- err
 		})
@@ -206,6 +224,18 @@ func startZCodeAppServerWithArgs(
 		return true
 	}
 
+	resolveUserInput := func(questionID string, answer string) bool {
+		questionMu.Lock()
+		defer questionMu.Unlock()
+		q, ok := pendingQuestions[questionID]
+		if !ok || runCtx.Err() != nil {
+			return false
+		}
+		delete(pendingQuestions, questionID)
+		q.ch <- answer
+		return true
+	}
+
 	callRPC := func(callCtx context.Context, method string, params any) (zcodeRPCMessage, error) {
 		rpcMu.Lock()
 		nextRPCID++
@@ -245,6 +275,81 @@ func startZCodeAppServerWithArgs(
 			rpcMu.Unlock()
 			return zcodeRPCMessage{}, callCtx.Err()
 		}
+	}
+
+	// sendTurnPayload submits a prompt (with optional multimodal image blocks)
+	// and falls back to string `content` + `attachments` when an older ZCode
+	// server rejects array-shaped `content` with `-32602`.
+	sendTurnPayload := func(callCtx context.Context, method, sid, prompt string, images []string, extra map[string]any) (zcodeRPCMessage, error) {
+		blocks, attachments := buildZCodeMultimodalPayload(prompt, images)
+		makeParams := func(useBlocks bool) map[string]any {
+			p := map[string]any{
+				"sessionId": sid,
+				"mode":      modeID,
+			}
+			if useBlocks && len(blocks) > 0 {
+				p["content"] = blocks
+			} else {
+				p["content"] = prompt
+			}
+			if len(attachments) > 0 {
+				p["attachments"] = attachments
+				if !useBlocks {
+					p["images"] = attachments
+				}
+			}
+			for k, v := range extra {
+				p[k] = v
+			}
+			return p
+		}
+
+		resp, err := callRPC(callCtx, method, makeParams(len(blocks) > 0))
+		if err != nil {
+			return resp, err
+		}
+		if resp.Error != nil && resp.Error.Code == -32602 && len(blocks) > 0 {
+			resp, err = callRPC(callCtx, method, makeParams(false))
+		}
+		return resp, err
+	}
+
+	steerTurn := func(prompt string, images []string) bool {
+		if turnFinished.Load() || runCtx.Err() != nil {
+			return false
+		}
+		sessionMu.Lock()
+		sid := sessionID
+		sessionMu.Unlock()
+		if sid == "" {
+			return false
+		}
+
+		// `session/send` acknowledges turn start asynchronously before `turn.completed`,
+		// so the stdio request queue is idle during streaming; cap the wait so a wedged
+		// server returns false promptly and lets the UI fall back to cancel-and-relaunch.
+		steerCtx, cancelSteer := context.WithTimeout(runCtx, 2*time.Second)
+		defer cancelSteer()
+
+		resp, err := sendTurnPayload(steerCtx, "session/steer", sid, prompt, images, map[string]any{
+			"delivery": "steer",
+		})
+		if err != nil {
+			return false
+		}
+		if resp.Error != nil && resp.Error.Code == -32601 {
+			// Fallback for ZCode builds that handle mid-flight steering through
+			// `session/send` with explicit steer / immediate preemption flags.
+			resp, err = sendTurnPayload(steerCtx, "session/send", sid, prompt, images, map[string]any{
+				"steer":         true,
+				"sendQueuedNow": true,
+				"delivery":      "steer",
+			})
+			if err != nil {
+				return false
+			}
+		}
+		return resp.Error == nil
 	}
 
 	replyToServer := func(reqMsg zcodeRPCMessage, result any) {
@@ -680,6 +785,51 @@ func startZCodeAppServerWithArgs(
 		}
 	}
 
+	handleUserInputRequest := func(msg zcodeRPCMessage) {
+		qs := parseZCodeUserInputQuestions(msg.Params)
+		if len(qs) == 0 {
+			replyToServer(msg, map[string]any{
+				"action":    "decline",
+				"cancelled": true,
+				"reason":    "Empty user input request",
+			})
+			return
+		}
+
+		questionMu.Lock()
+		questionSeq++
+		qID := fmt.Sprintf("zcode-q-%d", questionSeq)
+		waitCh := make(chan string, 1)
+		pendingQuestions[qID] = &zcodePendingQuestion{ch: waitCh}
+		questionMu.Unlock()
+
+		emit(Event{
+			Kind:       EventQuestions,
+			QuestionID: qID,
+			Questions:  qs,
+		})
+
+		select {
+		case answer := <-waitCh:
+			replyToServer(msg, map[string]any{
+				"action": "accept",
+				"content": map[string]any{
+					"answer": answer,
+				},
+				"answer": answer,
+			})
+		case <-runCtx.Done():
+			questionMu.Lock()
+			delete(pendingQuestions, qID)
+			questionMu.Unlock()
+			replyToServer(msg, map[string]any{
+				"action":    "decline",
+				"cancelled": true,
+				"reason":    "Cancelled",
+			})
+		}
+	}
+
 	readerWG.Add(2)
 	go func() {
 		defer readerWG.Done()
@@ -723,10 +873,7 @@ func startZCodeAppServerWithArgs(
 			case "interaction/requestPermission":
 				go handlePermissionRequest(msg)
 			case "interaction/requestUserInput":
-				if qs := ParseStructuredQuestions(msg.Params); len(qs) > 0 {
-					emit(Event{Kind: EventQuestions, Questions: qs})
-				}
-				replyToServer(msg, map[string]any{"cancelled": true})
+				go handleUserInputRequest(msg)
 			case "session/lifecycle/changed":
 				// Lifecycle transition notifications are informational.
 			default:
@@ -766,14 +913,23 @@ func startZCodeAppServerWithArgs(
 		defer stopWatch()
 
 		var turnErr error
-		modeID := zcodeModeID(req)
+		mcpServers := resolveZCodeMCPServers(req.MCPServers)
 
 		runProtocol := func() error {
 			var sid string
 			if req.SessionID != "" {
-				resp, err := callRPC(runCtx, "session/resume", map[string]any{
+				resumeParams := map[string]any{
 					"sessionId": req.SessionID,
-				})
+				}
+				if len(mcpServers) > 0 {
+					resumeParams["mcpServers"] = mcpServers
+				}
+				resp, err := callRPC(runCtx, "session/resume", resumeParams)
+				if err == nil && resp.Error != nil && resp.Error.Code == -32602 && len(mcpServers) > 0 {
+					resp, err = callRPC(runCtx, "session/resume", map[string]any{
+						"sessionId": req.SessionID,
+					})
+				}
 				if err == nil && resp.Error == nil {
 					sid = firstNonEmpty(extractZCodeSessionID(resp.Result), req.SessionID)
 				}
@@ -783,15 +939,27 @@ func startZCodeAppServerWithArgs(
 				if wsPath == "" {
 					wsPath, _ = os.Getwd()
 				}
-				resp, err := callRPC(runCtx, "session/create", map[string]any{
+				createParams := map[string]any{
 					"workspace": map[string]any{
 						"workspacePath": wsPath,
 						"workspaceKey":  wsPath,
 					},
 					"mode": modeID,
-				})
+				}
+				if len(mcpServers) > 0 {
+					createParams["mcpServers"] = mcpServers
+				}
+				resp, err := callRPC(runCtx, "session/create", createParams)
 				if err != nil {
 					return fmt.Errorf("zcode session/create failed: %w", err)
+				}
+				if resp.Error != nil && resp.Error.Code == -32602 && len(mcpServers) > 0 {
+					// Retry without mcpServers before downgrading the workspace shape.
+					delete(createParams, "mcpServers")
+					resp, err = callRPC(runCtx, "session/create", createParams)
+					if err != nil {
+						return fmt.Errorf("zcode session/create failed: %w", err)
+					}
 				}
 				if resp.Error != nil && resp.Error.Code == -32602 {
 					// Fallback for ZCode versions expecting a flat string workspace/cwd.
@@ -847,14 +1015,10 @@ func startZCodeAppServerWithArgs(
 				})
 			}
 
-			sendParams := map[string]any{
-				"sessionId": sid,
-				"content":   req.Prompt,
-				"mode":      modeID,
-			}
+			extraSend := map[string]any{}
 			if modelID := strings.TrimSpace(req.Model); modelID != "" {
 				sel := buildZCodeModelSelection(modelID)
-				sendParams["modelSelection"] = sel
+				extraSend["modelSelection"] = sel
 				_, _ = callRPC(runCtx, "session/setModel", map[string]any{
 					"sessionId":      sid,
 					"modelId":        sel["modelId"],
@@ -862,7 +1026,7 @@ func startZCodeAppServerWithArgs(
 				})
 			}
 
-			sendResp, err := callRPC(runCtx, "session/send", sendParams)
+			sendResp, err := sendTurnPayload(runCtx, "session/send", sid, req.Prompt, req.Images, extraSend)
 			if err != nil {
 				return fmt.Errorf("zcode session/send failed: %w", err)
 			}
@@ -923,7 +1087,177 @@ func startZCodeAppServerWithArgs(
 		emit(doneEvent)
 	}()
 
-	return NewInteractiveRunHandle(cancelAll, done, resolveApproval), nil
+	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithUserInputResolver(resolveUserInput).
+		WithSteer(steerTurn), nil
+}
+
+func buildZCodeMultimodalPayload(prompt string, images []string) ([]map[string]any, []map[string]any) {
+	if len(images) == 0 {
+		return nil, nil
+	}
+	const maxImageBytes = 10 * 1024 * 1024
+	var attachments []map[string]any
+	blocks := []map[string]any{
+		{"type": "text", "text": prompt},
+	}
+	for _, imgPath := range images {
+		clean := strings.TrimSpace(imgPath)
+		mime := acpImageMIME(clean)
+		if mime == "" {
+			continue
+		}
+		st, err := os.Stat(clean)
+		if err != nil || st.IsDir() || st.Size() <= 0 || st.Size() > maxImageBytes {
+			continue
+		}
+		raw, err := os.ReadFile(clean)
+		if err != nil {
+			continue
+		}
+		b64 := base64.StdEncoding.EncodeToString(raw)
+		blocks = append(blocks, map[string]any{
+			"type":     "image",
+			"mimeType": mime,
+			"data":     b64,
+			"path":     clean,
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": mime,
+				"data":       b64,
+			},
+		})
+		attachments = append(attachments, map[string]any{
+			"type":     "image",
+			"name":     filepath.Base(clean),
+			"path":     clean,
+			"mimeType": mime,
+			"data":     b64,
+		})
+	}
+	if len(attachments) == 0 {
+		return nil, nil
+	}
+	return blocks, attachments
+}
+
+func parseZCodeUserInputQuestions(raw json.RawMessage) []QuestionItem {
+	if qs := ParseStructuredQuestions(raw); len(qs) > 0 {
+		return qs
+	}
+	var fallback struct {
+		Prompt  string `json:"prompt"`
+		Message string `json:"message"`
+		Title   string `json:"title"`
+	}
+	if json.Unmarshal(raw, &fallback) != nil {
+		return nil
+	}
+	prompt := strings.TrimSpace(firstNonEmpty(fallback.Prompt, fallback.Message, fallback.Title))
+	if prompt == "" {
+		return nil
+	}
+	return []QuestionItem{
+		{
+			Prompt: prompt,
+			Options: []QuestionOption{
+				{Number: 1, Label: "Continue"},
+			},
+		},
+	}
+}
+
+func resolveZCodeMCPServers(explicit []map[string]any) []map[string]any {
+	if len(explicit) > 0 {
+		return explicit
+	}
+	var baseDirs []string
+	if zcodeHome := strings.TrimSpace(os.Getenv("ZCODE_HOME")); zcodeHome != "" {
+		baseDirs = append(baseDirs, zcodeHome)
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		baseDirs = append(baseDirs, filepath.Join(home, ".zcode"))
+	}
+	for _, base := range baseDirs {
+		for _, rel := range []string{
+			filepath.Join("cli", "setting.json"),
+			filepath.Join("cli", "config.json"),
+			filepath.Join("v2", "config.json"),
+		} {
+			raw, err := os.ReadFile(filepath.Join(base, rel))
+			if err != nil {
+				continue
+			}
+			if servers := ParseZCodeMCPServers(raw); len(servers) > 0 {
+				return servers
+			}
+		}
+	}
+	return nil
+}
+
+// ParseZCodeMCPServers extracts MCP server definitions from ZCode's local
+// setting.json / config.json, supporting both array and named-map encodings.
+func ParseZCodeMCPServers(raw []byte) []map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		MCPServers json.RawMessage `json:"mcpServers"`
+		Config     *struct {
+			MCPServers json.RawMessage `json:"mcpServers"`
+		} `json:"config"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	target := doc.MCPServers
+	if len(target) == 0 && doc.Config != nil {
+		target = doc.Config.MCPServers
+	}
+	if !isMeaningfulRawJSON(target) {
+		return nil
+	}
+
+	var arr []map[string]any
+	if json.Unmarshal(target, &arr) == nil && len(arr) > 0 {
+		var out []map[string]any
+		for _, item := range arr {
+			if enabled, ok := item["disabled"].(bool); ok && enabled {
+				continue
+			}
+			out = append(out, item)
+		}
+		return out
+	}
+
+	var obj map[string]map[string]any
+	if json.Unmarshal(target, &obj) == nil && len(obj) > 0 {
+		names := make([]string, 0, len(obj))
+		for k := range obj {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		out := make([]map[string]any, 0, len(names))
+		for _, name := range names {
+			entry := obj[name]
+			if entry == nil {
+				continue
+			}
+			if disabled, ok := entry["disabled"].(bool); ok && disabled {
+				continue
+			}
+			cp := make(map[string]any, len(entry)+1)
+			for k, v := range entry {
+				cp[k] = v
+			}
+			if _, hasName := cp["name"]; !hasName {
+				cp["name"] = name
+			}
+			out = append(out, cp)
+		}
+		return out
+	}
+	return nil
 }
 
 func unwrapZCodeSessionEvent(params json.RawMessage) (string, json.RawMessage) {

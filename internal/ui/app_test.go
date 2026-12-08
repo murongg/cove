@@ -3840,6 +3840,118 @@ func TestZCodeModelPickerModeAndHandoff(t *testing.T) {
 	}
 }
 
+type zcodeTestRunnerFunc func(context.Context, agent.RunRequest, func(agent.Event)) (*agent.RunHandle, error)
+
+func (f zcodeTestRunnerFunc) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	return f(ctx, req, onEvent)
+}
+
+func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
+	mockCLIPath(t, ProviderZCode)
+	app, tester := newHeadlessApp(false, "en")
+	app.RefreshCLIStatus()
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.Provider = ProviderZCode
+	th.WorktreePath = t.TempDir()
+	th.Messages = nil
+
+	var (
+		cancelled  bool
+		gotQID     string
+		gotAnswer  string
+		gotSteer   string
+		emitEvent  func(agent.Event)
+		startedCh  = make(chan struct{})
+		turnDoneCh = make(chan struct{})
+	)
+	app.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+		emitEvent = onEvent
+		h := agent.NewInteractiveRunHandle(func() {
+			cancelled = true
+		}, turnDoneCh, nil).WithUserInputResolver(func(qid, ans string) bool {
+			gotQID = qid
+			gotAnswer = ans
+			return true
+		}).WithSteer(func(prompt string, _ []string) bool {
+			gotSteer = prompt
+			return true
+		})
+		close(startedCh)
+		return h, nil
+	})
+
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	app.dispatchPromptToThread(tab, th, "Design the API", nil, nil)
+
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected mock runner Start to be invoked")
+	}
+
+	// 1. Live reverse RPC question card resolves directly on RunHandle without queueing.
+	emitEvent(agent.Event{
+		Kind:       agent.EventQuestions,
+		QuestionID: "zcode-q-1",
+		Questions: []agent.QuestionItem{
+			{
+				Prompt: "Pick transport",
+				Options: []agent.QuestionOption{
+					{Number: 1, Label: "NDJSON stdio"},
+					{Number: 2, Label: "WebSocket"},
+				},
+			},
+		},
+	})
+	app.Sync()
+	tester.Frame()
+
+	liveMsg := th.runningMessage
+	if liveMsg == nil || liveMsg.Questions == nil || liveMsg.Questions.QuestionID != "zcode-q-1" {
+		t.Fatalf("expected live QuestionCard with QuestionID zcode-q-1, got %+v", liveMsg)
+	}
+	if th.Status != StatusWaiting {
+		t.Fatalf("expected StatusWaiting on interactive question, got %v", th.Status)
+	}
+	liveMsg.Questions.toggleOption(0, 0)
+	app.submitQuestionCard(pane, tab, th, liveMsg.Questions)
+	if gotQID != "zcode-q-1" || !strings.Contains(gotAnswer, "NDJSON stdio") {
+		t.Fatalf("expected ResolveUserInput(zcode-q-1, NDJSON stdio), got qid=%q ans=%q", gotQID, gotAnswer)
+	}
+	if len(th.Queue) != 0 || cancelled {
+		t.Fatalf("expected live input resolution without queueing or cancelling (queue=%d cancelled=%v)", len(th.Queue), cancelled)
+	}
+	if th.Status != StatusRunning {
+		t.Fatalf("expected StatusRunning after answering live question, got %v", th.Status)
+	}
+
+	// 2. Mid-flight steering invokes RunHandle.Steer without cancelling the live process
+	//    and routes subsequent streamed text into the new post-steer assistant message.
+	emitEvent(agent.Event{Kind: agent.EventText, Text: "Initial draft"})
+	tab.ComposerInput = "Switch to Go tests"
+	app.steerMessageInTab(pane, tab)
+
+	if cancelled {
+		t.Fatal("expected native in-flight steer to avoid cancelling active process")
+	}
+	if gotSteer != "Switch to Go tests" {
+		t.Fatalf("expected Steer prompt 'Switch to Go tests', got %q", gotSteer)
+	}
+	emitEvent(agent.Event{Kind: agent.EventText, Text: "Updated with Go tests"})
+	emitEvent(agent.Event{Kind: agent.EventDone})
+	close(turnDoneCh)
+
+	if len(th.Messages) != 4 {
+		t.Fatalf("expected 4 chronological messages [user1, assistant1, userSteer, assistant2], got %d", len(th.Messages))
+	}
+	if th.Messages[1].Text != "Initial draft" || th.Messages[2].Text != "Switch to Go tests" || th.Messages[3].Text != "Updated with Go tests" {
+		t.Fatalf("unexpected chronological messages: %q | %q | %q", th.Messages[1].Text, th.Messages[2].Text, th.Messages[3].Text)
+	}
+}
+
 func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	th := app.activeThread()

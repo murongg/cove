@@ -1920,6 +1920,13 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	tab.Attachments = nil
 
 	if busy, liveMsg := threadActiveRun(t); busy {
+		if a.trySteerActiveRun(tab, t, liveMsg, text, refs, atts) {
+			if c != nil {
+				c.Toast(a.t("toast.steeredMessage"))
+			}
+			a.Sync()
+			return
+		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
 		if c != nil {
 			c.Toast(a.t("toast.steeredMessage"))
@@ -1937,6 +1944,13 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	if busy, liveMsg := threadActiveRun(t); busy {
+		if a.trySteerActiveRun(tab, t, liveMsg, qm.Text, qm.QuotedRefs, qm.Attachments) {
+			if c != nil {
+				c.Toast(a.t("toast.steeredMessage"))
+			}
+			a.Sync()
+			return
+		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
 		if c != nil {
 			c.Toast(a.t("toast.steeredMessage"))
@@ -1979,6 +1993,47 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 		return
 	}
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+}
+
+func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text string, refs []string, atts []Attachment) bool {
+	if t == nil || t.IsDemo || t.RunHandle == nil {
+		return false
+	}
+	text = strings.TrimSpace(text)
+	atts = cloneAttachments(atts)
+	if text == "" && len(atts) == 0 {
+		return false
+	}
+	displayText := formatPromptDisplay(text, refs)
+	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
+	if !t.RunHandle.Steer(agentPrompt, imagePaths) {
+		return false
+	}
+	if t.runningMessage != nil {
+		liveMsg = t.runningMessage
+	}
+	if liveMsg != nil {
+		liveMsg.finishStream()
+	}
+	t.Messages = append(t.Messages, &Message{
+		ID:          a.nextID("msg-u"),
+		IsUser:      true,
+		Text:        displayText,
+		Attachments: atts,
+	})
+	nextReply := &Message{
+		ID:           a.nextID("msg-a"),
+		ThinkingLive: true,
+	}
+	t.Messages = append(t.Messages, nextReply)
+	t.runningMessage = nextReply
+	t.Status = StatusRunning
+	t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("↯ steered active session: %q", agentPrompt))
+	if tab != nil {
+		tab.ForceScrollBottom = true
+	}
+	a.savePreferences()
+	return true
 }
 
 func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {

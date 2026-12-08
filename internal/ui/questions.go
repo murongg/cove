@@ -33,6 +33,7 @@ func (a *QuestionAnswerState) ensureOtherSig() *ui.Signal[string] {
 // QuestionCardState holds a parsed or structured questionnaire attached to an
 // assistant message along with per-question selection state.
 type QuestionCardState struct {
+	QuestionID string
 	SourceText string
 	Parsed     bool
 	Structured bool
@@ -304,6 +305,16 @@ func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard 
 	}
 	a.focusPane(pane)
 	qCard.Submitted = true
+
+	// If this questionnaire originated from a live bidirectional reverse RPC
+	// request (e.g. ZCode `interaction/requestUserInput`), deliver the answer
+	// directly to the waiting runner so the active turn resumes in-place.
+	if qCard.QuestionID != "" && t.RunHandle != nil && t.RunHandle.ResolveUserInput(qCard.QuestionID, reply) {
+		t.Status = StatusRunning
+		t.TerminalLogs = append(t.TerminalLogs, "✓ answered interactive prompt")
+		a.Sync()
+		return
+	}
 
 	if busy, _ := threadActiveRun(t); busy {
 		t.Queue = append(t.Queue, QueuedMessage{

@@ -492,6 +492,301 @@ func TestZCodeCLIUpdater(t *testing.T) {
 	}
 }
 
+func TestZCodeAppServerMultimodalImages(t *testing.T) {
+	workDir := t.TempDir()
+	imgPath := filepath.Join(workDir, "shot.png")
+	// Minimal valid synthetic PNG header bytes for unit testing.
+	if err := os.WriteFile(imgPath, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x01, 0x02}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		scenario string
+		wantSub  string
+	}{
+		{"blocks", "multimodal_blocks", "blocks=2 attachments=1"},
+		{"string_fallback", "multimodal_string_fallback", "string_fallback=1 attachments=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+			t.Setenv("COVE_TEST_ZCODE_SCENARIO", tc.scenario)
+
+			var (
+				mu   sync.Mutex
+				text strings.Builder
+			)
+			h, err := startZCodeAppServerWithArgs(
+				context.Background(),
+				exe,
+				[]string{"-test.run=^TestHelperZCodeServer$"},
+				RunRequest{
+					Provider:     ProviderZCode,
+					WorktreePath: workDir,
+					Prompt:       "Analyze this screenshot",
+					Images:       []string{imgPath},
+				},
+				func(ev Event) {
+					if ev.Kind == EventError {
+						t.Errorf("unexpected error: %s", ev.Err)
+					}
+					if ev.Kind == EventText {
+						mu.Lock()
+						text.WriteString(ev.Text)
+						mu.Unlock()
+					}
+				},
+			)
+			if err != nil {
+				t.Fatalf("startZCodeAppServerWithArgs: %v", err)
+			}
+			select {
+			case <-h.Done():
+			case <-time.After(10 * time.Second):
+				h.Cancel()
+				t.Fatal("timed out waiting for multimodal ZCode turn")
+			}
+			mu.Lock()
+			got := text.String()
+			mu.Unlock()
+			if !strings.Contains(got, tc.wantSub) {
+				t.Fatalf("expected %q in output, got %q", tc.wantSub, got)
+			}
+		})
+	}
+}
+
+func TestZCodeAppServerInteractiveUserInput(t *testing.T) {
+	workDir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	t.Setenv("COVE_TEST_ZCODE_SCENARIO", "user_input")
+
+	var (
+		mu       sync.Mutex
+		answered bool
+		gotQID   string
+		gotQs    []QuestionItem
+		text     strings.Builder
+		handle   *RunHandle
+	)
+	handleReady := make(chan struct{})
+
+	h, err := startZCodeAppServerWithArgs(
+		context.Background(),
+		exe,
+		[]string{"-test.run=^TestHelperZCodeServer$"},
+		RunRequest{
+			Provider:     ProviderZCode,
+			WorktreePath: workDir,
+			Prompt:       "Help choose a strategy",
+		},
+		func(ev Event) {
+			mu.Lock()
+			if ev.Kind == EventError {
+				t.Errorf("unexpected error: %s", ev.Err)
+			}
+			if ev.Kind == EventText {
+				text.WriteString(ev.Text)
+			}
+			needAnswer := ev.Kind == EventQuestions && !answered
+			if needAnswer {
+				answered = true
+				gotQID = ev.QuestionID
+				gotQs = ev.Questions
+			}
+			mu.Unlock()
+			if needAnswer {
+				go func(qid string) {
+					<-handleReady
+					if !handle.ResolveUserInput(qid, "Native RPC bridge") {
+						t.Errorf("ResolveUserInput(%q) returned false", qid)
+					}
+				}(ev.QuestionID)
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("startZCodeAppServerWithArgs: %v", err)
+	}
+	handle = h
+	close(handleReady)
+
+	select {
+	case <-h.Done():
+	case <-time.After(10 * time.Second):
+		h.Cancel()
+		t.Fatal("timed out waiting for user-input ZCode turn")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotQID == "" || len(gotQs) != 1 || len(gotQs[0].Options) != 2 {
+		t.Fatalf("expected structured question with ID and 2 options, got qid=%q qs=%+v", gotQID, gotQs)
+	}
+	if !strings.Contains(text.String(), "answer=Native RPC bridge") {
+		t.Fatalf("expected echoed answer in turn output, got %q", text.String())
+	}
+}
+
+func TestZCodeAppServerInFlightSteer(t *testing.T) {
+	workDir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		scenario string
+		wantSub  string
+	}{
+		{"native_steer", "steer_native", "steered=Focus on unit tests"},
+		{"send_fallback", "steer_fallback", "steered_fallback=Focus on unit tests"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+			t.Setenv("COVE_TEST_ZCODE_SCENARIO", tc.scenario)
+
+			started := make(chan struct{}, 1)
+			var (
+				mu   sync.Mutex
+				text strings.Builder
+			)
+			h, err := startZCodeAppServerWithArgs(
+				context.Background(),
+				exe,
+				[]string{"-test.run=^TestHelperZCodeServer$"},
+				RunRequest{
+					Provider:     ProviderZCode,
+					WorktreePath: workDir,
+					Prompt:       "Refactor package",
+				},
+				func(ev Event) {
+					if ev.Kind == EventError {
+						t.Errorf("unexpected error: %s", ev.Err)
+					}
+					if ev.Kind == EventText {
+						mu.Lock()
+						text.WriteString(ev.Text)
+						mu.Unlock()
+						select {
+						case started <- struct{}{}:
+						default:
+						}
+					}
+				},
+			)
+			if err != nil {
+				t.Fatalf("startZCodeAppServerWithArgs: %v", err)
+			}
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				h.Cancel()
+				t.Fatal("timed out waiting for turn start")
+			}
+
+			if !h.Steer("Focus on unit tests", nil) {
+				h.Cancel()
+				t.Fatal("expected Steer() to succeed on active ZCode turn")
+			}
+
+			select {
+			case <-h.Done():
+			case <-time.After(10 * time.Second):
+				h.Cancel()
+				t.Fatal("timed out waiting for steered ZCode turn to finish")
+			}
+			mu.Lock()
+			got := text.String()
+			mu.Unlock()
+			if !strings.Contains(got, tc.wantSub) {
+				t.Fatalf("expected %q in output, got %q", tc.wantSub, got)
+			}
+		})
+	}
+}
+
+func TestZCodeAppServerMCPAndHostAuthMode(t *testing.T) {
+	workDir := t.TempDir()
+	zcodeHome := t.TempDir()
+	t.Setenv("ZCODE_HOME", zcodeHome)
+	cliDir := filepath.Join(zcodeHome, "cli")
+	if err := os.MkdirAll(cliDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settingJSON := `{
+  "mcpServers": {
+    "docs": { "command": "npx", "args": ["-y", "docs-mcp"] },
+    "disabled-srv": { "command": "noop", "disabled": true }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(cliDir, "setting.json"), []byte(settingJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	parsed := ParseZCodeMCPServers([]byte(settingJSON))
+	if len(parsed) != 1 || parsed[0]["name"] != "docs" {
+		t.Fatalf("unexpected ParseZCodeMCPServers output: %+v", parsed)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	t.Setenv("COVE_TEST_ZCODE_SCENARIO", "mcp_and_auth")
+
+	var (
+		mu   sync.Mutex
+		text strings.Builder
+	)
+	h, err := startZCodeAppServerWithArgs(
+		context.Background(),
+		exe,
+		[]string{"-test.run=^TestHelperZCodeServer$"},
+		RunRequest{
+			Provider:     ProviderZCode,
+			WorktreePath: workDir,
+			Prompt:       "Check MCP and auth",
+			AuthMode:     "host",
+		},
+		func(ev Event) {
+			if ev.Kind == EventError {
+				t.Errorf("unexpected error: %s", ev.Err)
+			}
+			if ev.Kind == EventText {
+				mu.Lock()
+				text.WriteString(ev.Text)
+				mu.Unlock()
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("startZCodeAppServerWithArgs: %v", err)
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(10 * time.Second):
+		h.Cancel()
+		t.Fatal("timed out waiting for MCP/auth ZCode turn")
+	}
+	mu.Lock()
+	got := text.String()
+	mu.Unlock()
+	if !strings.Contains(got, "auth=host") || !strings.Contains(got, "mcp=docs") {
+		t.Fatalf("expected auth=host and mcp=docs, got %q", got)
+	}
+}
+
 // TestHelperZCodeServer is a synthetic subprocess implementing ZCode's
 // `app-server --stdio` NDJSON protocol for hermetic tests.
 func TestHelperZCodeServer(t *testing.T) {
@@ -508,10 +803,11 @@ func TestHelperZCodeServer(t *testing.T) {
 	}
 
 	var (
-		sessionID     = "sess_zcode_001"
-		selectedModel string
-		selectedMode  string
-		legacySub     bool
+		sessionID       = "sess_zcode_001"
+		selectedModel   string
+		selectedMode    string
+		legacySub       bool
+		createdMCPNames []string
 	)
 
 	for sc.Scan() {
@@ -542,6 +838,15 @@ func TestHelperZCodeServer(t *testing.T) {
 		case "session/create":
 			if m, ok := params["mode"].(string); ok {
 				selectedMode = m
+			}
+			if mcps, ok := params["mcpServers"].([]any); ok {
+				for _, item := range mcps {
+					if m, ok := item.(map[string]any); ok {
+						if name, _ := m["name"].(string); name != "" {
+							createdMCPNames = append(createdMCPNames, name)
+						}
+					}
+				}
 			}
 			if scenario == "full_turn" {
 				// Trigger reverse request for runtime preferences during session/create.
@@ -605,7 +910,70 @@ func TestHelperZCodeServer(t *testing.T) {
 			}
 			writeObj(map[string]any{"id": id, "result": map[string]any{}})
 
+		case "session/steer":
+			if scenario == "steer_fallback" {
+				writeObj(map[string]any{
+					"id":    id,
+					"error": map[string]any{"code": -32601, "message": "method not found"},
+				})
+				continue
+			}
+			steeredText, _ := params["content"].(string)
+			writeObj(map[string]any{"id": id, "result": map[string]any{"steered": true}})
+			writeObj(map[string]any{
+				"method": "session/event",
+				"params": map[string]any{
+					"sessionId": sessionID,
+					"type":      "model.streaming",
+					"payload": map[string]any{
+						"kind":  "text_delta",
+						"delta": "steered=" + steeredText,
+					},
+				},
+			})
+			writeObj(map[string]any{
+				"method": "session/event",
+				"params": map[string]any{
+					"sessionId": sessionID,
+					"type":      "turn.completed",
+					"payload":   map[string]any{"outcome": "done"},
+				},
+			})
+
 		case "session/send":
+			if isSteer, _ := params["steer"].(bool); isSteer && scenario == "steer_fallback" {
+				steeredText, _ := params["content"].(string)
+				writeObj(map[string]any{"id": id, "result": map[string]any{"accepted": true}})
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "model.streaming",
+						"payload": map[string]any{
+							"kind":  "text_delta",
+							"delta": "steered_fallback=" + steeredText,
+						},
+					},
+				})
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "turn.completed",
+						"payload":   map[string]any{"outcome": "done"},
+					},
+				})
+				continue
+			}
+			if scenario == "multimodal_string_fallback" {
+				if _, isSlice := params["content"].([]any); isSlice {
+					writeObj(map[string]any{
+						"id":    id,
+						"error": map[string]any{"code": -32602, "message": "content must be string"},
+					})
+					continue
+				}
+			}
 			if m, ok := params["mode"].(string); ok && m != "" {
 				selectedMode = m
 			}
@@ -749,7 +1117,7 @@ func TestHelperZCodeServer(t *testing.T) {
 					},
 				})
 
-			case "hang_until_stop":
+			case "hang_until_stop", "steer_native", "steer_fallback":
 				writeObj(map[string]any{
 					"method": "session/event",
 					"params": map[string]any{
@@ -759,6 +1127,127 @@ func TestHelperZCodeServer(t *testing.T) {
 							"kind":  "text_delta",
 							"delta": "Working...",
 						},
+					},
+				})
+
+			case "multimodal_blocks":
+				blocks, _ := params["content"].([]any)
+				atts, _ := params["attachments"].([]any)
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "model.streaming",
+						"payload": map[string]any{
+							"kind":  "text_delta",
+							"delta": fmt.Sprintf("blocks=%d attachments=%d", len(blocks), len(atts)),
+						},
+					},
+				})
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "turn.completed",
+						"payload":   map[string]any{"outcome": "done"},
+					},
+				})
+
+			case "multimodal_string_fallback":
+				atts, _ := params["attachments"].([]any)
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "model.streaming",
+						"payload": map[string]any{
+							"kind":  "text_delta",
+							"delta": fmt.Sprintf("string_fallback=1 attachments=%d", len(atts)),
+						},
+					},
+				})
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "turn.completed",
+						"payload":   map[string]any{"outcome": "done"},
+					},
+				})
+
+			case "user_input":
+				writeObj(map[string]any{
+					"id":     "srv-ui-1",
+					"method": "interaction/requestUserInput",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"prompt":    "Choose implementation strategy:",
+						"questions": []map[string]any{
+							{
+								"id":    "q1",
+								"title": "Implementation approach",
+								"options": []map[string]any{
+									{"label": "Native RPC bridge", "description": "Direct stdio protocol"},
+									{"label": "ACP adapter", "description": "Use ACP shim"},
+								},
+								"multiSelect": false,
+							},
+						},
+					},
+				})
+				ans := "missing"
+				if sc.Scan() {
+					var uiResp struct {
+						Result struct {
+							Action  string `json:"action"`
+							Content struct {
+								Answer string `json:"answer"`
+							} `json:"content"`
+						} `json:"result"`
+					}
+					_ = json.Unmarshal([]byte(sc.Text()), &uiResp)
+					if uiResp.Result.Action == "accept" {
+						ans = uiResp.Result.Content.Answer
+					}
+				}
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "model.streaming",
+						"payload": map[string]any{
+							"kind":  "text_delta",
+							"delta": "answer=" + ans,
+						},
+					},
+				})
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "turn.completed",
+						"payload":   map[string]any{"outcome": "done"},
+					},
+				})
+
+			case "mcp_and_auth":
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "model.streaming",
+						"payload": map[string]any{
+							"kind":  "text_delta",
+							"delta": fmt.Sprintf("auth=%s mcp=%s", os.Getenv("ZCODE_APP_SERVER_AUTH_MODE"), strings.Join(createdMCPNames, ",")),
+						},
+					},
+				})
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "turn.completed",
+						"payload":   map[string]any{"outcome": "done"},
 					},
 				})
 			}

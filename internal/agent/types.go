@@ -111,6 +111,7 @@ type Event struct {
 	ToolExitCode     *int
 	ToolError        bool
 	PlanSteps        []PlanStep
+	QuestionID       string
 	Questions        []QuestionItem
 	Usage            *UsageStats
 	ApprovalID       string
@@ -135,13 +136,17 @@ type RunRequest struct {
 	Mode         PermissionMode
 	HookURL      string
 	ThreadID     string
+	MCPServers   []map[string]any
+	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
 }
 
 // RunHandle controls an active background agent process.
 type RunHandle struct {
-	cancel          func()
-	done            chan struct{}
-	resolveApproval func(approvalID string, decision ApprovalDecision) bool
+	cancel           func()
+	done             chan struct{}
+	resolveApproval  func(approvalID string, decision ApprovalDecision) bool
+	resolveUserInput func(questionID string, answer string) bool
+	steer            func(prompt string, images []string) bool
 }
 
 // NewRunHandle constructs a RunHandle with custom cancellation and completion
@@ -170,6 +175,42 @@ func (h *RunHandle) ResolveApproval(approvalID string, decision ApprovalDecision
 		return false
 	}
 	return h.resolveApproval(approvalID, decision)
+}
+
+// WithUserInputResolver attaches a callback for answering interactive user-input
+// reverse RPC prompts (such as ZCode's `interaction/requestUserInput`).
+func (h *RunHandle) WithUserInputResolver(fn func(questionID string, answer string) bool) *RunHandle {
+	if h != nil {
+		h.resolveUserInput = fn
+	}
+	return h
+}
+
+// ResolveUserInput delivers the user's submitted questionnaire answer to the
+// active runner. Returns true if questionID matched an open waiting prompt.
+func (h *RunHandle) ResolveUserInput(questionID string, answer string) bool {
+	if h == nil || h.resolveUserInput == nil || questionID == "" {
+		return false
+	}
+	return h.resolveUserInput(questionID, answer)
+}
+
+// WithSteer attaches a callback for injecting mid-flight steering prompts into
+// an active persistent runner (such as ZCode's `session/steer`).
+func (h *RunHandle) WithSteer(fn func(prompt string, images []string) bool) *RunHandle {
+	if h != nil {
+		h.steer = fn
+	}
+	return h
+}
+
+// Steer injects a follow-up steering prompt directly into the active turn when
+// the runner supports mid-flight steering. Returns false if unsupported or idle.
+func (h *RunHandle) Steer(prompt string, images []string) bool {
+	if h == nil || h.steer == nil {
+		return false
+	}
+	return h.steer(prompt, images)
 }
 
 // Cancel terminates the running agent process group immediately.
