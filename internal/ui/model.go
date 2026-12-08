@@ -112,6 +112,34 @@ func newDiffFile(name, path, kind, oldText, newText string) *DiffFile {
 	}
 }
 
+// newPreviewFile creates a read-only full-file DiffFile for inspecting an
+// unchanged file inside the right-hand panel without adding it to Thread.Files
+// (keeping Diff counts, sidebar stats, and Commit dialogs accurate).
+func newPreviewFile(name, path, content string) *DiffFile {
+	oldBuf := editor.NewBuffer(content)
+	newBuf := editor.NewBuffer(content)
+	lang := editor.LanguageForText(name, content)
+	if lang != nil {
+		oldBuf.SetLanguage(lang)
+		newBuf.SetLanguage(lang)
+	}
+	panel := &editor.DiffState{
+		Old:             oldBuf,
+		New:             newBuf,
+		Layout:          editor.DiffUnified,
+		Inline:          editor.DiffInlineWordAlt,
+		Indicators:      editor.DiffClassic,
+		LineSelection:   true,
+		Wrap:            true,
+		ExpandUnchanged: true,
+	}
+	return &DiffFile{
+		Name:      name,
+		Path:      path,
+		PanelDiff: panel,
+	}
+}
+
 // ReasoningBlock mirrors Arc UI's collapsible thinking block inside a chat turn.
 type ReasoningBlock struct {
 	ID       string

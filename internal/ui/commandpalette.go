@@ -144,6 +144,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			run: func() {
 				a.ShowSettings = false
 				a.ShowDiff = !a.ShowDiff
+				if !a.ShowDiff {
+					a.clearPreviewFile()
+				}
 				a.Sync()
 			},
 		},

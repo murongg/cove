@@ -495,6 +495,141 @@ func DiffSinceRef(ctx context.Context, worktreePath, compareRef string) ([]FileC
 	return diffAgainstRef(ctx, worktreePath, ref)
 }
 
+// FileDiffAgainstBase looks up a single file's diff between merge-base(HEAD, baseBranch)
+// and the current worktree/HEAD. Used as a read-only fallback when the user clicks a
+// file row whose edits were already committed on the branch (so StatusAndDiffs vs HEAD
+// no longer lists it). Returns (nil, nil) when the file is unchanged relative to base.
+func FileDiffAgainstBase(ctx context.Context, worktreePath, baseBranch, relPath string) (*FileChange, error) {
+	target := strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/"))
+	target = strings.TrimPrefix(target, "./")
+	target = strings.TrimSuffix(target, "/")
+	if target == "" {
+		return nil, nil
+	}
+	wt := expandHome(worktreePath)
+	if st, err := os.Stat(wt); err != nil || !st.IsDir() {
+		return nil, nil
+	}
+	headSHA := HeadSHA(ctx, wt)
+	if headSHA == "" {
+		return nil, nil
+	}
+
+	candidates := make([]string, 0, 6)
+	seenCand := map[string]struct{}{}
+	addCand := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return
+		}
+		if _, ok := seenCand[ref]; ok {
+			return
+		}
+		seenCand[ref] = struct{}{}
+		candidates = append(candidates, ref)
+	}
+	if b := strings.TrimSpace(baseBranch); b != "" {
+		addCand(b)
+		if !strings.HasPrefix(b, "origin/") {
+			addCand("origin/" + b)
+		}
+	}
+	addCand("main")
+	addCand("origin/main")
+	addCand("master")
+	addCand("origin/master")
+
+	mergeBase := ""
+	for _, cand := range candidates {
+		if out, err := runGit(ctx, wt, "--no-optional-locks", "merge-base", "HEAD", cand); err == nil {
+			if mb := strings.TrimSpace(out); mb != "" {
+				mergeBase = mb
+				break
+			}
+		}
+	}
+	if mergeBase == "" || mergeBase == headSHA {
+		return nil, nil
+	}
+
+	diffOut, err := runGit(ctx, wt, "--no-optional-locks", "-c", "core.quotepath=false", "diff", "--name-status", mergeBase)
+	if err != nil {
+		return nil, err
+	}
+
+	type entry struct {
+		path string
+		kind string
+	}
+	var exact *entry
+	var suffixMatch *entry
+	suffixAmbiguous := false
+	suffix := "/" + target
+	for _, line := range strings.Split(diffOut, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		status := fields[0]
+		p := strings.TrimSpace(strings.ReplaceAll(fields[len(fields)-1], "\\", "/"))
+		p = strings.TrimPrefix(p, "./")
+		if p == "" {
+			continue
+		}
+		kind := "M"
+		switch {
+		case strings.HasPrefix(status, "A"):
+			kind = "A"
+		case strings.HasPrefix(status, "D"):
+			kind = "D"
+		}
+		if p == target {
+			exact = &entry{path: p, kind: kind}
+			break
+		}
+		if strings.HasSuffix(p, suffix) {
+			if suffixMatch != nil {
+				suffixAmbiguous = true
+			} else {
+				suffixMatch = &entry{path: p, kind: kind}
+			}
+		}
+	}
+
+	matched := exact
+	if matched == nil && !suffixAmbiguous {
+		matched = suffixMatch
+	}
+	if matched == nil {
+		return nil, nil
+	}
+
+	var oldText, newText string
+	if matched.kind != "A" {
+		if out, showErr := runGit(ctx, wt, "show", mergeBase+":"+matched.path); showErr == nil {
+			oldText = sanitizeTextContent(out)
+		}
+	}
+	if matched.kind != "D" {
+		if raw, readErr := os.ReadFile(filepath.Join(wt, matched.path)); readErr == nil {
+			newText = sanitizeBytesContent(raw)
+		} else if out, showErr := runGit(ctx, wt, "show", "HEAD:"+matched.path); showErr == nil {
+			newText = sanitizeTextContent(out)
+		}
+	}
+	return &FileChange{
+		Name:       filepath.Base(matched.path),
+		Path:       matched.path,
+		ChangeKind: matched.kind,
+		OldContent: oldText,
+		NewContent: newText,
+	}, nil
+}
+
 // DiffBetweenRefs compares two committed trees (fromRef -> toRef) without
 // reading uncommitted working-tree files. Supports EmptyTreeSHA as fromRef.
 func DiffBetweenRefs(ctx context.Context, worktreePath, fromRef, toRef string) ([]FileChange, error) {

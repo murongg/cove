@@ -112,7 +112,7 @@ func (a *App) ensureSignals() {
 	a.sig.showOnboarding = ui.NewSignal(a.ShowOnboarding)
 	a.sig.showSettings = ui.NewSignal(a.ShowSettings)
 	a.sig.sidebarHidden = ui.NewSignal(a.SidebarHidden)
-	a.sig.showDiff = ui.NewSignal(a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
+	a.sig.showDiff = ui.NewSignal(a.shouldShowDiffPanel())
 	a.sig.sidebarWidth = ui.NewSignal(a.SidebarWidth)
 	a.sig.chatSplitPct = ui.NewSignal(a.ChatSplitPct)
 	a.sig.diffChatPct = ui.NewSignal(a.diffPctFromWidth())
@@ -182,9 +182,47 @@ func (a *App) paneTabKey(paneIdx int) string {
 	return fmt.Sprintf("%s:%s:%s:%d", p.ID, tab.ID, tab.ThreadID, tab.ViewMode)
 }
 
+func (a *App) activePreviewFile() *DiffFile {
+	if a.PreviewFile == nil || a.PreviewFile.PanelDiff == nil {
+		return nil
+	}
+	if a.PreviewThreadID != "" && a.PreviewThreadID != a.ActiveThreadID {
+		return nil
+	}
+	return a.PreviewFile
+}
+
+func (a *App) setPreviewFile(threadID string, df *DiffFile) {
+	a.PreviewFile = df
+	a.PreviewThreadID = threadID
+	a.previewRev++
+}
+
+func (a *App) clearPreviewFile() {
+	a.PreviewFile = nil
+	a.PreviewThreadID = ""
+}
+
+func (a *App) shouldShowDiffPanel() bool {
+	if !a.ShowDiff {
+		return false
+	}
+	th := a.activeThread()
+	if th == nil {
+		return false
+	}
+	return th.hasGitRepo() || a.activePreviewFile() != nil
+}
+
 func (a *App) activeDiffFileKey() string {
 	th := a.activeThread()
-	if th == nil || len(th.Files) == 0 {
+	if th == nil {
+		return ""
+	}
+	if pf := a.activePreviewFile(); pf != nil {
+		return fmt.Sprintf("preview:%s:%s:%d:%d", th.ID, pf.Path, a.previewRev, a.DiffLayout)
+	}
+	if len(th.Files) == 0 {
 		return ""
 	}
 	idx := a.ActiveFileIdx
@@ -218,7 +256,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.showOnboarding, a.ShowOnboarding)
 	setIfDiff(a.sig.showSettings, a.ShowSettings)
 	setIfDiff(a.sig.sidebarHidden, a.SidebarHidden)
-	setIfDiff(a.sig.showDiff, a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
+	setIfDiff(a.sig.showDiff, a.shouldShowDiffPanel())
 	setIfDiff(a.sig.sidebarWidth, a.SidebarWidth)
 	setIfDiff(a.sig.chatSplitPct, a.ChatSplitPct)
 	setIfDiff(a.sig.diffChatPct, a.diffPctFromWidth())

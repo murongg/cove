@@ -1,7 +1,10 @@
 package coveui
 
 import (
+	"bytes"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -379,36 +382,101 @@ func findToolDiffFile(t *Thread, m *Message, relPath string) (threadIdx int, fil
 	return -1, nil
 }
 
+const maxPreviewFileBytes = 512 * 1024
+
+// readLocalPreviewFile loads a local UTF-8/text file into a read-only DiffFile
+// for inspection in the right-hand panel. Returns nil for missing, directory,
+// or binary files so the viewer never renders binary garbage.
+func readLocalPreviewFile(absPath, displayPath string) *DiffFile {
+	absPath = strings.TrimSpace(absPath)
+	if absPath == "" {
+		return nil
+	}
+	st, err := os.Stat(absPath)
+	if err != nil || st.IsDir() {
+		return nil
+	}
+	f, err := os.Open(absPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxPreviewFileBytes+1))
+	if err != nil {
+		return nil
+	}
+	truncated := len(raw) > maxPreviewFileBytes
+	if truncated {
+		raw = raw[:maxPreviewFileBytes]
+	}
+	probeLen := len(raw)
+	if probeLen > 8192 {
+		probeLen = 8192
+	}
+	if bytes.IndexByte(raw[:probeLen], 0) >= 0 {
+		return nil
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if truncated {
+		text += "\n... (truncated at 512 KiB)\n"
+	}
+	name := filepath.Base(absPath)
+	path := cleanRelPath(displayPath)
+	if path == "" {
+		path = name
+	}
+	return newPreviewFile(name, path, text)
+}
+
 // openToolFileDiff opens the right-hand Changes & Diff inspector focused on
-// relPath. For real worktrees whose diff list has not refreshed yet (e.g. mid-turn),
-// it opens the drawer immediately and triggers an async git refresh to select the file.
-func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, relPath string) bool {
-	if t == nil || strings.TrimSpace(relPath) == "" {
+// the file referenced by ref. Resolution order:
+//  1. Live uncommitted diff already in t.Files -> select in-place.
+//  2. Turn snapshot diff in m.InlineDiff.Files -> show via PreviewFile without polluting t.Files.
+//  3. Real Git worktree -> open drawer immediately and resolve asynchronously:
+//     live git.StatusAndDiffs -> committed branch diff (merge-base) -> read-only disk preview.
+//  4. Non-git or local disk file -> read-only disk preview via PreviewFile.
+func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, ref *toolFileRef) bool {
+	if t == nil || ref == nil || strings.TrimSpace(ref.RelPath) == "" {
 		return false
 	}
+	relPath := ref.RelPath
 	threadIdx, df := findToolDiffFile(t, m, relPath)
 	if pane != nil {
 		a.focusPane(pane)
 	}
-	a.ActiveThreadID = t.ID
 	if threadIdx >= 0 {
+		a.ActiveThreadID = t.ID
+		a.clearPreviewFile()
 		a.ShowDiff = true
 		a.ActiveFileIdx = threadIdx
 		a.Sync()
 		return true
 	}
 	if df != nil && df.PanelDiff != nil {
-		t.Files = append(t.Files, df)
+		a.ActiveThreadID = t.ID
+		a.setPreviewFile(t.ID, df)
 		a.ShowDiff = true
-		a.ActiveFileIdx = len(t.Files) - 1
 		a.Sync()
 		return true
 	}
-	if !t.IsDemo && strings.TrimSpace(t.WorktreePath) != "" {
+	if !t.IsDemo && t.hasGitRepo() && strings.TrimSpace(t.WorktreePath) != "" {
+		a.ActiveThreadID = t.ID
 		a.ShowDiff = true
 		a.Sync()
-		a.refreshThreadDiffsAndSelectAsync(t, relPath)
+		a.openToolFileInRightPanelAsync(t, *ref)
 		return true
+	}
+	// Non-git workspace or local file outside git (e.g. quick chat / local temp file):
+	// load read-only preview directly when the file exists on disk.
+	if absPath := resolveToolFilePath(t.WorktreePath, ref); absPath != "" {
+		if preview := readLocalPreviewFile(absPath, relPath); preview != nil {
+			a.ActiveThreadID = t.ID
+			a.setPreviewFile(t.ID, preview)
+			a.ShowDiff = true
+			a.Sync()
+			return true
+		}
 	}
 	return false
 }

@@ -138,8 +138,13 @@ type App struct {
 	RepoCollapsed            map[string]bool
 	WorktreeCardCollapsed    map[string]bool // Collapses a worktree node and its nested agent sessions
 
-	// Diff panel selection, image lightbox/cache, and Markdown options.
+	// Diff panel selection, non-polluting file preview (committed branch diff or
+	// read-only file opened from a tool row), image lightbox/cache, and Markdown options.
 	ActiveFileIdx         int
+	PreviewFile           *DiffFile
+	PreviewThreadID       string
+	previewRev            uint64
+	previewRequestSeq     uint64
 	LightboxImagePath     string
 	LightboxImages        []string
 	LightboxIndex         int
@@ -1492,6 +1497,9 @@ func (a *App) View() {
 			return
 		}
 		a.ShowDiff = !a.ShowDiff
+		if !a.ShowDiff {
+			a.clearPreviewFile()
+		}
 		a.markScreen()
 		a.markDiff()
 	})

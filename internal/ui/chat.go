@@ -506,6 +506,9 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneIdx int, 
 						Key("toggle-diff-btn").
 						OnClick(func() {
 							a.ShowDiff = !a.ShowDiff
+							if !a.ShowDiff {
+								a.clearPreviewFile()
+							}
 							a.markDiff()
 							a.markTabs()
 						})
@@ -1232,7 +1235,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					if model.Provider == "" {
 						a.renderAgentUnavailable(pal, "")
 					}
-					compact := len(a.Panes) > 1 || (a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
+					compact := len(a.Panes) > 1 || a.shouldShowDiffPanel()
 					repoLabel := repo.Name
 					selectedModelID := tab.NewModelID
 					if selectedModelID == "" {
@@ -2226,14 +2229,23 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 	}
 	isImageFile := disp.FileRef != nil && !item.Running && !item.Failed && isSupportedImageExt(disp.FileRef.Name)
 	isExternalDoc := disp.FileRef != nil && !item.Running && !item.Failed && isExternalDocumentExt(disp.FileRef.Name)
-	isFileEdit := disp.FileRef != nil && !item.Running && !item.Failed && !isImageFile &&
-		(disp.Action == agent.ToolActionEdit || disp.Action == agent.ToolActionWrite || disp.Action == agent.ToolActionDelete)
-	canOpenDiffOnRow := isFileEdit && (diffFile != nil || (t != nil && !t.IsDemo && strings.TrimSpace(t.WorktreePath) != ""))
-	canOpenFileDirect := disp.FileRef != nil && !item.Running && !item.Failed &&
-		(isImageFile || isExternalDoc || (!canOpenDiffOnRow && !hasDetail))
-	canOpenDiffFromRead := disp.FileRef != nil && !item.Running && !isImageFile && disp.Action == agent.ToolActionRead && diffFile != nil
+	isCodeOrTextFile := disp.FileRef != nil && !item.Running && !item.Failed && !isImageFile && !isExternalDoc &&
+		(disp.Action == agent.ToolActionRead || disp.Action == agent.ToolActionEdit ||
+			disp.Action == agent.ToolActionWrite || disp.Action == agent.ToolActionDelete)
+	canOpenDiffOnRow := isCodeOrTextFile && (diffFile != nil ||
+		(t != nil && (!t.IsDemo || strings.TrimSpace(t.WorktreePath) != "" ||
+			strings.HasPrefix(disp.FileRef.RelPath, "/") || strings.HasPrefix(disp.FileRef.RelPath, "~"))))
+	canOpenFileDirect := disp.FileRef != nil && !item.Running && !item.Failed && (isImageFile || isExternalDoc)
 	showExternalBtn := disp.FileRef != nil && !item.Running && !item.Failed && !isImageFile && !isExternalDoc && (hasDetail || canOpenDiffOnRow)
-	isFocusedInDiff := diffIdx >= 0 && t != nil && a.ShowDiff && a.ActiveThreadID == t.ID && a.ActiveFileIdx == diffIdx
+	previewFile := a.activePreviewFile()
+	isFocusedInDiff := false
+	if disp.FileRef != nil && t != nil && a.ShowDiff && a.ActiveThreadID == t.ID {
+		if previewFile != nil {
+			isFocusedInDiff = cleanRelPath(previewFile.Path) == cleanRelPath(disp.FileRef.RelPath)
+		} else if diffIdx >= 0 && a.ActiveFileIdx == diffIdx {
+			isFocusedInDiff = true
+		}
+	}
 
 	renderDiffStats := func(df *DiffFile) {
 		if df == nil || (df.Added == 0 && df.Deleted == 0) {
@@ -2348,15 +2360,15 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 		})
 	}
 
-	hasSplitActions := canOpenDiffOnRow || canOpenFileDirect || canOpenDiffFromRead || showExternalBtn
+	hasSplitActions := canOpenDiffOnRow || canOpenFileDirect || showExternalBtn
 
 	ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
 		if hasSplitActions {
 			// Split clickable targets into sibling buttons (never nested buttons):
 			// - Image & document rows open directly in Lightbox / OS default app
-			// - Edited file rows open the right-hand Diff drawer
-			// - Read code rows with detail keep inline expansion plus optional Diff
-			//   jump and hover-revealed "Open in Editor" button at the #L start line.
+			// - Code/text file rows (Read, Edit, Write, Delete) open the right-hand
+			//   Diff/Preview panel on click, while preserving hover-revealed "Open in
+			//   Editor" (at #L) and a trailing chevron to expand inline tool details.
 			wrapAttrs := []style.Attr{
 				style.Width(style.Fill),
 				style.Radius(7),
@@ -2390,9 +2402,12 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 				})
 				switch {
 				case canOpenDiffOnRow:
-					relPath := disp.FileRef.RelPath
+					refCopy := *disp.FileRef
 					mainBtn.OnClick(func() {
-						a.openToolFileDiff(pane, t, m, relPath)
+						if !a.openToolFileDiff(pane, t, m, &refCopy) && hasDetail {
+							item.Open = !item.Open
+							a.markChat()
+						}
 					})
 				case canOpenFileDirect:
 					refCopy := *disp.FileRef
@@ -2408,34 +2423,6 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 							item.Open = !item.Open
 							a.markChat()
 						}
-					})
-				}
-
-				if canOpenDiffFromRead {
-					relPath := disp.FileRef.RelPath
-					diffBtnAttrs := []style.Attr{
-						style.Padding(2, 6),
-						style.Radius(6),
-						style.Align(style.Center),
-						style.Justify(style.Center),
-						style.Cursor(style.CursorPointer),
-						style.NoShrink(true),
-						style.Hover(style.Background(pal.SurfaceHover)),
-						components.HoverTransition,
-					}
-					if isFocusedInDiff {
-						diffBtnAttrs = append(diffBtnAttrs, style.Background(pal.SurfaceMuted))
-					}
-					diffBtn := ui.ButtonBase().Key("tool-diff-" + item.ID).Style(diffBtnAttrs...).Label("Diff " + disp.FileRef.Name)
-					diffBtn.Children(func() {
-						if diffFile.Added > 0 || diffFile.Deleted > 0 {
-							renderDiffStats(diffFile)
-						} else {
-							ui.Icon(icons.chevronR).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-						}
-					})
-					diffBtn.OnClick(func() {
-						a.openToolFileDiff(pane, t, m, relPath)
 					})
 				}
 
@@ -2837,7 +2824,10 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 								break
 							}
 						}
-						isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID && threadIdx >= 0 && a.ActiveFileIdx == threadIdx
+						preview := a.activePreviewFile()
+						isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID &&
+							((preview == nil && threadIdx >= 0 && a.ActiveFileIdx == threadIdx) ||
+								(preview != nil && cleanRelPath(preview.Path) == cleanRelPath(file.Path)))
 
 						rowAttrs := []style.Attr{
 							style.Width(style.Fill),
@@ -2889,10 +2879,10 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 							a.ActiveThreadID = t.ID
 							a.ShowDiff = true
 							if threadIdx >= 0 {
+								a.clearPreviewFile()
 								a.ActiveFileIdx = threadIdx
 							} else if file.PanelDiff != nil {
-								t.Files = append(t.Files, file)
-								a.ActiveFileIdx = len(t.Files) - 1
+								a.setPreviewFile(t.ID, file)
 							}
 							a.Sync()
 						})

@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -679,6 +680,28 @@ func TestClickingToolFileRowOpensRightDiffPanel(t *testing.T) {
 			a.ShowDiff, a.ActiveFileIdx)
 	}
 
+	// 2.5. Clicking a read tool row ("读取 routes.go") also opens the right Diff panel on routes.go,
+	// while its trailing chevron ("读取 routes.go detail") toggles the inline detail output.
+	a.ShowDiff = false
+	a.ActiveFileIdx = 0
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("读取 routes.go"); err != nil {
+		t.Fatalf("click 读取 routes.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveFileIdx != 1 || a.activePreviewFile() != nil {
+		t.Fatalf("expected 读取 routes.go to open right Diff panel on routes.go (idx=1), got show=%v idx=%d preview=%v",
+			a.ShowDiff, a.ActiveFileIdx, a.activePreviewFile())
+	}
+	readItem := msg.Tools.Items[0]
+	wasOpen := readItem.Open
+	if err := tester.Click("读取 routes.go detail"); err != nil {
+		t.Fatalf("click 读取 routes.go detail chevron: %v", err)
+	}
+	if readItem.Open == wasOpen {
+		t.Fatalf("expected detail chevron to toggle inline output open state")
+	}
+
 	// 3. Clicking a failed edit row expands its error detail instead of opening Diff.
 	a.ShowDiff = false
 	failItem := &ToolCallItem{
@@ -699,7 +722,9 @@ func TestClickingToolFileRowOpensRightDiffPanel(t *testing.T) {
 	if !failItem.Open || a.ShowDiff {
 		t.Fatalf("expected failed edit click to expand detail without opening Diff, got open=%v showDiff=%v", failItem.Open, a.ShowDiff)
 	}
-	// Verify snapshot-only diff file (e.g. post-commit) also opens cleanly in the right Diff drawer.
+	// Verify snapshot-only diff file (e.g. post-commit) opens in the right Diff drawer
+	// via PreviewFile without polluting th.Files.
+	origFileCount := len(th.Files)
 	snapOnly := newDiffFile("snapshot.go", "internal/snap/snapshot.go", "A", "", "package snap\n")
 	msg.InlineDiff = &InlineDiffBlock{Files: []*DiffFile{snapOnly}}
 	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
@@ -714,8 +739,18 @@ func TestClickingToolFileRowOpensRightDiffPanel(t *testing.T) {
 	if err := tester.Click("创建 snapshot.go"); err != nil {
 		t.Fatalf("click 创建 snapshot.go: %v", err)
 	}
-	if !a.ShowDiff || a.ActiveFileIdx != len(th.Files)-1 || th.Files[a.ActiveFileIdx].Path != "internal/snap/snapshot.go" {
-		t.Fatalf("expected snapshot-only file opened in right Diff panel, got show=%v idx=%d", a.ShowDiff, a.ActiveFileIdx)
+	pf := a.activePreviewFile()
+	if !a.ShowDiff || pf == nil || pf.Path != "internal/snap/snapshot.go" || len(th.Files) != origFileCount {
+		t.Fatalf("expected snapshot-only file opened via PreviewFile without mutating th.Files, got show=%v preview=%v files=%d/%d",
+			a.ShowDiff, pf, len(th.Files), origFileCount)
+	}
+	// Clicking a live changed file in the Diff drawer clears PreviewFile.
+	if err := tester.Click("internal/api/routes.go"); err != nil {
+		t.Fatalf("click live file in Diff panel: %v", err)
+	}
+	if a.activePreviewFile() != nil || a.ActiveFileIdx != 1 {
+		t.Fatalf("expected clicking live diff list item to clear PreviewFile and select idx=1, got preview=%v idx=%d",
+			a.activePreviewFile(), a.ActiveFileIdx)
 	}
 }
 
@@ -823,9 +858,32 @@ func TestToolFileImageClickOpensLightboxAndNonImageOpensEditorOrOS(t *testing.T)
 	a.Sync()
 	tester.Frame()
 
-	// 2. Clicking a code read row with no inline detail opens the file in IDE at its #L start line.
+	// 2. Clicking a code read row opens the file in Cove's right-hand panel via
+	// PreviewFile (without mutating th.Files), while the hover-revealed ↗ button
+	// opens the file in the external IDE at its #L start line.
+	origCount := len(th.Files)
 	if err := tester.Click("读取 sample.go #L42-80"); err != nil {
-		t.Fatalf("click code read row without detail: %v", err)
+		t.Fatalf("click code read row: %v", err)
+	}
+	pf := a.activePreviewFile()
+	if !a.ShowDiff || pf == nil || pf.Path != "internal/sample.go" || !pf.PanelDiff.ExpandUnchanged || len(th.Files) != origCount {
+		t.Fatalf("expected right panel read-only preview for internal/sample.go, got show=%v pf=%+v files=%d/%d",
+			a.ShowDiff, pf, len(th.Files), origCount)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-read-file-preview-dark.png"), tester.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-read-file-preview-light.png"), tester.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tester.Frame()
+	}
+	if err := tester.Click("在编辑器中打开 sample.go"); err != nil {
+		t.Fatalf("click external editor button for sample.go: %v", err)
 	}
 	if openedEditorPath != codeFile || openedEditorLine != 42 {
 		t.Fatalf("expected editor opened at (%q, line 42), got (%q, line %d)", codeFile, openedEditorPath, openedEditorLine)
@@ -837,5 +895,121 @@ func TestToolFileImageClickOpensLightboxAndNonImageOpensEditorOrOS(t *testing.T)
 	}
 	if openedExternalPath != pdfFile {
 		t.Fatalf("expected OS external open on %q, got %q", pdfFile, openedExternalPath)
+	}
+}
+
+func TestClickingReadRowInCleanGitWorktreeShowsBranchDiffOrPreview(t *testing.T) {
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.MkdirAll(filepath.Join(repo, "internal", "ui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "internal", "ui", "images.go"), []byte("package ui\n\nconst version = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "internal", "ui", "unchanged.go"), []byte("package ui\n\nfunc Untouched() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "-A")
+	runGit("commit", "-m", "initial")
+
+	// Commit a change to images.go on a feature branch so git status is clean.
+	runGit("checkout", "-b", "feat/read-click")
+	if err := os.WriteFile(filepath.Join(repo, "internal", "ui", "images.go"), []byte("package ui\n\nconst version = 2\nfunc NewHelper() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "-A")
+	runGit("commit", "-m", "update images.go")
+
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = repo
+	th.BaseBranch = "main"
+	th.Files = nil
+	th.Messages = []*Message{
+		{ID: "m-git-u", IsUser: true, Text: "Inspect files"},
+		{
+			ID:           "m-git-a",
+			WorkDuration: "3s",
+			WorkOpen:     true,
+			Tools: &ToolCallGroup{
+				ID:   "tg-git",
+				Open: true,
+				Items: []*ToolCallItem{
+					{
+						ID:     "tc-read-committed",
+						Kind:   "file",
+						Action: agent.ToolActionRead,
+						Target: filepath.Join(repo, "internal", "ui", "images.go") + ":1-4",
+						Label:  "Read internal/ui/images.go:1-4",
+						Detail: "Showing lines 1-4 of 4",
+					},
+					{
+						ID:     "tc-read-unchanged",
+						Kind:   "file",
+						Action: agent.ToolActionRead,
+						Target: filepath.Join(repo, "internal", "ui", "unchanged.go") + ":1-3",
+						Label:  "Read internal/ui/unchanged.go:1-3",
+						Detail: "Showing lines 1-3 of 3",
+					},
+				},
+			},
+		},
+	}
+	a.ShowDiff = false
+	a.Sync()
+	tester.Frame()
+
+	// 1. Clicking a read row for a file committed on the branch loads its branch diff.
+	if err := tester.Click("读取 images.go #L1-4"); err != nil {
+		t.Fatalf("click committed read row: %v", err)
+	}
+	a.diffRefreshWG.Wait()
+	tester.Frame()
+
+	pf := a.activePreviewFile()
+	if !a.ShowDiff || pf == nil || pf.Path != "internal/ui/images.go" || pf.Added == 0 || pf.PanelDiff.ExpandUnchanged {
+		t.Fatalf("expected branch diff preview for images.go, got show=%v pf=%+v", a.ShowDiff, pf)
+	}
+	if len(th.Files) != 0 {
+		t.Fatalf("expected clean working-tree th.Files to stay empty, got %d", len(th.Files))
+	}
+
+	// 2. Clicking a read row for an unchanged file shows full read-only preview.
+	if err := tester.Click("读取 unchanged.go #L1-3"); err != nil {
+		t.Fatalf("click unchanged read row: %v", err)
+	}
+	a.diffRefreshWG.Wait()
+	tester.Frame()
+
+	pf = a.activePreviewFile()
+	if !a.ShowDiff || pf == nil || pf.Path != "internal/ui/unchanged.go" || !pf.PanelDiff.ExpandUnchanged {
+		t.Fatalf("expected read-only preview for unchanged.go, got show=%v pf=%+v", a.ShowDiff, pf)
+	}
+	if len(th.Files) != 0 {
+		t.Fatalf("expected clean working-tree th.Files to stay empty, got %d", len(th.Files))
+	}
+
+	// 3. Closing the right panel clears PreviewFile.
+	if err := tester.Click("关闭 Diff 面板"); err != nil {
+		t.Fatalf("click close Diff panel: %v", err)
+	}
+	if a.ShowDiff || a.activePreviewFile() != nil {
+		t.Fatalf("expected Diff panel closed and PreviewFile cleared, got show=%v pf=%v", a.ShowDiff, a.activePreviewFile())
 	}
 }

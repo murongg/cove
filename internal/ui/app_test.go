@@ -1207,7 +1207,7 @@ func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
 	if err := tester.Click("推理"); err != nil {
 		t.Fatalf("expand 推理 inside work-log: %v", err)
 	}
-	if err := tester.Click("读取 routes.go"); err != nil {
+	if err := tester.Click("读取 routes.go detail"); err != nil {
 		t.Fatalf("expand 读取 routes.go multiline output card: %v", err)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {

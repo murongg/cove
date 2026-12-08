@@ -1283,31 +1283,65 @@ func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify b
 	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, turnDiffBaseline{}, notify)
 }
 
-// refreshThreadDiffsAndSelectAsync refreshes th.Files in the background and
-// focuses selectRelPath in the right-hand Diff inspector once loaded.
-func (a *App) refreshThreadDiffsAndSelectAsync(th *Thread, selectRelPath string) {
+// openToolFileInRightPanelAsync resolves a clicked tool-row file off the UI
+// thread in priority order:
+//  1. Live uncommitted diff via git.StatusAndDiffs -> select in th.Files.
+//  2. Committed branch diff via git.FileDiffAgainstBase -> display in PreviewFile.
+//  3. Unchanged local file on disk -> read-only syntax-highlighted PreviewFile.
+//
+// Using previewRequestSeq prevents an older slow git call from overwriting a
+// newer file click when the user clicks multiple rows rapidly.
+func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 	if th == nil || th.IsDemo || !th.hasGitRepo() {
 		return
 	}
 	wtPath := th.WorktreePath
 	baseBranch := th.BaseBranch
+	relPath := ref.RelPath
+	a.previewRequestSeq++
+	reqSeq := a.previewRequestSeq
+
 	a.diffRefreshWG.Add(1)
 	go func() {
 		defer a.diffRefreshWG.Done()
-		changes, err := git.StatusAndDiffs(context.Background(), wtPath, baseBranch)
-		if err != nil {
-			return
-		}
-		a.runOnUI(func() {
-			files := make([]*DiffFile, 0, len(changes))
+		ctx := context.Background()
+
+		changes, statusErr := git.StatusAndDiffs(ctx, wtPath, baseBranch)
+		var files []*DiffFile
+		matchedIdx := -1
+		if statusErr == nil {
+			files = make([]*DiffFile, 0, len(changes))
 			for _, ch := range changes {
 				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
 			}
-			th.Files = files
-			if idx := findDiffFileIndex(th.Files, selectRelPath); idx >= 0 && a.ActiveThreadID == th.ID {
-				a.ActiveFileIdx = idx
+			matchedIdx = findDiffFileIndex(files, relPath)
+		}
+
+		var fallbackPreview *DiffFile
+		if matchedIdx < 0 {
+			if branchCh, err := git.FileDiffAgainstBase(ctx, wtPath, baseBranch, relPath); err == nil && branchCh != nil {
+				fallbackPreview = newDiffFile(branchCh.Name, branchCh.Path, branchCh.ChangeKind, branchCh.OldContent, branchCh.NewContent)
+			} else if absPath := resolveToolFilePath(wtPath, &ref); absPath != "" {
+				fallbackPreview = readLocalPreviewFile(absPath, relPath)
+			}
+		}
+
+		a.runOnUI(func() {
+			if statusErr == nil {
+				th.Files = files
+			}
+			if a.ActiveThreadID != th.ID || reqSeq != a.previewRequestSeq {
+				a.markDiff()
+				return
+			}
+			if matchedIdx >= 0 {
+				a.clearPreviewFile()
+				a.ActiveFileIdx = matchedIdx
+			} else if fallbackPreview != nil {
+				a.setPreviewFile(th.ID, fallbackPreview)
 			}
 			a.markDiff()
+			a.markChat()
 		})
 	}()
 }
