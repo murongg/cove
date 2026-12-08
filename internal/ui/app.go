@@ -233,6 +233,7 @@ func NewApp() *App {
 			ProviderOpenCode:    true,
 			ProviderHermes:      true,
 			ProviderZCode:       true,
+			ProviderPi:          true,
 		},
 		ProviderModels: map[Provider][]agent.ModelChoice{
 			ProviderClaude:      agent.DefaultModels(agent.ProviderClaude),
@@ -241,6 +242,7 @@ func NewApp() *App {
 			ProviderOpenCode:    agent.DefaultModels(agent.ProviderOpenCode),
 			ProviderHermes:      agent.DefaultModels(agent.ProviderHermes),
 			ProviderZCode:       agent.DefaultModels(agent.ProviderZCode),
+			ProviderPi:          agent.DefaultModels(agent.ProviderPi),
 		},
 		DefaultModels:         map[Provider]string{},
 		DefaultEfforts:        map[Provider]string{},
@@ -472,6 +474,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 							Label:    ti.Label,
 							Meta:     ti.Meta,
 							Detail:   ti.Detail,
+							Images:   ti.Images,
 							ExitCode: ti.ExitCode,
 						})
 					}
@@ -681,6 +684,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 					Label:    it.Label,
 					Meta:     it.Meta,
 					Detail:   truncateRunes(it.Detail, 6000),
+					Images:   it.Images,
 					ExitCode: it.ExitCode,
 				})
 			}
@@ -744,6 +748,9 @@ func threadMessagesFingerprint(th *Thread) string {
 				}
 				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s",
 					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000)))
+				for _, path := range it.Images {
+					writeSep("img:" + path)
+				}
 			}
 		}
 	}

@@ -33,6 +33,8 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	model := strings.TrimSpace(req.Model)
 	effort := strings.TrimSpace(req.Effort)
 	switch req.Provider {
+	case ProviderPi:
+		args = buildPiArgs(req, false)
 	case ProviderCodex:
 		if req.SessionID != "" {
 			args = append(args, "resume")
@@ -164,6 +166,12 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		} else if resolvePath {
 			return InteractiveSpec{}, err
 		}
+	} else if req.Provider == ProviderPi && resolvePath {
+		path, launchArgs, err := piCommand(execBin, args)
+		if err != nil {
+			return InteractiveSpec{}, err
+		}
+		cmd = append([]string{path}, launchArgs...)
 	}
 	display := bin
 	if len(args) > 0 {

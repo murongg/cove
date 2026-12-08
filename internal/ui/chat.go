@@ -1405,19 +1405,10 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	agentName := strings.TrimSpace(t.ModelLabel)
 	if agentName == "" {
-		switch t.Provider {
-		case ProviderAntigravity:
-			agentName = "Antigravity"
-		case ProviderCodex:
-			agentName = "Codex"
-		case ProviderOpenCode:
-			agentName = "OpenCode"
-		case ProviderHermes:
-			agentName = "Hermes"
-		case ProviderZCode:
-			agentName = "ZCode"
-		default:
-			agentName = "Claude"
+		if t.Provider == "" {
+			agentName = providerDisplayName(ProviderClaude)
+		} else {
+			agentName = providerDisplayName(t.Provider)
 		}
 	}
 	repoName := ""
@@ -1887,7 +1878,7 @@ func countRealTools(g *ToolCallGroup) int {
 	}
 	n := 0
 	for _, it := range g.Items {
-		if it.Kind != "reasoning" {
+		if it.Kind != "reasoning" && it.Kind != "status" {
 			n++
 		}
 	}
@@ -1897,20 +1888,16 @@ func countRealTools(g *ToolCallGroup) int {
 func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 	n := countRealTools(g)
 	if n == 0 {
-		return g.Label
+		return a.t("chat.workActivity")
 	}
 	running := false
 	var otherCount, readCount, searchCount, editCount, cmdCount int
 	for _, it := range g.Items {
-		if it.Kind == "reasoning" {
+		if it.Kind == "reasoning" || it.Kind == "status" {
 			continue
 		}
 		if it.Running {
 			running = true
-		}
-		if it.Kind == "status" {
-			otherCount++
-			continue
 		}
 		sem := resolveToolSemantic(it)
 		switch {
@@ -2024,13 +2011,14 @@ func (a *App) workDurationFor(m *Message) string {
 // Level 2: Single vertical left guide rail containing interleaved "🧠 Reasoning"
 // prose (inline Markdown) and tool/command items (scrollable monospace cards).
 func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m *Message) {
-	hasTools := countRealTools(m.Tools) > 0
+	hasTools := false
 	hasInterleavedReasoning := false
 	if m.Tools != nil {
 		for _, it := range m.Tools.Items {
 			if it.Kind == "reasoning" {
 				hasInterleavedReasoning = true
-				break
+			} else {
+				hasTools = true
 			}
 		}
 	}
@@ -2160,7 +2148,7 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 			hdr.Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					ui.Icon(icons.wrench).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-					ui.Text(groupLabel).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+					ui.Text(groupLabel).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.MinWidth(0))
 					components.AnimatedChevron(icons.chevronR, railOpen, 11, pal.TextMuted)
 				})
 				if livePreview != "" {
@@ -2257,7 +2245,7 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 		icColor = pal.Danger
 	}
 	detail := disp.ExpandedDetail
-	hasDetail := detail != ""
+	hasDetail := detail != "" || len(item.Images) > 0
 	padLeft := float32(8)
 	if item.ParentID != "" {
 		padLeft = 24
@@ -2554,9 +2542,12 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 						ui.ScrollView().Key("tool-out-"+item.ID).
 							Style(style.MaxHeight(220), style.Width(style.Fill), style.Padding(10, 12)).
 							Children(func() {
-								ui.Text(detail).
-									Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.LineHeight(1.45), style.TextColor(pal.TextSecondary)).
-									Selectable()
+								if detail != "" {
+									ui.Text(detail).
+										Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.LineHeight(1.45), style.TextColor(pal.TextSecondary)).
+										Selectable()
+								}
+								a.renderToolImages(pal, item.Images)
 							})
 					})
 			})

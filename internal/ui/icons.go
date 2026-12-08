@@ -38,6 +38,7 @@ type iconSet struct {
 	opencode     *ui.SVG
 	hermes       *ui.SVG
 	zcode        *ui.SVG
+	pi           *ui.SVG
 	external     *ui.SVG
 	split        *ui.SVG
 	chatIcon     *ui.SVG
@@ -120,6 +121,7 @@ func loadIcons() iconSet {
 		// OpenCode's geometric square-cornered "O" mark with muted lower counter block.
 		// Uses currentColor so it stays crisp in both Light and Dark themes.
 		opencode: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4 2.5h16v19H4v-19zm3.5 3.5v12h9V6h-9z" fill="currentColor" fill-rule="evenodd"/><rect x="7.5" y="13" width="9" height="5" fill="currentColor" fill-opacity="0.35"/></svg>`),
+		pi:       mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M3 3h13.5v9H12V7.5H3zm0 4.5h4.5V12H12v4.5H7.5V21H3zM16.5 12H21v9h-4.5z"/></svg>`),
 		// Hermes winged caduceus emblem in monochrome currentColor for crisp Light/Dark rendering.
 		hermes: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="4.5" r="2" fill="currentColor"/><line x1="12" y1="6.5" x2="12" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 7.2C7.4 5 4.2 4.8 1.8 6.5c1.8.8 3.2 2 3.8 3.6 1.5-.7 3-.7 4.4-.2V7.2z" fill="currentColor"/><path d="M14 7.2c2.6-2.2 5.8-2.4 8.2-.7-1.8.8-3.2 2-3.8 3.6-1.5-.7-3-.7-4.4-.2V7.2z" fill="currentColor"/><path d="M8.2 12.2c0 2.2 7.6 2.2 7.6 4.6 0 1.4-1.7 2.2-3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15.8 12.2c0 2.2-7.6 2.2-7.6 4.6 0 1.4 1.7 2.2 3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`),
 		// ZCode geometric "Z" emblem in monochrome currentColor for crisp Light/Dark rendering.
@@ -171,6 +173,8 @@ func providerIcon(p Provider) *ui.SVG {
 		return icons.hermes
 	case ProviderZCode:
 		return icons.zcode
+	case ProviderPi:
+		return icons.pi
 	default:
 		return icons.claude
 	}
@@ -178,7 +182,7 @@ func providerIcon(p Provider) *ui.SVG {
 
 func providerColor(p Provider, pal components.Palette) style.Color {
 	switch p {
-	case ProviderCodex, ProviderOpenCode, ProviderHermes, ProviderZCode:
+	case ProviderCodex, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi:
 		return pal.Text
 	case ProviderAntigravity:
 		return pal.GeminiBrand
@@ -201,6 +205,8 @@ func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, style.
 		return icons.hermes, pal.Text
 	case "zcode":
 		return icons.zcode, pal.Text
+	case "pi":
+		return icons.pi, pal.Text
 	default:
 		return icons.antigravity, pal.GeminiBrand
 	}

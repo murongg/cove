@@ -425,27 +425,27 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 		}
 	}
 
-	// Now Claude + Antigravity + OpenCode + Hermes + ZCode should be enabled (5 selected), Codex disabled.
-	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] || !app.EnabledAgents[ProviderZCode] {
+	// All other agents should remain enabled after toggling off Codex.
+	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] || !app.EnabledAgents[ProviderZCode] || !app.EnabledAgents[ProviderPi] {
 		t.Fatalf("unexpected enabled agents map: %+v", app.EnabledAgents)
 	}
 
 	// Finish onboarding and verify workspace opens + preferences persisted.
-	if err := tester.Click("进入 Cove (5)"); err != nil {
-		t.Fatalf("click 进入 Cove (5): %v", err)
+	if err := tester.Click("进入 Cove (6)"); err != nil {
+		t.Fatalf("click 进入 Cove (6): %v", err)
 	}
 	if app.ShowOnboarding {
 		t.Fatalf("expected ShowOnboarding false after completion")
 	}
-	if got := len(app.enabledModels()); got != 5 {
-		t.Fatalf("expected 5 enabled models, got %d", got)
+	if got := len(app.enabledModels()); got != 6 {
+		t.Fatalf("expected 6 enabled models, got %d", got)
 	}
 
 	saved, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("reload saved prefs: %v", err)
 	}
-	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 5 {
+	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 6 {
 		t.Fatalf("unexpected persisted prefs: %+v", saved)
 	}
 }
@@ -497,7 +497,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load persisted settings: %v", err)
 	}
-	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 5 {
+	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 6 {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 

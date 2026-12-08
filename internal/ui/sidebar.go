@@ -946,19 +946,10 @@ func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag str
 
 	title = strings.TrimSpace(th.ModelLabel)
 	if title == "" {
-		switch th.Provider {
-		case ProviderAntigravity:
-			title = "Antigravity"
-		case ProviderCodex:
-			title = "Codex"
-		case ProviderOpenCode:
-			title = "OpenCode"
-		case ProviderHermes:
-			title = "Hermes"
-		case ProviderZCode:
-			title = "ZCode"
-		default:
-			title = "Claude"
+		if th.Provider == "" {
+			title = providerDisplayName(ProviderClaude)
+		} else {
+			title = providerDisplayName(th.Provider)
 		}
 	}
 	if tag != "" && strings.Contains(strings.ToLower(title), strings.ToLower(tag)) {

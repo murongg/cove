@@ -505,6 +505,16 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 		}
 		return UpdatePlan{}, errors.New("no supported package manager (npm, pnpm, bun, yarn, or brew) found in PATH to update zcode")
 
+	case ProviderPi:
+		if strings.TrimSpace(binPath) == "" {
+			return UpdatePlan{}, errors.New("pi binary not found")
+		}
+		bin, args, err := piCommand(binPath, []string{"update", "--self"})
+		if err != nil {
+			return UpdatePlan{}, err
+		}
+		return UpdatePlan{Provider: provider, Method: method, Command: bin, Args: args, DisplayCommand: "pi update --self"}, nil
+
 	default:
 		return UpdatePlan{}, fmt.Errorf("unsupported agent provider: %s", provider)
 	}
@@ -523,12 +533,15 @@ func (u *CLIUpdater) ProbeInstalledVersion(ctx context.Context, provider Provide
 
 	execBin := binPath
 	execArgs := []string{"--version"}
-	if provider == ProviderZCode {
-		var err error
+	var err error
+	switch provider {
+	case ProviderZCode:
 		execBin, execArgs, err = resolveZCodeExec(binPath, execArgs)
-		if err != nil {
-			return "", err
-		}
+	case ProviderPi:
+		execBin, execArgs, err = piCommand(binPath, execArgs)
+	}
+	if err != nil {
+		return "", err
 	}
 	cmd := exec.CommandContext(probeCtx, execBin, execArgs...)
 	cmd.Stdin = bytes.NewReader(nil)
@@ -597,6 +610,10 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 			return "", "", err
 		}
 		return ver, "https://github.com/zai-org/ZCode/releases", nil
+
+	case ProviderPi:
+		ver, err := u.fetchNPMLatest(ctx, "@earendil-works%2Fpi-coding-agent")
+		return ver, "https://github.com/earendil-works/pi/releases", err
 
 	default:
 		return "", "", fmt.Errorf("unsupported provider %s", provider)

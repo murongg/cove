@@ -78,6 +78,8 @@ func EffortDisplayLabel(level string) string {
 // tiers for each supported local CLI provider.
 func DefaultModels(p Provider) []ModelChoice {
 	switch p {
+	case ProviderPi:
+		return []ModelChoice{{Label: "Default (CLI)", IconKind: "pi"}}
 	case ProviderCodex:
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "codex"},

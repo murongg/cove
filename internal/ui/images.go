@@ -794,6 +794,28 @@ func fitImageSize(natW, natH, maxW, maxH float32) (float32, float32) {
 	return w, h
 }
 
+func (a *App) renderToolImages(pal components.Palette, paths []string) {
+	for index, path := range paths {
+		entry := a.loadCachedImage(path)
+		entry.mu.Lock()
+		src, w, h, done := entry.src, entry.w, entry.h, entry.done
+		entry.mu.Unlock()
+		label := a.t("pi.tool.image")
+		if src == nil {
+			if done {
+				ui.Text(a.t("pi.tool.imageUnavailable")).Key(fmt.Sprintf("tool-image-%d", index)).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+			}
+			continue
+		}
+		w, h = fitImageSize(w, h, 200, 140)
+		ui.ButtonBase().Key(fmt.Sprintf("tool-image-%d", index)).Label(label).
+			Style(style.AlignSelf(style.Start), style.Cursor(style.CursorPointer), style.Radius(6), style.Overflow(style.Clip)).
+			OnClick(func() { a.openImageLightboxWithList(paths, path); a.markOverlays() }).Children(func() {
+			ui.Image(func() ui.ImageSource { return src }).Style(style.Width(w), style.Height(h), style.MaxWidth(style.Percent(100)))
+		})
+	}
+}
+
 func (a *App) renderMessageImageGallery(pal components.Palette, t *Thread, m *Message, displayText string) {
 	if t == nil || m == nil || displayText == "" {
 		return

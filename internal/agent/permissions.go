@@ -13,6 +13,9 @@ const (
 	ModePlan PermissionMode = "plan"
 )
 
+// Pi determines tool execution policy through its own configuration and extensions.
+const ModePiDefault PermissionMode = "pi-default"
+
 // Native Claude Code CLI (`claude --permission-mode <mode>`) modes.
 const (
 	ModeClaudeAuto        PermissionMode = "auto"
@@ -76,6 +79,8 @@ type PermissionOption struct {
 // PermissionChoices returns the native permission / sandbox modes supported by p.
 func PermissionChoices(p Provider) []PermissionOption {
 	switch p {
+	case ProviderPi:
+		return []PermissionOption{{ID: ModePiDefault, LabelKey: "perm.pi.default", DescKey: "perm.pi.defaultDesc"}}
 	case ProviderCodex:
 		return []PermissionOption{
 			{
@@ -287,6 +292,8 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 	}
 	low := strings.ToLower(raw)
 	switch p {
+	case ProviderPi:
+		return ModePiDefault
 	case ProviderCodex:
 		switch low {
 		case "plan", "read-only", "readonly":

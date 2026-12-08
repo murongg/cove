@@ -263,6 +263,23 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 				})
 			}
 		}()
+	case ProviderPi:
+		status := a.CLIStatus[agent.ProviderPi]
+		if !status.Installed {
+			return
+		}
+		go func() {
+			if models, err := agent.FetchPiModels(context.Background(), status.Path); err == nil {
+				a.runOnUI(func() {
+					if a.CLIStatus[agent.ProviderPi] != status {
+						return
+					}
+					a.ProviderModels[ProviderPi] = models
+					a.markSettings()
+					a.markOverlays()
+				})
+			}
+		}()
 	case ProviderAntigravity:
 		go func() {
 			if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
@@ -339,6 +356,7 @@ func (a *App) RefreshCLIStatus() {
 			a.runOnUI(func() {
 				a.CLIAuth = auth
 				a.applyCLIStatus(status)
+				a.refreshModelsForProviderAsync(ProviderPi)
 			})
 		}()
 		return
@@ -867,6 +885,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventThinking:
+		if ev.BlockID != "" {
+			a.applyThinkingBlock(th, msg, ev)
+			return
+		}
 		if strings.TrimSpace(ev.Text) == "" {
 			return
 		}
@@ -914,6 +936,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventText:
+		if ev.BlockID != "" {
+			msg.applyTextBlock(ev)
+			return
+		}
 		if ev.Text == "" {
 			return
 		}
@@ -982,8 +1008,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if ev.ToolLabel != "" {
 			target.Label = ev.ToolLabel
 		}
-		if ev.ToolDetail != "" {
+		if ev.ToolParentID != "" {
+			target.ParentID = ev.ToolParentID
+		}
+		if ev.ToolDetail != "" || ev.ToolImages != nil {
 			target.Detail = ev.ToolDetail
+		}
+		if ev.ToolImages != nil {
+			target.Images = ev.ToolImages
 		}
 		if ev.Kind == agent.EventToolUpdate && ev.ToolMeta != "" && target.Running {
 			target.Meta = ev.ToolMeta
@@ -1004,6 +1036,12 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 		updateToolGroupLabel(msg.Tools)
+
+	case agent.EventToolDiscard:
+		if msg.Tools != nil {
+			msg.Tools.Items = slices.DeleteFunc(msg.Tools.Items, func(item *ToolCallItem) bool { return item.ID == ev.ToolID })
+			updateToolGroupLabel(msg.Tools)
+		}
 
 	case agent.EventPlan:
 		if len(ev.PlanSteps) > 0 {
@@ -1078,6 +1116,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventStatus:
+		if ev.StatusKey != "" {
+			a.addStatusItem(msg, a.tf(ev.StatusKey, ev.StatusArgs), ev.ToolDetail)
+			return
+		}
 		a.appendAgentStatus(msg, ev.Text)
 
 	case agent.EventApproval:
@@ -1222,19 +1264,16 @@ func (a *App) appendAgentStatus(msg *Message, text string) {
 	if text = strings.TrimSpace(text); text == "" {
 		return
 	}
-	if msg.Tools == nil {
-		msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: msg.ThinkingLive}
-	}
-	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{ID: a.nextID("st"), Kind: "status", Label: text})
+	a.addStatusItem(msg, text, "")
 	// Preserve a paragraph break when a standalone status event (such as a Codex
 	// ::browser-complete item) arrives between two separate agent_message items.
 	if strings.TrimSpace(msg.Text) != "" {
 		msg.textNeedsBreak = true
 	}
-	updateToolGroupLabel(msg.Tools)
 }
 
 func (m *Message) finishStream() {
+	m.textBlocks = nil
 	m.ThinkingLive = false
 	m.WorkOpen = false
 	m.WorkLiveCollapsed = false

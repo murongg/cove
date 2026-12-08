@@ -255,6 +255,7 @@ func TestSubprocessCancel(t *testing.T) {
 		"/bin/sh",
 		[]string{"-c", "echo started; sleep 10"},
 		RunRequest{},
+		nil,
 		func(line string, emit func(Event)) {
 			emit(Event{Kind: EventText, Text: line})
 		},
@@ -499,7 +500,7 @@ func TestStartSubprocessRejectsMissingWorktreeDir(t *testing.T) {
 		Provider:     ProviderCodex,
 		WorktreePath: missing,
 		Prompt:       "hi",
-	}, func(string, func(Event)) {}, nil)
+	}, nil, func(string, func(Event)) {}, nil)
 	if err == nil {
 		t.Fatalf("expected startSubprocess to reject nonexistent WorktreePath %q instead of falling back to process CWD", missing)
 	}

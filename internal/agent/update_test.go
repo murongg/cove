@@ -190,6 +190,10 @@ func TestResolveUpdatePlan(t *testing.T) {
 	if plan.Command != "/Users/dev/.local/bin/hermes" || strings.Join(plan.Args, " ") != "update" || plan.DisplayCommand != "hermes update" {
 		t.Fatalf("unexpected hermes plan: %+v", plan)
 	}
+	plan, err = ResolveUpdatePlan(ProviderPi, "/test/bin/pi", InstallMethodNative, fakeLook(nil))
+	if err != nil || plan.Command != "/test/bin/pi" || strings.Join(plan.Args, " ") != "update --self" {
+		t.Fatalf("Pi plan = %+v, %v", plan, err)
+	}
 }
 
 func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
@@ -211,6 +215,8 @@ func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
 					return jsonResponse(200, `{"version":"1.20.2"}`), nil
 				case "https://api.github.com/repos/NousResearch/hermes-agent/releases/latest":
 					return jsonResponse(200, `{"tag_name":"v0.24.1","html_url":"https://github.com/NousResearch/hermes-agent/releases/tag/v0.24.1"}`), nil
+				case "https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/latest":
+					return jsonResponse(200, `{"version":"1.2.3"}`), nil
 				default:
 					return textResponse(404, "not found"), nil
 				}
@@ -246,6 +252,10 @@ func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
 	latest, url, err = u.CheckLatestVersion(context.Background(), ProviderHermes, "0.23.0")
 	if err != nil || latest != "0.24.1" || !strings.Contains(url, "NousResearch/hermes-agent") {
 		t.Fatalf("hermes latest = (%q, %q, %v), want 0.24.1", latest, url, err)
+	}
+	latest, _, err = u.CheckLatestVersion(context.Background(), ProviderPi, "1.2.2")
+	if err != nil || latest != "1.2.3" {
+		t.Fatalf("Pi latest = %q, %v", latest, err)
 	}
 }
 

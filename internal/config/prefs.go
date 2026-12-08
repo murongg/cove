@@ -21,19 +21,20 @@ type SavedRepo struct {
 
 // SavedToolItem persists one completed tool execution row in a chat turn.
 type SavedToolItem struct {
-	ID       string `json:"id"`
-	ParentID string `json:"parent_id,omitempty"`
-	Kind     string `json:"kind"`
-	Action   string `json:"action,omitempty"`
-	Target   string `json:"target,omitempty"`
-	Summary  string `json:"summary,omitempty"`
-	Command  string `json:"command,omitempty"`
-	Label    string `json:"label"`
-	Meta     string `json:"meta,omitempty"`
-	Detail   string `json:"detail,omitempty"`
-	ExitCode *int   `json:"exit_code,omitempty"`
-	Failed   bool   `json:"failed,omitempty"`
-	Approval string `json:"approval,omitempty"`
+	ID       string   `json:"id"`
+	ParentID string   `json:"parent_id,omitempty"`
+	Kind     string   `json:"kind"`
+	Action   string   `json:"action,omitempty"`
+	Target   string   `json:"target,omitempty"`
+	Summary  string   `json:"summary,omitempty"`
+	Command  string   `json:"command,omitempty"`
+	Label    string   `json:"label"`
+	Meta     string   `json:"meta,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	Images   []string `json:"images,omitempty"`
+	ExitCode *int     `json:"exit_code,omitempty"`
+	Failed   bool     `json:"failed,omitempty"`
+	Approval string   `json:"approval,omitempty"`
 }
 
 type SavedPlanStep struct {
@@ -170,7 +171,7 @@ func DefaultPreferences() Preferences {
 	return Preferences{
 		Onboarded:      false,
 		Locale:         "",
-		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode"},
+		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi"},
 		WorkspaceName:  "Cove Workspace",
 		FontSize:       DefaultFontSize,
 		WorktreeRoot:   "~/.worktrees",

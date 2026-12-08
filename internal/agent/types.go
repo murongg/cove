@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"cove/internal/process"
 )
@@ -29,6 +30,7 @@ const (
 	ProviderOpenCode    Provider = "opencode"
 	ProviderHermes      Provider = "hermes"
 	ProviderZCode       Provider = "zcode"
+	ProviderPi          Provider = "pi"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -53,6 +55,7 @@ const (
 	EventCommands      // Available slash commands pushed by an agent session (e.g. ACP available_commands_update).
 	EventSessionInfo   // Session metadata updates (e.g. auto-generated title from ACP / Codex app-server).
 	EventSuggestions   // Predicted next user prompts (e.g. Claude prompt_suggestion).
+	EventToolDiscard   // Discard a proposed tool call that never executed.
 )
 
 // SlashCommand describes one dynamic slash command advertised by a CLI agent.
@@ -110,6 +113,10 @@ type Event struct {
 	Kind             EventKind
 	SessionID        string
 	Text             string
+	BlockID          string // Correlates streamed text or thinking with its final content.
+	ReplaceBlock     bool
+	StatusKey        string
+	StatusArgs       map[string]any
 	ToolID           string
 	ToolParentID     string
 	ToolKind         string     // "file", "edit", "delete", "search", "find", "command", "web", "subagent", "plan", "mcp", "status"
@@ -119,7 +126,8 @@ type Event struct {
 	ToolLabel        string
 	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
 	ToolDetail       string
-	ToolCommand      string // Command input from an execution tool, separate from its output.
+	ToolImages       []string // Local paths to a snapshot of the tool's image results.
+	ToolCommand      string   // Command input from an execution tool, separate from its output.
 	ToolExitCode     *int
 	ToolError        bool
 	PlanSteps        []PlanStep
@@ -296,6 +304,8 @@ func BinaryName(p Provider) string {
 		return "hermes"
 	case ProviderZCode:
 		return "zcode"
+	case ProviderPi:
+		return "pi"
 	default:
 		return "claude"
 	}
@@ -336,7 +346,7 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks PATH for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -402,6 +412,8 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return startHermesACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderZCode:
 		return startZCodeAppServer(ctx, binPath, req, onEvent)
+	case ProviderPi:
+		return startPi(ctx, binPath, req, onEvent)
 	case ProviderCodex:
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:
@@ -414,11 +426,13 @@ func startSubprocess(
 	binPath string,
 	args []string,
 	req RunRequest,
+	stdin io.Reader,
 	parseLine func(line string, emit func(Event)),
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
 	cmd := exec.Command(binPath, args...)
+	cmd.Stdin = stdin
 	if req.WorktreePath != "" {
 		// Fail fast if the target worktree directory is missing; silently falling
 		// back to the Cove process's CWD would run the agent in the wrong repository.
@@ -456,17 +470,28 @@ func startSubprocess(
 		return nil, err
 	}
 
+	done := make(chan struct{})
 	var cancelOnce sync.Once
 	killAll := func() {
 		cancelOnce.Do(func() {
 			cancelCtx()
+			// Pi starts shell tools in separate groups and cleans them up on SIGTERM.
+			if req.Provider == ProviderPi && terminateProc(cmd) {
+				time.AfterFunc(3*time.Second, func() {
+					select {
+					case <-done:
+					default:
+						killProcGroup(cmd)
+					}
+				})
+				return
+			}
 			killProcGroup(cmd)
 		})
 	}
 
 	// Ensure parent context cancellation also terminates the entire process group.
 	stopWatch := context.AfterFunc(runCtx, killAll)
-	done := make(chan struct{})
 
 	go func() {
 		defer close(done)
@@ -480,7 +505,12 @@ func startSubprocess(
 
 		go func() {
 			defer wg.Done()
-			scanLines(stdout, func(line string) {
+			limit := defaultAgentLineLimit
+			if req.Provider == ProviderPi {
+				// Pi embeds tool images in JSONL; a 15 MiB image alone takes 20 MiB in base64.
+				limit = 24 * 1024 * 1024
+			}
+			scanLinesWithLimit(stdout, limit, func(line string) {
 				if onEvent != nil {
 					parseLine(line, onEvent)
 				}
@@ -529,6 +559,9 @@ func startSubprocess(
 			done := Event{Kind: EventDone}
 			if runCtx.Err() != nil {
 				done.Outcome = TurnCancelled
+			} else if waitErr != nil && req.Provider == ProviderPi {
+				// Pi may report both a model error in JSON and a failing exit status.
+				done.Outcome = TurnFailed
 			}
 			onEvent(done)
 		}
@@ -540,10 +573,15 @@ func startSubprocess(
 	}, nil
 }
 
-// scanLines discards oversized frames up to the next newline so the remaining
-// stream can still be drained and the CLI can finish writing to its pipe.
+const defaultAgentLineLimit = 4 * 1024 * 1024
+
 func scanLines(r io.Reader, handle func(string), report func(error)) {
-	const maxLine = 4 * 1024 * 1024
+	scanLinesWithLimit(r, defaultAgentLineLimit, handle, report)
+}
+
+// scanLinesWithLimit discards oversized frames up to the next newline so the remaining
+// stream can still be drained and the CLI can finish writing to its pipe.
+func scanLinesWithLimit(r io.Reader, maxLine int, handle func(string), report func(error)) {
 	reader := bufio.NewReaderSize(r, 64*1024)
 	var line []byte
 	skipping := false

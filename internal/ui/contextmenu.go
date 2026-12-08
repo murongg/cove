@@ -786,7 +786,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 						ui.Dynamic(func() {
 							a.sig.overlayRev.Get()
 							prov := a.NewWorktree.Provider
-							if prov != ProviderCodex && prov != ProviderAntigravity && prov != ProviderOpenCode && prov != ProviderHermes && prov != ProviderZCode {
+							if prov == ProviderClaude {
 								return
 							}
 							refBtn := ui.ButtonBase().Key("nw-refresh-models").Label(a.t("newWorktree.refreshModels")).Style(

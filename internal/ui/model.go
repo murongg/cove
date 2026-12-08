@@ -21,6 +21,7 @@ const (
 	ProviderOpenCode    Provider = "opencode"
 	ProviderHermes      Provider = "hermes"
 	ProviderZCode       Provider = "zcode"
+	ProviderPi          Provider = "pi"
 )
 
 type modelOption struct {
@@ -38,6 +39,7 @@ var availableModels = []modelOption{
 	{Provider: ProviderOpenCode, Name: "OpenCode", Label: "OpenCode", CLI: "opencode", DescKey: "onboarding.agentOpenCodeDesc"},
 	{Provider: ProviderHermes, Name: "Hermes", Label: "Hermes", CLI: "hermes", DescKey: "onboarding.agentHermesDesc"},
 	{Provider: ProviderZCode, Name: "ZCode", Label: "ZCode", CLI: "zcode", DescKey: "onboarding.agentZCodeDesc"},
+	{Provider: ProviderPi, Name: "Pi", Label: "Pi", CLI: "pi", DescKey: "onboarding.agentPiDesc"},
 }
 
 // ThreadStatus summarizes the live state of an agent running in a worktree.
@@ -162,6 +164,7 @@ type ToolCallItem struct {
 	Running  bool
 	Failed   bool
 	Detail   string
+	Images   []string
 	ExitCode *int
 	Open     bool
 	command  string
@@ -278,7 +281,8 @@ type Message struct {
 	Approvals          []*ApprovalCard
 	outcome            agent.TurnOutcome
 	lastError          string
-	textNeedsBreak     bool   // Inserts a single paragraph break only when tools/reasoning separate two text phases
+	textNeedsBreak     bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
+	textBlocks         []streamTextBlock
 	mdDisplayIn        string // Cached raw display text used to avoid re-parsing Markdown link rewrites every frame
 	mdDisplayWorktree  string
 	mdDisplayStreaming bool
