@@ -20,6 +20,7 @@ type captureRunner struct {
 	mu       sync.Mutex
 	requests []agent.RunRequest
 	onStart  func(req agent.RunRequest)
+	finished chan<- struct{}
 }
 
 func (r *captureRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
@@ -37,6 +38,9 @@ func (r *captureRunner) Start(_ context.Context, req agent.RunRequest, onEvent f
 		onEvent(agent.Event{Kind: agent.EventSession, SessionID: "sess-synth-1"})
 		onEvent(agent.Event{Kind: agent.EventText, Text: "Synthetic reply for " + req.Prompt})
 		onEvent(agent.Event{Kind: agent.EventDone})
+		if r.finished != nil {
+			r.finished <- struct{}{}
+		}
 	}()
 	return agent.NewRunHandle(func() {}, done), nil
 }
@@ -169,7 +173,8 @@ func TestBlankCanvasFourModesSwitchAndLaunch(t *testing.T) {
 
 func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
-	runner := &captureRunner{}
+	finished := make(chan struct{}, 1)
+	runner := &captureRunner{finished: finished}
 
 	app, tester := newHeadlessApp(true, "en")
 	app.PrefsPath = prefsPath
@@ -194,13 +199,11 @@ func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("expected live non-demo quick chat thread, got %+v", th)
 	}
 
-	// Wait for synthetic runner turn to complete.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if th.Status == StatusReady && th.RunHandle == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The headless EventDone callback persists the final reply before returning.
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for quick chat persistence")
 	}
 	req, ok := runner.lastRequest()
 	if !ok {

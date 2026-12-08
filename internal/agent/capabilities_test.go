@@ -276,6 +276,8 @@ func TestHelperCodexAppServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": tid}}})
 		case "turn/start":
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
+			// Notify the client on the same stream before sending requests that need an active turn.
+			write(map[string]any{"method": "turn/started", "params": json.RawMessage(`{"threadId":"codex-th-1","turn":{"id":"turn-1","status":"inProgress"}}`)})
 			if os.Getenv("COVE_TEST_CODEX_TURN_FAILURE") == "1" {
 				write(map[string]any{
 					"method": "turn/completed",
@@ -433,6 +435,7 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 		steered  bool
 		gotTitle string
 	)
+	handleReady := make(chan struct{})
 	h, err := startCodexAppServerWithArgs(
 		context.Background(),
 		exe,
@@ -447,33 +450,35 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 		func(ev Event) {
 			mu.Lock()
 			events = append(events, ev)
-			hRef := handle
 			if ev.Kind == EventSessionInfo {
 				gotTitle = ev.SessionTitle
 			}
 			mu.Unlock()
 
-			if ev.Kind == EventApproval && hRef != nil {
+			if ev.Kind == EventApproval {
 				go func(apID string) {
-					if hRef.Steer("Keep backwards compatibility", nil) {
+					<-handleReady
+					if handle.Steer("Keep backwards compatibility", nil) {
 						mu.Lock()
 						steered = true
 						mu.Unlock()
 					}
-					hRef.ResolveApproval(apID, ApprovalAllowAlways)
+					handle.ResolveApproval(apID, ApprovalAllowAlways)
 				}(ev.ApprovalID)
 			}
-			if ev.Kind == EventQuestions && ev.QuestionID != "" && hRef != nil {
-				go hRef.ResolveUserInput(ev.QuestionID, "[2] Postgres")
+			if ev.Kind == EventQuestions && ev.QuestionID != "" {
+				go func(questionID string) {
+					<-handleReady
+					handle.ResolveUserInput(questionID, "[2] Postgres")
+				}(ev.QuestionID)
 			}
 		},
 	)
 	if err != nil {
 		t.Fatalf("startCodexAppServerWithArgs: %v", err)
 	}
-	mu.Lock()
 	handle = h
-	mu.Unlock()
+	close(handleReady)
 
 	select {
 	case <-h.Done():
