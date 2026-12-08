@@ -528,8 +528,8 @@ func TestSidebarVisualHierarchyPopulatedAndEmptyRepos(t *testing.T) {
 			dark:           false,
 			locale:         "en",
 			toggleProjects: "Toggle Projects section",
-			emptyWorktrees: "No worktrees yet — click New",
-			emptyChats:     "No chats yet — click + to start",
+			emptyWorktrees: "No worktrees yet. Click New to start.",
+			emptyChats:     "No chats yet. Click + to start.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

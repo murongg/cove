@@ -202,7 +202,7 @@ func (a *App) renderChatPane(pal components.Palette, paneIdx int) {
 								ui.Text(func() string {
 									_ = a.sig.locale.Get()
 									return a.t("chat.scrollToBottom")
-								}).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+								}).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 							})
 							jump.OnClick(func() {
 								tab.chatScroll().ScrollTo(0, math.MaxFloat32)
@@ -294,7 +294,7 @@ func (a *App) renderPaneDropPreview(pal components.Palette, paneID string, zone 
 			).
 			Children(func() {
 				ui.Icon(icon).Style(style.FontSize(13), style.TextColor(pal.TextSecondary))
-				ui.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+				ui.Text(label).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 			})
 	})
 }
@@ -445,7 +445,6 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneIdx int, 
 					style.Cursor(style.CursorPointer),
 					style.NoShrink(true),
 					components.HoverTransition,
-					components.PressScale(0.94),
 				}
 				langFg := pal.TextMuted
 				if a.LangPicker.Open {
@@ -461,7 +460,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneIdx int, 
 				langBtn.Children(func() {
 					ui.Text(i18n.ShortLabel(a.lang())).Style(
 						style.FontSize(11),
-						style.FontWeight(500),
+						style.FontWeight(components.WeightMedium),
 						style.TextColor(langFg),
 						style.GroupHover(style.TextColor(pal.Text)),
 						style.SingleLine(true),
@@ -652,7 +651,7 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 			if active {
 				fg = pal.Text
 			}
-			ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			if statusDot != style.Transparent {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(components.RadiusPill), style.Background(statusDot), style.NoShrink(true))
 			}
@@ -894,7 +893,7 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 					renderProviderIcon(t.Provider, 14, pal)
 					ui.Text("$ "+t.AgentTermCmd).
-						Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+						Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 					if t.AgentTerm != nil {
 						components.Badge(pal.SuccessBg, pal.Success, a.t("chat.tuiLive"))
 					} else {
@@ -930,7 +929,7 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 							if t.SessionID != "" {
 								sessionLbl = a.tf("chat.tuiResumeSession", map[string]any{"id": t.SessionID})
 							}
-							ui.Text(sessionLbl).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(pal.Text), style.SingleLine(true))
+							ui.Text(sessionLbl).Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 						})
 						trayPath := t.WorktreePath
 						if trayPath == "" {
@@ -1018,7 +1017,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 									ui.Icon(icons.folder).Style(style.FontSize(20), style.TextColor(pal.TextMuted))
 								})
 							ui.Column().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-								ui.Text(a.t("blank.noRepoTitle")).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(pal.Text))
+								ui.Text(a.t("blank.noRepoTitle")).Style(style.FontSize(16), style.FontWeight(components.WeightMedium), style.LetterSpacing(components.TrackingHeading), style.TextColor(pal.Text))
 								ui.Text(a.t("blank.noRepoSubtitle")).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
 							})
 							components.SecondaryButton(pal, a.t("blank.addRepoCTA"), icons.plus).
@@ -1057,7 +1056,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							})
 
 						ui.Column().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
-							ui.Text(a.t(titleKey)).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(pal.Text))
+							ui.Text(a.t(titleKey)).Style(style.FontSize(16), style.FontWeight(components.WeightMedium), style.LetterSpacing(components.TrackingHeading), style.TextColor(pal.Text))
 							ui.Text(a.t(subtitleKey)).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
 						})
 
@@ -1159,7 +1158,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						ui.Text(func() string {
 							_ = a.sig.locale.Get()
 							return a.t("chat.dropToAttach")
-						}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+						}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 					})
 				})
 
@@ -1468,7 +1467,7 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 							emptySubtitle = a.tf("chat.emptySubtitleMainRepo", map[string]any{"agent": agentName})
 						}
 						ui.Text(emptyTitle).
-							Style(style.FontSize(17), style.FontWeight(500), style.TextColor(pal.Text))
+							Style(style.FontSize(17), style.FontWeight(components.WeightMedium), style.LetterSpacing(components.TrackingHeading), style.TextColor(pal.Text))
 
 						if repoName != "" {
 							ui.Row().
@@ -1657,7 +1656,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				}
 				beforeText, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
 				return m.formatDisplayMarkdown(beforeText, wt, !done)
-			}, doneSig, &a.MarkdownOpts).Style(style.FontWeight(300))
+			}, doneSig, &a.MarkdownOpts).Style(style.FontWeight(components.WeightRegular))
 		})
 
 		ui.Dynamic(func() {
@@ -1687,7 +1686,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				markdown.View(formatMarkdownLinks(afterText, wt, false), &a.MarkdownOpts).Style(style.FontWeight(300))
+				markdown.View(formatMarkdownLinks(afterText, wt, false), &a.MarkdownOpts).Style(style.FontWeight(components.WeightRegular))
 			}
 			if displayText != "" {
 				a.renderMessageImageGallery(pal, t, m, displayText)
@@ -2295,10 +2294,10 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 		}
 		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			if df.Added > 0 {
-				ui.Textf("+%d", df.Added).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Success), style.SingleLine(true))
+				ui.Textf("+%d", df.Added).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.Success), style.SingleLine(true))
 			}
 			if df.Deleted > 0 {
-				ui.Textf("-%d", df.Deleted).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Danger), style.SingleLine(true))
+				ui.Textf("-%d", df.Deleted).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.Danger), style.SingleLine(true))
 			}
 		})
 	}
@@ -2315,11 +2314,11 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 			} else if disp.FileRef != nil {
 				ref := disp.FileRef
 				if disp.Verb != "" {
-					ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
 				}
 				ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 					renderFileTypeBadge(pal, ref.Name)
-					nameAttrs := []style.Attr{style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0)}
+					nameAttrs := []style.Attr{style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0)}
 					if ref.Dir != "" && len(ref.Name) <= 40 {
 						nameAttrs = append(nameAttrs, style.NoShrink(true))
 					}
@@ -2335,7 +2334,7 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 					}
 				})
 			} else if disp.Verb != "" && disp.Target != "" {
-				ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+				ui.Text(disp.Verb).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
 				targetCol := pal.TextSecondary
 				if disp.TargetPrimary {
 					targetCol = pal.Text
@@ -2392,7 +2391,7 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 					Style(style.FontSize(11), style.TextColor(codeCol), style.SingleLine(true))
 			} else if item.Failed {
 				ui.Text(a.t("chat.toolFailed")).
-					Style(style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Danger), style.SingleLine(true))
+					Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Danger), style.SingleLine(true))
 			} else if meta := a.localizedToolMeta(item.Meta); meta != "" && meta != a.t("chat.toolDone") {
 				ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 			}
@@ -2635,8 +2634,8 @@ func (a *App) renderPlanCard(pal components.Palette, m *Message) {
 		hdr.Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 				ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
-				ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextSecondary), style.SingleLine(true))
-				ui.Text(progress).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+				ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+				ui.Text(progress).Style(style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.SingleLine(true))
 			})
 			components.AnimatedChevron(icons.chevronR, m.PlanOpen, 11, pal.TextMuted)
 		})
@@ -2659,9 +2658,9 @@ func (a *App) renderPlanCard(pal components.Palette, m *Message) {
 					case "in_progress":
 						ui.Box().Style(style.Width(7), style.Height(7), style.Margin(0, 2, 0, 3), style.Radius(4), style.Background(pal.PrimaryBg), style.NoShrink(true))
 						if m.ThinkingLive {
-							components.TextShimmer(pal, st.Title, false, 12, 500).Style(style.Grow(1), style.MinWidth(0))
+							components.TextShimmer(pal, st.Title, false, 12, int(components.WeightMedium)).Style(style.Grow(1), style.MinWidth(0))
 						} else {
-							ui.Text(st.Title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+							ui.Text(st.Title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 						}
 					case "failed":
 						ui.Icon(icons.alertCircle).Style(style.FontSize(12), style.TextColor(pal.Danger), style.NoShrink(true))
@@ -2703,7 +2702,7 @@ func (a *App) renderCreatedPRRow(pal components.Palette, pr *PRBadge) {
 	row.Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 			ui.Icon(icons.pullRequest).Style(style.FontSize(13), style.TextColor(pal.Success), style.NoShrink(true))
-			ui.Text(summary).Style(style.FontSize(12.5), style.FontWeight(400), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			ui.Text(summary).Style(style.FontSize(12.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 		})
 		ui.Icon(icons.external).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.NoShrink(true))
 	})
@@ -2810,14 +2809,14 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 			Label(hdrText)
 		hdr.Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(hdrText).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true))
+				ui.Text(hdrText).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextMuted), style.SingleLine(true))
 				if totalAdd > 0 || totalDel > 0 {
 					ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 						if totalAdd > 0 {
-							ui.Textf("+%d", totalAdd).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Success), style.SingleLine(true))
+							ui.Textf("+%d", totalAdd).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.FontFeatures(components.TabularNums), style.TextColor(pal.Success), style.SingleLine(true))
 						}
 						if totalDel > 0 {
-							ui.Textf("-%d", totalDel).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Danger), style.SingleLine(true))
+							ui.Textf("-%d", totalDel).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.FontFeatures(components.TabularNums), style.TextColor(pal.Danger), style.SingleLine(true))
 						}
 					})
 				}
@@ -2899,7 +2898,7 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 						row.Children(func() {
 							ui.Row().Style(style.Gap(9), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 								ui.Icon(fileIcon).Style(style.FontSize(14), style.TextColor(pal.TextMuted), style.NoShrink(true))
-								ui.Text(file.Name).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+								ui.Text(file.Name).Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 							})
 							ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								if dir != "" {
@@ -2957,7 +2956,7 @@ func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thre
 		components.Inset(pal).Key(ap.ID).Style(style.Padding(9, 13)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(12)).Children(func() {
 				ui.Text(headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-				ui.Text(statusText).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(statusColor), style.SingleLine(true))
+				ui.Text(statusText).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(statusColor), style.SingleLine(true))
 			})
 		})
 		return
@@ -2994,13 +2993,13 @@ func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thre
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(icons.hand).Style(style.FontSize(13), style.TextColor(pal.Warning))
-				ui.Text(a.t("chat.permissionRequired")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+				ui.Text(a.t("chat.permissionRequired")).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 			})
-			ui.Text(riskLabel).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(riskColor), style.SingleLine(true))
+			ui.Text(riskLabel).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(riskColor), style.SingleLine(true))
 		})
 
 		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-			ui.Text(headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(13), style.FontWeight(500), style.TextColor(pal.Text))
+			ui.Text(headline).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text))
 			if strings.TrimSpace(ap.Note) != "" {
 				ui.Text(ap.Note).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 			}
@@ -3164,7 +3163,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 				Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.Icon(icons.terminal).Style(style.FontSize(12), style.TextColor(pal.Text))
-						ui.Text(string(t.Provider)+" · libghostty-vt").Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+						ui.Text(string(t.Provider)+" · libghostty-vt").Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 						trayPath := t.WorktreePath
 						if trayPath == "" {
 							trayPath = "~"
@@ -3257,7 +3256,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(icons.listChecks).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.NoShrink(true))
 				ui.Text(a.tf("chat.queueHeader", map[string]any{"count": len(t.Queue)})).
-					Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(pal.TextMuted), style.SingleLine(true))
+					Style(style.FontSize(11.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextMuted), style.SingleLine(true))
 			})
 			if len(t.Queue) > 1 {
 				components.GhostButton(pal, a.t("chat.queueClear"), nil, pal.TextMuted, false).
@@ -3459,7 +3458,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							ui.Text(func() string {
 								_ = a.sig.locale.Get()
 								return a.t("chat.dropToAttach")
-							}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+							}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 						})
 					})
 

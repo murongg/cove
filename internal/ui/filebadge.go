@@ -303,7 +303,7 @@ func renderFileTypeBadge(pal components.Palette, fileName string) {
 	}
 	ui.Text(spec.Glyph).Style(
 		style.FontSize(fs),
-		style.FontWeight(700),
+		style.FontWeight(style.Medium),
 		style.TextColor(col),
 		style.SingleLine(true),
 		style.NoShrink(true),

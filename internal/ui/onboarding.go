@@ -57,7 +57,8 @@ func (a *App) renderOnboarding(pal components.Palette) {
 		s.Height(s.Fill),
 		s.Background(pal.Stage),
 		s.Font(pal.EffectiveUIFont()),
-		s.FontWeight(s.Light),
+		s.FontWeight(components.WeightRegular),
+		s.LetterSpacing(components.TrackingBody),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(24),
@@ -79,7 +80,7 @@ func (a *App) renderOnboarding(pal components.Palette) {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 					ui.Row().Style(s.Gap(9), s.Align(s.Center)).Children(func() {
 						ui.Image(icons.logo).Style(s.Width(28), s.Height(28), s.NoShrink(true))
-						ui.Text("Cove").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+						ui.Text("Cove").Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.SingleLine(true))
 					})
 
 					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -129,7 +130,7 @@ func (a *App) renderOnboardingSteps(pal components.Palette) {
 				s.Background(bg),
 				components.HoverTransition,
 			).Children(func() {
-				ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true))
+				ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
 			})
 		}
 	})
@@ -140,7 +141,7 @@ func (a *App) renderOnboardingLanguageStep(pal components.Palette) {
 	detected := i18n.NativeName(c.Locale())
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(a.t("onboarding.langTitle")).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+		ui.Text(a.t("onboarding.langTitle")).Style(s.FontSize(18), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
 		ui.Text(a.t("onboarding.langSubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 	})
 
@@ -198,7 +199,7 @@ func (a *App) renderOnboardingLanguageStep(pal components.Palette) {
 		sysCard.Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(sysTitle).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(sysTitle).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle)).Children(func() {
 						ui.Text("Auto").Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 					})
@@ -239,7 +240,7 @@ func (a *App) renderOnboardingLanguageStep(pal components.Palette) {
 						})
 						card.Children(func() {
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								ui.Text(loc.NativeName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+								ui.Text(loc.NativeName).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 								ui.Text(loc.Tag).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							})
 							renderRadio(selected)
@@ -263,7 +264,7 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-			ui.Text(a.t("onboarding.agentsTitle")).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+			ui.Text(a.t("onboarding.agentsTitle")).Style(s.FontSize(18), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
 			ui.Text(a.t("onboarding.agentsSubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 		})
 		components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.tf("onboarding.selectedCount", map[string]any{"count": selectedCount}))
@@ -320,7 +321,7 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 							ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
-								ui.Text(m.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+								ui.Text(m.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 								ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle)).Children(func() {
 									ui.Text(m.CLI).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 								})

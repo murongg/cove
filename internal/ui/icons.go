@@ -242,9 +242,9 @@ func brandGhostButton(pal components.Palette, label string, p Provider, active b
 	btn.Children(func() {
 		renderProviderIcon(p, 13, pal)
 		if label != "" {
-			w := style.Light
+			w := components.WeightRegular
 			if active {
-				w = style.Regular
+				w = components.WeightMedium
 			}
 			ui.Text(label).Style(style.FontSize(12), style.FontWeight(w), style.SingleLine(true))
 		}
@@ -265,14 +265,13 @@ func brandSecondaryButton(pal components.Palette, label string, p Provider) ui.E
 		style.Gap(6),
 		style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
-		style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft}),
-		style.Hover(style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong)),
+		style.Hover(style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft})),
 		components.PressScale(0.975),
 		components.HoverTransition,
 	)
 	btn.Children(func() {
 		renderProviderIcon(p, 13, pal)
-		ui.Text(label).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 	})
 	return btn
 }

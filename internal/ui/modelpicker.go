@@ -303,7 +303,7 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 
 			card, _, _ := anchoredPopoverCard(pal, "simple-picker-card", a.SimplePicker.Anchor, cardW, 180, 81, winBounds)
 			card.Style(s.Padding(8), s.Gap(6)).Children(func() {
-				ui.Text(a.t(titleKey)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(pal.TextMuted), s.Padding(0, 4))
+				ui.Text(a.t(titleKey)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(0, 4))
 
 				ui.ScrollView().Key("simple-picker-scroll").Style(s.MaxHeight(196), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
@@ -341,7 +341,7 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 								row.Children(func() {
 									ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 										ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-										ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+										ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 									})
 									if selected {
 										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
@@ -476,7 +476,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 		ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
 			renderProviderIcon(prov, 14, pal)
 			ui.Text(a.tf("picker.selectModeFor", map[string]any{"agent": providerDisplayName(prov)})).
-				Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+				Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 		})
 
 		ui.ScrollView().Key("mode-picker-scroll").Style(s.MaxHeight(320), s.Width(s.Fill)).Children(func() {
@@ -520,7 +520,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 								if opt.Danger {
 									titleCol = pal.Danger
 								}
-								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(titleCol), s.SingleLine(true), s.NoShrink(true))
+								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleCol), s.SingleLine(true), s.NoShrink(true))
 								ui.Text(opt.FlagHint).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							})
 							ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
@@ -925,7 +925,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				}
 				if isBlank && len(agents) > 1 {
 					ui.Text(a.t("model.pickerTitle")).
-						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.TextMuted), s.Padding(0, 4))
+						Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(0, 4))
 
 					provIdx := 0
 					provLabels := make([]string, len(agents))
@@ -948,7 +948,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
 						renderProviderIcon(viewingProv, 14, pal)
 						ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
-							Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+							Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					})
 				}
 
@@ -1048,7 +1048,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 				ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 					renderProviderIcon(prov, 14, pal)
 					ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(prov)})).
-						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+						Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 				})
 				if prov == ProviderClaude || prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode || prov == ProviderHermes || prov == ProviderZCode {
 					refBtn := ui.ButtonBase().Key("set-refresh-models-"+string(prov)).
@@ -1177,7 +1177,7 @@ func (a *App) renderModelChoiceList(
 				row.Children(func() {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 						renderBrandIcon(ic, 14, icColor)
-						ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+						ui.Text(label).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 						if inlineEffort != "" {
 							ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
 						}
@@ -1229,7 +1229,7 @@ func (a *App) renderThinkingEffortSubmenu(
 
 	components.MenuCard(pal, keyPrefix+"card", subX, subY, subW, zIndex).Style(s.Padding(8), s.Gap(4)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Padding(4, 8, 6, 8), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Text(a.t("model.thinkingEffort")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			ui.Text(a.t("model.thinkingEffort")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			ui.Icon(icons.info).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
 		})
 
@@ -1258,9 +1258,9 @@ func (a *App) renderThinkingEffortSubmenu(
 					onSelect(targetID, opt.Level)
 				})
 			row.Children(func() {
-				weight := s.Regular
+				weight := components.WeightRegular
 				if checked {
-					weight = s.Semibold
+					weight = components.WeightMedium
 				}
 				ui.Text(optLabel).Style(s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true))
 				if checked {

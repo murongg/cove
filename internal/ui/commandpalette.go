@@ -453,7 +453,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 									}
 									ui.Text(item.group).Style(
 										s.FontSize(11),
-										s.FontWeight(s.Medium),
+										s.FontWeight(components.WeightMedium),
 										s.TextColor(pal.TextMuted),
 										s.Padding(padTop, 10, 3, 10),
 										s.SingleLine(true),
@@ -473,7 +473,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 								row := ui.ButtonBase().Key("cp-item-"+item.id).Label(item.label).Style(
 									s.Width(s.Fill),
 									s.Padding(8, 10),
-									s.Radius(9),
+									s.Radius(8),
 									s.Justify(s.SpaceBetween),
 									s.Align(s.Center),
 									s.Gap(10),
@@ -516,7 +516,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 										}
 										ui.Text(item.label).Style(
 											s.FontSize(13),
-											s.FontWeight(s.Regular),
+											s.FontWeight(components.WeightMedium),
 											s.TextColor(pal.Text),
 											s.SingleLine(true),
 											s.Shrink(1),
@@ -567,7 +567,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 						a.CommandPalette.Query = a.sig.cmdPaletteQuery.Get()
 						a.sig.overlayRev.Get()
 						return itoa(len(a.buildCommandPaletteItems()))
-					}).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					}).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
 			})
 		})

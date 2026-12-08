@@ -5,8 +5,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Card creates a rounded elevated surface container with a 1px hairline border
-// and resting shadow. Callers may chain layout modifiers before .Children(...).
+// Card creates a rounded surface container separated by a crisp 1px hairline
+// border (border-first, zero resting shadow per Arc UI). Callers may chain
+// layout modifiers before .Children(...).
 func Card(pal Palette) ui.Element {
 	return ui.Column().Style(
 		s.Width(s.Fill),
@@ -14,16 +15,15 @@ func Card(pal Palette) ui.Element {
 		s.Background(pal.Surface),
 		s.BorderWidth(1),
 		s.BorderColor(pal.Border),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft}),
 	)
 }
 
 // Inset creates a muted nested container used for parameter tables, tool
-// details, and resolved summaries.
+// details, and resolved summaries with a concentric inner radius.
 func Inset(pal Palette) ui.Element {
 	return ui.Column().Style(
 		s.Width(s.Fill),
-		s.Radius(12),
+		s.Radius(10),
 		s.Background(pal.SurfaceMuted),
 		s.BorderWidth(1),
 		s.BorderColor(pal.BorderSubtle),

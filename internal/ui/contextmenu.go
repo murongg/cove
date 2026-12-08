@@ -225,7 +225,7 @@ func (a *App) renderConfirmDeleteModal(pal components.Palette) {
 					a.Sync()
 				})
 				delBtn.Children(func() {
-					ui.Text(a.t("confirm.deleteAction")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.SingleLine(true))
+					ui.Text(a.t("confirm.deleteAction")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.DangerText), s.SingleLine(true))
 				})
 			})
 		})
@@ -249,7 +249,7 @@ func (a *App) renderCommitModal(pal components.Palette) {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					ui.Text(a.CommitModal.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(a.CommitModal.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 				})
 				ui.Text(a.tf("commit.fileCount", map[string]any{"count": a.CommitModal.FileCount})).
 					Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -278,13 +278,13 @@ func (a *App) renderCommitModal(pal components.Palette) {
 			})
 			toggleRow.Children(func() {
 				ui.Text(a.t("commit.pushToggle")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
-				trackBg := pal.BorderStrong
+				trackBg := pal.ControlTrack
 				justify := s.Start
-				thumb := s.Hex("#FFFFFF")
+				thumb := pal.ControlThumb
 				if a.CommitModal.Push {
 					trackBg = pal.PrimaryBg
 					justify = s.End
-					thumb = pal.PrimaryText
+					thumb = pal.ControlThumbOn
 				}
 				ui.Row().Style(
 					s.Width(34),
@@ -346,7 +346,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
-					ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				})
 				modeSig := ui.NewSignal(a.NewWorktree.TargetMode)
 				ui.Watch(modeSig.Get, func(mode, _ int) {
@@ -373,7 +373,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			return a.NewWorktree.TargetMode == 0
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				ui.Text(a.t("newWorktree.branchLabel")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
+				ui.Text(a.t("newWorktree.branchLabel")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 				components.TextField(pal, "new-wt-branch-input", a.sig.newWorktreeBranch, a.t("newWorktree.branchPlaceholder")).
 					OnSubmit(func() { submitModal(false) }).
 					AutoFocus()
@@ -416,7 +416,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			} else {
 				// Base branch trigger.
 				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					ui.Text(a.t("newWorktree.baseBranchLabel")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
+					ui.Text(a.t("newWorktree.baseBranchLabel")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 					brAttrs := []s.Attr{
 						s.Width(s.Fill),
 						s.Padding(8, 11),
@@ -451,7 +451,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 					brTrig.Children(func() {
 						ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 							ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-							ui.Text(a.NewWorktree.BaseBranch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+							ui.Text(a.NewWorktree.BaseBranch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 						})
 						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					})
@@ -460,7 +460,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 
 			// Agent & Model trigger.
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				ui.Text(a.t("newWorktree.agentLabel")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
+				ui.Text(a.t("newWorktree.agentLabel")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 				if prov == "" {
 					a.renderAgentUnavailable(pal, "")
 					return
@@ -501,7 +501,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 				agentTrig.Children(func() {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 						renderProviderIcon(prov, 15, pal)
-						ui.Text(providerDisplayName(prov)).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+						ui.Text(providerDisplayName(prov)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 						if detail := strings.TrimPrefix(summaryModel, providerDisplayName(prov)); strings.TrimSpace(detail) != "" {
 							ui.Text(strings.TrimSpace(detail)).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 						}
@@ -533,7 +533,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 				tuiBtn.Children(func() {
 					ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
 						ui.Icon(icons.terminal).Style(s.FontSize(13), s.TextColor(pal.TextSecondary))
-						ui.Text(a.t("newWorktree.openTUI")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+						ui.Text(a.t("newWorktree.openTUI")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					})
 					ui.Text("⌘↵").Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
@@ -556,7 +556,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 				chatBtn.Children(func() {
 					ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
 						ui.Icon(icons.chatIcon).Style(s.FontSize(13), s.TextColor(pal.PrimaryText))
-						ui.Text(a.t("newWorktree.openChat")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.PrimaryText), s.SingleLine(true))
+						ui.Text(a.t("newWorktree.openChat")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.PrimaryText), s.SingleLine(true))
 					})
 					ui.Text("↵").Style(s.FontSize(11), s.TextColor(pal.PrimaryText.Alpha(0.75)), s.SingleLine(true))
 				})
@@ -857,7 +857,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 									row.Children(func() {
 										ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 											renderBrandIcon(ic, 14, icColor)
-											ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+											ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 										})
 										if matched {
 											ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))
@@ -885,11 +885,11 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 										s.Cursor(s.CursorPointer),
 									}
 									fg := pal.TextMuted
-									weight := s.Regular
+									weight := components.WeightRegular
 									if selected {
 										attrs = append(attrs, s.Background(pal.SurfaceMuted))
 										fg = pal.Text
-										weight = s.Semibold
+										weight = components.WeightMedium
 									} else {
 										attrs = append(attrs, s.Hover(s.Background(pal.SurfaceHover), s.TextColor(pal.Text)))
 									}
@@ -984,7 +984,7 @@ func (a *App) renderLangPickerPopover(pal components.Palette) {
 					sysAttrs := []s.Attr{
 						s.Width(s.Fill),
 						s.Padding(7, 10),
-						s.Radius(9),
+						s.Radius(8),
 						s.Justify(s.SpaceBetween),
 						s.Align(s.Center),
 						s.Gap(8),
@@ -1004,9 +1004,9 @@ func (a *App) renderLangPickerPopover(pal components.Palette) {
 					})
 					sysRow.Children(func() {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-							weight := s.Regular
+							weight := components.WeightRegular
 							if sysSelected {
-								weight = s.Semibold
+								weight = components.WeightMedium
 							}
 							ui.Text(sysLabel).Style(s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true))
 							ui.Text(i18n.ShortLabel(c.Locale())).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -1043,9 +1043,9 @@ func (a *App) renderLangPickerPopover(pal components.Palette) {
 							a.Sync()
 						})
 						row.Children(func() {
-							weight := s.Regular
+							weight := components.WeightRegular
 							if selected {
-								weight = s.Semibold
+								weight = components.WeightMedium
 							}
 							ui.Text(item.NativeName).Style(s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true))
 							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {

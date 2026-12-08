@@ -36,13 +36,14 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				a.sig.diffRev.Get()
 				t := a.activeThread()
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(a.t("diff.changes")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(a.t("diff.changes")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					if t != nil {
 						add, del := t.diffStats()
 						ui.Row().Style(s.Gap(4)).Children(func() {
 							ui.Textf("+%d", add).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
 								s.Font(pal.EffectiveMonoFont()),
 								s.FontSize(11),
+								s.FontFeatures(components.TabularNums),
 								s.TextColor(pal.Success),
 								s.SingleLine(true),
 							)
@@ -50,6 +51,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 								ui.Textf("-%d", del).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
 									s.Font(pal.EffectiveMonoFont()),
 									s.FontSize(11),
+									s.FontFeatures(components.TabularNums),
 									s.TextColor(pal.Danger),
 									s.SingleLine(true),
 								)
@@ -101,7 +103,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				cur := a.activeDiffPanelFile()
 				if t == nil || cur == nil {
 					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
-						ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text))
+						ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 						ui.Text(a.t("diff.emptySubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					})
 					return
@@ -159,13 +161,13 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 								})
 								row.Children(func() {
 									ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-										ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(kindColor), s.SingleLine(true))
+										ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(kindColor), s.SingleLine(true))
 										ui.Text(file.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
 									})
 									ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
-										ui.Textf("+%d", file.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Success), s.SingleLine(true))
+										ui.Textf("+%d", file.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.SingleLine(true))
 										if file.Deleted > 0 {
-											ui.Textf("-%d", file.Deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Danger), s.SingleLine(true))
+											ui.Textf("-%d", file.Deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Danger), s.SingleLine(true))
 										}
 									})
 								})
@@ -288,7 +290,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 						s.Background(pal.Surface),
 					).Children(func() {
 						markdown.View(formatMarkdownLinks(rawMD, t.WorktreePath, false), &a.MarkdownOpts).
-							Style(s.Width(s.Fill), s.FontWeight(300))
+							Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
 					})
 					return
 				}

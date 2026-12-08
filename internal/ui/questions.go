@@ -372,11 +372,11 @@ func (a *App) renderQuestionCard(
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
-				ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
+				ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 			})
 			switch {
 			case qCard.Submitted:
-				ui.Text(a.t("chat.questionAnswered")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Success), style.SingleLine(true))
+				ui.Text(a.t("chat.questionAnswered")).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Success), style.SingleLine(true))
 			case interactive:
 				ui.Dynamic(func() {
 					_ = revSig.Get()
@@ -412,7 +412,8 @@ func (a *App) renderQuestionCard(
 							ui.Text(fmt.Sprintf("%d.", qIdx+1)).Style(
 								style.Font(pal.EffectiveMonoFont()),
 								style.FontSize(12.5),
-								style.FontWeight(500),
+								style.FontWeight(components.WeightMedium),
+								style.FontFeatures(components.TabularNums),
 								style.TextColor(pal.TextMuted),
 								style.NoShrink(true),
 							)
@@ -420,7 +421,7 @@ func (a *App) renderQuestionCard(
 						if strings.TrimSpace(question.Prompt) != "" {
 							ui.Text(question.Prompt).Style(
 								style.FontSize(13),
-								style.FontWeight(500),
+								style.FontWeight(components.WeightMedium),
 								style.TextColor(pal.Text),
 								style.Grow(1),
 								style.MinWidth(0),
@@ -482,7 +483,8 @@ func (a *App) renderQuestionCard(
 										ui.Text(fmt.Sprintf("%d", option.Number)).Style(
 											style.Font(pal.EffectiveMonoFont()),
 											style.FontSize(11.5),
-											style.FontWeight(500),
+											style.FontWeight(components.WeightMedium),
+											style.FontFeatures(components.TabularNums),
 											style.TextColor(idxColor),
 											style.Margin(1, 0, 0, 0),
 											style.SingleLine(true),
@@ -679,7 +681,7 @@ func (a *App) renderQuestionCard(
 							style.Align(style.Center),
 						).Children(func() {
 							ui.Icon(icons.send).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-							ui.Text(a.t("chat.questionSubmit")).Style(style.FontSize(12), style.FontWeight(400), style.TextColor(pal.TextMuted), style.SingleLine(true))
+							ui.Text(a.t("chat.questionSubmit")).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextMuted), style.SingleLine(true))
 						})
 					}
 				})

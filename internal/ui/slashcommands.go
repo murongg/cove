@@ -97,7 +97,7 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 
 	components.Card(pal).Key("slash-menu-"+tab.ID).Style(style.Width(style.Fill), style.Padding(6), style.Gap(2)).Children(func() {
 		ui.Text(a.t("chat.slashCommands")).
-			Style(style.FontSize(11), style.FontWeight(style.Semibold), style.TextColor(pal.TextMuted), style.Padding(2, 8))
+			Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextMuted), style.Padding(2, 8))
 
 		for idx, item := range matches {
 			opt := item
@@ -128,7 +128,7 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 			row.Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 					ui.Text("/"+opt.Name).
-						Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true), style.NoShrink(true))
+						Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.NoShrink(true))
 					if opt.Description != "" {
 						ui.Text(opt.Description).
 							Style(style.FontSize(11.5), style.TextColor(pal.TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))

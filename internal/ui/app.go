@@ -1293,7 +1293,11 @@ func (a *App) resolvePalette() components.Palette {
 	mdTheme.LineHeight = 1.55
 	mdTheme.Text = pal.Text
 	mdTheme.Muted = pal.TextMuted
-	mdTheme.LinkWeight = 500
+	mdTheme.StrongWeight = components.WeightMedium
+	mdTheme.LinkWeight = components.WeightMedium
+	for i := range mdTheme.Headings {
+		mdTheme.Headings[i].Weight = components.WeightMedium
+	}
 	a.MarkdownOpts.Theme = mdTheme
 	if a.MarkdownOpts.LoadImage == nil {
 		a.MarkdownOpts.LoadImage = a.loadMarkdownImage
@@ -1327,7 +1331,11 @@ func (a *App) resolvePalette() components.Palette {
 	rsTheme.LineHeight = 1.55
 	rsTheme.Text = pal.TextSecondary
 	rsTheme.Muted = pal.TextMuted
-	rsTheme.LinkWeight = 500
+	rsTheme.StrongWeight = components.WeightMedium
+	rsTheme.LinkWeight = components.WeightMedium
+	for i := range rsTheme.Headings {
+		rsTheme.Headings[i].Weight = components.WeightMedium
+	}
 	a.ReasoningMDOpts.Theme = rsTheme
 	if a.ReasoningMDOpts.LoadImage == nil {
 		a.ReasoningMDOpts.LoadImage = a.loadMarkdownImage
@@ -1590,7 +1598,8 @@ func (a *App) View() {
 		style.Height(style.Fill),
 		style.Background(pal.Background),
 		style.Dynamic(func() style.Attr { return style.Font(a.sig.uiFont.Get()) }),
-		style.FontWeight(style.Light),
+		style.FontWeight(components.WeightRegular),
+		style.LetterSpacing(components.TrackingBody),
 	)
 	a.rootEl = root
 
@@ -1719,7 +1728,7 @@ func (a *App) renderToastViewport(pal components.Palette) {
 				style.Shadow(style.BoxShadow{Y: 8, Blur: 24, Color: pal.ShadowSoft}),
 				components.ToastTransition,
 			).Children(func() {
-				ui.Text(toast.Toast.Title).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+				ui.Text(toast.Toast.Title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 				if toast.Toast.Action != "" {
 					toast.ActionButton().Label(toast.Toast.Action).Style(
 						style.Padding(3, 8),
@@ -1727,7 +1736,7 @@ func (a *App) renderToastViewport(pal components.Palette) {
 						style.Background(pal.PrimaryBg),
 						style.Cursor(style.CursorPointer),
 					).Children(func() {
-						ui.Text(toast.Toast.Action).Style(style.FontSize(11), style.FontWeight(style.Medium), style.TextColor(pal.PrimaryText), style.SingleLine(true))
+						ui.Text(toast.Toast.Action).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.PrimaryText), style.SingleLine(true))
 					})
 				}
 			})

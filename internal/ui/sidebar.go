@@ -137,7 +137,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 				ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
 					ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
 				})
-				ui.Text("Cove").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+				ui.Text("Cove").Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.SingleLine(true))
 				components.IconButton(pal, a.t("tab.toggleSidebarLabel"), icons.panelLeft, false).OnClick(func() {
 					a.SidebarHidden = true
 					a.markScreen()
@@ -355,7 +355,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 												folderCol = pal.Text
 											}
 											ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(folderCol))
-											ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+											ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 										})
 										ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 											refBtn := ui.ButtonBase().Key("sync-repo-"+repo.ID).
@@ -410,7 +410,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 												})
 											rmBtn.Children(func() {
 												if rmArmed {
-													ui.Text(a.t("common.confirmRemove")).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.SingleLine(true))
+													ui.Text(a.t("common.confirmRemove")).Style(s.FontSize(10), s.FontWeight(components.WeightMedium), s.TextColor(pal.DangerText), s.SingleLine(true))
 												} else {
 													ui.Icon(icons.closeX).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
 												}
@@ -437,7 +437,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 												ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 											})
 
-											ui.Textf("%d", len(groups)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Padding(0, 2))
+											ui.Textf("%d", len(groups)).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Padding(0, 2))
 										})
 									})
 
@@ -639,8 +639,7 @@ func (a *App) renderSidebarSectionHeader(
 		toggleBtn.Children(func() {
 			ui.Text(title).Style(
 				s.FontSize(11),
-				s.FontWeight(s.Semibold),
-				s.LetterSpacing(0.4),
+				s.FontWeight(components.WeightMedium),
 				s.TextColor(pal.TextMuted),
 				s.SingleLine(true),
 			)
@@ -653,8 +652,8 @@ func (a *App) renderSidebarSectionHeader(
 				s.NoShrink(true),
 			).Children(func() {
 				ui.Textf("%d", count).Style(
-					s.Font(pal.EffectiveMonoFont()),
 					s.FontSize(10),
+					s.FontFeatures(components.TabularNums),
 					s.TextColor(pal.TextMuted),
 					s.SingleLine(true),
 				)
@@ -753,11 +752,11 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 			hdrBtn.Children(func() {
 				branchCol := pal.TextMuted
 				nameCol := pal.TextSecondary
-				nameWeight := s.Regular
+				nameWeight := components.WeightRegular
 				if g.containsActive {
 					branchCol = pal.Text
 					nameCol = pal.Text
-					nameWeight = s.Medium
+					nameWeight = components.WeightMedium
 				}
 				rowIcon := icons.branch
 				if g.isMainRepo {
@@ -774,13 +773,13 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 				if cardCollapsed && len(g.threads) > 1 {
 					ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Padding(1, 5), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
 						a.renderAggregateStatusIcon(pal, g.threads)
-						ui.Textf("%d", len(g.threads)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						ui.Textf("%d", len(g.threads)).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 					})
 				}
 				if g.added > 0 || g.deleted > 0 {
-					ui.Textf("+%d", g.added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.Success), s.SingleLine(true))
+					ui.Textf("+%d", g.added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.SingleLine(true))
 					if g.deleted > 0 {
-						ui.Textf("-%d", g.deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.Danger), s.SingleLine(true))
+						ui.Textf("-%d", g.deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Danger), s.SingleLine(true))
 					}
 				}
 				// Main repository checkouts must never show a destructive Delete Worktree button.
@@ -1020,10 +1019,10 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 			}
 			renderProviderIcon(th.Provider, 13, pal)
 			titleColor := pal.TextSecondary
-			weight := s.Regular
+			weight := components.WeightRegular
 			if active {
 				titleColor = pal.Text
-				weight = s.Medium
+				weight = components.WeightMedium
 			}
 			ui.Text(displayTitle).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(titleColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
@@ -1094,7 +1093,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 					})
 				rmBtn.Children(func() {
 					if rmArmed {
-						ui.Text(a.t("common.confirmRemove")).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.SingleLine(true))
+						ui.Text(a.t("common.confirmRemove")).Style(s.FontSize(10), s.FontWeight(components.WeightMedium), s.TextColor(pal.DangerText), s.SingleLine(true))
 					} else {
 						ui.Icon(icons.closeX).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
 					}

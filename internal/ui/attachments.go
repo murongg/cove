@@ -314,7 +314,7 @@ func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, at
 					}
 
 					ui.Column().Style(style.Gap(1)).Children(func() {
-						ui.Text(truncateRunes(att.Name, 24)).Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+						ui.Text(truncateRunes(att.Name, 24)).Style(style.FontSize(11.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 						if att.Size > 0 {
 							ui.Text(formatByteSize(att.Size)).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(10), style.TextColor(pal.TextMuted), style.SingleLine(true))
 						}

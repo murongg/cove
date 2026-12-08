@@ -848,7 +848,7 @@ func (a *App) renderMessageImageGallery(pal components.Palette, t *Thread, m *Me
 						labelBtn.Children(func() {
 							ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 								ui.Text(truncateRunes(baseName, 30)).
-									Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+									Style(style.FontSize(11.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 								if natW > 0 && natH > 0 {
 									ui.Textf("%.0f×%.0f", natW, natH).
 										Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(10.5), style.TextColor(pal.TextMuted), style.SingleLine(true))
@@ -1273,7 +1273,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 						style.BorderWidth(0, 0, 1, 0),
 					).Children(func() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-							ui.Text(baseName).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+							ui.Text(baseName).Style(style.FontSize(12.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 							if natW > 0 && natH > 0 {
 								ui.Textf("%.0f×%.0f", natW, natH).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 							}
@@ -1354,7 +1354,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									a.markOverlays()
 								})
 								zoomOutBtn.Children(func() {
-									ui.Text("−").Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+									ui.Text("−").Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 								})
 
 								pctLabel := fmt.Sprintf("%.0f%%", effectiveScale*100)
@@ -1385,7 +1385,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									a.markOverlays()
 								})
 								zoomInBtn.Children(func() {
-									ui.Text("+").Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+									ui.Text("+").Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 								})
 
 								ui.Box().Style(style.Width(1), style.Height(14), style.Margin(0, 4), style.Background(pal.BorderSubtle))

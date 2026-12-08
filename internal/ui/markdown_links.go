@@ -907,7 +907,7 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 					if ic != nil {
 						ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.Text), style.NoShrink(true))
 					}
-					ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text))
+					ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text))
 				})
 				ui.Text(dest).Style(style.Font(components.MonoFont), style.FontSize(10.5), style.TextColor(pal.TextMuted))
 			})

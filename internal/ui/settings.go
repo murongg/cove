@@ -54,7 +54,8 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 		s.Height(s.Fill),
 		s.Background(pal.Background),
 		s.Font(pal.EffectiveUIFont()),
-		s.FontWeight(s.Light),
+		s.FontWeight(components.WeightRegular),
+		s.LetterSpacing(components.TrackingBody),
 		s.Align(s.Stretch),
 	).Children(func() {
 		// Left navigation sidebar (full window height, seamless under traffic lights).
@@ -88,28 +89,52 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 				})
 				backBtn.Children(func() {
 					ui.Icon(icons.arrowLeft).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
-					ui.Text(a.t("settings.title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(a.t("settings.title")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 				})
 			})
 
 			// Compact sidebar search input with ⌘K hint (retained while Settings stays open).
 			ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12, 8, 12), s.NoShrink(true)).Children(func() {
-				ui.Row().Style(
+				ui.Row().Group().Style(
 					s.Width(s.Fill),
 					s.Padding(6, 9),
 					s.Gap(6),
-					s.Radius(9),
+					s.Radius(components.RadiusControl),
 					s.Background(pal.Surface),
 					s.BorderWidth(1),
 					s.BorderColor(pal.Border),
 					s.Align(s.Center),
+					s.Hover(s.BorderColor(pal.BorderStrong)),
+					s.FocusWithin(s.BorderColor(pal.BorderStrong)),
+					components.HoverTransition,
 				).Children(func() {
-					ui.Icon(icons.search).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					ui.Icon(icons.search).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.GroupFocusWithin(s.TextColor(pal.TextSecondary)))
 					ui.TextInputBase(a.sig.settingsSearch).
 						Placeholder(a.t("settings.searchPlaceholder")).
 						Key("settings-search").
 						Style(s.PlaceholderColor(pal.TextMuted), s.FontSize(12), s.TextColor(pal.Text), s.Grow(1))
-					components.Keycap(pal, "⌘K", false)
+					ui.Show(func() bool { return a.sig.settingsSearch.Get() != "" }, func() {
+						clearBtn := ui.ButtonBase().Key("settings-search-clear").Label("Clear search").Style(
+							s.Width(16),
+							s.Height(16),
+							s.Radius(components.RadiusPill),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(pal.SurfaceMuted),
+							s.Cursor(s.CursorPointer),
+							s.NoShrink(true),
+							s.Hover(s.Background(pal.SurfaceActive)),
+							components.PressScale(0.9),
+							components.HoverTransition,
+						).OnClick(func() {
+							a.sig.settingsSearch.Set("")
+						})
+						clearBtn.Children(func() {
+							ui.Text("×").Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						})
+					}, func() {
+						components.Keycap(pal, "⌘K", false)
+					})
 				})
 			})
 
@@ -222,7 +247,7 @@ func matchesQuery(q string, fields ...string) bool {
 
 func renderSettingsSectionHeader(pal components.Palette, title, subtitle string) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(0, 0, 6, 0)).Children(func() {
-		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+		ui.Text(title).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
 		ui.Text(subtitle).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 	})
 }
@@ -280,7 +305,6 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					s.Align(s.Center),
 					s.Gap(10),
 					s.Cursor(s.CursorPointer),
-					components.PressScale(0.985),
 					components.HoverTransition,
 				}
 				if a.LangPicker.Open {
@@ -297,7 +321,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					a.markOverlays()
 				})
 				langTrig.Children(func() {
-					ui.Text(curLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(curLabel).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 				})
 			})
@@ -513,9 +537,9 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 
 						ui.Box().Style(s.MinWidth(48), s.Align(s.Center), s.Justify(s.Center), s.Padding(0, 4)).Children(func() {
 							ui.Text(fmt.Sprintf("%d px", curSize)).Style(
-								s.Font(pal.EffectiveMonoFont()),
 								s.FontSize(12),
-								s.FontWeight(s.Medium),
+								s.FontWeight(components.WeightMedium),
+								s.FontFeatures(components.TabularNums),
 								s.TextColor(pal.Text),
 								s.SingleLine(true),
 							)
@@ -575,7 +599,6 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 					s.Gap(10),
 					s.Cursor(s.CursorPointer),
 					components.HoverTransition,
-					components.PressScale(0.985),
 				}
 				if open {
 					trigAttrs = append(trigAttrs, s.BorderColor(pal.BorderStrong))
@@ -593,7 +616,7 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 					ui.Text(curLabel).Style(
 						s.Font(pal.EffectiveUIFont()),
 						s.FontSize(12),
-						s.FontWeight(s.Medium),
+						s.FontWeight(components.WeightMedium),
 						s.TextColor(pal.Text),
 						s.SingleLine(true),
 						s.Grow(1),
@@ -623,7 +646,6 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 					s.Gap(10),
 					s.Cursor(s.CursorPointer),
 					components.HoverTransition,
-					components.PressScale(0.985),
 				}
 				if open {
 					trigAttrs = append(trigAttrs, s.BorderColor(pal.BorderStrong))
@@ -641,7 +663,7 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 					ui.Text(curLabel).Style(
 						s.Font(pal.EffectiveMonoFont()),
 						s.FontSize(12),
-						s.FontWeight(s.Medium),
+						s.FontWeight(components.WeightMedium),
 						s.TextColor(pal.Text),
 						s.SingleLine(true),
 						s.Grow(1),
@@ -656,8 +678,8 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 			ui.Box().Style(s.Width(s.Fill), s.Padding(14, 0, 0, 0)).Children(func() {
 				components.Inset(pal).Key("settings-font-preview").Style(s.Padding(12, 14), s.Gap(6)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-						ui.Text(a.t("settings.appearance.fontPreview")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted), s.SingleLine(true))
-						ui.Text(fmt.Sprintf("%d px", a.EffectiveFontSize())).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						ui.Text(a.t("settings.appearance.fontPreview")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						ui.Text(fmt.Sprintf("%d px", a.EffectiveFontSize())).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 					})
 					ui.Text(a.t("settings.appearance.fontPreviewText")).Style(
 						s.Font(pal.EffectiveUIFont()),
@@ -701,7 +723,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 	ui.Column().Key("sec-agents").Style(s.Width(s.Fill)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(0, 0, 6, 0)).Children(func() {
 			ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(a.t("settings.nav.agents")).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+				ui.Text(a.t("settings.nav.agents")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
 				ui.Text(a.t("settings.agents.subtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
@@ -720,12 +742,11 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 					s.Gap(6),
 					s.Align(s.Center),
 					s.Cursor(s.CursorPointer),
-					s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft}),
 					components.HoverTransition,
 				}
 				if !checkingAny {
 					checkAttrs = append(checkAttrs,
-						s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)),
+						s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft})),
 						components.PressScale(0.975),
 					)
 				}
@@ -736,10 +757,10 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 				checkBtn.Children(func() {
 					if checkingAny {
 						ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						ui.Text(a.t("settings.agents.checking")).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+						ui.Text(a.t("settings.agents.checking")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 					} else {
 						ui.Icon(icons.refresh).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
-						ui.Text(checkLabel).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(pal.Text), s.SingleLine(true))
+						ui.Text(checkLabel).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					}
 				})
 				components.GhostButton(pal, a.t("settings.agents.redetect"), nil, pal.TextMuted, false).
@@ -798,7 +819,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 						})
 						ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								ui.Text(m.Name).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+								ui.Text(m.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 								ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
 									ui.Text(m.CLI).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 								})
@@ -856,7 +877,6 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 								s.Align(s.Center),
 								s.Gap(8),
 								s.Cursor(s.CursorPointer),
-								components.PressScale(0.985),
 								components.HoverTransition,
 							}
 							if pickerOpen {
@@ -874,7 +894,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 							modelTrig.Children(func() {
 								ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 									renderBrandIcon(modelIcon, 13, modelIconColor)
-									ui.Text(modelText).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+									ui.Text(modelText).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 								})
 								ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 							})
@@ -907,7 +927,7 @@ func (a *App) renderAgentInlineVersionMeta(pal components.Palette, entry *AgentU
 		latV := formatAgentVersion(entry.LatestVersion)
 		trans := a.tf("update.versionTransition", map[string]any{"current": curV, "latest": latV})
 		ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.SuccessBg), s.NoShrink(true)).Children(func() {
-			ui.Text(trans).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.Success), s.SingleLine(true))
+			ui.Text(trans).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Success), s.SingleLine(true))
 		})
 		if methodLbl != "" {
 			ui.Text(methodLbl).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -921,7 +941,7 @@ func (a *App) renderAgentInlineVersionMeta(pal components.Palette, entry *AgentU
 		ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
 		ver := formatAgentVersion(entry.CurrentVersion)
 		ui.Text(a.tf("settings.agents.updatedTo", map[string]any{"version": ver})).Style(
-			s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.Success), s.SingleLine(true),
+			s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Success), s.SingleLine(true),
 		)
 
 	case AgentUpdateUpToDate:
@@ -1025,7 +1045,7 @@ func (a *App) renderAgentInlineUpdateControls(pal components.Palette, m modelOpt
 			})
 		updBtn.Children(func() {
 			ui.Icon(icons.arrowDown).Style(s.FontSize(11), s.TextColor(pal.PrimaryText))
-			ui.Text(a.t("settings.agents.updateNow")).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(pal.PrimaryText), s.SingleLine(true))
+			ui.Text(a.t("settings.agents.updateNow")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.PrimaryText), s.SingleLine(true))
 		})
 
 	case AgentUpdateUpdating:
@@ -1275,14 +1295,13 @@ func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool
 					s.Gap(6),
 					s.Align(s.Center),
 					s.Cursor(s.CursorPointer),
-					s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft}),
 					components.PressScale(0.97),
 					components.StatusMorphTransition,
 				}
 				if hookCopied {
 					btnAttrs = append(btnAttrs, s.Background(pal.SuccessBg), s.BorderColor(pal.Success.Alpha(0.35)))
 				} else {
-					btnAttrs = append(btnAttrs, s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)))
+					btnAttrs = append(btnAttrs, s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft})))
 				}
 				copyBtn := ui.ButtonBase().Key("copy-hook-json").Label(a.t("settings.notifications.copyHookConfig")).Style(btnAttrs...).OnClick(func() {
 					c.WriteClipboard(a.claudeHookSnippet())
@@ -1300,7 +1319,7 @@ func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool
 						lbl = a.t("common.copied")
 					}
 					ui.Icon(ic).ContentTransition(ui.ContentTransition{}).Style(s.FontSize(13), s.TextColor(icCol))
-					ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(fg), s.SingleLine(true))
+					ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
 				})
 			})
 		}

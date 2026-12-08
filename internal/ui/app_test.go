@@ -850,7 +850,7 @@ func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
 				ref := ui.NewTester(func() {
 					c := ui.Current()
 					c.SetTheme(components.UITheme(pal))
-					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background), style.Font(components.UIFont), style.FontWeight(300)).Children(func() {
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background), style.Font(components.UIFont), style.FontWeight(components.WeightRegular), style.LetterSpacing(components.TrackingBody)).Children(func() {
 						ui.Text(subtitle).Style(style.Position(style.Absolute), style.Left(bounds.X), style.Top(bounds.Y), style.Width(bounds.W), style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(align))
 					})
 				}, float32(frame.Bounds().Dx()), float32(frame.Bounds().Dy()))
