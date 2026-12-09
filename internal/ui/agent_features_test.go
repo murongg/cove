@@ -61,12 +61,7 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	}
 	app.Threads = []*Thread{th}
 	app.ActiveThreadID = th.ID
-	app.Panes = []*ChatPane{{
-		ID:        "pane-1",
-		Tabs:      []*ChatTab{{ID: "tab-1", ThreadID: th.ID}},
-		ActiveTab: 0,
-	}}
-	app.FocusedPane = 0
+	app.resetChatPanes()
 	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
 		agent.ProviderClaude: {Provider: agent.ProviderClaude, Binary: "claude", Installed: true},
 	}

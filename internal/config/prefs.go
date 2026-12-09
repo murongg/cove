@@ -134,6 +134,25 @@ func ClampFontSize(size int) int {
 	return size
 }
 
+// SavedTab stores the identity and display properties of an open chat tab.
+type SavedTab struct {
+	ThreadID string `json:"thread_id,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Pinned   bool   `json:"pinned,omitempty"`
+	Color    int    `json:"color,omitempty"`
+}
+
+// SavedPane stores a tab group or a split with two child panes.
+type SavedPane struct {
+	First     *SavedPane `json:"first,omitempty"`
+	Second    *SavedPane `json:"second,omitempty"`
+	Vertical  bool       `json:"vertical,omitempty"`
+	Ratio     float32    `json:"ratio,omitempty"`
+	Tabs      []SavedTab `json:"tabs,omitempty"`
+	ActiveTab int        `json:"active_tab,omitempty"`
+	Focused   bool       `json:"focused,omitempty"`
+}
+
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
 	Onboarded         bool              `json:"onboarded"`
@@ -146,6 +165,7 @@ type Preferences struct {
 	LastBaseBranches  map[string]string `json:"last_base_branches,omitempty"`
 	Repos             []SavedRepo       `json:"repos,omitempty"`
 	Threads           []SavedThread     `json:"threads,omitempty"`
+	ChatLayout        *SavedPane        `json:"chat_layout,omitempty"`
 	WorkspaceName     string            `json:"workspace_name,omitempty"`
 	ExternalEditor    int               `json:"external_editor,omitempty"` // 0 VS Code, 1 Cursor, 2 Zed
 	ThemeMode         int               `json:"theme_mode,omitempty"`      // 0 System, 1 Light, 2 Dark

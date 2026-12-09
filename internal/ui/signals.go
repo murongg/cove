@@ -39,11 +39,8 @@ type appSignals struct {
 	sidebarHidden  *ui.Signal[bool]
 	showDiff       *ui.Signal[bool]
 	sidebarWidth   *ui.Signal[float32]
-	chatSplitPct   *ui.Signal[float32]
 	diffChatPct    *ui.Signal[float32]
-	splitVertical  *ui.Signal[bool]
-	paneCount      *ui.Signal[int]
-	activeTabKey   [2]*ui.Signal[string]
+	chatLayout     *ui.Signal[*paneLayout]
 	diffFileKey    *ui.Signal[string]
 
 	// Sidebar & diff controls.
@@ -116,12 +113,8 @@ func (a *App) ensureSignals() {
 	a.sig.sidebarHidden = ui.NewSignal(a.SidebarHidden)
 	a.sig.showDiff = ui.NewSignal(a.shouldShowDiffPanel())
 	a.sig.sidebarWidth = ui.NewSignal(a.SidebarWidth)
-	a.sig.chatSplitPct = ui.NewSignal(a.ChatSplitPct)
 	a.sig.diffChatPct = ui.NewSignal(a.diffPctFromWidth())
-	a.sig.splitVertical = ui.NewSignal(a.SplitVertical)
-	a.sig.paneCount = ui.NewSignal(len(a.Panes))
-	a.sig.activeTabKey[0] = ui.NewSignal(a.paneTabKey(0))
-	a.sig.activeTabKey[1] = ui.NewSignal(a.paneTabKey(1))
+	a.sig.chatLayout = ui.NewSignal(a.chatLayout)
 	a.sig.diffFileKey = ui.NewSignal(a.activeDiffFileKey())
 
 	a.sig.searchQuery = ui.NewSignal(a.SearchQuery)
@@ -172,11 +165,7 @@ func (a *App) diffPctFromWidth() float32 {
 	return 62
 }
 
-func (a *App) paneTabKey(paneIdx int) string {
-	if paneIdx < 0 || paneIdx >= len(a.Panes) {
-		return ""
-	}
-	p := a.Panes[paneIdx]
+func (p *ChatPane) tabKey() string {
 	tab := p.currentTab()
 	if tab == nil {
 		return p.ID + ":empty"
@@ -345,12 +334,8 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.sidebarHidden, a.SidebarHidden)
 	setIfDiff(a.sig.showDiff, a.shouldShowDiffPanel())
 	setIfDiff(a.sig.sidebarWidth, a.SidebarWidth)
-	setIfDiff(a.sig.chatSplitPct, a.ChatSplitPct)
 	setIfDiff(a.sig.diffChatPct, a.diffPctFromWidth())
-	setIfDiff(a.sig.splitVertical, a.SplitVertical)
-	setIfDiff(a.sig.paneCount, len(a.Panes))
-	setIfDiff(a.sig.activeTabKey[0], a.paneTabKey(0))
-	setIfDiff(a.sig.activeTabKey[1], a.paneTabKey(1))
+	setIfDiff(a.sig.chatLayout, a.chatLayout)
 	setIfDiff(a.sig.diffFileKey, a.activeDiffFileKey())
 
 	setIfDiff(a.sig.searchQuery, a.SearchQuery)
@@ -394,6 +379,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.lightboxOpen, a.LightboxImagePath != "")
 
 	for _, p := range a.Panes {
+		setIfDiff(p.activeTabKey, p.tabKey())
 		for _, tab := range p.Tabs {
 			tab.syncSignals()
 		}
@@ -548,7 +534,6 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 		c.SetZoom(float32(size) / float32(config.DefaultFontSize))
 	})
 	ui.Effect(func() { a.SidebarWidth = a.sig.sidebarWidth.Get() })
-	ui.Effect(func() { a.ChatSplitPct = a.sig.chatSplitPct.Get() })
 	ui.Effect(func() { a.DiffWidth = (100 - a.sig.diffChatPct.Get()) * 11.5 })
 	ui.Effect(func() { a.SearchQuery = a.sig.searchQuery.Get() })
 	ui.Effect(func() { a.StatusFilter = a.sig.statusFilter.Get() })

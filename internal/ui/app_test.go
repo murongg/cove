@@ -285,8 +285,8 @@ func TestTabContextMenuAndSubmenuBothLocales(t *testing.T) {
 			if err := tester.Click(tc.splitDown); err != nil {
 				t.Fatalf("click split down: %v", err)
 			}
-			if len(app.Panes) != 2 || !app.SplitVertical {
-				t.Fatalf("expected 2 vertical split panes, got panes=%d vertical=%v", len(app.Panes), app.SplitVertical)
+			if len(app.Panes) != 2 || !app.chatLayout.vertical {
+				t.Fatalf("expected 2 vertical split panes, got panes=%d vertical=%v", len(app.Panes), app.chatLayout.vertical)
 			}
 		})
 	}
@@ -1758,7 +1758,7 @@ func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) 
 	app.WorktreeRoot = wtRoot
 	app.Repos = []Repo{{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}}}
 	app.Threads = nil
-	app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1"}}}}
+	app.resetChatPanes()
 
 	var (
 		mu          sync.Mutex
@@ -4239,7 +4239,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	if reloadedTab.NewModelID != "opus" || reloadedTab.NewEffort != "xhigh" {
 		t.Fatalf("expected reloaded blank tab opus/xhigh, got %q/%q", reloadedTab.NewModelID, reloadedTab.NewEffort)
 	}
-	reloaded.openNewWorktreeModal(reloaded.Repos[0])
+	reloaded.openNewWorktreeModal(Repo{ID: "test-repo", Name: "example/repo", BaseBranch: "main"})
 	if reloaded.NewWorktree.ModelID != "opus" || reloaded.NewWorktree.Effort != "xhigh" {
 		t.Fatalf("expected reloaded NewWorktree modal opus/xhigh, got %q/%q", reloaded.NewWorktree.ModelID, reloaded.NewWorktree.Effort)
 	}

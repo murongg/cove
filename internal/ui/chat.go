@@ -17,12 +17,10 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-func (a *App) renderChatPane(pal components.Palette, paneIdx int) {
-	if paneIdx < 0 || paneIdx >= len(a.Panes) {
-		return
+func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, topRight bool) {
+	if pane.activeTabKey == nil {
+		pane.activeTabKey = ui.NewSignal(pane.tabKey())
 	}
-	pane := a.Panes[paneIdx]
-
 	// Keep drag-indicator signals scoped to the pane so updating hover feedback
 	// during a drag never remounts the tab bar or interrupts the dragged tab.
 	dropIndicatorSig := ui.NewSignal(-1)
@@ -37,26 +35,19 @@ func (a *App) renderChatPane(pal components.Palette, paneIdx int) {
 			_ = a.sig.diffRev.Get()
 			_ = a.sig.overlayRev.Get()
 			_ = a.sig.locale.Get()
-			if paneIdx < len(a.Panes) {
-				p := a.Panes[paneIdx]
-				a.renderTabBar(pal, p, paneIdx, paneIdx == a.FocusedPane, paneIdx == len(a.Panes)-1, dropIndicatorSig)
-			}
+			a.renderTabBar(pal, pane, pane == a.focusedPane(), topLeft, topRight, dropIndicatorSig)
 		})
 
 		bodyWrap := ui.Box().Key("pane-body-"+pane.ID).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
 		computeZone := func(payload tabDragPayload, at ui.Point) paneDropZone {
-			if paneIdx >= len(a.Panes) {
-				return dropZoneNone
-			}
-			p := a.Panes[paneIdx]
 			b := bodyWrap.Bounds()
 			if b.W <= 0 || b.H <= 0 {
 				return dropZoneNone
 			}
 			nx := (at.X - b.X) / b.W
 			ny := (at.Y - b.Y) / b.H
-			zone := paneDropZoneFor(nx, ny, payload.PaneID != p.ID)
-			if a.isPaneDropNoOp(payload.PaneID, payload.TabID, p, zone) {
+			zone := paneDropZoneFor(nx, ny, payload.PaneID != pane.ID)
+			if a.isPaneDropNoOp(payload.PaneID, payload.TabID, pane, zone) {
 				return dropZoneNone
 			}
 			return zone
@@ -72,12 +63,11 @@ func (a *App) renderChatPane(pal components.Palette, paneIdx int) {
 		bodyWrap.OnDrop(func(payload tabDragPayload, at ui.Point) {
 			zone := computeZone(payload, at)
 			activeZoneSig.Set(dropZoneNone)
-			if zone != dropZoneNone && paneIdx < len(a.Panes) {
-				p := a.Panes[paneIdx]
+			if zone != dropZoneNone {
 				a.applyTabDrop(tabDropAction{
 					SrcPaneID: payload.PaneID,
 					SrcTabID:  payload.TabID,
-					DstPaneID: p.ID,
+					DstPaneID: pane.ID,
 					InsertIdx: -1,
 					Zone:      zone,
 				})
@@ -85,11 +75,8 @@ func (a *App) renderChatPane(pal components.Palette, paneIdx int) {
 		})
 
 		bodyWrap.Children(func() {
-			ui.DynamicOn(a.sig.activeTabKey[paneIdx].Get, func(_ string) {
-				if paneIdx >= len(a.Panes) {
-					return
-				}
-				p := a.Panes[paneIdx]
+			ui.DynamicOn(pane.activeTabKey.Get, func(_ string) {
+				p := pane
 				tab := p.currentTab()
 				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 					if tab == nil || tab.ThreadID == "" {
@@ -220,8 +207,8 @@ func (a *App) renderChatPane(pal components.Palette, paneIdx int) {
 			})
 
 			ui.DynamicOn(activeZoneSig.Get, func(zone paneDropZone) {
-				if zone != dropZoneNone && paneIdx < len(a.Panes) {
-					a.renderPaneDropPreview(pal, a.Panes[paneIdx].ID, zone, bodyWrap.Bounds())
+				if zone != dropZoneNone {
+					a.renderPaneDropPreview(pal, pane.ID, zone, bodyWrap.Bounds())
 				}
 			})
 		})
@@ -314,16 +301,16 @@ func tabInsertIndexAt(pane *ChatPane, wx float32) int {
 	return len(pane.Tabs)
 }
 
-func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneIdx int, isFocused, isLastPane bool, dropIndicatorSig *ui.Signal[int]) {
+func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, isFocused, topLeft, topRight bool, dropIndicatorSig *ui.Signal[int]) {
 	c := ui.Current()
 	bar := c.TitleBar().Get()
 	barH := max(float32(40), bar.Height)
 	padL := float32(8)
-	if paneIdx == 0 && a.SidebarHidden && bar.Left > 0 {
+	if topLeft && a.SidebarHidden && bar.Left > 0 {
 		padL = bar.Left + 8
 	}
 	padR := float32(8)
-	if isLastPane && bar.Right > 0 && !(a.ShowDiff && a.activeThread() != nil) {
+	if topRight && bar.Right > 0 && !(a.ShowDiff && a.activeThread() != nil) {
 		padR = bar.Right + 8
 	}
 
@@ -375,7 +362,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneIdx int, 
 		pane.tabEls = make([]ui.Element, len(pane.Tabs))
 
 		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(2), style.Align(style.End)).Children(func() {
-			if paneIdx == 0 && a.SidebarHidden {
+			if topLeft && a.SidebarHidden {
 				// Keep the 28px toggle vertically centered inside the 40px bar (center y=20)
 				// so toggling Cmd+B never shifts the button vertically relative to traffic lights.
 				ui.Box().Style(style.Margin(0, 2, 6, 0), style.NoShrink(true)).Children(func() {
@@ -427,97 +414,101 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneIdx int, 
 		})
 
 		ui.Row().Style(style.Gap(4), style.Margin(0, 0, 4, 0), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			if isLastPane {
-				components.IconButton(pal, a.t("tab.splitChatLabel"), icons.split, len(a.Panes) > 1).
-					Key("split-chat-btn").
-					OnClick(func() {
-						a.toggleSplitPane()
-					})
-
-				// Compact live language switcher popover ("EN", "中文", "日本語", …).
-				langAttrs := []style.Attr{
-					style.Height(28),
-					style.Padding(0, 8),
-					style.Radius(8),
-					style.Gap(4),
-					style.Align(style.Center),
-					style.Justify(style.Center),
-					style.Cursor(style.CursorPointer),
-					style.NoShrink(true),
-					components.HoverTransition,
-				}
-				langFg := pal.TextMuted
-				if a.LangPicker.Open {
-					langAttrs = append(langAttrs, style.Background(pal.SurfaceActive))
-					langFg = pal.Text
-				} else {
-					langAttrs = append(langAttrs, style.Hover(style.Background(pal.SurfaceHover)))
-				}
-				langBtn := ui.ButtonBase().Key("toggle-lang").
-					Group().
-					Style(langAttrs...).
-					Label(a.t("tab.toggleLangLabel"))
-				langBtn.Children(func() {
-					ui.Text(i18n.ShortLabel(a.lang())).Style(
-						style.FontSize(11),
-						style.FontWeight(components.WeightMedium),
-						style.TextColor(langFg),
-						style.GroupHover(style.TextColor(pal.Text)),
-						style.SingleLine(true),
-					)
-					ui.Icon(icons.chevronD).Style(
-						style.FontSize(10),
-						style.TextColor(langFg),
-						style.GroupHover(style.TextColor(pal.Text)),
-					)
-				})
-				langBtn.OnClick(func() {
-					a.TabMenu.Open = false
-					a.ModelPicker.Open = false
-					a.SimplePicker.Open = false
-					a.LangPicker.Anchor = langBtn.Bounds()
-					a.LangPicker.Open = !a.LangPicker.Open
-					a.markOverlays()
-					a.markTabs()
-				})
-
-				isDark := c.Theme().Dark
-				themeIcon := icons.moon
-				if isDark {
-					themeIcon = icons.sun
-				}
-				components.IconButton(pal, a.t("tab.toggleThemeLabel"), themeIcon, false).
-					Key("toggle-theme-btn").
-					OnClick(func() {
-						if c.Theme().Dark {
-							a.ThemeMode = 1
-						} else {
-							a.ThemeMode = 2
-						}
-						a.applyWindowTheme(c, a.ThemeMode)
-						a.savePreferences()
-						a.markTabs()
-					})
-
-				if active := a.activeThread(); active != nil && active.hasGitRepo() {
-					diffLbl := a.tf("tab.diffCount", map[string]any{"count": len(active.Files)})
-					components.SecondaryButton(pal, diffLbl, nil).
-						Key("toggle-diff-btn").
-						OnClick(func() {
-							a.ShowDiff = !a.ShowDiff
-							if !a.ShowDiff {
-								a.clearPreviewFile()
-							}
-							a.markDiff()
-							a.markTabs()
-						})
-				}
-			} else if paneIdx > 0 {
+			if len(a.Panes) > 1 {
 				components.IconButton(pal, a.t("tab.closeSplitLabel"), icons.closeX, false).
 					Key("close-split-" + pane.ID).
 					OnClick(func() {
-						a.toggleSplitPane()
+						a.mergePane(pane)
 					})
+			}
+			if topRight {
+				components.IconButton(pal, a.t("tab.splitChatLabel"), icons.split, false).
+					Key("split-chat-btn").
+					OnClick(func() {
+						a.splitFocusedPane()
+					})
+
+				// Keep a reachable tab strip when the top-right pane is narrow.
+				ui.Show(func() bool { return len(a.Panes) == 1 || tabBar.Size().Get().Width >= 320 }, func() {
+					// Compact live language switcher popover ("EN", "中文", "日本語", …).
+					langAttrs := []style.Attr{
+						style.Height(28),
+						style.Padding(0, 8),
+						style.Radius(8),
+						style.Gap(4),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						components.HoverTransition,
+					}
+					langFg := pal.TextMuted
+					if a.LangPicker.Open {
+						langAttrs = append(langAttrs, style.Background(pal.SurfaceActive))
+						langFg = pal.Text
+					} else {
+						langAttrs = append(langAttrs, style.Hover(style.Background(pal.SurfaceHover)))
+					}
+					langBtn := ui.ButtonBase().Key("toggle-lang").
+						Group().
+						Style(langAttrs...).
+						Label(a.t("tab.toggleLangLabel"))
+					langBtn.Children(func() {
+						ui.Text(i18n.ShortLabel(a.lang())).Style(
+							style.FontSize(11),
+							style.FontWeight(components.WeightMedium),
+							style.TextColor(langFg),
+							style.GroupHover(style.TextColor(pal.Text)),
+							style.SingleLine(true),
+						)
+						ui.Icon(icons.chevronD).Style(
+							style.FontSize(10),
+							style.TextColor(langFg),
+							style.GroupHover(style.TextColor(pal.Text)),
+						)
+					})
+					langBtn.OnClick(func() {
+						a.TabMenu.Open = false
+						a.ModelPicker.Open = false
+						a.SimplePicker.Open = false
+						a.LangPicker.Anchor = langBtn.Bounds()
+						a.LangPicker.Open = !a.LangPicker.Open
+						a.markOverlays()
+						a.markTabs()
+					})
+
+					isDark := c.Theme().Dark
+					themeIcon := icons.moon
+					if isDark {
+						themeIcon = icons.sun
+					}
+					components.IconButton(pal, a.t("tab.toggleThemeLabel"), themeIcon, false).
+						Key("toggle-theme-btn").
+						OnClick(func() {
+							if c.Theme().Dark {
+								a.ThemeMode = 1
+							} else {
+								a.ThemeMode = 2
+							}
+							a.applyWindowTheme(c, a.ThemeMode)
+							a.savePreferences()
+							a.markTabs()
+						})
+
+					if active := a.activeThread(); active != nil && active.hasGitRepo() {
+						diffLbl := a.tf("tab.diffCount", map[string]any{"count": len(active.Files)})
+						components.SecondaryButton(pal, diffLbl, nil).
+							Key("toggle-diff-btn").
+							OnClick(func() {
+								a.ShowDiff = !a.ShowDiff
+								if !a.ShowDiff {
+									a.clearPreviewFile()
+								}
+								a.markDiff()
+								a.markTabs()
+							})
+					}
+				})
 			}
 		})
 	})
@@ -1077,14 +1068,16 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							a.markChat()
 							a.markOverlays()
 						})
-						ui.Box().Key("blank-mode-" + tab.ID).Children(func() {
-							components.Segmented(pal, modeSig, false,
-								a.t("blank.modeNewWorktree"),
-								a.t("blank.modeExistingWorktree"),
-								a.t("blank.modeMainRepo"),
-								a.t("blank.modeQuickChat"),
-							)
-						})
+						ui.ScrollView().Key("blank-mode-"+tab.ID).Scrollbars(false).
+							Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.MaxWidth(style.Percent(100))).
+							Children(func() {
+								components.Segmented(pal, modeSig, false,
+									a.t("blank.modeNewWorktree"),
+									a.t("blank.modeExistingWorktree"),
+									a.t("blank.modeMainRepo"),
+									a.t("blank.modeQuickChat"),
+								)
+							})
 
 						suggestions := []string{
 							a.t("blank.suggestion1"),

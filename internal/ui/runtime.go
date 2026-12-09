@@ -131,26 +131,7 @@ func (a *App) clearDemoData() {
 	}
 	a.Repos = realRepos
 	a.Threads = realThreads
-	if len(realThreads) > 0 {
-		a.ActiveThreadID = realThreads[0].ID
-		a.Panes = []*ChatPane{
-			{
-				ID:        a.nextID("pane"),
-				Tabs:      []*ChatTab{{ID: a.nextID("tab"), ThreadID: realThreads[0].ID}},
-				ActiveTab: 0,
-			},
-		}
-	} else {
-		a.ActiveThreadID = ""
-		a.Panes = []*ChatPane{
-			{
-				ID:        a.nextID("pane"),
-				Tabs:      []*ChatTab{a.newBlankTab()},
-				ActiveTab: 0,
-			},
-		}
-	}
-	a.FocusedPane = 0
+	a.resetChatPanes()
 	a.Sync()
 }
 

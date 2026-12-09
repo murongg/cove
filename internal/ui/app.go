@@ -32,11 +32,10 @@ type App struct {
 	Repos   []Repo
 	Threads []*Thread
 
-	// Multi-tab, multi-pane chat workspace (1 pane or 2 split panes).
-	Panes         []*ChatPane
-	FocusedPane   int
-	ChatSplitPct  float32
-	SplitVertical bool
+	// Panes is the visual order of the leaves in chatLayout.
+	Panes       []*ChatPane
+	FocusedPane int
+	chatLayout  *paneLayout
 
 	// Floating right-click context menu, command palette, modals, and composer dropdown pickers.
 	CommandPalette CommandPaletteState
@@ -220,7 +219,6 @@ func NewApp() *App {
 			},
 		},
 		FocusedPane:  0,
-		ChatSplitPct: 50,
 		SidebarWidth: 260,
 		DiffWidth:    410,
 		ShowDiff:     false,
@@ -259,6 +257,7 @@ func NewApp() *App {
 		NotifyComplete:        true,
 		HookPort:              "54912",
 	}
+	a.chatLayout = &paneLayout{pane: a.Panes[0]}
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	return a
@@ -323,7 +322,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 		}
 	}
-	if len(p.Repos) > 0 || len(p.Threads) > 0 {
+	repairedIDs := false
+	if len(p.Repos) > 0 || len(p.Threads) > 0 || p.ChatLayout != nil {
 		// Advance a.seq past every persisted numeric ID before allocating any new
 		// IDs so newly created repos/threads/messages after restart never collide
 		// with restored items (which would cause two sidebar rows to share one ID).
@@ -340,7 +340,6 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 		}
 
-		repairedIDs := false
 		a.Repos = make([]Repo, 0, len(p.Repos))
 		seenRepoIDs := map[string]bool{}
 		for _, sr := range p.Repos {
@@ -551,29 +550,15 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 			a.Threads = append(a.Threads, th)
 		}
-		if repairedIDs {
-			a.savePreferences()
-		}
-		if len(a.Threads) > 0 {
-			a.ActiveThreadID = a.Threads[0].ID
-			a.Panes = []*ChatPane{
-				{
-					ID:        a.nextID("pane"),
-					Tabs:      []*ChatTab{{ID: a.nextID("tab"), ThreadID: a.Threads[0].ID}},
-					ActiveTab: 0,
-				},
-			}
+		if p.ChatLayout == nil {
+			a.resetChatPanes()
 		} else {
 			a.ActiveThreadID = ""
-			a.Panes = []*ChatPane{
-				{
-					ID:        a.nextID("pane"),
-					Tabs:      []*ChatTab{a.newBlankTab()},
-					ActiveTab: 0,
-				},
-			}
+			a.restorePaneLayout(p.ChatLayout)
 		}
-		a.FocusedPane = 0
+	}
+	if repairedIDs {
+		a.savePreferences()
 	}
 	a.Sync()
 }
@@ -869,6 +854,7 @@ func (a *App) savePreferences() {
 		LastBaseBranches:  lastBaseBranches,
 		Repos:             savedRepos,
 		Threads:           savedThreads,
+		ChatLayout:        a.savePaneLayout(a.chatLayout, activeIDs),
 		WorkspaceName:     a.WorkspaceName,
 		ExternalEditor:    a.ExternalEditor,
 		ThemeMode:         a.ThemeMode,
@@ -1250,6 +1236,8 @@ func (a *App) Close() {
 	// Drain in-flight background diff refreshes before persistence (since a
 	// completed refresh may enqueue a preference save) and before exit/cleanup.
 	a.diffRefreshWG.Wait()
+	a.persistWG.Wait()
+	a.savePreferences()
 	a.persistWG.Wait()
 }
 
@@ -1775,30 +1763,8 @@ func (a *App) renderChatPanes(pal components.Palette) {
 		}
 	})
 	wrap.Children(func() {
-		paneMode := func() int {
-			if a.sig.paneCount.Get() <= 1 {
-				return 0
-			}
-			if a.sig.splitVertical.Get() {
-				return 2
-			}
-			return 1
-		}
-		ui.DynamicOn(paneMode, func(mode int) {
-			switch mode {
-			case 0:
-				a.renderChatPane(pal, 0)
-			case 2:
-				ui.SplitVerticalPercent(a.sig.chatSplitPct,
-					func() { a.renderChatPane(pal, 0) },
-					func() { a.renderChatPane(pal, 1) },
-				).Reset(50).Style(style.Width(style.Fill), style.Height(style.Fill))
-			default:
-				ui.SplitPercent(a.sig.chatSplitPct,
-					func() { a.renderChatPane(pal, 0) },
-					func() { a.renderChatPane(pal, 1) },
-				).Reset(50).Style(style.Width(style.Fill), style.Height(style.Fill))
-			}
+		ui.DynamicOn(a.sig.chatLayout.Get, func(layout *paneLayout) {
+			a.renderPaneLayout(pal, layout, true, true)
 		})
 	})
 }

@@ -209,7 +209,7 @@ Reusable primitives live in `internal/components/` and establish Cove's visual v
 - **Base Grid:** Strict `4px` spacing increments (`4, 8, 12, 16, 20, 22, 28px`).
 - **Primary Workspace Shell:** Nested `ui.Split` layout:
   1. **Left Sidebar (`260px`, resettable):** `54px` header, search + filter bar, repo-grouped thread list, `38px` footer with runtime indicator + hook trigger + Settings gear.
-  2. **Center Chat Area (flexible):** 1 pane by default, or 2 panes split `50/50` horizontally (`ui.SplitPercent`) or vertically (`ui.SplitVerticalPercent`). Each pane has its own `40px` tab bar, `44px` thread subheader, centered scrollable chat stream (`MaxWidth(740)`), optional `200px` slide-up `libghostty-vt` terminal tray, and pinned bottom `ComposerSurface`.
+  2. **Center Chat Area (flexible):** 1 pane by default. Each pane can split horizontally (`ui.SplitPercent`) or vertically (`ui.SplitVerticalPercent`) at an initial `50/50` ratio. Each pane has its own `40px` tab bar, `44px` thread subheader, centered scrollable chat stream (`MaxWidth(740)`), optional `200px` slide-up `libghostty-vt` terminal tray, and pinned bottom `ComposerSurface`.
   3. **Right Changes Inspector (`410px`, collapsible via `⌘D`):** `54px` header with `Unified | Split`, `MaxHeight(136)` changed files list, active file bar with `+ Quote in chat`, full-height `editor.DiffView`, and worktree lifecycle footer.
 - **Settings Layout:** Full-window layout with `60px` header (`Back` + `Settings` left, `310px` `Search settings ⌘K` right), `236px` `Stage` left nav column, and `MaxWidth(760)` scrollable right column (`Padding(28, 44)`) separated by clean `32px` section gaps.
 - **Baseline Alignment:** In split-pane chat mode, blank "New Chat" tabs pin their composer to the bottom so left and right pane composers align on the exact same baseline.
@@ -233,7 +233,7 @@ Reusable primitives live in `internal/components/` and establish Cove's visual v
 ## 7. Responsive & Adaptive Behavior
 
 - **Minimum Window Size:** `880×580` DIPs (default launch size `1320×840`).
-- **Compact Split-Pane Adaptation:** When 2 chat panes are open (`len(Panes) > 1`), composers automatically hide decorative `⌘ ↵` keycaps, shorten repo/agent labels (`api-server`, `claude`), and use compact primary CTA labels (`Start`) so controls never collide at ~500px pane width.
+- **Compact Split-Pane Adaptation:** When multiple chat panes are open (`len(Panes) > 1`), composers automatically hide decorative `⌘ ↵` keycaps, shorten repo/agent labels (`api-server`, `claude`), and use compact primary CTA labels (`Start`) so controls never collide at ~500px pane width.
 - **Viewport Clamping:** Context menus clamp inside window bounds via `components.ClampPosition`, and submenus automatically flip to the left side when opening right would clip the window edge.
 - **Wrapped Diffs:** Both inline and inspector `editor.DiffState` enable `Wrap: true` so long source lines remain legible in narrow panes.
 - **Theme & Locale Parity:** Every frame resolves `components.NewPalette(dark)` and applies `c.SetTheme(components.UITheme(pal))` so native MyGo widgets match both Light and Dark themes. All UI copy comes from `internal/i18n` (`en` and `zh-Hans`) and must fit cleanly without clipping in both languages.

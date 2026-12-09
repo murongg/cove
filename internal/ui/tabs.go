@@ -190,6 +190,7 @@ func (t *ChatTab) syncSignals() {
 
 // ChatPane is one chat column with its own tab strip and active tab index.
 type ChatPane struct {
+	activeTabKey *ui.Signal[string]
 	ID           string
 	Tabs         []*ChatTab
 	ActiveTab    int
@@ -314,6 +315,7 @@ func (a *App) focusedPane() *ChatPane {
 			ID:   a.nextID("pane"),
 			Tabs: []*ChatTab{a.newBlankTab()},
 		}
+		a.chatLayout = &paneLayout{pane: p}
 		a.Panes = []*ChatPane{p}
 		a.FocusedPane = 0
 		return p
@@ -441,26 +443,13 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 	if tabIdx < 0 || tabIdx >= len(p.Tabs) {
 		return
 	}
-	p.Tabs = slices.Delete(p.Tabs, tabIdx, tabIdx+1)
+	p.removeTab(tabIdx)
 	if len(p.Tabs) == 0 {
 		if len(a.Panes) > 1 {
-			idx := a.paneIndex(p)
-			a.Panes = slices.Delete(a.Panes, idx, idx+1)
-			if a.FocusedPane >= len(a.Panes) {
-				a.FocusedPane = len(a.Panes) - 1
-			}
-			a.SplitVertical = false
-			a.syncActiveThreadFromFocus()
-			a.Sync()
-			return
+			a.removePane(p)
+		} else {
+			p.Tabs = []*ChatTab{a.newBlankTab()}
 		}
-		p.Tabs = []*ChatTab{a.newBlankTab()}
-		p.ActiveTab = 0
-		a.Sync()
-		return
-	}
-	if p.ActiveTab >= len(p.Tabs) {
-		p.ActiveTab = len(p.Tabs) - 1
 	}
 	if a.paneIndex(p) == a.FocusedPane {
 		a.syncActiveThreadFromFocus()
@@ -516,83 +505,40 @@ func (a *App) togglePinTab(p *ChatPane, tabIdx int) {
 	a.markTabs()
 }
 
-// moveTabToSplit moves a tab into a new or existing split pane in dir
-// (Right/Left horizontal split, Down/Up vertical split).
+// moveTabToSplit splits the tab's own pane in the selected direction.
 func (a *App) moveTabToSplit(srcPane *ChatPane, tabIdx int, dir SplitDirection) {
-	if srcPane == nil || tabIdx < 0 || tabIdx >= len(srcPane.Tabs) {
-		return
-	}
-	tab := srcPane.Tabs[tabIdx]
-	vertical := dir == SplitDown || dir == SplitUp
-	placeFirst := dir == SplitLeft || dir == SplitUp
-
-	// Remove from source pane; if source becomes empty, keep a fresh New Chat tab
-	// when creating a split so both panes remain valid.
-	srcPane.Tabs = slices.Delete(srcPane.Tabs, tabIdx, tabIdx+1)
-	if len(srcPane.Tabs) == 0 {
-		srcPane.Tabs = []*ChatTab{a.newBlankTab()}
-		srcPane.ActiveTab = 0
-	} else if srcPane.ActiveTab >= len(srcPane.Tabs) {
-		srcPane.ActiveTab = len(srcPane.Tabs) - 1
-	}
-
-	if len(a.Panes) == 1 {
-		newPane := &ChatPane{
-			ID:        a.nextID("pane"),
-			Tabs:      []*ChatTab{tab},
-			ActiveTab: 0,
-		}
-		if placeFirst {
-			a.Panes = []*ChatPane{newPane, srcPane}
-			a.FocusedPane = 0
-		} else {
-			a.Panes = []*ChatPane{srcPane, newPane}
-			a.FocusedPane = 1
-		}
-		a.SplitVertical = vertical
-		a.ChatSplitPct = 50
-		a.ShowDiff = false
-		a.syncActiveThreadFromFocus()
-		a.Sync()
-		return
-	}
-
-	// Already in 2-pane mode: move tab to the target side and apply orientation.
-	a.SplitVertical = vertical
-	targetIdx := 1
-	if placeFirst {
-		targetIdx = 0
-	}
-	dst := a.Panes[targetIdx]
-	dst.Tabs = append(dst.Tabs, tab)
-	dst.ActiveTab = len(dst.Tabs) - 1
-	a.FocusedPane = targetIdx
-	a.syncActiveThreadFromFocus()
-	a.Sync()
+	a.splitTabBeside(srcPane, tabIdx, srcPane, dir)
 }
 
-// toggleSplitPane toggles between single-pane and side-by-side two-pane chat.
-func (a *App) toggleSplitPane() {
-	if len(a.Panes) > 1 {
-		keep := a.focusedPane()
-		a.Panes = []*ChatPane{keep}
-		a.FocusedPane = 0
-		a.SplitVertical = false
-		a.syncActiveThreadFromFocus()
-		a.Sync()
+func (p *ChatPane) removeTab(idx int) *ChatTab {
+	tab := p.Tabs[idx]
+	p.Tabs = slices.Delete(p.Tabs, idx, idx+1)
+	if idx < p.ActiveTab {
+		p.ActiveTab--
+	}
+	p.ActiveTab = max(0, min(p.ActiveTab, len(p.Tabs)-1))
+	if len(p.Tabs) == 1 && p.TabScroll != nil {
+		// The previous scroll offset can hide the last tab in a narrow pane.
+		p.TabScroll.ScrollTo(0, 0)
+	}
+	return tab
+}
+
+func (a *App) splitTabBeside(src *ChatPane, tabIdx int, dst *ChatPane, dir SplitDirection) {
+	if src == nil || tabIdx < 0 || tabIdx >= len(src.Tabs) {
 		return
 	}
-	right := &ChatPane{
-		ID:        a.nextID("pane"),
-		Tabs:      []*ChatTab{a.newBlankTab()},
-		ActiveTab: 0,
+	if src != dst && len(src.Tabs) == 1 {
+		// Reparent the whole pane when the dragged tab already fills it.
+		a.removePane(src)
+		a.splitPane(dst, src, dir)
+		return
 	}
-	a.Panes = append(a.Panes, right)
-	a.FocusedPane = 1
-	a.SplitVertical = false
-	a.ChatSplitPct = 50
-	a.ShowDiff = false
-	a.Sync()
+	tab := src.removeTab(tabIdx)
+	if len(src.Tabs) == 0 {
+		src.Tabs = []*ChatTab{a.newBlankTab()}
+	}
+	a.splitPane(dst, &ChatPane{ID: a.nextID("pane"), Tabs: []*ChatTab{tab}}, dir)
 }
 
 func (a *App) openTabContextMenu(p *ChatPane, tab *ChatTab, anchor ui.Rect) {
@@ -762,7 +708,7 @@ func (a *App) moveTabToPaneAt(srcPaneID, srcTabID, dstPaneID string, rawIdx int)
 		return
 	}
 
-	srcPane.Tabs = slices.Delete(srcPane.Tabs, srcIdx, srcIdx+1)
+	srcPane.removeTab(srcIdx)
 	dstPane.Tabs = slices.Insert(dstPane.Tabs, finalIdx, srcTab)
 	dstPane.ActiveTab = finalIdx
 	if finalIdx < len(dstPane.Tabs)-1 {
@@ -771,12 +717,8 @@ func (a *App) moveTabToPaneAt(srcPaneID, srcTabID, dstPaneID string, rawIdx int)
 		dstPane.LastTabCount = len(dstPane.Tabs)
 	}
 
-	if len(srcPane.Tabs) == 0 && len(a.Panes) > 1 {
-		idx := a.paneIndex(srcPane)
-		a.Panes = slices.Delete(a.Panes, idx, idx+1)
-		a.SplitVertical = false
-	} else if len(srcPane.Tabs) > 0 && srcPane.ActiveTab >= len(srcPane.Tabs) {
-		srcPane.ActiveTab = len(srcPane.Tabs) - 1
+	if len(srcPane.Tabs) == 0 {
+		a.removePane(srcPane)
 	}
 	a.focusPane(dstPane)
 	a.Sync()
@@ -793,15 +735,15 @@ func (a *App) isPaneDropNoOp(srcPaneID, srcTabID string, dstPane *ChatPane, zone
 	if zone == dropZoneCenter {
 		return srcPane == dstPane
 	}
-	if len(a.Panes) <= 1 {
+	if srcPane == dstPane || len(srcPane.Tabs) != 1 {
 		return false
 	}
-	vertical := zone == dropZoneSplitDown || zone == dropZoneSplitUp
-	targetIdx := 1
+	// Dropping a whole pane back onto its own divider preserves the resized ratio.
+	first, second := dstPane, srcPane
 	if zone == dropZoneSplitLeft || zone == dropZoneSplitUp {
-		targetIdx = 0
+		first, second = second, first
 	}
-	return a.Panes[targetIdx] == srcPane && a.SplitVertical == vertical
+	return a.chatLayout.separates(first, second, zone == dropZoneSplitUp || zone == dropZoneSplitDown)
 }
 
 func (a *App) dropTabOnPane(srcPaneID, srcTabID string, dstPane *ChatPane, zone paneDropZone) {
@@ -831,32 +773,7 @@ func (a *App) dropTabOnPane(srcPaneID, srcTabID string, dstPane *ChatPane, zone 
 		return
 	}
 
-	if len(a.Panes) <= 1 {
-		a.moveTabToSplit(srcPane, srcIdx, dir)
-		return
-	}
-
-	vertical := dir == SplitDown || dir == SplitUp
-	targetIdx := 1
-	if dir == SplitLeft || dir == SplitUp {
-		targetIdx = 0
-	}
-
-	// Already in 2-pane mode: avoid creating a phantom blank tab when changing
-	// split orientation or moving a single-tab pane to the opposite side.
-	if a.Panes[targetIdx] == srcPane {
-		a.SplitVertical = vertical
-		srcPane.ActiveTab = srcIdx
-		a.focusPane(srcPane)
-		return
-	}
-	if len(srcPane.Tabs) == 1 {
-		a.Panes[0], a.Panes[1] = a.Panes[1], a.Panes[0]
-		a.SplitVertical = vertical
-		a.focusPane(srcPane)
-		return
-	}
-	a.moveTabToSplit(srcPane, srcIdx, dir)
+	a.splitTabBeside(srcPane, srcIdx, dstPane, dir)
 }
 
 func (a *App) applyTabDrop(act tabDropAction) {
