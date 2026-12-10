@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import dev.cove.mobile.model.AgentProvider
 import dev.cove.mobile.model.AppLanguage
 import dev.cove.mobile.model.AppThemeMode
 import dev.cove.mobile.model.PairedHostCredentials
@@ -29,6 +30,10 @@ interface CovePrefsStore {
     var notifyApprovals: Boolean
     var requireBiometrics: Boolean
     var permissionMode: PermissionMode
+    var lastTaskRepoPath: String?
+    var lastTaskAgent: String?
+    fun taskPermission(provider: AgentProvider): String?
+    fun saveTaskPermission(provider: AgentProvider, value: String)
 }
 
 /** Pure in-memory store for deterministic JVM unit tests. */
@@ -46,6 +51,11 @@ class InMemoryPrefsStore : CovePrefsStore {
     override var notifyApprovals: Boolean = true
     override var requireBiometrics: Boolean = true
     override var permissionMode: PermissionMode = PermissionMode.HOST
+    override var lastTaskRepoPath: String? = null
+    override var lastTaskAgent: String? = null
+    private val taskPermissions = mutableMapOf<AgentProvider, String>()
+    override fun taskPermission(provider: AgentProvider): String? = taskPermissions[provider]
+    override fun saveTaskPermission(provider: AgentProvider, value: String) { taskPermissions[provider] = value }
 }
 
 @Serializable
@@ -149,6 +159,21 @@ class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
     override var requireBiometrics: Boolean
         get() = prefs.getBoolean(PREF_BIOMETRIC, true)
         set(value) { prefs.edit().putBoolean(PREF_BIOMETRIC, value).apply() }
+
+    override fun taskPermission(provider: AgentProvider): String? =
+        prefs.getString("task_permission_${provider.apiId}", null)
+
+    override fun saveTaskPermission(provider: AgentProvider, value: String) {
+        prefs.edit().putString("task_permission_${provider.apiId}", value).apply()
+    }
+
+    override var lastTaskRepoPath: String?
+        get() = prefs.getString("last_task_repo_path", null)
+        set(value) { prefs.edit().putString("last_task_repo_path", value).apply() }
+
+    override var lastTaskAgent: String?
+        get() = prefs.getString("last_task_agent", null)
+        set(value) { prefs.edit().putString("last_task_agent", value).apply() }
 
     override var permissionMode: PermissionMode
         get() = PermissionMode.fromKey(prefs.getString(PREF_PERM_MODE, null))

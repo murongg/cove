@@ -35,8 +35,6 @@ interface CoveBackendClient {
     ): AgentThread
 
     suspend fun deleteThread(threadID: String, removeWorktree: Boolean)
-    suspend fun commitAndPush(threadID: String, message: String)
-    suspend fun createPullRequest(threadID: String, title: String): String
     suspend fun fetchDevices(): List<PairedDeviceInfo> = emptyList()
     suspend fun revokeDevice(id: String) {}
 }

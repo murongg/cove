@@ -43,7 +43,7 @@ private struct SyntheticBackendClient: CoveBackendClient {
 
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
         if rejectSend { throw CoveRemoteError.httpError(409, "Question pending") }
-        return "synthetic reply (\(mode.shortCode))"
+        return "synthetic reply (\(mode.rawValue))"
     }
 
     func createThread(draft: NewTaskDraft) async throws -> AgentThread {
@@ -77,12 +77,6 @@ private struct SyntheticBackendClient: CoveBackendClient {
     }
 
     func deleteThread(threadID: String, removeWorktree: Bool) async throws {}
-
-    func commitAndPush(threadID: String, message: String) async throws {}
-
-    func createPullRequest(threadID: String, title: String) async throws -> String {
-        "#42"
-    }
 
     func fetchDevices() async throws -> [PairedDeviceInfo] {
         [
@@ -313,7 +307,7 @@ struct CoveStoreTests {
         #expect(updated.messages[beforeCount].role == .user)
         #expect(updated.messages[beforeCount].attachedSummary == "@pkg/sample.go")
         #expect(updated.messages[beforeCount + 1].role == .assistant)
-        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (Host)")
+        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (host)")
         #expect(store.composerText.isEmpty)
         #expect(store.composerChips.isEmpty)
     }
@@ -382,16 +376,6 @@ struct CoveStoreTests {
         #expect(store.host == nil)
         #expect(store.threads.isEmpty)
         #expect(store.repos.isEmpty)
-    }
-
-    @Test func createPullRequestUpdatesThreadBadgeAndStatus() async {
-        let store = await makeLoadedStore()
-
-        await store.createPullRequest(threadID: "t1", title: "fix: race")
-
-        let t1 = store.thread(id: "t1")!
-        #expect(t1.prNumber == "#42")
-        #expect(t1.status == .ready)
     }
 
     @Test func deepLinksAndProviderMappingSupportAllFiveAgents() async {
@@ -505,6 +489,40 @@ struct CoveStoreTests {
         #expect(CoveL10n(language: .ja).t("tab.inbox") == "受信トレイ")
     }
 
+    @Test func newTaskRestoresSelectionsAndFallsBackWhenUnavailable() throws {
+        let suiteName = "cove.test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let first = HostRepo(id: "r1", name: "first", path: "/synthetic/first", baseBranch: "main", branches: [])
+        let recent = HostRepo(id: "r2", name: "recent", path: "/synthetic/recent", baseBranch: "develop", branches: [])
+        let original = CoveStore(defaults: defaults)
+        original.rememberTaskRepo(recent.path)
+        original.rememberTaskAgent(.codex)
+        let readOnly = PermissionMode(nativeID: "read-only", label: "Read only")
+        original.rememberPermission(readOnly, for: .codex)
+
+        let reopened = CoveStore(defaults: defaults)
+        reopened.repos = [first, recent]
+        reopened.agents = [HostAgent(id: "codex", provider: .codex, name: "Codex", label: "Codex", enabled: true, installed: true, defaultModel: "", permissions: [readOnly])]
+        let draft = reopened.newTaskDraft()
+        #expect(draft.repoPath == recent.path)
+        #expect(draft.repoName == recent.name)
+        #expect(draft.baseBranch == "develop")
+        #expect(draft.provider == .codex)
+        #expect(draft.permissionMode == readOnly)
+
+        reopened.repos = [first]
+        reopened.agents = [
+            HostAgent(id: "claude", provider: .claude, name: "Claude", label: "Claude", enabled: true, installed: true, defaultModel: ""),
+            HostAgent(id: "codex", provider: .codex, name: "Codex", label: "Codex", enabled: false, installed: true, defaultModel: "")
+        ]
+        let fallback = reopened.newTaskDraft()
+        #expect(fallback.repoPath == first.path)
+        #expect(fallback.provider == .claude)
+        #expect(fallback.permissionMode == .host)
+    }
+
     @Test func settingsPersistAcrossStoreInstances() {
         let suiteName = "cove.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -527,7 +545,7 @@ struct CoveStoreTests {
         #expect(store2.permissionMode == .autoEdit)
     }
 
-    @Test func biometricGateProtectsApprovalsAndGitOperations() async {
+    @Test func biometricGateProtectsApprovals() async {
         struct StubAuth: CoveBiometricAuthenticator {
             let allow: Bool
             func authenticate(reason: String) async -> Bool { allow }
@@ -546,9 +564,6 @@ struct CoveStoreTests {
         await blocked.resolveApprovalWithAuth(id: gateID, decision: .approved)
         #expect(blocked.approvals.first(where: { $0.id == gateID })?.decision == nil)
 
-        await blocked.createPullRequest(threadID: "t1", title: "blocked pr")
-        #expect(blocked.thread(id: "t1")?.prNumber == nil)
-
         await blocked.resolveApprovalWithAuth(id: gateID, decision: .denied)
         #expect(blocked.approvals.first(where: { $0.id == gateID })?.decision == .denied)
 
@@ -559,9 +574,6 @@ struct CoveStoreTests {
 
         await allowed.resolveApprovalWithAuth(id: gateID, decision: .approved)
         #expect(allowed.approvals.first(where: { $0.id == gateID })?.decision == .approved)
-
-        await allowed.createPullRequest(threadID: "t1", title: "allowed pr")
-        #expect(allowed.thread(id: "t1")?.prNumber == "#42")
     }
 
     @Test func cancelRunningThreadAndManagePairedDevices() async {
@@ -696,4 +708,24 @@ private final class QueueFixtureProtocol: URLProtocol, @unchecked Sendable {
     #expect(active.queuedMessages?.map(\.id) == ["q1", "q2"])
     let drained = try await client.fetchThread(id: "drained")
     #expect(drained.queuedMessages == nil)
+}
+
+@Test func qrScanResumesAfterPairingAttempt() {
+    var scan = QRScanGate()
+    let first = "cove://pair?code=TEST0001"
+    let second = "cove://pair?code=TEST0002"
+    let initial = scan.begin(first, at: 0)
+    #expect(initial)
+    let whilePairing = !scan.begin(second, at: 0.1)
+    #expect(whilePairing)
+    scan.finish()
+    let stillVisible = !scan.begin(first, at: 0.2)
+    #expect(stillVisible)
+    let differentCode = scan.begin(second, at: 0.3)
+    #expect(differentCode)
+    scan.finish()
+    let sameCodeHeld = !scan.begin(second, at: 0.9)
+    #expect(sameCodeHeld)
+    let sameCodeReturned = scan.begin(second, at: 2)
+    #expect(sameCodeReturned)
 }

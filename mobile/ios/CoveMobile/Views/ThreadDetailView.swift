@@ -25,7 +25,6 @@ public struct ThreadDetailView: View {
     @State private var expandedPlanIDs: Set<String> = []
     @State private var expandedToolIDs: Set<ToolID> = []
     @State private var activityDisclosure = ActivityDisclosure()
-    @State private var showModePopover = false
     @State private var showScrollToBottomPill = false
     @FocusState private var composerFocused: Bool
 
@@ -129,7 +128,7 @@ public struct ThreadDetailView: View {
         .contentShape(Rectangle())
         .simultaneousGesture(
             TapGesture().onEnded {
-                if composerFocused || showModePopover {
+                if composerFocused {
                     dismissComposerFocus()
                 }
             }
@@ -197,7 +196,7 @@ public struct ThreadDetailView: View {
             .contentShape(Rectangle())
             .simultaneousGesture(
                 TapGesture().onEnded {
-                    if composerFocused || showModePopover {
+                    if composerFocused {
                         dismissComposerFocus()
                     }
                 }
@@ -666,8 +665,10 @@ public struct ThreadDetailView: View {
     }
 
     private func composerDock(thread: AgentThread) -> some View {
-        // Floating Glass Composer Card with subtle top fade and floating permission popover
-        VStack(alignment: .leading, spacing: 7) {
+        let choices = store.permissionChoices(for: thread.provider, legacy: true)
+        let selected = store.composerPermission(for: thread)
+        let active = selected == .host ? choices.first { $0.wireValue == thread.hostPermissionMode } ?? selected : selected
+        return VStack(alignment: .leading, spacing: 7) {
             if let queued = thread.queuedMessages, !queued.isEmpty {
                 DisclosureGroup {
                     ScrollView {
@@ -716,18 +717,25 @@ public struct ThreadDetailView: View {
                 // Model & effort picker synced with desktop Cove's model catalog
                 modelPickerMenu(thread: thread)
 
-                Button {
-                    withAnimation(CoveMotion.panel) {
-                        showModePopover.toggle()
+                Menu {
+                    ForEach(choices) { mode in
+                        Button {
+                            store.selectComposerPermission(mode, for: thread)
+                        } label: {
+                            if selected == mode {
+                                Label(mode.localizedTitle(l10n), systemImage: "checkmark")
+                            } else {
+                                Text(mode.localizedTitle(l10n))
+                            }
+                        }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(store.permissionMode.localizedTitle(l10n))
+                        Text(active.localizedTitle(l10n))
                             .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
                         Image(systemName: "chevron.up")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .rotationEffect(.degrees(showModePopover ? 180 : 0))
-                            .animation(CoveMotion.spring, value: showModePopover)
                     }
                     .foregroundStyle(pal.textSecondary)
                     .padding(.horizontal, 10)
@@ -738,7 +746,7 @@ public struct ThreadDetailView: View {
                             .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
                     )
                 }
-                .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
+                .buttonStyle(.plain)
 
                 Spacer(minLength: 4)
 
@@ -801,53 +809,6 @@ public struct ThreadDetailView: View {
             )
             .allowsHitTesting(false)
         )
-        .overlay(alignment: .topLeading) {
-            // Render popover in an overlay so toggling it never shifts the ScrollView's bottom safeAreaInset.
-            if showModePopover {
-                VStack(spacing: 2) {
-                    ForEach(PermissionMode.allCases) { mode in
-                        let selected = store.permissionMode == mode
-                        Button {
-                            withAnimation(CoveMotion.panel) {
-                                store.permissionMode = mode
-                                showModePopover = false
-                            }
-                        } label: {
-                            HStack {
-                                Text(mode.localizedTitle(l10n))
-                                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                                    .foregroundStyle(pal.text)
-                                Spacer()
-                                Text(mode.shortCode)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(pal.textMuted)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(selected ? pal.surfaceMuted : .clear)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(5)
-                .frame(width: 212)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(pal.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(pal.border, lineWidth: 1)
-                        )
-                        .shadow(color: .black.opacity(pal.isDark ? 0.45 : 0.12), radius: 18, y: 8)
-                )
-                .padding(.leading, 12)
-                .offset(y: -130)
-                .transition(.offset(y: 6).combined(with: .scale(scale: 0.97, anchor: .bottomLeading)).combined(with: .opacity))
-            }
-        }
     }
 
     @ViewBuilder
@@ -943,11 +904,6 @@ public struct ThreadDetailView: View {
 
     private func dismissComposerFocus() {
         composerFocused = false
-        if showModePopover {
-            withAnimation(CoveMotion.panel) {
-                showModePopover = false
-            }
-        }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 

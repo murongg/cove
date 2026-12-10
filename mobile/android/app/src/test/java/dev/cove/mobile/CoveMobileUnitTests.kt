@@ -127,7 +127,7 @@ private class SyntheticBackend(
     override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {}
     override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode): String {
         if (rejectSend) throw CoveRemoteException.HttpError(409, "Question pending")
-        return "synthetic reply (${mode.shortCode})"
+        return "synthetic reply (${mode.wireValue})"
     }
 
     override suspend fun cancelThread(threadID: String) {
@@ -155,8 +155,6 @@ private class SyntheticBackend(
         threads.first { it.id == threadID }.copy(modelID = modelID, model = modelLabel, effort = effort)
 
     override suspend fun deleteThread(threadID: String, removeWorktree: Boolean) {}
-    override suspend fun commitAndPush(threadID: String, message: String) {}
-    override suspend fun createPullRequest(threadID: String, title: String) = "#42"
     override suspend fun fetchDevices() = listOf(
         PairedDeviceInfo("dev-self", "Pixel 9 Pro", "刚刚", "刚刚", isCurrentDevice = true),
         PairedDeviceInfo("dev-old", "Old Phone", "昨天", "昨天", isCurrentDevice = false)
@@ -336,6 +334,44 @@ class CoveMobileUnitTests {
     }
 
     @Test
+    fun newTaskRestoresSelectionsAndFallsBackWhenUnavailable() = runTest {
+        val prefs = InMemoryPrefsStore()
+        val backend = SyntheticBackend()
+        val recent = HostRepo("r2", "recent", "/synthetic/recent", "develop")
+        val original = makeStore(prefs = prefs)
+        original.rememberTaskRepo(recent.path)
+        original.rememberTaskAgent(AgentProvider.CODEX)
+        val readOnly = PermissionMode.native("read-only", "Read only")
+        original.rememberPermission(readOnly, AgentProvider.CODEX)
+
+        val reopened = makeStore(
+            client = object : CoveBackendClient by backend {
+                override suspend fun fetchSnapshot(refreshDiffs: Boolean): WorkspaceSnapshot {
+                    val snapshot = backend.fetchSnapshot(refreshDiffs)
+                    val codex = snapshot.agents.first().copy(
+                        id = "codex", provider = AgentProvider.CODEX, permissions = listOf(readOnly)
+                    )
+                    return snapshot.copy(repos = snapshot.repos + recent, agents = snapshot.agents + codex)
+                }
+            },
+            prefs = prefs
+        )
+        reopened.refreshSnapshot()
+        val draft = reopened.newTaskDraft()
+        assertEquals(recent.path, draft.repoPath)
+        assertEquals(recent.name, draft.repoName)
+        assertEquals("develop", draft.baseBranch)
+        assertEquals(AgentProvider.CODEX, draft.provider)
+        assertEquals(readOnly, draft.permissionMode)
+
+        val fallback = makeStore(prefs = prefs)
+        fallback.refreshSnapshot()
+        assertEquals("/synthetic/sample-repo", fallback.newTaskDraft().repoPath)
+        assertEquals(AgentProvider.CLAUDE, fallback.newTaskDraft().provider)
+        assertEquals(PermissionMode.HOST, fallback.newTaskDraft().permissionMode)
+    }
+
+    @Test
     fun sseByteParserEmitsFramesAcrossBlankLineDelimiters() {
         val wire = ": connected\n\nid: 7\nevent: message.delta\ndata: {\"thread_id\":\"t1\"}\n\n" +
             "id: 8\r\nevent: thread.finished\r\ndata: {\"thread_id\":\"t1\"}\r\n\r\n"
@@ -483,16 +519,13 @@ class CoveMobileUnitTests {
     }
 
     @Test
-    fun biometricGateProtectsApprovalsAndGitOperations() = runTest {
+    fun biometricGateProtectsApprovals() = runTest {
         val blocked = makeStore(allowAuth = false)
         blocked.refreshSnapshot(silent = true)
         blocked.setRequireBiometrics(true)
 
         blocked.resolveApprovalWithAuth("ap-1", ApprovalDecision.APPROVED)
         assertNull(blocked.state.value.approvals.first { it.id == "ap-1" }.decision)
-
-        blocked.createPullRequest("t1", "blocked PR")
-        assertNull(blocked.state.value.thread("t1")?.prNumber)
 
         // Safe deny works without biometric confirmation
         blocked.resolveApprovalWithAuth("ap-1", ApprovalDecision.DENIED)
@@ -502,10 +535,7 @@ class CoveMobileUnitTests {
         allowed.refreshSnapshot(silent = true)
         allowed.setRequireBiometrics(true)
         allowed.resolveApprovalWithAuth("ap-1", ApprovalDecision.APPROVED)
-        assertEquals(ApprovalDecision.APPROVED, allowed.state.value.approvals.first { it.id == "ap-1" }.decision)
-        allowed.createPullRequest("t1", "allowed PR")
-        assertEquals("#42", allowed.state.value.thread("t1")?.prNumber)
-    }
+        assertEquals(ApprovalDecision.APPROVED, allowed.state.value.approvals.first { it.id == "ap-1" }.decision)    }
 
     @Test
     fun cancelModelSwitchCreateDeleteAndDevicesFlows() = runTest {

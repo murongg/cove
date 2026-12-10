@@ -2,7 +2,7 @@ import Foundation
 import LocalAuthentication
 
 /// Abstraction over iOS Face ID / Touch ID / device passcode authentication
-/// so high-risk actions (approvals, git push, PR creation) are gated in production
+/// so approval decisions are gated in production
 /// and deterministically testable in unit tests.
 public protocol CoveBiometricAuthenticator: Sendable {
     func authenticate(reason: String) async -> Bool

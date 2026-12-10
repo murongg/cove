@@ -291,6 +291,39 @@ func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
 	}
 }
 
+func TestCreateThreadUsesAdvertisedPermission(t *testing.T) {
+	runner := &fakeRunner{}
+	eng, err := NewEngine(Options{PrefsPath: filepath.Join(t.TempDir(), "prefs.json"), HookPort: "0", Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	found := false
+	for _, item := range eng.Snapshot().Agents {
+		if item.ID != "codex" {
+			continue
+		}
+		for _, choice := range item.Permissions {
+			if choice.ID == agent.ModeCodexReadOnly && choice.Label != "" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("Codex read-only mode missing from catalog")
+	}
+	thread, err := eng.CreateThread(t.Context(), CreateThreadInput{
+		WorkspaceMode: "quick", Provider: "codex", PermissionMode: "read-only", Prompt: "Review synthetic notes",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thread.PermissionMode != agent.ModeCodexReadOnly || runner.lastReq.Mode != agent.ModeCodexReadOnly {
+		t.Fatalf("permission mismatch: thread=%q run=%q", thread.PermissionMode, runner.lastReq.Mode)
+	}
+}
+
 func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 	tmp := t.TempDir()
 	plainDir := filepath.Join(tmp, "aaa-notes")

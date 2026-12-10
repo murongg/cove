@@ -410,7 +410,18 @@ func (e *Engine) agentCatalogLocked() []AgentInfo {
 			Installed:    installed,
 			DefaultModel: defModel,
 			Models:       ConvertAgentModels(agent.DefaultModels(d.id)),
+			Permissions:  ConvertPermissionChoices(d.id, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
 		})
+	}
+	return out
+}
+
+// ConvertPermissionChoices uses the same choices as the desktop composer.
+func ConvertPermissionChoices(provider agent.Provider, translate func(string) string) []PermissionOption {
+	choices := agent.PermissionChoices(provider)
+	out := make([]PermissionOption, 0, len(choices))
+	for _, choice := range choices {
+		out = append(out, PermissionOption{ID: choice.ID, Label: translate(choice.LabelKey)})
 	}
 	return out
 }
@@ -525,21 +536,25 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 	}
 
 	th := &Thread{
-		ID:           "th-" + randomHex(4),
-		RepoID:       repoID,
-		RepoName:     repoName,
-		Title:        title,
-		Snippet:      "已创建工作区，准备启动…",
-		Branch:       branch,
-		BaseBranch:   baseBranch,
-		WorktreePath: worktreePath,
-		Workspace:    workspaceMode,
-		Provider:     string(provider),
-		Model:        strings.TrimSpace(in.Model),
-		ModelID:      strings.TrimSpace(in.Model),
-		mode:         agent.DefaultPermissionMode(provider),
-		Status:       "ready",
-		UpdatedAt:    time.Now().UTC(),
+		ID:             "th-" + randomHex(4),
+		RepoID:         repoID,
+		RepoName:       repoName,
+		Title:          title,
+		Snippet:        "已创建工作区，准备启动…",
+		Branch:         branch,
+		BaseBranch:     baseBranch,
+		WorktreePath:   worktreePath,
+		Workspace:      workspaceMode,
+		Provider:       string(provider),
+		Model:          strings.TrimSpace(in.Model),
+		ModelID:        strings.TrimSpace(in.Model),
+		PermissionMode: agent.DefaultPermissionMode(provider),
+		Status:         "ready",
+		UpdatedAt:      time.Now().UTC(),
+	}
+
+	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
+		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
 	}
 
 	e.mu.Lock()
@@ -638,7 +653,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 
 	provider := NormalizeProvider(th.Provider)
 	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		th.mode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
+		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
 	}
 	req := agent.RunRequest{
 		Provider:     provider,
@@ -647,7 +662,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		SessionID:    th.SessionID,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
-		Mode:         agent.NormalizePermissionMode(provider, th.mode),
+		Mode:         agent.NormalizePermissionMode(provider, th.PermissionMode),
 		ThreadID:     th.ID,
 	}
 	if e.hookServer != nil {
@@ -1380,29 +1395,29 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 		}
 
 		e.threads = append(e.threads, &Thread{
-			ID:           st.ID,
-			RepoID:       st.RepoID,
-			RepoName:     repoName,
-			Title:        st.Title,
-			Snippet:      snippet,
-			Branch:       branchName,
-			BaseBranch:   firstNonEmptyStr(st.BaseBranch, "main"),
-			WorktreePath: st.WorktreePath,
-			Workspace:    st.Workspace,
-			Provider:     st.Provider,
-			Model:        modelName,
-			ModelID:      st.ModelID,
-			Effort:       st.Effort,
-			mode:         savedThreadMode(st),
-			SessionID:    st.SessionID,
-			Status:       "ready",
-			UpdatedAt:    updatedAt,
-			Added:        savedAdd,
-			Deleted:      savedDel,
-			PRNumber:     prNumber,
-			PRURL:        prURL,
-			Messages:     msgs,
-			reviewNotes:  st.ReviewNotes,
+			ID:             st.ID,
+			RepoID:         st.RepoID,
+			RepoName:       repoName,
+			Title:          st.Title,
+			Snippet:        snippet,
+			Branch:         branchName,
+			BaseBranch:     firstNonEmptyStr(st.BaseBranch, "main"),
+			WorktreePath:   st.WorktreePath,
+			Workspace:      st.Workspace,
+			Provider:       st.Provider,
+			Model:          modelName,
+			ModelID:        st.ModelID,
+			Effort:         st.Effort,
+			PermissionMode: savedThreadMode(st),
+			SessionID:      st.SessionID,
+			Status:         "ready",
+			UpdatedAt:      updatedAt,
+			Added:          savedAdd,
+			Deleted:        savedDel,
+			PRNumber:       prNumber,
+			PRURL:          prURL,
+			Messages:       msgs,
+			reviewNotes:    st.ReviewNotes,
 		})
 	}
 }
@@ -1462,7 +1477,7 @@ func (e *Engine) persistLocked() {
 			Provider:     t.Provider,
 			ModelID:      t.ModelID,
 			Effort:       t.Effort,
-			ModeKey:      string(t.mode),
+			ModeKey:      string(t.PermissionMode),
 			ModelLabel:   t.Model,
 			SessionID:    t.SessionID,
 			ReviewNotes:  t.reviewNotes,

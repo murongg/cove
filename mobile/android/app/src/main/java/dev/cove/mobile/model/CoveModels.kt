@@ -63,14 +63,21 @@ enum class ApprovalDecision(val wireValue: String) {
     }
 }
 
-enum class PermissionMode(val key: String, val wireValue: String, val shortCode: String, val i18nKey: String) {
-    HOST("host", "", "Host", "perm.host"),
-    ASK("ask", "ask", "Ask", "perm.ask"),
-    AUTO_EDIT("autoEdit", "auto_edit", "Edit", "perm.autoEdit"),
-    PLAN_ONLY("planOnly", "plan_only", "Plan", "perm.planOnly");
-
+data class PermissionMode private constructor(
+    val key: String,
+    val wireValue: String,
+    val i18nKey: String? = null,
+    val label: String = key
+) {
     companion object {
+        val HOST = PermissionMode("host", "", "perm.host")
+        val ASK = PermissionMode("ask", "ask", "perm.ask")
+        val AUTO_EDIT = PermissionMode("autoEdit", "auto_edit", "perm.autoEdit")
+        val PLAN_ONLY = PermissionMode("planOnly", "plan_only", "perm.planOnly")
+        val entries = listOf(HOST, ASK, AUTO_EDIT, PLAN_ONLY)
+
         fun fromKey(raw: String?): PermissionMode = entries.firstOrNull { it.key == raw } ?: HOST
+        fun native(id: String, label: String): PermissionMode = PermissionMode(id, id, label = label)
     }
 }
 
@@ -165,7 +172,8 @@ data class HostAgent(
     val enabled: Boolean,
     val installed: Boolean,
     val defaultModel: String,
-    val models: List<HostModelOption> = emptyList()
+    val models: List<HostModelOption> = emptyList(),
+    val permissions: List<PermissionMode>? = null
 )
 
 data class HostDirEntry(
@@ -311,6 +319,7 @@ data class AgentThread(
     val modelID: String = "",
     val model: String,
     val effort: String = "",
+    val hostPermissionMode: String? = null,
     val status: ThreadStatus,
     val timeLabel: String,
     val added: Int,
@@ -360,7 +369,8 @@ data class NewTaskDraft(
     val workspaceMode: WorkspaceMode = WorkspaceMode.WORKTREE,
     val baseBranch: String = "main",
     val provider: AgentProvider = AgentProvider.CLAUDE,
-    val prompt: String = ""
+    val prompt: String = "",
+    val permissionMode: PermissionMode = PermissionMode.HOST
 )
 
 data class PairedDeviceInfo(
