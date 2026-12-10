@@ -657,3 +657,23 @@ struct CoveStoreTests {
     #expect(!question.canSubmit([AgentQuestionAnswer()]))
     #expect(question.canSubmit([AgentQuestionAnswer(other: "Blue")]))
 }
+
+@Test func qrScanResumesAfterPairingAttempt() {
+    var scan = QRScanGate()
+    let first = "cove://pair?code=TEST0001"
+    let second = "cove://pair?code=TEST0002"
+    let initial = scan.begin(first, at: 0)
+    #expect(initial)
+    let whilePairing = !scan.begin(second, at: 0.1)
+    #expect(whilePairing)
+    scan.finish()
+    let stillVisible = !scan.begin(first, at: 0.2)
+    #expect(stillVisible)
+    let differentCode = scan.begin(second, at: 0.3)
+    #expect(differentCode)
+    scan.finish()
+    let sameCodeHeld = !scan.begin(second, at: 0.9)
+    #expect(sameCodeHeld)
+    let sameCodeReturned = scan.begin(second, at: 2)
+    #expect(sameCodeReturned)
+}
