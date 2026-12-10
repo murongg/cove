@@ -36,8 +36,12 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				a.sig.diffRev.Get()
 				t := a.activeThread()
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(a.t("diff.changes")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					if t != nil {
+					title := "diff.changes"
+					if !t.hasGitRepo() {
+						title = "diff.preview"
+					}
+					ui.Text(a.t(title)).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+					if t.hasGitRepo() {
 						add, del := t.diffStats()
 						ui.Row().Style(s.Gap(4)).Children(func() {
 							ui.Textf("+%d", add).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
@@ -65,7 +69,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				ui.Dynamic(func() {
 					a.sig.diffRev.Get()
 					t := a.activeThread()
-					if t != nil && !t.IsDemo {
+					if t.hasGitRepo() && !t.IsDemo {
 						components.IconButton(pal, a.t("diff.refresh"), icons.refresh, false).OnClick(func() {
 							a.refreshThreadDiffsAsync(t, nil, true)
 						})
@@ -315,6 +319,20 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				next.SetScrollY(prev.ScrollY())
 				if selected, ok := prev.SelectedLines(); ok {
 					next.SetSelectedLines(selected, true)
+				} else if cur.previewLine > 0 && prev.ViewportHeight() == 0 {
+					last := next.New.LineCount() - 1
+					if last > 0 && next.New.Offset(editor.Pos{Line: last}) == next.New.Len() {
+						last-- // DiffView omits the empty line after a final newline.
+					}
+					line := min(cur.previewLine-1, last)
+					next.SetSelectedLines(editor.DiffLineRange{Side: editor.DiffNew, Start: line, End: line}, true)
+					// Wrapped line positions are only available after the viewer lays out.
+					next.OnView = func() {
+						if next.ViewportHeight() > 0 {
+							next.OnView = nil
+							next.SetScrollY(next.LineTop(editor.DiffNew, line))
+						}
+					}
 				}
 				cur.PanelDiff = next
 				a.bindReviewDiff(pal, t, cur, next)
@@ -322,11 +340,14 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 			})
 		})
 
-		// Worktree / Main-Repo Lifecycle Footer (always visible even when 0 files changed).
+		// Repository actions are available even when the worktree is clean.
 		ui.Dynamic(func() {
 			a.sig.diffRev.Get()
 			a.sig.tabsRev.Get()
 			t := a.activeThread()
+			if !t.hasGitRepo() {
+				return
+			}
 			ui.Row().Style(
 				s.Padding(10, 12),
 				s.BorderWidth(1, 0, 0, 0),
@@ -336,7 +357,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				s.Gap(8),
 				s.NoShrink(true),
 			).Children(func() {
-				if t == nil || t.isWorktree() {
+				if t.isWorktree() {
 					components.GhostButton(pal, a.t("diff.deleteWorktree"), nil, pal.Danger, false).OnClick(func() {
 						if cur := a.activeThread(); cur != nil {
 							a.requestDeleteWorktree(cur)

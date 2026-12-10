@@ -697,6 +697,7 @@
   "link.copyURL": "リンクをコピー",
   "link.openInEditor": "エディタで開く",
   "link.openFile": "ファイルを開く",
+  "link.previewInPanel": "右側にプレビュー",
   "link.revealInFinder": "ファイルマネージャで表示",
   "link.copyPath": "パスをコピー",
   "perm.codex.fullAccess": "フルアクセス",

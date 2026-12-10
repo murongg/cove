@@ -697,6 +697,7 @@
   "link.copyURL": "复制链接",
   "link.openInEditor": "在编辑器中打开",
   "link.openFile": "打开文件",
+  "link.previewInPanel": "在右侧预览",
   "link.revealInFinder": "在文件夹中显示",
   "link.copyPath": "复制路径",
   "perm.codex.fullAccess": "完全访问",

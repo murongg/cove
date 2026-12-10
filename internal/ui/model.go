@@ -70,13 +70,14 @@ type Repo struct {
 // full-height DiffState for the right-hand inspector so scrolling and layout
 // modes stay independent.
 type DiffFile struct {
-	Name       string
-	Path       string
-	ChangeKind string // "A", "M", "D"
-	Added      int
-	Deleted    int
-	InlineDiff *editor.DiffState
-	PanelDiff  *editor.DiffState
+	Name        string
+	Path        string
+	ChangeKind  string // "A", "M", "D"
+	Added       int
+	Deleted     int
+	InlineDiff  *editor.DiffState
+	PanelDiff   *editor.DiffState
+	previewLine int // 1-based source line referenced by a file link
 }
 
 func newDiffFile(name, path, kind, oldText, newText string) *DiffFile {

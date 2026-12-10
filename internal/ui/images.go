@@ -19,7 +19,6 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
-	"cove/internal/git"
 	"cove/internal/process"
 
 	"github.com/egoist/mygo/style"
@@ -213,14 +212,16 @@ func isEditableCodeExt(p string) bool {
 }
 
 // resolveCodeLink implements markdown.Options.CodeLink so inline code spans
-// like `internal/ui/chat.go:120` become clickable links that jump to the
-// user's configured IDE (or open the Lightbox for local images).
+// like `internal/ui/chat.go:120` become clickable local file links.
 func (a *App) resolveCodeLink(code string) (string, bool) {
+	return resolveCodeLinkAt(code, a.currentRenderWorktreePath())
+}
+
+func resolveCodeLinkAt(code, worktree string) (string, bool) {
 	s := strings.TrimSpace(code)
 	if s == "" || len(s) > 260 || strings.ContainsAny(s, " \t\r\n") {
 		return "", false
 	}
-	worktree := a.currentRenderWorktreePath()
 	path, line, col := parseLocalFileRef(s, worktree)
 	if path == "" {
 		return "", false
@@ -422,42 +423,6 @@ func decodeLocalImageFileWithMeta(path string) (ui.ImageSource, float32, float32
 func decodeLocalImageFile(path string) (ui.ImageSource, error) {
 	src, _, _, _, _, err := decodeLocalImageFileWithMeta(path)
 	return src, err
-}
-
-// openMarkdownLink handles clicks on Markdown links inside assistant messages.
-// Local image links open in Cove's in-app Lightbox; code files (and links with
-// line numbers) open in the user's configured IDE at the target line; other
-// local files open in the OS default application; web links open in the browser.
-func (a *App) openMarkdownLink(rawURL string) {
-	s := cleanMarkdownDest(rawURL)
-	if s == "" {
-		return
-	}
-	worktree := a.currentRenderWorktreePath()
-	localPath, line, col := parseLocalFileRef(s, worktree)
-	if localPath != "" {
-		if st, err := os.Stat(localPath); err == nil {
-			if !st.IsDir() && isSupportedImageExt(localPath) && st.Size() > 0 && st.Size() <= maxLocalImageBytes {
-				a.openImageLightbox(localPath)
-				return
-			}
-			if !st.IsDir() && (line > 0 || isEditableCodeExt(localPath)) {
-				if a.openEditorFileFunc != nil {
-					a.openEditorFileFunc(a.ExternalEditor, localPath, line, col)
-					return
-				}
-				if err := git.OpenFileInEditor(a.ExternalEditor, localPath, line, col); err == nil {
-					return
-				}
-			}
-			a.openExternalURL(localPath)
-			return
-		}
-	}
-	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
-		a.openExternalURL(s)
-	}
 }
 
 func (a *App) revealLocalFile(path string) {

@@ -697,6 +697,7 @@
   "link.copyURL": "Link kopieren",
   "link.openInEditor": "Im Editor öffnen",
   "link.openFile": "Datei öffnen",
+  "link.previewInPanel": "Rechts in der Vorschau anzeigen",
   "link.revealInFinder": "Im Dateimanager anzeigen",
   "link.copyPath": "Pfad kopieren",
   "perm.codex.fullAccess": "Vollzugriff",

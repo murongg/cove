@@ -144,8 +144,8 @@ type App struct {
 	RepoCollapsed            map[string]bool
 	WorktreeCardCollapsed    map[string]bool // Collapses a worktree node and its nested agent sessions
 
-	// Diff panel selection, non-polluting file preview (committed branch diff or
-	// read-only file opened from a tool row), image lightbox/cache, and Markdown options.
+	// Diff panel selection, file previews kept separate from changed files,
+	// image lightbox/cache, and Markdown options.
 	ActiveFileIdx         int
 	PreviewFile           *DiffFile
 	PreviewThreadID       string

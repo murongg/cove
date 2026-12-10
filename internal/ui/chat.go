@@ -1614,7 +1614,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 							wt = t.WorktreePath
 						}
 						if md, ok := formatUserMessageLinksAsMarkdown(m.Text, wt); ok {
-							markdown.View(md, &a.UserMDOpts)
+							markdown.View(md, a.markdownLinkOptions(&a.UserMDOpts, pane, t))
 						} else {
 							ui.Text(m.Text).Selectable().Style(style.FontSize(13), style.TextColor(pal.Text))
 						}
@@ -1682,7 +1682,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Dynamic(func() {
 				if text := preceding.Get(); text != "" {
 					defer a.bindRenderThread(t)()
-					markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), &a.MarkdownOpts).
+					markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).
 						Style(style.FontWeight(components.WeightRegular))
 				}
 			})
@@ -1717,7 +1717,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		}
 		body := markdown.Stream(func() string {
 			return m.formatDisplayMarkdown(tail(), t.WorktreePath, !doneSig.Get())
-		}, doneSig, &a.MarkdownOpts)
+		}, doneSig, a.markdownLinkOptions(&a.MarkdownOpts, pane, t))
 		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return strings.TrimSpace(tail()) == "" })
 
 		ui.Dynamic(func() {
@@ -1743,7 +1743,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				markdown.View(formatMarkdownLinks(afterText, wt, false), &a.MarkdownOpts).Style(style.FontWeight(components.WeightRegular))
+				markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular))
 			}
 			if displayText != "" {
 				a.renderMessageImageGallery(pal, t, m, displayText)
@@ -2149,7 +2149,7 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 					ui.Column().
 						Style(style.Width(style.Fill), style.Margin(0, 0, 2, 6), style.Padding(1, 0, 1, 12), style.BorderColor(pal.BorderSubtle), style.Gap(4), style.BorderWidth(0, 0, 0, 1)).
 						Children(func() {
-							a.renderLegacyReasoning(pal, t, legacyReasoning)
+							a.renderLegacyReasoning(pal, pane, t, legacyReasoning)
 							a.renderToolRail(pal, pane, t, m, items)
 						})
 				})
@@ -2252,7 +2252,7 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 				).
 				Children(func() {
 					if legacyReasoning != nil {
-						a.renderLegacyReasoning(pal, t, legacyReasoning)
+						a.renderLegacyReasoning(pal, pane, t, legacyReasoning)
 					}
 					a.renderToolRail(pal, pane, t, m, func() []*ToolCallItem { return group().Items })
 				})
@@ -2270,26 +2270,26 @@ func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, 
 			_ = a.sig.chatRev.Get()
 			return item.Kind == "reasoning"
 		}, func() {
-			a.renderReasoningTextRow(pal, t, item.ID, func() string { return item.Detail }, func() bool { return item.Open }, func() { item.Open = !item.Open })
+			a.renderReasoningTextRow(pal, pane, t, item.ID, func() string { return item.Detail }, func() bool { return item.Open }, func() { item.Open = !item.Open })
 		}, func() {
 			a.renderToolRailItem(pal, pane, t, m, item)
 		})
 	})
 }
 
-func (a *App) renderLegacyReasoning(pal components.Palette, t *Thread, reasoning func() *ReasoningBlock) {
+func (a *App) renderLegacyReasoning(pal components.Palette, pane *ChatPane, t *Thread, reasoning func() *ReasoningBlock) {
 	ui.DynamicOn(func() *ReasoningBlock {
 		_ = a.sig.chatRev.Get()
 		return reasoning()
 	}, func(r *ReasoningBlock) {
 		if r != nil {
-			a.renderReasoningTextRow(pal, t, r.ID, func() string { return strings.Join(r.Steps, "\n\n") }, func() bool { return r.Open }, func() { r.Open = !r.Open })
+			a.renderReasoningTextRow(pal, pane, t, r.ID, func() string { return strings.Join(r.Steps, "\n\n") }, func() bool { return r.Open }, func() { r.Open = !r.Open })
 		}
 	})
 }
 
 // renderReasoningTextRow renders an expandable heading and its Markdown.
-func (a *App) renderReasoningTextRow(pal components.Palette, t *Thread, key string, text func() string, open func() bool, toggle func()) {
+func (a *App) renderReasoningTextRow(pal components.Palette, pane *ChatPane, t *Thread, key string, text func() string, open func() bool, toggle func()) {
 	label := ui.NewMemo(func() string {
 		_ = a.sig.locale.Get()
 		return a.t("chat.reasoning")
@@ -2337,7 +2337,7 @@ func (a *App) renderReasoningTextRow(pal components.Palette, t *Thread, key stri
 			ui.Box().Key("rs-body-"+key).Style(style.Padding(2, 8, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
 				ui.Dynamic(func() {
 					defer a.bindRenderThread(t)()
-					markdown.View(formatMarkdownLinks(body.Get(), t.WorktreePath, false), &a.ReasoningMDOpts)
+					markdown.View(formatMarkdownLinks(body.Get(), t.WorktreePath, false), a.markdownLinkOptions(&a.ReasoningMDOpts, pane, t))
 				})
 			})
 		})

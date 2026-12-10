@@ -63,7 +63,7 @@ func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thr
 		items := group.Get().items
 		return len(items) == 1 && items[0].Kind == "reasoning"
 	}, func() {
-		a.renderReasoningTextRow(pal, t, id, func() string { return group.Get().items[0].Detail }, open.Get, toggle)
+		a.renderReasoningTextRow(pal, pane, t, id, func() string { return group.Get().items[0].Detail }, open.Get, toggle)
 	}, func() {
 		a.renderToolGroup(pal, pane, t, m, "group-"+id, func() ToolCallGroup {
 			return ToolCallGroup{Open: open.Get(), Items: group.Get().items}

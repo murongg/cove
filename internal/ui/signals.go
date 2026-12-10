@@ -188,12 +188,14 @@ func (a *App) activePreviewFile() *DiffFile {
 }
 
 func (a *App) setPreviewFile(threadID string, df *DiffFile) {
+	a.previewRequestSeq++
 	a.PreviewFile = df
 	a.PreviewThreadID = threadID
 	a.previewRev++
 }
 
 func (a *App) clearPreviewFile() {
+	a.previewRequestSeq++
 	a.PreviewFile = nil
 	a.PreviewThreadID = ""
 }
@@ -248,7 +250,7 @@ func canPreviewMarkdown(cur *DiffFile) bool {
 }
 
 func defaultMarkdownPreview(th *Thread, cur *DiffFile) bool {
-	if !canPreviewMarkdown(cur) {
+	if !canPreviewMarkdown(cur) || cur.previewLine > 0 {
 		return false
 	}
 	// During active agent execution, default to Diff so live incremental edits
