@@ -19,7 +19,6 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
-	"cove/internal/git"
 	"cove/internal/process"
 
 	"github.com/egoist/mygo/style"
@@ -32,6 +31,7 @@ const (
 	maxRemoteImageBytes = 15 << 20 // 15 MiB
 	maxGalleryImages    = 8
 	imageStatInterval   = time.Second
+	avatarRetryInterval = time.Minute
 )
 
 var (
@@ -49,15 +49,16 @@ var (
 )
 
 type cachedImage struct {
-	mu          sync.Mutex
-	src         ui.ImageSource
-	w, h        float32
-	err         error
-	done        bool
-	loading     bool
-	modTime     time.Time
-	size        int64
-	lastChecked time.Time
+	mu            sync.Mutex
+	src           ui.ImageSource
+	w, h          float32
+	err           error
+	done          bool
+	loading       bool
+	modTime       time.Time
+	size          int64
+	lastChecked   time.Time
+	usedInSidebar bool
 }
 
 func isSupportedImageExt(p string) bool {
@@ -213,14 +214,16 @@ func isEditableCodeExt(p string) bool {
 }
 
 // resolveCodeLink implements markdown.Options.CodeLink so inline code spans
-// like `internal/ui/chat.go:120` become clickable links that jump to the
-// user's configured IDE (or open the Lightbox for local images).
+// like `internal/ui/chat.go:120` become clickable local file links.
 func (a *App) resolveCodeLink(code string) (string, bool) {
+	return resolveCodeLinkAt(code, a.currentRenderWorktreePath())
+}
+
+func resolveCodeLinkAt(code, worktree string) (string, bool) {
 	s := strings.TrimSpace(code)
 	if s == "" || len(s) > 260 || strings.ContainsAny(s, " \t\r\n") {
 		return "", false
 	}
-	worktree := a.currentRenderWorktreePath()
 	path, line, col := parseLocalFileRef(s, worktree)
 	if path == "" {
 		return "", false
@@ -344,7 +347,10 @@ func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		return ui.DecodeImage(data)
 	}
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		client := &http.Client{Timeout: 10 * time.Second}
+		client := a.remoteImageClient
+		if client == nil {
+			client = &http.Client{Timeout: 10 * time.Second}
+		}
 		resp, err := client.Get(s)
 		if err != nil {
 			return nil, err
@@ -424,42 +430,6 @@ func decodeLocalImageFile(path string) (ui.ImageSource, error) {
 	return src, err
 }
 
-// openMarkdownLink handles clicks on Markdown links inside assistant messages.
-// Local image links open in Cove's in-app Lightbox; code files (and links with
-// line numbers) open in the user's configured IDE at the target line; other
-// local files open in the OS default application; web links open in the browser.
-func (a *App) openMarkdownLink(rawURL string) {
-	s := cleanMarkdownDest(rawURL)
-	if s == "" {
-		return
-	}
-	worktree := a.currentRenderWorktreePath()
-	localPath, line, col := parseLocalFileRef(s, worktree)
-	if localPath != "" {
-		if st, err := os.Stat(localPath); err == nil {
-			if !st.IsDir() && isSupportedImageExt(localPath) && st.Size() > 0 && st.Size() <= maxLocalImageBytes {
-				a.openImageLightbox(localPath)
-				return
-			}
-			if !st.IsDir() && (line > 0 || isEditableCodeExt(localPath)) {
-				if a.openEditorFileFunc != nil {
-					a.openEditorFileFunc(a.ExternalEditor, localPath, line, col)
-					return
-				}
-				if err := git.OpenFileInEditor(a.ExternalEditor, localPath, line, col); err == nil {
-					return
-				}
-			}
-			a.openExternalURL(localPath)
-			return
-		}
-	}
-	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
-		a.openExternalURL(s)
-	}
-}
-
 func (a *App) revealLocalFile(path string) {
 	if strings.TrimSpace(path) == "" {
 		return
@@ -507,6 +477,10 @@ func (a *App) invalidateLocalImageChecks() {
 // headless tests (a.Win == nil), stat + decoding run synchronously so snapshots
 // stay deterministic on the first frame.
 func (a *App) loadCachedImage(path string) *cachedImage {
+	return a.loadLocalImage(path, false)
+}
+
+func (a *App) loadLocalImage(path string, inSidebar bool) *cachedImage {
 	c := ui.Current()
 	v, loaded := a.imageCache.LoadOrStore(path, &cachedImage{})
 	entry := v.(*cachedImage)
@@ -549,6 +523,8 @@ func (a *App) loadCachedImage(path string) *cachedImage {
 
 	now := time.Now()
 	entry.mu.Lock()
+	// The same file can be requested by chat and the sidebar while one load is in flight.
+	entry.usedInSidebar = entry.usedInSidebar || inSidebar
 	shouldRun := !entry.loading && (!entry.done || entry.lastChecked.IsZero() || now.Sub(entry.lastChecked) >= imageStatInterval)
 	isInitial := !entry.done
 	var prevMod time.Time
@@ -562,16 +538,7 @@ func (a *App) loadCachedImage(path string) *cachedImage {
 	entry.mu.Unlock()
 
 	if shouldRun {
-		ctx := c
 		go func() {
-			notifyImage := func() {
-				if ctx != nil {
-					ctx.Post(func() {
-						a.markChat()
-						a.markOverlays()
-					})
-				}
-			}
 			if !isInitial {
 				mod, size, statErr := statLocalImageFile(path)
 				if statErr == nil && prevErr == nil && mod.Equal(prevMod) && size == prevSize {
@@ -590,7 +557,7 @@ func (a *App) loadCachedImage(path string) *cachedImage {
 					entry.loading = false
 					entry.mu.Unlock()
 					if changed {
-						notifyImage()
+						a.postImageUpdate(c, entry)
 					}
 					return
 				}
@@ -602,43 +569,65 @@ func (a *App) loadCachedImage(path string) *cachedImage {
 			entry.modTime, entry.size, entry.err, entry.done = mod, size, err, true
 			entry.loading = false
 			entry.mu.Unlock()
-			notifyImage()
+			a.postImageUpdate(c, entry)
 		}()
 	}
 	return entry
 }
 
 func (a *App) loadCachedRemoteImage(rawURL string) *cachedImage {
+	return a.loadRemoteImage(rawURL, false)
+}
+
+func (a *App) loadRemoteImage(rawURL string, inSidebar bool) *cachedImage {
 	c := ui.Current()
-	v, loaded := a.remoteImageCache.LoadOrStore(rawURL, &cachedImage{})
+	v, _ := a.remoteImageCache.LoadOrStore(rawURL, &cachedImage{})
 	entry := v.(*cachedImage)
-	if !loaded {
-		loadFn := func() {
-			src, err := a.loadMarkdownImage(rawURL)
-			var w, h float32
-			if src != nil {
-				w, h = ui.ImageSize(src)
-			}
-			entry.mu.Lock()
-			entry.src, entry.w, entry.h, entry.err, entry.done = src, w, h, err, true
-			entry.mu.Unlock()
-		}
-		if a.Win == nil {
-			loadFn()
-		} else {
-			ctx := c
-			go func() {
-				loadFn()
-				if ctx != nil {
-					ctx.Post(func() {
-						a.markChat()
-						a.markOverlays()
-					})
-				}
-			}()
-		}
+	now := time.Now()
+	entry.mu.Lock()
+	entry.usedInSidebar = entry.usedInSidebar || inSidebar
+	retry := inSidebar && entry.err != nil && now.Sub(entry.lastChecked) >= avatarRetryInterval
+	if entry.loading || (entry.done && !retry) {
+		entry.mu.Unlock()
+		return entry
+	}
+	entry.loading = true
+	entry.lastChecked = now
+	entry.mu.Unlock()
+
+	load := func() {
+		src, err := a.loadMarkdownImage(rawURL)
+		w, h := ui.ImageSize(src)
+		entry.mu.Lock()
+		entry.src, entry.w, entry.h, entry.err = src, w, h, err
+		entry.done, entry.loading = true, false
+		entry.mu.Unlock()
+	}
+	if a.Win == nil {
+		load()
+	} else {
+		go func() {
+			load()
+			a.postImageUpdate(c, entry)
+		}()
 	}
 	return entry
+}
+
+func (a *App) postImageUpdate(c *ui.Context, entry *cachedImage) {
+	if c == nil {
+		return
+	}
+	c.Post(func() {
+		a.markChat()
+		a.markOverlays()
+		entry.mu.Lock()
+		usedInSidebar := entry.usedInSidebar
+		entry.mu.Unlock()
+		if usedInSidebar {
+			a.markSidebar()
+		}
+	})
 }
 
 // markdownImagesOnly mirrors mygo/ui/markdown's imagesOnly predicate: true when

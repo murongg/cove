@@ -199,28 +199,6 @@ public struct DiffReviewView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-            // Sticky frosted Git delivery footer
-            HStack(spacing: 8) {
-                CoveSecondaryButton(l10n.t("diff.commitPush")) {
-                    store.commitSheetThreadID = thread.id
-                }
-                CovePrimaryButton(l10n.t("diff.createPR")) {
-                    store.prSheetThreadID = thread.id
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 14)
-            .background {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(pal.surface.opacity(pal.isDark ? 0.60 : 0.78))
-                    .overlay(alignment: .top) {
-                        Rectangle().fill(pal.borderSubtle).frame(height: 1)
-                    }
-                    .ignoresSafeArea(edges: .bottom)
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(pal.background)

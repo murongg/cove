@@ -53,6 +53,7 @@ fun DiffReviewView(
         modifier = Modifier
             .fillMaxSize()
             .background(pal.background)
+            .navigationBarsPadding()
     ) {
         // Toolbar: stats + quote in chat + wrap lines
         Row(
@@ -221,24 +222,6 @@ fun DiffReviewView(
                         scope.launch { store.loadThreadDetailIfLive(thread.id) }
                     }
                 }
-            }
-        }
-
-        // Sticky Git delivery footer
-        HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(pal.surface)
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CoveSecondaryButton(l10n.t("diff.commitPush"), modifier = Modifier.weight(1f)) {
-                store.setCommitSheetThread(thread.id)
-            }
-            CovePrimaryButton(l10n.t("diff.createPR"), modifier = Modifier.weight(1f)) {
-                store.setPRSheetThread(thread.id)
             }
         }
     }

@@ -182,6 +182,12 @@ func TestHelperACPServer(t *testing.T) {
 				}
 				update("session/update", sid, `{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Planning"}}`)
 				update("session/update", sid, `{"sessionUpdate":"plan","entries":[{"content":"Check fixture","status":"in_progress"}]}`)
+				hookBatch := json.RawMessage(`{"sessionUpdate":"hook_execution","event_name":"pre_tool_use","tool_name":"read_file","runs":[{"name":"global/check","status":{"status":"success","elapsed_ms":12}},{"name":"global/skip","status":{"status":"skipped"}},{"name":"project/check","status":{"status":"failed","error":"Synthetic failure","elapsed_ms":24},"output":"Synthetic output"},{"name":"project/gate","status":{"status":"failed","error":"Synthetic denial","elapsed_ms":20,"blocked":true}}]}`)
+				hookParams := map[string]any{"sessionId": sid, "update": hookBatch, "_meta": map[string]string{"eventId": "fixture-hook-batch"}}
+				write(map[string]any{"jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": map[string]any{
+					"method": "x.ai/session_notification", "params": hookParams,
+				}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "_x.ai/session/update", "params": hookParams})
 				update("session/update", sid, `{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Build","kind":"execute","status":"in_progress"}`)
 				update("session/update", sid, `{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"failed","rawOutput":{"type":"Bash","exit_code":2,"output_for_prompt":"mock shell output"}}`)
 				update("session/update", sid, `{"sessionUpdate":"usage_update","inputTokens":12,"outputTokens":3}`)

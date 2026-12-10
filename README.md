@@ -56,24 +56,24 @@ Cove wraps your existing local agent CLIs — bring your own accounts, keys, and
 
 ### Desktop ([Latest Release](https://github.com/murongg/cove/releases/latest))
 
-Every release includes `SHA256SUMS.txt` verification and supports automatic in-app updates:
+Open **Assets** on the latest release and choose the file for your system. The release includes `SHA256SUMS.txt` for verification.
 
-| Platform | Architecture | Download |
+| Platform | Architecture | Asset suffix |
 | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (`arm64`) | [Download `.dmg`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-arm64.dmg) · [`.zip`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-arm64.zip) |
-| **macOS** | Intel (`amd64`) | [Download `.dmg`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-amd64.dmg) · [`.zip`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-amd64.zip) |
-| **Windows** | `amd64` | [Installer (`.exe`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64-setup.exe) · [MSI (`.msi`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64.msi) · [Portable (`.zip`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64.zip) |
-| **Linux** | `amd64` | [Download `.tar.gz`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-linux-amd64.tar.gz) |
-| **Linux** | `arm64` | [Download `.tar.gz`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-linux-arm64.tar.gz) |
-
-> Check [GitHub Releases (Latest)](https://github.com/murongg/cove/releases/latest) for the newest desktop release and `SHA256SUMS.txt`.
+| **macOS** | Apple Silicon (`arm64`) | `-macos-arm64.dmg` or `-macos-arm64.zip` |
+| **macOS** | Intel (`amd64`) | `-macos-amd64.dmg` or `-macos-amd64.zip` |
+| **Windows** | `amd64` | `-windows-amd64-setup.exe`, `-windows-amd64.msi`, or portable `-windows-amd64.zip` |
+| **Linux** | `amd64` | `-linux-amd64.tar.gz` |
+| **Linux** | `arm64` | `-linux-arm64.tar.gz` |
 
 ### Mobile Companion
 
 | Platform | Requirement | Download |
 | :--- | :--- | :--- |
 | **iOS** | iOS 18.0+ | [**Join TestFlight** (Recommended)](https://testflight.apple.com/join/egc2MqMT) · [GitHub Releases (`.ipa`)](https://github.com/murongg/cove/releases?q=ios-v) |
-| **Android** | Android 8.0+ | [**Download `.apk`** (`android-v0.1.0`)](https://github.com/murongg/cove/releases/download/android-v0.1.0/Cove-android-v0.1.0-android.apk) · [All Android Releases](https://github.com/murongg/cove/releases?q=android-v) |
+| **Android** | Android 8.0+ | [Android Releases (`.apk`)](https://github.com/murongg/cove/releases?q=android-v) |
+
+[Combined mobile releases (`mobile-v`)](https://github.com/murongg/cove/releases?q=mobile-v) list both platforms' packages and notes together.
 
 > Desktop releases (`v*.*.*`) and mobile companion releases (`ios-v*`, `android-v*`) are versioned independently and negotiate compatibility at runtime. Both desktop and Android apps support in-app auto-updates.
 
@@ -170,4 +170,12 @@ CGO_ENABLED=0 go test -v ./...
 COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 ```
 
-For design tokens, component contracts, and contributor guidelines, see [DESIGN.md](DESIGN.md) and [AGENTS.md](AGENTS.md).
+For design tokens and engineering conventions, see [DESIGN.md](DESIGN.md) and [AGENTS.md](AGENTS.md).
+
+## Project information
+
+Cove is distributed under the [MIT License](LICENSE). Third-party components retain their own licenses.
+
+- [Contributing](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Private vulnerability reporting](SECURITY.md)
+- [Privacy and data flow](docs/privacy.md)

@@ -18,6 +18,7 @@ colors:
     text: "oklch(15% 0 0)"
     text-secondary: "oklch(46% 0 0)"
     text-muted: "oklch(56% 0 0)"
+    link: "oklch(49% 0.11 255)"
     primary-bg: "oklch(22% 0 0)"
     primary-text: "oklch(100% 0 0)"
     success: "oklch(50% 0.12 162)"
@@ -36,6 +37,7 @@ colors:
     text: "oklch(96% 0 0)"
     text-secondary: "oklch(77% 0 0)"
     text-muted: "oklch(64% 0 0)"
+    link: "oklch(76% 0.09 250)"
     primary-bg: "oklch(93% 0 0)"
     primary-text: "oklch(19% 0 0)"
     success: "oklch(79% 0.14 162)"
@@ -113,7 +115,7 @@ Authoritative visual design specification for Cove, implemented natively in Go u
 ## 1. Visual Theme & Atmosphere
 
 - **Design Language:** Calm Monochrome Precision — quiet, restrained, airy, and tool-first. Chrome stays visually silent so code diffs, agent reasoning traces, tool logs, and approval gates command immediate attention.
-- **Chromatic Discipline:** Base UI surfaces, borders, text, and primary buttons are strictly achromatic neutrals calibrated in perceptual OKLCH space. Color is reserved exclusively for functional signals: semantic states (`success`, `warning`, `danger`), diff additions/deletions, agent provider marks, and explicit user-applied tab tags.
+- **Chromatic Discipline:** Base UI surfaces, borders, text, and primary buttons are strictly achromatic neutrals calibrated in perceptual OKLCH space. Color is reserved exclusively for functional signals: links, semantic states (`success`, `warning`, `danger`), diff additions/deletions, agent provider marks, and explicit user-applied tab tags.
 - **Generous Sculptural Geometry:** Instead of tight, sharp IDE boxes, Cove pairs soft, consistent radii (`10px` controls, `14px` menus, `16px` cards, `20px` composer/modals, `999px` pills) with generous internal padding (`12–28px`) and breathing room around centered reading columns.
 - **Calm Motion:** Micro-interactions feel tactile and unhurried—subtle opacity/background shifts (`150–200ms`), smooth spring-like disclosure curves (`cubic-bezier(0.16, 1, 0.3, 1)`), and zero distracting bounce, glow, or decorative gradients. Always honor reduced-motion system preferences.
 - **Rendering Target:** MyGo GPU-accelerated native UI (`github.com/egoist/mygo/ui`) compiled with `CGO_ENABLED=0`, maintaining full Light and Dark theme parity.
@@ -146,6 +148,7 @@ Surfaces step smoothly through four luminance tiers so containment is legible wi
 | Token | Light Mode | Dark Mode | Usage |
 | :--- | :--- | :--- | :--- |
 | `PrimaryBg` / `PrimaryText` | `oklch(22% 0 0)` / `oklch(100% 0 0)` | `oklch(93% 0 0)` / `oklch(19% 0 0)` | Solid high-contrast monochrome primary CTAs (`Send`, `Approve`, `Create PR`, `Start`), active switches, checked checkboxes |
+| `Link` | `oklch(49% 0.11 255)` | `oklch(76% 0.09 250)` | Markdown hyperlinks and their inline icons, plus pull request links in the transcript |
 | `Success` / `SuccessBg` | `oklch(50% 0.12 162)` / `11%` | `oklch(79% 0.14 162)` / `14%` | Ready status pills, passed tool checkmarks, diff `+` additions |
 | `Warning` / `WarningBg` | `oklch(55% 0.12 68)` / `12%` | `oklch(83% 0.12 78)` / `14%` | `Waiting` / `Needs input` badges, permission banners, modified file indicators |
 | `Danger` / `DangerBg` | `oklch(53% 0.18 10)` / `11%` | `oklch(71% 0.155 8)` / `14%` | High-risk approval labels, diff `-` deletions, destructive actions (`Delete Worktree`) |
@@ -241,7 +244,7 @@ Reusable primitives live in `internal/components/` and establish Cove's visual v
 ## 8. Do's and Don'ts
 
 - **Do:** Reuse and extend `internal/components` for any generic control needed in more than one view.
-- **Do:** Keep primary CTAs solid monochrome (`PrimaryButton`) and reserve color strictly for status, diffs, provider icons, and explicit tab tags.
+- **Do:** Keep primary CTAs solid monochrome (`PrimaryButton`) and reserve color strictly for links, status, diffs, provider icons, and explicit tab tags.
 - **Do:** Visually inspect rendered Light/Dark and EN/ZH frames via `COVE_SCREENSHOT_DIR` whenever modifying layouts, overlays, or typography.
 - **Don't:** Use decorative gradients, neon glows, saturated accent sidebars, or heavy drop shadows.
 - **Don't:** Import Cove domain types (`Thread`, `ChatTab`, `Repo`) into `internal/components`.

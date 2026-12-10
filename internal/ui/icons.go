@@ -55,6 +55,7 @@ type iconSet struct {
 	paletteIcon  *ui.SVG
 	bell         *ui.SVG
 	refresh      *ui.SVG
+	gauge        *ui.SVG
 	shield       *ui.SVG
 	info         *ui.SVG
 	stopSquare   *ui.SVG
@@ -70,6 +71,7 @@ type iconSet struct {
 	sparkles     *ui.SVG
 	eyeOff       *ui.SVG
 	gripVertical *ui.SVG
+	ellipsis     *ui.SVG
 	globe        *ui.SVG
 	qrCode       *ui.SVG
 }
@@ -86,6 +88,7 @@ func mustSVG(src string) *ui.SVG {
 
 func loadIcons() iconSet {
 	return iconSet{
+		ellipsis: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`),
 		// Cove "Worktree Fork" app emblem (Concept D): base commit node branching
 		// into 3 parallel multi-agent worktree lanes forming a subtle C-inlet.
 		// Shared userSpaceOnUse gradients keep rail-to-orb transitions seamless.
@@ -143,6 +146,7 @@ func loadIcons() iconSet {
 		paletteIcon:  mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".8" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".8" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".8" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".8" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>`),
 		bell:         mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`),
 		refresh:      mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`),
+		gauge:        mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 18a9 9 0 1 1 14 0H5z"/><path d="m12 14 4-4"/></svg>`),
 		shield:       mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`),
 		info:         mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><line x1="12" y1="16" x2="12" y2="11.5"/><circle cx="12" cy="8" r=".7" fill="currentColor"/></svg>`),
 		stopSquare:   mustSVG(`<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>`),

@@ -34,8 +34,6 @@ import dev.cove.mobile.model.RootTab
 import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.store.CoveUiState
 import dev.cove.mobile.ui.components.CoveToastOverlay
-import dev.cove.mobile.ui.sheets.CommitPushSheet
-import dev.cove.mobile.ui.sheets.CreatePRSheet
 import dev.cove.mobile.ui.sheets.NewTaskSheet
 import dev.cove.mobile.ui.sheets.QRPairingSheet
 import dev.cove.mobile.ui.theme.LocalCoveL10n
@@ -105,16 +103,6 @@ fun RootScreen(store: CoveStore) {
     if (state.showNewTaskSheet) {
         NewTaskSheet(store = store, state = state) {
             store.setShowNewTaskSheet(false)
-        }
-    }
-    state.commitSheetThreadId?.let { tid ->
-        CommitPushSheet(store = store, state = state, threadId = tid) {
-            store.setCommitSheetThread(null)
-        }
-    }
-    state.prSheetThreadId?.let { tid ->
-        CreatePRSheet(store = store, state = state, threadId = tid) {
-            store.setPRSheetThread(null)
         }
     }
 }

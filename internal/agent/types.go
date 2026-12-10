@@ -114,7 +114,7 @@ type Event struct {
 	Kind             EventKind
 	SessionID        string
 	Text             string
-	BlockID          string // Correlates streamed text or thinking with its final content.
+	BlockID          string // Ordered content position for streamed text, reasoning, or a tool preview.
 	ReplaceBlock     bool
 	StatusKey        string
 	StatusArgs       map[string]any
@@ -125,6 +125,7 @@ type Event struct {
 	ToolTarget       string     // Primary subject (path, pattern · scope, unwrapped command, URL, role, etc.)
 	ToolSummary      string     // Optional human-readable intent (e.g. Bash description / run_command toolSummary)
 	ToolLabel        string
+	ToolHookName     string // Hook name used to group adjacent invocations in the work log.
 	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
 	ToolDetail       string
 	ToolImages       []string // Local paths to a snapshot of the tool's image results.

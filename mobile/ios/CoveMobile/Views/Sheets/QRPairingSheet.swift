@@ -174,9 +174,8 @@ public struct QRPairingSheet: View {
                 }
                 #else
                 LiveCameraQRScanner { payload in
-                    Task {
-                        await store.pairHost(qrPayload: payload)
-                    }
+                    guard store.showQRPairingSheet, !store.isPairingInProgress else { return }
+                    await store.pairHost(qrPayload: payload)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 #endif
@@ -310,9 +309,33 @@ private struct QRCornerBrackets: Shape {
     }
 }
 
+struct QRScanGate {
+    private var isPairing = false
+    private var lastPayload: String?
+    private var lastSeen: TimeInterval = 0
+
+    mutating func begin(_ payload: String, at now: TimeInterval) -> Bool {
+        if payload == lastPayload {
+            let stillVisible = now - lastSeen < 1
+            lastSeen = now
+            // A code held in front of the camera must not keep retrying.
+            if stillVisible { return false }
+        }
+        guard !isPairing else { return false }
+        isPairing = true
+        lastPayload = payload
+        lastSeen = now
+        return true
+    }
+
+    mutating func finish() {
+        isPairing = false
+    }
+}
+
 #if !targetEnvironment(simulator)
 private struct LiveCameraQRScanner: UIViewControllerRepresentable {
-    let onScanned: (String) -> Void
+    let onScanned: (String) async -> Void
 
     func makeUIViewController(context: Context) -> ScannerVC {
         let vc = ScannerVC()
@@ -320,13 +343,15 @@ private struct LiveCameraQRScanner: UIViewControllerRepresentable {
         return vc
     }
 
-    func updateUIViewController(_ uiViewController: ScannerVC, context: Context) {}
+    func updateUIViewController(_ uiViewController: ScannerVC, context: Context) {
+        uiViewController.onScanned = onScanned
+    }
 
     final class ScannerVC: UIViewController, @preconcurrency AVCaptureMetadataOutputObjectsDelegate {
-        var onScanned: ((String) -> Void)?
+        var onScanned: ((String) async -> Void)?
         private let session = AVCaptureSession()
         private var previewLayer: AVCaptureVideoPreviewLayer?
-        private var didEmit = false
+        private var scan = QRScanGate()
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -366,13 +391,15 @@ private struct LiveCameraQRScanner: UIViewControllerRepresentable {
             didOutput metadataObjects: [AVMetadataObject],
             from connection: AVCaptureConnection
         ) {
-            guard !didEmit,
-                  let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+            guard let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                   let raw = obj.stringValue,
-                  raw.hasPrefix("cove://pair") else { return }
-            didEmit = true
+                  raw.hasPrefix("cove://pair"),
+                  scan.begin(raw, at: ProcessInfo.processInfo.systemUptime) else { return }
             CoveHaptics.notify(.success)
-            onScanned?(raw)
+            Task {
+                defer { scan.finish() }
+                await onScanned?(raw)
+            }
         }
     }
 }

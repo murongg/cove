@@ -48,6 +48,7 @@ APP_NAME="Cove"
 APP_DIR="${WORK_DIR}/${APP_NAME}.app"
 ENTITLEMENTS="${ROOT_DIR}/scripts/entitlements.plist"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources" "${OUT_DIR}"
+cp "${ROOT_DIR}/LICENSE" "${APP_DIR}/Contents/Resources/LICENSE"
 
 echo "==> Building ${APP_NAME} ${VERSION} (darwin/${ARCH})"
 (

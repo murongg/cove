@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -544,6 +545,7 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 			Installed:    installed,
 			DefaultModel: m.Label,
 			Models:       core.ConvertAgentModels(a.modelsForProvider(m.Provider)),
+			Permissions:  core.ConvertPermissionChoices(agent.Provider(m.Provider), a.t),
 		})
 	}
 
@@ -644,26 +646,27 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 	}
 
 	out := core.Thread{
-		ID:           th.ID,
-		RepoID:       th.RepoID,
-		RepoName:     repoName,
-		Title:        th.Title,
-		Snippet:      snippet,
-		Branch:       th.Branch,
-		BaseBranch:   th.BaseBranch,
-		WorktreePath: th.WorktreePath,
-		Workspace:    ws,
-		Provider:     string(th.Provider),
-		Model:        model,
-		ModelID:      th.ModelID,
-		Effort:       th.Effort,
-		SessionID:    th.SessionID,
-		Status:       status,
-		UpdatedAt:    updatedAt,
-		Added:        added,
-		Deleted:      deleted,
-		PRNumber:     prNumber,
-		PRURL:        prURL,
+		ID:             th.ID,
+		RepoID:         th.RepoID,
+		RepoName:       repoName,
+		Title:          th.Title,
+		Snippet:        snippet,
+		Branch:         th.Branch,
+		BaseBranch:     th.BaseBranch,
+		WorktreePath:   th.WorktreePath,
+		Workspace:      ws,
+		Provider:       string(th.Provider),
+		Model:          model,
+		ModelID:        th.ModelID,
+		Effort:         th.Effort,
+		PermissionMode: agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode),
+		SessionID:      th.SessionID,
+		Status:         status,
+		UpdatedAt:      updatedAt,
+		Added:          added,
+		Deleted:        deleted,
+		PRNumber:       prNumber,
+		PRURL:          prURL,
 	}
 
 	if includeDetail {
@@ -680,6 +683,16 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 				if prompt, _ := remoteTextQuestion(m, th); prompt != nil {
 					message.PresentTextQuestion(*prompt)
 				}
+			}
+			if m.Tools != nil {
+				activities := make([]core.ToolCall, 0, len(m.Tools.Items))
+				for _, item := range m.Tools.Items {
+					if item == nil {
+						continue
+					}
+					activities = append(activities, convertDesktopTool(item))
+				}
+				message.SetTimelineActivities(activities, m.timelineRecorded)
 			}
 			out.Messages = append(out.Messages, message)
 		}
@@ -777,28 +790,19 @@ func convertDesktopMessage(m *Message) core.Message {
 			if it == nil || it.Kind == "reasoning" {
 				continue
 			}
-			lbl := strings.TrimSpace(it.Label)
-			if lbl == "" {
-				lbl = strings.TrimSpace(it.Target)
-			}
-			if lbl == "" {
-				lbl = strings.TrimSpace(it.Summary)
-			}
-			if lbl == "" {
-				lbl = it.Kind
-			}
-			cm.Tools = append(cm.Tools, core.ToolCall{
-				ID:           it.ID,
-				Kind:         it.Kind,
-				Label:        lbl,
-				DurationText: it.Meta,
-				IsRunning:    it.Running,
-				Failed:       it.Failed,
-				Output:       it.Detail,
-			})
+			cm.Tools = append(cm.Tools, convertDesktopTool(it))
 		}
 	}
 	return cm
+}
+
+func convertDesktopTool(item *ToolCallItem) core.ToolCall {
+	return core.ToolCall{
+		ID: item.ID, Kind: item.Kind,
+		Label:        cmp.Or(strings.TrimSpace(item.Label), strings.TrimSpace(item.Target), strings.TrimSpace(item.Summary), item.Kind),
+		DurationText: item.Meta, IsRunning: item.Running, Failed: item.Failed,
+		Output: item.Detail, TextOffset: item.textOffset, Action: item.Action,
+	}
 }
 
 func convertDesktopDiffs(files []*DiffFile) []core.DiffFile {
@@ -1125,6 +1129,9 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 			StartedAt:    time.Now(),
 			IsDemo:       false,
 		}
+		if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
+			th.Mode = agent.NormalizePermissionMode(agent.Provider(prov), core.ParsePermissionMode(raw))
+		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
 		// If desktop currently has no active real thread (blank tab), open it automatically.
 		if a.ActiveThreadID == "" {
@@ -1186,17 +1193,22 @@ func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in c
 }
 
 func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, removeWorktree bool) error {
-	var found bool
+	done := make(chan error, 1)
 	if err := d.app.runOnUISync(ctx, true, func() {
 		th := d.app.threadByID(id)
 		if th == nil || th.IsDemo {
+			done <- core.ErrThreadNotFound
 			return
 		}
-		found = true
+		if d.app.isRemovingWorktree(th) {
+			done <- core.ErrWorktreeBusy
+			return
+		}
 		if removeWorktree {
-			d.app.deleteThreadByID(id)
+			d.app.deleteThreadByID(ctx, id, false, func(_ git.WorktreeRemoval, err error) { done <- err })
 		} else {
 			d.app.deleteSessionOnly(id)
+			done <- nil
 		}
 		d.app.markSidebar()
 		d.app.markTabs()
@@ -1204,11 +1216,12 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 	}); err != nil {
 		return err
 	}
-	if !found {
-		return core.ErrThreadNotFound
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	d.app.publishRemoteEvent("workspace.updated", map[string]string{"deleted_thread_id": id})
-	return nil
 }
 
 func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
@@ -1222,6 +1235,10 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 	if err := d.app.runOnUISync(ctx, true, func() {
 		th := d.app.threadByID(threadID)
 		if th == nil || th.IsDemo {
+			return
+		}
+		if d.app.isRemovingWorktree(th) {
+			result = core.ErrWorktreeBusy
 			return
 		}
 		if n := len(th.Messages); n > 0 && th.Messages[n-1] != nil && len(remoteQuestionCards(th.Messages[n-1], th)) != 0 {
@@ -1281,7 +1298,7 @@ func remoteTextQuestion(message *Message, thread *Thread) (*agent.QuestionPrompt
 	if card == nil || card.Submitted || card.QuestionID != "" {
 		return nil, nil
 	}
-	return &agent.QuestionPrompt{BeforeText: before, Questions: card.Questions, AfterText: after}, card
+	return &agent.QuestionPrompt{BeforeText: before, Questions: card.Questions, AfterText: after, EndOffset: card.SourceEnd}, card
 }
 
 func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error {

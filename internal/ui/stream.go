@@ -9,40 +9,38 @@ import (
 	"cove/internal/agent"
 )
 
-type streamTextBlock struct {
-	id   string
-	text string
+func (m *Message) applyTextBlock(ev agent.Event) {
+	m.Text = m.textBlocks.Apply(m.Text, ev)
+	if m.Tools != nil {
+		for _, item := range m.Tools.Items {
+			if item.afterBlock != "" {
+				item.textOffset = m.textBlocks.EndAt(item.afterBlock)
+			}
+		}
+	}
 }
 
-func (m *Message) applyTextBlock(ev agent.Event) {
-	index := slices.IndexFunc(m.textBlocks, func(block streamTextBlock) bool { return block.id == ev.BlockID })
-	if !ev.ReplaceBlock && index >= 0 && index == len(m.textBlocks)-1 && m.textBlocks[index].text != "" {
-		m.textBlocks[index].text += ev.Text
-		m.Text += ev.Text
-		return
-	}
-	if index < 0 {
-		m.textBlocks = append(m.textBlocks, streamTextBlock{id: ev.BlockID, text: ev.Text})
-		// A final snapshot can recover a block that Pi never streamed.
-		slices.SortFunc(m.textBlocks, func(a, b streamTextBlock) int { return strings.Compare(a.id, b.id) })
-	} else if ev.ReplaceBlock {
-		m.textBlocks[index].text = ev.Text
+func (m *Message) appendActivity(item *ToolCallItem) {
+	m.timelineRecorded = true
+	if item.blockID != "" {
+		item.afterBlock = item.blockID
+		item.textOffset = m.textBlocks.EndAt(item.blockID)
 	} else {
-		m.textBlocks[index].text += ev.Text
+		item.textOffset = len(m.Text)
+		item.afterBlock = m.textBlocks.LastID()
 	}
-	var text strings.Builder
-	endsInNewline := false
-	for _, block := range m.textBlocks {
-		if block.text == "" {
-			continue
+	m.textNeedsBreak = strings.TrimSpace(m.Text) != ""
+	if item.blockID != "" {
+		// A Pi snapshot can fill in a block after a later tool preview. Insert
+		// it in content order so equal text offsets also survive a reload.
+		if i := slices.IndexFunc(m.Tools.Items, func(existing *ToolCallItem) bool {
+			return existing.blockID > item.blockID
+		}); i >= 0 {
+			m.Tools.Items = slices.Insert(m.Tools.Items, i, item)
+			return
 		}
-		if text.Len() > 0 && !endsInNewline && !strings.HasPrefix(block.text, "\n") {
-			text.WriteString("\n\n")
-		}
-		text.WriteString(block.text)
-		endsInNewline = strings.HasSuffix(block.text, "\n")
 	}
-	m.Text = text.String()
+	m.Tools.Items = append(m.Tools.Items, item)
 }
 
 func (a *App) applyThinkingBlock(th *Thread, msg *Message, ev agent.Event) {
@@ -52,7 +50,7 @@ func (a *App) applyThinkingBlock(th *Thread, msg *Message, ev agent.Event) {
 	items := msg.Tools.Items
 	index := slices.IndexFunc(items, func(item *ToolCallItem) bool { return item.ID == ev.BlockID })
 	if index < 0 {
-		msg.Tools.Items = append(items, &ToolCallItem{ID: ev.BlockID, Kind: "reasoning", Detail: ev.Text})
+		msg.appendActivity(&ToolCallItem{ID: ev.BlockID, Kind: "reasoning", Detail: ev.Text, blockID: ev.BlockID})
 	} else if ev.ReplaceBlock && ev.Text == "" {
 		msg.Tools.Items = slices.Delete(items, index, index+1)
 	} else if ev.ReplaceBlock {
@@ -80,6 +78,6 @@ func (a *App) addStatusItem(msg *Message, label, detail string) {
 	if msg.Tools == nil {
 		msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: msg.ThinkingLive}
 	}
-	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{ID: a.nextID("st"), Kind: "status", Label: label, Detail: detail})
+	msg.appendActivity(&ToolCallItem{ID: a.nextID("st"), Kind: "status", Label: label, Detail: detail})
 	updateToolGroupLabel(msg.Tools)
 }

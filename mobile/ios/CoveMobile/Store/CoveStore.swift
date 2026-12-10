@@ -77,8 +77,6 @@ public final class CoveStore {
     // Sheets & Overlays
     public var showNewTaskSheet: Bool = false
     public var showQRPairingSheet: Bool = false
-    public var commitSheetThreadID: String? = nil
-    public var prSheetThreadID: String? = nil
     public var toast: ToastBanner? = nil
 
     // Settings (persisted in UserDefaults)
@@ -109,6 +107,9 @@ public final class CoveStore {
     private static let notifyApprovalsDefaultsKey = "cove.mobile.notifyApprovals"
     private static let liveActivitiesDefaultsKey = "cove.mobile.liveActivities"
     private static let requireFaceIDDefaultsKey = "cove.mobile.requireFaceID"
+    private var threadPermissionOverrides: [String: String] = [:]
+    private var taskPermissions: [String: String]
+    private static let taskPermissionsKey = "cove.mobile.taskPermissions"
     private static let permissionModeDefaultsKey = "cove.mobile.permissionMode"
 
     public var l10n: CoveL10n {
@@ -136,6 +137,7 @@ public final class CoveStore {
         self.liveActivities = liveActivities
         self.authenticator = authenticator
         self.defaults = defaults
+        self.taskPermissions = defaults.dictionary(forKey: Self.taskPermissionsKey) as? [String: String] ?? [:]
 
         if let savedLang = defaults.string(forKey: Self.languageDefaultsKey),
            let parsed = AppLanguage(rawValue: savedLang) {
@@ -642,6 +644,7 @@ public final class CoveStore {
         guard !trimmed.isEmpty, let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
         guard !threads[tIdx].hasPendingQuestion else { return }
 
+        let mode = composerPermission(for: threads[tIdx])
         let draftText = composerText
         let previousStatus = threads[tIdx].status
         let previousSnippet = threads[tIdx].snippet
@@ -669,8 +672,14 @@ public final class CoveStore {
                 threadID: threadID,
                 text: trimmed,
                 chips: attachedChips,
-                mode: permissionMode
+                mode: mode
             )
+            if threadPermissionOverrides[threadID] == mode.rawValue {
+                threadPermissionOverrides.removeValue(forKey: threadID)
+                if let index = threads.firstIndex(where: { $0.id == threadID }) {
+                    threads[index].hostPermissionMode = mode.wireValue
+                }
+            }
             if !immediateReply.isEmpty,
                let ti = threads.firstIndex(where: { $0.id == threadID }),
                let mi = threads[ti].messages.firstIndex(where: { $0.id == assistantID }) {
@@ -703,7 +712,66 @@ public final class CoveStore {
         }
     }
 
-    // MARK: - New Task, Git Commit & PR, Host Pairing
+    // MARK: - New Task & Host Pairing
+
+    func permissionChoices(for provider: AgentProvider, legacy: Bool = false) -> [PermissionMode] {
+        if let options = agents.first(where: { $0.provider == provider })?.permissions {
+            return [.host] + options
+        }
+        // Older hosts only understand the legacy composer options.
+        return legacy ? PermissionMode.allCases : [.host]
+    }
+
+    func permissionSelection(for provider: AgentProvider) -> PermissionMode {
+        let choices = permissionChoices(for: provider)
+        let stored = taskPermissions[provider.rawValue]
+        return choices.first { $0.rawValue == stored } ?? .host
+    }
+
+    func rememberPermission(_ mode: PermissionMode, for provider: AgentProvider) {
+        taskPermissions[provider.rawValue] = mode.rawValue
+        defaults.set(taskPermissions, forKey: Self.taskPermissionsKey)
+    }
+
+    func composerPermission(for thread: AgentThread) -> PermissionMode {
+        let choices = permissionChoices(for: thread.provider, legacy: true)
+        if choices == PermissionMode.allCases { return permissionMode }
+        let override = threadPermissionOverrides[thread.id]
+        return choices.first { $0.rawValue == override } ?? .host
+    }
+
+    func selectComposerPermission(_ mode: PermissionMode, for thread: AgentThread) {
+        if permissionChoices(for: thread.provider, legacy: true) == PermissionMode.allCases {
+            permissionMode = mode
+        } else {
+            // A remembered default for new tasks must never override another existing thread.
+            threadPermissionOverrides[thread.id] = mode == .host ? nil : mode.rawValue
+            rememberPermission(mode, for: thread.provider)
+        }
+    }
+
+    func newTaskDraft() -> NewTaskDraft {
+        let savedRepo = defaults.string(forKey: "cove.mobile.lastTaskRepoPath")
+        let savedAgent = defaults.string(forKey: "cove.mobile.lastTaskAgent")
+        let repo = repos.first { $0.path == savedRepo } ?? repos.first
+        let options = enabledAgents
+        let agent = options.first { $0.provider.rawValue == savedAgent } ?? options.first
+        return NewTaskDraft(
+            repoName: repo?.name ?? "",
+            repoPath: repo?.path ?? "",
+            baseBranch: repo?.baseBranch ?? "main",
+            provider: agent?.provider ?? .claude,
+            permissionMode: permissionSelection(for: agent?.provider ?? .claude)
+        )
+    }
+
+    func rememberTaskRepo(_ path: String) {
+        defaults.set(path, forKey: "cove.mobile.lastTaskRepoPath")
+    }
+
+    func rememberTaskAgent(_ provider: AgentProvider) {
+        defaults.set(provider.rawValue, forKey: "cove.mobile.lastTaskAgent")
+    }
 
     public func createNewTask(_ draft: NewTaskDraft) async {
         guard let activeClient = client else {
@@ -711,7 +779,10 @@ public final class CoveStore {
             return
         }
         do {
-            let created = try await activeClient.createThread(draft: draft)
+            var validated = draft
+            validated.permissionMode = permissionChoices(for: draft.provider)
+                .first { $0.rawValue == draft.permissionMode.rawValue } ?? .host
+            let created = try await activeClient.createThread(draft: validated)
             withAnimation(CoveMotion.disclosure) {
                 threads.insert(created, at: 0)
             }
@@ -764,6 +835,7 @@ public final class CoveStore {
             try await activeClient.deleteThread(threadID: threadID, removeWorktree: removeWorktree)
             withAnimation(CoveMotion.disclosure) {
                 threads.removeAll { $0.id == threadID }
+                threadPermissionOverrides.removeValue(forKey: threadID)
                 approvals.removeAll { $0.threadID == threadID }
                 if navigationPath.contains(threadID) {
                     navigationPath.removeAll { $0 == threadID }
@@ -821,52 +893,6 @@ public final class CoveStore {
             showToast(title: l10n.t("toast.deviceRevokedTitle"), subtitle: target?.name ?? id)
         } catch {
             showToast(title: l10n.t("toast.deviceRevokeFail"), subtitle: error.localizedDescription)
-        }
-    }
-
-    public func commitAndPush(threadID: String, message: String) async {
-        guard let activeClient = client else { return }
-        if requireFaceIDForApprovals {
-            let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonGit"))
-            guard ok else {
-                showToast(title: l10n.t("toast.authCancelledTitle"), subtitle: l10n.t("toast.authCancelledDesc"))
-                return
-            }
-        }
-        do {
-            try await activeClient.commitAndPush(threadID: threadID, message: message)
-            commitSheetThreadID = nil
-            let branch = thread(id: threadID)?.branch ?? "branch"
-            showToast(title: l10n.t("toast.committedTitle"), subtitle: l10n.tf("toast.committedDesc", ["branch": branch]))
-            await loadThreadDetailIfLive(id: threadID)
-        } catch {
-            showToast(title: l10n.t("toast.commitFail"), subtitle: error.localizedDescription)
-        }
-    }
-
-    public func createPullRequest(threadID: String, title: String) async {
-        guard let activeClient = client else { return }
-        if requireFaceIDForApprovals {
-            let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonGit"))
-            guard ok else {
-                showToast(title: l10n.t("toast.authCancelledTitle"), subtitle: l10n.t("toast.authCancelledDesc"))
-                return
-            }
-        }
-        do {
-            let pr = try await activeClient.createPullRequest(threadID: threadID, title: title)
-            if let idx = threads.firstIndex(where: { $0.id == threadID }) {
-                withAnimation(CoveMotion.spring) {
-                    threads[idx].prNumber = pr
-                    threads[idx].status = .ready
-                    threads[idx].snippet = l10n.tf("toast.prCreated", ["number": pr])
-                }
-            }
-            prSheetThreadID = nil
-            showToast(title: l10n.tf("toast.prCreated", ["number": pr]), subtitle: title)
-            syncLiveActivity()
-        } catch {
-            showToast(title: l10n.t("toast.prFail"), subtitle: error.localizedDescription)
         }
     }
 
@@ -930,6 +956,7 @@ public final class CoveStore {
         repos = []
         agents = []
         threads = []
+        threadPermissionOverrides = [:]
         approvals = []
         pairedDevices = []
         notifiedApprovalIDs = []

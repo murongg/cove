@@ -85,39 +85,40 @@ public enum ApprovalDecision: String, Codable, Hashable, Sendable {
     case denied
 }
 
-public enum PermissionMode: String, CaseIterable, Identifiable, Codable, Sendable {
-    case host
-    case ask
-    case autoEdit
-    case planOnly
-
+public struct PermissionMode: Identifiable, Hashable, Codable, Sendable {
+    public let rawValue: String
+    let wireValue: String
+    private let label: String
+    private let localizationKey: String?
     public var id: String { rawValue }
 
-    public var title: String {
-        switch self {
-        case .host: "沿用宿主"
-        case .ask: "默认审批"
-        case .autoEdit: "自动编辑"
-        case .planOnly: "只读计划"
-        }
+    public static let host = Self(key: "host", wireValue: "")
+    public static let ask = Self(key: "ask", wireValue: "ask")
+    public static let autoEdit = Self(key: "autoEdit", wireValue: "auto_edit")
+    public static let planOnly = Self(key: "planOnly", wireValue: "plan_only")
+    public static let allCases: [Self] = [.host, .ask, .autoEdit, .planOnly]
+
+    private init(key: String, wireValue: String) {
+        self.rawValue = key
+        self.wireValue = wireValue
+        self.label = key
+        self.localizationKey = "perm.\(key)"
+    }
+
+    public init?(rawValue: String) {
+        guard let mode = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = mode
+    }
+
+    init(nativeID: String, label: String) {
+        self.rawValue = nativeID
+        self.wireValue = nativeID
+        self.label = label
+        self.localizationKey = nil
     }
 
     public func localizedTitle(_ l10n: CoveL10n) -> String {
-        switch self {
-        case .host: l10n.t("perm.host")
-        case .ask: l10n.t("perm.ask")
-        case .autoEdit: l10n.t("perm.autoEdit")
-        case .planOnly: l10n.t("perm.planOnly")
-        }
-    }
-
-    public var shortCode: String {
-        switch self {
-        case .host: "Host"
-        case .ask: "Ask"
-        case .autoEdit: "Edit"
-        case .planOnly: "Plan"
-        }
+        localizationKey.map { l10n.t($0) } ?? label
     }
 }
 
@@ -239,6 +240,8 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
         case read
         case edit
         case command
+        case reasoning
+        case status
     }
 
     public let id: String
@@ -247,6 +250,7 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
     public var durationText: String
     public var isRunning: Bool
     public var output: String
+    public var failed: Bool?
 
     public init(
         id: String = UUID().uuidString,
@@ -254,7 +258,8 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
         label: String,
         durationText: String,
         isRunning: Bool = false,
-        output: String
+        output: String,
+        failed: Bool? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -262,6 +267,7 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
         self.durationText = durationText
         self.isRunning = isRunning
         self.output = output
+        self.failed = failed
     }
 }
 
@@ -360,6 +366,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public var tools: [ToolCallRecord]
     public var isStreaming: Bool
     public var questions: [AgentQuestionnaire]?
+    public var timeline: [ChatTimelineEntry]?
 
     var assistantProse: String { questions?.first?.before_text ?? text }
 
@@ -373,7 +380,8 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         planSteps: [PlanStep] = [],
         tools: [ToolCallRecord] = [],
         isStreaming: Bool = false,
-        questions: [AgentQuestionnaire]? = nil
+        questions: [AgentQuestionnaire]? = nil,
+        timeline: [ChatTimelineEntry]? = nil
     ) {
         self.id = id
         self.role = role
@@ -385,6 +393,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         self.tools = tools
         self.isStreaming = isStreaming
         self.questions = questions
+        self.timeline = timeline
     }
 }
 
@@ -400,6 +409,7 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var model: String
     public var modelID: String = ""
     public var effort: String = ""
+    public var hostPermissionMode: String? = nil
     public var status: ThreadStatus
     public var timeLabel: String
     public var added: Int
@@ -462,6 +472,7 @@ public struct HostAgent: Identifiable, Hashable, Codable, Sendable {
     public var installed: Bool
     public var defaultModel: String
     public var models: [HostModelOption] = []
+    public var permissions: [PermissionMode]? = nil
 }
 
 public struct HostDirEntry: Identifiable, Hashable, Codable, Sendable {
@@ -516,6 +527,7 @@ public struct NewTaskDraft: Sendable {
     public var baseBranch: String
     public var provider: AgentProvider
     public var prompt: String
+    public var permissionMode: PermissionMode
 
     public init(
         repoName: String = "",
@@ -523,7 +535,8 @@ public struct NewTaskDraft: Sendable {
         workspaceMode: WorkspaceMode = .worktree,
         baseBranch: String = "main",
         provider: AgentProvider = .claude,
-        prompt: String = ""
+        prompt: String = "",
+        permissionMode: PermissionMode = .host
     ) {
         self.repoName = repoName
         self.repoPath = repoPath
@@ -531,6 +544,7 @@ public struct NewTaskDraft: Sendable {
         self.baseBranch = baseBranch
         self.provider = provider
         self.prompt = prompt
+        self.permissionMode = permissionMode
     }
 }
 

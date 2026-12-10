@@ -37,6 +37,7 @@ type QuestionCardState struct {
 	Responder  agent.QuestionResponder
 	QuestionID string
 	SourceText string
+	SourceEnd  int
 	Parsed     bool
 	Structured bool
 	BeforeText string
@@ -258,9 +259,11 @@ func resolveMessageQuestions(t *Thread, m *Message, displayText string) (string,
 			if parsed, ok := agent.ExtractQuestionPrompt(displayText); ok {
 				m.Questions.BeforeText = parsed.BeforeText
 				m.Questions.AfterText = parsed.AfterText
+				m.Questions.SourceEnd = parsed.EndOffset
 			} else {
 				m.Questions.BeforeText = displayText
 				m.Questions.AfterText = ""
+				m.Questions.SourceEnd = 0
 			}
 		}
 		if len(m.Questions.Questions) > 0 {
@@ -279,6 +282,7 @@ func resolveMessageQuestions(t *Thread, m *Message, displayText string) (string,
 			st.SourceText = displayText
 			st.BeforeText = parsed.BeforeText
 			st.AfterText = parsed.AfterText
+			st.SourceEnd = parsed.EndOffset
 			m.Questions = st
 		} else {
 			m.Questions = &QuestionCardState{

@@ -167,7 +167,13 @@ func newClaudeParser() func(string, func(Event)) {
 			case "compact_boundary", "compaction":
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
 			case "hook_started", "hook_progress", "hook_response":
-				ev := Event{Kind: EventToolStart, ToolID: env.HookID, ToolKind: "status", ToolLabel: env.HookName}
+				ev := Event{
+					Kind:         EventToolStart,
+					ToolID:       env.HookID,
+					ToolKind:     "status",
+					ToolLabel:    env.HookName,
+					ToolHookName: env.HookName,
+				}
 				switch env.Subtype {
 				case "hook_progress":
 					ev.Kind = EventToolUpdate

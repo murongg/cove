@@ -56,24 +56,24 @@ Cove 直接调度你本机已安装的 Agent CLI，继续使用你自己的账�
 
 ### 桌面端（[最新正式版](https://github.com/murongg/cove/releases/latest)）
 
-所有发布均附带 `SHA256SUMS.txt` 校验文件，并内置应用内自动更新：
+在最新正式版页面展开 **Assets**，按系统和架构选择文件。可用同页的 `SHA256SUMS.txt` 校验下载。
 
-| 平台 | 架构 | 下载地址 |
+| 平台 | 架构 | 文件名后缀 |
 | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (`arm64`) | [下载 `.dmg`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-arm64.dmg) · [`.zip`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-arm64.zip) |
-| **macOS** | Intel (`amd64`) | [下载 `.dmg`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-amd64.dmg) · [`.zip`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-amd64.zip) |
-| **Windows** | `amd64` | [安装程序 (`.exe`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64-setup.exe) · [MSI (`.msi`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64.msi) · [便携版 (`.zip`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64.zip) |
-| **Linux** | `amd64` | [下载 `.tar.gz`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-linux-amd64.tar.gz) |
-| **Linux** | `arm64` | [下载 `.tar.gz`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-linux-arm64.tar.gz) |
-
-> 可随时前往 [GitHub Releases 最新版本](https://github.com/murongg/cove/releases/latest) 获取最新桌面安装包与 `SHA256SUMS.txt`。
+| **macOS** | Apple Silicon (`arm64`) | `-macos-arm64.dmg` 或 `-macos-arm64.zip` |
+| **macOS** | Intel (`amd64`) | `-macos-amd64.dmg` 或 `-macos-amd64.zip` |
+| **Windows** | `amd64` | `-windows-amd64-setup.exe`、`-windows-amd64.msi` 或便携版 `-windows-amd64.zip` |
+| **Linux** | `amd64` | `-linux-amd64.tar.gz` |
+| **Linux** | `arm64` | `-linux-arm64.tar.gz` |
 
 ### 移动端（Cove Mobile）
 
 | 平台 | 系统要求 | 下载地址 |
 | :--- | :--- | :--- |
 | **iOS** | iOS 18.0+ | [**加入 TestFlight**（推荐）](https://testflight.apple.com/join/egc2MqMT) · [GitHub Releases (`.ipa`)](https://github.com/murongg/cove/releases?q=ios-v) |
-| **Android** | Android 8.0+ | [**下载 `.apk`** (`android-v0.1.0`)](https://github.com/murongg/cove/releases/download/android-v0.1.0/Cove-android-v0.1.0-android.apk) · [全部 Android 版本](https://github.com/murongg/cove/releases?q=android-v) |
+| **Android** | Android 8.0+ | [Android 发布列表（`.apk`）](https://github.com/murongg/cove/releases?q=android-v) |
+
+[移动端合发版本（`mobile-v`）](https://github.com/murongg/cove/releases?q=mobile-v)同时提供两端的安装包和更新说明。
 
 > 桌面端（`v*.*.*`）与移动端（`ios-v*`、`android-v*`）采用独立版本轨道，并在运行时自动协商协议兼容性。桌面端与 Android 端均内置应用内自动更新。
 
@@ -170,4 +170,12 @@ CGO_ENABLED=0 go test -v ./...
 COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 ```
 
-设计规范、组件契约与协作开发约定请参阅 [DESIGN.md](DESIGN.md) 与 [AGENTS.md](AGENTS.md)。
+设计规范和工程约定请参阅 [DESIGN.md](DESIGN.md) 与 [AGENTS.md](AGENTS.md)。
+
+## 项目信息
+
+Cove 采用 [MIT 许可证](LICENSE)。第三方组件沿用各自的许可证。
+
+- [贡献指南](CONTRIBUTING.md)和[行为准则](CODE_OF_CONDUCT.md)
+- [私密漏洞报告](SECURITY.md)
+- [隐私与数据流](docs/privacy.md#简体中文)

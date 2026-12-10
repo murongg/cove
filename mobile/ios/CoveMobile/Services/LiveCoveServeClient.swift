@@ -256,13 +256,6 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             ? ""
             : chips.map { $0.kind == .file ? "@\($0.label)" : "[\($0.label)]" }.joined(separator: " · ")
 
-        let modeWire: String = switch mode {
-        case .host: ""
-        case .ask: "ask"
-        case .autoEdit: "auto_edit"
-        case .planOnly: "plan_only"
-        }
-
         _ = try await send(
             method: "POST",
             path: "api/v1/threads/\(threadID)/messages",
@@ -270,7 +263,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
                 "text": text,
                 "attached_summary": attachedSummary,
                 "quoted_files": quotedFiles,
-                "permission_mode": modeWire
+                "permission_mode": mode.wireValue
             ]
         )
         // Live streaming updates arrive incrementally over SSE (`streamEvents`).
@@ -292,6 +285,9 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             "provider": draft.provider.rawValue,
             "prompt": draft.prompt
         ]
+        if !draft.permissionMode.wireValue.isEmpty {
+            payload["permission_mode"] = draft.permissionMode.wireValue
+        }
         if !draft.repoPath.isEmpty {
             payload["repo_path"] = draft.repoPath
         }
@@ -330,24 +326,6 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             queryItems: query,
             body: nil
         )
-    }
-
-    public func commitAndPush(threadID: String, message: String) async throws {
-        _ = try await send(
-            method: "POST",
-            path: "api/v1/threads/\(threadID)/git/commit",
-            body: ["message": message]
-        )
-    }
-
-    public func createPullRequest(threadID: String, title: String) async throws -> String {
-        let data = try await send(
-            method: "POST",
-            path: "api/v1/threads/\(threadID)/git/pr",
-            body: ["title": title, "body": ""]
-        )
-        let dto = try Self.makeDecoder().decode(PRResultDTO.self, from: data)
-        return dto.number
     }
 
     public func fetchDevices() async throws -> [PairedDeviceInfo] {
@@ -561,6 +539,15 @@ private struct ModelOptionDTO: Decodable {
     }
 }
 
+private struct PermissionOptionDTO: Decodable {
+    let id: String
+    let label: String
+
+    func toDomain() -> PermissionMode {
+        PermissionMode(nativeID: id, label: label)
+    }
+}
+
 private struct AgentInfoDTO: Decodable {
     let id: String
     let name: String
@@ -569,6 +556,7 @@ private struct AgentInfoDTO: Decodable {
     let installed: Bool
     let default_model: String?
     let models: [ModelOptionDTO]?
+    let permissions: [PermissionOptionDTO]?
 
     func toDomain() -> HostAgent {
         let prov = AgentProvider.from(apiID: id)
@@ -580,7 +568,8 @@ private struct AgentInfoDTO: Decodable {
             enabled: enabled,
             installed: installed,
             defaultModel: (default_model?.isEmpty == false) ? default_model! : prov.defaultModel,
-            models: (models ?? []).map { $0.toDomain() }
+            models: (models ?? []).map { $0.toDomain() },
+            permissions: permissions?.map { $0.toDomain() }
         )
     }
 }
@@ -633,11 +622,14 @@ private struct ToolCallDTO: Decodable {
     let duration_text: String
     let is_running: Bool
     let output: String
+    let failed: Bool?
 
     func toDomain() -> ToolCallRecord {
         let k: ToolCallRecord.Kind = switch kind {
-        case "edit", "write": .edit
+        case "edit", "write", "delete": .edit
         case "command": .command
+        case "reasoning": .reasoning
+        case "status": .status
         default: .read
         }
         return ToolCallRecord(
@@ -646,8 +638,35 @@ private struct ToolCallDTO: Decodable {
             label: label.isEmpty ? kind : label,
             durationText: duration_text,
             isRunning: is_running,
-            output: output
+            output: output,
+            failed: failed
         )
+    }
+}
+
+private struct ChatTimelineEntryDTO: Decodable {
+    let id: String
+    let kind: String
+    let text: String?
+    let tools: [ToolCallDTO]?
+    let question_id: String?
+
+    func toDomain() -> ChatTimelineEntry? {
+        let content: ChatTimelineEntry.Content
+        switch kind {
+        case "text":
+            guard let text, !text.isEmpty else { return nil }
+            content = .text(text)
+        case "activity":
+            guard let tools, !tools.isEmpty else { return nil }
+            content = .activity(tools.map { $0.toDomain() })
+        case "question":
+            guard let question_id, !question_id.isEmpty else { return nil }
+            content = .question(question_id)
+        default:
+            return nil
+        }
+        return ChatTimelineEntry(id: id, content: content)
     }
 }
 
@@ -662,6 +681,7 @@ private struct MessageDTO: Decodable {
     let tools: [ToolCallDTO]?
     let is_streaming: Bool?
     let questions: [AgentQuestionnaire]?
+    let timeline: [ChatTimelineEntryDTO]?
 
     func toDomain() -> ChatTurn {
         ChatTurn(
@@ -674,7 +694,8 @@ private struct MessageDTO: Decodable {
             planSteps: (plan_steps ?? []).map { $0.toDomain() },
             tools: (tools ?? []).map { $0.toDomain() },
             isStreaming: is_streaming ?? false,
-            questions: questions
+            questions: questions,
+            timeline: timeline?.compactMap { $0.toDomain() }
         )
     }
 }
@@ -734,6 +755,7 @@ private struct ThreadDTO: Decodable {
     let model: String
     let model_id: String?
     let effort: String?
+    let permission_mode: String?
     let status: String
     let updated_at: String?
     let added: Int
@@ -762,6 +784,7 @@ private struct ThreadDTO: Decodable {
             model: model.isEmpty ? prov.defaultModel : model,
             modelID: model_id ?? "",
             effort: effort ?? "",
+            hostPermissionMode: permission_mode,
             status: st,
             timeLabel: relTime.isEmpty ? "刚刚" : relTime,
             added: added,
@@ -836,11 +859,6 @@ private struct SnapshotDTO: Decodable {
             approvals: (approvals ?? []).map { $0.toDomain() }
         )
     }
-}
-
-private struct PRResultDTO: Decodable {
-    let number: String
-    let url: String
 }
 
 private struct DevicesListDTO: Decodable {

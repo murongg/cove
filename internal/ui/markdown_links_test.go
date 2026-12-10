@@ -1,6 +1,9 @@
 package coveui
 
 import (
+	"image"
+	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/components"
 	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -361,13 +366,14 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(codeFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(codeFile, []byte("package demo\n"), 0o644); err != nil {
+	code := "package demo\n" + strings.Repeat("// sample line\n", 70) + "const example = 1\n"
+	if err := os.WriteFile(codeFile, []byte(code), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	rawGitHubURL := "https://github.com/acme/demo/pull/25"
 	rawGitLabURL := "https://gitlab.com/team/service/-/merge_requests/12"
-	rawFileURL := "file://" + filepath.ToSlash(codeFile) + "#L15"
+	rawFileURL := "file://" + filepath.ToSlash(codeFile) + "#L72"
 	rawLongDoc := "https://pkg.go.dev/github.com/egoist/mygo/ui/markdown#Options"
 
 	rawUserMsg := "请帮我检查 " + rawGitHubURL + " 里的 foo_bar_baz"
@@ -445,7 +451,7 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 		for _, want := range []string{
 			"\uFFFC\u2060acme/demo#25",
 			"\uFFFC\u2060team/service!12",
-			"\uFFFC\u2060internal/app.go#L15",
+			"\uFFFC\u2060internal/app.go#L72",
 			"pkg.go.dev/…/ui/markdown#Options",
 			"\uFFFC\u2060查看变更",
 			"foo_bar_baz",
@@ -468,11 +474,21 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 			t.Fatalf("%s: clicking GitHub icon opened %v, want [%q]", mode.name, openedURLs, rawGitHubURL)
 		}
 
-		// 3. Clicking local file icon opens IDE at line 15.
-		openedEditorPath, openedEditorLine = "", 0
+		// Clicking the file link opens its contents at the referenced line.
 		tester.ClickAt(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
-		if openedEditorPath != codeFile || openedEditorLine != 15 {
-			t.Fatalf("%s: clicking file link opened (%q, %d), want (%q, 15)", mode.name, openedEditorPath, openedEditorLine, codeFile)
+		tester.Frame()
+		pf := app.activePreviewFile()
+		if !app.ShowDiff || pf == nil || pf.Path != "internal/app.go" || pf.PanelDiff.New.String() != code || openedEditorPath != "" {
+			t.Fatalf("%s: clicking file link should preview internal/app.go, got panel=%v file=%+v external=%q", mode.name, app.ShowDiff, pf, openedEditorPath)
+		}
+		line, ok := pf.PanelDiff.SelectedLines()
+		top := pf.PanelDiff.LineTop(editor.DiffNew, 71)
+		scroll := pf.PanelDiff.ScrollY()
+		if !ok || line.Start != 71 || line.End != 71 || scroll <= 0 || top < scroll || top >= scroll+pf.PanelDiff.ViewportHeight() {
+			t.Fatalf("%s: line 72 not selected and in view: selected=%+v scroll=%v top=%v", mode.name, line, scroll, top)
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, "file-link-preview-"+mode.name+".png"), tester.Image())
 		}
 
 		// 4. Right-clicking GitHub link shows web link context menu and copies full URL.
@@ -489,9 +505,16 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 
 		// 5. Right-clicking local file link shows file context menu and reveals/copies path.
 		tester.RightClickAt(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
-		if !slices.Contains(tester.Menu(), "在编辑器中打开") || !slices.Contains(tester.Menu(), "在文件夹中显示") || !slices.Contains(tester.Menu(), "复制路径") {
+		if !slices.Contains(tester.Menu(), "在右侧预览") || !slices.Contains(tester.Menu(), "在编辑器中打开") || !slices.Contains(tester.Menu(), "在文件夹中显示") || !slices.Contains(tester.Menu(), "复制路径") {
 			t.Fatalf("%s: unexpected file link menu: %q", mode.name, tester.Menu())
 		}
+		if err := tester.ChooseMenuItem("在编辑器中打开"); err != nil {
+			t.Fatalf("%s: choose 在编辑器中打开: %v", mode.name, err)
+		}
+		if openedEditorPath != codeFile || openedEditorLine != 72 {
+			t.Fatalf("%s: editor opened (%q, %d), want (%q, 72)", mode.name, openedEditorPath, openedEditorLine, codeFile)
+		}
+		tester.RightClickAt(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
 		if err := tester.ChooseMenuItem("在文件夹中显示"); err != nil {
 			t.Fatalf("%s: choose 在文件夹中显示: %v", mode.name, err)
 		}
@@ -510,6 +533,177 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 			savePNG(t, filepath.Join(dir, "rich_links_"+mode.name+".png"), tester.Image())
 		}
+	}
+}
+
+func TestMarkdownFileLinksPreviewTextAndOpenBinaryExternally(t *testing.T) {
+	dir := t.TempDir()
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	th.Workspace = WorkspaceQuick
+	th.WorktreePath = dir
+	th.Files = nil
+	var external []string
+	app.openURLFunc = func(path string) { external = append(external, path) }
+	app.openEditorFileFunc = func(_ int, path string, _, _ int) { external = append(external, path) }
+
+	for _, tc := range []struct {
+		name, disk, want string
+	}{
+		{"README", "sample text\r\n", "sample text\n"},
+		{"empty.txt", "", ""},
+		{"guide.markdown", "# Example guide\n", "# Example guide\n"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, tc.name), []byte(tc.disk), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		app.openMarkdownLink(tc.name)
+		tester.Frame()
+		pf := app.activePreviewFile()
+		if !app.ShowDiff || pf == nil || pf.Path != tc.name || pf.PanelDiff.New.String() != tc.want || len(th.Files) != 0 || len(external) != 0 {
+			t.Fatalf("%s: want read-only preview, got panel=%v file=%+v changed files=%d external=%v", tc.name, app.ShowDiff, pf, len(th.Files), external)
+		}
+		if _, ok := tester.Find("Commit & Push"); ok {
+			t.Fatal("expected quick chat preview to omit Git actions")
+		}
+		if tc.name == "guide.markdown" && !tester.HasText("Example guide") {
+			t.Fatal("expected rendered Markdown preview")
+		}
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "file-link-preview-markdown-en.png"), tester.Image())
+	}
+
+	for _, tc := range []struct{ name, content string }{
+		{"opaque.bin", "\xff\xfe"},
+		{"manual.pdf", "%PDF-1.4\n"},
+	} {
+		binaryPath := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(binaryPath, []byte(tc.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		app.openMarkdownLink(tc.name)
+		if len(external) != 1 || external[0] != binaryPath || app.activePreviewFile().Path != "guide.markdown" {
+			t.Fatalf("expected %s to open externally with the current preview retained, got %v", tc.name, external)
+		}
+		external = nil
+	}
+}
+
+func TestMarkdownFileLinkUsesItsPaneWorktree(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	first, second := app.Threads[0], app.Threads[1]
+	first.WorktreePath, second.WorktreePath = t.TempDir(), t.TempDir()
+	for _, tc := range []struct{ dir, content string }{
+		{first.WorktreePath, "text from the first worktree\n"},
+		{second.WorktreePath, "text from the second worktree\n"},
+	} {
+		if err := os.WriteFile(filepath.Join(tc.dir, "notes.txt"), []byte(tc.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.openEditorFileFunc = func(_ int, path string, _, _ int) {
+		t.Errorf("file link launched an external editor for %q", path)
+	}
+	var linkRect ui.Rect
+	icon := app.MarkdownOpts.LinkIcon
+	app.MarkdownOpts.LinkIcon = func(dest string, size float32) (markdown.InlineObject, bool) {
+		obj, ok := icon(dest, size)
+		if ok && dest == "notes.txt" {
+			draw := obj.Draw
+			obj.Draw = func(p *ui.Painter, rect ui.Rect) {
+				linkRect = rect
+				draw(p, rect)
+			}
+		}
+		return obj, ok
+	}
+	first.Messages = []*Message{{ID: "m-file-link", Text: "[Example notes](notes.txt)"}}
+	second.Messages = nil
+	left := app.focusedPane()
+	app.openThreadInPane(left, first.ID)
+	app.openThreadInPane(left, second.ID)
+	app.moveTabToSplit(left, left.ActiveTab, SplitRight)
+	tester.Frame()
+	if app.activeThread() != second || linkRect.W == 0 {
+		t.Fatalf("expected the second pane focused with the first pane link visible, got thread=%s link=%+v", app.activeThread().ID, linkRect)
+	}
+
+	tester.ClickAt(ui.Point{X: linkRect.X + linkRect.W/2, Y: linkRect.Y + linkRect.H/2})
+	pf := app.activePreviewFile()
+	if app.focusedPane() != left || app.activeThread() != first || pf == nil || pf.PanelDiff.New.String() != "text from the first worktree\n" {
+		t.Fatalf("expected preview from the clicked pane, got thread=%s file=%+v", app.activeThread().ID, pf)
+	}
+}
+
+func TestChatLinkColors(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		dark bool
+	}{
+		{name: "light"},
+		{name: "dark", dark: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			// Pixel checks need text that renders even on CI hosts without CJK fonts.
+			app, tester := newHeadlessApp(mode.dark, "en")
+			app.ShowDiff = false
+			app.activeThread().Messages = []*Message{
+				{ID: "user-links", IsUser: true, Text: "Summarize the changes using https://example.com/guide"},
+				{
+					ID:       "assistant-links",
+					WorkOpen: true,
+					Reasoning: &ReasoningBlock{
+						ID:    "reasoning-links",
+						Open:  true,
+						Steps: []string{"Check the [API reference](https://example.com/api) for examples."},
+					},
+					Text: "Here are the links for this change.\n\n" +
+						"Documentation: [User guide](https://example.com/guide)\n\n" +
+						"Code changes: [View pull request](https://github.com/sample-project/demo/pull/42)\n\n" +
+						"Local file: [internal/app.go:15](file:///demo/internal/app.go#L15)",
+					CreatedPR: &PRBadge{
+						Repo: "demo", Number: "42", URL: "https://github.com/sample-project/demo/pull/42",
+					},
+				},
+			}
+			app.markChat()
+			tester.Frame()
+			frame := tester.Image()
+
+			for _, row := range []struct {
+				text string
+				blue bool
+			}{
+				{"Summarize the changes using https://example.com/guide", true},
+				{"Check the API reference for examples.", true},
+				{"Documentation: User guide", true},
+				{"Created demo#42", true},
+				{"Here are the links for this change.", false},
+			} {
+				rect, ok := tester.Find(row.text)
+				if !ok {
+					t.Errorf("missing chat row %q in %q", row.text, tester.Texts())
+					continue
+				}
+				bounds := image.Rect(int(rect.X), int(rect.Y), int(math.Ceil(float64(rect.X+rect.W))), int(math.Ceil(float64(rect.Y+rect.H))))
+				bluePixels := 0
+				for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+					for x := bounds.Min.X; x < bounds.Max.X; x++ {
+						pixel := frame.RGBAAt(x, y)
+						if int(pixel.B)-int(pixel.R) >= 35 && pixel.B > pixel.G {
+							bluePixels++
+						}
+					}
+				}
+				if (bluePixels >= 8) != row.blue {
+					t.Errorf("chat row %q has %d blue pixels, want blue text: %t", row.text, bluePixels, row.blue)
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "chat-links-"+mode.name+".png"), frame)
+			}
+		})
 	}
 }
 
@@ -567,6 +761,20 @@ func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
 }
 
 func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
+	for _, tc := range []struct {
+		name, locale string
+		dark         bool
+	}{
+		{name: "light-en", locale: "en"},
+		{name: "dark-zh", locale: "zh-Hans", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testMarkdownLinkPreviews(t, tc.dark, tc.locale)
+		})
+	}
+}
+
+func testMarkdownLinkPreviews(t *testing.T, dark bool, locale string) {
 	wt := t.TempDir()
 	spacedFile := filepath.Join(wt, "my docs", "guide.go")
 	if err := os.MkdirAll(filepath.Dir(spacedFile), 0o755); err != nil {
@@ -578,8 +786,9 @@ func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
 
 	rawFileURL := "file://" + filepath.ToSlash(filepath.Join(wt, "my%20docs", "guide.go")) + "#L12-L20"
 	rawPRURL := "https://github.com/acme/demo/pull/28"
+	const prTitle = "Add link previews for project files and show the pull request title on hover"
 
-	app, tester := newHeadlessApp(true, "zh-Hans")
+	app, tester := newHeadlessApp(dark, locale)
 	app.ShowDiff = false
 
 	var fileIconRect, prIconRect ui.Rect
@@ -608,14 +817,14 @@ func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
 	th := app.activeThread()
 	th.WorktreePath = wt
 	th.Messages = []*Message{
-		{ID: "u1", IsUser: true, Text: "预览测试"},
 		{
-			ID:   "a1",
-			Text: "- File: " + rawFileURL + "\n- PR: " + rawPRURL + "\n",
+			ID: "a1",
+			Text: "本次修改已提交。The project notes explain how to review the changes.\n\n" +
+				"- File: " + rawFileURL + "\n- PR: " + rawPRURL + "\n",
 			CreatedPR: &PRBadge{
 				Repo:   "demo",
 				Number: "28",
-				Title:  "Enrich Markdown links",
+				Title:  prTitle,
 				URL:    rawPRURL,
 			},
 		},
@@ -623,8 +832,27 @@ func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
 	app.markChat()
 	tester.Frame()
 
+	checkBackground := func(name string) {
+		t.Helper()
+		tip, ok := tester.AccessByRole(ui.RoleTooltip, "")
+		if !ok {
+			t.Fatalf("%s: tooltip not found", name)
+		}
+		img := tester.Image()
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, "link-preview-"+name+"-"+locale+".png"), img)
+		}
+		fill := components.NewPalette(dark).SurfaceMuted
+		want := color.RGBA{R: fill.R, G: fill.G, B: fill.B, A: fill.A}
+		// Sample the top padding to check the painted fill away from the text and border.
+		x, y := int(tip.Bounds.Center().X), int(tip.Bounds.Y)+3
+		if got := img.RGBAAt(x, y); got != want {
+			t.Errorf("%s: tooltip background at (%d, %d) = %v, want %v", name, x, y, got, want)
+		}
+	}
+
 	// Hover the local file link -> tooltip should display decoded path + line range, not raw %20 URI.
-	tester.MoveTo(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
+	tester.MoveTo(fileIconRect.Center())
 	tester.Advance(time.Second)
 	tester.Frame()
 	if !tester.HasText("my docs/guide.go#L12-L20") {
@@ -633,12 +861,14 @@ func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
 	if tester.HasText("my%20docs") {
 		t.Fatalf("expected percent-encoded file URI not to appear in preview tooltip: %q", tester.Texts())
 	}
+	checkBackground("file")
 
 	// Hover the PR link matching CreatedPR -> tooltip should show the PR title alongside the full URL.
-	tester.MoveTo(ui.Point{X: prIconRect.X + prIconRect.W/2, Y: prIconRect.Y + prIconRect.H/2})
+	tester.MoveTo(prIconRect.Center())
 	tester.Advance(time.Second)
 	tester.Frame()
-	if !tester.HasText("Enrich Markdown links") || !tester.HasText(rawPRURL) {
+	if !tester.HasText(prTitle) || !tester.HasText(rawPRURL) {
 		t.Fatalf("expected CreatedPR title + URL in preview tooltip, got texts: %q", tester.Texts())
 	}
+	checkBackground("pr")
 }

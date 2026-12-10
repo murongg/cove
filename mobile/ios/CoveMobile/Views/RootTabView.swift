@@ -60,24 +60,6 @@ public struct RootTabView: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
         }
-        .sheet(item: Binding(
-            get: { store.commitSheetThreadID.map { IdentifiableID(id: $0) } },
-            set: { store.commitSheetThreadID = $0?.id }
-        )) { item in
-            CommitPushSheet(store: store, threadID: item.id)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-        }
-        .sheet(item: Binding(
-            get: { store.prSheetThreadID.map { IdentifiableID(id: $0) } },
-            set: { store.prSheetThreadID = $0?.id }
-        )) { item in
-            CreatePRSheet(store: store, threadID: item.id)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-        }
     }
 
     private var floatingBottomDock: some View {
@@ -213,8 +195,4 @@ public struct RootTabView: View {
         case .host: "desktopcomputer"
         }
     }
-}
-
-private struct IdentifiableID: Identifiable {
-    let id: String
 }

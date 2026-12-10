@@ -747,18 +747,13 @@ func (a *App) markdownLinkIcon(dest string, size float32) (markdown.InlineObject
 	}
 	iconSize := size * 0.96
 	gap := max(float32(3.5), size*0.28)
+	color := components.AdaptivePalette().Link
 	return markdown.InlineObject{
 		Width:  iconSize + gap,
 		Height: iconSize * 0.80,
 		Depth:  iconSize * 0.20,
 		Draw: func(p *ui.Painter, r ui.Rect) {
-			// Resolve color dynamically from the active Painter theme so
-			// Light/Dark switches repaint immediately without stale captures.
-			fg := p.Theme().Accent
-			if fg.A == 0 {
-				fg = p.Theme().Text
-			}
-			p.Icon(svg, ui.Rect{X: r.X, Y: r.Y, W: iconSize, H: iconSize}, fg)
+			p.Icon(svg, ui.Rect{X: r.X, Y: r.Y, W: iconSize, H: iconSize}, color)
 		},
 	}, true
 }
@@ -773,33 +768,71 @@ func (a *App) writeClipboardText(s string) {
 	}
 }
 
+// A link click can occur after another pane has become active. Keep the
+// originating thread with the retained Markdown view for relative file links.
+func (a *App) markdownLinkOptions(base *markdown.Options, pane *ChatPane, th *Thread) *markdown.Options {
+	// Markdown options own a mutable image cache. Copy the chat configuration
+	// into a fresh instance so each view can retain its own link callbacks.
+	opts := &markdown.Options{
+		Theme:      base.Theme,
+		Extensions: base.Extensions,
+		Preview:    base.Preview,
+		LinkIcon:   base.LinkIcon,
+		Resolve:    base.Resolve,
+		CodeLink:   base.CodeLink,
+		LoadImage:  base.LoadImage,
+		Block:      base.Block,
+	}
+	opts.OnLink = func(dest string) { a.openMarkdownLinkFrom(pane, th, dest) }
+	opts.LinkMenu = func(m *ui.Menu, dest string) { a.buildMarkdownLinkMenuFrom(m, pane, th, dest) }
+	if base.CodeLink != nil && th != nil {
+		opts.CodeLink = func(code string) (string, bool) { return resolveCodeLinkAt(code, th.WorktreePath) }
+	}
+	return opts
+}
+
 // buildMarkdownLinkMenu implements markdown.Options.LinkMenu, giving web links
 // and local file links tailored right-click actions alongside standard Copy and
 // Select All items.
 func (a *App) buildMarkdownLinkMenu(m *ui.Menu, rawURL string) {
+	a.buildMarkdownLinkMenuFrom(m, nil, a.currentRenderThread(), rawURL)
+}
+
+func (a *App) buildMarkdownLinkMenuFrom(m *ui.Menu, pane *ChatPane, th *Thread, rawURL string) {
 	dest := cleanMarkdownDest(rawURL)
 	if dest == "" || strings.HasPrefix(dest, "#") {
 		return
 	}
 	lower := strings.ToLower(dest)
-	localPath, _, _ := parseLocalFileRef(dest, a.currentRenderWorktreePath())
+	worktree := ""
+	if th != nil {
+		worktree = th.WorktreePath
+	}
+	localPath, line, col := parseLocalFileRef(dest, worktree)
 	isLocal := false
+	canPreview := false
 	if localPath != "" {
-		if strings.HasPrefix(lower, "file://") {
+		isLocal = strings.HasPrefix(lower, "file://")
+		if st, err := os.Stat(localPath); err == nil && !st.IsDir() {
 			isLocal = true
-		} else if st, err := os.Stat(localPath); err == nil && !st.IsDir() {
-			isLocal = true
+			canPreview = th != nil && st.Mode().IsRegular() &&
+				!isSupportedImageExt(localPath) && !isExternalDocumentExt(localPath)
 		}
 	}
 
 	if isLocal {
 		openLabel := a.t("link.openFile")
-		if isEditableCodeExt(localPath) {
-			openLabel = a.t("link.openInEditor")
+		if canPreview {
+			openLabel = a.t("link.previewInPanel")
 		}
 		m.Item(openLabel).OnClick(func() {
-			a.openMarkdownLink(dest)
+			a.openMarkdownLinkFrom(pane, th, dest)
 		})
+		if canPreview && (line > 0 || isEditableCodeExt(localPath)) {
+			m.Item(a.t("link.openInEditor")).OnClick(func() {
+				a.openLocalFileInEditor(localPath, line, col)
+			})
+		}
 		m.Item(a.t("link.revealInFinder")).OnClick(func() {
 			a.revealLocalFile(localPath)
 		})
@@ -888,7 +921,7 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 		label := displayPath + anchor
 		return func(tip ui.Element) {
 			pal := a.resolvePalette()
-			tip.Style(style.Padding(6, 10))
+			tip.Style(components.TooltipSurface(pal), style.Padding(6, 10))
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.NoShrink(true))
 				ui.Text(label).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text))
@@ -901,7 +934,7 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 		title := pr.Title
 		return func(tip ui.Element) {
 			pal := a.resolvePalette()
-			tip.Style(style.Padding(7, 10), style.MaxWidth(360))
+			tip.Style(components.TooltipSurface(pal), style.Padding(7, 10), style.MaxWidth(360))
 			ui.Column().Style(style.Gap(3)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					if ic != nil {

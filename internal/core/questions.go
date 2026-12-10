@@ -22,14 +22,18 @@ type Questionnaire struct {
 	BeforeText *string              `json:"before_text,omitempty"`
 	AfterText  string               `json:"after_text,omitempty"`
 
-	runnerID string
-	response agent.QuestionResponder
+	runnerID  string
+	response  agent.QuestionResponder
+	sourceEnd int
 }
 
 // PresentTextQuestion adds presentation metadata without hiding the original
 // Markdown questionnaire from older remote clients.
 func (m *Message) PresentTextQuestion(prompt agent.QuestionPrompt) {
-	m.Questions = []Questionnaire{{ID: m.ID + "-text", Items: prompt.Questions, BeforeText: &prompt.BeforeText, AfterText: prompt.AfterText}}
+	m.Questions = []Questionnaire{{
+		ID: m.ID + "-text", Items: prompt.Questions, BeforeText: &prompt.BeforeText,
+		AfterText: prompt.AfterText, sourceEnd: prompt.EndOffset,
+	}}
 }
 
 func textQuestionMessage(thread *Thread) (Message, bool) {
