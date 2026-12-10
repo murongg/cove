@@ -13,7 +13,7 @@ set -euo pipefail
 #   APPLE_ID                Apple ID email (Mode A: app-specific password)
 #   APPLE_TEAM_ID           10-char Apple Developer Team ID (Mode A)
 #   APPLE_APP_PASSWORD      App-specific password (Mode A)
-#   APPLE_API_KEY_P8        Base64-encoded App Store Connect .p8 key (Mode B)
+#   APPLE_API_KEY_P8        App Store Connect .p8 key as a file path, PEM, or Base64 (Mode B)
 #   APPLE_API_KEY_ID        App Store Connect API Key ID (Mode B)
 #   APPLE_API_ISSUER_ID     App Store Connect Issuer UUID (Mode B)
 
@@ -124,6 +124,9 @@ if [[ "${IS_DEVELOPER_ID}" == "true" ]]; then
     API_KEY_FILE="${WORK_DIR}/AuthKey.p8"
     if [[ -f "${APPLE_API_KEY_P8}" ]]; then
       cp "${APPLE_API_KEY_P8}" "${API_KEY_FILE}"
+    elif [[ "${APPLE_API_KEY_P8}" == *"BEGIN PRIVATE KEY"* ]]; then
+      # The same secret serves iOS, which also accepts inline PEM.
+      printf '%s\n' "${APPLE_API_KEY_P8}" > "${API_KEY_FILE}"
     else
       printf '%s' "${APPLE_API_KEY_P8}" | base64 --decode > "${API_KEY_FILE}"
     fi
