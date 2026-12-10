@@ -595,3 +595,19 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 		t.Fatalf("answer did not resume the existing turn: %+v", reply)
 	}
 }
+
+func TestRemoteCreateThreadKeepsSelectedModel(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	var input core.CreateThreadInput
+	if err := json.Unmarshal([]byte(`{"workspace_mode":"quick","provider":"codex","model_label":"Mock Model","model_id":"mock-model","effort":"high"}`), &input); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := (&desktopRemoteAdapter{app: app}).CreateThread(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thread.Model != "Mock Model" || thread.ModelID != "mock-model" || thread.Effort != "high" {
+		t.Fatalf("unexpected model settings: %q / %q / %q", thread.Model, thread.ModelID, thread.Effort)
+	}
+}

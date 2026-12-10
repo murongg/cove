@@ -369,7 +369,8 @@ data class NewTaskDraft(
     val baseBranch: String = "main",
     val provider: AgentProvider = AgentProvider.CLAUDE,
     val prompt: String = "",
-    val permissionMode: PermissionMode = PermissionMode.HOST
+    val permissionMode: PermissionMode = PermissionMode.HOST,
+    val model: HostModelOption? = null
 )
 
 data class PairedDeviceInfo(

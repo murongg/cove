@@ -528,6 +528,7 @@ public struct NewTaskDraft: Sendable {
     public var provider: AgentProvider
     public var prompt: String
     public var permissionMode: PermissionMode
+    public var model: HostModelOption?
 
     public init(
         repoName: String = "",
@@ -536,8 +537,10 @@ public struct NewTaskDraft: Sendable {
         baseBranch: String = "main",
         provider: AgentProvider = .claude,
         prompt: String = "",
-        permissionMode: PermissionMode = .host
+        permissionMode: PermissionMode = .host,
+        model: HostModelOption? = nil
     ) {
+        self.model = model
         self.repoName = repoName
         self.repoPath = repoPath
         self.workspaceMode = workspaceMode

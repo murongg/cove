@@ -118,6 +118,8 @@
   "inbox.title": "Eingang",
   "inbox.unpairedDesc": "Open Desktop Cove or run `cove serve` on the same Wi-Fi, then scan or enter the LAN address to monitor agents, approve commands, and review diffs.",
   "inbox.unpairedTitle": "Connect to Desktop Cove",
+  "model.pickerTitle": "Modell",
+  "model.default": "Standard (CLI)",
   "newTask.agentSection": "Agent Engine (synced with desktop)",
   "newTask.ctaCreating": "Creating…",
   "newTask.ctaMainEmpty": "Create Empty Session",

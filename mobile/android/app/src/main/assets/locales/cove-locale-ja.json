@@ -118,6 +118,8 @@
   "inbox.title": "受信トレイ",
   "inbox.unpairedDesc": "同じ Wi-Fi でデスクトップ Cove を起動し、QR スキャンまたは LAN アドレス入力でペアリングします。",
   "inbox.unpairedTitle": "デスクトップ Cove に接続",
+  "model.pickerTitle": "モデル",
+  "model.default": "デフォルト（CLI）",
   "newTask.agentSection": "エージェント（デスクトップと同期）",
   "newTask.ctaCreating": "作成中…",
   "newTask.ctaMainEmpty": "空のセッションを作成",

@@ -700,3 +700,27 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 		t.Fatalf("follow-up did not use the saved session settings: %+v", req)
 	}
 }
+
+func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
+	runner := &fakeRunner{}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	var input CreateThreadInput
+	if err := json.Unmarshal([]byte(`{"workspace_mode":"quick","provider":"codex","model_label":"Mock Model","model_id":"mock-model","effort":"high","prompt":"Mock prompt"}`), &input); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := engine.CreateThread(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thread.Model != "Mock Model" || thread.ModelID != "mock-model" || thread.Effort != "high" {
+		t.Fatalf("unexpected model settings: %q / %q / %q", thread.Model, thread.ModelID, thread.Effort)
+	}
+	if req := runner.lastReq; req.Model != "mock-model" || req.Effort != "high" {
+		t.Fatalf("initial prompt used %q / %q", req.Model, req.Effort)
+	}
+}

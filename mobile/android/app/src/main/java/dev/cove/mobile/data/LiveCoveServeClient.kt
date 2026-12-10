@@ -251,6 +251,11 @@ class LiveCoveServeClient(
             put("provider", draft.provider.apiId)
             put("prompt", draft.prompt)
             if (draft.permissionMode.wireValue.isNotEmpty()) put("permission_mode", draft.permissionMode.wireValue)
+            draft.model?.let { model ->
+                put("model_label", model.label)
+                put("model_id", model.id)
+                put("effort", model.defaultEffort)
+            }
             if (draft.repoPath.isNotEmpty()) put("repo_path", draft.repoPath)
             if (draft.repoName.isNotEmpty()) put("repo_name", draft.repoName)
         }

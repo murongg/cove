@@ -288,6 +288,11 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         if !draft.permissionMode.wireValue.isEmpty {
             payload["permission_mode"] = draft.permissionMode.wireValue
         }
+        if let model = draft.model {
+            payload["model_label"] = model.label
+            payload["model_id"] = model.id
+            payload["effort"] = model.defaultEffort
+        }
         if !draft.repoPath.isEmpty {
             payload["repo_path"] = draft.repoPath
         }

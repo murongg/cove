@@ -118,6 +118,8 @@
   "inbox.title": "收件匣",
   "inbox.unpairedDesc": "在同一區域網路下開啟電腦版 Cove（或執行 cove serve），掃碼或輸入位址配對後即可即時監控 Agent、遠端核准與檢視程式碼變更。",
   "inbox.unpairedTitle": "連接你的電腦端 Cove",
+  "model.pickerTitle": "模型",
+  "model.default": "預設（跟隨 CLI）",
   "newTask.agentSection": "Agent 引擎（與電腦端同步）",
   "newTask.ctaCreating": "正在建立…",
   "newTask.ctaMainEmpty": "在主目錄建立空白對話",

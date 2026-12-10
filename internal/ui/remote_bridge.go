@@ -1106,6 +1106,14 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	if err := d.app.runOnUISync(ctx, true, func() {
 		a := d.app
 		modelLabel := strings.TrimSpace(in.Model)
+		var modelID string
+		if in.ModelID != nil {
+			modelID = strings.TrimSpace(*in.ModelID)
+			modelLabel = strings.TrimSpace(in.ModelLabel)
+			if modelLabel == "" {
+				modelLabel = modelID
+			}
+		}
 		if modelLabel == "" {
 			for _, m := range availableModels {
 				if m.Provider == prov {
@@ -1124,6 +1132,8 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 			Workspace:    wsMode,
 			Provider:     prov,
 			ModelLabel:   modelLabel,
+			ModelID:      modelID,
+			Effort:       strings.TrimSpace(in.Effort),
 			Mode:         a.defaultModeFor(prov),
 			Status:       StatusReady,
 			StartedAt:    time.Now(),

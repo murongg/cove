@@ -530,6 +530,16 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		}
 	}
 
+	modelLabel := strings.TrimSpace(in.Model)
+	modelID := modelLabel
+	if in.ModelID != nil {
+		modelID = strings.TrimSpace(*in.ModelID)
+		modelLabel = strings.TrimSpace(in.ModelLabel)
+		if modelLabel == "" {
+			modelLabel = modelID
+		}
+	}
+
 	th := &Thread{
 		ID:             "th-" + randomHex(4),
 		RepoID:         repoID,
@@ -541,8 +551,9 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		WorktreePath:   worktreePath,
 		Workspace:      workspaceMode,
 		Provider:       string(provider),
-		Model:          strings.TrimSpace(in.Model),
-		ModelID:        strings.TrimSpace(in.Model),
+		Model:          modelLabel,
+		ModelID:        modelID,
+		Effort:         strings.TrimSpace(in.Effort),
 		PermissionMode: agent.DefaultPermissionMode(provider),
 		Status:         "ready",
 		UpdatedAt:      time.Now().UTC(),

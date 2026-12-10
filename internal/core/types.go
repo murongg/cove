@@ -192,14 +192,17 @@ type Event struct {
 
 // CreateThreadInput describes a remote request to launch a new agent task.
 type CreateThreadInput struct {
-	RepoName       string `json:"repo_name,omitempty"`
-	RepoPath       string `json:"repo_path,omitempty"`
-	WorkspaceMode  string `json:"workspace_mode"` // "worktree", "main", or "quick"
-	BaseBranch     string `json:"base_branch,omitempty"`
-	Provider       string `json:"provider"`
-	Model          string `json:"model,omitempty"`
-	Prompt         string `json:"prompt"`
-	PermissionMode string `json:"permission_mode,omitempty"`
+	RepoName       string  `json:"repo_name,omitempty"`
+	RepoPath       string  `json:"repo_path,omitempty"`
+	WorkspaceMode  string  `json:"workspace_mode"` // "worktree", "main", or "quick"
+	BaseBranch     string  `json:"base_branch,omitempty"`
+	Provider       string  `json:"provider"`
+	Model          string  `json:"model,omitempty"`    // Legacy model field.
+	ModelID        *string `json:"model_id,omitempty"` // An explicit empty ID selects the CLI default.
+	ModelLabel     string  `json:"model_label,omitempty"`
+	Effort         string  `json:"effort,omitempty"`
+	Prompt         string  `json:"prompt"`
+	PermissionMode string  `json:"permission_mode,omitempty"`
 }
 
 // UpdateThreadInput updates editable thread settings such as model & thinking effort.
