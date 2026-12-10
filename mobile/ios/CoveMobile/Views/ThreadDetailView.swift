@@ -1119,6 +1119,7 @@ private struct ChatImagePreview: View {
     let image: ChatImage
     let load: () async throws -> Data?
     @State private var preview: CGImage?
+    @State private var visible = false
 
     var body: some View {
         Group {
@@ -1126,7 +1127,6 @@ private struct ChatImagePreview: View {
                 Image(preview, scale: 1, label: Text(verbatim: image.alt))
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: 480, maxHeight: 300, alignment: .leading)
                     .clipShape(.rect(cornerRadius: 10))
             } else if !image.alt.isEmpty {
                 Text(verbatim: image.alt)
@@ -1134,7 +1134,15 @@ private struct ChatImagePreview: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .task(id: image) {
+        // Keep the visibility target stable while the preview loads or is released.
+        .frame(maxWidth: 480)
+        .frame(height: 180, alignment: .leading)
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .task(id: visible ? image : nil) {
+            guard visible else {
+                preview = nil
+                return
+            }
             do {
                 guard let data = try await load(),
                       let source = CGImageSourceCreateWithData(data as CFData, nil) else { return }

@@ -557,3 +557,29 @@ func TestPhoneAttachmentMessage(t *testing.T) {
 		t.Fatal("runner did not receive a turn")
 	}
 }
+
+type imageResponse struct {
+	*httptest.ResponseRecorder
+	largestWrite int
+}
+
+func (w *imageResponse) Write(data []byte) (int, error) {
+	w.largestWrite = max(w.largestWrite, len(data))
+	return w.ResponseRecorder.Write(data)
+}
+
+func TestMessageImageStreamsBoundedChunks(t *testing.T) {
+	dir := t.TempDir()
+	data := make([]byte, 256<<10)
+	copy(data, "\x89PNG\r\n\x1a\n")
+	if err := os.WriteFile(filepath.Join(dir, "preview.png"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	response := &imageResponse{ResponseRecorder: httptest.NewRecorder()}
+	if !serveMessageImage(response, messageImage{root: dir, path: "preview.png"}) {
+		t.Fatal("image was not served")
+	}
+	if response.largestWrite > 32<<10 || !bytes.Equal(response.Body.Bytes(), data) {
+		t.Fatalf("largest write = %d bytes, received %d bytes", response.largestWrite, response.Body.Len())
+	}
+}

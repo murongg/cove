@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"cove/internal/config"
@@ -159,11 +160,16 @@ func serveMessageImage(w http.ResponseWriter, image messageImage) bool {
 		return false
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxMessageImageBytes+1))
-	if err != nil || len(data) > maxMessageImageBytes {
+	info, err = file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxMessageImageBytes {
 		return false
 	}
-	mime := http.DetectContentType(data)
+	var header [512]byte
+	n, err := io.ReadFull(file, header[:min(int64(len(header)), info.Size())])
+	if err != nil {
+		return false
+	}
+	mime := http.DetectContentType(header[:n])
 	switch mime {
 	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp":
 	default:
@@ -172,6 +178,11 @@ func serveMessageImage(w http.ResponseWriter, image messageImage) bool {
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(data)
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	if _, err := w.Write(header[:n]); err != nil {
+		return true
+	}
+	// Bound the response to the validated size even if the file grows during transfer.
+	_, _ = io.CopyN(w, file, info.Size()-int64(n))
 	return true
 }
