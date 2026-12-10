@@ -643,7 +643,7 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 			}
 			ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			if th := a.threadByID(tab.ThreadID); th != nil && th.Unread {
-				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(components.RadiusPill), style.Background(pal.Link), style.NoShrink(true))
+				ui.Box().Style(style.Width(8), style.Height(8), style.Radius(components.RadiusPill), style.Background(pal.Unread), style.NoShrink(true))
 			}
 			if statusDot != style.Transparent {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(components.RadiusPill), style.Background(statusDot), style.NoShrink(true))

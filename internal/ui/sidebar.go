@@ -781,7 +781,7 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 				}
 				ui.Icon(rowIcon).Style(s.FontSize(12), s.TextColor(branchCol))
 				if unread {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Link), s.NoShrink(true))
+					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 				}
 				ui.Text(g.shortBranch).Style(s.FontSize(12), s.FontWeight(nameWeight), s.TextColor(nameCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				if g.isMainRepo {
@@ -1033,7 +1033,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 				ui.Icon(icons.check).Style(s.FontSize(10), s.TextColor(pal.Success))
 			}
 			if th.Unread {
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Link), s.NoShrink(true))
+				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 			}
 			renderProviderIcon(th.Provider, 13, pal)
 			titleColor := pal.TextSecondary

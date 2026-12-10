@@ -334,8 +334,8 @@ public struct InboxView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if thread.unread == true {
                         Circle()
-                            .fill(pal.text)
-                            .frame(width: 6, height: 6)
+                            .fill(pal.unread)
+                            .frame(width: 8, height: 8)
                             .accessibilityLabel(l10n.t("inbox.unread"))
                     }
                     Text(thread.title)

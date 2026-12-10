@@ -17,6 +17,7 @@ public struct CovePalette: Sendable {
     public let text: Color
     public let textSecondary: Color
     public let textMuted: Color
+    public let unread: Color
 
     public let primaryBg: Color
     public let primaryText: Color
@@ -63,6 +64,7 @@ public struct CovePalette: Sendable {
             textSecondary = Color(hex: 0xB4B4BE)
             textMuted = Color(hex: 0x868692)
 
+            unread = Color(hex: 0x75B8FF)
             primaryBg = Color(hex: 0xEFEFF2)
             primaryText = Color(hex: 0x141416)
 
@@ -101,6 +103,7 @@ public struct CovePalette: Sendable {
             textSecondary = Color(hex: 0x5A5A63)
             textMuted = Color(hex: 0x7B7B85)
 
+            unread = Color(hex: 0x005FCC)
             primaryBg = Color(hex: 0x1A1A1D)
             primaryText = Color(hex: 0xFFFFFF)
 

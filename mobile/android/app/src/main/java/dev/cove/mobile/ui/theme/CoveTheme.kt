@@ -30,6 +30,7 @@ data class CovePalette(
     val text: Color,
     val textSecondary: Color,
     val textMuted: Color,
+    val unread: Color,
 
     val primaryBg: Color,
     val primaryText: Color,
@@ -71,6 +72,7 @@ val CoveLightPalette = CovePalette(
     textSecondary = Color(0xFF52525B),
     textMuted = Color(0xFF83838D),
 
+    unread = Color(0xFF005FCC),
     primaryBg = Color(0xFF16161A),
     primaryText = Color(0xFFFFFFFF),
 
@@ -111,6 +113,7 @@ val CoveDarkPalette = CovePalette(
     textSecondary = Color(0xFFB4B4BE),
     textMuted = Color(0xFF868692),
 
+    unread = Color(0xFF75B8FF),
     primaryBg = Color(0xFFEFEFF2),
     primaryText = Color(0xFF141416),
 

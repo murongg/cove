@@ -429,7 +429,7 @@ private fun SwipeDeleteThreadCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (thread.unread) {
                         val label = l10n.t("inbox.unread")
-                        Box(Modifier.size(6.dp).background(pal.text, CircleShape).semantics { contentDescription = label })
+                        Box(Modifier.size(8.dp).background(pal.unread, CircleShape).semantics { contentDescription = label })
                     }
                     Text(
                         text = thread.title,
