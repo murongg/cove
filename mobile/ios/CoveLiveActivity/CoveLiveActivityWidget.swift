@@ -2,12 +2,17 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-/// Dynamic Island & Lock Screen Live Activity showing live Agent progress and pending approvals.
+/// Dynamic Island & Lock Screen Live Activity showing Agent activity and pending approvals.
 struct CoveLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CoveLiveActivityAttributes.self) { context in
+            let hasPending = context.state.pendingApprovalCount > 0
+            let statusColor = hasPending
+                ? Color(red: 0.96, green: 0.74, blue: 0.28)
+                : Color(red: 0.32, green: 0.84, blue: 0.60)
+
             // Lock Screen / Banner presentation
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(Color(red: 0.08, green: 0.09, blue: 0.13))
@@ -18,29 +23,37 @@ struct CoveLiveActivityWidget: Widget {
                         )
                         .frame(width: 26, height: 26)
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Cove · \(context.attributes.hostName)")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Text("\(context.state.runningCount) 运行中 · \(context.state.pendingApprovalCount > 0 ? "\(context.state.pendingApprovalCount) 待审批" : "无待审批")")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.65))
-                    }
+                    Text("Cove · \(context.attributes.hostName)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
 
-                    Spacer()
+                    Spacer(minLength: 0)
 
-                    Text("\(context.state.latencyMs)ms")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.32, green: 0.84, blue: 0.60))
+                    Text(hasPending ? "\(context.state.pendingApprovalCount) 待审批" : "\(context.state.runningCount) 运行中")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(statusColor)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Text(context.state.headline)
-                    .font(.system(size: 12.5))
+                    .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.86))
-                    .lineLimit(2)
+                    .lineLimit(hasPending ? 3 : 2)
 
-                ProgressView(value: context.state.progress)
-                    .tint(context.state.pendingApprovalCount > 0 ? Color(red: 0.96, green: 0.74, blue: 0.28) : .white)
+                // The workspace summary can refer to a different thread than the approval.
+                if !hasPending {
+                    Label {
+                        Text("\(context.state.activeRepo) · \(context.state.activeBranch)")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } icon: {
+                        Image(systemName: "arrow.triangle.branch")
+                    }
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.white.opacity(0.72))
+                }
             }
             .padding(16)
             .activityBackgroundTint(Color(red: 0.09, green: 0.10, blue: 0.13))
