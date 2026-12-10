@@ -99,6 +99,7 @@ type SavedMessage struct {
 // SavedThread persists a conversation and its CLI session ID (isolated Git
 // worktree, main repository directory, or lightweight no-repo quick chat).
 type SavedThread struct {
+	Unread       bool              `json:"unread,omitempty"`
 	ID           string            `json:"id"`
 	RepoID       string            `json:"repo_id,omitempty"`
 	Title        string            `json:"title"`

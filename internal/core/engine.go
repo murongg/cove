@@ -802,6 +802,14 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 		e.mu.Unlock()
 		return Thread{}, ErrThreadNotFound
 	}
+	if in.Unread != nil {
+		th.Unread = *in.Unread
+		e.persistLocked()
+		updated := cloneThread(th, false)
+		e.mu.Unlock()
+		e.bus.Publish("thread.updated", map[string]string{"thread_id": threadID})
+		return updated, nil
+	}
 	th.ModelID = strings.TrimSpace(in.ModelID)
 	if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
 		th.Model = lbl
@@ -1321,6 +1329,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 		_ = e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments)
 		return
 	}
+	th.Unread = true
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	thSnap := cloneThread(th, false)
@@ -1458,6 +1467,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			Effort:         st.Effort,
 			PermissionMode: savedThreadMode(st),
 			SessionID:      st.SessionID,
+			Unread:         st.Unread,
 			Status:         "ready",
 			UpdatedAt:      updatedAt,
 			Added:          savedAdd,
@@ -1528,6 +1538,7 @@ func (e *Engine) persistLocked() {
 			ModeKey:      string(t.PermissionMode),
 			ModelLabel:   t.Model,
 			SessionID:    t.SessionID,
+			Unread:       t.Unread,
 			ReviewNotes:  t.reviewNotes,
 		})
 	}

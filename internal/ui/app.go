@@ -30,7 +30,8 @@ import (
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
-	Win *mygo.Window
+	Win          *mygo.Window
+	windowActive ui.Reader[bool]
 
 	Repos   []Repo
 	Threads []*Thread
@@ -566,6 +567,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Effort:       st.Effort,
 				ModelLabel:   lbl,
 				SessionID:    st.SessionID,
+				Unread:       st.Unread,
 				Mode:         mode,
 				Status:       StatusReady,
 				ReviewNotes:  st.ReviewNotes,
@@ -847,6 +849,7 @@ func (a *App) savePreferences() {
 			Effort:       th.Effort,
 			ModelLabel:   th.ModelLabel,
 			SessionID:    th.SessionID,
+			Unread:       th.Unread,
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
 			Pinned:       th.Pinned,
 			ReviewNotes:  slices.Clone(th.ReviewNotes),
@@ -1443,6 +1446,7 @@ func (a *App) resolvePalette() components.Palette {
 // the window mounts; all reactive updates flow through signals.
 func (a *App) View() {
 	c := ui.Current()
+	a.windowActive = c.WindowActive()
 	a.uiCtx = c
 	if loc := strings.TrimSpace(c.Locale()); loc != "" {
 		a.lastLocale = i18n.Normalize(loc)
@@ -1635,6 +1639,7 @@ func (a *App) View() {
 				}
 				p.ActiveTab = target
 				a.focusPane(p)
+				a.setThreadUnread(a.threadByID(p.Tabs[target].ThreadID), false)
 				a.markTabs()
 			}
 		})

@@ -700,6 +700,50 @@ func TestRemoteToolIncludesHookName(t *testing.T) {
 	}
 }
 
+func TestDesktopThreadUnreadSync(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	dir := t.TempDir()
+	app.PrefsPath = filepath.Join(dir, "preferences.json")
+	thread := &Thread{ID: "synthetic-thread", ModelID: "synthetic-model", Workspace: WorkspaceQuick}
+	app.Threads = []*Thread{thread}
+	auth, err := remote.NewAuthStore(filepath.Join(dir, "devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(time.Minute), "Synthetic Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.RemoteHandler(auth)
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/threads/"+thread.ID+"/unread", strings.NewReader(`{"unread":true}`))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("mark unread: HTTP %d, %s", response.Code, response.Body)
+	}
+	var updated core.Thread
+	if err := json.Unmarshal(response.Body.Bytes(), &updated); err != nil || !updated.Unread || updated.ModelID != "synthetic-model" {
+		t.Fatalf("mark unread = %+v, %v", updated, err)
+	}
+	app.persistWG.Wait()
+	prefs, err := config.Load(app.PrefsPath)
+	if err != nil || len(prefs.Threads) != 1 || !prefs.Threads[0].Unread {
+		t.Fatalf("persist unread = %+v, %v", prefs.Threads, err)
+	}
+	app.openThreadInPane(app.focusedPane(), thread.ID)
+	request = httptest.NewRequest(http.MethodGet, "/api/v1/threads/"+thread.ID, nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	updated = core.Thread{}
+	if err := json.Unmarshal(response.Body.Bytes(), &updated); response.Code != http.StatusOK || err != nil || updated.Unread {
+		t.Fatalf("open thread = HTTP %d, %+v, %v", response.Code, updated, err)
+	}
+}
+
 func TestDesktopRemoteProjectsTurnChangedFiles(t *testing.T) {
 	msg := &Message{ID: "mock-answer", InlineDiff: &InlineDiffBlock{
 		Files: []*DiffFile{newDiffFile("sample.txt", "src/sample.txt", "A", "", "sample\n")},

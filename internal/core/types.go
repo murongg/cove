@@ -116,6 +116,7 @@ type Thread struct {
 	ModelID        string               `json:"model_id,omitempty"`
 	Effort         string               `json:"effort,omitempty"`
 	SessionID      string               `json:"session_id,omitempty"`
+	Unread         bool                 `json:"unread,omitempty"`
 	Status         string               `json:"status"` // "waiting", "running", "ready"
 	UpdatedAt      time.Time            `json:"updated_at"`
 	Added          int                  `json:"added"`
@@ -218,8 +219,9 @@ type CreateThreadInput struct {
 	PermissionMode string  `json:"permission_mode,omitempty"`
 }
 
-// UpdateThreadInput updates editable thread settings such as model & thinking effort.
+// UpdateThreadInput updates the model settings or the shared unread state.
 type UpdateThreadInput struct {
+	Unread     *bool  `json:"unread,omitempty"`
 	ModelID    string `json:"model_id"`
 	ModelLabel string `json:"model_label,omitempty"`
 	Effort     string `json:"effort,omitempty"`

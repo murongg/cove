@@ -318,6 +318,13 @@ class LiveCoveServeClient(
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
     }
 
+    suspend fun setThreadUnread(threadId: String, unread: Boolean) {
+        withContext(Dispatchers.IO) {
+            val payload = buildJsonObject { put("unread", unread) }
+            send("PUT", "api/v1/threads/$threadId/unread", emptyMap(), payload)
+        }
+    }
+
     override suspend fun updateThreadModel(
         threadID: String,
         modelID: String,
@@ -736,7 +743,8 @@ private data class ThreadDTO(
     @SerialName("pr_number") val prNumber: String = "",
     val messages: List<MessageDTO>? = null,
     @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
-    val diffs: List<DiffFileDTO>? = null
+    val diffs: List<DiffFileDTO>? = null,
+    val unread: Boolean = false
 ) {
     fun toDomain(): AgentThread {
         val prov = AgentProvider.fromApiId(provider)
@@ -761,7 +769,8 @@ private data class ThreadDTO(
             prNumber = prNumber.ifEmpty { null },
             messages = messages.orEmpty().map { it.toDomain() },
             diffs = diffs.orEmpty().map { it.toDomain() },
-            queuedMessages = queuedMessages.orEmpty().map { it.toDomain() }
+            queuedMessages = queuedMessages.orEmpty().map { it.toDomain() },
+            unread = unread
         )
     }
 }
