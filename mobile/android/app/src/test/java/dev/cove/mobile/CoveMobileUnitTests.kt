@@ -127,7 +127,7 @@ private class SyntheticBackend(
     override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {}
     override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode): String {
         if (rejectSend) throw CoveRemoteException.HttpError(409, "Question pending")
-        return "synthetic reply (${mode.shortCode})"
+        return "synthetic reply (${mode.wireValue})"
     }
 
     override suspend fun cancelThread(threadID: String) {
@@ -333,6 +333,44 @@ class CoveMobileUnitTests {
             l10nFactory = { lang -> CoveL10n.fromDirectory(dir, lang) },
             scope = CoroutineScope(SupervisorJob() + dispatcher)
         )
+    }
+
+    @Test
+    fun newTaskRestoresSelectionsAndFallsBackWhenUnavailable() = runTest {
+        val prefs = InMemoryPrefsStore()
+        val backend = SyntheticBackend()
+        val recent = HostRepo("r2", "recent", "/synthetic/recent", "develop")
+        val original = makeStore(prefs = prefs)
+        original.rememberTaskRepo(recent.path)
+        original.rememberTaskAgent(AgentProvider.CODEX)
+        val readOnly = PermissionMode.native("read-only", "Read only")
+        original.rememberPermission(readOnly, AgentProvider.CODEX)
+
+        val reopened = makeStore(
+            client = object : CoveBackendClient by backend {
+                override suspend fun fetchSnapshot(refreshDiffs: Boolean): WorkspaceSnapshot {
+                    val snapshot = backend.fetchSnapshot(refreshDiffs)
+                    val codex = snapshot.agents.first().copy(
+                        id = "codex", provider = AgentProvider.CODEX, permissions = listOf(readOnly)
+                    )
+                    return snapshot.copy(repos = snapshot.repos + recent, agents = snapshot.agents + codex)
+                }
+            },
+            prefs = prefs
+        )
+        reopened.refreshSnapshot()
+        val draft = reopened.newTaskDraft()
+        assertEquals(recent.path, draft.repoPath)
+        assertEquals(recent.name, draft.repoName)
+        assertEquals("develop", draft.baseBranch)
+        assertEquals(AgentProvider.CODEX, draft.provider)
+        assertEquals(readOnly, draft.permissionMode)
+
+        val fallback = makeStore(prefs = prefs)
+        fallback.refreshSnapshot()
+        assertEquals("/synthetic/sample-repo", fallback.newTaskDraft().repoPath)
+        assertEquals(AgentProvider.CLAUDE, fallback.newTaskDraft().provider)
+        assertEquals(PermissionMode.HOST, fallback.newTaskDraft().permissionMode)
     }
 
     @Test

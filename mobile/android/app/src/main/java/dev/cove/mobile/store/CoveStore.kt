@@ -35,6 +35,8 @@ data class CoveUiState(
     val composerText: String = "",
     val composerChips: List<ComposerChip> = emptyList(),
     val permissionMode: PermissionMode = PermissionMode.HOST,
+    val threadPermissionOverrides: Map<String, String> = emptyMap(),
+    val taskPermissions: Map<AgentProvider, String> = emptyMap(),
     val diffWrapLines: Boolean = true,
     val selectedDiffFileIdByThread: Map<String, String> = emptyMap(),
 
@@ -87,6 +89,25 @@ data class CoveUiState(
             }
         }
 
+    fun permissionChoices(provider: AgentProvider, legacy: Boolean = false): List<PermissionMode> {
+        val choices = agents.firstOrNull { it.provider == provider }?.permissions
+        if (choices != null) return listOf(PermissionMode.HOST) + choices
+        // Older hosts only understand the legacy composer options.
+        return if (legacy) PermissionMode.entries else listOf(PermissionMode.HOST)
+    }
+
+    fun permissionSelection(provider: AgentProvider): PermissionMode {
+        val choices = permissionChoices(provider)
+        return choices.firstOrNull { it.key == taskPermissions[provider] } ?: PermissionMode.HOST
+    }
+
+    fun composerPermission(thread: AgentThread): PermissionMode {
+        val choices = permissionChoices(thread.provider, legacy = true)
+        if (choices == PermissionMode.entries) return permissionMode
+        val override = threadPermissionOverrides[thread.id]
+        return choices.firstOrNull { it.key == override } ?: PermissionMode.HOST
+    }
+
     fun thread(id: String): AgentThread? = threads.firstOrNull { it.id == id }
 
     fun approvalsFor(threadId: String): List<ApprovalGate> = approvals.filter { it.threadID == threadId }
@@ -133,6 +154,9 @@ class CoveStore(
             notifyApprovals = prefs.notifyApprovals,
             requireBiometrics = prefs.requireBiometrics,
             permissionMode = prefs.permissionMode,
+            taskPermissions = AgentProvider.entries.mapNotNull { provider ->
+                prefs.taskPermission(provider)?.let { provider to it }
+            }.toMap(),
             appVersion = appVersion
         )
     )
@@ -557,7 +581,15 @@ class CoveStore(
         }
 
         try {
-            val reply = activeClient.sendMessage(threadId, trimmed, chips, _state.value.permissionMode)
+            val mode = state.composerPermission(thread)
+            val reply = activeClient.sendMessage(threadId, trimmed, chips, mode)
+            _state.update { cur ->
+                if (cur.threadPermissionOverrides[threadId] != mode.key) cur
+                else cur.copy(
+                    threadPermissionOverrides = cur.threadPermissionOverrides - threadId,
+                    threads = cur.threads.map { if (it.id == threadId) it.copy(hostPermissionMode = mode.wireValue) else it }
+                )
+            }
             if (reply.isNotEmpty()) {
                 _state.update { cur ->
                     cur.copy(threads = cur.threads.map { th ->
@@ -618,13 +650,58 @@ class CoveStore(
         }
     }
 
+    fun rememberPermission(mode: PermissionMode, provider: AgentProvider) {
+        prefs.saveTaskPermission(provider, mode.key)
+        _state.update { it.copy(taskPermissions = it.taskPermissions + (provider to mode.key)) }
+    }
+
+    fun selectComposerPermission(mode: PermissionMode, thread: AgentThread) {
+        if (_state.value.permissionChoices(thread.provider, legacy = true) == PermissionMode.entries) {
+            setPermissionMode(mode)
+        } else {
+            // A remembered default for new tasks must never override another existing thread.
+            _state.update { cur ->
+                val overrides = cur.threadPermissionOverrides
+                cur.copy(threadPermissionOverrides = if (mode == PermissionMode.HOST) overrides - thread.id else overrides + (thread.id to mode.key))
+            }
+            rememberPermission(mode, thread.provider)
+        }
+    }
+
+    fun newTaskDraft(): NewTaskDraft {
+        val current = _state.value
+        val savedRepo = prefs.lastTaskRepoPath
+        val savedAgent = prefs.lastTaskAgent
+        val repo = current.repos.firstOrNull { it.path == savedRepo } ?: current.repos.firstOrNull()
+        val options = current.enabledAgents
+        val agent = options.firstOrNull { it.provider.apiId == savedAgent } ?: options.firstOrNull()
+        val provider = agent?.provider ?: AgentProvider.CLAUDE
+        return NewTaskDraft(
+            repoName = repo?.name.orEmpty(),
+            repoPath = repo?.path.orEmpty(),
+            baseBranch = repo?.baseBranch ?: "main",
+            provider = provider,
+            permissionMode = current.permissionSelection(provider)
+        )
+    }
+
+    fun rememberTaskRepo(path: String) {
+        prefs.lastTaskRepoPath = path
+    }
+
+    fun rememberTaskAgent(provider: AgentProvider) {
+        prefs.lastTaskAgent = provider.apiId
+    }
+
     suspend fun createNewTask(draft: NewTaskDraft) {
         val activeClient = client ?: run {
             showToast(l10n.t("toast.notConnectedTitle"), l10n.t("toast.notConnectedDesc"))
             return
         }
         try {
-            val created = activeClient.createThread(draft)
+            val permission = _state.value.permissionChoices(draft.provider)
+                .firstOrNull { it.key == draft.permissionMode.key } ?: PermissionMode.HOST
+            val created = activeClient.createThread(draft.copy(permissionMode = permission))
             _state.update { cur ->
                 cur.copy(
                     threads = listOf(created) + cur.threads,
@@ -676,6 +753,7 @@ class CoveStore(
             _state.update { cur ->
                 cur.copy(
                     threads = cur.threads.filterNot { it.id == threadId },
+                    threadPermissionOverrides = cur.threadPermissionOverrides - threadId,
                     approvals = cur.approvals.filterNot { it.threadID == threadId },
                     activeThreadId = if (cur.activeThreadId == threadId) null else cur.activeThreadId
                 )
@@ -795,6 +873,7 @@ class CoveStore(
                 repos = emptyList(),
                 agents = emptyList(),
                 threads = emptyList(),
+                threadPermissionOverrides = emptyMap(),
                 approvals = emptyList(),
                 pairedDevices = emptyList(),
                 activeThreadId = null

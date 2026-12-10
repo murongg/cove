@@ -43,7 +43,7 @@ private struct SyntheticBackendClient: CoveBackendClient {
 
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
         if rejectSend { throw CoveRemoteError.httpError(409, "Question pending") }
-        return "synthetic reply (\(mode.shortCode))"
+        return "synthetic reply (\(mode.rawValue))"
     }
 
     func createThread(draft: NewTaskDraft) async throws -> AgentThread {
@@ -313,7 +313,7 @@ struct CoveStoreTests {
         #expect(updated.messages[beforeCount].role == .user)
         #expect(updated.messages[beforeCount].attachedSummary == "@pkg/sample.go")
         #expect(updated.messages[beforeCount + 1].role == .assistant)
-        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (Host)")
+        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (host)")
         #expect(store.composerText.isEmpty)
         #expect(store.composerChips.isEmpty)
     }
@@ -503,6 +503,40 @@ struct CoveStoreTests {
         #expect(CoveL10n(language: .en).t("tab.inbox") == "Inbox")
         #expect(CoveL10n(language: .zhHans).t("tab.inbox") == "收件箱")
         #expect(CoveL10n(language: .ja).t("tab.inbox") == "受信トレイ")
+    }
+
+    @Test func newTaskRestoresSelectionsAndFallsBackWhenUnavailable() throws {
+        let suiteName = "cove.test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let first = HostRepo(id: "r1", name: "first", path: "/synthetic/first", baseBranch: "main", branches: [])
+        let recent = HostRepo(id: "r2", name: "recent", path: "/synthetic/recent", baseBranch: "develop", branches: [])
+        let original = CoveStore(defaults: defaults)
+        original.rememberTaskRepo(recent.path)
+        original.rememberTaskAgent(.codex)
+        let readOnly = PermissionMode(nativeID: "read-only", label: "Read only")
+        original.rememberPermission(readOnly, for: .codex)
+
+        let reopened = CoveStore(defaults: defaults)
+        reopened.repos = [first, recent]
+        reopened.agents = [HostAgent(id: "codex", provider: .codex, name: "Codex", label: "Codex", enabled: true, installed: true, defaultModel: "", permissions: [readOnly])]
+        let draft = reopened.newTaskDraft()
+        #expect(draft.repoPath == recent.path)
+        #expect(draft.repoName == recent.name)
+        #expect(draft.baseBranch == "develop")
+        #expect(draft.provider == .codex)
+        #expect(draft.permissionMode == readOnly)
+
+        reopened.repos = [first]
+        reopened.agents = [
+            HostAgent(id: "claude", provider: .claude, name: "Claude", label: "Claude", enabled: true, installed: true, defaultModel: ""),
+            HostAgent(id: "codex", provider: .codex, name: "Codex", label: "Codex", enabled: false, installed: true, defaultModel: "")
+        ]
+        let fallback = reopened.newTaskDraft()
+        #expect(fallback.repoPath == first.path)
+        #expect(fallback.provider == .claude)
+        #expect(fallback.permissionMode == .host)
     }
 
     @Test func settingsPersistAcrossStoreInstances() {

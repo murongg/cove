@@ -559,6 +559,11 @@ private fun ComposerDock(
     val scope = rememberCoroutineScope()
     var modelMenuOpen by remember { mutableStateOf(false) }
     var permMenuOpen by remember { mutableStateOf(false) }
+    val permissions = state.permissionChoices(thread.provider, legacy = true)
+    val selectedPermission = state.composerPermission(thread)
+    val activePermission = if (selectedPermission == PermissionMode.HOST) {
+        permissions.firstOrNull { it.wireValue == thread.hostPermissionMode } ?: selectedPermission
+    } else selectedPermission
 
     Column(
         modifier = Modifier
@@ -670,7 +675,7 @@ private fun ComposerDock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Text(l10n.t(state.permissionMode.i18nKey), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary)
+                        Text(l10n.permissionTitle(activePermission), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Icon(Icons.Rounded.KeyboardArrowUp, null, tint = pal.textMuted, modifier = Modifier.size(13.dp))
                     }
                     DropdownMenu(
@@ -678,17 +683,14 @@ private fun ComposerDock(
                         onDismissRequest = { permMenuOpen = false },
                         containerColor = pal.surface
                     ) {
-                        PermissionMode.entries.forEach { mode ->
-                            val sel = state.permissionMode == mode
+                        permissions.forEach { mode ->
+                            val sel = selectedPermission == mode
                             DropdownMenuItem(
                                 text = {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Text(l10n.t(mode.i18nKey), color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
-                                        Text(mode.shortCode, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted)
-                                    }
+                                    Text(l10n.permissionTitle(mode), color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
                                 },
                                 onClick = {
-                                    store.setPermissionMode(mode)
+                                    store.selectComposerPermission(mode, thread)
                                     permMenuOpen = false
                                 }
                             )

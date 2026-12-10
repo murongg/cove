@@ -256,13 +256,6 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             ? ""
             : chips.map { $0.kind == .file ? "@\($0.label)" : "[\($0.label)]" }.joined(separator: " · ")
 
-        let modeWire: String = switch mode {
-        case .host: ""
-        case .ask: "ask"
-        case .autoEdit: "auto_edit"
-        case .planOnly: "plan_only"
-        }
-
         _ = try await send(
             method: "POST",
             path: "api/v1/threads/\(threadID)/messages",
@@ -270,7 +263,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
                 "text": text,
                 "attached_summary": attachedSummary,
                 "quoted_files": quotedFiles,
-                "permission_mode": modeWire
+                "permission_mode": mode.wireValue
             ]
         )
         // Live streaming updates arrive incrementally over SSE (`streamEvents`).
@@ -292,6 +285,9 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             "provider": draft.provider.rawValue,
             "prompt": draft.prompt
         ]
+        if !draft.permissionMode.wireValue.isEmpty {
+            payload["permission_mode"] = draft.permissionMode.wireValue
+        }
         if !draft.repoPath.isEmpty {
             payload["repo_path"] = draft.repoPath
         }
@@ -561,6 +557,15 @@ private struct ModelOptionDTO: Decodable {
     }
 }
 
+private struct PermissionOptionDTO: Decodable {
+    let id: String
+    let label: String
+
+    func toDomain() -> PermissionMode {
+        PermissionMode(nativeID: id, label: label)
+    }
+}
+
 private struct AgentInfoDTO: Decodable {
     let id: String
     let name: String
@@ -569,6 +574,7 @@ private struct AgentInfoDTO: Decodable {
     let installed: Bool
     let default_model: String?
     let models: [ModelOptionDTO]?
+    let permissions: [PermissionOptionDTO]?
 
     func toDomain() -> HostAgent {
         let prov = AgentProvider.from(apiID: id)
@@ -580,7 +586,8 @@ private struct AgentInfoDTO: Decodable {
             enabled: enabled,
             installed: installed,
             defaultModel: (default_model?.isEmpty == false) ? default_model! : prov.defaultModel,
-            models: (models ?? []).map { $0.toDomain() }
+            models: (models ?? []).map { $0.toDomain() },
+            permissions: permissions?.map { $0.toDomain() }
         )
     }
 }
@@ -766,6 +773,7 @@ private struct ThreadDTO: Decodable {
     let model: String
     let model_id: String?
     let effort: String?
+    let permission_mode: String?
     let status: String
     let updated_at: String?
     let added: Int
@@ -794,6 +802,7 @@ private struct ThreadDTO: Decodable {
             model: model.isEmpty ? prov.defaultModel : model,
             modelID: model_id ?? "",
             effort: effort ?? "",
+            hostPermissionMode: permission_mode,
             status: st,
             timeLabel: relTime.isEmpty ? "刚刚" : relTime,
             added: added,

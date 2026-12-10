@@ -545,6 +545,7 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 			Installed:    installed,
 			DefaultModel: m.Label,
 			Models:       core.ConvertAgentModels(a.modelsForProvider(m.Provider)),
+			Permissions:  core.ConvertPermissionChoices(agent.Provider(m.Provider), a.t),
 		})
 	}
 
@@ -645,26 +646,27 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 	}
 
 	out := core.Thread{
-		ID:           th.ID,
-		RepoID:       th.RepoID,
-		RepoName:     repoName,
-		Title:        th.Title,
-		Snippet:      snippet,
-		Branch:       th.Branch,
-		BaseBranch:   th.BaseBranch,
-		WorktreePath: th.WorktreePath,
-		Workspace:    ws,
-		Provider:     string(th.Provider),
-		Model:        model,
-		ModelID:      th.ModelID,
-		Effort:       th.Effort,
-		SessionID:    th.SessionID,
-		Status:       status,
-		UpdatedAt:    updatedAt,
-		Added:        added,
-		Deleted:      deleted,
-		PRNumber:     prNumber,
-		PRURL:        prURL,
+		ID:             th.ID,
+		RepoID:         th.RepoID,
+		RepoName:       repoName,
+		Title:          th.Title,
+		Snippet:        snippet,
+		Branch:         th.Branch,
+		BaseBranch:     th.BaseBranch,
+		WorktreePath:   th.WorktreePath,
+		Workspace:      ws,
+		Provider:       string(th.Provider),
+		Model:          model,
+		ModelID:        th.ModelID,
+		Effort:         th.Effort,
+		PermissionMode: agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode),
+		SessionID:      th.SessionID,
+		Status:         status,
+		UpdatedAt:      updatedAt,
+		Added:          added,
+		Deleted:        deleted,
+		PRNumber:       prNumber,
+		PRURL:          prURL,
 	}
 
 	if includeDetail {
@@ -1126,6 +1128,9 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 			Status:       StatusReady,
 			StartedAt:    time.Now(),
 			IsDemo:       false,
+		}
+		if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
+			th.Mode = agent.NormalizePermissionMode(agent.Provider(prov), core.ParsePermissionMode(raw))
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
 		// If desktop currently has no active real thread (blank tab), open it automatically.
