@@ -1,4 +1,8 @@
+import CoreTransferable
+import ImageIO
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import UIKit
 
 /// Thread Detail Workspace: Segmented toggle between Chat transcript and Unified Diff,
@@ -17,6 +21,10 @@ public struct ThreadDetailView: View {
     @State private var expandedToolIDs: Set<String> = []
     @State private var showModePopover = false
     @State private var showScrollToBottomPill = false
+    @State private var showPhotoPicker = false
+    @State private var showFilePicker = false
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var loadingAttachment = false
     @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, threadID: String) {
@@ -55,6 +63,27 @@ public struct ThreadDetailView: View {
         }
         .enableNativePopGesture()
         .toolbar(.hidden, for: .navigationBar)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhoto, matching: .images, preferredItemEncoding: .compatible)
+        .onChange(of: selectedPhoto) { _, item in
+            guard let item else { return }
+            importAttachment {
+                guard let photo = try await item.loadTransferable(type: PickedAttachment.self) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                return photo
+            }
+            selectedPhoto = nil
+        }
+        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
+            importAttachment {
+                let url = try result.get()
+                return try await Task.detached {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try PickedAttachment.read(url)
+                }.value
+            }
+        }
     }
 
     private func headerBar(_ thread: AgentThread) -> some View {
@@ -550,12 +579,14 @@ public struct ThreadDetailView: View {
     }
 
     private func composerDock(thread: AgentThread) -> some View {
+        let chips = store.composerChips(for: thread.id)
+        let sendingAttachment = store.sendingAttachmentThreadIDs.contains(thread.id)
         // Floating Glass Composer Card with subtle top fade and floating permission popover
-        VStack(alignment: .leading, spacing: 7) {
-            if !store.composerChips.isEmpty {
+        return VStack(alignment: .leading, spacing: 7) {
+            if !chips.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(store.composerChips) { chip in
+                        ForEach(chips) { chip in
                             CoveRemovableChip(chip: chip) {
                                 store.removeChip(id: chip.id)
                             }
@@ -575,6 +606,24 @@ public struct ThreadDetailView: View {
                 }
 
             HStack(spacing: 6) {
+                Menu {
+                    Button(l10n.t("detail.attachPhotos"), systemImage: "photo") { showPhotoPicker = true }
+                    Button(l10n.t("detail.attachFiles"), systemImage: "folder") { showFilePicker = true }
+                } label: {
+                    Group {
+                        if loadingAttachment {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "paperclip")
+                                .font(.system(size: 15, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(pal.textSecondary)
+                    .frame(width: 32, height: 34)
+                }
+                .disabled(loadingAttachment || sendingAttachment)
+                .accessibilityLabel(l10n.t("detail.attach"))
+
                 // Model & effort picker synced with desktop Cove's model catalog
                 modelPickerMenu(thread: thread)
 
@@ -605,7 +654,11 @@ public struct ThreadDetailView: View {
                 Spacer(minLength: 4)
 
                 let hasDraft = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if thread.hasPendingQuestion || (thread.status == .running && !hasDraft) {
+                    || chips.contains { $0.attachmentData != nil }
+                if sendingAttachment {
+                    ProgressView().frame(width: 34, height: 34)
+                        .accessibilityLabel(l10n.t("detail.send"))
+                } else if thread.hasPendingQuestion || (thread.status == .running && !hasDraft) {
                     Button {
                         Task {
                             await store.cancelThread(threadID: thread.id)
@@ -631,7 +684,7 @@ public struct ThreadDetailView: View {
                             .opacity(hasDraft ? 1.0 : 0.38)
                     }
                     .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
-                    .disabled(!hasDraft)
+                    .disabled(!hasDraft || loadingAttachment)
                     .accessibilityLabel(l10n.t("detail.send"))
                 }
             }
@@ -813,7 +866,24 @@ public struct ThreadDetailView: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    private func importAttachment(_ load: @escaping () async throws -> PickedAttachment) {
+        loadingAttachment = true
+        Task {
+            defer { loadingAttachment = false }
+            do {
+                let item = try await load()
+                store.addAttachment(threadID: threadID, name: item.name, data: item.data, isImage: item.isImage)
+            } catch {
+                guard store.navigationPath.last == threadID else { return }
+                let key = (error as? CocoaError)?.code == .fileReadTooLarge
+                    ? "detail.attachmentLimit" : "detail.attachmentReadFailed"
+                store.showToast(title: l10n.t("detail.attach"), subtitle: l10n.t(key))
+            }
+        }
+    }
+
     private func submitMessage(threadID: String) {
+        guard !loadingAttachment else { return }
         dismissComposerFocus()
         Task {
             await store.sendComposerMessage(threadID: threadID)
@@ -933,5 +1003,44 @@ private struct AgentQuestionCard: View {
             await onAnswer(answers)
             sending = false
         }
+    }
+}
+
+private struct PickedAttachment: Transferable, Sendable {
+    let name: String
+    let data: Data
+    let isImage: Bool
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { file in
+            try read(file.file, photo: true)
+        }
+    }
+
+    static func read(_ url: URL, photo: Bool = false) throws -> Self {
+        let resource = try url.resourceValues(forKeys: [.isRegularFileKey])
+        guard resource.isRegularFile == true else { throw CocoaError(.fileReadUnknown) }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: ComposerChip.maxAttachmentBytes + 1) ?? Data()
+        guard data.count <= ComposerChip.maxAttachmentBytes else { throw CocoaError(.fileReadTooLarge) }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source) else {
+            if photo { throw CocoaError(.fileReadCorruptFile) }
+            return Self(name: url.lastPathComponent, data: data, isImage: false)
+        }
+        let type = UTType(identifier as String)
+        if type == .jpeg || type == .png || type == .gif || type == .webP {
+            return Self(name: url.lastPathComponent, data: data, isImage: true)
+        }
+        // Photos may arrive as HEIC. Use a bounded, orientation-correct JPEG for the runner.
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2048
+        ] as CFDictionary), let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.9) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return Self(name: url.deletingPathExtension().lastPathComponent + ".jpg", data: jpeg, isImage: true)
     }
 }

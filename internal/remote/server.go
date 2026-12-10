@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	mux.HandleFunc("DELETE /api/v1/threads/{id}", s.requireAuth(s.handleDeleteThread))
 	mux.HandleFunc("GET /api/v1/threads/{id}/diff", s.requireAuth(s.handleGetThreadDiff))
 	mux.HandleFunc("POST /api/v1/threads/{id}/messages", s.requireAuth(s.handleSendMessage))
+	mux.HandleFunc("POST /api/v1/threads/{id}/messages/attachments", s.requireAuth(s.handleSendAttachmentMessage))
 	mux.HandleFunc("POST /api/v1/threads/{id}/cancel", s.requireAuth(s.handleCancelThread))
 	mux.HandleFunc("POST /api/v1/threads/{id}/git/commit", s.requireAuth(s.handleCommitAndPush))
 	mux.HandleFunc("POST /api/v1/threads/{id}/git/pr", s.requireAuth(s.handleCreatePR))
@@ -247,8 +249,34 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, _ Pai
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	if len(in.Attachments) != 0 {
+		writeJSONError(w, http.StatusBadRequest, "use the attachment message endpoint")
+		return
+	}
+	s.sendMessage(w, r, id, in)
+}
+
+func (s *Server) handleSendAttachmentMessage(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	defer r.Body.Close()
+	// Allow base64 overhead and room for JSON metadata while bounding allocation.
+	body := http.MaxBytesReader(w, r.Body, 15<<20)
+	var in core.SendMessageInput
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(&in); err != nil || len(in.Attachments) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid attachment message")
+		return
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "invalid attachment message")
+		return
+	}
+	s.sendMessage(w, r, r.PathValue("id"), in)
+}
+
+func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id string, in core.SendMessageInput) {
 	msg, err := s.engine.SendMessage(r.Context(), id, in)
-	if err != nil {
+	// Once the turn exists, a runner startup error belongs in the transcript. Retrying would duplicate the turn.
+	if err != nil && (len(in.Attachments) == 0 || msg.ID == "") {
 		status := http.StatusBadRequest
 		switch {
 		case errors.Is(err, core.ErrThreadNotFound):

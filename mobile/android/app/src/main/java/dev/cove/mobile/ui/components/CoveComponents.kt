@@ -1,6 +1,8 @@
 package dev.cove.mobile.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.animation.expandVertically
@@ -22,6 +24,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +33,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -45,6 +51,8 @@ import androidx.compose.ui.unit.sp
 import dev.cove.mobile.model.*
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // MARK: - Cove Worktree Fork Logo & 5 Agent Brand Marks
 
@@ -500,6 +508,20 @@ fun CoveConnectionBanner(
 @Composable
 fun CoveRemovableChip(chip: ComposerChip, onRemove: () -> Unit) {
     val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    val thumbnail by produceState<ImageBitmap?>(null, chip.id) {
+        val data = chip.attachmentData
+        if (chip.kind != ComposerChip.Kind.IMAGE || data == null) return@produceState
+        value = withContext(Dispatchers.IO) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, options)
+            var sample = 1
+            while (maxOf(options.outWidth, options.outHeight) / sample > 160) sample *= 2
+            options.inSampleSize = sample
+            options.inJustDecodeBounds = false
+            BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
+        }
+    }
     Row(
         modifier = Modifier
             .clip(CircleShape)
@@ -509,8 +531,14 @@ fun CoveRemovableChip(chip: ComposerChip, onRemove: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
+        thumbnail?.let {
+            Image(
+                bitmap = it, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
+            )
+        }
         Text(
-            text = if (chip.kind == ComposerChip.Kind.FILE) "@${chip.label}" else chip.label,
+            text = if (chip.kind == ComposerChip.Kind.FILE && chip.attachmentData == null) "@${chip.label}" else chip.label,
             fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             color = pal.textSecondary,
@@ -519,7 +547,7 @@ fun CoveRemovableChip(chip: ComposerChip, onRemove: () -> Unit) {
         )
         Icon(
             imageVector = Icons.Rounded.Close,
-            contentDescription = "Remove",
+            contentDescription = l10n.tf("detail.removeAttachment", mapOf("name" to chip.label)),
             tint = pal.textMuted,
             modifier = Modifier
                 .size(14.dp)

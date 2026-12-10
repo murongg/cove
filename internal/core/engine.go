@@ -553,9 +553,24 @@ func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessag
 
 func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessageInput, questionID string, answer AnswerQuestionInput) (Message, error) {
 	text := strings.TrimSpace(in.Text)
-	if text == "" && questionID == "" {
+	if text == "" && questionID == "" && len(in.Attachments) == 0 {
 		return Message{}, errors.New("message text is required")
 	}
+
+	root := AttachmentCacheDir()
+	if e.prefsPath != "" {
+		root = filepath.Join(filepath.Dir(e.prefsPath), "attachments")
+	}
+	attachments, cleanup, err := StageAttachments(root, in.Attachments)
+	if err != nil {
+		return Message{}, err
+	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			cleanup()
+		}
+	}()
 
 	e.mu.Lock()
 	if e.closed {
@@ -613,6 +628,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), text)
 	}
 
+	promptForAgent, images, files := AttachmentPrompt(promptForAgent, attachments)
 	provider := NormalizeProvider(th.Provider)
 	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
 		th.mode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
@@ -621,6 +637,8 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		Provider:     provider,
 		WorktreePath: th.WorktreePath,
 		Prompt:       promptForAgent,
+		Images:       images,
+		Files:        files,
 		SessionID:    th.SessionID,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
@@ -636,6 +654,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	e.activeRuns[threadID] = run
 	e.bgWG.Add(1)
 
+	accepted = true
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	e.mu.Unlock()

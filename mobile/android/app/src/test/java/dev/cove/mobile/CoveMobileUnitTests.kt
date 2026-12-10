@@ -20,7 +20,8 @@ import java.util.Locale
 
 private class SyntheticBackend(
     private val question: AgentQuestionnaire? = null,
-    private val rejectSend: Boolean = false
+    private val rejectSend: Boolean = false,
+    private val failUpload: Boolean = false
 ) : CoveBackendClient {
     val cancelledIds = mutableListOf<String>()
     val revokedIds = mutableListOf<String>()
@@ -122,6 +123,7 @@ private class SyntheticBackend(
 
     override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {}
     override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode): String {
+        if (failUpload) throw CoveRemoteException.HttpError(503, "Synthetic failure")
         if (rejectSend) throw CoveRemoteException.HttpError(409, "Question pending")
         return "synthetic reply (${mode.shortCode})"
     }
@@ -210,6 +212,19 @@ class CoveMobileUnitTests {
         assertEquals(thread.messages, state.thread("t1")?.messages)
     }
 
+
+    @Test
+    fun failedAttachmentOnlySendRestoresDraft() = runTest {
+        val store = makeStore(client = SyntheticBackend(failUpload = true))
+        store.refreshSnapshot(silent = true)
+        store.openThread("t1")
+        store.addAttachment("t1", "trace.log", byteArrayOf(1), isImage = false)
+        val original = store.state.value.thread("t1")?.messages
+        store.sendComposerMessage("t1")
+        assertArrayEquals(byteArrayOf(1), store.state.value.chipsFor("t1").single().attachmentData)
+        assertEquals(original, store.state.value.thread("t1")?.messages)
+        assertNotNull(store.state.value.toast)
+    }
 
     private fun localesDir(): File {
         val candidates = listOf(

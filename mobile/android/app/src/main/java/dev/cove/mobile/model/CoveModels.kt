@@ -310,9 +310,18 @@ data class ApprovalGate(
 data class ComposerChip(
     val id: String = UUID.randomUUID().toString(),
     val label: String,
-    val kind: Kind
+    val kind: Kind,
+    val attachmentData: ByteArray? = null,
+    val attachmentThreadId: String? = null
 ) {
     enum class Kind { FILE, IMAGE }
+
+    val summaryLabel: String
+        get() = if (kind == Kind.FILE && attachmentData == null) "@$label" else "[$label]"
+
+    companion object {
+        const val MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+    }
 }
 
 data class ToastBanner(

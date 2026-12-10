@@ -224,17 +224,25 @@ class LiveCoveServeClient(
         chips: List<ComposerChip>,
         mode: PermissionMode
     ): String = withContext(Dispatchers.IO) {
-        val quoted = chips.filter { it.kind == ComposerChip.Kind.FILE }.map { it.label }
-        val attachedSummary = if (chips.isEmpty()) "" else chips.joinToString(" · ") {
-            if (it.kind == ComposerChip.Kind.FILE) "@${it.label}" else "[${it.label}]"
-        }
+        val quoted = chips.filter { it.kind == ComposerChip.Kind.FILE && it.attachmentData == null }.map { it.label }
+        val attachedSummary = if (chips.isEmpty()) "" else chips.joinToString(" · ") { it.summaryLabel }
+        val attachments = chips.filter { it.attachmentData != null }
         val payload = buildJsonObject {
             put("text", text)
             put("attached_summary", attachedSummary)
             put("quoted_files", buildJsonArray { quoted.forEach { add(JsonPrimitive(it)) } })
             put("permission_mode", mode.wireValue)
+            if (attachments.isNotEmpty()) put("attachments", buildJsonArray {
+                attachments.forEach { chip ->
+                    add(buildJsonObject {
+                        put("name", chip.label)
+                        put("data", java.util.Base64.getEncoder().encodeToString(checkNotNull(chip.attachmentData)))
+                    })
+                }
+            })
         }
-        send("POST", "api/v1/threads/$threadID/messages", emptyMap(), payload)
+        val suffix = if (attachments.isEmpty()) "" else "/attachments"
+        send("POST", "api/v1/threads/$threadID/messages$suffix", emptyMap(), payload)
         ""
     }
 

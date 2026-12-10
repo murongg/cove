@@ -192,10 +192,11 @@ type UpdateThreadInput struct {
 
 // SendMessageInput describes a follow-up prompt sent to an existing thread.
 type SendMessageInput struct {
-	Text            string   `json:"text"`
-	AttachedSummary string   `json:"attached_summary,omitempty"`
-	QuotedFiles     []string `json:"quoted_files,omitempty"`
-	PermissionMode  string   `json:"permission_mode,omitempty"` // "ask", "auto_edit", "plan_only"
+	Attachments     []AttachmentUpload `json:"attachments,omitempty"`
+	Text            string             `json:"text"`
+	AttachedSummary string             `json:"attached_summary,omitempty"`
+	QuotedFiles     []string           `json:"quoted_files,omitempty"`
+	PermissionMode  string             `json:"permission_mode,omitempty"` // "ask", "auto_edit", "plan_only"
 }
 
 // PRResult reports a newly created GitHub pull request.

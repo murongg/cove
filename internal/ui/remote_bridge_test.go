@@ -503,3 +503,23 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 		t.Fatalf("answer did not resume the existing turn: %+v", reply)
 	}
 }
+
+func TestDesktopPhoneAttachmentMessage(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.attachmentDir = t.TempDir()
+	app.Threads = []*Thread{{ID: "synthetic-thread", Provider: ProviderCodex, Status: StatusReady}}
+	defer app.Close()
+
+	adapter := &desktopRemoteAdapter{app: app}
+	msg, err := adapter.SendMessage(t.Context(), "synthetic-thread", core.SendMessageInput{
+		Attachments: []core.AttachmentUpload{{Name: "mock.log", Data: []byte("synthetic")}},
+	})
+	if err != nil || msg.AttachedSummary != "mock.log" {
+		t.Fatalf("unexpected user message: %+v, %v", msg, err)
+	}
+	attachment := app.Threads[0].Messages[0].Attachments[0]
+	if data, err := os.ReadFile(attachment.Path); err != nil || string(data) != "synthetic" {
+		t.Fatalf("desktop attachment contents: %q, %v", data, err)
+	}
+}

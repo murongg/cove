@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -25,9 +26,14 @@ import (
 	"cove/internal/core"
 )
 
-type stubRunner struct{}
+type stubRunner struct {
+	requests chan<- agent.RunRequest
+}
 
-func (stubRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+func (r stubRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	if r.requests != nil {
+		r.requests <- req
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -349,5 +355,67 @@ func TestRePairingSameClientIDDeduplicatesDevice(t *testing.T) {
 	}
 	if _, err := auth.Authenticate(tok2); err != nil {
 		t.Fatalf("expected new token to authenticate, got %v", err)
+	}
+}
+
+func TestPhoneAttachmentMessage(t *testing.T) {
+	root := t.TempDir()
+	requests := make(chan agent.RunRequest, 1)
+	engine, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(root, "prefs.json"),
+		Runner:    stubRunner{requests: requests},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	thread, err := engine.CreateThread(t.Context(), core.CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuthStore(filepath.Join(root, "devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(time.Minute), "Synthetic Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewServer(engine, auth)
+	post := func(suffix, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+thread.ID+"/messages"+suffix, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	payload := `{"attached_summary":"[screen.png] · [trace.log]","attachments":[{"name":"screen.png","data":"iVBORw0KGgo="},{"name":"trace.log","data":"c3ludGhldGlj"}]}`
+	if res := post("/attachments", "", payload); res.Code != http.StatusUnauthorized {
+		t.Fatalf("unpaired upload returned %d", res.Code)
+	}
+	if res := post("", token, payload); res.Code != http.StatusBadRequest {
+		t.Fatalf("legacy endpoint returned %d", res.Code)
+	}
+	if res := post("/attachments", token, payload+"{}"); res.Code != http.StatusBadRequest {
+		t.Fatalf("trailing JSON returned %d", res.Code)
+	}
+	res := post("/attachments", token, payload)
+	if res.Code != http.StatusAccepted {
+		t.Fatalf("upload returned %d: %s", res.Code, res.Body.String())
+	}
+	var msg core.Message
+	if err := json.Unmarshal(res.Body.Bytes(), &msg); err != nil || msg.Text != "" || msg.AttachedSummary != "[screen.png] · [trace.log]" {
+		t.Fatalf("unexpected attachment-only user turn: %+v, %v", msg, err)
+	}
+	select {
+	case req := <-requests:
+		if len(req.Images) != 1 || len(req.Files) != 1 || !strings.Contains(req.Prompt, req.Files[0]) {
+			t.Fatalf("runner did not receive attachments: %+v", req)
+		}
+		if data, err := os.ReadFile(req.Files[0]); err != nil || string(data) != "synthetic" {
+			t.Fatalf("runner attachment contents: %q, %v", data, err)
+		}
+	default:
+		t.Fatal("runner did not receive a turn")
 	}
 }

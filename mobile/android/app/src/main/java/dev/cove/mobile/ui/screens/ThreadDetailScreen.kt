@@ -2,6 +2,17 @@ package dev.cove.mobile.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.os.Build
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +41,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
@@ -48,7 +60,13 @@ import dev.cove.mobile.store.CoveUiState
 import dev.cove.mobile.ui.components.*
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
 
 @Composable
 fun ThreadDetailScreen(
@@ -567,6 +585,34 @@ private fun ComposerDock(
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val scope = rememberCoroutineScope()
+    val resolver = LocalContext.current.contentResolver
+    val chips = state.chipsFor(thread.id)
+    val sendingAttachment = thread.id in state.sendingAttachmentThreadIds
+    var attachmentMenuOpen by remember { mutableStateOf(false) }
+    var loadingAttachment by remember(thread.id) { mutableStateOf(false) }
+    fun importAttachment(uri: Uri?, photo: Boolean) {
+        if (uri == null) return
+        loadingAttachment = true
+        scope.launch {
+            try {
+                val item = withContext(Dispatchers.IO) { readAttachment(resolver, uri, photo) }
+                store.addAttachment(thread.id, item.name, item.bytes, item.isImage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val key = if (e is AttachmentTooLarge) "detail.attachmentLimit" else "detail.attachmentReadFailed"
+                store.showToast(l10n.t("detail.attach"), l10n.t(key))
+            } finally {
+                loadingAttachment = false
+            }
+        }
+    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
+        importAttachment(it, photo = true)
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        importAttachment(it, photo = false)
+    }
     var modelMenuOpen by remember { mutableStateOf(false) }
     var permMenuOpen by remember { mutableStateOf(false) }
 
@@ -587,9 +633,9 @@ private fun ComposerDock(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (state.composerChips.isNotEmpty()) {
+            if (chips.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(state.composerChips, key = { it.id }) { chip ->
+                    items(chips, key = { it.id }) { chip ->
                         CoveRemovableChip(chip) { store.removeChip(chip.id) }
                     }
                 }
@@ -614,6 +660,33 @@ private fun ComposerDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Box {
+                    IconButton(
+                        enabled = !loadingAttachment && !sendingAttachment,
+                        onClick = { attachmentMenuOpen = true },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        if (loadingAttachment) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = pal.textSecondary)
+                        } else {
+                            Icon(Icons.Rounded.AttachFile, l10n.t("detail.attach"), tint = pal.textSecondary, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = attachmentMenuOpen,
+                        onDismissRequest = { attachmentMenuOpen = false },
+                        containerColor = pal.surface
+                    ) {
+                        DropdownMenuItem(text = { Text(l10n.t("detail.attachPhotos")) }, onClick = {
+                            attachmentMenuOpen = false
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        })
+                        DropdownMenuItem(text = { Text(l10n.t("detail.attachFiles")) }, onClick = {
+                            attachmentMenuOpen = false
+                            filePicker.launch(arrayOf("*/*"))
+                        })
+                    }
+                }
                 // Model & Effort Picker
                 Box {
                     val options = state.modelsFor(thread.provider)
@@ -708,8 +781,10 @@ private fun ComposerDock(
 
                 Spacer(Modifier.weight(1f))
 
-                val hasDraft = state.composerText.trim().isNotEmpty()
-                if (thread.hasPendingQuestion || (thread.status == ThreadStatus.RUNNING && !hasDraft)) {
+                val hasDraft = state.composerText.isNotBlank() || chips.any { it.attachmentData != null }
+                if (sendingAttachment) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = pal.textSecondary)
+                } else if (thread.hasPendingQuestion || (thread.status == ThreadStatus.RUNNING && !hasDraft)) {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -728,9 +803,9 @@ private fun ComposerDock(
                             .size(34.dp)
                             .clip(CircleShape)
                             .background(pal.primaryBg.copy(alpha = if (hasDraft) 1f else 0.36f))
-                            .clickable(enabled = hasDraft) {
+                            .clickable(enabled = hasDraft && !loadingAttachment) {
                                 onDismissKeyboard()
-                                scope.launch { store.sendComposerMessage(thread.id) }
+                                store.submitComposerMessage(thread.id)
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -841,4 +916,55 @@ private fun AgentQuestionCard(
             }
         }
     }
+}
+
+private data class PickedAttachment(val name: String, val bytes: ByteArray, val isImage: Boolean)
+
+private class AttachmentTooLarge : IOException()
+
+private fun readAttachment(resolver: ContentResolver, uri: Uri, photo: Boolean): PickedAttachment {
+    val mime = resolver.getType(uri)
+    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+    val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count == -1) break
+            if (output.size() + count > ComposerChip.MAX_ATTACHMENT_BYTES) throw AttachmentTooLarge()
+            output.write(buffer, 0, count)
+        }
+        output.toByteArray()
+    } ?: throw IOException()
+    val filename = name ?: "attachment.$extension"
+    if (!photo && mime?.startsWith("image/") != true) return PickedAttachment(filename, bytes, false)
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    if (options.outMimeType in setOf("image/jpeg", "image/png", "image/gif", "image/webp")) {
+        return PickedAttachment(filename, bytes, true)
+    }
+
+    // Preserve orientation when converting HEIC and other picker formats to JPEG.
+    val bitmap = if (Build.VERSION.SDK_INT >= 28) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSampleSize(maxOf(1, (maxOf(info.size.width, info.size.height) + 2047) / 2048))
+        }
+    } else {
+        options.inJustDecodeBounds = false
+        var sample = 1
+        while (maxOf(options.outWidth, options.outHeight) / sample > 2048) sample *= 2
+        options.inSampleSize = sample
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: throw IOException()
+    }
+    val output = ByteArrayOutputStream()
+    try {
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)) throw IOException()
+    } finally {
+        bitmap.recycle()
+    }
+    return PickedAttachment(filename.substringBeforeLast('.') + ".jpg", output.toByteArray(), true)
 }

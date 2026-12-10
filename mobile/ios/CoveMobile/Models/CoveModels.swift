@@ -487,11 +487,25 @@ public struct ComposerChip: Identifiable, Hashable, Sendable {
     public let id: String
     public let label: String
     public let kind: Kind
+    public let attachmentData: Data?
+    let attachmentThreadID: String?
 
     public init(id: String = UUID().uuidString, label: String, kind: Kind) {
+        self.init(id: id, label: label, kind: kind, attachmentData: nil, attachmentThreadID: nil)
+    }
+
+    init(id: String = UUID().uuidString, label: String, kind: Kind, attachmentData: Data?, attachmentThreadID: String?) {
         self.id = id
         self.label = label
         self.kind = kind
+        self.attachmentData = attachmentData
+        self.attachmentThreadID = attachmentThreadID
+    }
+
+    static let maxAttachmentBytes = 10 * 1024 * 1024
+
+    var summaryLabel: String {
+        kind == .file && attachmentData == nil ? "@\(label)" : "[\(label)]"
     }
 }
 

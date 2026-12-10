@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 
 /// Spring-animated sliding segmented control matching desktop `components.Segmented`.
@@ -152,6 +153,8 @@ public struct CoveRemovableChip: View {
     public let chip: ComposerChip
     public let onRemove: () -> Void
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
+    @State private var thumbnail: UIImage?
 
     public init(chip: ComposerChip, onRemove: @escaping () -> Void) {
         self.chip = chip
@@ -160,12 +163,18 @@ public struct CoveRemovableChip: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            if chip.kind == .image {
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 20, height: 20)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else if chip.kind == .image {
                 Image(systemName: "photo")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(pal.textSecondary)
             }
-            Text(chip.kind == .file ? "@\(chip.label)" : chip.label)
+            Text(chip.kind == .file && chip.attachmentData == nil ? "@\(chip.label)" : chip.label)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(pal.textSecondary)
                 .lineLimit(1)
@@ -176,7 +185,7 @@ public struct CoveRemovableChip: View {
                     .padding(3)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("移除 \(chip.label)")
+            .accessibilityLabel(l10n.tf("detail.removeAttachment", ["name": chip.label]))
         }
         .padding(.leading, 9)
         .padding(.trailing, 6)
@@ -186,6 +195,18 @@ public struct CoveRemovableChip: View {
                 .fill(pal.surfaceMuted)
                 .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
         )
+        .task(id: chip.id) {
+            guard chip.kind == .image, let data = chip.attachmentData else { return }
+            let image = await Task.detached { () -> CGImage? in
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 80
+                ] as CFDictionary)
+            }.value
+            thumbnail = image.map { UIImage(cgImage: $0) }
+        }
         .transition(.scale(scale: 0.92).combined(with: .opacity))
     }
 }

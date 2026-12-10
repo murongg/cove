@@ -6,6 +6,7 @@ import Testing
 private struct SyntheticBackendClient: CoveBackendClient {
     var snapshot: WorkspaceSnapshot
     var rejectSend = false
+    var failUpload = false
 
     init() {
         self.snapshot = Self.makeSnapshot()
@@ -42,6 +43,7 @@ private struct SyntheticBackendClient: CoveBackendClient {
     func resolveApproval(id: String, decision: ApprovalDecision) async throws {}
 
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
+        if failUpload { throw CoveRemoteError.httpError(503, "Synthetic failure") }
         if rejectSend { throw CoveRemoteError.httpError(409, "Question pending") }
         return "synthetic reply (\(mode.shortCode))"
     }
@@ -350,6 +352,21 @@ struct CoveStoreTests {
         #expect(store.composerText == "  Keep this draft  ")
         #expect(store.composerChips == chips)
         #expect(store.thread(id: thread.id)?.messages == thread.messages)
+    }
+
+    @Test func failedAttachmentOnlySendRestoresDraft() async throws {
+        var backend = SyntheticBackendClient()
+        backend.failUpload = true
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+        store.openThread(id: "t1")
+        store.addAttachment(threadID: "t1", name: "trace.log", data: Data([1]), isImage: false)
+        let original = store.thread(id: "t1")?.messages
+        await store.sendComposerMessage(threadID: "t1")
+        #expect(store.composerChips(for: "t1").first?.attachmentData == Data([1]))
+        #expect(store.thread(id: "t1")?.messages == original)
+        #expect(store.toast != nil)
     }
 
     @Test func createNewTaskWithDirectoryAndQuickMode() async {

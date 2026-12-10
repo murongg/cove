@@ -68,6 +68,7 @@ public final class CoveStore {
     // Composer & Diff state
     public var composerText: String = ""
     public var composerChips: [ComposerChip] = []
+    private(set) var sendingAttachmentThreadIDs: Set<String> = []
     public var permissionMode: PermissionMode {
         didSet { defaults.set(permissionMode.rawValue, forKey: Self.permissionModeDefaultsKey) }
     }
@@ -606,6 +607,23 @@ public final class CoveStore {
         }
     }
 
+    func composerChips(for threadID: String) -> [ComposerChip] {
+        composerChips.filter { $0.attachmentThreadID == nil || $0.attachmentThreadID == threadID }
+    }
+
+    func addAttachment(threadID: String, name: String, data: Data, isImage: Bool) {
+        guard navigationPath.last == threadID, !sendingAttachmentThreadIDs.contains(threadID) else { return }
+        let uploads = composerChips(for: threadID).compactMap(\.attachmentData)
+        guard !data.isEmpty, uploads.count < 10,
+              data.count + uploads.reduce(0, { $0 + $1.count }) <= ComposerChip.maxAttachmentBytes else {
+            showToast(title: l10n.t("detail.attach"), subtitle: l10n.t("detail.attachmentLimit"))
+            return
+        }
+        composerChips.append(ComposerChip(
+            label: name, kind: isImage ? .image : .file, attachmentData: data, attachmentThreadID: threadID
+        ))
+    }
+
     public func removeChip(id: String) {
         withAnimation(CoveMotion.chip) {
             composerChips.removeAll { $0.id == id }
@@ -639,16 +657,19 @@ public final class CoveStore {
             return
         }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
-        guard !threads[tIdx].hasPendingQuestion else { return }
+        let attachedChips = composerChips(for: threadID)
+        let hasUploads = attachedChips.contains { $0.attachmentData != nil }
+        guard (!trimmed.isEmpty || hasUploads), let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
+        guard !threads[tIdx].hasPendingQuestion, !sendingAttachmentThreadIDs.contains(threadID) else { return }
+        if hasUploads { sendingAttachmentThreadIDs.insert(threadID) }
+        defer { if hasUploads { sendingAttachmentThreadIDs.remove(threadID) } }
 
         let draftText = composerText
         let previousStatus = threads[tIdx].status
         let previousSnippet = threads[tIdx].snippet
-        let attachedChips = composerChips
         let summary = attachedChips.isEmpty
             ? nil
-            : attachedChips.map { $0.kind == .file ? "@\($0.label)" : "[\($0.label)]" }.joined(separator: " · ")
+            : attachedChips.map(\.summaryLabel).joined(separator: " · ")
 
         let userTurn = ChatTurn(role: .user, text: trimmed, attachedSummary: summary)
         withAnimation(CoveMotion.disclosure) {
@@ -656,7 +677,7 @@ public final class CoveStore {
             threads[tIdx].status = .running
             threads[tIdx].snippet = "正在思考并应用修改…"
             composerText = ""
-            composerChips = []
+            composerChips.removeAll { $0.attachmentThreadID == nil || $0.attachmentThreadID == threadID }
         }
 
         let assistantID = UUID().uuidString
@@ -680,26 +701,27 @@ public final class CoveStore {
             } else {
                 await loadThreadDetailIfLive(id: threadID)
             }
-        } catch CoveRemoteError.httpError(409, let message) {
+        } catch {
+            let questionPending: Bool
+            if case CoveRemoteError.httpError(409, _) = error { questionPending = true }
+            else { questionPending = false }
+            let restore = questionPending || hasUploads
             if let idx = threads.firstIndex(where: { $0.id == threadID }),
                threads[idx].messages.contains(where: { $0.id == assistantID }) {
-                threads[idx].messages.removeAll { $0.id == userTurn.id || $0.id == assistantID }
-                threads[idx].status = previousStatus
-                threads[idx].snippet = previousSnippet
+                threads[idx].messages.removeAll { $0.id == assistantID || (restore && $0.id == userTurn.id) }
+                threads[idx].status = restore ? previousStatus : .ready
+                if restore { threads[idx].snippet = previousSnippet }
             }
-            if navigationPath.last == threadID {
-                if composerText.isEmpty { composerText = draftText }
-                if composerChips.isEmpty { composerChips = attachedChips }
+            if restore, client != nil, threads.contains(where: { $0.id == threadID }) {
+                let active = navigationPath.last == threadID
+                if active && composerText.isEmpty { composerText = draftText }
+                let existingIDs = Set(composerChips.map(\.id))
+                composerChips.append(contentsOf: attachedChips.filter {
+                    !existingIDs.contains($0.id) && ($0.attachmentData != nil || active)
+                })
             }
-            await loadThreadMessagesOnlyIfLive(id: threadID)
-            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: message)
-        } catch {
-            if let ti = threads.firstIndex(where: { $0.id == threadID }),
-               let mi = threads[ti].messages.firstIndex(where: { $0.id == assistantID }) {
-                threads[ti].messages.remove(at: mi)
-                threads[ti].status = .ready
-            }
-            showToast(title: "发送失败", subtitle: error.localizedDescription)
+            if questionPending { await loadThreadMessagesOnlyIfLive(id: threadID) }
+            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: error.localizedDescription)
         }
     }
 
@@ -765,6 +787,7 @@ public final class CoveStore {
             withAnimation(CoveMotion.disclosure) {
                 threads.removeAll { $0.id == threadID }
                 approvals.removeAll { $0.threadID == threadID }
+                composerChips.removeAll { $0.attachmentThreadID == threadID }
                 if navigationPath.contains(threadID) {
                     navigationPath.removeAll { $0 == threadID }
                 }
@@ -933,6 +956,7 @@ public final class CoveStore {
         approvals = []
         pairedDevices = []
         notifiedApprovalIDs = []
+        composerChips.removeAll { $0.attachmentData != nil }
         navigationPath = []
         liveActivities.endAll()
         showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
