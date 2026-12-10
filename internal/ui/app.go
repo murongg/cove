@@ -1991,7 +1991,7 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 
 func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
 	if busy, _ := threadActiveRun(t); busy {
-		t.Queue = append(t.Queue, QueuedMessage{
+		a.enqueueMessage(t, QueuedMessage{
 			ID:          a.nextID("qm"),
 			Text:        text,
 			QuotedRefs:  refs,
@@ -2001,6 +2001,15 @@ func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []str
 		return
 	}
 	a.dispatchPromptToThread(tab, t, text, refs, atts)
+}
+
+func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
+	t.Queue = append(t.Queue, msg)
+	a.publishQueue(t)
+}
+
+func (a *App) publishQueue(t *Thread) {
+	a.publishRemoteEvent("thread.queue", map[string]string{"thread_id": t.ID})
 }
 
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
@@ -2042,8 +2051,9 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	a.focusPane(pane)
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+	a.publishQueue(t)
 	if busy, liveMsg := threadActiveRun(t); busy {
-		if a.trySteerActiveRun(tab, t, liveMsg, qm.Text, qm.QuotedRefs, qm.Attachments) {
+		if (qm.PermissionMode == "" || qm.PermissionMode == t.Mode) && a.trySteerActiveRun(tab, t, liveMsg, qm.Text, qm.QuotedRefs, qm.Attachments) {
 			return
 		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
@@ -2051,7 +2061,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 			c.Toast(a.t("toast.steeredMessage"))
 		}
 	}
-	a.dispatchPromptToThread(tab, t, qm.Text, qm.QuotedRefs, qm.Attachments)
+	a.dispatchQueuedMessage(tab, t, qm)
 }
 
 func (a *App) moveQueuedMessage(t *Thread, from, to int) {
@@ -2065,6 +2075,7 @@ func (a *App) moveQueuedMessage(t *Thread, from, to int) {
 		copy(t.Queue[to+1:from+1], t.Queue[to:from])
 	}
 	t.Queue[to] = qm
+	a.publishQueue(t)
 }
 
 func (a *App) promoteQueuedMessage(t *Thread, idx int) {
@@ -2077,6 +2088,7 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 	}
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+	a.publishQueue(t)
 	tab.ComposerInput = qm.Text
 	tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
 	tab.Attachments = cloneAttachments(qm.Attachments)
@@ -2088,6 +2100,7 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 		return
 	}
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+	a.publishQueue(t)
 }
 
 func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text string, refs []string, atts []Attachment) bool {
@@ -2182,6 +2195,10 @@ func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
 }
 
 func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
+	a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
+}
+
+func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) {
 	c := a.uiCtx
 	if t == nil {
 		return
@@ -2190,13 +2207,16 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 		a.toast(a.t("confirm.worktreeBusy"))
 		return
 	}
-	text = strings.TrimSpace(text)
-	atts = cloneAttachments(atts)
+	text := strings.TrimSpace(msg.Text)
+	atts := cloneAttachments(msg.Attachments)
 	if text == "" && len(atts) == 0 {
 		return
 	}
 
-	displayText := formatPromptDisplay(text, refs)
+	if msg.PermissionMode != "" {
+		t.Mode = msg.PermissionMode
+	}
+	displayText := formatPromptDisplay(text, msg.QuotedRefs)
 	agentPrompt, imagePaths, filePaths := buildAgentPromptWithFiles(displayText, atts)
 
 	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
@@ -2211,8 +2231,11 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 		}
 	}
 
+	if msg.ID == "" {
+		msg.ID = a.nextID("msg-u")
+	}
 	t.Messages = append(t.Messages, &Message{
-		ID:          a.nextID("msg-u"),
+		ID:          msg.ID,
 		IsUser:      true,
 		Text:        displayText,
 		Attachments: atts,

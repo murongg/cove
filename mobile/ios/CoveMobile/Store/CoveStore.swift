@@ -217,6 +217,7 @@ public final class CoveStore {
                 var merged = incoming
                 if let prev = existingByID[incoming.id] {
                     if merged.messages.isEmpty { merged.messages = prev.messages }
+                    merged.queuedMessages = prev.queuedMessages
                     if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !prev.diffs.isEmpty {
                         merged.diffs = prev.diffs
                     }
@@ -314,7 +315,7 @@ public final class CoveStore {
         // so the SSE stream never stalls and every trailing delta or completion
         // event is guaranteed to trigger a follow-up fetch.
         pendingSSENeedsThread = true
-        let isLightDelta = (frame.event == "message.delta")
+        let isLightDelta = frame.event == "message.delta" || frame.event == "thread.queue"
         if !isLightDelta || navigationPath.isEmpty {
             pendingSSENeedsSnapshot = true
         }
@@ -648,6 +649,7 @@ public final class CoveStore {
         let draftText = composerText
         let previousStatus = threads[tIdx].status
         let previousSnippet = threads[tIdx].snippet
+        let waitsForHost = liveClient != nil && previousStatus != .ready
         let attachedChips = composerChips
         let summary = attachedChips.isEmpty
             ? nil
@@ -655,16 +657,18 @@ public final class CoveStore {
 
         let userTurn = ChatTurn(role: .user, text: trimmed, attachedSummary: summary)
         withAnimation(CoveMotion.disclosure) {
-            threads[tIdx].messages.append(userTurn)
-            threads[tIdx].status = .running
-            threads[tIdx].snippet = "正在思考并应用修改…"
+            if !waitsForHost {
+                threads[tIdx].messages.append(userTurn)
+                threads[tIdx].status = .running
+                threads[tIdx].snippet = "正在思考并应用修改…"
+            }
             composerText = ""
             composerChips = []
         }
 
         let assistantID = UUID().uuidString
         let placeholder = ChatTurn(id: assistantID, role: .assistant, text: "", isStreaming: true)
-        threads[tIdx].messages.append(placeholder)
+        if !waitsForHost { threads[tIdx].messages.append(placeholder) }
         syncLiveActivity()
 
         do {
@@ -687,7 +691,7 @@ public final class CoveStore {
                 threads[ti].messages[mi].isStreaming = false
                 threads[ti].snippet = immediateReply
             } else {
-                await loadThreadDetailIfLive(id: threadID)
+                await loadThreadMessagesOnlyIfLive(id: threadID)
             }
         } catch CoveRemoteError.httpError(409, let message) {
             if let idx = threads.firstIndex(where: { $0.id == threadID }),
@@ -708,7 +712,11 @@ public final class CoveStore {
                 threads[ti].messages.remove(at: mi)
                 threads[ti].status = .ready
             }
-            showToast(title: "发送失败", subtitle: error.localizedDescription)
+            if waitsForHost && navigationPath.last == threadID {
+                if composerText.isEmpty { composerText = draftText }
+                if composerChips.isEmpty { composerChips = attachedChips }
+            }
+            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: error.localizedDescription)
         }
     }
 
@@ -816,6 +824,7 @@ public final class CoveStore {
             if let idx = threads.firstIndex(where: { $0.id == threadID }) {
                 var merged = updated
                 if merged.messages.isEmpty { merged.messages = threads[idx].messages }
+                merged.queuedMessages = threads[idx].queuedMessages
                 if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
                     merged.diffs = threads[idx].diffs
                 }

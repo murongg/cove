@@ -670,6 +670,46 @@ struct CoveStoreTests {
     #expect(question.canSubmit([AgentQuestionAnswer(other: "Blue")]))
 }
 
+private final class QueueFixtureProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "mock-host.invalid"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        let queue = url.lastPathComponent == "active"
+            ? #", "queued_messages":[{"id":"q1","role":"user","text":"First follow-up"},{"id":"q2","role":"user","text":"Second follow-up"}]"#
+            : ""
+        let body = """
+        {"id":"sample","repo_name":"","title":"Sample","snippet":"","branch":"","base_branch":"main","provider":"codex","model":"","status":"running","added":0,"deleted":0,"messages":[{"id":"active","role":"assistant","text":"","is_streaming":true}]\(queue)}
+        """
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: Data(body.utf8))
+        client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@Test func remoteThreadDecodesQueueSeparatelyFromTranscript() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [QueueFixtureProtocol.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    let client = try LiveCoveServeClient(
+        credentials: PairedHostCredentials(baseURL: "https://mock-host.invalid", token: "mock-token", deviceID: "mock-device", hostName: "Mock host"),
+        session: session
+    )
+    let active = try await client.fetchThread(id: "active")
+    #expect(active.messages.map(\.id) == ["active"])
+    #expect(active.queuedMessages?.map(\.id) == ["q1", "q2"])
+    let drained = try await client.fetchThread(id: "drained")
+    #expect(drained.queuedMessages == nil)
+}
+
 @Test func qrScanResumesAfterPairingAttempt() {
     var scan = QRScanGate()
     let first = "cove://pair?code=TEST0001"

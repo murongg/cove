@@ -349,10 +349,11 @@ func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool
 // QueuedMessage is a pending user prompt waiting to execute once the active
 // agent turn finishes, or ready to interrupt/steer immediately.
 type QueuedMessage struct {
-	ID          string
-	Text        string
-	QuotedRefs  []string
-	Attachments []Attachment
+	ID             string
+	Text           string
+	QuotedRefs     []string
+	Attachments    []Attachment
+	PermissionMode agent.PermissionMode
 }
 
 // WorkspaceMode identifies where a Thread runs on disk.

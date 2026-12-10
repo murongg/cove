@@ -701,6 +701,86 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 	}
 }
 
+func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
+	type turn struct {
+		req    agent.RunRequest
+		ctx    context.Context
+		finish func()
+	}
+	started := make(chan turn, 3)
+	runner := &fakeRunner{onStart: func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		done := make(chan struct{})
+		finish := sync.OnceFunc(func() { close(done) })
+		emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
+		started <- turn{req, ctx, finish}
+		return agent.NewRunHandle(finish, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(in SendMessageInput) Message {
+		t.Helper()
+		msg, err := engine.SendMessage(t.Context(), thread.ID, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	next := func() turn {
+		t.Helper()
+		select {
+		case run := <-started:
+			return run
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for next turn")
+			return turn{}
+		}
+	}
+	send(SendMessageInput{Text: "First"})
+	first := next()
+	secondMessage := send(SendMessageInput{Text: "Second", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only"})
+	send(SendMessageInput{Text: "Third"})
+	snapshot, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Messages) != 2 || first.ctx.Err() != nil {
+		t.Fatalf("follow-ups replaced active turn: messages=%d, context=%v", len(snapshot.Messages), first.ctx.Err())
+	}
+	payload, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		Queued []Message `json:"queued_messages"`
+	}
+	if err := json.Unmarshal(payload, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Queued) != 2 || detail.Queued[0].ID != secondMessage.ID || detail.Queued[1].Text != "Third" {
+		t.Fatalf("remote detail did not expose FIFO queue: %s", payload)
+	}
+	first.finish()
+	second := next()
+	if second.req.Prompt != "Referenced files: sample.txt\n\nSecond" || second.req.SessionID != "mock-session" || second.req.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, ParsePermissionMode("plan_only")) {
+		t.Fatalf("unexpected second turn: %+v", second.req)
+	}
+	snapshot, err = engine.ThreadByID(thread.ID)
+	if err != nil || len(snapshot.Messages) != 4 || snapshot.Messages[2].ID != secondMessage.ID {
+		t.Fatalf("queued message identity changed: %+v, %v", snapshot.Messages, err)
+	}
+	second.finish()
+	if third := next(); third.req.Prompt != "Third" {
+		t.Fatalf("unexpected third prompt: %q", third.req.Prompt)
+	}
+}
+
 func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 	runner := &fakeRunner{}
 	engine, err := NewEngine(Options{Runner: runner})

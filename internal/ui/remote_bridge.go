@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -670,6 +671,9 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 	}
 
 	if includeDetail {
+		for _, msg := range th.Queue {
+			out.QueuedMessages = append(out.QueuedMessages, remoteQueuedMessage(msg))
+		}
 		out.Messages = make([]core.Message, 0, len(th.Messages))
 		for _, m := range th.Messages {
 			if m == nil {
@@ -1256,23 +1260,31 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 			return
 		}
 		result = nil
-		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
-			th.Mode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
+		msg := QueuedMessage{
+			ID:         d.app.nextID("msg-u"),
+			Text:       text,
+			QuotedRefs: slices.Clone(in.QuotedFiles),
 		}
-		d.app.dispatchPromptToThread(nil, th, text, in.QuotedFiles, nil)
+		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
+			msg.PermissionMode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
+		}
+		out = remoteQueuedMessage(msg)
+		if busy, _ := threadActiveRun(th); busy {
+			d.app.enqueueMessage(th, msg)
+			d.app.markChat()
+			return
+		}
+		d.app.dispatchQueuedMessage(nil, th, msg)
 		d.app.markChat()
 		d.app.markSidebar()
-		// Find the newly appended user message to return in the HTTP response.
-		for i := len(th.Messages) - 1; i >= 0; i-- {
-			if th.Messages[i] != nil && th.Messages[i].IsUser {
-				out = convertDesktopMessage(th.Messages[i])
-				break
-			}
-		}
 	}); err != nil {
 		return core.Message{}, err
 	}
 	return out, result
+}
+
+func remoteQueuedMessage(msg QueuedMessage) core.Message {
+	return core.Message{ID: msg.ID, Role: "user", Text: formatPromptDisplay(msg.Text, msg.QuotedRefs)}
 }
 
 // IDs include the message because some runners restart their question sequence each turn.

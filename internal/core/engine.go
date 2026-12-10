@@ -49,11 +49,16 @@ type Options struct {
 	CreatePRFunc  func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
 }
 
-type activeRun struct {
-	messageID string
-	cancel    context.CancelFunc
-	handle    *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+type queuedMessage struct {
+	message Message
+	input   SendMessageInput
+}
 
+type activeRun struct {
+	messageID      string
+	cancel         context.CancelFunc
+	handle         *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+	outcome        agent.TurnOutcome
 	startedAt      time.Time
 	textBlocks     agent.TextBlocks
 	textNeedsBreak bool
@@ -622,19 +627,25 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		return Message{}, ErrQuestionPending
 	}
 
-	prev := e.activeRuns[threadID]
-	if prev != nil && len(th.Messages) > 0 {
-		previous := &th.Messages[len(th.Messages)-1]
-		previous.IsStreaming = false
-		previous.Questions = nil
-	}
-
 	userMsg := Message{
 		ID:              "msg-" + randomHex(4),
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: strings.TrimSpace(in.AttachedSummary),
 	}
+	if e.activeRuns[threadID] != nil {
+		in.QuotedFiles = slices.Clone(in.QuotedFiles)
+		th.queue = append(th.queue, queuedMessage{message: userMsg, input: in})
+		e.mu.Unlock()
+		e.bus.Publish("thread.queue", map[string]string{"thread_id": threadID})
+		return userMsg, nil
+	}
+	return userMsg, e.startTurnLocked(ctx, th, userMsg, in)
+}
+
+// startTurnLocked reserves the turn before releasing e.mu so concurrent sends queue behind it.
+func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Message, in SendMessageInput) error {
+	threadID := th.ID
 	assistantID := "msg-" + randomHex(4)
 	assistantMsg := Message{
 		ID:          assistantID,
@@ -646,9 +657,9 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	th.Snippet = "工作中…"
 	th.UpdatedAt = time.Now().UTC()
 
-	promptForAgent := text
+	promptForAgent := userMsg.Text
 	if len(in.QuotedFiles) > 0 {
-		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), text)
+		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), userMsg.Text)
 	}
 
 	provider := NormalizeProvider(th.Provider)
@@ -678,7 +689,6 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	e.persistLocked()
 	e.mu.Unlock()
 
-	prev.stop()
 	e.bus.Publish("message.added", map[string]any{
 		"thread_id": threadID,
 		"message":   userMsg,
@@ -697,7 +707,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		defer cancel()
 		e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
 		e.finishTurn(threadID, run)
-		return userMsg, err
+		return err
 	}
 
 	e.mu.Lock()
@@ -717,7 +727,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		e.finishTurn(threadID, run)
 	}()
 
-	return userMsg, nil
+	return nil
 }
 
 // CancelThread terminates an active background agent run on threadID.
@@ -1231,6 +1241,8 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 			pubKind = "thread.updated"
 			pubPayload = map[string]string{"thread_id": threadID}
 		}
+	case agent.EventDone:
+		run.outcome = ev.Outcome
 	case agent.EventError:
 		msg.IsStreaming = false
 		msg.Questions = nil
@@ -1263,6 +1275,8 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	}
 	delete(e.activeRuns, threadID)
 	th := e.findThreadLocked(threadID)
+	// A failed or explicitly cancelled turn leaves its follow-ups paused.
+	advance := !e.closed && len(th.queue) > 0 && run.outcome == "" && th.Status == "running" && !e.hasPendingApprovalLocked(threadID)
 	message := &th.Messages[len(th.Messages)-1]
 	if th.Status == "running" || len(message.Questions) > 0 && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
 		th.Status = "ready"
@@ -1270,6 +1284,12 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	message.IsStreaming = false
 	message.Questions = nil
 	th.UpdatedAt = time.Now().UTC()
+	if advance {
+		next := th.queue[0]
+		th.queue = slices.Delete(th.queue, 0, 1)
+		_ = e.startTurnLocked(e.closeCtx, th, next.message, next.input)
+		return
+	}
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	thSnap := cloneThread(th, false)
@@ -1547,10 +1567,14 @@ func (e *Engine) countsLocked() (running int, pending int) {
 
 func cloneThread(t *Thread, includeFull bool) Thread {
 	cp := *t
+	cp.queue = nil
 	if includeFull {
 		cp.Messages = slices.Clone(t.Messages)
 		for i := range cp.Messages {
 			presentMessage(&cp.Messages[i])
+		}
+		for _, queued := range t.queue {
+			cp.QueuedMessages = append(cp.QueuedMessages, queued.message)
 		}
 		cp.Diffs = slices.Clone(t.Diffs)
 	} else {

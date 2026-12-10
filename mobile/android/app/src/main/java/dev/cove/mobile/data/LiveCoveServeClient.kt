@@ -668,6 +668,7 @@ private data class ThreadDTO(
     val deleted: Int = 0,
     @SerialName("pr_number") val prNumber: String = "",
     val messages: List<MessageDTO>? = null,
+    @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
     val diffs: List<DiffFileDTO>? = null
 ) {
     fun toDomain(): AgentThread {
@@ -692,7 +693,8 @@ private data class ThreadDTO(
             deleted = deleted,
             prNumber = prNumber.ifEmpty { null },
             messages = messages.orEmpty().map { it.toDomain() },
-            diffs = diffs.orEmpty().map { it.toDomain() }
+            diffs = diffs.orEmpty().map { it.toDomain() },
+            queuedMessages = queuedMessages.orEmpty().map { it.toDomain() }
         )
     }
 }
