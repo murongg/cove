@@ -89,6 +89,7 @@ type QuestionPrompt struct {
 	BeforeText string
 	AfterText  string
 	Questions  []QuestionItem
+	EndOffset  int // Byte offset after the final option in the original text.
 }
 
 type optionRun struct {
@@ -181,12 +182,14 @@ func ExtractQuestionPrompt(text string) (*QuestionPrompt, bool) {
 		beforeParts = append(beforeParts, gluedPreamble)
 	}
 	beforeText := strings.Join(beforeParts, "\n\n")
-	afterText := strings.TrimLeft(strings.Join(lines[runs[len(runs)-1].endLine:], "\n"), " \t\n")
+	end := runs[len(runs)-1].endLine
+	afterText := strings.TrimLeft(strings.Join(lines[end:], "\n"), " \t\n")
 
 	return &QuestionPrompt{
 		BeforeText: beforeText,
 		AfterText:  afterText,
 		Questions:  questions,
+		EndOffset:  questionEndOffset(text, end),
 	}, true
 }
 
@@ -245,7 +248,19 @@ func ExtractCodexQuestionPrompt(text string) (*QuestionPrompt, bool) {
 		BeforeText: strings.TrimRight(strings.Join(lines[:start], "\n"), " \t\n"),
 		AfterText:  strings.TrimLeft(strings.Join(lines[end:], "\n"), " \t\n"),
 		Questions:  questions,
+		EndOffset:  questionEndOffset(text, end),
 	}, true
+}
+
+func questionEndOffset(text string, endLine int) int {
+	// Both parsers normalize line endings. Count bytes in the original text
+	// and stop before the final option's line break and any following prose.
+	remaining := text
+	for range endLine - 1 {
+		_, remaining, _ = strings.Cut(remaining, "\n")
+	}
+	last, _, _ := strings.Cut(remaining, "\n")
+	return len(text) - len(remaining) + len(strings.TrimRight(last, "\r"))
 }
 
 func findOptionRuns(lines []string) []optionRun {

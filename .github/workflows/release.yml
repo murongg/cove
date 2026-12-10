@@ -173,7 +173,8 @@ jobs:
           LDFLAGS="-s -w -X main.version=${TAG}"
           go build -trimpath -ldflags "${LDFLAGS}" -o stage/cove .
           chmod +x stage/cove
-          tar -C stage -czf "dist/Cove-${TAG}-linux-${GOARCH}.tar.gz" cove
+          cp LICENSE stage/LICENSE
+          tar -C stage -czf "dist/Cove-${TAG}-linux-${GOARCH}.tar.gz" cove LICENSE
           ls -lh dist/
 
       - name: Upload Linux release archive
@@ -257,6 +258,32 @@ jobs:
       - build-windows
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout release history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Select desktop release notes baseline
+        id: notes
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous="$(go run ./scripts/release-notes "${TAG}" desktop)"
+          echo "previous_tag=${previous}" >> "${GITHUB_OUTPUT}"
+          if [[ -z "${previous}" ]]; then
+            body="${RUNNER_TEMP}/release-notes.md"
+            go run ./scripts/release-notes -notes "${TAG}" desktop > "${body}"
+            echo "body_path=${body}" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -275,6 +302,9 @@ jobs:
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
           name: Cove ${{ needs.verify.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.notes.outputs.previous_tag != '' }}
+          previous_tag: ${{ steps.notes.outputs.previous_tag }}
+          body_path: ${{ steps.notes.outputs.body_path }}
           files: release-assets/*

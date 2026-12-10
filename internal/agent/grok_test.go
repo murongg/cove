@@ -51,6 +51,7 @@ func TestGrokACP(t *testing.T) {
 			var usage, exit int
 			var image bool
 			var statuses []string
+			var hooks []Event
 			h, err := startACP(ctx, exe, cfg, req, func(ev Event) {
 				switch ev.Kind {
 				case EventSession:
@@ -66,6 +67,10 @@ func TestGrokACP(t *testing.T) {
 				case EventPlan:
 					plan = ev.PlanSteps[0].Title
 				case EventToolEnd:
+					if ev.ToolHookName != "" {
+						hooks = append(hooks, ev)
+						return
+					}
 					shellOutput = ev.ToolDetail
 					if ev.ToolExitCode != nil {
 						exit = *ev.ToolExitCode
@@ -98,6 +103,24 @@ func TestGrokACP(t *testing.T) {
 			}
 			if !slices.Equal(statuses, wantStatuses) {
 				t.Errorf("statuses = %q; want %q", statuses, wantStatuses)
+			}
+			if len(hooks) != 6 {
+				t.Fatalf("expected three executed hooks on each Grok notification channel, got %+v", hooks)
+			}
+			for i, target := range []string{"global/check", "project/check", "project/gate"} {
+				hook := hooks[i]
+				if hook.ToolHookName != "PreToolUse" || hook.ToolTarget != target || hook.ToolID == "" || hook.ToolID != hooks[i+3].ToolID {
+					t.Errorf("unexpected hook row or replay identity: %+v", hook)
+				}
+			}
+			if hooks[0].ToolID == hooks[1].ToolID || hooks[1].ToolID == hooks[2].ToolID || hooks[0].ToolID == hooks[2].ToolID {
+				t.Fatal("hook runs in the same batch must have distinct IDs")
+			}
+			if !hooks[1].ToolError || !strings.Contains(hooks[1].ToolDetail, "Synthetic failure") || !strings.Contains(hooks[1].ToolDetail, "Synthetic output") {
+				t.Errorf("failed hook lost its diagnostics: %+v", hooks[1])
+			}
+			if hooks[2].ToolError || hooks[2].ToolMeta != "denied" {
+				t.Errorf("blocked hook should show a denial rather than a failure: %+v", hooks[2])
 			}
 		})
 	}

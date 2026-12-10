@@ -2,6 +2,7 @@ package dev.cove.mobile.ui.sheets
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -135,8 +136,16 @@ fun QRPairingSheet(
                 }
             } else {
                 SquareQRScannerSection(
-                    onScanned = { payload ->
-                        scope.launch { store.pairHost(payload) }
+                    onScanned = { payload, onFinished ->
+                        scope.launch {
+                            try {
+                                if (!store.state.value.isPairingInProgress && store.state.value.showQRPairingSheet) {
+                                    store.pairHost(payload)
+                                }
+                            } finally {
+                                onFinished()
+                            }
+                        }
                     }
                 )
             }
@@ -172,7 +181,7 @@ fun QRPairingSheet(
 }
 
 @Composable
-private fun SquareQRScannerSection(onScanned: (String) -> Unit) {
+private fun SquareQRScannerSection(onScanned: (String, () -> Unit) -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val context = LocalContext.current
@@ -281,12 +290,37 @@ private fun SquareQRScannerSection(onScanned: (String) -> Unit) {
     }
 }
 
+internal class QRScanGate {
+    private var isPairing = false
+    private var lastPayload: String? = null
+    private var lastSeen = 0L
+
+    fun begin(payload: String, now: Long): Boolean {
+        if (payload == lastPayload) {
+            val stillVisible = now - lastSeen < 1_000
+            lastSeen = now
+            // A code held in front of the camera must not keep retrying.
+            if (stillVisible) return false
+        }
+        if (isPairing) return false
+        isPairing = true
+        lastPayload = payload
+        lastSeen = now
+        return true
+    }
+
+    fun finish() {
+        isPairing = false
+    }
+}
+
 @Composable
-private fun CameraXQRPreview(onScanned: (String) -> Unit) {
+private fun CameraXQRPreview(onScanned: (String, () -> Unit) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
-    var emitted by remember { mutableStateOf(false) }
+    val scan = remember { QRScanGate() }
+    val currentOnScanned by rememberUpdatedState(onScanned)
 
     DisposableEffect(Unit) {
         onDispose { executor.shutdown() }
@@ -310,9 +344,13 @@ private fun CameraXQRPreview(onScanned: (String) -> Unit) {
                 }
                 analysis.setAnalyzer(executor) { image ->
                     decodeQRFromImage(image, reader)?.let { raw ->
-                        if (!emitted && raw.startsWith("cove://pair")) {
-                            emitted = true
-                            ContextCompat.getMainExecutor(ctx).execute { onScanned(raw) }
+                        if (raw.startsWith("cove://pair")) {
+                            val seenAt = SystemClock.elapsedRealtime()
+                            ContextCompat.getMainExecutor(ctx).execute {
+                                if (!executor.isShutdown && scan.begin(raw, seenAt)) {
+                                    currentOnScanned(raw, scan::finish)
+                                }
+                            }
                         }
                     }
                     image.close()

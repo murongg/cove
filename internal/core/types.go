@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 )
 
 // HostInfo describes the Cove host serving remote mobile clients over Tailscale.
@@ -44,6 +45,11 @@ type ToolCall struct {
 	IsRunning    bool   `json:"is_running"`
 	Failed       bool   `json:"failed,omitempty"`
 	Output       string `json:"output"`
+
+	TextOffset int              `json:"-"`
+	Action     agent.ToolAction `json:"-"`
+	blockID    string
+	afterBlock string
 }
 
 // Message represents one user or assistant turn in a thread transcript.
@@ -56,8 +62,12 @@ type Message struct {
 	ReasoningSteps    []string        `json:"reasoning_steps,omitempty"`
 	PlanSteps         []PlanStep      `json:"plan_steps,omitempty"`
 	Tools             []ToolCall      `json:"tools,omitempty"`
+	Timeline          []TimelineEntry `json:"timeline,omitempty"`
 	IsStreaming       bool            `json:"is_streaming,omitempty"`
 	Questions         []Questionnaire `json:"questions,omitempty"`
+
+	activities       []ToolCall
+	timelineRecorded bool
 }
 
 // DiffLine is one line in a structured unified diff returned to mobile clients.
@@ -81,29 +91,32 @@ type DiffFile struct {
 
 // Thread is a live or persisted agent conversation attached to a worktree or repo.
 type Thread struct {
-	ID           string     `json:"id"`
-	RepoID       string     `json:"repo_id,omitempty"`
-	RepoName     string     `json:"repo_name"`
-	Title        string     `json:"title"`
-	Snippet      string     `json:"snippet"`
-	Branch       string     `json:"branch"`
-	BaseBranch   string     `json:"base_branch"`
-	WorktreePath string     `json:"worktree_path,omitempty"`
-	Workspace    string     `json:"workspace,omitempty"` // "worktree", "main", "quick"
-	Provider     string     `json:"provider"`
-	Model        string     `json:"model"`
-	ModelID      string     `json:"model_id,omitempty"`
-	Effort       string     `json:"effort,omitempty"`
-	SessionID    string     `json:"session_id,omitempty"`
-	Status       string     `json:"status"` // "waiting", "running", "ready"
-	UpdatedAt    time.Time  `json:"updated_at"`
-	Added        int        `json:"added"`
-	Deleted      int        `json:"deleted"`
-	PRNumber     string     `json:"pr_number,omitempty"`
-	PRURL        string     `json:"pr_url,omitempty"`
-	Messages     []Message  `json:"messages,omitempty"`
-	Diffs        []DiffFile `json:"diffs,omitempty"`
-	mode         agent.PermissionMode
+	ID             string               `json:"id"`
+	RepoID         string               `json:"repo_id,omitempty"`
+	RepoName       string               `json:"repo_name"`
+	Title          string               `json:"title"`
+	Snippet        string               `json:"snippet"`
+	Branch         string               `json:"branch"`
+	BaseBranch     string               `json:"base_branch"`
+	WorktreePath   string               `json:"worktree_path,omitempty"`
+	Workspace      string               `json:"workspace,omitempty"` // "worktree", "main", "quick"
+	Provider       string               `json:"provider"`
+	Model          string               `json:"model"`
+	ModelID        string               `json:"model_id,omitempty"`
+	Effort         string               `json:"effort,omitempty"`
+	SessionID      string               `json:"session_id,omitempty"`
+	Status         string               `json:"status"` // "waiting", "running", "ready"
+	UpdatedAt      time.Time            `json:"updated_at"`
+	Added          int                  `json:"added"`
+	Deleted        int                  `json:"deleted"`
+	PRNumber       string               `json:"pr_number,omitempty"`
+	PRURL          string               `json:"pr_url,omitempty"`
+	Messages       []Message            `json:"messages,omitempty"`
+	QueuedMessages []Message            `json:"queued_messages,omitempty"`
+	Diffs          []DiffFile           `json:"diffs,omitempty"`
+	PermissionMode agent.PermissionMode `json:"permission_mode,omitempty"`
+	queue          []queuedMessage
+	reviewNotes    []config.SavedReviewNote
 }
 
 // Approval represents an interactive tool permission gate (PreToolUse hook or ACP).
@@ -128,15 +141,22 @@ type ModelOption struct {
 	Efforts       []string `json:"efforts,omitempty"`
 }
 
+// PermissionOption is a provider-native mode and its host-localized label.
+type PermissionOption struct {
+	ID    agent.PermissionMode `json:"id"`
+	Label string               `json:"label"`
+}
+
 // AgentInfo describes one CLI coding agent configured on the host.
 type AgentInfo struct {
-	ID           string        `json:"id"`
-	Name         string        `json:"name"`
-	Label        string        `json:"label"`
-	Enabled      bool          `json:"enabled"`
-	Installed    bool          `json:"installed"`
-	DefaultModel string        `json:"default_model,omitempty"`
-	Models       []ModelOption `json:"models,omitempty"`
+	ID           string             `json:"id"`
+	Name         string             `json:"name"`
+	Label        string             `json:"label"`
+	Enabled      bool               `json:"enabled"`
+	Installed    bool               `json:"installed"`
+	DefaultModel string             `json:"default_model,omitempty"`
+	Models       []ModelOption      `json:"models,omitempty"`
+	Permissions  []PermissionOption `json:"permissions,omitempty"`
 }
 
 // DirEntry describes one subdirectory returned by the host directory browser.
@@ -174,13 +194,14 @@ type Event struct {
 
 // CreateThreadInput describes a remote request to launch a new agent task.
 type CreateThreadInput struct {
-	RepoName      string `json:"repo_name,omitempty"`
-	RepoPath      string `json:"repo_path,omitempty"`
-	WorkspaceMode string `json:"workspace_mode"` // "worktree", "main", or "quick"
-	BaseBranch    string `json:"base_branch,omitempty"`
-	Provider      string `json:"provider"`
-	Model         string `json:"model,omitempty"`
-	Prompt        string `json:"prompt"`
+	RepoName       string `json:"repo_name,omitempty"`
+	RepoPath       string `json:"repo_path,omitempty"`
+	WorkspaceMode  string `json:"workspace_mode"` // "worktree", "main", or "quick"
+	BaseBranch     string `json:"base_branch,omitempty"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model,omitempty"`
+	Prompt         string `json:"prompt"`
+	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
 // UpdateThreadInput updates editable thread settings such as model & thinking effort.

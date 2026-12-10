@@ -259,12 +259,13 @@ try {
     Invoke-SignIfConfigured -TargetPath $ExePath
 
     # 4. Package portable .zip (in-app updater target).
+    $LicensePath = Join-Path $RootDir "LICENSE"
     $ZipPath = Join-Path $OutDir ("Cove-{0}-windows-{1}.zip" -f $Version, $GoArch)
     if (Test-Path -LiteralPath $ZipPath) {
         Remove-Item -LiteralPath $ZipPath -Force
     }
     Write-Host "==> Creating $ZipPath"
-    Compress-Archive -Path $ExePath -DestinationPath $ZipPath -CompressionLevel Optimal
+    Compress-Archive -LiteralPath $ExePath, $LicensePath -DestinationPath $ZipPath -CompressionLevel Optimal
 
     # 5. Package Inno Setup installer (.exe).
     $SetupBaseName = "Cove-{0}-windows-{1}-setup" -f $Version, $GoArch
@@ -294,6 +295,7 @@ try {
         "/DArchAllowed=$InnoArch",
         "/DArchInstall64Bit=$InnoArch",
         "/DExePath=$ExePath",
+        "/DLicensePath=$LicensePath",
         "/DIconPath=$IconPath",
         "/DOutputDir=$OutDir",
         "/DOutputBaseFilename=$SetupBaseName",
@@ -314,6 +316,7 @@ try {
         "-arch", $WixArch,
         "-d", "MsiVersion=$MsiVersion",
         "-d", "ExePath=$ExePath",
+        "-d", "LicensePath=$LicensePath",
         "-d", "IconPath=$IconPath",
         "-o", $MsiPath
     )

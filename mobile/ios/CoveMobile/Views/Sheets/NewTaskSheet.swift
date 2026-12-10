@@ -8,12 +8,13 @@ public struct NewTaskSheet: View {
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
 
-    @State private var draft = NewTaskDraft()
+    @State private var draft: NewTaskDraft
     @State private var showDirectoryPicker = false
     @State private var isSubmitting = false
 
     public init(store: CoveStore) {
         self.store = store
+        _draft = State(initialValue: store.newTaskDraft())
     }
 
     private var availableAgents: [HostAgent] {
@@ -80,6 +81,7 @@ public struct NewTaskSheet: View {
                                         ForEach(store.repos) { repo in
                                             let isSelected = draft.repoPath == repo.path || (draft.repoPath.isEmpty && draft.repoName == repo.name)
                                             Button {
+                                                store.rememberTaskRepo(repo.path)
                                                 withAnimation(CoveMotion.fast) {
                                                     draft.repoName = repo.name
                                                     draft.repoPath = repo.path
@@ -152,7 +154,9 @@ public struct NewTaskSheet: View {
                                 let selected = draft.provider == agent.provider
                                 Button {
                                     withAnimation(CoveMotion.fast) {
+                                        store.rememberTaskAgent(agent.provider)
                                         draft.provider = agent.provider
+                                        draft.permissionMode = store.permissionSelection(for: agent.provider)
                                     }
                                 } label: {
                                     HStack(spacing: 8) {
@@ -184,6 +188,25 @@ public struct NewTaskSheet: View {
                                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.97))
                             }
                         }
+                    }
+
+                    let permissions = store.permissionChoices(for: draft.provider)
+                    if permissions.count > 1 {
+                        Picker(selection: Binding(
+                            get: { draft.permissionMode },
+                            set: { mode in
+                                store.rememberPermission(mode, for: draft.provider)
+                                draft.permissionMode = mode
+                            }
+                        )) {
+                            ForEach(permissions) { mode in
+                                Text(mode.localizedTitle(l10n)).tag(mode)
+                            }
+                        } label: {
+                            Text(draft.permissionMode.localizedTitle(l10n))
+                        }
+                        .pickerStyle(.menu)
+                        .tint(pal.textSecondary)
                     }
 
                     // Task prompt (optional)
@@ -237,21 +260,12 @@ public struct NewTaskSheet: View {
             .padding(.bottom, 16)
         }
         .background(pal.surface.ignoresSafeArea())
-        .onAppear {
-            if draft.repoPath.isEmpty, let firstRepo = store.repos.first {
-                draft.repoName = firstRepo.name
-                draft.repoPath = firstRepo.path
-                draft.baseBranch = firstRepo.baseBranch
-            }
-            if let firstAgent = availableAgents.first {
-                draft.provider = firstAgent.provider
-            }
-        }
         .sheet(isPresented: $showDirectoryPicker) {
             HostDirectoryPickerSheet(store: store, initialPath: draft.repoPath) { pickedPath in
                 draft.repoPath = pickedPath
                 draft.repoName = URL(fileURLWithPath: pickedPath).lastPathComponent
                 if let matched = store.repos.first(where: { $0.path == pickedPath }) {
+                    store.rememberTaskRepo(matched.path)
                     draft.baseBranch = matched.baseBranch
                 }
             }

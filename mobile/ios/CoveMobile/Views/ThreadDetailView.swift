@@ -9,6 +9,15 @@ import UIKit
 /// collapsible Reasoning/Plan/Tools, inline Approval Gate, PopoverUp Permission Menu,
 /// removable `@file` chips, and floating Scroll-to-Bottom pill.
 public struct ThreadDetailView: View {
+    private struct ToolID: Hashable {
+        let turnID: String
+        let toolID: String
+    }
+
+    private struct QuestionAnchor: Hashable {
+        let id: String
+    }
+
     @Bindable var store: CoveStore
     public let threadID: String
 
@@ -18,8 +27,8 @@ public struct ThreadDetailView: View {
 
     @State private var expandedReasoningIDs: Set<String> = []
     @State private var expandedPlanIDs: Set<String> = []
-    @State private var expandedToolIDs: Set<String> = []
-    @State private var showModePopover = false
+    @State private var expandedToolIDs: Set<ToolID> = []
+    @State private var activityDisclosure = ActivityDisclosure()
     @State private var showScrollToBottomPill = false
     @State private var showPhotoPicker = false
     @State private var showFilePicker = false
@@ -148,7 +157,7 @@ public struct ThreadDetailView: View {
         .contentShape(Rectangle())
         .simultaneousGesture(
             TapGesture().onEnded {
-                if composerFocused || showModePopover {
+                if composerFocused {
                     dismissComposerFocus()
                 }
             }
@@ -157,9 +166,9 @@ public struct ThreadDetailView: View {
 
     private func chatBody(_ thread: AgentThread) -> some View {
         let lastAssistantID = thread.messages.last(where: { $0.role == .assistant })?.id
-        let lastMessageID = thread.messages.last?.id ?? ""
-        let lastMessageLen = thread.messages.last?.text.count ?? 0
+        let lastMessage = thread.messages.last
         let questions = thread.messages.flatMap { $0.questions ?? [] }
+        let unplacedQuestions = thread.messages.flatMap(\.unplacedQuestions)
 
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
@@ -172,10 +181,8 @@ public struct ThreadDetailView: View {
                         }
                     }
 
-                    ForEach(questions) { question in
-                        AgentQuestionCard(question: question) { answers in
-                            await store.answerQuestion(threadID: thread.id, questionID: question.id, answers: answers)
-                        }
+                    ForEach(unplacedQuestions) { question in
+                        questionCard(question, threadID: thread.id)
                         if let text = question.after_text, !text.isEmpty {
                             CoveMarkdownView(text, baseFontSize: 14.5)
                         }
@@ -218,7 +225,7 @@ public struct ThreadDetailView: View {
             .contentShape(Rectangle())
             .simultaneousGesture(
                 TapGesture().onEnded {
-                    if composerFocused || showModePopover {
+                    if composerFocused {
                         dismissComposerFocus()
                     }
                 }
@@ -259,16 +266,21 @@ public struct ThreadDetailView: View {
                 scrollToBottom(proxy: proxy, animated: false, settle: true)
             }
             .onChange(of: questions.map(\.id)) { _, ids in
-                if !ids.isEmpty { proxy.scrollTo("chat-bottom-anchor", anchor: .bottom) }
+                guard let id = ids.last else { return }
+                if unplacedQuestions.contains(where: { $0.id == id }) {
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                } else {
+                    proxy.scrollTo(QuestionAnchor(id: id), anchor: .bottom)
+                }
             }
             .onChange(of: thread.messages.count) { _, _ in
                 scrollToBottom(proxy: proxy, animated: true, settle: true)
             }
-            .onChange(of: lastMessageID) { _, _ in
+            .onChange(of: lastMessage?.id) { _, _ in
                 scrollToBottom(proxy: proxy, animated: false, settle: true)
             }
-            .onChange(of: lastMessageLen) { _, _ in
-                if !showScrollToBottomPill {
+            .onChange(of: lastMessage) { previous, current in
+                if previous?.id == current?.id, previous?.questions == current?.questions, !showScrollToBottomPill {
                     scrollToBottom(proxy: proxy, animated: false)
                 }
             }
@@ -332,7 +344,10 @@ public struct ThreadDetailView: View {
     }
 
     private func assistantTurnView(_ turn: ChatTurn, thread: AgentThread, isLastAssistant: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let timeline = turn.timeline ?? []
+        let latestActivityID = turn.latestActivityID
+
+        return VStack(alignment: .leading, spacing: 10) {
             // Provider byline
             HStack(spacing: 7) {
                 ProviderBrandIcon(provider: thread.provider, size: 14)
@@ -352,7 +367,7 @@ public struct ThreadDetailView: View {
             }
 
             // Reasoning disclosure
-            if let duration = turn.reasoningDuration, !turn.reasoningSteps.isEmpty {
+            if timeline.isEmpty, let duration = turn.reasoningDuration, !turn.reasoningSteps.isEmpty {
                 let isOpen = expandedReasoningIDs.contains(turn.id)
                 VStack(alignment: .leading, spacing: 6) {
                     Button {
@@ -466,75 +481,29 @@ public struct ThreadDetailView: View {
                 )
             }
 
-            // Tool call group card
-            if !turn.tools.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(turn.tools.enumerated()), id: \.element.id) { index, tool in
-                        let isOpen = expandedToolIDs.contains(tool.id)
-                        Button {
-                            withAnimation(CoveMotion.disclosure) {
-                                toggle(&expandedToolIDs, id: tool.id)
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if tool.isRunning {
-                                    CoveSpinner(size: 11, lineWidth: 1.5)
-                                        .foregroundStyle(pal.textMuted)
-                                    CoveTextShimmer(tool.label, font: .system(size: 11.5, weight: .medium), monospaced: true)
-                                } else {
-                                    Image(systemName: toolSymbol(tool.kind))
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(pal.textSecondary)
-                                    Text(tool.label)
-                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(pal.text)
-                                        .lineLimit(1)
-                                }
-
-                                Spacer(minLength: 6)
-
-                                Text(tool.isRunning ? l10n.t("detail.toolRunning") : "\(tool.durationText) ✓")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(tool.isRunning ? pal.textMuted : pal.success)
-
-                                CoveAnimatedChevron(isExpanded: isOpen, size: 10)
-                                    .foregroundStyle(pal.textMuted)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        if isOpen {
-                            Text(tool.output)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(pal.textSecondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(pal.codeBg)
-                                .transition(.opacity.combined(with: .offset(y: -4)))
-                        }
-
-                        if index < turn.tools.count - 1 {
-                            Rectangle().fill(pal.borderSubtle).frame(height: 1)
+            if timeline.isEmpty {
+                if !turn.tools.isEmpty {
+                    toolRows(turn.tools, turnID: turn.id)
+                        .background(toolCardBackground)
+                }
+                if !turn.assistantProse.isEmpty {
+                    CoveMarkdownView(turn.assistantProse, baseFontSize: 14.5)
+                }
+            } else {
+                ForEach(timeline) { entry in
+                    switch entry.content {
+                    case .text(let text):
+                        CoveMarkdownView(text, baseFontSize: 14.5)
+                    case .activity(let tools):
+                        activityGroup(tools, id: .init(turnID: turn.id, entryID: entry.id), latestID: latestActivityID)
+                    case .question(let id):
+                        if let question = turn.questions?.first(where: { $0.id == id }) {
+                            // The host splits the surrounding prose into timeline entries.
+                            questionCard(question, threadID: thread.id)
+                                .id(QuestionAnchor(id: id))
                         }
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .fill(pal.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .strokeBorder(pal.border, lineWidth: 1)
-                        )
-                )
-            }
-
-            // Full block + inline Markdown prose
-            if !turn.assistantProse.isEmpty {
-                CoveMarkdownView(turn.assistantProse, baseFontSize: 14.5)
             }
 
             // Diff summary card on the latest assistant turn when uncommitted diffs exist
@@ -578,11 +547,181 @@ public struct ThreadDetailView: View {
         }
     }
 
+    private func questionCard(_ question: AgentQuestionnaire, threadID: String) -> some View {
+        AgentQuestionCard(question: question) { answers in
+            await store.answerQuestion(threadID: threadID, questionID: question.id, answers: answers)
+        }
+    }
+
+    private func activityGroup(_ tools: [ToolCallRecord], id: ActivityDisclosure.Group, latestID: String?) -> some View {
+        let isOpen = activityDisclosure.isExpanded(id, latestID: latestID)
+
+        return VStack(spacing: 0) {
+            Button {
+                withAnimation(CoveMotion.disclosure) {
+                    activityDisclosure.toggle(id, latestID: latestID)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Label(l10n.t("detail.activity"), systemImage: "wrench")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                    Text(tools.count, format: .number)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(pal.textMuted)
+                    Spacer()
+                    if !isOpen && tools.contains(where: \.isRunning) {
+                        CoveSpinner(size: 11, lineWidth: 1.5)
+                            .foregroundStyle(pal.textMuted)
+                            .accessibilityLabel(l10n.t("detail.toolRunning"))
+                    }
+                    CoveAnimatedChevron(isExpanded: isOpen, size: 10.5)
+                        .foregroundStyle(pal.textMuted)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isOpen {
+                Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                toolRows(tools, turnID: id.turnID)
+                    .transition(.opacity.combined(with: .offset(y: -4)))
+            }
+        }
+        .background(toolCardBackground)
+    }
+
+    private func toolRows(_ tools: [ToolCallRecord], turnID: String) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
+                if tool.kind == .reasoning {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label(l10n.t("detail.reasoning"), systemImage: "brain")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(pal.textSecondary)
+                        if !tool.output.isEmpty {
+                            CoveMarkdownView(tool.output, baseFontSize: 12, compact: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                } else {
+                    toolRow(tool, turnID: turnID)
+                }
+                if index < tools.count - 1 {
+                    Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                }
+            }
+        }
+    }
+
+    private func toolRow(_ tool: ToolCallRecord, turnID: String) -> some View {
+        let id = ToolID(turnID: turnID, toolID: tool.id)
+        let isOpen = expandedToolIDs.contains(id)
+        let isNotice = tool.kind == .status
+        let hasDetail = !isNotice || !tool.output.isEmpty
+        let row = HStack(spacing: 8) {
+            if tool.isRunning {
+                CoveSpinner(size: 11, lineWidth: 1.5)
+                    .foregroundStyle(pal.textMuted)
+                CoveTextShimmer(tool.label, font: .system(size: 11.5, weight: .medium), monospaced: !isNotice)
+            } else {
+                Image(systemName: toolSymbol(tool.kind))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(pal.textSecondary)
+                Text(tool.label)
+                    .font(.system(size: 11.5, weight: .medium, design: isNotice ? .default : .monospaced))
+                    .foregroundStyle(pal.text)
+                    .lineLimit(isNotice ? nil : 1)
+            }
+
+            Spacer(minLength: 6)
+
+            if tool.isRunning {
+                Text(l10n.t("detail.toolRunning"))
+                    .foregroundStyle(pal.textMuted)
+            } else if tool.failed == true {
+                Text(l10n.t("detail.toolFailed"))
+                    .foregroundStyle(pal.danger)
+            } else if !isNotice {
+                Text("\(tool.durationText) ✓")
+                    .foregroundStyle(pal.success)
+            }
+
+            if hasDetail {
+                CoveAnimatedChevron(isExpanded: isOpen, size: 10)
+                    .foregroundStyle(pal.textMuted)
+            }
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+
+        return VStack(spacing: 0) {
+            if hasDetail {
+                Button {
+                    withAnimation(CoveMotion.disclosure) {
+                        toggle(&expandedToolIDs, id: id)
+                    }
+                } label: { row }
+                .buttonStyle(.plain)
+            } else {
+                row
+            }
+
+            if isOpen && hasDetail {
+                Text(tool.output)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(pal.codeBg)
+                    .transition(.opacity.combined(with: .offset(y: -4)))
+            }
+        }
+    }
+
+    private var toolCardBackground: some View {
+        RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .fill(pal.surface)
+            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+    }
+
     private func composerDock(thread: AgentThread) -> some View {
         let chips = store.composerChips(for: thread.id)
         let sendingAttachment = store.sendingAttachmentThreadIDs.contains(thread.id)
-        // Floating Glass Composer Card with subtle top fade and floating permission popover
+        let choices = store.permissionChoices(for: thread.provider, legacy: true)
+        let selected = store.composerPermission(for: thread)
+        let active = selected == .host ? choices.first { $0.wireValue == thread.hostPermissionMode } ?? selected : selected
         return VStack(alignment: .leading, spacing: 7) {
+            if let queued = thread.queuedMessages, !queued.isEmpty {
+                DisclosureGroup {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(queued) { message in
+                                Text(message.text.isEmpty ? message.attachedSummary ?? "" : message.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(pal.text)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .frame(height: min(CGFloat(queued.count) * 44, 132))
+                } label: {
+                    Label(l10n.tf("chat.queueHeader", ["count": String(queued.count)]), systemImage: "list.bullet")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(pal.textSecondary)
+                }
+            }
+
             if !chips.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -627,18 +766,25 @@ public struct ThreadDetailView: View {
                 // Model & effort picker synced with desktop Cove's model catalog
                 modelPickerMenu(thread: thread)
 
-                Button {
-                    withAnimation(CoveMotion.panel) {
-                        showModePopover.toggle()
+                Menu {
+                    ForEach(choices) { mode in
+                        Button {
+                            store.selectComposerPermission(mode, for: thread)
+                        } label: {
+                            if selected == mode {
+                                Label(mode.localizedTitle(l10n), systemImage: "checkmark")
+                            } else {
+                                Text(mode.localizedTitle(l10n))
+                            }
+                        }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(store.permissionMode.localizedTitle(l10n))
+                        Text(active.localizedTitle(l10n))
                             .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
                         Image(systemName: "chevron.up")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .rotationEffect(.degrees(showModePopover ? 180 : 0))
-                            .animation(CoveMotion.spring, value: showModePopover)
                     }
                     .foregroundStyle(pal.textSecondary)
                     .padding(.horizontal, 10)
@@ -649,7 +795,7 @@ public struct ThreadDetailView: View {
                             .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
                     )
                 }
-                .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
+                .buttonStyle(.plain)
 
                 Spacer(minLength: 4)
 
@@ -716,53 +862,6 @@ public struct ThreadDetailView: View {
             )
             .allowsHitTesting(false)
         )
-        .overlay(alignment: .topLeading) {
-            // Render popover in an overlay so toggling it never shifts the ScrollView's bottom safeAreaInset.
-            if showModePopover {
-                VStack(spacing: 2) {
-                    ForEach(PermissionMode.allCases) { mode in
-                        let selected = store.permissionMode == mode
-                        Button {
-                            withAnimation(CoveMotion.panel) {
-                                store.permissionMode = mode
-                                showModePopover = false
-                            }
-                        } label: {
-                            HStack {
-                                Text(mode.localizedTitle(l10n))
-                                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                                    .foregroundStyle(pal.text)
-                                Spacer()
-                                Text(mode.shortCode)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(pal.textMuted)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(selected ? pal.surfaceMuted : .clear)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(5)
-                .frame(width: 212)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(pal.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(pal.border, lineWidth: 1)
-                        )
-                        .shadow(color: .black.opacity(pal.isDark ? 0.45 : 0.12), radius: 18, y: 8)
-                )
-                .padding(.leading, 12)
-                .offset(y: -130)
-                .transition(.offset(y: 6).combined(with: .scale(scale: 0.97, anchor: .bottomLeading)).combined(with: .opacity))
-            }
-        }
     }
 
     @ViewBuilder
@@ -858,11 +957,6 @@ public struct ThreadDetailView: View {
 
     private func dismissComposerFocus() {
         composerFocused = false
-        if showModePopover {
-            withAnimation(CoveMotion.panel) {
-                showModePopover = false
-            }
-        }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -895,10 +989,12 @@ public struct ThreadDetailView: View {
         case .read: "doc.text"
         case .edit: "pencil"
         case .command: "terminal"
+        case .reasoning: "brain"
+        case .status: "info.circle"
         }
     }
 
-    private func toggle(_ set: inout Set<String>, id: String) {
+    private func toggle<ID: Hashable>(_ set: inout Set<ID>, id: ID) {
         if set.contains(id) { set.remove(id) } else { set.insert(id) }
     }
 }

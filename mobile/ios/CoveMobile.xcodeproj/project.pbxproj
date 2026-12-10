@@ -10,6 +10,7 @@
 		AA0000010000000000000001 /* CoveLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000002 /* CoveLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA0000020000000000000002 /* CoveLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000004 /* CoveLiveActivityAttributes.swift */; };
 		AA0000030000000000000003 /* CoveLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000004 /* CoveLiveActivityAttributes.swift */; };
+		AA0000040000000000000004 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000005 /* LICENSE */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -48,6 +49,7 @@
 		BB0000020000000000000002 /* CoveLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CoveLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000030000000000000003 /* CoveMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CoveMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000040000000000000004 /* CoveLiveActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/CoveLiveActivityAttributes.swift; sourceTree = "<group>"; };
+		BB0000050000000000000005 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; name = LICENSE; path = ../../LICENSE; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -123,6 +125,7 @@
 				SG0000020000000000000002 /* CoveLiveActivity */,
 				SG0000030000000000000003 /* CoveMobileTests */,
 				BB0000040000000000000004 /* CoveLiveActivityAttributes.swift */,
+				BB0000050000000000000005 /* LICENSE */,
 				GG0000020000000000000002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -245,6 +248,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AA0000040000000000000004 /* LICENSE in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -87,9 +87,14 @@ func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 		gotUsage     *UsageStats
 		gotCompleted bool
 		gotDone      bool
+		hooks        []Event
 	)
 	for i := range events {
 		ev := events[i]
+		if ev.ToolHookName != "" {
+			hooks = append(hooks, ev)
+			continue
+		}
 		switch ev.Kind {
 		case EventSession:
 			gotSession = ev.SessionID
@@ -143,6 +148,24 @@ func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 	}
 	if !gotCompleted || !gotDone {
 		t.Fatalf("expected EventTurnCompleted=%v and EventDone=%v", gotCompleted, gotDone)
+	}
+	if len(hooks) != 6 {
+		t.Fatalf("expected start and end for three visible hook runs, got %+v", hooks)
+	}
+	for i := 0; i < len(hooks); i += 2 {
+		start, end := hooks[i], hooks[i+1]
+		if start.Kind != EventToolStart || end.Kind != EventToolEnd || start.ToolID == "" || start.ToolID != end.ToolID || start.ToolHookName != "PreToolUse" || end.ToolHookName != "PreToolUse" {
+			t.Errorf("hook lifecycle did not use a single row: %+v, %+v", start, end)
+		}
+	}
+	if hooks[1].ToolError || hooks[1].ToolTarget != "/synthetic/hooks.json" {
+		t.Errorf("successful hook lost its source: %+v", hooks[1])
+	}
+	if !hooks[3].ToolError || !strings.Contains(hooks[3].ToolDetail, "Synthetic failure") {
+		t.Errorf("failed hook lost its diagnostics: %+v", hooks[3])
+	}
+	if hooks[5].ToolError || hooks[5].ToolMeta != "denied" || !strings.Contains(hooks[5].ToolDetail, "Synthetic denial") {
+		t.Errorf("blocked hook lost its denial: %+v", hooks[5])
 	}
 }
 
@@ -1058,6 +1081,21 @@ func TestHelperZCodeServer(t *testing.T) {
 						},
 					},
 				})
+				for _, payload := range []string{
+					`{"hookRunId":"hook-success","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":true,"sourceKind":"project","sourcePath":"/synthetic/hooks.json"}}`,
+					`{"hookRunId":"hook-success","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":true,"sourceKind":"project","sourcePath":"/synthetic/hooks.json"},"outcome":"success","durationMs":12}`,
+					`{"hookRunId":"hook-failure","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":true,"sourceKind":"plugin","pluginName":"Fixture plugin"}}`,
+					`{"hookRunId":"hook-failure","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":true,"sourceKind":"plugin","pluginName":"Fixture plugin"},"outcome":"failed","durationMs":24,"stderrPreview":"Synthetic failure"}`,
+					`{"hookRunId":"hook-denial","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":true,"sourceKind":"project"}}`,
+					`{"hookRunId":"hook-denial","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":true,"sourceKind":"project"},"outcome":"blocked","durationMs":20,"blockReason":"Synthetic denial"}`,
+					`{"hookRunId":"untrusted-hook","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":true,"sourceKind":"project"},"outcome":"blocked","durationMs":0,"blockReason":"Untrusted"}`,
+					`{"hookRunId":"internal-hook","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":false,"sourceKind":"internal"}}`,
+					`{"hookRunId":"internal-hook","hookEventName":"PreToolUse","startedAt":1000,"descriptor":{"clientVisible":false,"sourceKind":"internal"},"outcome":"success","durationMs":12}`,
+				} {
+					writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+						"sessionId": sessionID, "type": "session.updated", "payload": json.RawMessage(payload),
+					}})
+				}
 				writeObj(map[string]any{
 					"method": "session/event",
 					"params": map[string]any{

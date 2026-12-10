@@ -11,6 +11,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -125,7 +129,7 @@ private class SyntheticBackend(
     override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode): String {
         if (failUpload) throw CoveRemoteException.HttpError(503, "Synthetic failure")
         if (rejectSend) throw CoveRemoteException.HttpError(409, "Question pending")
-        return "synthetic reply (${mode.shortCode})"
+        return "synthetic reply (${mode.wireValue})"
     }
 
     override suspend fun cancelThread(threadID: String) {
@@ -153,8 +157,6 @@ private class SyntheticBackend(
         threads.first { it.id == threadID }.copy(modelID = modelID, model = modelLabel, effort = effort)
 
     override suspend fun deleteThread(threadID: String, removeWorktree: Boolean) {}
-    override suspend fun commitAndPush(threadID: String, message: String) {}
-    override suspend fun createPullRequest(threadID: String, title: String) = "#42"
     override suspend fun fetchDevices() = listOf(
         PairedDeviceInfo("dev-self", "Pixel 9 Pro", "刚刚", "刚刚", isCurrentDevice = true),
         PairedDeviceInfo("dev-old", "Old Phone", "昨天", "昨天", isCurrentDevice = false)
@@ -169,6 +171,101 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
+    @Test
+    fun remoteTimelineReplacesLegacyAssistantProse() = runTest {
+        val raw = """
+            {
+              "id": "mock-thread",
+              "messages": [
+                {"id": "mock-turn",
+                 "text": "Aggregate prose for older clients", "is_streaming": true,
+                 "timeline": [
+                   {"id": "mock-text-1", "kind": "text", "text": "Before tools"},
+                   {"id": "mock-group", "kind": "activity",
+                    "tools": [
+                      {"id": "mock-reasoning", "kind": "reasoning", "output": "Inspect the sample"},
+                      {"id": "mock-status", "kind": "status", "label": "Updating", "output": "Sample progress"},
+                      {"id": "mock-tool", "kind": "read", "label": "sample.txt", "failed": true},
+                      {"id": "mock-file", "kind": "file", "label": "another-sample.txt"},
+                      {"id": "mock-write", "kind": "write", "label": "notes.txt"},
+                      {"id": "mock-delete", "kind": "delete", "label": "temporary.txt"}
+                    ]},
+                   {"id": "mock-question-anchor", "kind": "question", "question_id": "mock-question"},
+                   {"id": "mock-text-2", "kind": "text", "text": "After tools"}
+                 ],
+                 "questions": [
+                   {"id": "mock-question", "items": [], "can_cancel": true},
+                   {"id": "mock-unplaced", "items": [], "can_cancel": true}
+                 ]},
+                {"id": "mock-legacy", "text": "Legacy prose"},
+                {"id": "mock-empty", "text": "Empty timeline prose", "timeline": []}
+              ]
+            }
+        """.trimIndent()
+        val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(raw.toResponseBody())
+                .build()
+        }.build()
+        val credentials = PairedHostCredentials("http://example.test", "mock-token", "mock-device", "Mock Host")
+        val (turn, legacy, empty) = LiveCoveServeClient(credentials, httpClient).fetchThread("mock-thread").messages
+
+        assertEquals("", turn.assistantProse)
+        assertEquals(
+            listOf("mock-text-1", "mock-group", "mock-question-anchor", "mock-text-2"),
+            turn.timeline.map { it.id }
+        )
+        assertEquals(
+            listOf("Before tools", "After tools"),
+            turn.timeline.filterIsInstance<ChatTimelineEntry.Text>().map { it.text }
+        )
+        val tools = turn.timeline.filterIsInstance<ChatTimelineEntry.Activity>().single().tools
+        assertEquals(
+            listOf(
+                ToolCallRecord.Kind.REASONING, ToolCallRecord.Kind.STATUS, ToolCallRecord.Kind.READ,
+                ToolCallRecord.Kind.READ, ToolCallRecord.Kind.EDIT, ToolCallRecord.Kind.EDIT
+            ),
+            tools.map { it.kind }
+        )
+        assertEquals("Inspect the sample", tools[0].output)
+        assertEquals("Updating", tools[1].label)
+        assertEquals("Sample progress", tools[1].output)
+        assertTrue(tools[2].failed)
+        assertEquals("mock-question", turn.timeline.filterIsInstance<ChatTimelineEntry.Question>().single().questionId)
+        assertEquals(listOf("mock-unplaced"), turn.unplacedQuestions.map { it.id })
+        assertNull(turn.pendingTimelineQuestionId)
+        val anchored = turn.copy(questions = listOf(turn.questions.first()))
+        assertEquals("mock-question", anchored.pendingTimelineQuestionId)
+        assertNull(anchored.copy(isStreaming = false).pendingTimelineQuestionId)
+        assertEquals("Legacy prose", legacy.assistantProse)
+        assertEquals("Empty timeline prose", empty.assistantProse)
+    }
+
+    @Test
+    fun timelineDisclosureKeepsManualChoicesWhenStreamingAddsGroups() {
+        val command = ToolCallRecord("mock-tool", ToolCallRecord.Kind.COMMAND, "sample command", "")
+        val first = ChatTimelineEntry.Activity("mock-first", listOf(command))
+        val second = ChatTimelineEntry.Activity("mock-second", listOf(command))
+        val turn = ChatTurn(id = "mock-turn", role = ChatTurn.Role.ASSISTANT, text = "", timeline = listOf(first, second))
+
+        assertFalse(turn.isActivityExpanded(first.id, emptyMap()))
+        assertTrue(turn.isActivityExpanded(second.id, emptyMap()))
+        val overrides = mapOf((turn.id to first.id) to true, (turn.id to second.id) to false)
+        val third = ChatTimelineEntry.Activity("mock-third", listOf(command.copy(output = "sample result")))
+        val refreshed = turn.copy(timeline = turn.timeline + third + ChatTimelineEntry.Text("mock-tail", "After tools"))
+
+        assertFalse(refreshed.isActivityExpanded(second.id, emptyMap()))
+        assertTrue(refreshed.isActivityExpanded(first.id, overrides))
+        assertFalse(turn.isActivityExpanded(second.id, overrides))
+        assertFalse(refreshed.isActivityExpanded(second.id, overrides))
+        assertTrue(refreshed.isActivityExpanded(third.id, overrides))
+        assertFalse(refreshed.copy(id = "mock-other-turn").isActivityExpanded(first.id, overrides))
+    }
+
     @Test
     fun remoteQuestionDecodingAndRequiredAnswers() {
         val raw = """{"id":"mock-q","can_cancel":true,"before_text":"","after_text":"Thanks.","items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true,"is_secret":true,"options":null}]}"""
@@ -249,6 +346,44 @@ class CoveMobileUnitTests {
             l10nFactory = { lang -> CoveL10n.fromDirectory(dir, lang) },
             scope = CoroutineScope(SupervisorJob() + dispatcher)
         )
+    }
+
+    @Test
+    fun newTaskRestoresSelectionsAndFallsBackWhenUnavailable() = runTest {
+        val prefs = InMemoryPrefsStore()
+        val backend = SyntheticBackend()
+        val recent = HostRepo("r2", "recent", "/synthetic/recent", "develop")
+        val original = makeStore(prefs = prefs)
+        original.rememberTaskRepo(recent.path)
+        original.rememberTaskAgent(AgentProvider.CODEX)
+        val readOnly = PermissionMode.native("read-only", "Read only")
+        original.rememberPermission(readOnly, AgentProvider.CODEX)
+
+        val reopened = makeStore(
+            client = object : CoveBackendClient by backend {
+                override suspend fun fetchSnapshot(refreshDiffs: Boolean): WorkspaceSnapshot {
+                    val snapshot = backend.fetchSnapshot(refreshDiffs)
+                    val codex = snapshot.agents.first().copy(
+                        id = "codex", provider = AgentProvider.CODEX, permissions = listOf(readOnly)
+                    )
+                    return snapshot.copy(repos = snapshot.repos + recent, agents = snapshot.agents + codex)
+                }
+            },
+            prefs = prefs
+        )
+        reopened.refreshSnapshot()
+        val draft = reopened.newTaskDraft()
+        assertEquals(recent.path, draft.repoPath)
+        assertEquals(recent.name, draft.repoName)
+        assertEquals("develop", draft.baseBranch)
+        assertEquals(AgentProvider.CODEX, draft.provider)
+        assertEquals(readOnly, draft.permissionMode)
+
+        val fallback = makeStore(prefs = prefs)
+        fallback.refreshSnapshot()
+        assertEquals("/synthetic/sample-repo", fallback.newTaskDraft().repoPath)
+        assertEquals(AgentProvider.CLAUDE, fallback.newTaskDraft().provider)
+        assertEquals(PermissionMode.HOST, fallback.newTaskDraft().permissionMode)
     }
 
     @Test
@@ -399,16 +534,13 @@ class CoveMobileUnitTests {
     }
 
     @Test
-    fun biometricGateProtectsApprovalsAndGitOperations() = runTest {
+    fun biometricGateProtectsApprovals() = runTest {
         val blocked = makeStore(allowAuth = false)
         blocked.refreshSnapshot(silent = true)
         blocked.setRequireBiometrics(true)
 
         blocked.resolveApprovalWithAuth("ap-1", ApprovalDecision.APPROVED)
         assertNull(blocked.state.value.approvals.first { it.id == "ap-1" }.decision)
-
-        blocked.createPullRequest("t1", "blocked PR")
-        assertNull(blocked.state.value.thread("t1")?.prNumber)
 
         // Safe deny works without biometric confirmation
         blocked.resolveApprovalWithAuth("ap-1", ApprovalDecision.DENIED)
@@ -418,10 +550,7 @@ class CoveMobileUnitTests {
         allowed.refreshSnapshot(silent = true)
         allowed.setRequireBiometrics(true)
         allowed.resolveApprovalWithAuth("ap-1", ApprovalDecision.APPROVED)
-        assertEquals(ApprovalDecision.APPROVED, allowed.state.value.approvals.first { it.id == "ap-1" }.decision)
-        allowed.createPullRequest("t1", "allowed PR")
-        assertEquals("#42", allowed.state.value.thread("t1")?.prNumber)
-    }
+        assertEquals(ApprovalDecision.APPROVED, allowed.state.value.approvals.first { it.id == "ap-1" }.decision)    }
 
     @Test
     fun cancelModelSwitchCreateDeleteAndDevicesFlows() = runTest {
@@ -498,6 +627,30 @@ class CoveMobileUnitTests {
             val body = recorded.body.readUtf8()
             assertTrue(body.contains("android-client-uuid-1"))
             assertTrue(body.contains("ABCD1234"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun remoteThreadDecodesQueueSeparatelyFromTranscript() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val client = LiveCoveServeClient(PairedHostCredentials(server.url("/").toString(), "mock-token", "mock-device", "Mock host"))
+            server.enqueue(MockResponse().setBody("""
+                {
+                  "id":"sample",
+                  "messages":[{"id":"active","role":"assistant","text":"","is_streaming":true}],
+                  "queued_messages":[{"id":"q1","role":"user","text":"First follow-up"},{"id":"q2","role":"user","text":"Second follow-up"}]
+                }
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""{"id":"sample","messages":[{"id":"q1","role":"user","text":"First follow-up"}]}"""))
+
+            val active = client.fetchThread("sample")
+            assertEquals(listOf("active"), active.messages.map { it.id })
+            assertEquals(listOf("q1", "q2"), active.queuedMessages.map { it.id })
+            assertTrue(client.fetchThread("sample").queuedMessages.isEmpty())
         } finally {
             server.shutdown()
         }

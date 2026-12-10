@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 	"cove/internal/updater"
@@ -38,17 +40,19 @@ type App struct {
 	FocusedPane int
 	chatLayout  *paneLayout
 
-	// Floating right-click context menu, command palette, modals, and composer dropdown pickers.
-	CommandPalette CommandPaletteState
-	TabMenu        TabContextMenuState
-	RenameTab      RenameTabState
-	ConfirmDelete  ConfirmDeleteState
-	CommitModal    CommitModalState
-	NewWorktree    NewWorktreeModalState
-	ModelPicker    ModelPickerState
-	SimplePicker   SimplePickerState
-	LangPicker     LangPickerState
-	FontPicker     FontPickerState
+	// Floating right-click context menus, command palette, modals, and composer dropdown pickers.
+	CommandPalette    CommandPaletteState
+	TabMenu           TabContextMenuState
+	repoMenu          repoMenuState
+	RenameTab         RenameTabState
+	ConfirmDelete     ConfirmDeleteState
+	removingWorktrees map[string]bool
+	CommitModal       CommitModalState
+	NewWorktree       NewWorktreeModalState
+	ModelPicker       ModelPickerState
+	SimplePicker      SimplePickerState
+	LangPicker        LangPickerState
+	FontPicker        FontPickerState
 
 	// Online software updater state, version metadata, and test hooks.
 	AppVersion        string
@@ -142,20 +146,22 @@ type App struct {
 	RepoCollapsed            map[string]bool
 	WorktreeCardCollapsed    map[string]bool // Collapses a worktree node and its nested agent sessions
 
-	// Diff panel selection, non-polluting file preview (committed branch diff or
-	// read-only file opened from a tool row), image lightbox/cache, and Markdown options.
+	// Diff panel selection, file previews kept separate from changed files,
+	// image lightbox/cache, and Markdown options.
 	ActiveFileIdx         int
 	PreviewFile           *DiffFile
 	PreviewThreadID       string
 	previewRev            uint64
 	previewRequestSeq     uint64
 	mdPreviewOverride     map[string]bool
+	review                reviewPanelState
 	LightboxImagePath     string
 	LightboxImages        []string
 	LightboxIndex         int
 	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (0.25..4.0)
 	imageCache            sync.Map
 	remoteImageCache      sync.Map
+	remoteImageClient     *http.Client
 	renderingThread       *Thread
 	renderingWorktreePath string
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
@@ -178,6 +184,7 @@ type App struct {
 	tailscaleDetect    func(port string) remote.TailscaleStatus
 	AgentUpdates       map[Provider]*AgentUpdateEntry
 	agentUpdateChecked bool
+	quota              quotaState
 
 	// ID generator counter (starts above seeded fixture IDs).
 	seq int
@@ -305,6 +312,12 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.EnabledAgents[Provider(id)] = true
 		}
 	}
+	a.quota.tracked = make(map[Provider]bool, len(p.QuotaAgents))
+	for _, model := range availableModels {
+		if slices.Contains(p.QuotaAgents, string(model.Provider)) {
+			a.quota.tracked[model.Provider] = true
+		}
+	}
 	if p.LastProvider != "" {
 		a.LastProvider = Provider(p.LastProvider)
 	}
@@ -345,6 +358,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		}
 		for _, st := range p.Threads {
 			a.bumpSeqFromID(st.ID)
+			for _, note := range st.ReviewNotes {
+				a.bumpSeqFromID(note.ID)
+			}
 			for _, sm := range st.Messages {
 				a.bumpSeqFromID(sm.ID)
 				for _, ti := range sm.Tools {
@@ -374,6 +390,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Branches:   []string{base},
 				RemoteHost: sr.RemoteHost,
 				RemoteSlug: sr.RemoteSlug,
+				AvatarPath: sr.AvatarPath,
 				IsDemo:     false,
 			})
 		}
@@ -413,12 +430,13 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				}
 				seenMsgIDs[msgID] = true
 				msg := &Message{
-					ID:           msgID,
-					IsUser:       sm.IsUser,
-					Text:         sm.Text,
-					WorkDuration: sm.WorkDuration,
-					Usage:        (*MessageUsage)(sm.Usage),
-					CreatedPR:    (*PRBadge)(sm.CreatedPR),
+					ID:               msgID,
+					IsUser:           sm.IsUser,
+					Text:             sm.Text,
+					WorkDuration:     sm.WorkDuration,
+					Usage:            (*MessageUsage)(sm.Usage),
+					CreatedPR:        (*PRBadge)(sm.CreatedPR),
+					timelineRecorded: sm.TimelineRecorded,
 				}
 				if len(sm.ChangedFiles) > 0 {
 					paths := make([]string, 0, len(sm.ChangedFiles))
@@ -474,20 +492,22 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 							repairedIDs = true
 						}
 						items = append(items, &ToolCallItem{
-							ID:       tiID,
-							ParentID: ti.ParentID,
-							Kind:     ti.Kind,
-							Action:   agent.ToolAction(ti.Action),
-							Target:   ti.Target,
-							Summary:  ti.Summary,
-							command:  ti.Command,
-							Failed:   ti.Failed,
-							Approval: ti.Approval,
-							Label:    ti.Label,
-							Meta:     ti.Meta,
-							Detail:   ti.Detail,
-							Images:   ti.Images,
-							ExitCode: ti.ExitCode,
+							ID:         tiID,
+							ParentID:   ti.ParentID,
+							Kind:       ti.Kind,
+							Action:     agent.ToolAction(ti.Action),
+							Target:     ti.Target,
+							Summary:    ti.Summary,
+							command:    ti.Command,
+							Failed:     ti.Failed,
+							Approval:   ti.Approval,
+							Label:      ti.Label,
+							HookName:   ti.HookName,
+							Meta:       ti.Meta,
+							Detail:     ti.Detail,
+							Images:     ti.Images,
+							ExitCode:   ti.ExitCode,
+							textOffset: ti.TextOffset,
 						})
 					}
 					tg := &ToolCallGroup{
@@ -548,6 +568,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				SessionID:    st.SessionID,
 				Mode:         mode,
 				Status:       StatusReady,
+				ReviewNotes:  st.ReviewNotes,
 				Pinned:       st.Pinned,
 				IsDemo:       false,
 				Messages:     restoredMsgs,
@@ -626,12 +647,13 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages)-start)
 	for _, m := range th.Messages[start:] {
 		sm := config.SavedMessage{
-			ID:           m.ID,
-			IsUser:       m.IsUser,
-			Text:         m.Text,
-			WorkDuration: m.WorkDuration,
-			Usage:        (*config.SavedUsage)(m.Usage),
-			CreatedPR:    (*config.SavedPRBadge)(m.CreatedPR),
+			ID:               m.ID,
+			IsUser:           m.IsUser,
+			Text:             m.Text,
+			WorkDuration:     m.WorkDuration,
+			Usage:            (*config.SavedUsage)(m.Usage),
+			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
+			TimelineRecorded: m.timelineRecorded,
 		}
 		if m.InlineDiff != nil {
 			for _, f := range inlineDiffFiles(th, m.InlineDiff) {
@@ -670,20 +692,22 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 		if m.Tools != nil && len(m.Tools.Items) > 0 {
 			for _, it := range m.Tools.Items {
 				sm.Tools = append(sm.Tools, config.SavedToolItem{
-					ID:       it.ID,
-					ParentID: it.ParentID,
-					Kind:     it.Kind,
-					Action:   string(it.Action),
-					Target:   it.Target,
-					Summary:  it.Summary,
-					Command:  it.command,
-					Failed:   it.Failed,
-					Approval: it.Approval,
-					Label:    it.Label,
-					Meta:     it.Meta,
-					Detail:   truncateRunes(it.Detail, 6000),
-					Images:   it.Images,
-					ExitCode: it.ExitCode,
+					ID:         it.ID,
+					ParentID:   it.ParentID,
+					Kind:       it.Kind,
+					Action:     string(it.Action),
+					Target:     it.Target,
+					Summary:    it.Summary,
+					Command:    it.command,
+					Failed:     it.Failed,
+					Approval:   it.Approval,
+					Label:      it.Label,
+					HookName:   it.HookName,
+					Meta:       it.Meta,
+					Detail:     truncateRunes(it.Detail, 6000),
+					Images:     it.Images,
+					ExitCode:   it.ExitCode,
+					TextOffset: it.textOffset,
 				})
 			}
 		}
@@ -713,6 +737,9 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep("a")
 		}
 		writeSep(m.Text)
+		if m.timelineRecorded {
+			writeSep("timeline")
+		}
 		writeSep(m.WorkDuration)
 		if m.Usage != nil {
 			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",
@@ -744,8 +771,9 @@ func threadMessagesFingerprint(th *Thread) string {
 				if it.ExitCode != nil {
 					code = strconv.Itoa(*it.ExitCode)
 				}
-				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s",
-					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000)))
+				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s:%d",
+					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000), it.textOffset))
+				writeSep(it.HookName)
 				for _, path := range it.Images {
 					writeSep("img:" + path)
 				}
@@ -759,10 +787,13 @@ func (a *App) savePreferences() {
 	if a.PrefsPath == "" {
 		return
 	}
-	var enabled []string
+	var enabled, quotaAgents []string
 	for _, m := range availableModels {
 		if a.EnabledAgents[m.Provider] {
 			enabled = append(enabled, string(m.Provider))
+		}
+		if a.quota.tracked[m.Provider] {
+			quotaAgents = append(quotaAgents, string(m.Provider))
 		}
 	}
 	var savedRepos []config.SavedRepo
@@ -777,6 +808,7 @@ func (a *App) savePreferences() {
 			BaseBranch: r.BaseBranch,
 			RemoteHost: r.RemoteHost,
 			RemoteSlug: r.RemoteSlug,
+			AvatarPath: r.AvatarPath,
 		})
 	}
 
@@ -817,6 +849,7 @@ func (a *App) savePreferences() {
 			SessionID:    th.SessionID,
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
 			Pinned:       th.Pinned,
+			ReviewNotes:  slices.Clone(th.ReviewNotes),
 		})
 	}
 	var defaultModels map[string]string
@@ -861,6 +894,7 @@ func (a *App) savePreferences() {
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
 		EnabledAgents:     enabled,
+		QuotaAgents:       quotaAgents,
 		LastProvider:      string(a.LastProvider),
 		DefaultModels:     defaultModels,
 		DefaultEfforts:    defaultEfforts,
@@ -911,6 +945,7 @@ func (a *App) SavePreferences() {
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
 	a.LangPicker.Open = false
+	a.closeRepoMenu()
 	a.closeFontPicker()
 	a.closeModelPicker()
 	a.ShowSettings = true
@@ -920,6 +955,7 @@ func (a *App) OpenSettings() {
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
 	a.LangPicker.Open = false
+	a.closeRepoMenu()
 	a.closeFontPicker()
 	a.closeModelPicker()
 	a.OnboardingStep = 0
@@ -1233,6 +1269,7 @@ func (a *App) Close() {
 		a.Update.cancel = nil
 	}
 	a.closeAgentUpdates()
+	a.closeQuotaPolling()
 	for _, t := range a.Threads {
 		t.cancelTurn()
 		if t.Term != nil {
@@ -1306,6 +1343,7 @@ func (a *App) resolvePalette() components.Palette {
 	mdTheme.LineHeight = 1.55
 	mdTheme.Text = pal.Text
 	mdTheme.Muted = pal.TextMuted
+	mdTheme.Link = pal.Link
 	mdTheme.StrongWeight = components.WeightMedium
 	mdTheme.LinkWeight = components.WeightMedium
 	for i := range mdTheme.Headings {
@@ -1344,6 +1382,7 @@ func (a *App) resolvePalette() components.Palette {
 	rsTheme.LineHeight = 1.55
 	rsTheme.Text = pal.TextSecondary
 	rsTheme.Muted = pal.TextMuted
+	rsTheme.Link = pal.Link
 	rsTheme.StrongWeight = components.WeightMedium
 	rsTheme.LinkWeight = components.WeightMedium
 	for i := range rsTheme.Headings {
@@ -1382,6 +1421,7 @@ func (a *App) resolvePalette() components.Palette {
 	userTheme.LineHeight = 1.45
 	userTheme.Text = pal.Text
 	userTheme.Muted = pal.TextMuted
+	userTheme.Link = pal.Link
 	userTheme.LinkWeight = 500
 	a.UserMDOpts.Theme = userTheme
 	if a.UserMDOpts.OnLink == nil {
@@ -1499,6 +1539,8 @@ func (a *App) View() {
 		} else if a.TabMenu.Open {
 			a.closeTabContextMenu()
 			a.markOverlays()
+		} else if a.repoMenu.id != "" {
+			a.closeRepoMenu()
 		} else if a.ModelPicker.Open {
 			a.closeModelPicker()
 			a.markOverlays()
@@ -1516,6 +1558,7 @@ func (a *App) View() {
 			return
 		}
 		a.SidebarHidden = !a.SidebarHidden
+		a.closeRepoMenu()
 		a.markScreen()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
@@ -1661,6 +1704,7 @@ func (a *App) View() {
 			// Floating overlays, popovers, and modals stay outside the main workspace
 			// layout tree and mount/unmount independently via their own signals.
 			a.renderTabContextMenu(activePal)
+			a.renderRepoMenu(activePal)
 			a.renderModelPickerPopover(activePal)
 			a.renderSimplePickerPopover(activePal)
 			a.renderLangPickerPopover(activePal)
@@ -1858,7 +1902,7 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 		return
 	}
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || t.Term != nil || a.openTerminal == nil {
+	if t == nil || a.isRemovingWorktree(t) || t.Term != nil || a.openTerminal == nil {
 		return
 	}
 	var termEnv []string
@@ -1928,7 +1972,6 @@ func formatPromptDisplay(text string, refs []string) string {
 }
 
 func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
-	c := a.uiCtx
 	text := strings.TrimSpace(tab.ComposerInput)
 	atts := cloneAttachments(tab.Attachments)
 	refs := append([]string(nil), tab.QuotedRefs...)
@@ -1937,26 +1980,36 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || !a.checkAgentCLI(t.Provider) {
+	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
+	a.sendOrQueuePrompt(tab, t, text, refs, atts)
+}
 
+func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
 	if busy, _ := threadActiveRun(t); busy {
-		t.Queue = append(t.Queue, QueuedMessage{
+		a.enqueueMessage(t, QueuedMessage{
 			ID:          a.nextID("qm"),
 			Text:        text,
 			QuotedRefs:  refs,
 			Attachments: atts,
 		})
-		if c != nil {
-			c.Toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
-		}
+		a.toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
 		return
 	}
 	a.dispatchPromptToThread(tab, t, text, refs, atts)
+}
+
+func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
+	t.Queue = append(t.Queue, msg)
+	a.publishQueue(t)
+}
+
+func (a *App) publishQueue(t *Thread) {
+	a.publishRemoteEvent("thread.queue", map[string]string{"thread_id": t.ID})
 }
 
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
@@ -1971,7 +2024,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || !a.checkAgentCLI(t.Provider) {
+	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	tab.ComposerInput = ""
@@ -1998,8 +2051,9 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	a.focusPane(pane)
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+	a.publishQueue(t)
 	if busy, liveMsg := threadActiveRun(t); busy {
-		if a.trySteerActiveRun(tab, t, liveMsg, qm.Text, qm.QuotedRefs, qm.Attachments) {
+		if (qm.PermissionMode == "" || qm.PermissionMode == t.Mode) && a.trySteerActiveRun(tab, t, liveMsg, qm.Text, qm.QuotedRefs, qm.Attachments) {
 			return
 		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
@@ -2007,7 +2061,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 			c.Toast(a.t("toast.steeredMessage"))
 		}
 	}
-	a.dispatchPromptToThread(tab, t, qm.Text, qm.QuotedRefs, qm.Attachments)
+	a.dispatchQueuedMessage(tab, t, qm)
 }
 
 func (a *App) moveQueuedMessage(t *Thread, from, to int) {
@@ -2021,6 +2075,7 @@ func (a *App) moveQueuedMessage(t *Thread, from, to int) {
 		copy(t.Queue[to+1:from+1], t.Queue[to:from])
 	}
 	t.Queue[to] = qm
+	a.publishQueue(t)
 }
 
 func (a *App) promoteQueuedMessage(t *Thread, idx int) {
@@ -2033,6 +2088,7 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 	}
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+	a.publishQueue(t)
 	tab.ComposerInput = qm.Text
 	tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
 	tab.Attachments = cloneAttachments(qm.Attachments)
@@ -2044,6 +2100,7 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 		return
 	}
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+	a.publishQueue(t)
 }
 
 func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text string, refs []string, atts []Attachment) bool {
@@ -2138,17 +2195,28 @@ func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
 }
 
 func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
+	a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
+}
+
+func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) {
 	c := a.uiCtx
 	if t == nil {
 		return
 	}
-	text = strings.TrimSpace(text)
-	atts = cloneAttachments(atts)
+	if a.isRemovingWorktree(t) {
+		a.toast(a.t("confirm.worktreeBusy"))
+		return
+	}
+	text := strings.TrimSpace(msg.Text)
+	atts := cloneAttachments(msg.Attachments)
 	if text == "" && len(atts) == 0 {
 		return
 	}
 
-	displayText := formatPromptDisplay(text, refs)
+	if msg.PermissionMode != "" {
+		t.Mode = msg.PermissionMode
+	}
+	displayText := formatPromptDisplay(text, msg.QuotedRefs)
 	agentPrompt, imagePaths, filePaths := buildAgentPromptWithFiles(displayText, atts)
 
 	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
@@ -2163,8 +2231,11 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 		}
 	}
 
+	if msg.ID == "" {
+		msg.ID = a.nextID("msg-u")
+	}
 	t.Messages = append(t.Messages, &Message{
-		ID:          a.nextID("msg-u"),
+		ID:          msg.ID,
 		IsUser:      true,
 		Text:        displayText,
 		Attachments: atts,
@@ -2680,6 +2751,11 @@ type ConfirmDeleteState struct {
 	ThreadID     string
 	Branch       string
 	WorktreePath string
+	Checking     bool
+	Removing     bool
+	Inspection   git.WorktreeRemoval
+	Err          error
+	request      string
 }
 
 func (a *App) requestDeleteWorktree(t *Thread) {
@@ -2696,6 +2772,7 @@ func (a *App) requestDeleteWorktree(t *Thread) {
 		Branch:       t.Branch,
 		WorktreePath: t.WorktreePath,
 	}
+	a.inspectWorktreeRemoval(t)
 }
 
 func (a *App) openCommitModal(t *Thread) {
@@ -3003,7 +3080,7 @@ func (a *App) deleteSessionOnly(id string) {
 	_ = title
 }
 
-func (a *App) deleteThreadByID(id string) {
+func (a *App) forgetWorktree(id string) {
 	t := a.threadByID(id)
 	if t == nil {
 		return
@@ -3014,15 +3091,13 @@ func (a *App) deleteThreadByID(id string) {
 		a.deleteSessionOnly(id)
 		return
 	}
-	branch := t.Branch
-	targetKey := normalizeWorktreeKey(t.RepoID, t.WorktreePath, t.Branch)
-	repo := a.repoByID(t.RepoID)
+	targetKey := threadWorktreeKey(t)
 	isDemo := t.IsDemo
 
 	// Deleting a worktree removes all sibling sessions sharing that worktree.
 	var removedIDs []string
 	for _, th := range a.Threads {
-		if normalizeWorktreeKey(th.RepoID, th.WorktreePath, th.Branch) != targetKey {
+		if !th.isWorktree() || threadWorktreeKey(th) != targetKey {
 			continue
 		}
 		th.cancelTurn()
@@ -3040,9 +3115,8 @@ func (a *App) deleteThreadByID(id string) {
 		removedIDs = append(removedIDs, th.ID)
 	}
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
-		return normalizeWorktreeKey(x.RepoID, x.WorktreePath, x.Branch) == targetKey
+		return x.isWorktree() && threadWorktreeKey(x) == targetKey
 	})
-	a.removeRealWorktreeAsync(repo, t)
 	for _, rid := range removedIDs {
 		a.removeThreadFromTabs(rid)
 	}
@@ -3056,11 +3130,6 @@ func (a *App) deleteThreadByID(id string) {
 		a.savePreferences()
 		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
-	_ = branch
-}
-
-func (a *App) deleteActiveWorktree() {
-	a.deleteThreadByID(a.ActiveThreadID)
 }
 
 // removeRepo unregisters a repository from Cove's sidebar and closes its open

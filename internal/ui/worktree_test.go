@@ -1,0 +1,138 @@
+package coveui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"cove/internal/git"
+)
+
+func TestDesktopWorktreeDeleteAnyway(t *testing.T) {
+	for _, tc := range []struct {
+		name, locale, openLabel, deleteLabel string
+		dark                                 bool
+	}{
+		{"light-en", "en", "Delete Worktree", "Delete Anyway", false},
+		{"dark-zh", "zh-Hans", "删除 Worktree", "直接删除", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			runSyntheticGit(t, root, "init", "-b", "main")
+			runSyntheticGit(t, root, "commit", "--allow-empty", "-m", "initial")
+			if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("draft.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			branch, path, _, err := git.CreateWorktree(context.Background(), root, filepath.Join(t.TempDir(), "task"), "task/synthetic", "main", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runSyntheticGit(t, path, "commit", "--allow-empty", "-m", "retain me")
+			if err := os.WriteFile(filepath.Join(path, "draft.txt"), []byte("draft\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			thread := app.activeThread()
+			thread.IsDemo, thread.Status = false, StatusReady
+			thread.Branch, thread.WorktreePath, thread.BaseBranch = branch, path, "main"
+			thread.Messages, thread.Files = nil, nil
+			app.repoByID(thread.RepoID).Path = root
+			app.ShowDiff = true
+			sibling := &Thread{ID: "th-sibling", RepoID: thread.RepoID, Branch: branch, WorktreePath: path, Status: StatusReady}
+			app.Threads = append(app.Threads, sibling)
+			app.Sync()
+			tester.Frame()
+			synctest.Test(t, func(t *testing.T) {
+				if err := tester.Click(tc.openLabel); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+			})
+			tester.Advance(260 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				// The CPU renderer shares its worker pool across tests.
+				savePNG(t, filepath.Join(dir, "cove-worktree-delete-anyway-"+tc.name+".png"), tester.Image())
+			}
+			synctest.Test(t, func(t *testing.T) {
+				if err := tester.Click(tc.deleteLabel); err != nil {
+					t.Fatalf("expected a direct delete action for protected files: %v", err)
+				}
+				synctest.Wait()
+			})
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("worktree directory still exists: %v", err)
+			}
+			if app.ConfirmDelete.Open || app.threadByID(thread.ID) != nil || app.threadByID(sibling.ID) != nil {
+				t.Fatal("confirmed removal did not close the modal and remove the worktree sessions")
+			}
+			runSyntheticGit(t, root, "show-ref", "--verify", "refs/heads/"+branch)
+		})
+	}
+}
+
+func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	runSyntheticGit(t, root, "init", "-b", "main")
+	runSyntheticGit(t, root, "commit", "--allow-empty", "-m", "initial")
+	branch, path, _, err := git.CreateWorktree(ctx, root, filepath.Join(t.TempDir(), "task"), "task/synthetic", "main", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := filepath.Join(path, "draft.txt")
+	if err := os.WriteFile(draft, []byte("draft\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		thread := app.activeThread()
+		thread.IsDemo, thread.Status = false, StatusReady
+		thread.Branch, thread.WorktreePath, thread.BaseBranch = branch, path, "main"
+		thread.Messages, thread.Files = nil, nil
+		app.repoByID(thread.RepoID).Path = root
+		app.ShowDiff = true
+		sibling := &Thread{ID: "th-sibling", RepoID: thread.RepoID, Branch: branch, WorktreePath: path, Status: StatusReady}
+		app.Threads = append(app.Threads, sibling)
+		preview, err := git.InspectWorktreeRemoval(ctx, root, path, "main")
+		if err != nil || preview.Uncommitted != 1 {
+			t.Fatalf("preview = %+v, %v", preview, err)
+		}
+		app.ConfirmDelete = ConfirmDeleteState{Open: true, ThreadID: thread.ID, Branch: branch, WorktreePath: path, Inspection: preview}
+		app.Sync()
+		tester.Advance(260 * time.Millisecond)
+		if !tester.HasText("Files with uncommitted changes (1).") || tester.HasExactText("Delete") || tester.HasExactText("Delete Anyway") {
+			t.Fatal("uncommitted changes must leave only the refresh and cancel actions")
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			mode := "light"
+			if dark {
+				mode = "dark"
+			}
+			savePNG(t, filepath.Join(dir, "cove-worktree-protected-"+mode+".png"), tester.Image())
+		}
+		if err := (&desktopRemoteAdapter{app: app}).DeleteThread(ctx, thread.ID, true); !errors.Is(err, git.ErrWorktreeDirty) {
+			t.Fatalf("wanted a dirty worktree error, got %v", err)
+		}
+		if app.threadByID(thread.ID) == nil || app.threadByID(sibling.ID) == nil {
+			t.Fatal("sessions disappeared after Git refused removal")
+		}
+		if _, err := os.Stat(draft); err != nil {
+			t.Fatalf("draft disappeared after refusal: %v", err)
+		}
+		if dark {
+			if err := os.Remove(draft); err != nil {
+				t.Fatal(err)
+			}
+			if err := (&desktopRemoteAdapter{app: app}).DeleteThread(ctx, thread.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			if app.threadByID(thread.ID) != nil || app.threadByID(sibling.ID) != nil {
+				t.Fatal("removed worktree still has sessions")
+			}
+		}
+	}
+}

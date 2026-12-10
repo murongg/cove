@@ -8,9 +8,23 @@ plugins {
 val coveVersionName = (project.findProperty("coveVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "0.1.0"
 val coveVersionCode = (project.findProperty("coveVersionCode") as String?)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
 
+val licenseAssets = layout.buildDirectory.dir("generated/licenseAssets")
+val copyLicense by tasks.registering(Copy::class) {
+    from(rootProject.layout.projectDirectory.file("../../LICENSE"))
+    into(licenseAssets)
+}
+
+tasks.named("preBuild") {
+    dependsOn(copyLicense)
+}
+
 android {
     namespace = "dev.cove.mobile"
     compileSdk = 36
+
+    sourceSets.named("main") {
+        assets.srcDir(licenseAssets)
+    }
 
     defaultConfig {
         applicationId = "dev.cove.mobile"

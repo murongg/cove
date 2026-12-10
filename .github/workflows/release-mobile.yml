@@ -181,16 +181,10 @@ jobs:
           BUILD: ${{ steps.package.outputs.build_number }}
         shell: bash
         run: |
-          # Notes = commits touching the mobile app / remote API since the
-          # previous iOS or mobile tag (last 15 commits on the first release).
-          REF="${TAG}"
-          git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || REF="HEAD"
-          PREV="$(git describe --tags --abbrev=0 --match 'ios-v*' --match 'mobile-v*' "${REF}^" 2>/dev/null || true)"
-          if [[ -n "${PREV}" ]]; then LOG_ARGS=("${PREV}..${REF}"); else LOG_ARGS=(-15 "${REF}"); fi
+          set -euo pipefail
           {
-            echo "Cove iOS ${VERSION} (${BUILD})"
-            echo
-            git log --no-merges --pretty='- %s' "${LOG_ARGS[@]}" -- mobile/ios internal/remote | head -30
+            printf 'Cove iOS %s (%s)\n\n' "${VERSION}" "${BUILD}"
+            CGO_ENABLED=0 go run ./scripts/release-notes -notes "${TAG}" ios
           } > "${RUNNER_TEMP}/whats-new.txt"
           cat "${RUNNER_TEMP}/whats-new.txt"
           CGO_ENABLED=0 go run ./scripts/testflight \
@@ -220,6 +214,46 @@ jobs:
       (needs.build-android.result == 'success' || needs.build-ios.result == 'success')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout release history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Prepare mobile release notes
+        id: notes
+        env:
+          CGO_ENABLED: "0"
+          TAG: ${{ needs.plan.outputs.tag }}
+          IOS_BUILT: ${{ needs.build-ios.result == 'success' }}
+          ANDROID_BUILT: ${{ needs.build-android.result == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          body="${RUNNER_TEMP}/release-notes.md"
+          if [[ "${IOS_BUILT}" == true && "${ANDROID_BUILT}" == true ]]; then
+            # GitHub accepts only one comparison base per release.
+            {
+              printf '## iOS\n\n'
+              go run ./scripts/release-notes -notes "${TAG}" ios
+              printf '\n## Android\n\n'
+              go run ./scripts/release-notes -notes "${TAG}" android
+            } > "${body}"
+          else
+            track=android
+            if [[ "${IOS_BUILT}" == true ]]; then track=ios; fi
+            previous="$(go run ./scripts/release-notes "${TAG}" "${track}")"
+            echo "previous_tag=${previous}" >> "${GITHUB_OUTPUT}"
+            if [[ -n "${previous}" ]]; then exit 0; fi
+            go run ./scripts/release-notes -notes "${TAG}" "${track}" > "${body}"
+          fi
+          echo "body_path=${body}" >> "${GITHUB_OUTPUT}"
+
       - name: Download mobile artifacts
         uses: actions/download-artifact@v4
         with:
@@ -238,7 +272,10 @@ jobs:
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
           name: Cove Mobile ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
           make_latest: false
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.notes.outputs.previous_tag != '' }}
+          previous_tag: ${{ steps.notes.outputs.previous_tag }}
+          body_path: ${{ steps.notes.outputs.body_path }}
           files: release-assets/*

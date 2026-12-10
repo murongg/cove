@@ -36,13 +36,13 @@ data class CoveUiState(
     val composerChips: List<ComposerChip> = emptyList(),
     val sendingAttachmentThreadIds: Set<String> = emptySet(),
     val permissionMode: PermissionMode = PermissionMode.HOST,
+    val threadPermissionOverrides: Map<String, String> = emptyMap(),
+    val taskPermissions: Map<AgentProvider, String> = emptyMap(),
     val diffWrapLines: Boolean = true,
     val selectedDiffFileIdByThread: Map<String, String> = emptyMap(),
 
     val showNewTaskSheet: Boolean = false,
     val showQRPairingSheet: Boolean = false,
-    val commitSheetThreadId: String? = null,
-    val prSheetThreadId: String? = null,
     val toast: ToastBanner? = null,
 
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -91,6 +91,25 @@ data class CoveUiState(
     fun chipsFor(threadId: String): List<ComposerChip> =
         composerChips.filter { it.attachmentThreadId == null || it.attachmentThreadId == threadId }
 
+    fun permissionChoices(provider: AgentProvider, legacy: Boolean = false): List<PermissionMode> {
+        val choices = agents.firstOrNull { it.provider == provider }?.permissions
+        if (choices != null) return listOf(PermissionMode.HOST) + choices
+        // Older hosts only understand the legacy composer options.
+        return if (legacy) PermissionMode.entries else listOf(PermissionMode.HOST)
+    }
+
+    fun permissionSelection(provider: AgentProvider): PermissionMode {
+        val choices = permissionChoices(provider)
+        return choices.firstOrNull { it.key == taskPermissions[provider] } ?: PermissionMode.HOST
+    }
+
+    fun composerPermission(thread: AgentThread): PermissionMode {
+        val choices = permissionChoices(thread.provider, legacy = true)
+        if (choices == PermissionMode.entries) return permissionMode
+        val override = threadPermissionOverrides[thread.id]
+        return choices.firstOrNull { it.key == override } ?: PermissionMode.HOST
+    }
+
     fun thread(id: String): AgentThread? = threads.firstOrNull { it.id == id }
 
     fun approvalsFor(threadId: String): List<ApprovalGate> = approvals.filter { it.threadID == threadId }
@@ -137,6 +156,9 @@ class CoveStore(
             notifyApprovals = prefs.notifyApprovals,
             requireBiometrics = prefs.requireBiometrics,
             permissionMode = prefs.permissionMode,
+            taskPermissions = AgentProvider.entries.mapNotNull { provider ->
+                prefs.taskPermission(provider)?.let { provider to it }
+            }.toMap(),
             appVersion = appVersion
         )
     )
@@ -184,6 +206,7 @@ class CoveStore(
                     if (prev != null) {
                         incoming.copy(
                             messages = if (incoming.messages.isEmpty()) prev.messages else incoming.messages,
+                            queuedMessages = prev.queuedMessages,
                             diffs = if (incoming.diffs.all { it.lines.isEmpty() } && prev.diffs.isNotEmpty()) prev.diffs else incoming.diffs
                         )
                     } else incoming
@@ -268,7 +291,7 @@ class CoveStore(
 
     private fun handleSSEFrame(frame: CoveSSEFrame) {
         pendingThreadSync = true
-        val isLightDelta = frame.event == "message.delta"
+        val isLightDelta = frame.event == "message.delta" || frame.event == "thread.queue"
         if (!isLightDelta || _state.value.activeThreadId == null) {
             pendingSnapshotSync = true
         }
@@ -372,8 +395,6 @@ class CoveStore(
     fun setDetailTab(tab: DetailTab) = _state.update { it.copy(detailTab = tab) }
     fun setShowNewTaskSheet(show: Boolean) = _state.update { it.copy(showNewTaskSheet = show) }
     fun setShowQRPairingSheet(show: Boolean) = _state.update { it.copy(showQRPairingSheet = show, pairingErrorMessage = if (show) null else it.pairingErrorMessage) }
-    fun setCommitSheetThread(id: String?) = _state.update { it.copy(commitSheetThreadId = id) }
-    fun setPRSheetThread(id: String?) = _state.update { it.copy(prSheetThreadId = id) }
     fun setComposerText(text: String) = _state.update { it.copy(composerText = text) }
     fun toggleDiffWrapLines() = _state.update { it.copy(diffWrapLines = !it.diffWrapLines) }
     fun selectDiffFile(threadId: String, fileId: String) = _state.update {
@@ -564,6 +585,7 @@ class CoveStore(
         val hasUploads = chips.any { it.attachmentData != null }
         if ((trimmed.isEmpty() && !hasUploads) || thread.hasPendingQuestion || threadId in state.sendingAttachmentThreadIds) return
 
+        val waitsForHost = liveClient != null && thread.status != ThreadStatus.READY
         val summary = if (chips.isEmpty()) null else chips.joinToString(" · ") { it.summaryLabel }
         val userTurn = ChatTurn(role = ChatTurn.Role.USER, text = trimmed, attachedSummary = summary)
         val assistantId = UUID.randomUUID().toString()
@@ -575,14 +597,22 @@ class CoveStore(
                 composerChips = cur.composerChips.filterNot { it.attachmentThreadId == null || it.attachmentThreadId == threadId },
                 sendingAttachmentThreadIds = if (hasUploads) cur.sendingAttachmentThreadIds + threadId else cur.sendingAttachmentThreadIds,
                 threads = cur.threads.map { th ->
-                    if (th.id != threadId) th
+                    if (th.id != threadId || waitsForHost) th
                     else th.copy(status = ThreadStatus.RUNNING, messages = th.messages + userTurn + placeholder)
                 }
             )
         }
 
         try {
-            val reply = activeClient.sendMessage(threadId, trimmed, chips, _state.value.permissionMode)
+            val mode = state.composerPermission(thread)
+            val reply = activeClient.sendMessage(threadId, trimmed, chips, mode)
+            _state.update { cur ->
+                if (cur.threadPermissionOverrides[threadId] != mode.key) cur
+                else cur.copy(
+                    threadPermissionOverrides = cur.threadPermissionOverrides - threadId,
+                    threads = cur.threads.map { if (it.id == threadId) it.copy(hostPermissionMode = mode.wireValue) else it }
+                )
+            }
             if (reply.isNotEmpty()) {
                 _state.update { cur ->
                     cur.copy(threads = cur.threads.map { th ->
@@ -596,12 +626,12 @@ class CoveStore(
                     })
                 }
             } else {
-                loadThreadDetailIfLive(threadId)
+                loadThreadMessagesOnlyIfLive(threadId)
             }
         } catch (e: Exception) {
             if (e is CancellationException && !hasUploads) throw e
             val questionPending = e is CoveRemoteException.HttpError && e.code == 409
-            val restore = questionPending || hasUploads
+            val restore = questionPending || hasUploads || waitsForHost
             _state.update { cur ->
                 val active = cur.activeThreadId == threadId
                 val restoreDraft = restore && active
@@ -650,13 +680,58 @@ class CoveStore(
         }
     }
 
+    fun rememberPermission(mode: PermissionMode, provider: AgentProvider) {
+        prefs.saveTaskPermission(provider, mode.key)
+        _state.update { it.copy(taskPermissions = it.taskPermissions + (provider to mode.key)) }
+    }
+
+    fun selectComposerPermission(mode: PermissionMode, thread: AgentThread) {
+        if (_state.value.permissionChoices(thread.provider, legacy = true) == PermissionMode.entries) {
+            setPermissionMode(mode)
+        } else {
+            // A remembered default for new tasks must never override another existing thread.
+            _state.update { cur ->
+                val overrides = cur.threadPermissionOverrides
+                cur.copy(threadPermissionOverrides = if (mode == PermissionMode.HOST) overrides - thread.id else overrides + (thread.id to mode.key))
+            }
+            rememberPermission(mode, thread.provider)
+        }
+    }
+
+    fun newTaskDraft(): NewTaskDraft {
+        val current = _state.value
+        val savedRepo = prefs.lastTaskRepoPath
+        val savedAgent = prefs.lastTaskAgent
+        val repo = current.repos.firstOrNull { it.path == savedRepo } ?: current.repos.firstOrNull()
+        val options = current.enabledAgents
+        val agent = options.firstOrNull { it.provider.apiId == savedAgent } ?: options.firstOrNull()
+        val provider = agent?.provider ?: AgentProvider.CLAUDE
+        return NewTaskDraft(
+            repoName = repo?.name.orEmpty(),
+            repoPath = repo?.path.orEmpty(),
+            baseBranch = repo?.baseBranch ?: "main",
+            provider = provider,
+            permissionMode = current.permissionSelection(provider)
+        )
+    }
+
+    fun rememberTaskRepo(path: String) {
+        prefs.lastTaskRepoPath = path
+    }
+
+    fun rememberTaskAgent(provider: AgentProvider) {
+        prefs.lastTaskAgent = provider.apiId
+    }
+
     suspend fun createNewTask(draft: NewTaskDraft) {
         val activeClient = client ?: run {
             showToast(l10n.t("toast.notConnectedTitle"), l10n.t("toast.notConnectedDesc"))
             return
         }
         try {
-            val created = activeClient.createThread(draft)
+            val permission = _state.value.permissionChoices(draft.provider)
+                .firstOrNull { it.key == draft.permissionMode.key } ?: PermissionMode.HOST
+            val created = activeClient.createThread(draft.copy(permissionMode = permission))
             _state.update { cur ->
                 cur.copy(
                     threads = listOf(created) + cur.threads,
@@ -689,6 +764,7 @@ class CoveStore(
                     if (th.id != threadId) th
                     else updated.copy(
                         messages = if (updated.messages.isEmpty()) th.messages else updated.messages,
+                        queuedMessages = th.queuedMessages,
                         diffs = if (updated.diffs.all { it.lines.isEmpty() } && th.diffs.isNotEmpty()) th.diffs else updated.diffs
                     )
                 })
@@ -709,6 +785,8 @@ class CoveStore(
                 cur.copy(
                     threads = cur.threads.filterNot { it.id == threadId },
                     composerChips = cur.composerChips.filterNot { it.attachmentThreadId == threadId },
+
+                    threadPermissionOverrides = cur.threadPermissionOverrides - threadId,
                     approvals = cur.approvals.filterNot { it.threadID == threadId },
                     activeThreadId = if (cur.activeThreadId == threadId) null else cur.activeThreadId
                 )
@@ -719,58 +797,6 @@ class CoveStore(
             )
         } catch (e: Exception) {
             showToast(l10n.t("toast.deleteFail"), e.message.orEmpty())
-        }
-    }
-
-    // MARK: - Git Commit & PR (with Biometric Guard)
-
-    suspend fun commitAndPush(threadId: String, message: String) {
-        val activeClient = client ?: return
-        if (_state.value.requireBiometrics) {
-            val ok = authenticator.authenticate(l10n.t("toast.authCancelledTitle"), l10n.t("auth.reasonGit"))
-            if (!ok) {
-                showToast(l10n.t("toast.authCancelledTitle"), l10n.t("toast.authCancelledDesc"))
-                return
-            }
-        }
-        try {
-            activeClient.commitAndPush(threadId, message)
-            val branch = _state.value.thread(threadId)?.branch ?: "branch"
-            _state.update { it.copy(commitSheetThreadId = null) }
-            showToast(l10n.t("toast.committedTitle"), l10n.tf("toast.committedDesc", mapOf("branch" to branch)))
-            loadThreadDetailIfLive(threadId)
-        } catch (e: Exception) {
-            showToast(l10n.t("toast.commitFail"), e.message.orEmpty())
-        }
-    }
-
-    suspend fun createPullRequest(threadId: String, title: String) {
-        val activeClient = client ?: return
-        if (_state.value.requireBiometrics) {
-            val ok = authenticator.authenticate(l10n.t("toast.authCancelledTitle"), l10n.t("auth.reasonGit"))
-            if (!ok) {
-                showToast(l10n.t("toast.authCancelledTitle"), l10n.t("toast.authCancelledDesc"))
-                return
-            }
-        }
-        try {
-            val prNum = activeClient.createPullRequest(threadId, title)
-            _state.update { cur ->
-                cur.copy(
-                    prSheetThreadId = null,
-                    threads = cur.threads.map { th ->
-                        if (th.id != threadId) th
-                        else th.copy(
-                            prNumber = prNum,
-                            status = ThreadStatus.READY,
-                            snippet = l10n.tf("toast.prCreated", mapOf("number" to prNum))
-                        )
-                    }
-                )
-            }
-            showToast(l10n.tf("toast.prCreated", mapOf("number" to prNum)), title)
-        } catch (e: Exception) {
-            showToast(l10n.t("toast.prFail"), e.message.orEmpty())
         }
     }
 
@@ -828,6 +854,7 @@ class CoveStore(
                 repos = emptyList(),
                 agents = emptyList(),
                 threads = emptyList(),
+                threadPermissionOverrides = emptyMap(),
                 approvals = emptyList(),
                 pairedDevices = emptyList(),
                 composerChips = it.composerChips.filter { chip -> chip.attachmentData == null },

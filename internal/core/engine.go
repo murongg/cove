@@ -19,10 +19,12 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 var (
 	ErrThreadNotFound   = errors.New("thread not found")
+	ErrWorktreeBusy     = errors.New("worktree is busy")
 	ErrRepoNotFound     = errors.New("repo not found")
 	ErrApprovalNotFound = errors.New("approval not found")
 	ErrInvalidFilePath  = errors.New("invalid file path")
@@ -47,10 +49,20 @@ type Options struct {
 	CreatePRFunc  func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
 }
 
+type queuedMessage struct {
+	message     Message
+	input       SendMessageInput
+	attachments []StagedAttachment
+}
+
 type activeRun struct {
-	messageID string
-	cancel    context.CancelFunc
-	handle    *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+	messageID      string
+	cancel         context.CancelFunc
+	handle         *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+	outcome        agent.TurnOutcome
+	startedAt      time.Time
+	textBlocks     agent.TextBlocks
+	textNeedsBreak bool
 }
 
 func (r *activeRun) stop() {
@@ -62,23 +74,24 @@ func (r *activeRun) stop() {
 
 // Engine is Cove's UI-agnostic workspace orchestrator.
 type Engine struct {
-	mu           sync.RWMutex
-	prefsPath    string
-	prefs        config.Preferences
-	host         HostInfo
-	repos        []Repo
-	threads      []*Thread
-	approvals    []*Approval
-	activeRuns   map[string]*activeRun
-	runner       agent.Runner
-	hookServer   *agent.HookServer
-	bus          *EventBus
-	notifier     Notifier
-	createPRFunc func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
-	closed       bool
-	closeCtx     context.Context
-	closeCancel  context.CancelFunc
-	bgWG         sync.WaitGroup
+	mu                sync.RWMutex
+	prefsPath         string
+	prefs             config.Preferences
+	host              HostInfo
+	repos             []Repo
+	threads           []*Thread
+	approvals         []*Approval
+	activeRuns        map[string]*activeRun
+	removingWorktrees map[string]bool
+	runner            agent.Runner
+	hookServer        *agent.HookServer
+	bus               *EventBus
+	notifier          Notifier
+	createPRFunc      func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
+	closed            bool
+	closeCtx          context.Context
+	closeCancel       context.CancelFunc
+	bgWG              sync.WaitGroup
 }
 
 // NewEngine loads persisted Cove preferences/threads, optionally starts the
@@ -398,7 +411,18 @@ func (e *Engine) agentCatalogLocked() []AgentInfo {
 			Installed:    installed,
 			DefaultModel: defModel,
 			Models:       ConvertAgentModels(agent.DefaultModels(d.id)),
+			Permissions:  ConvertPermissionChoices(d.id, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
 		})
+	}
+	return out
+}
+
+// ConvertPermissionChoices uses the same choices as the desktop composer.
+func ConvertPermissionChoices(provider agent.Provider, translate func(string) string) []PermissionOption {
+	choices := agent.PermissionChoices(provider)
+	out := make([]PermissionOption, 0, len(choices))
+	for _, choice := range choices {
+		out = append(out, PermissionOption{ID: choice.ID, Label: translate(choice.LabelKey)})
 	}
 	return out
 }
@@ -412,6 +436,7 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 			snapshot := cloneThread(t, true)
 			if e.activeRuns[id] == nil {
 				if message, ok := textQuestionMessage(t); ok {
+					presentMessage(&message)
 					snapshot.Messages[len(snapshot.Messages)-1] = message
 				}
 			}
@@ -512,21 +537,25 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 	}
 
 	th := &Thread{
-		ID:           "th-" + randomHex(4),
-		RepoID:       repoID,
-		RepoName:     repoName,
-		Title:        title,
-		Snippet:      "已创建工作区，准备启动…",
-		Branch:       branch,
-		BaseBranch:   baseBranch,
-		WorktreePath: worktreePath,
-		Workspace:    workspaceMode,
-		Provider:     string(provider),
-		Model:        strings.TrimSpace(in.Model),
-		ModelID:      strings.TrimSpace(in.Model),
-		mode:         agent.DefaultPermissionMode(provider),
-		Status:       "ready",
-		UpdatedAt:    time.Now().UTC(),
+		ID:             "th-" + randomHex(4),
+		RepoID:         repoID,
+		RepoName:       repoName,
+		Title:          title,
+		Snippet:        "已创建工作区，准备启动…",
+		Branch:         branch,
+		BaseBranch:     baseBranch,
+		WorktreePath:   worktreePath,
+		Workspace:      workspaceMode,
+		Provider:       string(provider),
+		Model:          strings.TrimSpace(in.Model),
+		ModelID:        strings.TrimSpace(in.Model),
+		PermissionMode: agent.DefaultPermissionMode(provider),
+		Status:         "ready",
+		UpdatedAt:      time.Now().UTC(),
+	}
+
+	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
+		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
 	}
 
 	e.mu.Lock()
@@ -582,6 +611,10 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		e.mu.Unlock()
 		return Message{}, ErrThreadNotFound
 	}
+	if e.removingWorktrees[filepath.Clean(th.WorktreePath)] {
+		e.mu.Unlock()
+		return Message{}, ErrWorktreeBusy
+	}
 	if questionID != "" {
 		message, ok := textQuestionMessage(th)
 		if !ok || e.activeRuns[threadID] != nil || message.Questions[0].ID != questionID {
@@ -599,19 +632,28 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		return Message{}, ErrQuestionPending
 	}
 
-	prev := e.activeRuns[threadID]
-	if prev != nil && len(th.Messages) > 0 {
-		previous := &th.Messages[len(th.Messages)-1]
-		previous.IsStreaming = false
-		previous.Questions = nil
-	}
-
 	userMsg := Message{
 		ID:              "msg-" + randomHex(4),
 		Role:            "user",
 		Text:            text,
 		AttachedSummary: strings.TrimSpace(in.AttachedSummary),
 	}
+	// Keep only staged paths in the queue so accepted uploads survive the request.
+	accepted = true
+	in.Attachments = nil
+	if e.activeRuns[threadID] != nil {
+		in.QuotedFiles = slices.Clone(in.QuotedFiles)
+		th.queue = append(th.queue, queuedMessage{message: userMsg, input: in, attachments: attachments})
+		e.mu.Unlock()
+		e.bus.Publish("thread.queue", map[string]string{"thread_id": threadID})
+		return userMsg, nil
+	}
+	return userMsg, e.startTurnLocked(ctx, th, userMsg, in, attachments)
+}
+
+// startTurnLocked reserves the turn before releasing e.mu so concurrent sends queue behind it.
+func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Message, in SendMessageInput, attachments []StagedAttachment) error {
+	threadID := th.ID
 	assistantID := "msg-" + randomHex(4)
 	assistantMsg := Message{
 		ID:          assistantID,
@@ -623,15 +665,15 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	th.Snippet = "工作中…"
 	th.UpdatedAt = time.Now().UTC()
 
-	promptForAgent := text
+	promptForAgent := userMsg.Text
 	if len(in.QuotedFiles) > 0 {
-		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), text)
+		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), userMsg.Text)
 	}
 
 	promptForAgent, images, files := AttachmentPrompt(promptForAgent, attachments)
 	provider := NormalizeProvider(th.Provider)
 	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
-		th.mode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
+		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
 	}
 	req := agent.RunRequest{
 		Provider:     provider,
@@ -642,7 +684,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		SessionID:    th.SessionID,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
-		Mode:         agent.NormalizePermissionMode(provider, th.mode),
+		Mode:         agent.NormalizePermissionMode(provider, th.PermissionMode),
 		ThreadID:     th.ID,
 	}
 	if e.hookServer != nil {
@@ -650,16 +692,14 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	}
 	// Register the turn before Start, which may block or emit events synchronously.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	run := &activeRun{messageID: assistantID, cancel: cancel}
+	run := &activeRun{messageID: assistantID, cancel: cancel, startedAt: th.UpdatedAt}
 	e.activeRuns[threadID] = run
 	e.bgWG.Add(1)
 
-	accepted = true
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	e.mu.Unlock()
 
-	prev.stop()
 	e.bus.Publish("message.added", map[string]any{
 		"thread_id": threadID,
 		"message":   userMsg,
@@ -678,7 +718,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		defer cancel()
 		e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
 		e.finishTurn(threadID, run)
-		return userMsg, err
+		return err
 	}
 
 	e.mu.Lock()
@@ -698,7 +738,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		e.finishTurn(threadID, run)
 	}()
 
-	return userMsg, nil
+	return nil
 }
 
 // CancelThread terminates an active background agent run on threadID.
@@ -765,41 +805,71 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 // DeleteThread deletes threadID from the workspace and removes its persisted
 // transcript file (and optionally its isolated Git worktree when removeWorktree is true).
 func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktree bool) error {
-	e.mu.Lock()
-	idx := -1
-	for i, th := range e.threads {
-		if th.ID == threadID {
-			idx = i
-			break
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if idx < 0 {
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
 		e.mu.Unlock()
 		return ErrThreadNotFound
 	}
-	th := e.threads[idx]
-	run := e.activeRuns[threadID]
-	delete(e.activeRuns, threadID)
-	e.threads = append(e.threads[:idx], e.threads[idx+1:]...)
-
-	var repoPath string
-	for _, r := range e.repos {
-		if r.ID == th.RepoID {
-			repoPath = r.Path
-			break
+	path := filepath.Clean(th.WorktreePath)
+	if e.removingWorktrees[path] {
+		e.mu.Unlock()
+		return ErrWorktreeBusy
+	}
+	removeIDs := map[string]bool{threadID: true}
+	if removeWorktree && (th.Workspace == "" || th.Workspace == "worktree") {
+		var repoPath string
+		base := th.BaseBranch
+		for _, r := range e.repos {
+			if r.ID == th.RepoID {
+				repoPath = r.Path
+				base = firstNonEmptyStr(base, r.BaseBranch)
+				break
+			}
+		}
+		if repoPath == "" || th.WorktreePath == "" {
+			e.mu.Unlock()
+			return ErrInvalidFilePath
+		}
+		for _, other := range e.threads {
+			if other.RepoID == th.RepoID && filepath.Clean(other.WorktreePath) == path && (other.Workspace == "" || other.Workspace == "worktree") {
+				if e.activeRuns[other.ID] != nil {
+					e.mu.Unlock()
+					return ErrWorktreeBusy
+				}
+				removeIDs[other.ID] = true
+			}
+		}
+		if e.removingWorktrees == nil {
+			e.removingWorktrees = make(map[string]bool)
+		}
+		e.removingWorktrees[path] = true
+		e.mu.Unlock()
+		// A disconnected client must not interrupt Git between removing the
+		// checkout and the engine reconciling its saved sessions.
+		_, err := git.RemoveWorktree(context.WithoutCancel(ctx), repoPath, path, base)
+		e.mu.Lock()
+		delete(e.removingWorktrees, path)
+		if err != nil {
+			e.mu.Unlock()
+			return err
 		}
 	}
-	wtPath, branch, isWT := th.WorktreePath, th.Branch, (th.Workspace == "" || th.Workspace == "worktree")
+	run := e.activeRuns[threadID]
+	delete(e.activeRuns, threadID)
+	e.threads = slices.DeleteFunc(e.threads, func(t *Thread) bool { return removeIDs[t.ID] })
 	prefsPath := e.prefsPath
 	e.persistLocked()
 	e.mu.Unlock()
 
 	run.stop()
 	if prefsPath != "" {
-		_ = os.Remove(filepath.Join(filepath.Dir(prefsPath), "threads", threadID+".json"))
-	}
-	if removeWorktree && isWT && repoPath != "" && wtPath != "" {
-		_ = git.RemoveWorktree(ctx, repoPath, wtPath, branch)
+		for id := range removeIDs {
+			_ = os.Remove(filepath.Join(filepath.Dir(prefsPath), "threads", id+".json"))
+		}
 	}
 	e.bus.Publish("workspace.updated", map[string]any{"deleted_thread_id": threadID})
 	return nil
@@ -1111,7 +1181,8 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	}
 
 	e.mu.Lock()
-	if run := e.activeRuns[threadID]; run == nil || run.messageID != assistantID {
+	run := e.activeRuns[threadID]
+	if run == nil || run.messageID != assistantID {
 		e.mu.Unlock()
 		return
 	}
@@ -1128,13 +1199,13 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 			e.persistLocked()
 		}
 	case agent.EventThinking:
-		if txt := strings.TrimSpace(ev.Text); txt != "" {
-			msg.ReasoningSteps = append(msg.ReasoningSteps, txt)
+		if txt := strings.TrimSpace(ev.Text); txt != "" || ev.ReplaceBlock {
+			run.applyReasoning(msg, ev)
 			pubKind = "message.thinking"
 			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "text": txt}
 		}
 	case agent.EventText:
-		msg.Text += ev.Text
+		run.applyText(msg, ev)
 		th.Snippet = truncate(strings.TrimSpace(msg.Text), 64)
 		pubKind = "message.delta"
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": ev.Text}
@@ -1154,40 +1225,35 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		msg.PlanSteps = steps
 		pubKind = "message.plan"
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "plan_steps": steps}
-	case agent.EventToolStart:
-		tc := ToolCall{
-			ID:           ev.ToolID,
-			Kind:         ev.ToolKind,
-			Label:        ev.ToolLabel,
-			DurationText: "运行中",
-			IsRunning:    true,
-			Output:       ev.ToolDetail,
-		}
-		if tc.ID == "" {
-			tc.ID = "tool-" + randomHex(3)
-		}
-		msg.Tools = append(msg.Tools, tc)
-		th.Snippet = "执行 " + truncate(tc.Label, 48)
-		pubKind = "tool.started"
-		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": tc}
-	case agent.EventToolEnd:
-		for i := range msg.Tools {
-			if msg.Tools[i].ID == ev.ToolID {
-				msg.Tools[i].IsRunning = false
-				msg.Tools[i].Failed = ev.ToolError
-				if ev.ToolMeta != "" {
-					msg.Tools[i].DurationText = ev.ToolMeta
-				} else {
-					msg.Tools[i].DurationText = "0.2s"
-				}
-				if ev.ToolDetail != "" {
-					msg.Tools[i].Output = ev.ToolDetail
-				}
+	case agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd:
+		if tool, ok := run.applyTool(msg, ev); ok {
+			switch ev.Kind {
+			case agent.EventToolStart:
+				th.Snippet = "执行 " + truncate(tool.Label, 48)
+				pubKind = "tool.started"
+			case agent.EventToolUpdate:
+				pubKind = "tool.updated"
+			case agent.EventToolEnd:
 				pubKind = "tool.finished"
-				pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": msg.Tools[i]}
-				break
 			}
+			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": tool}
 		}
+	case agent.EventToolDiscard:
+		msg.Tools = slices.DeleteFunc(msg.Tools, func(tool ToolCall) bool { return tool.ID == ev.ToolID })
+		pubKind = "thread.updated"
+		pubPayload = map[string]string{"thread_id": threadID}
+	case agent.EventStatus:
+		label := strings.TrimSpace(ev.Text)
+		if ev.StatusKey != "" {
+			label = i18n.Tf(e.prefs.Locale, ev.StatusKey, ev.StatusArgs)
+		}
+		if label != "" {
+			run.appendActivity(msg, ToolCall{ID: "status-" + randomHex(6), Kind: "status", Label: label, Output: ev.ToolDetail})
+			pubKind = "thread.updated"
+			pubPayload = map[string]string{"thread_id": threadID}
+		}
+	case agent.EventDone:
+		run.outcome = ev.Outcome
 	case agent.EventError:
 		msg.IsStreaming = false
 		msg.Questions = nil
@@ -1220,6 +1286,8 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	}
 	delete(e.activeRuns, threadID)
 	th := e.findThreadLocked(threadID)
+	// A failed or explicitly cancelled turn leaves its follow-ups paused.
+	advance := !e.closed && len(th.queue) > 0 && run.outcome == "" && th.Status == "running" && !e.hasPendingApprovalLocked(threadID)
 	message := &th.Messages[len(th.Messages)-1]
 	if th.Status == "running" || len(message.Questions) > 0 && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
 		th.Status = "ready"
@@ -1227,6 +1295,12 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	message.IsStreaming = false
 	message.Questions = nil
 	th.UpdatedAt = time.Now().UTC()
+	if advance {
+		next := th.queue[0]
+		th.queue = slices.Delete(th.queue, 0, 1)
+		_ = e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments)
+		return
+	}
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	thSnap := cloneThread(th, false)
@@ -1298,6 +1372,8 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 					DurationText: tl.Meta,
 					Failed:       tl.Failed,
 					Output:       tl.Detail,
+					TextOffset:   tl.TextOffset,
+					Action:       agent.ToolAction(tl.Action),
 				})
 			}
 			if len(sm.ChangedFiles) > 0 {
@@ -1319,6 +1395,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				ReasoningSteps:    slices.Clone(sm.ReasoningSteps),
 				PlanSteps:         plan,
 				Tools:             tools,
+				timelineRecorded:  sm.TimelineRecorded,
 			})
 		}
 
@@ -1340,28 +1417,29 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 		}
 
 		e.threads = append(e.threads, &Thread{
-			ID:           st.ID,
-			RepoID:       st.RepoID,
-			RepoName:     repoName,
-			Title:        st.Title,
-			Snippet:      snippet,
-			Branch:       branchName,
-			BaseBranch:   firstNonEmptyStr(st.BaseBranch, "main"),
-			WorktreePath: st.WorktreePath,
-			Workspace:    st.Workspace,
-			Provider:     st.Provider,
-			Model:        modelName,
-			ModelID:      st.ModelID,
-			Effort:       st.Effort,
-			mode:         savedThreadMode(st),
-			SessionID:    st.SessionID,
-			Status:       "ready",
-			UpdatedAt:    updatedAt,
-			Added:        savedAdd,
-			Deleted:      savedDel,
-			PRNumber:     prNumber,
-			PRURL:        prURL,
-			Messages:     msgs,
+			ID:             st.ID,
+			RepoID:         st.RepoID,
+			RepoName:       repoName,
+			Title:          st.Title,
+			Snippet:        snippet,
+			Branch:         branchName,
+			BaseBranch:     firstNonEmptyStr(st.BaseBranch, "main"),
+			WorktreePath:   st.WorktreePath,
+			Workspace:      st.Workspace,
+			Provider:       st.Provider,
+			Model:          modelName,
+			ModelID:        st.ModelID,
+			Effort:         st.Effort,
+			PermissionMode: savedThreadMode(st),
+			SessionID:      st.SessionID,
+			Status:         "ready",
+			UpdatedAt:      updatedAt,
+			Added:          savedAdd,
+			Deleted:        savedDel,
+			PRNumber:       prNumber,
+			PRURL:          prURL,
+			Messages:       msgs,
+			reviewNotes:    st.ReviewNotes,
 		})
 	}
 }
@@ -1421,9 +1499,10 @@ func (e *Engine) persistLocked() {
 			Provider:     t.Provider,
 			ModelID:      t.ModelID,
 			Effort:       t.Effort,
-			ModeKey:      string(t.mode),
+			ModeKey:      string(t.PermissionMode),
 			ModelLabel:   t.Model,
 			SessionID:    t.SessionID,
+			ReviewNotes:  t.reviewNotes,
 		})
 	}
 	_ = config.SaveIndex(e.prefsPath, e.prefs)
@@ -1442,12 +1521,14 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 		var tools []config.SavedToolItem
 		for _, tl := range m.Tools {
 			tools = append(tools, config.SavedToolItem{
-				ID:     tl.ID,
-				Kind:   tl.Kind,
-				Label:  tl.Label,
-				Meta:   tl.DurationText,
-				Detail: tl.Output,
-				Failed: tl.Failed,
+				ID:         tl.ID,
+				Kind:       tl.Kind,
+				Label:      tl.Label,
+				Meta:       tl.DurationText,
+				Detail:     tl.Output,
+				Failed:     tl.Failed,
+				TextOffset: tl.TextOffset,
+				Action:     string(tl.Action),
 			})
 		}
 		saved = append(saved, config.SavedMessage{
@@ -1458,6 +1539,7 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 			ReasoningSteps:    slices.Clone(m.ReasoningSteps),
 			Plan:              plan,
 			Tools:             tools,
+			TimelineRecorded:  m.timelineRecorded,
 		})
 	}
 	_ = config.SaveThreadMessages(e.prefsPath, th.ID, saved)
@@ -1496,8 +1578,15 @@ func (e *Engine) countsLocked() (running int, pending int) {
 
 func cloneThread(t *Thread, includeFull bool) Thread {
 	cp := *t
+	cp.queue = nil
 	if includeFull {
 		cp.Messages = slices.Clone(t.Messages)
+		for i := range cp.Messages {
+			presentMessage(&cp.Messages[i])
+		}
+		for _, queued := range t.queue {
+			cp.QueuedMessages = append(cp.QueuedMessages, queued.message)
+		}
 		cp.Diffs = slices.Clone(t.Diffs)
 	} else {
 		cp.Messages = nil

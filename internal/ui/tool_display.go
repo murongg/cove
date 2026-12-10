@@ -1,15 +1,11 @@
 package coveui
 
 import (
-	"bytes"
-	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
 	"cove/internal/agent"
-	"cove/internal/git"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -382,53 +378,6 @@ func findToolDiffFile(t *Thread, m *Message, relPath string) (threadIdx int, fil
 	return -1, nil
 }
 
-const maxPreviewFileBytes = 512 * 1024
-
-// readLocalPreviewFile loads a local UTF-8/text file into a read-only DiffFile
-// for inspection in the right-hand panel. Returns nil for missing, directory,
-// or binary files so the viewer never renders binary garbage.
-func readLocalPreviewFile(absPath, displayPath string) *DiffFile {
-	absPath = strings.TrimSpace(absPath)
-	if absPath == "" {
-		return nil
-	}
-	st, err := os.Stat(absPath)
-	if err != nil || st.IsDir() {
-		return nil
-	}
-	f, err := os.Open(absPath)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(f, maxPreviewFileBytes+1))
-	if err != nil {
-		return nil
-	}
-	truncated := len(raw) > maxPreviewFileBytes
-	if truncated {
-		raw = raw[:maxPreviewFileBytes]
-	}
-	probeLen := len(raw)
-	if probeLen > 8192 {
-		probeLen = 8192
-	}
-	if bytes.IndexByte(raw[:probeLen], 0) >= 0 {
-		return nil
-	}
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	if truncated {
-		text += "\n... (truncated at 512 KiB)\n"
-	}
-	name := filepath.Base(absPath)
-	path := cleanRelPath(displayPath)
-	if path == "" {
-		path = name
-	}
-	return newPreviewFile(name, path, text)
-}
-
 // openToolFileDiff opens the right-hand Changes & Diff inspector focused on
 // the file referenced by ref. Resolution order:
 //  1. Live uncommitted diff already in t.Files -> select in-place.
@@ -508,13 +457,8 @@ func (a *App) openToolFile(t *Thread, ref *toolFileRef) bool {
 	}
 	startLine := parseFileStartLine(ref.LineAnchor)
 	if !isExternalDocumentExt(absPath) && (startLine > 0 || isEditableCodeExt(absPath)) {
-		if a.openEditorFileFunc != nil {
-			a.openEditorFileFunc(a.ExternalEditor, absPath, startLine, 0)
-			return true
-		}
-		if err := git.OpenFileInEditor(a.ExternalEditor, absPath, startLine, 0); err == nil {
-			return true
-		}
+		a.openLocalFileInEditor(absPath, startLine, 0)
+		return true
 	}
 	a.openExternalURL(absPath)
 	return true

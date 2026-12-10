@@ -547,6 +547,9 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 	if len(hooks) != 4 || hooks[0].ToolID != hooks[1].ToolID || hooks[2].ToolID != hooks[3].ToolID || hooks[0].ToolID == hooks[2].ToolID {
 		t.Fatalf("Hook starts and completions were not paired by invocation: %+v", hooks)
 	}
+	if got := hooks[1].ToolTarget; got != "/mock/.codex/plugins/cache/sample-market/sample-plugin/1/hooks/hooks.json" {
+		t.Fatalf("Hook row lost the full source path: %q", got)
+	}
 	last := hooks[3]
 	if last.Kind != EventToolEnd || !last.ToolError || last.ToolLabel != "UserPromptSubmit · sample-plugin" || !strings.Contains(last.ToolDetail, "/mock/.codex/plugins/cache/sample-market/sample-plugin/1/hooks/hooks.json") || !strings.Contains(last.ToolDetail, "hook-fixture") || !strings.Contains(last.ToolDetail, "synthetic hook diagnostic") || strings.Contains(last.ToolDetail, "synthetic injected context") {
 		t.Fatalf("Hook details should identify the source and retain only user-visible output: %+v", last)

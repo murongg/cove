@@ -1,5 +1,6 @@
 package dev.cove.mobile.i18n
 
+import dev.cove.mobile.model.PermissionMode
 import android.content.Context
 import dev.cove.mobile.model.AppLanguage
 import kotlinx.serialization.json.Json
@@ -19,6 +20,8 @@ class CoveL10n(
         if (resolvedLocale == AppLanguage.EN) catalog else catalogLoader(AppLanguage.EN)
 
     fun t(key: String): String = catalog[key] ?: fallback[key] ?: key
+
+    fun permissionTitle(mode: PermissionMode): String = mode.i18nKey?.let(::t) ?: mode.label
 
     fun tf(key: String, args: Map<String, String>): String {
         var result = t(key)

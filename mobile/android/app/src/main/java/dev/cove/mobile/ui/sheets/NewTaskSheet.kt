@@ -43,19 +43,9 @@ fun NewTaskSheet(
     val l10n = LocalCoveL10n.current
     val scope = rememberCoroutineScope()
 
-    var draft by remember {
-        val firstRepo = state.repos.firstOrNull()
-        val firstAgent = state.enabledAgents.firstOrNull()?.provider ?: AgentProvider.CLAUDE
-        mutableStateOf(
-            NewTaskDraft(
-                repoName = firstRepo?.name.orEmpty(),
-                repoPath = firstRepo?.path.orEmpty(),
-                baseBranch = firstRepo?.baseBranch ?: "main",
-                provider = firstAgent
-            )
-        )
-    }
+    var draft by remember { mutableStateOf(store.newTaskDraft()) }
     var repoMenuOpen by remember { mutableStateOf(false) }
+    var permissionMenuOpen by remember { mutableStateOf(false) }
     var showDirPicker by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
 
@@ -82,6 +72,7 @@ fun NewTaskSheet(
                 onSelect = { path ->
                     scope.launch {
                         val registered = runCatching { store.registerRepo(path) }.getOrNull()
+                        registered?.let { store.rememberTaskRepo(it.path) }
                         val name = registered?.name ?: path.substringAfterLast('/').ifEmpty { path }
                         draft = draft.copy(
                             repoName = name,
@@ -173,6 +164,7 @@ fun NewTaskSheet(
                                             text = { Text(repo.name, color = pal.text, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
                                             trailingIcon = if (selected) { { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) } } else null,
                                             onClick = {
+                                                store.rememberTaskRepo(repo.path)
                                                 draft = draft.copy(repoName = repo.name, repoPath = repo.path, baseBranch = repo.baseBranch)
                                                 repoMenuOpen = false
                                             }
@@ -207,7 +199,13 @@ fun NewTaskSheet(
                                                 .clip(RoundedCornerShape(13.dp))
                                                 .background(if (selected) pal.primaryBg else pal.background)
                                                 .border(1.dp, if (selected) pal.primaryBg else pal.border, RoundedCornerShape(13.dp))
-                                                .clickable { draft = draft.copy(provider = agent.provider) }
+                                                .clickable {
+                                                    store.rememberTaskAgent(agent.provider)
+                                                    draft = draft.copy(
+                                                        provider = agent.provider,
+                                                        permissionMode = state.permissionSelection(agent.provider)
+                                                    )
+                                                }
                                                 .padding(horizontal = 12.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -228,6 +226,35 @@ fun NewTaskSheet(
                                         }
                                     }
                                     if (rowAgents.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    val permissions = state.permissionChoices(draft.provider)
+                    if (permissions.size > 1) {
+                        Box {
+                            OutlinedButton(onClick = { permissionMenuOpen = true }) {
+                                Text(l10n.permissionTitle(draft.permissionMode))
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null)
+                            }
+                            DropdownMenu(
+                                expanded = permissionMenuOpen,
+                                onDismissRequest = { permissionMenuOpen = false },
+                                containerColor = pal.surface
+                            ) {
+                                permissions.forEach { mode ->
+                                    DropdownMenuItem(
+                                        text = { Text(l10n.permissionTitle(mode), color = pal.text) },
+                                        trailingIcon = if (draft.permissionMode == mode) {
+                                            { Icon(Icons.Rounded.Check, null, tint = pal.text) }
+                                        } else null,
+                                        onClick = {
+                                            store.rememberPermission(mode, draft.provider)
+                                            draft = draft.copy(permissionMode = mode)
+                                            permissionMenuOpen = false
+                                        }
+                                    )
                                 }
                             }
                         }

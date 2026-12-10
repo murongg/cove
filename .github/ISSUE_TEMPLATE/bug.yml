@@ -1,0 +1,46 @@
+name: Bug report
+description: Report unexpected behavior in Cove
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. Use the [security policy](https://github.com/murongg/cove/blob/main/SECURITY.md) to report vulnerabilities privately.
+  - type: input
+    id: version
+    attributes:
+      label: Cove version
+      description: Include both the host and companion versions for mobile sync issues.
+      placeholder: Desktop vX.Y.Z, Android vX.Y.Z
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: macOS 15 arm64
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent CLI and version
+      description: Fill this in when the bug involves an agent session.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe what you saw and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the steps and mention how often the bug occurs.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Remove credentials, pairing links, private paths, and repository contents before posting.

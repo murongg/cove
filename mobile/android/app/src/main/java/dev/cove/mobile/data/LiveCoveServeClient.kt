@@ -258,6 +258,7 @@ class LiveCoveServeClient(
             put("base_branch", draft.baseBranch)
             put("provider", draft.provider.apiId)
             put("prompt", draft.prompt)
+            if (draft.permissionMode.wireValue.isNotEmpty()) put("permission_mode", draft.permissionMode.wireValue)
             if (draft.repoPath.isNotEmpty()) put("repo_path", draft.repoPath)
             if (draft.repoName.isNotEmpty()) put("repo_name", draft.repoName)
         }
@@ -285,22 +286,6 @@ class LiveCoveServeClient(
             val query = if (removeWorktree) mapOf("remove_worktree" to "1") else emptyMap()
             send("DELETE", "api/v1/threads/$threadID", query, null)
         }
-    }
-
-    override suspend fun commitAndPush(threadID: String, message: String) {
-        withContext(Dispatchers.IO) {
-            val payload = buildJsonObject { put("message", message) }
-            send("POST", "api/v1/threads/$threadID/git/commit", emptyMap(), payload)
-        }
-    }
-
-    override suspend fun createPullRequest(threadID: String, title: String): String = withContext(Dispatchers.IO) {
-        val payload = buildJsonObject {
-            put("title", title)
-            put("body", "")
-        }
-        val body = send("POST", "api/v1/threads/$threadID/git/pr", emptyMap(), payload)
-        json.decodeFromString(PRResultDTO.serializer(), body).number
     }
 
     override suspend fun fetchDevices(): List<PairedDeviceInfo> = withContext(Dispatchers.IO) {
@@ -480,6 +465,11 @@ private data class ModelOptionDTO(
 }
 
 @Serializable
+private data class PermissionOptionDTO(val id: String, val label: String) {
+    fun toDomain() = PermissionMode.native(id, label)
+}
+
+@Serializable
 private data class AgentInfoDTO(
     val id: String = "",
     val name: String = "",
@@ -487,7 +477,8 @@ private data class AgentInfoDTO(
     val enabled: Boolean = true,
     val installed: Boolean = false,
     @SerialName("default_model") val defaultModel: String = "",
-    val models: List<ModelOptionDTO>? = null
+    val models: List<ModelOptionDTO>? = null,
+    val permissions: List<PermissionOptionDTO>? = null
 ) {
     fun toDomain(): HostAgent {
         val prov = AgentProvider.fromApiId(id)
@@ -499,7 +490,8 @@ private data class AgentInfoDTO(
             enabled = enabled,
             installed = installed,
             defaultModel = defaultModel.ifEmpty { prov.defaultModel },
-            models = models.orEmpty().map { it.toDomain() }
+            models = models.orEmpty().map { it.toDomain() },
+            permissions = permissions?.map { it.toDomain() }
         )
     }
 }
@@ -550,20 +542,40 @@ private data class ToolCallDTO(
     val label: String = "",
     @SerialName("duration_text") val durationText: String = "",
     @SerialName("is_running") val isRunning: Boolean = false,
-    val output: String = ""
+    val output: String = "",
+    val failed: Boolean = false
 ) {
     fun toDomain() = ToolCallRecord(
         id = id.ifEmpty { label },
         kind = when (kind.lowercase()) {
-            "read" -> ToolCallRecord.Kind.READ
-            "edit" -> ToolCallRecord.Kind.EDIT
+            "read", "file" -> ToolCallRecord.Kind.READ
+            "edit", "write", "delete" -> ToolCallRecord.Kind.EDIT
+            "reasoning" -> ToolCallRecord.Kind.REASONING
+            "status" -> ToolCallRecord.Kind.STATUS
             else -> ToolCallRecord.Kind.COMMAND
         },
         label = label,
         durationText = durationText,
         isRunning = isRunning,
-        output = output
+        output = output,
+        failed = failed
     )
+}
+
+@Serializable
+private data class TimelineEntryDTO(
+    val id: String,
+    val kind: String,
+    val text: String = "",
+    val tools: List<ToolCallDTO>? = null,
+    @SerialName("question_id") val questionId: String = ""
+) {
+    fun toDomain(): ChatTimelineEntry? = when (kind) {
+        "text" -> ChatTimelineEntry.Text(id, text)
+        "activity" -> ChatTimelineEntry.Activity(id, tools.orEmpty().map { it.toDomain() })
+        "question" -> ChatTimelineEntry.Question(id, questionId)
+        else -> null
+    }
 }
 
 @Serializable
@@ -577,7 +589,8 @@ private data class MessageDTO(
     @SerialName("plan_steps") val planSteps: List<PlanStepDTO>? = null,
     val tools: List<ToolCallDTO>? = null,
     @SerialName("is_streaming") val isStreaming: Boolean = false,
-    val questions: List<AgentQuestionnaire>? = null
+    val questions: List<AgentQuestionnaire>? = null,
+    val timeline: List<TimelineEntryDTO>? = null
 ) {
     fun toDomain() = ChatTurn(
         id = id.ifEmpty { java.util.UUID.randomUUID().toString() },
@@ -589,7 +602,8 @@ private data class MessageDTO(
         planSteps = planSteps.orEmpty().map { it.toDomain() },
         tools = tools.orEmpty().map { it.toDomain() },
         isStreaming = isStreaming,
-        questions = questions.orEmpty()
+        questions = questions.orEmpty(),
+        timeline = timeline.orEmpty().mapNotNull { it.toDomain() }
     )
 }
 
@@ -650,12 +664,14 @@ private data class ThreadDTO(
     @SerialName("model_id") val modelId: String = "",
     val model: String = "",
     val effort: String = "",
+    @SerialName("permission_mode") val permissionMode: String? = null,
     val status: String = "ready",
     @SerialName("updated_at") val updatedAt: String = "",
     val added: Int = 0,
     val deleted: Int = 0,
     @SerialName("pr_number") val prNumber: String = "",
     val messages: List<MessageDTO>? = null,
+    @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
     val diffs: List<DiffFileDTO>? = null
 ) {
     fun toDomain(): AgentThread {
@@ -673,13 +689,15 @@ private data class ThreadDTO(
             modelID = modelId,
             model = model.ifEmpty { prov.defaultModel },
             effort = effort,
+            hostPermissionMode = permissionMode,
             status = ThreadStatus.fromApi(status),
             timeLabel = ts,
             added = added,
             deleted = deleted,
             prNumber = prNumber.ifEmpty { null },
             messages = messages.orEmpty().map { it.toDomain() },
-            diffs = diffs.orEmpty().map { it.toDomain() }
+            diffs = diffs.orEmpty().map { it.toDomain() },
+            queuedMessages = queuedMessages.orEmpty().map { it.toDomain() }
         )
     }
 }
@@ -739,12 +757,6 @@ private data class SnapshotDTO(
         )
     }
 }
-
-@Serializable
-private data class PRResultDTO(
-    val number: String = "",
-    val url: String = ""
-)
 
 @Serializable
 private data class DevicesListDTO(val devices: List<PairedDeviceDTO>? = null)

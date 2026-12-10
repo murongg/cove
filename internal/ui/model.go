@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -62,6 +63,7 @@ type Repo struct {
 	Branches   []string
 	RemoteHost string
 	RemoteSlug string
+	AvatarPath string
 	IsDemo     bool
 }
 
@@ -69,13 +71,14 @@ type Repo struct {
 // full-height DiffState for the right-hand inspector so scrolling and layout
 // modes stay independent.
 type DiffFile struct {
-	Name       string
-	Path       string
-	ChangeKind string // "A", "M", "D"
-	Added      int
-	Deleted    int
-	InlineDiff *editor.DiffState
-	PanelDiff  *editor.DiffState
+	Name        string
+	Path        string
+	ChangeKind  string // "A", "M", "D"
+	Added       int
+	Deleted     int
+	InlineDiff  *editor.DiffState
+	PanelDiff   *editor.DiffState
+	previewLine int // 1-based source line referenced by a file link
 }
 
 func newDiffFile(name, path, kind, oldText, newText string) *DiffFile {
@@ -161,6 +164,7 @@ type ToolCallItem struct {
 	Target   string           // Clean primary subject (path, pattern · scope, unwrapped command, URL, role, etc.)
 	Summary  string           // Optional human-readable intent (e.g. Bash description / run_command toolSummary)
 	Label    string
+	HookName string
 	Meta     string
 	Approval string // "", "approved", "denied"
 	Running  bool
@@ -170,6 +174,13 @@ type ToolCallItem struct {
 	ExitCode *int
 	Open     bool
 	command  string
+
+	textOffset int    // Byte offset in the turn's text where the activity first appeared.
+	afterBlock string // Text position anchor, including for activities without a provider block.
+	blockID    string // Provider content order, when supplied.
+	groupOpen  *bool  // Nil uses the group's default for the current turn state.
+
+	hookGroupOpen bool
 }
 
 // PlanStep is one item in a turn's live task / plan checklist.
@@ -282,10 +293,12 @@ type Message struct {
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
 	Approvals          []*ApprovalCard
+	activityComplete   bool
 	outcome            agent.TurnOutcome
 	lastError          string
 	textNeedsBreak     bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
-	textBlocks         []streamTextBlock
+	timelineRecorded   bool
+	textBlocks         agent.TextBlocks
 	mdDisplayIn        string // Cached raw display text used to avoid re-parsing Markdown link rewrites every frame
 	mdDisplayWorktree  string
 	mdDisplayStreaming bool
@@ -336,10 +349,11 @@ func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool
 // QueuedMessage is a pending user prompt waiting to execute once the active
 // agent turn finishes, or ready to interrupt/steer immediately.
 type QueuedMessage struct {
-	ID          string
-	Text        string
-	QuotedRefs  []string
-	Attachments []Attachment
+	ID             string
+	Text           string
+	QuotedRefs     []string
+	Attachments    []Attachment
+	PermissionMode agent.PermissionMode
 }
 
 // WorkspaceMode identifies where a Thread runs on disk.
@@ -381,6 +395,7 @@ type Thread struct {
 	IsDemo            bool
 	WorktreeCreating  bool // True while git worktree add is still running on disk
 	Files             []*DiffFile
+	ReviewNotes       []config.SavedReviewNote
 	Messages          []*Message
 	Queue             []QueuedMessage
 	TerminalLogs      []string

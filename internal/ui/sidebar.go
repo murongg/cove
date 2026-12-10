@@ -348,16 +348,22 @@ func (a *App) renderSidebar(pal components.Palette) {
 											a.RepoCollapsed[repoCopy.ID] = !a.RepoCollapsed[repoCopy.ID]
 											a.markSidebar()
 										})
+										toggleBtn.OnPointer(func(ev ui.PointerEvent) {
+											if ev.Kind == ui.PointerPress && ev.Button == 1 {
+												a.openRepoMenu(repo.ID, repoHdr.Bounds())
+											}
+										})
 										toggleBtn.Children(func() {
 											components.AnimatedChevron(icons.chevronR, !repoCollapsed, 10, pal.TextMuted)
 											folderCol := pal.TextSecondary
 											if repoContainsActive {
 												folderCol = pal.Text
 											}
-											ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(folderCol))
+											a.renderRepoAvatar(repo, folderCol)
 											ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 										})
 										ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+											a.renderRepoMenuButton(pal, repo, repoHdr)
 											refBtn := ui.ButtonBase().Key("sync-repo-"+repo.ID).
 												Label(a.tf("sidebar.syncRepo", map[string]any{"name": repo.Name})).
 												Style(
@@ -566,6 +572,11 @@ func (a *App) renderSidebar(pal components.Palette) {
 							a.Sync()
 						})
 					}
+					components.IconButton(pal, a.t("quota.shortcut"), icons.gauge, false).Key("agent-usage").OnClick(func() {
+						a.SettingsSection = settingsSecAgents
+						a.SettingsSearch = ""
+						a.OpenSettings()
+					})
 					components.IconButton(pal, a.t("settings.title"), icons.settings, a.ShowSettings).OnClick(func() {
 						a.OpenSettings()
 						a.Sync()

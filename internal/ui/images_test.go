@@ -165,7 +165,7 @@ func TestChatRendersLinkedImagePreviewAndLightbox(t *testing.T) {
 	}
 }
 
-func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
+func TestParseLocalFileRefAndCodeLinkPreview(t *testing.T) {
 	tmp := t.TempDir()
 	codeFile := filepath.Join(tmp, "internal", "chat.go")
 	if err := os.MkdirAll(filepath.Dir(codeFile), 0o755); err != nil {
@@ -190,7 +190,6 @@ func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
 
 	app := NewApp()
 	app.DisableLiveTerminal()
-	app.ExternalEditor = 1 // Cursor
 	app.Threads[0].WorktreePath = tmp
 	app.ActiveThreadID = app.Threads[0].ID
 
@@ -206,15 +205,13 @@ func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
 		t.Fatalf("expected non-file identifier sync.Mutex not to become a CodeLink")
 	}
 
-	var gotEditor int
-	var gotPath string
-	var gotLine, gotCol int
-	app.openEditorFileFunc = func(editorIdx int, path string, line, col int) {
-		gotEditor, gotPath, gotLine, gotCol = editorIdx, path, line, col
+	app.openEditorFileFunc = func(_ int, path string, _, _ int) {
+		t.Errorf("code link launched an external editor for %q", path)
 	}
 	app.openMarkdownLink(dest)
-	if gotEditor != 1 || gotPath != codeFile || gotLine != 15 || gotCol != 3 {
-		t.Fatalf("openMarkdownLink called editor with (%d, %q, %d, %d), want (1, %q, 15, 3)", gotEditor, gotPath, gotLine, gotCol, codeFile)
+	pf := app.activePreviewFile()
+	if !app.ShowDiff || pf == nil || pf.Path != "internal/chat.go" || pf.PanelDiff.New.String() != "package internal\n" {
+		t.Fatalf("expected code link to preview internal/chat.go, got panel=%v file=%+v", app.ShowDiff, pf)
 	}
 }
 

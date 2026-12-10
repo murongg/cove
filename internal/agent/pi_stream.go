@@ -186,6 +186,7 @@ func (p *piStream) propose(index int, call piToolCall, emit func(Event)) {
 	}
 	p.proposed[index] = &call
 	ev := piToolStart(call.ID, "", call.Name, call.Arguments)
+	ev.BlockID = p.blockID(index, EventToolStart)
 	// The execution frame reuses the same ID, so the preview becomes the running row.
 	emit(ev)
 }
@@ -210,7 +211,11 @@ func (p *piStream) block(index int, kind EventKind, text string, replace bool, e
 		p.blocks[index] = old
 	}
 	old.text.WriteString(text)
-	emit(Event{Kind: kind, BlockID: fmt.Sprintf("pi-%010d-%010d-%d", p.message, index, kind), Text: text, ReplaceBlock: replace})
+	emit(Event{Kind: kind, BlockID: p.blockID(index, kind), Text: text, ReplaceBlock: replace})
+}
+
+func (p *piStream) blockID(index int, kind EventKind) string {
+	return fmt.Sprintf("pi-%010d-%010d-%d", p.message, index, kind)
 }
 
 func (p *piStream) endMessage(m piMessage, emit func(Event)) {

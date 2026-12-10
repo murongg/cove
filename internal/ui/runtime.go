@@ -354,6 +354,7 @@ func (a *App) RefreshCLIStatus() {
 func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
 	firstSetup := a.ShowOnboarding && a.CLIStatus == nil
 	a.CLIStatus = status
+	a.refreshAgentQuotas(false)
 	if firstSetup {
 		// Seed the wizard once so later detection preserves the user's choices.
 		a.EnabledAgents = make(map[Provider]bool, len(status))
@@ -676,6 +677,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.StartedAt = time.Now()
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
+	msg.activityComplete = false
 	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 
 	var filePaths []string
@@ -864,7 +866,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	defer func() {
 		if th != nil {
 			switch ev.Kind {
-			case agent.EventText, agent.EventThinking:
+			case agent.EventText, agent.EventThinking, agent.EventToolUpdate:
 				a.publishRemoteDelta(th.ID)
 			case agent.EventDone:
 				a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
@@ -872,7 +874,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				a.publishRemoteEvent("question.updated", map[string]string{"thread_id": th.ID})
 			case agent.EventApproval:
 				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
-			case agent.EventToolStart, agent.EventToolEnd, agent.EventPlan, agent.EventError:
+			case agent.EventToolStart, agent.EventToolEnd, agent.EventToolDiscard, agent.EventPlan, agent.EventStatus, agent.EventError:
 				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 			}
 		}
@@ -921,7 +923,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				Open: true,
 			}
 		}
-		if n := len(msg.Tools.Items); n > 0 && msg.Tools.Items[n-1].Kind == "reasoning" {
+		if n := len(msg.Tools.Items); n > 0 && msg.Tools.Items[n-1].Kind == "reasoning" && msg.Tools.Items[n-1].textOffset == len(msg.Text) {
 			last := msg.Tools.Items[n-1]
 			// Always concatenate contiguous streaming thinking chunks verbatim;
 			// separate reasoning phases after tool calls create a new item below.
@@ -932,7 +934,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				msg.Reasoning.Steps = append(msg.Reasoning.Steps, last.Detail)
 			}
 		} else {
-			msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+			msg.appendActivity(&ToolCallItem{
 				ID:     a.nextID("rs"),
 				Kind:   "reasoning",
 				Label:  "Reasoning",
@@ -940,9 +942,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				Open:   false,
 			})
 			msg.Reasoning.Steps = append(msg.Reasoning.Steps, ev.Text)
-		}
-		if strings.TrimSpace(msg.Text) != "" {
-			msg.textNeedsBreak = true
 		}
 		if !th.StartedAt.IsZero() {
 			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
@@ -984,7 +983,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				return
 			}
 			// Some providers emit a file change only when it completes.
-			msg.textNeedsBreak = strings.TrimSpace(msg.Text) != ""
 			if msg.Tools == nil {
 				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: true}
 			}
@@ -995,6 +993,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				Label:    i18n.T(a.currentLocaleTag(), "chat.toolCall"),
 				Meta:     "running",
 				Running:  true,
+				blockID:  ev.BlockID,
 			}
 			if target.ID == "" {
 				target.ID = a.nextID("tc")
@@ -1002,7 +1001,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			if target.Kind == "" {
 				target.Kind = "file"
 			}
-			msg.Tools.Items = append(msg.Tools.Items, target)
+			msg.appendActivity(target)
 		}
 		if ev.ToolKind != "" {
 			target.Kind = ev.ToolKind
@@ -1021,6 +1020,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		if ev.ToolLabel != "" {
 			target.Label = ev.ToolLabel
+		}
+		if ev.ToolHookName != "" {
+			target.HookName = ev.ToolHookName
 		}
 		if ev.ToolParentID != "" {
 			target.ParentID = ev.ToolParentID
@@ -1191,9 +1193,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventTurnCompleted:
-		if msg.Tools != nil {
-			msg.Tools.Open = false
-		}
+		msg.completeActivity()
 		a.invalidateLocalImageChecks()
 
 	case agent.EventDone:
@@ -1264,7 +1264,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
 			th.Queue = th.Queue[1:]
-			a.dispatchPromptToThread(nil, th, next.Text, next.QuotedRefs, next.Attachments)
+			a.dispatchQueuedMessage(nil, th, next)
 			return
 		}
 		if a.NotifyComplete {
@@ -1285,24 +1285,38 @@ func (a *App) appendAgentStatus(msg *Message, text string) {
 		return
 	}
 	a.addStatusItem(msg, text, "")
-	// Preserve a paragraph break when a standalone status event (such as a Codex
-	// ::browser-complete item) arrives between two separate agent_message items.
-	if strings.TrimSpace(msg.Text) != "" {
-		msg.textNeedsBreak = true
+}
+
+func (m *Message) completeActivity() {
+	// The provider can finish before its process exits. Preserve any group
+	// the user reopens between those two events.
+	if m.activityComplete {
+		return
+	}
+	m.activityComplete = true
+	if m.Reasoning != nil {
+		m.Reasoning.Open = false
+	}
+	if m.Tools != nil {
+		m.Tools.Open = false
+		for _, item := range m.Tools.Items {
+			item.groupOpen = nil
+			if item.Kind == "reasoning" {
+				item.Open = false
+			}
+		}
 	}
 }
 
 func (m *Message) finishStream() {
 	m.textBlocks = nil
 	m.ThinkingLive = false
+	m.completeActivity()
 	for _, card := range m.LiveQuestions {
 		card.Responder = nil
 	}
 	m.WorkOpen = false
 	m.WorkLiveCollapsed = false
-	if m.Reasoning != nil {
-		m.Reasoning.Open = false
-	}
 	for _, ap := range m.Approvals {
 		if ap.State == ApprovalPending {
 			ap.State = ApprovalCancelled
@@ -1316,11 +1330,7 @@ func (m *Message) finishStream() {
 			it.Running = false
 			it.Meta = "stopped"
 		}
-		if it.Kind == "reasoning" {
-			it.Open = false
-		}
 	}
-	m.Tools.Open = false
 	updateToolGroupLabel(m.Tools)
 }
 
@@ -1903,24 +1913,6 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 	}()
 }
 
-// removeRealWorktreeAsync cleans up the Git worktree & branch on disk for non-demo
-// isolated worktree threads. Main-repo checkouts and quick chats are strictly excluded.
-func (a *App) removeRealWorktreeAsync(repo *Repo, th *Thread) {
-	if th == nil || th.IsDemo || repo == nil || !th.isWorktree() {
-		return
-	}
-	repoRoot := repo.Path
-	wtPath := th.WorktreePath
-	// Defense in depth: never pass the main repository root to `git worktree remove`.
-	if filepath.Clean(expandHome(wtPath)) == filepath.Clean(expandHome(repoRoot)) {
-		return
-	}
-	branch := th.Branch
-	go func() {
-		_ = git.RemoveWorktree(context.Background(), repoRoot, wtPath, branch)
-	}()
-}
-
 // isCLIInstalled reports whether provider's binary was found on PATH (defaults
 // to true when CLI detection has not been populated in headless tests).
 func (a *App) isCLIInstalled(p Provider) (known bool, installed bool) {
@@ -1950,6 +1942,9 @@ func removeRepoByID(repos []Repo, id string) []Repo {
 // ensureAgentTUI launches (or restarts) the interactive CLI TUI inside a
 // dedicated libghostty-vt PTY for th, resuming th.SessionID when present.
 func (a *App) ensureAgentTUI(th *Thread, restart bool) {
+	if th != nil && a.isRemovingWorktree(th) {
+		return
+	}
 	c := a.uiCtx
 	if th == nil {
 		return
