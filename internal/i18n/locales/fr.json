@@ -1,9 +1,8 @@
 {
   "quota.shortcut": "Utilisation des agents",
   "quota.title": "Utilisation du compte",
-  "quota.subtitle": "Choisissez les agents à suivre. L’utilisation est actualisée toutes les {minutes} min.",
-  "quota.tracking": "Suivis",
-  "quota.available": "Autres agents",
+  "quota.subtitle": "L’utilisation des agents suivis est actualisée toutes les {minutes} min.",
+  "quota.tracking": "Suivre l’utilisation",
   "quota.toggle": "Suivre l’utilisation de {agent}",
   "quota.checked": "Dernière vérification {time}",
   "quota.refresh": "Actualiser l’utilisation",

@@ -1,9 +1,8 @@
 {
   "quota.shortcut": "에이전트 사용량",
   "quota.title": "계정 사용량",
-  "quota.subtitle": "추적할 에이전트를 선택하세요. 사용량은 {minutes}분마다 갱신됩니다.",
-  "quota.tracking": "추적 중",
-  "quota.available": "기타 에이전트",
+  "quota.subtitle": "추적 중인 에이전트는 {minutes}분마다 갱신됩니다.",
+  "quota.tracking": "사용량 추적",
   "quota.toggle": "{agent}의 사용량 추적",
   "quota.checked": "마지막 확인 {time}",
   "quota.refresh": "사용량 새로고침",

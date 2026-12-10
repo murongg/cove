@@ -567,7 +567,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						})
 					}
 					components.IconButton(pal, a.t("quota.shortcut"), icons.gauge, false).Key("agent-usage").OnClick(func() {
-						a.SettingsSection = settingsSecQuota
+						a.SettingsSection = settingsSecAgents
 						a.SettingsSearch = ""
 						a.OpenSettings()
 					})

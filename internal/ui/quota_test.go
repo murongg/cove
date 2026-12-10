@@ -18,9 +18,9 @@ func TestAgentQuotaSettings(t *testing.T) {
 		dark                   bool
 		labels                 []string
 	}{
-		{"light", "en", "Agent usage", false, []string{"Refresh usage", "Tracking", "5 hours", "64% used"}},
-		{"dark", "en", "Agent usage", true, []string{"Refresh usage", "Tracking", "5 hours", "64% used"}},
-		{"compact-zh", "zh-Hans", "Agent 额度", false, []string{"刷新额度", "跟踪中", "5 小时", "已用 64%"}},
+		{"light", "en", "Agent usage", false, []string{"Check Updates", "Default model", "Account usage", "Refresh usage", "Track usage", "5 hours", "64% used"}},
+		{"dark", "en", "Agent usage", true, []string{"Check Updates", "Default model", "Account usage", "Refresh usage", "Track usage", "5 hours", "64% used"}},
+		{"compact-zh", "zh-Hans", "Agent 额度", false, []string{"检查更新", "默认模型", "账户额度", "刷新额度", "额度跟踪", "5 小时", "已用 64%"}},
 	} {
 		t.Run(theme.name, func(t *testing.T) {
 			app, tester := newHeadlessApp(theme.dark, theme.locale)
@@ -42,8 +42,8 @@ func TestAgentQuotaSettings(t *testing.T) {
 			if err := tester.Click(theme.shortcut); err != nil {
 				t.Fatal(err)
 			}
-			if !app.ShowSettings || app.SettingsSection != settingsSecQuota {
-				t.Fatal("usage shortcut did not open the quota settings section")
+			if !app.ShowSettings || app.SettingsSection != settingsSecAgents {
+				t.Fatal("usage shortcut did not open the Agents settings page")
 			}
 			for _, label := range theme.labels {
 				if !tester.HasText(label) {
