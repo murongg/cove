@@ -15,6 +15,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cove.mobile.model.ToolCallRecord
+import dev.cove.mobile.model.groupedHookRuns
 import dev.cove.mobile.ui.components.CoveMarkdownView
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
@@ -41,6 +44,7 @@ internal fun ChatActivity(
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val shape = RoundedCornerShape(15.dp)
+    val expandedHooks = remember(turnId, activityId) { mutableStateMapOf<String, Boolean>() }
 
     Column(
         modifier = Modifier
@@ -79,18 +83,71 @@ internal fun ChatActivity(
         AnimatedVisibility(visible = expanded) {
             Column {
                 if (onExpandedChange != null) HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
-                tools.forEachIndexed { index, tool ->
-                    key(tool.id) {
-                        val toolKey = Triple(turnId, activityId, tool.id)
-                        when (tool.kind) {
-                            ToolCallRecord.Kind.REASONING -> ReasoningRow(tool.output.ifBlank { tool.label })
-                            else -> {
-                                val open = expandedTools[toolKey] == true
-                                ToolRow(tool, open) { expandedTools[toolKey] = !open }
+                val rows = tools.groupedHookRuns()
+                rows.forEachIndexed { index, runs ->
+                    val first = runs.first()
+                    key(first.id) {
+                        if (runs.size > 1) {
+                            val open = expandedHooks[first.id] == true
+                            HookGroup(runs, open, { expandedHooks[first.id] = it }) { run ->
+                                val toolKey = Triple(turnId, activityId, run.id)
+                                val detailOpen = expandedTools[toolKey] == true
+                                ToolRow(run, detailOpen) { expandedTools[toolKey] = !detailOpen }
                             }
+                        } else if (first.kind == ToolCallRecord.Kind.REASONING) {
+                            ReasoningRow(first.output.ifBlank { first.label })
+                        } else {
+                            val toolKey = Triple(turnId, activityId, first.id)
+                            val open = expandedTools[toolKey] == true
+                            ToolRow(first, open) { expandedTools[toolKey] = !open }
                         }
-                        if (index < tools.lastIndex) HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                        if (index < rows.lastIndex) HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HookGroup(
+    runs: List<ToolCallRecord>,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    runContent: @Composable (ToolCallRecord) -> Unit
+) {
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = expanded, role = Role.Button, onValueChange = onExpandedChange)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(Icons.Rounded.Info, null, tint = pal.textSecondary, modifier = Modifier.size(14.dp))
+        Text(
+            runs.first().hookName.orEmpty(), color = pal.text, fontSize = 12.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+        )
+        Text(runs.size.toString(), color = pal.textMuted, fontSize = 11.sp)
+        if (runs.any { it.isRunning }) {
+            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = pal.textMuted)
+        }
+        if (runs.any { it.failed }) {
+            Text(l10n.t("detail.toolFailed"), color = pal.danger, fontSize = 11.sp)
+        }
+        Icon(
+            if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+            null, tint = pal.textMuted, modifier = Modifier.size(16.dp)
+        )
+    }
+    AnimatedVisibility(visible = expanded) {
+        Column {
+            runs.forEach { run ->
+                key(run.id) {
+                    HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                    runContent(run)
                 }
             }
         }
@@ -148,10 +205,12 @@ private fun ToolRow(tool: ToolCallRecord, expanded: Boolean, onToggle: () -> Uni
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        if (!isStatus) {
+        if (!isStatus || !tool.hookName.isNullOrEmpty()) {
             val (label, color) = when {
                 tool.isRunning -> l10n.t("detail.toolRunning") to pal.textMuted
                 tool.failed -> l10n.t("detail.toolFailed") to pal.danger
+                tool.hookName != null && tool.durationText in listOf("denied", "stopped") ->
+                    tool.durationText to pal.textMuted
                 else -> "${tool.durationText} ✓" to pal.success
             }
             Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = color)

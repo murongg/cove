@@ -663,6 +663,7 @@ private struct ToolCallDTO: Decodable {
     let is_running: Bool
     let output: String
     let failed: Bool?
+    let hook_name: String?
 
     func toDomain() -> ToolCallRecord {
         let k: ToolCallRecord.Kind = switch kind {
@@ -679,7 +680,8 @@ private struct ToolCallDTO: Decodable {
             durationText: duration_text,
             isRunning: is_running,
             output: output,
-            failed: failed
+            failed: failed,
+            hookName: hook_name
         )
     }
 }

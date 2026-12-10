@@ -115,6 +115,9 @@ func (r *activeRun) applyTool(m *Message, ev agent.Event) (ToolCall, bool) {
 			tool.ID = "tool-" + randomHex(6)
 		}
 	}
+	if ev.ToolHookName != "" {
+		tool.HookName = ev.ToolHookName
+	}
 	if ev.ToolAction != "" {
 		tool.Action = ev.ToolAction
 	}

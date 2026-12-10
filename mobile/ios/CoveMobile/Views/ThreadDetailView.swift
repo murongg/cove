@@ -28,6 +28,7 @@ public struct ThreadDetailView: View {
     @State private var expandedReasoningIDs: Set<String> = []
     @State private var expandedPlanIDs: Set<String> = []
     @State private var expandedToolIDs: Set<ToolID> = []
+    @State private var expandedHookIDs: Set<ToolID> = []
     @State private var activityDisclosure = ActivityDisclosure()
     @State private var showScrollToBottomPill = false
     @State private var showPhotoPicker = false
@@ -608,9 +609,14 @@ public struct ThreadDetailView: View {
     }
 
     private func toolRows(_ tools: [ToolCallRecord], turnID: String) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
-                if tool.kind == .reasoning {
+        let rows = tools.groupedHookRuns()
+        return VStack(spacing: 0) {
+            ForEach(Array(zip(rows.map { $0[0].id }, rows).enumerated()), id: \.element.0) { index, row in
+                let runs = row.1
+                let tool = runs[0]
+                if runs.count > 1 {
+                    hookGroup(runs, turnID: turnID)
+                } else if tool.kind == .reasoning {
                     VStack(alignment: .leading, spacing: 5) {
                         Label(l10n.t("detail.reasoning"), systemImage: "brain")
                             .font(.system(size: 12, weight: .medium))
@@ -625,8 +631,51 @@ public struct ThreadDetailView: View {
                 } else {
                     toolRow(tool, turnID: turnID)
                 }
-                if index < tools.count - 1 {
+                if index < rows.count - 1 {
                     Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                }
+            }
+        }
+    }
+
+    private func hookGroup(_ runs: [ToolCallRecord], turnID: String) -> some View {
+        let first = runs[0]
+        let id = ToolID(turnID: turnID, toolID: first.id)
+        let isOpen = expandedHookIDs.contains(id)
+        return VStack(spacing: 0) {
+            Button {
+                withAnimation(CoveMotion.disclosure) {
+                    toggle(&expandedHookIDs, id: id)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Label(first.hookName ?? first.label, systemImage: "info.circle")
+                        .foregroundStyle(pal.text)
+                        .lineLimit(1)
+                    Text(runs.count, format: .number)
+                        .foregroundStyle(pal.textMuted)
+                    Spacer()
+                    if runs.contains(where: \.isRunning) {
+                        CoveSpinner(size: 11, lineWidth: 1.5)
+                            .accessibilityLabel(l10n.t("detail.toolRunning"))
+                    }
+                    if runs.contains(where: { $0.failed == true }) {
+                        Text(l10n.t("detail.toolFailed")).foregroundStyle(pal.danger)
+                    }
+                    CoveAnimatedChevron(isExpanded: isOpen, size: 10.5)
+                        .accessibilityHidden(true)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(pal.textMuted)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if isOpen {
+                ForEach(runs) { run in
+                    Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                    toolRow(run, turnID: turnID)
                 }
             }
         }
@@ -660,7 +709,9 @@ public struct ThreadDetailView: View {
             } else if tool.failed == true {
                 Text(l10n.t("detail.toolFailed"))
                     .foregroundStyle(pal.danger)
-            } else if !isNotice {
+            } else if tool.hookName != nil && ["denied", "stopped"].contains(tool.durationText) {
+                Text(tool.durationText).foregroundStyle(pal.textMuted)
+            } else if !isNotice || tool.hookName != nil {
                 Text("\(tool.durationText) ✓")
                     .foregroundStyle(pal.success)
             }

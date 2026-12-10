@@ -33,6 +33,12 @@ struct ChatTimelineTests {
         #expect(tools.first?.output == "Check a mock input.")
         #expect(tools[1].failed == true)
         #expect(tools.last?.label == "Mock notice")
+        let hook = try #require(tools.last)
+        #expect(hook.hookName == "MockEvent")
+        #expect(tools.first?.hookName == nil)
+        let rows = [hook, hook, tools[0], hook].groupedHookRuns()
+        #expect(rows.map(\.count) == [2, 1, 1])
+        #expect(rows.first?.last?.output == "Mock notice detail")
         #expect(turn.unplacedQuestions.map(\.id) == ["mock-unplaced"])
 
         let legacy = thread.messages[1]
@@ -106,7 +112,7 @@ private final class TimelineThreadStub: URLProtocol {
                  {"id":"step-1","kind":"reasoning","label":"","duration_text":"","is_running":false,"output":"Check a mock input."},
                  {"id":"step-2","kind":"command","label":"test","duration_text":"1s","is_running":false,"output":"Mock failure","failed":true},
                  {"id":"step-3","kind":"delete","label":"mock.txt","duration_text":"1s","is_running":false,"output":""},
-                 {"id":"step-4","kind":"status","label":"Mock notice","duration_text":"","is_running":false,"output":"Mock notice detail"}
+                 {"id":"step-4","kind":"status","label":"Mock notice","hook_name":"MockEvent","duration_text":"","is_running":false,"output":"Mock notice detail"}
                ]},
                {"id":"q-1","kind":"question","question_id":"mock-in-place"},
                {"id":"text-2","kind":"text","text":"Continuing."}

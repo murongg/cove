@@ -41,6 +41,7 @@ type ToolCall struct {
 	ID           string `json:"id"`
 	Kind         string `json:"kind"` // "read", "edit", "command", etc.
 	Label        string `json:"label"`
+	HookName     string `json:"hook_name,omitempty"`
 	DurationText string `json:"duration_text"`
 	IsRunning    bool   `json:"is_running"`
 	Failed       bool   `json:"failed,omitempty"`
