@@ -174,7 +174,7 @@ type ToolCallItem struct {
 	textOffset int    // Byte offset in the turn's text where the activity first appeared.
 	afterBlock string // Text position anchor, including for activities without a provider block.
 	blockID    string // Provider content order, when supplied.
-	groupOpen  bool
+	groupOpen  *bool  // Nil lets the latest group open automatically.
 }
 
 // PlanStep is one item in a turn's live task / plan checklist.

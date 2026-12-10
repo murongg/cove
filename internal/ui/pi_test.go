@@ -97,12 +97,8 @@ func TestPiStreamPresentation(t *testing.T) {
 	if !hasFirst || !hasThought || !hasSecond || first.Y >= thought.Y || thought.Y >= second.Y {
 		t.Fatal("the corrected Pi text blocks should remain on either side of the reasoning")
 	}
-	if err := tester.Click("Used 1 tool"); err != nil {
-		t.Fatal(err)
-	}
-	tester.Advance(300 * time.Millisecond)
 	if !tester.HasText("Mock details") {
-		t.Fatal("expanded tool details were not rendered")
+		t.Fatal("the latest tool group did not show the expanded tool details")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-pi-stream-light.png"), tester.Image())

@@ -1685,7 +1685,9 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 						a.renderQuestionCard(pal, pane, tab, t, m, card, isLast)
 					}
 				} else {
-					a.renderActivityGroup(pal, pane, t, m, g)
+					entries := groups.Get()
+					latest := len(entries) > 0 && entries[len(entries)-1].items[0] == g.items[0]
+					a.renderActivityGroup(pal, pane, t, m, g, latest)
 				}
 			})
 		})
@@ -2122,11 +2124,12 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 						if hasInterleavedReasoning {
 							for _, item := range m.Tools.Items {
 								if item.Kind == "reasoning" {
-									a.renderReasoningTextRow(pal, item.ID, item.Detail, &item.Open)
+									a.renderReasoningTextRow(pal, item.ID, item.Detail, item.Open, func() { item.Open = !item.Open })
 								}
 							}
 						} else if m.Reasoning != nil {
-							a.renderReasoningTextRow(pal, m.Reasoning.ID, strings.Join(m.Reasoning.Steps, "\n\n"), &m.Reasoning.Open)
+							r := m.Reasoning
+							a.renderReasoningTextRow(pal, r.ID, strings.Join(r.Steps, "\n\n"), r.Open, func() { r.Open = !r.Open })
 						}
 					})
 			}
@@ -2137,7 +2140,8 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 		if !hasInterleavedReasoning {
 			reasoning = m.Reasoning
 		}
-		a.renderToolGroup(pal, pane, t, m, m.Tools, &m.Tools.Open, reasoning, m.ThinkingLive)
+		g := m.Tools
+		a.renderToolGroup(pal, pane, t, m, g, g.Open, func() { g.Open = !g.Open }, reasoning, m.ThinkingLive)
 	})
 }
 
@@ -2174,7 +2178,7 @@ func (a *App) renderWorkStatus(pal components.Palette, m *Message, expanded bool
 	})
 }
 
-func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, g *ToolCallGroup, open *bool, legacyReasoning *ReasoningBlock, livePreview bool) {
+func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, g *ToolCallGroup, open bool, toggle func(), legacyReasoning *ReasoningBlock, livePreview bool) {
 	groupLabel := a.localizedToolGroupLabel(g)
 	preview := ""
 	if livePreview {
@@ -2198,18 +2202,18 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
 				ui.Icon(icons.wrench).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
 				ui.Text(groupLabel).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.MinWidth(0))
-				components.AnimatedChevron(icons.chevronR, *open, 11, pal.TextMuted)
+				components.AnimatedChevron(icons.chevronR, open, 11, pal.TextMuted)
 			})
 			if preview != "" {
 				components.TextShimmer(pal, preview, true, 11.5, 400).Style(style.Grow(1), style.MinWidth(0))
 			}
 		})
 		hdr.OnClick(func() {
-			*open = !*open
+			toggle()
 			a.markChat()
 		})
 
-		if !*open {
+		if !open {
 			return
 		}
 		ui.Column().Key("rail-"+g.ID).
@@ -2220,11 +2224,12 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 			).
 			Children(func() {
 				if legacyReasoning != nil && len(legacyReasoning.Steps) > 0 {
-					a.renderReasoningTextRow(pal, legacyReasoning.ID, strings.Join(legacyReasoning.Steps, "\n\n"), &legacyReasoning.Open)
+					r := legacyReasoning
+					a.renderReasoningTextRow(pal, r.ID, strings.Join(r.Steps, "\n\n"), r.Open, func() { r.Open = !r.Open })
 				}
 				for _, item := range g.Items {
 					if item.Kind == "reasoning" {
-						a.renderReasoningTextRow(pal, item.ID, item.Detail, &item.Open)
+						a.renderReasoningTextRow(pal, item.ID, item.Detail, item.Open, func() { item.Open = !item.Open })
 					} else {
 						a.renderToolRailItem(pal, pane, t, m, item)
 					}
@@ -2236,11 +2241,11 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 // renderReasoningTextRow renders a compact "🧠 Reasoning ⌄" row inside the work
 // timeline rail, expanding into borderless muted Markdown prose with inline code
 // pills directly beneath the header (matching Orca).
-func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, open *bool) {
+func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, open bool, toggle func()) {
 	lbl := a.t("chat.reasoning")
 	body := strings.TrimSpace(text)
 	hasBody := body != ""
-	isOpen := hasBody && open != nil && *open
+	isOpen := hasBody && open
 
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 		attrs := []style.Attr{
@@ -2265,8 +2270,8 @@ func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, o
 			}
 		})
 		row.OnClick(func() {
-			if hasBody && open != nil {
-				*open = !*open
+			if hasBody {
+				toggle()
 				a.markChat()
 			}
 		})

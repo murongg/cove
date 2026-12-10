@@ -1190,9 +1190,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	case agent.EventTurnCompleted:
 		if msg.Tools != nil {
 			msg.Tools.Open = false
-			for _, item := range msg.Tools.Items {
-				item.groupOpen = false
-			}
 		}
 		a.invalidateLocalImageChecks()
 
@@ -1307,7 +1304,6 @@ func (m *Message) finishStream() {
 		return
 	}
 	for _, it := range m.Tools.Items {
-		it.groupOpen = false
 		if it.Running {
 			it.Running = false
 			it.Meta = "stopped"

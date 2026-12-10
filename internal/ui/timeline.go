@@ -120,15 +120,23 @@ func proseOffset(raw, prose string, offset int) int {
 	return len(prose)
 }
 
-func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, group activityGroup) {
+func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, group activityGroup, latest bool) {
 	first := group.items[0]
+	open := latest
+	if first.groupOpen != nil {
+		open = *first.groupOpen
+	}
+	toggle := func() {
+		expanded := !open
+		first.groupOpen = &expanded
+	}
 	if len(group.items) == 1 && first.Kind == "reasoning" {
-		a.renderReasoningTextRow(pal, first.ID, first.Detail, &first.Open)
+		a.renderReasoningTextRow(pal, first.ID, first.Detail, open, toggle)
 		return
 	}
 	g := &ToolCallGroup{ID: "group-" + first.ID, Items: group.items}
 	running := slices.ContainsFunc(group.items, func(item *ToolCallItem) bool { return item.Running })
-	a.renderToolGroup(pal, pane, t, m, g, &first.groupOpen, nil, m.ThinkingLive && running)
+	a.renderToolGroup(pal, pane, t, m, g, open, toggle, nil, m.ThinkingLive && running && !open)
 }
 
 func (a *App) bindRenderThread(t *Thread) func() {
