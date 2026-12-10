@@ -80,8 +80,9 @@ func (m *Message) textEndAt(blockID string) int {
 }
 
 func (m *Message) appendActivity(item *ToolCallItem) {
-	if item.afterBlock != "" {
-		item.textOffset = m.textEndAt(item.afterBlock)
+	if item.blockID != "" {
+		item.afterBlock = item.blockID
+		item.textOffset = m.textEndAt(item.blockID)
 	} else {
 		item.textOffset = len(m.Text)
 		if n := len(m.textBlocks); n > 0 {
@@ -89,6 +90,16 @@ func (m *Message) appendActivity(item *ToolCallItem) {
 		}
 	}
 	m.textNeedsBreak = strings.TrimSpace(m.Text) != ""
+	if item.blockID != "" {
+		// A Pi snapshot can fill in a block after a later tool preview. Insert
+		// it in content order so equal text offsets also survive a reload.
+		if i := slices.IndexFunc(m.Tools.Items, func(existing *ToolCallItem) bool {
+			return existing.blockID > item.blockID
+		}); i >= 0 {
+			m.Tools.Items = slices.Insert(m.Tools.Items, i, item)
+			return
+		}
+	}
 	m.Tools.Items = append(m.Tools.Items, item)
 }
 
@@ -99,7 +110,7 @@ func (a *App) applyThinkingBlock(th *Thread, msg *Message, ev agent.Event) {
 	items := msg.Tools.Items
 	index := slices.IndexFunc(items, func(item *ToolCallItem) bool { return item.ID == ev.BlockID })
 	if index < 0 {
-		msg.appendActivity(&ToolCallItem{ID: ev.BlockID, Kind: "reasoning", Detail: ev.Text, afterBlock: ev.BlockID})
+		msg.appendActivity(&ToolCallItem{ID: ev.BlockID, Kind: "reasoning", Detail: ev.Text, blockID: ev.BlockID})
 	} else if ev.ReplaceBlock && ev.Text == "" {
 		msg.Tools.Items = slices.Delete(items, index, index+1)
 	} else if ev.ReplaceBlock {

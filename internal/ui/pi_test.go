@@ -6,10 +6,12 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 )
 
 func TestPiModelPicker(t *testing.T) {
@@ -140,4 +142,52 @@ func TestPiRecoveredActivityOrder(t *testing.T) {
 		}
 		previousY = rect.Y
 	}
+}
+
+func TestPiRecoveredActivitySamePosition(t *testing.T) {
+	app := &App{}
+	app.DisableLiveTerminal()
+	msg := &Message{ID: "mock-pi-recovery-tie", ThinkingLive: true}
+	th := &Thread{Provider: ProviderPi, IsDemo: true, Messages: []*Message{msg}}
+	for _, event := range []agent.Event{
+		{Kind: agent.EventText, BlockID: "block-0", Text: "Before."},
+		{Kind: agent.EventToolStart, BlockID: "block-2", ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
+		{Kind: agent.EventStatus, Text: "Sample status."},
+		{Kind: agent.EventThinking, BlockID: "block-1", Text: "Recovered reasoning.", ReplaceBlock: true},
+		{Kind: agent.EventText, BlockID: "block-3", Text: "After."},
+		{Kind: agent.EventToolEnd, ToolID: "mock-read"},
+		{Kind: agent.EventDone},
+	} {
+		app.applyAgentEvent(th, msg, event, nil, false)
+	}
+	want := []string{"reasoning", "file", "status"}
+	assertOrder := func(msg *Message) {
+		t.Helper()
+		groups := msg.activityGroups(replyProse{before: msg.Text})
+		if len(groups) != 1 {
+			t.Fatalf("expected one activity group, got %+v", groups)
+		}
+		var order []string
+		for _, item := range groups[0].items {
+			order = append(order, item.Kind)
+		}
+		if !slices.Equal(order, want) {
+			t.Fatalf("activity order = %v, want %v", order, want)
+		}
+	}
+	assertOrder(msg)
+
+	restored := NewApp()
+	restored.DisableLiveTerminal()
+	restored.ApplyPreferences("", config.Preferences{
+		Onboarded: true,
+		Threads: []config.SavedThread{{
+			ID: "mock-pi-thread", Workspace: string(WorkspaceQuick), Provider: string(ProviderPi),
+			Messages: buildSavedMessages(th),
+		}},
+	})
+	if len(restored.Threads) != 1 || len(restored.Threads[0].Messages) != 1 {
+		t.Fatal("expected one restored Pi message")
+	}
+	assertOrder(restored.Threads[0].Messages[0])
 }

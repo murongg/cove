@@ -1631,8 +1631,12 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		prose := ui.NewMemo(func() replyProse {
 			_ = textSig.Get()
 			_ = doneSig.Get()
-			before, _, after := resolveMessageQuestions(t, m, displayMessageText(t, m))
-			return replyProse{before: before, after: after}
+			before, question, after := resolveMessageQuestions(t, m, displayMessageText(t, m))
+			reply := replyProse{before: before, after: after}
+			if question != nil {
+				reply.questionEnd = question.SourceEnd
+			}
+			return reply
 		})
 		groups := ui.NewMemoFunc(func() []activityGroup {
 			_ = a.sig.chatRev.Get()

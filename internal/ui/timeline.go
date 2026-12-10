@@ -20,6 +20,7 @@ type activityGroup struct {
 
 type replyProse struct {
 	before, after string
+	questionEnd   int
 }
 
 func (m *Message) activityGroups(reply replyProse) []activityGroup {
@@ -41,26 +42,28 @@ func (m *Message) activityGroups(reply replyProse) []activityGroup {
 	}
 	var groups []activityGroup
 	prose, rawBase, afterQuestion := reply.before, 0, false
-	questionEnd := -1
-	if prefix, ok := strings.CutSuffix(m.Text, reply.after); ok {
-		questionEnd = len(prefix)
+	questionEnd := reply.questionEnd
+	afterStart := len(m.Text)
+	if questionEnd > 0 && questionEnd <= len(m.Text) {
+		afterStart -= len(strings.TrimLeft(m.Text[questionEnd:], " \t\r\n"))
 	}
 	samePrefix := strings.HasPrefix(m.Text, prose)
 	var doc *parser.Document
-	if strings.Contains(m.Text, "```") || strings.Contains(m.Text, "~~~") {
+	if strings.Contains(m.Text, "```") || strings.Contains(m.Text, "~~~") || strings.Contains(m.Text, "|") {
 		doc = parser.New(parser.Default)
 		doc.Set(m.Text)
 	}
 	start, rawEnd, proseEnd := 0, 0, 0
 	appendGroup := func(items []*ToolCallItem) {
-		if !afterQuestion && reply.after != "" && questionEnd >= 0 && rawEnd >= questionEnd {
+		if !afterQuestion && questionEnd > 0 && rawEnd >= questionEnd {
 			groups = append(groups, activityGroup{prose: strings.Trim(prose[proseEnd:], "\r\n"), question: true})
-			prose, rawBase, proseEnd, afterQuestion = reply.after, questionEnd, 0, true
-			samePrefix = true
+			prose, rawBase, proseEnd, afterQuestion = reply.after, afterStart, 0, true
+			samePrefix = strings.HasPrefix(m.Text[rawBase:], prose)
 		}
-		next := min(len(prose), rawEnd-rawBase)
+		offset := max(0, rawEnd-rawBase)
+		next := min(len(prose), offset)
 		if !samePrefix {
-			next = max(proseEnd, proseOffset(m.Text, prose, rawEnd))
+			next = max(proseEnd, proseOffset(m.Text[rawBase:], prose, offset))
 		}
 		groups = append(groups, activityGroup{
 			prose: strings.Trim(prose[proseEnd:next], "\r\n"), end: next,
@@ -84,8 +87,8 @@ func (m *Message) activityGroups(reply replyProse) []activityGroup {
 }
 
 func activityMarkdownOffset(doc *parser.Document, offset int) int {
-	// Place activity before the enclosing block when it arrives inside a
-	// streaming code fence. Splitting there would break the code in both views.
+	// Activity inside a fence or table belongs before its enclosing block.
+	// Splitting there would leave neither Markdown view with a complete block.
 	for i := range doc.Children(0) {
 		block := doc.Block(i)
 		if block.Start >= offset {
@@ -93,8 +96,9 @@ func activityMarkdownOffset(doc *parser.Document, offset int) int {
 		}
 		if offset <= block.End {
 			for j := i; j < block.Next; j++ {
-				code := doc.Block(j)
-				if code.Fenced && code.Start < offset && (offset < code.End || (offset == code.End && code.Open)) {
+				part := doc.Block(j)
+				if (part.Fenced || part.Kind == parser.Table) && part.Start < offset &&
+					(offset < part.End || (offset == part.End && part.Open)) {
 					return block.Start
 				}
 			}

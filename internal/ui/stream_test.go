@@ -210,6 +210,44 @@ func TestChatInterleavesActivityAfterQuestion(t *testing.T) {
 	}
 }
 
+func TestChatQuestionPrecedesNextActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name, question, followup string
+	}{
+		{"follow-up", "Which sample?\n- Alpha\n- Beta", "Follow-up text."},
+		{"trailing activity", "Which sample?\n- Alpha\n- Beta", ""},
+		{"CRLF", "Which sample?\r\n- Alpha\r\n- Beta", "\r\n\r\nFollow-up text.\r\n\r\nNext paragraph."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tester := newHeadlessApp(false, "en")
+			th := a.activeThread()
+			th.Provider = ProviderCodex
+			msg := &Message{ID: "mock-question-boundary", ThinkingLive: true}
+			th.Messages = []*Message{msg}
+			for _, ev := range []agent.Event{
+				{Kind: agent.EventText, Text: tc.question},
+				{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
+				{Kind: agent.EventText, Text: tc.followup},
+				{Kind: agent.EventDone},
+			} {
+				a.applyAgentEvent(th, msg, ev, nil, false)
+			}
+			tester.Advance(time.Second)
+			question, hasQuestion := tester.Find("Which sample?")
+			activity, hasActivity := tester.Find("Read 1 file")
+			if !hasQuestion || !hasActivity || question.Y >= activity.Y {
+				t.Fatalf("expected question before its following activity, got question y=%g, activity y=%g", question.Y, activity.Y)
+			}
+			if tc.followup != "" {
+				followup, found := tester.Find("Follow-up text.")
+				if !found || followup.Y <= activity.Y {
+					t.Fatal("expected follow-up text below the activity")
+				}
+			}
+		})
+	}
+}
+
 func TestChatActivityKeepsCodeFenceTogether(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	th := a.activeThread()
@@ -237,6 +275,31 @@ func TestChatActivityKeepsCodeFenceTogether(t *testing.T) {
 	}
 	if got := strings.TrimSpace(tester.Clipboard()); got != "First line.\nSecond line." {
 		t.Fatalf("the activity split the fenced code: %q", got)
+	}
+}
+
+func TestChatActivityKeepsTableTogether(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	msg := &Message{ID: "mock-table-activity", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventText, Text: "Sample results.\n\n| Item | Value |\n| --- | --- |\n| Alpha | 1 |\n"},
+		{Kind: agent.EventStatus, Text: "Sample notice"},
+		{Kind: agent.EventText, Text: "| Beta | 2 |\n\nPlain sample follows."},
+		{Kind: agent.EventDone},
+	} {
+		a.applyAgentEvent(th, msg, ev, nil, false)
+	}
+	tester.Advance(time.Second)
+	activity, hasActivity := tester.Find("Activity")
+	alpha, hasAlpha := tester.Find("Alpha")
+	beta, hasBeta := tester.Find("Beta")
+	if !hasActivity || !hasAlpha || !hasBeta || !tester.HasExactText("Beta") || activity.Y >= alpha.Y || alpha.Y >= beta.Y {
+		t.Fatalf("expected activity above both table rows, got content %q", tester.Texts())
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-timeline-table.png"), tester.Image())
 	}
 }
 

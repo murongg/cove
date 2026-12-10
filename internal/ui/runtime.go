@@ -985,13 +985,13 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: true}
 			}
 			target = &ToolCallItem{
-				ID:         ev.ToolID,
-				ParentID:   ev.ToolParentID,
-				Kind:       ev.ToolKind,
-				Label:      i18n.T(a.currentLocaleTag(), "chat.toolCall"),
-				Meta:       "running",
-				Running:    true,
-				afterBlock: ev.BlockID,
+				ID:       ev.ToolID,
+				ParentID: ev.ToolParentID,
+				Kind:     ev.ToolKind,
+				Label:    i18n.T(a.currentLocaleTag(), "chat.toolCall"),
+				Meta:     "running",
+				Running:  true,
+				blockID:  ev.BlockID,
 			}
 			if target.ID == "" {
 				target.ID = a.nextID("tc")

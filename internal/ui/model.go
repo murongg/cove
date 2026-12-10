@@ -171,8 +171,9 @@ type ToolCallItem struct {
 	Open     bool
 	command  string
 
-	textOffset int // Byte offset in the turn's text where the activity first appeared.
-	afterBlock string
+	textOffset int    // Byte offset in the turn's text where the activity first appeared.
+	afterBlock string // Text position anchor, including for activities without a provider block.
+	blockID    string // Provider content order, when supplied.
 	groupOpen  bool
 }
 
