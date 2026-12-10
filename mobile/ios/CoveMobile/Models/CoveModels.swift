@@ -239,6 +239,8 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
         case read
         case edit
         case command
+        case reasoning
+        case status
     }
 
     public let id: String
@@ -247,6 +249,7 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
     public var durationText: String
     public var isRunning: Bool
     public var output: String
+    public var failed: Bool?
 
     public init(
         id: String = UUID().uuidString,
@@ -254,7 +257,8 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
         label: String,
         durationText: String,
         isRunning: Bool = false,
-        output: String
+        output: String,
+        failed: Bool? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -262,6 +266,7 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
         self.durationText = durationText
         self.isRunning = isRunning
         self.output = output
+        self.failed = failed
     }
 }
 
@@ -360,6 +365,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public var tools: [ToolCallRecord]
     public var isStreaming: Bool
     public var questions: [AgentQuestionnaire]?
+    public var timeline: [ChatTimelineEntry]?
 
     var assistantProse: String { questions?.first?.before_text ?? text }
 
@@ -373,7 +379,8 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         planSteps: [PlanStep] = [],
         tools: [ToolCallRecord] = [],
         isStreaming: Bool = false,
-        questions: [AgentQuestionnaire]? = nil
+        questions: [AgentQuestionnaire]? = nil,
+        timeline: [ChatTimelineEntry]? = nil
     ) {
         self.id = id
         self.role = role
@@ -385,6 +392,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         self.tools = tools
         self.isStreaming = isStreaming
         self.questions = questions
+        self.timeline = timeline
     }
 }
 

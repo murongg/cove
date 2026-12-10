@@ -195,9 +195,18 @@ data class ToolCallRecord(
     val label: String,
     val durationText: String,
     val isRunning: Boolean = false,
-    val output: String = ""
+    val output: String = "",
+    val failed: Boolean = false
 ) {
-    enum class Kind { READ, EDIT, COMMAND }
+    enum class Kind { READ, EDIT, COMMAND, REASONING, STATUS }
+}
+
+sealed interface ChatTimelineEntry {
+    val id: String
+
+    data class Text(override val id: String, val text: String) : ChatTimelineEntry
+    data class Activity(override val id: String, val tools: List<ToolCallRecord>) : ChatTimelineEntry
+    data class Question(override val id: String, val questionId: String) : ChatTimelineEntry
 }
 
 @Serializable
@@ -242,9 +251,31 @@ data class ChatTurn(
     val planSteps: List<PlanStep> = emptyList(),
     val tools: List<ToolCallRecord> = emptyList(),
     val isStreaming: Boolean = false,
-    val questions: List<AgentQuestionnaire> = emptyList()
+    val questions: List<AgentQuestionnaire> = emptyList(),
+    val timeline: List<ChatTimelineEntry> = emptyList()
 ) {
-    val assistantProse: String get() = questions.firstOrNull()?.beforeText ?: text
+    val assistantProse: String
+        get() = if (timeline.isEmpty()) questions.firstOrNull()?.beforeText ?: text else ""
+
+    val unplacedQuestions: List<AgentQuestionnaire>
+        get() {
+            val placed = timeline.filterIsInstance<ChatTimelineEntry.Question>().mapTo(mutableSetOf()) { it.questionId }
+            return questions.filterNot { it.id in placed }
+        }
+
+    val pendingTimelineQuestionId: String?
+        get() {
+            if (!isStreaming) return null
+            val pendingId = questions.lastOrNull()?.id ?: return null
+            return pendingId.takeIf { timeline.any { it is ChatTimelineEntry.Question && it.questionId == pendingId } }
+        }
+
+    private val latestActivityId = timeline.lastOrNull { it is ChatTimelineEntry.Activity && it.tools.isNotEmpty() }?.id
+
+    // Recompute the default from each snapshot so only an explicit toggle survives a new group.
+    fun isActivityExpanded(activityId: String, overrides: Map<Pair<String, String>, Boolean>): Boolean =
+        overrides[id to activityId] ?: (activityId == latestActivityId)
+
     enum class Role { USER, ASSISTANT }
 }
 

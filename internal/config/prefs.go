@@ -85,6 +85,7 @@ type SavedMessage struct {
 	ReasoningDuration string             `json:"reasoning_duration,omitempty"`
 	ReasoningSteps    []string           `json:"reasoning_steps,omitempty"`
 	Tools             []SavedToolItem    `json:"tools,omitempty"`
+	TimelineRecorded  bool               `json:"timeline_recorded,omitempty"`
 	Plan              []SavedPlanStep    `json:"plan,omitempty"`
 	Usage             *SavedUsage        `json:"usage,omitempty"`
 	Approvals         []SavedApproval    `json:"approvals,omitempty"`

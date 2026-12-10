@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -681,6 +682,16 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 					message.PresentTextQuestion(*prompt)
 				}
 			}
+			if m.Tools != nil {
+				activities := make([]core.ToolCall, 0, len(m.Tools.Items))
+				for _, item := range m.Tools.Items {
+					if item == nil {
+						continue
+					}
+					activities = append(activities, convertDesktopTool(item))
+				}
+				message.SetTimelineActivities(activities, m.timelineRecorded)
+			}
 			out.Messages = append(out.Messages, message)
 		}
 		out.Diffs = convertDesktopDiffs(th.Files)
@@ -777,28 +788,19 @@ func convertDesktopMessage(m *Message) core.Message {
 			if it == nil || it.Kind == "reasoning" {
 				continue
 			}
-			lbl := strings.TrimSpace(it.Label)
-			if lbl == "" {
-				lbl = strings.TrimSpace(it.Target)
-			}
-			if lbl == "" {
-				lbl = strings.TrimSpace(it.Summary)
-			}
-			if lbl == "" {
-				lbl = it.Kind
-			}
-			cm.Tools = append(cm.Tools, core.ToolCall{
-				ID:           it.ID,
-				Kind:         it.Kind,
-				Label:        lbl,
-				DurationText: it.Meta,
-				IsRunning:    it.Running,
-				Failed:       it.Failed,
-				Output:       it.Detail,
-			})
+			cm.Tools = append(cm.Tools, convertDesktopTool(it))
 		}
 	}
 	return cm
+}
+
+func convertDesktopTool(item *ToolCallItem) core.ToolCall {
+	return core.ToolCall{
+		ID: item.ID, Kind: item.Kind,
+		Label:        cmp.Or(strings.TrimSpace(item.Label), strings.TrimSpace(item.Target), strings.TrimSpace(item.Summary), item.Kind),
+		DurationText: item.Meta, IsRunning: item.Running, Failed: item.Failed,
+		Output: item.Detail, TextOffset: item.textOffset, Action: item.Action,
+	}
 }
 
 func convertDesktopDiffs(files []*DiffFile) []core.DiffFile {
@@ -1291,7 +1293,7 @@ func remoteTextQuestion(message *Message, thread *Thread) (*agent.QuestionPrompt
 	if card == nil || card.Submitted || card.QuestionID != "" {
 		return nil, nil
 	}
-	return &agent.QuestionPrompt{BeforeText: before, Questions: card.Questions, AfterText: after}, card
+	return &agent.QuestionPrompt{BeforeText: before, Questions: card.Questions, AfterText: after, EndOffset: card.SourceEnd}, card
 }
 
 func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error {

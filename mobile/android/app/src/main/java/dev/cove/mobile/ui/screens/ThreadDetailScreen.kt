@@ -14,6 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -62,6 +64,7 @@ fun ThreadDetailScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val thread = state.thread(threadId)
+    val expandedActivities = remember(threadId) { mutableStateMapOf<Pair<String, String>, Boolean>() }
 
     BackHandler { store.closeThread() }
 
@@ -168,6 +171,7 @@ fun ThreadDetailScreen(
                 store = store,
                 state = state,
                 thread = thread,
+                expandedActivities = expandedActivities,
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -183,6 +187,7 @@ private fun ChatBody(
     store: CoveStore,
     state: CoveUiState,
     thread: AgentThread,
+    expandedActivities: MutableMap<Pair<String, String>, Boolean>,
     modifier: Modifier = Modifier
 ) {
     val pal = LocalCovePalette.current
@@ -194,10 +199,10 @@ private fun ChatBody(
 
     val expandedReasoning = remember { mutableStateMapOf<String, Boolean>() }
     val expandedPlan = remember { mutableStateMapOf<String, Boolean>() }
-    val expandedTools = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedTools = remember(thread.id) { mutableStateMapOf<Triple<String, String?, String>, Boolean>() }
 
     val lastAssistantId = thread.messages.lastOrNull { it.role == ChatTurn.Role.ASSISTANT }?.id
-    val lastMsgLen = thread.messages.lastOrNull()?.text?.length ?: 0
+    val lastTurn = thread.messages.lastOrNull()
     val approvals = state.approvalsFor(thread.id)
 
     val isAtBottom by remember {
@@ -208,22 +213,30 @@ private fun ChatBody(
         }
     }
 
-    val questions = thread.messages.flatMap { it.questions }
-    LaunchedEffect(questions.map { it.id }) {
-        if (questions.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
+    val questionIds = thread.messages.flatMap { turn -> turn.questions.map { it.id } }
+    val unplacedQuestions = thread.messages.flatMap { it.unplacedQuestions }
+    val anchoredQuestionId = lastTurn?.pendingTimelineQuestionId
+    val questionRequester = remember(anchoredQuestionId) { BringIntoViewRequester() }
+    LaunchedEffect(questionIds, anchoredQuestionId) {
+        if (anchoredQuestionId != null) {
+            // Mount the lazy turn before asking its question card to scroll into view.
+            listState.scrollToItem(thread.messages.lastIndex)
+            withFrameNanos { }
+            questionRequester.bringIntoView()
+        } else if (questionIds.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
             listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1)
         }
     }
 
     LaunchedEffect(thread.messages.size, approvals.size) {
         val total = listState.layoutInfo.totalItemsCount
-        if (total > 0) {
+        if (anchoredQuestionId == null && total > 0) {
             listState.animateScrollToItem(total - 1)
         }
     }
 
-    LaunchedEffect(lastMsgLen) {
-        if (isAtBottom) {
+    LaunchedEffect(lastTurn?.text?.length, lastTurn?.timeline) {
+        if (anchoredQuestionId == null && isAtBottom) {
             val total = listState.layoutInfo.totalItemsCount
             if (total > 0) listState.scrollToItem(total - 1)
         }
@@ -256,13 +269,20 @@ private fun ChatBody(
                             onToggleReasoning = { expandedReasoning[turn.id] = !(expandedReasoning[turn.id] ?: false) },
                             expandedPlan = expandedPlan[turn.id] == true,
                             onTogglePlan = { expandedPlan[turn.id] = !(expandedPlan[turn.id] ?: false) },
+                            expandedActivities = expandedActivities,
                             expandedTools = expandedTools,
+                            questionModifier = { questionId ->
+                                if (turn.id == lastTurn?.id && questionId == anchoredQuestionId) {
+                                    Modifier.bringIntoViewRequester(questionRequester)
+                                } else Modifier
+                            },
+                            onAnswer = { questionId, answers -> store.answerQuestion(thread.id, questionId, answers) },
                             onReviewDiff = { store.setDetailTab(DetailTab.DIFF) }
                         )
                     }
                 }
 
-                items(questions, key = { "question-${it.id}" }) { question ->
+                items(unplacedQuestions, key = { "question-${it.id}" }) { question ->
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         AgentQuestionCard(question) { answers ->
                             store.answerQuestion(thread.id, question.id, answers)
@@ -354,7 +374,10 @@ private fun AssistantTurnCard(
     onToggleReasoning: () -> Unit,
     expandedPlan: Boolean,
     onTogglePlan: () -> Unit,
-    expandedTools: MutableMap<String, Boolean>,
+    expandedActivities: MutableMap<Pair<String, String>, Boolean>,
+    expandedTools: MutableMap<Triple<String, String?, String>, Boolean>,
+    questionModifier: (String) -> Modifier,
+    onAnswer: suspend (String, List<AgentQuestionAnswer>?) -> Unit,
     onReviewDiff: () -> Unit
 ) {
     val pal = LocalCovePalette.current
@@ -374,7 +397,7 @@ private fun AssistantTurnCard(
         }
 
         // Collapsible Reasoning
-        if (turn.reasoningDuration != null && turn.reasoningSteps.isNotEmpty()) {
+        if (turn.timeline.isEmpty() && turn.reasoningDuration != null && turn.reasoningSteps.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.clickable { onToggleReasoning() }.padding(vertical = 2.dp),
@@ -459,67 +482,34 @@ private fun AssistantTurnCard(
             }
         }
 
-        // Collapsible Tool Calls
-        if (turn.tools.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(pal.surface)
-                    .border(1.dp, pal.border, RoundedCornerShape(15.dp))
-            ) {
-                turn.tools.forEachIndexed { idx, tool ->
-                    val open = expandedTools[tool.id] == true
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { expandedTools[tool.id] = !open }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (tool.isRunning) {
-                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = pal.textMuted)
-                        } else {
-                            val icon = when (tool.kind) {
-                                ToolCallRecord.Kind.READ -> Icons.Rounded.Description
-                                ToolCallRecord.Kind.EDIT -> Icons.Rounded.Edit
-                                ToolCallRecord.Kind.COMMAND -> Icons.Rounded.Terminal
-                            }
-                            Icon(icon, null, tint = pal.textSecondary, modifier = Modifier.size(14.dp))
+        if (turn.timeline.isEmpty()) {
+            if (turn.tools.isNotEmpty()) {
+                ChatActivity(turn.id, turn.tools, expandedTools)
+            }
+        } else {
+            val questionsById = turn.questions.associateBy { it.id }
+            turn.timeline.forEach { entry ->
+                key(entry.id) {
+                    when (entry) {
+                        is ChatTimelineEntry.Text -> if (entry.text.isNotBlank()) {
+                            CoveMarkdownView(entry.text, baseFontSize = 14.5.sp)
                         }
-                        Text(
-                            text = tool.label,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = FontFamily.Monospace,
-                            color = pal.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = if (tool.isRunning) l10n.t("detail.toolRunning") else "${tool.durationText} ✓",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (tool.isRunning) pal.textMuted else pal.success
-                        )
-                        Icon(if (open) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight, null, tint = pal.textMuted, modifier = Modifier.size(15.dp))
-                    }
-                    AnimatedVisibility(visible = open && tool.output.isNotBlank()) {
-                        Text(
-                            text = tool.output,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = pal.textSecondary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(pal.codeBg)
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                        )
-                    }
-                    if (idx < turn.tools.lastIndex) {
-                        HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                        is ChatTimelineEntry.Activity -> if (entry.tools.isNotEmpty()) {
+                            ChatActivity(
+                                turnId = turn.id,
+                                tools = entry.tools,
+                                expandedTools = expandedTools,
+                                activityId = entry.id,
+                                expanded = turn.isActivityExpanded(entry.id, expandedActivities),
+                                onExpandedChange = { expandedActivities[turn.id to entry.id] = it }
+                            )
+                        }
+                        is ChatTimelineEntry.Question -> questionsById[entry.questionId]?.let { question ->
+                            // Surrounding prose is already present in the neighboring timeline entries.
+                            AgentQuestionCard(question, questionModifier(question.id)) { answers ->
+                                onAnswer(question.id, answers)
+                            }
+                        }
                     }
                 }
             }
@@ -745,6 +735,7 @@ private fun ComposerDock(
 @Composable
 private fun AgentQuestionCard(
     question: AgentQuestionnaire,
+    modifier: Modifier = Modifier,
     onAnswer: suspend (List<AgentQuestionAnswer>?) -> Unit
 ) {
     val pal = LocalCovePalette.current
@@ -771,7 +762,7 @@ private fun AgentQuestionCard(
 
     val shape = RoundedCornerShape(16.dp)
     Column(
-        modifier = Modifier.fillMaxWidth().background(pal.surface, shape)
+        modifier = modifier.fillMaxWidth().background(pal.surface, shape)
             .border(1.dp, pal.borderSubtle, shape).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {

@@ -9,85 +9,25 @@ import (
 	"cove/internal/agent"
 )
 
-type streamTextBlock struct {
-	id   string
-	text string
-	end  int
-}
-
 func (m *Message) applyTextBlock(ev agent.Event) {
-	index := slices.IndexFunc(m.textBlocks, func(block streamTextBlock) bool { return block.id == ev.BlockID })
-	if !ev.ReplaceBlock && index >= 0 && index == len(m.textBlocks)-1 && m.textBlocks[index].text != "" {
-		m.textBlocks[index].text += ev.Text
-		m.Text += ev.Text
-		m.textBlocks[index].end = len(m.Text)
-		if m.Tools != nil {
-			for _, item := range m.Tools.Items {
-				if item.afterBlock >= ev.BlockID {
-					item.textOffset = len(m.Text)
-				}
-			}
-		}
-		return
-	}
-	if index < 0 {
-		m.textBlocks = append(m.textBlocks, streamTextBlock{id: ev.BlockID, text: ev.Text})
-		// A final snapshot can recover a block that Pi never streamed.
-		slices.SortFunc(m.textBlocks, func(a, b streamTextBlock) int { return strings.Compare(a.id, b.id) })
-	} else if ev.ReplaceBlock {
-		m.textBlocks[index].text = ev.Text
-	} else {
-		m.textBlocks[index].text += ev.Text
-	}
-	var text strings.Builder
-	endsInNewline := false
-	for i := range m.textBlocks {
-		block := &m.textBlocks[i]
-		if block.text != "" {
-			if text.Len() > 0 && !endsInNewline && !strings.HasPrefix(block.text, "\n") {
-				text.WriteString("\n\n")
-			}
-			text.WriteString(block.text)
-			endsInNewline = strings.HasSuffix(block.text, "\n")
-		}
-		block.end = text.Len()
-	}
-	// Pi can replace an earlier block in its final snapshot. Keep existing
-	// activity anchored to that block even when the replacement changes its length.
+	m.Text = m.textBlocks.Apply(m.Text, ev)
 	if m.Tools != nil {
 		for _, item := range m.Tools.Items {
 			if item.afterBlock != "" {
-				item.textOffset = m.textEndAt(item.afterBlock)
+				item.textOffset = m.textBlocks.EndAt(item.afterBlock)
 			}
 		}
 	}
-	m.Text = text.String()
-}
-
-// Pi snapshot blocks can arrive after newer ones. Their IDs still sort by
-// message and content position, even if the immediately preceding block is missing.
-func (m *Message) textEndAt(blockID string) int {
-	i, found := slices.BinarySearchFunc(m.textBlocks, blockID, func(block streamTextBlock, id string) int {
-		return strings.Compare(block.id, id)
-	})
-	if found {
-		return m.textBlocks[i].end
-	}
-	if i > 0 {
-		return m.textBlocks[i-1].end
-	}
-	return 0
 }
 
 func (m *Message) appendActivity(item *ToolCallItem) {
+	m.timelineRecorded = true
 	if item.blockID != "" {
 		item.afterBlock = item.blockID
-		item.textOffset = m.textEndAt(item.blockID)
+		item.textOffset = m.textBlocks.EndAt(item.blockID)
 	} else {
 		item.textOffset = len(m.Text)
-		if n := len(m.textBlocks); n > 0 {
-			item.afterBlock = m.textBlocks[n-1].id
-		}
+		item.afterBlock = m.textBlocks.LastID()
 	}
 	m.textNeedsBreak = strings.TrimSpace(m.Text) != ""
 	if item.blockID != "" {

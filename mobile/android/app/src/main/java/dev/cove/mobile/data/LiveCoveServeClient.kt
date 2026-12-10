@@ -542,20 +542,40 @@ private data class ToolCallDTO(
     val label: String = "",
     @SerialName("duration_text") val durationText: String = "",
     @SerialName("is_running") val isRunning: Boolean = false,
-    val output: String = ""
+    val output: String = "",
+    val failed: Boolean = false
 ) {
     fun toDomain() = ToolCallRecord(
         id = id.ifEmpty { label },
         kind = when (kind.lowercase()) {
-            "read" -> ToolCallRecord.Kind.READ
-            "edit" -> ToolCallRecord.Kind.EDIT
+            "read", "file" -> ToolCallRecord.Kind.READ
+            "edit", "write", "delete" -> ToolCallRecord.Kind.EDIT
+            "reasoning" -> ToolCallRecord.Kind.REASONING
+            "status" -> ToolCallRecord.Kind.STATUS
             else -> ToolCallRecord.Kind.COMMAND
         },
         label = label,
         durationText = durationText,
         isRunning = isRunning,
-        output = output
+        output = output,
+        failed = failed
     )
+}
+
+@Serializable
+private data class TimelineEntryDTO(
+    val id: String,
+    val kind: String,
+    val text: String = "",
+    val tools: List<ToolCallDTO>? = null,
+    @SerialName("question_id") val questionId: String = ""
+) {
+    fun toDomain(): ChatTimelineEntry? = when (kind) {
+        "text" -> ChatTimelineEntry.Text(id, text)
+        "activity" -> ChatTimelineEntry.Activity(id, tools.orEmpty().map { it.toDomain() })
+        "question" -> ChatTimelineEntry.Question(id, questionId)
+        else -> null
+    }
 }
 
 @Serializable
@@ -569,7 +589,8 @@ private data class MessageDTO(
     @SerialName("plan_steps") val planSteps: List<PlanStepDTO>? = null,
     val tools: List<ToolCallDTO>? = null,
     @SerialName("is_streaming") val isStreaming: Boolean = false,
-    val questions: List<AgentQuestionnaire>? = null
+    val questions: List<AgentQuestionnaire>? = null,
+    val timeline: List<TimelineEntryDTO>? = null
 ) {
     fun toDomain() = ChatTurn(
         id = id.ifEmpty { java.util.UUID.randomUUID().toString() },
@@ -581,7 +602,8 @@ private data class MessageDTO(
         planSteps = planSteps.orEmpty().map { it.toDomain() },
         tools = tools.orEmpty().map { it.toDomain() },
         isStreaming = isStreaming,
-        questions = questions.orEmpty()
+        questions = questions.orEmpty(),
+        timeline = timeline.orEmpty().mapNotNull { it.toDomain() }
     )
 }
 

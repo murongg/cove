@@ -633,11 +633,14 @@ private struct ToolCallDTO: Decodable {
     let duration_text: String
     let is_running: Bool
     let output: String
+    let failed: Bool?
 
     func toDomain() -> ToolCallRecord {
         let k: ToolCallRecord.Kind = switch kind {
-        case "edit", "write": .edit
+        case "edit", "write", "delete": .edit
         case "command": .command
+        case "reasoning": .reasoning
+        case "status": .status
         default: .read
         }
         return ToolCallRecord(
@@ -646,8 +649,35 @@ private struct ToolCallDTO: Decodable {
             label: label.isEmpty ? kind : label,
             durationText: duration_text,
             isRunning: is_running,
-            output: output
+            output: output,
+            failed: failed
         )
+    }
+}
+
+private struct ChatTimelineEntryDTO: Decodable {
+    let id: String
+    let kind: String
+    let text: String?
+    let tools: [ToolCallDTO]?
+    let question_id: String?
+
+    func toDomain() -> ChatTimelineEntry? {
+        let content: ChatTimelineEntry.Content
+        switch kind {
+        case "text":
+            guard let text, !text.isEmpty else { return nil }
+            content = .text(text)
+        case "activity":
+            guard let tools, !tools.isEmpty else { return nil }
+            content = .activity(tools.map { $0.toDomain() })
+        case "question":
+            guard let question_id, !question_id.isEmpty else { return nil }
+            content = .question(question_id)
+        default:
+            return nil
+        }
+        return ChatTimelineEntry(id: id, content: content)
     }
 }
 
@@ -662,6 +692,7 @@ private struct MessageDTO: Decodable {
     let tools: [ToolCallDTO]?
     let is_streaming: Bool?
     let questions: [AgentQuestionnaire]?
+    let timeline: [ChatTimelineEntryDTO]?
 
     func toDomain() -> ChatTurn {
         ChatTurn(
@@ -674,7 +705,8 @@ private struct MessageDTO: Decodable {
             planSteps: (plan_steps ?? []).map { $0.toDomain() },
             tools: (tools ?? []).map { $0.toDomain() },
             isStreaming: is_streaming ?? false,
-            questions: questions
+            questions: questions,
+            timeline: timeline?.compactMap { $0.toDomain() }
         )
     }
 }

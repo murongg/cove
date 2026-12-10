@@ -426,12 +426,13 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				}
 				seenMsgIDs[msgID] = true
 				msg := &Message{
-					ID:           msgID,
-					IsUser:       sm.IsUser,
-					Text:         sm.Text,
-					WorkDuration: sm.WorkDuration,
-					Usage:        (*MessageUsage)(sm.Usage),
-					CreatedPR:    (*PRBadge)(sm.CreatedPR),
+					ID:               msgID,
+					IsUser:           sm.IsUser,
+					Text:             sm.Text,
+					WorkDuration:     sm.WorkDuration,
+					Usage:            (*MessageUsage)(sm.Usage),
+					CreatedPR:        (*PRBadge)(sm.CreatedPR),
+					timelineRecorded: sm.TimelineRecorded,
 				}
 				if len(sm.ChangedFiles) > 0 {
 					paths := make([]string, 0, len(sm.ChangedFiles))
@@ -641,12 +642,13 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages)-start)
 	for _, m := range th.Messages[start:] {
 		sm := config.SavedMessage{
-			ID:           m.ID,
-			IsUser:       m.IsUser,
-			Text:         m.Text,
-			WorkDuration: m.WorkDuration,
-			Usage:        (*config.SavedUsage)(m.Usage),
-			CreatedPR:    (*config.SavedPRBadge)(m.CreatedPR),
+			ID:               m.ID,
+			IsUser:           m.IsUser,
+			Text:             m.Text,
+			WorkDuration:     m.WorkDuration,
+			Usage:            (*config.SavedUsage)(m.Usage),
+			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
+			TimelineRecorded: m.timelineRecorded,
 		}
 		if m.InlineDiff != nil {
 			for _, f := range inlineDiffFiles(th, m.InlineDiff) {
@@ -729,6 +731,9 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep("a")
 		}
 		writeSep(m.Text)
+		if m.timelineRecorded {
+			writeSep("timeline")
+		}
 		writeSep(m.WorkDuration)
 		if m.Usage != nil {
 			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",

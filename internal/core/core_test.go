@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -20,6 +21,91 @@ type fakeRunner struct {
 	mu      sync.Mutex
 	lastReq agent.RunRequest
 	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error)
+}
+
+func TestHeadlessTimelineSurvivesPiSnapshotsAndRestore(t *testing.T) {
+	th := &Thread{
+		ID: "mock-thread", Provider: "pi", Workspace: "quick", Status: "running",
+		Messages: []Message{{ID: "mock-answer", Role: "assistant", IsStreaming: true}},
+	}
+	e := &Engine{
+		prefsPath:  filepath.Join(t.TempDir(), "preferences.json"),
+		threads:    []*Thread{th},
+		activeRuns: map[string]*activeRun{th.ID: {messageID: "mock-answer"}},
+		bus:        NewEventBus(32),
+	}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventText, BlockID: "block-0", Text: "Draft."},
+		{Kind: agent.EventToolStart, BlockID: "block-2", ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
+		{Kind: agent.EventThinking, BlockID: "block-1", Text: "Sample reasoning.", ReplaceBlock: true},
+		{Kind: agent.EventText, BlockID: "block-0", Text: "Initial sample.", ReplaceBlock: true},
+		{Kind: agent.EventText, BlockID: "block-3", Text: "Second sample."},
+		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolDetail: "Sample contents."},
+		{Kind: agent.EventToolEnd, ToolID: "mock-check", ToolAction: agent.ToolActionCommand, ToolTarget: "check-sample"},
+	} {
+		e.applyAgentEvent(th.ID, "mock-answer", ev)
+	}
+	e.persistThreadMessagesLocked(th)
+	assertTimeline := func(engine *Engine) {
+		t.Helper()
+		snapshot, err := engine.ThreadByID(th.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(snapshot.Messages[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Timeline []struct {
+				Kind  string
+				Text  string
+				Tools []ToolCall
+			}
+		}
+		if err := json.Unmarshal(data, &wire); err != nil {
+			t.Fatal(err)
+		}
+		entries := wire.Timeline
+		if len(entries) != 4 || entries[0].Text != "Initial sample." || entries[2].Text != "Second sample." ||
+			entries[1].Kind != "activity" || len(entries[1].Tools) != 2 ||
+			entries[1].Tools[0].Kind != "reasoning" || entries[1].Tools[1].Output != "Sample contents." ||
+			len(entries[3].Tools) != 1 || entries[3].Tools[0].ID != "mock-check" {
+			t.Fatalf("incorrect headless timeline: %s", data)
+		}
+	}
+	assertTimeline(e)
+	saved := config.Preferences{Threads: []config.SavedThread{{ID: th.ID, Workspace: "quick", Provider: "pi"}}}
+	if err := config.SaveIndex(e.prefsPath, saved); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(e.prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := &Engine{prefsPath: e.prefsPath}
+	restored.hydrateFromPreferences(loaded)
+	assertTimeline(restored)
+}
+
+func TestHeadlessTimelineKeepsToolLabelAndClearsEmptyResult(t *testing.T) {
+	run := &activeRun{}
+	message := &Message{ID: "mock-answer", Role: "assistant", Text: "Inspecting the sample."}
+	run.applyTool(message, agent.Event{
+		Kind: agent.EventToolStart, ToolID: "mock-read", ToolKind: "file", ToolAction: agent.ToolActionRead,
+		ToolLabel: "Read sample.txt", ToolDetail: "Draft output.",
+	})
+	run.applyTool(message, agent.Event{
+		Kind: agent.EventToolEnd, ToolID: "mock-read", ToolLabel: "read", ToolImages: []string{},
+	})
+	presentMessage(message)
+	if len(message.Tools) != 1 {
+		t.Fatalf("expected one legacy tool row, got %+v", message.Tools)
+	}
+	tool := message.Tools[0]
+	if tool.Kind != "file" || tool.Label != "Read sample.txt" || tool.Output != "" || tool.IsRunning {
+		t.Fatalf("completion changed the legacy label or retained draft output: %+v", tool)
+	}
 }
 
 func (f *fakeRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {

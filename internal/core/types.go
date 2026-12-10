@@ -45,6 +45,11 @@ type ToolCall struct {
 	IsRunning    bool   `json:"is_running"`
 	Failed       bool   `json:"failed,omitempty"`
 	Output       string `json:"output"`
+
+	TextOffset int              `json:"-"`
+	Action     agent.ToolAction `json:"-"`
+	blockID    string
+	afterBlock string
 }
 
 // Message represents one user or assistant turn in a thread transcript.
@@ -57,8 +62,12 @@ type Message struct {
 	ReasoningSteps    []string        `json:"reasoning_steps,omitempty"`
 	PlanSteps         []PlanStep      `json:"plan_steps,omitempty"`
 	Tools             []ToolCall      `json:"tools,omitempty"`
+	Timeline          []TimelineEntry `json:"timeline,omitempty"`
 	IsStreaming       bool            `json:"is_streaming,omitempty"`
 	Questions         []Questionnaire `json:"questions,omitempty"`
+
+	activities       []ToolCall
+	timelineRecorded bool
 }
 
 // DiffLine is one line in a structured unified diff returned to mobile clients.
