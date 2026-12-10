@@ -1625,23 +1625,20 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		// appended bytes are parsed and revealed smoothly without remounting.
 		textSig := m.ensureTextSig()
 		doneSig := m.ensureDoneSig()
-		ui.Show(func() bool {
+		beforeText := ui.NewMemo(func() string {
 			_ = textSig.Get()
 			_ = doneSig.Get()
-			beforeText, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
-			return beforeText != ""
-		}, func() {
-			markdown.Stream(func() string {
-				_ = textSig.Get()
-				done := doneSig.Get()
-				wt := ""
-				if t != nil {
-					wt = t.WorktreePath
-				}
-				beforeText, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
-				return m.formatDisplayMarkdown(beforeText, wt, !done)
-			}, doneSig, &a.MarkdownOpts).Style(style.FontWeight(components.WeightRegular))
+			text, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
+			return text
 		})
+		body := markdown.Stream(func() string {
+			wt := ""
+			if t != nil {
+				wt = t.WorktreePath
+			}
+			return m.formatDisplayMarkdown(beforeText.Get(), wt, !doneSig.Get())
+		}, doneSig, &a.MarkdownOpts)
+		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return beforeText.Get() == "" })
 
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
@@ -1700,6 +1697,8 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 					style.Hover(style.Opacity(1)),
 					components.HoverTransition,
 				)
+				// The stream can keep revealing wrapped lines after the agent has finished.
+				actions.Hidden(func() bool { return !body.Revealed().Get() })
 				actions.Children(func() {
 					copyKey := "msg-copy-" + m.ID
 					msgCopied := a.isCopied(copyKey)

@@ -157,6 +157,65 @@ func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 	}
 }
 
+func TestMessageActionsBelowWrappedMarkdown(t *testing.T) {
+	for _, tc := range []struct {
+		locale string
+		dark   bool
+		text   string
+	}{
+		{"zh-Hans", false, strings.Repeat("这是用于测试自动换行的一段示例文本。", 4)},
+		{"en", true, strings.Repeat("This is a sample sentence for testing automatic wrapping. ", 6)},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.dark, tc.locale)
+			tester.SetScale(2)
+			a.FontSize = 14
+			a.markSettings()
+			th := a.activeThread()
+			msg := &Message{ID: "synthetic-wrap", ThinkingLive: true, Usage: &MessageUsage{TotalTokens: 1234}}
+			th.Messages = []*Message{msg}
+			th.Status = StatusRunning
+			paragraph := strings.TrimSpace(tc.text)
+			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			file := newDiffFile("example.sh", "scripts/example.sh", "M", "# old\n", "# new\n")
+			msg.InlineDiff = &InlineDiffBlock{Paths: []string{file.Path}, Files: []*DiffFile{file}}
+			th.Files = []*DiffFile{file}
+			emit(agent.Event{Kind: agent.EventText, Text: "试运行 `example " + strings.Repeat("--option=value ", 7) + "--end` 查看输出。\n\n"})
+			tester.Frame()
+			emit(agent.Event{Kind: agent.EventText, Text: paragraph})
+			tester.Frame()
+			emit(agent.Event{Kind: agent.EventDone})
+			tester.Frame()
+			if tester.HasText(paragraph) {
+				t.Fatal("expected the final paragraph to still be appearing")
+			}
+			labels := []string{a.t("chat.copyResponse"), "1.2k tokens"}
+			for _, label := range labels {
+				if _, found := tester.Find(label); found {
+					t.Errorf("%q appeared before the final paragraph finished rendering", label)
+				}
+			}
+			tester.Advance(time.Second)
+			for _, width := range []float32{1320, 900} {
+				tester.Resize(width, 840)
+				body, bodyFound := tester.Find(paragraph)
+				if !bodyFound || body.H < 30 {
+					t.Fatalf("at width %g: expected a wrapped paragraph, got %v", width, body)
+				}
+				for _, label := range labels {
+					action, found := tester.Find(label)
+					if !found || body.Y+body.H > action.Y {
+						t.Errorf("at width %g: expected %q (%v) below paragraph %v", width, label, action, body)
+					}
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-wrapped-response-"+tc.locale+".png"), tester.Image())
+			}
+		})
+	}
+}
+
 func TestFailedTurnDoesNotReportSuccess(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()

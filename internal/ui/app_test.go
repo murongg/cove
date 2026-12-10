@@ -2899,7 +2899,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	app.Sync()
 
 	tester.Frame()
-	tester.Advance(260 * time.Millisecond)
+	tester.Advance(time.Second)
 
 	if !tester.HasText("任务步骤") || !tester.HasText("1/2") || !tester.HasText("Inspect stream parsers") {
 		t.Fatalf("expected live Plan checklist card to render")
