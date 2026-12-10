@@ -39,6 +39,7 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	mux.HandleFunc("GET /api/v1/threads/{id}", s.requireAuth(s.handleGetThread))
 	mux.HandleFunc("PATCH /api/v1/threads/{id}", s.requireAuth(s.handleUpdateThread))
 	mux.HandleFunc("DELETE /api/v1/threads/{id}", s.requireAuth(s.handleDeleteThread))
+	mux.HandleFunc("GET /api/v1/threads/{id}/messages/{message}/images/{image}", s.requireAuth(s.handleMessageImage))
 	mux.HandleFunc("GET /api/v1/threads/{id}/diff", s.requireAuth(s.handleGetThreadDiff))
 	mux.HandleFunc("POST /api/v1/threads/{id}/messages", s.requireAuth(s.handleSendMessage))
 	mux.HandleFunc("POST /api/v1/threads/{id}/cancel", s.requireAuth(s.handleCancelThread))
@@ -176,6 +177,12 @@ func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request, _ Paire
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
+	}
+	for i := range th.Messages {
+		message := &th.Messages[i]
+		for _, image := range messageImages(th, *message) {
+			message.Images = append(message.Images, image.MessageImage)
+		}
 	}
 	writeJSON(w, http.StatusOK, th)
 }

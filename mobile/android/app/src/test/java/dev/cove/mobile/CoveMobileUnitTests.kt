@@ -17,6 +17,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.MediaType.Companion.toMediaType
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -177,6 +178,7 @@ class CoveMobileUnitTests {
               "messages": [
                 {"id": "mock-turn",
                  "text": "Aggregate prose for older clients", "is_streaming": true,
+                 "images": [{"id": "mock-image", "alt": "Mock preview"}],
                  "timeline": [
                    {"id": "mock-text-1", "kind": "text", "text": "Before tools"},
                    {"id": "mock-group", "kind": "activity",
@@ -201,16 +203,24 @@ class CoveMobileUnitTests {
             }
         """.trimIndent()
         val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val imageRequest = request.url.encodedPath == "/api/v1/threads/mock-thread/messages/mock-turn/images/mock-image"
+            if (imageRequest) assertEquals("Bearer mock-token", request.header("Authorization"))
             Response.Builder()
                 .request(chain.request())
                 .protocol(Protocol.HTTP_1_1)
                 .code(200)
                 .message("OK")
-                .body(raw.toResponseBody())
+                .body(if (imageRequest) "mock bytes".toResponseBody("image/png".toMediaType()) else raw.toResponseBody())
                 .build()
         }.build()
         val credentials = PairedHostCredentials("http://example.test", "mock-token", "mock-device", "Mock Host")
-        val (turn, legacy, empty) = LiveCoveServeClient(credentials, httpClient).fetchThread("mock-thread").messages
+        val client = LiveCoveServeClient(credentials, httpClient)
+        val (turn, legacy, empty) = client.fetchThread("mock-thread").messages
+        val image = turn.images.single()
+        assertEquals("Mock preview", image.alt)
+        assertEquals("mock bytes", client.fetchMessageImage("mock-thread", turn.id, image).decodeToString())
+        assertTrue(legacy.images.isEmpty())
 
         assertEquals("", turn.assistantProse)
         assertEquals(

@@ -132,6 +132,9 @@ class CoveStore(
     private val l10nFactory: (AppLanguage) -> CoveL10n,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) {
+    internal suspend fun fetchMessageImage(threadID: String, messageID: String, image: ChatImage): ByteArray? =
+        (client as? LiveCoveServeClient)?.fetchMessageImage(threadID, messageID, image)
+
     private var liveClient: LiveCoveServeClient? = null
     private var sseJob: Job? = null
     private var sseSyncJob: Job? = null

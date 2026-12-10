@@ -223,6 +223,29 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return dto.toDomain()
     }
 
+    func fetchMessageImage(threadID: String, messageID: String, image: ChatImage) async throws -> Data {
+        let limit = 10 * 1024 * 1024
+        if let url = image.url {
+            guard url.scheme == "https" else { throw URLError(.unsupportedURL) }
+            let (bytes, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: 20))
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  response.expectedContentLength <= Int64(limit),
+                  response.mimeType?.hasPrefix("image/") == true else {
+                throw URLError(.badServerResponse)
+            }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+                data.append(byte)
+            }
+            return data
+        }
+        let path = "api/v1/threads/\(threadID)/messages/\(messageID)/images/\(image.id)"
+        let data = try await send(method: "GET", path: path, body: nil)
+        guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+        return data
+    }
+
     public func fetchThreadDiffs(id: String) async throws -> [DiffFile] {
         let data = try await send(method: "GET", path: "api/v1/threads/\(id)/diff", body: nil)
         let dto = try Self.makeDecoder().decode(DiffListDTO.self, from: data)
@@ -682,6 +705,7 @@ private struct MessageDTO: Decodable {
     let is_streaming: Bool?
     let questions: [AgentQuestionnaire]?
     let timeline: [ChatTimelineEntryDTO]?
+    let images: [ChatImage]?
 
     func toDomain() -> ChatTurn {
         ChatTurn(
@@ -695,7 +719,8 @@ private struct MessageDTO: Decodable {
             tools: (tools ?? []).map { $0.toDomain() },
             isStreaming: is_streaming ?? false,
             questions: questions,
-            timeline: timeline?.compactMap { $0.toDomain() }
+            timeline: timeline?.compactMap { $0.toDomain() },
+            images: images
         )
     }
 }

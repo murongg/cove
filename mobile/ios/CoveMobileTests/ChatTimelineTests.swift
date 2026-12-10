@@ -15,6 +15,11 @@ struct ChatTimelineTests {
         let thread = try await client.fetchThread(id: "mock-thread")
         try #require(thread.messages.count == 3)
         let turn = try #require(thread.messages.first)
+        let image = try #require(turn.images?.first)
+        #expect(image.alt == "Mock preview")
+        let data = try await client.fetchMessageImage(threadID: thread.id, messageID: turn.id, image: image)
+        #expect(data == Data([1, 2, 3]))
+        #expect(thread.messages[1].images == nil)
         let timeline = try #require(turn.timeline)
         try #require(timeline.map(\.id) == ["text-1", "group-1", "q-1", "text-2"])
         #expect(timeline.first?.content == .text("Starting."))
@@ -76,6 +81,15 @@ private final class TimelineThreadStub: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if let url = request.url,
+           url.path == "/api/v1/threads/mock-thread/messages/turn-1/images/mock-image",
+           request.value(forHTTPHeaderField: "Authorization") == "Bearer mock-token" {
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "image/png"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data([1, 2, 3]))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         guard let url = request.url, url.path == "/api/v1/threads/mock-thread" else {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
@@ -85,7 +99,7 @@ private final class TimelineThreadStub: URLProtocol {
           "id":"mock-thread","repo_name":"mock-repo","title":"Mock thread","snippet":"Starting",
           "branch":"test","base_branch":"main","provider":"codex","model":"Mock agent","status":"waiting",
           "added":0,"deleted":0,"messages":[
-            {"id":"turn-1","role":"assistant","text":"Legacy transcript","is_streaming":true,
+            {"id":"turn-1","role":"assistant","text":"Legacy transcript","is_streaming":true,"images":[{"id":"mock-image","alt":"Mock preview"}],
              "timeline":[
                {"id":"text-1","kind":"text","text":"Starting."},
                {"id":"group-1","kind":"activity","tools":[

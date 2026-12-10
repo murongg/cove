@@ -39,6 +39,11 @@ public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
 @Observable
 public final class CoveStore {
     private var client: (any CoveBackendClient)?
+
+    func fetchMessageImage(threadID: String, messageID: String, image: ChatImage) async throws -> Data? {
+        try await (client as? LiveCoveServeClient)?.fetchMessageImage(threadID: threadID, messageID: messageID, image: image)
+    }
+
     private var liveClient: LiveCoveServeClient?
     private let defaults: UserDefaults
     private let authenticator: any CoveBiometricAuthenticator

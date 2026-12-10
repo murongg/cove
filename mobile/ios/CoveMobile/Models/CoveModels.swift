@@ -350,6 +350,12 @@ public struct AgentQuestionAnswer: Hashable, Sendable {
     var other: String = ""
 }
 
+public struct ChatImage: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let alt: String
+    public let url: URL?
+}
+
 public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public enum Role: String, Codable, Hashable, Sendable {
         case user
@@ -366,6 +372,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public var tools: [ToolCallRecord]
     public var isStreaming: Bool
     public var questions: [AgentQuestionnaire]?
+    public var images: [ChatImage]?
     public var timeline: [ChatTimelineEntry]?
 
     var assistantProse: String { questions?.first?.before_text ?? text }
@@ -381,7 +388,8 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         tools: [ToolCallRecord] = [],
         isStreaming: Bool = false,
         questions: [AgentQuestionnaire]? = nil,
-        timeline: [ChatTimelineEntry]? = nil
+        timeline: [ChatTimelineEntry]? = nil,
+        images: [ChatImage]? = nil
     ) {
         self.id = id
         self.role = role
@@ -394,6 +402,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         self.isStreaming = isStreaming
         self.questions = questions
         self.timeline = timeline
+        self.images = images
     }
 }
 

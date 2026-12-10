@@ -52,6 +52,13 @@ type ToolCall struct {
 	afterBlock string
 }
 
+// MessageImage describes a preview in a mobile chat turn.
+type MessageImage struct {
+	ID  string `json:"id"`
+	Alt string `json:"alt"`
+	URL string `json:"url,omitempty"`
+}
+
 // Message represents one user or assistant turn in a thread transcript.
 type Message struct {
 	ID                string          `json:"id"`
@@ -65,6 +72,8 @@ type Message struct {
 	Timeline          []TimelineEntry `json:"timeline,omitempty"`
 	IsStreaming       bool            `json:"is_streaming,omitempty"`
 	Questions         []Questionnaire `json:"questions,omitempty"`
+	Images            []MessageImage  `json:"images,omitempty"`
+	ImageFiles        []string        `json:"-"` // Host-only attachment paths.
 
 	activities       []ToolCall
 	timelineRecorded bool

@@ -1,6 +1,8 @@
 package dev.cove.mobile.ui.screens
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
@@ -50,7 +54,10 @@ import dev.cove.mobile.store.CoveUiState
 import dev.cove.mobile.ui.components.*
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 
 @Composable
 fun ThreadDetailScreen(
@@ -259,11 +266,12 @@ private fun ChatBody(
             ) {
                 items(thread.messages, key = { it.id }) { turn ->
                     if (turn.role == ChatTurn.Role.USER) {
-                        UserBubble(turn)
+                        UserBubble(turn, thread.id, store)
                     } else {
                         AssistantTurnCard(
                             turn = turn,
                             thread = thread,
+                            store = store,
                             isLastAssistant = turn.id == lastAssistantId,
                             expandedReasoning = expandedReasoning[turn.id] == true,
                             onToggleReasoning = { expandedReasoning[turn.id] = !(expandedReasoning[turn.id] ?: false) },
@@ -346,7 +354,44 @@ private fun ChatBody(
 }
 
 @Composable
-private fun UserBubble(turn: ChatTurn) {
+private fun MessageImages(turn: ChatTurn, threadID: String, store: CoveStore) {
+    val pal = LocalCovePalette.current
+    for (image in turn.images) key(image.id) {
+        val preview by produceState<ImageBitmap?>(null, threadID, turn.id, image) {
+            value = null
+            try {
+                val bytes = store.fetchMessageImage(threadID, turn.id, image) ?: return@produceState
+                value = withContext(Dispatchers.Default) {
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                    val longestSide = maxOf(options.outWidth, options.outHeight)
+                    options.inSampleSize = 1
+                    while (longestSide / options.inSampleSize > 1440) {
+                        options.inSampleSize *= 2
+                    }
+                    options.inJustDecodeBounds = false
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+                }
+            } catch (_: IOException) {
+                // Keep the image description visible when a preview is unavailable.
+            }
+        }
+        val bitmap = preview
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = image.alt.takeIf { it.isNotEmpty() },
+                modifier = Modifier.widthIn(max = 480.dp).heightIn(max = 300.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+        } else if (image.alt.isNotEmpty()) {
+            Text(image.alt, fontSize = 12.sp, color = pal.textMuted)
+        }
+    }
+}
+
+@Composable
+private fun UserBubble(turn: ChatTurn, threadID: String, store: CoveStore) {
     val pal = LocalCovePalette.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Spacer(Modifier.width(44.dp))
@@ -360,7 +405,10 @@ private fun UserBubble(turn: ChatTurn) {
             if (!turn.attachedSummary.isNullOrBlank()) {
                 Text(turn.attachedSummary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted)
             }
-            CoveMarkdownView(turn.text, baseFontSize = 14.sp, compact = true)
+            if (turn.text.isNotEmpty()) {
+                CoveMarkdownView(turn.text, baseFontSize = 14.sp, compact = true)
+            }
+            MessageImages(turn, threadID, store)
         }
     }
 }
@@ -369,6 +417,7 @@ private fun UserBubble(turn: ChatTurn) {
 private fun AssistantTurnCard(
     turn: ChatTurn,
     thread: AgentThread,
+    store: CoveStore,
     isLastAssistant: Boolean,
     expandedReasoning: Boolean,
     onToggleReasoning: () -> Unit,
@@ -519,6 +568,8 @@ private fun AssistantTurnCard(
         if (turn.assistantProse.isNotBlank()) {
             CoveMarkdownView(turn.assistantProse, baseFontSize = 14.5.sp)
         }
+
+        MessageImages(turn, thread.id, store)
 
         // Inline Diff Summary Card on latest assistant message
         if (isLastAssistant && thread.diffs.isNotEmpty()) {

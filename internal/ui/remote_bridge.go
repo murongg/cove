@@ -774,6 +774,11 @@ func convertDesktopMessage(m *Message) core.Message {
 		Text:        m.Text,
 		IsStreaming: m.ThinkingLive,
 	}
+	for _, attachment := range m.Attachments {
+		if attachment.IsImage && attachment.Path != "" {
+			cm.ImageFiles = append(cm.ImageFiles, attachment.Path)
+		}
+	}
 	if m.Reasoning != nil {
 		cm.ReasoningDuration = m.Reasoning.Duration
 		cm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
@@ -791,6 +796,7 @@ func convertDesktopMessage(m *Message) core.Message {
 				continue
 			}
 			cm.Tools = append(cm.Tools, convertDesktopTool(it))
+			cm.ImageFiles = append(cm.ImageFiles, it.Images...)
 		}
 	}
 	return cm

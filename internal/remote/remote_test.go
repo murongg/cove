@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -349,5 +350,94 @@ func TestRePairingSameClientIDDeduplicatesDevice(t *testing.T) {
 	}
 	if _, err := auth.Authenticate(tok2); err != nil {
 		t.Fatalf("expected new token to authenticate, got %v", err)
+	}
+}
+
+type imageThreadBackend struct {
+	WorkspaceBackend
+	thread core.Thread
+}
+
+func (b imageThreadBackend) ThreadByID(id string) (core.Thread, error) {
+	return b.thread, nil
+}
+
+func TestThreadMessageImages(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.png")
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/Z1sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "fixture.png")
+	if err := os.WriteFile(path, png, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, png, 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias.png")
+	symlinkCreated := os.Symlink(outside, alias) == nil
+	auth, err := NewAuthStore(filepath.Join(dir, "devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(time.Minute), "Test Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(imageThreadBackend{thread: core.Thread{
+		ID: "thread", WorktreePath: dir, Messages: []core.Message{
+			{ID: "assistant", Role: "assistant", Text: "![Synthetic](fixture.png)\n\n```md\n![Example](ignored.png)\n```"},
+			{ID: "user", Role: "user", Text: "Synthetic prompt", ImageFiles: []string{path}},
+			{ID: "outside", Role: "assistant", Text: "![Outside](<" + filepath.ToSlash(outside) + ">)"},
+			{ID: "symlink", Role: "assistant", Text: "![Alias](alias.png)"},
+			{ID: "link", Role: "assistant", Text: "[Preview](fixture.png) [Documentation](https://example.test/docs)"},
+		},
+	}}, auth)
+	request := func(path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, req)
+		return recorder
+	}
+
+	detail := request("/api/v1/threads/thread", token)
+	var thread core.Thread
+	if err := json.Unmarshal(detail.Body.Bytes(), &thread); err != nil {
+		t.Fatal(err)
+	}
+	if len(thread.Messages) != 5 {
+		t.Fatalf("messages = %+v", thread.Messages)
+	}
+	for _, index := range []int{0, 1, 4} {
+		message := thread.Messages[index]
+		if len(message.Images) != 1 {
+			t.Fatalf("%s images = %+v", message.ID, message.Images)
+		}
+		endpoint := "/api/v1/threads/thread/messages/" + message.ID + "/images/" + message.Images[0].ID
+		if got := request(endpoint, ""); got.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated status = %d", got.Code)
+		}
+		got := request(endpoint, token)
+		if got.Code != http.StatusOK || got.Header().Get("Content-Type") != "image/png" || !bytes.Equal(got.Body.Bytes(), png) {
+			t.Fatalf("image response: status=%d, content type=%q", got.Code, got.Header().Get("Content-Type"))
+		}
+	}
+	if len(thread.Messages[2].Images) != 0 {
+		t.Fatal("absolute reference outside the workspace must not be shared")
+	}
+	if symlinkCreated {
+		images := thread.Messages[3].Images
+		if len(images) != 1 {
+			t.Fatalf("symlink images = %+v", images)
+		}
+		if got := request("/api/v1/threads/thread/messages/symlink/images/"+images[0].ID, token); got.Code != http.StatusNotFound {
+			t.Fatalf("symlink outside workspace status = %d", got.Code)
+		}
+	}
+	if got := request("/api/v1/threads/thread/messages/assistant/images/other", token); got.Code != http.StatusNotFound {
+		t.Fatalf("unknown image status = %d", got.Code)
 	}
 }

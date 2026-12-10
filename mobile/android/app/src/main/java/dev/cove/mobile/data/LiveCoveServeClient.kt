@@ -177,6 +177,32 @@ class LiveCoveServeClient(
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
     }
 
+    internal suspend fun fetchMessageImage(threadID: String, messageID: String, image: ChatImage): ByteArray =
+        withContext(Dispatchers.IO) {
+            val limit = 10L * 1024 * 1024
+            val request = Request.Builder()
+            if (image.url != null) {
+                val url = image.url.toHttpUrlOrNull()
+                if (url == null || !url.isHttps) throw java.io.IOException("Invalid image URL")
+                request.url(url)
+            } else {
+                request.url(baseUrl.newBuilder().addPathSegments("api/v1/threads")
+                    .addPathSegment(threadID).addPathSegment("messages")
+                    .addPathSegment(messageID).addPathSegment("images")
+                    .addPathSegment(image.id).build())
+                    .header("Authorization", "Bearer ${credentials.token}")
+            }
+            httpClient.newCall(request.build()).execute().use { response ->
+                val body = response.body
+                if (!response.isSuccessful || body == null || body.contentType()?.type != "image") {
+                    throw java.io.IOException("Image unavailable")
+                }
+                val source = body.source()
+                if (source.request(limit + 1)) throw java.io.IOException("Image too large")
+                source.readByteArray()
+            }
+        }
+
     override suspend fun fetchThreadDiffs(id: String): List<DiffFile> = withContext(Dispatchers.IO) {
         val body = send("GET", "api/v1/threads/$id/diff", emptyMap(), null)
         json.decodeFromString(DiffListDTO.serializer(), body).files.map { it.toDomain() }
@@ -582,7 +608,8 @@ private data class MessageDTO(
     val tools: List<ToolCallDTO>? = null,
     @SerialName("is_streaming") val isStreaming: Boolean = false,
     val questions: List<AgentQuestionnaire>? = null,
-    val timeline: List<TimelineEntryDTO>? = null
+    val timeline: List<TimelineEntryDTO>? = null,
+    val images: List<ChatImage>? = null
 ) {
     fun toDomain() = ChatTurn(
         id = id.ifEmpty { java.util.UUID.randomUUID().toString() },
@@ -595,7 +622,8 @@ private data class MessageDTO(
         tools = tools.orEmpty().map { it.toDomain() },
         isStreaming = isStreaming,
         questions = questions.orEmpty(),
-        timeline = timeline.orEmpty().mapNotNull { it.toDomain() }
+        timeline = timeline.orEmpty().mapNotNull { it.toDomain() },
+        images = images.orEmpty()
     )
 }
 

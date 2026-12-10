@@ -249,6 +249,9 @@ data class AgentQuestion(
 @Serializable
 data class AgentQuestionAnswer(val selected: List<Int> = emptyList(), val other: String = "")
 
+@Serializable
+data class ChatImage(val id: String, val alt: String, val url: String? = null)
+
 data class ChatTurn(
     val id: String = UUID.randomUUID().toString(),
     val role: Role,
@@ -260,7 +263,8 @@ data class ChatTurn(
     val tools: List<ToolCallRecord> = emptyList(),
     val isStreaming: Boolean = false,
     val questions: List<AgentQuestionnaire> = emptyList(),
-    val timeline: List<ChatTimelineEntry> = emptyList()
+    val timeline: List<ChatTimelineEntry> = emptyList(),
+    val images: List<ChatImage> = emptyList()
 ) {
     val assistantProse: String
         get() = if (timeline.isEmpty()) questions.firstOrNull()?.beforeText ?: text else ""
