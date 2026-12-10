@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"image/color"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/components"
 	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
@@ -567,6 +569,20 @@ func TestRepoRemotePersistsForColdStartReferences(t *testing.T) {
 }
 
 func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
+	for _, tc := range []struct {
+		name, locale string
+		dark         bool
+	}{
+		{name: "light-en", locale: "en"},
+		{name: "dark-zh", locale: "zh-Hans", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testMarkdownLinkPreviews(t, tc.dark, tc.locale)
+		})
+	}
+}
+
+func testMarkdownLinkPreviews(t *testing.T, dark bool, locale string) {
 	wt := t.TempDir()
 	spacedFile := filepath.Join(wt, "my docs", "guide.go")
 	if err := os.MkdirAll(filepath.Dir(spacedFile), 0o755); err != nil {
@@ -578,8 +594,9 @@ func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
 
 	rawFileURL := "file://" + filepath.ToSlash(filepath.Join(wt, "my%20docs", "guide.go")) + "#L12-L20"
 	rawPRURL := "https://github.com/acme/demo/pull/28"
+	const prTitle = "Add link previews for project files and show the pull request title on hover"
 
-	app, tester := newHeadlessApp(true, "zh-Hans")
+	app, tester := newHeadlessApp(dark, locale)
 	app.ShowDiff = false
 
 	var fileIconRect, prIconRect ui.Rect
@@ -608,14 +625,14 @@ func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
 	th := app.activeThread()
 	th.WorktreePath = wt
 	th.Messages = []*Message{
-		{ID: "u1", IsUser: true, Text: "预览测试"},
 		{
-			ID:   "a1",
-			Text: "- File: " + rawFileURL + "\n- PR: " + rawPRURL + "\n",
+			ID: "a1",
+			Text: "本次修改已提交。The project notes explain how to review the changes.\n\n" +
+				"- File: " + rawFileURL + "\n- PR: " + rawPRURL + "\n",
 			CreatedPR: &PRBadge{
 				Repo:   "demo",
 				Number: "28",
-				Title:  "Enrich Markdown links",
+				Title:  prTitle,
 				URL:    rawPRURL,
 			},
 		},
@@ -623,8 +640,27 @@ func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
 	app.markChat()
 	tester.Frame()
 
+	checkBackground := func(name string) {
+		t.Helper()
+		tip, ok := tester.AccessByRole(ui.RoleTooltip, "")
+		if !ok {
+			t.Fatalf("%s: tooltip not found", name)
+		}
+		img := tester.Image()
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, "link-preview-"+name+"-"+locale+".png"), img)
+		}
+		fill := components.NewPalette(dark).SurfaceMuted
+		want := color.RGBA{R: fill.R, G: fill.G, B: fill.B, A: fill.A}
+		// Sample the top padding to check the painted fill away from the text and border.
+		x, y := int(tip.Bounds.Center().X), int(tip.Bounds.Y)+3
+		if got := img.RGBAAt(x, y); got != want {
+			t.Errorf("%s: tooltip background at (%d, %d) = %v, want %v", name, x, y, got, want)
+		}
+	}
+
 	// Hover the local file link -> tooltip should display decoded path + line range, not raw %20 URI.
-	tester.MoveTo(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
+	tester.MoveTo(fileIconRect.Center())
 	tester.Advance(time.Second)
 	tester.Frame()
 	if !tester.HasText("my docs/guide.go#L12-L20") {
@@ -633,12 +669,14 @@ func TestMarkdownLinkPreviewForLocalFileAndCreatedPR(t *testing.T) {
 	if tester.HasText("my%20docs") {
 		t.Fatalf("expected percent-encoded file URI not to appear in preview tooltip: %q", tester.Texts())
 	}
+	checkBackground("file")
 
 	// Hover the PR link matching CreatedPR -> tooltip should show the PR title alongside the full URL.
-	tester.MoveTo(ui.Point{X: prIconRect.X + prIconRect.W/2, Y: prIconRect.Y + prIconRect.H/2})
+	tester.MoveTo(prIconRect.Center())
 	tester.Advance(time.Second)
 	tester.Frame()
-	if !tester.HasText("Enrich Markdown links") || !tester.HasText(rawPRURL) {
+	if !tester.HasText(prTitle) || !tester.HasText(rawPRURL) {
 		t.Fatalf("expected CreatedPR title + URL in preview tooltip, got texts: %q", tester.Texts())
 	}
+	checkBackground("pr")
 }

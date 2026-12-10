@@ -888,7 +888,7 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 		label := displayPath + anchor
 		return func(tip ui.Element) {
 			pal := a.resolvePalette()
-			tip.Style(style.Padding(6, 10))
+			tip.Style(components.TooltipSurface(pal), style.Padding(6, 10))
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.NoShrink(true))
 				ui.Text(label).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text))
@@ -901,7 +901,7 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 		title := pr.Title
 		return func(tip ui.Element) {
 			pal := a.resolvePalette()
-			tip.Style(style.Padding(7, 10), style.MaxWidth(360))
+			tip.Style(components.TooltipSurface(pal), style.Padding(7, 10), style.MaxWidth(360))
 			ui.Column().Style(style.Gap(3)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					if ic != nil {
