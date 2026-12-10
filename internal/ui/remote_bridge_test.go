@@ -444,3 +444,59 @@ func TestMobileSyncWithoutTailscaleShowsHintAndUsesLAN(t *testing.T) {
 		savePNG(t, filepath.Join(dir, "settings-mobile-sync-no-tailscale-light.png"), tester.Image())
 	}
 }
+
+func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	thread := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning}
+	app.Threads = []*Thread{thread}
+	msg := &Message{ID: "mock-message", ThinkingLive: true}
+	thread.Messages = []*Message{msg}
+	reply := &captureQuestionReply{pending: true}
+	app.applyAgentEvent(thread, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+		{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}},
+	}}, nil, false)
+	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(time.Minute), "Mock phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.RemoteHandler(auth)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	const path = "/api/v1/threads/mock-thread"
+	w := request("GET", path, "")
+	var detail struct {
+		Messages []struct {
+			Questions []struct{ ID string } `json:"questions"`
+		} `json:"messages"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &detail) != nil || len(detail.Messages) != 1 || len(detail.Messages[0].Questions) != 1 {
+		t.Fatalf("pending question missing from thread detail: %s", w.Body.String())
+	}
+	answerPath := path + "/questions/" + detail.Messages[0].Questions[0].ID
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{`{"answers":[{"selected":[99]}]}`, 400},
+		{`{"answers":[{"selected":[0]}]}`, 200},
+		{`{"answers":[{"selected":[0]}]}`, 409},
+	} {
+		if w := request("POST", answerPath, tc.body); w.Code != tc.status {
+			t.Fatalf("answer %s: status %d, want %d (%s)", tc.body, w.Code, tc.status, w.Body)
+		}
+	}
+	if reply.pending || len(reply.answers) != 1 || len(thread.Messages) != 1 || len(thread.Queue) != 0 {
+		t.Fatalf("answer did not resume the existing turn: %+v", reply)
+	}
+}

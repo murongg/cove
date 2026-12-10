@@ -7,6 +7,9 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
     case antigravity
     case opencode
     case hermes
+    case zcode
+    case pi
+    case grok
 
     public var id: String { rawValue }
 
@@ -17,6 +20,9 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .antigravity: "Antigravity"
         case .opencode: "OpenCode"
         case .hermes: "Hermes"
+        case .zcode: "ZCode"
+        case .pi: "Pi"
+        case .grok: "Grok Build"
         }
     }
 
@@ -27,23 +33,27 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .antigravity: "Antigravity"
         case .opencode: "OpenCode"
         case .hermes: "Hermes"
+        case .zcode: "ZCode"
+        case .pi: "Pi"
+        case .grok: "Grok Build"
         }
     }
 
-    public var assetName: String {
+    public var assetName: String? {
         switch self {
         case .claude: "agent-claude"
         case .codex: "agent-codex"
         case .antigravity: "agent-antigravity"
         case .opencode: "agent-opencode"
         case .hermes: "agent-hermes"
+        case .zcode, .pi, .grok: nil
         }
     }
 
     /// Monochrome brand marks inherit the active theme foreground color.
     public var isTemplateIcon: Bool {
         switch self {
-        case .codex, .opencode, .hermes: true
+        case .codex, .opencode, .hermes, .zcode, .pi, .grok: true
         case .claude, .antigravity: false
         }
     }
@@ -55,6 +65,9 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case "antigravity", "agy": return .antigravity
         case "opencode": return .opencode
         case "hermes": return .hermes
+        case "zcode": return .zcode
+        case "pi": return .pi
+        case "grok": return .grok
         default: return .claude
         }
     }
@@ -73,6 +86,7 @@ public enum ApprovalDecision: String, Codable, Hashable, Sendable {
 }
 
 public enum PermissionMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case host
     case ask
     case autoEdit
     case planOnly
@@ -81,6 +95,7 @@ public enum PermissionMode: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public var title: String {
         switch self {
+        case .host: "沿用宿主"
         case .ask: "默认审批"
         case .autoEdit: "自动编辑"
         case .planOnly: "只读计划"
@@ -89,6 +104,7 @@ public enum PermissionMode: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public func localizedTitle(_ l10n: CoveL10n) -> String {
         switch self {
+        case .host: l10n.t("perm.host")
         case .ask: l10n.t("perm.ask")
         case .autoEdit: l10n.t("perm.autoEdit")
         case .planOnly: l10n.t("perm.planOnly")
@@ -97,6 +113,7 @@ public enum PermissionMode: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public var shortCode: String {
         switch self {
+        case .host: "Host"
         case .ask: "Ask"
         case .autoEdit: "Edit"
         case .planOnly: "Plan"
@@ -294,6 +311,37 @@ public struct DiffFile: Identifiable, Hashable, Codable, Sendable {
     public let lines: [DiffLine]
 }
 
+public struct AgentQuestionnaire: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let items: [AgentQuestion]
+    public let can_cancel: Bool
+    public let after_text: String?
+
+    func canSubmit(_ answers: [AgentQuestionAnswer]) -> Bool {
+        let answered = answers.map { !$0.selected.isEmpty || !$0.other.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return answers.count == items.count && answered.contains(true) && zip(items, answered).allSatisfy { !$0.0.required || $0.1 }
+    }
+}
+
+public struct AgentQuestion: Hashable, Codable, Sendable {
+    public struct Option: Hashable, Codable, Sendable {
+        public let label: String
+        public let description: String
+        public let recommended: Bool
+    }
+
+    public let prompt: String
+    public let options: [Option]?
+    public let multi_select: Bool
+    public let has_other: Bool
+    public let required: Bool
+}
+
+public struct AgentQuestionAnswer: Hashable, Sendable {
+    var selected: [Int] = []
+    var other: String = ""
+}
+
 public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public enum Role: String, Codable, Hashable, Sendable {
         case user
@@ -309,6 +357,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public var planSteps: [PlanStep]
     public var tools: [ToolCallRecord]
     public var isStreaming: Bool
+    public var questions: [AgentQuestionnaire]?
 
     public init(
         id: String = UUID().uuidString,
@@ -319,7 +368,8 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         reasoningSteps: [String] = [],
         planSteps: [PlanStep] = [],
         tools: [ToolCallRecord] = [],
-        isStreaming: Bool = false
+        isStreaming: Bool = false,
+        questions: [AgentQuestionnaire]? = nil
     ) {
         self.id = id
         self.role = role
@@ -330,6 +380,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         self.planSteps = planSteps
         self.tools = tools
         self.isStreaming = isStreaming
+        self.questions = questions
     }
 }
 

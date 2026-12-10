@@ -363,6 +363,9 @@ func (e *Engine) agentCatalogLocked() []AgentInfo {
 		{agent.ProviderAntigravity, "Antigravity", "Antigravity"},
 		{agent.ProviderOpenCode, "OpenCode", "OpenCode"},
 		{agent.ProviderHermes, "Hermes", "Hermes"},
+		{agent.ProviderZCode, "ZCode", "ZCode"},
+		{agent.ProviderPi, "Pi", "Pi"},
+		{agent.ProviderGrok, "Grok Build", "Grok Build"},
 	}
 	out := make([]AgentInfo, 0, len(defs))
 	for _, d := range defs {
@@ -392,7 +395,13 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 	defer e.mu.RUnlock()
 	for _, t := range e.threads {
 		if t.ID == id {
-			return cloneThread(t, true), nil
+			snapshot := cloneThread(t, true)
+			if e.activeRuns[id] == nil {
+				if message, ok := textQuestionMessage(t); ok {
+					snapshot.Messages[len(snapshot.Messages)-1] = message
+				}
+			}
+			return snapshot, nil
 		}
 	}
 	return Thread{}, ErrThreadNotFound
@@ -401,7 +410,7 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 // CreateThread creates a new task thread (with an isolated Git worktree when requested),
 // persists it, and launches the initial agent turn when Prompt is non-empty.
 func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread, error) {
-	provider := normalizeProvider(in.Provider)
+	provider := NormalizeProvider(in.Provider)
 	workspaceMode := strings.TrimSpace(in.WorkspaceMode)
 	if workspaceMode == "" {
 		workspaceMode = "worktree"
@@ -500,6 +509,8 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		Workspace:    workspaceMode,
 		Provider:     string(provider),
 		Model:        strings.TrimSpace(in.Model),
+		ModelID:      strings.TrimSpace(in.Model),
+		mode:         agent.DefaultPermissionMode(provider),
 		Status:       "ready",
 		UpdatedAt:    time.Now().UTC(),
 	}
@@ -523,8 +534,12 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 
 // SendMessage appends a user turn and starts a streaming agent run in the background.
 func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessageInput) (Message, error) {
+	return e.sendMessage(ctx, threadID, in, "", AnswerQuestionInput{})
+}
+
+func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessageInput, questionID string, answer AnswerQuestionInput) (Message, error) {
 	text := strings.TrimSpace(in.Text)
-	if text == "" {
+	if text == "" && questionID == "" {
 		return Message{}, errors.New("message text is required")
 	}
 
@@ -533,6 +548,19 @@ func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessag
 	if th == nil {
 		e.mu.Unlock()
 		return Message{}, ErrThreadNotFound
+	}
+	if questionID != "" {
+		message, ok := textQuestionMessage(th)
+		if !ok || e.activeRuns[threadID] != nil || message.Questions[0].ID != questionID {
+			e.mu.Unlock()
+			return Message{}, ErrQuestionClosed
+		}
+		question := message.Questions[0]
+		if !answer.Validate(question.Items, false) {
+			e.mu.Unlock()
+			return Message{}, ErrQuestionAnswer
+		}
+		text = agent.FormatQuestionReply(question.Items, answer.Answers, "Other")
 	}
 
 	// Cancel any existing run on this thread before starting the next turn.
@@ -563,18 +591,18 @@ func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessag
 		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), text)
 	}
 
-	runModel := th.ModelID
-	if runModel == "" {
-		runModel = th.Model
+	provider := NormalizeProvider(th.Provider)
+	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
+		th.mode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
 	}
 	req := agent.RunRequest{
-		Provider:     normalizeProvider(th.Provider),
+		Provider:     provider,
 		WorktreePath: th.WorktreePath,
 		Prompt:       promptForAgent,
 		SessionID:    th.SessionID,
-		Model:        runModel,
+		Model:        th.ModelID,
 		Effort:       th.Effort,
-		Mode:         parsePermissionMode(in.PermissionMode),
+		Mode:         agent.NormalizePermissionMode(provider, th.mode),
 		ThreadID:     th.ID,
 	}
 	if e.hookServer != nil {
@@ -1038,8 +1066,9 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 
 	switch ev.Kind {
 	case agent.EventSession:
-		if ev.SessionID != "" {
+		if ev.SessionID != "" && th.SessionID != ev.SessionID {
 			th.SessionID = ev.SessionID
+			e.persistLocked()
 		}
 	case agent.EventThinking:
 		if txt := strings.TrimSpace(ev.Text); txt != "" {
@@ -1052,6 +1081,10 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		th.Snippet = truncate(strings.TrimSpace(msg.Text), 64)
 		pubKind = "message.delta"
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": ev.Text}
+	case agent.EventQuestions:
+		e.applyQuestionLocked(th, msg, ev)
+		pubKind = "question.updated"
+		pubPayload = map[string]string{"thread_id": threadID}
 	case agent.EventPlan:
 		steps := make([]PlanStep, 0, len(ev.PlanSteps))
 		for i, st := range ev.PlanSteps {
@@ -1127,12 +1160,15 @@ func (e *Engine) finishTurn(threadID, assistantID string, handle *agent.RunHandl
 	th := e.findThreadLocked(threadID)
 	var thSnap *Thread
 	if th != nil {
+		hasLatestQuestion := false
 		for i := range th.Messages {
 			if th.Messages[i].ID == assistantID {
+				hasLatestQuestion = i == len(th.Messages)-1 && len(th.Messages[i].Questions) > 0
 				th.Messages[i].IsStreaming = false
+				th.Messages[i].Questions = nil
 			}
 		}
-		if th.Status == "running" {
+		if e.activeRuns[threadID] == nil && (th.Status == "running" || hasLatestQuestion && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID)) {
 			th.Status = "ready"
 		}
 		th.UpdatedAt = time.Now().UTC()
@@ -1264,6 +1300,9 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			Workspace:    st.Workspace,
 			Provider:     st.Provider,
 			Model:        modelName,
+			ModelID:      st.ModelID,
+			Effort:       st.Effort,
+			mode:         savedThreadMode(st),
 			SessionID:    st.SessionID,
 			Status:       "ready",
 			UpdatedAt:    updatedAt,
@@ -1329,7 +1368,9 @@ func (e *Engine) persistLocked() {
 			WorktreePath: t.WorktreePath,
 			Workspace:    t.Workspace,
 			Provider:     t.Provider,
-			ModelID:      t.Model,
+			ModelID:      t.ModelID,
+			Effort:       t.Effort,
+			ModeKey:      string(t.mode),
 			ModelLabel:   t.Model,
 			SessionID:    t.SessionID,
 		})
@@ -1443,7 +1484,7 @@ func CreatePRViaGH(ctx context.Context, worktreePath, baseBranch, title, body st
 	return PRResult{Number: num, URL: urlStr}, nil
 }
 
-func normalizeProvider(raw string) agent.Provider {
+func NormalizeProvider(raw string) agent.Provider {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "codex":
 		return agent.ProviderCodex
@@ -1453,20 +1494,36 @@ func normalizeProvider(raw string) agent.Provider {
 		return agent.ProviderOpenCode
 	case "hermes":
 		return agent.ProviderHermes
+	case "zcode":
+		return agent.ProviderZCode
+	case "pi":
+		return agent.ProviderPi
+	case "grok":
+		return agent.ProviderGrok
 	default:
 		return agent.ProviderClaude
 	}
 }
 
-func parsePermissionMode(raw string) agent.PermissionMode {
+func ParsePermissionMode(raw string) agent.PermissionMode {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "auto_edit", "autoedit", "auto":
 		return agent.ModeAuto
 	case "plan_only", "plan":
 		return agent.ModePlan
-	default:
+	case "ask":
 		return agent.ModeAsk
+	default:
+		return agent.PermissionMode(strings.TrimSpace(raw))
 	}
+}
+
+func savedThreadMode(thread config.SavedThread) agent.PermissionMode {
+	provider := NormalizeProvider(thread.Provider)
+	if thread.ModeKey != "" {
+		return agent.NormalizePermissionMode(provider, agent.PermissionMode(thread.ModeKey))
+	}
+	return agent.PermissionModeFromLegacyInt(provider, thread.Mode)
 }
 
 func normalizeDecision(raw string) string {

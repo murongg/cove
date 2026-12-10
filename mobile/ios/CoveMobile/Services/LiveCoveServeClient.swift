@@ -229,6 +229,14 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return dto.files.map { $0.toDomain() }
     }
 
+    public func answerQuestion(threadID: String, questionID: String, answers: [AgentQuestionAnswer]?) async throws {
+        _ = try await send(
+            method: "POST",
+            path: "api/v1/threads/\(threadID)/questions/\(questionID)",
+            body: ["cancel": answers == nil, "answers": (answers ?? []).map { ["selected": $0.selected, "other": $0.other] }]
+        )
+    }
+
     public func resolveApproval(id: String, decision: ApprovalDecision) async throws {
         let decisionWire: String = switch decision {
         case .approved: "approved"
@@ -249,6 +257,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             : chips.map { $0.kind == .file ? "@\($0.label)" : "[\($0.label)]" }.joined(separator: " · ")
 
         let modeWire: String = switch mode {
+        case .host: ""
         case .ask: "ask"
         case .autoEdit: "auto_edit"
         case .planOnly: "plan_only"
@@ -281,7 +290,6 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             "workspace_mode": draft.workspaceMode.apiValue,
             "base_branch": draft.baseBranch,
             "provider": draft.provider.rawValue,
-            "model": draft.provider.defaultModel,
             "prompt": draft.prompt
         ]
         if !draft.repoPath.isEmpty {
@@ -653,6 +661,7 @@ private struct MessageDTO: Decodable {
     let plan_steps: [PlanStepDTO]?
     let tools: [ToolCallDTO]?
     let is_streaming: Bool?
+    let questions: [AgentQuestionnaire]?
 
     func toDomain() -> ChatTurn {
         ChatTurn(
@@ -664,7 +673,8 @@ private struct MessageDTO: Decodable {
             reasoningSteps: reasoning_steps ?? [],
             planSteps: (plan_steps ?? []).map { $0.toDomain() },
             tools: (tools ?? []).map { $0.toDomain() },
-            isStreaming: is_streaming ?? false
+            isStreaming: is_streaming ?? false,
+            questions: questions
         )
     }
 }

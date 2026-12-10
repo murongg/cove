@@ -36,6 +36,8 @@ private struct SyntheticBackendClient: CoveBackendClient {
         )
     }
 
+    func answerQuestion(threadID: String, questionID: String, answers: [AgentQuestionAnswer]?) async throws {}
+
     func resolveApproval(id: String, decision: ApprovalDecision) async throws {}
 
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
@@ -298,6 +300,7 @@ struct CoveStoreTests {
     @Test func sendComposerMessageAppendsUserAndAssistantTurnsAndClearsDraft() async {
         let store = await makeLoadedStore()
         let beforeCount = store.thread(id: "t1")!.messages.count
+        #expect(store.permissionMode == .host)
         store.addChip(label: "pkg/sample.go", kind: .file)
         store.composerText = "Add timeout option"
 
@@ -308,7 +311,7 @@ struct CoveStoreTests {
         #expect(updated.messages[beforeCount].role == .user)
         #expect(updated.messages[beforeCount].attachedSummary == "@pkg/sample.go")
         #expect(updated.messages[beforeCount + 1].role == .assistant)
-        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (Ask)")
+        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (Host)")
         #expect(store.composerText.isEmpty)
         #expect(store.composerChips.isEmpty)
     }
@@ -604,4 +607,14 @@ struct CoveStoreTests {
             isClosed: false
         ))
     }
+}
+
+@Test func remoteQuestionDecodingAndRequiredAnswers() throws {
+    let json = """
+    {"id":"mock-q","can_cancel":true,"items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true,"options":null}]}
+    """
+    let question = try JSONDecoder().decode(AgentQuestionnaire.self, from: Data(json.utf8))
+    #expect(question.items.first?.options == nil)
+    #expect(!question.canSubmit([AgentQuestionAnswer()]))
+    #expect(question.canSubmit([AgentQuestionAnswer(other: "Blue")]))
 }

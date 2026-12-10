@@ -109,8 +109,8 @@ func TestPairingAuthAndRESTEndpoints(t *testing.T) {
 	if snap.Host.Name != "Lab Mini" {
 		t.Fatalf("unexpected host: %+v", snap.Host)
 	}
-	if len(snap.Agents) != 5 {
-		t.Fatalf("expected 5 agents in snapshot, got %d", len(snap.Agents))
+	if len(snap.Agents) != len(eng.Snapshot().Agents) {
+		t.Fatalf("incomplete agents catalog in snapshot: %+v", snap.Agents)
 	}
 
 	// 5b. Directory listing endpoint works for authenticated devices

@@ -52,7 +52,7 @@ type codexPendingApproval struct {
 
 type codexPendingQuestion struct {
 	questionIDs []string
-	ch          chan string
+	reply       *questionRequest
 }
 
 type codexHookRun struct {
@@ -305,18 +305,9 @@ func startCodexAppServerWithArgs(
 
 	resolveUserInput := func(questionID string, answer string) bool {
 		questionMu.Lock()
-		q, ok := pendingQuestions[questionID]
-		if ok && runCtx.Err() == nil {
-			delete(pendingQuestions, questionID)
-		} else {
-			ok = false
-		}
+		q := pendingQuestions[questionID]
 		questionMu.Unlock()
-		if !ok {
-			return false
-		}
-		q.ch <- answer
-		return true
+		return q != nil && q.reply.offer(buildCodexUserInputAnswers(q.questionIDs, answer))
 	}
 
 	steerTurn := func(prompt string, images []string) bool {
@@ -585,41 +576,42 @@ func startCodexAppServerWithArgs(
 					for i, opt := range q.Options {
 						built := buildQuestionOption(i+1, opt.Label)
 						built.Description = strings.TrimSpace(opt.Description)
+						built.Value = opt.Label
 						opts = append(opts, built)
 					}
 					items = append(items, QuestionItem{
 						Prompt:   firstNonEmpty(q.Question, q.Header),
 						Options:  opts,
 						HasOther: !q.IsOther && len(opts) > 0,
+						Required: true,
 					})
 				}
+				reply := newQuestionRequest(runCtx, func(answers []QuestionAnswer) (any, bool) {
+					return codexQuestionAnswers(qIDs, items, answers)
+				}, func(answers any) {
+					_ = writeJSON(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      idCopy,
+						"result":  map[string]any{"answers": answers},
+					})
+				})
 				questionMu.Lock()
+				for id, old := range pendingQuestions {
+					if !old.reply.Pending() {
+						delete(pendingQuestions, id)
+					}
+				}
 				questionSeq++
 				qKey := fmt.Sprintf("codex-q-%d", questionSeq)
-				ch := make(chan string, 1)
-				pendingQuestions[qKey] = &codexPendingQuestion{questionIDs: qIDs, ch: ch}
+				pendingQuestions[qKey] = &codexPendingQuestion{questionIDs: qIDs, reply: reply}
 				questionMu.Unlock()
 
 				emit(Event{
-					Kind:       EventQuestions,
-					QuestionID: qKey,
-					Questions:  items,
+					Kind:            EventQuestions,
+					QuestionID:      qKey,
+					Questions:       items,
+					QuestionRequest: reply,
 				})
-				go func(ids []string) {
-					select {
-					case ans := <-ch:
-						ansMap := buildCodexUserInputAnswers(ids, ans)
-						_ = writeJSON(map[string]any{
-							"jsonrpc": "2.0",
-							"id":      idCopy,
-							"result":  map[string]any{"answers": ansMap},
-						})
-					case <-runCtx.Done():
-						questionMu.Lock()
-						delete(pendingQuestions, qKey)
-						questionMu.Unlock()
-					}
-				}(qIDs)
 
 			default:
 				_ = writeJSON(map[string]any{
@@ -1320,6 +1312,34 @@ func buildCodexAppServerInput(prompt string, images []string) []map[string]any {
 		})
 	}
 	return items
+}
+
+func codexQuestionAnswers(ids []string, items []QuestionItem, answers []QuestionAnswer) (map[string]any, bool) {
+	out := make(map[string]any, len(ids))
+	if answers == nil {
+		return out, true
+	}
+	if len(answers) != len(items) {
+		return nil, false
+	}
+	for i, answer := range answers {
+		item := items[i]
+		value := strings.TrimSpace(answer.Other)
+		switch {
+		case value != "" && !item.HasOther && len(answer.Selected) == 0:
+		case value == "" && len(answer.Selected) == 1:
+			choice := answer.Selected[0]
+			if choice < 0 || choice >= len(item.Options) {
+				return nil, false
+			}
+			// Codex matches the label from the request, including any display suffix.
+			value = item.Options[choice].Value
+		default:
+			return nil, false
+		}
+		out[ids[i]] = map[string]any{"answers": []string{value}}
+	}
+	return out, true
 }
 
 func buildCodexUserInputAnswers(questionIDs []string, answer string) map[string]any {

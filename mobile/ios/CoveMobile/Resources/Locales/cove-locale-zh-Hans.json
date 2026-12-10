@@ -229,5 +229,9 @@
   "toast.testPushTitle": "2 秒后触发锁屏审批推送",
   "ws.mainRepo": "主目录 Main",
   "ws.quick": "快速对话",
-  "ws.worktree": "独立 Worktree"
+  "ws.worktree": "独立 Worktree",
+  "chat.questionRecommended": "推荐",
+  "chat.questionOtherPlaceholder": "输入自定义回答…",
+  "chat.questionSubmit": "提交回答",
+  "perm.host": "沿用宿主设置"
 }

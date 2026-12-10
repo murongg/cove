@@ -153,7 +153,7 @@ public final class CoveStore {
            let parsed = PermissionMode(rawValue: savedPerm) {
             self.permissionMode = parsed
         } else {
-            self.permissionMode = .ask
+            self.permissionMode = .host
         }
         self.notifyApprovals = defaults.object(forKey: Self.notifyApprovalsDefaultsKey) as? Bool ?? true
         self.enableLiveActivities = defaults.object(forKey: Self.liveActivitiesDefaultsKey) as? Bool ?? true
@@ -618,6 +618,19 @@ public final class CoveStore {
             detailTab = .chat
         }
         showToast(title: l10n.t("toast.quotedTitle"), subtitle: l10n.tf("toast.quotedDesc", ["path": file.path]))
+    }
+
+    func answerQuestion(threadID: String, questionID: String, answers: [AgentQuestionAnswer]?) async {
+        guard let activeClient = client else {
+            showToast(title: l10n.t("toast.notConnectedTitle"), subtitle: l10n.t("toast.notConnectedDesc"))
+            return
+        }
+        do {
+            try await activeClient.answerQuestion(threadID: threadID, questionID: questionID, answers: answers)
+        } catch {
+            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: error.localizedDescription)
+        }
+        await loadThreadMessagesOnlyIfLive(id: threadID)
     }
 
     public func sendComposerMessage(threadID: String) async {

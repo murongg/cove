@@ -229,5 +229,9 @@
   "toast.testPushTitle": "Test alert scheduled (2s)",
   "ws.mainRepo": "メイン",
   "ws.quick": "クイック",
-  "ws.worktree": "Worktree"
+  "ws.worktree": "Worktree",
+  "chat.questionRecommended": "推奨",
+  "chat.questionOtherPlaceholder": "自由に入力…",
+  "chat.questionSubmit": "回答を送信",
+  "perm.host": "ホスト設定を使用"
 }

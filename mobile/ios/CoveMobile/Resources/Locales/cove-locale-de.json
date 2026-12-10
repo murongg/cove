@@ -229,5 +229,9 @@
   "toast.testPushTitle": "Test alert scheduled (2s)",
   "ws.mainRepo": "Main Repo",
   "ws.quick": "Quick Chat",
-  "ws.worktree": "Worktree"
+  "ws.worktree": "Worktree",
+  "chat.questionRecommended": "Empfohlen",
+  "chat.questionOtherPlaceholder": "Eigene Antwort eingeben…",
+  "chat.questionSubmit": "Antworten senden",
+  "perm.host": "Host-Einstellung verwenden"
 }

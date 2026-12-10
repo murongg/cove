@@ -194,6 +194,23 @@ class LiveCoveServeClient(
         json.decodeFromString(RepoDTO.serializer(), body).toDomain()
     }
 
+    override suspend fun answerQuestion(threadID: String, questionID: String, answers: List<AgentQuestionAnswer>?) {
+        withContext(Dispatchers.IO) {
+            val payload = buildJsonObject {
+                put("cancel", answers == null)
+                put("answers", buildJsonArray {
+                    for (answer in answers.orEmpty()) {
+                        add(buildJsonObject {
+                            put("selected", buildJsonArray { answer.selected.forEach { add(JsonPrimitive(it)) } })
+                            put("other", answer.other)
+                        })
+                    }
+                })
+            }
+            send("POST", "api/v1/threads/$threadID/questions/$questionID", emptyMap(), payload)
+        }
+    }
+
     override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {
         withContext(Dispatchers.IO) {
             val payload = buildJsonObject { put("decision", decision.wireValue) }
@@ -232,7 +249,6 @@ class LiveCoveServeClient(
             put("workspace_mode", draft.workspaceMode.apiValue)
             put("base_branch", draft.baseBranch)
             put("provider", draft.provider.apiId)
-            put("model", draft.provider.defaultModel)
             put("prompt", draft.prompt)
             if (draft.repoPath.isNotEmpty()) put("repo_path", draft.repoPath)
             if (draft.repoName.isNotEmpty()) put("repo_name", draft.repoName)
@@ -552,7 +568,8 @@ private data class MessageDTO(
     @SerialName("reasoning_steps") val reasoningSteps: List<String>? = null,
     @SerialName("plan_steps") val planSteps: List<PlanStepDTO>? = null,
     val tools: List<ToolCallDTO>? = null,
-    @SerialName("is_streaming") val isStreaming: Boolean = false
+    @SerialName("is_streaming") val isStreaming: Boolean = false,
+    val questions: List<AgentQuestionnaire>? = null
 ) {
     fun toDomain() = ChatTurn(
         id = id.ifEmpty { java.util.UUID.randomUUID().toString() },
@@ -563,7 +580,8 @@ private data class MessageDTO(
         reasoningSteps = reasoningSteps.orEmpty(),
         planSteps = planSteps.orEmpty().map { it.toDomain() },
         tools = tools.orEmpty().map { it.toDomain() },
-        isStreaming = isStreaming
+        isStreaming = isStreaming,
+        questions = questions.orEmpty()
     )
 }
 

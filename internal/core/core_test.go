@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -224,12 +225,12 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 	}
 	defer eng.Close()
 
-	// 1. All 5 desktop agents are exposed in Snapshot.Agents.
+	// 1. Desktop agents are exposed in Snapshot.Agents.
 	snap := eng.Snapshot()
-	if len(snap.Agents) != 5 {
-		t.Fatalf("expected 5 agents in catalog, got %d (%+v)", len(snap.Agents), snap.Agents)
+	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "grok"}
+	if len(snap.Agents) != len(wantIDs) {
+		t.Fatalf("expected %d agents in catalog, got %d", len(wantIDs), len(snap.Agents))
 	}
-	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes"}
 	for i, id := range wantIDs {
 		if snap.Agents[i].ID != id {
 			t.Fatalf("agent[%d] = %q, want %q", i, snap.Agents[i].ID, id)
@@ -313,4 +314,136 @@ func initTempGitRepo(t *testing.T, dir string) {
 	}
 	run("add", ".")
 	run("commit", "-m", "initial")
+}
+
+func TestRemoteQuestionReplyResumesActiveTurn(t *testing.T) {
+	replies := make(chan string, 1)
+	done := make(chan struct{})
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		emit(agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-question", Questions: []agent.QuestionItem{
+			{Prompt: "Which color?", Options: []agent.QuestionOption{{Number: 1, Label: "Blue"}}},
+		}})
+		return agent.NewRunHandle(func() {}, done).WithUserInputResolver(func(id, answer string) bool {
+			if id != "mock-question" {
+				return false
+			}
+			replies <- answer
+			return true
+		}), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	defer close(done)
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "Mock prompt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	questions := snapshot.Messages[len(snapshot.Messages)-1].Questions
+	if len(questions) != 1 || snapshot.Status != "waiting" {
+		t.Fatalf("pending question missing from thread detail: %+v", snapshot)
+	}
+	answer := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{0}}}}
+	if err := engine.AnswerQuestion(t.Context(), thread.ID, questions[0].ID, answer); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-replies; got != "[1] Blue" {
+		t.Fatalf("reply = %q", got)
+	}
+	if err := engine.AnswerQuestion(t.Context(), thread.ID, questions[0].ID, answer); !errors.Is(err, ErrQuestionClosed) {
+		t.Fatalf("duplicate reply returned %v", err)
+	}
+}
+
+func TestRemoteTextQuestionContinuesSession(t *testing.T) {
+	const transcript = "Pick a value.\n\nWhich color?\n- Red\n- Blue\n\nThanks."
+	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		if req.SessionID == "" {
+			emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
+			emit(agent.Event{Kind: agent.EventText, Text: transcript})
+		}
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "Mock prompt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.bgWG.Wait()
+	snapshot, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := snapshot.Messages[len(snapshot.Messages)-1]
+	if len(message.Questions) != 1 {
+		t.Fatalf("completed Codex question missing: %+v", message)
+	}
+	answer := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}}
+	if err := engine.AnswerQuestion(t.Context(), thread.ID, message.Questions[0].ID, answer); err != nil {
+		t.Fatal(err)
+	}
+	if req := runner.lastReq; req.SessionID != "mock-session" || req.Prompt != "[2] Blue" {
+		t.Fatalf("question reply did not continue session: %+v", req)
+	}
+	if err := engine.AnswerQuestion(t.Context(), thread.ID, message.Questions[0].ID, answer); !errors.Is(err, ErrQuestionClosed) {
+		t.Fatalf("duplicate reply returned %v", err)
+	}
+}
+
+func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	}}
+	engine, err := NewEngine(Options{PrefsPath: path, Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "zcode"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thread.Provider != "zcode" {
+		t.Errorf("provider = %q, want zcode", thread.Provider)
+	}
+	if _, err := engine.UpdateThread(t.Context(), thread.ID, UpdateThreadInput{ModelID: "mock-id", ModelLabel: "Mock Label", Effort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "First message", PermissionMode: "plan_only"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewEngine(Options{PrefsPath: path, Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close()
+	got, err := reloaded.ThreadByID(thread.ID)
+	if err != nil || got.Model != "Mock Label" || got.ModelID != "mock-id" || got.Effort != "high" {
+		t.Fatalf("restored thread = %+v, error = %v", got, err)
+	}
+	if _, err := reloaded.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Continue"}); err != nil {
+		t.Fatal(err)
+	}
+	if req := runner.lastReq; req.Provider != agent.ProviderZCode || req.SessionID != "mock-session" ||
+		req.Mode != agent.ModeZCodePlan || req.Model != "mock-id" || req.Effort != "high" {
+		t.Fatalf("follow-up did not use the saved session settings: %+v", req)
+	}
 }

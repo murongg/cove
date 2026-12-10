@@ -229,5 +229,9 @@
   "toast.testPushTitle": "2 秒後觸發鎖定畫面核准推播",
   "ws.mainRepo": "主目錄 Main",
   "ws.quick": "快速對話",
-  "ws.worktree": "獨立 Worktree"
+  "ws.worktree": "獨立 Worktree",
+  "chat.questionRecommended": "推薦",
+  "chat.questionOtherPlaceholder": "輸入自訂回答…",
+  "chat.questionSubmit": "送出回答",
+  "perm.host": "沿用主機設定"
 }

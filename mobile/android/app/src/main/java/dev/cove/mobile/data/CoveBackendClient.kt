@@ -16,6 +16,7 @@ interface CoveBackendClient {
     suspend fun fetchThreadDiffs(id: String): List<DiffFile>
     suspend fun listDirectory(path: String = ""): HostDirListing
     suspend fun registerRepo(path: String): HostRepo
+    suspend fun answerQuestion(threadID: String, questionID: String, answers: List<AgentQuestionAnswer>?)
     suspend fun resolveApproval(id: String, decision: ApprovalDecision)
     suspend fun sendMessage(
         threadID: String,

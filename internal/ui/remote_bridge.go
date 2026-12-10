@@ -672,7 +672,16 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 			if m == nil {
 				continue
 			}
-			out.Messages = append(out.Messages, convertDesktopMessage(m))
+			message := convertDesktopMessage(m)
+			if m == th.Messages[len(th.Messages)-1] {
+				for _, card := range remoteQuestionCards(m, th) {
+					message.Questions = append(message.Questions, core.Questionnaire{ID: remoteQuestionID(m, card), Items: card.Questions, CanCancel: card.Responder != nil})
+				}
+				if prompt, _ := remoteTextQuestion(m, th); prompt != nil {
+					message.PresentTextQuestion(*prompt)
+				}
+			}
+			out.Messages = append(out.Messages, message)
 		}
 		out.Diffs = convertDesktopDiffs(th.Files)
 	} else {
@@ -996,7 +1005,7 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 		mode = "worktree"
 	}
 
-	prov := normalizeDesktopProvider(in.Provider)
+	prov := Provider(core.NormalizeProvider(in.Provider))
 	prompt := strings.TrimSpace(in.Prompt)
 	title := prompt
 	if title == "" {
@@ -1217,7 +1226,7 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 		}
 		found = true
 		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
-			th.Mode = parseDesktopPermissionMode(pm)
+			th.Mode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
 		}
 		d.app.dispatchPromptToThread(nil, th, text, in.QuotedFiles, nil)
 		d.app.markChat()
@@ -1236,6 +1245,94 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 		return core.Message{}, core.ErrThreadNotFound
 	}
 	return out, nil
+}
+
+// IDs include the message because some runners restart their question sequence each turn.
+func remoteQuestionID(message *Message, card *QuestionCardState) string {
+	if card.ID != "" {
+		return message.ID + "-" + card.ID
+	}
+	return message.ID + "-" + card.QuestionID
+}
+
+func remoteQuestionCards(message *Message, thread *Thread) []*QuestionCardState {
+	if !message.ThinkingLive {
+		return nil
+	}
+	var cards []*QuestionCardState
+	for _, card := range message.LiveQuestions {
+		if card.Responder != nil && card.Responder.Pending() {
+			cards = append(cards, card)
+		}
+	}
+	card := message.Questions
+	if card != nil && card.QuestionID != "" && !card.Submitted && thread.RunHandle != nil && thread.Status == StatusWaiting {
+		cards = append(cards, card)
+	}
+	return cards
+}
+
+func remoteTextQuestion(message *Message, thread *Thread) (*agent.QuestionPrompt, *QuestionCardState) {
+	if message.IsUser || message.ThinkingLive || thread.RunHandle != nil || thread.Status != StatusReady {
+		return nil, nil
+	}
+	before, card, after := resolveMessageQuestions(thread, message, displayMessageText(thread, message))
+	if card == nil || card.Submitted || card.QuestionID != "" {
+		return nil, nil
+	}
+	return &agent.QuestionPrompt{BeforeText: before, Questions: card.Questions, AfterText: after}, card
+}
+
+func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error {
+	var result error = core.ErrQuestionClosed
+	err := d.app.runOnUISync(ctx, true, func() {
+		thread := d.app.threadByID(threadID)
+		if thread == nil || thread.IsDemo {
+			result = core.ErrThreadNotFound
+			return
+		}
+		if len(thread.Messages) == 0 {
+			return
+		}
+		message := thread.Messages[len(thread.Messages)-1]
+		if message == nil {
+			return
+		}
+		if questionID == message.ID+"-text" {
+			prompt, card := remoteTextQuestion(message, thread)
+			if prompt == nil {
+				return
+			}
+			if !in.Validate(prompt.Questions, false) {
+				result = core.ErrQuestionAnswer
+				return
+			}
+			card.Submitted = true
+			d.app.dispatchPromptToThread(nil, thread, agent.FormatQuestionReply(prompt.Questions, in.Answers, d.app.t("chat.questionOther")), nil, nil)
+			d.app.markChat()
+			d.app.markSidebar()
+			result = nil
+			return
+		}
+		for _, card := range remoteQuestionCards(message, thread) {
+			if remoteQuestionID(message, card) != questionID {
+				continue
+			}
+			if !in.Validate(card.Questions, card.Responder != nil) {
+				result = core.ErrQuestionAnswer
+				return
+			}
+			if !d.app.resolveLiveQuestion(thread, card, in.Answers, in.Cancel) {
+				return
+			}
+			result = nil
+			return
+		}
+	})
+	if err != nil {
+		return err
+	}
+	return result
 }
 
 func (d *desktopRemoteAdapter) CancelThread(id string) error {
@@ -1389,32 +1486,6 @@ func (d *desktopRemoteAdapter) CreatePR(ctx context.Context, threadID, title, bo
 	})
 	d.app.publishRemoteEvent("thread.updated", map[string]string{"thread_id": threadID})
 	return res, nil
-}
-
-func normalizeDesktopProvider(raw string) Provider {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "codex":
-		return ProviderCodex
-	case "antigravity", "agy":
-		return ProviderAntigravity
-	case "opencode":
-		return ProviderOpenCode
-	case "hermes":
-		return ProviderHermes
-	default:
-		return ProviderClaude
-	}
-}
-
-func parseDesktopPermissionMode(raw string) agent.PermissionMode {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "auto_edit", "auto":
-		return agent.ModeAuto
-	case "plan_only", "plan":
-		return agent.ModePlan
-	default:
-		return agent.ModeAsk
-	}
 }
 
 func collapseRemoteSnippet(raw string) string {

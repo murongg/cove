@@ -111,6 +111,8 @@ private class SyntheticBackend : CoveBackendClient {
     )
 
     override suspend fun registerRepo(path: String) = HostRepo("r-new", "new-repo", path, "main")
+    override suspend fun answerQuestion(threadID: String, questionID: String, answers: List<AgentQuestionAnswer>?) {}
+
     override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {}
     override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode) =
         "synthetic reply (${mode.shortCode})"
@@ -156,6 +158,15 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
+    @Test
+    fun remoteQuestionDecodingAndRequiredAnswers() {
+        val raw = """{"id":"mock-q","can_cancel":true,"items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true,"options":null}]}"""
+        val questionnaire = kotlinx.serialization.json.Json.decodeFromString(AgentQuestionnaire.serializer(), raw)
+        assertNull(questionnaire.items.single().options)
+        assertFalse(questionnaire.canSubmit(listOf(AgentQuestionAnswer())))
+        assertTrue(questionnaire.canSubmit(listOf(AgentQuestionAnswer(other = "Blue"))))
+    }
+
 
     private fun localesDir(): File {
         val candidates = listOf(

@@ -26,6 +26,7 @@ type WorkspaceBackend interface {
 	ThreadFileDiff(ctx context.Context, id, file string) (core.DiffFile, error)
 	SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error)
 	CancelThread(id string) error
+	AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error
 	ResolveApproval(id, decision string) (core.Approval, error)
 	CommitAndPush(ctx context.Context, threadID, message string) (string, error)
 	CreatePR(ctx context.Context, threadID, title, body string) (core.PRResult, error)

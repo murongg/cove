@@ -868,6 +868,8 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				a.publishRemoteDelta(th.ID)
 			case agent.EventDone:
 				a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
+			case agent.EventQuestions:
+				a.publishRemoteEvent("question.updated", map[string]string{"thread_id": th.ID})
 			case agent.EventApproval:
 				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
 			case agent.EventToolStart, agent.EventToolEnd, agent.EventPlan, agent.EventError:

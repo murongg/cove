@@ -130,6 +130,7 @@ public struct ThreadDetailView: View {
         let lastAssistantID = thread.messages.last(where: { $0.role == .assistant })?.id
         let lastMessageID = thread.messages.last?.id ?? ""
         let lastMessageLen = thread.messages.last?.text.count ?? 0
+        let questions = thread.messages.flatMap { $0.questions ?? [] }
 
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
@@ -139,6 +140,15 @@ public struct ThreadDetailView: View {
                             userBubble(turn)
                         } else {
                             assistantTurnView(turn, thread: thread, isLastAssistant: turn.id == lastAssistantID)
+                        }
+                    }
+
+                    ForEach(questions) { question in
+                        AgentQuestionCard(question: question) { answers in
+                            await store.answerQuestion(threadID: thread.id, questionID: question.id, answers: answers)
+                        }
+                        if let text = question.after_text, !text.isEmpty {
+                            CoveMarkdownView(text, baseFontSize: 14.5)
                         }
                     }
 
@@ -218,6 +228,9 @@ public struct ThreadDetailView: View {
             }
             .onAppear {
                 scrollToBottom(proxy: proxy, animated: false, settle: true)
+            }
+            .onChange(of: questions.map(\.id)) { _, ids in
+                if !ids.isEmpty { proxy.scrollTo("chat-bottom-anchor", anchor: .bottom) }
             }
             .onChange(of: thread.messages.count) { _, _ in
                 scrollToBottom(proxy: proxy, animated: true, settle: true)
@@ -817,5 +830,102 @@ public struct ThreadDetailView: View {
 
     private func toggle(_ set: inout Set<String>, id: String) {
         if set.contains(id) { set.remove(id) } else { set.insert(id) }
+    }
+}
+
+private struct AgentQuestionCard: View {
+    let question: AgentQuestionnaire
+    let onAnswer: ([AgentQuestionAnswer]?) async -> Void
+    @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
+    @State private var answers: [AgentQuestionAnswer]
+    @State private var sending = false
+
+    init(question: AgentQuestionnaire, onAnswer: @escaping ([AgentQuestionAnswer]?) async -> Void) {
+        self.question = question
+        self.onAnswer = onAnswer
+        _answers = State(initialValue: question.items.map { _ in AgentQuestionAnswer() })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(question.items.indices, id: \.self) { index in
+                let item = question.items[index]
+                let options = item.options ?? []
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.prompt).font(.subheadline.weight(.medium)).foregroundStyle(pal.text)
+                    ForEach(options.indices, id: \.self) { choice in
+                        let option = options[choice]
+                        let selected = answers[index].selected.contains(choice)
+                        Button {
+                            if selected {
+                                answers[index].selected.removeAll { $0 == choice }
+                            } else if item.multi_select {
+                                answers[index].selected.append(choice)
+                            } else {
+                                answers[index] = AgentQuestionAnswer(selected: [choice])
+                            }
+                        } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: item.multi_select
+                                    ? (selected ? "checkmark.square.fill" : "square")
+                                    : (selected ? "largecircle.fill.circle" : "circle"))
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(option.label)
+                                    if option.recommended {
+                                        Text(l10n.t("chat.questionRecommended")).font(.caption).foregroundStyle(pal.textSecondary)
+                                    }
+                                    if !option.description.isEmpty {
+                                        Text(option.description).font(.caption).foregroundStyle(pal.textSecondary)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(pal.text)
+                            .padding(10)
+                            .frame(minHeight: 44)
+                            .background(selected ? pal.surfaceMuted : pal.surface, in: RoundedRectangle(cornerRadius: 10))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                    if !item.has_other {
+                        TextField(l10n.t("chat.questionOtherPlaceholder"), text: $answers[index].other, axis: .vertical)
+                            .font(.subheadline)
+                            .padding(10)
+                            .background(pal.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
+                            .onChange(of: answers[index].other) { _, other in
+                                if !item.multi_select && !other.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    answers[index].selected = []
+                                }
+                            }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                if question.can_cancel {
+                    CoveSecondaryButton(l10n.t("common.cancel")) { submit(nil) }
+                }
+                CovePrimaryButton(l10n.t("chat.questionSubmit")) { submit(answers) }
+                    .disabled(!question.canSubmit(answers))
+                    .opacity(question.canSubmit(answers) ? 1 : 0.5)
+            }
+        }
+        .padding(14)
+        .background(pal.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(pal.borderSubtle) }
+        .disabled(sending)
+    }
+
+    private func submit(_ answers: [AgentQuestionAnswer]?) {
+        guard !sending else { return }
+        sending = true
+        Task {
+            await onAnswer(answers)
+            sending = false
+        }
     }
 }

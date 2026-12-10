@@ -34,17 +34,17 @@ public struct ProviderBrandIcon: View {
 
     public var body: some View {
         Group {
-            if provider.isTemplateIcon {
-                Image(provider.assetName)
+            if let asset = provider.assetName {
+                Image(asset)
                     .resizable()
-                    .renderingMode(.template)
+                    .renderingMode(provider.isTemplateIcon ? .template : .original)
                     .scaledToFit()
                     .foregroundStyle(pal.text)
             } else {
-                Image(provider.assetName)
+                Image(systemName: "terminal")
                     .resizable()
-                    .renderingMode(.original)
                     .scaledToFit()
+                    .foregroundStyle(pal.text)
             }
         }
         .frame(width: size, height: size)

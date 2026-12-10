@@ -4,7 +4,11 @@
 // hook approvals, Git diffs/commits/PRs, and an incremental event ring buffer.
 package core
 
-import "time"
+import (
+	"time"
+
+	"cove/internal/agent"
+)
 
 // HostInfo describes the Cove host serving remote mobile clients over Tailscale.
 type HostInfo struct {
@@ -44,15 +48,16 @@ type ToolCall struct {
 
 // Message represents one user or assistant turn in a thread transcript.
 type Message struct {
-	ID                string     `json:"id"`
-	Role              string     `json:"role"` // "user", "assistant"
-	Text              string     `json:"text"`
-	AttachedSummary   string     `json:"attached_summary,omitempty"`
-	ReasoningDuration string     `json:"reasoning_duration,omitempty"`
-	ReasoningSteps    []string   `json:"reasoning_steps,omitempty"`
-	PlanSteps         []PlanStep `json:"plan_steps,omitempty"`
-	Tools             []ToolCall `json:"tools,omitempty"`
-	IsStreaming       bool       `json:"is_streaming,omitempty"`
+	ID                string          `json:"id"`
+	Role              string          `json:"role"` // "user", "assistant"
+	Text              string          `json:"text"`
+	AttachedSummary   string          `json:"attached_summary,omitempty"`
+	ReasoningDuration string          `json:"reasoning_duration,omitempty"`
+	ReasoningSteps    []string        `json:"reasoning_steps,omitempty"`
+	PlanSteps         []PlanStep      `json:"plan_steps,omitempty"`
+	Tools             []ToolCall      `json:"tools,omitempty"`
+	IsStreaming       bool            `json:"is_streaming,omitempty"`
+	Questions         []Questionnaire `json:"questions,omitempty"`
 }
 
 // DiffLine is one line in a structured unified diff returned to mobile clients.
@@ -98,6 +103,7 @@ type Thread struct {
 	PRURL        string     `json:"pr_url,omitempty"`
 	Messages     []Message  `json:"messages,omitempty"`
 	Diffs        []DiffFile `json:"diffs,omitempty"`
+	mode         agent.PermissionMode
 }
 
 // Approval represents an interactive tool permission gate (PreToolUse hook or ACP).

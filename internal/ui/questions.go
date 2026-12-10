@@ -216,38 +216,27 @@ func (s *QuestionCardState) answeredCount() int {
 	return n
 }
 
-func (s *QuestionCardState) formatReply(otherLabel string) string {
+func (s *QuestionCardState) questionAnswers() []agent.QuestionAnswer {
 	s.ensureAnswerSlices()
+	answers := make([]agent.QuestionAnswer, len(s.Answers))
+	for i, state := range s.Answers {
+		for j, chosen := range state.Selected {
+			if chosen {
+				answers[i].Selected = append(answers[i].Selected, j)
+			}
+		}
+		if state.OtherSelected {
+			answers[i].Other = strings.TrimSpace(state.OtherText)
+		}
+	}
+	return answers
+}
+
+func (s *QuestionCardState) formatReply(otherLabel string) string {
 	if strings.TrimSpace(otherLabel) == "" {
 		otherLabel = "Other"
 	}
-	multiQ := len(s.Questions) > 1
-	var blocks []string
-	for qi, q := range s.Questions {
-		ans := s.Answers[qi]
-		var chosen []string
-		for oi, opt := range q.Options {
-			if oi < len(ans.Selected) && ans.Selected[oi] {
-				chosen = append(chosen, fmt.Sprintf("[%d] %s", opt.Number, opt.Label))
-			}
-		}
-		if ans.OtherSelected && strings.TrimSpace(ans.OtherText) != "" {
-			chosen = append(chosen, fmt.Sprintf("%s: %s", otherLabel, strings.TrimSpace(ans.OtherText)))
-		}
-		if len(chosen) == 0 {
-			continue
-		}
-		if !multiQ {
-			blocks = append(blocks, strings.Join(chosen, "\n"))
-			continue
-		}
-		header := fmt.Sprintf("%d. %s", qi+1, q.Prompt)
-		if strings.TrimSpace(q.Prompt) == "" {
-			header = fmt.Sprintf("%d.", qi+1)
-		}
-		blocks = append(blocks, header+"\n"+strings.Join(chosen, "\n"))
-	}
-	return strings.Join(blocks, "\n\n")
+	return agent.FormatQuestionReply(s.Questions, s.questionAnswers(), otherLabel)
 }
 
 // resolveMessageQuestions returns the prose before the questionnaire, an
@@ -309,37 +298,14 @@ func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard 
 	if qCard == nil || t == nil {
 		return
 	}
-	if qCard.ID != "" {
-		if qCard.Responder == nil || !qCard.canSubmit() {
-			return
+	if qCard.ID != "" || qCard.QuestionID != "" {
+		if qCard.canSubmit() {
+			a.replyToQuestion(pane, t, qCard, qCard.questionAnswers())
 		}
-		answers := make([]agent.QuestionAnswer, len(qCard.Answers))
-		for i, state := range qCard.Answers {
-			for j, chosen := range state.Selected {
-				if chosen {
-					answers[i].Selected = append(answers[i].Selected, j)
-				}
-			}
-			if state.OtherSelected {
-				answers[i].Other = strings.TrimSpace(state.OtherText)
-			}
-		}
-		a.replyToQuestion(pane, qCard, answers)
 		return
 	}
 	reply := strings.TrimSpace(qCard.formatReply(a.t("chat.questionOther")))
 	if reply == "" {
-		return
-	}
-	// A stale reverse RPC must never send its answer as a new user turn.
-	if qCard.QuestionID != "" {
-		if t.RunHandle != nil && t.RunHandle.ResolveUserInput(qCard.QuestionID, reply) {
-			a.focusPane(pane)
-			qCard.Submitted = true
-			t.Status = StatusRunning
-			t.TerminalLogs = append(t.TerminalLogs, "✓ answered interactive prompt")
-			a.Sync()
-		}
 		return
 	}
 	if !a.checkAgentCLI(t.Provider) {
@@ -372,12 +338,43 @@ func (s *QuestionCardState) canSubmit() bool {
 	return s.answeredCount() > 0
 }
 
-func (a *App) replyToQuestion(pane *ChatPane, card *QuestionCardState, answers []agent.QuestionAnswer) {
-	if card.Responder != nil && card.Responder.Reply(answers) {
+func (a *App) replyToQuestion(pane *ChatPane, thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer) {
+	if a.resolveLiveQuestion(thread, card, answers, answers == nil) {
 		a.focusPane(pane)
-		card.Submitted = answers != nil
 		a.Sync()
 	}
+}
+
+func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer, cancel bool) bool {
+	if card.Responder != nil {
+		if cancel {
+			answers = nil
+		}
+		if !card.Responder.Reply(answers) {
+			return false
+		}
+	} else if card.ID != "" || cancel || thread.RunHandle == nil ||
+		!thread.RunHandle.ResolveUserInput(card.QuestionID, agent.FormatQuestionReply(card.Questions, answers, a.t("chat.questionOther"))) {
+		return false
+	}
+	if !cancel {
+		card.ensureAnswerSlices()
+		for i, answer := range answers {
+			state := &card.Answers[i]
+			clear(state.Selected)
+			for _, index := range answer.Selected {
+				state.Selected[index] = true
+			}
+			state.OtherText = strings.TrimSpace(answer.Other)
+			state.OtherSelected = state.OtherText != ""
+		}
+	}
+	card.Submitted = !cancel
+	if thread.Status == StatusWaiting && card.QuestionID != "" {
+		thread.Status = StatusRunning
+	}
+	a.publishRemoteEvent("question.resolved", map[string]string{"thread_id": thread.ID})
+	return true
 }
 
 func (a *App) renderQuestionCard(
@@ -703,7 +700,7 @@ func (a *App) renderQuestionCard(
 						if qCard.Responder != nil {
 							components.GhostButton(pal, a.t("rename.cancel"), nil, pal.TextSecondary, false).
 								Key("qskip-" + pane.ID + "-" + cardID).
-								OnClick(func() { a.replyToQuestion(pane, qCard, nil) })
+								OnClick(func() { a.replyToQuestion(pane, t, qCard, nil) })
 						}
 						if qCard.hasRecommended() && !qCard.allRecommendedSelected() {
 							components.GhostButton(pal, a.t("chat.questionUseRecommended"), icons.sparkles, pal.TextSecondary, false).

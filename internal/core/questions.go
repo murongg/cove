@@ -1,0 +1,171 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"cove/internal/agent"
+)
+
+var (
+	ErrQuestionClosed = errors.New("question is no longer awaiting an answer")
+	ErrQuestionAnswer = errors.New("invalid questionnaire answers")
+)
+
+type Questionnaire struct {
+	ID        string               `json:"id"`
+	Items     []agent.QuestionItem `json:"items"`
+	CanCancel bool                 `json:"can_cancel"`
+	AfterText string               `json:"after_text,omitempty"`
+
+	runnerID string
+	response agent.QuestionResponder
+}
+
+// PresentTextQuestion changes only the remote snapshot. The stored transcript
+// keeps the original Markdown for history and session resume.
+func (m *Message) PresentTextQuestion(prompt agent.QuestionPrompt) {
+	m.Text = prompt.BeforeText
+	m.Questions = []Questionnaire{{ID: m.ID + "-text", Items: prompt.Questions, AfterText: prompt.AfterText}}
+}
+
+func textQuestionMessage(thread *Thread) (Message, bool) {
+	if thread.Status != "ready" || len(thread.Messages) == 0 {
+		return Message{}, false
+	}
+	message := thread.Messages[len(thread.Messages)-1]
+	if message.Role != "assistant" || message.IsStreaming {
+		return Message{}, false
+	}
+	prompt, ok := agent.ExtractQuestionPrompt(message.Text)
+	if !ok && thread.Provider == string(agent.ProviderCodex) {
+		prompt, ok = agent.ExtractCodexQuestionPrompt(message.Text)
+	}
+	if !ok {
+		return Message{}, false
+	}
+	message.PresentTextQuestion(*prompt)
+	return message, true
+}
+
+type AnswerQuestionInput struct {
+	Answers []agent.QuestionAnswer `json:"answers"`
+	Cancel  bool                   `json:"cancel"`
+}
+
+func (in AnswerQuestionInput) Validate(items []agent.QuestionItem, canCancel bool) bool {
+	if in.Cancel {
+		return canCancel && len(in.Answers) == 0
+	}
+	if len(in.Answers) != len(items) {
+		return false
+	}
+	answered := false
+	for i, item := range items {
+		answer := in.Answers[i]
+		other := strings.TrimSpace(answer.Other) != ""
+		count := len(answer.Selected)
+		if other {
+			count++
+		}
+		if (other && item.HasOther) || (!item.MultiSelect && count > 1) || (item.Required && count == 0) {
+			return false
+		}
+		seen := make(map[int]bool, len(answer.Selected))
+		for _, choice := range answer.Selected {
+			if choice < 0 || choice >= len(item.Options) || seen[choice] {
+				return false
+			}
+			seen[choice] = true
+		}
+		answered = answered || count > 0
+	}
+	return answered
+}
+
+func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string, in AnswerQuestionInput) error {
+	if strings.HasSuffix(questionID, "-text") {
+		_, err := e.sendMessage(ctx, threadID, SendMessageInput{}, questionID, in)
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	thread := e.findThreadLocked(threadID)
+	if thread == nil {
+		return ErrThreadNotFound
+	}
+	if len(thread.Messages) == 0 {
+		return ErrQuestionClosed
+	}
+	message := &thread.Messages[len(thread.Messages)-1]
+	if !message.IsStreaming {
+		return ErrQuestionClosed
+	}
+	for i, question := range message.Questions {
+		if question.ID != questionID || !question.pending() {
+			continue
+		}
+		if !in.Validate(question.Items, question.CanCancel) {
+			return ErrQuestionAnswer
+		}
+		if !question.reply(e.activeRuns[threadID], in) {
+			return ErrQuestionClosed
+		}
+		// Copy before mutation: thread detail can be encoding a previous snapshot.
+		message.Questions = append(append([]Questionnaire(nil), message.Questions[:i]...), message.Questions[i+1:]...)
+		if len(message.Questions) == 0 && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
+			thread.Status = "running"
+		}
+		e.bus.Publish("question.resolved", map[string]string{"thread_id": threadID})
+		return nil
+	}
+	return ErrQuestionClosed
+}
+
+func (q Questionnaire) pending() bool {
+	return q.response == nil || q.response.Pending()
+}
+
+func (e *Engine) hasPendingApprovalLocked(threadID string) bool {
+	for _, approval := range e.approvals {
+		if approval.ThreadID == threadID && approval.Decision == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (q Questionnaire) reply(handle *agent.RunHandle, in AnswerQuestionInput) bool {
+	if q.response != nil {
+		if in.Cancel {
+			return q.response.Reply(nil)
+		}
+		return q.response.Reply(in.Answers)
+	}
+	return handle != nil && handle.ResolveUserInput(q.runnerID, agent.FormatQuestionReply(q.Items, in.Answers, "Other"))
+}
+
+func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.Event) {
+	if len(ev.Questions) != 0 && message.IsStreaming && (ev.QuestionRequest != nil && ev.QuestionRequest.Pending() ||
+		ev.QuestionRequest == nil && ev.QuestionID != "") {
+		question := Questionnaire{
+			ID: fmt.Sprintf("%s-%s", message.ID, randomHex(8)), Items: ev.Questions,
+			CanCancel: ev.QuestionRequest != nil, runnerID: ev.QuestionID, response: ev.QuestionRequest,
+		}
+		message.Questions = append(message.Questions, question)
+		thread.Status = "waiting"
+		return
+	}
+	pending := make([]Questionnaire, 0, len(message.Questions))
+	for _, q := range message.Questions {
+		if q.pending() {
+			pending = append(pending, q)
+		}
+	}
+	message.Questions = pending
+	if len(pending) == 0 && thread.Status == "waiting" && !e.hasPendingApprovalLocked(thread.ID) {
+		thread.Status = "running"
+	}
+}

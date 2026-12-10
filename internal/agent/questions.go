@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -11,25 +12,25 @@ import (
 
 // QuestionOption represents one selectable choice inside an agent questionnaire.
 type QuestionOption struct {
-	Number      int
-	Label       string
-	Description string
-	Recommended bool
-	Value       string // Original label when the protocol expects it verbatim.
+	Number      int    `json:"number"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	Recommended bool   `json:"recommended"`
+	Value       string `json:"-"` // Original label when the protocol expects it verbatim.
 }
 
 // QuestionItem represents a single clarifying question with selectable choices.
 type QuestionItem struct {
-	Prompt      string
-	MultiSelect bool
-	Options     []QuestionOption
-	HasOther    bool // Suppresses the card's additional free-text option.
-	Required    bool
+	Prompt      string           `json:"prompt"`
+	MultiSelect bool             `json:"multi_select"`
+	Options     []QuestionOption `json:"options"`
+	HasOther    bool             `json:"has_other"` // Suppresses the card's additional free-text option.
+	Required    bool             `json:"required"`
 }
 
 type QuestionAnswer struct {
-	Selected []int // Zero-based positions in QuestionItem.Options.
-	Other    string
+	Selected []int  `json:"selected"` // Zero-based positions in QuestionItem.Options.
+	Other    string `json:"other"`
 }
 
 // QuestionResponder belongs to the agent turn that emitted it. A nil answer
@@ -631,4 +632,26 @@ func ParseStructuredQuestions(rawInput json.RawMessage) []QuestionItem {
 		})
 	}
 	return out
+}
+
+func FormatQuestionReply(items []QuestionItem, answers []QuestionAnswer, otherLabel string) string {
+	var blocks []string
+	for i, item := range items {
+		var chosen []string
+		for _, index := range answers[i].Selected {
+			option := item.Options[index]
+			chosen = append(chosen, fmt.Sprintf("[%d] %s", option.Number, option.Label))
+		}
+		if other := strings.TrimSpace(answers[i].Other); other != "" {
+			chosen = append(chosen, fmt.Sprintf("%s: %s", otherLabel, other))
+		}
+		if len(chosen) == 0 {
+			continue
+		}
+		if len(items) > 1 {
+			chosen = append([]string{fmt.Sprintf("%d. %s", i+1, item.Prompt)}, chosen...)
+		}
+		blocks = append(blocks, strings.Join(chosen, "\n"))
+	}
+	return strings.Join(blocks, "\n\n")
 }

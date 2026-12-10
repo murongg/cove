@@ -34,7 +34,7 @@ data class CoveUiState(
 
     val composerText: String = "",
     val composerChips: List<ComposerChip> = emptyList(),
-    val permissionMode: PermissionMode = PermissionMode.ASK,
+    val permissionMode: PermissionMode = PermissionMode.HOST,
     val diffWrapLines: Boolean = true,
     val selectedDiffFileIdByThread: Map<String, String> = emptyMap(),
 
@@ -510,6 +510,21 @@ class CoveStore(
 
     fun removeChip(id: String) {
         _state.update { cur -> cur.copy(composerChips = cur.composerChips.filterNot { it.id == id }) }
+    }
+
+    suspend fun answerQuestion(threadId: String, questionId: String, answers: List<AgentQuestionAnswer>?) {
+        val activeClient = client ?: run {
+            showToast(l10n.t("toast.notConnectedTitle"), l10n.t("toast.notConnectedDesc"))
+            return
+        }
+        try {
+            activeClient.answerQuestion(threadId, questionId, answers)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showToast(l10n.t("toast.sendFailTitle"), e.message.orEmpty())
+        }
+        loadThreadMessagesOnlyIfLive(threadId)
     }
 
     suspend fun sendComposerMessage(threadId: String) {

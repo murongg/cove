@@ -241,5 +241,9 @@
   "update.upToDate": "최신 버전입니다",
   "ws.mainRepo": "메인 디렉터리",
   "ws.quick": "빠른 대화",
-  "ws.worktree": "Worktree"
+  "ws.worktree": "Worktree",
+  "chat.questionRecommended": "추천",
+  "chat.questionOtherPlaceholder": "직접 입력…",
+  "chat.questionSubmit": "답변 제출",
+  "perm.host": "호스트 설정 사용"
 }

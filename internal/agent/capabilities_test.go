@@ -470,10 +470,13 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 				}(ev.ApprovalID)
 			}
 			if ev.Kind == EventQuestions && ev.QuestionID != "" {
-				go func(questionID string) {
-					<-handleReady
-					handle.ResolveUserInput(questionID, "[2] Postgres")
-				}(ev.QuestionID)
+				if ev.QuestionRequest == nil || !ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{1}}}) {
+					t.Error("Codex should accept a structured choice")
+					go func() {
+						<-handleReady
+						handle.ResolveUserInput(ev.QuestionID, "[2] Postgres")
+					}()
+				}
 			}
 		},
 	)
@@ -525,7 +528,7 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 			t.Fatalf("a retrying diagnostic must not fail the turn: %s", ev.Err)
 		}
 	}
-	if !strings.Contains(gotText, "perm=acceptForSession db=[2] Postgres steer=Keep backwards compatibility") {
+	if !strings.Contains(gotText, "perm=acceptForSession db=Postgres steer=Keep backwards compatibility") {
 		t.Fatalf("unexpected Codex app-server text: %q", gotText)
 	}
 	if gotUsage == nil || gotUsage.TotalTokens != 3500 || gotUsage.ContextWindow != 272000 || gotUsage.ContextUsed != 1200 {

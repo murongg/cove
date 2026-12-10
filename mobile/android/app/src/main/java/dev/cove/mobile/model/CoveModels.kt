@@ -1,6 +1,8 @@
 package dev.cove.mobile.model
 
 import java.util.UUID
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 enum class AgentProvider(
     val apiId: String,
@@ -12,7 +14,10 @@ enum class AgentProvider(
     CODEX("codex", "Codex", "Codex", true),
     ANTIGRAVITY("antigravity", "Antigravity", "Antigravity", false),
     OPENCODE("opencode", "OpenCode", "OpenCode", true),
-    HERMES("hermes", "Hermes", "Hermes", true);
+    HERMES("hermes", "Hermes", "Hermes", true),
+    ZCODE("zcode", "ZCode", "ZCode", true),
+    PI("pi", "Pi", "Pi", true),
+    GROK("grok", "Grok Build", "Grok Build", true);
 
     companion object {
         fun fromApiId(raw: String): AgentProvider = when (raw.lowercase().trim()) {
@@ -21,6 +26,9 @@ enum class AgentProvider(
             "antigravity", "agy" -> ANTIGRAVITY
             "opencode" -> OPENCODE
             "hermes" -> HERMES
+            "zcode" -> ZCODE
+            "pi" -> PI
+            "grok" -> GROK
             else -> CLAUDE
         }
     }
@@ -56,12 +64,13 @@ enum class ApprovalDecision(val wireValue: String) {
 }
 
 enum class PermissionMode(val key: String, val wireValue: String, val shortCode: String, val i18nKey: String) {
+    HOST("host", "", "Host", "perm.host"),
     ASK("ask", "ask", "Ask", "perm.ask"),
     AUTO_EDIT("autoEdit", "auto_edit", "Edit", "perm.autoEdit"),
     PLAN_ONLY("planOnly", "plan_only", "Plan", "perm.planOnly");
 
     companion object {
-        fun fromKey(raw: String?): PermissionMode = entries.firstOrNull { it.key == raw } ?: ASK
+        fun fromKey(raw: String?): PermissionMode = entries.firstOrNull { it.key == raw } ?: HOST
     }
 }
 
@@ -191,6 +200,36 @@ data class ToolCallRecord(
     enum class Kind { READ, EDIT, COMMAND }
 }
 
+@Serializable
+data class AgentQuestionnaire(
+    val id: String,
+    val items: List<AgentQuestion>,
+    @SerialName("can_cancel") val canCancel: Boolean,
+    @SerialName("after_text") val afterText: String? = null
+) {
+    fun canSubmit(answers: List<AgentQuestionAnswer>): Boolean {
+        val answered = answers.map { it.selected.isNotEmpty() || it.other.isNotBlank() }
+        return answers.size == items.size && answered.any { it } && items.zip(answered).all { (item, hasAnswer) ->
+            !item.required || hasAnswer
+        }
+    }
+}
+
+@Serializable
+data class AgentQuestion(
+    val prompt: String,
+    val options: List<Option>? = null,
+    @SerialName("multi_select") val multiSelect: Boolean,
+    @SerialName("has_other") val hasOther: Boolean,
+    val required: Boolean
+) {
+    @Serializable
+    data class Option(val label: String, val description: String, val recommended: Boolean)
+}
+
+@Serializable
+data class AgentQuestionAnswer(val selected: List<Int> = emptyList(), val other: String = "")
+
 data class ChatTurn(
     val id: String = UUID.randomUUID().toString(),
     val role: Role,
@@ -200,7 +239,8 @@ data class ChatTurn(
     val reasoningSteps: List<String> = emptyList(),
     val planSteps: List<PlanStep> = emptyList(),
     val tools: List<ToolCallRecord> = emptyList(),
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val questions: List<AgentQuestionnaire> = emptyList()
 ) {
     enum class Role { USER, ASSISTANT }
 }

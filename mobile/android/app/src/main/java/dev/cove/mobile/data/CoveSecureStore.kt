@@ -45,7 +45,7 @@ class InMemoryPrefsStore : CovePrefsStore {
     override var language: AppLanguage = AppLanguage.SYSTEM
     override var notifyApprovals: Boolean = true
     override var requireBiometrics: Boolean = true
-    override var permissionMode: PermissionMode = PermissionMode.ASK
+    override var permissionMode: PermissionMode = PermissionMode.HOST
 }
 
 @Serializable

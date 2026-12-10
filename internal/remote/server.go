@@ -43,6 +43,7 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	mux.HandleFunc("POST /api/v1/threads/{id}/cancel", s.requireAuth(s.handleCancelThread))
 	mux.HandleFunc("POST /api/v1/threads/{id}/git/commit", s.requireAuth(s.handleCommitAndPush))
 	mux.HandleFunc("POST /api/v1/threads/{id}/git/pr", s.requireAuth(s.handleCreatePR))
+	mux.HandleFunc("POST /api/v1/threads/{id}/questions/{question}", s.requireAuth(s.handleAnswerQuestion))
 	mux.HandleFunc("POST /api/v1/approvals/{id}", s.requireAuth(s.handleResolveApproval))
 	mux.HandleFunc("POST /api/v1/devices/push-tokens", s.requireAuth(s.handleRegisterPushTokens))
 	mux.HandleFunc("GET /api/v1/devices", s.requireAuth(s.handleListDevices))
@@ -265,6 +266,27 @@ func (s *Server) handleCancelThread(w http.ResponseWriter, r *http.Request, _ Pa
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAnswerQuestion(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	var in core.AnswerQuestionInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	err := s.engine.AnswerQuestion(r.Context(), r.PathValue("id"), r.PathValue("question"), in)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	case errors.Is(err, core.ErrThreadNotFound):
+		writeJSONError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, core.ErrQuestionAnswer):
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, core.ErrQuestionClosed):
+		writeJSONError(w, http.StatusConflict, err.Error())
+	default:
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+	}
 }
 
 func (s *Server) handleResolveApproval(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
