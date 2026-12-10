@@ -1,0 +1,173 @@
+<div align="center">
+  <img src="assets/logo.svg" alt="Cove Logo" width="88" height="88" />
+  <h1>Cove</h1>
+  <p><strong>轻量级纯 Go 原生桌面工作区，在隔离的 Git Worktree 中并行运行与审查多个 AI 编程 Agent。</strong></p>
+
+  <p>
+    <a href="README.md">English</a> · <strong>简体中文</strong>
+  </p>
+
+  <p>
+    <a href="https://github.com/murongg/cove/releases/latest"><img src="https://img.shields.io/github/v/release/murongg/cove?sort=semver&label=Release" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/Go-Pure%20Go%20%7C%20CGO__ENABLED%3D0-00ADD8?logo=go&logoColor=white" alt="Pure Go Zero CGO" />
+    <a href="https://github.com/murongg/cove/releases/latest"><img src="https://img.shields.io/badge/Desktop-macOS%20%7C%20Linux%20%7C%20Windows-11131A" alt="Desktop Platforms" /></a>
+    <a href="https://testflight.apple.com/join/egc2MqMT"><img src="https://img.shields.io/badge/iOS-TestFlight-0A84FF?logo=apple&logoColor=white" alt="iOS TestFlight" /></a>
+    <a href="https://github.com/murongg/cove/releases?q=android-v"><img src="https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white" alt="Android APK" /></a>
+  </p>
+
+  <br />
+
+  <img src="assets/banner.png" alt="Cove 桌面端与移动端协同工作区" width="100%" />
+</div>
+
+---
+
+## 简介
+
+Cove 是基于 [MyGo](https://github.com/egoist/mygo) 构建的 GPU 渲染原生桌面工作区——**零 WebView**、**零 Electron**、全程 **`CGO_ENABLED=0`**。
+
+无需在无数终端标签页之间来回切换，也不必担心多任务修改冲突。Cove 为每个任务自动隔离独立的 **Git Worktree**，在同一界面内实时流式展示 Agent 思考过程、工具调用与审批卡片，内置 Diff 审查与嵌入式终端，并支持通过局域网或 Tailscale 实时同步到原生 **iOS / Android** 手机端。
+
+## 核心特性
+
+- **并行 Git Worktree 隔离** — 为每个任务创建独立的 Git worktree 与分支，无需 `git stash`。可在工作区内直接查看变更、提交、推送并创建 Pull Request（基于系统 `git` 与 `gh` CLI）。
+- **支持 8 款本地 CLI 编程 Agent** — 自动探测 `PATH` 中已安装的 CLI，提供流式输出、会话恢复、模型与思考深度切换、图片/文件附件、内联权限审批卡片，以及内置 CLI 版本更新检查。
+- **多标签页与分屏工作流** — 支持多标签管理（固定、颜色标记、重命名、拖拽排序）、左右分屏并行对话（`Cmd/Ctrl+\`）以及全局 `Cmd/Ctrl+K` 命令面板。
+- **内置 Diff 审查与嵌入式终端** — 右侧可折叠的 Unified / Split 视图变更面板（`Cmd/Ctrl+D`），配合按 Worktree 隔离的上滑式原生 `libghostty-vt` 终端托盘（`Ctrl+\``）。
+- **原生移动端协同与无界面守护进程** — 支持二维码一键配对原生 **iOS**（SwiftUI，iOS 18+，支持实时活动 Live Activity 与 Face ID）和 **Android**（Kotlin Jetpack Compose，Android 8.0+）客户端；支持局域网与 [Tailscale](docs/tailscale-setup.md) 跨网访问，并可通过 `cove serve` 在常驻主机上无界面运行。
+- **原生体验与 8 国语言支持** — OKLCH 浅色/深色主题、自定义界面与等宽字体及缩放、SHA-256 校验的应用内自动更新，并内置 **English**、**简体中文**、**繁體中文**、**日本語**、**한국어**、**Español**、**Français**、**Deutsch** 八种语言。
+
+## 支持的编程 Agent
+
+Cove 直接调度你本机已安装的 Agent CLI，继续使用你自己的账号、API Key 或订阅：
+
+| Agent | CLI 命令 | 说明 |
+| :--- | :---: | :--- |
+| **Claude Code** | `claude` | Anthropic Claude Code CLI，适合多文件改造与终端协作 |
+| **Codex CLI** | `codex` | OpenAI Codex CLI，适合自动化编码与补丁生成 |
+| **Antigravity** | `agy` | Antigravity Agentic 编程与多 Agent 编排 CLI |
+| **OpenCode** | `opencode` | 开源多模型编码 CLI，支持 ACP 协议与自定义模型供应商 |
+| **Hermes** | `hermes` | Nous Research 自主编码 Agent，支持 ACP、持久记忆与技能 |
+| **ZCode** | `zcode` | 智谱 Z.ai 开源编码 Agent，支持 GLM 模型与流式协议 |
+| **Pi** | `pi` | 支持本地会话和模型配置的可扩展编程助手 |
+| **Grok Build** | `grok` | Grok Build 编程代理 CLI |
+
+## 下载与安装
+
+### 桌面端（[最新正式版](https://github.com/murongg/cove/releases/latest)）
+
+所有发布均附带 `SHA256SUMS.txt` 校验文件，并内置应用内自动更新：
+
+| 平台 | 架构 | 下载地址 |
+| :--- | :--- | :--- |
+| **macOS** | Apple Silicon (`arm64`) | [下载 `.dmg`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-arm64.dmg) · [`.zip`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-arm64.zip) |
+| **macOS** | Intel (`amd64`) | [下载 `.dmg`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-amd64.dmg) · [`.zip`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-amd64.zip) |
+| **Windows** | `amd64` | [安装程序 (`.exe`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64-setup.exe) · [MSI (`.msi`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64.msi) · [便携版 (`.zip`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64.zip) |
+| **Linux** | `amd64` | [下载 `.tar.gz`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-linux-amd64.tar.gz) |
+| **Linux** | `arm64` | [下载 `.tar.gz`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-linux-arm64.tar.gz) |
+
+> 可随时前往 [GitHub Releases 最新版本](https://github.com/murongg/cove/releases/latest) 获取最新桌面安装包与 `SHA256SUMS.txt`。
+
+### 移动端（Cove Mobile）
+
+| 平台 | 系统要求 | 下载地址 |
+| :--- | :--- | :--- |
+| **iOS** | iOS 18.0+ | [**加入 TestFlight**（推荐）](https://testflight.apple.com/join/egc2MqMT) · [GitHub Releases (`.ipa`)](https://github.com/murongg/cove/releases?q=ios-v) |
+| **Android** | Android 8.0+ | [**下载 `.apk`** (`android-v0.1.0`)](https://github.com/murongg/cove/releases/download/android-v0.1.0/Cove-android-v0.1.0-android.apk) · [全部 Android 版本](https://github.com/murongg/cove/releases?q=android-v) |
+
+> 桌面端（`v*.*.*`）与移动端（`ios-v*`、`android-v*`）采用独立版本轨道，并在运行时自动协商协议兼容性。桌面端与 Android 端均内置应用内自动更新。
+
+### 从源码构建
+
+**环境要求：**
+- [Go](https://go.dev/dl/)（与 `go.mod` 版本匹配）
+- 已安装 `git` 且位于 `PATH` 中（如需创建 PR，建议同时安装 [`gh`](https://cli.github.com/)）
+- 至少安装一款上述本地 CLI 编程 Agent
+
+```sh
+git clone https://github.com/murongg/cove.git
+cd cove
+
+# 直接运行 Cove
+CGO_ENABLED=0 go run .
+
+# 或编译独立可执行文件
+CGO_ENABLED=0 go build -o cove .
+```
+
+## 移动端实时同步与无界面模式（`cove serve`）
+
+你可以在手机上的 **Cove Mobile** 实时查看 Agent 输出、处理权限审批并浏览代码变更：
+
+1. **桌面端一键开启：** 打开 **设置 → 通用 → 手机端局域网实时同步**，打开开关后用手机扫码配对。
+2. **通过 Tailscale 跨网访问（4G/5G）：** Cove 会自动检测本机 Tailscale，并在配对二维码中优先广播 Tailscale 地址或 `tailscale serve` HTTPS 域名。完整配置步骤请参阅 [docs/tailscale-setup.md](docs/tailscale-setup.md)。
+3. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或家庭服务器上无 GUI 运行：
+
+```sh
+# 启动无界面远程服务并打印一次性配对码
+cove serve --addr 0.0.0.0:8420 --repo /path/to/your/repo
+
+# 生成 macOS LaunchAgent plist 配置以支持开机自启
+cove serve --print-launchd
+```
+
+添加 `--no-tailscale` 可仅广播局域网地址；配置 `--apns-key`、`--apns-key-id` 与 `--apns-team-id` 可启用 iOS APNs 原生推送通知。
+
+## 快捷键
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `CmdOrCtrl+K` | 打开 / 关闭命令面板 |
+| `CmdOrCtrl+T` / `CmdOrCtrl+N` | 在当前焦点分屏中新建空白 Worktree 对话标签页 |
+| `CmdOrCtrl+W` | 关闭当前焦点分屏中的活动标签页 |
+| `CmdOrCtrl+R` | 重命名当前标签页 |
+| `CmdOrCtrl+1` … `CmdOrCtrl+9` | 切换到第 1–8 个标签页（`9` 跳转至最后一个标签页） |
+| `CmdOrCtrl+[` / `CmdOrCtrl+]` | 在会话历史中后退 / 前进 |
+| `CmdOrCtrl+\` | 切换左右分屏 |
+| `CmdOrCtrl+B` | 显示 / 隐藏左侧边栏 |
+| `CmdOrCtrl+D` | 显示 / 隐藏右侧变更与 Diff 面板 |
+| `Ctrl+\`` | 显示 / 隐藏上滑式 `libghostty-vt` 嵌入式终端 |
+| `CmdOrCtrl+=` / `-` / `0` | 放大、缩小或重置字体大小 |
+| `CmdOrCtrl+,` | 打开 / 关闭设置页面 |
+| `Enter` / `CmdOrCtrl+Enter` | 发送消息 / 在输入框内换行 |
+| `Escape` | 关闭当前弹层、选择器或弹窗 |
+
+## 项目结构
+
+```text
+cove/
+├── main.go                 # 桌面应用入口、原生菜单栏与 CLI 分发（`--version`、`serve`）
+├── assets/                 # 应用图标与 SVG 品牌资源
+├── docs/                   # 使用文档（如 Tailscale 移动端接入指南）
+├── internal/
+│   ├── agent/              # 8 款本地 CLI Agent 流式运行器、ACP 进程池、Hook 服务与 CLI 更新器
+│   ├── components/         # 可复用、领域无关的原生 UI 组件库（MyGo）
+│   ├── config/             # 本地 JSON 偏好设置持久化
+│   ├── core/               # 供 `cove serve` 使用的共享无界面核心引擎
+│   ├── git/                # 基于系统 `git` 与 `gh` CLI 的纯 Go 封装
+│   ├── i18n/               # 内嵌 8 种语言的 ARB/ICU 多语言词典
+│   ├── process/            # 跨平台子进程管理
+│   ├── remote/             # 移动端 HTTP/SSE 同步服务、二维码配对、Tailscale 探测与 APNs 推送
+│   ├── ui/                 # Cove 桌面工作区视图、标签页、Diff 面板、设置与引导页
+│   └── updater/            # 基于 GitHub Releases 的 SemVer + SHA-256 自动更新器
+├── mobile/
+│   ├── ios/                # 原生 SwiftUI iOS 客户端与 Live Activity 组件
+│   └── android/            # 原生 Kotlin Jetpack Compose Android 客户端
+└── scripts/                # macOS、Windows、iOS、Android 打包与发布脚本
+```
+
+## 开发与验证
+
+```sh
+# 编译与静态检查
+CGO_ENABLED=0 go build ./...
+CGO_ENABLED=0 go vet ./...
+
+# 运行无头单元测试与 UI 交互测试
+CGO_ENABLED=0 go test -v ./...
+
+# 渲染浅色 / 深色模式 PNG 快照用于视觉走查
+COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
+```
+
+设计规范、组件契约与协作开发约定请参阅 [DESIGN.md](DESIGN.md) 与 [AGENTS.md](AGENTS.md)。

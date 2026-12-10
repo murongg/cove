@@ -1,0 +1,173 @@
+<div align="center">
+  <img src="assets/logo.svg" alt="Cove Logo" width="88" height="88" />
+  <h1>Cove</h1>
+  <p><strong>A lightweight, pure-Go native desktop workspace for running and reviewing multiple AI coding agents in parallel across isolated Git worktrees.</strong></p>
+
+  <p>
+    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+  </p>
+
+  <p>
+    <a href="https://github.com/murongg/cove/releases/latest"><img src="https://img.shields.io/github/v/release/murongg/cove?sort=semver&label=Release" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/Go-Pure%20Go%20%7C%20CGO__ENABLED%3D0-00ADD8?logo=go&logoColor=white" alt="Pure Go Zero CGO" />
+    <a href="https://github.com/murongg/cove/releases/latest"><img src="https://img.shields.io/badge/Desktop-macOS%20%7C%20Linux%20%7C%20Windows-11131A" alt="Desktop Platforms" /></a>
+    <a href="https://testflight.apple.com/join/egc2MqMT"><img src="https://img.shields.io/badge/iOS-TestFlight-0A84FF?logo=apple&logoColor=white" alt="iOS TestFlight" /></a>
+    <a href="https://github.com/murongg/cove/releases?q=android-v"><img src="https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white" alt="Android APK" /></a>
+  </p>
+
+  <br />
+
+  <img src="assets/banner.png" alt="Cove Desktop and Mobile Companion Workspace" width="100%" />
+</div>
+
+---
+
+## Overview
+
+Cove brings your local CLI coding agents together in a fast, GPU-rendered native desktop application built on [MyGo](https://github.com/egoist/mygo) — with **zero WebView**, **zero Electron**, and **`CGO_ENABLED=0`**.
+
+Instead of juggling terminal tabs or risking branch conflicts when delegating tasks, Cove isolates each conversation in its own **Git worktree**, streams structured agent output and tool approvals inline, lets you review diffs side-by-side, and syncs live to native **iOS** and **Android** companion apps over LAN or Tailscale.
+
+## Highlights
+
+- **Parallel Git Worktree Isolation** — Spin up a fresh Git worktree and branch per task without stashing. Inspect changes, commit, push, and create pull requests (via `git` and `gh`) directly from the workspace.
+- **8 Local CLI Coding Agents** — Auto-detects installed CLIs on your `PATH`, streams thinking/tool/plan/usage updates, supports session resume, model & thinking-effort pickers, image/file attachments, inline tool approval cards, and built-in CLI update checks.
+- **Multi-Tab & Split-Pane Workflow** — Organize active worktrees across tabs (pin, color-tag, rename, drag-reorder), open side-by-side split panes (`Cmd/Ctrl+\`), and jump anywhere with the `Cmd/Ctrl+K` Command Palette.
+- **Built-in Diff Inspector & Embedded Terminal** — Review changes in a collapsible Unified/Split diff inspector (`Cmd/Ctrl+D`) and pop up a worktree-scoped native `libghostty-vt` terminal tray (`Ctrl+\``) whenever you need a shell.
+- **Native Mobile Companion & Headless Daemon** — Pair **Cove Mobile** (native SwiftUI for iOS 18+ with Live Activities & Face ID, native Kotlin Jetpack Compose for Android 8.0+) via QR code over LAN or [Tailscale](docs/tailscale-setup.md), or run `cove serve` headless on an always-on host.
+- **Polished Native UX & 8 Languages** — Light/Dark OKLCH themes, customizable UI/monospace fonts & zoom, SHA-256 verified in-app auto-updates, and full localization in **English**, **简体中文**, **繁體中文**, **日本語**, **한국어**, **Español**, **Français**, and **Deutsch**.
+
+## Supported Coding Agents
+
+Cove wraps your existing local agent CLIs — bring your own accounts, keys, and subscriptions:
+
+| Agent | CLI Binary | Description |
+| :--- | :---: | :--- |
+| **Claude Code** | `claude` | Anthropic Claude Code CLI for multi-file edits & terminal runs |
+| **Codex CLI** | `codex` | OpenAI Codex CLI for autonomous coding & patch generation |
+| **Antigravity** | `agy` | Antigravity agentic coding & multi-agent orchestration CLI |
+| **OpenCode** | `opencode` | Open-source multi-provider coding CLI with ACP & BYOK model support |
+| **Hermes** | `hermes` | Nous Research autonomous coding agent with ACP, persistent memory & skills |
+| **ZCode** | `zcode` | Z.ai open-source coding agent harness for GLM models with app-server streaming |
+| **Pi** | `pi` | Extensible coding agent with local sessions and configurable models |
+| **Grok Build** | `grok` | Grok Build coding agent CLI |
+
+## Download & Installation
+
+### Desktop ([Latest Release](https://github.com/murongg/cove/releases/latest))
+
+Every release includes `SHA256SUMS.txt` verification and supports automatic in-app updates:
+
+| Platform | Architecture | Download |
+| :--- | :--- | :--- |
+| **macOS** | Apple Silicon (`arm64`) | [Download `.dmg`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-arm64.dmg) · [`.zip`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-arm64.zip) |
+| **macOS** | Intel (`amd64`) | [Download `.dmg`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-amd64.dmg) · [`.zip`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-macos-amd64.zip) |
+| **Windows** | `amd64` | [Installer (`.exe`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64-setup.exe) · [MSI (`.msi`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64.msi) · [Portable (`.zip`)](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-windows-amd64.zip) |
+| **Linux** | `amd64` | [Download `.tar.gz`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-linux-amd64.tar.gz) |
+| **Linux** | `arm64` | [Download `.tar.gz`](https://github.com/murongg/cove/releases/download/v0.13.0/Cove-v0.13.0-linux-arm64.tar.gz) |
+
+> Check [GitHub Releases (Latest)](https://github.com/murongg/cove/releases/latest) for the newest desktop release and `SHA256SUMS.txt`.
+
+### Mobile Companion
+
+| Platform | Requirement | Download |
+| :--- | :--- | :--- |
+| **iOS** | iOS 18.0+ | [**Join TestFlight** (Recommended)](https://testflight.apple.com/join/egc2MqMT) · [GitHub Releases (`.ipa`)](https://github.com/murongg/cove/releases?q=ios-v) |
+| **Android** | Android 8.0+ | [**Download `.apk`** (`android-v0.1.0`)](https://github.com/murongg/cove/releases/download/android-v0.1.0/Cove-android-v0.1.0-android.apk) · [All Android Releases](https://github.com/murongg/cove/releases?q=android-v) |
+
+> Desktop releases (`v*.*.*`) and mobile companion releases (`ios-v*`, `android-v*`) are versioned independently and negotiate compatibility at runtime. Both desktop and Android apps support in-app auto-updates.
+
+### Build from Source
+
+**Prerequisites:**
+- [Go](https://go.dev/dl/) (matching `go.mod`)
+- `git` installed and available on `PATH` (and optionally [`gh`](https://cli.github.com/) for creating pull requests)
+- At least one supported CLI coding agent installed locally
+
+```sh
+git clone https://github.com/murongg/cove.git
+cd cove
+
+# Launch Cove directly
+CGO_ENABLED=0 go run .
+
+# Or compile a standalone binary
+CGO_ENABLED=0 go build -o cove .
+```
+
+## Mobile Sync & Headless Mode (`cove serve`)
+
+Cove can stream live agent sessions, tool approvals, and diffs to **Cove Mobile** on your phone:
+
+1. **From Desktop:** Open **Settings → General → Mobile LAN Real-Time Sync**, toggle it on, and scan the QR code from Cove Mobile.
+2. **Over Tailscale (anywhere, 4G/5G):** Cove automatically detects your local Tailscale tailnet and advertises your Tailscale IP or `tailscale serve` HTTPS URL in the pairing QR code. See [docs/tailscale-setup.md](docs/tailscale-setup.md) for the step-by-step setup guide.
+3. **Headless Daemon:** Run Cove on an always-on Mac mini, Linux box, or home server without a GUI:
+
+```sh
+# Start the headless remote server and print a one-time pairing code
+cove serve --addr 0.0.0.0:8420 --repo /path/to/your/repo
+
+# Generate a macOS LaunchAgent plist for auto-start on boot
+cove serve --print-launchd
+```
+
+Use `--no-tailscale` to restrict pairing advertisements to LAN only, or configure `--apns-key`, `--apns-key-id`, and `--apns-team-id` for direct iOS APNs push notifications.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `CmdOrCtrl+K` | Open or close the Command Palette |
+| `CmdOrCtrl+T` / `CmdOrCtrl+N` | Open a new blank worktree chat tab in the focused pane |
+| `CmdOrCtrl+W` | Close the active tab in the focused pane |
+| `CmdOrCtrl+R` | Rename the active tab |
+| `CmdOrCtrl+1` … `CmdOrCtrl+9` | Switch to tab 1–8 (or last tab with `9`) |
+| `CmdOrCtrl+[` / `CmdOrCtrl+]` | Navigate back / forward through thread history |
+| `CmdOrCtrl+\` | Toggle side-by-side split panes |
+| `CmdOrCtrl+B` | Toggle the left sidebar |
+| `CmdOrCtrl+D` | Toggle the right Changes & Diff inspector |
+| `Ctrl+\`` | Toggle the slide-up `libghostty-vt` terminal tray |
+| `CmdOrCtrl+=` / `-` / `0` | Increase, decrease, or reset font size |
+| `CmdOrCtrl+,` | Open or close Settings |
+| `Enter` / `CmdOrCtrl+Enter` | Submit prompt / insert a newline in the composer |
+| `Escape` | Dismiss open overlays, pickers, or modals |
+
+## Architecture
+
+```text
+cove/
+├── main.go                 # Desktop entry point, native menus, CLI dispatch (`--version`, `serve`)
+├── assets/                 # App icon and SVG branding assets
+├── docs/                   # Guides (e.g. Tailscale mobile setup)
+├── internal/
+│   ├── agent/              # Streaming runners for 8 local CLI agents, ACP pool, hook server, CLI updater
+│   ├── components/         # Reusable, domain-agnostic native UI kit (MyGo)
+│   ├── config/             # Atomic local JSON preferences
+│   ├── core/               # Shared headless workspace engine used by `cove serve`
+│   ├── git/                # Pure-Go wrappers around system `git` and `gh` CLIs
+│   ├── i18n/               # Embedded ARB/ICU catalogs for 8 languages
+│   ├── process/            # Cross-platform subprocess management
+│   ├── remote/             # Mobile HTTP/SSE sync server, QR pairing, Tailscale detection, APNs
+│   ├── ui/                 # Cove desktop workspace views, tabs, diff panel, settings, onboarding
+│   └── updater/            # SemVer GitHub Releases auto-updater with SHA-256 verification
+├── mobile/
+│   ├── ios/                # Native SwiftUI iOS companion app & Live Activity widget
+│   └── android/            # Native Kotlin Jetpack Compose Android companion app
+└── scripts/                # macOS, Windows, iOS, and Android packaging scripts
+```
+
+## Development & Verification
+
+```sh
+# Static checks
+CGO_ENABLED=0 go build ./...
+CGO_ENABLED=0 go vet ./...
+
+# Run deterministic headless unit & UI tests
+CGO_ENABLED=0 go test -v ./...
+
+# Render Light & Dark workspace PNG snapshots for visual inspection
+COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
+```
+
+For design tokens, component contracts, and contributor guidelines, see [DESIGN.md](DESIGN.md) and [AGENTS.md](AGENTS.md).
