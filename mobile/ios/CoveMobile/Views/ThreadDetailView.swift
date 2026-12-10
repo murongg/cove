@@ -668,6 +668,28 @@ public struct ThreadDetailView: View {
     private func composerDock(thread: AgentThread) -> some View {
         // Floating Glass Composer Card with subtle top fade and floating permission popover
         VStack(alignment: .leading, spacing: 7) {
+            if let queued = thread.queuedMessages, !queued.isEmpty {
+                DisclosureGroup {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(queued) { message in
+                                Text(message.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(pal.text)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .frame(height: min(CGFloat(queued.count) * 44, 132))
+                } label: {
+                    Label(l10n.tf("chat.queueHeader", ["count": String(queued.count)]), systemImage: "list.bullet")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(pal.textSecondary)
+                }
+            }
+
             if !store.composerChips.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {

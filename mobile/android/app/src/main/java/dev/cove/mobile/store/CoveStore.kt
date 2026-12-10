@@ -180,6 +180,7 @@ class CoveStore(
                     if (prev != null) {
                         incoming.copy(
                             messages = if (incoming.messages.isEmpty()) prev.messages else incoming.messages,
+                            queuedMessages = prev.queuedMessages,
                             diffs = if (incoming.diffs.all { it.lines.isEmpty() } && prev.diffs.isNotEmpty()) prev.diffs else incoming.diffs
                         )
                     } else incoming
@@ -264,7 +265,7 @@ class CoveStore(
 
     private fun handleSSEFrame(frame: CoveSSEFrame) {
         pendingThreadSync = true
-        val isLightDelta = frame.event == "message.delta"
+        val isLightDelta = frame.event == "message.delta" || frame.event == "thread.queue"
         if (!isLightDelta || _state.value.activeThreadId == null) {
             pendingSnapshotSync = true
         }
@@ -537,6 +538,7 @@ class CoveStore(
         val trimmed = state.composerText.trim()
         if (trimmed.isEmpty() || thread.hasPendingQuestion) return
 
+        val waitsForHost = liveClient != null && thread.status != ThreadStatus.READY
         val chips = state.composerChips
         val summary = if (chips.isEmpty()) null else chips.joinToString(" · ") {
             if (it.kind == ComposerChip.Kind.FILE) "@${it.label}" else "[${it.label}]"
@@ -550,7 +552,7 @@ class CoveStore(
                 composerText = "",
                 composerChips = emptyList(),
                 threads = cur.threads.map { th ->
-                    if (th.id != threadId) th
+                    if (th.id != threadId || waitsForHost) th
                     else th.copy(status = ThreadStatus.RUNNING, messages = th.messages + userTurn + placeholder)
                 }
             )
@@ -571,14 +573,14 @@ class CoveStore(
                     })
                 }
             } else {
-                loadThreadDetailIfLive(threadId)
+                loadThreadMessagesOnlyIfLive(threadId)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val questionPending = e is CoveRemoteException.HttpError && e.code == 409
             _state.update { cur ->
-                val restoreDraft = questionPending && cur.activeThreadId == threadId
+                val restoreDraft = (questionPending || waitsForHost) && cur.activeThreadId == threadId
                 cur.copy(
                     composerText = if (restoreDraft && cur.composerText.isEmpty()) state.composerText else cur.composerText,
                     composerChips = if (restoreDraft && cur.composerChips.isEmpty()) chips else cur.composerChips,
@@ -657,6 +659,7 @@ class CoveStore(
                     if (th.id != threadId) th
                     else updated.copy(
                         messages = if (updated.messages.isEmpty()) th.messages else updated.messages,
+                        queuedMessages = th.queuedMessages,
                         diffs = if (updated.diffs.all { it.lines.isEmpty() } && th.diffs.isNotEmpty()) th.diffs else updated.diffs
                     )
                 })

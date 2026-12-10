@@ -28,6 +28,7 @@
   "conn.refresh": "Aktualisieren",
   "conn.retry": "Erneut",
   "conn.unpairedPill": "Nicht gekoppelt · Tippen",
+  "chat.queueHeader": "Warteschlange ({count})",
   "detail.activity": "Aktivität",
   "detail.back": "Back",
   "detail.composerPlaceholder": "Nachricht oder Anweisung eingeben…",

@@ -28,6 +28,7 @@
   "conn.refresh": "Refresh",
   "conn.retry": "Retry",
   "conn.unpairedPill": "Not paired · Tap to pair",
+  "chat.queueHeader": "Queued ({count})",
   "detail.activity": "Activity",
   "detail.back": "Back",
   "detail.composerPlaceholder": "Send a follow-up or instruction…",

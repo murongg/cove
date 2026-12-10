@@ -91,30 +91,32 @@ type DiffFile struct {
 
 // Thread is a live or persisted agent conversation attached to a worktree or repo.
 type Thread struct {
-	ID           string     `json:"id"`
-	RepoID       string     `json:"repo_id,omitempty"`
-	RepoName     string     `json:"repo_name"`
-	Title        string     `json:"title"`
-	Snippet      string     `json:"snippet"`
-	Branch       string     `json:"branch"`
-	BaseBranch   string     `json:"base_branch"`
-	WorktreePath string     `json:"worktree_path,omitempty"`
-	Workspace    string     `json:"workspace,omitempty"` // "worktree", "main", "quick"
-	Provider     string     `json:"provider"`
-	Model        string     `json:"model"`
-	ModelID      string     `json:"model_id,omitempty"`
-	Effort       string     `json:"effort,omitempty"`
-	SessionID    string     `json:"session_id,omitempty"`
-	Status       string     `json:"status"` // "waiting", "running", "ready"
-	UpdatedAt    time.Time  `json:"updated_at"`
-	Added        int        `json:"added"`
-	Deleted      int        `json:"deleted"`
-	PRNumber     string     `json:"pr_number,omitempty"`
-	PRURL        string     `json:"pr_url,omitempty"`
-	Messages     []Message  `json:"messages,omitempty"`
-	Diffs        []DiffFile `json:"diffs,omitempty"`
-	mode         agent.PermissionMode
-	reviewNotes  []config.SavedReviewNote
+	ID             string     `json:"id"`
+	RepoID         string     `json:"repo_id,omitempty"`
+	RepoName       string     `json:"repo_name"`
+	Title          string     `json:"title"`
+	Snippet        string     `json:"snippet"`
+	Branch         string     `json:"branch"`
+	BaseBranch     string     `json:"base_branch"`
+	WorktreePath   string     `json:"worktree_path,omitempty"`
+	Workspace      string     `json:"workspace,omitempty"` // "worktree", "main", "quick"
+	Provider       string     `json:"provider"`
+	Model          string     `json:"model"`
+	ModelID        string     `json:"model_id,omitempty"`
+	Effort         string     `json:"effort,omitempty"`
+	SessionID      string     `json:"session_id,omitempty"`
+	Status         string     `json:"status"` // "waiting", "running", "ready"
+	UpdatedAt      time.Time  `json:"updated_at"`
+	Added          int        `json:"added"`
+	Deleted        int        `json:"deleted"`
+	PRNumber       string     `json:"pr_number,omitempty"`
+	PRURL          string     `json:"pr_url,omitempty"`
+	Messages       []Message  `json:"messages,omitempty"`
+	QueuedMessages []Message  `json:"queued_messages,omitempty"`
+	Diffs          []DiffFile `json:"diffs,omitempty"`
+	mode           agent.PermissionMode
+	queue          []queuedMessage
+	reviewNotes    []config.SavedReviewNote
 }
 
 // Approval represents an interactive tool permission gate (PreToolUse hook or ACP).

@@ -28,6 +28,7 @@
   "conn.refresh": "새로고침",
   "conn.retry": "재시도",
   "conn.unpairedPill": "미연결 · 탭하여 페어링",
+  "chat.queueHeader": "전송 대기열 ({count})",
   "detail.activity": "활동",
   "detail.back": "Back",
   "detail.composerPlaceholder": "추가 지시나 질문을 입력하세요…",

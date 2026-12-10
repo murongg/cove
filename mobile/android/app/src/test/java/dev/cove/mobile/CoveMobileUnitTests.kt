@@ -588,6 +588,30 @@ class CoveMobileUnitTests {
     }
 
     @Test
+    fun remoteThreadDecodesQueueSeparatelyFromTranscript() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val client = LiveCoveServeClient(PairedHostCredentials(server.url("/").toString(), "mock-token", "mock-device", "Mock host"))
+            server.enqueue(MockResponse().setBody("""
+                {
+                  "id":"sample",
+                  "messages":[{"id":"active","role":"assistant","text":"","is_streaming":true}],
+                  "queued_messages":[{"id":"q1","role":"user","text":"First follow-up"},{"id":"q2","role":"user","text":"Second follow-up"}]
+                }
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""{"id":"sample","messages":[{"id":"q1","role":"user","text":"First follow-up"}]}"""))
+
+            val active = client.fetchThread("sample")
+            assertEquals(listOf("active"), active.messages.map { it.id })
+            assertEquals(listOf("q1", "q2"), active.queuedMessages.map { it.id })
+            assertTrue(client.fetchThread("sample").queuedMessages.isEmpty())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun appUpdaterSelectsHighestApkReleaseAndVerifiesSha256() = runTest {
         assertTrue(CoveSemVer.isNewer("v0.2.0", "0.1.0"))
         assertTrue(CoveSemVer.isNewer("android-v0.2.5", "0.2.0"))

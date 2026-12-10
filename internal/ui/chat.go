@@ -3517,6 +3517,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 					Key("qm-clear-" + t.ID).
 					OnClick(func() {
 						t.Queue = nil
+						a.publishQueue(t)
 						a.markChat()
 					})
 			}

@@ -28,6 +28,7 @@
   "conn.refresh": "Actualizar",
   "conn.retry": "Reintentar",
   "conn.unpairedPill": "Sin vincular · Tocar",
+  "chat.queueHeader": "En cola ({count})",
   "detail.activity": "Actividad",
   "detail.back": "Back",
   "detail.composerPlaceholder": "Escribe una instrucción…",

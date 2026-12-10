@@ -577,6 +577,45 @@ private fun ComposerDock(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (thread.queuedMessages.isNotEmpty()) {
+                var expanded by remember(thread.id) { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        l10n.tf("chat.queueHeader", mapOf("count" to thread.queuedMessages.size.toString())),
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                        color = pal.textSecondary
+                    )
+                    Icon(
+                        if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = pal.textSecondary
+                    )
+                }
+                if (expanded) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(thread.queuedMessages, key = { it.id }) { message ->
+                            Text(
+                                message.text,
+                                fontSize = 13.sp,
+                                color = pal.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             if (state.composerChips.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(state.composerChips, key = { it.id }) { chip ->

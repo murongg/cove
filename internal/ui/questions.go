@@ -319,7 +319,7 @@ func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard 
 	qCard.Submitted = true
 
 	if busy, _ := threadActiveRun(t); busy {
-		t.Queue = append(t.Queue, QueuedMessage{
+		a.enqueueMessage(t, QueuedMessage{
 			ID:   a.nextID("qm"),
 			Text: reply,
 		})

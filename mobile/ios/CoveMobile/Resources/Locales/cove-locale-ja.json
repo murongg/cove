@@ -28,6 +28,7 @@
   "conn.refresh": "更新",
   "conn.retry": "再試行",
   "conn.unpairedPill": "未接続 · タップしてペアリング",
+  "chat.queueHeader": "送信待ちキュー ({count})",
   "detail.activity": "アクティビティ",
   "detail.back": "戻る",
   "detail.composerPlaceholder": "指示や追加メッセージを入力…",

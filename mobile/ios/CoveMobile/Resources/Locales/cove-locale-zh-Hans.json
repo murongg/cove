@@ -28,6 +28,7 @@
   "conn.refresh": "刷新",
   "conn.retry": "重试",
   "conn.unpairedPill": "未连接 · 点击配对",
+  "chat.queueHeader": "待发送队列 ({count})",
   "detail.activity": "活动",
   "detail.back": "返回",
   "detail.composerPlaceholder": "输入追问或指令…",
