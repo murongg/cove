@@ -55,6 +55,9 @@ type codexPendingQuestion struct {
 	reply       *questionRequest
 }
 
+// CodexHookToolIDPrefix identifies hook rows in live and saved work logs.
+const CodexHookToolIDPrefix = "codex-hook-"
+
 type codexHookRun struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
@@ -96,7 +99,14 @@ func (run codexHookRun) toolEvent(rowID string, completed bool) Event {
 		}
 	}
 	details = slices.DeleteFunc(details, func(s string) bool { return strings.TrimSpace(s) == "" })
-	event := Event{Kind: EventToolStart, ToolID: rowID, ToolKind: "status", ToolLabel: truncateLine(label, 100), ToolDetail: truncateBlock(strings.Join(details, "\n"), 6000)}
+	event := Event{
+		Kind:       EventToolStart,
+		ToolID:     rowID,
+		ToolKind:   "status",
+		ToolTarget: path,
+		ToolLabel:  truncateLine(label, 100),
+		ToolDetail: truncateBlock(strings.Join(details, "\n"), 6000),
+	}
 	if completed {
 		event.Kind = EventToolEnd
 		switch strings.ToLower(run.Status) {
@@ -991,7 +1001,7 @@ func startCodexAppServerWithArgs(
 					}
 				} else {
 					hookSequence++
-					rowID = fmt.Sprintf("codex-hook-%d", hookSequence)
+					rowID = fmt.Sprintf("%s%d", CodexHookToolIDPrefix, hookSequence)
 					if !completed {
 						openHooks[p.Run.ID] = append(pending, rowID)
 					}

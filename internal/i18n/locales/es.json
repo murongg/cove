@@ -168,6 +168,8 @@
   "chat.denyStatus": "denegado",
   "chat.toolStopped": "detenido",
   "chat.toolFailed": "Error",
+  "chat.hookFailures": "{count} con error",
+  "chat.hookRunCount": "{count} ejecuciones",
   "chat.planTitle": "Plan",
   "chat.createdPR": "Creado {pr}",
   "chat.thinkingTokensUsed": "{count} tokens de razonamiento",

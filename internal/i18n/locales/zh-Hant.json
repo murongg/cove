@@ -168,6 +168,8 @@
   "chat.denyStatus": "已拒絕",
   "chat.toolStopped": "已停止",
   "chat.toolFailed": "失敗",
+  "chat.hookFailures": "{count} 次失敗",
+  "chat.hookRunCount": "{count} 次",
   "chat.planTitle": "任務步驟",
   "chat.createdPR": "已建立 {pr}",
   "chat.thinkingTokensUsed": "{count} 推理 token",

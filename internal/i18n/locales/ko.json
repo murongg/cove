@@ -168,6 +168,8 @@
   "chat.denyStatus": "거부됨",
   "chat.toolStopped": "중지됨",
   "chat.toolFailed": "실패",
+  "chat.hookFailures": "{count}건 실패",
+  "chat.hookRunCount": "{count}회",
   "chat.planTitle": "작업 단계",
   "chat.createdPR": "{pr} 생성됨",
   "chat.thinkingTokensUsed": "추론 토큰 {count}개",

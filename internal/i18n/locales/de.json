@@ -168,6 +168,8 @@
   "chat.denyStatus": "abgelehnt",
   "chat.toolStopped": "gestoppt",
   "chat.toolFailed": "Fehlgeschlagen",
+  "chat.hookFailures": "{count} fehlgeschlagen",
+  "chat.hookRunCount": "{count} Ausführungen",
   "chat.planTitle": "Plan",
   "chat.createdPR": "{pr} erstellt",
   "chat.thinkingTokensUsed": "{count} Tokens für die Analyse",

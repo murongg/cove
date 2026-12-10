@@ -168,6 +168,8 @@
   "chat.denyStatus": "拒否",
   "chat.toolStopped": "停止済み",
   "chat.toolFailed": "失敗",
+  "chat.hookFailures": "{count} 件失敗",
+  "chat.hookRunCount": "{count} 回",
   "chat.planTitle": "ステップ",
   "chat.createdPR": "{pr} を作成",
   "chat.thinkingTokensUsed": "推論トークン {count}",

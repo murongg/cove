@@ -177,6 +177,8 @@ type ToolCallItem struct {
 	afterBlock string // Text position anchor, including for activities without a provider block.
 	blockID    string // Provider content order, when supplied.
 	groupOpen  *bool  // Nil uses the group's default for the current turn state.
+
+	hookGroupOpen bool
 }
 
 // PlanStep is one item in a turn's live task / plan checklist.

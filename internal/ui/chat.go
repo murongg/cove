@@ -2260,19 +2260,46 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 	})
 }
 
+func codexHookName(item *ToolCallItem) string {
+	if item.Kind != "status" || !strings.HasPrefix(item.ID, agent.CodexHookToolIDPrefix) {
+		return ""
+	}
+	name, _, _ := strings.Cut(item.Label, " · ")
+	return name
+}
+
 func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, m *Message, items func() []*ToolCallItem) {
-	list := ui.NewMemoFunc(func() []*ToolCallItem {
+	list := ui.NewMemoFunc(func() [][]*ToolCallItem {
 		_ = a.sig.chatRev.Get()
-		return slices.Clone(items())
-	}, slices.Equal)
-	ui.For(list, func(item *ToolCallItem) string { return item.ID }, func(item *ToolCallItem) {
-		ui.Show(func() bool {
-			_ = a.sig.chatRev.Get()
-			return item.Kind == "reasoning"
+		// Group at render time so streamed completions can still address each invocation by ID.
+		all := slices.Clone(items())
+		rows := make([][]*ToolCallItem, 0, len(all))
+		for i := 0; i < len(all); {
+			name := codexHookName(all[i])
+			end := i + 1
+			for name != "" && end < len(all) && codexHookName(all[end]) == name {
+				end++
+			}
+			rows = append(rows, all[i:end])
+			i = end
+		}
+		return rows
+	}, func(a, b [][]*ToolCallItem) bool {
+		return slices.EqualFunc(a, b, slices.Equal[[]*ToolCallItem])
+	})
+	ui.ForStore(list, func(row []*ToolCallItem) string { return row[0].ID }, func(row *ui.Store[[]*ToolCallItem]) {
+		item := row.Peek()[0]
+		ui.Show(func() bool { return len(row.Get()) > 1 }, func() {
+			a.renderHookGroup(pal, pane, t, m, row)
 		}, func() {
-			a.renderReasoningTextRow(pal, pane, t, item.ID, func() string { return item.Detail }, func() bool { return item.Open }, func() { item.Open = !item.Open })
-		}, func() {
-			a.renderToolRailItem(pal, pane, t, m, item)
+			ui.Show(func() bool {
+				_ = a.sig.chatRev.Get()
+				return item.Kind == "reasoning"
+			}, func() {
+				a.renderReasoningTextRow(pal, pane, t, item.ID, func() string { return item.Detail }, func() bool { return item.Open }, func() { item.Open = !item.Open })
+			}, func() {
+				a.renderToolRailItem(pal, pane, t, m, item, false)
+			})
 		})
 	})
 }
@@ -2344,12 +2371,92 @@ func (a *App) renderReasoningTextRow(pal components.Palette, pane *ChatPane, t *
 	})
 }
 
-func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thread, m *Message, item *ToolCallItem) {
+func (a *App) renderHookGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, runs *ui.Store[[]*ToolCallItem]) {
+	first := runs.Peek()[0]
+	open := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		return first.hookGroupOpen
+	})
+	ui.Column().Key("hook-group-"+first.ID).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		ui.Dynamic(func() {
+			_ = a.sig.chatRev.Get()
+			_ = a.sig.locale.Get()
+			items := runs.Get()
+			name := codexHookName(first)
+			count := a.tf("chat.hookRunCount", map[string]any{"count": len(items)})
+			var failures int
+			var running, denied, stopped bool
+			for _, run := range items {
+				if run.Failed {
+					failures++
+				}
+				running = running || run.Running
+				denied = denied || run.Meta == "denied"
+				stopped = stopped || run.Meta == "stopped"
+			}
+			var failureText string
+			if failures > 0 {
+				failureText = a.tf("chat.hookFailures", map[string]any{"count": failures})
+			}
+			row := ui.ButtonBase().
+				Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(7), style.Gap(7), style.Align(style.Center),
+					style.Cursor(style.CursorPointer), style.Hover(style.Background(pal.SurfaceHover)), components.HoverTransition).
+				Label(name + " " + count).Description(failureText).Expanded(open).Busy(running)
+			row.Children(func() {
+				ui.Icon(toolIconFor("status", "")).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.NoShrink(true))
+				ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Grow(1), style.MinWidth(0)).Children(func() {
+					ui.Text(name).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.MinWidth(0))
+					ui.Text(count).Style(style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+				})
+				if failureText != "" {
+					ui.Text(failureText).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Danger), style.SingleLine(true), style.NoShrink(true))
+				}
+				if denied {
+					ui.Text(a.t("chat.denyStatus")).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+				}
+				if stopped {
+					ui.Text(a.t("chat.toolStopped")).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+				}
+				if running {
+					ui.Spinner().Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.NoShrink(true))
+				}
+				components.AnimatedChevron(icons.chevronR, open, 11, pal.TextMuted)
+			})
+			row.OnClick(func() {
+				first.hookGroupOpen = !first.hookGroupOpen
+				a.markChat()
+			})
+		})
+		ui.Show(open, func() {
+			ui.Column().Style(style.AlignSelf(style.Stretch), style.Margin(0, 0, 2, 13), style.Padding(0, 0, 0, 8),
+				style.BorderColor(pal.BorderSubtle), style.BorderWidth(0, 0, 0, 1), style.Gap(2), components.DisclosureTransition).
+				Children(func() {
+					ui.For(runs.Get, func(run *ToolCallItem) string { return run.ID }, func(run *ToolCallItem) {
+						a.renderToolRailItem(pal, pane, t, m, run, true)
+					})
+				})
+		})
+	})
+}
+
+func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thread, m *Message, item *ToolCallItem, hookSource bool) {
 	display := ui.NewMemo(func() resolvedToolDisplay {
 		_ = a.sig.chatRev.Get()
 		_ = a.sig.locale.Get()
 		defer a.bindRenderThread(t)()
-		return a.resolveToolDisplay(item)
+		disp := a.resolveToolDisplay(item)
+		if hookSource {
+			source := agent.RelativizeToolTarget(item.Target, expandHome(a.renderingWorktreePath), userHomeDir())
+			if source == "" {
+				// Saved hooks predating ToolTarget still carry a source in the label.
+				_, source, _ = strings.Cut(item.Label, " · ")
+			}
+			if source != "" {
+				disp.Target, disp.AccessibleLabel = source, source
+				disp.TargetMono = item.Target != ""
+			}
+		}
+		return disp
 	})
 	detail := ui.NewMemo(func() string { return display.Get().ExpandedDetail })
 	hasDetail := ui.NewMemo(func() bool {
