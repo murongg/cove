@@ -6,6 +6,10 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -180,12 +184,15 @@ class LiveCoveServeClient(
     }
 
     internal suspend fun fetchMessageImage(threadID: String, messageID: String, image: ChatImage): ByteArray =
-        withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine { continuation ->
             val limit = 10L * 1024 * 1024
             val request = Request.Builder()
             if (image.url != null) {
                 val url = image.url.toHttpUrlOrNull()
-                if (url == null || !url.isHttps) throw java.io.IOException("Invalid image URL")
+                if (url == null || !url.isHttps) {
+                    continuation.resumeWith(Result.failure(IOException("Invalid image URL")))
+                    return@suspendCancellableCoroutine
+                }
                 request.url(url)
             } else {
                 request.url(baseUrl.newBuilder().addPathSegments("api/v1/threads")
@@ -194,15 +201,27 @@ class LiveCoveServeClient(
                     .addPathSegment(image.id).build())
                     .header("Authorization", "Bearer ${credentials.token}")
             }
-            httpClient.newCall(request.build()).execute().use { response ->
-                val body = response.body
-                if (!response.isSuccessful || body == null || body.contentType()?.type != "image") {
-                    throw java.io.IOException("Image unavailable")
+            val call = httpClient.newCall(request.build())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
                 }
-                val source = body.source()
-                if (source.request(limit + 1)) throw java.io.IOException("Image too large")
-                source.readByteArray()
-            }
+
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resumeWith(runCatching {
+                        response.use {
+                            val body = it.body
+                            if (!it.isSuccessful || body == null || body.contentType()?.type != "image") {
+                                throw IOException("Image unavailable")
+                            }
+                            val source = body.source()
+                            if (source.request(limit + 1)) throw IOException("Image too large")
+                            source.readByteArray()
+                        }
+                    })
+                }
+            })
         }
 
     override suspend fun fetchThreadDiffs(id: String): List<DiffFile> = withContext(Dispatchers.IO) {
@@ -582,7 +601,8 @@ private data class ToolCallDTO(
     @SerialName("duration_text") val durationText: String = "",
     @SerialName("is_running") val isRunning: Boolean = false,
     val output: String = "",
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    @SerialName("hook_name") val hookName: String? = null
 ) {
     fun toDomain() = ToolCallRecord(
         id = id.ifEmpty { label },
@@ -597,7 +617,8 @@ private data class ToolCallDTO(
         durationText = durationText,
         isRunning = isRunning,
         output = output,
-        failed = failed
+        failed = failed,
+        hookName = hookName
     )
 }
 

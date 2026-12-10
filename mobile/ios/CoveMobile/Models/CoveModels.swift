@@ -251,6 +251,7 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
     public var isRunning: Bool
     public var output: String
     public var failed: Bool?
+    public var hookName: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -259,7 +260,8 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
         durationText: String,
         isRunning: Bool = false,
         output: String,
-        failed: Bool? = nil
+        failed: Bool? = nil,
+        hookName: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -268,6 +270,7 @@ public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
         self.isRunning = isRunning
         self.output = output
         self.failed = failed
+        self.hookName = hookName
     }
 }
 
@@ -597,5 +600,20 @@ public struct PairedDeviceInfo: Identifiable, Hashable, Sendable {
         self.pairedAtText = pairedAtText
         self.lastSeenText = lastSeenText
         self.isCurrentDevice = isCurrentDevice
+    }
+}
+
+extension Array where Element == ToolCallRecord {
+    func groupedHookRuns() -> [[ToolCallRecord]] {
+        var rows: [[ToolCallRecord]] = []
+        for tool in self {
+            if tool.kind == .status, let name = tool.hookName, !name.isEmpty,
+               let previous = rows.last?.last, previous.kind == .status, previous.hookName == name {
+                rows[rows.count - 1].append(tool)
+            } else {
+                rows.append([tool])
+            }
+        }
+        return rows
     }
 }
