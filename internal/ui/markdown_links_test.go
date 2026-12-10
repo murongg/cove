@@ -645,22 +645,23 @@ func TestChatLinkColors(t *testing.T) {
 		{name: "dark", dark: true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			app, tester := newHeadlessApp(mode.dark, "zh-Hans")
+			// Pixel checks need text that renders even on CI hosts without CJK fonts.
+			app, tester := newHeadlessApp(mode.dark, "en")
 			app.ShowDiff = false
 			app.activeThread().Messages = []*Message{
-				{ID: "user-links", IsUser: true, Text: "请帮我整理这次的改动，参考 https://example.com/guide"},
+				{ID: "user-links", IsUser: true, Text: "Summarize the changes using https://example.com/guide"},
 				{
 					ID:       "assistant-links",
 					WorkOpen: true,
 					Reasoning: &ReasoningBlock{
 						ID:    "reasoning-links",
 						Open:  true,
-						Steps: []string{"先查阅[接口说明](https://example.com/api)，再核对示例。"},
+						Steps: []string{"Check the [API reference](https://example.com/api) for examples."},
 					},
-					Text: "已整理本次改动，以下是相关链接。\n\n" +
-						"参考文档：[使用指南](https://example.com/guide)\n\n" +
-						"代码变更：[查看拉取请求](https://github.com/sample-project/demo/pull/42)\n\n" +
-						"本地文件：[internal/app.go:15](file:///demo/internal/app.go#L15)",
+					Text: "Here are the links for this change.\n\n" +
+						"Documentation: [User guide](https://example.com/guide)\n\n" +
+						"Code changes: [View pull request](https://github.com/sample-project/demo/pull/42)\n\n" +
+						"Local file: [internal/app.go:15](file:///demo/internal/app.go#L15)",
 					CreatedPR: &PRBadge{
 						Repo: "demo", Number: "42", URL: "https://github.com/sample-project/demo/pull/42",
 					},
@@ -674,11 +675,11 @@ func TestChatLinkColors(t *testing.T) {
 				text string
 				blue bool
 			}{
-				{"请帮我整理这次的改动，参考 https://example.com/guide", true},
-				{"先查阅接口说明，再核对示例。", true},
-				{"参考文档：使用指南", true},
-				{"已创建 demo#42", true},
-				{"已整理本次改动，以下是相关链接。", false},
+				{"Summarize the changes using https://example.com/guide", true},
+				{"Check the API reference for examples.", true},
+				{"Documentation: User guide", true},
+				{"Created demo#42", true},
+				{"Here are the links for this change.", false},
 			} {
 				rect, ok := tester.Find(row.text)
 				if !ok {
