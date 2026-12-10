@@ -34,12 +34,19 @@ type Palette struct {
 	PrimaryBg   s.Color // solid monochrome CTA fill
 	PrimaryText s.Color
 
-	Success   s.Color
-	SuccessBg s.Color
-	Warning   s.Color
-	WarningBg s.Color
-	Danger    s.Color
-	DangerBg  s.Color
+	// Selection-control tokens matching Arc UI's --control-* roles so toggle
+	// tracks remain subtle and thumbs stay high-contrast in both light and dark.
+	ControlTrack   s.Color
+	ControlThumb   s.Color
+	ControlThumbOn s.Color
+
+	Success    s.Color
+	SuccessBg  s.Color
+	Warning    s.Color
+	WarningBg  s.Color
+	Danger     s.Color
+	DangerBg   s.Color
+	DangerText s.Color
 
 	ClaudeBrand s.Color
 	GeminiBrand s.Color
@@ -80,13 +87,24 @@ func ComposeFontStack(primary, fallback string) string {
 }
 
 // Structural design tokens shared across all components.
+//
+// CoreText font smoothing renders Inter ~0.5–1 weight step thicker than CSS
+// antialiased text on the web. Mapping Arc UI's strict two-weight hierarchy
+// (web 400 Regular / 500 Medium, never 600 Semibold or 700 Bold) to
+// WeightRegular (300) and WeightMedium (400) keeps native desktop typography
+// calm, crisp, and visually aligned with uiarc.dev.
 const (
-	RadiusControl float32 = 10
-	RadiusPanel   float32 = 16
-	RadiusSurface float32 = 20
-	RadiusPill    float32 = 999
-	UIFont                = "Inter, Hiragino Sans GB, PingFang SC, system-ui, sans-serif"
-	MonoFont              = "SF Mono, Menlo, Monaco, Consolas, monospace"
+	RadiusControl   float32  = 10
+	RadiusPanel     float32  = 16
+	RadiusSurface   float32  = 20
+	RadiusPill      float32  = 999
+	WeightRegular   s.Weight = s.Light
+	WeightMedium    s.Weight = s.Regular
+	TrackingBody    float32  = -0.10
+	TrackingHeading float32  = -0.25
+	TabularNums              = "tnum"
+	UIFont                   = "Inter, Hiragino Sans GB, PingFang SC, system-ui, sans-serif"
+	MonoFont                 = "SF Mono, Menlo, Monaco, Consolas, monospace"
 )
 
 // NewPalette returns the Arc UI Pro neutral OKLCH palette for light or dark mode.
@@ -100,33 +118,37 @@ func NewPalette(dark bool) Palette {
 		warn := s.Oklch(0.83, 0.12, 78)
 		errC := s.Oklch(0.71, 0.155, 8)
 		return Palette{
-			Dark:          true,
-			Stage:         s.Oklch(0.165, 0, 0),
-			Background:    bg,
-			Surface:       surface,
-			SurfaceMuted:  muted,
-			SurfaceHover:  fg.Alpha(0.055),
-			SurfaceActive: fg.Alpha(0.095),
-			Border:        s.Oklch(0.295, 0, 0),
-			BorderSubtle:  s.Oklch(0.255, 0, 0),
-			BorderStrong:  s.Oklch(0.40, 0, 0),
-			Text:          fg,
-			TextSecondary: s.Oklch(0.77, 0, 0),
-			TextMuted:     s.Oklch(0.64, 0, 0),
-			PrimaryBg:     s.Oklch(0.93, 0, 0),
-			PrimaryText:   bg,
-			Success:       succ,
-			SuccessBg:     succ.Alpha(0.14),
-			Warning:       warn,
-			WarningBg:     warn.Alpha(0.14),
-			Danger:        errC,
-			DangerBg:      errC.Alpha(0.14),
-			ClaudeBrand:   s.Oklch(0.72, 0.14, 38),
-			GeminiBrand:   s.Oklch(0.74, 0.14, 245),
-			ShadowSoft:    s.RGBA(0, 0, 0, 0.24),
-			ShadowThumb:   s.RGBA(0, 0, 0, 0.28),
-			UIFont:        UIFont,
-			MonoFont:      MonoFont,
+			Dark:           true,
+			Stage:          s.Oklch(0.165, 0, 0),
+			Background:     bg,
+			Surface:        surface,
+			SurfaceMuted:   muted,
+			SurfaceHover:   fg.Alpha(0.055),
+			SurfaceActive:  fg.Alpha(0.095),
+			Border:         s.Oklch(0.295, 0, 0),
+			BorderSubtle:   s.Oklch(0.255, 0, 0),
+			BorderStrong:   s.Oklch(0.40, 0, 0),
+			Text:           fg,
+			TextSecondary:  s.Oklch(0.77, 0, 0),
+			TextMuted:      s.Oklch(0.64, 0, 0),
+			PrimaryBg:      s.Oklch(0.93, 0, 0),
+			PrimaryText:    bg,
+			ControlTrack:   s.Oklch(0.33, 0, 0),
+			ControlThumb:   s.Oklch(0.97, 0, 0),
+			ControlThumbOn: bg,
+			Success:        succ,
+			SuccessBg:      succ.Alpha(0.14),
+			Warning:        warn,
+			WarningBg:      warn.Alpha(0.14),
+			Danger:         errC,
+			DangerBg:       errC.Alpha(0.14),
+			DangerText:     s.Oklch(1.0, 0, 0),
+			ClaudeBrand:    s.Oklch(0.72, 0.14, 38),
+			GeminiBrand:    s.Oklch(0.74, 0.14, 245),
+			ShadowSoft:     s.RGBA(0, 0, 0, 0.24),
+			ShadowThumb:    s.RGBA(0, 0, 0, 0.28),
+			UIFont:         UIFont,
+			MonoFont:       MonoFont,
 		}
 	}
 
@@ -136,33 +158,37 @@ func NewPalette(dark bool) Palette {
 	warn := s.Oklch(0.55, 0.12, 68)
 	errC := s.Oklch(0.53, 0.18, 10)
 	return Palette{
-		Dark:          false,
-		Stage:         s.Oklch(0.978, 0, 0),
-		Background:    bg,
-		Surface:       bg,
-		SurfaceMuted:  s.Oklch(0.962, 0, 0),
-		SurfaceHover:  fg.Alpha(0.045),
-		SurfaceActive: fg.Alpha(0.08),
-		Border:        s.Oklch(0.925, 0, 0),
-		BorderSubtle:  s.Oklch(0.955, 0, 0),
-		BorderStrong:  s.Oklch(0.82, 0, 0),
-		Text:          fg,
-		TextSecondary: s.Oklch(0.46, 0, 0),
-		TextMuted:     s.Oklch(0.56, 0, 0),
-		PrimaryBg:     s.Oklch(0.22, 0, 0),
-		PrimaryText:   bg,
-		Success:       succ,
-		SuccessBg:     succ.Alpha(0.11),
-		Warning:       warn,
-		WarningBg:     warn.Alpha(0.12),
-		Danger:        errC,
-		DangerBg:      errC.Alpha(0.11),
-		ClaudeBrand:   s.Oklch(0.64, 0.14, 38),
-		GeminiBrand:   s.Oklch(0.58, 0.15, 245),
-		ShadowSoft:    s.RGBA(0, 0, 0, 0.055),
-		ShadowThumb:   s.RGBA(0, 0, 0, 0.075),
-		UIFont:        UIFont,
-		MonoFont:      MonoFont,
+		Dark:           false,
+		Stage:          s.Oklch(0.978, 0, 0),
+		Background:     bg,
+		Surface:        bg,
+		SurfaceMuted:   s.Oklch(0.962, 0, 0),
+		SurfaceHover:   fg.Alpha(0.045),
+		SurfaceActive:  fg.Alpha(0.08),
+		Border:         s.Oklch(0.925, 0, 0),
+		BorderSubtle:   s.Oklch(0.955, 0, 0),
+		BorderStrong:   s.Oklch(0.82, 0, 0),
+		Text:           fg,
+		TextSecondary:  s.Oklch(0.46, 0, 0),
+		TextMuted:      s.Oklch(0.56, 0, 0),
+		PrimaryBg:      s.Oklch(0.22, 0, 0),
+		PrimaryText:    bg,
+		ControlTrack:   s.Oklch(0.895, 0, 0),
+		ControlThumb:   bg,
+		ControlThumbOn: bg,
+		Success:        succ,
+		SuccessBg:      succ.Alpha(0.11),
+		Warning:        warn,
+		WarningBg:      warn.Alpha(0.12),
+		Danger:         errC,
+		DangerBg:       errC.Alpha(0.11),
+		DangerText:     bg,
+		ClaudeBrand:    s.Oklch(0.64, 0.14, 38),
+		GeminiBrand:    s.Oklch(0.58, 0.15, 245),
+		ShadowSoft:     s.RGBA(0, 0, 0, 0.055),
+		ShadowThumb:    s.RGBA(0, 0, 0, 0.075),
+		UIFont:         UIFont,
+		MonoFont:       MonoFont,
 	}
 }
 
@@ -179,32 +205,36 @@ func AdaptivePalette() Palette {
 		l := NewPalette(false)
 		d := NewPalette(true)
 		adaptivePaletteVal = Palette{
-			Stage:         s.LightDark(l.Stage, d.Stage),
-			Background:    s.LightDark(l.Background, d.Background),
-			Surface:       s.LightDark(l.Surface, d.Surface),
-			SurfaceMuted:  s.LightDark(l.SurfaceMuted, d.SurfaceMuted),
-			SurfaceHover:  s.LightDark(l.SurfaceHover, d.SurfaceHover),
-			SurfaceActive: s.LightDark(l.SurfaceActive, d.SurfaceActive),
-			Border:        s.LightDark(l.Border, d.Border),
-			BorderSubtle:  s.LightDark(l.BorderSubtle, d.BorderSubtle),
-			BorderStrong:  s.LightDark(l.BorderStrong, d.BorderStrong),
-			Text:          s.LightDark(l.Text, d.Text),
-			TextSecondary: s.LightDark(l.TextSecondary, d.TextSecondary),
-			TextMuted:     s.LightDark(l.TextMuted, d.TextMuted),
-			PrimaryBg:     s.LightDark(l.PrimaryBg, d.PrimaryBg),
-			PrimaryText:   s.LightDark(l.PrimaryText, d.PrimaryText),
-			Success:       s.LightDark(l.Success, d.Success),
-			SuccessBg:     s.LightDark(l.SuccessBg, d.SuccessBg),
-			Warning:       s.LightDark(l.Warning, d.Warning),
-			WarningBg:     s.LightDark(l.WarningBg, d.WarningBg),
-			Danger:        s.LightDark(l.Danger, d.Danger),
-			DangerBg:      s.LightDark(l.DangerBg, d.DangerBg),
-			ClaudeBrand:   s.LightDark(l.ClaudeBrand, d.ClaudeBrand),
-			GeminiBrand:   s.LightDark(l.GeminiBrand, d.GeminiBrand),
-			ShadowSoft:    s.LightDark(l.ShadowSoft, d.ShadowSoft),
-			ShadowThumb:   s.LightDark(l.ShadowThumb, d.ShadowThumb),
-			UIFont:        UIFont,
-			MonoFont:      MonoFont,
+			Stage:          s.LightDark(l.Stage, d.Stage),
+			Background:     s.LightDark(l.Background, d.Background),
+			Surface:        s.LightDark(l.Surface, d.Surface),
+			SurfaceMuted:   s.LightDark(l.SurfaceMuted, d.SurfaceMuted),
+			SurfaceHover:   s.LightDark(l.SurfaceHover, d.SurfaceHover),
+			SurfaceActive:  s.LightDark(l.SurfaceActive, d.SurfaceActive),
+			Border:         s.LightDark(l.Border, d.Border),
+			BorderSubtle:   s.LightDark(l.BorderSubtle, d.BorderSubtle),
+			BorderStrong:   s.LightDark(l.BorderStrong, d.BorderStrong),
+			Text:           s.LightDark(l.Text, d.Text),
+			TextSecondary:  s.LightDark(l.TextSecondary, d.TextSecondary),
+			TextMuted:      s.LightDark(l.TextMuted, d.TextMuted),
+			PrimaryBg:      s.LightDark(l.PrimaryBg, d.PrimaryBg),
+			PrimaryText:    s.LightDark(l.PrimaryText, d.PrimaryText),
+			ControlTrack:   s.LightDark(l.ControlTrack, d.ControlTrack),
+			ControlThumb:   s.LightDark(l.ControlThumb, d.ControlThumb),
+			ControlThumbOn: s.LightDark(l.ControlThumbOn, d.ControlThumbOn),
+			Success:        s.LightDark(l.Success, d.Success),
+			SuccessBg:      s.LightDark(l.SuccessBg, d.SuccessBg),
+			Warning:        s.LightDark(l.Warning, d.Warning),
+			WarningBg:      s.LightDark(l.WarningBg, d.WarningBg),
+			Danger:         s.LightDark(l.Danger, d.Danger),
+			DangerBg:       s.LightDark(l.DangerBg, d.DangerBg),
+			DangerText:     s.LightDark(l.DangerText, d.DangerText),
+			ClaudeBrand:    s.LightDark(l.ClaudeBrand, d.ClaudeBrand),
+			GeminiBrand:    s.LightDark(l.GeminiBrand, d.GeminiBrand),
+			ShadowSoft:     s.LightDark(l.ShadowSoft, d.ShadowSoft),
+			ShadowThumb:    s.LightDark(l.ShadowThumb, d.ShadowThumb),
+			UIFont:         UIFont,
+			MonoFont:       MonoFont,
 		}
 	})
 	return adaptivePaletteVal

@@ -196,7 +196,7 @@ func TestOpenCodePermissionsAndInteractiveCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildInteractiveCommand(opencode plan): %v", err)
 	}
-	want := "opencode --session ses_abc --model deepseek/deepseek-reasoner --agent plan"
+	want := "opencode --session ses_abc"
 	if spec.Display != want {
 		t.Fatalf("Display = %q, want %q", spec.Display, want)
 	}
@@ -210,6 +210,9 @@ func TestOpenCodePermissionsAndInteractiveCommand(t *testing.T) {
 	}, false)
 	if err != nil {
 		t.Fatalf("BuildInteractiveCommand(opencode allow-all): %v", err)
+	}
+	if specAllow.Display != "opencode --auto" {
+		t.Fatalf("Display(allow-all) = %q, want %q", specAllow.Display, "opencode --auto")
 	}
 	if len(specAllow.Env) != 1 || specAllow.Env[0] != `OPENCODE_PERMISSION={"*":"allow"}` {
 		t.Fatalf("expected OPENCODE_PERMISSION env in interactive spec, got %v", specAllow.Env)

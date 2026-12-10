@@ -223,9 +223,9 @@ func (a *App) renderFontPickerPopover(pal components.Palette) {
 							a.closeFontPicker()
 						})
 						defRow.Children(func() {
-							weight := s.Regular
+							weight := components.WeightRegular
 							if isDefault {
-								weight = s.Semibold
+								weight = components.WeightMedium
 							}
 							ui.Text(defaultLabel).Style(s.Font(fallbackStack), s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							if isDefault {
@@ -258,7 +258,7 @@ func (a *App) renderFontPickerPopover(pal components.Palette) {
 								rowAttrs := []s.Attr{
 									s.Width(s.Fill),
 									s.Padding(7, 10),
-									s.Radius(9),
+									s.Radius(8),
 									s.Justify(s.SpaceBetween),
 									s.Align(s.Center),
 									s.Gap(8),
@@ -279,9 +279,9 @@ func (a *App) renderFontPickerPopover(pal components.Palette) {
 									a.closeFontPicker()
 								})
 								row.Children(func() {
-									weight := s.Regular
+									weight := components.WeightRegular
 									if selected {
-										weight = s.Semibold
+										weight = components.WeightMedium
 									}
 									previewStack := components.ComposeFontStack(name, fallbackStack)
 									ui.Text(name).Style(

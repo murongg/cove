@@ -56,15 +56,21 @@ colors:
     slate: "#94A3B8"
 
 typography:
-  font-sans: "system-ui"
+  font-sans: "Inter, Hiragino Sans GB, PingFang SC, system-ui, sans-serif"
   font-mono: "SF Mono, Menlo, Monaco, Consolas, monospace"
+  weights:
+    regular: "300 (calibrated for CoreText smoothing to match Arc 400)"
+    medium: "400 (calibrated for CoreText smoothing to match Arc 500)"
+  tracking:
+    body: "-0.10px"
+    heading: "-0.25px"
   scale:
     micro: "11px"
     caption: "12px"
     body: "13px"
     title: "14px"
-    heading: "16px"
-    hero: "18px"
+    heading: "15px"
+    hero: "16px-18px"
 
 rounded:
   xs: "5px"
@@ -149,14 +155,18 @@ Surfaces step smoothly through four luminance tiers so containment is legible wi
 
 ## 3. Typography Rules
 
-- **UI Sans (`system-ui`):** Uses the native platform sans-serif stack for sharp subpixel rendering across macOS, Linux, and Windows.
+- **UI Sans (`components.UIFont`):** Bundled official Inter v4 (`Inter-Light`, `Inter-Regular`, `Inter-Medium`, `Inter-SemiBold`) with CJK and native system-ui fallbacks.
 - **Monospace (`components.MonoFont`):** `SF Mono, Menlo, Monaco, Consolas, monospace` — reserved for Git branches, worktree paths, file paths, `+N -M` diff counters, tool durations (`0.9s`), shell commands, keycaps (`⌘`, `↵`, `⌘K`), and terminal output.
-- **Type Scale & Weights:**
-  - `11px` (regular/medium): micro metadata — branch pills, diff counts, keycaps, section captions (`Tab color`), CLI tags, terminal lines.
-  - `12px` (regular/medium): buttons, tabs, sidebar thread titles, status pills, setting descriptions, tool rows.
-  - `13px` (regular/semibold): chat prose, user bubbles, composer input, context menu items, setting row titles, onboarding option titles.
-  - `14px–15px` (medium/semibold): brand mark (`Cove`), modal titles, section headings, Settings header.
-  - `16px–18px` (semibold): onboarding step headings and empty new-chat hero titles.
+- **Strict Two-Weight Hierarchy (Arc UI):** Never use `Semibold (600)` or `Bold (700)` in UI views. Because macOS CoreText font smoothing renders ~0.5–1 step heavier than web antialiased text, Cove maps Arc's two weights to semantic tokens in `internal/components/theme.go`:
+  - `components.WeightRegular` (`300`): body prose, descriptions, inactive sidebar/nav labels, Markdown text.
+  - `components.WeightMedium` (`400`): buttons, tabs, active nav/sidebar items, section headings, modal titles, badges, and key labels. Hierarchy comes from size, ink contrast (`Text` vs `TextSecondary` / `TextMuted`), and spacing rather than bold weight.
+- **Tracking & Tabular Numerals:** Body applies subtle negative tracking (`components.TrackingBody`), headings `14–18px` apply `components.TrackingHeading`, and changing/aligned counters (`+N -M`, file/group counts, sizes, progress) enable `s.FontFeatures(components.TabularNums)` (`tnum`).
+- **Type Scale:**
+  - `11px`: micro metadata — branch pills, diff counts, keycaps, section captions (`Tab color`), CLI tags, terminal lines.
+  - `12px`: buttons, tabs, sidebar thread titles, status pills, setting descriptions, tool rows.
+  - `13px`: chat prose, user bubbles, composer input, context menu items, setting row titles, onboarding option titles.
+  - `14px–15px`: brand mark (`Cove`), modal titles, section headings (`Settings`).
+  - `16px–18px`: onboarding step headings and empty new-chat hero titles.
 - **Truncation Rule:** Single-line titles, tabs, and list rows must apply `.SingleLine()` and `.MinWidth(0)` inside flex rows so long text elides cleanly without colliding with trailing badges or buttons.
 
 ## 4. Component Stylings
@@ -164,27 +174,27 @@ Surfaces step smoothly through four luminance tiers so containment is legible wi
 Reusable primitives live in `internal/components/` and establish Cove's visual vocabulary:
 
 - **Buttons (`internal/components/button.go`):**
-  - `PrimaryButton` / `PrimaryKeycapButton`: solid monochrome (`PrimaryBg` + `PrimaryText`), `RadiusControl (10px)`, `Padding(6, 13)`, subtle resting shadow, hover shifts fill to `88%` opacity. Never use gradients.
-  - `SecondaryButton`: `Surface` fill, `1px Border`, `RadiusControl (10px)`, hover transitions to `SurfaceMuted` + `BorderStrong`.
+  - `PrimaryButton` / `PrimaryKeycapButton`: solid monochrome (`PrimaryBg` + `PrimaryText`), `RadiusControl (10px)`, `Padding(6, 13)`, border-first at rest with subtle `ShadowSoft` on hover (`88%` opacity). Never use gradients.
+  - `SecondaryButton`: `Surface` fill, `1px Border`, `RadiusControl (10px)`, hover transitions to `SurfaceMuted` + `BorderStrong` + `ShadowSoft`.
   - `GhostButton` / `IconButton`: transparent at rest, `SurfaceHover` on hover, `SurfaceActive` when toggled on; icon buttons are `28×28` (`8px` radius) with explicit accessibility labels.
 - **Surfaces (`internal/components/surface.go`):**
-  - `Card`: `Surface` fill, `1px Border`, `RadiusPanel (16px)`, resting shadow.
-  - `Inset`: `SurfaceMuted` fill, `1px BorderSubtle`, `12px` radius — used for key-value approval parameters, expanded tool outputs, and collapsed resolved gates.
+  - `Card`: `Surface` fill, `1px Border`, `RadiusPanel (16px)`, zero resting shadow (shadows are reserved for floating layers).
+  - `Inset`: `SurfaceMuted` fill, `1px BorderSubtle`, concentric `10px` radius — used for key-value approval parameters, expanded tool outputs, and collapsed resolved gates.
   - `ComposerSurface`: `Surface` fill, `1px Border`, `RadiusSurface (20px)`, diffused `composer` shadow (`0, 6, 20`).
   - `Divider`: `1px` full-width `BorderSubtle` rule.
 - **Controls (`internal/components/controls.go`):**
-  - `Segmented`: `SurfaceMuted` track (`11px` radius, `3px` padding) with a raised `Surface` active thumb (`8px` radius, `1px BorderSubtle`, `ShadowThumb`). Set `stretch=true` to distribute equally (sidebar filter bar) and `stretch=false` to hug compact labels (`Unified | Split`, `Light | Dark | System`).
-  - `Switch`: `40×22` pill toggle (`PrimaryBg` when on, `BorderStrong` when off) with a `16×16` circular thumb (`PrimaryText` + `ShadowThumb`).
+  - `Segmented`: `SurfaceMuted` track (`11px` radius, `3px` padding) with a raised `Surface` active thumb (`8px` radius, `1px BorderSubtle`, `ShadowThumb`) driven by a zero-bounce spring. Labels keep constant `WeightMedium` with zero press-scale so only the highlight and ink color shift. Set `stretch=true` to distribute equally (sidebar filter bar) and `stretch=false` to hug compact labels (`Unified | Split`, `Light | Dark | System`).
+  - `Switch`: `40×22` pill toggle (`PrimaryBg` when on, `ControlTrack` when off) with a `16×16` circular thumb (`ControlThumb` / `ControlThumbOn` + `ShadowThumb`).
   - `StatusPill` & `Badge`: full-pill (`999px`) tinted semantic capsules (`WarningBg`, `SuccessBg`, `SurfaceMuted`).
   - `Keycap`: `5px` radius monospace cap (`⌘`, `↵`, `⌘K`), with an inverted translucent variant inside dark primary buttons.
   - `RemovableChip`: full-pill `Surface` tag with `1px Border` and trailing `×` for `@file` composer citations.
-  - `SearchInput` / `TextField`: `10px` radius, `1px Border`, `Surface` or `Background` fill with muted placeholder.
+  - `SearchInput` / `TextField`: `10px` radius, `1px Border`, `Surface` or `Background` fill with muted placeholder; pointer focus elevates the border to `BorderStrong` without drawing a focus halo.
   - `NavItem` & `SettingRow`: Settings navigation pill (`Surface` + `1px Border` + `ShadowSoft` when active) and two-column setting row (`title + muted description` left, control slot right, `16px` vertical padding, `1px BorderSubtle` bottom rule).
 - **Floating Overlays (`internal/components/menu.go`, `modal.go`):**
   - `MenuCard`: `14px` radius, `6px` padding, `1px Border`, floating shadow (`0, 12, 32`).
-  - `MenuItem` / `MenuSubmenuTrigger`: `9px` radius rows (`Padding(7, 10)`), leading `14px` icon, `13px` label, trailing muted shortcut (`⌘W`, `⌘R`) or chevron (`>`).
+  - `MenuItem` / `MenuSubmenuTrigger`: concentric `8px` radius rows (`Padding(7, 10)`), leading `14px` icon, `13px` label, trailing muted shortcut (`⌘W`, `⌘R`) or chevron (`>`).
   - `ColorSwatches`: `20×20` circular hit targets with a `1.5px` selection ring in `pal.Text` around a `12px` inner dot.
-  - `Modal`: centered dialog panel (`16px` radius, `18px` padding, `1px Border`, modal shadow) over a `28%` black scrim, dismissible with `Escape`.
+  - `Modal`: centered dialog panel (`RadiusSurface 20px`, `20px` padding, `1px Border`, modal shadow) over a `28%` black scrim, dismissible with `Escape`.
 - **Workspace & Agent Patterns (`internal/ui/`):**
   - **Multi-Tab Strip:** `40px` `Stage` bar; active tabs connect seamlessly to `Background` with `10, 10, 0, 0` top corners and side hairlines; pinned tabs group left with a quiet pin icon; right-click opens the floating context menu with 4-direction split submenu and color swatches.
   - **Inline Agent Blocks:**
@@ -199,7 +209,7 @@ Reusable primitives live in `internal/components/` and establish Cove's visual v
 - **Base Grid:** Strict `4px` spacing increments (`4, 8, 12, 16, 20, 22, 28px`).
 - **Primary Workspace Shell:** Nested `ui.Split` layout:
   1. **Left Sidebar (`260px`, resettable):** `54px` header, search + filter bar, repo-grouped thread list, `38px` footer with runtime indicator + hook trigger + Settings gear.
-  2. **Center Chat Area (flexible):** 1 pane by default, or 2 panes split `50/50` horizontally (`ui.SplitPercent`) or vertically (`ui.SplitVerticalPercent`). Each pane has its own `40px` tab bar, `44px` thread subheader, centered scrollable chat stream (`MaxWidth(740)`), optional `200px` slide-up `libghostty-vt` terminal tray, and pinned bottom `ComposerSurface`.
+  2. **Center Chat Area (flexible):** 1 pane by default. Each pane can split horizontally (`ui.SplitPercent`) or vertically (`ui.SplitVerticalPercent`) at an initial `50/50` ratio. Each pane has its own `40px` tab bar, `44px` thread subheader, centered scrollable chat stream (`MaxWidth(740)`), optional `200px` slide-up `libghostty-vt` terminal tray, and pinned bottom `ComposerSurface`.
   3. **Right Changes Inspector (`410px`, collapsible via `⌘D`):** `54px` header with `Unified | Split`, `MaxHeight(136)` changed files list, active file bar with `+ Quote in chat`, full-height `editor.DiffView`, and worktree lifecycle footer.
 - **Settings Layout:** Full-window layout with `60px` header (`Back` + `Settings` left, `310px` `Search settings ⌘K` right), `236px` `Stage` left nav column, and `MaxWidth(760)` scrollable right column (`Padding(28, 44)`) separated by clean `32px` section gaps.
 - **Baseline Alignment:** In split-pane chat mode, blank "New Chat" tabs pin their composer to the bottom so left and right pane composers align on the exact same baseline.
@@ -223,7 +233,7 @@ Reusable primitives live in `internal/components/` and establish Cove's visual v
 ## 7. Responsive & Adaptive Behavior
 
 - **Minimum Window Size:** `880×580` DIPs (default launch size `1320×840`).
-- **Compact Split-Pane Adaptation:** When 2 chat panes are open (`len(Panes) > 1`), composers automatically hide decorative `⌘ ↵` keycaps, shorten repo/agent labels (`api-server`, `claude`), and use compact primary CTA labels (`Start`) so controls never collide at ~500px pane width.
+- **Compact Split-Pane Adaptation:** When multiple chat panes are open (`len(Panes) > 1`), composers automatically hide decorative `⌘ ↵` keycaps, shorten repo/agent labels (`api-server`, `claude`), and use compact primary CTA labels (`Start`) so controls never collide at ~500px pane width.
 - **Viewport Clamping:** Context menus clamp inside window bounds via `components.ClampPosition`, and submenus automatically flip to the left side when opening right would clip the window edge.
 - **Wrapped Diffs:** Both inline and inspector `editor.DiffState` enable `Wrap: true` so long source lines remain legible in narrow panes.
 - **Theme & Locale Parity:** Every frame resolves `components.NewPalette(dark)` and applies `c.SetTheme(components.UITheme(pal))` so native MyGo widgets match both Light and Dark themes. All UI copy comes from `internal/i18n` (`en` and `zh-Hans`) and must fit cleanly without clipping in both languages.

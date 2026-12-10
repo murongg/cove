@@ -24,6 +24,7 @@ const (
 	defaultNPMRegistryBase = "https://registry.npmjs.org"
 	defaultGitHubAPIBase   = "https://api.github.com"
 	claudeGCSLatestURL     = "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest"
+	grokLatestURL          = "https://x.ai/cli/unified/latest"
 )
 
 // InstallMethod identifies how a local CLI coding agent was installed so Cove
@@ -298,7 +299,7 @@ func classifyInstallPath(paths ...string) InstallMethod {
 		return InstallMethodYarn
 	case hasAny("/node_modules/", "/.nvm/", "/.npm-global/", "/.npm-packages/", "/.npm/", "/.volta/", "/.fnm/", "/appdata/roaming/npm/", "/appdata/local/npm/", "/program files/nodejs/"):
 		return InstallMethodNpm
-	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.hermes/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
+	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.hermes/", "/.zcode/", "/zcode.app/", "/opt/zcode/", "/programs/zcode/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
 		return InstallMethodNative
 	default:
 		return InstallMethodUnknown
@@ -366,6 +367,16 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 
 	case ProviderCodex:
 		switch method {
+		case InstallMethodNative:
+			if strings.TrimSpace(binPath) != "" {
+				return UpdatePlan{
+					Provider:       provider,
+					Method:         InstallMethodNative,
+					Command:        binPath,
+					Args:           []string{"update"},
+					DisplayCommand: "codex update",
+				}, nil
+			}
 		case InstallMethodHomebrewCask:
 			if plan, ok := makePkgPlan("brew", "upgrade", "--cask", "codex"); ok {
 				return plan, nil
@@ -386,6 +397,21 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			if plan, ok := makePkgPlan("yarn", "global", "add", "@openai/codex@latest"); ok {
 				return plan, nil
 			}
+		case InstallMethodNpm:
+			if plan, ok := makePkgPlan("npm", "install", "-g", "@openai/codex@latest"); ok {
+				return plan, nil
+			}
+		}
+		// Modern Codex CLI ships a built-in `codex update` command; fall back to it
+		// before failing when no external package manager is available.
+		if strings.TrimSpace(binPath) != "" {
+			return UpdatePlan{
+				Provider:       provider,
+				Method:         InstallMethodNative,
+				Command:        binPath,
+				Args:           []string{"update"},
+				DisplayCommand: "codex update",
+			}, nil
 		}
 		if plan, ok := makePkgPlan("npm", "install", "-g", "@openai/codex@latest"); ok {
 			plan.Method = InstallMethodNpm
@@ -423,17 +449,73 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			DisplayCommand: "opencode upgrade",
 		}, nil
 
-	case ProviderHermes:
+	case ProviderHermes, ProviderGrok:
+		bin := BinaryName(provider)
 		if strings.TrimSpace(binPath) == "" {
-			return UpdatePlan{}, errors.New("hermes binary not found")
+			return UpdatePlan{}, fmt.Errorf("%s binary not found", bin)
 		}
 		return UpdatePlan{
 			Provider:       provider,
 			Method:         InstallMethodNative,
 			Command:        binPath,
 			Args:           []string{"update"},
-			DisplayCommand: "hermes update",
+			DisplayCommand: bin + " update",
 		}, nil
+
+	case ProviderZCode:
+		pkg := "zcode-app-cli@latest"
+		resolvedBin := binPath
+		if r, err := filepath.EvalSymlinks(binPath); err == nil && r != "" {
+			resolvedBin = r
+		}
+		if strings.Contains(strings.ToLower(strings.ReplaceAll(resolvedBin, `\`, "/")), "@zhipu/zcode") {
+			pkg = "@zhipu/zcode@latest"
+		}
+		switch method {
+		case InstallMethodHomebrewCask:
+			if plan, ok := makePkgPlan("brew", "upgrade", "--cask", "zcode"); ok {
+				return plan, nil
+			}
+		case InstallMethodHomebrew:
+			if plan, ok := makePkgPlan("brew", "upgrade", "zcode"); ok {
+				return plan, nil
+			}
+		case InstallMethodPnpm:
+			if plan, ok := makePkgPlan("pnpm", "add", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodBun:
+			if plan, ok := makePkgPlan("bun", "add", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodYarn:
+			if plan, ok := makePkgPlan("yarn", "global", "add", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodNpm:
+			if plan, ok := makePkgPlan("npm", "install", "-g", pkg); ok {
+				return plan, nil
+			}
+		}
+		if plan, ok := makePkgPlan("npm", "install", "-g", pkg); ok {
+			plan.Method = InstallMethodNpm
+			return plan, nil
+		}
+		if plan, ok := makePkgPlan("brew", "upgrade", "--cask", "zcode"); ok {
+			plan.Method = InstallMethodHomebrewCask
+			return plan, nil
+		}
+		return UpdatePlan{}, errors.New("no supported package manager (npm, pnpm, bun, yarn, or brew) found in PATH to update zcode")
+
+	case ProviderPi:
+		if strings.TrimSpace(binPath) == "" {
+			return UpdatePlan{}, errors.New("pi binary not found")
+		}
+		bin, args, err := piCommand(binPath, []string{"update", "--self"})
+		if err != nil {
+			return UpdatePlan{}, err
+		}
+		return UpdatePlan{Provider: provider, Method: method, Command: bin, Args: args, DisplayCommand: "pi update --self"}, nil
 
 	default:
 		return UpdatePlan{}, fmt.Errorf("unsupported agent provider: %s", provider)
@@ -451,7 +533,19 @@ func (u *CLIUpdater) ProbeInstalledVersion(ctx context.Context, provider Provide
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(probeCtx, binPath, "--version")
+	execBin := binPath
+	execArgs := []string{"--version"}
+	var err error
+	switch provider {
+	case ProviderZCode:
+		execBin, execArgs, err = resolveZCodeExec(binPath, execArgs)
+	case ProviderPi:
+		execBin, execArgs, err = piCommand(binPath, execArgs)
+	}
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(probeCtx, execBin, execArgs...)
 	cmd.Stdin = bytes.NewReader(nil)
 	process.HideConsoleWindow(cmd)
 	out, err := cmd.CombinedOutput()
@@ -508,6 +602,26 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 
 	case ProviderHermes:
 		return u.fetchGitHubLatest(ctx, "NousResearch/hermes-agent")
+	case ProviderGrok:
+		ver, err := u.fetchPlainVersion(ctx, grokLatestURL)
+		if err != nil {
+			return "", "", err
+		}
+		return ver, "https://grok.com/product/build/changelog", nil
+
+	case ProviderZCode:
+		if ver, url, err := u.fetchGitHubLatest(ctx, "zai-org/ZCode"); err == nil && ver != "" {
+			return ver, url, nil
+		}
+		ver, err := u.fetchNPMLatest(ctx, "zcode-app-cli")
+		if err != nil {
+			return "", "", err
+		}
+		return ver, "https://github.com/zai-org/ZCode/releases", nil
+
+	case ProviderPi:
+		ver, err := u.fetchNPMLatest(ctx, "@earendil-works%2Fpi-coding-agent")
+		return ver, "https://github.com/earendil-works/pi/releases", err
 
 	default:
 		return "", "", fmt.Errorf("unsupported provider %s", provider)

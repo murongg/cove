@@ -11,22 +11,30 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"cove/internal/config"
 )
 
 const maxInlineMediaBytes = 15 << 20 // 15 MiB
 
-func readPromptImage(path string) (string, []byte, error) {
-	var mime string
-	switch strings.ToLower(filepath.Ext(path)) {
+func acpImageMIME(path string) string {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
 	case ".png":
-		mime = "image/png"
+		return "image/png"
 	case ".jpg", ".jpeg":
-		mime = "image/jpeg"
+		return "image/jpeg"
 	case ".webp":
-		mime = "image/webp"
+		return "image/webp"
 	case ".gif":
-		mime = "image/gif"
+		return "image/gif"
 	default:
+		return ""
+	}
+}
+
+func readPromptImage(path string) (string, []byte, error) {
+	mime := acpImageMIME(path)
+	if mime == "" {
 		return "", nil, fmt.Errorf("unsupported image format: %s", path)
 	}
 	const maxPromptImageBytes = 10 << 20
@@ -55,11 +63,15 @@ func readPromptImage(path string) (string, []byte, error) {
 // mediaDirOverride lets unit tests redirect saved inline media to t.TempDir().
 var mediaDirOverride string
 
-func inlineMediaDir() string {
+func inlineMediaDir() (string, error) {
 	if mediaDirOverride != "" {
-		return mediaDirOverride
+		return mediaDirOverride, nil
 	}
-	return filepath.Join(os.TempDir(), "cove-media")
+	prefsPath, err := config.DefaultPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(prefsPath), "media"), nil
 }
 
 func extForImageMIME(mime string) string {
@@ -95,8 +107,8 @@ func isImagePathExt(p string) bool {
 }
 
 // saveBase64Image decodes an inline base64 image block into a content-addressed
-// file under cove-media so Cove can render it via Markdown without bloating
-// persisted JSON history with megabytes of base64 text.
+// file alongside Cove's persisted history so its Markdown reference survives
+// temporary-directory cleanup without embedding base64 in the history.
 func saveBase64Image(mimeType, b64 string) string {
 	s := strings.TrimSpace(b64)
 	if s == "" {
@@ -132,8 +144,11 @@ func saveBase64Image(mimeType, b64 string) string {
 		return ""
 	}
 	sum := sha256.Sum256(raw)
-	dir := inlineMediaDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dir, err := inlineMediaDir()
+	if err != nil {
+		return ""
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return ""
 	}
 	target := filepath.Join(dir, "img-"+hex.EncodeToString(sum[:8])+ext)

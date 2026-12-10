@@ -401,3 +401,100 @@ func TestIsLocalCommitReflog(t *testing.T) {
 		}
 	}
 }
+
+func TestParseGitRemote(t *testing.T) {
+	cases := []struct {
+		remote   string
+		wantHost string
+		wantSlug string
+	}{
+		{"https://github.com/acme/demo.git", "github.com", "acme/demo"},
+		{"https://www.github.com/acme/demo/", "github.com", "acme/demo"},
+		{"git@github.com:acme/demo.git", "github.com", "acme/demo"},
+		{"ssh://git@github.com:22/acme/demo.git", "github.com", "acme/demo"},
+		{"https://gitlab.com/group/sub/proj.git", "gitlab.com", "group/sub/proj"},
+		{"git@gitlab.com:group/sub/proj.git", "gitlab.com", "group/sub/proj"},
+		{"/local/path/repo", "", ""},
+		{"", "", ""},
+	}
+	for _, tc := range cases {
+		host, slug := ParseGitRemote(tc.remote)
+		if host != tc.wantHost || slug != tc.wantSlug {
+			t.Errorf("ParseGitRemote(%q) = (%q, %q), want (%q, %q)", tc.remote, host, slug, tc.wantHost, tc.wantSlug)
+		}
+	}
+}
+
+func TestFileDiffAgainstBase(t *testing.T) {
+	ctx := context.Background()
+	repo := initSyntheticRepo(t)
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+
+	// Create a nested unchanged file on main before branching.
+	nestedDir := filepath.Join(repo, "pkg", "ui")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedDir, "view.go"), []byte("package ui\n\nconst v = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", "-A")
+	run(repo, "commit", "-m", "add pkg/ui/view.go")
+
+	// Branch off main and commit edits to pkg/ui/view.go so git status is clean.
+	run(repo, "checkout", "-b", "feat/branch-diff")
+	if err := os.WriteFile(filepath.Join(nestedDir, "view.go"), []byte("package ui\n\nconst v = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", "-A")
+	run(repo, "commit", "-m", "update view.go on feature branch")
+
+	// Working tree is clean (StatusAndDiffs returns 0 files).
+	dirty, err := StatusAndDiffs(ctx, repo, "main")
+	if err != nil {
+		t.Fatalf("StatusAndDiffs: %v", err)
+	}
+	if len(dirty) != 0 {
+		t.Fatalf("expected clean working tree, got %d changes", len(dirty))
+	}
+
+	// FileDiffAgainstBase finds the committed change by exact path and by unique basename.
+	ch, err := FileDiffAgainstBase(ctx, repo, "main", "pkg/ui/view.go")
+	if err != nil {
+		t.Fatalf("FileDiffAgainstBase exact: %v", err)
+	}
+	if ch == nil || ch.Path != "pkg/ui/view.go" || ch.ChangeKind != "M" ||
+		!strings.Contains(ch.OldContent, "const v = 1") || !strings.Contains(ch.NewContent, "const v = 2") {
+		t.Fatalf("unexpected FileDiffAgainstBase exact result: %+v", ch)
+	}
+
+	chByName, err := FileDiffAgainstBase(ctx, repo, "main", "view.go")
+	if err != nil {
+		t.Fatalf("FileDiffAgainstBase basename: %v", err)
+	}
+	if chByName == nil || chByName.Path != "pkg/ui/view.go" {
+		t.Fatalf("expected basename lookup to resolve pkg/ui/view.go, got %+v", chByName)
+	}
+
+	// Unchanged files return (nil, nil).
+	unchanged, err := FileDiffAgainstBase(ctx, repo, "main", "hello.go")
+	if err != nil {
+		t.Fatalf("FileDiffAgainstBase unchanged: %v", err)
+	}
+	if unchanged != nil {
+		t.Fatalf("expected nil for unchanged file hello.go, got %+v", unchanged)
+	}
+}

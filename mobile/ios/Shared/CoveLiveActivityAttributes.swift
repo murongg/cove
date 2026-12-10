@@ -1,0 +1,46 @@
+import ActivityKit
+import Foundation
+
+/// Shared ActivityKit payload rendered on the iOS Lock Screen and Dynamic Island.
+/// Mirrors Cove's live workspace counts so future APNs push-to-update payloads
+/// from `cove serve` can update this activity without changing the schema.
+public struct CoveLiveActivityAttributes: ActivityAttributes, Sendable {
+    public struct ContentState: Codable, Hashable, Sendable {
+        public var runningCount: Int
+        public var pendingApprovalCount: Int
+        public var headline: String
+        public var activeRepo: String
+        public var activeBranch: String
+        public var activeProvider: String
+        public var latencyMs: Int
+        public var progress: Double
+
+        public init(
+            runningCount: Int,
+            pendingApprovalCount: Int,
+            headline: String,
+            activeRepo: String,
+            activeBranch: String,
+            activeProvider: String,
+            latencyMs: Int,
+            progress: Double
+        ) {
+            self.runningCount = runningCount
+            self.pendingApprovalCount = pendingApprovalCount
+            self.headline = headline
+            self.activeRepo = activeRepo
+            self.activeBranch = activeBranch
+            self.activeProvider = activeProvider
+            self.latencyMs = latencyMs
+            self.progress = progress
+        }
+    }
+
+    public var hostName: String
+    public var tailscaleHost: String
+
+    public init(hostName: String, tailscaleHost: String) {
+        self.hostName = hostName
+        self.tailscaleHost = tailscaleHost
+    }
+}

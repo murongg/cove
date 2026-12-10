@@ -1,0 +1,446 @@
+package coveui
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/config"
+	"cove/internal/core"
+	"cove/internal/remote"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type syntheticRemoteRunner struct{}
+
+func (syntheticRemoteRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Live synced reply for: " + req.Prompt})
+		onEvent(agent.Event{Kind: agent.EventDone})
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
+	tmp := t.TempDir()
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.Runner = syntheticRemoteRunner{}
+	app.Repos = []Repo{{ID: "r1", Name: "demo", Path: tmp, BaseBranch: "main"}}
+	app.Threads = []*Thread{{
+		ID:           "th-live-1",
+		RepoID:       "r1",
+		Title:        "Live sync test",
+		Branch:       "main",
+		BaseBranch:   "main",
+		WorktreePath: tmp,
+		Workspace:    WorkspaceMainRepo,
+		Provider:     ProviderClaude,
+		ModelLabel:   "Claude Code",
+		Status:       StatusReady,
+		IsDemo:       false,
+	}}
+	app.ActiveThreadID = "th-live-1"
+	defer app.Close()
+
+	auth, err := remote.NewAuthStore(filepath.Join(tmp, "remote-devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	_, token, err := auth.ExchangePairingCode(code, "Synthetic Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(app.RemoteHandler(auth))
+	defer ts.Close()
+
+	// 1. Open SSE stream from "mobile" BEFORE desktop sends a prompt.
+	sseCtx, cancelSSE := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelSSE()
+
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	sseReq.Header.Set("Authorization", "Bearer "+token)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil || sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE open failed: err=%v resp=%v", err, sseResp)
+	}
+	defer sseResp.Body.Close()
+
+	eventsCh := make(chan string, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				eventsCh <- strings.TrimPrefix(line, "event: ")
+			}
+		}
+	}()
+
+	// 2. Desktop sends a message -> mobile MUST receive real-time SSE events immediately.
+	app.dispatchPromptToThread(nil, app.Threads[0], "hello from desktop", nil, nil)
+
+	seen := map[string]bool{}
+	deadline := time.After(2 * time.Second)
+	for !(seen["message.created"] && seen["thread.finished"]) {
+		select {
+		case ev := <-eventsCh:
+			seen[ev] = true
+		case <-deadline:
+			t.Fatalf("timed out waiting for desktop->mobile SSE events, saw=%v", seen)
+		}
+	}
+
+	// Verify mobile GET /api/v1/threads/{id} sees both desktop user prompt and live reply.
+	getReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/threads/th-live-1", nil)
+	getReq.Header.Set("Authorization", "Bearer "+token)
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil || getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET thread failed: %v %v", err, getResp)
+	}
+	var remoteTh core.Thread
+	_ = json.NewDecoder(getResp.Body).Decode(&remoteTh)
+	getResp.Body.Close()
+	if len(remoteTh.Messages) < 2 || remoteTh.Messages[0].Text != "hello from desktop" {
+		t.Fatalf("unexpected remote thread messages: %+v", remoteTh.Messages)
+	}
+
+	// 3. Mobile sends a message -> desktop app.Threads MUST update immediately.
+	postReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/threads/th-live-1/messages",
+		strings.NewReader(`{"text":"hello from phone","permission_mode":"ask"}`))
+	postReq.Header.Set("Authorization", "Bearer "+token)
+	postReq.Header.Set("Content-Type", "application/json")
+	postResp, err := http.DefaultClient.Do(postReq)
+	if err != nil || postResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST mobile message failed: %v %v", err, postResp)
+	}
+	postResp.Body.Close()
+
+	// Wait briefly for the synthetic runner turn to complete on desktop.
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		app.testMu.Lock()
+		n := len(app.Threads[0].Messages)
+		lastText := ""
+		if n > 0 {
+			lastText = app.Threads[0].Messages[n-1].Text
+		}
+		app.testMu.Unlock()
+		if n >= 4 && strings.Contains(lastText, "hello from phone") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	app.testMu.Lock()
+	msgs := app.Threads[0].Messages
+	app.testMu.Unlock()
+	if len(msgs) < 4 || msgs[2].Text != "hello from phone" || !strings.Contains(msgs[3].Text, "hello from phone") {
+		t.Fatalf("expected mobile prompt and reply synced into desktop App, got len=%d", len(msgs))
+	}
+
+	// 4. Mobile resolves a desktop pending approval card in real time.
+	app.testMu.Lock()
+	ap := &ApprovalCard{
+		ID:       "ap-sync-1",
+		Headline: "Run git push",
+		State:    ApprovalPending,
+	}
+	app.Threads[0].Status = StatusWaiting
+	app.Threads[0].Messages = append(app.Threads[0].Messages, &Message{
+		ID:        "msg-ap-1",
+		Approvals: []*ApprovalCard{ap},
+	})
+	app.testMu.Unlock()
+
+	apReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/approvals/ap-sync-1",
+		strings.NewReader(`{"decision":"approved"}`))
+	apReq.Header.Set("Authorization", "Bearer "+token)
+	apReq.Header.Set("Content-Type", "application/json")
+	apResp, err := http.DefaultClient.Do(apReq)
+	if err != nil || apResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST approval resolve failed: %v %v", err, apResp)
+	}
+	apResp.Body.Close()
+
+	app.testMu.Lock()
+	state := ap.State
+	app.testMu.Unlock()
+	if state != ApprovalApproved {
+		t.Fatalf("expected desktop ApprovalCard to become ApprovalApproved, got %v", state)
+	}
+
+	// 5. Mobile switches thread model via PATCH /api/v1/threads/{id}.
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/threads/th-live-1",
+		strings.NewReader(`{"model_id":"claude-opus-4-6","model_label":"Claude Opus 4.6","effort":"high"}`))
+	patchReq.Header.Set("Authorization", "Bearer "+token)
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchResp, err := http.DefaultClient.Do(patchReq)
+	if err != nil || patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH thread model failed: %v %v", err, patchResp)
+	}
+	patchResp.Body.Close()
+
+	app.testMu.Lock()
+	gotModelID, gotModelLabel, gotEffort := app.Threads[0].ModelID, app.Threads[0].ModelLabel, app.Threads[0].Effort
+	app.testMu.Unlock()
+	if gotModelID != "claude-opus-4-6" || gotModelLabel != "Claude Opus 4.6" || gotEffort != "high" {
+		t.Fatalf("expected model updated on desktop, got id=%q label=%q effort=%q", gotModelID, gotModelLabel, gotEffort)
+	}
+
+	// 6. Mobile deletes thread via DELETE /api/v1/threads/{id}.
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/threads/th-live-1", nil)
+	delReq.Header.Set("Authorization", "Bearer "+token)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE thread failed: %v %v", err, delResp)
+	}
+	delResp.Body.Close()
+
+	app.testMu.Lock()
+	remaining := len(app.Threads)
+	app.testMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected thread deleted from desktop App, still have %d", remaining)
+	}
+}
+
+func TestMobileSyncTogglePersistenceAndQRModal(t *testing.T) {
+	tmp := t.TempDir()
+	prefsPath := filepath.Join(tmp, "preferences.json")
+	devicesPath := filepath.Join(tmp, "remote-devices.json")
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	app.PrefsPath = prefsPath
+	defer app.Close()
+
+	// Start on an ephemeral loopback port so tests never collide with port 8420.
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", devicesPath); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+	if !app.RemoteRunning() || !app.MobileSyncEnabled {
+		t.Fatalf("expected remote server running and enabled")
+	}
+
+	qr1 := app.RemoteQRSVG()
+	if qr1 == nil {
+		t.Fatalf("expected non-nil QR SVG while server is running")
+	}
+	if qrCached := app.RemoteQRSVG(); qrCached != qr1 {
+		t.Fatalf("expected RemoteQRSVG to return cached pointer for unchanged pairing URI")
+	}
+
+	oldCode := app.RemotePairingCode()
+	newCode := app.RegenerateRemotePairingCode()
+	if newCode == "" || newCode == oldCode {
+		t.Fatalf("expected regenerated pairing code to change, old=%q new=%q", oldCode, newCode)
+	}
+	qr2 := app.RemoteQRSVG()
+	if qr2 == nil || qr2 == qr1 {
+		t.Fatalf("expected RemoteQRSVG to regenerate after code rotation")
+	}
+
+	// Render Settings -> General and open the QR modal via button click.
+	app.OpenSettings()
+	tester.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-mobile-sync-light.png"), tester.Image())
+	}
+
+	if err := tester.Click("显示二维码"); err != nil {
+		t.Fatalf("click Show QR button: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if !app.MobileQRModalOpen {
+		t.Fatalf("expected MobileQRModalOpen=true after clicking Show QR")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-light.png"), tester.Image())
+	}
+
+	// Render in Dark mode too so we verify white QR matte contrast.
+	app.ThemeMode = 2
+	app.Sync()
+	tester.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-dark.png"), tester.Image())
+	}
+
+	// Escape should dismiss the QR modal without closing Settings.
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if app.MobileQRModalOpen {
+		t.Fatalf("expected Escape to dismiss QR modal")
+	}
+	if !app.ShowSettings {
+		t.Fatalf("expected Settings to remain open when Escape closes QR modal")
+	}
+
+	// Re-open QR modal, then disable sync via Switch and verify server stops + prefs persist.
+	if err := tester.Click("显示二维码"); err != nil {
+		t.Fatalf("re-open QR modal: %v", err)
+	}
+	if err := tester.Click("完成"); err != nil {
+		t.Fatalf("close QR modal via Done button: %v", err)
+	}
+	if app.MobileQRModalOpen {
+		t.Fatalf("expected MobileQRModalOpen=false after Done click")
+	}
+
+	if err := tester.Click("Toggle 手机端局域网实时同步"); err != nil {
+		t.Fatalf("toggle mobile sync switch off: %v", err)
+	}
+	if app.MobileSyncEnabled || app.RemoteRunning() {
+		t.Fatalf("expected mobile sync disabled and server stopped, enabled=%v running=%v", app.MobileSyncEnabled, app.RemoteRunning())
+	}
+	app.persistWG.Wait()
+
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load saved prefs: %v", err)
+	}
+	if saved.MobileSyncOn() {
+		t.Fatalf("expected persisted MobileSyncOn()=false after toggling off")
+	}
+}
+
+func TestMobileSyncAdvertisesTailscaleURLAndLANSwitch(t *testing.T) {
+	tmp := t.TempDir()
+	prefsPath := filepath.Join(tmp, "preferences.json")
+	devicesPath := filepath.Join(tmp, "remote-devices.json")
+
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = prefsPath
+	defer app.Close()
+	// Synthetic detector: headless tests must never exec the real tailscale CLI.
+	app.tailscaleDetect = func(port string) remote.TailscaleStatus {
+		return remote.TailscaleStatus{Available: true, DNSName: "devbox.example-tailnet.ts.net", IPv4: "100.101.102.103"}
+	}
+
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", devicesPath); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+	app.refreshTailscaleStatus()
+
+	_, port, _ := strings.Cut(app.RemoteLANURL()[len("http://"):], ":")
+	wantTS := "http://100.101.102.103:" + port
+	if got := app.RemoteTailscaleURL(); got != wantTS {
+		t.Fatalf("RemoteTailscaleURL=%q want %q", got, wantTS)
+	}
+	if got := app.RemotePairingURL(); got != wantTS {
+		t.Fatalf("expected pairing URL to prefer Tailscale, got %q", got)
+	}
+	if uri := app.RemotePairingURI(); !strings.Contains(uri, url.QueryEscape(wantTS)) || !strings.Contains(uri, app.RemotePairingCode()) {
+		t.Fatalf("pairing URI should embed Tailscale URL and code, got %q", uri)
+	}
+	snap := (&desktopRemoteAdapter{app: app}).Snapshot()
+	if snap.Host.TailscaleHost != "100.101.102.103:"+port {
+		t.Fatalf("snapshot TailscaleHost=%q", snap.Host.TailscaleHost)
+	}
+
+	app.OpenSettings()
+	tester.Frame()
+	if !tester.HasExactText(wantTS) {
+		t.Fatalf("expected Settings to show Tailscale URL %q", wantTS)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-mobile-sync-tailscale-light.png"), tester.Image())
+	}
+
+	codeBefore := app.RemotePairingCode()
+	if err := tester.Click("LAN"); err != nil {
+		t.Fatalf("click LAN segment: %v", err)
+	}
+	tester.Frame()
+	if app.MobileSyncNetwork != mobileSyncNetworkLAN {
+		t.Fatalf("expected MobileSyncNetwork=lan, got %q", app.MobileSyncNetwork)
+	}
+	if got := app.RemotePairingURL(); got != app.RemoteLANURL() {
+		t.Fatalf("expected LAN pairing URL after switching, got %q", got)
+	}
+	if app.RemotePairingCode() != codeBefore || !strings.Contains(app.RemotePairingURI(), url.QueryEscape(app.RemoteLANURL())) {
+		t.Fatalf("switching network must keep the code and swap the URI host, got %q", app.RemotePairingURI())
+	}
+	app.persistWG.Wait()
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load saved prefs: %v", err)
+	}
+	if saved.MobileSyncNetwork != mobileSyncNetworkLAN {
+		t.Fatalf("expected persisted mobile_sync_network=lan, got %q", saved.MobileSyncNetwork)
+	}
+
+	// A re-detection must not override the user's explicit LAN choice.
+	app.refreshTailscaleStatus()
+	if got := app.RemotePairingURL(); got != app.RemoteLANURL() {
+		t.Fatalf("re-detect overrode LAN choice: %q", got)
+	}
+
+	if err := tester.Click("Tailscale"); err != nil {
+		t.Fatalf("click Tailscale segment: %v", err)
+	}
+	tester.Frame()
+	if got := app.RemotePairingURL(); got != wantTS {
+		t.Fatalf("expected Tailscale URL after switching back, got %q", got)
+	}
+
+	if err := tester.Click("Show QR"); err != nil {
+		t.Fatalf("open QR modal: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText(app.t("settings.general.mobileSyncQRHintTailscale")) {
+		t.Fatalf("expected Tailscale-specific QR hint in modal")
+	}
+	app.ThemeMode = 2
+	app.Sync()
+	tester.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-tailscale-dark.png"), tester.Image())
+	}
+}
+
+func TestMobileSyncWithoutTailscaleShowsHintAndUsesLAN(t *testing.T) {
+	tmp := t.TempDir()
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = filepath.Join(tmp, "preferences.json")
+	defer app.Close()
+	detectCalls := 0
+	app.tailscaleDetect = func(port string) remote.TailscaleStatus {
+		detectCalls++
+		return remote.TailscaleStatus{}
+	}
+
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", filepath.Join(tmp, "remote-devices.json")); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+	app.refreshTailscaleStatus()
+	if app.RemoteTailscaleURL() != "" || app.RemotePairingURL() != app.RemoteLANURL() {
+		t.Fatalf("expected LAN-only pairing without Tailscale, ts=%q pair=%q", app.RemoteTailscaleURL(), app.RemotePairingURL())
+	}
+
+	app.OpenSettings()
+	tester.Frame()
+	if !tester.HasText(app.t("settings.general.mobileSyncTailscaleMissing")) {
+		t.Fatalf("expected Tailscale-missing hint in Settings")
+	}
+	if tester.HasExactText("LAN") {
+		t.Fatalf("network switch should be hidden when Tailscale is unavailable")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-mobile-sync-no-tailscale-light.png"), tester.Image())
+	}
+}

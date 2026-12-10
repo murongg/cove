@@ -437,7 +437,7 @@ func TestHermesPermissionsAndInteractiveCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildInteractiveCommand(hermes accept_edits): %v", err)
 	}
-	want := "hermes chat --resume hermes-sess-42 --model anthropic/claude-sonnet-4-6"
+	want := "hermes chat --tui --accept-hooks --checkpoints --resume hermes-sess-42 --model anthropic/claude-sonnet-4-6"
 	if spec.Display != want {
 		t.Fatalf("Display = %q, want %q", spec.Display, want)
 	}
@@ -452,8 +452,9 @@ func TestHermesPermissionsAndInteractiveCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildInteractiveCommand(hermes yolo): %v", err)
 	}
-	if specYolo.Display != "hermes chat --yolo" {
-		t.Fatalf("Display = %q, want %q", specYolo.Display, "hermes chat --yolo")
+	wantYolo := "hermes chat --tui --accept-hooks --checkpoints --yolo"
+	if specYolo.Display != wantYolo {
+		t.Fatalf("Display = %q, want %q", specYolo.Display, wantYolo)
 	}
 	if len(specYolo.Env) != 1 || specYolo.Env[0] != "HERMES_YOLO_MODE=1" {
 		t.Fatalf("expected HERMES_YOLO_MODE=1 in interactive spec, got %v", specYolo.Env)

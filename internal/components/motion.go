@@ -24,19 +24,21 @@ var (
 		NonMotion: true,
 	}
 
-	// AnimSpring drives tactile micro-interactions (chevron rotation, switch thumb, press scale).
+	// AnimSpring drives tactile micro-interactions (chevron rotation, switch thumb, sliding pill).
+	// Critically damped (Bounce: 0) per Arc UI's snappy/morph presets so indicators settle without overshoot.
 	AnimSpring = ui.Animation{
 		Spring: ui.SpringOptions{
-			Duration: 220 * time.Millisecond,
-			Bounce:   0.08,
+			Duration: 200 * time.Millisecond,
+			Bounce:   0,
 		},
 	}
 
-	// AnimPanel drives smooth enter/exit transitions for overlays and drawers.
+	// AnimPanel drives smooth enter/exit transitions for overlays and drawers
+	// using a critically damped spring with zero bounce.
 	AnimPanel = ui.Animation{
 		Spring: ui.SpringOptions{
-			Duration: 200 * time.Millisecond,
-			Bounce:   0.05,
+			Duration: 220 * time.Millisecond,
+			Bounce:   0,
 		},
 	}
 

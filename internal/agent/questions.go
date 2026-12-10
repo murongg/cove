@@ -70,7 +70,11 @@ func (q *questionRequest) Reply(answers []QuestionAnswer) bool {
 		return false
 	}
 	response, ok := q.prepare(answers)
-	if !ok || !q.closed.CompareAndSwap(false, true) {
+	return ok && q.offer(response)
+}
+
+func (q *questionRequest) offer(response any) bool {
+	if !q.Pending() || !q.closed.CompareAndSwap(false, true) {
 		return false
 	}
 	q.out <- response
@@ -557,15 +561,19 @@ func isExplicitOtherOption(label string) bool {
 }
 
 // ParseStructuredQuestions decodes structured question tool payloads emitted by
-// Antigravity (`ask_question`) or Claude Code (`AskUserQuestion`).
+// Antigravity (`ask_question`), Claude Code (`AskUserQuestion`), or ZCode
+// (`interaction/requestUserInput`).
 func ParseStructuredQuestions(rawInput json.RawMessage) []QuestionItem {
 	if len(rawInput) == 0 {
 		return nil
 	}
 	var payload struct {
+		Prompt    string `json:"prompt"`
 		Questions []struct {
 			Question      string            `json:"question"`
 			Header        string            `json:"header"`
+			Title         string            `json:"title"`
+			Prompt        string            `json:"prompt"`
 			IsMultiSelect bool              `json:"is_multi_select"`
 			MultiSelect   bool              `json:"multiSelect"`
 			Options       []json.RawMessage `json:"options"`
@@ -577,13 +585,14 @@ func ParseStructuredQuestions(rawInput json.RawMessage) []QuestionItem {
 
 	out := make([]QuestionItem, 0, len(payload.Questions))
 	for _, q := range payload.Questions {
-		prompt := strings.TrimSpace(firstNonEmpty(q.Question, q.Header))
+		prompt := strings.TrimSpace(firstNonEmpty(q.Question, q.Prompt, q.Title, q.Header, payload.Prompt))
 		opts := make([]QuestionOption, 0, len(q.Options))
 		hasOther := false
 		for idx, rawOpt := range q.Options {
 			var strOpt string
 			if json.Unmarshal(rawOpt, &strOpt) == nil {
 				opt := buildQuestionOption(idx+1, strOpt)
+				opt.Value = strOpt
 				if opt.Label != "" {
 					if isExplicitOtherOption(opt.Label) {
 						hasOther = true
@@ -594,16 +603,21 @@ func ParseStructuredQuestions(rawInput json.RawMessage) []QuestionItem {
 			}
 			var objOpt struct {
 				Label       string `json:"label"`
+				Title       string `json:"title"`
+				Value       string `json:"value"`
 				Description string `json:"description"`
 			}
-			if json.Unmarshal(rawOpt, &objOpt) == nil && strings.TrimSpace(objOpt.Label) != "" {
-				opt := buildQuestionOption(idx+1, objOpt.Label)
-				opt.Value = objOpt.Label
-				opt.Description = strings.TrimSpace(objOpt.Description)
-				if isExplicitOtherOption(opt.Label) {
-					hasOther = true
+			if json.Unmarshal(rawOpt, &objOpt) == nil {
+				lbl := strings.TrimSpace(firstNonEmpty(objOpt.Label, objOpt.Title, objOpt.Value))
+				if lbl != "" {
+					opt := buildQuestionOption(idx+1, lbl)
+					opt.Value = firstNonEmpty(objOpt.Label, objOpt.Title, objOpt.Value)
+					opt.Description = strings.TrimSpace(objOpt.Description)
+					if isExplicitOtherOption(opt.Label) {
+						hasOther = true
+					}
+					opts = append(opts, opt)
 				}
-				opts = append(opts, opt)
 			}
 		}
 		if len(opts) == 0 {

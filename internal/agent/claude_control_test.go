@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -9,82 +8,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestClaudeQuestionControl(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var wire bytes.Buffer
-	replies := make(chan json.RawMessage, 2)
-	controller := &claudeControl{
-		ctx: ctx, approvals: make(map[string]chan ApprovalDecision), questions: make(map[string]*questionRequest),
-		write: func(frame any) error {
-			raw, err := json.Marshal(frame)
-			if err == nil {
-				replies <- raw
-			}
-			return err
-		},
-	}
-	wire.WriteString(`{"type":"control_request","request_id":"mock-question","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which color?","options":[{"label":"Amber (Recommended)"},{"label":"Blue"}]}]}}}`)
-	if !controller.line(wire.String(), func(ev Event) {
-		if ev.Kind != EventQuestions || !ev.Questions[0].Options[0].Recommended {
-			t.Fatalf("unexpected question event: %+v", ev)
-		}
-		if !ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}}) {
-			t.Fatal("question did not accept the selected option")
-		}
-	}) {
-		t.Fatal("control request reached the text parser")
-	}
-	waitReply := func() struct {
-		Response struct {
-			ID       string `json:"request_id"`
-			Decision struct {
-				Behavior string `json:"behavior"`
-				Input    struct {
-					Answers map[string]string `json:"answers"`
-				} `json:"updatedInput"`
-			} `json:"response"`
-		} `json:"response"`
-	} {
-		var frame struct {
-			Response struct {
-				ID       string `json:"request_id"`
-				Decision struct {
-					Behavior string `json:"behavior"`
-					Input    struct {
-						Answers map[string]string `json:"answers"`
-					} `json:"updatedInput"`
-				} `json:"response"`
-			} `json:"response"`
-		}
-		select {
-		case raw := <-replies:
-			if err := json.Unmarshal(raw, &frame); err != nil {
-				t.Fatal(err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("timed out waiting for control response")
-		}
-		return frame
-	}
-	question := waitReply()
-	if question.Response.ID != "mock-question" || question.Response.Decision.Behavior != "allow" ||
-		question.Response.Decision.Input.Answers["Which color?"] != "Amber (Recommended)" {
-		t.Fatalf("unexpected question response: %+v", question)
-	}
-
-	controller.line(`{"type":"control_request","request_id":"mock-approval","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"mock-tool","input":{"file_path":"sample.txt","content":"sample"}}}`, func(ev Event) {
-		if ev.Kind != EventApproval || controller.resolveApproval(ev.ApprovalID, ApprovalAllowAlways) ||
-			!controller.resolveApproval(ev.ApprovalID, ApprovalDeny) {
-			t.Fatalf("unexpected approval handling: %+v", ev)
-		}
-	})
-	approval := waitReply()
-	if approval.Response.ID != "mock-approval" || approval.Response.Decision.Behavior != "deny" {
-		t.Fatalf("unexpected approval response: %+v", approval)
-	}
-}
 
 // The fake print process stays open until the parent closes stdin after result.
 func TestClaudePrintWire(t *testing.T) {
@@ -152,7 +75,7 @@ func testClaudePrint(t *testing.T, includeImage bool) {
 		}
 		req.Images = []string{path}
 	}
-	handle, err := startSubprocess(ctx, os.Args[0], []string{"-test.run=^TestClaudePrintWire$", "--", "--input-format"}, req, newClaudeParser(), func(ev Event) { events <- ev })
+	handle, err := startClaudeStreamWithArgs(ctx, os.Args[0], []string{"-test.run=^TestClaudePrintWire$"}, req, func(ev Event) { events <- ev })
 	if err != nil {
 		t.Fatal(err)
 	}

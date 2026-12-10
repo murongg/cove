@@ -1,0 +1,1516 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/config"
+	"cove/internal/git"
+)
+
+var (
+	ErrThreadNotFound   = errors.New("thread not found")
+	ErrRepoNotFound     = errors.New("repo not found")
+	ErrApprovalNotFound = errors.New("approval not found")
+	ErrInvalidFilePath  = errors.New("invalid file path")
+)
+
+// Notifier receives high-priority host events (such as PreToolUse approval gates
+// and agent completion) so remote layers can dispatch APNs alerts & Live Activity updates.
+type Notifier interface {
+	OnApprovalRequested(ap Approval, runningCount, pendingCount int)
+	OnThreadStatusChanged(th Thread, runningCount, pendingCount int)
+}
+
+// Options configures a headless Cove Engine instance.
+type Options struct {
+	PrefsPath     string
+	HostName      string
+	TailscaleHost string
+	Version       string
+	HookPort      string
+	Runner        agent.Runner
+	Notifier      Notifier
+	CreatePRFunc  func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
+}
+
+// Engine is Cove's UI-agnostic workspace orchestrator.
+type Engine struct {
+	mu           sync.RWMutex
+	prefsPath    string
+	prefs        config.Preferences
+	host         HostInfo
+	repos        []Repo
+	threads      []*Thread
+	approvals    []*Approval
+	activeRuns   map[string]*agent.RunHandle
+	runner       agent.Runner
+	hookServer   *agent.HookServer
+	bus          *EventBus
+	notifier     Notifier
+	createPRFunc func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
+	closed       bool
+	closeCtx     context.Context
+	closeCancel  context.CancelFunc
+	bgWG         sync.WaitGroup
+}
+
+// NewEngine loads persisted Cove preferences/threads, optionally starts the
+// loopback HookServer, and returns a ready headless Engine.
+func NewEngine(opts Options) (*Engine, error) {
+	prefs := config.DefaultPreferences()
+	if opts.PrefsPath != "" {
+		loaded, err := config.Load(opts.PrefsPath)
+		if err != nil {
+			return nil, fmt.Errorf("load preferences: %w", err)
+		}
+		prefs = loaded
+	}
+
+	hostName := strings.TrimSpace(opts.HostName)
+	if hostName == "" {
+		hostName = prefs.WorkspaceName
+		if hostName == "" {
+			hostName = "Cove Host"
+		}
+	}
+	ver := strings.TrimSpace(opts.Version)
+	if ver == "" {
+		ver = "dev"
+	}
+
+	runner := opts.Runner
+	if runner == nil {
+		runner = agent.NewExecRunner()
+	}
+
+	closeCtx, closeCancel := context.WithCancel(context.Background())
+	e := &Engine{
+		prefsPath: opts.PrefsPath,
+		prefs:     prefs,
+		host: HostInfo{
+			ID:            "host-" + shortSlug(hostName),
+			Name:          hostName,
+			TailscaleHost: strings.TrimSpace(opts.TailscaleHost),
+			Version:       ver,
+			Online:        true,
+		},
+		activeRuns:   map[string]*agent.RunHandle{},
+		runner:       runner,
+		bus:          NewEventBus(defaultRingCapacity),
+		notifier:     opts.Notifier,
+		createPRFunc: opts.CreatePRFunc,
+		closeCtx:     closeCtx,
+		closeCancel:  closeCancel,
+	}
+	if e.createPRFunc == nil {
+		e.createPRFunc = CreatePRViaGH
+	}
+
+	e.hydrateFromPreferences(prefs)
+
+	// Immediately populate live +/- line counts for all hydrated worktrees
+	// (matching Desktop Cove's EnableLiveRuntime) without blocking startup.
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		e.RefreshAllThreadDiffs(e.closeCtx)
+	}()
+
+	hookPort := strings.TrimSpace(opts.HookPort)
+	if hookPort == "" {
+		hookPort = prefs.HookPort
+	}
+	hs, err := agent.StartHookServer(hookPort, e.handleHookEvent)
+	if err == nil {
+		e.hookServer = hs
+	}
+
+	return e, nil
+}
+
+// Close cancels active agent runs, shuts down the loopback hook server, and
+// drains background workers so no post-close disk writes race with cleanup.
+func (e *Engine) Close() error {
+	e.closeCancel()
+	e.mu.Lock()
+	e.closed = true
+	handles := make([]*agent.RunHandle, 0, len(e.activeRuns))
+	for id, h := range e.activeRuns {
+		handles = append(handles, h)
+		delete(e.activeRuns, id)
+	}
+	hs := e.hookServer
+	e.mu.Unlock()
+
+	for _, h := range handles {
+		h.Cancel()
+	}
+	var closeErr error
+	if hs != nil {
+		closeErr = hs.Close()
+	}
+	e.bgWG.Wait()
+	return closeErr
+}
+
+// Bus exposes the engine's incremental event ring buffer for SSE streaming.
+func (e *Engine) Bus() *EventBus {
+	return e.bus
+}
+
+// HookServer returns the engine's loopback hook server (may be nil if bind failed).
+func (e *Engine) HookServer() *agent.HookServer {
+	return e.hookServer
+}
+
+// SetNotifier attaches or updates the push notifier (e.g. APNs client).
+func (e *Engine) SetNotifier(n Notifier) {
+	e.mu.Lock()
+	e.notifier = n
+	e.mu.Unlock()
+}
+
+// RegisterRepo inspects and registers a local Git repository if not already tracked.
+func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
+	info, err := git.InspectRepo(ctx, dir)
+	if err != nil {
+		return Repo{}, err
+	}
+	e.mu.Lock()
+	for i := range e.repos {
+		if filepath.Clean(e.repos[i].Path) == filepath.Clean(info.Root) {
+			e.repos[i].Name = info.Name
+			e.repos[i].BaseBranch = info.BaseBranch
+			e.repos[i].Branches = info.Branches
+			rep := e.repos[i]
+			e.mu.Unlock()
+			return rep, nil
+		}
+	}
+	repo := Repo{
+		ID:         "repo-" + randomHex(4),
+		Name:       info.Name,
+		Path:       info.Root,
+		BaseBranch: info.BaseBranch,
+		Branches:   info.Branches,
+	}
+	e.repos = append(e.repos, repo)
+	e.persistLocked()
+	e.mu.Unlock()
+
+	e.bus.Publish("repo.added", repo)
+	return repo, nil
+}
+
+// Snapshot returns a consistent copy of all repos, threads, pending/recent approvals, and current event seq.
+func (e *Engine) Snapshot() Snapshot {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	repos := slices.Clone(e.repos)
+	threads := make([]Thread, 0, len(e.threads))
+	for _, t := range e.threads {
+		threads = append(threads, cloneThread(t, false))
+	}
+	approvals := make([]Approval, 0, len(e.approvals))
+	for _, a := range e.approvals {
+		approvals = append(approvals, *a)
+	}
+	return Snapshot{
+		Host:      e.host,
+		Repos:     repos,
+		Agents:    e.agentCatalogLocked(),
+		Threads:   threads,
+		Approvals: approvals,
+		EventSeq:  e.bus.Seq(),
+	}
+}
+
+// RefreshAllThreadDiffs concurrently scans git diffs for all threads with a
+// worktree path so inbox +/- line counters are accurate immediately on launch.
+func (e *Engine) RefreshAllThreadDiffs(ctx context.Context) {
+	e.mu.RLock()
+	ids := make([]string, 0, len(e.threads))
+	for _, t := range e.threads {
+		if strings.TrimSpace(t.WorktreePath) != "" {
+			ids = append(ids, t.ID)
+		}
+	}
+	e.mu.RUnlock()
+
+	if len(ids) == 0 {
+		return
+	}
+
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(tid string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			scanCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			_, _ = e.RefreshThreadDiffs(scanCtx, tid)
+		}(id)
+	}
+	wg.Wait()
+}
+
+// ListDirectory lists subdirectories under dir (defaulting to the user's home
+// ListDirectory lists visible subdirectories under dir (defaulting to the user's home
+// directory) and marks which directories are Git repositories so mobile users
+// can browse and pick any folder on the host Mac.
+func ListDirectory(dir string) (DirListing, error) {
+	target := strings.TrimSpace(dir)
+	if target == "" || target == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return DirListing{}, err
+		}
+		target = home
+	} else {
+		target = expandHomeDir(target)
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return DirListing{}, err
+	}
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return DirListing{}, err
+	}
+
+	var dirs []DirEntry
+	for _, ent := range entries {
+		name := ent.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		full := filepath.Join(abs, name)
+		isDir := ent.IsDir()
+		if !isDir && ent.Type()&os.ModeSymlink != 0 {
+			if st, statErr := os.Stat(full); statErr == nil && st.IsDir() {
+				isDir = true
+			}
+		}
+		if !isDir {
+			continue
+		}
+		dirs = append(dirs, DirEntry{
+			Name:      name,
+			Path:      full,
+			IsGitRepo: isGitDir(full),
+		})
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		if dirs[i].IsGitRepo != dirs[j].IsGitRepo {
+			return dirs[i].IsGitRepo
+		}
+		return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name)
+	})
+
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		parent = ""
+	}
+	return DirListing{
+		CurrentPath: abs,
+		ParentPath:  parent,
+		IsGitRepo:   isGitDir(abs),
+		Entries:     dirs,
+	}, nil
+}
+
+// ListDirectory implements remote.WorkspaceBackend by delegating to core.ListDirectory.
+func (e *Engine) ListDirectory(dir string) (DirListing, error) {
+	return ListDirectory(dir)
+}
+
+func isGitDir(path string) bool {
+	_, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil
+}
+
+func (e *Engine) agentCatalogLocked() []AgentInfo {
+	cliMap := agent.DetectCLIs()
+	enabledSet := map[string]bool{}
+	for _, id := range e.prefs.EnabledAgents {
+		enabledSet[strings.ToLower(strings.TrimSpace(id))] = true
+	}
+	defs := []struct {
+		id    agent.Provider
+		name  string
+		label string
+	}{
+		{agent.ProviderClaude, "Claude", "Claude Code"},
+		{agent.ProviderCodex, "Codex", "Codex CLI"},
+		{agent.ProviderAntigravity, "Antigravity", "Antigravity"},
+		{agent.ProviderOpenCode, "OpenCode", "OpenCode"},
+		{agent.ProviderHermes, "Hermes", "Hermes"},
+	}
+	out := make([]AgentInfo, 0, len(defs))
+	for _, d := range defs {
+		idStr := string(d.id)
+		enabled := len(enabledSet) == 0 || enabledSet[idStr]
+		installed := cliMap[d.id].Installed
+		defModel := ""
+		if e.prefs.DefaultModels != nil {
+			defModel = e.prefs.DefaultModels[idStr]
+		}
+		out = append(out, AgentInfo{
+			ID:           idStr,
+			Name:         d.name,
+			Label:        d.label,
+			Enabled:      enabled,
+			Installed:    installed,
+			DefaultModel: defModel,
+			Models:       ConvertAgentModels(agent.DefaultModels(d.id)),
+		})
+	}
+	return out
+}
+
+// ThreadByID returns a full copy of thread id including full message transcript and diff metadata.
+func (e *Engine) ThreadByID(id string) (Thread, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, t := range e.threads {
+		if t.ID == id {
+			return cloneThread(t, true), nil
+		}
+	}
+	return Thread{}, ErrThreadNotFound
+}
+
+// CreateThread creates a new task thread (with an isolated Git worktree when requested),
+// persists it, and launches the initial agent turn when Prompt is non-empty.
+func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread, error) {
+	provider := normalizeProvider(in.Provider)
+	workspaceMode := strings.TrimSpace(in.WorkspaceMode)
+	if workspaceMode == "" {
+		workspaceMode = "worktree"
+	}
+
+	var targetRepo *Repo
+	customPath := strings.TrimSpace(in.RepoPath)
+	if workspaceMode != "quick" && customPath != "" {
+		expanded := expandHomeDir(customPath)
+		if reg, err := e.RegisterRepo(ctx, expanded); err == nil {
+			targetRepo = &reg
+		} else {
+			// Allow launching directly in a non-git folder in main mode.
+			abs, absErr := filepath.Abs(expanded)
+			if absErr == nil {
+				targetRepo = &Repo{
+					Name:       filepath.Base(abs),
+					Path:       abs,
+					BaseBranch: "main",
+				}
+				workspaceMode = "main"
+			}
+		}
+	}
+
+	e.mu.RLock()
+	if targetRepo == nil && workspaceMode != "quick" && in.RepoName != "" {
+		for i := range e.repos {
+			if e.repos[i].Name == in.RepoName || e.repos[i].ID == in.RepoName || filepath.Base(e.repos[i].Path) == in.RepoName {
+				r := e.repos[i]
+				targetRepo = &r
+				break
+			}
+		}
+	}
+	wtRoot := e.prefs.WorktreeRoot
+	runSetup := e.prefs.RunSetupScript
+	e.mu.RUnlock()
+
+	if targetRepo == nil && workspaceMode != "quick" && in.RepoName != "" {
+		return Thread{}, ErrRepoNotFound
+	}
+
+	baseBranch := strings.TrimSpace(in.BaseBranch)
+	if baseBranch == "" && targetRepo != nil {
+		baseBranch = targetRepo.BaseBranch
+	}
+	if baseBranch == "" {
+		baseBranch = "main"
+	}
+
+	prompt := strings.TrimSpace(in.Prompt)
+	title := prompt
+	if title == "" {
+		title = "新会话"
+	}
+	if rs := []rune(title); len(rs) > 42 {
+		title = string(rs[:42])
+	}
+
+	branch := baseBranch
+	worktreePath := ""
+	repoID := ""
+	repoName := in.RepoName
+
+	if targetRepo != nil {
+		repoID = targetRepo.ID
+		repoName = targetRepo.Name
+		if workspaceMode == "worktree" {
+			slug := shortSlug(title)
+			if slug == "" {
+				slug = randomHex(3)
+			}
+			desiredBranch := "feat/" + slug
+			desiredPath := filepath.Join(expandHomeDir(wtRoot), filepath.Base(targetRepo.Path), slug)
+			actualBranch, actualPath, _, err := git.CreateWorktree(ctx, targetRepo.Path, desiredPath, desiredBranch, baseBranch, runSetup)
+			if err != nil {
+				return Thread{}, fmt.Errorf("create worktree: %w", err)
+			}
+			worktreePath = actualPath
+			branch = actualBranch
+		} else {
+			worktreePath = targetRepo.Path
+		}
+	}
+
+	th := &Thread{
+		ID:           "th-" + randomHex(4),
+		RepoID:       repoID,
+		RepoName:     repoName,
+		Title:        title,
+		Snippet:      "已创建工作区，准备启动…",
+		Branch:       branch,
+		BaseBranch:   baseBranch,
+		WorktreePath: worktreePath,
+		Workspace:    workspaceMode,
+		Provider:     string(provider),
+		Model:        strings.TrimSpace(in.Model),
+		Status:       "ready",
+		UpdatedAt:    time.Now().UTC(),
+	}
+
+	e.mu.Lock()
+	e.threads = append([]*Thread{th}, e.threads...)
+	e.persistLocked()
+	created := cloneThread(th, true)
+	e.mu.Unlock()
+
+	e.bus.Publish("thread.created", created)
+
+	if prompt != "" {
+		if _, err := e.SendMessage(ctx, th.ID, SendMessageInput{Text: prompt}); err != nil {
+			return created, err
+		}
+		return e.ThreadByID(th.ID)
+	}
+	return created, nil
+}
+
+// SendMessage appends a user turn and starts a streaming agent run in the background.
+func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessageInput) (Message, error) {
+	text := strings.TrimSpace(in.Text)
+	if text == "" {
+		return Message{}, errors.New("message text is required")
+	}
+
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return Message{}, ErrThreadNotFound
+	}
+
+	// Cancel any existing run on this thread before starting the next turn.
+	if prev := e.activeRuns[threadID]; prev != nil {
+		prev.Cancel()
+		delete(e.activeRuns, threadID)
+	}
+
+	userMsg := Message{
+		ID:              "msg-" + randomHex(4),
+		Role:            "user",
+		Text:            text,
+		AttachedSummary: strings.TrimSpace(in.AttachedSummary),
+	}
+	assistantID := "msg-" + randomHex(4)
+	assistantMsg := Message{
+		ID:          assistantID,
+		Role:        "assistant",
+		IsStreaming: true,
+	}
+	th.Messages = append(th.Messages, userMsg, assistantMsg)
+	th.Status = "running"
+	th.Snippet = "工作中…"
+	th.UpdatedAt = time.Now().UTC()
+
+	promptForAgent := text
+	if len(in.QuotedFiles) > 0 {
+		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), text)
+	}
+
+	runModel := th.ModelID
+	if runModel == "" {
+		runModel = th.Model
+	}
+	req := agent.RunRequest{
+		Provider:     normalizeProvider(th.Provider),
+		WorktreePath: th.WorktreePath,
+		Prompt:       promptForAgent,
+		SessionID:    th.SessionID,
+		Model:        runModel,
+		Effort:       th.Effort,
+		Mode:         parsePermissionMode(in.PermissionMode),
+		ThreadID:     th.ID,
+	}
+	if e.hookServer != nil {
+		req.HookURL = e.hookServer.ThreadURL(th.ID)
+	}
+
+	e.persistThreadMessagesLocked(th)
+	e.persistLocked()
+	e.mu.Unlock()
+
+	e.bus.Publish("message.added", map[string]any{
+		"thread_id": threadID,
+		"message":   userMsg,
+	})
+	e.bus.Publish("thread.status", map[string]any{
+		"thread_id": threadID,
+		"status":    "running",
+		"snippet":   "工作中…",
+	})
+
+	runCtx := context.WithoutCancel(ctx)
+	handle, err := e.runner.Start(runCtx, req, func(ev agent.Event) {
+		e.applyAgentEvent(threadID, assistantID, ev)
+	})
+	if err != nil {
+		e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+		return userMsg, err
+	}
+
+	e.mu.Lock()
+	e.activeRuns[threadID] = handle
+	e.mu.Unlock()
+
+	e.bgWG.Add(1)
+	go func() {
+		defer e.bgWG.Done()
+		<-handle.Done()
+		e.finishTurn(threadID, assistantID, handle)
+	}()
+
+	return userMsg, nil
+}
+
+// CancelThread terminates an active background agent run on threadID.
+func (e *Engine) CancelThread(threadID string) error {
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return ErrThreadNotFound
+	}
+	h := e.activeRuns[threadID]
+	delete(e.activeRuns, threadID)
+	th.Status = "ready"
+	th.Snippet = "已取消运行"
+	th.UpdatedAt = time.Now().UTC()
+	if len(th.Messages) > 0 {
+		th.Messages[len(th.Messages)-1].IsStreaming = false
+	}
+	e.persistLocked()
+	e.mu.Unlock()
+
+	if h != nil {
+		h.Cancel()
+	}
+	e.bus.Publish("thread.status", map[string]any{
+		"thread_id": threadID,
+		"status":    "ready",
+		"snippet":   "已取消运行",
+	})
+	return nil
+}
+
+// UpdateThread updates a thread's active model and thinking effort.
+func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThreadInput) (Thread, error) {
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return Thread{}, ErrThreadNotFound
+	}
+	th.ModelID = strings.TrimSpace(in.ModelID)
+	if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
+		th.Model = lbl
+	} else if th.ModelID != "" {
+		th.Model = th.ModelID
+	}
+	th.Effort = strings.TrimSpace(in.Effort)
+	th.UpdatedAt = time.Now().UTC()
+	e.persistLocked()
+	updated := cloneThread(th, true)
+	e.mu.Unlock()
+
+	e.bus.Publish("thread.updated", map[string]any{"thread_id": threadID})
+	return updated, nil
+}
+
+// DeleteThread deletes threadID from the workspace and removes its persisted
+// transcript file (and optionally its isolated Git worktree when removeWorktree is true).
+func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktree bool) error {
+	e.mu.Lock()
+	idx := -1
+	for i, th := range e.threads {
+		if th.ID == threadID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		e.mu.Unlock()
+		return ErrThreadNotFound
+	}
+	th := e.threads[idx]
+	h := e.activeRuns[threadID]
+	delete(e.activeRuns, threadID)
+	e.threads = append(e.threads[:idx], e.threads[idx+1:]...)
+
+	var repoPath string
+	for _, r := range e.repos {
+		if r.ID == th.RepoID {
+			repoPath = r.Path
+			break
+		}
+	}
+	wtPath, branch, isWT := th.WorktreePath, th.Branch, (th.Workspace == "" || th.Workspace == "worktree")
+	prefsPath := e.prefsPath
+	e.persistLocked()
+	e.mu.Unlock()
+
+	if h != nil {
+		h.Cancel()
+	}
+	if prefsPath != "" {
+		_ = os.Remove(filepath.Join(filepath.Dir(prefsPath), "threads", threadID+".json"))
+	}
+	if removeWorktree && isWT && repoPath != "" && wtPath != "" {
+		_ = git.RemoveWorktree(ctx, repoPath, wtPath, branch)
+	}
+	e.bus.Publish("workspace.updated", map[string]any{"deleted_thread_id": threadID})
+	return nil
+}
+
+// ConvertAgentModels maps internal/agent.ModelChoice entries to mobile-friendly ModelOption DTOs.
+func ConvertAgentModels(choices []agent.ModelChoice) []ModelOption {
+	out := make([]ModelOption, 0, len(choices))
+	for _, ch := range choices {
+		var efforts []string
+		for _, ef := range ch.Efforts {
+			if ef.Level != "" {
+				efforts = append(efforts, ef.Level)
+			}
+		}
+		out = append(out, ModelOption{
+			ID:            ch.ID,
+			Label:         ch.Label,
+			DefaultEffort: ch.DefaultEffort,
+			Efforts:       efforts,
+		})
+	}
+	return out
+}
+
+// ResolveApproval answers an open PreToolUse hook or interactive runner approval gate.
+func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) {
+	norm := normalizeDecision(decision)
+	agentDec := agent.ApprovalAllowOnce
+	approvedBool := true
+	switch norm {
+	case "always_allowed":
+		agentDec = agent.ApprovalAllowAlways
+	case "denied":
+		agentDec = agent.ApprovalDeny
+		approvedBool = false
+	}
+
+	e.mu.Lock()
+	var target *Approval
+	for _, a := range e.approvals {
+		if a.ID == approvalID {
+			target = a
+			break
+		}
+	}
+	if target == nil {
+		e.mu.Unlock()
+		return Approval{}, ErrApprovalNotFound
+	}
+	target.Decision = norm
+	threadID := target.ThreadID
+	handle := e.activeRuns[threadID]
+	hs := e.hookServer
+	resolved := *target
+
+	if th := e.findThreadLocked(threadID); th != nil {
+		if approvedBool {
+			th.Status = "running"
+			th.Snippet = "已允许执行，Agent 继续运行中…"
+		} else {
+			th.Status = "ready"
+			th.Snippet = "命令已拒绝，等待进一步指示"
+		}
+		th.UpdatedAt = time.Now().UTC()
+	}
+	runCount, pendCount := e.countsLocked()
+	notifier := e.notifier
+	thSnap := e.findThreadSnapshotLocked(threadID)
+	e.mu.Unlock()
+
+	// Deliver decision to interactive runner first, then loopback hook server.
+	if handle == nil || !handle.ResolveApproval(approvalID, agentDec) {
+		if hs != nil {
+			hs.ResolveApproval(approvalID, approvedBool)
+		}
+	}
+
+	e.bus.Publish("approval.resolved", resolved)
+	if thSnap != nil {
+		e.bus.Publish("thread.status", map[string]any{
+			"thread_id": thSnap.ID,
+			"status":    thSnap.Status,
+			"snippet":   thSnap.Snippet,
+		})
+		if notifier != nil {
+			notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
+		}
+	}
+	return resolved, nil
+}
+
+// ThreadFileDiff computes live Git changes for threadID and returns the single
+// structured DiffFile matching relPath (rejecting path traversal attempts).
+func (e *Engine) ThreadFileDiff(ctx context.Context, threadID, relPath string) (DiffFile, error) {
+	cleaned := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath)))
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") || strings.HasPrefix(cleaned, "/") {
+		return DiffFile{}, ErrInvalidFilePath
+	}
+	diffs, err := e.RefreshThreadDiffs(ctx, threadID)
+	if err != nil {
+		return DiffFile{}, err
+	}
+	for _, d := range diffs {
+		if filepath.ToSlash(filepath.Clean(d.Path)) == cleaned {
+			return d, nil
+		}
+	}
+	return DiffFile{}, fmt.Errorf("file %q not found in thread diffs", cleaned)
+}
+
+// RefreshThreadDiffs inspects live git status/diff in threadID's worktree.
+func (e *Engine) RefreshThreadDiffs(ctx context.Context, threadID string) ([]DiffFile, error) {
+	e.mu.RLock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.RUnlock()
+		return nil, ErrThreadNotFound
+	}
+	wtPath := th.WorktreePath
+	baseBranch := th.BaseBranch
+	e.mu.RUnlock()
+
+	if strings.TrimSpace(wtPath) == "" {
+		return nil, nil
+	}
+
+	changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch)
+	if err != nil {
+		return nil, err
+	}
+
+	diffs := make([]DiffFile, 0, len(changes))
+	totalAdd, totalDel := 0, 0
+	for i, ch := range changes {
+		df := BuildDiffFile(fmt.Sprintf("diff-%d", i+1), ch)
+		totalAdd += df.Added
+		totalDel += df.Deleted
+		diffs = append(diffs, df)
+	}
+
+	e.mu.Lock()
+	if th := e.findThreadLocked(threadID); th != nil {
+		th.Diffs = diffs
+		th.Added = totalAdd
+		th.Deleted = totalDel
+	}
+	e.mu.Unlock()
+
+	e.bus.Publish("diff.updated", map[string]any{
+		"thread_id": threadID,
+		"added":     totalAdd,
+		"deleted":   totalDel,
+		"files":     len(diffs),
+	})
+	return diffs, nil
+}
+
+// CommitAndPush stages, commits, and pushes changes inside threadID's worktree.
+func (e *Engine) CommitAndPush(ctx context.Context, threadID, message string) (string, error) {
+	e.mu.RLock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.RUnlock()
+		return "", ErrThreadNotFound
+	}
+	wtPath, branch := th.WorktreePath, th.Branch
+	e.mu.RUnlock()
+
+	out, err := git.CommitAndPush(ctx, wtPath, branch, message)
+	if err != nil {
+		return "", err
+	}
+	_, _ = e.RefreshThreadDiffs(ctx, threadID)
+	return out, nil
+}
+
+// CreatePR creates a GitHub pull request from threadID's branch into BaseBranch.
+func (e *Engine) CreatePR(ctx context.Context, threadID, title, body string) (PRResult, error) {
+	e.mu.RLock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.RUnlock()
+		return PRResult{}, ErrThreadNotFound
+	}
+	wtPath, baseBranch := th.WorktreePath, th.BaseBranch
+	fn := e.createPRFunc
+	e.mu.RUnlock()
+
+	res, err := fn(ctx, wtPath, baseBranch, title, body)
+	if err != nil {
+		return PRResult{}, err
+	}
+
+	e.mu.Lock()
+	if th := e.findThreadLocked(threadID); th != nil {
+		th.PRNumber = res.Number
+		th.PRURL = res.URL
+		th.Status = "ready"
+		th.Snippet = fmt.Sprintf("PR %s 已创建", res.Number)
+		th.UpdatedAt = time.Now().UTC()
+		e.persistLocked()
+	}
+	e.mu.Unlock()
+
+	e.bus.Publish("thread.pr_created", map[string]any{
+		"thread_id": threadID,
+		"number":    res.Number,
+		"url":       res.URL,
+	})
+	return res, nil
+}
+
+// =========================================================================
+// Internal Event & Hook Wiring
+// =========================================================================
+
+func (e *Engine) handleHookEvent(ev agent.HookEvent) {
+	switch ev.EventName {
+	case "PreToolUse":
+		e.registerApproval(ev.ThreadID, ev.ApprovalID, ev.ToolName, ev.Command)
+	case "Stop":
+		e.mu.Lock()
+		if th := e.findThreadLocked(ev.ThreadID); th != nil {
+			th.Status = "ready"
+			if ev.Message != "" {
+				th.Snippet = ev.Message
+			}
+			th.UpdatedAt = time.Now().UTC()
+		}
+		runCount, pendCount := e.countsLocked()
+		notifier := e.notifier
+		thSnap := e.findThreadSnapshotLocked(ev.ThreadID)
+		e.mu.Unlock()
+		if thSnap != nil {
+			e.bus.Publish("thread.status", map[string]any{
+				"thread_id": thSnap.ID,
+				"status":    thSnap.Status,
+				"snippet":   thSnap.Snippet,
+			})
+			if notifier != nil {
+				notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
+			}
+		}
+	}
+}
+
+func (e *Engine) registerApproval(threadID, approvalID, toolName, command string) {
+	if approvalID == "" {
+		approvalID = "appr-" + randomHex(4)
+	}
+	if toolName == "" {
+		toolName = "PreToolUse"
+	}
+
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	repoName, branch, relPath, provider := "cove", "main", ".", "claude"
+	if th != nil {
+		repoName = th.RepoName
+		branch = th.Branch
+		provider = th.Provider
+		if th.WorktreePath != "" {
+			relPath = filepath.Base(th.WorktreePath)
+		}
+		th.Status = "waiting"
+		th.Snippet = "等待批准 " + truncate(command, 36)
+		th.UpdatedAt = time.Now().UTC()
+	}
+
+	ap := &Approval{
+		ID:                   approvalID,
+		ThreadID:             threadID,
+		RepoName:             repoName,
+		Branch:               branch,
+		WorktreeRelativePath: relPath,
+		Provider:             provider,
+		ToolName:             toolName,
+		Command:              command,
+		CreatedAt:            time.Now().UTC(),
+	}
+	e.approvals = append([]*Approval{ap}, e.approvals...)
+	runCount, pendCount := e.countsLocked()
+	notifier := e.notifier
+	apCopy := *ap
+	e.mu.Unlock()
+
+	e.bus.Publish("approval.requested", apCopy)
+	if notifier != nil {
+		notifier.OnApprovalRequested(apCopy, runCount, pendCount)
+	}
+}
+
+func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
+	if ev.Kind == agent.EventApproval {
+		cmd := ev.ToolCommand
+		if cmd == "" {
+			cmd = ev.ApprovalHeadline
+		}
+		e.registerApproval(threadID, ev.ApprovalID, ev.ToolLabel, cmd)
+		return
+	}
+
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return
+	}
+	var msg *Message
+	for i := range th.Messages {
+		if th.Messages[i].ID == assistantID {
+			msg = &th.Messages[i]
+			break
+		}
+	}
+	if msg == nil {
+		e.mu.Unlock()
+		return
+	}
+
+	var pubKind string
+	var pubPayload any
+
+	switch ev.Kind {
+	case agent.EventSession:
+		if ev.SessionID != "" {
+			th.SessionID = ev.SessionID
+		}
+	case agent.EventThinking:
+		if txt := strings.TrimSpace(ev.Text); txt != "" {
+			msg.ReasoningSteps = append(msg.ReasoningSteps, txt)
+			pubKind = "message.thinking"
+			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "text": txt}
+		}
+	case agent.EventText:
+		msg.Text += ev.Text
+		th.Snippet = truncate(strings.TrimSpace(msg.Text), 64)
+		pubKind = "message.delta"
+		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": ev.Text}
+	case agent.EventPlan:
+		steps := make([]PlanStep, 0, len(ev.PlanSteps))
+		for i, st := range ev.PlanSteps {
+			steps = append(steps, PlanStep{
+				ID:     fmt.Sprintf("step-%d", i+1),
+				Title:  st.Title,
+				Status: st.Status,
+			})
+		}
+		msg.PlanSteps = steps
+		pubKind = "message.plan"
+		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "plan_steps": steps}
+	case agent.EventToolStart:
+		tc := ToolCall{
+			ID:           ev.ToolID,
+			Kind:         ev.ToolKind,
+			Label:        ev.ToolLabel,
+			DurationText: "运行中",
+			IsRunning:    true,
+			Output:       ev.ToolDetail,
+		}
+		if tc.ID == "" {
+			tc.ID = "tool-" + randomHex(3)
+		}
+		msg.Tools = append(msg.Tools, tc)
+		th.Snippet = "执行 " + truncate(tc.Label, 48)
+		pubKind = "tool.started"
+		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": tc}
+	case agent.EventToolEnd:
+		for i := range msg.Tools {
+			if msg.Tools[i].ID == ev.ToolID {
+				msg.Tools[i].IsRunning = false
+				msg.Tools[i].Failed = ev.ToolError
+				if ev.ToolMeta != "" {
+					msg.Tools[i].DurationText = ev.ToolMeta
+				} else {
+					msg.Tools[i].DurationText = "0.2s"
+				}
+				if ev.ToolDetail != "" {
+					msg.Tools[i].Output = ev.ToolDetail
+				}
+				pubKind = "tool.finished"
+				pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": msg.Tools[i]}
+				break
+			}
+		}
+	case agent.EventError:
+		msg.IsStreaming = false
+		if ev.Err != "" {
+			if msg.Text != "" {
+				msg.Text += "\n\n"
+			}
+			msg.Text += "Error: " + ev.Err
+		}
+		th.Status = "ready"
+		th.Snippet = "执行失败: " + truncate(ev.Err, 48)
+		pubKind = "thread.error"
+		pubPayload = map[string]any{"thread_id": threadID, "error": ev.Err}
+	}
+	th.UpdatedAt = time.Now().UTC()
+	e.mu.Unlock()
+
+	if pubKind != "" {
+		e.bus.Publish(pubKind, pubPayload)
+	}
+}
+
+func (e *Engine) finishTurn(threadID, assistantID string, handle *agent.RunHandle) {
+	e.mu.Lock()
+	if e.activeRuns[threadID] == handle {
+		delete(e.activeRuns, threadID)
+	}
+	th := e.findThreadLocked(threadID)
+	var thSnap *Thread
+	if th != nil {
+		for i := range th.Messages {
+			if th.Messages[i].ID == assistantID {
+				th.Messages[i].IsStreaming = false
+			}
+		}
+		if th.Status == "running" {
+			th.Status = "ready"
+		}
+		th.UpdatedAt = time.Now().UTC()
+		e.persistThreadMessagesLocked(th)
+		e.persistLocked()
+		c := cloneThread(th, false)
+		thSnap = &c
+	}
+	runCount, pendCount := e.countsLocked()
+	notifier := e.notifier
+	e.mu.Unlock()
+
+	// Refresh git diffs asynchronously after turn finishes.
+	_, _ = e.RefreshThreadDiffs(context.Background(), threadID)
+
+	if thSnap != nil {
+		e.bus.Publish("thread.finished", map[string]any{
+			"thread_id": thSnap.ID,
+			"status":    thSnap.Status,
+			"snippet":   thSnap.Snippet,
+		})
+		if notifier != nil {
+			notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
+		}
+	}
+}
+
+// =========================================================================
+// Preferences Hydration & Atomic Persistence (shared with Desktop Cove)
+// =========================================================================
+
+func (e *Engine) hydrateFromPreferences(p config.Preferences) {
+	for _, r := range p.Repos {
+		e.repos = append(e.repos, Repo{
+			ID:         r.ID,
+			Name:       r.Name,
+			Path:       r.Path,
+			BaseBranch: r.BaseBranch,
+		})
+	}
+	for _, st := range p.Threads {
+		repoName := st.RepoID
+		for _, r := range e.repos {
+			if r.ID == st.RepoID {
+				repoName = r.Name
+				break
+			}
+		}
+		if repoName == "" {
+			if st.Workspace == "quick" {
+				repoName = "快速对话"
+			} else if st.WorktreePath != "" {
+				repoName = filepath.Base(st.WorktreePath)
+			}
+		}
+
+		msgs := make([]Message, 0, len(st.Messages))
+		var savedAdd, savedDel int
+		var prNumber, prURL string
+		for _, sm := range st.Messages {
+			role := "assistant"
+			if sm.IsUser {
+				role = "user"
+			}
+			var plan []PlanStep
+			for i, ps := range sm.Plan {
+				plan = append(plan, PlanStep{ID: fmt.Sprintf("step-%d", i+1), Title: ps.Title, Status: ps.Status})
+			}
+			var tools []ToolCall
+			for _, tl := range sm.Tools {
+				lbl := firstNonEmptyStr(tl.Label, tl.Summary, tl.Target, tl.Command, tl.Kind)
+				tools = append(tools, ToolCall{
+					ID:           tl.ID,
+					Kind:         tl.Kind,
+					Label:        lbl,
+					DurationText: tl.Meta,
+					Failed:       tl.Failed,
+					Output:       tl.Detail,
+				})
+			}
+			if len(sm.ChangedFiles) > 0 {
+				savedAdd, savedDel = 0, 0
+				for _, cf := range sm.ChangedFiles {
+					savedAdd += cf.Added
+					savedDel += cf.Deleted
+				}
+			}
+			if sm.CreatedPR != nil && sm.CreatedPR.Number != "" {
+				prNumber = sm.CreatedPR.Number
+				prURL = sm.CreatedPR.URL
+			}
+			msgs = append(msgs, Message{
+				ID:                sm.ID,
+				Role:              role,
+				Text:              sm.Text,
+				ReasoningDuration: sm.ReasoningDuration,
+				ReasoningSteps:    slices.Clone(sm.ReasoningSteps),
+				PlanSteps:         plan,
+				Tools:             tools,
+			})
+		}
+
+		snippet := cleanSnippet(msgs)
+		updatedAt := time.Now().UTC()
+		if fp := config.ThreadFilePath(e.prefsPath, st.ID); fp != "" {
+			if info, statErr := os.Stat(fp); statErr == nil {
+				updatedAt = info.ModTime().UTC()
+			}
+		}
+		modelName := firstNonEmptyStr(st.ModelLabel, st.ModelID)
+		branchName := st.Branch
+		if branchName == "" {
+			if st.Workspace == "quick" {
+				branchName = "quick"
+			} else {
+				branchName = firstNonEmptyStr(st.BaseBranch, "main")
+			}
+		}
+
+		e.threads = append(e.threads, &Thread{
+			ID:           st.ID,
+			RepoID:       st.RepoID,
+			RepoName:     repoName,
+			Title:        st.Title,
+			Snippet:      snippet,
+			Branch:       branchName,
+			BaseBranch:   firstNonEmptyStr(st.BaseBranch, "main"),
+			WorktreePath: st.WorktreePath,
+			Workspace:    st.Workspace,
+			Provider:     st.Provider,
+			Model:        modelName,
+			SessionID:    st.SessionID,
+			Status:       "ready",
+			UpdatedAt:    updatedAt,
+			Added:        savedAdd,
+			Deleted:      savedDel,
+			PRNumber:     prNumber,
+			PRURL:        prURL,
+			Messages:     msgs,
+		})
+	}
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func cleanSnippet(msgs []Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		txt := strings.TrimSpace(msgs[i].Text)
+		if txt == "" {
+			if len(msgs[i].Tools) > 0 {
+				return truncate(msgs[i].Tools[len(msgs[i].Tools)-1].Label, 64)
+			}
+			continue
+		}
+		txt = strings.ReplaceAll(txt, "\r\n", " ")
+		txt = strings.ReplaceAll(txt, "\n", " ")
+		txt = strings.TrimLeft(txt, "#*>- ")
+		fields := strings.Fields(txt)
+		if len(fields) > 0 {
+			return truncate(strings.Join(fields, " "), 64)
+		}
+	}
+	return "已完成"
+}
+
+func (e *Engine) persistLocked() {
+	if e.closed || e.prefsPath == "" {
+		return
+	}
+	e.prefs.Repos = make([]config.SavedRepo, 0, len(e.repos))
+	for _, r := range e.repos {
+		e.prefs.Repos = append(e.prefs.Repos, config.SavedRepo{
+			ID:         r.ID,
+			Name:       r.Name,
+			Path:       r.Path,
+			BaseBranch: r.BaseBranch,
+		})
+	}
+	e.prefs.Threads = make([]config.SavedThread, 0, len(e.threads))
+	for _, t := range e.threads {
+		e.prefs.Threads = append(e.prefs.Threads, config.SavedThread{
+			ID:           t.ID,
+			RepoID:       t.RepoID,
+			Title:        t.Title,
+			Branch:       t.Branch,
+			BaseBranch:   t.BaseBranch,
+			WorktreePath: t.WorktreePath,
+			Workspace:    t.Workspace,
+			Provider:     t.Provider,
+			ModelID:      t.Model,
+			ModelLabel:   t.Model,
+			SessionID:    t.SessionID,
+		})
+	}
+	_ = config.SaveIndex(e.prefsPath, e.prefs)
+}
+
+func (e *Engine) persistThreadMessagesLocked(th *Thread) {
+	if e.prefsPath == "" || th == nil {
+		return
+	}
+	saved := make([]config.SavedMessage, 0, len(th.Messages))
+	for _, m := range th.Messages {
+		var plan []config.SavedPlanStep
+		for _, ps := range m.PlanSteps {
+			plan = append(plan, config.SavedPlanStep{Title: ps.Title, Status: ps.Status})
+		}
+		var tools []config.SavedToolItem
+		for _, tl := range m.Tools {
+			tools = append(tools, config.SavedToolItem{
+				ID:     tl.ID,
+				Kind:   tl.Kind,
+				Label:  tl.Label,
+				Meta:   tl.DurationText,
+				Detail: tl.Output,
+				Failed: tl.Failed,
+			})
+		}
+		saved = append(saved, config.SavedMessage{
+			ID:                m.ID,
+			IsUser:            m.Role == "user",
+			Text:              m.Text,
+			ReasoningDuration: m.ReasoningDuration,
+			ReasoningSteps:    slices.Clone(m.ReasoningSteps),
+			Plan:              plan,
+			Tools:             tools,
+		})
+	}
+	_ = config.SaveThreadMessages(e.prefsPath, th.ID, saved)
+}
+
+func (e *Engine) findThreadLocked(id string) *Thread {
+	for _, t := range e.threads {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+func (e *Engine) findThreadSnapshotLocked(id string) *Thread {
+	if t := e.findThreadLocked(id); t != nil {
+		c := cloneThread(t, false)
+		return &c
+	}
+	return nil
+}
+
+func (e *Engine) countsLocked() (running int, pending int) {
+	for _, t := range e.threads {
+		if t.Status == "running" || t.Status == "waiting" {
+			running++
+		}
+	}
+	for _, a := range e.approvals {
+		if a.Decision == "" {
+			pending++
+		}
+	}
+	return running, pending
+}
+
+func cloneThread(t *Thread, includeFull bool) Thread {
+	cp := *t
+	if includeFull {
+		cp.Messages = slices.Clone(t.Messages)
+		cp.Diffs = slices.Clone(t.Diffs)
+	} else {
+		cp.Messages = nil
+		// Keep lightweight file metadata without full line arrays in global snapshots.
+		if len(t.Diffs) > 0 {
+			cp.Diffs = make([]DiffFile, len(t.Diffs))
+			for i, d := range t.Diffs {
+				d.Lines = nil
+				cp.Diffs[i] = d
+			}
+		}
+	}
+	return cp
+}
+
+// CreatePRViaGH creates a GitHub pull request using the local `gh` CLI.
+func CreatePRViaGH(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error) {
+	args := []string{"pr", "create", "--base", baseBranch, "--title", title}
+	if strings.TrimSpace(body) != "" {
+		args = append(args, "--body", body)
+	} else {
+		args = append(args, "--fill")
+	}
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Dir = worktreePath
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return PRResult{}, fmt.Errorf("gh pr create failed: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	urlStr := strings.TrimSpace(string(out))
+	num := "#1"
+	if idx := strings.LastIndex(urlStr, "/pull/"); idx >= 0 {
+		num = "#" + strings.TrimSpace(urlStr[idx+len("/pull/"):])
+	}
+	return PRResult{Number: num, URL: urlStr}, nil
+}
+
+func normalizeProvider(raw string) agent.Provider {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "codex":
+		return agent.ProviderCodex
+	case "antigravity", "agy":
+		return agent.ProviderAntigravity
+	case "opencode":
+		return agent.ProviderOpenCode
+	case "hermes":
+		return agent.ProviderHermes
+	default:
+		return agent.ProviderClaude
+	}
+}
+
+func parsePermissionMode(raw string) agent.PermissionMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto_edit", "autoedit", "auto":
+		return agent.ModeAuto
+	case "plan_only", "plan":
+		return agent.ModePlan
+	default:
+		return agent.ModeAsk
+	}
+}
+
+func normalizeDecision(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "always", "always_allowed", "alwaysallowed":
+		return "always_allowed"
+	case "deny", "denied":
+		return "denied"
+	default:
+		return "approved"
+	}
+}
+
+var slugCleanRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+func shortSlug(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = slugCleanRe.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-")
+	if len(s) > 24 {
+		s = strings.Trim(s[:24], "-")
+	}
+	return s
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func truncate(s string, maxRunes int) string {
+	rs := []rune(s)
+	if len(rs) <= maxRunes {
+		return s
+	}
+	return string(rs[:maxRunes]) + "…"
+}
+
+func expandHomeDir(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}

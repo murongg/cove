@@ -9,6 +9,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/i18n"
+	"cove/internal/remote"
 	coveui "cove/internal/ui"
 	"cove/internal/updater"
 
@@ -200,9 +201,17 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 }
 
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version" || os.Args[1] == "-v") {
-		fmt.Printf("cove %s\n", version)
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--version", "-version", "-v":
+			fmt.Printf("cove %s\n", version)
+			return
+		case "serve":
+			if err := remote.RunServeCLI(os.Args[2:], version); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 	}
 
 	// Hydrate PATH from the user's login shell before probing CLIs or running
@@ -219,6 +228,13 @@ func main() {
 		}
 	}
 	app.EnableLiveRuntime()
+	if app.MobileSyncEnabled {
+		if err := app.StartRemoteServer("0.0.0.0:8420", ""); err != nil {
+			log.Printf("mobile LAN sync disabled: %v", err)
+		} else {
+			log.Printf("mobile LAN sync listening on %s (pairing code: %s)", app.RemoteLANURL(), app.RemotePairingCode())
+		}
+	}
 
 	// Register before mygo.App.Run so clicking a notification (including one
 	// that launches or reactivates Cove on macOS) routes directly to its thread.

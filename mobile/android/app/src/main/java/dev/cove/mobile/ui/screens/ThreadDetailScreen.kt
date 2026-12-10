@@ -1,0 +1,720 @@
+package dev.cove.mobile.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.cove.mobile.model.*
+import dev.cove.mobile.store.CoveStore
+import dev.cove.mobile.store.CoveUiState
+import dev.cove.mobile.ui.components.*
+import dev.cove.mobile.ui.theme.LocalCoveL10n
+import dev.cove.mobile.ui.theme.LocalCovePalette
+import kotlinx.coroutines.launch
+
+@Composable
+fun ThreadDetailScreen(
+    store: CoveStore,
+    state: CoveUiState,
+    threadId: String
+) {
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val thread = state.thread(threadId)
+
+    BackHandler { store.closeThread() }
+
+    if (thread == null) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(pal.background),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(l10n.t("detail.notFound"), color = pal.textSecondary, fontSize = 14.sp)
+                CoveSecondaryButton(l10n.t("detail.back")) { store.closeThread() }
+            }
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(pal.background)
+            .imePadding()
+    ) {
+        // Header Bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(pal.background)
+                .statusBarsPadding()
+                .pointerInput(Unit) {
+                    detectTapGestures {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(
+                    onClick = { store.closeThread() },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = l10n.t("detail.back"), tint = pal.text)
+                }
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = thread.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pal.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val dotCol = when (state.connectionState) {
+                            HostConnectionState.LIVE -> pal.success
+                            HostConnectionState.RECONNECTING -> pal.warning
+                            HostConnectionState.OFFLINE -> pal.danger
+                            HostConnectionState.DISCONNECTED -> pal.borderStrong
+                        }
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotCol))
+                        Text(
+                            text = "${thread.repoName} · ${thread.branch} · ${thread.provider.displayName} ${thread.model}",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = pal.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                CoveStatusPill(thread.status, thread.prNumber)
+            }
+
+            CoveSegmented(
+                options = DetailTab.entries,
+                selected = state.detailTab,
+                onSelect = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    store.setDetailTab(it)
+                },
+                labelOf = { tab ->
+                    when (tab) {
+                        DetailTab.CHAT -> l10n.t("detail.tabChat")
+                        DetailTab.DIFF -> l10n.tf("detail.tabDiff", mapOf("count" to "${thread.diffs.size}"))
+                    }
+                }
+            )
+        }
+        HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+
+        CoveConnectionBanner(state = state.connectionState) {
+            scope.launch { store.reconnectNow() }
+        }
+
+        if (state.detailTab == DetailTab.CHAT) {
+            ChatBody(
+                store = store,
+                state = state,
+                thread = thread,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            Box(modifier = Modifier.weight(1f)) {
+                DiffReviewView(store = store, state = state, thread = thread)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBody(
+    store: CoveStore,
+    state: CoveUiState,
+    thread: AgentThread,
+    modifier: Modifier = Modifier
+) {
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val listState = rememberLazyListState()
+
+    val expandedReasoning = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedPlan = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedTools = remember { mutableStateMapOf<String, Boolean>() }
+
+    val lastAssistantId = thread.messages.lastOrNull { it.role == ChatTurn.Role.ASSISTANT }?.id
+    val lastMsgLen = thread.messages.lastOrNull()?.text?.length ?: 0
+    val approvals = state.approvalsFor(thread.id)
+
+    val isAtBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total == 0) true
+            else (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= total - 2
+        }
+    }
+
+    LaunchedEffect(thread.messages.size, approvals.size) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (total > 0) {
+            listState.animateScrollToItem(total - 1)
+        }
+    }
+
+    LaunchedEffect(lastMsgLen) {
+        if (isAtBottom) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) listState.scrollToItem(total - 1)
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                        }
+                    },
+                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                items(thread.messages, key = { it.id }) { turn ->
+                    if (turn.role == ChatTurn.Role.USER) {
+                        UserBubble(turn)
+                    } else {
+                        AssistantTurnCard(
+                            turn = turn,
+                            thread = thread,
+                            isLastAssistant = turn.id == lastAssistantId,
+                            expandedReasoning = expandedReasoning[turn.id] == true,
+                            onToggleReasoning = { expandedReasoning[turn.id] = !(expandedReasoning[turn.id] ?: false) },
+                            expandedPlan = expandedPlan[turn.id] == true,
+                            onTogglePlan = { expandedPlan[turn.id] = !(expandedPlan[turn.id] ?: false) },
+                            expandedTools = expandedTools,
+                            onReviewDiff = { store.setDetailTab(DetailTab.DIFF) }
+                        )
+                    }
+                }
+
+                items(approvals, key = { "ap-${it.id}" }) { gate ->
+                    if (gate.isPending) {
+                        ApprovalGateHeroCard(gate) { dec ->
+                            scope.launch { store.resolveApprovalWithAuth(gate.id, dec) }
+                        }
+                    } else {
+                        ResolvedApprovalBar(gate)
+                    }
+                }
+
+                item(key = "bottom-spacer") {
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+
+            // Floating Scroll-to-Bottom Pill
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isAtBottom,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .shadow(8.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(pal.surface)
+                        .border(1.dp, pal.border, CircleShape)
+                        .clickable {
+                            scope.launch {
+                                val total = listState.layoutInfo.totalItemsCount
+                                if (total > 0) listState.animateScrollToItem(total - 1)
+                            }
+                        }
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.ArrowDownward, null, tint = pal.text, modifier = Modifier.size(13.dp))
+                    Text(l10n.t("detail.scrollBottom"), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
+                }
+            }
+        }
+
+        ComposerDock(
+            store = store,
+            state = state,
+            thread = thread,
+            onDismissKeyboard = {
+                focusManager.clearFocus()
+                keyboard?.hide()
+            }
+        )
+    }
+}
+
+@Composable
+private fun UserBubble(turn: ChatTurn) {
+    val pal = LocalCovePalette.current
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Spacer(Modifier.width(44.dp))
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 5.dp))
+                .background(pal.surfaceMuted)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (!turn.attachedSummary.isNullOrBlank()) {
+                Text(turn.attachedSummary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted)
+            }
+            CoveMarkdownView(turn.text, baseFontSize = 14.sp, compact = true)
+        }
+    }
+}
+
+@Composable
+private fun AssistantTurnCard(
+    turn: ChatTurn,
+    thread: AgentThread,
+    isLastAssistant: Boolean,
+    expandedReasoning: Boolean,
+    onToggleReasoning: () -> Unit,
+    expandedPlan: Boolean,
+    onTogglePlan: () -> Unit,
+    expandedTools: MutableMap<String, Boolean>,
+    onReviewDiff: () -> Unit
+) {
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Provider byline
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            ProviderBrandIcon(thread.provider, size = 14.dp)
+            Text(thread.provider.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = pal.textSecondary)
+            if (turn.isStreaming) {
+                CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = pal.textMuted)
+                Text(l10n.t("detail.working"), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textMuted)
+            } else {
+                Text(thread.model, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted)
+            }
+        }
+
+        // Collapsible Reasoning
+        if (turn.reasoningDuration != null && turn.reasoningSteps.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.clickable { onToggleReasoning() }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        if (expandedReasoning) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                        null,
+                        tint = pal.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        l10n.tf("detail.thoughtFor", mapOf("duration" to turn.reasoningDuration)),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = pal.textMuted
+                    )
+                }
+                AnimatedVisibility(visible = expandedReasoning) {
+                    Column(
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .border(width = 0.dp, color = Color.Transparent)
+                            .padding(start = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        turn.reasoningSteps.forEachIndexed { idx, step ->
+                            Text("${idx + 1}. $step", fontSize = 12.sp, color = pal.textSecondary, lineHeight = 17.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible Plan Checklist
+        if (turn.planSteps.isNotEmpty()) {
+            val doneCount = turn.planSteps.count { it.status == PlanStep.Status.DONE }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(pal.surface)
+                    .border(1.dp, pal.border, RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onTogglePlan() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(Icons.Rounded.Checklist, null, tint = pal.textSecondary, modifier = Modifier.size(15.dp))
+                    Text(l10n.t("detail.plan"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
+                    Text("$doneCount/${turn.planSteps.size}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted)
+                    Spacer(Modifier.weight(1f))
+                    Icon(if (expandedPlan) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight, null, tint = pal.textMuted, modifier = Modifier.size(16.dp))
+                }
+                AnimatedVisibility(visible = expandedPlan) {
+                    Column {
+                        HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            turn.planSteps.forEach { step ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    when (step.status) {
+                                        PlanStep.Status.DONE -> Icon(Icons.Rounded.Check, null, tint = pal.success, modifier = Modifier.size(13.dp))
+                                        PlanStep.Status.IN_PROGRESS -> CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = pal.text)
+                                        PlanStep.Status.PENDING -> Box(modifier = Modifier.size(10.dp).border(1.5.dp, pal.borderStrong, CircleShape))
+                                    }
+                                    Text(
+                                        text = step.title,
+                                        fontSize = 12.sp,
+                                        color = if (step.status == PlanStep.Status.DONE) pal.textMuted else pal.textSecondary,
+                                        textDecoration = if (step.status == PlanStep.Status.DONE) TextDecoration.LineThrough else null
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible Tool Calls
+        if (turn.tools.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(pal.surface)
+                    .border(1.dp, pal.border, RoundedCornerShape(15.dp))
+            ) {
+                turn.tools.forEachIndexed { idx, tool ->
+                    val open = expandedTools[tool.id] == true
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandedTools[tool.id] = !open }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (tool.isRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = pal.textMuted)
+                        } else {
+                            val icon = when (tool.kind) {
+                                ToolCallRecord.Kind.READ -> Icons.Rounded.Description
+                                ToolCallRecord.Kind.EDIT -> Icons.Rounded.Edit
+                                ToolCallRecord.Kind.COMMAND -> Icons.Rounded.Terminal
+                            }
+                            Icon(icon, null, tint = pal.textSecondary, modifier = Modifier.size(14.dp))
+                        }
+                        Text(
+                            text = tool.label,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            color = pal.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (tool.isRunning) l10n.t("detail.toolRunning") else "${tool.durationText} ✓",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (tool.isRunning) pal.textMuted else pal.success
+                        )
+                        Icon(if (open) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight, null, tint = pal.textMuted, modifier = Modifier.size(15.dp))
+                    }
+                    AnimatedVisibility(visible = open && tool.output.isNotBlank()) {
+                        Text(
+                            text = tool.output,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = pal.textSecondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(pal.codeBg)
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        )
+                    }
+                    if (idx < turn.tools.lastIndex) {
+                        HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
+                    }
+                }
+            }
+        }
+
+        // Full Block + Inline Markdown Prose
+        if (turn.text.isNotBlank()) {
+            CoveMarkdownView(turn.text, baseFontSize = 14.5.sp)
+        }
+
+        // Inline Diff Summary Card on latest assistant message
+        if (isLastAssistant && thread.diffs.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(pal.surface)
+                    .border(1.dp, pal.border, RoundedCornerShape(15.dp))
+                    .clickable { onReviewDiff() }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CoveDiffSquares(thread.added, thread.deleted)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(l10n.tf("detail.filesChanged", mapOf("count" to "${thread.diffs.size}")), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("+${thread.added}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, color = pal.success)
+                        Text("-${thread.deleted}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, color = pal.danger)
+                    }
+                }
+                Text(l10n.t("detail.reviewDiff"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerDock(
+    store: CoveStore,
+    state: CoveUiState,
+    thread: AgentThread,
+    onDismissKeyboard: () -> Unit
+) {
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    val scope = rememberCoroutineScope()
+    var modelMenuOpen by remember { mutableStateOf(false) }
+    var permMenuOpen by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(pal.background)
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(8.dp, RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(22.dp))
+                .background(pal.surface)
+                .border(1.dp, pal.border, RoundedCornerShape(22.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.composerChips.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(state.composerChips, key = { it.id }) { chip ->
+                        CoveRemovableChip(chip) { store.removeChip(chip.id) }
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                if (state.composerText.isEmpty()) {
+                    Text(l10n.t("detail.composerPlaceholder"), fontSize = 14.5.sp, color = pal.textMuted)
+                }
+                BasicTextField(
+                    value = state.composerText,
+                    onValueChange = { store.setComposerText(it) },
+                    textStyle = TextStyle(fontSize = 14.5.sp, color = pal.text, lineHeight = 20.sp),
+                    cursorBrush = SolidColor(pal.text),
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Model & Effort Picker
+                Box {
+                    val options = state.modelsFor(thread.provider)
+                    val activeLabel = buildString {
+                        append(thread.model.ifEmpty { thread.provider.displayName })
+                        if (thread.effort.isNotEmpty()) append(" · ${thread.effort}")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pal.surfaceMuted)
+                            .border(1.dp, pal.border, CircleShape)
+                            .clickable { modelMenuOpen = true }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        ProviderBrandIcon(thread.provider, size = 12.dp)
+                        Text(activeLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(Icons.Rounded.UnfoldMore, null, tint = pal.textMuted, modifier = Modifier.size(12.dp))
+                    }
+                    DropdownMenu(
+                        expanded = modelMenuOpen,
+                        onDismissRequest = { modelMenuOpen = false },
+                        containerColor = pal.surface
+                    ) {
+                        options.forEach { opt ->
+                            if (opt.efforts.isEmpty()) {
+                                val sel = thread.modelID == opt.id
+                                DropdownMenuItem(
+                                    text = { Text(opt.label, color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) },
+                                    trailingIcon = if (sel) { { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) } } else null,
+                                    onClick = {
+                                        modelMenuOpen = false
+                                        scope.launch { store.updateThreadModel(thread.id, opt.id, opt.label, opt.defaultEffort) }
+                                    }
+                                )
+                            } else {
+                                opt.efforts.forEach { level ->
+                                    val sel = thread.modelID == opt.id && thread.effort.equals(level, ignoreCase = true)
+                                    DropdownMenuItem(
+                                        text = { Text("${opt.label} · $level", color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) },
+                                        trailingIcon = if (sel) { { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) } } else null,
+                                        onClick = {
+                                            modelMenuOpen = false
+                                            scope.launch { store.updateThreadModel(thread.id, opt.id, opt.label, level) }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Permission Mode Picker
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pal.surfaceMuted)
+                            .border(1.dp, pal.border, CircleShape)
+                            .clickable { permMenuOpen = true }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(l10n.t(state.permissionMode.i18nKey), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary)
+                        Icon(Icons.Rounded.KeyboardArrowUp, null, tint = pal.textMuted, modifier = Modifier.size(13.dp))
+                    }
+                    DropdownMenu(
+                        expanded = permMenuOpen,
+                        onDismissRequest = { permMenuOpen = false },
+                        containerColor = pal.surface
+                    ) {
+                        PermissionMode.entries.forEach { mode ->
+                            val sel = state.permissionMode == mode
+                            DropdownMenuItem(
+                                text = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(l10n.t(mode.i18nKey), color = pal.text, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                                        Text(mode.shortCode, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted)
+                                    }
+                                },
+                                onClick = {
+                                    store.setPermissionMode(mode)
+                                    permMenuOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                val hasDraft = state.composerText.trim().isNotEmpty()
+                if (thread.status == ThreadStatus.RUNNING && !hasDraft) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(pal.danger)
+                            .clickable {
+                                scope.launch { store.cancelThread(thread.id) }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = l10n.t("detail.stop"), tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(pal.primaryBg.copy(alpha = if (hasDraft) 1f else 0.36f))
+                            .clickable(enabled = hasDraft) {
+                                onDismissKeyboard()
+                                scope.launch { store.sendComposerMessage(thread.id) }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+        }
+    }
+}

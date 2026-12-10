@@ -20,6 +20,7 @@ import (
 	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/process"
+	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
 )
@@ -34,11 +35,24 @@ func (a *App) EnableLiveRuntime() {
 		a.Runner = agent.NewExecRunner()
 	}
 	a.RefreshCLIStatus()
+	if a.tailscaleDetect == nil {
+		a.tailscaleDetect = remote.DetectTailscaleSystem
+	}
 	if a.HookServer == nil {
 		if hs, err := agent.StartHookServer(a.HookPort, a.handleHookEvent); err == nil {
 			a.HookServer = hs
 		}
 	}
+	go func() {
+		if models, err := agent.FetchClaudeModels(); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderClaude] = models
+			})
+		}
+	}()
 	go func() {
 		if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
 			a.runOnUI(func() {
@@ -79,6 +93,16 @@ func (a *App) EnableLiveRuntime() {
 			})
 		}
 	}()
+	go func() {
+		if models, err := agent.FetchZCodeModels(); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderZCode] = models
+			})
+		}
+	}()
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
@@ -112,26 +136,7 @@ func (a *App) clearDemoData() {
 	}
 	a.Repos = realRepos
 	a.Threads = realThreads
-	if len(realThreads) > 0 {
-		a.ActiveThreadID = realThreads[0].ID
-		a.Panes = []*ChatPane{
-			{
-				ID:        a.nextID("pane"),
-				Tabs:      []*ChatTab{{ID: a.nextID("tab"), ThreadID: realThreads[0].ID}},
-				ActiveTab: 0,
-			},
-		}
-	} else {
-		a.ActiveThreadID = ""
-		a.Panes = []*ChatPane{
-			{
-				ID:        a.nextID("pane"),
-				Tabs:      []*ChatTab{a.newBlankTab()},
-				ActiveTab: 0,
-			},
-		}
-	}
-	a.FocusedPane = 0
+	a.resetChatPanes()
 	a.Sync()
 }
 
@@ -142,15 +147,25 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 		info, err := git.InspectRepo(context.Background(), repo.Path)
 		wts, _ := git.ListWorktrees(context.Background(), repo.Path)
 		a.runOnUI(func() {
+			remoteChanged := false
 			if err == nil {
 				for i := range a.Repos {
 					if a.Repos[i].ID == repo.ID {
+						if a.Repos[i].RemoteHost != info.RemoteHost || a.Repos[i].RemoteSlug != info.RemoteSlug {
+							remoteChanged = true
+						}
 						a.Repos[i].Name = info.Name
 						a.Repos[i].BaseBranch = info.BaseBranch
 						a.Repos[i].Branches = info.Branches
+						a.Repos[i].RemoteHost = info.RemoteHost
+						a.Repos[i].RemoteSlug = info.RemoteSlug
 						break
 					}
 				}
+			}
+			if remoteChanged {
+				a.markChat()
+				a.savePreferences()
 			}
 			added := false
 			healed := false
@@ -223,6 +238,34 @@ func (a *App) hasWorktreePath(p string) bool {
 // (agy models / Codex models_cache.json) when requested from the model picker.
 func (a *App) refreshModelsForProviderAsync(p Provider) {
 	switch p {
+	case ProviderClaude:
+		go func() {
+			if models, err := agent.FetchClaudeModels(); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderClaude] = models
+				})
+			}
+		}()
+	case ProviderPi:
+		status := a.CLIStatus[agent.ProviderPi]
+		if !status.Installed {
+			return
+		}
+		go func() {
+			if models, err := agent.FetchPiModels(context.Background(), status.Path); err == nil {
+				a.runOnUI(func() {
+					if a.CLIStatus[agent.ProviderPi] != status {
+						return
+					}
+					a.ProviderModels[ProviderPi] = models
+					a.markSettings()
+					a.markOverlays()
+				})
+			}
+		}()
 	case ProviderAntigravity:
 		go func() {
 			if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
@@ -267,6 +310,17 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 				})
 			}
 		}()
+	case ProviderZCode:
+		go func() {
+			if models, err := agent.FetchZCodeModels(); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderZCode] = models
+				})
+			}
+		}()
 	}
 }
 
@@ -279,13 +333,22 @@ func (a *App) RefreshCLIStatus() {
 		go func() {
 			agent.HydrateShellPATH()
 			status := agent.DetectCLIs()
+			auth := make(map[agent.Provider]agent.AuthStatus, len(status))
+			for prov, st := range status {
+				if st.Installed {
+					auth[prov] = agent.ProbeAuthStatus(prov)
+				}
+			}
 			a.runOnUI(func() {
+				a.CLIAuth = auth
 				a.applyCLIStatus(status)
+				a.refreshModelsForProviderAsync(ProviderPi)
 			})
 		}()
 		return
 	}
-	a.applyCLIStatus(agent.DetectCLIs())
+	status := agent.DetectCLIs()
+	a.applyCLIStatus(status)
 }
 
 func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
@@ -416,6 +479,8 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 			a.Repos[i].Name = info.Name
 			a.Repos[i].BaseBranch = info.BaseBranch
 			a.Repos[i].Branches = info.Branches
+			a.Repos[i].RemoteHost = info.RemoteHost
+			a.Repos[i].RemoteSlug = info.RemoteSlug
 			a.Repos[i].IsDemo = false
 			return a.Repos[i]
 		}
@@ -427,6 +492,8 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		Path:       info.Root,
 		BaseBranch: info.BaseBranch,
 		Branches:   info.Branches,
+		RemoteHost: info.RemoteHost,
+		RemoteSlug: info.RemoteSlug,
 		IsDemo:     false,
 	}
 	a.Repos = append([]Repo{repo}, a.Repos...)
@@ -545,6 +612,7 @@ func (a *App) startRealWorktreeAndAgent(repo Repo, th *Thread, msg *Message, pro
 }
 
 func (a *App) startRealWorktreeAndAgentWithImages(repo Repo, th *Thread, msg *Message, prompt string, images []string) {
+	a.publishRemoteEvent("thread.created", map[string]string{"thread_id": th.ID})
 	runSetup := a.RunSetupScript
 	go func() {
 		finalBranch, finalWt, logs, err := git.CreateWorktree(
@@ -590,7 +658,7 @@ func (a *App) effectiveWorkDir(th *Thread) string {
 	return ""
 }
 
-func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string) {
+func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
 	if a.Runner == nil {
 		return
 	}
@@ -608,6 +676,16 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.StartedAt = time.Now()
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
+	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+
+	var filePaths []string
+	for _, list := range files {
+		filePaths = append(filePaths, list...)
+	}
+	forkSession := th.ForkPending && strings.TrimSpace(th.SessionID) != ""
+	if forkSession {
+		th.ForkPending = false
+	}
 
 	wtPath := a.effectiveWorkDir(th)
 	hasGit := th.hasGitRepo()
@@ -618,7 +696,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		WorktreePath: wtPath,
 		Prompt:       prompt,
 		Images:       images,
+		Files:        filePaths,
 		SessionID:    th.SessionID,
+		ForkSession:  forkSession,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
 		Mode:         th.Mode,
@@ -662,6 +742,27 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			return ch.ResolveApproval(approvalID, decision)
 		}
 		return false
+	}).WithUserInputResolver(func(questionID string, answer string) bool {
+		handleMu.Lock()
+		ch := childHandle
+		handleMu.Unlock()
+		if ch != nil {
+			return ch.ResolveUserInput(questionID, answer)
+		}
+		return false
+	}).WithSteer(func(steerPrompt string, steerImages []string) bool {
+		handleMu.Lock()
+		ch := childHandle
+		handleMu.Unlock()
+		if ch != nil {
+			return ch.Steer(steerPrompt, steerImages)
+		}
+		return false
+	}).WithSteerCheck(func() bool {
+		handleMu.Lock()
+		ch := childHandle
+		handleMu.Unlock()
+		return ch != nil && ch.CanSteer()
 	})
 	th.RunHandle = wrapperHandle
 	th.runningMessage = msg
@@ -700,12 +801,16 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				finishTurn()
 			}
 			a.runOnUI(func() {
+				targetMsg := th.runningMessage
+				if targetMsg == nil {
+					targetMsg = msg
+				}
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
-					a.applyAgentEventWithBaseline(th, msg, ev, baseline)
+					a.applyAgentEventWithBaseline(th, targetMsg, ev, baseline)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
-					a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
+					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)
 				}
 			})
 		})
@@ -757,6 +862,18 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 
 func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
 	defer func() {
+		if th != nil {
+			switch ev.Kind {
+			case agent.EventText, agent.EventThinking:
+				a.publishRemoteDelta(th.ID)
+			case agent.EventDone:
+				a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
+			case agent.EventApproval:
+				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
+			case agent.EventToolStart, agent.EventToolEnd, agent.EventPlan, agent.EventError:
+				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+			}
+		}
 		if a.deferSignalSync.Load() {
 			return
 		}
@@ -765,7 +882,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		a.markChat()
 		switch ev.Kind {
-		case agent.EventDone, agent.EventError, agent.EventApproval, agent.EventToolStart, agent.EventToolEnd:
+		case agent.EventDone, agent.EventError, agent.EventApproval, agent.EventQuestions, agent.EventToolStart, agent.EventToolEnd:
 			a.markTabs()
 			a.markSidebar()
 		}
@@ -780,6 +897,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		a.setThreadSession(th, ev.SessionID)
 
 	case agent.EventThinking:
+		if ev.BlockID != "" {
+			a.applyThinkingBlock(th, msg, ev)
+			return
+		}
 		if strings.TrimSpace(ev.Text) == "" {
 			return
 		}
@@ -827,6 +948,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventText:
+		if ev.BlockID != "" {
+			msg.applyTextBlock(ev)
+			return
+		}
 		if ev.Text == "" {
 			return
 		}
@@ -895,8 +1020,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if ev.ToolLabel != "" {
 			target.Label = ev.ToolLabel
 		}
-		if ev.ToolDetail != "" {
+		if ev.ToolParentID != "" {
+			target.ParentID = ev.ToolParentID
+		}
+		if ev.ToolDetail != "" || ev.ToolImages != nil {
 			target.Detail = ev.ToolDetail
+		}
+		if ev.ToolImages != nil {
+			target.Images = ev.ToolImages
 		}
 		if ev.Kind == agent.EventToolUpdate && ev.ToolMeta != "" && target.Running {
 			target.Meta = ev.ToolMeta
@@ -918,6 +1049,12 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		updateToolGroupLabel(msg.Tools)
 
+	case agent.EventToolDiscard:
+		if msg.Tools != nil {
+			msg.Tools.Items = slices.DeleteFunc(msg.Tools.Items, func(item *ToolCallItem) bool { return item.ID == ev.ToolID })
+			updateToolGroupLabel(msg.Tools)
+		}
+
 	case agent.EventPlan:
 		if len(ev.PlanSteps) > 0 {
 			steps := make([]PlanStep, len(ev.PlanSteps))
@@ -938,23 +1075,69 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				card.Responder = ev.QuestionRequest
 				msg.LiveQuestions = append(msg.LiveQuestions, card)
 			} else {
+				card.QuestionID = ev.QuestionID
 				msg.Questions = card
+				if ev.QuestionID != "" {
+					th.Status = StatusWaiting
+				}
 			}
 		}
 
 	case agent.EventUsage:
 		if ev.Usage != nil {
+			ctxUsed := ev.Usage.ContextUsed
+			ctxWin := ev.Usage.ContextWindow
+			if msg.Usage != nil {
+				if ctxUsed == 0 {
+					ctxUsed = msg.Usage.ContextUsed
+				}
+				if ctxWin == 0 {
+					ctxWin = msg.Usage.ContextWindow
+				}
+			}
 			msg.Usage = &MessageUsage{
 				InputTokens:    ev.Usage.InputTokens,
 				OutputTokens:   ev.Usage.OutputTokens,
 				CachedTokens:   ev.Usage.CachedTokens,
 				ThinkingTokens: ev.Usage.ThinkingTokens,
 				TotalTokens:    ev.Usage.TotalTokens,
+				ContextUsed:    ctxUsed,
+				ContextWindow:  ctxWin,
 				CostUSD:        ev.Usage.CostUSD,
+			}
+			if ctxUsed > 0 {
+				th.ContextUsed = ctxUsed
+			}
+			if ctxWin > 0 {
+				th.ContextWindow = ctxWin
 			}
 		}
 
+	case agent.EventCommands:
+		if len(ev.Commands) > 0 {
+			th.AvailableCommands = append([]agent.SlashCommand(nil), ev.Commands...)
+		}
+
+	case agent.EventSessionInfo:
+		if title := strings.TrimSpace(ev.SessionTitle); title != "" {
+			cur := strings.TrimSpace(th.Title)
+			if cur == "" || strings.EqualFold(cur, th.Branch) || strings.EqualFold(cur, th.shortBranch()) {
+				th.Title = truncateRunes(title, 48)
+				a.markTabs()
+				a.markSidebar()
+			}
+		}
+
+	case agent.EventSuggestions:
+		if len(ev.Suggestions) > 0 {
+			msg.Suggestions = append([]string(nil), ev.Suggestions...)
+		}
+
 	case agent.EventStatus:
+		if ev.StatusKey != "" {
+			a.addStatusItem(msg, a.tf(ev.StatusKey, ev.StatusArgs), ev.ToolDetail)
+			return
+		}
 		a.appendAgentStatus(msg, ev.Text)
 
 	case agent.EventApproval:
@@ -1099,19 +1282,16 @@ func (a *App) appendAgentStatus(msg *Message, text string) {
 	if text = strings.TrimSpace(text); text == "" {
 		return
 	}
-	if msg.Tools == nil {
-		msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: msg.ThinkingLive}
-	}
-	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{ID: a.nextID("st"), Kind: "status", Label: text})
+	a.addStatusItem(msg, text, "")
 	// Preserve a paragraph break when a standalone status event (such as a Codex
 	// ::browser-complete item) arrives between two separate agent_message items.
 	if strings.TrimSpace(msg.Text) != "" {
 		msg.textNeedsBreak = true
 	}
-	updateToolGroupLabel(msg.Tools)
 }
 
 func (m *Message) finishStream() {
+	m.textBlocks = nil
 	m.ThinkingLive = false
 	for _, card := range m.LiveQuestions {
 		card.Responder = nil
@@ -1241,6 +1421,69 @@ func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify b
 	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, turnDiffBaseline{}, notify)
 }
 
+// openToolFileInRightPanelAsync resolves a clicked tool-row file off the UI
+// thread in priority order:
+//  1. Live uncommitted diff via git.StatusAndDiffs -> select in th.Files.
+//  2. Committed branch diff via git.FileDiffAgainstBase -> display in PreviewFile.
+//  3. Unchanged local file on disk -> read-only syntax-highlighted PreviewFile.
+//
+// Using previewRequestSeq prevents an older slow git call from overwriting a
+// newer file click when the user clicks multiple rows rapidly.
+func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
+	if th == nil || th.IsDemo || !th.hasGitRepo() {
+		return
+	}
+	wtPath := th.WorktreePath
+	baseBranch := th.BaseBranch
+	relPath := ref.RelPath
+	a.previewRequestSeq++
+	reqSeq := a.previewRequestSeq
+
+	a.diffRefreshWG.Add(1)
+	go func() {
+		defer a.diffRefreshWG.Done()
+		ctx := context.Background()
+
+		changes, statusErr := git.StatusAndDiffs(ctx, wtPath, baseBranch)
+		var files []*DiffFile
+		matchedIdx := -1
+		if statusErr == nil {
+			files = make([]*DiffFile, 0, len(changes))
+			for _, ch := range changes {
+				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
+			}
+			matchedIdx = findDiffFileIndex(files, relPath)
+		}
+
+		var fallbackPreview *DiffFile
+		if matchedIdx < 0 {
+			if branchCh, err := git.FileDiffAgainstBase(ctx, wtPath, baseBranch, relPath); err == nil && branchCh != nil {
+				fallbackPreview = newDiffFile(branchCh.Name, branchCh.Path, branchCh.ChangeKind, branchCh.OldContent, branchCh.NewContent)
+			} else if absPath := resolveToolFilePath(wtPath, &ref); absPath != "" {
+				fallbackPreview = readLocalPreviewFile(absPath, relPath)
+			}
+		}
+
+		a.runOnUI(func() {
+			if statusErr == nil {
+				th.Files = files
+			}
+			if a.ActiveThreadID != th.ID || reqSeq != a.previewRequestSeq {
+				a.markDiff()
+				return
+			}
+			if matchedIdx >= 0 {
+				a.clearPreviewFile()
+				a.ActiveFileIdx = matchedIdx
+			} else if fallbackPreview != nil {
+				a.setPreviewFile(th.ID, fallbackPreview)
+			}
+			a.markDiff()
+			a.markChat()
+		})
+	}()
+}
+
 // refreshThreadDiffsWithBaselineAsync refreshes th.Files and attaches a
 // self-contained changed-files card to attachToMsg whenever files were actually
 // modified or locally committed during the turn — ignoring upstream syncs
@@ -1303,6 +1546,7 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 			if a.onDiffRefreshDone != nil {
 				a.onDiffRefreshDone()
 			}
+			a.publishRemoteEvent("diff.updated", map[string]string{"thread_id": th.ID})
 		})
 	}()
 }
@@ -1590,6 +1834,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if a.NotifyApproval {
 				a.notifyThreadApproval(th, ev.ApprovalID, headline, ev.Message, nil)
 			}
+			a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID, "id": ev.ApprovalID})
 
 		case "stop":
 			// The stream runner owns completion while it still has a live turn.
@@ -1603,6 +1848,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if a.NotifyComplete {
 				a.notifyThreadCompleted(th, latestAssistantMessage(th))
 			}
+			a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
 
 		default:
 			msg := ev.Message

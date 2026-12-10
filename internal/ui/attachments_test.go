@@ -30,6 +30,54 @@ func makeSyntheticPNG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
+func TestComposerDropFilesAndFoldersInSplitPanes(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	chatTab := app.activeTab()
+	app.ToggleSplit()
+	blankTab := app.activeTab()
+	tester.Frame()
+
+	folder := filepath.Join(t.TempDir(), "reference images.png")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(folder, "notes.txt")
+	if err := os.WriteFile(file, []byte("Synthetic notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		label string
+		tab   *ChatTab
+		other *ChatTab
+	}{
+		{app.t("chat.composerPlaceholder"), chatTab, blankTab},
+		{app.t("blank.placeholder"), blankTab, chatTab},
+	} {
+		bounds, ok := tester.Find(tc.label)
+		if !ok || !tester.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, file, folder, folder) {
+			t.Fatalf("composer %q did not accept drop", tc.label)
+		}
+		tester.Frame()
+		if got := tc.tab.Attachments; len(got) != 2 || got[0].Path != file || got[1].Path != folder || got[1].IsImage {
+			t.Fatalf("expected one file and one folder in %q, got %+v", tc.label, got)
+		}
+		if len(tc.other.Attachments) != 0 {
+			t.Fatalf("drop into %q changed the other draft: %+v", tc.label, tc.other.Attachments)
+		}
+		prompt, images, files := buildAgentPromptWithFiles("Use these references", tc.tab.Attachments)
+		if !strings.Contains(prompt, "[Attached folder: "+folder+"]") || len(images) != 0 || len(files) != 1 || files[0] != file {
+			t.Fatalf("expected a folder reference and a file attachment, got prompt %q, images %v, files %v", prompt, images, files)
+		}
+		if err := tester.Click("Remove " + filepath.Base(folder)); err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.Click("Remove " + filepath.Base(file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestComposerPasteImageFilesDragDropAndSend(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	app.attachmentDir = t.TempDir()

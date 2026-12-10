@@ -15,8 +15,7 @@ func PrimaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 		s.Gap(6),
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft}),
-		s.Hover(s.Background(pal.PrimaryBg.Alpha(0.88))),
+		s.Hover(s.Background(pal.PrimaryBg.Alpha(0.88)), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
 		PressScale(0.97),
 		HoverTransition,
 	)
@@ -24,7 +23,7 @@ func PrimaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 		if icon != nil {
 			ui.Icon(icon).Style(s.FontSize(13), s.TextColor(pal.PrimaryText))
 		}
-		ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(pal.PrimaryText), s.SingleLine(true))
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(WeightMedium), s.TextColor(pal.PrimaryText), s.SingleLine(true))
 	})
 	return btn
 }
@@ -44,13 +43,12 @@ func PrimaryKeycapButton(pal Palette, label, keycap, accessibleLabel string) ui.
 		s.Gap(8),
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft}),
-		s.Hover(s.Background(pal.PrimaryBg.Alpha(0.88))),
+		s.Hover(s.Background(pal.PrimaryBg.Alpha(0.88)), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
 		PressScale(0.97),
 		HoverTransition,
 	)
 	btn.Children(func() {
-		ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(pal.PrimaryText), s.SingleLine(true))
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(WeightMedium), s.TextColor(pal.PrimaryText), s.SingleLine(true))
 		Keycap(pal, keycap, true)
 	})
 	return btn
@@ -68,8 +66,7 @@ func SecondaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 		s.Gap(6),
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft}),
-		s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)),
+		s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
 		PressScale(0.975),
 		HoverTransition,
 	)
@@ -77,7 +74,7 @@ func SecondaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 		if icon != nil {
 			ui.Icon(icon).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
 		}
-		ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(pal.Text), s.SingleLine(true))
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 	})
 	return btn
 }
@@ -117,9 +114,9 @@ func GhostButton(pal Palette, label string, icon *ui.SVG, textColor s.Color, act
 			ui.Icon(icon).Style(s.FontSize(13))
 		}
 		if label != "" {
-			w := s.Light
+			w := WeightRegular
 			if active {
-				w = s.Regular
+				w = WeightMedium
 			}
 			ui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.SingleLine(true))
 		}

@@ -1,0 +1,1423 @@
+package coveui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/core"
+	"cove/internal/git"
+	"cove/internal/remote"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// remoteSyncState holds the embedded LAN HTTP + SSE server so mobile clients
+// share live in-process state and real-time streaming updates with Desktop Cove.
+type remoteSyncState struct {
+	mu         sync.RWMutex
+	bus        *core.EventBus
+	auth       *remote.AuthStore
+	server     *http.Server
+	listener   net.Listener
+	listenAddr string
+	lanURL     string
+	// tailscaleURL is the detected tailnet base URL ("" when Tailscale is
+	// unavailable); pairingURL is whichever of lanURL / tailscaleURL the
+	// pairing QR currently advertises.
+	tailscaleURL string
+	pairingURL   string
+	pairingCode  string
+	pairingURI   string
+	qrSVGURI     string
+	qrSVG        *ui.SVG
+	errMsg       string
+
+	lastDeltaMu sync.Mutex
+	lastDeltaAt map[string]time.Time
+}
+
+// StartRemoteServer starts Cove's embedded LAN HTTP + SSE server inside the
+// desktop app process so desktop and mobile stay synchronized in real time.
+func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
+	if a.RemoteRunning() {
+		return nil
+	}
+	if strings.TrimSpace(listenAddr) == "" {
+		listenAddr = "0.0.0.0:8420"
+	}
+	if strings.TrimSpace(devicesPath) == "" {
+		var err error
+		devicesPath, err = remote.DefaultAuthPath()
+		if err != nil {
+			a.setRemoteError(err.Error())
+			return err
+		}
+	}
+
+	auth, err := remote.NewAuthStore(devicesPath)
+	if err != nil {
+		a.setRemoteError(err.Error())
+		return err
+	}
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		a.setRemoteError(err.Error())
+		return err
+	}
+
+	actualAddr := ln.Addr().String()
+	advHost := remote.DetectLANAddress(actualAddr)
+	lanURL := remote.AdvertisedBaseURL(advHost)
+	pairCode := auth.CreatePairingCode(10 * time.Minute)
+
+	bus := a.ensureRemoteBus()
+	_ = bus
+	handler := remote.NewServer(&desktopRemoteAdapter{app: a}, auth)
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	a.remote.mu.Lock()
+	a.remote.auth = auth
+	a.remote.server = srv
+	a.remote.listener = ln
+	a.remote.listenAddr = actualAddr
+	a.remote.lanURL = lanURL
+	a.remote.tailscaleURL = ""
+	a.remote.errMsg = ""
+	a.remote.mu.Unlock()
+	a.setRemotePairing(pairCode)
+
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			a.setRemoteError(err.Error())
+		}
+	}()
+
+	if a.tailscaleDetect != nil {
+		go a.refreshTailscaleStatus()
+	}
+	a.markSettings()
+	return nil
+}
+
+// StopRemoteServer shuts down the embedded LAN HTTP + SSE server cleanly.
+func (a *App) StopRemoteServer() {
+	a.remote.mu.Lock()
+	srv := a.remote.server
+	ln := a.remote.listener
+	a.remote.server = nil
+	a.remote.listener = nil
+	a.remote.qrSVGURI = ""
+	a.remote.qrSVG = nil
+	a.remote.mu.Unlock()
+
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	} else if ln != nil {
+		_ = ln.Close()
+	}
+	a.markSettings()
+}
+
+// SetMobileSyncEnabled toggles the embedded LAN sync server on or off,
+// persists the user preference, and refreshes Settings and QR modal overlays.
+func (a *App) SetMobileSyncEnabled(on bool) error {
+	return a.setMobileSyncEnabledAt(on, "0.0.0.0:8420", "")
+}
+
+func (a *App) setMobileSyncEnabledAt(on bool, listenAddr, devicesPath string) error {
+	a.MobileSyncEnabled = on
+	if a.sig.inited && a.sig.mobileSyncEnabled != nil {
+		a.sig.mobileSyncEnabled.Set(on)
+	}
+	var err error
+	if on {
+		if !a.RemoteRunning() {
+			err = a.StartRemoteServer(listenAddr, devicesPath)
+		}
+	} else {
+		a.MobileQRModalOpen = false
+		a.setRemoteError("")
+		a.StopRemoteServer()
+	}
+	a.savePreferences()
+	a.markSettings()
+	a.markOverlays()
+	return err
+}
+
+// RemoteQRSVG returns a cached vector QR code for the active pairing URI so
+// the desktop pairing modal can render a crisp scannable code without allocating
+// on every frame.
+func (a *App) RemoteQRSVG() *ui.SVG {
+	a.remote.mu.RLock()
+	uri := a.remote.pairingURI
+	if uri != "" && a.remote.qrSVG != nil && a.remote.qrSVGURI == uri {
+		svg := a.remote.qrSVG
+		a.remote.mu.RUnlock()
+		return svg
+	}
+	a.remote.mu.RUnlock()
+
+	if uri == "" {
+		return nil
+	}
+	raw, err := remote.EncodeQRSVG(uri)
+	if err != nil {
+		return nil
+	}
+	parsed, err := ui.ParseSVG([]byte(raw))
+	if err != nil {
+		return nil
+	}
+	a.remote.mu.Lock()
+	if a.remote.pairingURI == uri {
+		a.remote.qrSVGURI = uri
+		a.remote.qrSVG = parsed
+	}
+	a.remote.mu.Unlock()
+	return parsed
+}
+
+// RemoteHandler creates an authenticated remote.Server handler backed directly
+// by this App without opening a network socket (used by deterministic tests).
+func (a *App) RemoteHandler(auth *remote.AuthStore) http.Handler {
+	a.ensureRemoteBus()
+	a.remote.mu.Lock()
+	a.remote.auth = auth
+	a.remote.mu.Unlock()
+	return remote.NewServer(&desktopRemoteAdapter{app: a}, auth)
+}
+
+func (a *App) ensureRemoteBus() *core.EventBus {
+	a.remote.mu.Lock()
+	defer a.remote.mu.Unlock()
+	if a.remote.bus == nil {
+		a.remote.bus = core.NewEventBus(5000)
+	}
+	return a.remote.bus
+}
+
+func (a *App) setRemoteError(msg string) {
+	a.remote.mu.Lock()
+	a.remote.errMsg = msg
+	a.remote.mu.Unlock()
+}
+
+// RemoteRunning reports whether the embedded desktop LAN sync server is active.
+func (a *App) RemoteRunning() bool {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.server != nil
+}
+
+// RemoteLANURL returns the advertised LAN HTTP URL for iPhone pairing.
+func (a *App) RemoteLANURL() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.lanURL
+}
+
+// RemotePairingCode returns the active one-time 8-char mobile pairing code.
+func (a *App) RemotePairingCode() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.pairingCode
+}
+
+// RemotePairingURI returns the `cove://pair?...` URI for QR pairing.
+func (a *App) RemotePairingURI() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.pairingURI
+}
+
+// RemoteError returns the last startup/runtime error, if any.
+func (a *App) RemoteError() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.errMsg
+}
+
+// RemotePairedDeviceCount returns the number of paired mobile devices.
+func (a *App) RemotePairedDeviceCount() int {
+	a.remote.mu.RLock()
+	auth := a.remote.auth
+	a.remote.mu.RUnlock()
+	if auth == nil {
+		return 0
+	}
+	return len(auth.ListDevices())
+}
+
+// RegenerateRemotePairingCode mints a fresh 10-minute one-time pairing code.
+func (a *App) RegenerateRemotePairingCode() string {
+	a.remote.mu.RLock()
+	auth := a.remote.auth
+	a.remote.mu.RUnlock()
+	if auth == nil {
+		return ""
+	}
+	code := auth.CreatePairingCode(10 * time.Minute)
+	a.setRemotePairing(code)
+	a.markSettings()
+	a.markOverlays()
+	// Networks change (Tailscale toggled, Wi-Fi switched); re-probe so the
+	// fresh code is paired with a reachable host.
+	a.refreshTailscaleAsync()
+	return code
+}
+
+// mobileSyncNetworkLAN pins pairing to the Wi-Fi address even when Tailscale
+// is available (for phones that do not run Tailscale).
+const mobileSyncNetworkLAN = "lan"
+
+func normalizeMobileSyncNetwork(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), mobileSyncNetworkLAN) {
+		return mobileSyncNetworkLAN
+	}
+	return ""
+}
+
+// setRemotePairing rebuilds the advertised base URL and `cove://pair` URI for
+// code from the current LAN/Tailscale URLs and the user's network choice, and
+// invalidates the cached QR code. Must run on the UI thread because it reads
+// MobileSyncNetwork.
+func (a *App) setRemotePairing(code string) {
+	a.remote.mu.Lock()
+	base := a.remote.lanURL
+	if a.remote.tailscaleURL != "" && a.MobileSyncNetwork != mobileSyncNetworkLAN {
+		base = a.remote.tailscaleURL
+	}
+	a.remote.pairingURL = base
+	a.remote.pairingCode = code
+	a.remote.pairingURI = fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(base), url.QueryEscape(code))
+	a.remote.qrSVGURI = ""
+	a.remote.qrSVG = nil
+	a.remote.mu.Unlock()
+}
+
+// refreshTailscaleStatus probes Tailscale synchronously (blocking on the CLI)
+// and applies the result on the UI thread. Never call it from the UI thread
+// in live mode; use refreshTailscaleAsync instead.
+func (a *App) refreshTailscaleStatus() {
+	detect := a.tailscaleDetect
+	if detect == nil {
+		return
+	}
+	a.remote.mu.RLock()
+	running := a.remote.server != nil
+	listenAddr := a.remote.listenAddr
+	a.remote.mu.RUnlock()
+	if !running {
+		return
+	}
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return
+	}
+	tsURL := detect(port).BaseURL(port)
+	a.runOnUI(func() {
+		a.remote.mu.Lock()
+		// The server may have been stopped/restarted on another port while
+		// the CLI probe was running; drop stale results.
+		stale := a.remote.server == nil || a.remote.listenAddr != listenAddr
+		changed := !stale && a.remote.tailscaleURL != tsURL
+		if changed {
+			a.remote.tailscaleURL = tsURL
+		}
+		code := a.remote.pairingCode
+		a.remote.mu.Unlock()
+		if !changed {
+			return
+		}
+		a.setRemotePairing(code)
+		a.markSettings()
+		a.markOverlays()
+	})
+}
+
+// refreshTailscaleAsync re-probes Tailscale on a background goroutine.
+func (a *App) refreshTailscaleAsync() {
+	if a.tailscaleDetect == nil || !a.RemoteRunning() {
+		return
+	}
+	go a.refreshTailscaleStatus()
+}
+
+// SetMobileSyncNetwork switches the pairing QR between Tailscale ("") and
+// LAN ("lan") without rotating the pairing code, and persists the choice.
+func (a *App) SetMobileSyncNetwork(network string) {
+	network = normalizeMobileSyncNetwork(network)
+	if a.MobileSyncNetwork == network {
+		return
+	}
+	a.MobileSyncNetwork = network
+	a.setRemotePairing(a.RemotePairingCode())
+	a.savePreferences()
+	a.markSettings()
+	a.markOverlays()
+}
+
+// remoteListenPort returns the embedded server's TCP port (e.g. "8420").
+func (a *App) remoteListenPort() string {
+	a.remote.mu.RLock()
+	addr := a.remote.listenAddr
+	a.remote.mu.RUnlock()
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "8420"
+	}
+	return port
+}
+
+// RemoteTailscaleURL returns the detected tailnet base URL, or "".
+func (a *App) RemoteTailscaleURL() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.tailscaleURL
+}
+
+// RemotePairingURL returns the base URL currently embedded in the pairing QR.
+func (a *App) RemotePairingURL() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.pairingURL
+}
+
+// publishRemoteEvent broadcasts an immediate real-time SSE update to all paired phones.
+func (a *App) publishRemoteEvent(kind string, payload any) {
+	a.remote.mu.RLock()
+	bus := a.remote.bus
+	a.remote.mu.RUnlock()
+	if bus == nil {
+		return
+	}
+	bus.Publish(kind, payload)
+}
+
+// publishRemoteDelta broadcasts streaming text/thinking deltas throttled to ~80ms
+// per thread so mobile UI stays live and smooth without saturating SSE.
+func (a *App) publishRemoteDelta(threadID string) {
+	a.remote.mu.RLock()
+	bus := a.remote.bus
+	a.remote.mu.RUnlock()
+	if bus == nil || threadID == "" {
+		return
+	}
+
+	now := time.Now()
+	a.remote.lastDeltaMu.Lock()
+	if a.remote.lastDeltaAt == nil {
+		a.remote.lastDeltaAt = make(map[string]time.Time)
+	}
+	if prev, ok := a.remote.lastDeltaAt[threadID]; ok && now.Sub(prev) < 80*time.Millisecond {
+		a.remote.lastDeltaMu.Unlock()
+		return
+	}
+	a.remote.lastDeltaAt[threadID] = now
+	a.remote.lastDeltaMu.Unlock()
+
+	bus.Publish("message.delta", map[string]any{
+		"thread_id": threadID,
+	})
+}
+
+// runOnUISync executes fn safely on the MyGo UI thread and waits for completion.
+// When mutate is true, it also triggers a UI sync so desktop views update immediately.
+func (a *App) runOnUISync(ctx context.Context, mutate bool, fn func()) error {
+	if a.Win != nil {
+		done := make(chan struct{})
+		a.Win.Update(func() {
+			defer close(done)
+			fn()
+			if mutate {
+				a.Sync()
+			}
+		})
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return context.DeadlineExceeded
+		}
+	}
+
+	a.testMu.Lock()
+	a.deferSignalSync.Store(true)
+	fn()
+	a.deferSignalSync.Store(false)
+	uiCtx := a.uiCtx
+	a.testMu.Unlock()
+	if mutate && uiCtx != nil {
+		uiCtx.Post(a.Sync)
+	}
+	return nil
+}
+
+// desktopRemoteAdapter bridges remote.Server directly onto live Desktop Cove App state.
+type desktopRemoteAdapter struct {
+	app *App
+}
+
+var _ remote.WorkspaceBackend = (*desktopRemoteAdapter)(nil)
+
+func (d *desktopRemoteAdapter) Bus() *core.EventBus {
+	return d.app.ensureRemoteBus()
+}
+
+func (d *desktopRemoteAdapter) Snapshot() core.Snapshot {
+	var snap core.Snapshot
+	_ = d.app.runOnUISync(context.Background(), false, func() {
+		snap = d.buildSnapshotLocked(false)
+	})
+	return snap
+}
+
+func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Snapshot {
+	a := d.app
+	hostName := strings.TrimSpace(a.WorkspaceName)
+	if hostName == "" || hostName == "Cove Workspace" {
+		hostName = remote.DefaultHostname()
+	}
+
+	advertised := a.RemoteTailscaleURL()
+	if advertised == "" {
+		advertised = a.RemoteLANURL()
+	}
+	hostInfo := core.HostInfo{
+		ID:            "host-" + strings.ToLower(strings.ReplaceAll(hostName, " ", "-")),
+		Name:          hostName,
+		TailscaleHost: strings.TrimPrefix(strings.TrimPrefix(advertised, "http://"), "https://"),
+		Version:       a.currentAppVersion(),
+		Online:        true,
+	}
+
+	repos := make([]core.Repo, 0, len(a.Repos))
+	repoNameByID := make(map[string]string, len(a.Repos))
+	for _, r := range a.Repos {
+		if r.IsDemo {
+			continue
+		}
+		repoNameByID[r.ID] = r.Name
+		repos = append(repos, core.Repo{
+			ID:         r.ID,
+			Name:       r.Name,
+			Path:       r.Path,
+			BaseBranch: r.BaseBranch,
+			Branches:   append([]string(nil), r.Branches...),
+		})
+	}
+
+	agents := make([]core.AgentInfo, 0, len(availableModels))
+	for _, m := range availableModels {
+		installed := false
+		if st, ok := a.CLIStatus[agent.Provider(m.Provider)]; ok {
+			installed = st.Installed
+		}
+		enabled := true
+		if len(a.EnabledAgents) > 0 {
+			enabled = a.EnabledAgents[m.Provider]
+		}
+		agents = append(agents, core.AgentInfo{
+			ID:           string(m.Provider),
+			Name:         m.Name,
+			Label:        m.Label,
+			Enabled:      enabled,
+			Installed:    installed,
+			DefaultModel: m.Label,
+			Models:       core.ConvertAgentModels(a.modelsForProvider(m.Provider)),
+		})
+	}
+
+	threads := make([]core.Thread, 0, len(a.Threads))
+	approvals := make([]core.Approval, 0)
+	for _, th := range a.Threads {
+		if th == nil || th.IsDemo {
+			continue
+		}
+		ct := d.convertThreadLocked(th, repoNameByID, includeMessages)
+		threads = append(threads, ct)
+		approvals = append(approvals, d.extractApprovalsLocked(th, ct.RepoName)...)
+	}
+
+	return core.Snapshot{
+		Host:      hostInfo,
+		Repos:     repos,
+		Agents:    agents,
+		Threads:   threads,
+		Approvals: approvals,
+		EventSeq:  a.ensureRemoteBus().Seq(),
+	}
+}
+
+func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[string]string, includeDetail bool) core.Thread {
+	repoName := repoNameByID[th.RepoID]
+	if repoName == "" {
+		if r := d.app.repoByID(th.RepoID); r != nil {
+			repoName = r.Name
+		}
+	}
+	if repoName == "" && th.WorktreePath != "" {
+		repoName = filepath.Base(expandHome(th.WorktreePath))
+	}
+	if repoName == "" {
+		repoName = "快速对话"
+	}
+
+	status := "ready"
+	switch th.Status {
+	case StatusRunning:
+		status = "running"
+	case StatusWaiting:
+		status = "waiting"
+	}
+
+	added, deleted := 0, 0
+	for _, f := range th.Files {
+		if f != nil {
+			added += f.Added
+			deleted += f.Deleted
+		}
+	}
+
+	prNumber, prURL := "", ""
+	snippet := ""
+	for i := len(th.Messages) - 1; i >= 0; i-- {
+		m := th.Messages[i]
+		if m == nil {
+			continue
+		}
+		if prNumber == "" && m.CreatedPR != nil && m.CreatedPR.Number != "" {
+			prNumber = m.CreatedPR.Number
+			prURL = m.CreatedPR.URL
+		}
+		if snippet == "" && strings.TrimSpace(m.Text) != "" {
+			snippet = collapseRemoteSnippet(m.Text)
+		}
+	}
+	if snippet == "" {
+		if status == "running" {
+			snippet = "Agent 正在运行中…"
+		} else if status == "waiting" {
+			snippet = "等待批准执行命令…"
+		} else {
+			snippet = "已就绪"
+		}
+	}
+
+	updatedAt := th.StartedAt
+	if updatedAt.IsZero() && d.app.PrefsPath != "" {
+		if st, err := os.Stat(filepath.Join(filepath.Dir(d.app.PrefsPath), "threads", th.ID+".json")); err == nil {
+			updatedAt = st.ModTime().UTC()
+		}
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+
+	model := strings.TrimSpace(th.ModelLabel)
+	if model == "" {
+		model = strings.TrimSpace(th.ModelID)
+	}
+
+	ws := string(th.Workspace)
+	if ws == "" {
+		ws = "worktree"
+	}
+
+	out := core.Thread{
+		ID:           th.ID,
+		RepoID:       th.RepoID,
+		RepoName:     repoName,
+		Title:        th.Title,
+		Snippet:      snippet,
+		Branch:       th.Branch,
+		BaseBranch:   th.BaseBranch,
+		WorktreePath: th.WorktreePath,
+		Workspace:    ws,
+		Provider:     string(th.Provider),
+		Model:        model,
+		ModelID:      th.ModelID,
+		Effort:       th.Effort,
+		SessionID:    th.SessionID,
+		Status:       status,
+		UpdatedAt:    updatedAt,
+		Added:        added,
+		Deleted:      deleted,
+		PRNumber:     prNumber,
+		PRURL:        prURL,
+	}
+
+	if includeDetail {
+		out.Messages = make([]core.Message, 0, len(th.Messages))
+		for _, m := range th.Messages {
+			if m == nil {
+				continue
+			}
+			out.Messages = append(out.Messages, convertDesktopMessage(m))
+		}
+		out.Diffs = convertDesktopDiffs(th.Files)
+	} else {
+		// Provide lightweight diff file count/meta without heavy unified line payloads.
+		out.Diffs = make([]core.DiffFile, 0, len(th.Files))
+		for i, f := range th.Files {
+			if f == nil {
+				continue
+			}
+			out.Diffs = append(out.Diffs, core.DiffFile{
+				ID:         fmt.Sprintf("df-%d", i+1),
+				Name:       f.Name,
+				Path:       f.Path,
+				ChangeKind: f.ChangeKind,
+				Added:      f.Added,
+				Deleted:    f.Deleted,
+			})
+		}
+	}
+
+	return out
+}
+
+func (d *desktopRemoteAdapter) extractApprovalsLocked(th *Thread, repoName string) []core.Approval {
+	var out []core.Approval
+	for _, m := range th.Messages {
+		if m == nil {
+			continue
+		}
+		for _, ap := range m.Approvals {
+			if ap == nil {
+				continue
+			}
+			var dec string
+			switch ap.State {
+			case ApprovalApproved:
+				dec = "approved"
+			case ApprovalDenied, ApprovalCancelled:
+				dec = "denied"
+			default:
+				dec = ""
+			}
+			// Only surface pending approvals (resolved ones disappear cleanly).
+			if dec != "" {
+				continue
+			}
+			id := ap.HookApprovalID
+			if id == "" {
+				id = ap.ID
+			}
+			cmd := strings.TrimPrefix(ap.Headline, "Run ")
+			out = append(out, core.Approval{
+				ID:                   id,
+				ThreadID:             th.ID,
+				RepoName:             repoName,
+				Branch:               th.Branch,
+				WorktreeRelativePath: th.WorktreePath,
+				Provider:             string(th.Provider),
+				ToolName:             "PreToolUse",
+				Command:              cmd,
+				CreatedAt:            time.Now().UTC(),
+				Decision:             dec,
+			})
+		}
+	}
+	return out
+}
+
+func convertDesktopMessage(m *Message) core.Message {
+	role := "assistant"
+	if m.IsUser {
+		role = "user"
+	}
+	cm := core.Message{
+		ID:          m.ID,
+		Role:        role,
+		Text:        m.Text,
+		IsStreaming: m.ThinkingLive,
+	}
+	if m.Reasoning != nil {
+		cm.ReasoningDuration = m.Reasoning.Duration
+		cm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
+	}
+	for i, ps := range m.PlanSteps {
+		cm.PlanSteps = append(cm.PlanSteps, core.PlanStep{
+			ID:     fmt.Sprintf("%s-p%d", m.ID, i+1),
+			Title:  ps.Title,
+			Status: ps.Status,
+		})
+	}
+	if m.Tools != nil {
+		for _, it := range m.Tools.Items {
+			if it == nil || it.Kind == "reasoning" {
+				continue
+			}
+			lbl := strings.TrimSpace(it.Label)
+			if lbl == "" {
+				lbl = strings.TrimSpace(it.Target)
+			}
+			if lbl == "" {
+				lbl = strings.TrimSpace(it.Summary)
+			}
+			if lbl == "" {
+				lbl = it.Kind
+			}
+			cm.Tools = append(cm.Tools, core.ToolCall{
+				ID:           it.ID,
+				Kind:         it.Kind,
+				Label:        lbl,
+				DurationText: it.Meta,
+				IsRunning:    it.Running,
+				Failed:       it.Failed,
+				Output:       it.Detail,
+			})
+		}
+	}
+	return cm
+}
+
+func convertDesktopDiffs(files []*DiffFile) []core.DiffFile {
+	out := make([]core.DiffFile, 0, len(files))
+	for i, f := range files {
+		if f == nil {
+			continue
+		}
+		var oldText, newText string
+		if f.PanelDiff != nil {
+			if f.PanelDiff.Old != nil {
+				oldText = f.PanelDiff.Old.String()
+			}
+			if f.PanelDiff.New != nil {
+				newText = f.PanelDiff.New.String()
+			}
+		} else if f.InlineDiff != nil {
+			if f.InlineDiff.Old != nil {
+				oldText = f.InlineDiff.Old.String()
+			}
+			if f.InlineDiff.New != nil {
+				newText = f.InlineDiff.New.String()
+			}
+		}
+		df := core.BuildDiffFile(fmt.Sprintf("df-%d", i+1), git.FileChange{
+			Name:       f.Name,
+			Path:       f.Path,
+			ChangeKind: f.ChangeKind,
+			OldContent: oldText,
+			NewContent: newText,
+		})
+		if df.Added == 0 && df.Deleted == 0 {
+			df.Added = f.Added
+			df.Deleted = f.Deleted
+		}
+		out = append(out, df)
+	}
+	return out
+}
+
+func (d *desktopRemoteAdapter) ThreadByID(id string) (core.Thread, error) {
+	var out core.Thread
+	var found bool
+	if err := d.app.runOnUISync(context.Background(), false, func() {
+		th := d.app.threadByID(id)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		out = d.convertThreadLocked(th, nil, true)
+	}); err != nil {
+		return core.Thread{}, err
+	}
+	if !found {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	return out, nil
+}
+
+func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
+	type target struct {
+		id     string
+		wtPath string
+		base   string
+	}
+	var targets []target
+	_ = d.app.runOnUISync(ctx, false, func() {
+		for _, th := range d.app.Threads {
+			if th == nil || th.IsDemo || !th.hasGitRepo() {
+				continue
+			}
+			wt := expandHome(th.WorktreePath)
+			if wt == "" {
+				continue
+			}
+			targets = append(targets, target{id: th.ID, wtPath: wt, base: th.BaseBranch})
+		}
+	})
+	if len(targets) == 0 {
+		return
+	}
+
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, t := range targets {
+		wg.Add(1)
+		go func(t target) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			changes, err := git.StatusAndDiffs(ctx, t.wtPath, t.base)
+			if err != nil {
+				return
+			}
+			files := make([]*DiffFile, 0, len(changes))
+			for _, ch := range changes {
+				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
+			}
+			_ = d.app.runOnUISync(ctx, true, func() {
+				if th := d.app.threadByID(t.id); th != nil {
+					th.Files = files
+					d.app.markSidebar()
+					d.app.markDiff()
+				}
+			})
+		}(t)
+	}
+	wg.Wait()
+	d.app.publishRemoteEvent("workspace.updated", nil)
+}
+
+func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string) ([]core.DiffFile, error) {
+	var wtPath, base string
+	var hasGit bool
+	var found bool
+	if err := d.app.runOnUISync(ctx, false, func() {
+		th := d.app.threadByID(id)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		hasGit = th.hasGitRepo()
+		wtPath = expandHome(th.WorktreePath)
+		base = th.BaseBranch
+	}); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, core.ErrThreadNotFound
+	}
+	if !hasGit || wtPath == "" {
+		return []core.DiffFile{}, nil
+	}
+
+	changes, err := git.StatusAndDiffs(ctx, wtPath, base)
+	if err != nil {
+		return []core.DiffFile{}, nil
+	}
+
+	uiFiles := make([]*DiffFile, 0, len(changes))
+	coreFiles := make([]core.DiffFile, 0, len(changes))
+	for i, ch := range changes {
+		uiFiles = append(uiFiles, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
+		coreFiles = append(coreFiles, core.BuildDiffFile(fmt.Sprintf("df-%d", i+1), ch))
+	}
+
+	_ = d.app.runOnUISync(ctx, true, func() {
+		if th := d.app.threadByID(id); th != nil {
+			th.Files = uiFiles
+			d.app.markSidebar()
+			d.app.markDiff()
+		}
+	})
+	return coreFiles, nil
+}
+
+func (d *desktopRemoteAdapter) ThreadFileDiff(ctx context.Context, id, relPath string) (core.DiffFile, error) {
+	cleaned := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath)))
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") || strings.HasPrefix(cleaned, "/") {
+		return core.DiffFile{}, core.ErrInvalidFilePath
+	}
+	diffs, err := d.RefreshThreadDiffs(ctx, id)
+	if err != nil {
+		return core.DiffFile{}, err
+	}
+	for _, df := range diffs {
+		if filepath.ToSlash(filepath.Clean(df.Path)) == cleaned {
+			return df, nil
+		}
+	}
+	return core.DiffFile{}, fmt.Errorf("file %q not found in thread diffs", cleaned)
+}
+
+func (d *desktopRemoteAdapter) ListDirectory(dir string) (core.DirListing, error) {
+	return core.ListDirectory(dir)
+}
+
+func (d *desktopRemoteAdapter) RegisterRepo(ctx context.Context, path string) (core.Repo, error) {
+	info, err := git.InspectRepo(ctx, expandHome(path))
+	if err != nil {
+		return core.Repo{}, err
+	}
+	var out core.Repo
+	if err := d.app.runOnUISync(ctx, true, func() {
+		r := d.app.registerRealRepo(info)
+		d.app.savePreferences()
+		out = core.Repo{
+			ID:         r.ID,
+			Name:       r.Name,
+			Path:       r.Path,
+			BaseBranch: r.BaseBranch,
+			Branches:   append([]string(nil), r.Branches...),
+		}
+	}); err != nil {
+		return core.Repo{}, err
+	}
+	d.app.publishRemoteEvent("workspace.updated", nil)
+	return out, nil
+}
+
+func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateThreadInput) (core.Thread, error) {
+	mode := strings.ToLower(strings.TrimSpace(in.WorkspaceMode))
+	if mode == "" {
+		mode = "worktree"
+	}
+
+	prov := normalizeDesktopProvider(in.Provider)
+	prompt := strings.TrimSpace(in.Prompt)
+	title := prompt
+	if title == "" {
+		title = "新会话"
+	}
+	title = truncateRunes(title, 44)
+
+	var targetRepo *Repo
+	var customDir string
+	if mode != "quick" {
+		if rawPath := strings.TrimSpace(in.RepoPath); rawPath != "" {
+			absPath := expandHome(rawPath)
+			if info, err := git.InspectRepo(ctx, absPath); err == nil {
+				var registered Repo
+				_ = d.app.runOnUISync(ctx, true, func() {
+					registered = d.app.registerRealRepo(info)
+					d.app.savePreferences()
+				})
+				targetRepo = &registered
+			} else if st, statErr := os.Stat(absPath); statErr == nil && st.IsDir() {
+				customDir = absPath
+				mode = "main"
+			} else {
+				return core.Thread{}, fmt.Errorf("directory not found: %s", rawPath)
+			}
+		} else {
+			_ = d.app.runOnUISync(ctx, false, func() {
+				for i := range d.app.Repos {
+					r := d.app.Repos[i]
+					if r.IsDemo {
+						continue
+					}
+					if in.RepoName == "" || strings.EqualFold(r.Name, in.RepoName) || r.ID == in.RepoName {
+						cp := r
+						targetRepo = &cp
+						break
+					}
+				}
+			})
+			if targetRepo == nil {
+				return core.Thread{}, core.ErrRepoNotFound
+			}
+		}
+	}
+
+	var (
+		wtPath     string
+		branch     string
+		baseBranch string
+		wsMode     WorkspaceMode
+		repoID     string
+	)
+	switch {
+	case mode == "quick":
+		wsMode = WorkspaceQuick
+		branch = "quick"
+		baseBranch = "main"
+	case targetRepo != nil:
+		repoID = targetRepo.ID
+		baseBranch = strings.TrimSpace(in.BaseBranch)
+		if baseBranch == "" {
+			baseBranch = targetRepo.BaseBranch
+		}
+		if baseBranch == "" {
+			baseBranch = "main"
+		}
+		if mode == "main" {
+			wsMode = WorkspaceMainRepo
+			wtPath = targetRepo.Path
+			branch = baseBranch
+		} else {
+			wsMode = WorkspaceWorktree
+			slug := d.app.branchSlugForPrompt(prompt)
+			if slug == "" {
+				slug = fmt.Sprintf("mobile-%d", time.Now().Unix()%10000)
+			}
+			desiredBranch := "feat/" + slug
+			desiredWT := d.app.computeWorktreePath(*targetRepo, slug)
+			realBranch, realWT, _, err := git.CreateWorktree(ctx, targetRepo.Path, desiredWT, desiredBranch, baseBranch, d.app.RunSetupScript)
+			if err != nil {
+				return core.Thread{}, err
+			}
+			branch = realBranch
+			wtPath = realWT
+		}
+	default:
+		wsMode = WorkspaceMainRepo
+		wtPath = customDir
+		branch = "local"
+		baseBranch = "main"
+	}
+
+	var created core.Thread
+	if err := d.app.runOnUISync(ctx, true, func() {
+		a := d.app
+		modelLabel := strings.TrimSpace(in.Model)
+		if modelLabel == "" {
+			for _, m := range availableModels {
+				if m.Provider == prov {
+					modelLabel = m.Label
+					break
+				}
+			}
+		}
+		th := &Thread{
+			ID:           a.nextID("th"),
+			RepoID:       repoID,
+			Title:        title,
+			Branch:       branch,
+			BaseBranch:   baseBranch,
+			WorktreePath: wtPath,
+			Workspace:    wsMode,
+			Provider:     prov,
+			ModelLabel:   modelLabel,
+			Mode:         a.defaultModeFor(prov),
+			Status:       StatusReady,
+			StartedAt:    time.Now(),
+			IsDemo:       false,
+		}
+		a.Threads = append([]*Thread{th}, a.Threads...)
+		// If desktop currently has no active real thread (blank tab), open it automatically.
+		if a.ActiveThreadID == "" {
+			a.selectThread(th.ID)
+		}
+		a.markSidebar()
+		a.markTabs()
+		a.savePreferences()
+
+		if prompt != "" {
+			a.dispatchPromptToThread(nil, th, prompt, nil, nil)
+		}
+		created = d.convertThreadLocked(th, nil, true)
+	}); err != nil {
+		return core.Thread{}, err
+	}
+
+	d.app.publishRemoteEvent("thread.created", map[string]string{"thread_id": created.ID})
+	return created, nil
+}
+
+func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in core.UpdateThreadInput) (core.Thread, error) {
+	var updated core.Thread
+	var found bool
+	if err := d.app.runOnUISync(ctx, true, func() {
+		th := d.app.threadByID(id)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		th.ModelID = strings.TrimSpace(in.ModelID)
+		if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
+			th.ModelLabel = lbl
+		} else if th.ModelID != "" {
+			th.ModelLabel = th.ModelID
+		} else {
+			for _, m := range availableModels {
+				if m.Provider == th.Provider {
+					th.ModelLabel = m.Label
+					break
+				}
+			}
+		}
+		th.Effort = strings.TrimSpace(in.Effort)
+		d.app.rememberModelSelection(th.Provider, th.ModelID, th.Effort, true)
+		d.app.markChat()
+		d.app.markTabs()
+		d.app.markSidebar()
+		d.app.savePreferences()
+		updated = d.convertThreadLocked(th, nil, true)
+	}); err != nil {
+		return core.Thread{}, err
+	}
+	if !found {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	d.app.publishRemoteEvent("thread.updated", map[string]string{"thread_id": id})
+	return updated, nil
+}
+
+func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, removeWorktree bool) error {
+	var found bool
+	if err := d.app.runOnUISync(ctx, true, func() {
+		th := d.app.threadByID(id)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		if removeWorktree {
+			d.app.deleteThreadByID(id)
+		} else {
+			d.app.deleteSessionOnly(id)
+		}
+		d.app.markSidebar()
+		d.app.markTabs()
+		d.app.markChat()
+	}); err != nil {
+		return err
+	}
+	if !found {
+		return core.ErrThreadNotFound
+	}
+	d.app.publishRemoteEvent("workspace.updated", map[string]string{"deleted_thread_id": id})
+	return nil
+}
+
+func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
+	text := strings.TrimSpace(in.Text)
+	if text == "" {
+		return core.Message{}, errors.New("message text is required")
+	}
+
+	var out core.Message
+	var found bool
+	if err := d.app.runOnUISync(ctx, true, func() {
+		th := d.app.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
+			th.Mode = parseDesktopPermissionMode(pm)
+		}
+		d.app.dispatchPromptToThread(nil, th, text, in.QuotedFiles, nil)
+		d.app.markChat()
+		d.app.markSidebar()
+		// Find the newly appended user message to return in the HTTP response.
+		for i := len(th.Messages) - 1; i >= 0; i-- {
+			if th.Messages[i] != nil && th.Messages[i].IsUser {
+				out = convertDesktopMessage(th.Messages[i])
+				break
+			}
+		}
+	}); err != nil {
+		return core.Message{}, err
+	}
+	if !found {
+		return core.Message{}, core.ErrThreadNotFound
+	}
+	return out, nil
+}
+
+func (d *desktopRemoteAdapter) CancelThread(id string) error {
+	var found bool
+	if err := d.app.runOnUISync(context.Background(), true, func() {
+		th := d.app.threadByID(id)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		_, liveMsg := threadActiveRun(th)
+		d.app.stopThreadRun(th, liveMsg)
+	}); err != nil {
+		return err
+	}
+	if !found {
+		return core.ErrThreadNotFound
+	}
+	d.app.publishRemoteEvent("thread.finished", map[string]string{"thread_id": id})
+	return nil
+}
+
+func (d *desktopRemoteAdapter) ResolveApproval(id, decision string) (core.Approval, error) {
+	dec := agent.ApprovalAllowOnce
+	norm := "approved"
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "always", "always_allowed", "alwaysallowed":
+		dec = agent.ApprovalAllowAlways
+		norm = "always_allowed"
+	case "deny", "denied":
+		dec = agent.ApprovalDeny
+		norm = "denied"
+	}
+
+	var resolved core.Approval
+	var found bool
+	if err := d.app.runOnUISync(context.Background(), true, func() {
+		for _, th := range d.app.Threads {
+			if th == nil || th.IsDemo {
+				continue
+			}
+			for _, m := range th.Messages {
+				if m == nil {
+					continue
+				}
+				for _, ap := range m.Approvals {
+					if ap == nil {
+						continue
+					}
+					if ap.ID == id || (ap.HookApprovalID != "" && ap.HookApprovalID == id) {
+						found = true
+						d.app.resolveApproval(th, m, ap, dec)
+						d.app.markChat()
+						d.app.markSidebar()
+						d.app.savePreferences()
+						repoName := ""
+						if r := d.app.repoByID(th.RepoID); r != nil {
+							repoName = r.Name
+						}
+						resolved = core.Approval{
+							ID:                   id,
+							ThreadID:             th.ID,
+							RepoName:             repoName,
+							Branch:               th.Branch,
+							WorktreeRelativePath: th.WorktreePath,
+							Provider:             string(th.Provider),
+							ToolName:             "PreToolUse",
+							Command:              strings.TrimPrefix(ap.Headline, "Run "),
+							CreatedAt:            time.Now().UTC(),
+							Decision:             norm,
+						}
+						return
+					}
+				}
+			}
+		}
+	}); err != nil {
+		return core.Approval{}, err
+	}
+	if !found {
+		return core.Approval{}, core.ErrApprovalNotFound
+	}
+	d.app.publishRemoteEvent("approval.resolved", resolved)
+	return resolved, nil
+}
+
+func (d *desktopRemoteAdapter) CommitAndPush(ctx context.Context, threadID, message string) (string, error) {
+	var wtPath, branch string
+	var found bool
+	if err := d.app.runOnUISync(ctx, false, func() {
+		th := d.app.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		wtPath = expandHome(th.WorktreePath)
+		branch = th.Branch
+	}); err != nil {
+		return "", err
+	}
+	if !found {
+		return "", core.ErrThreadNotFound
+	}
+	out, err := git.CommitAndPush(ctx, wtPath, branch, message)
+	if err != nil {
+		return "", err
+	}
+	_, _ = d.RefreshThreadDiffs(ctx, threadID)
+	d.app.publishRemoteEvent("thread.updated", map[string]string{"thread_id": threadID})
+	return out, nil
+}
+
+func (d *desktopRemoteAdapter) CreatePR(ctx context.Context, threadID, title, body string) (core.PRResult, error) {
+	var wtPath, baseBranch string
+	var found bool
+	if err := d.app.runOnUISync(ctx, false, func() {
+		th := d.app.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		wtPath = expandHome(th.WorktreePath)
+		baseBranch = th.BaseBranch
+	}); err != nil {
+		return core.PRResult{}, err
+	}
+	if !found {
+		return core.PRResult{}, core.ErrThreadNotFound
+	}
+	if baseBranch == "" {
+		baseBranch = "main"
+	}
+	res, err := core.CreatePRViaGH(ctx, wtPath, baseBranch, title, body)
+	if err != nil {
+		return core.PRResult{}, err
+	}
+	_ = d.app.runOnUISync(ctx, true, func() {
+		if th := d.app.threadByID(threadID); th != nil {
+			th.Status = StatusReady
+			if len(th.Messages) > 0 {
+				th.Messages[len(th.Messages)-1].CreatedPR = &PRBadge{
+					Number: res.Number,
+					Title:  title,
+					URL:    res.URL,
+				}
+			}
+			d.app.markChat()
+			d.app.markSidebar()
+			d.app.savePreferences()
+		}
+	})
+	d.app.publishRemoteEvent("thread.updated", map[string]string{"thread_id": threadID})
+	return res, nil
+}
+
+func normalizeDesktopProvider(raw string) Provider {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "codex":
+		return ProviderCodex
+	case "antigravity", "agy":
+		return ProviderAntigravity
+	case "opencode":
+		return ProviderOpenCode
+	case "hermes":
+		return ProviderHermes
+	default:
+		return ProviderClaude
+	}
+}
+
+func parseDesktopPermissionMode(raw string) agent.PermissionMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto_edit", "auto":
+		return agent.ModeAuto
+	case "plan_only", "plan":
+		return agent.ModePlan
+	default:
+		return agent.ModeAsk
+	}
+}
+
+func collapseRemoteSnippet(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
+	return truncateRunes(s, 72)
+}

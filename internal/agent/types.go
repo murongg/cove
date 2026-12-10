@@ -13,9 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"cove/internal/process"
 )
@@ -29,6 +29,9 @@ const (
 	ProviderAntigravity Provider = "antigravity"
 	ProviderOpenCode    Provider = "opencode"
 	ProviderHermes      Provider = "hermes"
+	ProviderZCode       Provider = "zcode"
+	ProviderPi          Provider = "pi"
+	ProviderGrok        Provider = "grok"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -50,7 +53,18 @@ const (
 	EventDone
 	EventError
 	EventTurnCompleted // Provider reported success while subprocess cleanup may still be pending.
+	EventCommands      // Available slash commands pushed by an agent session (e.g. ACP available_commands_update).
+	EventSessionInfo   // Session metadata updates (e.g. auto-generated title from ACP / Codex app-server).
+	EventSuggestions   // Predicted next user prompts (e.g. Claude prompt_suggestion).
+	EventToolDiscard   // Discard a proposed tool call that never executed.
 )
+
+// SlashCommand describes one dynamic slash command advertised by a CLI agent.
+type SlashCommand struct {
+	Name        string
+	Description string
+	InputHint   string
+}
 
 // TurnOutcome describes a turn that ended without completing normally.
 type TurnOutcome string
@@ -74,6 +88,8 @@ type UsageStats struct {
 	CachedTokens   int
 	ThinkingTokens int
 	TotalTokens    int
+	ContextUsed    int
+	ContextWindow  int
 	CostUSD        float64
 }
 
@@ -98,6 +114,10 @@ type Event struct {
 	Kind             EventKind
 	SessionID        string
 	Text             string
+	BlockID          string // Correlates streamed text or thinking with its final content.
+	ReplaceBlock     bool
+	StatusKey        string
+	StatusArgs       map[string]any
 	ToolID           string
 	ToolParentID     string
 	ToolKind         string     // "file", "edit", "delete", "search", "find", "command", "web", "subagent", "plan", "mcp", "status"
@@ -107,10 +127,12 @@ type Event struct {
 	ToolLabel        string
 	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
 	ToolDetail       string
-	ToolCommand      string // Command input from an execution tool, separate from its output.
+	ToolImages       []string // Local paths to a snapshot of the tool's image results.
+	ToolCommand      string   // Command input from an execution tool, separate from its output.
 	ToolExitCode     *int
 	ToolError        bool
 	PlanSteps        []PlanStep
+	QuestionID       string
 	Questions        []QuestionItem
 	QuestionRequest  QuestionResponder
 	Usage            *UsageStats
@@ -120,6 +142,9 @@ type Event struct {
 	ApprovalNote     string
 	ApprovalParams   []ApprovalParam
 	ApprovalOptions  []ApprovalDecision // nil means the caller provides the default controls
+	Commands         []SlashCommand
+	SessionTitle     string
+	Suggestions      []string
 	Err              string
 	Outcome          TurnOutcome
 }
@@ -130,19 +155,28 @@ type RunRequest struct {
 	WorktreePath string
 	Prompt       string
 	Images       []string
+	Files        []string // Non-image local file attachments (e.g. ACP resource_link)
 	SessionID    string
+	ForkSession  bool // Fork SessionID into a new session when supported
 	Model        string
 	Effort       string // "", "low", "medium", "high", "xhigh", "max"
 	Mode         PermissionMode
+	AddDirs      []string // Additional workspace directories the agent may access
+	WebSearch    bool     // Enable native live web search where opt-in (e.g. Codex --search)
 	HookURL      string
 	ThreadID     string
+	MCPServers   []map[string]any
+	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
 }
 
 // RunHandle controls an active background agent process.
 type RunHandle struct {
-	cancel          func()
-	done            chan struct{}
-	resolveApproval func(approvalID string, decision ApprovalDecision) bool
+	cancel           func()
+	done             chan struct{}
+	resolveApproval  func(approvalID string, decision ApprovalDecision) bool
+	resolveUserInput func(questionID string, answer string) bool
+	steer            func(prompt string, images []string) bool
+	canSteer         func() bool
 }
 
 // NewRunHandle constructs a RunHandle with custom cancellation and completion
@@ -171,6 +205,62 @@ func (h *RunHandle) ResolveApproval(approvalID string, decision ApprovalDecision
 		return false
 	}
 	return h.resolveApproval(approvalID, decision)
+}
+
+// WithUserInputResolver attaches a callback for answering interactive user-input
+// reverse RPC prompts (such as ZCode's `interaction/requestUserInput`).
+func (h *RunHandle) WithUserInputResolver(fn func(questionID string, answer string) bool) *RunHandle {
+	if h != nil {
+		h.resolveUserInput = fn
+	}
+	return h
+}
+
+// ResolveUserInput delivers the user's submitted questionnaire answer to the
+// active runner. Returns true if questionID matched an open waiting prompt.
+func (h *RunHandle) ResolveUserInput(questionID string, answer string) bool {
+	if h == nil || h.resolveUserInput == nil || questionID == "" {
+		return false
+	}
+	return h.resolveUserInput(questionID, answer)
+}
+
+// WithSteer attaches a callback for injecting mid-flight steering prompts into
+// an active persistent runner (such as ZCode's `session/steer`).
+func (h *RunHandle) WithSteer(fn func(prompt string, images []string) bool) *RunHandle {
+	if h != nil {
+		h.steer = fn
+	}
+	return h
+}
+
+// WithSteerCheck attaches a dynamic predicate used by wrapper handles to report
+// whether the underlying runner currently supports live mid-flight steering.
+func (h *RunHandle) WithSteerCheck(fn func() bool) *RunHandle {
+	if h != nil {
+		h.canSteer = fn
+	}
+	return h
+}
+
+// CanSteer reports whether this RunHandle supports live mid-flight steering.
+func (h *RunHandle) CanSteer() bool {
+	if h == nil || h.steer == nil {
+		return false
+	}
+	if h.canSteer != nil {
+		return h.canSteer()
+	}
+	return true
+}
+
+// Steer injects a follow-up steering prompt directly into the active turn when
+// the runner supports mid-flight steering. Returns false if unsupported or idle.
+func (h *RunHandle) Steer(prompt string, images []string) bool {
+	if h == nil || h.steer == nil {
+		return false
+	}
+	return h.steer(prompt, images)
 }
 
 // Cancel terminates the running agent process group immediately.
@@ -214,6 +304,12 @@ func BinaryName(p Provider) string {
 		return "opencode"
 	case ProviderHermes:
 		return "hermes"
+	case ProviderZCode:
+		return "zcode"
+	case ProviderPi:
+		return "pi"
+	case ProviderGrok:
+		return "grok"
 	default:
 		return "claude"
 	}
@@ -233,12 +329,28 @@ func ResolveCLI(bin string) (string, error) {
 			}
 		}
 	}
+	// ZCode desktop bundles ship `zcode.cjs` (not an executable `zcode` binary)
+	// inside directories hydrated onto PATH (e.g. ZCode.app/Contents/Resources/glm).
+	// Only treat `zcode.cjs` as installed when `node` is also available to run it.
+	if bin == "zcode" {
+		if _, nodeErr := ResolveCLI("node"); nodeErr == nil {
+			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+				if strings.TrimSpace(dir) == "" {
+					continue
+				}
+				cand := filepath.Join(dir, "zcode.cjs")
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					return cand, nil
+				}
+			}
+		}
+	}
 	return "", fmt.Errorf("%s CLI not found in PATH", bin)
 }
 
 // DetectCLIs checks PATH for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -253,13 +365,32 @@ func DetectCLIs() map[Provider]CLIStatus {
 	return out
 }
 
-// ExecRunner spawns real local claude, codex, or agy subprocesses with
-// process-group isolation and streams normalized Events via NDJSON stdout.
-type ExecRunner struct{}
+// ExecRunner spawns real local CLI agent subprocesses with process-group
+// isolation and streams normalized Events via ACP / app-server / stream-json.
+type ExecRunner struct {
+	acpPool *acpSessionPool
+}
 
-// NewExecRunner creates a production Runner backed by local CLI binaries.
+// NewExecRunner creates a production Runner backed by local CLI binaries and
+// a reusable ACP persistent-session pool.
 func NewExecRunner() *ExecRunner {
-	return &ExecRunner{}
+	return &ExecRunner{
+		acpPool: newACPSessionPool(),
+	}
+}
+
+// Close shuts down any idle persistent ACP worker processes held by ExecRunner.
+func (r *ExecRunner) Close() {
+	if r != nil && r.acpPool != nil {
+		r.acpPool.CloseAll()
+	}
+}
+
+// CloseThread terminates any cached persistent ACP worker bound to threadID.
+func (r *ExecRunner) CloseThread(threadID string) {
+	if r != nil && r.acpPool != nil {
+		r.acpPool.CloseThread(threadID)
+	}
 }
 
 // Start launches the provider CLI in req.WorktreePath and streams events until
@@ -271,27 +402,29 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return nil, err
 	}
 
+	var pool *acpSessionPool
+	if r != nil {
+		pool = r.acpPool
+	}
+
 	switch req.Provider {
 	case ProviderAntigravity:
-		return startAntigravityACP(ctx, binPath, req, onEvent)
+		return startAntigravityACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderOpenCode:
-		return startOpenCodeACP(ctx, binPath, req, onEvent)
+		return startOpenCodeACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderHermes:
-		return startHermesACP(ctx, binPath, req, onEvent)
-	}
-
-	var args []string
-	var parser func(line string, emit func(Event))
-	switch req.Provider {
+		return startHermesACPWithPool(ctx, pool, binPath, req, onEvent)
+	case ProviderZCode:
+		return startZCodeAppServer(ctx, binPath, req, onEvent)
+	case ProviderPi:
+		return startPi(ctx, binPath, req, onEvent)
+	case ProviderGrok:
+		return startACP(ctx, binPath, grokACPConfig(), req, onEvent)
 	case ProviderCodex:
-		args = buildCodexArgs(req)
-		parser = newCodexParser()
+		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:
-		args = buildClaudeArgs(req)
-		parser = newClaudeParser()
+		return startClaudeStream(ctx, binPath, req, onEvent)
 	}
-
-	return startSubprocess(ctx, binPath, args, req, parser, onEvent)
 }
 
 func startSubprocess(
@@ -299,11 +432,13 @@ func startSubprocess(
 	binPath string,
 	args []string,
 	req RunRequest,
+	stdin io.Reader,
 	parseLine func(line string, emit func(Event)),
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
 	cmd := exec.Command(binPath, args...)
+	cmd.Stdin = stdin
 	if req.WorktreePath != "" {
 		// Fail fast if the target worktree directory is missing; silently falling
 		// back to the Cove process's CWD would run the agent in the wrong repository.
@@ -335,39 +470,37 @@ func startSubprocess(
 		cancelCtx()
 		return nil, err
 	}
-	var control *claudeControl
-	if req.Provider == ProviderClaude && slices.Contains(args, "--input-format") {
-		input, err := cmd.StdinPipe()
-		if err != nil {
-			cancelCtx()
-			return nil, err
-		}
-		control = newClaudeControl(runCtx, input)
-	}
 
 	if err := cmd.Start(); err != nil {
 		cancelCtx()
-		if control != nil {
-			control.closeInput()
-		}
 		return nil, err
 	}
 
+	done := make(chan struct{})
 	var cancelOnce sync.Once
 	killAll := func() {
 		cancelOnce.Do(func() {
 			cancelCtx()
+			// Pi starts shell tools in separate groups and cleans them up on SIGTERM.
+			if req.Provider == ProviderPi && terminateProc(cmd) {
+				time.AfterFunc(3*time.Second, func() {
+					select {
+					case <-done:
+					default:
+						killProcGroup(cmd)
+					}
+				})
+				return
+			}
 			killProcGroup(cmd)
 		})
 	}
 
 	// Ensure parent context cancellation also terminates the entire process group.
 	stopWatch := context.AfterFunc(runCtx, killAll)
-	done := make(chan struct{})
 
 	go func() {
 		defer close(done)
-		defer cancelCtx()
 		defer stopWatch()
 
 		var wg sync.WaitGroup
@@ -378,23 +511,15 @@ func startSubprocess(
 
 		go func() {
 			defer wg.Done()
-			scanLines(stdout, func(line string) {
-				emit := onEvent
-				if emit == nil {
-					emit = func(Event) {}
+			limit := defaultAgentLineLimit
+			if req.Provider == ProviderPi {
+				// Pi embeds tool images in JSONL; a 15 MiB image alone takes 20 MiB in base64.
+				limit = 24 * 1024 * 1024
+			}
+			scanLinesWithLimit(stdout, limit, func(line string) {
+				if onEvent != nil {
+					parseLine(line, onEvent)
 				}
-				if control != nil {
-					if control.line(line, emit) {
-						return
-					}
-					parseLine(line, func(ev Event) {
-						if ev.Kind != EventQuestions {
-							emit(ev)
-						}
-					})
-					return
-				}
-				parseLine(line, emit)
 			}, func(err error) {
 				if onEvent != nil {
 					onEvent(Event{Kind: EventError, Err: err.Error(), Outcome: TurnInterrupted})
@@ -423,14 +548,6 @@ func startSubprocess(
 				}
 			})
 		}()
-		if control != nil {
-			if err := control.prompt(req.Prompt, req.Images); err != nil {
-				if onEvent != nil && runCtx.Err() == nil {
-					onEvent(Event{Kind: EventError, Err: err.Error()})
-				}
-				control.closeInput()
-			}
-		}
 
 		wg.Wait()
 		waitErr := cmd.Wait()
@@ -448,21 +565,29 @@ func startSubprocess(
 			done := Event{Kind: EventDone}
 			if runCtx.Err() != nil {
 				done.Outcome = TurnCancelled
+			} else if waitErr != nil && req.Provider == ProviderPi {
+				// Pi may report both a model error in JSON and a failing exit status.
+				done.Outcome = TurnFailed
 			}
 			onEvent(done)
 		}
 	}()
 
-	if control != nil {
-		return NewInteractiveRunHandle(killAll, done, control.resolveApproval), nil
-	}
-	return NewRunHandle(killAll, done), nil
+	return &RunHandle{
+		cancel: killAll,
+		done:   done,
+	}, nil
 }
 
-// scanLines discards oversized frames up to the next newline so the remaining
-// stream can still be drained and the CLI can finish writing to its pipe.
+const defaultAgentLineLimit = 4 * 1024 * 1024
+
 func scanLines(r io.Reader, handle func(string), report func(error)) {
-	const maxLine = 4 * 1024 * 1024
+	scanLinesWithLimit(r, defaultAgentLineLimit, handle, report)
+}
+
+// scanLinesWithLimit discards oversized frames up to the next newline so the remaining
+// stream can still be drained and the CLI can finish writing to its pipe.
+func scanLinesWithLimit(r io.Reader, maxLine int, handle func(string), report func(error)) {
 	reader := bufio.NewReaderSize(r, 64*1024)
 	var line []byte
 	skipping := false

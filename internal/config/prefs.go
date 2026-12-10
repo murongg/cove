@@ -15,23 +15,26 @@ type SavedRepo struct {
 	Name       string `json:"name"`
 	Path       string `json:"path"`
 	BaseBranch string `json:"base_branch"`
+	RemoteHost string `json:"remote_host,omitempty"`
+	RemoteSlug string `json:"remote_slug,omitempty"`
 }
 
 // SavedToolItem persists one completed tool execution row in a chat turn.
 type SavedToolItem struct {
-	ID       string `json:"id"`
-	ParentID string `json:"parent_id,omitempty"`
-	Kind     string `json:"kind"`
-	Action   string `json:"action,omitempty"`
-	Target   string `json:"target,omitempty"`
-	Summary  string `json:"summary,omitempty"`
-	Command  string `json:"command,omitempty"`
-	Label    string `json:"label"`
-	Meta     string `json:"meta,omitempty"`
-	Detail   string `json:"detail,omitempty"`
-	ExitCode *int   `json:"exit_code,omitempty"`
-	Failed   bool   `json:"failed,omitempty"`
-	Approval string `json:"approval,omitempty"`
+	ID       string   `json:"id"`
+	ParentID string   `json:"parent_id,omitempty"`
+	Kind     string   `json:"kind"`
+	Action   string   `json:"action,omitempty"`
+	Target   string   `json:"target,omitempty"`
+	Summary  string   `json:"summary,omitempty"`
+	Command  string   `json:"command,omitempty"`
+	Label    string   `json:"label"`
+	Meta     string   `json:"meta,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	Images   []string `json:"images,omitempty"`
+	ExitCode *int     `json:"exit_code,omitempty"`
+	Failed   bool     `json:"failed,omitempty"`
+	Approval string   `json:"approval,omitempty"`
 }
 
 type SavedPlanStep struct {
@@ -45,6 +48,8 @@ type SavedUsage struct {
 	CachedTokens   int     `json:"cached_tokens,omitempty"`
 	ThinkingTokens int     `json:"thinking_tokens,omitempty"`
 	TotalTokens    int     `json:"total_tokens,omitempty"`
+	ContextUsed    int     `json:"context_used,omitempty"`
+	ContextWindow  int     `json:"context_window,omitempty"`
 	CostUSD        float64 `json:"cost_usd,omitempty"`
 }
 
@@ -129,6 +134,25 @@ func ClampFontSize(size int) int {
 	return size
 }
 
+// SavedTab stores the identity and display properties of an open chat tab.
+type SavedTab struct {
+	ThreadID string `json:"thread_id,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Pinned   bool   `json:"pinned,omitempty"`
+	Color    int    `json:"color,omitempty"`
+}
+
+// SavedPane stores a tab group or a split with two child panes.
+type SavedPane struct {
+	First     *SavedPane `json:"first,omitempty"`
+	Second    *SavedPane `json:"second,omitempty"`
+	Vertical  bool       `json:"vertical,omitempty"`
+	Ratio     float32    `json:"ratio,omitempty"`
+	Tabs      []SavedTab `json:"tabs,omitempty"`
+	ActiveTab int        `json:"active_tab,omitempty"`
+	Focused   bool       `json:"focused,omitempty"`
+}
+
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
 	Onboarded         bool              `json:"onboarded"`
@@ -141,6 +165,7 @@ type Preferences struct {
 	LastBaseBranches  map[string]string `json:"last_base_branches,omitempty"`
 	Repos             []SavedRepo       `json:"repos,omitempty"`
 	Threads           []SavedThread     `json:"threads,omitempty"`
+	ChatLayout        *SavedPane        `json:"chat_layout,omitempty"`
 	WorkspaceName     string            `json:"workspace_name,omitempty"`
 	ExternalEditor    int               `json:"external_editor,omitempty"` // 0 VS Code, 1 Cursor, 2 Zed
 	ThemeMode         int               `json:"theme_mode,omitempty"`      // 0 System, 1 Light, 2 Dark
@@ -158,6 +183,15 @@ type Preferences struct {
 	HookPort          string            `json:"hook_port,omitempty"`
 	DisableAutoUpdate bool              `json:"disable_auto_update,omitempty"`
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
+	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
+	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
+	// "" auto-prefers Tailscale when detected, "lan" forces the Wi-Fi address.
+	MobileSyncNetwork string `json:"mobile_sync_network,omitempty"`
+}
+
+// MobileSyncOn reports whether embedded LAN mobile sync should auto-start (default true).
+func (p Preferences) MobileSyncOn() bool {
+	return p.MobileSyncEnabled == nil || *p.MobileSyncEnabled
 }
 
 // DefaultPreferences returns initial first-launch defaults (follow system
@@ -166,7 +200,7 @@ func DefaultPreferences() Preferences {
 	return Preferences{
 		Onboarded:      false,
 		Locale:         "",
-		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes"},
+		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi"},
 		WorkspaceName:  "Cove Workspace",
 		FontSize:       DefaultFontSize,
 		WorktreeRoot:   "~/.worktrees",

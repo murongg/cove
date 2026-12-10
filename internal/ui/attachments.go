@@ -19,13 +19,14 @@ import (
 
 const maxThumbDecodeBytes = 16 << 20 // 16 MiB guard for thumbnail decoding
 
-// Attachment represents a pasted image, dropped file, or picked local file
-// queued in a chat composer or sent inside a user message.
+// Attachment represents a local file, folder, or pasted image queued in a
+// chat composer or sent inside a user message.
 type Attachment struct {
 	ID      string
 	Name    string
 	Path    string
 	IsImage bool
+	IsDir   bool
 	Size    int64
 	Thumb   ui.ImageSource
 }
@@ -61,20 +62,23 @@ func (a *App) addAttachmentPathsToTab(tab *ChatTab, paths []string) int {
 			continue
 		}
 		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
+		if err != nil {
 			continue
 		}
 		if slices.ContainsFunc(tab.Attachments, func(att Attachment) bool { return att.Path == p }) {
 			continue
 		}
 		att := Attachment{
-			ID:      a.nextID("att"),
-			Name:    filepath.Base(p),
-			Path:    p,
-			IsImage: isImagePath(p),
-			Size:    info.Size(),
+			ID:    a.nextID("att"),
+			Name:  filepath.Base(p),
+			Path:  p,
+			IsDir: info.IsDir(),
 		}
-		if att.IsImage && info.Size() > 0 && info.Size() <= maxThumbDecodeBytes {
+		if !att.IsDir {
+			att.IsImage = isImagePath(p)
+			att.Size = info.Size()
+		}
+		if att.IsImage && att.Size > 0 && att.Size <= maxThumbDecodeBytes {
 			if data, err := os.ReadFile(p); err == nil {
 				if img, err := ui.DecodeImage(data); err == nil {
 					att.Thumb = img
@@ -204,34 +208,47 @@ func isLikelyImageURL(s string) bool {
 	return isImagePath(lower)
 }
 
-// buildAgentPromptWithAttachments appends canonical local file/image paths to
+// buildAgentPromptWithAttachments appends canonical local attachment paths to
 // the prompt so Claude, Codex, and Antigravity CLIs can inspect every attachment,
-// and returns image paths separately for CLIs that accept native --image flags.
+// and returns image paths separately for CLIs that accept native image blocks/flags.
 func buildAgentPromptWithAttachments(prompt string, atts []Attachment) (string, []string) {
+	p, imgs, _ := buildAgentPromptWithFiles(prompt, atts)
+	return p, imgs
+}
+
+// buildAgentPromptWithFiles returns the formatted prompt text alongside separate
+// image paths and non-image local file paths (used for ACP resource_link blocks).
+func buildAgentPromptWithFiles(prompt string, atts []Attachment) (string, []string, []string) {
 	if len(atts) == 0 {
-		return prompt, nil
+		return prompt, nil, nil
 	}
 	var lines []string
 	var images []string
+	var files []string
 	for _, att := range atts {
 		if att.Path == "" {
 			continue
 		}
-		if att.IsImage {
+		switch {
+		case att.IsDir:
+			// ACP resource links accept files, so directories travel in the prompt.
+			lines = append(lines, fmt.Sprintf("[Attached folder: %s]", att.Path))
+		case att.IsImage:
 			images = append(images, att.Path)
 			lines = append(lines, fmt.Sprintf("[Attached image: %s]", att.Path))
-		} else {
+		default:
+			files = append(files, att.Path)
 			lines = append(lines, fmt.Sprintf("[Attached file: %s]", att.Path))
 		}
 	}
 	if len(lines) == 0 {
-		return prompt, nil
+		return prompt, nil, nil
 	}
 	block := strings.Join(lines, "\n")
 	if strings.TrimSpace(prompt) == "" {
-		return block, images
+		return block, images, files
 	}
-	return prompt + "\n\n" + block, images
+	return prompt + "\n\n" + block, images, files
 }
 
 func cloneAttachments(atts []Attachment) []Attachment {
@@ -288,7 +305,9 @@ func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, at
 					} else {
 						_, _, isCode := changedFileDirAndExt(att.Name)
 						ic := icons.file
-						if isCode {
+						if att.IsDir {
+							ic = icons.folder
+						} else if isCode {
 							ic = icons.fileCode
 						}
 						ui.Box().Style(
@@ -305,7 +324,7 @@ func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, at
 					}
 
 					ui.Column().Style(style.Gap(1)).Children(func() {
-						ui.Text(truncateRunes(att.Name, 24)).Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+						ui.Text(truncateRunes(att.Name, 24)).Style(style.FontSize(11.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 						if att.Size > 0 {
 							ui.Text(formatByteSize(att.Size)).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(10), style.TextColor(pal.TextMuted), style.SingleLine(true))
 						}

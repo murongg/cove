@@ -1,0 +1,353 @@
+package remote
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/core"
+)
+
+type stubRunner struct{}
+
+func (stubRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Synthetic remote reply"})
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestPairingAuthAndRESTEndpoints(t *testing.T) {
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath:     filepath.Join(tmp, "prefs.json"),
+		HostName:      "Lab Mini",
+		TailscaleHost: "lab-mini.tail.ts.net",
+		Version:       "v0.4.0",
+		HookPort:      "0",
+		Runner:        stubRunner{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	auth, err := NewAuthStore(filepath.Join(tmp, "remote-devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+
+	ts := httptest.NewServer(NewServer(eng, auth))
+	defer ts.Close()
+
+	// 1. Health check is unauthenticated
+	resp, err := http.Get(ts.URL + "/api/v1/health")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("health failed: err=%v status=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	// 2. Snapshot without token returns 401
+	resp, err = http.Get(ts.URL + "/api/v1/snapshot")
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %v %v", err, resp)
+	}
+	resp.Body.Close()
+
+	// 3. Pair with valid one-time code -> receive token
+	pairResp, err := http.Post(ts.URL+"/api/v1/pair", "application/json", strings.NewReader(`{"code":"`+code+`","device_name":"Synthetic Phone"}`))
+	if err != nil || pairResp.StatusCode != http.StatusOK {
+		t.Fatalf("pair failed: %v %v", err, pairResp)
+	}
+	var paired struct {
+		DeviceID string `json:"device_id"`
+		Token    string `json:"token"`
+	}
+	_ = json.NewDecoder(pairResp.Body).Decode(&paired)
+	pairResp.Body.Close()
+	if paired.Token == "" || paired.DeviceID == "" {
+		t.Fatalf("expected device_id and token, got %+v", paired)
+	}
+
+	// 4. Reusing one-time pairing code is rejected
+	reuseResp, _ := http.Post(ts.URL+"/api/v1/pair", "application/json", strings.NewReader(`{"code":"`+code+`"}`))
+	if reuseResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on reused pair code, got %d", reuseResp.StatusCode)
+	}
+	reuseResp.Body.Close()
+
+	// 5. Authenticated snapshot succeeds (including ?refresh=1 and agent catalog)
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/snapshot?refresh=1", nil)
+	req.Header.Set("Authorization", "Bearer "+paired.Token)
+	snapResp, err := http.DefaultClient.Do(req)
+	if err != nil || snapResp.StatusCode != http.StatusOK {
+		t.Fatalf("snapshot failed: %v %v", err, snapResp)
+	}
+	var snap core.Snapshot
+	_ = json.NewDecoder(snapResp.Body).Decode(&snap)
+	snapResp.Body.Close()
+	if snap.Host.Name != "Lab Mini" {
+		t.Fatalf("unexpected host: %+v", snap.Host)
+	}
+	if len(snap.Agents) != 5 {
+		t.Fatalf("expected 5 agents in snapshot, got %d", len(snap.Agents))
+	}
+
+	// 5b. Directory listing endpoint works for authenticated devices
+	fsReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/fs/list?path="+tmp, nil)
+	fsReq.Header.Set("Authorization", "Bearer "+paired.Token)
+	fsResp, err := http.DefaultClient.Do(fsReq)
+	if err != nil || fsResp.StatusCode != http.StatusOK {
+		t.Fatalf("fs/list failed: %v %v", err, fsResp)
+	}
+	var listing core.DirListing
+	_ = json.NewDecoder(fsResp.Body).Decode(&listing)
+	fsResp.Body.Close()
+	if listing.CurrentPath != tmp {
+		t.Fatalf("unexpected current_path: %q want %q", listing.CurrentPath, tmp)
+	}
+
+	// 6. Register APNs & Live Activity push tokens
+	ptReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/devices/push-tokens",
+		strings.NewReader(`{"apns_device_token":"deadbeef01","live_activity_push_token":"cafebabe02"}`))
+	ptReq.Header.Set("Authorization", "Bearer "+paired.Token)
+	ptResp, err := http.DefaultClient.Do(ptReq)
+	if err != nil || ptResp.StatusCode != http.StatusOK {
+		t.Fatalf("push token update failed: %v %v", err, ptResp)
+	}
+	ptResp.Body.Close()
+
+	targets := auth.SnapshotPushTargets()
+	if len(targets) != 1 || targets[0].APNSDeviceToken != "deadbeef01" || targets[0].LiveActivityPushToken != "cafebabe02" {
+		t.Fatalf("unexpected push targets: %+v", targets)
+	}
+
+	// 7. Revoking device immediately invalidates token
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/devices/"+paired.DeviceID, nil)
+	delReq.Header.Set("Authorization", "Bearer "+paired.Token)
+	delResp, _ := http.DefaultClient.Do(delReq)
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on revoke, got %d", delResp.StatusCode)
+	}
+	delResp.Body.Close()
+
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/snapshot", nil)
+	req2.Header.Set("Authorization", "Bearer "+paired.Token)
+	afterRevoke, _ := http.DefaultClient.Do(req2)
+	if afterRevoke.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after revocation, got %d", afterRevoke.StatusCode)
+	}
+	afterRevoke.Body.Close()
+}
+
+func TestSSEReplayAndLiveEventDelivery(t *testing.T) {
+	eng, err := core.NewEngine(core.Options{HostName: "SSE Mini", HookPort: "0", Runner: stubRunner{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	auth, _ := NewAuthStore("")
+	code := auth.CreatePairingCode(time.Minute)
+	_, token, err := auth.ExchangePairingCode(code, "Test Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ev1 := eng.Bus().Publish("thread.status", map[string]string{"status": "running"})
+	eng.Bus().Publish("message.delta", map[string]string{"delta": "hello"})
+
+	ts := httptest.NewServer(NewServer(eng, auth))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events?since=1", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE connect failed: %v %v", err, resp)
+	}
+	defer resp.Body.Close()
+
+	// Publish one live event while stream is open
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		eng.Bus().Publish("thread.finished", map[string]string{"id": "th-1"})
+	}()
+
+	scanner := bufio.NewScanner(resp.Body)
+	var seen []string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "event: ") {
+			seen = append(seen, strings.TrimPrefix(line, "event: "))
+			if len(seen) >= 2 {
+				cancel()
+				break
+			}
+		}
+	}
+	_ = ev1
+	if len(seen) < 2 || seen[0] != "message.delta" || seen[1] != "thread.finished" {
+		t.Fatalf("unexpected SSE events: %v", seen)
+	}
+}
+
+func TestAPNSDirectClientSignsValidES256JWTAndSendsAlertAndLiveActivity(t *testing.T) {
+	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+
+	var mu sync.Mutex
+	var captured []struct {
+		path     string
+		pushType string
+		topic    string
+		authHdr  string
+		body     []byte
+	}
+	mockAPNS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(r.Body)
+		mu.Lock()
+		captured = append(captured, struct {
+			path     string
+			pushType string
+			topic    string
+			authHdr  string
+			body     []byte
+		}{
+			path:     r.URL.Path,
+			pushType: r.Header.Get("apns-push-type"),
+			topic:    r.Header.Get("apns-topic"),
+			authHdr:  r.Header.Get("authorization"),
+			body:     buf.Bytes(),
+		})
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockAPNS.Close()
+
+	auth, _ := NewAuthStore("")
+	cli, err := NewAPNSClient(APNSConfig{
+		KeyPEM:     pemBytes,
+		KeyID:      "KEY1234567",
+		TeamID:     "TEAM123456",
+		BundleID:   "dev.cove.mobile",
+		BaseURL:    mockAPNS.URL,
+		HTTPClient: mockAPNS.Client(),
+	}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = cli.SendApprovalAlert(context.Background(), "tok-device-1", core.Approval{
+		ID:       "appr-9",
+		ThreadID: "th-9",
+		RepoName: "cove",
+		Branch:   "fix/race",
+		Provider: "claude",
+		Command:  "git push origin fix/race",
+	})
+	if err != nil {
+		t.Fatalf("SendApprovalAlert failed: %v", err)
+	}
+
+	err = cli.SendLiveActivityUpdate(context.Background(), "tok-live-1", map[string]any{
+		"runningCount":         2,
+		"pendingApprovalCount": 1,
+	})
+	if err != nil {
+		t.Fatalf("SendLiveActivityUpdate failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captured) != 2 {
+		t.Fatalf("expected 2 APNs requests, got %d", len(captured))
+	}
+	if captured[0].pushType != "alert" || captured[0].topic != "dev.cove.mobile" {
+		t.Fatalf("unexpected alert headers: %+v", captured[0])
+	}
+	if captured[1].pushType != "liveactivity" || captured[1].topic != "dev.cove.mobile.push-type.liveactivity" {
+		t.Fatalf("unexpected liveactivity headers: %+v", captured[1])
+	}
+
+	// Cryptographically verify the ES256 JWT signature (RFC 7515 raw r||s format)
+	jwtToken := strings.TrimPrefix(captured[0].authHdr, "bearer ")
+	parts := strings.Split(jwtToken, ".")
+	if len(parts) != 3 {
+		t.Fatalf("invalid JWT format: %q", jwtToken)
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(sigBytes) != 64 {
+		t.Fatalf("expected 64-byte raw ES256 signature, got len=%d err=%v", len(sigBytes), err)
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	rVal := new(big.Int).SetBytes(sigBytes[:32])
+	sVal := new(big.Int).SetBytes(sigBytes[32:])
+	if !ecdsa.Verify(&privKey.PublicKey, digest[:], rVal, sVal) {
+		t.Fatal("ES256 JWT signature failed cryptographic verification")
+	}
+}
+
+func TestRePairingSameClientIDDeduplicatesDevice(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "devices.json")
+	auth, err := NewAuthStore(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c1 := auth.CreatePairingCode(5 * time.Minute)
+	dev1, tok1, err := auth.ExchangePairingCodeForClient(c1, "iPhone 17 Pro", "client-uuid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c2 := auth.CreatePairingCode(5 * time.Minute)
+	dev2, tok2, err := auth.ExchangePairingCodeForClient(c2, "iPhone 17 Pro", "client-uuid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if dev1.ID == dev2.ID {
+		t.Fatalf("expected fresh device ID on re-pair")
+	}
+	if devs := auth.ListDevices(); len(devs) != 1 || devs[0].ID != dev2.ID {
+		t.Fatalf("expected deduplicated single device, got %+v", devs)
+	}
+	if _, err := auth.Authenticate(tok1); err == nil {
+		t.Fatalf("expected previous token from same client to be revoked")
+	}
+	if _, err := auth.Authenticate(tok2); err != nil {
+		t.Fatalf("expected new token to authenticate, got %v", err)
+	}
+}

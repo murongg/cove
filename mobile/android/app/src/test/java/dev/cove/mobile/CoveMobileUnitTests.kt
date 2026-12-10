@@ -1,0 +1,562 @@
+package dev.cove.mobile
+
+import dev.cove.mobile.data.*
+import dev.cove.mobile.i18n.CoveL10n
+import dev.cove.mobile.model.*
+import dev.cove.mobile.store.CoveStore
+import dev.cove.mobile.ui.components.CoveMarkdownBlock
+import dev.cove.mobile.ui.components.CoveMarkdownParser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.util.Locale
+
+private class SyntheticBackend : CoveBackendClient {
+    val cancelledIds = mutableListOf<String>()
+    val revokedIds = mutableListOf<String>()
+
+    private val diff = DiffFile(
+        id = "d1",
+        name = "sample.go",
+        path = "pkg/sample.go",
+        changeKind = "M",
+        added = 12,
+        deleted = 3,
+        hunkHeader = "@@ -1,3 +1,5 @@",
+        lines = listOf(DiffLine(kind = DiffLine.Kind.ADDITION, lineNumber = 1, text = "package sample"))
+    )
+
+    private val threads = mutableListOf(
+        AgentThread(
+            id = "t1",
+            title = "Fix SSE reconnect",
+            snippet = "Waiting for approval",
+            repoName = "sample-repo",
+            branch = "fix/sse",
+            baseBranch = "main",
+            workspace = "worktree",
+            provider = AgentProvider.CLAUDE,
+            model = "Claude Code",
+            status = ThreadStatus.WAITING,
+            timeLabel = "刚刚",
+            added = 12,
+            deleted = 3,
+            messages = listOf(ChatTurn(role = ChatTurn.Role.USER, text = "Fix SSE")),
+            diffs = listOf(diff)
+        ),
+        AgentThread(
+            id = "t2",
+            title = "Refactor parser",
+            snippet = "Running tests",
+            repoName = "sample-repo",
+            branch = "feat/parser",
+            baseBranch = "main",
+            workspace = "worktree",
+            provider = AgentProvider.CODEX,
+            model = "Codex",
+            status = ThreadStatus.RUNNING,
+            timeLabel = "1m 前",
+            added = 4,
+            deleted = 1
+        )
+    )
+
+    private val approvals = listOf(
+        ApprovalGate(
+            id = "ap-1",
+            threadID = "t1",
+            repoName = "sample-repo",
+            branch = "fix/sse",
+            worktreeRelativePath = ".worktrees/fix-sse",
+            provider = AgentProvider.CLAUDE,
+            toolName = "Bash",
+            command = "git push origin fix/sse",
+            timestampText = "刚刚"
+        )
+    )
+
+    override suspend fun fetchSnapshot(refreshDiffs: Boolean) = WorkspaceSnapshot(
+        host = HostProfile("h1", "Synthetic-Mac", "http://192.168.1.25:8420", 14, true, true, "dev", listOf(14.0)),
+        repos = listOf(HostRepo("r1", "sample-repo", "/synthetic/sample-repo", "main")),
+        agents = listOf(
+            HostAgent(
+                id = "claude",
+                provider = AgentProvider.CLAUDE,
+                name = "Claude",
+                label = "Claude Code",
+                enabled = true,
+                installed = true,
+                defaultModel = "Claude Code",
+                models = listOf(HostModelOption("claude-opus-4-6", "Claude Opus 4.6", "high", listOf("low", "high", "max")))
+            )
+        ),
+        threads = threads,
+        approvals = approvals
+    )
+
+    override suspend fun fetchThread(id: String) = threads.first { it.id == id }
+    override suspend fun fetchThreadDiffs(id: String) = listOf(diff)
+    override suspend fun listDirectory(path: String) = HostDirListing(
+        currentPath = path.ifEmpty { "/synthetic" },
+        parentPath = "/",
+        isGitRepo = false,
+        entries = listOf(HostDirEntry("sample-repo", "/synthetic/sample-repo", true))
+    )
+
+    override suspend fun registerRepo(path: String) = HostRepo("r-new", "new-repo", path, "main")
+    override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {}
+    override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode) =
+        "synthetic reply (${mode.shortCode})"
+
+    override suspend fun cancelThread(threadID: String) {
+        cancelledIds.add(threadID)
+        val idx = threads.indexOfFirst { it.id == threadID }
+        if (idx >= 0) threads[idx] = threads[idx].copy(status = ThreadStatus.READY)
+    }
+    override suspend fun createThread(draft: NewTaskDraft) = AgentThread(
+        id = "t-new",
+        title = draft.prompt.ifBlank { "New session" },
+        snippet = if (draft.prompt.isBlank()) "Ready" else "Starting",
+        repoName = draft.repoName.ifBlank { "Quick" },
+        branch = draft.baseBranch,
+        baseBranch = draft.baseBranch,
+        workspace = draft.workspaceMode.apiValue,
+        provider = draft.provider,
+        model = draft.provider.defaultModel,
+        status = if (draft.prompt.isBlank()) ThreadStatus.READY else ThreadStatus.RUNNING,
+        timeLabel = "刚刚",
+        added = 0,
+        deleted = 0
+    )
+
+    override suspend fun updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) =
+        threads.first { it.id == threadID }.copy(modelID = modelID, model = modelLabel, effort = effort)
+
+    override suspend fun deleteThread(threadID: String, removeWorktree: Boolean) {}
+    override suspend fun commitAndPush(threadID: String, message: String) {}
+    override suspend fun createPullRequest(threadID: String, title: String) = "#42"
+    override suspend fun fetchDevices() = listOf(
+        PairedDeviceInfo("dev-self", "Pixel 9 Pro", "刚刚", "刚刚", isCurrentDevice = true),
+        PairedDeviceInfo("dev-old", "Old Phone", "昨天", "昨天", isCurrentDevice = false)
+    )
+
+    override suspend fun revokeDevice(id: String) { revokedIds.add(id) }
+}
+
+private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthenticator {
+    override suspend fun authenticate(title: String, subtitle: String): Boolean = allow
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CoveMobileUnitTests {
+
+    private fun localesDir(): File {
+        val candidates = listOf(
+            File("src/main/assets/locales"),
+            File("app/src/main/assets/locales")
+        )
+        return candidates.first { it.isDirectory }
+    }
+
+    private fun makeStore(
+        client: CoveBackendClient? = SyntheticBackend(),
+        prefs: CovePrefsStore = InMemoryPrefsStore(),
+        allowAuth: Boolean = true
+    ): CoveStore {
+        val dir = localesDir()
+        val dispatcher = UnconfinedTestDispatcher()
+        return CoveStore(
+            client = client,
+            prefs = prefs,
+            authenticator = StubBiometric(allowAuth),
+            notifier = NoOpNotifier(),
+            l10nFactory = { lang -> CoveL10n.fromDirectory(dir, lang) },
+            scope = CoroutineScope(SupervisorJob() + dispatcher)
+        )
+    }
+
+    @Test
+    fun sseByteParserEmitsFramesAcrossBlankLineDelimiters() {
+        val wire = ": connected\n\nid: 7\nevent: message.delta\ndata: {\"thread_id\":\"t1\"}\n\n" +
+            "id: 8\r\nevent: thread.finished\r\ndata: {\"thread_id\":\"t1\"}\r\n\r\n"
+        val parser = CoveSSEParser()
+        val frames = mutableListOf<CoveSSEFrame>()
+        for (b in wire.toByteArray(Charsets.UTF_8)) {
+            parser.feed(b.toInt() and 0xFF)?.let { frames.add(it) }
+        }
+        assertEquals(2, frames.size)
+        assertEquals(7L, frames[0].seq)
+        assertEquals("message.delta", frames[0].event)
+        assertEquals("{\"thread_id\":\"t1\"}", frames[0].data)
+        assertEquals(8L, frames[1].seq)
+        assertEquals("thread.finished", frames[1].event)
+    }
+
+    @Test
+    fun markdownParserHandlesBlocksTablesTasksAndStreamingFences() {
+        val sample = """
+            ## Summary
+
+            Paragraph with `inline.kt` and **bold** text.
+
+            - [x] Done item
+            - [ ] Todo item
+              - Nested bullet
+
+            1. Step one
+            2. Step two
+
+            > Quoted note
+
+            | File | Status | Lines |
+            | :--- | :---: | ---: |
+            | `app.kt` | Ready | +10 |
+
+            ---
+
+            ```kotlin
+            val url = "http://localhost:8420" // comment
+            fun hello() = 42
+            ```
+
+            ```go
+            func unclosedStream() {
+        """.trimIndent()
+
+        val blocks = CoveMarkdownParser.parse(sample)
+        assertEquals(9, blocks.size)
+        assertEquals(CoveMarkdownBlock.Heading(2, "Summary"), blocks[0])
+        assertEquals(CoveMarkdownBlock.Paragraph("Paragraph with `inline.kt` and **bold** text."), blocks[1])
+        assertEquals(
+            CoveMarkdownBlock.UnorderedList(
+                listOf(
+                    CoveMarkdownBlock.ListItem(0, true, "Done item"),
+                    CoveMarkdownBlock.ListItem(0, false, "Todo item"),
+                    CoveMarkdownBlock.ListItem(1, null, "Nested bullet")
+                )
+            ),
+            blocks[2]
+        )
+        assertEquals(
+            CoveMarkdownBlock.OrderedList(
+                listOf(
+                    CoveMarkdownBlock.OrderedItem(0, "1", "Step one"),
+                    CoveMarkdownBlock.OrderedItem(0, "2", "Step two")
+                )
+            ),
+            blocks[3]
+        )
+        assertEquals(CoveMarkdownBlock.Blockquote(listOf("Quoted note")), blocks[4])
+        assertEquals(
+            CoveMarkdownBlock.Table(
+                headers = listOf("File", "Status", "Lines"),
+                alignments = listOf(
+                    CoveMarkdownBlock.TableAlignment.LEADING,
+                    CoveMarkdownBlock.TableAlignment.CENTER,
+                    CoveMarkdownBlock.TableAlignment.TRAILING
+                ),
+                rows = listOf(listOf("`app.kt`", "Ready", "+10"))
+            ),
+            blocks[5]
+        )
+        assertEquals(CoveMarkdownBlock.ThematicBreak, blocks[6])
+        assertEquals(
+            CoveMarkdownBlock.CodeBlock(
+                "kotlin",
+                "val url = \"http://localhost:8420\" // comment\nfun hello() = 42",
+                true
+            ),
+            blocks[7]
+        )
+        assertEquals(
+            CoveMarkdownBlock.CodeBlock("go", "func unclosedStream() {", false),
+            blocks[8]
+        )
+    }
+
+    @Test
+    fun lanUrlNormalizationAndPairingUriParsing() {
+        assertEquals("http://192.168.1.25:8420/", LiveCoveServeClient.normalizeBaseUrl("192.168.1.25:8420/")?.toString())
+        val parsed = LiveCoveServeClient.parsePairingUri("cove://pair?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34")
+        assertNotNull(parsed)
+        assertEquals("http://192.168.1.25:8420", parsed?.first)
+        assertEquals("AB12CD34", parsed?.second)
+        assertNull(LiveCoveServeClient.parsePairingUri("https://example.com"))
+    }
+
+    @Test
+    fun l10nCatalogsHaveFullParityAcrossAllEightLocales() {
+        val dir = localesDir()
+        val enRaw = File(dir, "cove-locale-en.json").readText(Charsets.UTF_8)
+        val enKeys = CoveL10n.parseCatalog(enRaw).keys
+        assertTrue(enKeys.size >= 220)
+
+        for (lang in AppLanguage.bundledLocales) {
+            val raw = File(dir, "cove-locale-${lang.tag}.json").readText(Charsets.UTF_8)
+            val keys = CoveL10n.parseCatalog(raw).keys
+            assertEquals("Key mismatch for ${lang.tag}", enKeys, keys)
+        }
+
+        assertEquals(AppLanguage.ZH_HANS, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("zh-CN")))
+        assertEquals(AppLanguage.ZH_HANT, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("zh-TW")))
+        assertEquals(AppLanguage.JA, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.JAPAN))
+        assertEquals(AppLanguage.EN, CoveL10n.resolveLocale(AppLanguage.SYSTEM, Locale.forLanguageTag("pt-BR")))
+    }
+
+    @Test
+    fun settingsPersistAcrossStoreInstances() {
+        val prefs = InMemoryPrefsStore()
+        val s1 = makeStore(client = null, prefs = prefs)
+        s1.setThemeMode(AppThemeMode.DARK)
+        s1.setLanguage(AppLanguage.JA)
+        s1.setNotifyApprovals(false)
+        s1.setRequireBiometrics(false)
+        s1.setPermissionMode(PermissionMode.AUTO_EDIT)
+
+        val s2 = makeStore(client = null, prefs = prefs)
+        val st = s2.state.value
+        assertEquals(AppThemeMode.DARK, st.themeMode)
+        assertEquals(AppLanguage.JA, st.language)
+        assertFalse(st.notifyApprovals)
+        assertFalse(st.requireBiometrics)
+        assertEquals(PermissionMode.AUTO_EDIT, st.permissionMode)
+    }
+
+    @Test
+    fun biometricGateProtectsApprovalsAndGitOperations() = runTest {
+        val blocked = makeStore(allowAuth = false)
+        blocked.refreshSnapshot(silent = true)
+        blocked.setRequireBiometrics(true)
+
+        blocked.resolveApprovalWithAuth("ap-1", ApprovalDecision.APPROVED)
+        assertNull(blocked.state.value.approvals.first { it.id == "ap-1" }.decision)
+
+        blocked.createPullRequest("t1", "blocked PR")
+        assertNull(blocked.state.value.thread("t1")?.prNumber)
+
+        // Safe deny works without biometric confirmation
+        blocked.resolveApprovalWithAuth("ap-1", ApprovalDecision.DENIED)
+        assertEquals(ApprovalDecision.DENIED, blocked.state.value.approvals.first { it.id == "ap-1" }.decision)
+
+        val allowed = makeStore(allowAuth = true)
+        allowed.refreshSnapshot(silent = true)
+        allowed.setRequireBiometrics(true)
+        allowed.resolveApprovalWithAuth("ap-1", ApprovalDecision.APPROVED)
+        assertEquals(ApprovalDecision.APPROVED, allowed.state.value.approvals.first { it.id == "ap-1" }.decision)
+        allowed.createPullRequest("t1", "allowed PR")
+        assertEquals("#42", allowed.state.value.thread("t1")?.prNumber)
+    }
+
+    @Test
+    fun cancelModelSwitchCreateDeleteAndDevicesFlows() = runTest {
+        val backend = SyntheticBackend()
+        val store = makeStore(client = backend)
+        store.refreshSnapshot(silent = true)
+
+        assertEquals(HostConnectionState.LIVE, store.state.value.connectionState)
+        assertEquals(2, store.state.value.threads.size)
+
+        // Cancel running thread t2
+        store.cancelThread("t2")
+        assertEquals(listOf("t2"), backend.cancelledIds)
+        assertEquals(ThreadStatus.READY, store.state.value.thread("t2")?.status)
+
+        // Switch model
+        store.updateThreadModel("t1", "claude-opus-4-6", "Claude Opus 4.6", "max")
+        assertEquals("Claude Opus 4.6", store.state.value.thread("t1")?.model)
+        assertEquals("max", store.state.value.thread("t1")?.effort)
+
+        // Create empty session (optional prompt) & delete it
+        store.createNewTask(NewTaskDraft(repoName = "sample-repo", repoPath = "/synthetic/sample-repo", prompt = ""))
+        assertEquals("t-new", store.state.value.activeThreadId)
+        assertEquals(ThreadStatus.READY, store.state.value.thread("t-new")?.status)
+        store.deleteThread("t-new", removeWorktree = false)
+        assertNull(store.state.value.thread("t-new"))
+        assertNull(store.state.value.activeThreadId)
+
+        // Devices fetch & revoke
+        store.refreshDevices()
+        assertEquals(2, store.state.value.pairedDevices.size)
+        store.revokeDevice("dev-old")
+        assertEquals(1, store.state.value.pairedDevices.size)
+        assertEquals(listOf("dev-old"), backend.revokedIds)
+    }
+
+    @Test
+    fun liveClientPairsWithMockWebServerAndSendsClientId() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "device_id": "dev-99",
+                      "device_name": "Pixel 9 Pro",
+                      "token": "cove_test_token",
+                      "host": {
+                        "id": "host-1",
+                        "name": "Test-Mac",
+                        "tailscale_host": "192.168.1.25:8420",
+                        "version": "v0.2.0",
+                        "online": true
+                      }
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString()
+            val (creds, host) = LiveCoveServeClient.pair(
+                rawHost = baseUrl,
+                code = "ABCD1234",
+                deviceName = "Pixel 9 Pro",
+                clientID = "android-client-uuid-1"
+            )
+            assertEquals("dev-99", creds.deviceID)
+            assertEquals("cove_test_token", creds.token)
+            assertEquals("Test-Mac", host.name)
+
+            val recorded = server.takeRequest()
+            val body = recorded.body.readUtf8()
+            assertTrue(body.contains("android-client-uuid-1"))
+            assertTrue(body.contains("ABCD1234"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun appUpdaterSelectsHighestApkReleaseAndVerifiesSha256() = runTest {
+        assertTrue(CoveSemVer.isNewer("v0.2.0", "0.1.0"))
+        assertTrue(CoveSemVer.isNewer("android-v0.2.5", "0.2.0"))
+        assertTrue(CoveSemVer.isNewer("mobile-v0.3.0", "0.3.0-rc.1"))
+        assertFalse(CoveSemVer.isNewer("v0.2.0-beta.1", "0.2.0"))
+
+        val fakeApkBytes = "synthetic-apk-payload-v0.2.5".toByteArray(Charsets.UTF_8)
+        val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fakeApkBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            // 1. Releases listing: includes desktop-only v0.3.0 (no APK), prerelease v0.4.0-rc.1,
+            //    bundled v0.2.0, and standalone android-v0.2.5 -> updater MUST pick android-v0.2.5!
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    [
+                      {
+                        "tag_name": "v0.4.0-rc.1",
+                        "prerelease": true,
+                        "assets": [{"name": "Cove-v0.4.0-rc.1-android.apk", "size": 10, "browser_download_url": "$base/pre.apk"}]
+                      },
+                      {
+                        "tag_name": "v0.3.0",
+                        "prerelease": false,
+                        "assets": [{"name": "Cove-v0.3.0-macos-arm64.zip", "size": 10, "browser_download_url": "$base/mac.zip"}]
+                      },
+                      {
+                        "tag_name": "android-v0.2.5",
+                        "prerelease": false,
+                        "body": "Android fix",
+                        "html_url": "https://example.com/rel/android-v0.2.5",
+                        "assets": [
+                          {"name": "Cove-android-v0.2.5-android.apk", "size": ${fakeApkBytes.size}, "browser_download_url": "$base/dl/android-v0.2.5.apk"},
+                          {"name": "SHA256SUMS.txt", "size": 90, "browser_download_url": "$base/dl/SHA256SUMS.txt"}
+                        ]
+                      },
+                      {
+                        "tag_name": "v0.2.0",
+                        "prerelease": false,
+                        "assets": [{"name": "Cove-v0.2.0-android.apk", "size": 10, "browser_download_url": "$base/old.apk"}]
+                      }
+                    ]
+                    """.trimIndent()
+                )
+            )
+            // 2. Valid SHA256SUMS.txt + valid APK download
+            server.enqueue(MockResponse().setResponseCode(200).setBody("$expectedSha  Cove-android-v0.2.5-android.apk\n"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(fakeApkBytes)))
+            // 3. Mismatched SHA256SUMS.txt + APK download -> must throw SecurityException
+            server.enqueue(MockResponse().setResponseCode(200).setBody("${"0".repeat(64)}  Cove-android-v0.2.5-android.apk\n"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(fakeApkBytes)))
+
+            val updater = CoveAppUpdater(repoSlug = "synthetic/cove", apiBaseUrl = base)
+            val found = updater.checkForUpdate("0.1.0")
+            assertNotNull(found)
+            assertEquals("android-v0.2.5", found!!.tag)
+            assertEquals("0.2.5", found.version)
+
+            val tmpDir = kotlin.io.path.createTempDirectory("cove-upd-test").toFile()
+            try {
+                var lastPct = 0f
+                val apkFile = updater.downloadAndVerify(found, tmpDir) { lastPct = it }
+                assertTrue(apkFile.exists())
+                assertEquals(1f, lastPct, 0.001f)
+                assertArrayEquals(fakeApkBytes, apkFile.readBytes())
+
+                var failedWithSecurity = false
+                try {
+                    updater.downloadAndVerify(found, tmpDir) {}
+                } catch (_: SecurityException) {
+                    failedWithSecurity = true
+                }
+                assertTrue("Expected SHA-256 mismatch to throw SecurityException", failedWithSecurity)
+            } finally {
+                tmpDir.deleteRecursively()
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun appUpdaterPaginatesPastDesktopOnlyReleases() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().trimEnd('/')
+            // Page 1: full page of desktop-only releases (no .apk assets).
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    [
+                      {"tag_name": "v0.15.0", "prerelease": false, "assets": [{"name": "Cove-v0.15.0-macos-arm64.zip", "size": 10, "browser_download_url": "$base/m15.zip"}]},
+                      {"tag_name": "v0.14.0", "prerelease": false, "assets": [{"name": "Cove-v0.14.0-macos-arm64.zip", "size": 10, "browser_download_url": "$base/m14.zip"}]}
+                    ]
+                    """.trimIndent()
+                )
+            )
+            // Page 2: standalone Android release discovered past the desktop releases.
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    [
+                      {"tag_name": "android-v0.2.0", "prerelease": false, "assets": [{"name": "Cove-android-v0.2.0-android.apk", "size": 42, "browser_download_url": "$base/a020.apk"}]}
+                    ]
+                    """.trimIndent()
+                )
+            )
+
+            val updater = CoveAppUpdater(repoSlug = "synthetic/cove", apiBaseUrl = base, perPage = 2, maxPages = 3)
+            val found = updater.checkForUpdate("0.1.0")
+            assertNotNull(found)
+            assertEquals("android-v0.2.0", found!!.tag)
+            assertEquals("0.2.0", found.version)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+}

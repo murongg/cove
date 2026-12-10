@@ -186,3 +186,56 @@ func newACPQuestion(ctx context.Context, id json.RawMessage, prepare func([]Ques
 		_ = write(map[string]any{"jsonrpc": "2.0", "id": id, "result": response})
 	})
 }
+
+// Each worker dispatches reverse requests and their cancellation on its stdout reader.
+type acpQuestions struct {
+	ctx     context.Context
+	emit    func(Event)
+	write   func(any) error
+	pending map[string]*questionRequest
+}
+
+func acpClientCapabilities() map[string]any {
+	return map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}
+}
+
+func (q *acpQuestions) ask(id json.RawMessage, items []QuestionItem, prepare func([]QuestionAnswer) (any, bool)) {
+	if q.ctx.Err() != nil {
+		return
+	}
+	if q.pending == nil {
+		q.pending = make(map[string]*questionRequest)
+	}
+	for key, old := range q.pending {
+		if !old.Pending() {
+			delete(q.pending, key)
+		}
+	}
+	request := newACPQuestion(q.ctx, id, prepare, q.write)
+	q.pending[string(id)] = request
+	q.emit(Event{Kind: EventQuestions, Questions: items, QuestionRequest: request})
+}
+
+func (q *acpQuestions) elicit(id, params json.RawMessage) {
+	items, prepare := parseACPForm(params)
+	if len(items) > 0 {
+		q.ask(id, items, prepare)
+		return
+	}
+	_ = q.write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]string{"action": "decline"}})
+}
+
+func (q *acpQuestions) cancel(raw json.RawMessage) {
+	var params struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if json.Unmarshal(raw, &params) != nil {
+		return
+	}
+	id := string(params.RequestID)
+	if request := q.pending[id]; request != nil {
+		request.cancel()
+		delete(q.pending, id)
+		q.emit(Event{Kind: EventQuestions})
+	}
+}

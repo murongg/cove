@@ -9,14 +9,18 @@ import (
 
 func buildCodexArgs(req RunRequest) []string {
 	if req.SessionID != "" {
+		subcmd := "resume"
+		if req.ForkSession {
+			subcmd = "fork"
+		}
 		mode := NormalizePermissionMode(ProviderCodex, req.Mode)
 		args := []string{"exec"}
 		// Codex accepts --approve-for-me on exec, before the resume subcommand.
-		if mode == ModeCodexApproveForMe {
+		if mode == ModeCodexApproveForMe && !req.ForkSession {
 			args = append(args, "--approve-for-me")
 		}
 		args = append(args,
-			"resume",
+			subcmd,
 			"--json",
 			"--skip-git-repo-check",
 		)
@@ -25,6 +29,9 @@ func buildCodexArgs(req RunRequest) []string {
 		}
 		if eff := strings.TrimSpace(req.Effort); eff != "" {
 			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
+		}
+		if req.WebSearch {
+			args = append(args, "-c", `web_search="live"`)
 		}
 		for _, img := range req.Images {
 			if strings.TrimSpace(img) != "" {
@@ -37,8 +44,12 @@ func buildCodexArgs(req RunRequest) []string {
 			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 		case ModeCodexReadOnly:
 			args = append(args, "-c", `sandbox_mode="read-only"`)
+		case ModeCodexFullAccess:
+			args = append(args, "-c", `sandbox_mode="danger-full-access"`)
 		case ModeCodexWorkspaceWrite:
 			args = append(args, "-c", `sandbox_mode="workspace-write"`)
+		default: // ModeCodexApproveForMe
+			args = append(args, "-c", `sandbox_mode="workspace-write"`, "-c", `approval_policy="on-request"`)
 		}
 		args = append(args, req.SessionID, req.Prompt)
 		return args
@@ -58,6 +69,14 @@ func buildCodexArgs(req RunRequest) []string {
 	if eff := strings.TrimSpace(req.Effort); eff != "" {
 		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
 	}
+	if req.WebSearch {
+		args = append(args, "-c", `web_search="live"`)
+	}
+	for _, dir := range req.AddDirs {
+		if d := strings.TrimSpace(dir); d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
 	for _, img := range req.Images {
 		if strings.TrimSpace(img) != "" {
 			args = append(args, "-i", strings.TrimSpace(img))
@@ -66,6 +85,8 @@ func buildCodexArgs(req RunRequest) []string {
 	switch NormalizePermissionMode(ProviderCodex, req.Mode) {
 	case ModeCodexReadOnly:
 		args = append(args, "-s", "read-only")
+	case ModeCodexFullAccess:
+		args = append(args, "-s", "danger-full-access")
 	case ModeCodexBypass:
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	case ModeCodexWorkspaceWrite:
@@ -96,7 +117,8 @@ type codexEvent struct {
 }
 
 type codexErr struct {
-	Message string `json:"message"`
+	Message           string `json:"message"`
+	AdditionalDetails string `json:"additionalDetails"`
 }
 
 // Older streams used a string where current MCP items send a message object.
@@ -112,7 +134,10 @@ func (e *codexErr) message() string {
 	if e == nil {
 		return ""
 	}
-	return e.Message
+	if e.Message != "" && e.AdditionalDetails != "" {
+		return e.Message + " (" + e.AdditionalDetails + ")"
+	}
+	return firstNonEmpty(e.Message, e.AdditionalDetails)
 }
 
 type codexTodoItem struct {

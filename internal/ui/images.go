@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/git"
 	"cove/internal/process"
@@ -43,8 +44,8 @@ var (
 	reBareFileURL = regexp.MustCompile(`file://[^\s)>"'` + "`" + `]+`)
 	// Matches #L12, #L12-L34, or #L12:5 line/column fragments.
 	reHashLineFrag = regexp.MustCompile(`^L?(\d+)(?::(\d+))?(?:-L?\d+(?::\d+)?)?$`)
-	// Matches trailing :12 or :12:5 line/column suffixes on file paths.
-	reColonLineSuffix = regexp.MustCompile(`^(.*?):(\d+)(?::(\d+))?$`)
+	// Matches trailing :12, :12:5, or :12-34 line/column/range suffixes on file paths.
+	reColonLineSuffix = regexp.MustCompile(`^(.*?):(\d+)(?::(\d+)|-(\d+))?$`)
 )
 
 type cachedImage struct {
@@ -171,20 +172,28 @@ func parseLineFragment(frag string) (int, int) {
 }
 
 func splitColonLineSuffix(p string) (string, int, int) {
+	path, line, col, _ := splitColonLineRangeSuffix(p)
+	return path, line, col
+}
+
+func splitColonLineRangeSuffix(p string) (string, int, int, int) {
 	m := reColonLineSuffix.FindStringSubmatch(p)
 	if m == nil || m[1] == "" {
-		return "", 0, 0
+		return "", 0, 0, 0
 	}
 	// Avoid misinterpreting a bare Windows drive prefix like "C:" as a line suffix.
 	if len(m[1]) == 1 && ((m[1][0] >= 'A' && m[1][0] <= 'Z') || (m[1][0] >= 'a' && m[1][0] <= 'z')) {
-		return "", 0, 0
+		return "", 0, 0, 0
 	}
 	line, _ := strconv.Atoi(m[2])
-	var col int
+	var col, endLine int
 	if m[3] != "" {
 		col, _ = strconv.Atoi(m[3])
 	}
-	return m[1], line, col
+	if m[4] != "" {
+		endLine, _ = strconv.Atoi(m[4])
+	}
+	return m[1], line, col, endLine
 }
 
 func isEditableCodeExt(p string) bool {
@@ -225,9 +234,12 @@ func (a *App) resolveCodeLink(code string) (string, bool) {
 		return "", false
 	}
 	u := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+	_, _, _, endLine := splitColonLineRangeSuffix(s)
 	if line > 0 {
 		if col > 0 {
 			u += fmt.Sprintf("#L%d:%d", line, col)
+		} else if endLine > line {
+			u += fmt.Sprintf("#L%d-L%d", line, endLine)
 		} else {
 			u += fmt.Sprintf("#L%d", line)
 		}
@@ -450,6 +462,10 @@ func (a *App) openMarkdownLink(rawURL string) {
 
 func (a *App) revealLocalFile(path string) {
 	if strings.TrimSpace(path) == "" {
+		return
+	}
+	if a.revealFileFunc != nil {
+		a.revealFileFunc(path)
 		return
 	}
 	go func() {
@@ -727,7 +743,8 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 				imgSrc := src
 				imgAttrs := []style.Attr{style.Radius(4), style.MaxWidth(style.Percent(100))}
 				if natW > 0 && natH > 0 {
-					imgAttrs = append(imgAttrs, style.AspectRatio(natW/natH))
+					// Override ui.Image's natural height so it follows the clamped width.
+					imgAttrs = append(imgAttrs, style.Height(style.Auto), style.AspectRatio(natW/natH))
 				}
 				if lightboxTarget != "" {
 					imgAttrs = append(imgAttrs, style.Cursor(style.CursorPointer))
@@ -775,6 +792,28 @@ func fitImageSize(natW, natH, maxW, maxH float32) (float32, float32) {
 		h = 1
 	}
 	return w, h
+}
+
+func (a *App) renderToolImages(pal components.Palette, paths []string) {
+	for index, path := range paths {
+		entry := a.loadCachedImage(path)
+		entry.mu.Lock()
+		src, w, h, done := entry.src, entry.w, entry.h, entry.done
+		entry.mu.Unlock()
+		label := a.t("pi.tool.image")
+		if src == nil {
+			if done {
+				ui.Text(a.t("pi.tool.imageUnavailable")).Key(fmt.Sprintf("tool-image-%d", index)).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+			}
+			continue
+		}
+		w, h = fitImageSize(w, h, 200, 140)
+		ui.ButtonBase().Key(fmt.Sprintf("tool-image-%d", index)).Label(label).
+			Style(style.AlignSelf(style.Start), style.Cursor(style.CursorPointer), style.Radius(6), style.Overflow(style.Clip)).
+			OnClick(func() { a.openImageLightboxWithList(paths, path); a.markOverlays() }).Children(func() {
+			ui.Image(func() ui.ImageSource { return src }).Style(style.Width(w), style.Height(h), style.MaxWidth(style.Percent(100)))
+		})
+	}
 }
 
 func (a *App) renderMessageImageGallery(pal components.Palette, t *Thread, m *Message, displayText string) {
@@ -832,7 +871,7 @@ func (a *App) renderMessageImageGallery(pal components.Palette, t *Thread, m *Me
 						labelBtn.Children(func() {
 							ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 								ui.Text(truncateRunes(baseName, 30)).
-									Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+									Style(style.FontSize(11.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 								if natW > 0 && natH > 0 {
 									ui.Textf("%.0f×%.0f", natW, natH).
 										Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(10.5), style.TextColor(pal.TextMuted), style.SingleLine(true))
@@ -910,6 +949,25 @@ func collectThreadImages(t *Thread) []string {
 				}
 			}
 			continue
+		}
+		if m.Tools != nil {
+			for _, it := range m.Tools.Items {
+				if it == nil || it.Kind == "reasoning" || it.Kind == "status" {
+					continue
+				}
+				sem := resolveToolSemantic(it)
+				switch sem.Action {
+				case agent.ToolActionRead, agent.ToolActionEdit, agent.ToolActionWrite:
+					raw := agent.RecoverTruncatedPath(sem.Target, it.Detail)
+					rel := agent.RelativizeToolTarget(raw, expandHome(t.WorktreePath), userHomeDir())
+					if ref, ok := parseToolFileRef(rel); ok && isSupportedImageExt(ref.Name) {
+						abs := resolveToolFilePath(t.WorktreePath, &ref)
+						if st, err := os.Stat(abs); err == nil && !st.IsDir() && st.Size() > 0 && st.Size() <= maxLocalImageBytes {
+							appendUnique(abs)
+						}
+					}
+				}
+			}
 		}
 		displayText := displayMessageText(t, m)
 		if strings.TrimSpace(displayText) == "" {
@@ -1238,7 +1296,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 						style.BorderWidth(0, 0, 1, 0),
 					).Children(func() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-							ui.Text(baseName).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+							ui.Text(baseName).Style(style.FontSize(12.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 							if natW > 0 && natH > 0 {
 								ui.Textf("%.0f×%.0f", natW, natH).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 							}
@@ -1319,7 +1377,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									a.markOverlays()
 								})
 								zoomOutBtn.Children(func() {
-									ui.Text("−").Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+									ui.Text("−").Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 								})
 
 								pctLabel := fmt.Sprintf("%.0f%%", effectiveScale*100)
@@ -1350,7 +1408,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									a.markOverlays()
 								})
 								zoomInBtn.Children(func() {
-									ui.Text("+").Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+									ui.Text("+").Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 								})
 
 								ui.Box().Style(style.Width(1), style.Height(14), style.Margin(0, 4), style.Background(pal.BorderSubtle))

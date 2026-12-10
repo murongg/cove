@@ -1,0 +1,465 @@
+package remote
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"cove/internal/core"
+)
+
+// Server exposes Cove's workspace backend over authenticated REST and SSE endpoints.
+type Server struct {
+	engine  WorkspaceBackend
+	auth    *AuthStore
+	handler http.Handler
+}
+
+// NewServer constructs an HTTP handler wiring /api/v1/* to backend and auth.
+func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
+	s := &Server{
+		engine: engine,
+		auth:   auth,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("POST /api/v1/pair", s.handlePair)
+
+	mux.HandleFunc("GET /api/v1/snapshot", s.requireAuth(s.handleSnapshot))
+	mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleEventsSSE))
+	mux.HandleFunc("GET /api/v1/fs/list", s.requireAuth(s.handleListDir))
+	mux.HandleFunc("POST /api/v1/repos", s.requireAuth(s.handleRegisterRepo))
+	mux.HandleFunc("POST /api/v1/threads", s.requireAuth(s.handleCreateThread))
+	mux.HandleFunc("GET /api/v1/threads/{id}", s.requireAuth(s.handleGetThread))
+	mux.HandleFunc("PATCH /api/v1/threads/{id}", s.requireAuth(s.handleUpdateThread))
+	mux.HandleFunc("DELETE /api/v1/threads/{id}", s.requireAuth(s.handleDeleteThread))
+	mux.HandleFunc("GET /api/v1/threads/{id}/diff", s.requireAuth(s.handleGetThreadDiff))
+	mux.HandleFunc("POST /api/v1/threads/{id}/messages", s.requireAuth(s.handleSendMessage))
+	mux.HandleFunc("POST /api/v1/threads/{id}/cancel", s.requireAuth(s.handleCancelThread))
+	mux.HandleFunc("POST /api/v1/threads/{id}/git/commit", s.requireAuth(s.handleCommitAndPush))
+	mux.HandleFunc("POST /api/v1/threads/{id}/git/pr", s.requireAuth(s.handleCreatePR))
+	mux.HandleFunc("POST /api/v1/approvals/{id}", s.requireAuth(s.handleResolveApproval))
+	mux.HandleFunc("POST /api/v1/devices/push-tokens", s.requireAuth(s.handleRegisterPushTokens))
+	mux.HandleFunc("GET /api/v1/devices", s.requireAuth(s.handleListDevices))
+	mux.HandleFunc("DELETE /api/v1/devices/{id}", s.requireAuth(s.handleRevokeDevice))
+
+	s.handler = mux
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.ServeHTTP(w, r)
+}
+
+type authedHandler func(w http.ResponseWriter, r *http.Request, dev PairedDevice)
+
+func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := extractBearerToken(r)
+		dev, err := s.auth.Authenticate(token)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next(w, r, dev)
+	}
+}
+
+func extractBearerToken(r *http.Request) string {
+	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(hdr), "bearer ") {
+		return strings.TrimSpace(hdr[7:])
+	}
+	// Allow EventSource clients that cannot set custom headers to pass token in query.
+	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
+		return q
+	}
+	return ""
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	snap := s.engine.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"host_name":      snap.Host.Name,
+		"tailscale_host": snap.Host.TailscaleHost,
+		"version":        snap.Host.Version,
+		"event_seq":      snap.EventSeq,
+		"time":           time.Now().UTC(),
+	})
+}
+
+func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Code       string `json:"code"`
+		DeviceName string `json:"device_name"`
+		ClientID   string `json:"client_id"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	dev, token, err := s.auth.ExchangePairingCodeForClient(body.Code, body.DeviceName, body.ClientID)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	snap := s.engine.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"device_id":   dev.ID,
+		"device_name": dev.Name,
+		"token":       token,
+		"host":        snap.Host,
+	})
+}
+
+func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	if r.URL.Query().Get("refresh") == "1" {
+		s.engine.RefreshAllThreadDiffs(r.Context())
+	}
+	writeJSON(w, http.StatusOK, s.engine.Snapshot())
+}
+
+func (s *Server) handleListDir(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	listing, err := s.engine.ListDirectory(r.URL.Query().Get("path"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, listing)
+}
+
+func (s *Server) handleRegisterRepo(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.Path) == "" {
+		writeJSONError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	repo, err := s.engine.RegisterRepo(r.Context(), body.Path)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, repo)
+}
+
+func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	var in core.CreateThreadInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	th, err := s.engine.CreateThread(r.Context(), in)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, core.ErrRepoNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, th)
+}
+
+func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	th, err := s.engine.ThreadByID(id)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, th)
+}
+
+func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	var in core.UpdateThreadInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	th, err := s.engine.UpdateThread(r.Context(), id, in)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, core.ErrThreadNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, th)
+}
+
+func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	removeWT := r.URL.Query().Get("remove_worktree") == "1"
+	if err := s.engine.DeleteThread(r.Context(), id, removeWT); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, core.ErrThreadNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGetThreadDiff(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	file := strings.TrimSpace(r.URL.Query().Get("file"))
+	if file == "" {
+		diffs, err := s.engine.RefreshThreadDiffs(r.Context(), id)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, core.ErrThreadNotFound) {
+				status = http.StatusNotFound
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"files": diffs})
+		return
+	}
+	df, err := s.engine.ThreadFileDiff(r.Context(), id, file)
+	if err != nil {
+		status := http.StatusNotFound
+		if errors.Is(err, core.ErrInvalidFilePath) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, df)
+}
+
+func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	var in core.SendMessageInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	msg, err := s.engine.SendMessage(r.Context(), id, in)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, core.ErrThreadNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, msg)
+}
+
+func (s *Server) handleCancelThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	if err := s.engine.CancelThread(id); err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleResolveApproval(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	var body struct {
+		Decision string `json:"decision"` // "approved", "always_allowed", "denied"
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	ap, err := s.engine.ResolveApproval(id, body.Decision)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, ap)
+}
+
+func (s *Server) handleCommitAndPush(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	var body struct {
+		Message string `json:"message"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	out, err := s.engine.CommitAndPush(r.Context(), id, body.Message)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, core.ErrThreadNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func (s *Server) handleCreatePR(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	var body struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	pr, err := s.engine.CreatePR(r.Context(), id, body.Title, body.Body)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, core.ErrThreadNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, pr)
+}
+
+func (s *Server) handleRegisterPushTokens(w http.ResponseWriter, r *http.Request, dev PairedDevice) {
+	var body struct {
+		APNSDeviceToken       string `json:"apns_device_token"`
+		LiveActivityPushToken string `json:"live_activity_push_token"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.auth.UpdatePushTokens(dev.ID, body.APNSDeviceToken, body.LiveActivityPushToken); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.auth.ListDevices()})
+}
+
+func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	if !s.auth.RevokeDevice(id) {
+		writeJSONError(w, http.StatusNotFound, "device not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	var since uint64
+	if raw := strings.TrimSpace(r.URL.Query().Get("since")); raw != "" {
+		if v, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			since = v
+		}
+	} else if raw := strings.TrimSpace(r.Header.Get("Last-Event-ID")); raw != "" {
+		if v, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			since = v
+		}
+	}
+
+	replay, resync, ch, unsub := s.engine.Bus().Subscribe(since)
+	defer unsub()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	// Flush an immediate comment frame so mobile URLSession.bytes resolves HTTP 200
+	// headers right away instead of blocking until the first 15s heartbeat.
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	if resync {
+		_, _ = fmt.Fprintf(w, "event: resync_required\ndata: {\"latest_seq\":%d}\n\n", s.engine.Bus().Seq())
+		flusher.Flush()
+	} else {
+		for _, ev := range replay {
+			writeSSEEvent(w, ev)
+		}
+		flusher.Flush()
+	}
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			writeSSEEvent(w, ev)
+			flusher.Flush()
+		case <-ticker.C:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func writeSSEEvent(w http.ResponseWriter, ev core.Event) {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Kind, raw)
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	return dec.Decode(dst)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+// ServeWithGracefulShutdown runs srv until ctx is canceled, then drains in-flight
+// HTTP requests cleanly within 3 seconds.
+func ServeWithGracefulShutdown(ctx context.Context, srv *http.Server) error {
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		return nil
+	case err := <-errCh:
+		return err
+	}
+}

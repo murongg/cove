@@ -2,7 +2,9 @@ package coveui
 
 import (
 	"path"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"cove/internal/components"
@@ -16,6 +18,7 @@ import (
 type toolFileRef struct {
 	Name       string // Basename, e.g. "chat.go"
 	Dir        string // Optional relative parent directory, e.g. "internal/ui"
+	RelPath    string // Clean relative path without line anchor, e.g. "internal/ui/chat.go"
 	LineAnchor string // Optional formatted line range, e.g. "#L1-200" or "#L42+"
 	Note       string // Optional trailing count note, e.g. "(+2)"
 }
@@ -85,6 +88,12 @@ func parseToolFileRef(raw string) (toolFileRef, bool) {
 		s = strings.TrimSpace(s[:m[0]])
 	}
 
+	// Legacy persisted labels truncated at 54 chars end with "…" or "..."; keep
+	// them as a single plain path rather than splitting "…" as a fake filename.
+	if strings.HasSuffix(s, "…") || strings.HasSuffix(s, "...") {
+		return toolFileRef{}, false
+	}
+
 	cleaned := strings.ReplaceAll(s, "\\", "/")
 	cleaned = strings.TrimPrefix(cleaned, "./")
 	cleaned = strings.TrimSuffix(cleaned, "/")
@@ -103,6 +112,7 @@ func parseToolFileRef(raw string) (toolFileRef, bool) {
 	return toolFileRef{
 		Name:       name,
 		Dir:        dir,
+		RelPath:    cleaned,
 		LineAnchor: lineAnchor,
 		Note:       note,
 	}, true
@@ -200,6 +210,22 @@ func fileTypeSpecFor(name string) fileTypeSpec {
 		spec = fileTypeSpec{Glyph: "C++", Tone: badgeToneBlue}
 	case "proto":
 		spec = fileTypeSpec{Glyph: "PB", Tone: badgeToneCyan}
+	case "png", "jpg", "jpeg", "webp", "gif", "ico":
+		spec = fileTypeSpec{Glyph: "IMG", Tone: badgeToneEmerald}
+	case "pdf":
+		spec = fileTypeSpec{Glyph: "PDF", Tone: badgeToneRed}
+	case "csv", "tsv":
+		spec = fileTypeSpec{Glyph: "CSV", Tone: badgeToneEmerald}
+	case "doc", "docx":
+		spec = fileTypeSpec{Glyph: "DOC", Tone: badgeToneBlue}
+	case "xls", "xlsx":
+		spec = fileTypeSpec{Glyph: "XLS", Tone: badgeToneEmerald}
+	case "ppt", "pptx":
+		spec = fileTypeSpec{Glyph: "PPT", Tone: badgeToneOrange}
+	case "mp4", "mov", "webm", "mkv":
+		spec = fileTypeSpec{Glyph: "VID", Tone: badgeTonePurple}
+	case "mp3", "wav", "m4a", "flac", "ogg":
+		spec = fileTypeSpec{Glyph: "AUD", Tone: badgeTonePink}
 	default:
 		return fileTypeSpec{IsTest: isTest}
 	}
@@ -263,11 +289,11 @@ func fileBadgeColor(pal components.Palette, tone fileBadgeTone) style.Color {
 
 // renderFileTypeBadge renders the compact color-coded language emblem (e.g.
 // bold blue "TS", orange "TS" for test files, cyan "GO", amber "{}") inline
-// directly ahead of a filename.
+// directly ahead of a filename. Unknown extensions omit the extra icon because
+// the tool rail already displays a leading action icon.
 func renderFileTypeBadge(pal components.Palette, fileName string) {
 	spec := fileTypeSpecFor(fileName)
 	if spec.Glyph == "" {
-		ui.Icon(icons.file).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.NoShrink(true))
 		return
 	}
 	col := fileBadgeColor(pal, spec.Tone)
@@ -277,9 +303,54 @@ func renderFileTypeBadge(pal components.Palette, fileName string) {
 	}
 	ui.Text(spec.Glyph).Style(
 		style.FontSize(fs),
-		style.FontWeight(700),
+		style.FontWeight(style.Medium),
 		style.TextColor(col),
 		style.SingleLine(true),
 		style.NoShrink(true),
 	)
+}
+
+func parseFileStartLine(lineAnchor string) int {
+	s := strings.TrimSpace(lineAnchor)
+	if !strings.HasPrefix(s, "#L") {
+		return 0
+	}
+	rest := s[2:]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(rest[:end])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func isExternalDocumentExt(p string) bool {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(p))) {
+	case ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+		".mp4", ".mov", ".webm", ".mkv", ".mp3", ".wav", ".m4a", ".flac", ".ogg":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveToolFilePath(worktreePath string, ref *toolFileRef) string {
+	if ref == nil || strings.TrimSpace(ref.RelPath) == "" {
+		return ""
+	}
+	p := expandHome(strings.TrimSpace(ref.RelPath))
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	wt := expandHome(strings.TrimSpace(worktreePath))
+	if wt == "" {
+		return filepath.Clean(p)
+	}
+	return filepath.Clean(filepath.Join(wt, filepath.FromSlash(p)))
 }

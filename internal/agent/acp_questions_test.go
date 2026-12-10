@@ -69,47 +69,58 @@ func TestACPQuestionsReplyOnTheSameTurn(t *testing.T) {
 		{"form", ProviderOpenCode, []QuestionAnswer{{Selected: []int{1}}, {Selected: []int{0, 1}, Other: "Medium"}, {Other: "Synthetic note"}}, `{"action":"accept","content":{"q0":"blue","q1":["s","l"],"q1_custom":"Medium","q2":"Synthetic note"}}`},
 		{"permission-fallback", ProviderHermes, []QuestionAnswer{{Selected: []int{1}}}, `{"outcome":{"optionId":"choice-1","outcome":"selected"}}`},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			events := make(chan Event, 32)
-			handle, err := startACP(ctx, os.Args[0], acpConfig{
-				Args:     []string{"-test.run=^TestACPQuestionWire$"},
-				ExtraEnv: []string{"COVE_ACP_QUESTION_WIRE=" + tc.name},
-			}, RunRequest{Provider: tc.provider, Prompt: "Synthetic question", WorktreePath: t.TempDir()}, func(ev Event) { events <- ev })
-			if err != nil {
-				t.Fatal(err)
+		for _, runner := range []struct {
+			name string
+			pool *acpSessionPool
+		}{
+			{"single", nil},
+			{"pooled", newACPSessionPool()},
+		} {
+			if runner.pool != nil {
+				defer runner.pool.CloseAll()
 			}
-			defer handle.Cancel()
-			var response string
-			for {
-				select {
-				case ev := <-events:
-					switch ev.Kind {
-					case EventApproval:
-						t.Fatal("a clarification appeared as approval")
-					case EventQuestions:
-						if len(ev.Questions) != len(tc.answers) || !ev.QuestionRequest.Pending() {
-							t.Fatalf("unexpected questionnaire: %+v", ev.Questions)
-						}
-						if ev.QuestionRequest.Reply([]QuestionAnswer{}) || !ev.QuestionRequest.Reply(tc.answers) || ev.QuestionRequest.Reply(tc.answers) {
-							t.Fatal("question reply must validate answers and accept exactly one response")
-						}
-					case EventText:
-						response += ev.Text
-					case EventError:
-						t.Fatal(ev.Err)
-					case EventDone:
-						if response != tc.wire {
-							t.Fatalf("response = %q, want %q", response, tc.wire)
-						}
-						return
-					}
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
+			t.Run(tc.name+"/"+runner.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				events := make(chan Event, 32)
+				handle, err := startACPWithPool(ctx, runner.pool, os.Args[0], acpConfig{
+					Args:     []string{"-test.run=^TestACPQuestionWire$"},
+					ExtraEnv: []string{"COVE_ACP_QUESTION_WIRE=" + tc.name},
+				}, RunRequest{Provider: tc.provider, ThreadID: "mock-thread", Prompt: "Synthetic question", WorktreePath: t.TempDir()}, func(ev Event) { events <- ev })
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
+				defer handle.Cancel()
+				var response string
+				for {
+					select {
+					case ev := <-events:
+						switch ev.Kind {
+						case EventApproval:
+							t.Fatal("a clarification appeared as approval")
+						case EventQuestions:
+							if ev.QuestionRequest == nil || len(ev.Questions) != len(tc.answers) || !ev.QuestionRequest.Pending() {
+								t.Fatalf("unexpected questionnaire: %+v", ev.Questions)
+							}
+							if ev.QuestionRequest.Reply([]QuestionAnswer{}) || !ev.QuestionRequest.Reply(tc.answers) || ev.QuestionRequest.Reply(tc.answers) {
+								t.Fatal("question reply must validate answers and accept exactly one response")
+							}
+						case EventText:
+							response += ev.Text
+						case EventError:
+							t.Fatal(ev.Err)
+						case EventDone:
+							if response != tc.wire {
+								t.Fatalf("response = %q, want %q", response, tc.wire)
+							}
+							return
+						}
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+			})
+		}
 	}
 }
 

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +25,8 @@ type acpConfig struct {
 	Args             []string
 	ExtraEnv         []string
 	ModeID           string
+	AuthMethod       func(json.RawMessage) (string, error)
+	Notification     func(method, sessionID string, params json.RawMessage, emit func(Event))
 	FormatToolCall   func(name string, rawInput json.RawMessage) (label, detail string)
 	PreTurnHook      func(sessionID string) any
 	FallbackThinking func(sessionID string, preState any) []string
@@ -104,28 +108,37 @@ type acpUsageCost struct {
 	Currency string  `json:"currency"`
 }
 
+type acpAvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Input       *struct {
+		Hint string `json:"hint"`
+	} `json:"input"`
+}
+
 type acpUpdate struct {
-	SessionUpdate    string            `json:"sessionUpdate"`
-	Text             string            `json:"text"`
-	Content          json.RawMessage   `json:"content"`
-	Entries          []acpPlanEntry    `json:"entries"`
-	ToolCallID       string            `json:"toolCallId"`
-	Name             string            `json:"name"`
-	Title            string            `json:"title"`
-	Kind             string            `json:"kind"`
-	Status           string            `json:"status"`
-	Args             json.RawMessage   `json:"args"`
-	RawInput         json.RawMessage   `json:"rawInput"`
-	RawOutput        json.RawMessage   `json:"rawOutput"`
-	Locations        []acpToolLocation `json:"locations"`
-	Used             int               `json:"used"`
-	Size             int               `json:"size"`
-	Cost             *acpUsageCost     `json:"cost"`
-	InputTokens      int               `json:"inputTokens"`
-	OutputTokens     int               `json:"outputTokens"`
-	CachedReadTokens int               `json:"cachedReadTokens"`
-	ThoughtTokens    int               `json:"thoughtTokens"`
-	TotalTokens      int               `json:"totalTokens"`
+	SessionUpdate     string                `json:"sessionUpdate"`
+	Text              string                `json:"text"`
+	Content           json.RawMessage       `json:"content"`
+	Entries           []acpPlanEntry        `json:"entries"`
+	AvailableCommands []acpAvailableCommand `json:"availableCommands"`
+	ToolCallID        string                `json:"toolCallId"`
+	Name              string                `json:"name"`
+	Title             string                `json:"title"`
+	Kind              string                `json:"kind"`
+	Status            string                `json:"status"`
+	Args              json.RawMessage       `json:"args"`
+	RawInput          json.RawMessage       `json:"rawInput"`
+	RawOutput         json.RawMessage       `json:"rawOutput"`
+	Locations         []acpToolLocation     `json:"locations"`
+	Used              int                   `json:"used"`
+	Size              int                   `json:"size"`
+	Cost              *acpUsageCost         `json:"cost"`
+	InputTokens       int                   `json:"inputTokens"`
+	OutputTokens      int                   `json:"outputTokens"`
+	CachedReadTokens  int                   `json:"cachedReadTokens"`
+	ThoughtTokens     int                   `json:"thoughtTokens"`
+	TotalTokens       int                   `json:"totalTokens"`
 }
 
 type acpPermissionParams struct {
@@ -475,6 +488,34 @@ func startACP(
 			case "compact_boundary", "compaction":
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
 
+			case "available_commands_update":
+				if len(upd.AvailableCommands) > 0 {
+					cmds := make([]SlashCommand, 0, len(upd.AvailableCommands))
+					for _, c := range upd.AvailableCommands {
+						name := strings.TrimSpace(c.Name)
+						if name == "" {
+							continue
+						}
+						hint := ""
+						if c.Input != nil {
+							hint = strings.TrimSpace(c.Input.Hint)
+						}
+						cmds = append(cmds, SlashCommand{
+							Name:        name,
+							Description: strings.TrimSpace(c.Description),
+							InputHint:   hint,
+						})
+					}
+					if len(cmds) > 0 {
+						emit(Event{Kind: EventCommands, Commands: cmds})
+					}
+				}
+
+			case "session_info_update":
+				if title := strings.TrimSpace(firstNonEmpty(upd.Title, upd.Name)); title != "" {
+					emit(Event{Kind: EventSessionInfo, SessionTitle: title})
+				}
+
 			case "usage_update":
 				var costUSD float64
 				if upd.Cost != nil && upd.Cost.Amount > 0 && (upd.Cost.Currency == "" || strings.EqualFold(upd.Cost.Currency, "USD")) {
@@ -490,7 +531,7 @@ func startACP(
 				if total == 0 {
 					total = upd.Used
 				}
-				if total > 0 || costUSD > 0 {
+				if total > 0 || costUSD > 0 || upd.Size > 0 {
 					emit(Event{
 						Kind: EventUsage,
 						Usage: &UsageStats{
@@ -499,6 +540,8 @@ func startACP(
 							CachedTokens:   upd.CachedReadTokens,
 							ThinkingTokens: upd.ThoughtTokens,
 							TotalTokens:    total,
+							ContextUsed:    upd.Used,
+							ContextWindow:  upd.Size,
 							CostUSD:        costUSD,
 						},
 					})
@@ -737,18 +780,7 @@ func startACP(
 			}
 		}
 
-		// Reverse requests and their cancellation notifications are read on the same goroutine.
-		pendingQuestions := make(map[string]*questionRequest)
-		askQuestion := func(id json.RawMessage, questions []QuestionItem, prepare func([]QuestionAnswer) (any, bool)) {
-			for key, old := range pendingQuestions {
-				if !old.Pending() {
-					delete(pendingQuestions, key)
-				}
-			}
-			request := newACPQuestion(runCtx, id, prepare, writeJSON)
-			pendingQuestions[string(id)] = request
-			emit(Event{Kind: EventQuestions, Questions: questions, QuestionRequest: request})
-		}
+		questionsHandler := acpQuestions{ctx: runCtx, emit: emit, write: writeJSON}
 		handlePermissionRequest := func(rawID json.RawMessage, rawParams json.RawMessage) {
 			var p acpPermissionParams
 			if err := json.Unmarshal(rawParams, &p); err != nil {
@@ -761,7 +793,7 @@ func startACP(
 			}
 			if req.Provider == ProviderHermes {
 				if questions, prepare := hermesPermissionQuestion(p); len(questions) > 0 {
-					askQuestion(rawID, questions, prepare)
+					questionsHandler.ask(rawID, questions, prepare)
 					return
 				}
 			}
@@ -830,12 +862,7 @@ func startACP(
 					case "session/request_permission":
 						handlePermissionRequest(msg.ID, msg.Params)
 					case "elicitation/create":
-						questions, prepare := parseACPForm(msg.Params)
-						if len(questions) > 0 {
-							askQuestion(msg.ID, questions, prepare)
-						} else {
-							_ = writeJSON(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]string{"action": "decline"}})
-						}
+						questionsHandler.elicit(msg.ID, msg.Params)
 					default:
 						_ = writeJSON(map[string]any{
 							"jsonrpc": "2.0",
@@ -850,16 +877,14 @@ func startACP(
 					case "session/update":
 						handleSessionUpdate(msg.Params)
 					case "$/cancel_request":
-						var p struct {
-							RequestID json.RawMessage `json:"requestId"`
-						}
-						if json.Unmarshal(msg.Params, &p) == nil {
-							key := string(p.RequestID)
-							if request := pendingQuestions[key]; request != nil {
-								request.cancel()
-								delete(pendingQuestions, key)
-								emit(Event{Kind: EventQuestions})
-							}
+						questionsHandler.cancel(msg.Params)
+					}
+					if cfg.Notification != nil && !suppressUpdates.Load() {
+						sessionMu.Lock()
+						sid := sessionID
+						sessionMu.Unlock()
+						if sid != "" {
+							cfg.Notification(msg.Method, sid, msg.Params, emit)
 						}
 					}
 					return
@@ -912,7 +937,7 @@ func startACP(
 
 			initResp, err := callRPC(initCtx, "initialize", map[string]any{
 				"protocolVersion":    1,
-				"clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}},
+				"clientCapabilities": acpClientCapabilities(),
 				"clientInfo": map[string]any{
 					"name":    "cove",
 					"version": "1.0.0",
@@ -923,6 +948,25 @@ func startACP(
 			}
 			if initResp.Error != nil {
 				return fmt.Errorf("%s initialize: %s", cfg.Label, initResp.Error.Message)
+			}
+			if cfg.AuthMethod != nil {
+				method, err := cfg.AuthMethod(initResp.Result)
+				if err != nil {
+					return err
+				}
+				if method != "" {
+					// Authenticate before creating or resuming a session; never open a login UI from ACP.
+					auth, err := callRPC(initCtx, "authenticate", map[string]any{
+						"methodId": method,
+						"_meta":    map[string]bool{"headless": true},
+					})
+					if err != nil {
+						return fmt.Errorf("%s authenticate: %w", cfg.Label, err)
+					}
+					if auth.Error != nil {
+						return fmt.Errorf("%s authenticate: %s", cfg.Label, auth.Error.Message)
+					}
+				}
 			}
 			emit(Event{Kind: EventLog, Text: cfg.Label + " session initialized"})
 
@@ -935,114 +979,17 @@ func startACP(
 				}
 			}
 
-			callSetup := func(method string, params map[string]any, result any) error {
-				resp, err := callRPC(initCtx, method, params)
-				if err != nil {
-					return fmt.Errorf("%s: %w", method, err)
-				}
-				if resp.Error != nil {
-					return fmt.Errorf("%s: %s", method, resp.Error.Message)
-				}
-				if result != nil {
-					if strings.TrimSpace(string(resp.Result)) == "null" {
-						return fmt.Errorf("%s returned no session", method)
-					}
-					if err := json.Unmarshal(resp.Result, result); err != nil {
-						return fmt.Errorf("decode %s result: %w", method, err)
-					}
-				}
-				return nil
+			sessRes, err := startACPSession(initCtx, callRPC, cfg.Label, cwd, req, &suppressUpdates)
+			if err != nil {
+				return err
 			}
-			var sessRes acpSessionResult
-			sid := strings.TrimSpace(req.SessionID)
-			sessionParams := map[string]any{"cwd": cwd, "mcpServers": []any{}}
-			if sid != "" {
-				sessionParams["sessionId"] = sid
-				// session/load can replay old messages while Cove already has the transcript.
-				suppressUpdates.Store(true)
-				resumeErr := callSetup("session/resume", sessionParams, &sessRes)
-				if resumeErr != nil {
-					sessRes = acpSessionResult{}
-					if loadErr := callSetup("session/load", sessionParams, &sessRes); loadErr != nil {
-						return fmt.Errorf("%s could not resume session %s: %w", cfg.Label, sid, errors.Join(resumeErr, loadErr))
-					}
-				}
-				suppressUpdates.Store(false)
-				// Hermes can substitute a new session and report its ID in provenance.
-				resumedID := firstNonEmpty(sessRes.SessionID, sessRes.Meta.Hermes.SessionProvenance.ACPSessionID)
-				if resumedID != "" && resumedID != sid {
-					return fmt.Errorf("%s returned a different session ID while resuming %s", cfg.Label, sid)
-				}
-			} else {
-				if err := callSetup("session/new", sessionParams, &sessRes); err != nil {
-					return fmt.Errorf("%s: %w", cfg.Label, err)
-				}
-				sid = sessRes.SessionID
-				if sid == "" {
-					return fmt.Errorf("%s session/new returned empty sessionId", cfg.Label)
-				}
-			}
-
+			sid := sessRes.SessionID
 			sessionMu.Lock()
 			sessionID = sid
 			sessionMu.Unlock()
 
-			setConfig := func(configID, value string) error {
-				err := callSetup("session/set_config_option", map[string]any{
-					"sessionId": sid, "configId": configID, "value": value,
-				}, nil)
-				if err != nil {
-					return fmt.Errorf("%s %q: %w", configID, value, err)
-				}
-				return nil
-			}
-
-			if cfg.ModeID != "" {
-				var err error
-				if id := sessRes.configID("mode"); id != "" {
-					err = setConfig(id, cfg.ModeID)
-				} else {
-					err = callSetup("session/set_mode", map[string]any{
-						"sessionId": sid, "modeId": cfg.ModeID,
-					}, nil)
-				}
-				if err != nil {
-					return fmt.Errorf("%s could not apply permission mode %q: %w", cfg.Label, cfg.ModeID, err)
-				}
-			}
-
-			model := strings.TrimSpace(req.Model)
-			effort := strings.TrimSpace(req.Effort)
-			if model != "" {
-				if effort != "" {
-					if candidate := model + "-" + effort; acpHasModel(sessRes, candidate) {
-						model = candidate
-					}
-				}
-				if id := sessRes.configID("model"); id != "" {
-					if err := setConfig(id, model); err != nil {
-						return fmt.Errorf("%s could not apply model %q: %w", cfg.Label, model, err)
-					}
-				} else if err := callSetup("session/set_model", map[string]any{
-					"sessionId": sid, "modelId": model,
-				}, nil); err != nil {
-					// ACP servers can expose model selection as a session config option.
-					if configErr := setConfig("model", model); configErr != nil {
-						return fmt.Errorf("%s could not apply model %q: %w", cfg.Label, model, errors.Join(err, configErr))
-					}
-				}
-			}
-			if effort != "" && !strings.HasSuffix(model, "-"+effort) {
-				// Antigravity and Hermes use different configuration IDs for reasoning.
-				if id := sessRes.configID("thought_level"); id != "" {
-					if err := setConfig(id, effort); err != nil {
-						return fmt.Errorf("%s could not apply reasoning effort: %w", cfg.Label, err)
-					}
-				} else if err := setConfig("thought_level", effort); err != nil {
-					if fallbackErr := setConfig("reasoning_effort", effort); fallbackErr != nil {
-						return fmt.Errorf("%s could not apply reasoning effort: %w", cfg.Label, errors.Join(err, fallbackErr))
-					}
-				}
+			if err := configureACPSession(initCtx, callRPC, sessRes, cfg.Label, cfg.ModeID, req.Model, req.Effort); err != nil {
+				return err
 			}
 			emit(Event{Kind: EventSession, SessionID: sid})
 
@@ -1051,7 +998,7 @@ func startACP(
 				preTurnState = cfg.PreTurnHook(sid)
 			}
 
-			promptBlocks := buildACPPromptBlocks(req.Prompt, req.Images)
+			promptBlocks := buildACPPromptBlocks(req.Prompt, req.Images, req.Files)
 			promptResp, err := callRPC(runCtx, "session/prompt", map[string]any{
 				"sessionId": sid,
 				"prompt":    promptBlocks,
@@ -1179,7 +1126,146 @@ func acpHasModel(res acpSessionResult, modelID string) bool {
 	return false
 }
 
-func buildACPPromptBlocks(prompt string, images []string) []map[string]any {
+func acpMCPServers(explicit []map[string]any) []any {
+	if len(explicit) == 0 {
+		return []any{}
+	}
+	out := make([]any, 0, len(explicit))
+	for _, s := range explicit {
+		if len(s) > 0 {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func callACPSetup(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), method string, params map[string]any, result *acpSessionResult) error {
+	resp, err := callRPC(ctx, method, params)
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	if resp.Error != nil {
+		return fmt.Errorf("%s: %s", method, resp.Error.Message)
+	}
+	if result != nil {
+		if strings.TrimSpace(string(resp.Result)) == "null" {
+			return fmt.Errorf("%s returned no session", method)
+		}
+		if err := json.Unmarshal(resp.Result, result); err != nil {
+			return fmt.Errorf("decode %s result: %w", method, err)
+		}
+	}
+	return nil
+}
+
+func startACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), label, cwd string, req RunRequest, suppressUpdates *atomic.Bool) (acpSessionResult, error) {
+	var session acpSessionResult
+	sid := strings.TrimSpace(req.SessionID)
+	params := map[string]any{"cwd": cwd, "mcpServers": acpMCPServers(req.MCPServers)}
+	if sid == "" {
+		if err := callACPSetup(ctx, callRPC, "session/new", params, &session); err != nil {
+			return session, fmt.Errorf("%s: %w", label, err)
+		}
+		if session.SessionID == "" {
+			return session, fmt.Errorf("%s session/new returned empty sessionId", label)
+		}
+		return session, nil
+	}
+
+	params["sessionId"] = sid
+	if req.ForkSession {
+		if err := callACPSetup(ctx, callRPC, "session/fork", params, &session); err == nil && session.SessionID != "" {
+			return session, nil
+		}
+		session = acpSessionResult{}
+	}
+	// Resume and load may replay messages already persisted by Cove.
+	suppressUpdates.Store(true)
+	defer suppressUpdates.Store(false)
+	if resumeErr := callACPSetup(ctx, callRPC, "session/resume", params, &session); resumeErr != nil {
+		session = acpSessionResult{}
+		if loadErr := callACPSetup(ctx, callRPC, "session/load", params, &session); loadErr != nil {
+			return session, fmt.Errorf("%s could not resume session %s: %w", label, sid, errors.Join(resumeErr, loadErr))
+		}
+	}
+	// Hermes can substitute a new session and report its ID in provenance.
+	if (session.SessionID != "" && session.SessionID != sid) ||
+		(session.Meta.Hermes.SessionProvenance.ACPSessionID != "" && session.Meta.Hermes.SessionProvenance.ACPSessionID != sid) {
+		return session, fmt.Errorf("%s returned a different session ID while resuming %s", label, sid)
+	}
+	session.SessionID = sid
+	return session, nil
+}
+
+func configureACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), sessRes acpSessionResult, label, mode, rawModel, rawEffort string) error {
+	sid := sessRes.SessionID
+	callSetup := func(method string, params map[string]any) error {
+		return callACPSetup(ctx, callRPC, method, params, nil)
+	}
+	setConfig := func(configID, value string) error {
+		err := callSetup("session/set_config_option", map[string]any{
+			"sessionId": sid, "configId": configID, "value": value,
+		})
+		if err != nil {
+			return fmt.Errorf("%s %q: %w", configID, value, err)
+		}
+		return nil
+	}
+
+	if mode != "" {
+		var err error
+		if id := sessRes.configID("mode"); id != "" {
+			err = setConfig(id, mode)
+		} else {
+			err = callSetup("session/set_mode", map[string]any{
+				"sessionId": sid, "modeId": mode,
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("%s could not apply permission mode %q: %w", label, mode, err)
+		}
+	}
+
+	model := strings.TrimSpace(rawModel)
+	effort := strings.TrimSpace(rawEffort)
+	if model != "" {
+		if effort != "" && !strings.HasSuffix(model, "-"+effort) && !strings.HasSuffix(model, "#"+effort) {
+			switch {
+			case acpHasModel(sessRes, model+"-"+effort):
+				model += "-" + effort
+			case acpHasModel(sessRes, model+"#"+effort):
+				model += "#" + effort
+			}
+		}
+		if id := sessRes.configID("model"); id != "" {
+			if err := setConfig(id, model); err != nil {
+				return fmt.Errorf("%s could not apply model %q: %w", label, model, err)
+			}
+		} else if err := callSetup("session/set_model", map[string]any{
+			"sessionId": sid, "modelId": model,
+		}); err != nil {
+			// ACP servers can expose model selection as a session config option.
+			if configErr := setConfig("model", model); configErr != nil {
+				return fmt.Errorf("%s could not apply model %q: %w", label, model, errors.Join(err, configErr))
+			}
+		}
+	}
+	if effort != "" && !strings.HasSuffix(model, "-"+effort) && !strings.HasSuffix(model, "#"+effort) {
+		// Antigravity and Hermes use different configuration IDs for reasoning.
+		if id := sessRes.configID("thought_level"); id != "" {
+			if err := setConfig(id, effort); err != nil {
+				return fmt.Errorf("%s could not apply reasoning effort: %w", label, err)
+			}
+		} else if err := setConfig("thought_level", effort); err != nil {
+			if fallbackErr := setConfig("reasoning_effort", effort); fallbackErr != nil {
+				return fmt.Errorf("%s could not apply reasoning effort: %w", label, errors.Join(err, fallbackErr))
+			}
+		}
+	}
+	return nil
+}
+
+func buildACPPromptBlocks(prompt string, images []string, files ...[]string) []map[string]any {
 	blocks := []map[string]any{
 		{"type": "text", "text": prompt},
 	}
@@ -1191,6 +1277,28 @@ func buildACPPromptBlocks(prompt string, images []string) []map[string]any {
 		blocks = append(blocks, map[string]any{
 			"type": "image", "mimeType": mime, "data": raw,
 		})
+	}
+	for _, list := range files {
+		for _, fp := range list {
+			p := strings.TrimSpace(fp)
+			if p == "" {
+				continue
+			}
+			st, err := os.Stat(p)
+			if err != nil || st.IsDir() {
+				continue
+			}
+			abs, err := filepath.Abs(p)
+			if err != nil {
+				abs = p
+			}
+			uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String()
+			blocks = append(blocks, map[string]any{
+				"type": "resource_link",
+				"uri":  uri,
+				"name": filepath.Base(abs),
+			})
+		}
 	}
 	return blocks
 }
@@ -1318,7 +1426,7 @@ func extractACPToolOutput(content json.RawMessage, rawOutput json.RawMessage) st
 			if strings.TrimSpace(stdout) != "" && strings.TrimSpace(stderr) != "" {
 				return truncateBlock(strings.TrimRight(stdout, "\n")+"\n"+stderr, 6000)
 			}
-			for _, key := range []string{"output", "content", "stdout", "stderr", "text", "summary", "error", "message", "result"} {
+			for _, key := range []string{"output", "content", "stdout", "stderr", "output_for_prompt", "text", "summary", "error", "message", "result"} {
 				if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
 					return truncateBlock(v, 6000)
 				}
@@ -1421,7 +1529,7 @@ func isACPMetadataOnlyOutput(obj map[string]any) bool {
 		switch k {
 		case "metadata", "exit", "exitCode", "exit_code", "code", "title", "truncated":
 			continue
-		case "output", "stdout", "stderr", "content", "text", "result", "error", "message":
+		case "output", "stdout", "stderr", "output_for_prompt", "content", "text", "result", "error", "message":
 			if v == nil {
 				continue
 			}

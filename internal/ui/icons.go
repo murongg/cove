@@ -37,6 +37,8 @@ type iconSet struct {
 	antigravity  *ui.SVG
 	opencode     *ui.SVG
 	hermes       *ui.SVG
+	zcode        *ui.SVG
+	pi           *ui.SVG
 	external     *ui.SVG
 	split        *ui.SVG
 	chatIcon     *ui.SVG
@@ -63,11 +65,13 @@ type iconSet struct {
 	listChecks   *ui.SVG
 	pullRequest  *ui.SVG
 	github       *ui.SVG
+	gitlab       *ui.SVG
 	alertCircle  *ui.SVG
 	sparkles     *ui.SVG
 	eyeOff       *ui.SVG
 	gripVertical *ui.SVG
 	globe        *ui.SVG
+	qrCode       *ui.SVG
 }
 
 var icons = loadIcons()
@@ -118,8 +122,11 @@ func loadIcons() iconSet {
 		// OpenCode's geometric square-cornered "O" mark with muted lower counter block.
 		// Uses currentColor so it stays crisp in both Light and Dark themes.
 		opencode: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4 2.5h16v19H4v-19zm3.5 3.5v12h9V6h-9z" fill="currentColor" fill-rule="evenodd"/><rect x="7.5" y="13" width="9" height="5" fill="currentColor" fill-opacity="0.35"/></svg>`),
+		pi:       mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M3 3h13.5v9H12V7.5H3zm0 4.5h4.5V12H12v4.5H7.5V21H3zM16.5 12H21v9h-4.5z"/></svg>`),
 		// Hermes winged caduceus emblem in monochrome currentColor for crisp Light/Dark rendering.
-		hermes:       mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="4.5" r="2" fill="currentColor"/><line x1="12" y1="6.5" x2="12" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 7.2C7.4 5 4.2 4.8 1.8 6.5c1.8.8 3.2 2 3.8 3.6 1.5-.7 3-.7 4.4-.2V7.2z" fill="currentColor"/><path d="M14 7.2c2.6-2.2 5.8-2.4 8.2-.7-1.8.8-3.2 2-3.8 3.6-1.5-.7-3-.7-4.4-.2V7.2z" fill="currentColor"/><path d="M8.2 12.2c0 2.2 7.6 2.2 7.6 4.6 0 1.4-1.7 2.2-3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15.8 12.2c0 2.2-7.6 2.2-7.6 4.6 0 1.4 1.7 2.2 3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`),
+		hermes: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="4.5" r="2" fill="currentColor"/><line x1="12" y1="6.5" x2="12" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 7.2C7.4 5 4.2 4.8 1.8 6.5c1.8.8 3.2 2 3.8 3.6 1.5-.7 3-.7 4.4-.2V7.2z" fill="currentColor"/><path d="M14 7.2c2.6-2.2 5.8-2.4 8.2-.7-1.8.8-3.2 2-3.8 3.6-1.5-.7-3-.7-4.4-.2V7.2z" fill="currentColor"/><path d="M8.2 12.2c0 2.2 7.6 2.2 7.6 4.6 0 1.4-1.7 2.2-3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15.8 12.2c0 2.2-7.6 2.2-7.6 4.6 0 1.4 1.7 2.2 3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`),
+		// ZCode geometric "Z" emblem in monochrome currentColor for crisp Light/Dark rendering.
+		zcode:        mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4.5 5h15v3.2L9.8 15.8h9.7V19h-15v-3.2L14.2 8.2H4.5V5z" fill="currentColor"/><rect x="4.5" y="10.8" width="4.2" height="2.4" rx="1" fill="currentColor" fill-opacity="0.38"/><rect x="15.3" y="10.8" width="4.2" height="2.4" rx="1" fill="currentColor" fill-opacity="0.38"/></svg>`),
 		external:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`),
 		split:        mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="12" y1="4" x2="12" y2="20"/></svg>`),
 		chatIcon:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`),
@@ -146,11 +153,13 @@ func loadIcons() iconSet {
 		listChecks:   mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 2 2 4-4"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>`),
 		pullRequest:  mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>`),
 		github:       mustSVG(`<svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>`),
+		gitlab:       mustSVG(`<svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M23.955 13.587l-1.342-4.135-2.664-8.189a.455.455 0 0 0-.867 0L16.418 9.45H7.582L4.918 1.263a.455.455 0 0 0-.867 0L1.386 9.45.044 13.587a.924.924 0 0 0 .331 1.023L12 23.054l11.625-8.443a.92.92 0 0 0 .33-1.024"/></svg>`),
 		alertCircle:  mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><line x1="12" y1="8" x2="12" y2="12.5"/><circle cx="12" cy="16" r=".7" fill="currentColor"/></svg>`),
 		sparkles:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>`),
 		eyeOff:       mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`),
 		gripVertical: mustSVG(`<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>`),
 		globe:        mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><path d="M12 2.5a14.5 14.5 0 0 1 0 19 14.5 14.5 0 0 1 0-19"/></svg>`),
+		qrCode:       mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M21 14h-1"/><path d="M21 21h-4v-1"/><path d="M14 21v-1"/></svg>`),
 	}
 }
 
@@ -164,6 +173,12 @@ func providerIcon(p Provider) *ui.SVG {
 		return icons.opencode
 	case ProviderHermes:
 		return icons.hermes
+	case ProviderZCode:
+		return icons.zcode
+	case ProviderPi:
+		return icons.pi
+	case ProviderGrok:
+		return icons.terminal
 	default:
 		return icons.claude
 	}
@@ -171,7 +186,7 @@ func providerIcon(p Provider) *ui.SVG {
 
 func providerColor(p Provider, pal components.Palette) style.Color {
 	switch p {
-	case ProviderCodex, ProviderOpenCode, ProviderHermes:
+	case ProviderCodex, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok:
 		return pal.Text
 	case ProviderAntigravity:
 		return pal.GeminiBrand
@@ -192,6 +207,12 @@ func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, style.
 		return icons.opencode, pal.Text
 	case "hermes":
 		return icons.hermes, pal.Text
+	case "zcode":
+		return icons.zcode, pal.Text
+	case "pi":
+		return icons.pi, pal.Text
+	case "grok":
+		return providerIcon(ProviderGrok), providerColor(ProviderGrok, pal)
 	default:
 		return icons.antigravity, pal.GeminiBrand
 	}
@@ -233,9 +254,9 @@ func brandGhostButton(pal components.Palette, label string, p Provider, active b
 	btn.Children(func() {
 		renderProviderIcon(p, 13, pal)
 		if label != "" {
-			w := style.Light
+			w := components.WeightRegular
 			if active {
-				w = style.Regular
+				w = components.WeightMedium
 			}
 			ui.Text(label).Style(style.FontSize(12), style.FontWeight(w), style.SingleLine(true))
 		}
@@ -256,14 +277,13 @@ func brandSecondaryButton(pal components.Palette, label string, p Provider) ui.E
 		style.Gap(6),
 		style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
-		style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft}),
-		style.Hover(style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong)),
+		style.Hover(style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft})),
 		components.PressScale(0.975),
 		components.HoverTransition,
 	)
 	btn.Children(func() {
 		renderProviderIcon(p, 13, pal)
-		ui.Text(label).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 	})
 	return btn
 }

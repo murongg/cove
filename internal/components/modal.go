@@ -18,8 +18,8 @@ func Modal(pal Palette, open *ui.Signal[bool], width float32, title string, body
 		)
 		panel.Style(
 			s.Width(width),
-			s.Padding(18),
-			s.Radius(RadiusPanel),
+			s.Padding(20),
+			s.Radius(RadiusSurface),
 			s.Background(pal.Surface),
 			s.BorderWidth(1),
 			s.BorderColor(pal.Border),
@@ -28,7 +28,12 @@ func Modal(pal Palette, open *ui.Signal[bool], width float32, title string, body
 		).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 				if title != "" {
-					ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+					ui.Text(title).Style(
+						s.FontSize(15),
+						s.FontWeight(WeightMedium),
+						s.LetterSpacing(TrackingHeading),
+						s.TextColor(pal.Text),
+					)
 				}
 				if body != nil {
 					body()

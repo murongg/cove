@@ -263,7 +263,7 @@ func SemanticizeToolCall(name, rawTitle, rawKind string, rawInput json.RawMessag
 		}
 	}
 
-	if target == "" && rawTitle != "" && !strings.EqualFold(rawTitle, toolName) && !isBareActionWord(rawTitle) {
+	if target == "" && rawTitle != "" && !isRedundantRawTitle(rawTitle, toolName) {
 		target = truncateLine(rawTitle, 72)
 	}
 	if strings.EqualFold(strings.TrimSpace(summary), strings.TrimSpace(target)) {
@@ -369,6 +369,9 @@ func ParseSemanticTool(kind, label, command string) SemanticTool {
 		case "invoke_subagent", "agent", "task", "subagent":
 			return SemanticTool{Action: ToolActionSubagent, Kind: "subagent", Target: rest, Label: lbl}
 		case "update_steps", "todowrite", "taskcreate", "taskupdate":
+			if isRedundantRawTitle(rest, head) {
+				rest = ""
+			}
 			return SemanticTool{Action: ToolActionPlan, Kind: "plan", Target: rest, Label: lbl}
 		}
 	}
@@ -386,6 +389,62 @@ func ParseSemanticTool(kind, label, command string) SemanticTool {
 		Target: lbl,
 		Label:  lbl,
 	}
+}
+
+// RecoverTruncatedPath restores a legacy 54-char truncated file path (ending
+// in "…" or "...") by matching its prefix against untruncated paths present in
+// tool output or input details (e.g. "Made 1 replacement in /abs/path/file.go").
+func RecoverTruncatedPath(target, detail string) string {
+	trimmed := strings.TrimSpace(target)
+	var prefix string
+	switch {
+	case strings.HasSuffix(trimmed, "…"):
+		prefix = strings.TrimSuffix(trimmed, "…")
+	case strings.HasSuffix(trimmed, "..."):
+		prefix = strings.TrimSuffix(trimmed, "...")
+	default:
+		return target
+	}
+	if len(prefix) < 4 || strings.TrimSpace(detail) == "" {
+		return target
+	}
+	idx := strings.Index(detail, prefix)
+	if idx < 0 {
+		return target
+	}
+	rest := detail[idx:]
+	end := len(rest)
+	for i := len(prefix); i < len(rest); i++ {
+		switch rest[i] {
+		case ' ', '\t', '\n', '\r', '"', '\'', '`', ',', ';', ')', ']', '}':
+			end = i
+			i = len(rest)
+		}
+	}
+	cand := strings.TrimRight(rest[:end], ".:")
+	if len(cand) > len(prefix) && !strings.HasSuffix(cand, "…") && !strings.HasSuffix(cand, "...") {
+		return cand
+	}
+	return target
+}
+
+func isRedundantRawTitle(rawTitle, toolName string) bool {
+	t := strings.TrimSpace(rawTitle)
+	if t == "" {
+		return true
+	}
+	if strings.EqualFold(t, toolName) || isBareActionWord(t) {
+		return true
+	}
+	for _, p := range []string{"run ", "running ", "call ", "calling ", "execute ", "executing "} {
+		if rest, ok := trimPrefixFold(t, p); ok {
+			rest = strings.TrimSpace(rest)
+			if strings.EqualFold(rest, toolName) || isBareActionWord(rest) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RelativizeToolTarget strips the active worktree directory prefix (or home
@@ -580,15 +639,15 @@ func formatPathWithLines(p string, m map[string]any) string {
 }
 
 func joinTargetWithScope(primary, scope string) string {
-	primary = strings.TrimSpace(primary)
+	primary = truncateLine(strings.TrimSpace(primary), 60)
 	scope = strings.TrimSpace(scope)
 	if primary == "" {
 		return scope
 	}
 	if scope != "" && scope != primary {
-		return truncateLine(primary+" · "+scope, 80)
+		return primary + " · " + scope
 	}
-	return truncateLine(primary, 80)
+	return primary
 }
 
 func extractToolSummary(m map[string]any) string {

@@ -83,6 +83,16 @@ Cove uses **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`) with Git tags as 
 - **Pre-releases:** `vMAJOR.MINOR.PATCH-<channel>.<n>` where `<channel>` is `alpha`, `beta`, or `rc` (e.g. `v0.2.0-beta.1`, `v0.2.0-rc.2`).
   - Tags containing `-` are automatically published as GitHub **Pre-releases** by `.github/workflows/release.yml` and are skipped by GitHub's `/releases/latest` endpoint, so stable users are never auto-prompted to install pre-releases.
   - `internal/updater.CompareVersions` orders pre-releases strictly before their final release (`v0.2.0-alpha.1 < v0.2.0-beta.1 < v0.2.0-rc.1 < v0.2.0`).
+- **Mobile releases (iOS & Android, decoupled from desktop):** Desktop `v*.*.*` releases in `.github/workflows/release.yml` build **desktop only** (macOS, Linux, Windows) and never trigger iOS or Android builds. Both mobile apps ship on their own version tracks via `.github/workflows/release-mobile.yml` (`make_latest: false`, so desktop `/releases/latest` is never hijacked):
+  - **iOS / TestFlight:**
+    - **TestFlight beta iterations:** `ios-vMAJOR.MINOR.PATCH-beta.<n>` (e.g. `ios-v0.2.0-beta.1`, `ios-v0.2.0-beta.2`). All betas in a cycle share `CFBundleShortVersionString = MAJOR.MINOR.PATCH` (`0.2.0`), while CI queries App Store Connect (`scripts/testflight -next-build`) for the highest existing build number and sets `CFBundleVersion = max + 1`. CI automatically sets "What to Test", submits Beta App Review, and distributes to external TestFlight groups (all external groups by default, or `vars.TESTFLIGHT_GROUPS`).
+    - **App Store submission candidate:** `ios-vMAJOR.MINOR.PATCH` (no `-beta` suffix, e.g. `ios-v0.2.0`). Select the uploaded build in App Store Connect to submit to the App Store, then bump the iOS marketing version for the next cycle (`ios-v0.2.1-beta.1` or `ios-v0.3.0-beta.1`).
+  - **Android:**
+    - **Stable APK releases:** `android-vMAJOR.MINOR.PATCH` (e.g. `android-v0.2.0`). Published as a non-latest GitHub Release with `Cove-<tag>-android.apk` + `SHA256SUMS.txt` and automatically discovered by Android's in-app `CoveAppUpdater` (which paginates past desktop-only releases).
+    - **Pre-releases:** `android-vMAJOR.MINOR.PATCH-<channel>.<n>` (e.g. `android-v0.2.0-beta.1`). Published as a GitHub Pre-release (skipped by `CoveAppUpdater` for stable users); `scripts/package-android.sh` encodes channel ordering (`alpha < beta < rc < final`) into `versionCode` so in-place upgrades and Play Store uploads never collide.
+    - **Release signing:** Configure `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` secrets so every CI APK shares one signing certificate (required for in-place Android upgrades without uninstalling).
+  - **Combined mobile tag (optional):** `mobile-vMAJOR.MINOR.PATCH` builds both Android and iOS together in `.github/workflows/release-mobile.yml`.
+  - **Version independence:** Do not try to keep iOS or Android version numbers aligned with frequent desktop `v*.*.*` releases; compatibility is negotiated via runtime API metadata (`host.version`).
 - **Local development builds:** Leave `main.version = "dev"`. Never hardcode a release version into Go files, `Info.plist`, or a separate `VERSION` file. Background auto-update checks are disabled automatically on `dev` builds.
 
 ### Increment Rules
@@ -105,7 +115,10 @@ Cove uses **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`) with Git tags as 
   - macOS: `Cove-<tag>-macos-<arm64|amd64>.zip` (in-app updater target, stapled when notarized) and `Cove-<tag>-macos-<arm64|amd64>.dmg` (manual installer)
   - Linux: `Cove-<tag>-linux-<amd64|arm64>.tar.gz`
   - Windows: `Cove-<tag>-windows-amd64.zip` (portable archive & in-app updater target), `Cove-<tag>-windows-amd64-setup.exe` (Inno Setup installer), and `Cove-<tag>-windows-amd64.msi` (WiX v5 MSI installer)
-  - Checksums: `SHA256SUMS.txt` (required; the in-app updater verifies SHA-256 before staging)
+  - Android: `Cove-<tag>-android.apk` (Kotlin Jetpack Compose companion app built by `scripts/package-android.sh`, scanned by Android's in-app `CoveAppUpdater`)
+  - iOS: `Cove-<tag>-ios.ipa` (signed via App Store Connect API cloud-managed distribution cert + automatic TestFlight upload & external group distribution when `APPLE_TEAM_ID` and `APPLE_API_KEY_*` secrets are configured) or `Cove-<tag>-ios-unsigned.ipa` (sideload fallback), built by `scripts/package-ios.sh`
+  - Mobile-only releases: `.github/workflows/release-mobile.yml` (`ios-v*.*.*`, `android-v*.*.*`, `mobile-v*.*.*`, or manual dispatch) publishes with `make_latest: false` so desktop `/releases/latest` is never hijacked; desktop `v*.*.*` releases in `.github/workflows/release.yml` build desktop targets only.
+  - Checksums: `SHA256SUMS.txt` (required; desktop and Android in-app updaters verify SHA-256 before staging)
 
 ### Cutting a Release
 
@@ -115,9 +128,18 @@ gofmt -l .
 CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 go test -count=1 ./...
 
-# 2. Create and push an annotated SemVer tag to trigger .github/workflows/release.yml
+# 2. Desktop release: create and push an annotated SemVer tag (.github/workflows/release.yml)
 git tag -a v0.1.0 -m "Release v0.1.0"
 git push origin v0.1.0
+
+# 3. iOS TestFlight beta or App Store release (.github/workflows/release-mobile.yml)
+#    Multiple -beta.N tags share one marketing version with auto-incremented ASC build numbers.
+git tag -a ios-v0.2.0-beta.1 -m "iOS v0.2.0-beta.1"
+git push origin ios-v0.2.0-beta.1
+
+# 4. Android APK release (.github/workflows/release-mobile.yml)
+git tag -a android-v0.2.0 -m "Android v0.2.0"
+git push origin android-v0.2.0
 ```
 
 ## Workspace Shortcuts

@@ -55,7 +55,6 @@ func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...st
 					return pal.TextMuted
 				}),
 				s.Hover(s.Background(pal.SurfaceHover.Alpha(0.55)), s.TextColor(pal.Text)),
-				PressScale(0.97),
 				HoverTransition,
 			}
 			if stretch {
@@ -89,15 +88,12 @@ func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...st
 						}),
 					)
 				})
+				// Keep weight constant across active/inactive segments per Arc UI so
+				// only the sliding highlight and text color move without width jitter.
 				ui.Text(label).Style(
 					s.ZIndex(1),
 					s.FontSize(12),
-					s.FontWeight(func() s.Weight {
-						if isActive() {
-							return s.Regular
-						}
-						return s.Light
-					}),
+					s.FontWeight(WeightMedium),
 					s.SingleLine(true),
 				)
 			})
@@ -122,7 +118,7 @@ func StatusPill(bg, fg s.Color, icon *ui.SVG, spinning bool, label string) {
 		} else if icon != nil {
 			ui.Icon(icon).ContentTransition(ui.ContentTransition{}).Style(s.FontSize(12), s.TextColor(fg))
 		}
-		txtAttrs := []s.Attr{s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true)}
+		txtAttrs := []s.Attr{s.FontSize(12), s.FontWeight(WeightMedium), s.TextColor(fg), s.SingleLine(true)}
 		if spinning {
 			txtAttrs = append(txtAttrs, s.Opacity(LivePulseOpacity()))
 		}
@@ -138,7 +134,7 @@ func Badge(bg, fg s.Color, label string) {
 		s.Background(bg),
 		s.NoShrink(true),
 	).Children(func() {
-		ui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true))
+		ui.Text(label).Style(s.FontSize(11), s.FontWeight(WeightMedium), s.FontFeatures(TabularNums), s.TextColor(fg), s.SingleLine(true))
 	})
 }
 
@@ -200,10 +196,7 @@ func SearchInput(pal Palette, value *ui.Signal[string], placeholder string, sear
 		s.BorderColor(pal.Border),
 		s.Align(s.Center),
 		s.Hover(s.BorderColor(pal.BorderStrong)),
-		s.FocusWithin(
-			s.BorderColor(pal.BorderStrong),
-			s.Shadow(s.BoxShadow{Spread: 2, Color: pal.Border.Alpha(0.45)}),
-		),
+		s.FocusWithin(s.BorderColor(pal.BorderStrong)),
 		HoverTransition,
 	)
 	box.Children(func() {
@@ -238,7 +231,7 @@ func SearchInput(pal Palette, value *ui.Signal[string], placeholder string, sear
 				value.Set("")
 			})
 			clearBtn.Children(func() {
-				ui.Text("×").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				ui.Text("×").Style(s.FontSize(11), s.FontWeight(WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			})
 		})
 	})
@@ -260,10 +253,7 @@ func TextField(pal Palette, key string, value *ui.Signal[string], placeholder st
 		s.TextColor(pal.Text),
 		s.Width(s.Fill),
 		s.Hover(s.BorderColor(pal.BorderStrong)),
-		s.Focused(
-			s.BorderColor(pal.BorderStrong),
-			s.Shadow(s.BoxShadow{Spread: 2, Color: pal.Border.Alpha(0.45)}),
-		),
+		s.Focused(s.BorderColor(pal.BorderStrong)),
 		HoverTransition,
 	)
 	return in
@@ -281,7 +271,7 @@ func Switch(pal Palette, key string, value *ui.Signal[bool], label string, onTog
 			if value.Get() {
 				return pal.PrimaryBg
 			}
-			return pal.BorderStrong
+			return pal.ControlTrack
 		}),
 		s.Align(s.Center),
 		s.Justify(s.Start),
@@ -304,7 +294,12 @@ func Switch(pal Palette, key string, value *ui.Signal[bool], label string, onTog
 			s.Width(16),
 			s.Height(16),
 			s.Radius(RadiusPill),
-			s.Background(pal.PrimaryText),
+			s.Background(func() s.Color {
+				if value.Get() {
+					return pal.ControlThumbOn
+				}
+				return pal.ControlThumb
+			}),
 			s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowThumb}),
 			s.X(func() float32 {
 				if value.Get() {
@@ -312,7 +307,7 @@ func Switch(pal Palette, key string, value *ui.Signal[bool], label string, onTog
 				}
 				return 0
 			}),
-			ui.Animate(&ui.Transition{Animation: AnimSpring, Pose: true}),
+			ui.Animate(&ui.Transition{Animation: AnimSpring, Colors: true, Pose: true}),
 		)
 	})
 	return btn
@@ -389,9 +384,9 @@ func NavItem[B ui.BoolValue](pal Palette, key string, icon *ui.SVG, label string
 			s.FontSize(13),
 			s.FontWeight(func() s.Weight {
 				if isActive() {
-					return s.Regular
+					return WeightMedium
 				}
-				return s.Light
+				return WeightRegular
 			}),
 			s.SingleLine(true),
 		)
@@ -412,7 +407,7 @@ func SettingRow(pal Palette, title, description string, control func()) {
 		s.Justify(s.SpaceBetween),
 	).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-			ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(pal.Text))
+			ui.Text(title).Style(s.FontSize(13), s.FontWeight(WeightMedium), s.TextColor(pal.Text))
 			if description != "" {
 				ui.Text(description).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 			}

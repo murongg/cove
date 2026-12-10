@@ -1,0 +1,1010 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
+    case inbox = 0
+    case projects = 1
+    case host = 2
+
+    public var id: Int { rawValue }
+
+    public var title: String {
+        switch self {
+        case .inbox: "收件箱"
+        case .projects: "仓库"
+        case .host: "主机"
+        }
+    }
+
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .inbox: l10n.t("tab.inbox")
+        case .projects: l10n.t("tab.projects")
+        case .host: l10n.t("tab.host")
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .inbox: "tray"
+        case .projects: "folder"
+        case .host: "desktopcomputer"
+        }
+    }
+}
+
+/// Single source of truth for Cove Mobile's UI state, synced directly with `cove serve`.
+@MainActor
+@Observable
+public final class CoveStore {
+    private var client: (any CoveBackendClient)?
+    private var liveClient: LiveCoveServeClient?
+    private let defaults: UserDefaults
+    private let authenticator: any CoveBiometricAuthenticator
+    public let notifications: CoveNotificationManager
+    public let liveActivities: CoveLiveActivityManager
+
+    // Connection state
+    public var isLiveMode: Bool = false
+    public var isSyncing: Bool = false
+    public var isPairingInProgress: Bool = false
+    public var pairingErrorMessage: String? = nil
+
+    // Navigation
+    public var activeTab: RootTab = .inbox
+    public var navigationPath: [String] = []
+    public var detailTab: DetailTab = .chat
+    public var inboxFilter: InboxFilter = .all
+
+    // Workspace state (populated strictly from the connected host)
+    public var host: HostProfile? = nil
+    public var repos: [HostRepo] = []
+    public var agents: [HostAgent] = []
+    public var threads: [AgentThread] = []
+    public var approvals: [ApprovalGate] = []
+    public var pairedDevices: [PairedDeviceInfo] = []
+
+    // Composer & Diff state
+    public var composerText: String = ""
+    public var composerChips: [ComposerChip] = []
+    public var permissionMode: PermissionMode {
+        didSet { defaults.set(permissionMode.rawValue, forKey: Self.permissionModeDefaultsKey) }
+    }
+    public var diffWrapLines: Bool = true
+    public var selectedDiffFileIDByThread: [String: String] = [:]
+
+    // Sheets & Overlays
+    public var showNewTaskSheet: Bool = false
+    public var showQRPairingSheet: Bool = false
+    public var commitSheetThreadID: String? = nil
+    public var prSheetThreadID: String? = nil
+    public var toast: ToastBanner? = nil
+
+    // Settings (persisted in UserDefaults)
+    public var themeMode: AppThemeMode {
+        didSet { defaults.set(themeMode.rawValue, forKey: Self.themeModeDefaultsKey) }
+    }
+    public var language: AppLanguage {
+        didSet {
+            defaults.set(language.rawValue, forKey: Self.languageDefaultsKey)
+            notifications.configureCategories(
+                approveTitle: l10n.t("approval.allow"),
+                denyTitle: l10n.t("approval.deny")
+            )
+        }
+    }
+    public var notifyApprovals: Bool {
+        didSet { defaults.set(notifyApprovals, forKey: Self.notifyApprovalsDefaultsKey) }
+    }
+    public var enableLiveActivities: Bool {
+        didSet { defaults.set(enableLiveActivities, forKey: Self.liveActivitiesDefaultsKey) }
+    }
+    public var requireFaceIDForApprovals: Bool {
+        didSet { defaults.set(requireFaceIDForApprovals, forKey: Self.requireFaceIDDefaultsKey) }
+    }
+
+    private static let languageDefaultsKey = "cove.mobile.language"
+    private static let themeModeDefaultsKey = "cove.mobile.themeMode"
+    private static let notifyApprovalsDefaultsKey = "cove.mobile.notifyApprovals"
+    private static let liveActivitiesDefaultsKey = "cove.mobile.liveActivities"
+    private static let requireFaceIDDefaultsKey = "cove.mobile.requireFaceID"
+    private static let permissionModeDefaultsKey = "cove.mobile.permissionMode"
+
+    public var l10n: CoveL10n {
+        CoveL10n(language: language)
+    }
+
+    private var toastDismissTask: Task<Void, Never>?
+    private var sseTask: Task<Void, Never>?
+    private var sseSyncTask: Task<Void, Never>?
+    private var pendingSSENeedsThread = false
+    private var pendingSSENeedsSnapshot = false
+    private var pendingSSENeedsDiffs = false
+    private var lastEventSeq: UInt64 = 0
+    private var notifiedApprovalIDs: Set<String> = []
+
+    public init(
+        client: (any CoveBackendClient)? = nil,
+        notifications: CoveNotificationManager = CoveNotificationManager(),
+        liveActivities: CoveLiveActivityManager = CoveLiveActivityManager(),
+        authenticator: any CoveBiometricAuthenticator = LiveBiometricAuthenticator(),
+        defaults: UserDefaults = .standard
+    ) {
+        self.client = client
+        self.notifications = notifications
+        self.liveActivities = liveActivities
+        self.authenticator = authenticator
+        self.defaults = defaults
+
+        if let savedLang = defaults.string(forKey: Self.languageDefaultsKey),
+           let parsed = AppLanguage(rawValue: savedLang) {
+            self.language = parsed
+        } else {
+            self.language = .system
+        }
+        if let savedTheme = defaults.string(forKey: Self.themeModeDefaultsKey),
+           let parsed = AppThemeMode(rawValue: savedTheme) {
+            self.themeMode = parsed
+        } else {
+            self.themeMode = .system
+        }
+        if let savedPerm = defaults.string(forKey: Self.permissionModeDefaultsKey),
+           let parsed = PermissionMode(rawValue: savedPerm) {
+            self.permissionMode = parsed
+        } else {
+            self.permissionMode = .ask
+        }
+        self.notifyApprovals = defaults.object(forKey: Self.notifyApprovalsDefaultsKey) as? Bool ?? true
+        self.enableLiveActivities = defaults.object(forKey: Self.liveActivitiesDefaultsKey) as? Bool ?? true
+        self.requireFaceIDForApprovals = defaults.object(forKey: Self.requireFaceIDDefaultsKey) as? Bool ?? true
+
+        if client != nil {
+            self.isLiveMode = true
+        }
+
+        self.notifications.onApprovalAction = { [weak self] approvalID, decision in
+            self?.resolveApproval(id: approvalID, decision: decision)
+        }
+        self.notifications.onOpenThread = { [weak self] threadID in
+            self?.openThread(id: threadID)
+        }
+    }
+
+    public func bootstrap() async {
+        notifications.configureCategories(
+            approveTitle: l10n.t("approval.allow"),
+            denyTitle: l10n.t("approval.deny")
+        )
+        if client == nil,
+           let saved = CoveKeychainStore.load(),
+           let live = try? LiveCoveServeClient(credentials: saved) {
+            attachLiveClient(live)
+        }
+        if client != nil {
+            await refreshSnapshot(silent: true, forceDiffs: false)
+            await refreshDevices()
+        }
+    }
+
+    public func refreshSnapshot(silent: Bool = false, forceDiffs: Bool = false) async {
+        guard let activeClient = client else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        do {
+            let snap = try await activeClient.fetchSnapshot(refreshDiffs: forceDiffs)
+            var updatedHost = snap.host
+            var history = host?.latencyHistory ?? []
+            if history.count >= 10 { history.removeFirst() }
+            history.append(Double(updatedHost.latencyMs))
+            updatedHost.latencyHistory = history
+            // When connected via LiveCoveServeClient, only the live SSE loop owns
+            // `sseConnected`; REST snapshot refreshes must not mask a broken stream.
+            if liveClient != nil {
+                updatedHost.sseConnected = host?.sseConnected ?? false
+            }
+            host = updatedHost
+            repos = snap.repos
+            agents = snap.agents
+
+            // Preserve already-fetched full message transcripts and diff lines while
+            // always taking live metadata (status, added/deleted, snippet, timeLabel, prNumber).
+            let existingByID = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
+            threads = snap.threads.map { incoming in
+                var merged = incoming
+                if let prev = existingByID[incoming.id] {
+                    if merged.messages.isEmpty { merged.messages = prev.messages }
+                    if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !prev.diffs.isEmpty {
+                        merged.diffs = prev.diffs
+                    }
+                }
+                return merged
+            }
+            approvals = snap.approvals
+
+            syncLiveActivity()
+            if !silent {
+                CoveHaptics.notify(.success)
+                showToast(title: l10n.t("toast.syncedTitle"), subtitle: "\(updatedHost.name) · \(updatedHost.latencyMs)ms")
+            }
+        } catch CoveRemoteError.unauthorized {
+            host?.isOnline = false
+            host?.sseConnected = false
+            showToast(title: l10n.t("toast.authExpiredTitle"), subtitle: l10n.t("toast.authExpiredDesc"))
+        } catch {
+            host?.isOnline = false
+            host?.sseConnected = false
+            if !silent {
+                showToast(title: l10n.t("toast.connectFailTitle"), subtitle: l10n.t("toast.connectFailDesc"))
+            }
+        }
+    }
+
+    private func attachLiveClient(_ live: LiveCoveServeClient) {
+        liveClient = live
+        client = live
+        isLiveMode = true
+        startSSELoop(live)
+    }
+
+    public var connectionState: HostConnectionState {
+        guard isLiveMode, let host else { return .disconnected }
+        if !host.isOnline { return .offline }
+        return host.sseConnected ? .live : .reconnecting
+    }
+
+    public func reconnectNow() async {
+        if let live = liveClient {
+            startSSELoop(live)
+        }
+        await refreshSnapshot(silent: false)
+        if let openID = navigationPath.last {
+            await loadThreadDetailIfLive(id: openID)
+        }
+    }
+
+    private func startSSELoop(_ live: LiveCoveServeClient) {
+        sseTask?.cancel()
+        sseTask = Task { [weak self] in
+            var backoffMs: UInt64 = 500
+            while !Task.isCancelled {
+                guard let self else { return }
+                let since = self.lastEventSeq
+                do {
+                    let stream = live.streamEvents(since: since) { [weak self] in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.host?.sseConnected = true
+                            self.host?.isOnline = true
+                        }
+                    }
+                    for try await frame in stream {
+                        if Task.isCancelled { break }
+                        backoffMs = 500
+                        self.host?.sseConnected = true
+                        self.host?.isOnline = true
+                        if frame.seq > self.lastEventSeq {
+                            self.lastEventSeq = frame.seq
+                        }
+                        await self.handleSSEFrame(frame)
+                    }
+                    self.host?.sseConnected = false
+                } catch {
+                    self.host?.sseConnected = false
+                }
+                try? await Task.sleep(for: .milliseconds(backoffMs))
+                backoffMs = min(backoffMs * 2, 5000)
+            }
+        }
+    }
+
+    public func handleSceneBecameActive() async {
+        guard isLiveMode else { return }
+        await refreshSnapshot(silent: true)
+        if let openID = navigationPath.last {
+            await loadThreadDetailIfLive(id: openID)
+        }
+    }
+
+    private func handleSSEFrame(_ frame: CoveSSEFrame) async {
+        // Coalesce rapid streaming frames onto a single non-blocking sync worker
+        // so the SSE stream never stalls and every trailing delta or completion
+        // event is guaranteed to trigger a follow-up fetch.
+        pendingSSENeedsThread = true
+        let isLightDelta = (frame.event == "message.delta")
+        if !isLightDelta || navigationPath.isEmpty {
+            pendingSSENeedsSnapshot = true
+        }
+        if frame.event == "diff.updated" || frame.event == "thread.finished" || frame.event == "resync_required" {
+            pendingSSENeedsDiffs = true
+        }
+        let finishedThreadID: String? = (frame.event == "thread.finished")
+            ? extractSSEThreadID(from: frame.data)
+            : nil
+        let isApprovalRequested = (frame.event == "approval.requested")
+
+        if sseSyncTask != nil {
+            return
+        }
+        sseSyncTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.sseSyncTask = nil }
+            repeat {
+                let needThread = self.pendingSSENeedsThread
+                let needSnap = self.pendingSSENeedsSnapshot
+                let needDiffs = self.pendingSSENeedsDiffs
+                self.pendingSSENeedsThread = false
+                self.pendingSSENeedsSnapshot = false
+                self.pendingSSENeedsDiffs = false
+
+                if needThread, let openID = self.navigationPath.last {
+                    if needDiffs {
+                        await self.loadThreadDetailIfLive(id: openID)
+                    } else {
+                        await self.loadThreadMessagesOnlyIfLive(id: openID)
+                    }
+                }
+                if needSnap {
+                    await self.refreshSnapshot(silent: true)
+                }
+                if self.notifyApprovals {
+                    if isApprovalRequested {
+                        for gate in self.pendingApprovals where !self.notifiedApprovalIDs.contains(gate.id) {
+                            self.notifiedApprovalIDs.insert(gate.id)
+                            self.notifications.schedulePreviewApprovalNotification(gate: gate, delay: 0.2)
+                        }
+                    }
+                    if let tid = finishedThreadID,
+                       self.navigationPath.last != tid,
+                       let th = self.thread(id: tid) {
+                        self.notifications.scheduleThreadNotification(
+                            id: "cove-done-\(tid)-\(self.lastEventSeq)",
+                            threadID: tid,
+                            title: self.l10n.tf("notif.finishedTitle", ["title": th.title]),
+                            subtitle: "\(th.repoName) · \(th.branch)",
+                            body: th.snippet.isEmpty ? self.l10n.t("notif.finishedBody") : th.snippet,
+                            delay: 0.2
+                        )
+                    }
+                }
+                // Short coalesce window if another delta arrived while fetching.
+                if self.pendingSSENeedsThread || self.pendingSSENeedsSnapshot || self.pendingSSENeedsDiffs {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            } while !Task.isCancelled && (self.pendingSSENeedsThread || self.pendingSSENeedsSnapshot || self.pendingSSENeedsDiffs)
+        }
+    }
+
+    private func extractSSEThreadID(from data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return (obj["thread_id"] as? String) ?? (obj["id"] as? String)
+    }
+
+    private func loadThreadMessagesOnlyIfLive(id: String) async {
+        guard let live = liveClient else { return }
+        if let full = try? await live.fetchThread(id: id),
+           let idx = threads.firstIndex(where: { $0.id == id }) {
+            var updated = full
+            if updated.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
+                updated.diffs = threads[idx].diffs
+            }
+            threads[idx] = updated
+        }
+    }
+
+    public func loadThreadDetailIfLive(id: String) async {
+        guard let live = liveClient else { return }
+        if let full = try? await live.fetchThread(id: id),
+           let idx = threads.firstIndex(where: { $0.id == id }) {
+            var updated = full
+            if let diffs = try? await live.fetchThreadDiffs(id: id) {
+                updated.diffs = diffs
+                updated.added = diffs.reduce(0) { $0 + $1.added }
+                updated.deleted = diffs.reduce(0) { $0 + $1.deleted }
+            }
+            threads[idx] = updated
+        }
+    }
+
+    // MARK: - Host Directory & Repo Registration
+
+    public func listDirectory(path: String = "") async throws -> HostDirListing {
+        guard let activeClient = client else {
+            throw CoveRemoteError.notConnected
+        }
+        return try await activeClient.listDirectory(path: path)
+    }
+
+    public func registerRepo(path: String) async throws -> HostRepo {
+        guard let activeClient = client else {
+            throw CoveRemoteError.notConnected
+        }
+        let repo = try await activeClient.registerRepo(path: path)
+        if !repos.contains(where: { $0.path == repo.path }) {
+            repos.append(repo)
+        }
+        return repo
+    }
+
+    // MARK: - Derived Selectors
+
+    /// Enabled desktop agents synced from `preferences.json`, falling back to full catalog.
+    public var enabledAgents: [HostAgent] {
+        let enabled = agents.filter(\.enabled)
+        if !enabled.isEmpty { return enabled }
+        if !agents.isEmpty { return agents }
+        return AgentProvider.allCases.map { prov in
+            HostAgent(
+                id: prov.rawValue,
+                provider: prov,
+                name: prov.displayName,
+                label: prov.displayName,
+                enabled: true,
+                installed: false,
+                defaultModel: prov.defaultModel
+            )
+        }
+    }
+
+    public func models(for provider: AgentProvider) -> [HostModelOption] {
+        if let match = agents.first(where: { $0.provider == provider }), !match.models.isEmpty {
+            return match.models
+        }
+        return [HostModelOption(id: "", label: "Default (CLI)")]
+    }
+
+    public var pendingApprovals: [ApprovalGate] {
+        approvals.filter(\.isPending)
+    }
+
+    public var runningThreadCount: Int {
+        threads.filter { $0.status == .running || $0.status == .waiting }.count
+    }
+
+    public var readyThreadCount: Int {
+        threads.filter { $0.status == .ready }.count
+    }
+
+    public var filteredActiveThreads: [AgentThread] {
+        guard inboxFilter != .ready else { return [] }
+        return threads.filter { $0.status == .waiting || $0.status == .running }
+    }
+
+    public var filteredReadyThreads: [AgentThread] {
+        guard inboxFilter != .active else { return [] }
+        return threads.filter { $0.status == .ready }
+    }
+
+    public func thread(id: String) -> AgentThread? {
+        threads.first { $0.id == id }
+    }
+
+    public func approvals(for threadID: String) -> [ApprovalGate] {
+        approvals.filter { $0.threadID == threadID }
+    }
+
+    public func selectedDiffFile(for thread: AgentThread) -> DiffFile? {
+        if let saved = selectedDiffFileIDByThread[thread.id],
+           let match = thread.diffs.first(where: { $0.id == saved }) {
+            return match
+        }
+        return thread.diffs.first
+    }
+
+    // MARK: - Navigation & Deep Linking
+
+    public func openThread(id: String, tab: DetailTab = .chat) {
+        detailTab = tab
+        if navigationPath.last != id {
+            navigationPath = [id]
+        }
+        if isLiveMode {
+            Task {
+                await loadThreadDetailIfLive(id: id)
+            }
+        }
+    }
+
+    public func handleDeepLink(_ url: URL) {
+        guard url.scheme == "cove" else { return }
+        if url.host == "pair" {
+            activeTab = .host
+            Task {
+                await pairHost(qrPayload: url.absoluteString)
+            }
+        } else if url.host == "thread" {
+            let tid = url.lastPathComponent
+            if thread(id: tid) != nil {
+                activeTab = .inbox
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let tabParam = comps?.queryItems?.first(where: { $0.name == "tab" })?.value
+                openThread(id: tid, tab: tabParam == "diff" ? .diff : .chat)
+            }
+        } else if url.host == "tab" {
+            navigationPath = []
+            switch url.lastPathComponent {
+            case "projects": activeTab = .projects
+            case "host": activeTab = .host
+            default: activeTab = .inbox
+            }
+        }
+    }
+
+    // MARK: - Approvals (Desktop 3-Action Parity + Biometric Guard)
+
+    public func resolveApprovalWithAuth(id: String, decision: ApprovalDecision) async {
+        if requireFaceIDForApprovals && decision != .denied {
+            let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonApproval"))
+            guard ok else {
+                showToast(title: l10n.t("toast.authCancelledTitle"), subtitle: l10n.t("toast.authCancelledDesc"))
+                return
+            }
+        }
+        resolveApproval(id: id, decision: decision)
+    }
+
+    public func resolveApproval(id: String, decision: ApprovalDecision) {
+        guard let idx = approvals.firstIndex(where: { $0.id == id }) else { return }
+        withAnimation(CoveMotion.disclosure) {
+            approvals[idx].decision = decision
+        }
+
+        let threadID = approvals[idx].threadID
+        let allowed = decision != .denied
+        if let tIdx = threads.firstIndex(where: { $0.id == threadID }) {
+            withAnimation(CoveMotion.spring) {
+                threads[tIdx].status = allowed ? .running : .ready
+                threads[tIdx].snippet = allowed
+                    ? "已批准执行，Agent 正在继续运行…"
+                    : "命令已拒绝，等待你的进一步指示"
+                if allowed, let lastMsgIdx = threads[tIdx].messages.indices.last,
+                   let stepIdx = threads[tIdx].messages[lastMsgIdx].planSteps.firstIndex(where: { $0.status == .inProgress }) {
+                    threads[tIdx].messages[lastMsgIdx].planSteps[stepIdx].status = .done
+                }
+            }
+        }
+
+        let title: String = switch decision {
+        case .alwaysAllowed: l10n.t("toast.approvalAlways")
+        case .approved: l10n.t("toast.approvalAllowed")
+        case .denied: l10n.t("toast.approvalDenied")
+        }
+        showToast(title: title, subtitle: allowed ? l10n.t("toast.approvalResumed") : l10n.t("toast.approvalPaused"))
+        syncLiveActivity()
+
+        if let activeClient = client {
+            Task {
+                try? await activeClient.resolveApproval(id: id, decision: decision)
+            }
+        }
+    }
+
+    public func undoApproval(id: String) {
+        guard let idx = approvals.firstIndex(where: { $0.id == id }) else { return }
+        withAnimation(CoveMotion.disclosure) {
+            approvals[idx].decision = nil
+        }
+        let threadID = approvals[idx].threadID
+        if let tIdx = threads.firstIndex(where: { $0.id == threadID }) {
+            withAnimation(CoveMotion.spring) {
+                threads[tIdx].status = .waiting
+                threads[tIdx].snippet = "等待批准 \(approvals[idx].command.prefix(28))…"
+            }
+        }
+        syncLiveActivity()
+    }
+
+    // MARK: - Composer, Chips & Diff Quoting
+
+    public func addChip(label: String, kind: ComposerChip.Kind) {
+        guard !composerChips.contains(where: { $0.label == label && $0.kind == kind }) else { return }
+        withAnimation(CoveMotion.chip) {
+            composerChips.append(ComposerChip(label: label, kind: kind))
+        }
+    }
+
+    public func removeChip(id: String) {
+        withAnimation(CoveMotion.chip) {
+            composerChips.removeAll { $0.id == id }
+        }
+    }
+
+    public func quoteFileInChat(threadID: String, file: DiffFile) {
+        addChip(label: file.path, kind: .file)
+        withAnimation(CoveMotion.spring) {
+            detailTab = .chat
+        }
+        showToast(title: l10n.t("toast.quotedTitle"), subtitle: l10n.tf("toast.quotedDesc", ["path": file.path]))
+    }
+
+    public func sendComposerMessage(threadID: String) async {
+        guard let activeClient = client else {
+            showToast(title: l10n.t("toast.notConnectedTitle"), subtitle: l10n.t("toast.notConnectedDesc"))
+            return
+        }
+        let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
+
+        let attachedChips = composerChips
+        let summary = attachedChips.isEmpty
+            ? nil
+            : attachedChips.map { $0.kind == .file ? "@\($0.label)" : "[\($0.label)]" }.joined(separator: " · ")
+
+        let userTurn = ChatTurn(role: .user, text: trimmed, attachedSummary: summary)
+        withAnimation(CoveMotion.disclosure) {
+            threads[tIdx].messages.append(userTurn)
+            threads[tIdx].status = .running
+            threads[tIdx].snippet = "正在思考并应用修改…"
+            composerText = ""
+            composerChips = []
+        }
+
+        let assistantID = UUID().uuidString
+        let placeholder = ChatTurn(id: assistantID, role: .assistant, text: "", isStreaming: true)
+        threads[tIdx].messages.append(placeholder)
+        syncLiveActivity()
+
+        do {
+            let immediateReply = try await activeClient.sendMessage(
+                threadID: threadID,
+                text: trimmed,
+                chips: attachedChips,
+                mode: permissionMode
+            )
+            if !immediateReply.isEmpty,
+               let ti = threads.firstIndex(where: { $0.id == threadID }),
+               let mi = threads[ti].messages.firstIndex(where: { $0.id == assistantID }) {
+                threads[ti].messages[mi].text = immediateReply
+                threads[ti].messages[mi].isStreaming = false
+                threads[ti].snippet = immediateReply
+            } else {
+                await loadThreadDetailIfLive(id: threadID)
+            }
+        } catch {
+            if let ti = threads.firstIndex(where: { $0.id == threadID }),
+               let mi = threads[ti].messages.firstIndex(where: { $0.id == assistantID }) {
+                threads[ti].messages.remove(at: mi)
+                threads[ti].status = .ready
+            }
+            showToast(title: "发送失败", subtitle: error.localizedDescription)
+        }
+    }
+
+    // MARK: - New Task, Git Commit & PR, Host Pairing
+
+    public func createNewTask(_ draft: NewTaskDraft) async {
+        guard let activeClient = client else {
+            showToast(title: "尚未连接宿主机", subtitle: "请先配对电脑端 cove serve")
+            return
+        }
+        do {
+            let created = try await activeClient.createThread(draft: draft)
+            withAnimation(CoveMotion.disclosure) {
+                threads.insert(created, at: 0)
+            }
+            showNewTaskSheet = false
+            let hasPrompt = !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            showToast(
+                title: hasPrompt ? l10n.t("toast.taskStarted") : l10n.t("toast.sessionCreated"),
+                subtitle: "\(created.repoName) · \(created.provider.displayName)"
+            )
+            syncLiveActivity()
+            openThread(id: created.id)
+        } catch {
+            showToast(title: l10n.t("toast.createFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async {
+        guard let activeClient = client else { return }
+        if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+            threads[idx].modelID = modelID
+            threads[idx].model = modelLabel.isEmpty ? threads[idx].provider.defaultModel : modelLabel
+            threads[idx].effort = effort
+        }
+        do {
+            let updated = try await activeClient.updateThreadModel(
+                threadID: threadID,
+                modelID: modelID,
+                modelLabel: modelLabel,
+                effort: effort
+            )
+            if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                var merged = updated
+                if merged.messages.isEmpty { merged.messages = threads[idx].messages }
+                if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
+                    merged.diffs = threads[idx].diffs
+                }
+                threads[idx] = merged
+            }
+            let suffix = effort.isEmpty ? "" : " · \(effort)"
+            showToast(title: l10n.t("toast.modelSwitched"), subtitle: "\(modelLabel)\(suffix)")
+        } catch {
+            showToast(title: l10n.t("toast.modelSwitchFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func deleteThread(threadID: String, removeWorktree: Bool = false) async {
+        guard let activeClient = client else { return }
+        let title = thread(id: threadID)?.title ?? ""
+        do {
+            try await activeClient.deleteThread(threadID: threadID, removeWorktree: removeWorktree)
+            withAnimation(CoveMotion.disclosure) {
+                threads.removeAll { $0.id == threadID }
+                approvals.removeAll { $0.threadID == threadID }
+                if navigationPath.contains(threadID) {
+                    navigationPath.removeAll { $0 == threadID }
+                }
+            }
+            syncLiveActivity()
+            CoveHaptics.notify(.success)
+            showToast(title: removeWorktree ? l10n.t("toast.deletedWorktree") : l10n.t("toast.deletedSession"), subtitle: title)
+        } catch {
+            showToast(title: l10n.t("toast.deleteFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func cancelThread(threadID: String) async {
+        guard let activeClient = client else { return }
+        do {
+            try await activeClient.cancelThread(threadID: threadID)
+            if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                withAnimation(CoveMotion.spring) {
+                    threads[idx].status = .ready
+                    if let lastIdx = threads[idx].messages.indices.last {
+                        threads[idx].messages[lastIdx].isStreaming = false
+                    }
+                }
+            }
+            syncLiveActivity()
+            CoveHaptics.impact(.medium)
+            showToast(title: l10n.t("toast.stoppedTitle"), subtitle: thread(id: threadID)?.title ?? "")
+            await loadThreadDetailIfLive(id: threadID)
+        } catch {
+            showToast(title: l10n.t("toast.stopFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func refreshDevices() async {
+        guard let activeClient = client else { return }
+        if let list = try? await activeClient.fetchDevices() {
+            pairedDevices = list
+        }
+    }
+
+    public func revokeDevice(id: String) async {
+        guard let activeClient = client else { return }
+        let target = pairedDevices.first(where: { $0.id == id })
+        do {
+            try await activeClient.revokeDevice(id: id)
+            if target?.isCurrentDevice == true {
+                disconnectHost()
+                return
+            }
+            withAnimation(CoveMotion.disclosure) {
+                pairedDevices.removeAll { $0.id == id }
+            }
+            CoveHaptics.notify(.success)
+            showToast(title: l10n.t("toast.deviceRevokedTitle"), subtitle: target?.name ?? id)
+        } catch {
+            showToast(title: l10n.t("toast.deviceRevokeFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func commitAndPush(threadID: String, message: String) async {
+        guard let activeClient = client else { return }
+        if requireFaceIDForApprovals {
+            let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonGit"))
+            guard ok else {
+                showToast(title: l10n.t("toast.authCancelledTitle"), subtitle: l10n.t("toast.authCancelledDesc"))
+                return
+            }
+        }
+        do {
+            try await activeClient.commitAndPush(threadID: threadID, message: message)
+            commitSheetThreadID = nil
+            let branch = thread(id: threadID)?.branch ?? "branch"
+            showToast(title: l10n.t("toast.committedTitle"), subtitle: l10n.tf("toast.committedDesc", ["branch": branch]))
+            await loadThreadDetailIfLive(id: threadID)
+        } catch {
+            showToast(title: l10n.t("toast.commitFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func createPullRequest(threadID: String, title: String) async {
+        guard let activeClient = client else { return }
+        if requireFaceIDForApprovals {
+            let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonGit"))
+            guard ok else {
+                showToast(title: l10n.t("toast.authCancelledTitle"), subtitle: l10n.t("toast.authCancelledDesc"))
+                return
+            }
+        }
+        do {
+            let pr = try await activeClient.createPullRequest(threadID: threadID, title: title)
+            if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                withAnimation(CoveMotion.spring) {
+                    threads[idx].prNumber = pr
+                    threads[idx].status = .ready
+                    threads[idx].snippet = l10n.tf("toast.prCreated", ["number": pr])
+                }
+            }
+            prSheetThreadID = nil
+            showToast(title: l10n.tf("toast.prCreated", ["number": pr]), subtitle: title)
+            syncLiveActivity()
+        } catch {
+            showToast(title: l10n.t("toast.prFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func pairWithLANHost(rawHost: String, code: String) async {
+        pairingErrorMessage = nil
+        isPairingInProgress = true
+        defer { isPairingInProgress = false }
+
+        do {
+            let deviceName = Self.readableDeviceName()
+            let clientID = UIDevice.current.identifierForVendor?.uuidString ?? ""
+            let (creds, pairedHost) = try await LiveCoveServeClient.pair(
+                rawHost: rawHost,
+                code: code,
+                deviceName: deviceName,
+                clientID: clientID
+            )
+            let live = try LiveCoveServeClient(credentials: creds)
+            CoveKeychainStore.save(creds)
+            host = pairedHost
+            lastEventSeq = 0
+            attachLiveClient(live)
+            if let apnsTok = notifications.apnsDeviceTokenHex {
+                try? await live.registerPushTokens(apnsToken: apnsTok, liveActivityToken: nil)
+            }
+            await refreshSnapshot(silent: true, forceDiffs: true)
+            await refreshDevices()
+            showQRPairingSheet = false
+            CoveHaptics.notify(.success)
+            showToast(
+                title: l10n.t("toast.pairedTitle"),
+                subtitle: l10n.tf("toast.pairedDesc", ["name": pairedHost.name, "ms": "\(pairedHost.latencyMs)"])
+            )
+        } catch {
+            pairingErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func pairHost(qrPayload: String) async {
+        if let parsed = LiveCoveServeClient.parsePairingURI(qrPayload) {
+            await pairWithLANHost(rawHost: parsed.baseURL, code: parsed.code)
+            return
+        }
+        pairingErrorMessage = CoveRemoteError.invalidPairingInput.localizedDescription
+    }
+
+    public func disconnectHost() {
+        sseTask?.cancel()
+        sseTask = nil
+        sseSyncTask?.cancel()
+        sseSyncTask = nil
+        pendingSSENeedsThread = false
+        pendingSSENeedsSnapshot = false
+        pendingSSENeedsDiffs = false
+        liveClient = nil
+        client = nil
+        isLiveMode = false
+        lastEventSeq = 0
+        CoveKeychainStore.clear()
+        host = nil
+        repos = []
+        agents = []
+        threads = []
+        approvals = []
+        pairedDevices = []
+        notifiedApprovalIDs = []
+        navigationPath = []
+        liveActivities.endAll()
+        showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
+    }
+
+    // MARK: - Live Activity & Toast Helpers
+
+    public func triggerPreviewApprovalNotification() async {
+        let granted = await notifications.requestAuthorization()
+        guard granted else {
+            showToast(title: l10n.t("toast.notifDeniedTitle"), subtitle: l10n.t("toast.notifDeniedDesc"))
+            return
+        }
+        if let gate = pendingApprovals.first {
+            notifications.schedulePreviewApprovalNotification(gate: gate, delay: 1.5)
+        } else {
+            notifications.scheduleThreadNotification(
+                id: "cove-test-\(UUID().uuidString)",
+                threadID: threads.first?.id,
+                title: l10n.t("notif.testTitle"),
+                subtitle: host?.name ?? "Cove",
+                body: l10n.t("notif.testBody"),
+                delay: 1.5
+            )
+        }
+        showToast(title: l10n.t("toast.testPushTitle"), subtitle: l10n.t("toast.testPushDesc"))
+    }
+
+    public func syncLiveActivity() {
+        guard let host else {
+            liveActivities.endAll()
+            return
+        }
+        let focusThread = threads.first(where: { $0.status == .waiting }) ?? threads.first(where: { $0.status == .running }) ?? threads.first
+        let headline: String
+        if let gate = pendingApprovals.first {
+            headline = "\(gate.provider.displayName) 等待批准 \(gate.command)"
+        } else if let t = focusThread {
+            headline = "\(t.provider.displayName) · \(t.snippet)"
+        } else {
+            headline = "所有 Agent 已空闲"
+        }
+
+        liveActivities.sync(
+            enabled: enableLiveActivities,
+            host: host,
+            runningCount: runningThreadCount,
+            pendingApprovalCount: pendingApprovals.count,
+            headline: headline,
+            activeRepo: focusThread?.repoName ?? "workspace",
+            activeBranch: focusThread?.branch ?? "main",
+            activeProvider: focusThread?.provider.displayName ?? "Claude"
+        )
+    }
+
+    public func showToast(title: String, subtitle: String, targetThreadID: String? = nil) {
+        let banner = ToastBanner(title: title, subtitle: subtitle, targetThreadID: targetThreadID)
+        withAnimation(CoveMotion.panel) {
+            toast = banner
+        }
+        toastDismissTask?.cancel()
+        toastDismissTask = Task {
+            try? await Task.sleep(for: .milliseconds(2600))
+            guard !Task.isCancelled else { return }
+            withAnimation(CoveMotion.fast) {
+                if self.toast?.id == banner.id {
+                    self.toast = nil
+                }
+            }
+        }
+    }
+
+    private static func readableDeviceName() -> String {
+        let raw = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty && raw != "iPhone" && raw != "iPad" {
+            return raw
+        }
+        var sys = utsname()
+        uname(&sys)
+        let id = withUnsafePointer(to: &sys.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+        let known: [String: String] = [
+            "iPhone15,2": "iPhone 14 Pro",
+            "iPhone15,3": "iPhone 14 Pro Max",
+            "iPhone15,4": "iPhone 15",
+            "iPhone15,5": "iPhone 15 Plus",
+            "iPhone16,1": "iPhone 15 Pro",
+            "iPhone16,2": "iPhone 15 Pro Max",
+            "iPhone17,1": "iPhone 16 Pro",
+            "iPhone17,2": "iPhone 16 Pro Max",
+            "iPhone17,3": "iPhone 16",
+            "iPhone17,4": "iPhone 16 Plus",
+            "iPhone17,5": "iPhone 16e",
+            "iPhone18,1": "iPhone 17 Pro",
+            "iPhone18,2": "iPhone 17 Pro Max",
+            "iPhone18,3": "iPhone 17",
+            "iPhone18,4": "iPhone Air"
+        ]
+        if let mapped = known[id] {
+            return mapped
+        }
+        return raw.isEmpty ? "iPhone" : raw
+    }
+}

@@ -6,6 +6,8 @@ import "os/exec"
 
 func configureProcGroup(cmd *exec.Cmd) {}
 
+func terminateProc(_ *exec.Cmd) bool { return false }
+
 func killProcGroup(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return

@@ -1,0 +1,607 @@
+import Foundation
+import Testing
+@testable import CoveMobile
+
+/// Synthetic in-memory backend used exclusively in unit tests.
+private struct SyntheticBackendClient: CoveBackendClient {
+    var snapshot: WorkspaceSnapshot
+
+    init() {
+        self.snapshot = Self.makeSnapshot()
+    }
+
+    func fetchSnapshot(refreshDiffs: Bool) async throws -> WorkspaceSnapshot {
+        snapshot
+    }
+
+    func listDirectory(path: String) async throws -> HostDirListing {
+        HostDirListing(
+            currentPath: path.isEmpty ? "/synthetic/home" : path,
+            parentPath: "/synthetic",
+            isGitRepo: false,
+            entries: [
+                HostDirEntry(name: "demo-repo", path: "/synthetic/home/demo-repo", isGitRepo: true),
+                HostDirEntry(name: "notes", path: "/synthetic/home/notes", isGitRepo: false)
+            ]
+        )
+    }
+
+    func registerRepo(path: String) async throws -> HostRepo {
+        HostRepo(
+            id: "repo-new",
+            name: URL(fileURLWithPath: path).lastPathComponent,
+            path: path,
+            baseBranch: "main",
+            branches: ["main"]
+        )
+    }
+
+    func resolveApproval(id: String, decision: ApprovalDecision) async throws {}
+
+    func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
+        "synthetic reply (\(mode.shortCode))"
+    }
+
+    func createThread(draft: NewTaskDraft) async throws -> AgentThread {
+        let prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AgentThread(
+            id: "th-new",
+            title: prompt.isEmpty ? "新会话" : prompt,
+            snippet: prompt.isEmpty ? "已就绪" : "starting",
+            repoName: draft.repoName.isEmpty ? "快速对话" : draft.repoName,
+            branch: draft.workspaceMode == .worktree ? "feat/new" : draft.baseBranch,
+            baseBranch: draft.baseBranch,
+            workspace: draft.workspaceMode.apiValue,
+            provider: draft.provider,
+            model: draft.provider.defaultModel,
+            status: prompt.isEmpty ? .ready : .running,
+            timeLabel: "刚刚",
+            added: 0,
+            deleted: 0,
+            prNumber: nil,
+            messages: prompt.isEmpty ? [] : [ChatTurn(role: .user, text: prompt)],
+            diffs: []
+        )
+    }
+
+    func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread {
+        var th = snapshot.threads.first(where: { $0.id == threadID }) ?? snapshot.threads[0]
+        th.modelID = modelID
+        th.model = modelLabel
+        th.effort = effort
+        return th
+    }
+
+    func deleteThread(threadID: String, removeWorktree: Bool) async throws {}
+
+    func commitAndPush(threadID: String, message: String) async throws {}
+
+    func createPullRequest(threadID: String, title: String) async throws -> String {
+        "#42"
+    }
+
+    func fetchDevices() async throws -> [PairedDeviceInfo] {
+        [
+            PairedDeviceInfo(id: "dev-self", name: "Synthetic Phone", pairedAtText: "刚刚", lastSeenText: "刚刚", isCurrentDevice: true),
+            PairedDeviceInfo(id: "dev-old", name: "Old Tablet", pairedAtText: "昨天", lastSeenText: "昨天", isCurrentDevice: false)
+        ]
+    }
+
+    func revokeDevice(id: String) async throws {}
+
+    func pairHost(qrPayload: String) async throws -> HostProfile {
+        snapshot.host
+    }
+
+    static func makeSnapshot() -> WorkspaceSnapshot {
+        let diff = DiffFile(
+            id: "d1",
+            name: "sample.go",
+            path: "pkg/sample.go",
+            changeKind: "M",
+            added: 12,
+            deleted: 3,
+            hunkHeader: "@@ -1,3 +1,5 @@",
+            lines: [
+                DiffLine(kind: .addition, lineNumber: 1, text: "package sample")
+            ]
+        )
+        return WorkspaceSnapshot(
+            host: HostProfile(
+                id: "host-test",
+                name: "Test Host",
+                tailscaleHost: "http://127.0.0.1:8420",
+                latencyMs: 12,
+                isOnline: true,
+                sseConnected: true,
+                version: "v0.5.0",
+                latencyHistory: [12, 11, 12]
+            ),
+            repos: [
+                HostRepo(id: "r1", name: "sample-repo", path: "/synthetic/sample-repo", baseBranch: "main", branches: ["main"])
+            ],
+            agents: [
+                HostAgent(
+                    id: "claude",
+                    provider: .claude,
+                    name: "Claude",
+                    label: "Claude",
+                    enabled: true,
+                    installed: true,
+                    defaultModel: "Claude Code",
+                    models: [
+                        HostModelOption(id: "", label: "Default (CLI)"),
+                        HostModelOption(id: "claude-opus-4-6", label: "Claude Opus 4.6", defaultEffort: "high", efforts: ["low", "medium", "high", "max"])
+                    ]
+                ),
+                HostAgent(id: "codex", provider: .codex, name: "Codex", label: "Codex", enabled: true, installed: true, defaultModel: "Codex"),
+                HostAgent(id: "opencode", provider: .opencode, name: "OpenCode", label: "OpenCode", enabled: true, installed: false, defaultModel: "OpenCode"),
+                HostAgent(id: "hermes", provider: .hermes, name: "Hermes", label: "Hermes", enabled: false, installed: false, defaultModel: "Hermes")
+            ],
+            threads: [
+                AgentThread(
+                    id: "t1",
+                    title: "Fix concurrency bug",
+                    snippet: "waiting approval",
+                    repoName: "sample-repo",
+                    branch: "fix/race",
+                    baseBranch: "main",
+                    provider: .claude,
+                    model: "Claude Code",
+                    status: .waiting,
+                    timeLabel: "刚刚",
+                    added: 12,
+                    deleted: 3,
+                    prNumber: nil,
+                    messages: [
+                        ChatTurn(id: "m1", role: .user, text: "Fix race"),
+                        ChatTurn(id: "m2", role: .assistant, text: "Patch ready")
+                    ],
+                    diffs: [diff]
+                ),
+                AgentThread(
+                    id: "t2",
+                    title: "Add endpoint",
+                    snippet: "running tests",
+                    repoName: "sample-repo",
+                    branch: "feat/api",
+                    baseBranch: "main",
+                    provider: .codex,
+                    model: "Codex",
+                    status: .running,
+                    timeLabel: "2m 前",
+                    added: 5,
+                    deleted: 0,
+                    prNumber: nil,
+                    messages: [],
+                    diffs: []
+                ),
+                AgentThread(
+                    id: "t3",
+                    title: "Refactor parser",
+                    snippet: "done",
+                    repoName: "sample-repo",
+                    branch: "chore/parser",
+                    baseBranch: "main",
+                    provider: .opencode,
+                    model: "OpenCode",
+                    status: .ready,
+                    timeLabel: "1h 前",
+                    added: 0,
+                    deleted: 0,
+                    prNumber: nil,
+                    messages: [],
+                    diffs: []
+                )
+            ],
+            approvals: [
+                ApprovalGate(
+                    id: "appr-1",
+                    threadID: "t1",
+                    repoName: "sample-repo",
+                    branch: "fix/race",
+                    worktreeRelativePath: ".worktree/fix-race",
+                    provider: .claude,
+                    toolName: "PreToolUse",
+                    command: "git push origin fix/race",
+                    timestampText: "刚刚",
+                    decision: nil
+                )
+            ]
+        )
+    }
+}
+
+private struct PassBiometricAuth: CoveBiometricAuthenticator {
+    func authenticate(reason: String) async -> Bool { true }
+}
+
+@MainActor
+struct CoveStoreTests {
+    private func makeLoadedStore() async -> CoveStore {
+        let suite = UserDefaults(suiteName: "cove.test.\(UUID().uuidString)")!
+        let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: suite)
+        await store.refreshSnapshot(silent: true)
+        return store
+    }
+
+    @Test func unpairedStoreStartsCleanWithoutMockData() {
+        let store = CoveStore()
+        #expect(!store.isLiveMode)
+        #expect(store.host == nil)
+        #expect(store.threads.isEmpty)
+        #expect(store.repos.isEmpty)
+        #expect(store.approvals.isEmpty)
+    }
+
+    @Test func snapshotHydratesThreadsApprovalsReposAndEnabledAgents() async {
+        let store = await makeLoadedStore()
+        #expect(store.pendingApprovals.count == 1)
+        #expect(store.runningThreadCount == 2)
+        #expect(store.readyThreadCount == 1)
+        #expect(store.repos.count == 1)
+        #expect(store.enabledAgents.map(\.provider) == [.claude, .codex, .opencode])
+    }
+
+    @Test func approvingGateUnblocksThreadAndSupportsUndo() async {
+        let store = await makeLoadedStore()
+        let gateID = store.pendingApprovals[0].id
+
+        store.resolveApproval(id: gateID, decision: .approved)
+        #expect(store.pendingApprovals.isEmpty)
+        #expect(store.thread(id: "t1")?.status == .running)
+
+        store.undoApproval(id: gateID)
+        #expect(store.pendingApprovals.count == 1)
+        #expect(store.thread(id: "t1")?.status == .waiting)
+    }
+
+    @Test func denyingGatePausesThreadToReady() async {
+        let store = await makeLoadedStore()
+        let gateID = store.pendingApprovals[0].id
+
+        store.resolveApproval(id: gateID, decision: .denied)
+        #expect(store.pendingApprovals.isEmpty)
+        #expect(store.thread(id: "t1")?.status == .ready)
+    }
+
+    @Test func inboxFilterNarrowsVisibleSections() async {
+        let store = await makeLoadedStore()
+
+        store.inboxFilter = .active
+        #expect(store.filteredActiveThreads.count == 2)
+        #expect(store.filteredReadyThreads.isEmpty)
+
+        store.inboxFilter = .ready
+        #expect(store.filteredActiveThreads.isEmpty)
+        #expect(store.filteredReadyThreads.count == 1)
+    }
+
+    @Test func quoteFileInChatSwitchesTabAndAddsDeduplicatedChip() async {
+        let store = await makeLoadedStore()
+        let thread = store.thread(id: "t1")!
+        let file = thread.diffs[0]
+        store.detailTab = .diff
+
+        store.quoteFileInChat(threadID: thread.id, file: file)
+        store.quoteFileInChat(threadID: thread.id, file: file)
+
+        #expect(store.detailTab == .chat)
+        #expect(store.composerChips.count == 1)
+        #expect(store.composerChips[0].label == file.path)
+        #expect(store.composerChips[0].kind == .file)
+
+        store.removeChip(id: store.composerChips[0].id)
+        #expect(store.composerChips.isEmpty)
+    }
+
+    @Test func sendComposerMessageAppendsUserAndAssistantTurnsAndClearsDraft() async {
+        let store = await makeLoadedStore()
+        let beforeCount = store.thread(id: "t1")!.messages.count
+        store.addChip(label: "pkg/sample.go", kind: .file)
+        store.composerText = "Add timeout option"
+
+        await store.sendComposerMessage(threadID: "t1")
+
+        let updated = store.thread(id: "t1")!
+        #expect(updated.messages.count == beforeCount + 2)
+        #expect(updated.messages[beforeCount].role == .user)
+        #expect(updated.messages[beforeCount].attachedSummary == "@pkg/sample.go")
+        #expect(updated.messages[beforeCount + 1].role == .assistant)
+        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (Ask)")
+        #expect(store.composerText.isEmpty)
+        #expect(store.composerChips.isEmpty)
+    }
+
+    @Test func createNewTaskWithDirectoryAndQuickMode() async {
+        let store = await makeLoadedStore()
+        let initialCount = store.threads.count
+
+        await store.createNewTask(NewTaskDraft(
+            repoName: "demo-repo",
+            repoPath: "/synthetic/home/demo-repo",
+            workspaceMode: .worktree,
+            baseBranch: "main",
+            provider: .hermes,
+            prompt: "Add health endpoint"
+        ))
+
+        #expect(store.threads.count == initialCount + 1)
+        #expect(store.threads[0].status == .running)
+        #expect(store.threads[0].provider == .hermes)
+        #expect(store.navigationPath == [store.threads[0].id])
+    }
+
+    @Test func listDirectoryAndDisconnectHostWorkCleanly() async throws {
+        let store = await makeLoadedStore()
+        let listing = try await store.listDirectory(path: "/synthetic/home")
+        #expect(listing.entries.count == 2)
+        #expect(listing.entries[0].isGitRepo)
+
+        store.disconnectHost()
+        #expect(!store.isLiveMode)
+        #expect(store.host == nil)
+        #expect(store.threads.isEmpty)
+        #expect(store.repos.isEmpty)
+    }
+
+    @Test func createPullRequestUpdatesThreadBadgeAndStatus() async {
+        let store = await makeLoadedStore()
+
+        await store.createPullRequest(threadID: "t1", title: "fix: race")
+
+        let t1 = store.thread(id: "t1")!
+        #expect(t1.prNumber == "#42")
+        #expect(t1.status == .ready)
+    }
+
+    @Test func deepLinksAndProviderMappingSupportAllFiveAgents() async {
+        let store = await makeLoadedStore()
+
+        store.handleDeepLink(URL(string: "cove://thread/t1?tab=diff")!)
+        #expect(store.navigationPath == ["t1"])
+        #expect(store.detailTab == .diff)
+
+        store.handleDeepLink(URL(string: "cove://tab/host")!)
+        #expect(store.navigationPath.isEmpty)
+        #expect(store.activeTab == .host)
+
+        #expect(AgentProvider.from(apiID: "claude") == .claude)
+        #expect(AgentProvider.from(apiID: "codex") == .codex)
+        #expect(AgentProvider.from(apiID: "agy") == .antigravity)
+        #expect(AgentProvider.from(apiID: "opencode") == .opencode)
+        #expect(AgentProvider.from(apiID: "hermes") == .hermes)
+    }
+
+    @Test func liveClientNormalizesLANAddressesAndParsesPairingURI() {
+        #expect(LiveCoveServeClient.normalizeBaseURL("192.168.1.25:8420/")?.absoluteString == "http://192.168.1.25:8420")
+        #expect(LiveCoveServeClient.normalizeBaseURL("https://mac.local:8420")?.absoluteString == "https://mac.local:8420")
+        #expect(LiveCoveServeClient.normalizeBaseURL("") == nil)
+
+        let parsed = LiveCoveServeClient.parsePairingURI("cove://pair?host=http%3A%2F%2F192.168.1.25%3A8420&code=AB12CD34")
+        #expect(parsed?.baseURL == "http://192.168.1.25:8420")
+        #expect(parsed?.code == "AB12CD34")
+        #expect(LiveCoveServeClient.parsePairingURI("https://example.com") == nil)
+    }
+
+    @Test func sseByteParserEmitsFramesAcrossBlankLineDelimiters() {
+        let stream =
+            ": ping\n\n" +
+            "id: 7\nevent: message.delta\ndata: {\"thread_id\":\"t1\"}\n\n" +
+            "id: 8\r\nevent: thread.finished\r\ndata: {\"thread_id\":\"t1\",\"text\":\"完成\"}\r\n\r\n"
+
+        var parser = CoveSSEParser()
+        var frames: [CoveSSEFrame] = []
+        for b in stream.utf8 {
+            if let f = parser.feed(b) {
+                frames.append(f)
+            }
+        }
+
+        #expect(frames.count == 2)
+        #expect(frames[0].seq == 7)
+        #expect(frames[0].event == "message.delta")
+        #expect(String(data: frames[0].data, encoding: .utf8) == "{\"thread_id\":\"t1\"}")
+        #expect(frames[1].seq == 8)
+        #expect(frames[1].event == "thread.finished")
+        #expect(String(data: frames[1].data, encoding: .utf8) == "{\"thread_id\":\"t1\",\"text\":\"完成\"}")
+    }
+
+    @Test func connectionStateUnifiesOnlineAndSSEStatus() async {
+        let unpaired = CoveStore()
+        #expect(unpaired.connectionState == .disconnected)
+
+        let store = await makeLoadedStore()
+        #expect(store.connectionState == .live)
+
+        store.host?.sseConnected = false
+        #expect(store.connectionState == .reconnecting)
+
+        store.host?.isOnline = false
+        #expect(store.connectionState == .offline)
+
+        store.host?.isOnline = true
+        store.host?.sseConnected = true
+        #expect(store.connectionState == .live)
+    }
+
+    @Test func switchModelCreateEmptyThreadAndDeleteThread() async {
+        let store = await makeLoadedStore()
+        #expect(store.models(for: .claude).count == 2)
+
+        await store.updateThreadModel(threadID: "t1", modelID: "claude-opus-4-6", modelLabel: "Claude Opus 4.6", effort: "max")
+        #expect(store.thread(id: "t1")?.modelID == "claude-opus-4-6")
+        #expect(store.thread(id: "t1")?.model == "Claude Opus 4.6")
+        #expect(store.thread(id: "t1")?.effort == "max")
+
+        // Creating a task with empty prompt creates a ready blank session.
+        await store.createNewTask(NewTaskDraft(repoName: "sample-repo", repoPath: "/synthetic/sample-repo", workspaceMode: .worktree, provider: .claude, prompt: ""))
+        #expect(store.threads[0].status == .ready)
+        #expect(store.threads[0].messages.isEmpty)
+
+        // Deleting a thread removes it and clears navigationPath if open.
+        let newID = store.threads[0].id
+        #expect(store.navigationPath == [newID])
+        await store.deleteThread(threadID: newID, removeWorktree: false)
+        #expect(store.thread(id: newID) == nil)
+        #expect(store.navigationPath.isEmpty)
+    }
+
+    @Test func l10nCatalogsHaveFullParityAcrossAllEightLocales() {
+        let base = CoveL10n.loadCatalog(for: .en)
+        #expect(!base.isEmpty)
+
+        for lang in AppLanguage.bundledLocales {
+            let catalog = CoveL10n.loadCatalog(for: lang)
+            #expect(Set(catalog.keys) == Set(base.keys), "key mismatch for \(lang.rawValue)")
+        }
+
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["zh-Hans-CN"]) == .zhHans)
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["zh-TW"]) == .zhHant)
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["ja-JP"]) == .ja)
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["ko-KR"]) == .ko)
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["pt-BR"]) == .en)
+        #expect(CoveL10n(language: .en).t("tab.inbox") == "Inbox")
+        #expect(CoveL10n(language: .zhHans).t("tab.inbox") == "收件箱")
+        #expect(CoveL10n(language: .ja).t("tab.inbox") == "受信トレイ")
+    }
+
+    @Test func settingsPersistAcrossStoreInstances() {
+        let suiteName = "cove.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store1 = CoveStore(defaults: defaults)
+        store1.themeMode = .dark
+        store1.language = .ja
+        store1.notifyApprovals = false
+        store1.enableLiveActivities = false
+        store1.requireFaceIDForApprovals = false
+        store1.permissionMode = .autoEdit
+
+        let store2 = CoveStore(defaults: defaults)
+        #expect(store2.themeMode == .dark)
+        #expect(store2.language == .ja)
+        #expect(store2.notifyApprovals == false)
+        #expect(store2.enableLiveActivities == false)
+        #expect(store2.requireFaceIDForApprovals == false)
+        #expect(store2.permissionMode == .autoEdit)
+    }
+
+    @Test func biometricGateProtectsApprovalsAndGitOperations() async {
+        struct StubAuth: CoveBiometricAuthenticator {
+            let allow: Bool
+            func authenticate(reason: String) async -> Bool { allow }
+        }
+
+        let suiteName = "cove.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Cancelled Face ID blocks approval allow and PR creation, but still allows safe deny.
+        let blocked = CoveStore(client: SyntheticBackendClient(), authenticator: StubAuth(allow: false), defaults: defaults)
+        await blocked.refreshSnapshot(silent: true)
+        blocked.requireFaceIDForApprovals = true
+
+        let gateID = blocked.pendingApprovals[0].id
+        await blocked.resolveApprovalWithAuth(id: gateID, decision: .approved)
+        #expect(blocked.approvals.first(where: { $0.id == gateID })?.decision == nil)
+
+        await blocked.createPullRequest(threadID: "t1", title: "blocked pr")
+        #expect(blocked.thread(id: "t1")?.prNumber == nil)
+
+        await blocked.resolveApprovalWithAuth(id: gateID, decision: .denied)
+        #expect(blocked.approvals.first(where: { $0.id == gateID })?.decision == .denied)
+
+        // 2. Passing Face ID permits approval and PR creation.
+        let allowed = CoveStore(client: SyntheticBackendClient(), authenticator: StubAuth(allow: true), defaults: defaults)
+        await allowed.refreshSnapshot(silent: true)
+        allowed.requireFaceIDForApprovals = true
+
+        await allowed.resolveApprovalWithAuth(id: gateID, decision: .approved)
+        #expect(allowed.approvals.first(where: { $0.id == gateID })?.decision == .approved)
+
+        await allowed.createPullRequest(threadID: "t1", title: "allowed pr")
+        #expect(allowed.thread(id: "t1")?.prNumber == "#42")
+    }
+
+    @Test func cancelRunningThreadAndManagePairedDevices() async {
+        let store = await makeLoadedStore()
+
+        // Cancel running thread t2 -> transitions cleanly to ready.
+        #expect(store.thread(id: "t2")?.status == .running)
+        await store.cancelThread(threadID: "t2")
+        #expect(store.thread(id: "t2")?.status == .ready)
+
+        // Fetch and revoke a non-current paired device.
+        await store.refreshDevices()
+        #expect(store.pairedDevices.count == 2)
+        await store.revokeDevice(id: "dev-old")
+        #expect(store.pairedDevices.count == 1)
+        #expect(store.pairedDevices[0].id == "dev-self")
+    }
+
+    @Test func markdownParserHandlesBlocksTablesTasksAndStreamingFences() {
+        let sample = """
+        ## Summary
+
+        Here is a paragraph with `inline.go` and **bold** text.
+
+        - [x] Fix scroll freeze
+        - [ ] Polish markdown
+          - Nested detail
+
+        1. First step
+        2. Second step
+
+        > Quoted note
+        > second line
+
+        | File | Status | Lines |
+        | :--- | :---: | ---: |
+        | `app.go` | Ready | +12 |
+
+        ---
+
+        ```swift
+        let url = "http://localhost:8420" // comment
+        func greet() -> Int { return 42 }
+        ```
+
+        ```go
+        func streamingUnclosed() {
+        """
+
+        let blocks = CoveMarkdownParser.parse(sample)
+        #expect(blocks.count == 9)
+
+        #expect(blocks[0] == .heading(level: 2, text: "Summary"))
+        #expect(blocks[1] == .paragraph("Here is a paragraph with `inline.go` and **bold** text."))
+        #expect(blocks[2] == .unorderedList([
+            .init(indent: 0, checked: true, text: "Fix scroll freeze"),
+            .init(indent: 0, checked: false, text: "Polish markdown"),
+            .init(indent: 1, checked: nil, text: "Nested detail")
+        ]))
+        #expect(blocks[3] == .orderedList([
+            .init(indent: 0, number: "1", text: "First step"),
+            .init(indent: 0, number: "2", text: "Second step")
+        ]))
+        #expect(blocks[4] == .blockquote(["Quoted note", "second line"]))
+        #expect(blocks[5] == .table(
+            headers: ["File", "Status", "Lines"],
+            alignments: [.leading, .center, .trailing],
+            rows: [["`app.go`", "Ready", "+12"]]
+        ))
+        #expect(blocks[6] == .thematicBreak)
+        #expect(blocks[7] == .codeBlock(
+            language: "swift",
+            code: "let url = \"http://localhost:8420\" // comment\nfunc greet() -> Int { return 42 }",
+            isClosed: true
+        ))
+        #expect(blocks[8] == .codeBlock(
+            language: "go",
+            code: "func streamingUnclosed() {",
+            isClosed: false
+        ))
+    }
+}

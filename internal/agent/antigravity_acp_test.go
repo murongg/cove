@@ -30,6 +30,7 @@ func TestHelperACPServer(t *testing.T) {
 	}
 
 	var sid string
+	var authMethod string
 	var sawMode, sawModel, sawImage bool
 	var lastModeID, lastModelID, lastEffort string
 	for sc.Scan() {
@@ -51,6 +52,13 @@ func TestHelperACPServer(t *testing.T) {
 
 		switch msg.Method {
 		case "initialize":
+			if scenario == "grok" {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
+					"protocolVersion": 1,
+					"authMethods":     []map[string]string{{"id": "cached_token"}, {"id": "xai.api_key"}},
+				}})
+				continue
+			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
@@ -62,6 +70,17 @@ func TestHelperACPServer(t *testing.T) {
 					},
 				},
 			})
+
+		case "authenticate":
+			var p struct {
+				MethodID string                  `json:"methodId"`
+				Meta     struct{ Headless bool } `json:"_meta"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if p.Meta.Headless {
+				authMethod = p.MethodID
+			}
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/new":
 			sid = "acp-sess-101"
@@ -155,6 +174,35 @@ func TestHelperACPServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/prompt":
+			if scenario == "grok" {
+				update := func(method, session, data string) {
+					write(map[string]any{"jsonrpc": "2.0", "method": method, "params": map[string]any{
+						"sessionId": session, "update": json.RawMessage(data),
+					}})
+				}
+				update("session/update", sid, `{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Planning"}}`)
+				update("session/update", sid, `{"sessionUpdate":"plan","entries":[{"content":"Check fixture","status":"in_progress"}]}`)
+				update("session/update", sid, `{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Build","kind":"execute","status":"in_progress"}`)
+				update("session/update", sid, `{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"failed","rawOutput":{"type":"Bash","exit_code":2,"output_for_prompt":"mock shell output"}}`)
+				update("session/update", sid, `{"sessionUpdate":"usage_update","inputTokens":12,"outputTokens":3}`)
+				update("_x.ai/session/update", sid, `{"sessionUpdate":"subagent_spawned","subagent_type":"explore"}`)
+				update("x.ai/session/update", sid, `{"sessionUpdate":"subagent_finished","subagent_type":"explore","output":"Checked fixture"}`)
+				update("session/update", sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"`+synthetic1x1PNGBase64+`"}}`)
+				update("x.ai/session_notification", sid, `{"sessionUpdate":"task_backgrounded","monitor_description":"mock monitor"}`)
+				update("x.ai/session_notification", sid, `{"sessionUpdate":"task_completed"}`)
+				update("_x.ai/session/update", sid, `{"sessionUpdate":"workflow_updated","run_id":"workflow-1","objective":"Check fixture","last_event":"started"}`)
+				update("x.ai/session/update", sid, `{"sessionUpdate":"workflow_updated","run_id":"workflow-1","objective":"Check fixture","last_event":"started"}`)
+				update("x.ai/session_notification", sid, `{"sessionUpdate":"auto_compact_completed"}`)
+				update("x.ai/session_notification", "unrelated-session", `{"sessionUpdate":"task_completed"}`)
+				write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+					"sessionId": sid,
+					"update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{
+						"type": "text", "text": "Hello via " + authMethod,
+					}},
+				}})
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
 			if strings.HasPrefix(scenario, "resume_") || strings.HasPrefix(scenario, "reject_") || scenario == "advertised_effort" {
 				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
 				continue
@@ -737,6 +785,20 @@ func startMockACP(t *testing.T, scenario string, req RunRequest, onEvent func(Ev
 	return h
 }
 
+func startPooledMockACP(t *testing.T, scenario string, req RunRequest, onEvent func(Event)) *RunHandle {
+	t.Helper()
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", scenario)
+	pool := newACPSessionPool()
+	t.Cleanup(pool.CloseAll)
+	req.ThreadID = "mock-thread"
+	h, err := startAntigravityACPWithArgsAndPool(t.Context(), pool, os.Args[0], []string{"-test.run=^TestHelperACPServer$"}, req, onEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
 func TestACPDoesNotPromptWhenSessionSetupFails(t *testing.T) {
 	for _, tc := range []struct {
 		scenario  string
@@ -755,7 +817,7 @@ func TestACPDoesNotPromptWhenSessionSetupFails(t *testing.T) {
 		t.Run(tc.scenario+"/"+tc.model, func(t *testing.T) {
 			var mu sync.Mutex
 			var events []Event
-			h := startMockACP(t, tc.scenario, RunRequest{
+			h := startPooledMockACP(t, tc.scenario, RunRequest{
 				WorktreePath: t.TempDir(), SessionID: tc.sessionID, Prompt: "Synthetic prompt",
 				Mode: ModeAgyPlan, Model: tc.model, Effort: tc.effort,
 			}, func(ev Event) {
@@ -790,7 +852,7 @@ func TestACPDoesNotPromptWhenSessionSetupFails(t *testing.T) {
 func TestACPUsesAdvertisedReasoningOption(t *testing.T) {
 	var errorText string
 	var completed bool
-	h := startMockACP(t, "advertised_effort", RunRequest{
+	h := startPooledMockACP(t, "advertised_effort", RunRequest{
 		WorktreePath: t.TempDir(), Prompt: "Synthetic prompt", Model: "synthetic-model", Effort: "high",
 	}, func(ev Event) {
 		switch ev.Kind {

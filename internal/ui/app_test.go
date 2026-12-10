@@ -134,6 +134,63 @@ func TestMultiTabOpenSwitchAndClose(t *testing.T) {
 	}
 }
 
+func TestSwitchToLongChat(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ThemeMode = 1
+	pane := app.focusedPane()
+	pane.Tabs[0].CustomTitle = "Short chat"
+	longTab := pane.Tabs[1]
+	longTab.CustomTitle = "Long chat"
+	thread := app.threadByID(longTab.ThreadID)
+	thread.Messages = nil
+	for i := range 60 {
+		thread.Messages = append(thread.Messages, &Message{
+			ID:   app.nextID("msg"),
+			Text: fmt.Sprintf("Message %d\n\n", i) + strings.Repeat("- Synthetic **result** with `code`\n", 8+i%5),
+		})
+	}
+	approval := &ApprovalCard{ID: "synthetic-approval", Headline: "Confirm synthetic action", State: ApprovalPending}
+	thread.Messages[0].Approvals = []*ApprovalCard{approval}
+	tester := ui.NewTester(app.View, 1320, 840)
+
+	before := tester.Stats().Made
+	if err := tester.Click("Tab Long chat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tester.Find("Message 59"); !ok {
+		t.Fatal("latest message missing after switching to long chat")
+	}
+	scroll := longTab.chatScroll()
+	if scroll.MaxY() <= 0 || scroll.Y() < scroll.MaxY()-1 {
+		t.Fatalf("expected long chat to open at the bottom, Y=%v MaxY=%v", scroll.Y(), scroll.MaxY())
+	}
+	if made := tester.Stats().Made - before; made > 1200 {
+		t.Errorf("switching to long chat made %d UI nodes, want at most 1200", made)
+	} else {
+		t.Logf("switching to long chat made %d UI nodes", made)
+	}
+
+	scroll.ScrollTo(0, 0)
+	tester.Frame()
+	if err := tester.Click("Tab Short chat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Tab Long chat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tester.Find("Message 0"); !ok || scroll.Y() > 1 {
+		t.Fatalf("expected to return to the start of long chat, Y=%v", scroll.Y())
+	}
+	if err := tester.Click("Scroll to bottom"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(ui.Cmd, ui.KeyEnter)
+	if approval.State != ApprovalApproved {
+		t.Fatal("approval shortcut stopped working when its message left the viewport")
+	}
+}
+
 func TestSplitChatSideBySide(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -285,8 +342,8 @@ func TestTabContextMenuAndSubmenuBothLocales(t *testing.T) {
 			if err := tester.Click(tc.splitDown); err != nil {
 				t.Fatalf("click split down: %v", err)
 			}
-			if len(app.Panes) != 2 || !app.SplitVertical {
-				t.Fatalf("expected 2 vertical split panes, got panes=%d vertical=%v", len(app.Panes), app.SplitVertical)
+			if len(app.Panes) != 2 || !app.chatLayout.vertical {
+				t.Fatalf("expected 2 vertical split panes, got panes=%d vertical=%v", len(app.Panes), app.chatLayout.vertical)
 			}
 		})
 	}
@@ -425,27 +482,27 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 		}
 	}
 
-	// Now Claude + Antigravity + OpenCode + Hermes should be enabled (4 selected), Codex disabled.
-	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] {
+	// All other agents should remain enabled after toggling off Codex.
+	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] || !app.EnabledAgents[ProviderZCode] || !app.EnabledAgents[ProviderPi] {
 		t.Fatalf("unexpected enabled agents map: %+v", app.EnabledAgents)
 	}
 
 	// Finish onboarding and verify workspace opens + preferences persisted.
-	if err := tester.Click("进入 Cove (4)"); err != nil {
-		t.Fatalf("click 进入 Cove (4): %v", err)
+	if err := tester.Click("进入 Cove (6)"); err != nil {
+		t.Fatalf("click 进入 Cove (6): %v", err)
 	}
 	if app.ShowOnboarding {
 		t.Fatalf("expected ShowOnboarding false after completion")
 	}
-	if got := len(app.enabledModels()); got != 4 {
-		t.Fatalf("expected 4 enabled models, got %d", got)
+	if got := len(app.enabledModels()); got != 6 {
+		t.Fatalf("expected 6 enabled models, got %d", got)
 	}
 
 	saved, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("reload saved prefs: %v", err)
 	}
-	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 4 {
+	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 6 {
 		t.Fatalf("unexpected persisted prefs: %+v", saved)
 	}
 }
@@ -497,7 +554,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load persisted settings: %v", err)
 	}
-	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 4 {
+	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 6 {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 
@@ -912,7 +969,7 @@ func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
 				ref := ui.NewTester(func() {
 					c := ui.Current()
 					c.SetTheme(components.UITheme(pal))
-					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background), style.Font(components.UIFont), style.FontWeight(300)).Children(func() {
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background), style.Font(components.UIFont), style.FontWeight(components.WeightRegular), style.LetterSpacing(components.TrackingBody)).Children(func() {
 						ui.Text(subtitle).Style(style.Position(style.Absolute), style.Left(bounds.X), style.Top(bounds.Y), style.Width(bounds.W), style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(align))
 					})
 				}, float32(frame.Bounds().Dx()), float32(frame.Bounds().Dy()))
@@ -1269,7 +1326,7 @@ func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
 	if err := tester.Click("推理"); err != nil {
 		t.Fatalf("expand 推理 inside work-log: %v", err)
 	}
-	if err := tester.Click("读取 routes.go"); err != nil {
+	if err := tester.Click("读取 routes.go detail"); err != nil {
 		t.Fatalf("expand 读取 routes.go multiline output card: %v", err)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -1323,6 +1380,7 @@ func TestBrandIconsUseSupportedSVG(t *testing.T) {
 		"antigravity": icons.antigravity,
 		"opencode":    icons.opencode,
 		"hermes":      icons.hermes,
+		"zcode":       icons.zcode,
 	}
 	for name, svg := range brands {
 		if svg == nil {
@@ -1819,7 +1877,7 @@ func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) 
 	app.WorktreeRoot = wtRoot
 	app.Repos = []Repo{{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}}}
 	app.Threads = nil
-	app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1"}}}}
+	app.resetChatPanes()
 
 	var (
 		mu          sync.Mutex
@@ -2936,6 +2994,11 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 		Text: "Context compacted",
 	}, nil, false)
 	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:       agent.EventStatus,
+		StatusKey:  "chat.grok.subagentFinished",
+		ToolDetail: "Checked fixture",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
 		Kind: agent.EventText,
 		Text: "All changes pushed and PR opened.",
 	}, nil, false)
@@ -2955,7 +3018,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	app.Sync()
 
 	tester.Frame()
-	tester.Advance(260 * time.Millisecond)
+	tester.Advance(time.Second)
 
 	if !tester.HasText("任务步骤") || !tester.HasText("1/2") || !tester.HasText("Inspect stream parsers") {
 		t.Fatalf("expected live Plan checklist card to render")
@@ -2965,6 +3028,9 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	}
 	if !tester.HasText("子 Agent") || !tester.HasText("Codebase Researcher") || !tester.HasText("上下文已压缩") {
 		t.Fatalf("expected localized semantic subagent and lifecycle status rows in work-log")
+	}
+	if !tester.HasText("子代理已结束") || msg.Tools.Items[len(msg.Tools.Items)-1].Detail != "Checked fixture" {
+		t.Fatal("expected localized Grok status and its detail in the work-log")
 	}
 	if !tester.HasText("14.2k tokens · $0.04") {
 		t.Fatalf("expected formatted token & cost summary in footer")
@@ -3831,6 +3897,194 @@ func TestHermesModelPickerModeAndHandoff(t *testing.T) {
 	}
 }
 
+func TestZCodeModelPickerModeAndHandoff(t *testing.T) {
+	// 1. Blank tab: select ZCode provider + model + permission mode in Light and Dark themes.
+	app, tester := newHeadlessApp(false, "en")
+	if err := tester.Click("New"); err != nil {
+		t.Fatalf("click New: %v", err)
+	}
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatalf("open blank model picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("ZCode"); err != nil {
+		t.Fatalf("select ZCode tab: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-zcode-picker-light.png"), tester.Image())
+	}
+	if err := tester.Click("GLM-5.3"); err != nil {
+		t.Fatalf("pick GLM-5.3: %v", err)
+	}
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	if tab.NewProvider != ProviderZCode {
+		t.Fatalf("expected blank tab provider ZCode, got %s", tab.NewProvider)
+	}
+	if tab.NewModelID != "GLM-5.3" {
+		t.Fatalf("expected blank tab model GLM-5.3, got %q", tab.NewModelID)
+	}
+	if tab.NewMode != agent.ModeZCodeBuild {
+		t.Fatalf("expected normalized default ZCode mode build, got %q", tab.NewMode)
+	}
+
+	// Open ZCode permission mode picker in Dark mode and choose Guarded.
+	app.ThemeMode = 2
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("Build (Default) ▾"); err != nil {
+		t.Fatalf("open ZCode mode picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-zcode-mode-dark.png"), tester.Image())
+	}
+	if err := tester.Click("Guarded"); err != nil {
+		t.Fatalf("select ZCode Guarded mode: %v", err)
+	}
+	if tab.NewMode != agent.ModeZCodeGuarded {
+		t.Fatalf("expected ZCode mode guarded, got %q", tab.NewMode)
+	}
+
+	// 2. Handoff an active Claude thread to ZCode in the same worktree.
+	app2, tester2 := newHeadlessApp(false, "en")
+	orig := app2.activeThread()
+	if err := tester2.Click("Claude ▾"); err != nil {
+		t.Fatalf("open bound model picker: %v", err)
+	}
+	if err := tester2.Click("ZCode"); err != nil {
+		t.Fatalf("click ZCode handoff button: %v", err)
+	}
+	handoff := app2.activeThread()
+	if handoff.ID == orig.ID || handoff.Provider != ProviderZCode {
+		t.Fatalf("expected ZCode handoff thread, got id=%s provider=%s", handoff.ID, handoff.Provider)
+	}
+	if handoff.WorktreePath != orig.WorktreePath || handoff.Branch != orig.Branch {
+		t.Fatalf("expected handoff to preserve worktree/branch, got %s / %s", handoff.WorktreePath, handoff.Branch)
+	}
+	if tag := shortModelTag(&Thread{Provider: ProviderZCode, ModelID: "account:zai::GLM-5.3"}); tag != "glm-5.3" {
+		t.Fatalf("expected shortModelTag to strip provider:: prefix, got %q", tag)
+	}
+}
+
+type zcodeTestRunnerFunc func(context.Context, agent.RunRequest, func(agent.Event)) (*agent.RunHandle, error)
+
+func (f zcodeTestRunnerFunc) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	return f(ctx, req, onEvent)
+}
+
+func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
+	mockCLIPath(t, ProviderZCode)
+	app, tester := newHeadlessApp(false, "en")
+	app.RefreshCLIStatus()
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.Provider = ProviderZCode
+	th.WorktreePath = t.TempDir()
+	th.Messages = nil
+
+	var (
+		cancelled  bool
+		gotQID     string
+		gotAnswer  string
+		gotSteer   string
+		emitEvent  func(agent.Event)
+		startedCh  = make(chan struct{})
+		turnDoneCh = make(chan struct{})
+	)
+	app.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+		emitEvent = onEvent
+		h := agent.NewInteractiveRunHandle(func() {
+			cancelled = true
+		}, turnDoneCh, nil).WithUserInputResolver(func(qid, ans string) bool {
+			gotQID = qid
+			gotAnswer = ans
+			return true
+		}).WithSteer(func(prompt string, _ []string) bool {
+			gotSteer = prompt
+			return true
+		})
+		close(startedCh)
+		return h, nil
+	})
+
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	app.dispatchPromptToThread(tab, th, "Design the API", nil, nil)
+
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected mock runner Start to be invoked")
+	}
+
+	// 1. Live reverse RPC question card resolves directly on RunHandle without queueing.
+	emitEvent(agent.Event{
+		Kind:       agent.EventQuestions,
+		QuestionID: "zcode-q-1",
+		Questions: []agent.QuestionItem{
+			{
+				Prompt: "Pick transport",
+				Options: []agent.QuestionOption{
+					{Number: 1, Label: "NDJSON stdio"},
+					{Number: 2, Label: "WebSocket"},
+				},
+			},
+		},
+	})
+	app.Sync()
+	tester.Frame()
+
+	liveMsg := th.runningMessage
+	if liveMsg == nil || liveMsg.Questions == nil || liveMsg.Questions.QuestionID != "zcode-q-1" {
+		t.Fatalf("expected live QuestionCard with QuestionID zcode-q-1, got %+v", liveMsg)
+	}
+	if th.Status != StatusWaiting {
+		t.Fatalf("expected StatusWaiting on interactive question, got %v", th.Status)
+	}
+	// Verify the live QuestionCard is actually clickable in the rendered UI while
+	// ThinkingLive is still true (guards against interactive-mode deadlock).
+	if err := tester.Click("NDJSON stdio"); err != nil {
+		t.Fatalf("click live QuestionCard option: %v", err)
+	}
+	if err := tester.Click("Submit answers"); err != nil {
+		t.Fatalf("click live QuestionCard submit button: %v", err)
+	}
+	if gotQID != "zcode-q-1" || !strings.Contains(gotAnswer, "NDJSON stdio") {
+		t.Fatalf("expected ResolveUserInput(zcode-q-1, NDJSON stdio), got qid=%q ans=%q", gotQID, gotAnswer)
+	}
+	if len(th.Queue) != 0 || cancelled {
+		t.Fatalf("expected live input resolution without queueing or cancelling (queue=%d cancelled=%v)", len(th.Queue), cancelled)
+	}
+	if th.Status != StatusRunning {
+		t.Fatalf("expected StatusRunning after answering live question, got %v", th.Status)
+	}
+
+	// 2. Mid-flight steering invokes RunHandle.Steer without cancelling the live process
+	//    and routes subsequent streamed text into the new post-steer assistant message.
+	emitEvent(agent.Event{Kind: agent.EventText, Text: "Initial draft"})
+	tab.ComposerInput = "Switch to Go tests"
+	app.steerMessageInTab(pane, tab)
+
+	if cancelled {
+		t.Fatal("expected native in-flight steer to avoid cancelling active process")
+	}
+	if gotSteer != "Switch to Go tests" {
+		t.Fatalf("expected Steer prompt 'Switch to Go tests', got %q", gotSteer)
+	}
+	emitEvent(agent.Event{Kind: agent.EventText, Text: "Updated with Go tests"})
+	emitEvent(agent.Event{Kind: agent.EventDone})
+	close(turnDoneCh)
+
+	if len(th.Messages) != 4 {
+		t.Fatalf("expected 4 chronological messages [user1, assistant1, userSteer, assistant2], got %d", len(th.Messages))
+	}
+	if th.Messages[1].Text != "Initial draft" || th.Messages[2].Text != "Switch to Go tests" || th.Messages[3].Text != "Updated with Go tests" {
+		t.Fatalf("unexpected chronological messages: %q | %q | %q", th.Messages[1].Text, th.Messages[2].Text, th.Messages[3].Text)
+	}
+}
+
 func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	th := app.activeThread()
@@ -4104,7 +4358,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	if reloadedTab.NewModelID != "opus" || reloadedTab.NewEffort != "xhigh" {
 		t.Fatalf("expected reloaded blank tab opus/xhigh, got %q/%q", reloadedTab.NewModelID, reloadedTab.NewEffort)
 	}
-	reloaded.openNewWorktreeModal(reloaded.Repos[0])
+	reloaded.openNewWorktreeModal(Repo{ID: "test-repo", Name: "example/repo", BaseBranch: "main"})
 	if reloaded.NewWorktree.ModelID != "opus" || reloaded.NewWorktree.Effort != "xhigh" {
 		t.Fatalf("expected reloaded NewWorktree modal opus/xhigh, got %q/%q", reloaded.NewWorktree.ModelID, reloaded.NewWorktree.Effort)
 	}
@@ -4128,7 +4382,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 
 	// 8. Missing CLI disables the Default model trigger so it cannot open the picker.
-	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode, ProviderHermes)
+	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode)
 	app.RefreshCLIStatus()
 	app.Sync()
 	tester.Frame()
@@ -4150,8 +4404,8 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 	app.SettingsSearch = "默认模型"
 	tester.Frame()
-	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") || !tester.HasText("Hermes") {
-		t.Fatalf("expected searching '默认模型' in Settings to match all 5 agents")
+	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") || !tester.HasText("Hermes") || !tester.HasText("ZCode") {
+		t.Fatalf("expected searching '默认模型' in Settings to match all 6 agents")
 	}
 }
 

@@ -352,7 +352,7 @@ func (a *App) renderSidebarUpdatePill(pal components.Palette) {
 				if a.Update.Phase == UpdateReady {
 					fg = pal.Success
 				}
-				ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				ui.Text(label).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 			})
 			ui.Icon(icons.chevronR).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 		})
@@ -377,7 +377,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(14, 4), s.Gap(12), s.Align(s.Center)).Children(func() {
 					ui.Spinner().Style(s.FontSize(16), s.TextColor(pal.TextSecondary))
 					ui.Column().Style(s.Gap(3)).Children(func() {
-						ui.Text(a.t("update.checking")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+						ui.Text(a.t("update.checking")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 						ui.Text(curVer).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted))
 					})
 				})
@@ -394,7 +394,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 						ui.Icon(icons.check).Style(s.FontSize(16), s.TextColor(pal.Success))
 					})
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Text(a.t("update.upToDateTitle")).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+						ui.Text(a.t("update.upToDateTitle")).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 						bodyKey := "update.upToDateBody"
 						if a.Update.NoReleaseYet {
 							bodyKey = "update.noReleaseBody"
@@ -422,7 +422,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 					ui.Image(icons.logo).Style(s.Width(34), s.Height(34), s.NoShrink(true))
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 						ui.Text(a.tf("update.availableTitle", map[string]any{"version": latestVer})).
-							Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+							Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 							ui.Box().Style(s.Padding(2, 7), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
 								ui.Text(a.tf("update.versionTransition", map[string]any{
@@ -439,7 +439,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 
 				// Scrollable release notes card.
 				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Text(a.t("update.releaseNotes")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted))
+					ui.Text(a.t("update.releaseNotes")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 					components.Inset(pal).Style(s.Width(s.Fill), s.Padding(10, 12)).Children(func() {
 						ui.ScrollView().Key("update-notes-scroll").Style(s.MaxHeight(180), s.Width(s.Fill)).Children(func() {
 							notes := ""
@@ -464,10 +464,10 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-							ui.Text(statusText).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+							ui.Text(statusText).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 							if a.Update.Phase == UpdateDownloading && a.Update.Total > 0 {
 								ui.Textf("%s / %s · %d%%", formatByteSize(a.Update.Downloaded), formatByteSize(a.Update.Total), pct).
-									Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+									Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							}
 						})
 						// Progress track + fill bar.
@@ -530,7 +530,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 						ui.Icon(icons.check).Style(s.FontSize(16), s.TextColor(pal.Success))
 					})
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Text(a.tf("update.readyTitle", map[string]any{"version": latestVer})).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(pal.Text))
+						ui.Text(a.tf("update.readyTitle", map[string]any{"version": latestVer})).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 						ui.Text(a.t("update.readyBody")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					})
 				})
@@ -547,7 +547,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 
 			case UpdateError:
 				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					ui.Text(a.t("update.errorTitle")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Danger))
+					ui.Text(a.t("update.errorTitle")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger))
 					if a.Update.ErrorMsg != "" {
 						components.Inset(pal).Style(s.Width(s.Fill), s.Padding(8, 10)).Children(func() {
 							ui.Text(a.Update.ErrorMsg).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))

@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,6 +71,40 @@ func TestToolCompletionUsesItsID(t *testing.T) {
 	}
 }
 
+func TestCodexHookShowsEventAndSource(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		locale := "zh-Hans"
+		if dark {
+			locale = "en"
+		}
+		t.Run(locale, func(t *testing.T) {
+			a, tester := newHeadlessApp(dark, locale)
+			th := a.activeThread()
+			th.Provider = ProviderCodex
+			msg := &Message{ID: "synthetic-turn", WorkOpen: true}
+			th.Messages = []*Message{msg}
+			th.Status = StatusReady
+			const label = "UserPromptSubmit · sample"
+			const detail = "/mock/plugins/sample/hooks.json"
+			a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-1", ToolKind: "status", ToolLabel: label, ToolDetail: detail}, nil, false)
+			tester.Frame()
+			if !tester.HasText(label) {
+				t.Fatal("Hook event and source should be visible")
+			}
+			if err := tester.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if !tester.HasText(detail) {
+				t.Fatalf("expanding the Hook should show its source path, open=%v", msg.Tools.Items[0].Open)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-codex-hook-"+locale+".png"), tester.Image())
+			}
+		})
+	}
+}
+
 func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 	for _, tc := range []struct {
 		locale, firstVerb, firstTarget, summary, worked string
@@ -117,6 +152,65 @@ func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 			}
 			if !tester.HasText(tc.firstVerb) || !tester.HasText(tc.firstTarget) {
 				t.Fatal("expected completed tool rows to remain accessible through the work log")
+			}
+		})
+	}
+}
+
+func TestMessageActionsBelowWrappedMarkdown(t *testing.T) {
+	for _, tc := range []struct {
+		locale string
+		dark   bool
+		text   string
+	}{
+		{"zh-Hans", false, strings.Repeat("这是用于测试自动换行的一段示例文本。", 4)},
+		{"en", true, strings.Repeat("This is a sample sentence for testing automatic wrapping. ", 6)},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.dark, tc.locale)
+			tester.SetScale(2)
+			a.FontSize = 14
+			a.markSettings()
+			th := a.activeThread()
+			msg := &Message{ID: "synthetic-wrap", ThinkingLive: true, Usage: &MessageUsage{TotalTokens: 1234}}
+			th.Messages = []*Message{msg}
+			th.Status = StatusRunning
+			paragraph := strings.TrimSpace(tc.text)
+			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			file := newDiffFile("example.sh", "scripts/example.sh", "M", "# old\n", "# new\n")
+			msg.InlineDiff = &InlineDiffBlock{Paths: []string{file.Path}, Files: []*DiffFile{file}}
+			th.Files = []*DiffFile{file}
+			emit(agent.Event{Kind: agent.EventText, Text: "试运行 `example " + strings.Repeat("--option=value ", 7) + "--end` 查看输出。\n\n"})
+			tester.Frame()
+			emit(agent.Event{Kind: agent.EventText, Text: paragraph})
+			tester.Frame()
+			emit(agent.Event{Kind: agent.EventDone})
+			tester.Frame()
+			if tester.HasText(paragraph) {
+				t.Fatal("expected the final paragraph to still be appearing")
+			}
+			labels := []string{a.t("chat.copyResponse"), "1.2k tokens"}
+			for _, label := range labels {
+				if _, found := tester.Find(label); found {
+					t.Errorf("%q appeared before the final paragraph finished rendering", label)
+				}
+			}
+			tester.Advance(time.Second)
+			for _, width := range []float32{1320, 900} {
+				tester.Resize(width, 840)
+				body, bodyFound := tester.Find(paragraph)
+				if !bodyFound || body.H < 30 {
+					t.Fatalf("at width %g: expected a wrapped paragraph, got %v", width, body)
+				}
+				for _, label := range labels {
+					action, found := tester.Find(label)
+					if !found || body.Y+body.H > action.Y {
+						t.Errorf("at width %g: expected %q (%v) below paragraph %v", width, label, action, body)
+					}
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-wrapped-response-"+tc.locale+".png"), tester.Image())
 			}
 		})
 	}
@@ -568,5 +662,580 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 	}
 	if restoredCmd == nil || restoredCmd.Action != agent.ToolActionCommand || restoredCmd.Target != "CGO_ENABLED=0 go test ./..." || restoredCmd.Summary != "Run unit test suite" || restoredCmd.command == "" {
 		t.Fatalf("semantic tool fields lost after persistence round-trip: %+v", restoredCmd)
+	}
+}
+
+func TestLegacyTruncatedToolHistoryRendersCleanly(t *testing.T) {
+	dir := t.TempDir()
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	th.WorktreePath = dir
+	msg := &Message{
+		ID:           "m-legacy-trunc",
+		WorkDuration: "3s",
+		WorkOpen:     true,
+		Tools: &ToolCallGroup{
+			ID:   "tg-legacy",
+			Open: true,
+			Items: []*ToolCallItem{
+				{
+					ID:     "tc-edit-recover",
+					Kind:   "edit",
+					Label:  "edit_file " + filepath.Join(dir, "internal/ui") + "/…",
+					Detail: "Made 1 replacement in " + filepath.Join(dir, "internal/ui/chat.go") + " starting at line 10 (+1/-1 lines).",
+					Meta:   "0.3s",
+				},
+				{
+					ID:     "tc-read-trunc",
+					Kind:   "file",
+					Label:  "read_file " + filepath.Join(dir, "internal/ui") + "/…",
+					Detail: "Showing lines 1-20 of 20\npackage coveui",
+					Meta:   "0.2s",
+				},
+				{
+					ID:    "tc-plan-legacy",
+					Kind:  "file",
+					Label: "update_steps Run update_steps",
+					Meta:  "0.1s",
+				},
+			},
+		},
+	}
+	th.Messages = []*Message{
+		{ID: "m-legacy-u", IsUser: true, Text: "Legacy history check"},
+		msg,
+	}
+	a.Sync()
+	tester.Frame()
+
+	// 1. Recoverable legacy edit_file renders full file badge + basename.
+	if !tester.HasText("GO") || !tester.HasText("chat.go") {
+		t.Fatalf("expected legacy truncated edit_file to recover chat.go with GO badge")
+	}
+	// 2. Unrecoverable truncated read_file renders clean relative truncated path (never bare "…").
+	if !tester.HasText("internal/ui/…") {
+		t.Fatalf("expected unrecoverable truncated read_file to render clean relative path internal/ui/…")
+	}
+	if tester.HasText("…") && !tester.HasText("internal/ui/…") {
+		t.Fatalf("unexpected bare ellipsis filename")
+	}
+	// 3. Redundant "Run update_steps" title is stripped from plan rows.
+	if !tester.HasText("更新计划") || tester.HasText("Run update_steps") {
+		t.Fatalf("expected 更新计划 without redundant Run update_steps target")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-legacy-truncated-fix-dark.png"), tester.Image())
+	}
+}
+
+func TestClickingToolFileRowOpensRightDiffPanel(t *testing.T) {
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	if th == nil || len(th.Messages) < 2 {
+		t.Fatalf("expected seeded thread with messages")
+	}
+	msg := th.Messages[1]
+	msg.WorkOpen = true
+	msg.Tools.Open = true
+	a.ShowDiff = false
+	a.ActiveFileIdx = 0
+	a.Sync()
+	a.activeTab().chatScroll().ScrollTo(0, 0)
+	tester.Frame()
+
+	// 1. Clicking an edited file tool row opens the right Diff panel on that file.
+	if err := tester.Click("编辑 routes.go"); err != nil {
+		t.Fatalf("click 编辑 routes.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveThreadID != th.ID || a.ActiveFileIdx != 1 {
+		t.Fatalf("expected right Diff drawer open on routes.go (idx=1), got show=%v thread=%q idx=%d",
+			a.ShowDiff, a.ActiveThreadID, a.ActiveFileIdx)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-tool-file-diff-dark.png"), tester.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-tool-file-diff-light.png"), tester.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tester.Frame()
+	}
+
+	// 2. Clicking a created file tool row switches the right Diff panel to rate_limit.go.
+	if err := tester.Click("创建 rate_limit.go"); err != nil {
+		t.Fatalf("click 创建 rate_limit.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveFileIdx != 0 {
+		t.Fatalf("expected right Diff drawer switched to rate_limit.go (idx=0), got show=%v idx=%d",
+			a.ShowDiff, a.ActiveFileIdx)
+	}
+
+	// 2.5. Clicking a read tool row ("读取 routes.go") also opens the right Diff panel on routes.go,
+	// while its trailing chevron ("读取 routes.go detail") toggles the inline detail output.
+	a.ShowDiff = false
+	a.ActiveFileIdx = 0
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("读取 routes.go"); err != nil {
+		t.Fatalf("click 读取 routes.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveFileIdx != 1 || a.activePreviewFile() != nil {
+		t.Fatalf("expected 读取 routes.go to open right Diff panel on routes.go (idx=1), got show=%v idx=%d preview=%v",
+			a.ShowDiff, a.ActiveFileIdx, a.activePreviewFile())
+	}
+	readItem := msg.Tools.Items[0]
+	wasOpen := readItem.Open
+	if err := tester.Click("读取 routes.go detail"); err != nil {
+		t.Fatalf("click 读取 routes.go detail chevron: %v", err)
+	}
+	if readItem.Open == wasOpen {
+		t.Fatalf("expected detail chevron to toggle inline output open state")
+	}
+
+	// 3. Clicking a failed edit row expands its error detail instead of opening Diff.
+	a.ShowDiff = false
+	failItem := &ToolCallItem{
+		ID:     "tc-fail-edit",
+		Kind:   "edit",
+		Action: agent.ToolActionEdit,
+		Target: "internal/api/readonly.go",
+		Label:  "Edit internal/api/readonly.go",
+		Failed: true,
+		Detail: "PermissionError: file is read-only",
+	}
+	msg.Tools.Items = append(msg.Tools.Items, failItem)
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("编辑 readonly.go"); err != nil {
+		t.Fatalf("click failed edit row: %v", err)
+	}
+	if !failItem.Open || a.ShowDiff {
+		t.Fatalf("expected failed edit click to expand detail without opening Diff, got open=%v showDiff=%v", failItem.Open, a.ShowDiff)
+	}
+	// Verify snapshot-only diff file (e.g. post-commit) opens in the right Diff drawer
+	// via PreviewFile without polluting th.Files.
+	origFileCount := len(th.Files)
+	snapOnly := newDiffFile("snapshot.go", "internal/snap/snapshot.go", "A", "", "package snap\n")
+	msg.InlineDiff = &InlineDiffBlock{Files: []*DiffFile{snapOnly}}
+	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+		ID:     "tc-snap-write",
+		Kind:   "edit",
+		Action: agent.ToolActionWrite,
+		Target: "internal/snap/snapshot.go",
+		Label:  "Create internal/snap/snapshot.go",
+	})
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("创建 snapshot.go"); err != nil {
+		t.Fatalf("click 创建 snapshot.go: %v", err)
+	}
+	pf := a.activePreviewFile()
+	if !a.ShowDiff || pf == nil || pf.Path != "internal/snap/snapshot.go" || len(th.Files) != origFileCount {
+		t.Fatalf("expected snapshot-only file opened via PreviewFile without mutating th.Files, got show=%v preview=%v files=%d/%d",
+			a.ShowDiff, pf, len(th.Files), origFileCount)
+	}
+	// Clicking a live changed file in the Diff drawer clears PreviewFile.
+	if err := tester.Click("internal/api/routes.go"); err != nil {
+		t.Fatalf("click live file in Diff panel: %v", err)
+	}
+	if a.activePreviewFile() != nil || a.ActiveFileIdx != 1 {
+		t.Fatalf("expected clicking live diff list item to clear PreviewFile and select idx=1, got preview=%v idx=%d",
+			a.activePreviewFile(), a.ActiveFileIdx)
+	}
+}
+
+func TestToolFileImageClickOpensLightboxAndNonImageOpensEditorOrOS(t *testing.T) {
+	dir := t.TempDir()
+	shotDark := filepath.Join(dir, "shot_dark.png")
+	shotLight := filepath.Join(dir, "shot_light.png")
+	if err := os.WriteFile(shotDark, writeSyntheticPNGBytes(t, 48, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shotLight, writeSyntheticPNGBytes(t, 48, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codeFile := filepath.Join(dir, "internal", "sample.go")
+	if err := os.MkdirAll(filepath.Dir(codeFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codeFile, []byte("package internal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pdfFile := filepath.Join(dir, "docs", "spec.pdf")
+	if err := os.MkdirAll(filepath.Dir(pdfFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pdfFile, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	var openedEditorPath string
+	var openedEditorLine int
+	a.openEditorFileFunc = func(_ int, p string, line, _ int) {
+		openedEditorPath = p
+		openedEditorLine = line
+	}
+	var openedExternalPath string
+	a.openURLFunc = func(u string) {
+		openedExternalPath = u
+	}
+
+	th := a.activeThread()
+	th.WorktreePath = dir
+	msg := &Message{
+		ID:           "m-file-open",
+		WorkDuration: "2s",
+		WorkOpen:     true,
+		Tools: &ToolCallGroup{
+			ID:   "tg-file-open",
+			Open: true,
+			Items: []*ToolCallItem{
+				{
+					ID:     "tc-img-1",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: shotDark,
+					Label:  "Read " + shotDark,
+					Detail: "Showing binary file of type image/png",
+				},
+				{
+					ID:     "tc-img-2",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: shotLight,
+					Label:  "Read " + shotLight,
+					Detail: "Showing binary file of type image/png",
+				},
+				{
+					ID:     "tc-code-nodetail",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: codeFile + ":42-80",
+					Label:  "Read internal/sample.go:42-80",
+				},
+				{
+					ID:     "tc-pdf",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: pdfFile,
+					Label:  "Read docs/spec.pdf",
+					Detail: "PDF metadata",
+				},
+			},
+		},
+	}
+	th.Messages = []*Message{
+		{ID: "m-file-open-u", IsUser: true, Text: "Inspect files"},
+		msg,
+	}
+	a.Sync()
+	tester.Frame()
+
+	// 1. Clicking an image tool row opens Cove's Lightbox with thread-wide image navigation.
+	if err := tester.Click("读取 shot_dark.png"); err != nil {
+		t.Fatalf("click image tool row: %v", err)
+	}
+	if a.LightboxImagePath != shotDark || len(a.LightboxImages) != 2 || a.LightboxIndex != 0 {
+		t.Fatalf("expected Lightbox open on shot_dark.png (0/2), got path=%q idx=%d len=%d",
+			a.LightboxImagePath, a.LightboxIndex, len(a.LightboxImages))
+	}
+	a.stepLightboxImage(+1)
+	if a.LightboxImagePath != shotLight || a.LightboxIndex != 1 {
+		t.Fatalf("expected Lightbox next image shot_light.png, got path=%q idx=%d", a.LightboxImagePath, a.LightboxIndex)
+	}
+	a.closeImageLightbox()
+	a.Sync()
+	tester.Frame()
+
+	// 2. Clicking a code read row opens the file in Cove's right-hand panel via
+	// PreviewFile (without mutating th.Files), while the hover-revealed ↗ button
+	// opens the file in the external IDE at its #L start line.
+	origCount := len(th.Files)
+	if err := tester.Click("读取 sample.go #L42-80"); err != nil {
+		t.Fatalf("click code read row: %v", err)
+	}
+	pf := a.activePreviewFile()
+	if !a.ShowDiff || pf == nil || pf.Path != "internal/sample.go" || !pf.PanelDiff.ExpandUnchanged || len(th.Files) != origCount {
+		t.Fatalf("expected right panel read-only preview for internal/sample.go, got show=%v pf=%+v files=%d/%d",
+			a.ShowDiff, pf, len(th.Files), origCount)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-read-file-preview-dark.png"), tester.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-read-file-preview-light.png"), tester.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tester.Frame()
+	}
+	if err := tester.Click("在编辑器中打开 sample.go"); err != nil {
+		t.Fatalf("click external editor button for sample.go: %v", err)
+	}
+	if openedEditorPath != codeFile || openedEditorLine != 42 {
+		t.Fatalf("expected editor opened at (%q, line 42), got (%q, line %d)", codeFile, openedEditorPath, openedEditorLine)
+	}
+
+	// 3. Clicking a non-code document (PDF) opens it in the OS default app.
+	if err := tester.Click("读取 spec.pdf"); err != nil {
+		t.Fatalf("click PDF tool row: %v", err)
+	}
+	if openedExternalPath != pdfFile {
+		t.Fatalf("expected OS external open on %q, got %q", pdfFile, openedExternalPath)
+	}
+}
+
+func TestClickingReadRowInCleanGitWorktreeShowsBranchDiffOrPreview(t *testing.T) {
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.MkdirAll(filepath.Join(repo, "internal", "ui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "internal", "ui", "images.go"), []byte("package ui\n\nconst version = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "internal", "ui", "unchanged.go"), []byte("package ui\n\nfunc Untouched() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "-A")
+	runGit("commit", "-m", "initial")
+
+	// Commit a change to images.go on a feature branch so git status is clean.
+	runGit("checkout", "-b", "feat/read-click")
+	if err := os.WriteFile(filepath.Join(repo, "internal", "ui", "images.go"), []byte("package ui\n\nconst version = 2\nfunc NewHelper() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "-A")
+	runGit("commit", "-m", "update images.go")
+
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = repo
+	th.BaseBranch = "main"
+	th.Files = nil
+	th.Messages = []*Message{
+		{ID: "m-git-u", IsUser: true, Text: "Inspect files"},
+		{
+			ID:           "m-git-a",
+			WorkDuration: "3s",
+			WorkOpen:     true,
+			Tools: &ToolCallGroup{
+				ID:   "tg-git",
+				Open: true,
+				Items: []*ToolCallItem{
+					{
+						ID:     "tc-read-committed",
+						Kind:   "file",
+						Action: agent.ToolActionRead,
+						Target: filepath.Join(repo, "internal", "ui", "images.go") + ":1-4",
+						Label:  "Read internal/ui/images.go:1-4",
+						Detail: "Showing lines 1-4 of 4",
+					},
+					{
+						ID:     "tc-read-unchanged",
+						Kind:   "file",
+						Action: agent.ToolActionRead,
+						Target: filepath.Join(repo, "internal", "ui", "unchanged.go") + ":1-3",
+						Label:  "Read internal/ui/unchanged.go:1-3",
+						Detail: "Showing lines 1-3 of 3",
+					},
+				},
+			},
+		},
+	}
+	a.ShowDiff = false
+	a.Sync()
+	tester.Frame()
+
+	// 1. Clicking a read row for a file committed on the branch loads its branch diff.
+	if err := tester.Click("读取 images.go #L1-4"); err != nil {
+		t.Fatalf("click committed read row: %v", err)
+	}
+	a.diffRefreshWG.Wait()
+	tester.Frame()
+
+	pf := a.activePreviewFile()
+	if !a.ShowDiff || pf == nil || pf.Path != "internal/ui/images.go" || pf.Added == 0 || pf.PanelDiff.ExpandUnchanged {
+		t.Fatalf("expected branch diff preview for images.go, got show=%v pf=%+v", a.ShowDiff, pf)
+	}
+	if len(th.Files) != 0 {
+		t.Fatalf("expected clean working-tree th.Files to stay empty, got %d", len(th.Files))
+	}
+
+	// 2. Clicking a read row for an unchanged file shows full read-only preview.
+	if err := tester.Click("读取 unchanged.go #L1-3"); err != nil {
+		t.Fatalf("click unchanged read row: %v", err)
+	}
+	a.diffRefreshWG.Wait()
+	tester.Frame()
+
+	pf = a.activePreviewFile()
+	if !a.ShowDiff || pf == nil || pf.Path != "internal/ui/unchanged.go" || !pf.PanelDiff.ExpandUnchanged {
+		t.Fatalf("expected read-only preview for unchanged.go, got show=%v pf=%+v", a.ShowDiff, pf)
+	}
+	if len(th.Files) != 0 {
+		t.Fatalf("expected clean working-tree th.Files to stay empty, got %d", len(th.Files))
+	}
+
+	// 3. Closing the right panel clears PreviewFile.
+	if err := tester.Click("关闭 Diff 面板"); err != nil {
+		t.Fatalf("click close Diff panel: %v", err)
+	}
+	if a.ShowDiff || a.activePreviewFile() != nil {
+		t.Fatalf("expected Diff panel closed and PreviewFile cleared, got show=%v pf=%v", a.ShowDiff, a.activePreviewFile())
+	}
+}
+
+func TestDiffPanelMarkdownPreviewModesAndToggle(t *testing.T) {
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "docs", "DESIGN.md")
+	if err := os.MkdirAll(filepath.Dir(docPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docContent := "# Architecture Spec\n\nSummary paragraph with `inline_code` and **bold** text.\n\n- Native GPU rendering\n- Zero WebView overhead\n\n```go\nfunc Hello() string { return \"cove\" }\n```\n"
+	if err := os.WriteFile(docPath, []byte(docContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	th.WorktreePath = dir
+	th.Status = StatusReady
+	th.Files = []*DiffFile{
+		newDiffFile("PLAN.md", "docs/PLAN.md", "A", "", "# Implementation Plan\n\n1. Add Markdown preview\n2. Add toggle\n"),
+		newDiffFile("README.md", "README.md", "M", "# Cove\n\nOld tagline.\n", "# Cove\n\nNew tagline.\n"),
+		newDiffFile("OLD.md", "docs/OLD.md", "D", "# Deprecated\n", ""),
+	}
+	th.Messages = []*Message{
+		{ID: "m-md-u", IsUser: true, Text: "Review docs"},
+		{
+			ID:           "m-md-a",
+			WorkDuration: "2s",
+			WorkOpen:     true,
+			Tools: &ToolCallGroup{
+				ID:   "tg-md",
+				Open: true,
+				Items: []*ToolCallItem{
+					{
+						ID:     "tc-read-md",
+						Kind:   "file",
+						Action: agent.ToolActionRead,
+						Target: docPath,
+						Label:  "Read docs/DESIGN.md",
+						Detail: "Showing lines 1-10 of 10",
+					},
+				},
+			},
+		},
+	}
+	a.ShowDiff = false
+	a.Sync()
+	tester.Frame()
+
+	// 1. Clicking an unchanged read .md file opens rendered Markdown preview by default
+	// with 预览 / 源码 toggle (and hides 单栏/双栏).
+	if err := tester.Click("读取 DESIGN.md"); err != nil {
+		t.Fatalf("click 读取 DESIGN.md: %v", err)
+	}
+	cur := a.activeDiffPanelFile()
+	if !a.ShowDiff || cur == nil || cur.Path != "docs/DESIGN.md" {
+		t.Fatalf("expected DESIGN.md open in right panel, got show=%v cur=%+v", a.ShowDiff, cur)
+	}
+	if !a.isShowingMarkdownPreview(th, cur) {
+		t.Fatalf("expected unchanged read .md to default to rendered Markdown preview")
+	}
+	if dirOut := os.Getenv("COVE_SCREENSHOT_DIR"); dirOut != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dirOut, "cove-md-preview-dark.png"), tester.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dirOut, "cove-md-preview-light.png"), tester.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tester.Frame()
+	}
+
+	// Clicking 源码 switches unchanged .md preview to raw source; clicking 预览 switches back.
+	if err := tester.Click("源码"); err != nil {
+		t.Fatalf("click 源码 toggle: %v", err)
+	}
+	if a.isShowingMarkdownPreview(th, cur) {
+		t.Fatalf("expected 源码 toggle to switch to source view")
+	}
+	if err := tester.Click("预览"); err != nil {
+		t.Fatalf("click 预览 toggle: %v", err)
+	}
+	if !a.isShowingMarkdownPreview(th, cur) {
+		t.Fatalf("expected 预览 toggle to switch back to rendered Markdown")
+	}
+
+	// 2. Added .md file (docs/PLAN.md):
+	//    - While agent is running (StatusRunning): defaults to Diff.
+	//    - Once agent finishes (StatusReady): automatically switches to rendered Markdown preview.
+	th.Status = StatusRunning
+	a.clearPreviewFile()
+	a.ActiveFileIdx = 0
+	a.Sync()
+	tester.Frame()
+	if a.isShowingMarkdownPreview(th, th.Files[0]) {
+		t.Fatalf("expected added .md to show Diff while thread StatusRunning")
+	}
+	th.Status = StatusReady
+	a.Sync()
+	tester.Frame()
+	if !a.isShowingMarkdownPreview(th, th.Files[0]) {
+		t.Fatalf("expected added .md to default to rendered Markdown once execution finishes")
+	}
+	// User can still toggle to Diff explicitly.
+	if err := tester.Click("Diff"); err != nil {
+		t.Fatalf("click Diff toggle on added .md: %v", err)
+	}
+	if a.isShowingMarkdownPreview(th, th.Files[0]) {
+		t.Fatalf("expected clicking Diff to override added .md to Diff view")
+	}
+
+	// 3. Modified .md file (README.md): defaults to Diff even when finished, and can toggle to 预览.
+	if err := tester.Click("README.md"); err != nil {
+		t.Fatalf("select modified README.md: %v", err)
+	}
+	if a.isShowingMarkdownPreview(th, th.Files[1]) {
+		t.Fatalf("expected modified .md (ChangeKind=M) to default to Diff view")
+	}
+	if err := tester.Click("预览"); err != nil {
+		t.Fatalf("click 预览 on modified README.md: %v", err)
+	}
+	if !a.isShowingMarkdownPreview(th, th.Files[1]) {
+		t.Fatalf("expected clicking 预览 on modified README.md to render Markdown")
+	}
+
+	// 4. Deleted .md file (docs/OLD.md): never offers Markdown preview.
+	if err := tester.Click("docs/OLD.md"); err != nil {
+		t.Fatalf("select deleted docs/OLD.md: %v", err)
+	}
+	if canPreviewMarkdown(th.Files[2]) || a.isShowingMarkdownPreview(th, th.Files[2]) {
+		t.Fatalf("expected deleted .md to always stay in Diff view")
 	}
 }

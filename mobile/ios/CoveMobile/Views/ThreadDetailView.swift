@@ -1,0 +1,821 @@
+import SwiftUI
+import UIKit
+
+/// Thread Detail Workspace: Segmented toggle between Chat transcript and Unified Diff,
+/// collapsible Reasoning/Plan/Tools, inline Approval Gate, PopoverUp Permission Menu,
+/// removable `@file` chips, and floating Scroll-to-Bottom pill.
+public struct ThreadDetailView: View {
+    @Bindable var store: CoveStore
+    public let threadID: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
+
+    @State private var expandedReasoningIDs: Set<String> = []
+    @State private var expandedPlanIDs: Set<String> = []
+    @State private var expandedToolIDs: Set<String> = []
+    @State private var showModePopover = false
+    @State private var showScrollToBottomPill = false
+    @FocusState private var composerFocused: Bool
+
+    public init(store: CoveStore, threadID: String) {
+        self.store = store
+        self.threadID = threadID
+    }
+
+    private var thread: AgentThread? {
+        store.thread(id: threadID)
+    }
+
+    public var body: some View {
+        Group {
+            if let thread {
+                VStack(spacing: 0) {
+                    headerBar(thread)
+
+                    CoveConnectionBanner(state: store.connectionState) {
+                        Task { await store.reconnectNow() }
+                    }
+
+                    ZStack(alignment: .bottom) {
+                        if store.detailTab == .chat {
+                            chatBody(thread)
+                        } else {
+                            DiffReviewView(store: store, thread: thread)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .animation(CoveMotion.panel, value: store.connectionState)
+                .background(pal.background.ignoresSafeArea())
+            } else {
+                ContentUnavailableView(l10n.t("detail.notFound"), systemImage: "bubble.left.and.exclamationmark.bubble.right")
+            }
+        }
+        .enableNativePopGesture()
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private func headerBar(_ thread: AgentThread) -> some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(CovePressButtonStyle(pressedScale: 0.92))
+                .accessibilityLabel(l10n.t("detail.back"))
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(thread.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        let dotColor: Color = switch store.connectionState {
+                        case .live: pal.success
+                        case .reconnecting: pal.warning
+                        case .offline: pal.danger
+                        case .disconnected: pal.borderStrong
+                        }
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 6, height: 6)
+                        Text("\(thread.repoName) · \(thread.branch) · \(thread.provider.displayName) \(thread.model)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(pal.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                CoveStatusPill(status: thread.status, prNumber: thread.prNumber)
+            }
+
+            CoveSegmented(
+                options: DetailTab.allCases,
+                selection: $store.detailTab
+            ) { tab in
+                switch tab {
+                case .chat: l10n.t("detail.tabChat")
+                case .diff: l10n.tf("detail.tabDiff", ["count": "\(thread.diffs.count)"])
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .background(pal.background)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(pal.borderSubtle).frame(height: 1)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                if composerFocused || showModePopover {
+                    dismissComposerFocus()
+                }
+            }
+        )
+    }
+
+    private func chatBody(_ thread: AgentThread) -> some View {
+        let lastAssistantID = thread.messages.last(where: { $0.role == .assistant })?.id
+        let lastMessageID = thread.messages.last?.id ?? ""
+        let lastMessageLen = thread.messages.last?.text.count ?? 0
+
+        return ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(thread.messages) { turn in
+                        if turn.role == .user {
+                            userBubble(turn)
+                        } else {
+                            assistantTurnView(turn, thread: thread, isLastAssistant: turn.id == lastAssistantID)
+                        }
+                    }
+
+                    // Synced inline Approval Gates for this thread
+                    ForEach(store.approvals(for: thread.id)) { gate in
+                        if gate.isPending {
+                            ApprovalGateHeroCard(gate: gate) { decision in
+                                Task {
+                                    await store.resolveApprovalWithAuth(id: gate.id, decision: decision)
+                                }
+                            }
+                        } else {
+                            ResolvedApprovalBar(gate: gate)
+                        }
+                    }
+
+                    // Bottom sentinel sits AFTER breathing space so scrolling to it
+                    // always reveals the full last message cleanly above the composer.
+                    Color.clear
+                        .frame(height: 16)
+                        .id("chat-bottom-anchor")
+                        .onAppear {
+                            withAnimation(CoveMotion.panel) {
+                                showScrollToBottomPill = false
+                            }
+                        }
+                        .onDisappear {
+                            withAnimation(CoveMotion.panel) {
+                                showScrollToBottomPill = true
+                            }
+                        }
+                }
+                .padding(.horizontal, 15)
+                .padding(.top, 16)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if composerFocused || showModePopover {
+                        dismissComposerFocus()
+                    }
+                }
+            )
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // Using safeAreaInset lets SwiftUI automatically reserve the exact live
+                // height of the floating composer (even with chips or multi-line input)
+                // so scroll-to-bottom never lands behind the input box.
+                composerDock(thread: thread)
+                    .overlay(alignment: .top) {
+                        if showScrollToBottomPill {
+                            Button {
+                                scrollToBottom(proxy: proxy, animated: true)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 11, weight: .bold))
+                                    Text(l10n.t("detail.scrollBottom"))
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                .foregroundStyle(pal.text)
+                                .padding(.horizontal, 13)
+                                .frame(height: 32)
+                                .background(
+                                    Capsule()
+                                        .fill(pal.surface)
+                                        .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+                                        .shadow(color: .black.opacity(pal.isDark ? 0.42 : 0.10), radius: 12, y: 4)
+                                )
+                            }
+                            .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
+                            .offset(y: -42)
+                            .transition(.offset(y: 8).combined(with: .scale(scale: 0.94)).combined(with: .opacity))
+                        }
+                    }
+            }
+            .onAppear {
+                scrollToBottom(proxy: proxy, animated: false, settle: true)
+            }
+            .onChange(of: thread.messages.count) { _, _ in
+                scrollToBottom(proxy: proxy, animated: true, settle: true)
+            }
+            .onChange(of: lastMessageID) { _, _ in
+                scrollToBottom(proxy: proxy, animated: false, settle: true)
+            }
+            .onChange(of: lastMessageLen) { _, _ in
+                if !showScrollToBottomPill {
+                    scrollToBottom(proxy: proxy, animated: false)
+                }
+            }
+            .onChange(of: store.detailTab) { _, newTab in
+                dismissComposerFocus()
+                if newTab == .chat {
+                    scrollToBottom(proxy: proxy, animated: false, settle: true)
+                }
+            }
+            .onChange(of: composerFocused) { _, focused in
+                if focused && !showScrollToBottomPill {
+                    scrollToBottom(proxy: proxy, animated: true, settle: true)
+                }
+            }
+        }
+    }
+
+    private func userBubble(_ turn: ChatTurn) -> some View {
+        HStack {
+            Spacer(minLength: 44)
+            VStack(alignment: .leading, spacing: 5) {
+                if let attached = turn.attachedSummary {
+                    Text(attached)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(pal.textMuted)
+                }
+                CoveMarkdownView(turn.text, baseFontSize: 14, compact: true)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 18,
+                    bottomLeadingRadius: 18,
+                    bottomTrailingRadius: 5,
+                    topTrailingRadius: 18,
+                    style: .continuous
+                )
+                .fill(pal.surfaceMuted)
+            )
+        }
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool, settle: Bool = false) {
+        let perform = {
+            if animated {
+                withAnimation(CoveMotion.panel) {
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+            }
+        }
+        DispatchQueue.main.async(execute: perform)
+        if settle {
+            // Re-pin once after initial markdown layout finishes measuring tall messages.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+            }
+        }
+    }
+
+    private func assistantTurnView(_ turn: ChatTurn, thread: AgentThread, isLastAssistant: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Provider byline
+            HStack(spacing: 7) {
+                ProviderBrandIcon(provider: thread.provider, size: 14)
+                Text(thread.provider.displayName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(pal.textSecondary)
+
+                if turn.isStreaming {
+                    CoveSpinner(size: 10, lineWidth: 1.5)
+                        .foregroundStyle(pal.textMuted)
+                    CoveTextShimmer(l10n.t("detail.working"), font: .system(size: 11.5, weight: .medium))
+                } else {
+                    Text(thread.model)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(pal.textMuted)
+                }
+            }
+
+            // Reasoning disclosure
+            if let duration = turn.reasoningDuration, !turn.reasoningSteps.isEmpty {
+                let isOpen = expandedReasoningIDs.contains(turn.id)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(CoveMotion.disclosure) {
+                            toggle(&expandedReasoningIDs, id: turn.id)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            CoveAnimatedChevron(isExpanded: isOpen, size: 10.5)
+                            Text(l10n.tf("detail.thoughtFor", ["duration": duration]))
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(pal.textMuted)
+                        .padding(.vertical, 2)
+                    }
+                    .buttonStyle(.plain)
+
+                    if isOpen {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(Array(turn.reasoningSteps.enumerated()), id: \.offset) { idx, step in
+                                Text("\(idx + 1). \(step)")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(pal.textSecondary)
+                                    .lineSpacing(3)
+                            }
+                        }
+                        .padding(.leading, 12)
+                        .overlay(alignment: .leading) {
+                            Rectangle()
+                                .fill(pal.borderStrong)
+                                .frame(width: 2)
+                                .padding(.leading, 3)
+                        }
+                        .transition(.opacity.combined(with: .offset(y: -4)))
+                    }
+                }
+            }
+
+            // Plan checklist card
+            if !turn.planSteps.isEmpty {
+                let isOpen = expandedPlanIDs.contains(turn.id)
+                let doneCount = turn.planSteps.filter { $0.status == .done }.count
+                VStack(spacing: 0) {
+                    Button {
+                        withAnimation(CoveMotion.disclosure) {
+                            toggle(&expandedPlanIDs, id: turn.id)
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "checklist")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(pal.textSecondary)
+                            Text(l10n.t("detail.plan"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(pal.text)
+                            Text("\(doneCount)/\(turn.planSteps.count)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(pal.textMuted)
+                            Spacer()
+                            CoveAnimatedChevron(isExpanded: isOpen, size: 10.5)
+                                .foregroundStyle(pal.textMuted)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.plain)
+
+                    if isOpen {
+                        Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(turn.planSteps) { step in
+                                HStack(spacing: 8) {
+                                    switch step.status {
+                                    case .done:
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(pal.success)
+                                    case .inProgress:
+                                        CoveSpinner(size: 10, lineWidth: 1.5)
+                                            .foregroundStyle(pal.text)
+                                    case .pending:
+                                        Circle()
+                                            .strokeBorder(pal.borderStrong, lineWidth: 1.5)
+                                            .frame(width: 10, height: 10)
+                                    }
+
+                                    if step.status == .inProgress {
+                                        CoveTextShimmer(step.title, font: .system(size: 12, weight: .medium))
+                                    } else {
+                                        Text(step.title)
+                                            .font(.system(size: 12))
+                                            .strikethrough(step.status == .done)
+                                            .foregroundStyle(step.status == .done ? pal.textMuted : pal.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .transition(.opacity.combined(with: .offset(y: -4)))
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(pal.border, lineWidth: 1)
+                        )
+                )
+            }
+
+            // Tool call group card
+            if !turn.tools.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(turn.tools.enumerated()), id: \.element.id) { index, tool in
+                        let isOpen = expandedToolIDs.contains(tool.id)
+                        Button {
+                            withAnimation(CoveMotion.disclosure) {
+                                toggle(&expandedToolIDs, id: tool.id)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if tool.isRunning {
+                                    CoveSpinner(size: 11, lineWidth: 1.5)
+                                        .foregroundStyle(pal.textMuted)
+                                    CoveTextShimmer(tool.label, font: .system(size: 11.5, weight: .medium), monospaced: true)
+                                } else {
+                                    Image(systemName: toolSymbol(tool.kind))
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(pal.textSecondary)
+                                    Text(tool.label)
+                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(pal.text)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 6)
+
+                                Text(tool.isRunning ? l10n.t("detail.toolRunning") : "\(tool.durationText) ✓")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(tool.isRunning ? pal.textMuted : pal.success)
+
+                                CoveAnimatedChevron(isExpanded: isOpen, size: 10)
+                                    .foregroundStyle(pal.textMuted)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if isOpen {
+                            Text(tool.output)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(pal.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(pal.codeBg)
+                                .transition(.opacity.combined(with: .offset(y: -4)))
+                        }
+
+                        if index < turn.tools.count - 1 {
+                            Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                        }
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .strokeBorder(pal.border, lineWidth: 1)
+                        )
+                )
+            }
+
+            // Full block + inline Markdown prose
+            if !turn.text.isEmpty {
+                CoveMarkdownView(turn.text, baseFontSize: 14.5)
+            }
+
+            // Diff summary card on the latest assistant turn when uncommitted diffs exist
+            if isLastAssistant, !thread.diffs.isEmpty {
+                Button {
+                    withAnimation(CoveMotion.spring) {
+                        store.detailTab = .diff
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        CoveDiffSquares(added: thread.added, deleted: thread.deleted)
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(l10n.tf("detail.filesChanged", ["count": "\(thread.diffs.count)"]))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(pal.text)
+                            HStack(spacing: 5) {
+                                Text("+\(thread.added)").foregroundStyle(pal.success)
+                                Text("-\(thread.deleted)").foregroundStyle(pal.danger)
+                            }
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        }
+                        Spacer()
+                        Text(l10n.t("detail.reviewDiff"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(pal.textSecondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .fill(pal.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(pal.border, lineWidth: 1)
+                            )
+                            .shadow(color: .black.opacity(pal.isDark ? 0.22 : 0.035), radius: 5, y: 2)
+                    )
+                }
+                .buttonStyle(CovePressButtonStyle(pressedScale: 0.98))
+            }
+        }
+    }
+
+    private func composerDock(thread: AgentThread) -> some View {
+        // Floating Glass Composer Card with subtle top fade and floating permission popover
+        VStack(alignment: .leading, spacing: 7) {
+            if !store.composerChips.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(store.composerChips) { chip in
+                            CoveRemovableChip(chip: chip) {
+                                store.removeChip(id: chip.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            TextField(l10n.t("detail.composerPlaceholder"), text: $store.composerText, axis: .vertical)
+                .lineLimit(1...4)
+                .font(.system(size: 14.5))
+                .foregroundStyle(pal.text)
+                .focused($composerFocused)
+                .submitLabel(.send)
+                .onSubmit {
+                    submitMessage(threadID: thread.id)
+                }
+
+            HStack(spacing: 6) {
+                // Model & effort picker synced with desktop Cove's model catalog
+                modelPickerMenu(thread: thread)
+
+                Button {
+                    withAnimation(CoveMotion.panel) {
+                        showModePopover.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(store.permissionMode.localizedTitle(l10n))
+                            .font(.system(size: 11.5, weight: .medium))
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .rotationEffect(.degrees(showModePopover ? 180 : 0))
+                            .animation(CoveMotion.spring, value: showModePopover)
+                    }
+                    .foregroundStyle(pal.textSecondary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(
+                        Capsule()
+                            .fill(pal.surface)
+                            .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+                    )
+                }
+                .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
+
+                Spacer(minLength: 4)
+
+                let hasDraft = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if thread.status == .running && !hasDraft {
+                    Button {
+                        Task {
+                            await store.cancelThread(threadID: thread.id)
+                        }
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(pal.danger))
+                    }
+                    .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
+                    .accessibilityLabel(l10n.t("detail.stop"))
+                } else {
+                    Button {
+                        submitMessage(threadID: thread.id)
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(pal.primaryText)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(pal.primaryBg))
+                            .opacity(hasDraft ? 1.0 : 0.38)
+                    }
+                    .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
+                    .disabled(!hasDraft)
+                    .accessibilityLabel(l10n.t("detail.send"))
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 11)
+        .padding(.bottom, 9)
+        .background {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(pal.surface.opacity(pal.isDark ? 0.60 : 0.78))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(pal.border, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(pal.isDark ? 0.45 : 0.10), radius: 16, y: 6)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .background(
+            LinearGradient(
+                colors: [pal.background.opacity(0), pal.background.opacity(0.92), pal.background],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+        )
+        .overlay(alignment: .topLeading) {
+            // Render popover in an overlay so toggling it never shifts the ScrollView's bottom safeAreaInset.
+            if showModePopover {
+                VStack(spacing: 2) {
+                    ForEach(PermissionMode.allCases) { mode in
+                        let selected = store.permissionMode == mode
+                        Button {
+                            withAnimation(CoveMotion.panel) {
+                                store.permissionMode = mode
+                                showModePopover = false
+                            }
+                        } label: {
+                            HStack {
+                                Text(mode.localizedTitle(l10n))
+                                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                    .foregroundStyle(pal.text)
+                                Spacer()
+                                Text(mode.shortCode)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(pal.textMuted)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(selected ? pal.surfaceMuted : .clear)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(5)
+                .frame(width: 212)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(pal.border, lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(pal.isDark ? 0.45 : 0.12), radius: 18, y: 8)
+                )
+                .padding(.leading, 12)
+                .offset(y: -130)
+                .transition(.offset(y: 6).combined(with: .scale(scale: 0.97, anchor: .bottomLeading)).combined(with: .opacity))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func modelPickerMenu(thread: AgentThread) -> some View {
+        let options = store.models(for: thread.provider)
+        let activeTitle: String = {
+            let base = thread.model.isEmpty ? thread.provider.displayName : thread.model
+            return thread.effort.isEmpty ? base : "\(base) · \(effortDisplayLabel(thread.effort))"
+        }()
+
+        Menu {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                if !opt.efforts.isEmpty {
+                    Menu {
+                        ForEach(opt.efforts, id: \.self) { level in
+                            let isSelected = thread.modelID == opt.id && thread.effort.lowercased() == level.lowercased()
+                            Button {
+                                Task {
+                                    await store.updateThreadModel(
+                                        threadID: thread.id,
+                                        modelID: opt.id,
+                                        modelLabel: opt.label,
+                                        effort: level
+                                    )
+                                }
+                            } label: {
+                                if isSelected {
+                                    Label(effortDisplayLabel(level), systemImage: "checkmark")
+                                } else {
+                                    Text(effortDisplayLabel(level))
+                                }
+                            }
+                        }
+                    } label: {
+                        if thread.modelID == opt.id {
+                            Label(opt.label, systemImage: "checkmark")
+                        } else {
+                            Text(opt.label)
+                        }
+                    }
+                } else {
+                    let isSelected = thread.modelID == opt.id && (opt.id.isEmpty ? thread.modelID.isEmpty : true)
+                    Button {
+                        Task {
+                            await store.updateThreadModel(
+                                threadID: thread.id,
+                                modelID: opt.id,
+                                modelLabel: opt.label,
+                                effort: opt.defaultEffort
+                            )
+                        }
+                    } label: {
+                        if isSelected {
+                            Label(opt.label, systemImage: "checkmark")
+                        } else {
+                            Text(opt.label)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                ProviderBrandIcon(provider: thread.provider, size: 12)
+                Text(activeTitle)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(pal.textSecondary)
+            .padding(.horizontal, 9.5)
+            .frame(height: 28)
+            .background(
+                Capsule()
+                    .fill(pal.surface)
+                    .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func effortDisplayLabel(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "low": "Low"
+        case "medium": "Medium"
+        case "high": "High"
+        case "xhigh", "extra_high", "extra-high": "Extra High"
+        case "max": "Max"
+        case "ultra": "Ultra"
+        default: raw
+        }
+    }
+
+    private func dismissComposerFocus() {
+        composerFocused = false
+        if showModePopover {
+            withAnimation(CoveMotion.panel) {
+                showModePopover = false
+            }
+        }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func submitMessage(threadID: String) {
+        dismissComposerFocus()
+        Task {
+            await store.sendComposerMessage(threadID: threadID)
+        }
+    }
+
+    private func toolSymbol(_ kind: ToolCallRecord.Kind) -> String {
+        switch kind {
+        case .read: "doc.text"
+        case .edit: "pencil"
+        case .command: "terminal"
+        }
+    }
+
+    private func toggle(_ set: inout Set<String>, id: String) {
+        if set.contains(id) { set.remove(id) } else { set.insert(id) }
+    }
+}

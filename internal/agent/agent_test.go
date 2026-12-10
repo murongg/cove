@@ -255,6 +255,7 @@ func TestSubprocessCancel(t *testing.T) {
 		"/bin/sh",
 		[]string{"-c", "echo started; sleep 10"},
 		RunRequest{},
+		nil,
 		func(line string, emit func(Event)) {
 			emit(Event{Kind: EventText, Text: line})
 		},
@@ -534,7 +535,7 @@ func TestStartSubprocessRejectsMissingWorktreeDir(t *testing.T) {
 		Provider:     ProviderCodex,
 		WorktreePath: missing,
 		Prompt:       "hi",
-	}, func(string, func(Event)) {}, nil)
+	}, nil, func(string, func(Event)) {}, nil)
 	if err == nil {
 		t.Fatalf("expected startSubprocess to reject nonexistent WorktreePath %q instead of falling back to process CWD", missing)
 	}
@@ -569,11 +570,11 @@ func TestParsersPreserveMultilineOutputAndExitCodes(t *testing.T) {
 }
 
 func TestClaudeStreamingPartialMessagesPlanUsageErrorsAndSubagents(t *testing.T) {
-	args := buildClaudeArgs(RunRequest{Provider: ProviderClaude, Prompt: "ship it"})
+	args := buildClaudeStreamArgs(RunRequest{Provider: ProviderClaude, Prompt: "ship it"})
 	if !strings.Contains(strings.Join(args, " "), "--include-partial-messages") {
 		t.Fatalf("expected --include-partial-messages in Claude args: %v", args)
 	}
-	if !strings.Contains(strings.Join(args, " "), "--input-format stream-json --permission-prompt-tool stdio") {
+	if joined := strings.Join(args, " "); !strings.Contains(joined, "--input-format stream-json") || !strings.Contains(joined, "--permission-prompt-tool stdio") {
 		t.Fatalf("expected the Claude question channel to be enabled: %v", args)
 	}
 

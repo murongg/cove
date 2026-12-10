@@ -1,0 +1,498 @@
+import Foundation
+
+/// Underlying CLI coding agent provider aligned with Cove Go's `internal/agent`.
+public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable {
+    case claude
+    case codex
+    case antigravity
+    case opencode
+    case hermes
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        case .opencode: "OpenCode"
+        case .hermes: "Hermes"
+        }
+    }
+
+    public var defaultModel: String {
+        switch self {
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        case .opencode: "OpenCode"
+        case .hermes: "Hermes"
+        }
+    }
+
+    public var assetName: String {
+        switch self {
+        case .claude: "agent-claude"
+        case .codex: "agent-codex"
+        case .antigravity: "agent-antigravity"
+        case .opencode: "agent-opencode"
+        case .hermes: "agent-hermes"
+        }
+    }
+
+    /// Monochrome brand marks inherit the active theme foreground color.
+    public var isTemplateIcon: Bool {
+        switch self {
+        case .codex, .opencode, .hermes: true
+        case .claude, .antigravity: false
+        }
+    }
+
+    public static func from(apiID: String) -> AgentProvider {
+        switch apiID.lowercased() {
+        case "claude", "claude_code": return .claude
+        case "codex": return .codex
+        case "antigravity", "agy": return .antigravity
+        case "opencode": return .opencode
+        case "hermes": return .hermes
+        default: return .claude
+        }
+    }
+}
+
+public enum ThreadStatus: String, Codable, Hashable, Sendable {
+    case waiting
+    case running
+    case ready
+}
+
+public enum ApprovalDecision: String, Codable, Hashable, Sendable {
+    case approved
+    case alwaysAllowed
+    case denied
+}
+
+public enum PermissionMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case ask
+    case autoEdit
+    case planOnly
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .ask: "默认审批"
+        case .autoEdit: "自动编辑"
+        case .planOnly: "只读计划"
+        }
+    }
+
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .ask: l10n.t("perm.ask")
+        case .autoEdit: l10n.t("perm.autoEdit")
+        case .planOnly: l10n.t("perm.planOnly")
+        }
+    }
+
+    public var shortCode: String {
+        switch self {
+        case .ask: "Ask"
+        case .autoEdit: "Edit"
+        case .planOnly: "Plan"
+        }
+    }
+}
+
+public enum WorkspaceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case worktree
+    case mainRepo
+    case quick
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .worktree: "独立 Worktree"
+        case .mainRepo: "主目录 Main"
+        case .quick: "快速对话"
+        }
+    }
+
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .worktree: l10n.t("ws.worktree")
+        case .mainRepo: l10n.t("ws.mainRepo")
+        case .quick: l10n.t("ws.quick")
+        }
+    }
+
+    public var apiValue: String {
+        switch self {
+        case .worktree: "worktree"
+        case .mainRepo: "main"
+        case .quick: "quick"
+        }
+    }
+}
+
+public enum InboxFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case active
+    case ready
+
+    public var id: String { rawValue }
+}
+
+public enum DetailTab: String, CaseIterable, Identifiable, Sendable {
+    case chat
+    case diff
+
+    public var id: String { rawValue }
+}
+
+public enum AppThemeMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .system: l10n.t("theme.system")
+        case .light: l10n.t("theme.light")
+        case .dark: l10n.t("theme.dark")
+        }
+    }
+}
+
+public enum PushChannel: String, CaseIterable, Identifiable, Codable, Sendable {
+    case apnsDirect
+    case bark
+    case ntfy
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .apnsDirect: "APNs 直连"
+        case .bark: "Bark"
+        case .ntfy: "ntfy"
+        }
+    }
+
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .apnsDirect: l10n.t("push.apns")
+        case .bark: l10n.t("push.bark")
+        case .ntfy: l10n.t("push.ntfy")
+        }
+    }
+}
+
+public struct PlanStep: Identifiable, Hashable, Codable, Sendable {
+    public enum Status: String, Codable, Hashable, Sendable {
+        case pending
+        case inProgress
+        case done
+    }
+
+    public let id: String
+    public var title: String
+    public var status: Status
+
+    public init(id: String = UUID().uuidString, title: String, status: Status) {
+        self.id = id
+        self.title = title
+        self.status = status
+    }
+}
+
+public struct ToolCallRecord: Identifiable, Hashable, Codable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable {
+        case read
+        case edit
+        case command
+    }
+
+    public let id: String
+    public var kind: Kind
+    public var label: String
+    public var durationText: String
+    public var isRunning: Bool
+    public var output: String
+
+    public init(
+        id: String = UUID().uuidString,
+        kind: Kind,
+        label: String,
+        durationText: String,
+        isRunning: Bool = false,
+        output: String
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.durationText = durationText
+        self.isRunning = isRunning
+        self.output = output
+    }
+}
+
+public struct ApprovalGate: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let threadID: String
+    public var repoName: String
+    public var branch: String
+    public var worktreeRelativePath: String
+    public var provider: AgentProvider
+    public var toolName: String
+    public var command: String
+    public var timestampText: String
+    public var decision: ApprovalDecision?
+
+    public var isPending: Bool { decision == nil }
+}
+
+public struct DiffLine: Identifiable, Hashable, Codable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable {
+        case context
+        case addition
+        case deletion
+    }
+
+    public let id: String
+    public let kind: Kind
+    public let lineNumber: Int
+    public let text: String
+
+    public init(id: String = UUID().uuidString, kind: Kind, lineNumber: Int, text: String) {
+        self.id = id
+        self.kind = kind
+        self.lineNumber = lineNumber
+        self.text = text
+    }
+}
+
+public struct DiffFile: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let name: String
+    public let path: String
+    public let changeKind: String // "M", "A", "D"
+    public let added: Int
+    public let deleted: Int
+    public let hunkHeader: String
+    public let lines: [DiffLine]
+}
+
+public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
+    public enum Role: String, Codable, Hashable, Sendable {
+        case user
+        case assistant
+    }
+
+    public let id: String
+    public let role: Role
+    public var text: String
+    public var attachedSummary: String?
+    public var reasoningDuration: String?
+    public var reasoningSteps: [String]
+    public var planSteps: [PlanStep]
+    public var tools: [ToolCallRecord]
+    public var isStreaming: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        role: Role,
+        text: String,
+        attachedSummary: String? = nil,
+        reasoningDuration: String? = nil,
+        reasoningSteps: [String] = [],
+        planSteps: [PlanStep] = [],
+        tools: [ToolCallRecord] = [],
+        isStreaming: Bool = false
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.attachedSummary = attachedSummary
+        self.reasoningDuration = reasoningDuration
+        self.reasoningSteps = reasoningSteps
+        self.planSteps = planSteps
+        self.tools = tools
+        self.isStreaming = isStreaming
+    }
+}
+
+public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var title: String
+    public var snippet: String
+    public var repoName: String
+    public var branch: String
+    public var baseBranch: String
+    public var workspace: String = "worktree"
+    public var provider: AgentProvider
+    public var model: String
+    public var modelID: String = ""
+    public var effort: String = ""
+    public var status: ThreadStatus
+    public var timeLabel: String
+    public var added: Int
+    public var deleted: Int
+    public var prNumber: String?
+    public var messages: [ChatTurn]
+    public var diffs: [DiffFile]
+}
+
+public enum HostConnectionState: Equatable, Sendable {
+    case disconnected
+    case live
+    case reconnecting
+    case offline
+}
+
+public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var name: String
+    public var tailscaleHost: String
+    public var latencyMs: Int
+    public var isOnline: Bool
+    public var sseConnected: Bool
+    public var version: String
+    public var latencyHistory: [Double]
+}
+
+public struct HostRepo: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var name: String
+    public var path: String
+    public var baseBranch: String
+    public var branches: [String]
+}
+
+public struct HostModelOption: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var label: String
+    public var defaultEffort: String
+    public var efforts: [String]
+
+    public init(id: String, label: String, defaultEffort: String = "", efforts: [String] = []) {
+        self.id = id
+        self.label = label
+        self.defaultEffort = defaultEffort
+        self.efforts = efforts
+    }
+}
+
+public struct HostAgent: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var provider: AgentProvider
+    public var name: String
+    public var label: String
+    public var enabled: Bool
+    public var installed: Bool
+    public var defaultModel: String
+    public var models: [HostModelOption] = []
+}
+
+public struct HostDirEntry: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { path }
+    public let name: String
+    public let path: String
+    public let isGitRepo: Bool
+}
+
+public struct HostDirListing: Hashable, Codable, Sendable {
+    public let currentPath: String
+    public let parentPath: String?
+    public let isGitRepo: Bool
+    public let entries: [HostDirEntry]
+}
+
+public struct ComposerChip: Identifiable, Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        case file
+        case image
+    }
+
+    public let id: String
+    public let label: String
+    public let kind: Kind
+
+    public init(id: String = UUID().uuidString, label: String, kind: Kind) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+    }
+}
+
+public struct ToastBanner: Equatable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let subtitle: String
+    public let targetThreadID: String?
+
+    public init(title: String, subtitle: String, targetThreadID: String? = nil) {
+        self.id = UUID()
+        self.title = title
+        self.subtitle = subtitle
+        self.targetThreadID = targetThreadID
+    }
+}
+
+public struct NewTaskDraft: Sendable {
+    public var repoName: String
+    public var repoPath: String
+    public var workspaceMode: WorkspaceMode
+    public var baseBranch: String
+    public var provider: AgentProvider
+    public var prompt: String
+
+    public init(
+        repoName: String = "",
+        repoPath: String = "",
+        workspaceMode: WorkspaceMode = .worktree,
+        baseBranch: String = "main",
+        provider: AgentProvider = .claude,
+        prompt: String = ""
+    ) {
+        self.repoName = repoName
+        self.repoPath = repoPath
+        self.workspaceMode = workspaceMode
+        self.baseBranch = baseBranch
+        self.provider = provider
+        self.prompt = prompt
+    }
+}
+
+public struct PairedDeviceInfo: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let pairedAtText: String
+    public let lastSeenText: String
+    public let isCurrentDevice: Bool
+
+    public init(
+        id: String,
+        name: String,
+        pairedAtText: String,
+        lastSeenText: String,
+        isCurrentDevice: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.pairedAtText = pairedAtText
+        self.lastSeenText = lastSeenText
+        self.isCurrentDevice = isCurrentDevice
+    }
+}

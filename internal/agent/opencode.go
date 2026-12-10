@@ -26,7 +26,11 @@ func openCodeACPModeID(req RunRequest) string {
 // (`opencode acp`) JSON-RPC 2.0 stdio transport so Cove streams responses,
 // tool calls, plan steps, and interactive permission approvals natively.
 func startOpenCodeACP(ctx context.Context, binPath string, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
-	return startOpenCodeACPWithArgs(ctx, binPath, buildOpenCodeACPArgs(req), req, onEvent)
+	return startOpenCodeACPWithPool(ctx, nil, binPath, req, onEvent)
+}
+
+func startOpenCodeACPWithPool(ctx context.Context, pool *acpSessionPool, binPath string, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	return startOpenCodeACPWithArgsAndPool(ctx, pool, binPath, buildOpenCodeACPArgs(req), req, onEvent)
 }
 
 func startOpenCodeACPWithArgs(
@@ -36,7 +40,18 @@ func startOpenCodeACPWithArgs(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	return startACP(ctx, binPath, acpConfig{
+	return startOpenCodeACPWithArgsAndPool(ctx, nil, binPath, args, req, onEvent)
+}
+
+func startOpenCodeACPWithArgsAndPool(
+	ctx context.Context,
+	pool *acpSessionPool,
+	binPath string,
+	args []string,
+	req RunRequest,
+	onEvent func(Event),
+) (*RunHandle, error) {
+	return startACPWithPool(ctx, pool, binPath, acpConfig{
 		Label:          "opencode acp",
 		ProviderName:   "OpenCode",
 		Args:           args,

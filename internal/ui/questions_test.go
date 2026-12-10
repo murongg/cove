@@ -298,13 +298,12 @@ func TestQuestionCardSplitPaneUniqueKeys(t *testing.T) {
 		{ID: "q-split-1", Text: syntheticMultiQuestionText()},
 	}
 	// Open a second split pane displaying the exact same thread simultaneously.
-	app.Panes = append(app.Panes, &ChatPane{
+	app.splitPane(app.Panes[0], &ChatPane{
 		ID: "pane-2",
 		Tabs: []*ChatTab{
 			{ID: "tab-split-2", ThreadID: th.ID},
 		},
 		ActiveTab: 0,
-	})
-	app.Sync()
+	}, SplitRight)
 	tester.Frame()
 }

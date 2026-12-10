@@ -13,6 +13,10 @@ func configureProcGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+func terminateProc(cmd *exec.Cmd) bool {
+	return cmd.Process.Signal(syscall.SIGTERM) == nil
+}
+
 func killProcGroup(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return

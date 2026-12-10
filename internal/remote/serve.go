@@ -1,0 +1,266 @@
+package remote
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/config"
+	"cove/internal/core"
+)
+
+type multiFlag []string
+
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+
+// RunServeCLI executes the headless `cove serve` daemon for always-on remote
+// mobile access over Tailscale.
+func RunServeCLI(args []string, version string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	addr := fs.String("addr", "0.0.0.0:8420", "Listen address (defaults to LAN 0.0.0.0:8420; use 127.0.0.1:8420 for loopback only)")
+	hostName := fs.String("host-name", DefaultHostname(), "Display name shown in Cove Mobile")
+	publicHost := fs.String("public-host", "", "Explicit host or URL advertised to mobile clients (auto-detects LAN IP if empty)")
+	hookPort := fs.String("hook-port", "", "Loopback HookServer port (defaults to preferences.json)")
+	apnsKey := fs.String("apns-key", os.Getenv("COVE_APNS_KEY"), "Path to Apple APNs .p8 AuthKey")
+	apnsKeyID := fs.String("apns-key-id", os.Getenv("COVE_APNS_KEY_ID"), "Apple APNs 10-char Key ID")
+	apnsTeamID := fs.String("apns-team-id", os.Getenv("COVE_APNS_TEAM_ID"), "Apple Developer Team ID")
+	apnsBundleID := fs.String("apns-bundle-id", "dev.cove.mobile", "iOS App Bundle Identifier")
+	apnsSandbox := fs.Bool("apns-sandbox", true, "Use APNs sandbox endpoint (true for Xcode debug builds)")
+	printLaunchd := fs.Bool("print-launchd", false, "Print a ready-to-use macOS launchd plist and exit")
+	noTailscale := fs.Bool("no-tailscale", false, "Do not auto-advertise the Tailscale address in the pairing QR (LAN only)")
+	var repos multiFlag
+	fs.Var(&repos, "repo", "Register a local Git repository path (repeatable)")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if *printLaunchd {
+		exe, _ := os.Executable()
+		fmt.Print(RenderLaunchdPlist(exe, *addr, *hostName))
+		return nil
+	}
+
+	agent.HydrateShellPATH()
+
+	prefsPath, err := config.DefaultPath()
+	if err != nil {
+		return fmt.Errorf("resolve config path: %w", err)
+	}
+	devicesPath, err := DefaultAuthPath()
+	if err != nil {
+		return fmt.Errorf("resolve devices path: %w", err)
+	}
+
+	_, listenPort, _ := net.SplitHostPort(*addr)
+	lanHost := DetectLANAddress(*addr)
+	var tsStatus TailscaleStatus
+	if strings.TrimSpace(*publicHost) == "" && !*noTailscale {
+		tsStatus = DetectTailscaleSystem(listenPort)
+	}
+	advHost, viaTailscale := resolveServeAdvertisedHost(*publicHost, lanHost, tsStatus, *noTailscale, listenPort)
+
+	auth, err := NewAuthStore(devicesPath)
+	if err != nil {
+		return fmt.Errorf("load paired devices: %w", err)
+	}
+
+	var notifier core.Notifier
+	if strings.TrimSpace(*apnsKey) != "" && strings.TrimSpace(*apnsKeyID) != "" && strings.TrimSpace(*apnsTeamID) != "" {
+		apns, err := NewAPNSClient(APNSConfig{
+			KeyPath:  *apnsKey,
+			KeyID:    *apnsKeyID,
+			TeamID:   *apnsTeamID,
+			BundleID: *apnsBundleID,
+			Sandbox:  *apnsSandbox,
+		}, auth)
+		if err != nil {
+			return fmt.Errorf("init APNs client: %w", err)
+		}
+		notifier = apns
+	}
+
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath:     prefsPath,
+		HostName:      *hostName,
+		TailscaleHost: advHost,
+		Version:       version,
+		HookPort:      *hookPort,
+		Notifier:      notifier,
+	})
+	if err != nil {
+		return fmt.Errorf("init cove core engine: %w", err)
+	}
+	defer eng.Close()
+
+	for _, dir := range repos {
+		if _, regErr := eng.RegisterRepo(context.Background(), dir); regErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not register repo %q: %v\n", dir, regErr)
+		}
+	}
+
+	pairCode := auth.CreatePairingCode(10 * time.Minute)
+	baseURL := AdvertisedBaseURL(advHost)
+	pairURI := fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(baseURL), url.QueryEscape(pairCode))
+
+	fmt.Printf("Cove headless daemon (%s) listening on http://%s\n", version, *addr)
+	if eng.HookServer() != nil {
+		fmt.Printf("Loopback HookServer: %s\n", eng.HookServer().BaseURL())
+	}
+	if notifier != nil {
+		fmt.Printf("APNs Direct Push: enabled (bundle=%s, sandbox=%v)\n", *apnsBundleID, *apnsSandbox)
+	} else {
+		fmt.Printf("APNs Direct Push: disabled (set --apns-key, --apns-key-id, --apns-team-id to enable)\n")
+	}
+	fmt.Printf("\nLAN address (same Wi-Fi):\n  %s\n", AdvertisedBaseURL(lanHost))
+	if tsURL := tsStatus.BaseURL(listenPort); tsURL != "" {
+		fmt.Printf("Tailscale address (any network):\n  %s\n", tsURL)
+	}
+	if viaTailscale {
+		fmt.Printf("Pairing QR advertises Tailscale (use --no-tailscale for LAN only).\n")
+	}
+	fmt.Printf("\nOne-time mobile pairing code (valid 10m): %s\n", pairCode)
+	fmt.Printf("Pairing URI: %s\n\n", pairURI)
+
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           NewServer(eng, auth),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return ServeWithGracefulShutdown(ctx, srv)
+}
+
+// RenderLaunchdPlist outputs a macOS LaunchAgent plist so `cove serve` runs
+// automatically on boot for an always-on Mac mini / Mac Studio host.
+func RenderLaunchdPlist(binaryPath, addr, hostName string) string {
+	if binaryPath == "" {
+		binaryPath = "/usr/local/bin/cove"
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.cove.serve</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>%s</string>
+    <string>serve</string>
+    <string>--addr</string>
+    <string>%s</string>
+    <string>--host-name</string>
+    <string>%s</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/cove-serve.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/cove-serve.err.log</string>
+</dict>
+</plist>
+`, binaryPath, addr, hostName)
+}
+
+// DefaultHostname returns the local machine's clean hostname for display in Cove Mobile.
+func DefaultHostname() string {
+	h, err := os.Hostname()
+	if err != nil || strings.TrimSpace(h) == "" {
+		return "Cove Host"
+	}
+	return strings.TrimSuffix(strings.TrimSpace(h), ".local")
+}
+
+// DetectLANAddress formats the machine's preferred private LAN IPv4 address with listenAddr's port.
+func DetectLANAddress(listenAddr string) string {
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil || port == "" {
+		port = "8420"
+	}
+	if ip := preferredLANIPv4(); ip != "" {
+		return net.JoinHostPort(ip, port)
+	}
+	return listenAddr
+}
+
+// AdvertisedBaseURL normalizes a host or URL into an HTTP(S) base URL without trailing slash.
+func AdvertisedBaseURL(hostOrURL string) string {
+	h := strings.TrimSpace(hostOrURL)
+	if strings.HasPrefix(h, "http://") || strings.HasPrefix(h, "https://") {
+		return strings.TrimRight(h, "/")
+	}
+	return "http://" + h
+}
+
+// preferredLANIPv4 picks the host's primary private IPv4 address (preferring
+// 192.168.x.x / 10.x.x.x / 172.16-31.x.x on an active non-loopback interface).
+func preferredLANIPv4() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			if ip4.IsPrivate() {
+				// Prefer typical home/office Wi-Fi subnet 192.168.* first.
+				if ip4[0] == 192 && ip4[1] == 168 {
+					return ip4.String()
+				}
+				if fallback == "" {
+					fallback = ip4.String()
+				}
+			}
+		}
+	}
+	return fallback
+}
+
+// resolveServeAdvertisedHost picks the host/URL embedded in `cove serve`'s
+// pairing URI: an explicit --public-host, then the detected Tailscale URL
+// (reachable from any network), then the LAN address. viaTailscale reports
+// whether the Tailscale URL was chosen.
+func resolveServeAdvertisedHost(publicHost, lanHost string, ts TailscaleStatus, noTailscale bool, port string) (string, bool) {
+	if h := strings.TrimSpace(publicHost); h != "" {
+		return h, false
+	}
+	if !noTailscale {
+		if u := ts.BaseURL(port); u != "" {
+			return u, true
+		}
+	}
+	return lanHost, false
+}

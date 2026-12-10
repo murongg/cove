@@ -176,8 +176,8 @@ func TestTabDragToSplitDirections(t *testing.T) {
 			if len(app.Panes) != 2 {
 				t.Fatalf("expected 2 split panes after dragging to %s, got %d", tc.name, len(app.Panes))
 			}
-			if app.SplitVertical != tc.wantVertical {
-				t.Fatalf("SplitVertical = %v, want %v", app.SplitVertical, tc.wantVertical)
+			if app.chatLayout.vertical != tc.wantVertical {
+				t.Fatalf("SplitVertical = %v, want %v", app.chatLayout.vertical, tc.wantVertical)
 			}
 			if !equalStrings(tabIDs(app.Panes[0]), tc.wantFirstTabs) || !equalStrings(tabIDs(app.Panes[1]), tc.wantSecondTabs) {
 				t.Fatalf("pane tabs = %v | %v, want %v | %v", tabIDs(app.Panes[0]), tabIDs(app.Panes[1]), tc.wantFirstTabs, tc.wantSecondTabs)
@@ -286,8 +286,8 @@ func TestTabDragRearrangesTwoSingleTabPanesWithoutBlankTab(t *testing.T) {
 	toY := area.Y + area.H*0.90
 	dragPointer(tester, t1Rect.X+t1Rect.W/2, t1Rect.Y+t1Rect.H/2, toX, toY)
 
-	if len(app.Panes) != 2 || !app.SplitVertical {
-		t.Fatalf("expected 2 vertical split panes, got len=%d vertical=%v", len(app.Panes), app.SplitVertical)
+	if len(app.Panes) != 2 || !app.chatLayout.vertical {
+		t.Fatalf("expected 2 vertical split panes, got len=%d vertical=%v", len(app.Panes), app.chatLayout.vertical)
 	}
 	if !equalStrings(tabIDs(app.Panes[0]), []string{"tab-2"}) || !equalStrings(tabIDs(app.Panes[1]), []string{"tab-1"}) {
 		t.Fatalf("expected Top [tab-2] / Bottom [tab-1], got %v / %v", tabIDs(app.Panes[0]), tabIDs(app.Panes[1]))

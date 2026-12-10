@@ -99,7 +99,7 @@ func MenuItem(pal Palette, key string, icon *ui.SVG, label, shortcut string, onH
 	row := ui.ButtonBase().Key(key).Label(label).Style(
 		s.Width(s.Fill),
 		s.Padding(7, 10),
-		s.Radius(9),
+		s.Radius(8),
 		s.Justify(s.SpaceBetween),
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
@@ -134,7 +134,7 @@ func MenuSubmenuTrigger(pal Palette, key string, icon, chevron *ui.SVG, label st
 	row := ui.ButtonBase().Key(key).Label(label).Style(
 		s.Width(s.Fill),
 		s.Padding(7, 10),
-		s.Radius(9),
+		s.Radius(8),
 		s.Justify(s.SpaceBetween),
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),

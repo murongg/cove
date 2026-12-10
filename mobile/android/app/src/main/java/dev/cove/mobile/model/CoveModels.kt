@@ -1,0 +1,294 @@
+package dev.cove.mobile.model
+
+import java.util.UUID
+
+enum class AgentProvider(
+    val apiId: String,
+    val displayName: String,
+    val defaultModel: String,
+    val isMonochrome: Boolean
+) {
+    CLAUDE("claude", "Claude", "Claude Code", false),
+    CODEX("codex", "Codex", "Codex", true),
+    ANTIGRAVITY("antigravity", "Antigravity", "Antigravity", false),
+    OPENCODE("opencode", "OpenCode", "OpenCode", true),
+    HERMES("hermes", "Hermes", "Hermes", true);
+
+    companion object {
+        fun fromApiId(raw: String): AgentProvider = when (raw.lowercase().trim()) {
+            "claude", "claude_code" -> CLAUDE
+            "codex" -> CODEX
+            "antigravity", "agy" -> ANTIGRAVITY
+            "opencode" -> OPENCODE
+            "hermes" -> HERMES
+            else -> CLAUDE
+        }
+    }
+}
+
+enum class ThreadStatus {
+    WAITING,
+    RUNNING,
+    READY;
+
+    companion object {
+        fun fromApi(raw: String): ThreadStatus = when (raw.lowercase().trim()) {
+            "waiting" -> WAITING
+            "running" -> RUNNING
+            else -> READY
+        }
+    }
+}
+
+enum class ApprovalDecision(val wireValue: String) {
+    APPROVED("approved"),
+    ALWAYS_ALLOWED("always_allowed"),
+    DENIED("denied");
+
+    companion object {
+        fun fromApi(raw: String?): ApprovalDecision? = when (raw?.lowercase()?.trim()) {
+            "approved" -> APPROVED
+            "always_allowed", "always" -> ALWAYS_ALLOWED
+            "denied" -> DENIED
+            else -> null
+        }
+    }
+}
+
+enum class PermissionMode(val key: String, val wireValue: String, val shortCode: String, val i18nKey: String) {
+    ASK("ask", "ask", "Ask", "perm.ask"),
+    AUTO_EDIT("autoEdit", "auto_edit", "Edit", "perm.autoEdit"),
+    PLAN_ONLY("planOnly", "plan_only", "Plan", "perm.planOnly");
+
+    companion object {
+        fun fromKey(raw: String?): PermissionMode = entries.firstOrNull { it.key == raw } ?: ASK
+    }
+}
+
+enum class WorkspaceMode(val apiValue: String, val i18nKey: String) {
+    WORKTREE("worktree", "ws.worktree"),
+    MAIN_REPO("main", "ws.mainRepo"),
+    QUICK("quick", "ws.quick")
+}
+
+enum class InboxFilter { ALL, ACTIVE, READY }
+
+enum class DetailTab { CHAT, DIFF }
+
+enum class RootTab(val i18nKey: String) {
+    INBOX("tab.inbox"),
+    PROJECTS("tab.projects"),
+    HOST("tab.host")
+}
+
+enum class AppThemeMode(val key: String, val i18nKey: String) {
+    SYSTEM("system", "theme.system"),
+    LIGHT("light", "theme.light"),
+    DARK("dark", "theme.dark");
+
+    companion object {
+        fun fromKey(raw: String?): AppThemeMode = entries.firstOrNull { it.key == raw } ?: SYSTEM
+    }
+}
+
+enum class AppLanguage(val tag: String, val nativeName: String) {
+    SYSTEM("system", "System"),
+    EN("en", "English"),
+    ZH_HANS("zh-Hans", "简体中文"),
+    ZH_HANT("zh-Hant", "繁體中文"),
+    JA("ja", "日本語"),
+    KO("ko", "한국어"),
+    DE("de", "Deutsch"),
+    ES("es", "Español"),
+    FR("fr", "Français");
+
+    companion object {
+        val bundledLocales: List<AppLanguage> = entries.filter { it != SYSTEM }
+        fun fromTag(raw: String?): AppLanguage = entries.firstOrNull { it.tag == raw } ?: SYSTEM
+    }
+}
+
+enum class HostConnectionState {
+    DISCONNECTED,
+    LIVE,
+    RECONNECTING,
+    OFFLINE
+}
+
+data class PairedHostCredentials(
+    val baseURL: String,
+    val token: String,
+    val deviceID: String,
+    val hostName: String
+)
+
+data class HostProfile(
+    val id: String,
+    val name: String,
+    val tailscaleHost: String,
+    val latencyMs: Int,
+    val isOnline: Boolean,
+    val sseConnected: Boolean,
+    val version: String,
+    val latencyHistory: List<Double>
+)
+
+data class HostRepo(
+    val id: String,
+    val name: String,
+    val path: String,
+    val baseBranch: String = "main",
+    val branches: List<String> = emptyList()
+)
+
+data class HostModelOption(
+    val id: String,
+    val label: String,
+    val defaultEffort: String = "",
+    val efforts: List<String> = emptyList()
+)
+
+data class HostAgent(
+    val id: String,
+    val provider: AgentProvider,
+    val name: String,
+    val label: String,
+    val enabled: Boolean,
+    val installed: Boolean,
+    val defaultModel: String,
+    val models: List<HostModelOption> = emptyList()
+)
+
+data class HostDirEntry(
+    val name: String,
+    val path: String,
+    val isGitRepo: Boolean
+)
+
+data class HostDirListing(
+    val currentPath: String,
+    val parentPath: String,
+    val isGitRepo: Boolean,
+    val entries: List<HostDirEntry>
+)
+
+data class PlanStep(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val status: Status
+) {
+    enum class Status { PENDING, IN_PROGRESS, DONE }
+}
+
+data class ToolCallRecord(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: Kind,
+    val label: String,
+    val durationText: String,
+    val isRunning: Boolean = false,
+    val output: String = ""
+) {
+    enum class Kind { READ, EDIT, COMMAND }
+}
+
+data class ChatTurn(
+    val id: String = UUID.randomUUID().toString(),
+    val role: Role,
+    val text: String,
+    val attachedSummary: String? = null,
+    val reasoningDuration: String? = null,
+    val reasoningSteps: List<String> = emptyList(),
+    val planSteps: List<PlanStep> = emptyList(),
+    val tools: List<ToolCallRecord> = emptyList(),
+    val isStreaming: Boolean = false
+) {
+    enum class Role { USER, ASSISTANT }
+}
+
+data class DiffLine(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: Kind,
+    val lineNumber: Int,
+    val text: String
+) {
+    enum class Kind { CONTEXT, ADDITION, DELETION }
+}
+
+data class DiffFile(
+    val id: String,
+    val name: String,
+    val path: String,
+    val changeKind: String,
+    val added: Int,
+    val deleted: Int,
+    val hunkHeader: String,
+    val lines: List<DiffLine>
+)
+
+data class AgentThread(
+    val id: String,
+    val title: String,
+    val snippet: String,
+    val repoName: String,
+    val branch: String,
+    val baseBranch: String,
+    val workspace: String = "worktree",
+    val provider: AgentProvider,
+    val modelID: String = "",
+    val model: String,
+    val effort: String = "",
+    val status: ThreadStatus,
+    val timeLabel: String,
+    val added: Int,
+    val deleted: Int,
+    val prNumber: String? = null,
+    val messages: List<ChatTurn> = emptyList(),
+    val diffs: List<DiffFile> = emptyList()
+)
+
+data class ApprovalGate(
+    val id: String,
+    val threadID: String,
+    val repoName: String,
+    val branch: String,
+    val worktreeRelativePath: String,
+    val provider: AgentProvider,
+    val toolName: String,
+    val command: String,
+    val timestampText: String,
+    val decision: ApprovalDecision? = null
+) {
+    val isPending: Boolean get() = decision == null
+}
+
+data class ComposerChip(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val kind: Kind
+) {
+    enum class Kind { FILE, IMAGE }
+}
+
+data class ToastBanner(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val subtitle: String,
+    val targetThreadID: String? = null
+)
+
+data class NewTaskDraft(
+    val repoName: String = "",
+    val repoPath: String = "",
+    val workspaceMode: WorkspaceMode = WorkspaceMode.WORKTREE,
+    val baseBranch: String = "main",
+    val provider: AgentProvider = AgentProvider.CLAUDE,
+    val prompt: String = ""
+)
+
+data class PairedDeviceInfo(
+    val id: String,
+    val name: String,
+    val pairedAtText: String,
+    val lastSeenText: String,
+    val isCurrentDevice: Boolean = false
+)

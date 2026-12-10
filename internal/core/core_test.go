@@ -1,0 +1,316 @@
+package core
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/git"
+)
+
+type fakeRunner struct {
+	mu      sync.Mutex
+	lastReq agent.RunRequest
+	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error)
+}
+
+func (f *fakeRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	f.mu.Lock()
+	f.lastReq = req
+	fn := f.onStart
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req, onEvent)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		onEvent(agent.Event{Kind: agent.EventThinking, Text: "inspecting repository"})
+		onEvent(agent.Event{Kind: agent.EventPlan, PlanSteps: []agent.PlanStep{{Title: "patch bug", Status: "done"}}})
+		onEvent(agent.Event{Kind: agent.EventToolStart, ToolID: "t-1", ToolKind: "edit", ToolLabel: "edit main.go"})
+		onEvent(agent.Event{Kind: agent.EventToolEnd, ToolID: "t-1", ToolMeta: "0.2s", ToolDetail: "updated 2 lines"})
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Fixed and verified."})
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestEventBusReplayAndResync(t *testing.T) {
+	bus := NewEventBus(3)
+	e1 := bus.Publish("a", 1)
+	e2 := bus.Publish("b", 2)
+	e3 := bus.Publish("c", 3)
+
+	replay, resync, ch, unsub := bus.Subscribe(e1.Seq)
+	defer unsub()
+	if resync {
+		t.Fatalf("expected incremental replay, got resync")
+	}
+	if len(replay) != 2 || replay[0].Seq != e2.Seq || replay[1].Seq != e3.Seq {
+		t.Fatalf("unexpected replay: %+v", replay)
+	}
+
+	e4 := bus.Publish("d", 4)
+	select {
+	case got := <-ch:
+		if got.Seq != e4.Seq {
+			t.Fatalf("expected live seq %d, got %d", e4.Seq, got.Seq)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for live event")
+	}
+
+	// Ring capacity is 3 -> holds [2, 3, 4]. Client at since=1 only needs [2, 3, 4] (no gap).
+	replay2, resync2, _, unsub2 := bus.Subscribe(e1.Seq)
+	unsub2()
+	if resync2 || len(replay2) != 3 {
+		t.Fatalf("expected contiguous replay of [2,3,4], got resync=%v len=%d", resync2, len(replay2))
+	}
+
+	// Publishing e5 evicts event 2 (ring holds [3, 4, 5]), creating a gap after since=1.
+	bus.Publish("e", 5)
+	_, resync3, _, unsub3 := bus.Subscribe(e1.Seq)
+	defer unsub3()
+	if !resync3 {
+		t.Fatal("expected resyncRequired after ring eviction created a gap")
+	}
+}
+
+func TestBuildDiffFileComputesStructuredAdditionsAndDeletions(t *testing.T) {
+	df := BuildDiffFile("d1", git.FileChange{
+		Name:       "sample.go",
+		Path:       "pkg/sample.go",
+		ChangeKind: "M",
+		OldContent: "line1\nold2\nline3\n",
+		NewContent: "line1\nnew2a\nnew2b\nline3\n",
+	})
+	if df.Added != 2 || df.Deleted != 1 {
+		t.Fatalf("expected +2 -1, got +%d -%d", df.Added, df.Deleted)
+	}
+	if len(df.Lines) != 5 {
+		t.Fatalf("expected 5 unified lines, got %d", len(df.Lines))
+	}
+}
+
+func TestEngineThreadLifecycleStreamingApprovalAndDiffSandbox(t *testing.T) {
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "demo-repo")
+	initTempGitRepo(t, repoDir)
+
+	var approvedCh = make(chan agent.ApprovalDecision, 1)
+	runner := &fakeRunner{
+		onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			handle := agent.NewInteractiveRunHandle(func() {}, done, func(approvalID string, dec agent.ApprovalDecision) bool {
+				approvedCh <- dec
+				return true
+			})
+			go func() {
+				defer close(done)
+				onEvent(agent.Event{Kind: agent.EventApproval, ApprovalID: "appr-test-1", ToolLabel: "PreToolUse", ToolCommand: "git push origin feat/test"})
+				<-approvedCh
+				onEvent(agent.Event{Kind: agent.EventText, Text: "All done!"})
+			}()
+			return handle, nil
+		},
+	}
+
+	prefsPath := filepath.Join(tmp, "cove", "preferences.json")
+	eng, err := NewEngine(Options{
+		PrefsPath:     prefsPath,
+		HostName:      "Test Mini",
+		TailscaleHost: "test-mini.tail.ts.net",
+		Version:       "v0.4.0",
+		HookPort:      "0",
+		Runner:        runner,
+		CreatePRFunc: func(ctx context.Context, wt, base, title, body string) (PRResult, error) {
+			return PRResult{Number: "#77", URL: "https://github.com/example/demo/pull/77"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine failed: %v", err)
+	}
+	defer eng.Close()
+
+	repo, err := eng.RegisterRepo(context.Background(), repoDir)
+	if err != nil {
+		t.Fatalf("RegisterRepo failed: %v", err)
+	}
+
+	th, err := eng.CreateThread(context.Background(), CreateThreadInput{
+		RepoName:      repo.Name,
+		WorkspaceMode: "main",
+		Provider:      "claude",
+		Prompt:        "Fix synthetic issue",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread failed: %v", err)
+	}
+
+	// Wait for approval gate to appear
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := eng.Snapshot()
+		if len(snap.Approvals) == 1 && snap.Approvals[0].ID == "appr-test-1" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(eng.Snapshot().Approvals) != 1 {
+		t.Fatalf("expected pending approval gate")
+	}
+
+	// Approve via Engine API and verify agent finishes cleanly
+	resAp, err := eng.ResolveApproval("appr-test-1", "approved")
+	if err != nil || resAp.Decision != "approved" {
+		t.Fatalf("ResolveApproval failed: %+v %v", resAp, err)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _ := eng.ThreadByID(th.ID)
+		if got.Status == "ready" && len(got.Messages) == 2 && strings.Contains(got.Messages[1].Text, "All done!") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	got, _ := eng.ThreadByID(th.ID)
+	if got.Status != "ready" || !strings.Contains(got.Messages[1].Text, "All done!") {
+		t.Fatalf("expected completed reply, got status=%s msgs=%+v", got.Status, got.Messages)
+	}
+
+	// Modify file and verify single-file diff + path traversal rejection
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# demo\nadded line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.ThreadFileDiff(context.Background(), th.ID, "../etc/passwd"); err != ErrInvalidFilePath {
+		t.Fatalf("expected ErrInvalidFilePath, got %v", err)
+	}
+	df, err := eng.ThreadFileDiff(context.Background(), th.ID, "README.md")
+	if err != nil || df.Added != 1 {
+		t.Fatalf("expected README.md +1 diff, got %+v err=%v", df, err)
+	}
+
+	// Create PR via injected func
+	pr, err := eng.CreatePR(context.Background(), th.ID, "Synthetic PR", "")
+	if err != nil || pr.Number != "#77" {
+		t.Fatalf("CreatePR failed: %+v %v", pr, err)
+	}
+}
+
+func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
+	tmp := t.TempDir()
+	plainDir := filepath.Join(tmp, "aaa-notes")
+	repoDir := filepath.Join(tmp, "zzz-repo")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTempGitRepo(t, repoDir)
+
+	eng, err := NewEngine(Options{
+		PrefsPath: filepath.Join(tmp, "cove", "preferences.json"),
+		HostName:  "Test Host",
+		Version:   "v0.5.0",
+		HookPort:  "0",
+		Runner:    &fakeRunner{},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine failed: %v", err)
+	}
+	defer eng.Close()
+
+	// 1. All 5 desktop agents are exposed in Snapshot.Agents.
+	snap := eng.Snapshot()
+	if len(snap.Agents) != 5 {
+		t.Fatalf("expected 5 agents in catalog, got %d (%+v)", len(snap.Agents), snap.Agents)
+	}
+	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes"}
+	for i, id := range wantIDs {
+		if snap.Agents[i].ID != id {
+			t.Fatalf("agent[%d] = %q, want %q", i, snap.Agents[i].ID, id)
+		}
+	}
+
+	// 2. ListDirectory marks git repos and sorts them before plain directories.
+	listing, err := eng.ListDirectory(tmp)
+	if err != nil {
+		t.Fatalf("ListDirectory failed: %v", err)
+	}
+	if listing.CurrentPath != tmp || listing.IsGitRepo {
+		t.Fatalf("unexpected listing root: %+v", listing)
+	}
+	if len(listing.Entries) < 2 {
+		t.Fatalf("expected at least 2 entries, got %+v", listing.Entries)
+	}
+	if listing.Entries[0].Name != "zzz-repo" || !listing.Entries[0].IsGitRepo {
+		t.Fatalf("expected git repo sorted first, got %+v", listing.Entries[0])
+	}
+	if listing.Entries[1].Name != "aaa-notes" || listing.Entries[1].IsGitRepo {
+		t.Fatalf("expected plain dir second, got %+v", listing.Entries[1])
+	}
+
+	// 3. CreateThread using RepoPath auto-registers git repo & RefreshAllThreadDiffs computes stats.
+	th, err := eng.CreateThread(context.Background(), CreateThreadInput{
+		RepoPath:      repoDir,
+		WorkspaceMode: "main",
+		Provider:      "opencode",
+		Prompt:        "Inspect synthetic repo",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread via RepoPath failed: %v", err)
+	}
+	if th.RepoName != "zzz-repo" || th.Provider != "opencode" {
+		t.Fatalf("unexpected thread from RepoPath: %+v", th)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# demo\nline2\nline3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng.RefreshAllThreadDiffs(context.Background())
+	updated, err := eng.ThreadByID(th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Added != 2 || updated.Deleted != 0 {
+		t.Fatalf("expected +2 -0 after RefreshAllThreadDiffs, got +%d -%d", updated.Added, updated.Deleted)
+	}
+
+	// 4. Quick chat thread without repository succeeds.
+	quickTh, err := eng.CreateThread(context.Background(), CreateThreadInput{
+		WorkspaceMode: "quick",
+		Provider:      "hermes",
+		Prompt:        "Quick synthetic question",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread quick mode failed: %v", err)
+	}
+	if quickTh.Workspace != "quick" || quickTh.Provider != "hermes" {
+		t.Fatalf("unexpected quick thread: %+v", quickTh)
+	}
+}
+
+func initTempGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, string(out), err)
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Test Bot")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".")
+	run("commit", "-m", "initial")
+}

@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,10 @@ func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
 	if p2 != codeFile || l2 != 120 || c2 != 8 {
 		t.Fatalf("parseLocalFileRef(:120:8) = (%q, %d, %d), want (%q, 120, 8)", p2, l2, c2, codeFile)
 	}
+	p3, l3, c3 := parseLocalFileRef("internal/chat.go:120-140", tmp)
+	if p3 != codeFile || l3 != 120 || c3 != 0 {
+		t.Fatalf("parseLocalFileRef(:120-140) = (%q, %d, %d), want (%q, 120, 0)", p3, l3, c3, codeFile)
+	}
 
 	app := NewApp()
 	app.DisableLiveTerminal()
@@ -192,6 +197,10 @@ func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
 	dest, ok := app.resolveCodeLink("internal/chat.go:15:3")
 	if !ok || dest == "" {
 		t.Fatalf("expected resolveCodeLink to match existing code file, got (%q, %v)", dest, ok)
+	}
+	rangeDest, okRange := app.resolveCodeLink("internal/chat.go:120-140")
+	if !okRange || !strings.HasSuffix(rangeDest, "#L120-L140") {
+		t.Fatalf("expected resolveCodeLink(:120-140) to preserve #L120-L140, got (%q, %v)", rangeDest, okRange)
 	}
 	if _, ok := app.resolveCodeLink("sync.Mutex"); ok {
 		t.Fatalf("expected non-file identifier sync.Mutex not to become a CodeLink")
@@ -513,6 +522,49 @@ func TestInlineDataImageAndLightboxZoomControls(t *testing.T) {
 	tester.Frame()
 	if app.LightboxImagePath != "" || app.LightboxZoom != 0 {
 		t.Fatalf("expected Esc to close Lightbox and reset zoom, got path=%q zoom=%v", app.LightboxImagePath, app.LightboxZoom)
+	}
+}
+
+func TestChatMarkdownImagesKeepAspectRatioWhenWidthIsClamped(t *testing.T) {
+	tmp := t.TempDir()
+	first := filepath.Join(tmp, "first.png")
+	second := filepath.Join(tmp, "second.png")
+	const width, height = 1320, 840
+	now := time.Now()
+	writeSolidPNG(t, first, width, height, color.RGBA{R: 70, G: 140, B: 220, A: 255}, now)
+	writeSolidPNG(t, second, width, height, color.RGBA{R: 40, G: 185, B: 80, A: 255}, now)
+
+	for _, theme := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(theme.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(theme.dark, theme.locale)
+			app.activeThread().Messages = []*Message{{
+				ID:   "test-images",
+				Text: "![First screenshot](file://" + first + ")\n\n\n\n![Second screenshot](file://" + second + ")",
+			}}
+			app.Sync()
+			tester.Frame()
+
+			for _, label := range []string{"First screenshot", "Second screenshot"} {
+				r, ok := tester.Find(label)
+				if !ok || r.W <= 0 || r.W >= width {
+					t.Fatalf("expected %q to be narrower than its natural width, got %+v", label, r)
+				}
+				wantHeight := r.W * height / width
+				if r.H < wantHeight-1 || r.H > wantHeight+1 {
+					t.Errorf("%s height = %.1f at width %.1f, want %.1f", label, r.H, r.W, wantHeight)
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-chat-images-"+theme.name+".png"), tester.Image())
+			}
+		})
 	}
 }
 

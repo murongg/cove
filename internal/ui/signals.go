@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"cove/internal/components"
 	"cove/internal/config"
@@ -37,11 +39,8 @@ type appSignals struct {
 	sidebarHidden  *ui.Signal[bool]
 	showDiff       *ui.Signal[bool]
 	sidebarWidth   *ui.Signal[float32]
-	chatSplitPct   *ui.Signal[float32]
 	diffChatPct    *ui.Signal[float32]
-	splitVertical  *ui.Signal[bool]
-	paneCount      *ui.Signal[int]
-	activeTabKey   [2]*ui.Signal[string]
+	chatLayout     *ui.Signal[*paneLayout]
 	diffFileKey    *ui.Signal[string]
 
 	// Sidebar & diff controls.
@@ -59,6 +58,7 @@ type appSignals struct {
 	notifyApproval    *ui.Signal[bool]
 	notifyComplete    *ui.Signal[bool]
 	disableAutoUpdate *ui.Signal[bool]
+	mobileSyncEnabled *ui.Signal[bool]
 	workspaceName     *ui.Signal[string]
 	worktreeRoot      *ui.Signal[string]
 	defaultBaseBranch *ui.Signal[string]
@@ -78,6 +78,7 @@ type appSignals struct {
 	newWorktreeBranchSearch *ui.Signal[string]
 	newWorktreeModelSearch  *ui.Signal[string]
 	updateModalOpen         *ui.Signal[bool]
+	mobileQRModalOpen       *ui.Signal[bool]
 	tabMenuOpen             *ui.Signal[bool]
 	tabMenuSubmenu          *ui.Signal[bool]
 	modelPickerOpen         *ui.Signal[bool]
@@ -112,14 +113,10 @@ func (a *App) ensureSignals() {
 	a.sig.showOnboarding = ui.NewSignal(a.ShowOnboarding)
 	a.sig.showSettings = ui.NewSignal(a.ShowSettings)
 	a.sig.sidebarHidden = ui.NewSignal(a.SidebarHidden)
-	a.sig.showDiff = ui.NewSignal(a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
+	a.sig.showDiff = ui.NewSignal(a.shouldShowDiffPanel())
 	a.sig.sidebarWidth = ui.NewSignal(a.SidebarWidth)
-	a.sig.chatSplitPct = ui.NewSignal(a.ChatSplitPct)
 	a.sig.diffChatPct = ui.NewSignal(a.diffPctFromWidth())
-	a.sig.splitVertical = ui.NewSignal(a.SplitVertical)
-	a.sig.paneCount = ui.NewSignal(len(a.Panes))
-	a.sig.activeTabKey[0] = ui.NewSignal(a.paneTabKey(0))
-	a.sig.activeTabKey[1] = ui.NewSignal(a.paneTabKey(1))
+	a.sig.chatLayout = ui.NewSignal(a.chatLayout)
 	a.sig.diffFileKey = ui.NewSignal(a.activeDiffFileKey())
 
 	a.sig.searchQuery = ui.NewSignal(a.SearchQuery)
@@ -135,6 +132,7 @@ func (a *App) ensureSignals() {
 	a.sig.notifyApproval = ui.NewSignal(a.NotifyApproval)
 	a.sig.notifyComplete = ui.NewSignal(a.NotifyComplete)
 	a.sig.disableAutoUpdate = ui.NewSignal(a.DisableAutoUpdate)
+	a.sig.mobileSyncEnabled = ui.NewSignal(a.MobileSyncEnabled)
 	a.sig.workspaceName = ui.NewSignal(a.WorkspaceName)
 	a.sig.worktreeRoot = ui.NewSignal(a.WorktreeRoot)
 	a.sig.defaultBaseBranch = ui.NewSignal(a.DefaultBaseBranch)
@@ -153,6 +151,7 @@ func (a *App) ensureSignals() {
 	a.sig.newWorktreeBranchSearch = ui.NewSignal(a.NewWorktree.BranchSearch)
 	a.sig.newWorktreeModelSearch = ui.NewSignal(a.NewWorktree.ModelSearch)
 	a.sig.updateModalOpen = ui.NewSignal(a.Update.ModalOpen)
+	a.sig.mobileQRModalOpen = ui.NewSignal(a.MobileQRModalOpen)
 	a.sig.tabMenuOpen = ui.NewSignal(a.TabMenu.Open)
 	a.sig.tabMenuSubmenu = ui.NewSignal(a.TabMenu.ShowSplitSubmenu)
 	a.sig.modelPickerOpen = ui.NewSignal(a.ModelPicker.Open)
@@ -170,11 +169,7 @@ func (a *App) diffPctFromWidth() float32 {
 	return 62
 }
 
-func (a *App) paneTabKey(paneIdx int) string {
-	if paneIdx < 0 || paneIdx >= len(a.Panes) {
-		return ""
-	}
-	p := a.Panes[paneIdx]
+func (p *ChatPane) tabKey() string {
 	tab := p.currentTab()
 	if tab == nil {
 		return p.ID + ":empty"
@@ -182,16 +177,139 @@ func (a *App) paneTabKey(paneIdx int) string {
 	return fmt.Sprintf("%s:%s:%s:%d", p.ID, tab.ID, tab.ThreadID, tab.ViewMode)
 }
 
-func (a *App) activeDiffFileKey() string {
+func (a *App) activePreviewFile() *DiffFile {
+	if a.PreviewFile == nil || a.PreviewFile.PanelDiff == nil {
+		return nil
+	}
+	if a.PreviewThreadID != "" && a.PreviewThreadID != a.ActiveThreadID {
+		return nil
+	}
+	return a.PreviewFile
+}
+
+func (a *App) setPreviewFile(threadID string, df *DiffFile) {
+	a.PreviewFile = df
+	a.PreviewThreadID = threadID
+	a.previewRev++
+}
+
+func (a *App) clearPreviewFile() {
+	a.PreviewFile = nil
+	a.PreviewThreadID = ""
+}
+
+func (a *App) shouldShowDiffPanel() bool {
+	if !a.ShowDiff {
+		return false
+	}
+	th := a.activeThread()
+	if th == nil {
+		return false
+	}
+	return th.hasGitRepo() || a.activePreviewFile() != nil
+}
+
+func (a *App) activeDiffPanelFile() *DiffFile {
+	if pf := a.activePreviewFile(); pf != nil {
+		return pf
+	}
 	th := a.activeThread()
 	if th == nil || len(th.Files) == 0 {
-		return ""
+		return nil
 	}
 	idx := a.ActiveFileIdx
 	if idx < 0 || idx >= len(th.Files) {
 		idx = 0
 	}
-	return fmt.Sprintf("%s:%s:%d", th.ID, th.Files[idx].Path, a.DiffLayout)
+	return th.Files[idx]
+}
+
+func isMarkdownFilePath(p string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(p))) {
+	case ".md", ".markdown", ".mdx":
+		return true
+	default:
+		return false
+	}
+}
+
+func canPreviewMarkdown(cur *DiffFile) bool {
+	if cur == nil || cur.PanelDiff == nil || cur.PanelDiff.New == nil {
+		return false
+	}
+	if cur.ChangeKind == "D" {
+		return false
+	}
+	p := cur.Path
+	if p == "" {
+		p = cur.Name
+	}
+	return isMarkdownFilePath(p)
+}
+
+func defaultMarkdownPreview(th *Thread, cur *DiffFile) bool {
+	if !canPreviewMarkdown(cur) {
+		return false
+	}
+	// During active agent execution, default to Diff so live incremental edits
+	// stay easy to follow without rendered layout jumping.
+	if th != nil && th.Status == StatusRunning {
+		return false
+	}
+	// Read-only / unchanged files (ChangeKind == "") and newly created Markdown
+	// documents (ChangeKind == "A") default to rendered preview; modified files
+	// ("M") default to Diff so line-level edits are immediately reviewable.
+	return cur.ChangeKind == "" || cur.ChangeKind == "A"
+}
+
+func mdPreviewKey(th *Thread, cur *DiffFile) string {
+	tid := ""
+	if th != nil {
+		tid = th.ID
+	}
+	return tid + ":" + cleanRelPath(cur.Path)
+}
+
+func (a *App) isShowingMarkdownPreview(th *Thread, cur *DiffFile) bool {
+	if !canPreviewMarkdown(cur) {
+		return false
+	}
+	if a.mdPreviewOverride != nil {
+		if v, ok := a.mdPreviewOverride[mdPreviewKey(th, cur)]; ok {
+			return v
+		}
+	}
+	return defaultMarkdownPreview(th, cur)
+}
+
+func (a *App) setMarkdownPreview(th *Thread, cur *DiffFile, preview bool) {
+	if !canPreviewMarkdown(cur) {
+		return
+	}
+	if a.mdPreviewOverride == nil {
+		a.mdPreviewOverride = map[string]bool{}
+	}
+	a.mdPreviewOverride[mdPreviewKey(th, cur)] = preview
+	a.markDiff()
+}
+
+func (a *App) activeDiffFileKey() string {
+	th := a.activeThread()
+	cur := a.activeDiffPanelFile()
+	if th == nil || cur == nil || cur.PanelDiff == nil {
+		return ""
+	}
+	mode := "diff"
+	if a.isShowingMarkdownPreview(th, cur) {
+		mode = "md"
+	}
+	prefix := "file"
+	rev := uint64(0)
+	if pf := a.activePreviewFile(); pf != nil {
+		prefix = "preview"
+		rev = a.previewRev
+	}
+	return fmt.Sprintf("%s:%s:%s:%s:%p:%d:%d", prefix, th.ID, cur.Path, mode, cur.PanelDiff.New, rev, a.DiffLayout)
 }
 
 func bumpSig(sig *ui.Signal[int]) {
@@ -218,14 +336,10 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.showOnboarding, a.ShowOnboarding)
 	setIfDiff(a.sig.showSettings, a.ShowSettings)
 	setIfDiff(a.sig.sidebarHidden, a.SidebarHidden)
-	setIfDiff(a.sig.showDiff, a.ShowDiff && a.activeThread() != nil && a.activeThread().hasGitRepo())
+	setIfDiff(a.sig.showDiff, a.shouldShowDiffPanel())
 	setIfDiff(a.sig.sidebarWidth, a.SidebarWidth)
-	setIfDiff(a.sig.chatSplitPct, a.ChatSplitPct)
 	setIfDiff(a.sig.diffChatPct, a.diffPctFromWidth())
-	setIfDiff(a.sig.splitVertical, a.SplitVertical)
-	setIfDiff(a.sig.paneCount, len(a.Panes))
-	setIfDiff(a.sig.activeTabKey[0], a.paneTabKey(0))
-	setIfDiff(a.sig.activeTabKey[1], a.paneTabKey(1))
+	setIfDiff(a.sig.chatLayout, a.chatLayout)
 	setIfDiff(a.sig.diffFileKey, a.activeDiffFileKey())
 
 	setIfDiff(a.sig.searchQuery, a.SearchQuery)
@@ -241,6 +355,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.notifyApproval, a.NotifyApproval)
 	setIfDiff(a.sig.notifyComplete, a.NotifyComplete)
 	setIfDiff(a.sig.disableAutoUpdate, a.DisableAutoUpdate)
+	setIfDiff(a.sig.mobileSyncEnabled, a.MobileSyncEnabled)
 	setIfDiff(a.sig.workspaceName, a.WorkspaceName)
 	setIfDiff(a.sig.worktreeRoot, a.WorktreeRoot)
 	setIfDiff(a.sig.defaultBaseBranch, a.DefaultBaseBranch)
@@ -259,6 +374,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.newWorktreeBranchSearch, a.NewWorktree.BranchSearch)
 	setIfDiff(a.sig.newWorktreeModelSearch, a.NewWorktree.ModelSearch)
 	setIfDiff(a.sig.updateModalOpen, a.Update.ModalOpen)
+	setIfDiff(a.sig.mobileQRModalOpen, a.MobileQRModalOpen)
 	setIfDiff(a.sig.tabMenuOpen, a.TabMenu.Open)
 	setIfDiff(a.sig.tabMenuSubmenu, a.TabMenu.ShowSplitSubmenu)
 	setIfDiff(a.sig.modelPickerOpen, a.ModelPicker.Open)
@@ -269,6 +385,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.lightboxOpen, a.LightboxImagePath != "")
 
 	for _, p := range a.Panes {
+		setIfDiff(p.activeTabKey, p.tabKey())
 		for _, tab := range p.Tabs {
 			tab.syncSignals()
 		}
@@ -423,7 +540,6 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 		c.SetZoom(float32(size) / float32(config.DefaultFontSize))
 	})
 	ui.Effect(func() { a.SidebarWidth = a.sig.sidebarWidth.Get() })
-	ui.Effect(func() { a.ChatSplitPct = a.sig.chatSplitPct.Get() })
 	ui.Effect(func() { a.DiffWidth = (100 - a.sig.diffChatPct.Get()) * 11.5 })
 	ui.Effect(func() { a.SearchQuery = a.sig.searchQuery.Get() })
 	ui.Effect(func() { a.StatusFilter = a.sig.statusFilter.Get() })
@@ -437,6 +553,7 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NotifyApproval = a.sig.notifyApproval.Get() })
 	ui.Effect(func() { a.NotifyComplete = a.sig.notifyComplete.Get() })
 	ui.Effect(func() { a.DisableAutoUpdate = a.sig.disableAutoUpdate.Get() })
+	ui.Effect(func() { a.MobileSyncEnabled = a.sig.mobileSyncEnabled.Get() })
 	ui.Effect(func() { a.WorkspaceName = a.sig.workspaceName.Get() })
 	ui.Effect(func() { a.WorktreeRoot = a.sig.worktreeRoot.Get() })
 	ui.Effect(func() { a.DefaultBaseBranch = a.sig.defaultBaseBranch.Get() })
@@ -455,6 +572,7 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NewWorktree.BranchSearch = a.sig.newWorktreeBranchSearch.Get() })
 	ui.Effect(func() { a.NewWorktree.ModelSearch = a.sig.newWorktreeModelSearch.Get() })
 	ui.Effect(func() { a.Update.ModalOpen = a.sig.updateModalOpen.Get() })
+	ui.Effect(func() { a.MobileQRModalOpen = a.sig.mobileQRModalOpen.Get() })
 	ui.Effect(func() { a.TabMenu.ShowSplitSubmenu = a.sig.tabMenuSubmenu.Get() })
 	ui.Effect(func() { a.FontPicker.Query = a.sig.fontPickerSearch.Get() })
 	ui.Effect(func() {

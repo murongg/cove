@@ -20,6 +20,7 @@ type captureRunner struct {
 	mu       sync.Mutex
 	requests []agent.RunRequest
 	onStart  func(req agent.RunRequest)
+	finished chan<- struct{}
 }
 
 func (r *captureRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
@@ -37,6 +38,9 @@ func (r *captureRunner) Start(_ context.Context, req agent.RunRequest, onEvent f
 		onEvent(agent.Event{Kind: agent.EventSession, SessionID: "sess-synth-1"})
 		onEvent(agent.Event{Kind: agent.EventText, Text: "Synthetic reply for " + req.Prompt})
 		onEvent(agent.Event{Kind: agent.EventDone})
+		if r.finished != nil {
+			r.finished <- struct{}{}
+		}
 	}()
 	return agent.NewRunHandle(func() {}, done), nil
 }
@@ -169,7 +173,8 @@ func TestBlankCanvasFourModesSwitchAndLaunch(t *testing.T) {
 
 func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
-	runner := &captureRunner{}
+	finished := make(chan struct{}, 1)
+	runner := &captureRunner{finished: finished}
 
 	app, tester := newHeadlessApp(true, "en")
 	app.PrefsPath = prefsPath
@@ -194,13 +199,11 @@ func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("expected live non-demo quick chat thread, got %+v", th)
 	}
 
-	// Wait for synthetic runner turn to complete.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if th.Status == StatusReady && th.RunHandle == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The headless EventDone callback persists the final reply before returning.
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for quick chat persistence")
 	}
 	req, ok := runner.lastRequest()
 	if !ok {
@@ -503,5 +506,81 @@ func TestSidebarPinnedSessionPersistsAcrossRestart(t *testing.T) {
 	reloaded.ApplyPreferences(prefsPath, loaded)
 	if len(reloaded.Threads) != 1 || !reloaded.Threads[0].Pinned || !reloaded.Threads[0].isQuickChat() {
 		t.Fatalf("expected pinned quick chat restored, got %+v", reloaded.Threads)
+	}
+}
+
+func TestSidebarVisualHierarchyPopulatedAndEmptyRepos(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		dark           bool
+		locale         string
+		toggleProjects string
+		emptyWorktrees string
+		emptyChats     string
+	}{
+		{
+			name:           "dark-zh",
+			dark:           true,
+			locale:         "zh-Hans",
+			toggleProjects: "展开或折叠项目分组",
+			emptyWorktrees: "暂无 Worktree，点右上角「新建」开始",
+			emptyChats:     "暂无对话，点右侧 + 开始",
+		},
+		{
+			name:           "light-en",
+			dark:           false,
+			locale:         "en",
+			toggleProjects: "Toggle Projects section",
+			emptyWorktrees: "No worktrees yet. Click New to start.",
+			emptyChats:     "No chats yet. Click + to start.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.Repos = append(app.Repos, Repo{
+				ID:         "repo-empty",
+				Name:       "acme/empty-service",
+				Path:       "~/code/empty-service",
+				BaseBranch: "main",
+				IsDemo:     true,
+			})
+			app.markSidebar()
+			tester.Frame()
+
+			if !tester.HasText("acme/empty-service") {
+				t.Fatalf("expected empty repo acme/empty-service rendered")
+			}
+			if !tester.HasText(tc.emptyWorktrees) {
+				t.Fatalf("expected empty repo hint %q rendered", tc.emptyWorktrees)
+			}
+			if !tester.HasText(tc.emptyChats) {
+				t.Fatalf("expected empty chats hint %q rendered", tc.emptyChats)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-hierarchy-"+tc.name+".png"), tester.Image())
+			}
+
+			// Collapsing the empty repo hides its nested empty-worktree hint.
+			if err := tester.Click("acme/empty-service"); err != nil {
+				t.Fatalf("click empty repo to collapse: %v", err)
+			}
+			if !app.RepoCollapsed["repo-empty"] {
+				t.Fatalf("expected repo-empty collapsed")
+			}
+			if tester.HasText(tc.emptyWorktrees) {
+				t.Fatalf("expected empty worktree hint hidden when repo collapsed")
+			}
+
+			// Collapsing the Projects section hides all nested repositories.
+			if err := tester.Click(tc.toggleProjects); err != nil {
+				t.Fatalf("click %q to collapse projects: %v", tc.toggleProjects, err)
+			}
+			if !app.ProjectsSectionCollapsed {
+				t.Fatalf("expected Projects section collapsed")
+			}
+			if tester.HasText("acme/empty-service") {
+				t.Fatalf("expected repos hidden when Projects section collapsed")
+			}
+		})
 	}
 }

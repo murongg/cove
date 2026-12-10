@@ -20,6 +20,9 @@ const (
 	ProviderAntigravity Provider = "antigravity"
 	ProviderOpenCode    Provider = "opencode"
 	ProviderHermes      Provider = "hermes"
+	ProviderZCode       Provider = "zcode"
+	ProviderPi          Provider = "pi"
+	ProviderGrok        Provider = Provider(agent.ProviderGrok)
 )
 
 type modelOption struct {
@@ -36,6 +39,9 @@ var availableModels = []modelOption{
 	{Provider: ProviderAntigravity, Name: "Antigravity", Label: "Antigravity", CLI: "agy", DescKey: "onboarding.agentAntigravityDesc"},
 	{Provider: ProviderOpenCode, Name: "OpenCode", Label: "OpenCode", CLI: "opencode", DescKey: "onboarding.agentOpenCodeDesc"},
 	{Provider: ProviderHermes, Name: "Hermes", Label: "Hermes", CLI: "hermes", DescKey: "onboarding.agentHermesDesc"},
+	{Provider: ProviderZCode, Name: "ZCode", Label: "ZCode", CLI: "zcode", DescKey: "onboarding.agentZCodeDesc"},
+	{Provider: ProviderPi, Name: "Pi", Label: "Pi", CLI: "pi", DescKey: "onboarding.agentPiDesc"},
+	{Provider: ProviderGrok, Name: "Grok Build", Label: "Grok Build", CLI: "grok", DescKey: "onboarding.agentGrokDesc"},
 }
 
 // ThreadStatus summarizes the live state of an agent running in a worktree.
@@ -54,6 +60,8 @@ type Repo struct {
 	Path       string
 	BaseBranch string
 	Branches   []string
+	RemoteHost string
+	RemoteSlug string
 	IsDemo     bool
 }
 
@@ -108,6 +116,34 @@ func newDiffFile(name, path, kind, oldText, newText string) *DiffFile {
 	}
 }
 
+// newPreviewFile creates a read-only full-file DiffFile for inspecting an
+// unchanged file inside the right-hand panel without adding it to Thread.Files
+// (keeping Diff counts, sidebar stats, and Commit dialogs accurate).
+func newPreviewFile(name, path, content string) *DiffFile {
+	oldBuf := editor.NewBuffer(content)
+	newBuf := editor.NewBuffer(content)
+	lang := editor.LanguageForText(name, content)
+	if lang != nil {
+		oldBuf.SetLanguage(lang)
+		newBuf.SetLanguage(lang)
+	}
+	panel := &editor.DiffState{
+		Old:             oldBuf,
+		New:             newBuf,
+		Layout:          editor.DiffUnified,
+		Inline:          editor.DiffInlineWordAlt,
+		Indicators:      editor.DiffClassic,
+		LineSelection:   true,
+		Wrap:            true,
+		ExpandUnchanged: true,
+	}
+	return &DiffFile{
+		Name:      name,
+		Path:      path,
+		PanelDiff: panel,
+	}
+}
+
 // ReasoningBlock mirrors Arc UI's collapsible thinking block inside a chat turn.
 type ReasoningBlock struct {
 	ID       string
@@ -130,6 +166,7 @@ type ToolCallItem struct {
 	Running  bool
 	Failed   bool
 	Detail   string
+	Images   []string
 	ExitCode *int
 	Open     bool
 	command  string
@@ -148,6 +185,8 @@ type MessageUsage struct {
 	CachedTokens   int
 	ThinkingTokens int
 	TotalTokens    int
+	ContextUsed    int
+	ContextWindow  int
 	CostUSD        float64
 }
 
@@ -239,13 +278,16 @@ type Message struct {
 	Questions          *QuestionCardState
 	LiveQuestions      []*QuestionCardState
 	Usage              *MessageUsage
+	Suggestions        []string
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
 	Approvals          []*ApprovalCard
 	outcome            agent.TurnOutcome
 	lastError          string
-	textNeedsBreak     bool   // Inserts a single paragraph break only when tools/reasoning separate two text phases
+	textNeedsBreak     bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
+	textBlocks         []streamTextBlock
 	mdDisplayIn        string // Cached raw display text used to avoid re-parsing Markdown link rewrites every frame
+	mdDisplayWorktree  string
 	mdDisplayStreaming bool
 	mdDisplayOut       string
 
@@ -277,16 +319,17 @@ func (m *Message) syncSignals() {
 	}
 }
 
-func (m *Message) formatDisplayMarkdown(raw string, streaming bool) string {
+func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool) string {
 	if m == nil {
-		return formatMarkdownGitHubLinksOpts(raw, streaming)
+		return formatMarkdownLinks(raw, worktreePath, streaming)
 	}
-	if m.mdDisplayIn == raw && m.mdDisplayStreaming == streaming && (raw == "" || m.mdDisplayOut != "") {
+	if m.mdDisplayIn == raw && m.mdDisplayWorktree == worktreePath && m.mdDisplayStreaming == streaming && (raw == "" || m.mdDisplayOut != "") {
 		return m.mdDisplayOut
 	}
 	m.mdDisplayIn = raw
+	m.mdDisplayWorktree = worktreePath
 	m.mdDisplayStreaming = streaming
-	m.mdDisplayOut = formatMarkdownGitHubLinksOpts(raw, streaming)
+	m.mdDisplayOut = formatMarkdownLinks(raw, worktreePath, streaming)
 	return m.mdDisplayOut
 }
 
@@ -314,38 +357,42 @@ const (
 // Thread maps an agent conversation (and optional native terminal) to either an
 // isolated Git worktree, a repository's main directory, or a lightweight quick chat.
 type Thread struct {
-	ID               string
-	RepoID           string
-	Title            string
-	Branch           string
-	BaseBranch       string
-	WorktreePath     string
-	Workspace        WorkspaceMode
-	Provider         Provider
-	ModelID          string
-	Effort           string
-	ModelLabel       string
-	SessionID        string
-	Mode             agent.PermissionMode
-	Status           ThreadStatus
-	Elapsed          string
-	StartedAt        time.Time
-	Pinned           bool
-	IsDemo           bool
-	WorktreeCreating bool // True while git worktree add is still running on disk
-	Files            []*DiffFile
-	Messages         []*Message
-	Queue            []QueuedMessage
-	TerminalLogs     []string
-	Term             *terminal.Terminal
-	TermErr          string
-	AgentTerm        *terminal.Terminal
-	AgentTermCmd     string
-	AgentTermErr     string
-	agentTermToken   string
-	RunHandle        *agent.RunHandle
-	runningMessage   *Message
-	savedMsgFP       string // Last persisted message fingerprint to skip unchanged per-thread disk writes
+	ID                string
+	RepoID            string
+	Title             string
+	Branch            string
+	BaseBranch        string
+	WorktreePath      string
+	Workspace         WorkspaceMode
+	Provider          Provider
+	ModelID           string
+	Effort            string
+	ModelLabel        string
+	SessionID         string
+	ForkPending       bool // Next turn forks SessionID into a new child session
+	Mode              agent.PermissionMode
+	AvailableCommands []agent.SlashCommand
+	ContextUsed       int
+	ContextWindow     int
+	Status            ThreadStatus
+	Elapsed           string
+	StartedAt         time.Time
+	Pinned            bool
+	IsDemo            bool
+	WorktreeCreating  bool // True while git worktree add is still running on disk
+	Files             []*DiffFile
+	Messages          []*Message
+	Queue             []QueuedMessage
+	TerminalLogs      []string
+	Term              *terminal.Terminal
+	TermErr           string
+	AgentTerm         *terminal.Terminal
+	agentTermToken    string
+	AgentTermCmd      string
+	AgentTermErr      string
+	RunHandle         *agent.RunHandle
+	runningMessage    *Message
+	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
 }
 
 func (t *Thread) workspaceMode() WorkspaceMode {

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release version tag (e.g. v0.1.0)"
+        description: "Release version tag (e.g. v0.2.0)"
         required: true
         type: string
 
@@ -36,6 +36,9 @@ jobs:
         id: meta
         shell: bash
         run: |
+          set -euo pipefail
+          # Mobile apps (iOS & Android) are intentionally decoupled from desktop
+          # v*.*.* releases and ship exclusively via .github/workflows/release-mobile.yml.
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           if [[ "${TAG}" == *-* ]]; then

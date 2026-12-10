@@ -16,6 +16,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/i18n"
+	"cove/internal/remote"
 	"cove/internal/updater"
 
 	"github.com/egoist/mygo"
@@ -32,11 +33,10 @@ type App struct {
 	Repos   []Repo
 	Threads []*Thread
 
-	// Multi-tab, multi-pane chat workspace (1 pane or 2 split panes).
-	Panes         []*ChatPane
-	FocusedPane   int
-	ChatSplitPct  float32
-	SplitVertical bool
+	// Panes is the visual order of the leaves in chatLayout.
+	Panes       []*ChatPane
+	FocusedPane int
+	chatLayout  *paneLayout
 
 	// Floating right-click context menu, command palette, modals, and composer dropdown pickers.
 	CommandPalette CommandPaletteState
@@ -128,6 +128,10 @@ type App struct {
 	NotifyApproval    bool
 	NotifyComplete    bool
 	HookPort          string
+	MobileSyncEnabled bool
+	// MobileSyncNetwork is "" (prefer Tailscale when detected) or "lan".
+	MobileSyncNetwork string
+	MobileQRModalOpen bool
 
 	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
 	SearchQuery              string
@@ -138,8 +142,14 @@ type App struct {
 	RepoCollapsed            map[string]bool
 	WorktreeCardCollapsed    map[string]bool // Collapses a worktree node and its nested agent sessions
 
-	// Diff panel selection, image lightbox/cache, and Markdown options.
+	// Diff panel selection, non-polluting file preview (committed branch diff or
+	// read-only file opened from a tool row), image lightbox/cache, and Markdown options.
 	ActiveFileIdx         int
+	PreviewFile           *DiffFile
+	PreviewThreadID       string
+	previewRev            uint64
+	previewRequestSeq     uint64
+	mdPreviewOverride     map[string]bool
 	LightboxImagePath     string
 	LightboxImages        []string
 	LightboxIndex         int
@@ -149,15 +159,23 @@ type App struct {
 	renderingThread       *Thread
 	renderingWorktreePath string
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
+	revealFileFunc        func(path string)
 	notifyFunc            func(mygo.NotificationOptions)
 	MarkdownOpts          markdown.Options
 	ReasoningMDOpts       markdown.Options
+	UserMDOpts            markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
-	Runner             agent.Runner
-	HookServer         *agent.HookServer
-	CLIStatus          map[agent.Provider]agent.CLIStatus
-	AgentUpdater       *agent.CLIUpdater
+	Runner       agent.Runner
+	HookServer   *agent.HookServer
+	CLIStatus    map[agent.Provider]agent.CLIStatus
+	CLIAuth      map[agent.Provider]agent.AuthStatus
+	AgentUpdater *agent.CLIUpdater
+	remote       remoteSyncState
+	// tailscaleDetect probes the system tailscale CLI for the given listen
+	// port. Nil in headless tests (EnableLiveRuntime installs the real probe)
+	// so unit tests never exec external binaries.
+	tailscaleDetect    func(port string) remote.TailscaleStatus
 	AgentUpdates       map[Provider]*AgentUpdateEntry
 	agentUpdateChecked bool
 
@@ -211,7 +229,6 @@ func NewApp() *App {
 			},
 		},
 		FocusedPane:  0,
-		ChatSplitPct: 50,
 		SidebarWidth: 260,
 		DiffWidth:    410,
 		ShowDiff:     false,
@@ -223,6 +240,8 @@ func NewApp() *App {
 			ProviderAntigravity: true,
 			ProviderOpenCode:    true,
 			ProviderHermes:      true,
+			ProviderZCode:       true,
+			ProviderPi:          true,
 		},
 		ProviderModels: map[Provider][]agent.ModelChoice{
 			ProviderClaude:      agent.DefaultModels(agent.ProviderClaude),
@@ -230,6 +249,8 @@ func NewApp() *App {
 			ProviderAntigravity: agent.DefaultModels(agent.ProviderAntigravity),
 			ProviderOpenCode:    agent.DefaultModels(agent.ProviderOpenCode),
 			ProviderHermes:      agent.DefaultModels(agent.ProviderHermes),
+			ProviderZCode:       agent.DefaultModels(agent.ProviderZCode),
+			ProviderPi:          agent.DefaultModels(agent.ProviderPi),
 		},
 		DefaultModels:         map[Provider]string{},
 		DefaultEfforts:        map[Provider]string{},
@@ -245,7 +266,9 @@ func NewApp() *App {
 		NotifyApproval:        true,
 		NotifyComplete:        true,
 		HookPort:              "54912",
+		MobileSyncEnabled:     true,
 	}
+	a.chatLayout = &paneLayout{pane: a.Panes[0]}
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	return a
@@ -274,6 +297,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.HookPort = p.HookPort
 	a.DisableAutoUpdate = p.DisableAutoUpdate
 	a.SkippedVersion = p.SkippedVersion
+	a.MobileSyncEnabled = p.MobileSyncOn()
+	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -310,7 +335,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 		}
 	}
-	if len(p.Repos) > 0 || len(p.Threads) > 0 {
+	repairedIDs := false
+	if len(p.Repos) > 0 || len(p.Threads) > 0 || p.ChatLayout != nil {
 		// Advance a.seq past every persisted numeric ID before allocating any new
 		// IDs so newly created repos/threads/messages after restart never collide
 		// with restored items (which would cause two sidebar rows to share one ID).
@@ -327,7 +353,6 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 		}
 
-		repairedIDs := false
 		a.Repos = make([]Repo, 0, len(p.Repos))
 		seenRepoIDs := map[string]bool{}
 		for _, sr := range p.Repos {
@@ -347,6 +372,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Path:       sr.Path,
 				BaseBranch: base,
 				Branches:   []string{base},
+				RemoteHost: sr.RemoteHost,
+				RemoteSlug: sr.RemoteSlug,
 				IsDemo:     false,
 			})
 		}
@@ -459,6 +486,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 							Label:    ti.Label,
 							Meta:     ti.Meta,
 							Detail:   ti.Detail,
+							Images:   ti.Images,
 							ExitCode: ti.ExitCode,
 						})
 					}
@@ -535,29 +563,15 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 			a.Threads = append(a.Threads, th)
 		}
-		if repairedIDs {
-			a.savePreferences()
-		}
-		if len(a.Threads) > 0 {
-			a.ActiveThreadID = a.Threads[0].ID
-			a.Panes = []*ChatPane{
-				{
-					ID:        a.nextID("pane"),
-					Tabs:      []*ChatTab{{ID: a.nextID("tab"), ThreadID: a.Threads[0].ID}},
-					ActiveTab: 0,
-				},
-			}
+		if p.ChatLayout == nil {
+			a.resetChatPanes()
 		} else {
 			a.ActiveThreadID = ""
-			a.Panes = []*ChatPane{
-				{
-					ID:        a.nextID("pane"),
-					Tabs:      []*ChatTab{a.newBlankTab()},
-					ActiveTab: 0,
-				},
-			}
+			a.restorePaneLayout(p.ChatLayout)
 		}
-		a.FocusedPane = 0
+	}
+	if repairedIDs {
+		a.savePreferences()
 	}
 	a.Sync()
 }
@@ -668,6 +682,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 					Label:    it.Label,
 					Meta:     it.Meta,
 					Detail:   truncateRunes(it.Detail, 6000),
+					Images:   it.Images,
 					ExitCode: it.ExitCode,
 				})
 			}
@@ -731,6 +746,9 @@ func threadMessagesFingerprint(th *Thread) string {
 				}
 				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s",
 					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000)))
+				for _, path := range it.Images {
+					writeSep("img:" + path)
+				}
 			}
 		}
 	}
@@ -757,6 +775,8 @@ func (a *App) savePreferences() {
 			Name:       r.Name,
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
+			RemoteHost: r.RemoteHost,
+			RemoteSlug: r.RemoteSlug,
 		})
 	}
 
@@ -836,6 +856,7 @@ func (a *App) savePreferences() {
 		}
 	}
 	prefsPath := a.PrefsPath
+	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
@@ -847,6 +868,7 @@ func (a *App) savePreferences() {
 		LastBaseBranches:  lastBaseBranches,
 		Repos:             savedRepos,
 		Threads:           savedThreads,
+		ChatLayout:        a.savePaneLayout(a.chatLayout, activeIDs),
 		WorkspaceName:     a.WorkspaceName,
 		ExternalEditor:    a.ExternalEditor,
 		ThemeMode:         a.ThemeMode,
@@ -864,6 +886,8 @@ func (a *App) savePreferences() {
 		HookPort:          a.HookPort,
 		DisableAutoUpdate: a.DisableAutoUpdate,
 		SkippedVersion:    a.SkippedVersion,
+		MobileSyncEnabled: &mobileSyncOn,
+		MobileSyncNetwork: a.MobileSyncNetwork,
 	}
 
 	a.enqueuePersist(func() {
@@ -1200,8 +1224,10 @@ func expandHome(p string) string {
 	return home + p[1:]
 }
 
-// Close shuts down active agent processes, Ghostty terminals, and the Hook server.
+// Close shuts down active agent processes, Ghostty terminals, the embedded
+// remote sync server, and the Hook server.
 func (a *App) Close() {
+	a.StopRemoteServer()
 	if a.Update.cancel != nil {
 		a.Update.cancel()
 		a.Update.cancel = nil
@@ -1218,6 +1244,9 @@ func (a *App) Close() {
 			t.AgentTerm = nil
 		}
 	}
+	if closer, ok := a.Runner.(interface{ Close() }); ok {
+		closer.Close()
+	}
 	if a.HookServer != nil {
 		_ = a.HookServer.Close()
 		a.HookServer = nil
@@ -1225,6 +1254,8 @@ func (a *App) Close() {
 	// Drain in-flight background diff refreshes before persistence (since a
 	// completed refresh may enqueue a preference save) and before exit/cleanup.
 	a.diffRefreshWG.Wait()
+	a.persistWG.Wait()
+	a.savePreferences()
 	a.persistWG.Wait()
 }
 
@@ -1275,7 +1306,11 @@ func (a *App) resolvePalette() components.Palette {
 	mdTheme.LineHeight = 1.55
 	mdTheme.Text = pal.Text
 	mdTheme.Muted = pal.TextMuted
-	mdTheme.LinkWeight = 500
+	mdTheme.StrongWeight = components.WeightMedium
+	mdTheme.LinkWeight = components.WeightMedium
+	for i := range mdTheme.Headings {
+		mdTheme.Headings[i].Weight = components.WeightMedium
+	}
 	a.MarkdownOpts.Theme = mdTheme
 	if a.MarkdownOpts.LoadImage == nil {
 		a.MarkdownOpts.LoadImage = a.loadMarkdownImage
@@ -1286,8 +1321,17 @@ func (a *App) resolvePalette() components.Palette {
 	if a.MarkdownOpts.OnLink == nil {
 		a.MarkdownOpts.OnLink = a.openMarkdownLink
 	}
+	if a.MarkdownOpts.LinkMenu == nil {
+		a.MarkdownOpts.LinkMenu = a.buildMarkdownLinkMenu
+	}
+	if a.MarkdownOpts.Preview == nil {
+		a.MarkdownOpts.Preview = a.buildMarkdownLinkPreview
+	}
 	if a.MarkdownOpts.LinkIcon == nil {
 		a.MarkdownOpts.LinkIcon = a.markdownLinkIcon
+	}
+	if a.MarkdownOpts.Resolve == nil {
+		a.MarkdownOpts.Resolve = a.resolveMarkdownReference
 	}
 	if a.MarkdownOpts.CodeLink == nil {
 		a.MarkdownOpts.CodeLink = a.resolveCodeLink
@@ -1300,7 +1344,11 @@ func (a *App) resolvePalette() components.Palette {
 	rsTheme.LineHeight = 1.55
 	rsTheme.Text = pal.TextSecondary
 	rsTheme.Muted = pal.TextMuted
-	rsTheme.LinkWeight = 500
+	rsTheme.StrongWeight = components.WeightMedium
+	rsTheme.LinkWeight = components.WeightMedium
+	for i := range rsTheme.Headings {
+		rsTheme.Headings[i].Weight = components.WeightMedium
+	}
 	a.ReasoningMDOpts.Theme = rsTheme
 	if a.ReasoningMDOpts.LoadImage == nil {
 		a.ReasoningMDOpts.LoadImage = a.loadMarkdownImage
@@ -1311,11 +1359,42 @@ func (a *App) resolvePalette() components.Palette {
 	if a.ReasoningMDOpts.OnLink == nil {
 		a.ReasoningMDOpts.OnLink = a.openMarkdownLink
 	}
+	if a.ReasoningMDOpts.LinkMenu == nil {
+		a.ReasoningMDOpts.LinkMenu = a.buildMarkdownLinkMenu
+	}
+	if a.ReasoningMDOpts.Preview == nil {
+		a.ReasoningMDOpts.Preview = a.buildMarkdownLinkPreview
+	}
 	if a.ReasoningMDOpts.LinkIcon == nil {
 		a.ReasoningMDOpts.LinkIcon = a.markdownLinkIcon
 	}
+	if a.ReasoningMDOpts.Resolve == nil {
+		a.ReasoningMDOpts.Resolve = a.resolveMarkdownReference
+	}
 	if a.ReasoningMDOpts.CodeLink == nil {
 		a.ReasoningMDOpts.CodeLink = a.resolveCodeLink
+	}
+
+	userTheme := markdown.DefaultTheme(uiTheme)
+	userTheme.Font = pal.UIFont
+	userTheme.CodeFont = pal.MonoFont
+	userTheme.FontSize = 13
+	userTheme.LineHeight = 1.45
+	userTheme.Text = pal.Text
+	userTheme.Muted = pal.TextMuted
+	userTheme.LinkWeight = 500
+	a.UserMDOpts.Theme = userTheme
+	if a.UserMDOpts.OnLink == nil {
+		a.UserMDOpts.OnLink = a.openMarkdownLink
+	}
+	if a.UserMDOpts.LinkMenu == nil {
+		a.UserMDOpts.LinkMenu = a.buildMarkdownLinkMenu
+	}
+	if a.UserMDOpts.Preview == nil {
+		a.UserMDOpts.Preview = a.buildMarkdownLinkPreview
+	}
+	if a.UserMDOpts.LinkIcon == nil {
+		a.UserMDOpts.LinkIcon = a.markdownLinkIcon
 	}
 	return pal
 }
@@ -1393,7 +1472,7 @@ func (a *App) View() {
 			return
 		}
 		if a.ShowSettings {
-			if a.CommandPalette.Open || a.Update.ModalOpen {
+			if a.CommandPalette.Open || a.Update.ModalOpen || a.MobileQRModalOpen {
 				return
 			}
 			if a.FontPicker.Open {
@@ -1444,6 +1523,9 @@ func (a *App) View() {
 			return
 		}
 		a.ShowDiff = !a.ShowDiff
+		if !a.ShowDiff {
+			a.clearPreviewFile()
+		}
 		a.markScreen()
 		a.markDiff()
 	})
@@ -1529,7 +1611,8 @@ func (a *App) View() {
 		style.Height(style.Fill),
 		style.Background(pal.Background),
 		style.Dynamic(func() style.Attr { return style.Font(a.sig.uiFont.Get()) }),
-		style.FontWeight(style.Light),
+		style.FontWeight(components.WeightRegular),
+		style.LetterSpacing(components.TrackingBody),
 	)
 	a.rootEl = root
 
@@ -1658,7 +1741,7 @@ func (a *App) renderToastViewport(pal components.Palette) {
 				style.Shadow(style.BoxShadow{Y: 8, Blur: 24, Color: pal.ShadowSoft}),
 				components.ToastTransition,
 			).Children(func() {
-				ui.Text(toast.Toast.Title).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+				ui.Text(toast.Toast.Title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 				if toast.Toast.Action != "" {
 					toast.ActionButton().Label(toast.Toast.Action).Style(
 						style.Padding(3, 8),
@@ -1666,7 +1749,7 @@ func (a *App) renderToastViewport(pal components.Palette) {
 						style.Background(pal.PrimaryBg),
 						style.Cursor(style.CursorPointer),
 					).Children(func() {
-						ui.Text(toast.Toast.Action).Style(style.FontSize(11), style.FontWeight(style.Medium), style.TextColor(pal.PrimaryText), style.SingleLine(true))
+						ui.Text(toast.Toast.Action).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.PrimaryText), style.SingleLine(true))
 					})
 				}
 			})
@@ -1698,30 +1781,8 @@ func (a *App) renderChatPanes(pal components.Palette) {
 		}
 	})
 	wrap.Children(func() {
-		paneMode := func() int {
-			if a.sig.paneCount.Get() <= 1 {
-				return 0
-			}
-			if a.sig.splitVertical.Get() {
-				return 2
-			}
-			return 1
-		}
-		ui.DynamicOn(paneMode, func(mode int) {
-			switch mode {
-			case 0:
-				a.renderChatPane(pal, 0)
-			case 2:
-				ui.SplitVerticalPercent(a.sig.chatSplitPct,
-					func() { a.renderChatPane(pal, 0) },
-					func() { a.renderChatPane(pal, 1) },
-				).Reset(50).Style(style.Width(style.Fill), style.Height(style.Fill))
-			default:
-				ui.SplitPercent(a.sig.chatSplitPct,
-					func() { a.renderChatPane(pal, 0) },
-					func() { a.renderChatPane(pal, 1) },
-				).Reset(50).Style(style.Width(style.Fill), style.Height(style.Fill))
-			}
+		ui.DynamicOn(a.sig.chatLayout.Get, func(layout *paneLayout) {
+			a.renderPaneLayout(pal, layout, true, true)
 		})
 	})
 }
@@ -1918,6 +1979,9 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	tab.Attachments = nil
 
 	if busy, liveMsg := threadActiveRun(t); busy {
+		if a.trySteerActiveRun(tab, t, liveMsg, text, refs, atts) {
+			return
+		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
 		if c != nil {
 			c.Toast(a.t("toast.steeredMessage"))
@@ -1935,6 +1999,9 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	if busy, liveMsg := threadActiveRun(t); busy {
+		if a.trySteerActiveRun(tab, t, liveMsg, qm.Text, qm.QuotedRefs, qm.Attachments) {
+			return
+		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
 		if c != nil {
 			c.Toast(a.t("toast.steeredMessage"))
@@ -1979,6 +2046,81 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 }
 
+func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text string, refs []string, atts []Attachment) bool {
+	if t == nil || t.IsDemo || t.RunHandle == nil || !t.RunHandle.CanSteer() {
+		return false
+	}
+	text = strings.TrimSpace(text)
+	atts = cloneAttachments(atts)
+	if text == "" && len(atts) == 0 {
+		return false
+	}
+	displayText := formatPromptDisplay(text, refs)
+	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
+	expectedHandle := t.RunHandle
+
+	applySteered := func() {
+		if t.runningMessage != nil {
+			liveMsg = t.runningMessage
+		}
+		if liveMsg != nil {
+			liveMsg.finishStream()
+		}
+		t.Messages = append(t.Messages, &Message{
+			ID:          a.nextID("msg-u"),
+			IsUser:      true,
+			Text:        displayText,
+			Attachments: atts,
+		})
+		nextReply := &Message{
+			ID:           a.nextID("msg-a"),
+			ThinkingLive: true,
+		}
+		t.Messages = append(t.Messages, nextReply)
+		t.runningMessage = nextReply
+		t.Status = StatusRunning
+		t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("↯ steered active session: %q", agentPrompt))
+		if tab != nil {
+			tab.ForceScrollBottom = true
+		}
+		a.savePreferences()
+		if a.uiCtx != nil {
+			a.uiCtx.Toast(a.t("toast.steeredMessage"))
+		}
+		a.Sync()
+	}
+
+	// Never block the desktop UI frame on a stdio RPC round-trip; run Steer off
+	// the UI thread when a live window is attached and fall back cleanly if the
+	// server rejects or the turn ends before Steer arrives.
+	if a.Win != nil {
+		go func() {
+			ok := expectedHandle.Steer(agentPrompt, imagePaths)
+			a.runOnUI(func() {
+				if ok && t.RunHandle == expectedHandle {
+					applySteered()
+					return
+				}
+				if busy, curLive := threadActiveRun(t); busy {
+					a.cancelActiveTurnForSteer(t, curLive)
+				}
+				if a.uiCtx != nil {
+					a.uiCtx.Toast(a.t("toast.steeredMessage"))
+				}
+				a.dispatchPromptToThread(tab, t, text, refs, atts)
+				a.Sync()
+			})
+		}()
+		return true
+	}
+
+	if !expectedHandle.Steer(agentPrompt, imagePaths) {
+		return false
+	}
+	applySteered()
+	return true
+}
+
 func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
 	if t == nil {
 		return
@@ -2007,7 +2149,7 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 	}
 
 	displayText := formatPromptDisplay(text, refs)
-	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
+	agentPrompt, imagePaths, filePaths := buildAgentPromptWithFiles(displayText, atts)
 
 	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
 	if len(t.Messages) == 0 {
@@ -2046,7 +2188,8 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
-		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths)
+		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
+		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
 		return
 	}
 
@@ -2855,6 +2998,7 @@ func (a *App) deleteSessionOnly(id string) {
 	a.ActiveFileIdx = 0
 	if !t.IsDemo {
 		a.savePreferences()
+		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
 	_ = title
 }
@@ -2882,6 +3026,9 @@ func (a *App) deleteThreadByID(id string) {
 			continue
 		}
 		th.cancelTurn()
+		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
+			closer.CloseThread(th.ID)
+		}
 		if th.Term != nil {
 			th.Term.Close()
 			th.Term = nil
@@ -2907,6 +3054,7 @@ func (a *App) deleteThreadByID(id string) {
 	a.ActiveFileIdx = 0
 	if !isDemo {
 		a.savePreferences()
+		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
 	_ = branch
 }
@@ -2931,6 +3079,9 @@ func (a *App) removeRepo(repoID string) {
 			continue
 		}
 		th.cancelTurn()
+		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
+			closer.CloseThread(th.ID)
+		}
 		if th.Term != nil {
 			th.Term.Close()
 			th.Term = nil

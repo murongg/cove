@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 func (a *App) renderDiffPanel(pal components.Palette) {
@@ -35,13 +36,14 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				a.sig.diffRev.Get()
 				t := a.activeThread()
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(a.t("diff.changes")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(a.t("diff.changes")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					if t != nil {
 						add, del := t.diffStats()
 						ui.Row().Style(s.Gap(4)).Children(func() {
 							ui.Textf("+%d", add).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
 								s.Font(pal.EffectiveMonoFont()),
 								s.FontSize(11),
+								s.FontFeatures(components.TabularNums),
 								s.TextColor(pal.Success),
 								s.SingleLine(true),
 							)
@@ -49,6 +51,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 								ui.Textf("-%d", del).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
 									s.Font(pal.EffectiveMonoFont()),
 									s.FontSize(11),
+									s.FontFeatures(components.TabularNums),
 									s.TextColor(pal.Danger),
 									s.SingleLine(true),
 								)
@@ -68,9 +71,20 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 						})
 					}
 				})
-				components.Segmented(pal, a.sig.diffLayout, false, a.t("diff.unified"), a.t("diff.split"))
+				ui.Dynamic(func() {
+					a.sig.diffRev.Get()
+					a.sig.diffFileKey.Get()
+					t := a.activeThread()
+					cur := a.activeDiffPanelFile()
+					hideLayoutSeg := cur != nil && (a.isShowingMarkdownPreview(t, cur) ||
+						(cur.PanelDiff != nil && cur.PanelDiff.ExpandUnchanged))
+					if !hideLayoutSeg {
+						components.Segmented(pal, a.sig.diffLayout, false, a.t("diff.unified"), a.t("diff.split"))
+					}
+				})
 				components.IconButton(pal, a.t("diff.closePanel"), icons.closeX, false).OnClick(func() {
 					a.ShowDiff = false
+					a.clearPreviewFile()
 					a.markScreen()
 				})
 			})
@@ -80,84 +94,89 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 			ui.Dynamic(func() {
 				a.sig.diffRev.Get()
+				a.sig.diffFileKey.Get()
 				t := a.activeThread()
-				if t == nil || len(t.Files) == 0 {
+				preview := a.activePreviewFile()
+				if preview == nil && t != nil && len(t.Files) > 0 && (a.ActiveFileIdx < 0 || a.ActiveFileIdx >= len(t.Files)) {
+					a.ActiveFileIdx = 0
+				}
+				cur := a.activeDiffPanelFile()
+				if t == nil || cur == nil {
 					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
-						ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text))
+						ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 						ui.Text(a.t("diff.emptySubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					})
 					return
 				}
-				if a.ActiveFileIdx < 0 || a.ActiveFileIdx >= len(t.Files) {
-					a.ActiveFileIdx = 0
-				}
-				cur := t.Files[a.ActiveFileIdx]
 
 				rowPadV := float32(6)
 				if a.CompactDensity {
 					rowPadV = 4
 				}
 
-				// Changed Files List.
-				ui.ScrollView().Style(
-					s.MaxHeight(136),
-					s.Width(s.Fill),
-					s.Padding(8, 10),
-					s.Background(pal.Stage),
-					s.BorderWidth(0, 0, 1, 0),
-					s.BorderColor(pal.BorderSubtle),
-					s.NoShrink(true),
-				).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-						for i, f := range t.Files {
-							idx := i
-							file := f
-							active := idx == a.ActiveFileIdx
-							kindColor := pal.Warning
-							if file.ChangeKind == "A" {
-								kindColor = pal.Success
-							} else if file.ChangeKind == "D" {
-								kindColor = pal.Danger
-							}
+				// Changed Files List (shown whenever the working tree has live diffs).
+				if len(t.Files) > 0 {
+					ui.ScrollView().Style(
+						s.MaxHeight(136),
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Background(pal.Stage),
+						s.BorderWidth(0, 0, 1, 0),
+						s.BorderColor(pal.BorderSubtle),
+						s.NoShrink(true),
+					).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+							for i, f := range t.Files {
+								idx := i
+								file := f
+								active := preview == nil && idx == a.ActiveFileIdx
+								kindColor := pal.Warning
+								if file.ChangeKind == "A" {
+									kindColor = pal.Success
+								} else if file.ChangeKind == "D" {
+									kindColor = pal.Danger
+								}
 
-							attrs := []s.Attr{
-								s.Width(s.Fill),
-								s.Padding(rowPadV, 9),
-								s.Radius(8),
-								s.Justify(s.SpaceBetween),
-								s.Align(s.Center),
-								s.Gap(8),
-								s.Cursor(s.CursorPointer),
-								s.BorderWidth(1),
-								components.PressScale(0.985),
-								components.HoverTransition,
-							}
-							if active {
-								attrs = append(attrs, s.Background(pal.Surface), s.BorderColor(pal.Border))
-							} else {
-								attrs = append(attrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
-							}
-							row := ui.ButtonBase().Key("panel-" + file.Path).Label(file.Path).Style(attrs...).OnClick(func() {
-								a.ActiveFileIdx = idx
-								a.markDiff()
-							})
-							row.Children(func() {
-								ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-									ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(kindColor), s.SingleLine(true))
-									ui.Text(file.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
+								attrs := []s.Attr{
+									s.Width(s.Fill),
+									s.Padding(rowPadV, 9),
+									s.Radius(8),
+									s.Justify(s.SpaceBetween),
+									s.Align(s.Center),
+									s.Gap(8),
+									s.Cursor(s.CursorPointer),
+									s.BorderWidth(1),
+									components.PressScale(0.985),
+									components.HoverTransition,
+								}
+								if active {
+									attrs = append(attrs, s.Background(pal.Surface), s.BorderColor(pal.Border))
+								} else {
+									attrs = append(attrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								row := ui.ButtonBase().Key("panel-" + file.Path).Label(file.Path).Style(attrs...).OnClick(func() {
+									a.clearPreviewFile()
+									a.ActiveFileIdx = idx
+									a.markDiff()
 								})
-								ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
-									ui.Textf("+%d", file.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Success), s.SingleLine(true))
-									if file.Deleted > 0 {
-										ui.Textf("-%d", file.Deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Danger), s.SingleLine(true))
-									}
+								row.Children(func() {
+									ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+										ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(kindColor), s.SingleLine(true))
+										ui.Text(file.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
+									})
+									ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
+										ui.Textf("+%d", file.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.SingleLine(true))
+										if file.Deleted > 0 {
+											ui.Textf("-%d", file.Deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Danger), s.SingleLine(true))
+										}
+									})
 								})
-							})
-						}
+							}
+						})
 					})
-				})
+				}
 
-				// Active File Bar + Quote into Chat button.
+				// Active File Bar + Markdown Preview/Diff toggle + Quote into Chat button.
 				ui.Row().Style(
 					s.Padding(7, 12),
 					s.BorderWidth(0, 0, 1, 0),
@@ -167,10 +186,70 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 					s.Gap(8),
 					s.NoShrink(true),
 				).Children(func() {
-					ui.Text(cur.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-					components.GhostButton(pal, a.t("diff.quoteInChat"), nil, pal.Text, false).OnClick(func() {
-						a.addQuoteRefToTab(a.activeTab(), cur.Name)
-						a.markChat()
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Text(cur.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+						if preview != nil && (preview.Added > 0 || preview.Deleted > 0) {
+							ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
+								if preview.Added > 0 {
+									ui.Textf("+%d", preview.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Success), s.SingleLine(true))
+								}
+								if preview.Deleted > 0 {
+									ui.Textf("-%d", preview.Deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Danger), s.SingleLine(true))
+								}
+							})
+						}
+					})
+					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						if canPreviewMarkdown(cur) {
+							showingMD := a.isShowingMarkdownPreview(t, cur)
+							altLabel := a.t("diff.diffView")
+							if cur.ChangeKind == "" {
+								altLabel = a.t("diff.source")
+							}
+							renderModeBtn := func(key, label string, active bool, wantPreview bool) {
+								btnAttrs := []s.Attr{
+									s.Padding(2, 8),
+									s.Radius(6),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									s.BorderWidth(1),
+									components.HoverTransition,
+								}
+								txtCol := pal.TextMuted
+								txtWeight := s.Weight(400)
+								if active {
+									btnAttrs = append(btnAttrs, s.Background(pal.Surface), s.BorderColor(pal.BorderSubtle))
+									txtCol = pal.Text
+									txtWeight = s.Medium
+								} else {
+									btnAttrs = append(btnAttrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								btn := ui.ButtonBase().Key(key).Label(label).Style(btnAttrs...).OnClick(func() {
+									a.setMarkdownPreview(t, cur, wantPreview)
+								})
+								btn.Children(func() {
+									ui.Text(label).Style(s.FontSize(11), s.FontWeight(txtWeight), s.TextColor(txtCol), s.SingleLine(true))
+								})
+							}
+							ui.Row().Key("diff-md-toggle").Style(
+								s.Padding(2),
+								s.Gap(2),
+								s.Radius(8),
+								s.Background(pal.SurfaceMuted),
+								s.BorderWidth(1),
+								s.BorderColor(pal.BorderSubtle),
+								s.Align(s.Center),
+								s.NoShrink(true),
+							).Children(func() {
+								renderModeBtn("diff-md-preview-btn", a.t("diff.preview"), showingMD, true)
+								renderModeBtn("diff-md-alt-btn", altLabel, !showingMD, false)
+							})
+						}
+						components.GhostButton(pal, a.t("diff.quoteInChat"), nil, pal.Text, false).OnClick(func() {
+							a.addQuoteRefToTab(a.activeTab(), cur.Name)
+							a.markChat()
+						})
 					})
 				})
 			})
@@ -192,28 +271,44 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 					return
 				}
 				t := a.activeThread()
-				if t == nil || len(t.Files) == 0 {
+				cur := a.activeDiffPanelFile()
+				if t == nil || cur == nil || cur.PanelDiff == nil {
 					return
 				}
-				idx := a.ActiveFileIdx
-				if idx < 0 || idx >= len(t.Files) {
-					idx = 0
-				}
-				cur := t.Files[idx]
-				wantLayout := editor.DiffUnified
-				if a.sig.diffLayout.Peek() == 1 {
-					wantLayout = editor.DiffSplit
+				if a.isShowingMarkdownPreview(t, cur) {
+					rawMD := cur.PanelDiff.New.String()
+					prevThread, prevWT := a.renderingThread, a.renderingWorktreePath
+					a.renderingThread, a.renderingWorktreePath = t, t.WorktreePath
+					defer func() {
+						a.renderingThread, a.renderingWorktreePath = prevThread, prevWT
+					}()
+					ui.ScrollView().Key("diff-md-preview").Style(
+						s.Grow(1),
+						s.Width(s.Fill),
+						s.MinHeight(0),
+						s.Padding(16, 20),
+						s.Background(pal.Surface),
+					).Children(func() {
+						markdown.View(formatMarkdownLinks(rawMD, t.WorktreePath, false), &a.MarkdownOpts).
+							Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
+					})
+					return
 				}
 				prev := cur.PanelDiff
+				wantLayout := editor.DiffUnified
+				if a.sig.diffLayout.Peek() == 1 && !prev.ExpandUnchanged {
+					wantLayout = editor.DiffSplit
+				}
 				next := &editor.DiffState{
-					Old:           prev.Old,
-					New:           prev.New,
-					Layout:        wantLayout,
-					Inline:        prev.Inline,
-					Indicators:    prev.Indicators,
-					LineSelection: prev.LineSelection,
-					Wrap:          prev.Wrap,
-					Font:          prev.Font,
+					Old:             prev.Old,
+					New:             prev.New,
+					Layout:          wantLayout,
+					Inline:          prev.Inline,
+					Indicators:      prev.Indicators,
+					LineSelection:   prev.LineSelection,
+					Wrap:            prev.Wrap,
+					ExpandUnchanged: prev.ExpandUnchanged,
+					Font:            prev.Font,
 				}
 				next.Font.Family = pal.EffectiveMonoFont()
 				cur.PanelDiff = next

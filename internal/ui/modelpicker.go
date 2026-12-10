@@ -24,6 +24,30 @@ type ModelPickerState struct {
 	Anchor      ui.Rect
 	SubmenuIdx  int     // Index in choices whose Thinking-effort side card is open (-1 = none)
 	SubmenuTopY float32 // Vertical alignment anchor for the floating Thinking-effort card
+	CustomDraft string
+	customSig   *ui.Signal[string]
+	submenuRev  *ui.Signal[int]
+}
+
+func (m *ModelPickerState) ensureSubmenuRev() *ui.Signal[int] {
+	if m.submenuRev == nil {
+		m.submenuRev = ui.NewSignal(0)
+	}
+	return m.submenuRev
+}
+
+func (m *ModelPickerState) bumpSubmenu() {
+	sig := m.ensureSubmenuRev()
+	sig.Set(sig.Peek() + 1)
+}
+
+func (m *ModelPickerState) ensureCustomSig() *ui.Signal[string] {
+	if m.customSig == nil {
+		m.customSig = ui.NewSignal(m.CustomDraft)
+	} else if m.customSig.Peek() != m.CustomDraft {
+		m.customSig.Set(m.CustomDraft)
+	}
+	return m.customSig
 }
 
 func (a *App) modelsForProvider(p Provider) []agent.ModelChoice {
@@ -188,7 +212,7 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
 	name := baseLbl
-	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes {
+	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes && p != ProviderZCode && p != ProviderPi {
 		name = provName + " · " + name
 	}
 	if effLbl != "" {
@@ -279,7 +303,7 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 
 			card, _, _ := anchoredPopoverCard(pal, "simple-picker-card", a.SimplePicker.Anchor, cardW, 180, 81, winBounds)
 			card.Style(s.Padding(8), s.Gap(6)).Children(func() {
-				ui.Text(a.t(titleKey)).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(pal.TextMuted), s.Padding(0, 4))
+				ui.Text(a.t(titleKey)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(0, 4))
 
 				ui.ScrollView().Key("simple-picker-scroll").Style(s.MaxHeight(196), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
@@ -317,7 +341,7 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 								row.Children(func() {
 									ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 										ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-										ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+										ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 									})
 									if selected {
 										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
@@ -452,7 +476,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 		ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
 			renderProviderIcon(prov, 14, pal)
 			ui.Text(a.tf("picker.selectModeFor", map[string]any{"agent": providerDisplayName(prov)})).
-				Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+				Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 		})
 
 		ui.ScrollView().Key("mode-picker-scroll").Style(s.MaxHeight(320), s.Width(s.Fill)).Children(func() {
@@ -496,7 +520,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 								if opt.Danger {
 									titleCol = pal.Danger
 								}
-								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(titleCol), s.SingleLine(true), s.NoShrink(true))
+								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleCol), s.SingleLine(true), s.NoShrink(true))
 								ui.Text(opt.FlagHint).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							})
 							ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
@@ -721,6 +745,105 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 	a.Sync()
 }
 
+// forkThreadToNewTab creates a new sibling conversation tab in the same worktree
+// with src's SessionID and ForkPending=true so the next turn forks the session
+// (via Claude --fork-session, Codex thread/fork, or ACP session/fork).
+func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
+	if src == nil {
+		return nil
+	}
+	var clonedMsgs []*Message
+	for _, m := range src.Messages {
+		if m == nil {
+			continue
+		}
+		cp := &Message{
+			ID:           a.nextID("msg-fk"),
+			IsUser:       m.IsUser,
+			Text:         m.Text,
+			WorkDuration: m.WorkDuration,
+		}
+		if m.Usage != nil {
+			u := *m.Usage
+			cp.Usage = &u
+		}
+		if len(m.PlanSteps) > 0 {
+			cp.PlanSteps = append([]PlanStep(nil), m.PlanSteps...)
+		}
+		clonedMsgs = append(clonedMsgs, cp)
+	}
+	title := strings.TrimSpace(src.Title)
+	if title == "" {
+		title = src.shortBranch()
+	}
+	if title == "" {
+		title = a.t("tab.newChat")
+	}
+	th := &Thread{
+		ID:                a.nextID("th"),
+		RepoID:            src.RepoID,
+		Title:             truncateRunes(title+" · "+a.t("menu.forkShort"), 48),
+		Branch:            src.Branch,
+		BaseBranch:        src.BaseBranch,
+		WorktreePath:      src.WorktreePath,
+		Workspace:         src.workspaceMode(),
+		Provider:          src.Provider,
+		ModelID:           src.ModelID,
+		Effort:            src.Effort,
+		ModelLabel:        src.ModelLabel,
+		SessionID:         src.SessionID,
+		ForkPending:       src.SessionID != "",
+		Mode:              src.Mode,
+		AvailableCommands: append([]agent.SlashCommand(nil), src.AvailableCommands...),
+		ContextUsed:       src.ContextUsed,
+		ContextWindow:     src.ContextWindow,
+		Status:            StatusReady,
+		IsDemo:            src.IsDemo,
+		Files:             src.Files,
+		Messages:          clonedMsgs,
+	}
+	a.Threads = append([]*Thread{th}, a.Threads...)
+	if pane == nil {
+		pane = a.focusedPane()
+	}
+	a.openThreadInPane(pane, th.ID)
+	if !th.IsDemo {
+		a.savePreferences()
+		if th.hasGitRepo() {
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+	}
+	a.pendingToast = a.tf("toast.forked", map[string]any{"title": th.Title})
+	a.Sync()
+	return th
+}
+
+func (a *App) renderCustomModelRow(pal components.Palette, keyPrefix string, onApply func(modelID string)) {
+	customSig := a.ModelPicker.ensureCustomSig()
+	ui.Watch(customSig.Get, func(v, _ string) {
+		a.ModelPicker.CustomDraft = v
+	})
+	submit := func() {
+		id := strings.TrimSpace(customSig.Peek())
+		if id == "" {
+			return
+		}
+		a.ModelPicker.CustomDraft = ""
+		customSig.Set("")
+		onApply(id)
+	}
+	ui.Row().Key(keyPrefix+"custom-row").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Padding(0, 2, 2, 2)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			components.TextField(pal, keyPrefix+"custom-input", customSig, a.t("model.customPlaceholder")).
+				OnSubmit(submit)
+		})
+		components.SecondaryButton(pal, a.t("model.customApply"), nil).
+			Key(keyPrefix + "custom-apply").
+			OnClick(submit)
+	})
+	components.MenuDivider(pal)
+}
+
 func (a *App) renderModelPickerPopover(pal components.Palette) {
 	ui.Show(func() bool { return a.sig.modelPickerOpen.Get() }, func() {
 		ui.Dynamic(func() {
@@ -767,6 +890,10 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 			cardW := float32(318)
 			if isBlank {
 				switch {
+				case len(agents) >= 7:
+					cardW = 624
+				case len(agents) == 6:
+					cardW = 548
 				case len(agents) >= 5:
 					cardW = 472
 				case len(agents) > 3:
@@ -800,7 +927,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				}
 				if isBlank && len(agents) > 1 {
 					ui.Text(a.t("model.pickerTitle")).
-						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.TextMuted), s.Padding(0, 4))
+						Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(0, 4))
 
 					provIdx := 0
 					provLabels := make([]string, len(agents))
@@ -823,12 +950,17 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
 						renderProviderIcon(viewingProv, 14, pal)
 						ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
-							Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+							Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					})
 				}
 
 				if !installed {
 					a.renderAgentUnavailable(pal, viewingProv)
+				}
+				if installed {
+					a.renderCustomModelRow(pal, "mdl-", func(customID string) {
+						a.applyPickedModel(viewingProv, customID, "")
+					})
 				}
 				a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, 210, func(modelID, effort string) {
 					a.applyPickedModel(viewingProv, modelID, effort)
@@ -858,9 +990,13 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				}
 			})
 
-			// Floating Thinking-effort cascading side submenu card (matches reference design).
-			a.renderThinkingEffortSubmenu(pal, "eff-", viewingProv, choices, activeProv, activeModelID, activeEffort, px, py, cardW, 82, winBounds, func(modelID, effort string) {
-				a.applyPickedModel(viewingProv, modelID, effort)
+			// Floating Thinking-effort cascading side submenu card (isolated reactive region
+			// so hovering model rows never remounts the primary list buttons mid-click).
+			ui.Dynamic(func() {
+				_ = a.ModelPicker.ensureSubmenuRev().Get()
+				a.renderThinkingEffortSubmenu(pal, "eff-", viewingProv, choices, activeProv, activeModelID, activeEffort, px, py, cardW, 82, winBounds, func(modelID, effort string) {
+					a.applyPickedModel(viewingProv, modelID, effort)
+				})
 			})
 		})
 	})
@@ -914,9 +1050,9 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 				ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 					renderProviderIcon(prov, 14, pal)
 					ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(prov)})).
-						Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(pal.Text), s.SingleLine(true))
+						Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 				})
-				if prov == ProviderCodex || prov == ProviderAntigravity || prov == ProviderOpenCode || prov == ProviderHermes {
+				if prov != "" {
 					refBtn := ui.ButtonBase().Key("set-refresh-models-"+string(prov)).
 						Label(a.t("newWorktree.refreshModels")).
 						Style(
@@ -938,9 +1074,15 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 			})
 
 			a.renderModelChoiceList(pal, "set-mdl-", prov, choices, prov, activeModelID, activeEffort, py, 230, onSelect)
+			a.renderCustomModelRow(pal, "set-mdl-", func(customID string) {
+				onSelect(customID, "")
+			})
 		})
 
-		a.renderThinkingEffortSubmenu(pal, "set-eff-", prov, choices, prov, activeModelID, activeEffort, px, py, cardW, 117, winBounds, onSelect)
+		ui.Dynamic(func() {
+			_ = a.ModelPicker.ensureSubmenuRev().Get()
+			a.renderThinkingEffortSubmenu(pal, "set-eff-", prov, choices, prov, activeModelID, activeEffort, px, py, cardW, 117, winBounds, onSelect)
+		})
 	})
 }
 
@@ -1012,22 +1154,24 @@ func (a *App) renderModelChoiceList(
 								} else {
 									a.ModelPicker.SubmenuTopY = fallbackY + 44
 								}
-								a.markOverlays()
+								// Bump only the isolated submenu signal so hovering a row never
+								// remounts the row button between mouse-move and mouse-down.
+								a.ModelPicker.bumpSubmenu()
 							}
 						} else if a.ModelPicker.SubmenuIdx != -1 {
 							a.ModelPicker.SubmenuIdx = -1
-							a.markOverlays()
+							a.ModelPicker.bumpSubmenu()
 						}
 					}).
 					OnClick(func() {
-						if hasEfforts {
+						if hasEfforts && choice.DefaultEffort != "" {
 							a.ModelPicker.SubmenuIdx = idx
 							if rb := row.Bounds(); rb.H > 0 {
 								a.ModelPicker.SubmenuTopY = rb.Y
 							} else {
 								a.ModelPicker.SubmenuTopY = fallbackY + 44
 							}
-							a.markOverlays()
+							a.ModelPicker.bumpSubmenu()
 						} else {
 							onSelect(choice.ID, "")
 						}
@@ -1035,7 +1179,7 @@ func (a *App) renderModelChoiceList(
 				row.Children(func() {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 						renderBrandIcon(ic, 14, icColor)
-						ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true))
+						ui.Text(label).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 						if inlineEffort != "" {
 							ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
 						}
@@ -1087,7 +1231,7 @@ func (a *App) renderThinkingEffortSubmenu(
 
 	components.MenuCard(pal, keyPrefix+"card", subX, subY, subW, zIndex).Style(s.Padding(8), s.Gap(4)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Padding(4, 8, 6, 8), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Text(a.t("model.thinkingEffort")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			ui.Text(a.t("model.thinkingEffort")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			ui.Icon(icons.info).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
 		})
 
@@ -1116,9 +1260,9 @@ func (a *App) renderThinkingEffortSubmenu(
 					onSelect(targetID, opt.Level)
 				})
 			row.Children(func() {
-				weight := s.Regular
+				weight := components.WeightRegular
 				if checked {
-					weight = s.Semibold
+					weight = components.WeightMedium
 				}
 				ui.Text(optLabel).Style(s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true))
 				if checked {

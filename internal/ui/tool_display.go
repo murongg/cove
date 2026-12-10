@@ -1,11 +1,15 @@
 package coveui
 
 import (
+	"bytes"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
 	"cove/internal/agent"
+	"cove/internal/git"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -167,8 +171,10 @@ func (a *App) resolveToolDisplay(item *ToolCallItem) resolvedToolDisplay {
 	summary := sem.Summary
 
 	switch sem.Action {
-	case agent.ToolActionRead, agent.ToolActionEdit, agent.ToolActionWrite,
-		agent.ToolActionDelete, agent.ToolActionSearch, agent.ToolActionFind:
+	case agent.ToolActionRead, agent.ToolActionEdit, agent.ToolActionWrite, agent.ToolActionDelete:
+		target = agent.RecoverTruncatedPath(target, detail)
+		target = agent.RelativizeToolTarget(target, expandHome(a.renderingWorktreePath), userHomeDir())
+	case agent.ToolActionSearch, agent.ToolActionFind:
 		target = agent.RelativizeToolTarget(target, expandHome(a.renderingWorktreePath), userHomeDir())
 	}
 
@@ -323,4 +329,193 @@ func capitalizeLeadingASCII(s string) string {
 		return string(s[0]-'a'+'A') + s[1:]
 	}
 	return s
+}
+
+func cleanRelPath(p string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	s = strings.TrimPrefix(s, "./")
+	s = strings.TrimSuffix(s, "/")
+	return s
+}
+
+// findDiffFileIndex locates relPath in files using exact normalized path matching
+// first, falling back to a unique trailing-path match when a tool only reported a
+// basename or partial subpath.
+func findDiffFileIndex(files []*DiffFile, relPath string) int {
+	target := cleanRelPath(relPath)
+	if target == "" || len(files) == 0 {
+		return -1
+	}
+	for i, f := range files {
+		if f != nil && cleanRelPath(f.Path) == target {
+			return i
+		}
+	}
+	suffix := "/" + target
+	matchIdx := -1
+	for i, f := range files {
+		if f == nil {
+			continue
+		}
+		fp := cleanRelPath(f.Path)
+		if fp == target || strings.HasSuffix(fp, suffix) {
+			if matchIdx >= 0 {
+				return -1 // ambiguous basename across multiple directories
+			}
+			matchIdx = i
+		}
+	}
+	return matchIdx
+}
+
+func findToolDiffFile(t *Thread, m *Message, relPath string) (threadIdx int, file *DiffFile) {
+	if t != nil {
+		if idx := findDiffFileIndex(t.Files, relPath); idx >= 0 {
+			return idx, t.Files[idx]
+		}
+	}
+	if m != nil && m.InlineDiff != nil && len(m.InlineDiff.Files) > 0 {
+		if idx := findDiffFileIndex(m.InlineDiff.Files, relPath); idx >= 0 {
+			return -1, m.InlineDiff.Files[idx]
+		}
+	}
+	return -1, nil
+}
+
+const maxPreviewFileBytes = 512 * 1024
+
+// readLocalPreviewFile loads a local UTF-8/text file into a read-only DiffFile
+// for inspection in the right-hand panel. Returns nil for missing, directory,
+// or binary files so the viewer never renders binary garbage.
+func readLocalPreviewFile(absPath, displayPath string) *DiffFile {
+	absPath = strings.TrimSpace(absPath)
+	if absPath == "" {
+		return nil
+	}
+	st, err := os.Stat(absPath)
+	if err != nil || st.IsDir() {
+		return nil
+	}
+	f, err := os.Open(absPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxPreviewFileBytes+1))
+	if err != nil {
+		return nil
+	}
+	truncated := len(raw) > maxPreviewFileBytes
+	if truncated {
+		raw = raw[:maxPreviewFileBytes]
+	}
+	probeLen := len(raw)
+	if probeLen > 8192 {
+		probeLen = 8192
+	}
+	if bytes.IndexByte(raw[:probeLen], 0) >= 0 {
+		return nil
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if truncated {
+		text += "\n... (truncated at 512 KiB)\n"
+	}
+	name := filepath.Base(absPath)
+	path := cleanRelPath(displayPath)
+	if path == "" {
+		path = name
+	}
+	return newPreviewFile(name, path, text)
+}
+
+// openToolFileDiff opens the right-hand Changes & Diff inspector focused on
+// the file referenced by ref. Resolution order:
+//  1. Live uncommitted diff already in t.Files -> select in-place.
+//  2. Turn snapshot diff in m.InlineDiff.Files -> show via PreviewFile without polluting t.Files.
+//  3. Real Git worktree -> open drawer immediately and resolve asynchronously:
+//     live git.StatusAndDiffs -> committed branch diff (merge-base) -> read-only disk preview.
+//  4. Non-git or local disk file -> read-only disk preview via PreviewFile.
+func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, ref *toolFileRef) bool {
+	if t == nil || ref == nil || strings.TrimSpace(ref.RelPath) == "" {
+		return false
+	}
+	relPath := ref.RelPath
+	threadIdx, df := findToolDiffFile(t, m, relPath)
+	if pane != nil {
+		a.focusPane(pane)
+	}
+	if threadIdx >= 0 {
+		a.ActiveThreadID = t.ID
+		a.clearPreviewFile()
+		a.ShowDiff = true
+		a.ActiveFileIdx = threadIdx
+		a.Sync()
+		return true
+	}
+	if df != nil && df.PanelDiff != nil {
+		a.ActiveThreadID = t.ID
+		a.setPreviewFile(t.ID, df)
+		a.ShowDiff = true
+		a.Sync()
+		return true
+	}
+	if !t.IsDemo && t.hasGitRepo() && strings.TrimSpace(t.WorktreePath) != "" {
+		a.ActiveThreadID = t.ID
+		a.ShowDiff = true
+		a.Sync()
+		a.openToolFileInRightPanelAsync(t, *ref)
+		return true
+	}
+	// Non-git workspace or local file outside git (e.g. quick chat / local temp file):
+	// load read-only preview directly when the file exists on disk.
+	if absPath := resolveToolFilePath(t.WorktreePath, ref); absPath != "" {
+		if preview := readLocalPreviewFile(absPath, relPath); preview != nil {
+			a.ActiveThreadID = t.ID
+			a.setPreviewFile(t.ID, preview)
+			a.ShowDiff = true
+			a.Sync()
+			return true
+		}
+	}
+	return false
+}
+
+// openToolFile opens a file referenced by a tool row: local images open inside
+// Cove's Lightbox (with thread-wide image navigation), editable code files open
+// in the configured external editor at the #L start line, and other local files
+// (PDFs, documents, media) open in the OS default application.
+func (a *App) openToolFile(t *Thread, ref *toolFileRef) bool {
+	if ref == nil {
+		return false
+	}
+	wt := ""
+	if t != nil {
+		wt = t.WorktreePath
+	}
+	absPath := resolveToolFilePath(wt, ref)
+	if absPath == "" {
+		return false
+	}
+	st, err := os.Stat(absPath)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	if isSupportedImageExt(absPath) && st.Size() > 0 && st.Size() <= maxLocalImageBytes {
+		a.openImageLightboxWithList(collectThreadImages(t), absPath)
+		a.markOverlays()
+		return true
+	}
+	startLine := parseFileStartLine(ref.LineAnchor)
+	if !isExternalDocumentExt(absPath) && (startLine > 0 || isEditableCodeExt(absPath)) {
+		if a.openEditorFileFunc != nil {
+			a.openEditorFileFunc(a.ExternalEditor, absPath, startLine, 0)
+			return true
+		}
+		if err := git.OpenFileInEditor(a.ExternalEditor, absPath, startLine, 0); err == nil {
+			return true
+		}
+	}
+	a.openExternalURL(absPath)
+	return true
 }
