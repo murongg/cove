@@ -116,30 +116,22 @@ public struct CoveTextShimmer: View {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let p = (t.truncatingRemainder(dividingBy: 1.90)) / 1.90
-                let center = -0.25 + p * 1.50
+                let center = 0.125 + p * 0.75
                 let hiColor = pal.isDark ? Color.white : pal.text
 
-                let lo = min(1.0, max(0.0, center - 0.24))
-                let mid = min(1.0, max(lo, center))
-                let hi = min(1.0, max(mid, center + 0.24))
-
-                baseText
-                    .foregroundStyle(pal.textMuted)
-                    .overlay {
-                        baseText
-                            .foregroundStyle(hiColor)
-                            .mask {
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .clear, location: lo),
-                                        .init(color: .white, location: mid),
-                                        .init(color: .clear, location: hi)
-                                    ],
-                                    startPoint: UnitPoint(x: 0, y: 0.3),
-                                    endPoint: UnitPoint(x: 1, y: 0.7)
-                                )
-                            }
-                    }
+                // Color the glyphs in one pass so the sweep preserves antialiased edges.
+                // Extend the gradient beyond the text so the band can fully enter and exit.
+                baseText.foregroundStyle(
+                    LinearGradient(
+                        stops: [
+                            .init(color: pal.textMuted, location: center - 0.12),
+                            .init(color: hiColor, location: center),
+                            .init(color: pal.textMuted, location: center + 0.12)
+                        ],
+                        startPoint: UnitPoint(x: -0.5, y: 0.1),
+                        endPoint: UnitPoint(x: 1.5, y: 0.9)
+                    )
+                )
             }
         }
     }
