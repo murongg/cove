@@ -204,7 +204,8 @@ data class ToolCallRecord(
     val durationText: String,
     val isRunning: Boolean = false,
     val output: String = "",
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val hookName: String? = null
 ) {
     enum class Kind { READ, EDIT, COMMAND, REASONING, STATUS }
 }
@@ -331,7 +332,8 @@ data class AgentThread(
     val prNumber: String? = null,
     val messages: List<ChatTurn> = emptyList(),
     val diffs: List<DiffFile> = emptyList(),
-    val queuedMessages: List<ChatTurn>? = null
+    val queuedMessages: List<ChatTurn>? = null,
+    val unread: Boolean = false
 ) {
     val hasPendingQuestion: Boolean
         get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.isNotEmpty() } == true
@@ -394,3 +396,18 @@ data class PairedDeviceInfo(
     val lastSeenText: String,
     val isCurrentDevice: Boolean = false
 )
+
+internal fun List<ToolCallRecord>.groupedHookRuns(): List<List<ToolCallRecord>> {
+    val rows = mutableListOf<MutableList<ToolCallRecord>>()
+    for (tool in this) {
+        val previous = rows.lastOrNull()?.last()
+        if (tool.kind == ToolCallRecord.Kind.STATUS && !tool.hookName.isNullOrEmpty() &&
+            previous?.kind == ToolCallRecord.Kind.STATUS && previous.hookName == tool.hookName
+        ) {
+            rows.last().add(tool)
+        } else {
+            rows.add(mutableListOf(tool))
+        }
+    }
+    return rows
+}

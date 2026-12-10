@@ -21,7 +21,7 @@ type LangPickerState struct {
 const (
 	tabMenuWidth    float32 = 268
 	tabSubmenuWidth float32 = 148
-	tabMenuEstH     float32 = 308
+	tabMenuEstH     float32 = 344
 )
 
 // renderTabContextMenu mounts the floating tab right-click menu, its optional
@@ -111,6 +111,15 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 
 				if tab.ThreadID != "" {
 					if th := a.threadByID(tab.ThreadID); th != nil {
+						key := "menu.markUnread"
+						if th.Unread {
+							key = "menu.markRead"
+						}
+						components.MenuItem(pal, "menu-read-state", icons.check, a.t(key), "", hideSub).OnClick(func() {
+							a.setThreadUnread(th, !th.Unread)
+							a.closeTabContextMenu()
+							a.markOverlays()
+						})
 						components.MenuItem(pal, "menu-fork", icons.branch, a.t("menu.fork"), "", hideSub).OnClick(func() {
 							a.closeTabContextMenu()
 							a.forkThreadToNewTab(pane, th)

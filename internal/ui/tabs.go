@@ -370,6 +370,7 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 	a.ActiveThreadID = threadID
 	a.ActiveFileIdx = 0
 	a.recordNav(threadID)
+	a.setThreadUnread(a.threadByID(threadID), false)
 
 	for i, tab := range p.Tabs {
 		if tab.ThreadID == threadID {
@@ -594,6 +595,29 @@ func (a *App) syncActiveThreadFromFocus() {
 		a.ActiveThreadID = tab.ThreadID
 		a.ActiveFileIdx = 0
 	}
+}
+
+func (a *App) setThreadUnread(th *Thread, unread bool) {
+	if th == nil || th.Unread == unread {
+		return
+	}
+	th.Unread = unread
+	a.markSidebar()
+	a.markTabs()
+	a.savePreferences()
+	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+}
+
+func (a *App) threadIsVisible(id string) bool {
+	if a.windowActive == nil || !a.windowActive.Get() || a.ShowSettings || a.ShowOnboarding {
+		return false
+	}
+	for _, pane := range a.Panes {
+		if tab := pane.currentTab(); tab != nil && tab.ThreadID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) threadByID(id string) *Thread {

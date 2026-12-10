@@ -400,21 +400,31 @@ public final class CoveStore {
             if updated.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
                 updated.diffs = threads[idx].diffs
             }
-            threads[idx] = updated
+            await applyThreadDetail(updated, at: idx)
         }
     }
 
-    public func loadThreadDetailIfLive(id: String) async {
+    public func loadThreadDetailIfLive(id: String, opened: Bool = false) async {
         guard let live = liveClient else { return }
-        if let full = try? await live.fetchThread(id: id),
-           let idx = threads.firstIndex(where: { $0.id == id }) {
+        if let full = try? await live.fetchThread(id: id) {
             var updated = full
             if let diffs = try? await live.fetchThreadDiffs(id: id) {
                 updated.diffs = diffs
                 updated.added = diffs.reduce(0) { $0 + $1.added }
                 updated.deleted = diffs.reduce(0) { $0 + $1.deleted }
             }
-            threads[idx] = updated
+            if let currentIndex = threads.firstIndex(where: { $0.id == id }) {
+                await applyThreadDetail(updated, at: currentIndex, opened: opened)
+            }
+        }
+    }
+
+    private func applyThreadDetail(_ updated: AgentThread, at index: Int, opened: Bool = false) async {
+        let justFinished = threads[index].status != .ready && updated.status == .ready
+        threads[index] = updated
+        if (opened || justFinished), updated.unread == true,
+           navigationPath.last == updated.id, UIApplication.shared.applicationState == .active {
+            await setThreadUnread(id: updated.id, unread: false)
         }
     }
 
@@ -505,6 +515,18 @@ public final class CoveStore {
 
     // MARK: - Navigation & Deep Linking
 
+    public func setThreadUnread(id: String, unread: Bool) async {
+        guard let live = liveClient else { return }
+        do {
+            try await live.setThreadUnread(threadID: id, unread: unread)
+            if let idx = threads.firstIndex(where: { $0.id == id }) {
+                threads[idx].unread = unread
+            }
+        } catch {
+            showToast(title: l10n.t("inbox.readStateFailed"), subtitle: error.localizedDescription)
+        }
+    }
+
     public func openThread(id: String, tab: DetailTab = .chat) {
         detailTab = tab
         if navigationPath.last != id {
@@ -512,7 +534,7 @@ public final class CoveStore {
         }
         if isLiveMode {
             Task {
-                await loadThreadDetailIfLive(id: id)
+                await loadThreadDetailIfLive(id: id, opened: true)
             }
         }
     }

@@ -66,11 +66,11 @@ public struct RootTabView: View {
         ZStack(alignment: .bottom) {
             // Soft bottom fade guard so scrolled rows dissolve gracefully beneath the glass dock
             LinearGradient(
-                colors: [pal.stage.opacity(0), pal.stage.opacity(0.92), pal.stage],
+                colors: [pal.stage.opacity(0), pal.stage.opacity(0.65)],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 98)
+            .frame(height: 76)
             .allowsHitTesting(false)
 
             HStack(spacing: 10) {
@@ -126,7 +126,7 @@ public struct RootTabView: View {
                         .fill(.ultraThinMaterial)
                         .overlay(Capsule().fill(pal.surface.opacity(pal.isDark ? 0.55 : 0.72)))
                         .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
-                        .shadow(color: .black.opacity(pal.isDark ? 0.45 : 0.10), radius: 16, y: 6)
+                        .shadow(color: .black.opacity(pal.isDark ? 0.20 : 0.06), radius: 8, y: 3)
                 }
 
                 Button {
@@ -137,7 +137,7 @@ public struct RootTabView: View {
                         .foregroundStyle(pal.primaryText)
                         .frame(width: 58, height: 58)
                         .background(Circle().fill(pal.primaryBg))
-                        .shadow(color: .black.opacity(pal.isDark ? 0.45 : 0.16), radius: 14, y: 6)
+                        .shadow(color: .black.opacity(pal.isDark ? 0.20 : 0.08), radius: 8, y: 3)
                 }
                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
                 .accessibilityLabel(l10n.t("tab.quickTask"))

@@ -4742,3 +4742,46 @@ func savePNG(t *testing.T, path string, img image.Image) {
 		t.Fatalf("encode %s: %v", path, err)
 	}
 }
+
+func TestThreadUnreadMenuAndBackgroundCompletion(t *testing.T) {
+	for _, theme := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		t.Run(theme.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(theme.dark, "en")
+			defer app.Close()
+			const tabLabel = "Tab Add rate limiting to the public API"
+
+			if err := tester.RightClick(tabLabel); err != nil {
+				t.Fatal(err)
+			}
+			if err := tester.Click("Mark as unread"); err != nil {
+				t.Fatal(err)
+			}
+			thread := app.activeThread()
+			if !thread.Unread {
+				t.Fatal("manual unread should remain set while the tab stays open")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(260 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "cove-unread-"+theme.name+".png"), tester.Image())
+			}
+			if err := tester.Click(tabLabel); err != nil {
+				t.Fatal(err)
+			}
+			if thread.Unread {
+				t.Fatal("opening the tab should clear unread")
+			}
+
+			result := &Message{ID: "synthetic-result"}
+			thread.Messages = []*Message{result}
+			thread.Status = StatusRunning
+			tester.SetWindowActive(false)
+			app.applyAgentEvent(thread, result, agent.Event{Kind: agent.EventDone}, nil, false)
+			if !thread.Unread || thread.Status != StatusReady {
+				t.Fatalf("background completion = unread %v, status %v", thread.Unread, thread.Status)
+			}
+		})
+	}
+}

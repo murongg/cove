@@ -828,6 +828,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				msg.finishStream()
 				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": err.Error()})
 				th.Status = StatusReady
+				if !a.threadIsVisible(th.ID) {
+					a.setThreadUnread(th, true)
+				}
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
 				if a.NotifyComplete {
@@ -1254,6 +1257,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			th.TerminalLogs = append(th.TerminalLogs, "✓ "+i18n.Tf(locale, "toast.agentFinished", map[string]any{
 				"model": th.ModelLabel, "title": th.Title,
 			}))
+		}
+		// A queued follow-up keeps the session running until its final turn settles.
+		if (len(th.Queue) == 0 || msg.outcome != "" || th.pendingApproval() != nil) && !a.threadIsVisible(th.ID) {
+			th.Unread = true
 		}
 		if !th.IsDemo {
 			a.savePreferences()
@@ -1855,6 +1862,9 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			}
 			if th.Status == StatusRunning {
 				th.Status = StatusReady
+			}
+			if !a.threadIsVisible(th.ID) {
+				a.setThreadUnread(th, true)
 			}
 			a.refreshThreadDiffsAsync(th, nil, false)
 			if a.NotifyComplete {

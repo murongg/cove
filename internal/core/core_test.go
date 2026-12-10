@@ -108,6 +108,22 @@ func TestHeadlessTimelineKeepsToolLabelAndClearsEmptyResult(t *testing.T) {
 	}
 }
 
+func TestHeadlessTimelineKeepsHookNameAfterCompletion(t *testing.T) {
+	run := &activeRun{}
+	message := &Message{ID: "mock-answer", Role: "assistant"}
+	run.applyTool(message, agent.Event{
+		Kind: agent.EventToolStart, ToolID: "mock-hook", ToolKind: "status", ToolHookName: "MockEvent",
+	})
+	run.applyTool(message, agent.Event{
+		Kind: agent.EventToolEnd, ToolID: "mock-hook", ToolDetail: "Mock output", ToolError: true,
+	})
+	presentMessage(message)
+	if len(message.Tools) != 1 || message.Tools[0].HookName != "MockEvent" ||
+		message.Tools[0].Output != "Mock output" || !message.Tools[0].Failed || message.Tools[0].IsRunning {
+		t.Fatalf("unexpected hook after completion: %+v", message.Tools)
+	}
+}
+
 func (f *fakeRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
 	f.mu.Lock()
 	f.lastReq = req

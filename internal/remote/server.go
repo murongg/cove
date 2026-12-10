@@ -39,6 +39,7 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	mux.HandleFunc("POST /api/v1/threads", s.requireAuth(s.handleCreateThread))
 	mux.HandleFunc("GET /api/v1/threads/{id}", s.requireAuth(s.handleGetThread))
 	mux.HandleFunc("PATCH /api/v1/threads/{id}", s.requireAuth(s.handleUpdateThread))
+	mux.HandleFunc("PUT /api/v1/threads/{id}/unread", s.requireAuth(s.handleUpdateThread))
 	mux.HandleFunc("DELETE /api/v1/threads/{id}", s.requireAuth(s.handleDeleteThread))
 	mux.HandleFunc("GET /api/v1/threads/{id}/messages/{message}/images/{image}", s.requireAuth(s.handleMessageImage))
 	mux.HandleFunc("GET /api/v1/threads/{id}/diff", s.requireAuth(s.handleGetThreadDiff))
@@ -194,6 +195,10 @@ func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request, _ Pa
 	var in core.UpdateThreadInput
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if r.Method == http.MethodPut && in.Unread == nil {
+		writeJSONError(w, http.StatusBadRequest, "missing unread")
 		return
 	}
 	th, err := s.engine.UpdateThread(r.Context(), id, in)

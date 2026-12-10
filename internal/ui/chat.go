@@ -642,6 +642,9 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 				fg = pal.Text
 			}
 			ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			if th := a.threadByID(tab.ThreadID); th != nil && th.Unread {
+				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(components.RadiusPill), style.Background(pal.Link), style.NoShrink(true))
+			}
 			if statusDot != style.Transparent {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(components.RadiusPill), style.Background(statusDot), style.NoShrink(true))
 			}
@@ -649,6 +652,7 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 		sel.OnClick(func() {
 			pane.ActiveTab = tabIdx
 			a.focusPane(pane)
+			a.setThreadUnread(a.threadByID(tab.ThreadID), false)
 		})
 		sel.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Kind != ui.PointerPress {

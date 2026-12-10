@@ -647,6 +647,7 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 	}
 
 	out := core.Thread{
+		Unread:         th.Unread,
 		ID:             th.ID,
 		RepoID:         th.RepoID,
 		RepoName:       repoName,
@@ -816,6 +817,7 @@ func convertDesktopTool(item *ToolCallItem) core.ToolCall {
 	return core.ToolCall{
 		ID: item.ID, Kind: item.Kind,
 		Label:        cmp.Or(strings.TrimSpace(item.Label), strings.TrimSpace(item.Target), strings.TrimSpace(item.Summary), item.Kind),
+		HookName:     hookName(item),
 		DurationText: item.Meta, IsRunning: item.Running, Failed: item.Failed,
 		Output: item.Detail, TextOffset: item.textOffset, Action: item.Action,
 	}
@@ -1188,6 +1190,11 @@ func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in c
 			return
 		}
 		found = true
+		if in.Unread != nil {
+			d.app.setThreadUnread(th, *in.Unread)
+			updated = d.convertThreadLocked(th, nil, false)
+			return
+		}
 		th.ModelID = strings.TrimSpace(in.ModelID)
 		if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
 			th.ModelLabel = lbl
@@ -1214,7 +1221,9 @@ func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in c
 	if !found {
 		return core.Thread{}, core.ErrThreadNotFound
 	}
-	d.app.publishRemoteEvent("thread.updated", map[string]string{"thread_id": id})
+	if in.Unread == nil {
+		d.app.publishRemoteEvent("thread.updated", map[string]string{"thread_id": id})
+	}
 	return updated, nil
 }
 
