@@ -305,6 +305,11 @@ public struct InboxView: View {
                     Label(l10n.t("inbox.menuReviewDiff"), systemImage: "doc.text.magnifyingglass")
                 }
                 Button {
+                    Task { await store.setThreadUnread(id: thread.id, unread: thread.unread != true) }
+                } label: {
+                    Label(l10n.t(thread.unread == true ? "inbox.markRead" : "inbox.markUnread"), systemImage: "circle")
+                }
+                Button {
                     UIPasteboard.general.string = thread.branch
                     store.showToast(title: l10n.t("toast.copiedBranch"), subtitle: thread.branch)
                 } label: {
@@ -327,6 +332,12 @@ public struct InboxView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if thread.unread == true {
+                        Circle()
+                            .fill(pal.text)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel(l10n.t("inbox.unread"))
+                    }
                     Text(thread.title)
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(pal.text)

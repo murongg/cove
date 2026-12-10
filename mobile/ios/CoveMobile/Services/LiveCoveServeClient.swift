@@ -336,6 +336,14 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return dto.toDomain()
     }
 
+    public func setThreadUnread(threadID: String, unread: Bool) async throws {
+        _ = try await send(
+            method: "PUT",
+            path: "api/v1/threads/\(threadID)/unread",
+            body: ["unread": unread]
+        )
+    }
+
     public func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread {
         let data = try await send(
             method: "PATCH",
@@ -805,6 +813,7 @@ private struct ThreadDTO: Decodable {
     let pr_number: String?
     let messages: [MessageDTO]?
     let queued_messages: [MessageDTO]?
+    let unread: Bool?
     let diffs: [DiffFileDTO]?
 
     func toDomain() -> AgentThread {
@@ -835,7 +844,8 @@ private struct ThreadDTO: Decodable {
             prNumber: (pr_number?.isEmpty == false) ? pr_number : nil,
             messages: (messages ?? []).map { $0.toDomain() },
             diffs: (diffs ?? []).map { $0.toDomain() },
-            queuedMessages: queued_messages?.map { $0.toDomain() }
+            queuedMessages: queued_messages?.map { $0.toDomain() },
+            unread: unread
         )
     }
 }

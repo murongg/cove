@@ -3,6 +3,7 @@ package dev.cove.mobile.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -17,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -177,6 +180,7 @@ fun InboxScreen(
                                 isFirst = idx == 0,
                                 isLast = idx == active.lastIndex,
                                 onTap = { store.openThread(thread.id) },
+                                onToggleUnread = { scope.launch { store.setThreadUnread(thread.id, !thread.unread) } },
                                 onRequestDelete = { pendingDelete = thread }
                             )
                         }
@@ -193,6 +197,7 @@ fun InboxScreen(
                                 isFirst = idx == 0,
                                 isLast = idx == ready.lastIndex,
                                 onTap = { store.openThread(thread.id) },
+                                onToggleUnread = { scope.launch { store.setThreadUnread(thread.id, !thread.unread) } },
                                 onRequestDelete = { pendingDelete = thread }
                             )
                         }
@@ -353,6 +358,7 @@ private fun SwipeDeleteThreadCard(
     isFirst: Boolean,
     isLast: Boolean,
     onTap: () -> Unit,
+    onToggleUnread: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
     val pal = LocalCovePalette.current
@@ -364,6 +370,7 @@ private fun SwipeDeleteThreadCard(
         bottomEnd = if (isLast) 18.dp else 10.dp
     )
 
+    var showMenu by remember { mutableStateOf(false) }
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.StartToEnd) {
@@ -400,15 +407,30 @@ private fun SwipeDeleteThreadCard(
                 .clip(shape)
                 .background(pal.surface)
                 .border(1.dp, pal.border, shape)
-                .clickable { onTap() }
+                .combinedClickable(onClick = onTap, onLongClick = { showMenu = true })
                 .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            ProviderAvatarBadge(provider = thread.provider, status = thread.status, size = 34.dp)
+            Box {
+                ProviderAvatarBadge(provider = thread.provider, status = thread.status, size = 34.dp)
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(l10n.t(if (thread.unread) "inbox.markRead" else "inbox.markUnread")) },
+                        onClick = {
+                            showMenu = false
+                            onToggleUnread()
+                        }
+                    )
+                }
+            }
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (thread.unread) {
+                        val label = l10n.t("inbox.unread")
+                        Box(Modifier.size(6.dp).background(pal.text, CircleShape).semantics { contentDescription = label })
+                    }
                     Text(
                         text = thread.title,
                         fontSize = 14.5.sp,

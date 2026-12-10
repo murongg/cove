@@ -371,6 +371,7 @@ const (
 // Thread maps an agent conversation (and optional native terminal) to either an
 // isolated Git worktree, a repository's main directory, or a lightweight quick chat.
 type Thread struct {
+	Unread            bool
 	ID                string
 	RepoID            string
 	Title             string

@@ -145,6 +145,7 @@ class CoveStore(
     private var toastJob: Job? = null
     private var lastEventSeq: Long = 0L
 
+    var inForeground = false
     @Volatile private var pendingThreadSync = false
     @Volatile private var pendingSnapshotSync = false
     @Volatile private var pendingDiffSync = false
@@ -364,6 +365,7 @@ class CoveStore(
     private suspend fun loadThreadMessagesOnlyIfLive(id: String) {
         val activeClient = client ?: return
         val full = runCatching { activeClient.fetchThread(id) }.getOrNull() ?: return
+        val previousStatus = _state.value.thread(id)?.status
         _state.update { cur ->
             val updated = cur.threads.map { existing ->
                 if (existing.id != id) existing
@@ -373,9 +375,10 @@ class CoveStore(
             }
             cur.copy(threads = updated)
         }
+        acknowledgeUnread(full, previousStatus)
     }
 
-    suspend fun loadThreadDetailIfLive(id: String) {
+    suspend fun loadThreadDetailIfLive(id: String, opened: Boolean = false) {
         val activeClient = client ?: return
         val full = runCatching { activeClient.fetchThread(id) }.getOrNull() ?: return
         val diffs = runCatching { activeClient.fetchThreadDiffs(id) }.getOrNull()
@@ -386,8 +389,17 @@ class CoveStore(
                 deleted = diffs.sumOf { it.deleted }
             )
         } else full
+        val previousStatus = _state.value.thread(id)?.status
         _state.update { cur ->
             cur.copy(threads = cur.threads.map { if (it.id == id) merged else it })
+        }
+        acknowledgeUnread(merged, previousStatus, opened)
+    }
+
+    private suspend fun acknowledgeUnread(thread: AgentThread, previousStatus: ThreadStatus?, opened: Boolean = false) {
+        val justFinished = previousStatus != null && previousStatus != ThreadStatus.READY && thread.status == ThreadStatus.READY
+        if ((opened || justFinished) && thread.unread && inForeground && _state.value.activeThreadId == thread.id) {
+            setThreadUnread(thread.id, false)
         }
     }
 
@@ -404,10 +416,24 @@ class CoveStore(
         it.copy(selectedDiffFileIdByThread = it.selectedDiffFileIdByThread + (threadId to fileId))
     }
 
+    suspend fun setThreadUnread(id: String, unread: Boolean) {
+        val live = client as? LiveCoveServeClient ?: return
+        try {
+            live.setThreadUnread(id, unread)
+            _state.update { cur ->
+                cur.copy(threads = cur.threads.map { if (it.id == id) it.copy(unread = unread) else it })
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showToast(l10n.t("inbox.readStateFailed"), e.message.orEmpty())
+        }
+    }
+
     fun openThread(id: String, tab: DetailTab = DetailTab.CHAT) {
         _state.update { it.copy(activeThreadId = id, detailTab = tab) }
         if (_state.value.isLiveMode) {
-            scope.launch { loadThreadDetailIfLive(id) }
+            scope.launch { loadThreadDetailIfLive(id, opened = true) }
         }
     }
 

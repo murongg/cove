@@ -39,10 +39,16 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        coveApp.store.inForeground = true
         coveApp.biometricAuth.attach(this)
         lifecycleScope.launch {
             coveApp.store.onForegroundResume()
         }
+    }
+
+    override fun onPause() {
+        coveApp.store.inForeground = false
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"cove/internal/components"
@@ -742,8 +743,13 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 				components.AnimatedChevron(icons.chevronR, !cardCollapsed, 9.5, pal.TextMuted)
 			})
 
+			unread := cardCollapsed && slices.ContainsFunc(g.threads, func(th *Thread) bool { return th.Unread })
+			label := g.shortBranch
+			if unread {
+				label = a.tf("sidebar.unreadSession", map[string]any{"title": label})
+			}
 			hdrBtn := ui.ButtonBase().Key("wt-hdr-"+g.key).
-				Label(g.shortBranch).
+				Label(label).
 				Style(
 					s.Grow(1),
 					s.MinWidth(0),
@@ -774,6 +780,9 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 					rowIcon = icons.folder
 				}
 				ui.Icon(rowIcon).Style(s.FontSize(12), s.TextColor(branchCol))
+				if unread {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Link), s.NoShrink(true))
+				}
 				ui.Text(g.shortBranch).Style(s.FontSize(12), s.FontWeight(nameWeight), s.TextColor(nameCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				if g.isMainRepo {
 					components.Badge(pal.SurfaceMuted, pal.TextMuted, a.t("sidebar.mainRepoBadge"))
@@ -997,9 +1006,13 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 			s.Hover(s.Background(pal.SurfaceHover)),
 		)
 	}
+	rowLabel := displayTitle
+	if th.Unread {
+		rowLabel = a.tf("sidebar.unreadSession", map[string]any{"title": displayTitle})
+	}
 	wrap := ui.Row().Key(keyPrefix + th.ID).Group().Style(wrapAttrs...)
 	wrap.Children(func() {
-		sel := ui.ButtonBase().Key(keyPrefix+"sel-"+th.ID).Label(displayTitle).Style(
+		sel := ui.ButtonBase().Key(keyPrefix+"sel-"+th.ID).Label(rowLabel).Style(
 			s.Grow(1),
 			s.MinWidth(0),
 			s.Gap(6),
@@ -1018,6 +1031,9 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 				ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextMuted))
 			default:
 				ui.Icon(icons.check).Style(s.FontSize(10), s.TextColor(pal.Success))
+			}
+			if th.Unread {
+				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Link), s.NoShrink(true))
 			}
 			renderProviderIcon(th.Provider, 13, pal)
 			titleColor := pal.TextSecondary

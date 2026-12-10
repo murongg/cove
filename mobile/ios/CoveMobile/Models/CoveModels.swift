@@ -427,6 +427,7 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var messages: [ChatTurn]
     public var diffs: [DiffFile]
     public var queuedMessages: [ChatTurn]? = nil
+    public var unread: Bool? = nil
 
     var hasPendingQuestion: Bool {
         messages.last.map { $0.isStreaming && $0.questions?.isEmpty == false } ?? false
