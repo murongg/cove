@@ -331,7 +331,7 @@ data class AgentThread(
     val prNumber: String? = null,
     val messages: List<ChatTurn> = emptyList(),
     val diffs: List<DiffFile> = emptyList(),
-    val queuedMessages: List<ChatTurn> = emptyList()
+    val queuedMessages: List<ChatTurn>? = null
 ) {
     val hasPendingQuestion: Boolean
         get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.isNotEmpty() } == true

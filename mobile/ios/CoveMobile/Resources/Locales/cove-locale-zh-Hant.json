@@ -27,6 +27,7 @@
   "conn.refresh": "重新整理",
   "conn.retry": "重試",
   "conn.unpairedPill": "未連線 · 點擊配對",
+  "chat.queue": "排隊",
   "chat.queueHeader": "待傳送佇列 ({count})",
   "detail.activity": "活動",
   "detail.back": "返回",

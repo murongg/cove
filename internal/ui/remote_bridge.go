@@ -670,10 +670,11 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 		PRURL:          prURL,
 	}
 
+	out.QueuedMessages = make([]core.Message, 0, len(th.Queue))
+	for _, msg := range th.Queue {
+		out.QueuedMessages = append(out.QueuedMessages, remoteQueuedMessage(msg))
+	}
 	if includeDetail {
-		for _, msg := range th.Queue {
-			out.QueuedMessages = append(out.QueuedMessages, remoteQueuedMessage(msg))
-		}
 		out.Messages = make([]core.Message, 0, len(th.Messages))
 		for _, m := range th.Messages {
 			if m == nil {

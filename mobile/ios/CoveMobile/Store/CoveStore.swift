@@ -223,7 +223,7 @@ public final class CoveStore {
                 var merged = incoming
                 if let prev = existingByID[incoming.id] {
                     if merged.messages.isEmpty { merged.messages = prev.messages }
-                    merged.queuedMessages = prev.queuedMessages
+                    if merged.queuedMessages == nil { merged.queuedMessages = prev.queuedMessages }
                     if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !prev.diffs.isEmpty {
                         merged.diffs = prev.diffs
                     }
@@ -321,7 +321,7 @@ public final class CoveStore {
         // so the SSE stream never stalls and every trailing delta or completion
         // event is guaranteed to trigger a follow-up fetch.
         pendingSSENeedsThread = true
-        let isLightDelta = frame.event == "message.delta" || frame.event == "thread.queue"
+        let isLightDelta = frame.event == "message.delta"
         if !isLightDelta || navigationPath.isEmpty {
             pendingSSENeedsSnapshot = true
         }
@@ -847,7 +847,7 @@ public final class CoveStore {
             if let idx = threads.firstIndex(where: { $0.id == threadID }) {
                 var merged = updated
                 if merged.messages.isEmpty { merged.messages = threads[idx].messages }
-                merged.queuedMessages = threads[idx].queuedMessages
+                if merged.queuedMessages == nil { merged.queuedMessages = threads[idx].queuedMessages }
                 if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
                     merged.diffs = threads[idx].diffs
                 }

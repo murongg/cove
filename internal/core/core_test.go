@@ -782,6 +782,10 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 	if len(detail.Queued) != 2 || detail.Queued[0].ID != secondMessage.ID || detail.Queued[1].Text != "Third" {
 		t.Fatalf("remote detail did not expose FIFO queue: %s", payload)
 	}
+	summary := engine.Snapshot().Threads[0]
+	if len(summary.QueuedMessages) != 2 || summary.QueuedMessages[0].ID != secondMessage.ID || len(summary.Messages) != 0 {
+		t.Fatalf("remote snapshot did not include the FIFO queue separately from the transcript: %+v", summary)
+	}
 	first.finish()
 	second := next()
 	if !strings.HasPrefix(second.req.Prompt, "Referenced files: sample.txt\n\nSecond\n\n[Attached file: ") || len(second.req.Files) != 1 || second.req.SessionID != "mock-session" || second.req.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, ParsePermissionMode("plan_only")) {

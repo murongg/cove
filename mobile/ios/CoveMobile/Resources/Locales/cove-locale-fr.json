@@ -27,6 +27,7 @@
   "conn.refresh": "Actualiser",
   "conn.retry": "Réessayer",
   "conn.unpairedPill": "Non jumelé · Toucher",
+  "chat.queue": "File",
   "chat.queueHeader": "File d’attente ({count})",
   "detail.activity": "Activité",
   "detail.back": "Back",

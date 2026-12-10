@@ -643,6 +643,29 @@ class CoveMobileUnitTests {
     }
 
     @Test
+    fun snapshotRefreshReplacesQueueAndPreservesTranscript() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val client = LiveCoveServeClient(PairedHostCredentials(server.url("/").toString(), "mock-token", "mock-device", "Mock host"))
+            val store = makeStore(client = client)
+            server.enqueue(MockResponse().setBody("""
+                {"threads":[{"id":"sample","messages":[{"id":"active","role":"assistant","text":"Working"}],
+                "queued_messages":[{"id":"q1","role":"user","text":"First follow-up"}]}]}
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""{"threads":[{"id":"sample"}]}"""))
+            server.enqueue(MockResponse().setBody("""{"threads":[{"id":"sample","queued_messages":[]}]}"""))
+
+            store.refreshSnapshot(silent = true)
+            assertEquals(listOf("q1"), store.state.value.thread("sample")?.queuedMessages?.map { it.id })
+            store.refreshSnapshot(silent = true)
+            assertEquals(listOf("q1"), store.state.value.thread("sample")?.queuedMessages?.map { it.id })
+            store.refreshSnapshot(silent = true)
+            assertEquals(emptyList<ChatTurn>(), store.state.value.thread("sample")?.queuedMessages)
+            assertEquals(listOf("active"), store.state.value.thread("sample")?.messages?.map { it.id })
+        }
+    }
+
+    @Test
     fun remoteThreadDecodesQueueSeparatelyFromTranscript() = runTest {
         val server = MockWebServer()
         server.start()
@@ -655,12 +678,14 @@ class CoveMobileUnitTests {
                   "queued_messages":[{"id":"q1","role":"user","text":"First follow-up"},{"id":"q2","role":"user","text":"Second follow-up"}]
                 }
             """.trimIndent()))
-            server.enqueue(MockResponse().setBody("""{"id":"sample","messages":[{"id":"q1","role":"user","text":"First follow-up"}]}"""))
+            server.enqueue(MockResponse().setBody("""{"id":"sample","queued_messages":[],"messages":[{"id":"q1","role":"user","text":"First follow-up"}]}"""))
+            server.enqueue(MockResponse().setBody("""{"id":"sample"}"""))
 
             val active = client.fetchThread("sample")
             assertEquals(listOf("active"), active.messages.map { it.id })
-            assertEquals(listOf("q1", "q2"), active.queuedMessages.map { it.id })
-            assertTrue(client.fetchThread("sample").queuedMessages.isEmpty())
+            assertEquals(listOf("q1", "q2"), active.queuedMessages?.map { it.id })
+            assertEquals(emptyList<ChatTurn>(), client.fetchThread("sample").queuedMessages)
+            assertNull(client.fetchThread("sample").queuedMessages)
         } finally {
             server.shutdown()
         }

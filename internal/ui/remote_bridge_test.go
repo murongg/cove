@@ -656,6 +656,10 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	if len(response.Queued) != 1 || response.Queued[0].ID != msg.ID || response.Queued[0].Text != msg.Text || response.Queued[0].AttachedSummary != "queued.log" {
 		t.Fatalf("remote detail did not expose desktop queue: %s", payload)
 	}
+	summary := adapter.Snapshot().Threads[0]
+	if len(summary.QueuedMessages) != 1 || summary.QueuedMessages[0].ID != msg.ID || len(summary.Messages) != 0 {
+		t.Fatalf("remote snapshot did not include the queue separately from the transcript: %+v", summary)
+	}
 	app.applyAgentEvent(thread, active, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(thread.Queue) != 0 || len(thread.Messages) != 3 || thread.Messages[1].ID != msg.ID || thread.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, core.ParsePermissionMode("plan_only")) {
 		t.Fatalf("queued prompt did not start with saved settings: messages=%d, queue=%+v, mode=%q", len(thread.Messages), thread.Queue, thread.Mode)
@@ -667,6 +671,9 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 		t.Fatalf("dispatched attachment content: %q, %v", data, err)
 	}
 
+	if queue := adapter.Snapshot().Threads[0].QueuedMessages; queue == nil || len(queue) != 0 {
+		t.Fatalf("remote snapshot did not publish an explicit empty queue: %#v", queue)
+	}
 }
 
 func TestRemoteCreateThreadKeepsSelectedModel(t *testing.T) {

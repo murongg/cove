@@ -1599,13 +1599,15 @@ func (e *Engine) countsLocked() (running int, pending int) {
 func cloneThread(t *Thread, includeFull bool) Thread {
 	cp := *t
 	cp.queue = nil
+	// An empty array lets clients clear cached queues and distinguish older hosts.
+	cp.QueuedMessages = make([]Message, 0, len(t.queue))
+	for _, queued := range t.queue {
+		cp.QueuedMessages = append(cp.QueuedMessages, queued.message)
+	}
 	if includeFull {
 		cp.Messages = slices.Clone(t.Messages)
 		for i := range cp.Messages {
 			presentMessage(&cp.Messages[i])
-		}
-		for _, queued := range t.queue {
-			cp.QueuedMessages = append(cp.QueuedMessages, queued.message)
 		}
 		cp.Diffs = slices.Clone(t.Diffs)
 	} else {

@@ -675,7 +675,8 @@ private fun ComposerDock(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (thread.queuedMessages.isNotEmpty()) {
+            val queued = thread.queuedMessages.orEmpty()
+            if (queued.isNotEmpty()) {
                 var expanded by remember(thread.id) { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -685,7 +686,7 @@ private fun ComposerDock(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        l10n.tf("chat.queueHeader", mapOf("count" to thread.queuedMessages.size.toString())),
+                        l10n.tf("chat.queueHeader", mapOf("count" to queued.size.toString())),
                         fontWeight = FontWeight.Medium,
                         fontSize = 13.sp,
                         color = pal.textSecondary
@@ -701,7 +702,7 @@ private fun ComposerDock(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(thread.queuedMessages, key = { it.id }) { message ->
+                        items(queued, key = { it.id }) { message ->
                             Text(
                                 message.text.ifBlank { message.attachedSummary.orEmpty() },
                                 fontSize = 13.sp,
@@ -859,6 +860,7 @@ private fun ComposerDock(
 
                 Spacer(Modifier.weight(1f))
 
+                val queueDraft = state.isLiveMode && thread.status != ThreadStatus.READY
                 val hasDraft = state.composerText.isNotBlank() || chips.any { it.attachmentData != null }
                 if (sendingAttachment) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = pal.textSecondary)
@@ -878,7 +880,8 @@ private fun ComposerDock(
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .height(34.dp)
+                            .widthIn(min = 34.dp)
                             .clip(CircleShape)
                             .background(pal.primaryBg.copy(alpha = if (hasDraft) 1f else 0.36f))
                             .clickable(enabled = hasDraft && !loadingAttachment) {
@@ -887,7 +890,12 @@ private fun ComposerDock(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.ArrowUpward, contentDescription = l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(17.dp))
+                        if (queueDraft && hasDraft) {
+                            Text(l10n.t("chat.queue"), color = pal.primaryText, fontSize = 12.sp,
+                                maxLines = 1, modifier = Modifier.padding(horizontal = 10.dp))
+                        } else {
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(17.dp))
+                        }
                     }
                 }
             }

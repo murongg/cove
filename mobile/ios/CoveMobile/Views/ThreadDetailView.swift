@@ -812,6 +812,7 @@ public struct ThreadDetailView: View {
 
                 Spacer(minLength: 4)
 
+                let queueDraft = store.isLiveMode && thread.status != .ready
                 let hasDraft = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || chips.contains { $0.attachmentData != nil }
                 if sendingAttachment {
@@ -835,16 +836,26 @@ public struct ThreadDetailView: View {
                     Button {
                         submitMessage(threadID: thread.id)
                     } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(pal.primaryText)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(pal.primaryBg))
-                            .opacity(hasDraft ? 1.0 : 0.38)
+                        Group {
+                            if queueDraft && hasDraft {
+                                Text(l10n.t("chat.queue"))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 15, weight: .bold))
+                            }
+                        }
+                        .foregroundStyle(pal.primaryText)
+                        .frame(minWidth: 34)
+                        .frame(height: 34)
+                        .background(Capsule().fill(pal.primaryBg))
+                        .opacity(hasDraft ? 1.0 : 0.38)
                     }
                     .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
                     .disabled(!hasDraft || loadingAttachment)
-                    .accessibilityLabel(l10n.t("detail.send"))
+                    .accessibilityLabel(l10n.t(queueDraft && hasDraft ? "chat.queue" : "detail.send"))
                 }
             }
         }

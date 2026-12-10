@@ -696,9 +696,15 @@ private final class QueueFixtureProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url, let client else { return }
-        let queue = url.lastPathComponent == "active"
-            ? #", "queued_messages":[{"id":"q1","role":"user","text":"First follow-up"},{"id":"q2","role":"user","text":"Second follow-up"}]"#
-            : ""
+        let queue: String
+        switch url.lastPathComponent {
+        case "active":
+            queue = #", "queued_messages":[{"id":"q1","role":"user","text":"First follow-up"},{"id":"q2","role":"user","text":"Second follow-up"}]"#
+        case "drained":
+            queue = #", "queued_messages":[]"#
+        default:
+            queue = ""
+        }
         let body = """
         {"id":"sample","repo_name":"","title":"Sample","snippet":"","branch":"","base_branch":"main","provider":"codex","model":"","status":"running","added":0,"deleted":0,"messages":[{"id":"active","role":"assistant","text":"","is_streaming":true}]\(queue)}
         """
@@ -724,7 +730,9 @@ private final class QueueFixtureProtocol: URLProtocol, @unchecked Sendable {
     #expect(active.messages.map(\.id) == ["active"])
     #expect(active.queuedMessages?.map(\.id) == ["q1", "q2"])
     let drained = try await client.fetchThread(id: "drained")
-    #expect(drained.queuedMessages == nil)
+    #expect(drained.queuedMessages?.isEmpty == true)
+    let legacy = try await client.fetchThread(id: "legacy")
+    #expect(legacy.queuedMessages == nil)
 }
 
 @Test func qrScanResumesAfterPairingAttempt() {
