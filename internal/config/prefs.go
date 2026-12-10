@@ -29,6 +29,7 @@ type SavedToolItem struct {
 	Summary  string   `json:"summary,omitempty"`
 	Command  string   `json:"command,omitempty"`
 	Label    string   `json:"label"`
+	HookName string   `json:"hook_name,omitempty"`
 	Meta     string   `json:"meta,omitempty"`
 	Detail   string   `json:"detail,omitempty"`
 	Images   []string `json:"images,omitempty"`

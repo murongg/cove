@@ -498,6 +498,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 							Failed:     ti.Failed,
 							Approval:   ti.Approval,
 							Label:      ti.Label,
+							HookName:   ti.HookName,
 							Meta:       ti.Meta,
 							Detail:     ti.Detail,
 							Images:     ti.Images,
@@ -697,6 +698,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 					Failed:     it.Failed,
 					Approval:   it.Approval,
 					Label:      it.Label,
+					HookName:   it.HookName,
 					Meta:       it.Meta,
 					Detail:     truncateRunes(it.Detail, 6000),
 					Images:     it.Images,
@@ -767,6 +769,7 @@ func threadMessagesFingerprint(th *Thread) string {
 				}
 				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s:%d",
 					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000), it.textOffset))
+				writeSep(it.HookName)
 				for _, path := range it.Images {
 					writeSep("img:" + path)
 				}

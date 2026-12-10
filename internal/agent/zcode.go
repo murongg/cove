@@ -152,6 +152,7 @@ func startZCodeAppServerWithArgs(
 		pendingQuestions = map[string]*zcodePendingQuestion{}
 		sessionMu        sync.Mutex
 		sessionID        string
+		turnSubmitted    atomic.Bool
 		turnFinished     atomic.Bool
 		turnDoneOnce     sync.Once
 		turnDone         = make(chan error, 1)
@@ -378,6 +379,7 @@ func startZCodeAppServerWithArgs(
 		stderrLines []string
 		toolsMu     sync.Mutex
 		tools       = map[string]*zcodeToolTracker{}
+		activeHooks = map[string]struct{}{}
 		emittedImgs = map[string]bool{}
 		readerWG    sync.WaitGroup
 	)
@@ -388,6 +390,12 @@ func startZCodeAppServerWithArgs(
 			return
 		}
 		switch evType {
+		case "session.updated":
+			if turnSubmitted.Load() && !turnFinished.Load() {
+				if ev, ok := zcodeHookEvent(payload, activeHooks); ok {
+					emit(ev)
+				}
+			}
 		case "model.streaming":
 			var p struct {
 				Kind       string          `json:"kind"`
@@ -1026,6 +1034,7 @@ func startZCodeAppServerWithArgs(
 				})
 			}
 
+			turnSubmitted.Store(true)
 			sendResp, err := sendTurnPayload(runCtx, "session/send", sid, req.Prompt, req.Images, extraSend)
 			if err != nil {
 				return fmt.Errorf("zcode session/send failed: %w", err)
@@ -1258,6 +1267,78 @@ func ParseZCodeMCPServers(raw []byte) []map[string]any {
 		return out
 	}
 	return nil
+}
+
+// ZCode's legacy session/event stream maps hook lifecycle events to session.updated.
+// The payload carries the hook run ID and only terminal updates carry an outcome.
+func zcodeHookEvent(payload json.RawMessage, active map[string]struct{}) (Event, bool) {
+	var run struct {
+		ID         string `json:"hookRunId"`
+		Name       string `json:"hookEventName"`
+		Outcome    string `json:"outcome"`
+		DurationMS *int64 `json:"durationMs"`
+		Stdout     string `json:"stdoutPreview"`
+		Stderr     string `json:"stderrPreview"`
+		Error      string `json:"errorMessage"`
+		Reason     string `json:"blockReason"`
+		Descriptor struct {
+			Visible    bool   `json:"clientVisible"`
+			SourceKind string `json:"sourceKind"`
+			SourcePath string `json:"sourcePath"`
+			PluginName string `json:"pluginName"`
+			PluginID   string `json:"pluginId"`
+		} `json:"descriptor"`
+	}
+	if json.Unmarshal(payload, &run) != nil || run.ID == "" || run.Name == "" || !run.Descriptor.Visible || run.Descriptor.SourceKind == "internal" {
+		return Event{}, false
+	}
+	source := firstNonEmpty(run.Descriptor.SourcePath, run.Descriptor.PluginName, run.Descriptor.PluginID)
+	label := run.Name
+	if source != "" {
+		label += " · " + filepath.Base(source)
+	}
+	diagnostic := firstNonEmpty(run.Stderr, run.Error)
+	if run.Reason != "" && run.Reason != diagnostic {
+		diagnostic = strings.TrimSpace(run.Reason + "\n" + diagnostic)
+	}
+	ev := Event{
+		Kind:         EventToolStart,
+		ToolID:       "zcode-hook-" + run.ID,
+		ToolKind:     "status",
+		ToolTarget:   source,
+		ToolLabel:    truncateLine(label, 100),
+		ToolHookName: run.Name,
+		ToolDetail:   truncateBlock(strings.TrimSpace(run.Stdout+"\n"+diagnostic), 6000),
+	}
+	_, started := active[run.ID]
+	switch run.Outcome {
+	case "":
+		if started {
+			ev.Kind = EventToolUpdate
+		}
+		active[run.ID] = struct{}{}
+	case "success", "failed", "blocked", "cancelled", "timed_out":
+		// An admission denial can produce a terminal payload without running the hook.
+		if !started {
+			return Event{}, false
+		}
+		delete(active, run.ID)
+		ev.Kind = EventToolEnd
+		switch run.Outcome {
+		case "blocked":
+			ev.ToolMeta = "denied"
+		case "cancelled":
+			ev.ToolMeta = "stopped"
+		default:
+			ev.ToolError = run.Outcome != "success"
+			if run.DurationMS != nil && *run.DurationMS >= 0 {
+				ev.ToolMeta = (time.Duration(*run.DurationMS) * time.Millisecond).String()
+			}
+		}
+	default:
+		return Event{}, false
+	}
+	return ev, true
 }
 
 func unwrapZCodeSessionEvent(params json.RawMessage) (string, json.RawMessage) {

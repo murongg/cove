@@ -74,9 +74,9 @@ type codexHookRun struct {
 }
 
 func (run codexHookRun) toolEvent(rowID string, completed bool) Event {
-	label := firstNonEmpty(run.Name, "Hook")
+	hookName := firstNonEmpty(run.Name, "Hook")
 	if name := run.EventName; name != "" {
-		label = strings.ToUpper(name[:1]) + name[1:]
+		hookName = strings.ToUpper(name[:1]) + name[1:]
 	}
 	path := strings.ReplaceAll(run.SourcePath, `\`, "/")
 	parts := strings.Split(path, "/")
@@ -89,6 +89,7 @@ func (run codexHookRun) toolEvent(rowID string, completed bool) Event {
 			}
 		}
 	}
+	label := hookName
 	if source != "" {
 		label += " · " + source
 	}
@@ -100,12 +101,13 @@ func (run codexHookRun) toolEvent(rowID string, completed bool) Event {
 	}
 	details = slices.DeleteFunc(details, func(s string) bool { return strings.TrimSpace(s) == "" })
 	event := Event{
-		Kind:       EventToolStart,
-		ToolID:     rowID,
-		ToolKind:   "status",
-		ToolTarget: path,
-		ToolLabel:  truncateLine(label, 100),
-		ToolDetail: truncateBlock(strings.Join(details, "\n"), 6000),
+		Kind:         EventToolStart,
+		ToolID:       rowID,
+		ToolKind:     "status",
+		ToolTarget:   path,
+		ToolLabel:    truncateLine(label, 100),
+		ToolHookName: hookName,
+		ToolDetail:   truncateBlock(strings.Join(details, "\n"), 6000),
 	}
 	if completed {
 		event.Kind = EventToolEnd

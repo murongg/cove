@@ -163,6 +163,7 @@ type ToolCallItem struct {
 	Target   string           // Clean primary subject (path, pattern · scope, unwrapped command, URL, role, etc.)
 	Summary  string           // Optional human-readable intent (e.g. Bash description / run_command toolSummary)
 	Label    string
+	HookName string
 	Meta     string
 	Approval string // "", "approved", "denied"
 	Running  bool

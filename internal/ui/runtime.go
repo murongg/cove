@@ -1021,6 +1021,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if ev.ToolLabel != "" {
 			target.Label = ev.ToolLabel
 		}
+		if ev.ToolHookName != "" {
+			target.HookName = ev.ToolHookName
+		}
 		if ev.ToolParentID != "" {
 			target.ParentID = ev.ToolParentID
 		}

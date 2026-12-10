@@ -186,6 +186,57 @@ func TestCodexHookRowsCollapseAdjacentRuns(t *testing.T) {
 	}
 }
 
+func TestClaudeHookRowsCollapseAdjacentRuns(t *testing.T) {
+	a, tester := newHeadlessApp(true, "en")
+	th := a.activeThread()
+	th.Provider = ProviderClaude
+	th.Status = StatusReady
+	msg := &Message{ID: "synthetic-claude-turn", WorkOpen: true}
+	th.Messages = []*Message{msg}
+	const name = "PreToolUse:Bash"
+	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	for _, id := range []string{"hook-1", "hook-2"} {
+		emit(agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolKind: "status", ToolLabel: name, ToolHookName: name})
+	}
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-2", ToolError: true, ToolDetail: "Second hook failed"})
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-1", ToolDetail: "First hook passed"})
+	emit(agent.Event{Kind: agent.EventStatus, Text: name})
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-3", ToolKind: "status", ToolLabel: name, ToolHookName: name})
+	tester.Frame()
+	countRows := func(label string) []ui.AccessInfo {
+		var rows []ui.AccessInfo
+		for _, node := range tester.AccessAll() {
+			if node.Role == ui.RoleButton && node.Name == label {
+				rows = append(rows, node)
+			}
+		}
+		return rows
+	}
+	group := name + " 2 runs"
+	if len(countRows(group)) != 1 || len(countRows(name)) != 2 || !tester.HasExactText("1 failed") {
+		t.Fatal("expected only the first two hook runs to be grouped, with one failed run")
+	}
+	if err := tester.Click(group); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	rows := countRows(name)
+	if len(rows) != 4 || tester.HasExactText("First hook passed") || tester.HasExactText("Second hook failed") {
+		t.Fatal("expected two independently expandable runs and both ungrouped rows")
+	}
+	for _, i := range []int{1, 0} {
+		bounds := rows[i].Bounds
+		tester.ClickAt(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2})
+		tester.Advance(260 * time.Millisecond)
+	}
+	if !tester.HasText("First hook passed") || !tester.HasText("Second hook failed") {
+		t.Fatal("expected both original outputs after opening the individual runs")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-claude-hook-group-expanded.png"), tester.Image())
+	}
+}
+
 func TestChatInterleavesProseAndActivity(t *testing.T) {
 	for _, tc := range []struct {
 		locale, read, command string
@@ -663,9 +714,10 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 			ID: "example-message", Text: "Synthetic reply",
 			PlanSteps: []PlanStep{{Title: "Inspect example", Status: "done"}},
 			Usage:     &MessageUsage{TotalTokens: 100, ThinkingTokens: 10},
-			Tools: &ToolCallGroup{Items: []*ToolCallItem{{
-				ID: "child", ParentID: "parent", Failed: true, Approval: "denied",
-			}}},
+			Tools: &ToolCallGroup{Items: []*ToolCallItem{
+				{ID: "child", ParentID: "parent", Failed: true, Approval: "denied"},
+				{ID: "example-hook", Kind: "status", Label: "PreToolUse:Bash", HookName: "PreToolUse:Bash"},
+			}},
 			Approvals: []*ApprovalCard{
 				{ID: "ap-1", State: ApprovalDenied, Headline: "Synthetic request"},
 				{ID: "ap-2", State: ApprovalPending, Headline: "Pending request"},
@@ -690,6 +742,9 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 	row := msg.Tools.Items[0]
 	if row.ParentID != "parent" || !row.Failed || row.Approval != "denied" {
 		t.Fatalf("tool history lost: %+v", row)
+	}
+	if row := msg.Tools.Items[1]; row.HookName != "PreToolUse:Bash" {
+		t.Fatalf("hook name lost after reloading history: %+v", row)
 	}
 	if len(msg.Approvals) != 1 || msg.Approvals[0].State != ApprovalDenied {
 		t.Fatalf("approval history lost or pending request reactivated: %+v", msg.Approvals)

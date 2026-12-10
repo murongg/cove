@@ -2260,12 +2260,19 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 	})
 }
 
-func codexHookName(item *ToolCallItem) string {
-	if item.Kind != "status" || !strings.HasPrefix(item.ID, agent.CodexHookToolIDPrefix) {
+func hookName(item *ToolCallItem) string {
+	if item.Kind != "status" {
 		return ""
 	}
-	name, _, _ := strings.Cut(item.Label, " · ")
-	return name
+	if item.HookName != "" {
+		return item.HookName
+	}
+	// Older Codex records carry the hook name only in their display label.
+	if strings.HasPrefix(item.ID, agent.CodexHookToolIDPrefix) {
+		name, _, _ := strings.Cut(item.Label, " · ")
+		return name
+	}
+	return ""
 }
 
 func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, m *Message, items func() []*ToolCallItem) {
@@ -2275,9 +2282,9 @@ func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, 
 		all := slices.Clone(items())
 		rows := make([][]*ToolCallItem, 0, len(all))
 		for i := 0; i < len(all); {
-			name := codexHookName(all[i])
+			name := hookName(all[i])
 			end := i + 1
-			for name != "" && end < len(all) && codexHookName(all[end]) == name {
+			for name != "" && end < len(all) && hookName(all[end]) == name {
 				end++
 			}
 			rows = append(rows, all[i:end])
@@ -2382,7 +2389,7 @@ func (a *App) renderHookGroup(pal components.Palette, pane *ChatPane, t *Thread,
 			_ = a.sig.chatRev.Get()
 			_ = a.sig.locale.Get()
 			items := runs.Get()
-			name := codexHookName(first)
+			name := hookName(first)
 			count := a.tf("chat.hookRunCount", map[string]any{"count": len(items)})
 			var failures int
 			var running, denied, stopped bool
@@ -2447,8 +2454,8 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 		disp := a.resolveToolDisplay(item)
 		if hookSource {
 			source := agent.RelativizeToolTarget(item.Target, expandHome(a.renderingWorktreePath), userHomeDir())
-			if source == "" {
-				// Saved hooks predating ToolTarget still carry a source in the label.
+			if source == "" && strings.HasPrefix(item.ID, agent.CodexHookToolIDPrefix) {
+				// Codex labels may carry a source even when its path is unavailable.
 				_, source, _ = strings.Cut(item.Label, " · ")
 			}
 			if source != "" {

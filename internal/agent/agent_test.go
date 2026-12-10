@@ -827,20 +827,24 @@ func TestCodexRichItems(t *testing.T) {
 func TestClaudeToolLifecycle(t *testing.T) {
 	parse := newClaudeParser()
 	cases := []struct {
-		line   string
-		kind   EventKind
-		detail string
+		line     string
+		kind     EventKind
+		id       string
+		detail   string
+		hookName string
 	}{
-		{`{"type":"tool_progress","tool_use_id":"tool-1","elapsed_time_seconds":32}`, EventToolUpdate, "32s"},
-		{`{"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"Before","outcome":"error","stderr":"synthetic stderr"}`, EventToolEnd, "synthetic stderr"},
-		{`{"type":"system","subtype":"task_notification","task_id":"task-1","status":"completed","summary":"Synthetic task finished"}`, EventToolEnd, "Synthetic task finished"},
+		{`{"type":"tool_progress","tool_use_id":"tool-1","elapsed_time_seconds":32}`, EventToolUpdate, "tool-1", "32s", ""},
+		{`{"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"PreToolUse:Bash"}`, EventToolStart, "h1", "", "PreToolUse:Bash"},
+		{`{"type":"system","subtype":"hook_progress","hook_id":"h1","hook_name":"PreToolUse:Bash","stdout":"Running synthetic check"}`, EventToolUpdate, "h1", "Running synthetic check", "PreToolUse:Bash"},
+		{`{"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"PreToolUse:Bash","outcome":"error","stderr":"synthetic stderr"}`, EventToolEnd, "h1", "synthetic stderr", "PreToolUse:Bash"},
+		{`{"type":"system","subtype":"task_notification","task_id":"task-1","status":"completed","summary":"Synthetic task finished"}`, EventToolEnd, "task-task-1", "Synthetic task finished", ""},
 	}
 	for _, test := range cases {
 		count := 0
 		parse(test.line, func(ev Event) {
 			count++
-			if ev.Kind != test.kind || !strings.Contains(ev.ToolMeta+ev.ToolDetail, test.detail) {
-				t.Errorf("expected %q in event kind %v, got %+v", test.detail, test.kind, ev)
+			if ev.Kind != test.kind || ev.ToolID != test.id || ev.ToolHookName != test.hookName || !strings.Contains(ev.ToolMeta+ev.ToolDetail, test.detail) {
+				t.Errorf("expected %q in event kind %v for %q with hook name %q, got %+v", test.detail, test.kind, test.id, test.hookName, ev)
 			}
 		})
 		if count != 1 {
