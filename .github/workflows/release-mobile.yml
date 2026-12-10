@@ -137,7 +137,7 @@ jobs:
     name: Package iOS IPA / TestFlight
     needs: plan
     if: needs.plan.outputs.build_ios == 'true'
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - name: Checkout
         uses: actions/checkout@v4
