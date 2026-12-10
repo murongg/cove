@@ -15,6 +15,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 	"cove/internal/updater"
@@ -39,16 +40,17 @@ type App struct {
 	chatLayout  *paneLayout
 
 	// Floating right-click context menu, command palette, modals, and composer dropdown pickers.
-	CommandPalette CommandPaletteState
-	TabMenu        TabContextMenuState
-	RenameTab      RenameTabState
-	ConfirmDelete  ConfirmDeleteState
-	CommitModal    CommitModalState
-	NewWorktree    NewWorktreeModalState
-	ModelPicker    ModelPickerState
-	SimplePicker   SimplePickerState
-	LangPicker     LangPickerState
-	FontPicker     FontPickerState
+	CommandPalette    CommandPaletteState
+	TabMenu           TabContextMenuState
+	RenameTab         RenameTabState
+	ConfirmDelete     ConfirmDeleteState
+	removingWorktrees map[string]bool
+	CommitModal       CommitModalState
+	NewWorktree       NewWorktreeModalState
+	ModelPicker       ModelPickerState
+	SimplePicker      SimplePickerState
+	LangPicker        LangPickerState
+	FontPicker        FontPickerState
 
 	// Online software updater state, version metadata, and test hooks.
 	AppVersion        string
@@ -150,6 +152,7 @@ type App struct {
 	previewRev            uint64
 	previewRequestSeq     uint64
 	mdPreviewOverride     map[string]bool
+	review                reviewPanelState
 	LightboxImagePath     string
 	LightboxImages        []string
 	LightboxIndex         int
@@ -345,6 +348,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		}
 		for _, st := range p.Threads {
 			a.bumpSeqFromID(st.ID)
+			for _, note := range st.ReviewNotes {
+				a.bumpSeqFromID(note.ID)
+			}
 			for _, sm := range st.Messages {
 				a.bumpSeqFromID(sm.ID)
 				for _, ti := range sm.Tools {
@@ -548,6 +554,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				SessionID:    st.SessionID,
 				Mode:         mode,
 				Status:       StatusReady,
+				ReviewNotes:  st.ReviewNotes,
 				Pinned:       st.Pinned,
 				IsDemo:       false,
 				Messages:     restoredMsgs,
@@ -817,6 +824,7 @@ func (a *App) savePreferences() {
 			SessionID:    th.SessionID,
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
 			Pinned:       th.Pinned,
+			ReviewNotes:  slices.Clone(th.ReviewNotes),
 		})
 	}
 	var defaultModels map[string]string
@@ -1858,7 +1866,7 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 		return
 	}
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || t.Term != nil || a.openTerminal == nil {
+	if t == nil || a.isRemovingWorktree(t) || t.Term != nil || a.openTerminal == nil {
 		return
 	}
 	var termEnv []string
@@ -1928,7 +1936,6 @@ func formatPromptDisplay(text string, refs []string) string {
 }
 
 func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
-	c := a.uiCtx
 	text := strings.TrimSpace(tab.ComposerInput)
 	atts := cloneAttachments(tab.Attachments)
 	refs := append([]string(nil), tab.QuotedRefs...)
@@ -1937,13 +1944,16 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || !a.checkAgentCLI(t.Provider) {
+	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
+	a.sendOrQueuePrompt(tab, t, text, refs, atts)
+}
 
+func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
 	if busy, _ := threadActiveRun(t); busy {
 		t.Queue = append(t.Queue, QueuedMessage{
 			ID:          a.nextID("qm"),
@@ -1951,9 +1961,7 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 			QuotedRefs:  refs,
 			Attachments: atts,
 		})
-		if c != nil {
-			c.Toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
-		}
+		a.toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
 		return
 	}
 	a.dispatchPromptToThread(tab, t, text, refs, atts)
@@ -1971,7 +1979,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || !a.checkAgentCLI(t.Provider) {
+	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	tab.ComposerInput = ""
@@ -2140,6 +2148,10 @@ func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
 func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
 	c := a.uiCtx
 	if t == nil {
+		return
+	}
+	if a.isRemovingWorktree(t) {
+		a.toast(a.t("confirm.worktreeBusy"))
 		return
 	}
 	text = strings.TrimSpace(text)
@@ -2680,6 +2692,11 @@ type ConfirmDeleteState struct {
 	ThreadID     string
 	Branch       string
 	WorktreePath string
+	Checking     bool
+	Removing     bool
+	Inspection   git.WorktreeRemoval
+	Err          error
+	request      string
 }
 
 func (a *App) requestDeleteWorktree(t *Thread) {
@@ -2696,6 +2713,7 @@ func (a *App) requestDeleteWorktree(t *Thread) {
 		Branch:       t.Branch,
 		WorktreePath: t.WorktreePath,
 	}
+	a.inspectWorktreeRemoval(t)
 }
 
 func (a *App) openCommitModal(t *Thread) {
@@ -3003,7 +3021,7 @@ func (a *App) deleteSessionOnly(id string) {
 	_ = title
 }
 
-func (a *App) deleteThreadByID(id string) {
+func (a *App) forgetWorktree(id string) {
 	t := a.threadByID(id)
 	if t == nil {
 		return
@@ -3014,15 +3032,13 @@ func (a *App) deleteThreadByID(id string) {
 		a.deleteSessionOnly(id)
 		return
 	}
-	branch := t.Branch
-	targetKey := normalizeWorktreeKey(t.RepoID, t.WorktreePath, t.Branch)
-	repo := a.repoByID(t.RepoID)
+	targetKey := threadWorktreeKey(t)
 	isDemo := t.IsDemo
 
 	// Deleting a worktree removes all sibling sessions sharing that worktree.
 	var removedIDs []string
 	for _, th := range a.Threads {
-		if normalizeWorktreeKey(th.RepoID, th.WorktreePath, th.Branch) != targetKey {
+		if !th.isWorktree() || threadWorktreeKey(th) != targetKey {
 			continue
 		}
 		th.cancelTurn()
@@ -3040,9 +3056,8 @@ func (a *App) deleteThreadByID(id string) {
 		removedIDs = append(removedIDs, th.ID)
 	}
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
-		return normalizeWorktreeKey(x.RepoID, x.WorktreePath, x.Branch) == targetKey
+		return x.isWorktree() && threadWorktreeKey(x) == targetKey
 	})
-	a.removeRealWorktreeAsync(repo, t)
 	for _, rid := range removedIDs {
 		a.removeThreadFromTabs(rid)
 	}
@@ -3056,11 +3071,6 @@ func (a *App) deleteThreadByID(id string) {
 		a.savePreferences()
 		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
-	_ = branch
-}
-
-func (a *App) deleteActiveWorktree() {
-	a.deleteThreadByID(a.ActiveThreadID)
 }
 
 // removeRepo unregisters a repository from Cove's sidebar and closes its open

@@ -92,6 +92,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 
 		// Body: file list + active diff viewer.
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+			a.renderReviewPanel(pal)
 			ui.Dynamic(func() {
 				a.sig.diffRev.Get()
 				a.sig.diffFileKey.Get()
@@ -311,7 +312,12 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 					Font:            prev.Font,
 				}
 				next.Font.Family = pal.EffectiveMonoFont()
+				next.SetScrollY(prev.ScrollY())
+				if selected, ok := prev.SelectedLines(); ok {
+					next.SetSelectedLines(selected, true)
+				}
 				cur.PanelDiff = next
+				a.bindReviewDiff(pal, t, cur, next)
 				editor.DiffView(next).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
 			})
 		})

@@ -23,6 +23,7 @@ import (
 
 var (
 	ErrThreadNotFound   = errors.New("thread not found")
+	ErrWorktreeBusy     = errors.New("worktree is busy")
 	ErrRepoNotFound     = errors.New("repo not found")
 	ErrApprovalNotFound = errors.New("approval not found")
 	ErrInvalidFilePath  = errors.New("invalid file path")
@@ -62,23 +63,24 @@ func (r *activeRun) stop() {
 
 // Engine is Cove's UI-agnostic workspace orchestrator.
 type Engine struct {
-	mu           sync.RWMutex
-	prefsPath    string
-	prefs        config.Preferences
-	host         HostInfo
-	repos        []Repo
-	threads      []*Thread
-	approvals    []*Approval
-	activeRuns   map[string]*activeRun
-	runner       agent.Runner
-	hookServer   *agent.HookServer
-	bus          *EventBus
-	notifier     Notifier
-	createPRFunc func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
-	closed       bool
-	closeCtx     context.Context
-	closeCancel  context.CancelFunc
-	bgWG         sync.WaitGroup
+	mu                sync.RWMutex
+	prefsPath         string
+	prefs             config.Preferences
+	host              HostInfo
+	repos             []Repo
+	threads           []*Thread
+	approvals         []*Approval
+	activeRuns        map[string]*activeRun
+	removingWorktrees map[string]bool
+	runner            agent.Runner
+	hookServer        *agent.HookServer
+	bus               *EventBus
+	notifier          Notifier
+	createPRFunc      func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
+	closed            bool
+	closeCtx          context.Context
+	closeCancel       context.CancelFunc
+	bgWG              sync.WaitGroup
 }
 
 // NewEngine loads persisted Cove preferences/threads, optionally starts the
@@ -567,6 +569,10 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		e.mu.Unlock()
 		return Message{}, ErrThreadNotFound
 	}
+	if e.removingWorktrees[filepath.Clean(th.WorktreePath)] {
+		e.mu.Unlock()
+		return Message{}, ErrWorktreeBusy
+	}
 	if questionID != "" {
 		message, ok := textQuestionMessage(th)
 		if !ok || e.activeRuns[threadID] != nil || message.Questions[0].ID != questionID {
@@ -746,41 +752,71 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 // DeleteThread deletes threadID from the workspace and removes its persisted
 // transcript file (and optionally its isolated Git worktree when removeWorktree is true).
 func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktree bool) error {
-	e.mu.Lock()
-	idx := -1
-	for i, th := range e.threads {
-		if th.ID == threadID {
-			idx = i
-			break
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if idx < 0 {
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
 		e.mu.Unlock()
 		return ErrThreadNotFound
 	}
-	th := e.threads[idx]
-	run := e.activeRuns[threadID]
-	delete(e.activeRuns, threadID)
-	e.threads = append(e.threads[:idx], e.threads[idx+1:]...)
-
-	var repoPath string
-	for _, r := range e.repos {
-		if r.ID == th.RepoID {
-			repoPath = r.Path
-			break
+	path := filepath.Clean(th.WorktreePath)
+	if e.removingWorktrees[path] {
+		e.mu.Unlock()
+		return ErrWorktreeBusy
+	}
+	removeIDs := map[string]bool{threadID: true}
+	if removeWorktree && (th.Workspace == "" || th.Workspace == "worktree") {
+		var repoPath string
+		base := th.BaseBranch
+		for _, r := range e.repos {
+			if r.ID == th.RepoID {
+				repoPath = r.Path
+				base = firstNonEmptyStr(base, r.BaseBranch)
+				break
+			}
+		}
+		if repoPath == "" || th.WorktreePath == "" {
+			e.mu.Unlock()
+			return ErrInvalidFilePath
+		}
+		for _, other := range e.threads {
+			if other.RepoID == th.RepoID && filepath.Clean(other.WorktreePath) == path && (other.Workspace == "" || other.Workspace == "worktree") {
+				if e.activeRuns[other.ID] != nil {
+					e.mu.Unlock()
+					return ErrWorktreeBusy
+				}
+				removeIDs[other.ID] = true
+			}
+		}
+		if e.removingWorktrees == nil {
+			e.removingWorktrees = make(map[string]bool)
+		}
+		e.removingWorktrees[path] = true
+		e.mu.Unlock()
+		// A disconnected client must not interrupt Git between removing the
+		// checkout and the engine reconciling its saved sessions.
+		_, err := git.RemoveWorktree(context.WithoutCancel(ctx), repoPath, path, base)
+		e.mu.Lock()
+		delete(e.removingWorktrees, path)
+		if err != nil {
+			e.mu.Unlock()
+			return err
 		}
 	}
-	wtPath, branch, isWT := th.WorktreePath, th.Branch, (th.Workspace == "" || th.Workspace == "worktree")
+	run := e.activeRuns[threadID]
+	delete(e.activeRuns, threadID)
+	e.threads = slices.DeleteFunc(e.threads, func(t *Thread) bool { return removeIDs[t.ID] })
 	prefsPath := e.prefsPath
 	e.persistLocked()
 	e.mu.Unlock()
 
 	run.stop()
 	if prefsPath != "" {
-		_ = os.Remove(filepath.Join(filepath.Dir(prefsPath), "threads", threadID+".json"))
-	}
-	if removeWorktree && isWT && repoPath != "" && wtPath != "" {
-		_ = git.RemoveWorktree(ctx, repoPath, wtPath, branch)
+		for id := range removeIDs {
+			_ = os.Remove(filepath.Join(filepath.Dir(prefsPath), "threads", id+".json"))
+		}
 	}
 	e.bus.Publish("workspace.updated", map[string]any{"deleted_thread_id": threadID})
 	return nil
@@ -1343,6 +1379,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			PRNumber:     prNumber,
 			PRURL:        prURL,
 			Messages:     msgs,
+			reviewNotes:  st.ReviewNotes,
 		})
 	}
 }
@@ -1405,6 +1442,7 @@ func (e *Engine) persistLocked() {
 			ModeKey:      string(t.mode),
 			ModelLabel:   t.Model,
 			SessionID:    t.SessionID,
+			ReviewNotes:  t.reviewNotes,
 		})
 	}
 	_ = config.SaveIndex(e.prefsPath, e.prefs)

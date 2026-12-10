@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cove/internal/core"
+	"cove/internal/git"
 )
 
 // Server exposes Cove's workspace backend over authenticated REST and SSE endpoints.
@@ -203,8 +204,11 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request, _ Pa
 	removeWT := r.URL.Query().Get("remove_worktree") == "1"
 	if err := s.engine.DeleteThread(r.Context(), id, removeWT); err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, core.ErrThreadNotFound) {
+		switch {
+		case errors.Is(err, core.ErrThreadNotFound):
 			status = http.StatusNotFound
+		case errors.Is(err, core.ErrWorktreeBusy), errors.Is(err, git.ErrWorktreeDirty), errors.Is(err, git.ErrDetachedWorktree):
+			status = http.StatusConflict
 		}
 		writeJSONError(w, status, err.Error())
 		return

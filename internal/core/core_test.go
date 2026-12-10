@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/git"
 )
 
@@ -291,6 +292,44 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 	}
 	if quickTh.Workspace != "quick" || quickTh.Provider != "hermes" {
 		t.Fatalf("unexpected quick thread: %+v", quickTh)
+	}
+}
+
+func TestDeleteThreadRetainsWorktreeOnRefusal(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	initTempGitRepo(t, root)
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	prefs := config.DefaultPreferences()
+	prefs.WorktreeRoot = t.TempDir()
+	if err := config.Save(prefsPath, prefs); err != nil {
+		t.Fatal(err)
+	}
+	e, err := NewEngine(Options{PrefsPath: prefsPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	repo, err := e.RegisterRepo(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := e.CreateThread(ctx, CreateThreadInput{RepoName: repo.ID, WorkspaceMode: "worktree", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(thread.WorktreePath, "draft.txt")
+	if err := os.WriteFile(path, []byte("draft\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.DeleteThread(ctx, thread.ID, true); err == nil {
+		t.Error("deletion unexpectedly succeeded")
+	}
+	if _, err := e.ThreadByID(thread.ID); err != nil {
+		t.Fatalf("thread disappeared after refusal: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("draft disappeared after refusal: %v", err)
 	}
 }
 

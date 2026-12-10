@@ -309,7 +309,7 @@ func (a *App) activeDiffFileKey() string {
 		prefix = "preview"
 		rev = a.previewRev
 	}
-	return fmt.Sprintf("%s:%s:%s:%s:%p:%d:%d", prefix, th.ID, cur.Path, mode, cur.PanelDiff.New, rev, a.DiffLayout)
+	return fmt.Sprintf("%s:%s:%s:%s:%p:%d:%d:%d", prefix, th.ID, cur.Path, mode, cur.PanelDiff.New, rev, a.DiffLayout, a.review.revision)
 }
 
 func bumpSig(sig *ui.Signal[int]) {

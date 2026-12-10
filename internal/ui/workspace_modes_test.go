@@ -325,7 +325,11 @@ func TestMainRepoSessionLiveGitDiffAndSafeDeletion(t *testing.T) {
 
 	// Safety guard: deleteThreadByID on main-repo thread deletes ONLY that single session
 	// (leaving the sibling handoff session AND the repo directory intact on disk).
-	app.deleteThreadByID(th.ID)
+	app.deleteThreadByID(context.Background(), th.ID, func(_ git.WorktreeRemoval, err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 	if app.threadByID(th.ID) != nil {
 		t.Fatalf("expected deleted main-repo session removed")
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 )
 
 // HostInfo describes the Cove host serving remote mobile clients over Tailscale.
@@ -104,6 +105,7 @@ type Thread struct {
 	Messages     []Message  `json:"messages,omitempty"`
 	Diffs        []DiffFile `json:"diffs,omitempty"`
 	mode         agent.PermissionMode
+	reviewNotes  []config.SavedReviewNote
 }
 
 // Approval represents an interactive tool permission gate (PreToolUse hook or ACP).

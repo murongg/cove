@@ -343,23 +343,6 @@ func resolveStartPoint(ctx context.Context, root, baseBranch string) string {
 	return ""
 }
 
-// RemoveWorktree removes a worktree directory and best-effort deletes its branch.
-func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branch string) error {
-	root := expandHome(repoRoot)
-	wt := expandHome(worktreePath)
-
-	if _, err := runGit(ctx, root, "worktree", "remove", "--force", wt); err != nil {
-		if rmErr := os.RemoveAll(wt); rmErr != nil && !os.IsNotExist(rmErr) {
-			return fmt.Errorf("remove worktree dir: %w", rmErr)
-		}
-		_, _ = runGit(ctx, root, "worktree", "prune")
-	}
-	if branch != "" {
-		_, _ = runGit(ctx, root, "branch", "-D", branch)
-	}
-	return nil
-}
-
 // EmptyTreeSHA is Git's well-known empty tree object hash, used as the base
 // ref when diffing an initial commit created on an unborn branch.
 const EmptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"

@@ -1186,17 +1186,22 @@ func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in c
 }
 
 func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, removeWorktree bool) error {
-	var found bool
+	done := make(chan error, 1)
 	if err := d.app.runOnUISync(ctx, true, func() {
 		th := d.app.threadByID(id)
 		if th == nil || th.IsDemo {
+			done <- core.ErrThreadNotFound
 			return
 		}
-		found = true
+		if d.app.isRemovingWorktree(th) {
+			done <- core.ErrWorktreeBusy
+			return
+		}
 		if removeWorktree {
-			d.app.deleteThreadByID(id)
+			d.app.deleteThreadByID(ctx, id, func(_ git.WorktreeRemoval, err error) { done <- err })
 		} else {
 			d.app.deleteSessionOnly(id)
+			done <- nil
 		}
 		d.app.markSidebar()
 		d.app.markTabs()
@@ -1204,11 +1209,12 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 	}); err != nil {
 		return err
 	}
-	if !found {
-		return core.ErrThreadNotFound
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	d.app.publishRemoteEvent("workspace.updated", map[string]string{"deleted_thread_id": id})
-	return nil
 }
 
 func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
@@ -1222,6 +1228,10 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 	if err := d.app.runOnUISync(ctx, true, func() {
 		th := d.app.threadByID(threadID)
 		if th == nil || th.IsDemo {
+			return
+		}
+		if d.app.isRemovingWorktree(th) {
+			result = core.ErrWorktreeBusy
 			return
 		}
 		if n := len(th.Messages); n > 0 && th.Messages[n-1] != nil && len(remoteQuestionCards(th.Messages[n-1], th)) != 0 {

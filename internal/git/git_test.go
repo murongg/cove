@@ -42,6 +42,87 @@ func initSyntheticRepo(t *testing.T) string {
 	return dir
 }
 
+func TestRemoveWorktreeProtectsLocalWork(t *testing.T) {
+	ctx := context.Background()
+	root := initSyntheticRepo(t)
+	branch, path, _, err := CreateWorktree(ctx, root, filepath.Join(t.TempDir(), "task"), "task/synthetic", "main", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := filepath.Join(path, "draft.txt")
+	if err := os.WriteFile(draft, []byte("uncommitted work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveWorktree(ctx, root, path, "main"); err == nil {
+		t.Error("removed a worktree with untracked changes")
+	}
+	if _, err := os.Stat(draft); err != nil {
+		t.Fatalf("draft was lost: %v", err)
+	}
+	if _, err := runGit(ctx, path, "add", "draft.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, path, "-c", "user.name=Synthetic", "-c", "user.email=test@example.test", "commit", "-m", "retain me"); err != nil {
+		t.Fatal(err)
+	}
+	state, err := RemoveWorktree(ctx, root, path, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Unmerged != 1 || !state.PreserveBranch {
+		t.Fatalf("expected one unmerged commit and a retained branch: %+v", state)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("clean worktree still exists: %v", err)
+	}
+	if !branchExists(ctx, root, branch) {
+		t.Error("unmerged branch was lost")
+	}
+}
+
+func TestRemoveWorktreeRejectsUnregisteredDirectory(t *testing.T) {
+	root := initSyntheticRepo(t)
+	path := t.TempDir()
+	draft := filepath.Join(path, "keep.txt")
+	if err := os.WriteFile(draft, []byte("outside worktree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveWorktree(context.Background(), root, path, "main"); err == nil {
+		t.Error("unregistered directory accepted for removal")
+	}
+	if _, err := os.Stat(draft); err != nil {
+		t.Fatalf("unregistered directory was removed: %v", err)
+	}
+}
+
+func TestRemoveWorktreeProtectsIgnoredFiles(t *testing.T) {
+	ctx := context.Background()
+	root := initSyntheticRepo(t)
+	if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte(".env\nlocal.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, path, _, err := CreateWorktree(ctx, root, filepath.Join(t.TempDir(), "task"), "task/ignored", "main", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(path, "local.txt")
+	if err := os.WriteFile(local, []byte("ignored local data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveWorktree(ctx, root, path, "main"); err == nil {
+		t.Error("ignored local file did not block removal")
+	}
+	if err := os.Remove(local); err != nil {
+		t.Fatalf("ignored local file was lost: %v", err)
+	}
+	if _, err := RemoveWorktree(ctx, root, path, "main"); err != nil {
+		t.Fatalf("setup symlink should not block removal: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".env")); err != nil {
+		t.Fatalf("setup symlink target was lost: %v", err)
+	}
+}
+
 func TestWorktreeLifecycleAndDiffs(t *testing.T) {
 	ctx := context.Background()
 	repoDir := initSyntheticRepo(t)
@@ -72,7 +153,7 @@ func TestWorktreeLifecycleAndDiffs(t *testing.T) {
 	if branch2 == branch || actualWt2 == actualWt {
 		t.Fatalf("expected unique branch & path on collision, got %q / %s", branch2, actualWt2)
 	}
-	if err := RemoveWorktree(ctx, info.Root, actualWt2, branch2); err != nil {
+	if state, err := RemoveWorktree(ctx, info.Root, actualWt2, info.BaseBranch); err != nil || state.PreserveBranch {
 		t.Fatalf("RemoveWorktree(2) failed: %v", err)
 	}
 
@@ -120,7 +201,15 @@ func TestWorktreeLifecycleAndDiffs(t *testing.T) {
 	}
 
 	// Clean up the worktree and branch.
-	if err := RemoveWorktree(ctx, info.Root, wtDir, branch); err != nil {
+	if _, err := runGit(ctx, wtDir, "restore", "--", "hello.go", "remove_me.txt"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"added.go", ".env"} {
+		if err := os.Remove(filepath.Join(wtDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := RemoveWorktree(ctx, info.Root, wtDir, info.BaseBranch); err != nil {
 		t.Fatalf("RemoveWorktree failed: %v", err)
 	}
 	if _, err := os.Stat(wtDir); !os.IsNotExist(err) {

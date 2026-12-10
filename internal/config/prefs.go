@@ -94,22 +94,40 @@ type SavedMessage struct {
 // SavedThread persists a conversation and its CLI session ID (isolated Git
 // worktree, main repository directory, or lightweight no-repo quick chat).
 type SavedThread struct {
-	ID           string         `json:"id"`
-	RepoID       string         `json:"repo_id,omitempty"`
-	Title        string         `json:"title"`
-	Branch       string         `json:"branch,omitempty"`
-	BaseBranch   string         `json:"base_branch,omitempty"`
-	WorktreePath string         `json:"worktree_path,omitempty"`
-	Workspace    string         `json:"workspace,omitempty"` // "", "worktree", "main", "quick"
-	Provider     string         `json:"provider"`
-	ModelID      string         `json:"model_id,omitempty"`
-	Effort       string         `json:"effort,omitempty"`
-	ModelLabel   string         `json:"model_label"`
-	SessionID    string         `json:"session_id,omitempty"`
-	Mode         int            `json:"mode,omitempty"`
-	ModeKey      string         `json:"mode_key,omitempty"`
-	Pinned       bool           `json:"pinned,omitempty"`
-	Messages     []SavedMessage `json:"messages,omitempty"`
+	ID           string            `json:"id"`
+	RepoID       string            `json:"repo_id,omitempty"`
+	Title        string            `json:"title"`
+	Branch       string            `json:"branch,omitempty"`
+	BaseBranch   string            `json:"base_branch,omitempty"`
+	WorktreePath string            `json:"worktree_path,omitempty"`
+	Workspace    string            `json:"workspace,omitempty"` // "", "worktree", "main", "quick"
+	Provider     string            `json:"provider"`
+	ModelID      string            `json:"model_id,omitempty"`
+	Effort       string            `json:"effort,omitempty"`
+	ModelLabel   string            `json:"model_label"`
+	SessionID    string            `json:"session_id,omitempty"`
+	Mode         int               `json:"mode,omitempty"`
+	ModeKey      string            `json:"mode_key,omitempty"`
+	Pinned       bool              `json:"pinned,omitempty"`
+	ReviewNotes  []SavedReviewNote `json:"review_notes,omitempty"`
+	Messages     []SavedMessage    `json:"messages,omitempty"`
+}
+
+type SavedReviewNote struct {
+	ID       string            `json:"id"`
+	Anchor   SavedReviewAnchor `json:"anchor"`
+	Text     string            `json:"text"`
+	Resolved bool              `json:"resolved,omitempty"`
+}
+
+type SavedReviewAnchor struct {
+	Path    string   `json:"path"`
+	Old     bool     `json:"old,omitempty"`
+	Start   int      `json:"start"`
+	End     int      `json:"end"`
+	Offset  int      `json:"offset"`
+	Context []string `json:"context"`
+	Digest  string   `json:"digest"`
 }
 
 // Typography preference bounds (base body size in DIPs).

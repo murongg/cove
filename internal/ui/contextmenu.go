@@ -30,6 +30,7 @@ func (a *App) renderTabContextMenu(pal components.Palette) {
 	a.renderTabMenuOverlay(pal)
 	a.renderRenameModal(pal)
 	a.renderConfirmDeleteModal(pal)
+	a.renderReviewModal(pal)
 	a.renderCommitModal(pal)
 	a.renderNewWorktreeModal(pal)
 	a.renderMobileQRModal(pal)
@@ -200,7 +201,12 @@ func (a *App) renderConfirmDeleteModal(pal components.Palette) {
 	components.Modal(pal, a.sig.confirmDeleteOpen, 400, a.t("confirm.deleteWorktreeTitle"), func() {
 		ui.Dynamic(func() {
 			a.sig.overlayRev.Get()
-			ui.Text(a.tf("confirm.deleteWorktreeBody", map[string]any{"branch": a.ConfirmDelete.Branch})).
+			state := a.ConfirmDelete
+			branch := state.Branch
+			if state.Inspection.Branch != "" {
+				branch = state.Inspection.Branch
+			}
+			ui.Text(a.tf("confirm.deleteWorktreeBody", map[string]any{"branch": branch})).
 				Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
 
 			if a.ConfirmDelete.WorktreePath != "" {
@@ -208,23 +214,51 @@ func (a *App) renderConfirmDeleteModal(pal components.Palette) {
 					ui.Text(a.ConfirmDelete.WorktreePath).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted))
 				})
 			}
+			var detail string
+			tone := pal.TextSecondary
+			switch {
+			case state.Removing:
+				detail = a.t("confirm.worktreeRemoving")
+			case state.Checking:
+				detail = a.t("confirm.worktreeChecking")
+			case state.Err != nil:
+				detail, tone = a.worktreeRemovalError(state.Err), pal.Danger
+			case state.Inspection.Uncommitted > 0:
+				detail, tone = a.tf("confirm.worktreeDirty", map[string]any{"count": state.Inspection.Uncommitted}), pal.Warning
+			case state.Inspection.Ignored > 0:
+				detail, tone = a.tf("confirm.worktreeIgnored", map[string]any{"count": state.Inspection.Ignored}), pal.Warning
+			case state.Inspection.DetachedAtRisk:
+				detail, tone = a.t("confirm.worktreeDetached"), pal.Warning
+			case state.Inspection.Unmerged > 0:
+				detail = a.tf("confirm.worktreeUnmerged", map[string]any{"count": state.Inspection.Unmerged})
+			case state.Inspection.PreserveBranch:
+				detail = a.t("confirm.worktreeUnknownBase")
+			}
+			if detail != "" {
+				ui.Text(detail).Style(s.FontSize(12), s.TextColor(tone))
+			}
 
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
 				components.SecondaryButton(pal, a.t("rename.cancel"), nil).OnClick(func() {
 					a.ConfirmDelete.Open = false
 					a.markOverlays()
 				})
+				if state.Checking || state.Removing {
+					return
+				}
+				if state.Err != nil || state.Inspection.Uncommitted > 0 || state.Inspection.Ignored > 0 || state.Inspection.DetachedAtRisk {
+					components.PrimaryButton(pal, a.t("confirm.worktreeRefresh"), nil).Key("refresh-del-wt").OnClick(func() {
+						a.inspectWorktreeRemoval(a.threadByID(state.ThreadID))
+						a.markOverlays()
+					})
+					return
+				}
 				delBtn := ui.ButtonBase().Key("confirm-del-wt").Label(a.t("confirm.deleteAction")).Style(
 					s.Padding(7, 14),
 					s.Radius(components.RadiusControl),
 					s.Background(pal.Danger),
 					s.Cursor(s.CursorPointer),
-				).OnClick(func() {
-					tid := a.ConfirmDelete.ThreadID
-					a.ConfirmDelete.Open = false
-					a.deleteThreadByID(tid)
-					a.Sync()
-				})
+				).OnClick(a.confirmWorktreeRemoval)
 				delBtn.Children(func() {
 					ui.Text(a.t("confirm.deleteAction")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.DangerText), s.SingleLine(true))
 				})

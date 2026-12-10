@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -381,6 +382,7 @@ type Thread struct {
 	IsDemo            bool
 	WorktreeCreating  bool // True while git worktree add is still running on disk
 	Files             []*DiffFile
+	ReviewNotes       []config.SavedReviewNote
 	Messages          []*Message
 	Queue             []QueuedMessage
 	TerminalLogs      []string

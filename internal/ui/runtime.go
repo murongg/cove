@@ -1903,24 +1903,6 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 	}()
 }
 
-// removeRealWorktreeAsync cleans up the Git worktree & branch on disk for non-demo
-// isolated worktree threads. Main-repo checkouts and quick chats are strictly excluded.
-func (a *App) removeRealWorktreeAsync(repo *Repo, th *Thread) {
-	if th == nil || th.IsDemo || repo == nil || !th.isWorktree() {
-		return
-	}
-	repoRoot := repo.Path
-	wtPath := th.WorktreePath
-	// Defense in depth: never pass the main repository root to `git worktree remove`.
-	if filepath.Clean(expandHome(wtPath)) == filepath.Clean(expandHome(repoRoot)) {
-		return
-	}
-	branch := th.Branch
-	go func() {
-		_ = git.RemoveWorktree(context.Background(), repoRoot, wtPath, branch)
-	}()
-}
-
 // isCLIInstalled reports whether provider's binary was found on PATH (defaults
 // to true when CLI detection has not been populated in headless tests).
 func (a *App) isCLIInstalled(p Provider) (known bool, installed bool) {
@@ -1950,6 +1932,9 @@ func removeRepoByID(repos []Repo, id string) []Repo {
 // ensureAgentTUI launches (or restarts) the interactive CLI TUI inside a
 // dedicated libghostty-vt PTY for th, resuming th.SessionID when present.
 func (a *App) ensureAgentTUI(th *Thread, restart bool) {
+	if th != nil && a.isRemovingWorktree(th) {
+		return
+	}
 	c := a.uiCtx
 	if th == nil {
 		return
