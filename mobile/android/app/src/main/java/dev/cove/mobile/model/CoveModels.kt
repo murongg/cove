@@ -313,6 +313,18 @@ data class DiffFile(
     val lines: List<DiffLine>
 )
 
+internal enum class QueueAction(val wireValue: String) {
+    PROMOTE("promote"),
+    SEND("send"),
+    REMOVE("remove");
+
+    fun label(isRunning: Boolean): String = when (this) {
+        PROMOTE -> "chat.queuePromote"
+        SEND -> if (isRunning) "chat.queueSteerNow" else "chat.queueSendNow"
+        REMOVE -> "chat.queueRemove"
+    }
+}
+
 data class AgentThread(
     val id: String,
     val title: String,
@@ -334,6 +346,7 @@ data class AgentThread(
     val messages: List<ChatTurn> = emptyList(),
     val diffs: List<DiffFile> = emptyList(),
     val queuedMessages: List<ChatTurn>? = null,
+    val canManageQueue: Boolean = false,
     val unread: Boolean = false
 ) {
     val hasPendingQuestion: Boolean

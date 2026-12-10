@@ -297,6 +297,10 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return ""
     }
 
+    func updateQueue(threadID: String, messageID: String, action: QueueAction) async throws {
+        _ = try await send(method: "POST", path: "api/v1/threads/\(threadID)/queue/\(messageID)/\(action.rawValue)", body: nil)
+    }
+
     public func cancelThread(threadID: String) async throws {
         _ = try await send(
             method: "POST",
@@ -817,6 +821,7 @@ private struct ThreadDTO: Decodable {
     let pr_number: String?
     let messages: [MessageDTO]?
     let queued_messages: [MessageDTO]?
+    let can_manage_queue: Bool?
     let unread: Bool?
     let diffs: [DiffFileDTO]?
 
@@ -849,6 +854,7 @@ private struct ThreadDTO: Decodable {
             messages: (messages ?? []).map { $0.toDomain() },
             diffs: (diffs ?? []).map { $0.toDomain() },
             queuedMessages: queued_messages?.map { $0.toDomain() },
+            canManageQueue: can_manage_queue,
             unread: unread
         )
     }

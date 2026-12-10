@@ -607,6 +607,7 @@
   "chat.queueSendNow": "Jetzt senden",
   "chat.queueEdit": "Nachricht bearbeiten",
   "chat.queueRemove": "Aus Warteschlange entfernen",
+  "toast.queueActionFailed": "Warteschlangenaktion fehlgeschlagen",
   "toast.queuedMessage": "Eingereiht (#{pos})",
   "toast.steeredMessage": "Aktuellen Lauf unterbrochen und gesendet",
   "app.menu.checkAgentUpdates": "Nach Agent-Updates suchen…",

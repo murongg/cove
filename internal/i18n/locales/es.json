@@ -607,6 +607,7 @@
   "chat.queueSendNow": "Enviar ahora",
   "chat.queueEdit": "Editar mensaje en cola",
   "chat.queueRemove": "Eliminar mensaje en cola",
+  "toast.queueActionFailed": "No se pudo actualizar la cola",
   "toast.queuedMessage": "En cola (#{pos})",
   "toast.steeredMessage": "Turno actual interrumpido y enviado",
   "app.menu.checkAgentUpdates": "Buscar actualizaciones de agentes…",

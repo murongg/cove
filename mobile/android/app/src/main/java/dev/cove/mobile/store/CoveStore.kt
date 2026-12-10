@@ -687,6 +687,18 @@ class CoveStore(
         }
     }
 
+    internal suspend fun updateQueue(threadId: String, messageId: String, action: QueueAction) {
+        val live = client as? LiveCoveServeClient ?: return
+        try {
+            live.updateQueue(threadId, messageId, action)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showToast(l10n.t("toast.queueActionFailed"), e.message.orEmpty())
+        }
+        loadThreadMessagesOnlyIfLive(threadId)
+    }
+
     suspend fun cancelThread(threadId: String) {
         val activeClient = client ?: return
         try {

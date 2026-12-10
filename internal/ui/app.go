@@ -2037,7 +2037,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	tab.Attachments = nil
 
 	if busy, liveMsg := threadActiveRun(t); busy {
-		if a.trySteerActiveRun(tab, t, liveMsg, text, refs, atts) {
+		if a.trySteerActiveRun(tab, t, liveMsg, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
 			return
 		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
@@ -2048,18 +2048,20 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	a.dispatchPromptToThread(tab, t, text, refs, atts)
 }
 
-func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx int) {
+func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx int) bool {
 	c := a.uiCtx
 	if t == nil || idx < 0 || idx >= len(t.Queue) || !a.checkAgentCLI(t.Provider) {
-		return
+		return false
 	}
-	a.focusPane(pane)
+	if pane != nil {
+		a.focusPane(pane)
+	}
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)
 	if busy, liveMsg := threadActiveRun(t); busy {
-		if (qm.PermissionMode == "" || qm.PermissionMode == t.Mode) && a.trySteerActiveRun(tab, t, liveMsg, qm.Text, qm.QuotedRefs, qm.Attachments) {
-			return
+		if (qm.PermissionMode == "" || qm.PermissionMode == t.Mode) && a.trySteerActiveRun(tab, t, liveMsg, qm) {
+			return true
 		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
 		if c != nil {
@@ -2067,6 +2069,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 		}
 	}
 	a.dispatchQueuedMessage(tab, t, qm)
+	return true
 }
 
 func (a *App) moveQueuedMessage(t *Thread, from, to int) {
@@ -2108,16 +2111,16 @@ func (a *App) removeQueuedMessage(t *Thread, idx int) {
 	a.publishQueue(t)
 }
 
-func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text string, refs []string, atts []Attachment) bool {
+func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, prompt QueuedMessage) bool {
 	if t == nil || t.IsDemo || t.RunHandle == nil || !t.RunHandle.CanSteer() {
 		return false
 	}
-	text = strings.TrimSpace(text)
-	atts = cloneAttachments(atts)
+	text := strings.TrimSpace(prompt.Text)
+	atts := cloneAttachments(prompt.Attachments)
 	if text == "" && len(atts) == 0 {
 		return false
 	}
-	displayText := formatPromptDisplay(text, refs)
+	displayText := formatPromptDisplay(text, prompt.QuotedRefs)
 	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
 	expectedHandle := t.RunHandle
 
@@ -2128,8 +2131,12 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text 
 		if liveMsg != nil {
 			liveMsg.finishStream()
 		}
+		id := prompt.ID
+		if id == "" {
+			id = a.nextID("msg-u")
+		}
 		t.Messages = append(t.Messages, &Message{
-			ID:          a.nextID("msg-u"),
+			ID:          id,
 			IsUser:      true,
 			Text:        displayText,
 			Attachments: atts,
@@ -2146,6 +2153,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text 
 			tab.ForceScrollBottom = true
 		}
 		a.savePreferences()
+		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
 		if a.uiCtx != nil {
 			a.uiCtx.Toast(a.t("toast.steeredMessage"))
 		}
@@ -2169,7 +2177,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, text 
 				if a.uiCtx != nil {
 					a.uiCtx.Toast(a.t("toast.steeredMessage"))
 				}
-				a.dispatchPromptToThread(tab, t, text, refs, atts)
+				a.dispatchQueuedMessage(tab, t, prompt)
 				a.Sync()
 			})
 		}()

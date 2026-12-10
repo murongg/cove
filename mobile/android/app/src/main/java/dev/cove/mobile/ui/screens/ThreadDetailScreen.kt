@@ -723,13 +723,41 @@ private fun ComposerDock(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(queued, key = { it.id }) { message ->
-                            Text(
-                                message.text.ifBlank { message.attachedSummary.orEmpty() },
-                                fontSize = 13.sp,
-                                color = pal.text,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    message.text.ifBlank { message.attachedSummary.orEmpty() },
+                                    modifier = Modifier.weight(1f),
+                                    fontSize = 13.sp,
+                                    color = pal.text,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (thread.canManageQueue) {
+                                    var menuOpen by remember { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(onClick = { menuOpen = true }) {
+                                            Icon(Icons.Rounded.MoreHoriz, l10n.t("chat.queue"), tint = pal.textSecondary)
+                                        }
+                                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                            QueueAction.entries.forEach { action ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            l10n.t(action.label(thread.status != ThreadStatus.READY)),
+                                                            color = if (action == QueueAction.REMOVE) pal.danger else Color.Unspecified
+                                                        )
+                                                    },
+                                                    enabled = action != QueueAction.SEND || !thread.hasPendingQuestion,
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        scope.launch { store.updateQueue(thread.id, message.id, action) }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

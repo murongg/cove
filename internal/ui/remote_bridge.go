@@ -671,6 +671,7 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 		PRURL:          prURL,
 	}
 
+	out.CanManageQueue = true
 	out.QueuedMessages = make([]core.Message, 0, len(th.Queue))
 	for _, msg := range th.Queue {
 		out.QueuedMessages = append(out.QueuedMessages, remoteQueuedMessage(msg))
@@ -1333,6 +1334,46 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 		return core.Message{}, err
 	}
 	return out, result
+}
+
+func (d *desktopRemoteAdapter) UpdateQueue(ctx context.Context, threadID, messageID, action string) (bool, error) {
+	var found bool
+	var result error
+	err := d.app.runOnUISync(ctx, true, func() {
+		th := d.app.threadByID(threadID)
+		if th == nil || th.IsDemo {
+			return
+		}
+		// Resolve the ID on the UI thread because a desktop action can reorder the queue.
+		idx := slices.IndexFunc(th.Queue, func(msg QueuedMessage) bool { return msg.ID == messageID })
+		if idx < 0 {
+			return
+		}
+		found = true
+		switch action {
+		case "promote":
+			d.app.promoteQueuedMessage(th, idx)
+		case "send":
+			if d.app.isRemovingWorktree(th) {
+				result = core.ErrWorktreeBusy
+				return
+			}
+			if n := len(th.Messages); n > 0 && th.Messages[n-1] != nil && len(remoteQuestionCards(th.Messages[n-1], th)) != 0 {
+				result = core.ErrQuestionPending
+				return
+			}
+			if !d.app.steerQueuedMessage(nil, nil, th, idx) {
+				result = errors.New("agent CLI is unavailable")
+				return
+			}
+		case "remove":
+			d.app.removeQueuedMessage(th, idx)
+		}
+	})
+	if err != nil {
+		return false, err
+	}
+	return found, result
 }
 
 func remoteQueuedMessage(msg QueuedMessage) core.Message {

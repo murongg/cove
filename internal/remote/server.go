@@ -45,6 +45,7 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	mux.HandleFunc("GET /api/v1/threads/{id}/diff", s.requireAuth(s.handleGetThreadDiff))
 	mux.HandleFunc("POST /api/v1/threads/{id}/messages", s.requireAuth(s.handleSendMessage))
 	mux.HandleFunc("POST /api/v1/threads/{id}/messages/attachments", s.requireAuth(s.handleSendAttachmentMessage))
+	mux.HandleFunc("POST /api/v1/threads/{id}/queue/{message}/{action}", s.requireAuth(s.handleQueueAction))
 	mux.HandleFunc("POST /api/v1/threads/{id}/cancel", s.requireAuth(s.handleCancelThread))
 	mux.HandleFunc("POST /api/v1/threads/{id}/git/commit", s.requireAuth(s.handleCommitAndPush))
 	mux.HandleFunc("POST /api/v1/threads/{id}/git/pr", s.requireAuth(s.handleCreatePR))
@@ -311,6 +312,31 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id string, 
 		return
 	}
 	writeJSON(w, http.StatusAccepted, msg)
+}
+
+func (s *Server) handleQueueAction(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	action := r.PathValue("action")
+	switch action {
+	case "promote", "send", "remove":
+	default:
+		writeJSONError(w, http.StatusBadRequest, "unknown queue action")
+		return
+	}
+
+	backend, ok := s.engine.(queueBackend)
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "this host does not support queue actions")
+		return
+	}
+	found, err := backend.UpdateQueue(r.Context(), r.PathValue("id"), r.PathValue("message"), action)
+	switch {
+	case err != nil:
+		writeJSONError(w, http.StatusConflict, err.Error())
+	case !found:
+		writeJSONError(w, http.StatusNotFound, "queued message no longer exists")
+	default:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
 }
 
 func (s *Server) handleCancelThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {

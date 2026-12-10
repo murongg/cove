@@ -293,6 +293,12 @@ class LiveCoveServeClient(
         ""
     }
 
+    internal suspend fun updateQueue(threadId: String, messageId: String, action: QueueAction) {
+        withContext(Dispatchers.IO) {
+            send("POST", "api/v1/threads/$threadId/queue/$messageId/${action.wireValue}", emptyMap(), null)
+        }
+    }
+
     override suspend fun cancelThread(threadID: String) {
         withContext(Dispatchers.IO) {
             send("POST", "api/v1/threads/$threadID/cancel", emptyMap(), buildJsonObject {})
@@ -743,6 +749,7 @@ private data class ThreadDTO(
     @SerialName("pr_number") val prNumber: String = "",
     val messages: List<MessageDTO>? = null,
     @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
+    @SerialName("can_manage_queue") val canManageQueue: Boolean = false,
     val diffs: List<DiffFileDTO>? = null,
     val unread: Boolean = false
 ) {
@@ -770,6 +777,7 @@ private data class ThreadDTO(
             messages = messages.orEmpty().map { it.toDomain() },
             diffs = diffs.orEmpty().map { it.toDomain() },
             queuedMessages = queuedMessages?.map { it.toDomain() },
+            canManageQueue = canManageQueue,
             unread = unread
         )
     }

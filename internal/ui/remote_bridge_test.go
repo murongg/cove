@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -673,6 +674,69 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 
 	if queue := adapter.Snapshot().Threads[0].QueuedMessages; queue == nil || len(queue) != 0 {
 		t.Fatalf("remote snapshot did not publish an explicit empty queue: %#v", queue)
+	}
+}
+
+func TestRemoteQueueActions(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	app.Runner = nil
+	active := &Message{ID: "mock-active", ThinkingLive: true}
+	thread := &Thread{
+		ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{active},
+		Queue: []QueuedMessage{{ID: "mock-first", Text: "First"}, {ID: "mock-second", Text: "Second"}, {ID: "mock-third", Text: "Third"}},
+	}
+	app.Threads = []*Thread{thread}
+	auth, err := remote.NewAuthStore(filepath.Join(t.TempDir(), "remote-devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(time.Minute), "Mock phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.RemoteHandler(auth)
+	request := func(id, action string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/v1/threads/mock-thread/queue/"+id+"/"+action, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s %s: HTTP %d, want %d: %s", action, id, w.Code, want, w.Body)
+		}
+	}
+	request("mock-third", "promote", http.StatusOK)
+	request("mock-second", "remove", http.StatusOK)
+	request("mock-second", "send", http.StatusNotFound)
+	snap := (&desktopRemoteAdapter{app: app}).Snapshot().Threads[0]
+	if !snap.CanManageQueue || len(snap.QueuedMessages) != 2 || snap.QueuedMessages[0].ID != "mock-third" || snap.QueuedMessages[1].ID != "mock-first" || !active.ThinkingLive {
+		t.Fatalf("unexpected queue after reorder and removal: %+v", snap)
+	}
+	request("mock-third", "send", http.StatusOK)
+	if active.ThinkingLive || len(thread.Queue) != 1 || thread.Queue[0].ID != "mock-first" ||
+		len(thread.Messages) != 3 || thread.Messages[1].ID != "mock-third" {
+		t.Fatalf("send did not interrupt and dispatch the selected item: queue=%+v messages=%+v", thread.Queue, thread.Messages)
+	}
+
+	var steered string
+	done := make(chan struct{})
+	close(done)
+	thread.RunHandle = agent.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(prompt string, _ []string) bool {
+		steered = prompt
+		return true
+	})
+	bus := (&desktopRemoteAdapter{app: app}).Bus()
+	seq := bus.Seq()
+	request("mock-first", "send", http.StatusOK)
+	replay, _, _, unsubscribe := bus.Subscribe(seq)
+	defer unsubscribe()
+	if steered != "First" || len(thread.Queue) != 0 || thread.Messages[len(thread.Messages)-2].ID != "mock-first" {
+		t.Fatalf("native steer did not dispatch the selected item: prompt=%q queue=%+v", steered, thread.Queue)
+	}
+	if !slices.ContainsFunc(replay, func(event core.Event) bool { return event.Kind == "message.created" }) {
+		t.Fatalf("native steer did not publish the transcript change: %+v", replay)
 	}
 }
 

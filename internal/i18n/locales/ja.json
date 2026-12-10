@@ -607,6 +607,7 @@
   "chat.queueSendNow": "今すぐ送信",
   "chat.queueEdit": "キュー内のメッセージを編集",
   "chat.queueRemove": "キューから削除",
+  "toast.queueActionFailed": "キューの操作に失敗しました",
   "toast.queuedMessage": "キューに追加しました（{pos}番目）",
   "toast.steeredMessage": "現在の実行を中断して送信しました",
   "app.menu.checkAgentUpdates": "Agent のアップデートを確認…",

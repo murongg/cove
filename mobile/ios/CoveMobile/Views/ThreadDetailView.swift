@@ -786,11 +786,32 @@ public struct ThreadDetailView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(queued) { message in
-                                Text(message.text.isEmpty ? message.attachedSummary ?? "" : message.text)
-                                    .font(.subheadline)
-                                    .foregroundStyle(pal.text)
-                                    .lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                HStack(spacing: 8) {
+                                    Text(message.text.isEmpty ? message.attachedSummary ?? "" : message.text)
+                                        .font(.subheadline)
+                                        .foregroundStyle(pal.text)
+                                        .lineLimit(2)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    if thread.canManageQueue == true {
+                                        Menu {
+                                            ForEach(QueueAction.allCases, id: \.self) { action in
+                                                Button(
+                                                    l10n.t(action.label(isRunning: thread.status != .ready)),
+                                                    role: action == .remove ? .destructive : nil
+                                                ) {
+                                                    Task { await store.updateQueue(threadID: thread.id, messageID: message.id, action: action) }
+                                                }
+                                                .disabled(action == .send && thread.hasPendingQuestion)
+                                            }
+                                        } label: {
+                                            Image(systemName: "ellipsis")
+                                                .foregroundStyle(pal.textSecondary)
+                                                .frame(width: 44, height: 44)
+                                        }
+                                        .accessibilityLabel(l10n.t("chat.queue"))
+                                    }
+                                }
                             }
                         }
                         .padding(.top, 6)

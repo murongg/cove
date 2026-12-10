@@ -908,6 +908,16 @@ public final class CoveStore {
         return nil
     }
 
+    func updateQueue(threadID: String, messageID: String, action: QueueAction) async {
+        guard let live = liveClient else { return }
+        do {
+            try await live.updateQueue(threadID: threadID, messageID: messageID, action: action)
+        } catch {
+            showToast(title: l10n.t("toast.queueActionFailed"), subtitle: error.localizedDescription)
+        }
+        await loadThreadMessagesOnlyIfLive(id: threadID)
+    }
+
     public func cancelThread(threadID: String) async {
         guard let activeClient = client else { return }
         do {

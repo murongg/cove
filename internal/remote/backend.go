@@ -32,6 +32,11 @@ type WorkspaceBackend interface {
 	CreatePR(ctx context.Context, threadID, title, body string) (core.PRResult, error)
 }
 
+// Desktop hosts support editing the queue shared with the local workspace.
+type queueBackend interface {
+	UpdateQueue(ctx context.Context, threadID, messageID, action string) (bool, error)
+}
+
 var _ WorkspaceBackend = (*core.Engine)(nil)
 
 // DefaultAuthPath returns the shared paired-devices store path used by both

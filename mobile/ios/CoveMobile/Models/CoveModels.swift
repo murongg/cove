@@ -412,6 +412,20 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+enum QueueAction: String, CaseIterable {
+    case promote
+    case send
+    case remove
+
+    func label(isRunning: Bool) -> String {
+        switch self {
+        case .promote: "chat.queuePromote"
+        case .send: isRunning ? "chat.queueSteerNow" : "chat.queueSendNow"
+        case .remove: "chat.queueRemove"
+        }
+    }
+}
+
 public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public var title: String
@@ -433,6 +447,7 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var messages: [ChatTurn]
     public var diffs: [DiffFile]
     public var queuedMessages: [ChatTurn]? = nil
+    public var canManageQueue: Bool? = nil
     public var unread: Bool? = nil
 
     var hasPendingQuestion: Bool {

@@ -607,6 +607,7 @@
   "chat.queueSendNow": "Envoyer maintenant",
   "chat.queueEdit": "Modifier le message en file",
   "chat.queueRemove": "Supprimer de la file",
+  "toast.queueActionFailed": "Impossible de modifier la file d’attente",
   "toast.queuedMessage": "Ajouté à la file (#{pos})",
   "toast.steeredMessage": "Tour interrompu et message envoyé",
   "app.menu.checkAgentUpdates": "Vérifier les mises à jour des agents…",

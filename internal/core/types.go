@@ -124,6 +124,7 @@ type Thread struct {
 	PRNumber       string               `json:"pr_number,omitempty"`
 	PRURL          string               `json:"pr_url,omitempty"`
 	Messages       []Message            `json:"messages,omitempty"`
+	CanManageQueue bool                 `json:"can_manage_queue,omitempty"`
 	QueuedMessages []Message            `json:"queued_messages"`
 	Diffs          []DiffFile           `json:"diffs,omitempty"`
 	PermissionMode agent.PermissionMode `json:"permission_mode,omitempty"`
