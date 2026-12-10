@@ -13,6 +13,7 @@ func buildClaudeArgs(req RunRequest) []string {
 		"--output-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
+		"--input-format", "stream-json", "--permission-prompt-tool", "stdio",
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
@@ -25,7 +26,6 @@ func buildClaudeArgs(req RunRequest) []string {
 	}
 	mode := NormalizePermissionMode(ProviderClaude, req.Mode)
 	args = append(args, "--permission-mode", string(mode))
-	args = append(args, "--", req.Prompt)
 	return args
 }
 

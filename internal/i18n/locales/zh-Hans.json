@@ -163,6 +163,8 @@
   "chat.retryResponse": "重试",
   "chat.modeChat": "对话",
   "chat.modeTUI": "TUI",
+  "chat.tuiLinkSession": "关联会话",
+  "chat.tuiSessionID": "CLI 会话 ID",
   "chat.tuiRestart": "重启",
   "chat.tuiLive": "实时终端",
   "chat.tuiPreview": "预览模式",

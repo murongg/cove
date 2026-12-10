@@ -148,6 +148,33 @@ func TestExtractQuestionPromptIgnoresNonQuestionMarkdown(t *testing.T) {
 	}
 }
 
+func TestExtractCodexQuestionPrompt(t *testing.T) {
+	const before = "Summary:\n\n- The mock page loads\n- The mock export works"
+	const after = "The sample is ready to review."
+	src := before + "\n\nUse which color?\n- Amber (Recommended)\n- Blue\n\nUse which size?\n- Small\n- Large\n\n" + after
+	got, ok := ExtractCodexQuestionPrompt(src)
+	if !ok || got.BeforeText != before || got.AfterText != after || len(got.Questions) != 2 {
+		t.Fatalf("unexpected questionnaire: %+v", got)
+	}
+	if first := got.Questions[0]; first.Prompt != "Use which color?" ||
+		len(first.Options) != 2 || first.Options[0] != (QuestionOption{Number: 1, Label: "Amber", Recommended: true}) {
+		t.Fatalf("unexpected first question: %+v", first)
+	}
+
+	for _, src := range []string{
+		before,
+		"Checklist?\n- [ ] Write sample\n- [x] Check sample",
+		"Example?\n- Top-level item\n- Another item\n  - Nested item",
+		"Which color?\n\n- Amber\n- Blue",
+		"Which color?\n- Amber",
+		"```md\nWhich color?\n- Amber\n- Blue\n```",
+	} {
+		if got, ok := ExtractCodexQuestionPrompt(src); ok {
+			t.Errorf("unexpected questionnaire for %q: %+v", src, got)
+		}
+	}
+}
+
 func TestParseStructuredQuestionsSupportsAgyAndClaudeSchemas(t *testing.T) {
 	agyRaw := json.RawMessage(`{
 		"questions": [

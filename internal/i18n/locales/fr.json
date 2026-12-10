@@ -163,6 +163,8 @@
   "chat.retryResponse": "Réessayer",
   "chat.modeChat": "Chat",
   "chat.modeTUI": "TUI",
+  "chat.tuiLinkSession": "Associer la session",
+  "chat.tuiSessionID": "Identifiant de session de la CLI",
   "chat.tuiRestart": "Redémarrer",
   "chat.tuiLive": "PTY actif",
   "chat.tuiPreview": "Aperçu",

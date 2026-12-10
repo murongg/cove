@@ -163,6 +163,8 @@
   "chat.retryResponse": "Erneut versuchen",
   "chat.modeChat": "Chat",
   "chat.modeTUI": "TUI",
+  "chat.tuiLinkSession": "Sitzung verknüpfen",
+  "chat.tuiSessionID": "CLI-Sitzungs-ID",
   "chat.tuiRestart": "Neu starten",
   "chat.tuiLive": "Live-PTY",
   "chat.tuiPreview": "Vorschau",

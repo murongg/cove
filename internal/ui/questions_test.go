@@ -170,6 +170,127 @@ func TestQuestionCardRenderAndSubmitFlow(t *testing.T) {
 	}
 }
 
+func TestCodexQuestionCardRenderAndSubmit(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		theme := "light"
+		if dark {
+			theme = "dark"
+		}
+		t.Run(theme, func(t *testing.T) {
+			app, tester := newHeadlessApp(dark, "en")
+			runner := newCapturePromptRunner()
+			app.Runner = runner
+			app.ShowDiff = false
+			app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+				agent.ProviderCodex: {Provider: agent.ProviderCodex, Installed: true},
+			}
+
+			th := app.activeThread()
+			th.IsDemo = false
+			th.Provider = ProviderCodex
+			th.Status = StatusRunning
+			msg := &Message{ID: "codex-question", ThinkingLive: true}
+			th.Messages = []*Message{msg}
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "The sample page is ready.\n\n"}, nil, false)
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "预览用哪种颜色？\n- 琥珀色\n- 蓝色\n- 绿色"}, nil, false)
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "\n\nThe export is also ready."}, nil, false)
+			app.Sync()
+			tester.Frame()
+
+			if msg.Questions != nil {
+				t.Fatal("question card should wait for the response to finish")
+			}
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+			tester.Frame()
+			if msg.Questions == nil || len(msg.Questions.Questions) != 1 {
+				t.Fatalf("expected a card for the Codex choices, got %+v", msg.Questions)
+			}
+			tester.Advance(time.Second)
+			if !tester.HasText("The sample page is ready.") || !tester.HasText("The export is also ready.") {
+				t.Fatalf("expected prose on both sides of the card, got %q", tester.Texts())
+			}
+			if err := tester.Click("2. 蓝色"); err != nil {
+				t.Fatalf("click choice: %v", err)
+			}
+			tester.Advance(220 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-codex-question-"+theme+".png"), tester.Image())
+			}
+			if err := tester.Click("Submit answers"); err != nil {
+				t.Fatalf("submit choice: %v", err)
+			}
+			select {
+			case got := <-runner.prompts:
+				if got != "[2] 蓝色" {
+					t.Fatalf("submitted choice = %q", got)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for submitted choice")
+			}
+		})
+	}
+}
+
+func TestCodexQuestionFallbackIsProviderScoped(t *testing.T) {
+	const text = "Which color?\n- Amber\n- Blue"
+	msg := &Message{Text: text}
+	before, card, after := resolveMessageQuestions(&Thread{Provider: ProviderClaude}, msg, text)
+	if before != text || card != nil || after != "" {
+		t.Fatalf("unexpected card in a Claude transcript: %+v", card)
+	}
+}
+
+type captureQuestionReply struct {
+	pending bool
+	answers []agent.QuestionAnswer
+}
+
+func (r *captureQuestionReply) Pending() bool { return r.pending }
+func (r *captureQuestionReply) Reply(answers []agent.QuestionAnswer) bool {
+	if !r.pending {
+		return false
+	}
+	r.answers = answers
+	r.pending = false
+	return true
+}
+
+func TestLiveQuestionCardRepliesDuringRunningTurn(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	app.ShowDiff = false
+	th := app.activeThread()
+	th.Provider = ProviderOpenCode
+	th.Status = StatusRunning
+	msg := &Message{ID: "live-question", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	reply := &captureQuestionReply{pending: true}
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind: agent.EventQuestions, QuestionRequest: reply,
+		Questions: []agent.QuestionItem{{
+			Prompt: "Which color?", Required: true, HasOther: true,
+			Options: []agent.QuestionOption{{Number: 1, Label: "Amber"}, {Number: 2, Label: "Blue"}},
+		}},
+	}, nil, false)
+	app.Sync()
+	tester.Frame()
+	tester.Advance(220 * time.Millisecond)
+	if err := tester.Click("2. Blue"); err != nil {
+		t.Fatal(err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-live-question.png"), tester.Image())
+	}
+	if err := tester.Click("Submit answers"); err != nil {
+		t.Fatal(err)
+	}
+	if reply.pending || len(reply.answers) != 1 || len(reply.answers[0].Selected) != 1 || reply.answers[0].Selected[0] != 1 {
+		t.Fatalf("expected exact answer sent to the existing turn, got %+v", reply)
+	}
+	if len(th.Queue) != 0 || len(th.Messages) != 1 || !msg.ThinkingLive {
+		t.Fatal("answer changed the active turn or its pending messages")
+	}
+}
+
 func TestQuestionCardSplitPaneUniqueKeys(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	th := app.activeThread()

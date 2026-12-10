@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -111,6 +112,7 @@ type Event struct {
 	ToolError        bool
 	PlanSteps        []PlanStep
 	Questions        []QuestionItem
+	QuestionRequest  QuestionResponder
 	Usage            *UsageStats
 	ApprovalID       string
 	ApprovalHeadline string
@@ -333,9 +335,21 @@ func startSubprocess(
 		cancelCtx()
 		return nil, err
 	}
+	var control *claudeControl
+	if req.Provider == ProviderClaude && slices.Contains(args, "--input-format") {
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			cancelCtx()
+			return nil, err
+		}
+		control = newClaudeControl(runCtx, input)
+	}
 
 	if err := cmd.Start(); err != nil {
 		cancelCtx()
+		if control != nil {
+			control.closeInput()
+		}
 		return nil, err
 	}
 
@@ -353,6 +367,7 @@ func startSubprocess(
 
 	go func() {
 		defer close(done)
+		defer cancelCtx()
 		defer stopWatch()
 
 		var wg sync.WaitGroup
@@ -364,9 +379,22 @@ func startSubprocess(
 		go func() {
 			defer wg.Done()
 			scanLines(stdout, func(line string) {
-				if onEvent != nil {
-					parseLine(line, onEvent)
+				emit := onEvent
+				if emit == nil {
+					emit = func(Event) {}
 				}
+				if control != nil {
+					if control.line(line, emit) {
+						return
+					}
+					parseLine(line, func(ev Event) {
+						if ev.Kind != EventQuestions {
+							emit(ev)
+						}
+					})
+					return
+				}
+				parseLine(line, emit)
 			}, func(err error) {
 				if onEvent != nil {
 					onEvent(Event{Kind: EventError, Err: err.Error(), Outcome: TurnInterrupted})
@@ -395,6 +423,14 @@ func startSubprocess(
 				}
 			})
 		}()
+		if control != nil {
+			if err := control.prompt(req.Prompt, req.Images); err != nil {
+				if onEvent != nil && runCtx.Err() == nil {
+					onEvent(Event{Kind: EventError, Err: err.Error()})
+				}
+				control.closeInput()
+			}
+		}
 
 		wg.Wait()
 		waitErr := cmd.Wait()
@@ -417,10 +453,10 @@ func startSubprocess(
 		}
 	}()
 
-	return &RunHandle{
-		cancel: killAll,
-		done:   done,
-	}, nil
+	if control != nil {
+		return NewInteractiveRunHandle(killAll, done, control.resolveApproval), nil
+	}
+	return NewRunHandle(killAll, done), nil
 }
 
 // scanLines discards oversized frames up to the next newline so the remaining

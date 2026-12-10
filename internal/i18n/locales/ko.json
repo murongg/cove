@@ -163,6 +163,8 @@
   "chat.retryResponse": "다시 시도",
   "chat.modeChat": "채팅",
   "chat.modeTUI": "TUI",
+  "chat.tuiLinkSession": "세션 연결",
+  "chat.tuiSessionID": "CLI 세션 ID",
   "chat.tuiRestart": "재시작",
   "chat.tuiLive": "실시간 PTY",
   "chat.tuiPreview": "미리보기",

@@ -163,6 +163,8 @@
   "chat.retryResponse": "再試行",
   "chat.modeChat": "チャット",
   "chat.modeTUI": "TUI",
+  "chat.tuiLinkSession": "セッションを関連付ける",
+  "chat.tuiSessionID": "CLI セッション ID",
   "chat.tuiRestart": "再起動",
   "chat.tuiLive": "ライブ PTY",
   "chat.tuiPreview": "プレビュー",

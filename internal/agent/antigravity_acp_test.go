@@ -41,6 +41,13 @@ func TestHelperACPServer(t *testing.T) {
 		if json.Unmarshal([]byte(line), &msg) != nil {
 			continue
 		}
+		if (scenario == "resume_rejected" && (msg.Method == "session/resume" || msg.Method == "session/load")) ||
+			(scenario == "resume_via_load" && msg.Method == "session/resume") ||
+			scenario == "reject_"+msg.Method ||
+			(scenario == "reject_model" && (msg.Method == "session/set_model" || msg.Method == "session/set_config_option")) {
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "Synthetic rejection"}})
+			continue
+		}
 
 		switch msg.Method {
 		case "initialize":
@@ -58,11 +65,16 @@ func TestHelperACPServer(t *testing.T) {
 
 		case "session/new":
 			sid = "acp-sess-101"
+			var configOptions []map[string]any
+			if scenario == "advertised_effort" {
+				configOptions = []map[string]any{{"id": "synthetic-effort", "category": "thought_level"}}
+			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
 				"result": map[string]any{
-					"sessionId": sid,
+					"sessionId":     sid,
+					"configOptions": configOptions,
 					"models": map[string]any{
 						"availableModels": []map[string]any{
 							{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
@@ -71,12 +83,18 @@ func TestHelperACPServer(t *testing.T) {
 				},
 			})
 
-		case "session/resume":
+		case "session/resume", "session/load":
 			var p struct {
 				SessionID string `json:"sessionId"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
 			sid = p.SessionID
+			if scenario == "resume_wrong_session" {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
+					"_meta": map[string]any{"hermes": map[string]any{"sessionProvenance": map[string]any{"acpSessionId": "synthetic-replacement"}}},
+				}})
+				continue
+			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
@@ -115,6 +133,10 @@ func TestHelperACPServer(t *testing.T) {
 				Value    string `json:"value"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
+			if scenario == "advertised_effort" && p.ConfigID != "synthetic-effort" {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "Unknown config ID"}})
+				continue
+			}
 			if scenario == "hermes_env" && p.ConfigID == "thought_level" {
 				write(map[string]any{
 					"jsonrpc": "2.0",
@@ -133,6 +155,10 @@ func TestHelperACPServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/prompt":
+			if strings.HasPrefix(scenario, "resume_") || strings.HasPrefix(scenario, "reject_") || scenario == "advertised_effort" {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
 			if scenario == "hermes_rich_output" {
 				// 1. Streaming thinking chunk.
 				write(map[string]any{
@@ -709,6 +735,80 @@ func startMockACP(t *testing.T, scenario string, req RunRequest, onEvent func(Ev
 		t.Fatalf("startAntigravityACPWithArgs failed: %v", err)
 	}
 	return h
+}
+
+func TestACPDoesNotPromptWhenSessionSetupFails(t *testing.T) {
+	for _, tc := range []struct {
+		scenario  string
+		sessionID string
+		model     string
+		effort    string
+		wantError string
+	}{
+		{scenario: "resume_rejected", sessionID: "synthetic-session", wantError: "resume"},
+		{scenario: "resume_wrong_session", sessionID: "synthetic-session", wantError: "different session ID"},
+		{scenario: "reject_session/set_mode", wantError: "set_mode"},
+		{scenario: "reject_model", model: "synthetic-model", wantError: "model"},
+		{scenario: "reject_session/set_config_option", model: "synthetic-model", effort: "high", wantError: "reasoning_effort"},
+		{scenario: "reject_session/set_config_option", effort: "high", wantError: "reasoning_effort"},
+	} {
+		t.Run(tc.scenario+"/"+tc.model, func(t *testing.T) {
+			var mu sync.Mutex
+			var events []Event
+			h := startMockACP(t, tc.scenario, RunRequest{
+				WorktreePath: t.TempDir(), SessionID: tc.sessionID, Prompt: "Synthetic prompt",
+				Mode: ModeAgyPlan, Model: tc.model, Effort: tc.effort,
+			}, func(ev Event) {
+				mu.Lock()
+				events = append(events, ev)
+				mu.Unlock()
+			})
+			defer h.Cancel()
+			select {
+			case <-h.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for setup failure")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			var reported bool
+			for _, ev := range events {
+				if ev.Kind == EventTurnCompleted || (tc.sessionID != "" && ev.Kind == EventSession && ev.SessionID != tc.sessionID) {
+					t.Errorf("unexpected event after rejected setup: %+v", ev)
+				}
+				if ev.Kind == EventError && strings.Contains(ev.Err, tc.wantError) {
+					reported = true
+				}
+			}
+			if !reported {
+				t.Fatalf("missing setup error containing %q: %+v", tc.wantError, events)
+			}
+		})
+	}
+}
+
+func TestACPUsesAdvertisedReasoningOption(t *testing.T) {
+	var errorText string
+	var completed bool
+	h := startMockACP(t, "advertised_effort", RunRequest{
+		WorktreePath: t.TempDir(), Prompt: "Synthetic prompt", Model: "synthetic-model", Effort: "high",
+	}, func(ev Event) {
+		switch ev.Kind {
+		case EventError:
+			errorText = ev.Err
+		case EventTurnCompleted:
+			completed = true
+		}
+	})
+	defer h.Cancel()
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ACP turn")
+	}
+	if !completed || errorText != "" {
+		t.Fatalf("completed=%v, error=%q", completed, errorText)
+	}
 }
 
 func TestBuildAntigravityACPArgs(t *testing.T) {

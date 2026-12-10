@@ -746,6 +746,68 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	}
 }
 
+func TestTerminalSessionHookBindsToItsLaunch(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	th.agentTermToken = "mock-current-launch"
+	for _, incoming := range []struct {
+		threadID string
+		token    string
+		session  string
+		want     string
+	}{
+		{"mock-other-thread", "mock-current-launch", "mock-wrong-thread", ""},
+		{th.ID, "mock-stale-launch", "mock-stale-session", ""},
+		{th.ID, th.agentTermToken, "mock-terminal-session", "mock-terminal-session"},
+		{th.ID, th.agentTermToken, "", "mock-terminal-session"},
+	} {
+		app.handleHookEvent(agent.HookEvent{
+			ThreadID: incoming.threadID, EventName: "Stop",
+			SessionID: incoming.session, SessionToken: incoming.token,
+		})
+		if th.SessionID != incoming.want {
+			t.Fatalf("session ID = %q, want %q", th.SessionID, incoming.want)
+		}
+	}
+	app.ensureAgentTUI(th, true)
+	if !strings.Contains(th.AgentTermCmd, "--resume mock-terminal-session") {
+		t.Fatalf("expected restart to reuse terminal session, got %q", th.AgentTermCmd)
+	}
+}
+
+func TestTerminalCanLinkSessionIDForResume(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		th := app.activeThread()
+		th.SessionID = ""
+		if err := tester.Click("TUI"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.Click("Link session"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Advance(260 * time.Millisecond)
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			theme := "light"
+			if dark {
+				theme = "dark"
+			}
+			savePNG(t, filepath.Join(dir, "cove-terminal-link-"+theme+".png"), tester.Image())
+		}
+		tester.Type("ses_synthetic")
+		tester.Key(0, ui.KeyEnter)
+		if th.SessionID != "ses_synthetic" {
+			t.Fatalf("linked session ID = %q", th.SessionID)
+		}
+		if err := tester.Click("Restart"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(th.AgentTermCmd, "--resume ses_synthetic") {
+			t.Fatalf("restart did not use the linked session: %q", th.AgentTermCmd)
+		}
+	}
+}
+
 func TestChatToTUISwitcherAndSessionResume(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	th := app.activeThread()

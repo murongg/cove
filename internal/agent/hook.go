@@ -14,12 +14,14 @@ import (
 // HookEvent is emitted by HookServer when a local agent invokes Cove's
 // loopback hook endpoint (PreToolUse, Notification, or Stop).
 type HookEvent struct {
-	ThreadID   string
-	EventName  string // "PreToolUse", "Notification", "Stop"
-	ToolName   string
-	Command    string
-	Message    string
-	ApprovalID string
+	ThreadID     string
+	EventName    string // "PreToolUse", "Notification", "Stop"
+	SessionID    string
+	SessionToken string
+	ToolName     string
+	Command      string
+	Message      string
+	ApprovalID   string
 }
 
 // HookServer listens on 127.0.0.1 for local CLI agent hook callbacks and
@@ -132,6 +134,7 @@ func (s *HookServer) Close() error {
 type hookPayload struct {
 	HookEventName string          `json:"hook_event_name"`
 	Event         string          `json:"event"`
+	SessionID     string          `json:"session_id"`
 	ToolName      string          `json:"tool_name"`
 	Command       string          `json:"command"`
 	Message       string          `json:"message"`
@@ -171,12 +174,14 @@ func (s *HookServer) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	if s.onHook != nil {
 		s.onHook(HookEvent{
-			ThreadID:   threadID,
-			EventName:  evName,
-			ToolName:   p.ToolName,
-			Command:    cmd,
-			Message:    p.Message,
-			ApprovalID: apID,
+			ThreadID:     threadID,
+			EventName:    evName,
+			SessionID:    p.SessionID,
+			SessionToken: r.URL.Query().Get("tui"),
+			ToolName:     p.ToolName,
+			Command:      cmd,
+			Message:      p.Message,
+			ApprovalID:   apID,
 		})
 	}
 

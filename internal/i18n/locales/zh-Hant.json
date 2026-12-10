@@ -163,6 +163,8 @@
   "chat.retryResponse": "重試",
   "chat.modeChat": "對話",
   "chat.modeTUI": "TUI",
+  "chat.tuiLinkSession": "連結工作階段",
+  "chat.tuiSessionID": "CLI 工作階段 ID",
   "chat.tuiRestart": "重新啟動",
   "chat.tuiLive": "即時終端機",
   "chat.tuiPreview": "預覽模式",

@@ -237,6 +237,7 @@ type Message struct {
 	PlanSteps          []PlanStep
 	PlanOpen           bool
 	Questions          *QuestionCardState
+	LiveQuestions      []*QuestionCardState
 	Usage              *MessageUsage
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
@@ -341,6 +342,7 @@ type Thread struct {
 	AgentTerm        *terminal.Terminal
 	AgentTermCmd     string
 	AgentTermErr     string
+	agentTermToken   string
 	RunHandle        *agent.RunHandle
 	runningMessage   *Message
 	savedMsgFP       string // Last persisted message fingerprint to skip unchanged per-thread disk writes

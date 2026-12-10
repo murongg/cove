@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -130,6 +131,18 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	display := bin
 	if len(args) > 0 {
 		display += " " + strings.Join(args, " ")
+	}
+	if req.Provider == ProviderClaude && req.HookURL != "" {
+		// Stop runs after the turn, when the transcript can be resumed on disk.
+		settings, err := json.Marshal(map[string]any{"hooks": map[string]any{
+			"Stop": []any{map[string]any{
+				"hooks": []any{map[string]any{"type": "http", "url": req.HookURL, "timeout": 3}},
+			}},
+		}})
+		if err != nil {
+			return InteractiveSpec{}, err
+		}
+		cmd = append(cmd, "--settings", string(settings))
 	}
 	return InteractiveSpec{
 		Command: cmd,
