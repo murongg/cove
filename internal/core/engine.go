@@ -19,6 +19,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 var (
@@ -52,6 +53,10 @@ type activeRun struct {
 	messageID string
 	cancel    context.CancelFunc
 	handle    *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+
+	startedAt      time.Time
+	textBlocks     agent.TextBlocks
+	textNeedsBreak bool
 }
 
 func (r *activeRun) stop() {
@@ -414,6 +419,7 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 			snapshot := cloneThread(t, true)
 			if e.activeRuns[id] == nil {
 				if message, ok := textQuestionMessage(t); ok {
+					presentMessage(&message)
 					snapshot.Messages[len(snapshot.Messages)-1] = message
 				}
 			}
@@ -638,7 +644,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	}
 	// Register the turn before Start, which may block or emit events synchronously.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	run := &activeRun{messageID: assistantID, cancel: cancel}
+	run := &activeRun{messageID: assistantID, cancel: cancel, startedAt: th.UpdatedAt}
 	e.activeRuns[threadID] = run
 	e.bgWG.Add(1)
 
@@ -1128,7 +1134,8 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	}
 
 	e.mu.Lock()
-	if run := e.activeRuns[threadID]; run == nil || run.messageID != assistantID {
+	run := e.activeRuns[threadID]
+	if run == nil || run.messageID != assistantID {
 		e.mu.Unlock()
 		return
 	}
@@ -1145,13 +1152,13 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 			e.persistLocked()
 		}
 	case agent.EventThinking:
-		if txt := strings.TrimSpace(ev.Text); txt != "" {
-			msg.ReasoningSteps = append(msg.ReasoningSteps, txt)
+		if txt := strings.TrimSpace(ev.Text); txt != "" || ev.ReplaceBlock {
+			run.applyReasoning(msg, ev)
 			pubKind = "message.thinking"
 			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "text": txt}
 		}
 	case agent.EventText:
-		msg.Text += ev.Text
+		run.applyText(msg, ev)
 		th.Snippet = truncate(strings.TrimSpace(msg.Text), 64)
 		pubKind = "message.delta"
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": ev.Text}
@@ -1171,39 +1178,32 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		msg.PlanSteps = steps
 		pubKind = "message.plan"
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "plan_steps": steps}
-	case agent.EventToolStart:
-		tc := ToolCall{
-			ID:           ev.ToolID,
-			Kind:         ev.ToolKind,
-			Label:        ev.ToolLabel,
-			DurationText: "运行中",
-			IsRunning:    true,
-			Output:       ev.ToolDetail,
-		}
-		if tc.ID == "" {
-			tc.ID = "tool-" + randomHex(3)
-		}
-		msg.Tools = append(msg.Tools, tc)
-		th.Snippet = "执行 " + truncate(tc.Label, 48)
-		pubKind = "tool.started"
-		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": tc}
-	case agent.EventToolEnd:
-		for i := range msg.Tools {
-			if msg.Tools[i].ID == ev.ToolID {
-				msg.Tools[i].IsRunning = false
-				msg.Tools[i].Failed = ev.ToolError
-				if ev.ToolMeta != "" {
-					msg.Tools[i].DurationText = ev.ToolMeta
-				} else {
-					msg.Tools[i].DurationText = "0.2s"
-				}
-				if ev.ToolDetail != "" {
-					msg.Tools[i].Output = ev.ToolDetail
-				}
+	case agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd:
+		if tool, ok := run.applyTool(msg, ev); ok {
+			switch ev.Kind {
+			case agent.EventToolStart:
+				th.Snippet = "执行 " + truncate(tool.Label, 48)
+				pubKind = "tool.started"
+			case agent.EventToolUpdate:
+				pubKind = "tool.updated"
+			case agent.EventToolEnd:
 				pubKind = "tool.finished"
-				pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": msg.Tools[i]}
-				break
 			}
+			pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "tool": tool}
+		}
+	case agent.EventToolDiscard:
+		msg.Tools = slices.DeleteFunc(msg.Tools, func(tool ToolCall) bool { return tool.ID == ev.ToolID })
+		pubKind = "thread.updated"
+		pubPayload = map[string]string{"thread_id": threadID}
+	case agent.EventStatus:
+		label := strings.TrimSpace(ev.Text)
+		if ev.StatusKey != "" {
+			label = i18n.Tf(e.prefs.Locale, ev.StatusKey, ev.StatusArgs)
+		}
+		if label != "" {
+			run.appendActivity(msg, ToolCall{ID: "status-" + randomHex(6), Kind: "status", Label: label, Output: ev.ToolDetail})
+			pubKind = "thread.updated"
+			pubPayload = map[string]string{"thread_id": threadID}
 		}
 	case agent.EventError:
 		msg.IsStreaming = false
@@ -1315,6 +1315,8 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 					DurationText: tl.Meta,
 					Failed:       tl.Failed,
 					Output:       tl.Detail,
+					TextOffset:   tl.TextOffset,
+					Action:       agent.ToolAction(tl.Action),
 				})
 			}
 			if len(sm.ChangedFiles) > 0 {
@@ -1336,6 +1338,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				ReasoningSteps:    slices.Clone(sm.ReasoningSteps),
 				PlanSteps:         plan,
 				Tools:             tools,
+				timelineRecorded:  sm.TimelineRecorded,
 			})
 		}
 
@@ -1461,12 +1464,14 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 		var tools []config.SavedToolItem
 		for _, tl := range m.Tools {
 			tools = append(tools, config.SavedToolItem{
-				ID:     tl.ID,
-				Kind:   tl.Kind,
-				Label:  tl.Label,
-				Meta:   tl.DurationText,
-				Detail: tl.Output,
-				Failed: tl.Failed,
+				ID:         tl.ID,
+				Kind:       tl.Kind,
+				Label:      tl.Label,
+				Meta:       tl.DurationText,
+				Detail:     tl.Output,
+				Failed:     tl.Failed,
+				TextOffset: tl.TextOffset,
+				Action:     string(tl.Action),
 			})
 		}
 		saved = append(saved, config.SavedMessage{
@@ -1477,6 +1482,7 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 			ReasoningSteps:    slices.Clone(m.ReasoningSteps),
 			Plan:              plan,
 			Tools:             tools,
+			TimelineRecorded:  m.timelineRecorded,
 		})
 	}
 	_ = config.SaveThreadMessages(e.prefsPath, th.ID, saved)
@@ -1517,6 +1523,9 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 	cp := *t
 	if includeFull {
 		cp.Messages = slices.Clone(t.Messages)
+		for i := range cp.Messages {
+			presentMessage(&cp.Messages[i])
+		}
 		cp.Diffs = slices.Clone(t.Diffs)
 	} else {
 		cp.Messages = nil

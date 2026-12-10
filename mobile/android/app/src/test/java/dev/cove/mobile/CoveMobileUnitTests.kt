@@ -11,6 +11,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -167,6 +171,101 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
+    @Test
+    fun remoteTimelineReplacesLegacyAssistantProse() = runTest {
+        val raw = """
+            {
+              "id": "mock-thread",
+              "messages": [
+                {"id": "mock-turn",
+                 "text": "Aggregate prose for older clients", "is_streaming": true,
+                 "timeline": [
+                   {"id": "mock-text-1", "kind": "text", "text": "Before tools"},
+                   {"id": "mock-group", "kind": "activity",
+                    "tools": [
+                      {"id": "mock-reasoning", "kind": "reasoning", "output": "Inspect the sample"},
+                      {"id": "mock-status", "kind": "status", "label": "Updating", "output": "Sample progress"},
+                      {"id": "mock-tool", "kind": "read", "label": "sample.txt", "failed": true},
+                      {"id": "mock-file", "kind": "file", "label": "another-sample.txt"},
+                      {"id": "mock-write", "kind": "write", "label": "notes.txt"},
+                      {"id": "mock-delete", "kind": "delete", "label": "temporary.txt"}
+                    ]},
+                   {"id": "mock-question-anchor", "kind": "question", "question_id": "mock-question"},
+                   {"id": "mock-text-2", "kind": "text", "text": "After tools"}
+                 ],
+                 "questions": [
+                   {"id": "mock-question", "items": [], "can_cancel": true},
+                   {"id": "mock-unplaced", "items": [], "can_cancel": true}
+                 ]},
+                {"id": "mock-legacy", "text": "Legacy prose"},
+                {"id": "mock-empty", "text": "Empty timeline prose", "timeline": []}
+              ]
+            }
+        """.trimIndent()
+        val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(raw.toResponseBody())
+                .build()
+        }.build()
+        val credentials = PairedHostCredentials("http://example.test", "mock-token", "mock-device", "Mock Host")
+        val (turn, legacy, empty) = LiveCoveServeClient(credentials, httpClient).fetchThread("mock-thread").messages
+
+        assertEquals("", turn.assistantProse)
+        assertEquals(
+            listOf("mock-text-1", "mock-group", "mock-question-anchor", "mock-text-2"),
+            turn.timeline.map { it.id }
+        )
+        assertEquals(
+            listOf("Before tools", "After tools"),
+            turn.timeline.filterIsInstance<ChatTimelineEntry.Text>().map { it.text }
+        )
+        val tools = turn.timeline.filterIsInstance<ChatTimelineEntry.Activity>().single().tools
+        assertEquals(
+            listOf(
+                ToolCallRecord.Kind.REASONING, ToolCallRecord.Kind.STATUS, ToolCallRecord.Kind.READ,
+                ToolCallRecord.Kind.READ, ToolCallRecord.Kind.EDIT, ToolCallRecord.Kind.EDIT
+            ),
+            tools.map { it.kind }
+        )
+        assertEquals("Inspect the sample", tools[0].output)
+        assertEquals("Updating", tools[1].label)
+        assertEquals("Sample progress", tools[1].output)
+        assertTrue(tools[2].failed)
+        assertEquals("mock-question", turn.timeline.filterIsInstance<ChatTimelineEntry.Question>().single().questionId)
+        assertEquals(listOf("mock-unplaced"), turn.unplacedQuestions.map { it.id })
+        assertNull(turn.pendingTimelineQuestionId)
+        val anchored = turn.copy(questions = listOf(turn.questions.first()))
+        assertEquals("mock-question", anchored.pendingTimelineQuestionId)
+        assertNull(anchored.copy(isStreaming = false).pendingTimelineQuestionId)
+        assertEquals("Legacy prose", legacy.assistantProse)
+        assertEquals("Empty timeline prose", empty.assistantProse)
+    }
+
+    @Test
+    fun timelineDisclosureKeepsManualChoicesWhenStreamingAddsGroups() {
+        val command = ToolCallRecord("mock-tool", ToolCallRecord.Kind.COMMAND, "sample command", "")
+        val first = ChatTimelineEntry.Activity("mock-first", listOf(command))
+        val second = ChatTimelineEntry.Activity("mock-second", listOf(command))
+        val turn = ChatTurn(id = "mock-turn", role = ChatTurn.Role.ASSISTANT, text = "", timeline = listOf(first, second))
+
+        assertFalse(turn.isActivityExpanded(first.id, emptyMap()))
+        assertTrue(turn.isActivityExpanded(second.id, emptyMap()))
+        val overrides = mapOf((turn.id to first.id) to true, (turn.id to second.id) to false)
+        val third = ChatTimelineEntry.Activity("mock-third", listOf(command.copy(output = "sample result")))
+        val refreshed = turn.copy(timeline = turn.timeline + third + ChatTimelineEntry.Text("mock-tail", "After tools"))
+
+        assertFalse(refreshed.isActivityExpanded(second.id, emptyMap()))
+        assertTrue(refreshed.isActivityExpanded(first.id, overrides))
+        assertFalse(turn.isActivityExpanded(second.id, overrides))
+        assertFalse(refreshed.isActivityExpanded(second.id, overrides))
+        assertTrue(refreshed.isActivityExpanded(third.id, overrides))
+        assertFalse(refreshed.copy(id = "mock-other-turn").isActivityExpanded(first.id, overrides))
+    }
+
     @Test
     fun remoteQuestionDecodingAndRequiredAnswers() {
         val raw = """{"id":"mock-q","can_cancel":true,"before_text":"","after_text":"Thanks.","items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true,"is_secret":true,"options":null}]}"""

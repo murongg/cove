@@ -1,13 +1,10 @@
 package coveui
 
 import (
-	"cmp"
 	"slices"
-	"strings"
 
 	"cove/internal/components"
-
-	"github.com/egoist/mygo/ui/markdown/parser"
+	"cove/internal/core"
 )
 
 type activityGroup struct {
@@ -24,100 +21,21 @@ type replyProse struct {
 }
 
 func (m *Message) activityGroups(reply replyProse) []activityGroup {
-	if m.Tools == nil || len(m.Tools.Items) == 0 {
+	if m.Tools == nil {
 		return nil
 	}
-	items := m.Tools.Items
-	byOffset := func(a, b *ToolCallItem) int { return cmp.Compare(a.textOffset, b.textOffset) }
-	if !slices.IsSortedFunc(items, byOffset) {
-		// A provider snapshot can supply an earlier activity after newer events.
-		items = slices.Clone(items)
-		slices.SortStableFunc(items, byOffset)
-	}
-	last := min(len(m.Text), max(0, items[len(items)-1].textOffset))
-	if strings.TrimSpace(m.Text[:last]) == "" {
-		// Older turns have no recorded positions. The work log can still show
-		// all their activity together, as it does for work before the first reply.
+	prose := core.TurnProse{Before: reply.before, After: reply.after, QuestionEnd: reply.questionEnd}
+	groups := core.GroupActivities(m.Text, prose, m.Tools.Items, false, func(item *ToolCallItem) int { return item.textOffset })
+	if len(groups) == 0 {
 		return nil
 	}
-	var groups []activityGroup
-	prose, rawBase, afterQuestion := reply.before, 0, false
-	questionEnd := reply.questionEnd
-	afterStart := len(m.Text)
-	if questionEnd > 0 && questionEnd <= len(m.Text) {
-		afterStart -= len(strings.TrimLeft(m.Text[questionEnd:], " \t\r\n"))
-	}
-	samePrefix := strings.HasPrefix(m.Text, prose)
-	var doc *parser.Document
-	if strings.Contains(m.Text, "```") || strings.Contains(m.Text, "~~~") || strings.Contains(m.Text, "|") {
-		doc = parser.New(parser.Default)
-		doc.Set(m.Text)
-	}
-	start, rawEnd, proseEnd := 0, 0, 0
-	appendGroup := func(items []*ToolCallItem) {
-		if !afterQuestion && questionEnd > 0 && rawEnd >= questionEnd {
-			groups = append(groups, activityGroup{prose: strings.Trim(prose[proseEnd:], "\r\n"), question: true})
-			prose, rawBase, proseEnd, afterQuestion = reply.after, afterStart, 0, true
-			samePrefix = strings.HasPrefix(m.Text[rawBase:], prose)
-		}
-		offset := max(0, rawEnd-rawBase)
-		next := min(len(prose), offset)
-		if !samePrefix {
-			next = max(proseEnd, proseOffset(m.Text[rawBase:], prose, offset))
-		}
-		groups = append(groups, activityGroup{
-			prose: strings.Trim(prose[proseEnd:next], "\r\n"), end: next,
-			items: slices.Clone(items), afterQuestion: afterQuestion,
+	out := make([]activityGroup, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, activityGroup{
+			prose: g.Prose, end: g.End, items: g.Items, question: g.Question, afterQuestion: g.AfterQuestion,
 		})
-		proseEnd = next
 	}
-	for i, item := range items {
-		offset := min(len(m.Text), max(rawEnd, item.textOffset))
-		if doc != nil {
-			offset = max(rawEnd, activityMarkdownOffset(doc, offset))
-		}
-		if i > 0 && strings.TrimSpace(m.Text[rawEnd:offset]) != "" {
-			appendGroup(items[start:i])
-			start = i
-		}
-		rawEnd = offset
-	}
-	appendGroup(items[start:])
-	return groups
-}
-
-func activityMarkdownOffset(doc *parser.Document, offset int) int {
-	// Activity inside a fence or table belongs before its enclosing block.
-	// Splitting there would leave neither Markdown view with a complete block.
-	for i := range doc.Children(0) {
-		block := doc.Block(i)
-		if block.Start >= offset {
-			break
-		}
-		if offset <= block.End {
-			for j := i; j < block.Next; j++ {
-				part := doc.Block(j)
-				if (part.Fenced || part.Kind == parser.Table) && part.Start < offset &&
-					(offset < part.End || (offset == part.End && part.Open)) {
-					return block.Start
-				}
-			}
-		}
-	}
-	return offset
-}
-
-func proseOffset(raw, prose string, offset int) int {
-	// Question cards can take the trailing questionnaire out of the Markdown
-	// and normalize line endings. Activity offsets still refer to the raw text.
-	prefix := raw[:offset]
-	if strings.HasPrefix(prose, prefix) {
-		return offset
-	}
-	if normalized := strings.ReplaceAll(prefix, "\r\n", "\n"); strings.HasPrefix(prose, normalized) {
-		return len(normalized)
-	}
-	return len(prose)
+	return out
 }
 
 func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, group activityGroup, latest bool) {

@@ -865,7 +865,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	defer func() {
 		if th != nil {
 			switch ev.Kind {
-			case agent.EventText, agent.EventThinking:
+			case agent.EventText, agent.EventThinking, agent.EventToolUpdate:
 				a.publishRemoteDelta(th.ID)
 			case agent.EventDone:
 				a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
@@ -873,7 +873,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				a.publishRemoteEvent("question.updated", map[string]string{"thread_id": th.ID})
 			case agent.EventApproval:
 				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
-			case agent.EventToolStart, agent.EventToolEnd, agent.EventPlan, agent.EventError:
+			case agent.EventToolStart, agent.EventToolEnd, agent.EventToolDiscard, agent.EventPlan, agent.EventStatus, agent.EventError:
 				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 			}
 		}

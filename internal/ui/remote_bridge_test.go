@@ -23,6 +23,98 @@ import (
 
 type syntheticRemoteRunner struct{}
 
+func TestDesktopRemoteProjectsAssistantTimeline(t *testing.T) {
+	a := &App{}
+	a.DisableLiveTerminal()
+	msg := &Message{ID: "mock-answer", ThinkingLive: true}
+	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, IsDemo: true, Messages: []*Message{msg}}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventText, Text: "先检查示例。"},
+		{Kind: agent.EventThinking, Text: "Sample reasoning."},
+		{Kind: agent.EventToolStart, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
+		{Kind: agent.EventText, Text: "Which sample?\n- Alpha\n- Beta"},
+		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolDetail: "Sample contents."},
+		{Kind: agent.EventToolEnd, ToolID: "mock-check", ToolAction: agent.ToolActionCommand, ToolTarget: "check-sample"},
+		{Kind: agent.EventText, Text: "Follow-up."},
+		{Kind: agent.EventDone},
+	} {
+		a.applyAgentEvent(th, msg, ev, nil, false)
+	}
+	adapter := &desktopRemoteAdapter{app: a}
+	want := adapter.convertThreadLocked(th, nil, true).Messages[0]
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Timeline []struct {
+			Kind       string
+			Text       string
+			Tools      []core.ToolCall
+			QuestionID string `json:"question_id"`
+		}
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Timeline) != 5 {
+		t.Fatalf("expected prose, tools, question, tools, prose, got %s", data)
+	}
+	entries := wire.Timeline
+	if entries[0].Text != "先检查示例。" || entries[4].Text != "Follow-up." ||
+		entries[1].Kind != "activity" || len(entries[1].Tools) != 2 ||
+		entries[1].Tools[0].Kind != "reasoning" || entries[1].Tools[1].Output != "Sample contents." ||
+		entries[2].Kind != "question" || entries[2].QuestionID != want.Questions[0].ID ||
+		len(entries[3].Tools) != 1 || entries[3].Tools[0].ID != "mock-check" {
+		t.Fatalf("incorrect timeline: %s", data)
+	}
+	if len(want.Tools) != 2 || len(want.ReasoningSteps) != 1 {
+		t.Fatalf("legacy mobile fields were not retained: %s", data)
+	}
+}
+
+func TestDesktopRemotePreservesActivityBeforeFirstProse(t *testing.T) {
+	a := &App{}
+	a.DisableLiveTerminal()
+	msg := &Message{ID: "mock-prefix", ThinkingLive: true}
+	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, IsDemo: true, Messages: []*Message{msg}}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventThinking, Text: "First summary."},
+		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
+		{Kind: agent.EventThinking, Text: "Second summary."},
+	} {
+		a.applyAgentEvent(th, msg, ev, nil, false)
+	}
+	assertTimeline := func(app *App, thread *Thread) {
+		t.Helper()
+		adapter := &desktopRemoteAdapter{app: app}
+		data, err := json.Marshal(adapter.convertThreadLocked(thread, nil, true).Messages[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Timeline []core.TimelineEntry
+		}
+		if err := json.Unmarshal(data, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if len(wire.Timeline) == 0 || len(wire.Timeline[0].Tools) != 3 ||
+			wire.Timeline[0].Tools[0].Output != "First summary." || wire.Timeline[0].Tools[1].ID != "mock-read" ||
+			wire.Timeline[0].Tools[2].Output != "Second summary." {
+			t.Fatalf("prefix activity is missing or out of order: %s", data)
+		}
+	}
+	assertTimeline(a, th)
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Sample complete."}, nil, false)
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	restored := NewApp()
+	restored.DisableLiveTerminal()
+	restored.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{
+		ID: th.ID, Workspace: "quick", Provider: "codex", Messages: buildSavedMessages(th),
+	}}})
+	assertTimeline(restored, restored.Threads[0])
+}
+
 func (syntheticRemoteRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
 	done := make(chan struct{})
 	go func() {

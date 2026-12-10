@@ -291,7 +291,8 @@ type Message struct {
 	outcome            agent.TurnOutcome
 	lastError          string
 	textNeedsBreak     bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
-	textBlocks         []streamTextBlock
+	timelineRecorded   bool
+	textBlocks         agent.TextBlocks
 	mdDisplayIn        string // Cached raw display text used to avoid re-parsing Markdown link rewrites every frame
 	mdDisplayWorktree  string
 	mdDisplayStreaming bool
