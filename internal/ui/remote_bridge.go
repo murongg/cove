@@ -816,6 +816,7 @@ func convertDesktopTool(item *ToolCallItem) core.ToolCall {
 	return core.ToolCall{
 		ID: item.ID, Kind: item.Kind,
 		Label:        cmp.Or(strings.TrimSpace(item.Label), strings.TrimSpace(item.Target), strings.TrimSpace(item.Summary), item.Kind),
+		HookName:     hookName(item),
 		DurationText: item.Meta, IsRunning: item.Running, Failed: item.Failed,
 		Output: item.Detail, TextOffset: item.textOffset, Action: item.Action,
 	}

@@ -685,6 +685,21 @@ func TestRemoteCreateThreadKeepsSelectedModel(t *testing.T) {
 	}
 }
 
+func TestRemoteToolIncludesHookName(t *testing.T) {
+	item := &ToolCallItem{ID: "mock-hook", Kind: "status", HookName: "MockEvent"}
+	payload, err := json.Marshal(convertDesktopTool(item))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tool map[string]any
+	if err := json.Unmarshal(payload, &tool); err != nil {
+		t.Fatal(err)
+	}
+	if got := tool["hook_name"]; got != "MockEvent" {
+		t.Fatalf("hook_name = %v, want MockEvent", got)
+	}
+}
+
 func TestDesktopThreadUnreadSync(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()

@@ -186,7 +186,7 @@ class CoveMobileUnitTests {
                    {"id": "mock-group", "kind": "activity",
                     "tools": [
                       {"id": "mock-reasoning", "kind": "reasoning", "output": "Inspect the sample"},
-                      {"id": "mock-status", "kind": "status", "label": "Updating", "output": "Sample progress"},
+                      {"id": "mock-status", "kind": "status", "label": "Updating", "hook_name": "MockEvent", "output": "Sample progress"},
                       {"id": "mock-tool", "kind": "read", "label": "sample.txt", "failed": true},
                       {"id": "mock-file", "kind": "file", "label": "another-sample.txt"},
                       {"id": "mock-write", "kind": "write", "label": "notes.txt"},
@@ -244,6 +244,12 @@ class CoveMobileUnitTests {
         assertEquals("Inspect the sample", tools[0].output)
         assertEquals("Updating", tools[1].label)
         assertEquals("Sample progress", tools[1].output)
+        val hook = tools[1]
+        assertEquals("MockEvent", hook.hookName)
+        assertNull(tools[0].hookName)
+        val rows = listOf(hook, hook.copy(id = "mock-hook-2"), tools[0], hook).groupedHookRuns()
+        assertEquals(listOf(2, 1, 1), rows.map { it.size })
+        assertEquals("mock-hook-2", rows.first().last().id)
         assertTrue(tools[2].failed)
         assertEquals("mock-question", turn.timeline.filterIsInstance<ChatTimelineEntry.Question>().single().questionId)
         assertEquals(listOf("mock-unplaced"), turn.unplacedQuestions.map { it.id })

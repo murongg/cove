@@ -589,7 +589,8 @@ private data class ToolCallDTO(
     @SerialName("duration_text") val durationText: String = "",
     @SerialName("is_running") val isRunning: Boolean = false,
     val output: String = "",
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    @SerialName("hook_name") val hookName: String? = null
 ) {
     fun toDomain() = ToolCallRecord(
         id = id.ifEmpty { label },
@@ -604,7 +605,8 @@ private data class ToolCallDTO(
         durationText = durationText,
         isRunning = isRunning,
         output = output,
-        failed = failed
+        failed = failed,
+        hookName = hookName
     )
 }
 
