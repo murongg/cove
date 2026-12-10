@@ -175,7 +175,7 @@ type ToolCallItem struct {
 	textOffset int    // Byte offset in the turn's text where the activity first appeared.
 	afterBlock string // Text position anchor, including for activities without a provider block.
 	blockID    string // Provider content order, when supplied.
-	groupOpen  *bool  // Nil lets the latest group open automatically.
+	groupOpen  *bool  // Nil uses the group's default for the current turn state.
 }
 
 // PlanStep is one item in a turn's live task / plan checklist.
@@ -288,6 +288,7 @@ type Message struct {
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
 	Approvals          []*ApprovalCard
+	activityComplete   bool
 	outcome            agent.TurnOutcome
 	lastError          string
 	textNeedsBreak     bool // Inserts a single paragraph break only when tools/reasoning separate two text phases

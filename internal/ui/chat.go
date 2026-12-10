@@ -1648,48 +1648,58 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			})
 		})
 
+		ui.Show(func() bool { return len(groups.Get()) > 0 }, func() {
+			ui.Dynamic(func() {
+				_ = a.sig.chatRev.Get()
+				_ = a.sig.locale.Get()
+				a.renderWorkStatus(pal, m, false, nil)
+			})
+		}, func() {
+			ui.Show(func() bool {
+				_ = a.sig.chatRev.Get()
+				return m.ThinkingLive || m.Reasoning != nil || m.Tools != nil
+			}, func() {
+				a.renderWorkLog(pal, pane, t, m)
+			})
+		})
+
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
-			_ = a.sig.diffRev.Get()
 			_ = a.sig.locale.Get()
-			defer a.bindRenderThread(t)()
-			if len(groups.Get()) > 0 {
-				a.renderWorkStatus(pal, m, false, nil)
-			} else if m.ThinkingLive || m.Reasoning != nil || m.Tools != nil {
-				a.renderWorkLog(pal, pane, t, m)
-			}
 			if len(m.PlanSteps) > 0 {
 				a.renderPlanCard(pal, m)
 			}
 		})
 
-		ui.For(groups, func(g activityGroup) string {
+		// Keep disclosure controls mounted as more tools join the same group.
+		ui.ForStore(groups, func(g activityGroup) string {
 			if g.question {
 				return "timeline-question"
 			}
 			return "activity-" + g.items[0].ID
-		}, func(g activityGroup) {
-			if g.prose != "" {
-				defer a.bindRenderThread(t)()
-				markdown.View(formatMarkdownLinks(g.prose, t.WorktreePath, false), &a.MarkdownOpts).
-					Style(style.FontWeight(components.WeightRegular))
-			}
+		}, func(g *ui.Store[activityGroup]) {
+			preceding := ui.NewMemo(func() string { return g.Get().prose })
 			ui.Dynamic(func() {
-				_ = a.sig.chatRev.Get()
-				_ = a.sig.diffRev.Get()
-				_ = a.sig.locale.Get()
-				defer a.bindRenderThread(t)()
-				if g.question {
+				if text := preceding.Get(); text != "" {
+					defer a.bindRenderThread(t)()
+					markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), &a.MarkdownOpts).
+						Style(style.FontWeight(components.WeightRegular))
+				}
+			})
+			if g.Peek().question {
+				ui.Dynamic(func() {
+					_ = a.sig.chatRev.Get()
+					_ = a.sig.diffRev.Get()
+					_ = a.sig.locale.Get()
+					defer a.bindRenderThread(t)()
 					if _, card, _ := resolveMessageQuestions(t, m, displayMessageText(t, m)); card != nil {
 						isLast := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
 						a.renderQuestionCard(pal, pane, tab, t, m, card, isLast)
 					}
-				} else {
-					entries := groups.Get()
-					latest := len(entries) > 0 && entries[len(entries)-1].items[0] == g.items[0]
-					a.renderActivityGroup(pal, pane, t, m, g, latest)
-				}
-			})
+				})
+				return
+			}
+			a.renderActivityGroup(pal, pane, t, m, g, groups)
 		})
 
 		// Keep the last Markdown stream mounted as tokens arrive. Once activity
@@ -2069,79 +2079,82 @@ func (a *App) workDurationFor(m *Message) string {
 // Level 2: Single vertical left guide rail containing interleaved "🧠 Reasoning"
 // prose (inline Markdown) and tool/command items (scrollable monospace cards).
 func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m *Message) {
-	hasTools := false
-	hasInterleavedReasoning := false
-	if m.Tools != nil {
-		for _, it := range m.Tools.Items {
-			if it.Kind == "reasoning" {
-				hasInterleavedReasoning = true
-			} else {
-				hasTools = true
-			}
+	items := func() []*ToolCallItem {
+		if m.Tools == nil {
+			return nil
 		}
+		return m.Tools.Items
 	}
-	hasReasoning := hasInterleavedReasoning || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0)
-	// Start live turns expanded by default, but never lock them open once the user collapses them.
-	expanded := (m.ThinkingLive && !m.WorkLiveCollapsed) || (!m.ThinkingLive && m.WorkOpen)
+	hasTools := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		return slices.ContainsFunc(items(), func(item *ToolCallItem) bool { return item.Kind != "reasoning" })
+	})
+	hasInterleavedReasoning := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		return slices.ContainsFunc(items(), func(item *ToolCallItem) bool { return item.Kind == "reasoning" })
+	})
+	legacyReasoning := func() *ReasoningBlock {
+		if hasInterleavedReasoning.Get() {
+			return nil
+		}
+		return m.Reasoning
+	}
+	expanded := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		return (m.ThinkingLive && !m.WorkLiveCollapsed) || (!m.ThinkingLive && m.WorkOpen)
+	})
 
 	ui.Column().Key("work-"+m.ID).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-		var toggle func()
-		if hasTools || hasReasoning {
-			toggle = func() {
-				if m.ThinkingLive {
-					m.WorkLiveCollapsed = !m.WorkLiveCollapsed
-				} else {
-					m.WorkOpen = !m.WorkOpen
-					if m.WorkOpen {
-						if hasTools {
-							m.Tools.Open = true
-						} else if hasInterleavedReasoning {
-							for _, it := range m.Tools.Items {
-								if it.Kind == "reasoning" {
-									it.Open = true
+		ui.Dynamic(func() {
+			_ = a.sig.chatRev.Get()
+			_ = a.sig.locale.Get()
+			var toggle func()
+			if hasTools.Get() || hasInterleavedReasoning.Get() || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0) {
+				toggle = func() {
+					if m.ThinkingLive {
+						m.WorkLiveCollapsed = !m.WorkLiveCollapsed
+					} else {
+						m.WorkOpen = !m.WorkOpen
+						if m.WorkOpen {
+							switch {
+							case hasTools.Peek():
+								m.Tools.Open = true
+							case hasInterleavedReasoning.Peek():
+								for _, item := range items() {
+									if item.Kind == "reasoning" {
+										item.Open = true
+									}
 								}
+							case m.Reasoning != nil:
+								m.Reasoning.Open = true
 							}
-						} else {
-							m.Reasoning.Open = true
 						}
 					}
+					a.markChat()
 				}
-				a.markChat()
 			}
-		}
-		a.renderWorkStatus(pal, m, expanded, toggle)
+			a.renderWorkStatus(pal, m, expanded.Get(), toggle)
+		})
 
-		if !expanded {
-			return
-		}
-
-		// When a turn has only Reasoning (no tools), expand Reasoning directly under the hairline.
-		if !hasTools {
-			if hasReasoning {
-				ui.Column().
-					Style(style.Width(style.Fill), style.Margin(0, 0, 2, 6), style.Padding(1, 0, 1, 12), style.BorderColor(pal.BorderSubtle), style.Gap(4), style.BorderWidth(0, 0, 0, 1)).
-					Children(func() {
-						if hasInterleavedReasoning {
-							for _, item := range m.Tools.Items {
-								if item.Kind == "reasoning" {
-									a.renderReasoningTextRow(pal, item.ID, item.Detail, item.Open, func() { item.Open = !item.Open })
-								}
-							}
-						} else if m.Reasoning != nil {
-							r := m.Reasoning
-							a.renderReasoningTextRow(pal, r.ID, strings.Join(r.Steps, "\n\n"), r.Open, func() { r.Open = !r.Open })
-						}
-					})
-			}
-			return
-		}
-
-		var reasoning *ReasoningBlock
-		if !hasInterleavedReasoning {
-			reasoning = m.Reasoning
-		}
-		g := m.Tools
-		a.renderToolGroup(pal, pane, t, m, g, g.Open, func() { g.Open = !g.Open }, reasoning, m.ThinkingLive)
+		ui.Show(expanded, func() {
+			ui.Show(hasTools, func() {
+				a.renderToolGroup(pal, pane, t, m, m.Tools.ID, func() ToolCallGroup {
+					return *m.Tools
+				}, func() { m.Tools.Open = !m.Tools.Open }, legacyReasoning, func() bool { return m.ThinkingLive })
+			}, func() {
+				ui.Show(func() bool {
+					_ = a.sig.chatRev.Get()
+					return hasInterleavedReasoning.Get() || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0)
+				}, func() {
+					ui.Column().
+						Style(style.Width(style.Fill), style.Margin(0, 0, 2, 6), style.Padding(1, 0, 1, 12), style.BorderColor(pal.BorderSubtle), style.Gap(4), style.BorderWidth(0, 0, 0, 1)).
+						Children(func() {
+							a.renderLegacyReasoning(pal, t, legacyReasoning)
+							a.renderToolRail(pal, pane, t, m, items)
+						})
+				})
+			})
+		})
 	})
 }
 
@@ -2178,14 +2191,29 @@ func (a *App) renderWorkStatus(pal components.Palette, m *Message, expanded bool
 	})
 }
 
-func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, g *ToolCallGroup, open bool, toggle func(), legacyReasoning *ReasoningBlock, livePreview bool) {
-	groupLabel := a.localizedToolGroupLabel(g)
-	preview := ""
-	if livePreview {
-		preview = a.activeWorkPreview(g)
-	}
-	ui.Column().Key(g.ID).Style(style.Width(style.Fill), style.Gap(3), components.DisclosureTransition).Children(func() {
-		hdr := ui.ButtonBase().
+func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, id string, group func() ToolCallGroup, toggle func(), legacyReasoning func() *ReasoningBlock, livePreview func() bool) {
+	groupLabel := ui.NewMemo(func() string {
+		_ = a.sig.chatRev.Get()
+		_ = a.sig.locale.Get()
+		g := group()
+		return a.localizedToolGroupLabel(&g)
+	})
+	preview := ui.NewMemo(func() string {
+		_ = a.sig.chatRev.Get()
+		_ = a.sig.locale.Get()
+		if !livePreview() {
+			return ""
+		}
+		defer a.bindRenderThread(t)()
+		g := group()
+		return a.activeWorkPreview(&g)
+	})
+	open := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		return group().Open
+	})
+	ui.Column().Key(id).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+		hdr := ui.ButtonBase().Key("group-hdr-"+id).
 			Style(
 				style.Width(style.Fill),
 				style.Justify(style.Start),
@@ -2204,51 +2232,80 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 				ui.Text(groupLabel).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.MinWidth(0))
 				components.AnimatedChevron(icons.chevronR, open, 11, pal.TextMuted)
 			})
-			if preview != "" {
+			ui.Show(func() bool { return preview.Get() != "" }, func() {
 				components.TextShimmer(pal, preview, true, 11.5, 400).Style(style.Grow(1), style.MinWidth(0))
-			}
+			})
 		})
 		hdr.OnClick(func() {
 			toggle()
 			a.markChat()
 		})
 
-		if !open {
-			return
-		}
-		ui.Column().Key("rail-"+g.ID).
-			Style(
-				style.Width(style.Fill), style.Margin(2, 0, 2, 6), style.Padding(1, 0, 1, 12),
-				style.BorderColor(pal.BorderSubtle), style.Gap(2), style.BorderWidth(0, 0, 0, 1),
-				components.DisclosureTransition,
-			).
-			Children(func() {
-				if legacyReasoning != nil && len(legacyReasoning.Steps) > 0 {
-					r := legacyReasoning
-					a.renderReasoningTextRow(pal, r.ID, strings.Join(r.Steps, "\n\n"), r.Open, func() { r.Open = !r.Open })
-				}
-				for _, item := range g.Items {
-					if item.Kind == "reasoning" {
-						a.renderReasoningTextRow(pal, item.ID, item.Detail, item.Open, func() { item.Open = !item.Open })
-					} else {
-						a.renderToolRailItem(pal, pane, t, m, item)
+		// Mount the animated rail only on disclosure changes. Output and membership
+		// update inside it so streaming tools cannot replay its entrance.
+		ui.Show(open, func() {
+			ui.Column().Key("rail-"+id).
+				Style(
+					style.Width(style.Fill), style.Margin(2, 0, 2, 6), style.Padding(1, 0, 1, 12),
+					style.BorderColor(pal.BorderSubtle), style.Gap(2), style.BorderWidth(0, 0, 0, 1),
+					components.DisclosureTransition,
+				).
+				Children(func() {
+					if legacyReasoning != nil {
+						a.renderLegacyReasoning(pal, t, legacyReasoning)
 					}
-				}
-			})
+					a.renderToolRail(pal, pane, t, m, func() []*ToolCallItem { return group().Items })
+				})
+		})
 	})
 }
 
-// renderReasoningTextRow renders a compact "🧠 Reasoning ⌄" row inside the work
-// timeline rail, expanding into borderless muted Markdown prose with inline code
-// pills directly beneath the header (matching Orca).
-func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, open bool, toggle func()) {
-	lbl := a.t("chat.reasoning")
-	body := strings.TrimSpace(text)
-	hasBody := body != ""
-	isOpen := hasBody && open
+func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, m *Message, items func() []*ToolCallItem) {
+	list := ui.NewMemoFunc(func() []*ToolCallItem {
+		_ = a.sig.chatRev.Get()
+		return slices.Clone(items())
+	}, slices.Equal)
+	ui.For(list, func(item *ToolCallItem) string { return item.ID }, func(item *ToolCallItem) {
+		ui.Show(func() bool {
+			_ = a.sig.chatRev.Get()
+			return item.Kind == "reasoning"
+		}, func() {
+			a.renderReasoningTextRow(pal, t, item.ID, func() string { return item.Detail }, func() bool { return item.Open }, func() { item.Open = !item.Open })
+		}, func() {
+			a.renderToolRailItem(pal, pane, t, m, item)
+		})
+	})
+}
+
+func (a *App) renderLegacyReasoning(pal components.Palette, t *Thread, reasoning func() *ReasoningBlock) {
+	ui.DynamicOn(func() *ReasoningBlock {
+		_ = a.sig.chatRev.Get()
+		return reasoning()
+	}, func(r *ReasoningBlock) {
+		if r != nil {
+			a.renderReasoningTextRow(pal, t, r.ID, func() string { return strings.Join(r.Steps, "\n\n") }, func() bool { return r.Open }, func() { r.Open = !r.Open })
+		}
+	})
+}
+
+// renderReasoningTextRow renders an expandable heading and its Markdown.
+func (a *App) renderReasoningTextRow(pal components.Palette, t *Thread, key string, text func() string, open func() bool, toggle func()) {
+	label := ui.NewMemo(func() string {
+		_ = a.sig.locale.Get()
+		return a.t("chat.reasoning")
+	})
+	body := ui.NewMemo(func() string {
+		_ = a.sig.chatRev.Get()
+		return strings.TrimSpace(text())
+	})
+	hasBody := ui.NewMemo(func() bool { return body.Get() != "" })
+	expanded := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		return hasBody.Get() && open()
+	})
 
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-		attrs := []style.Attr{
+		row := ui.ButtonBase().Style(
 			style.Width(style.Fill),
 			style.Justify(style.Start),
 			style.Padding(4, 8),
@@ -2257,42 +2314,96 @@ func (a *App) renderReasoningTextRow(pal components.Palette, key, text string, o
 			style.Align(style.Center),
 			style.Cursor(style.CursorPointer),
 			components.HoverTransition,
-		}
-		if hasBody {
-			attrs = append(attrs, style.Hover(style.Background(pal.SurfaceHover)))
-		}
-		row := ui.ButtonBase().Style(attrs...).Label(lbl)
+			style.Dynamic(func() style.Attr {
+				if hasBody.Get() {
+					return style.Hover(style.Background(pal.SurfaceHover))
+				}
+				return style.Attr{}
+			}),
+		).Label(label)
 		row.Children(func() {
 			ui.Icon(icons.brain).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.NoShrink(true))
-			ui.Text(lbl).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
-			if hasBody {
-				components.AnimatedChevron(icons.chevronR, isOpen, 11, pal.TextMuted)
-			}
+			ui.Text(label).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+			ui.Show(hasBody, func() { components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted) })
 		})
 		row.OnClick(func() {
-			if hasBody {
+			if hasBody.Peek() {
 				toggle()
 				a.markChat()
 			}
 		})
 
-		if isOpen {
+		ui.Show(expanded, func() {
 			ui.Box().Key("rs-body-"+key).Style(style.Padding(2, 8, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
-				markdown.View(formatMarkdownLinks(body, a.currentRenderWorktreePath(), false), &a.ReasoningMDOpts)
+				ui.Dynamic(func() {
+					defer a.bindRenderThread(t)()
+					markdown.View(formatMarkdownLinks(body.Get(), t.WorktreePath, false), &a.ReasoningMDOpts)
+				})
 			})
-		}
+		})
 	})
 }
 
 func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thread, m *Message, item *ToolCallItem) {
-	disp := a.resolveToolDisplay(item)
+	display := ui.NewMemo(func() resolvedToolDisplay {
+		_ = a.sig.chatRev.Get()
+		_ = a.sig.locale.Get()
+		defer a.bindRenderThread(t)()
+		return a.resolveToolDisplay(item)
+	})
+	detail := ui.NewMemo(func() string { return display.Get().ExpandedDetail })
+	hasDetail := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		return detail.Get() != "" || len(item.Images) > 0
+	})
+	open := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		return item.Open
+	})
+
+	ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+		ui.Dynamic(func() {
+			_ = a.sig.chatRev.Get()
+			_ = a.sig.diffRev.Get()
+			_ = a.sig.locale.Get()
+			defer a.bindRenderThread(t)()
+			a.renderToolRailHeader(pal, pane, t, m, item, display.Get(), hasDetail.Get(), open)
+		})
+		ui.Show(func() bool { return open.Get() && hasDetail.Get() }, func() {
+			ui.Box().Key("tool-card-"+item.ID).Style(style.Padding(4, 0, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
+				ui.Box().
+					Style(style.Width(style.Fill), style.Radius(10), style.Background(pal.Stage), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Overflow(style.Clip)).
+					Children(func() {
+						ui.ScrollView().Key("tool-out-"+item.ID).
+							Style(style.MaxHeight(220), style.Width(style.Fill), style.Padding(10, 12)).
+							Children(func() {
+								ui.Show(func() bool { return detail.Get() != "" }, func() {
+									ui.Text(detail).
+										Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.LineHeight(1.45), style.TextColor(pal.TextSecondary)).
+										Selectable()
+								})
+								ui.Show(func() bool {
+									_ = a.sig.chatRev.Get()
+									return len(item.Images) > 0
+								}, func() {
+									ui.Dynamic(func() {
+										_ = a.sig.chatRev.Get()
+										a.renderToolImages(pal, item.Images)
+									})
+								})
+							})
+					})
+			})
+		})
+	})
+}
+
+func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Thread, m *Message, item *ToolCallItem, disp resolvedToolDisplay, hasDetail bool, open *ui.Memo[bool]) {
 	ic := toolIconFor(disp.Kind, disp.Action)
 	icColor := pal.TextMuted
 	if item.Failed {
 		icColor = pal.Danger
 	}
-	detail := disp.ExpandedDetail
-	hasDetail := detail != "" || len(item.Images) > 0
 	padLeft := float32(8)
 	if item.ParentID != "" {
 		padLeft = 24
@@ -2431,175 +2542,153 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 				ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 			}
 			if includeChevron && hasDetail {
-				components.AnimatedChevron(icons.chevronR, item.Open, 11, pal.TextMuted)
+				components.AnimatedChevron(icons.chevronR, open, 11, pal.TextMuted)
 			}
 		})
 	}
 
 	hasSplitActions := canOpenDiffOnRow || canOpenFileDirect || showExternalBtn
 
-	ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
-		if hasSplitActions {
-			// Split clickable targets into sibling buttons (never nested buttons):
-			// - Image & document rows open directly in Lightbox / OS default app
-			// - Code/text file rows (Read, Edit, Write, Delete) open the right-hand
-			//   Diff/Preview panel on click, while preserving hover-revealed "Open in
-			//   Editor" (at #L) and a trailing chevron to expand inline tool details.
-			wrapAttrs := []style.Attr{
-				style.Width(style.Fill),
+	if hasSplitActions {
+		// Split clickable targets into sibling buttons (never nested buttons):
+		// - Image & document rows open directly in Lightbox / OS default app
+		// - Code/text file rows (Read, Edit, Write, Delete) open the right-hand
+		//   Diff/Preview panel on click, while preserving hover-revealed "Open in
+		//   Editor" (at #L) and a trailing chevron to expand inline tool details.
+		wrapAttrs := []style.Attr{
+			style.Width(style.Fill),
+			style.Radius(7),
+			style.Align(style.Center),
+			style.Gap(2),
+			components.HoverTransition,
+		}
+		if canOpenDiffOnRow && isFocusedInDiff {
+			wrapAttrs = append(wrapAttrs, style.Background(pal.SurfaceMuted))
+		}
+		mainHandlesDetail := !canOpenDiffOnRow && !canOpenFileDirect
+		ui.Row().Group().Style(wrapAttrs...).Children(func() {
+			mainAttrs := []style.Attr{
+				style.Grow(1),
+				style.MinWidth(0),
+				style.Padding(4, 6, 4, padLeft),
 				style.Radius(7),
+				style.Justify(style.SpaceBetween),
 				style.Align(style.Center),
-				style.Gap(2),
+				style.Gap(10),
+				style.Cursor(style.CursorPointer),
 				components.HoverTransition,
 			}
-			if canOpenDiffOnRow && isFocusedInDiff {
-				wrapAttrs = append(wrapAttrs, style.Background(pal.SurfaceMuted))
+			if !(canOpenDiffOnRow && isFocusedInDiff) {
+				mainAttrs = append(mainAttrs, style.Hover(style.Background(pal.SurfaceHover)))
 			}
-			mainHandlesDetail := !canOpenDiffOnRow && !canOpenFileDirect
-			ui.Row().Group().Style(wrapAttrs...).Children(func() {
-				mainAttrs := []style.Attr{
-					style.Grow(1),
-					style.MinWidth(0),
-					style.Padding(4, 6, 4, padLeft),
-					style.Radius(7),
-					style.Justify(style.SpaceBetween),
-					style.Align(style.Center),
-					style.Gap(10),
-					style.Cursor(style.CursorPointer),
-					components.HoverTransition,
-				}
-				if !(canOpenDiffOnRow && isFocusedInDiff) {
-					mainAttrs = append(mainAttrs, style.Hover(style.Background(pal.SurfaceHover)))
-				}
-				mainBtn := ui.ButtonBase().Key("tool-main-" + item.ID).Style(mainAttrs...).Label(disp.AccessibleLabel)
-				mainBtn.Children(func() {
-					renderMainContent()
-					renderTrailingMeta(mainHandlesDetail)
-				})
-				switch {
-				case canOpenDiffOnRow:
-					refCopy := *disp.FileRef
-					mainBtn.OnClick(func() {
-						if !a.openToolFileDiff(pane, t, m, &refCopy) && hasDetail {
-							item.Open = !item.Open
-							a.markChat()
-						}
-					})
-				case canOpenFileDirect:
-					refCopy := *disp.FileRef
-					mainBtn.OnClick(func() {
-						if !a.openToolFile(t, &refCopy) && hasDetail {
-							item.Open = !item.Open
-							a.markChat()
-						}
-					})
-				default:
-					mainBtn.OnClick(func() {
-						if hasDetail {
-							item.Open = !item.Open
-							a.markChat()
-						}
-					})
-				}
-
-				if showExternalBtn {
-					refCopy := *disp.FileRef
-					extLabel := a.t("link.openInEditor")
-					if !isEditableCodeExt(refCopy.Name) && parseFileStartLine(refCopy.LineAnchor) == 0 {
-						extLabel = a.t("link.openFile")
-					}
-					extBtn := ui.ButtonBase().Key("tool-ext-"+item.ID).
-						Style(
-							style.Width(style.Px(22)),
-							style.Height(style.Px(22)),
-							style.Radius(6),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.Cursor(style.CursorPointer),
-							style.NoShrink(true),
-							style.Opacity(0),
-							style.GroupHover(style.Opacity(1)),
-							style.Hover(style.Opacity(1), style.Background(pal.SurfaceHover)),
-							components.HoverTransition,
-						).
-						Label(extLabel + " " + refCopy.Name)
-					extBtn.Children(func() {
-						ui.Icon(icons.external).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-					})
-					extBtn.OnClick(func() {
-						a.openToolFile(t, &refCopy)
-					})
-				}
-
-				if !mainHandlesDetail && hasDetail {
-					expBtn := ui.ButtonBase().Key("tool-exp-"+item.ID).
-						Style(
-							style.Width(style.Px(22)),
-							style.Height(style.Px(22)),
-							style.Radius(6),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.Cursor(style.CursorPointer),
-							style.NoShrink(true),
-							style.Hover(style.Background(pal.SurfaceHover)),
-							components.HoverTransition,
-						).
-						Label(disp.AccessibleLabel + " detail")
-					expBtn.Children(func() {
-						components.AnimatedChevron(icons.chevronR, item.Open, 11, pal.TextMuted)
-					})
-					expBtn.OnClick(func() {
+			mainBtn := ui.ButtonBase().Key("tool-main-" + item.ID).Style(mainAttrs...).Label(disp.AccessibleLabel)
+			mainBtn.Children(func() {
+				renderMainContent()
+				renderTrailingMeta(mainHandlesDetail)
+			})
+			switch {
+			case canOpenDiffOnRow:
+				refCopy := *disp.FileRef
+				mainBtn.OnClick(func() {
+					if !a.openToolFileDiff(pane, t, m, &refCopy) && hasDetail {
 						item.Open = !item.Open
 						a.markChat()
-					})
+					}
+				})
+			case canOpenFileDirect:
+				refCopy := *disp.FileRef
+				mainBtn.OnClick(func() {
+					if !a.openToolFile(t, &refCopy) && hasDetail {
+						item.Open = !item.Open
+						a.markChat()
+					}
+				})
+			default:
+				mainBtn.OnClick(func() {
+					if hasDetail {
+						item.Open = !item.Open
+						a.markChat()
+					}
+				})
+			}
+
+			if showExternalBtn {
+				refCopy := *disp.FileRef
+				extLabel := a.t("link.openInEditor")
+				if !isEditableCodeExt(refCopy.Name) && parseFileStartLine(refCopy.LineAnchor) == 0 {
+					extLabel = a.t("link.openFile")
 				}
-			})
-		} else {
-			row := ui.ButtonBase().
-				Style(
-					style.Width(style.Fill),
-					style.Padding(4, 8, 4, padLeft),
-					style.Radius(7),
-					style.Justify(style.SpaceBetween),
-					style.Align(style.Center),
-					style.Gap(10),
-					style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(pal.SurfaceHover)),
-					components.HoverTransition,
-				).
-				Label(disp.AccessibleLabel)
-			row.Children(func() {
-				renderMainContent()
-				renderTrailingMeta(true)
-			})
-			row.OnClick(func() {
-				if hasDetail {
+				extBtn := ui.ButtonBase().Key("tool-ext-"+item.ID).
+					Style(
+						style.Width(style.Px(22)),
+						style.Height(style.Px(22)),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Opacity(0),
+						style.GroupHover(style.Opacity(1)),
+						style.Hover(style.Opacity(1), style.Background(pal.SurfaceHover)),
+						components.HoverTransition,
+					).
+					Label(extLabel + " " + refCopy.Name)
+				extBtn.Children(func() {
+					ui.Icon(icons.external).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+				})
+				extBtn.OnClick(func() {
+					a.openToolFile(t, &refCopy)
+				})
+			}
+
+			if !mainHandlesDetail && hasDetail {
+				expBtn := ui.ButtonBase().Key("tool-exp-"+item.ID).
+					Style(
+						style.Width(style.Px(22)),
+						style.Height(style.Px(22)),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Hover(style.Background(pal.SurfaceHover)),
+						components.HoverTransition,
+					).
+					Label(disp.AccessibleLabel + " detail")
+				expBtn.Children(func() {
+					components.AnimatedChevron(icons.chevronR, open, 11, pal.TextMuted)
+				})
+				expBtn.OnClick(func() {
 					item.Open = !item.Open
 					a.markChat()
-				}
-			})
-		}
-
-		if item.Open && hasDetail {
-			// Orca-style bordered scrollable monospace output card aligned beneath the row text.
-			ui.Box().Key("tool-card-"+item.ID).Style(style.Padding(4, 0, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
-				ui.Box().
-					Style(style.Width(style.Fill), style.Radius(10), style.Background(pal.Stage), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Overflow(style.Clip)).
-					Children(func() {
-						ui.ScrollView().Key("tool-out-"+item.ID).
-							Style(style.MaxHeight(220), style.Width(style.Fill), style.Padding(10, 12)).
-							Children(func() {
-								if detail != "" {
-									ui.Text(detail).
-										Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.LineHeight(1.45), style.TextColor(pal.TextSecondary)).
-										Selectable()
-								}
-								a.renderToolImages(pal, item.Images)
-							})
-					})
-			})
-		}
-	})
+				})
+			}
+		})
+	} else {
+		row := ui.ButtonBase().
+			Style(
+				style.Width(style.Fill),
+				style.Padding(4, 8, 4, padLeft),
+				style.Radius(7),
+				style.Justify(style.SpaceBetween),
+				style.Align(style.Center),
+				style.Gap(10),
+				style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(pal.SurfaceHover)),
+				components.HoverTransition,
+			).
+			Label(disp.AccessibleLabel)
+		row.Children(func() {
+			renderMainContent()
+			renderTrailingMeta(true)
+		})
+		row.OnClick(func() {
+			if hasDetail {
+				item.Open = !item.Open
+				a.markChat()
+			}
+		})
+	}
 }
 
 func (a *App) renderUsage(pal components.Palette, usage *MessageUsage) {

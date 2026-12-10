@@ -677,6 +677,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.StartedAt = time.Now()
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
+	msg.activityComplete = false
 	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 
 	var filePaths []string
@@ -1189,9 +1190,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventTurnCompleted:
-		if msg.Tools != nil {
-			msg.Tools.Open = false
-		}
+		msg.completeActivity()
 		a.invalidateLocalImageChecks()
 
 	case agent.EventDone:
@@ -1285,17 +1284,36 @@ func (a *App) appendAgentStatus(msg *Message, text string) {
 	a.addStatusItem(msg, text, "")
 }
 
+func (m *Message) completeActivity() {
+	// The provider can finish before its process exits. Preserve any group
+	// the user reopens between those two events.
+	if m.activityComplete {
+		return
+	}
+	m.activityComplete = true
+	if m.Reasoning != nil {
+		m.Reasoning.Open = false
+	}
+	if m.Tools != nil {
+		m.Tools.Open = false
+		for _, item := range m.Tools.Items {
+			item.groupOpen = nil
+			if item.Kind == "reasoning" {
+				item.Open = false
+			}
+		}
+	}
+}
+
 func (m *Message) finishStream() {
 	m.textBlocks = nil
 	m.ThinkingLive = false
+	m.completeActivity()
 	for _, card := range m.LiveQuestions {
 		card.Responder = nil
 	}
 	m.WorkOpen = false
 	m.WorkLiveCollapsed = false
-	if m.Reasoning != nil {
-		m.Reasoning.Open = false
-	}
 	for _, ap := range m.Approvals {
 		if ap.State == ApprovalPending {
 			ap.State = ApprovalCancelled
@@ -1309,11 +1327,7 @@ func (m *Message) finishStream() {
 			it.Running = false
 			it.Meta = "stopped"
 		}
-		if it.Kind == "reasoning" {
-			it.Open = false
-		}
 	}
-	m.Tools.Open = false
 	updateToolGroupLabel(m.Tools)
 }
 

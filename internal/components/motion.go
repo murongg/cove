@@ -222,7 +222,7 @@ func LivePulseOpacity() func() float32 {
 // shimmer traveling continuously left-to-right across the glyphs. A muted base
 // text layer preserves full legibility while an overlaid highlight copy is
 // revealed through a GPU LinearGradient alpha mask driven by ui.Loop.
-func TextShimmer(pal Palette, text string, mono bool, fontSize float32, fontWeight int) ui.Element {
+func TextShimmer[T ui.StringValue](pal Palette, text T, mono bool, fontSize float32, fontWeight int) ui.Element {
 	const period = 1900 * time.Millisecond
 	const halfBand float32 = 0.24
 	phase := ui.Loop(period, ui.Linear)

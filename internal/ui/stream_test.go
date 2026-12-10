@@ -11,6 +11,8 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type streamRunner chan func(agent.Event)
@@ -146,9 +148,9 @@ func TestChatInterleavesProseAndActivity(t *testing.T) {
 			}
 			assertDefaults := func() {
 				t.Helper()
-				assertOrder("I’ll check the sample.", tc.read, "The sample looks valid.", tc.command, "check-sample", "All checks passed.")
-				if tester.HasText("sample.txt") {
-					t.Fatal("expected the earlier activity group to start collapsed")
+				assertOrder("I’ll check the sample.", tc.read, "The sample looks valid.", tc.command, "All checks passed.")
+				if tester.HasText("sample.txt") || tester.HasText("check-sample") {
+					t.Fatal("expected all completed activity groups to start collapsed")
 				}
 			}
 			assertDefaults()
@@ -164,9 +166,11 @@ func TestChatInterleavesProseAndActivity(t *testing.T) {
 			}
 			tester.Advance(260 * time.Millisecond)
 			assertOrder(tc.read, "Sample reasoning summary.", "sample.txt", "The sample looks valid.", tc.command)
-			if !tester.HasText("check-sample") {
-				t.Fatal("opening the first group should leave the latest group open")
+			if err := tester.Click(tc.command); err != nil {
+				t.Fatal(err)
 			}
+			tester.Advance(260 * time.Millisecond)
+			assertOrder(tc.read, "sample.txt", tc.command, "check-sample", "All checks passed.")
 
 			dir := t.TempDir()
 			a.ApplyPreferences("", config.Preferences{
@@ -303,13 +307,68 @@ func TestChatActivityKeepsTableTogether(t *testing.T) {
 	}
 }
 
+func TestActivityGroupsStayStillOnToolUpdate(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	msg := &Message{ID: "mock-tool-update", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	th.Status = StatusRunning
+	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	emit(agent.Event{Kind: agent.EventText, Text: "Inspecting a sample."})
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"})
+	emit(agent.Event{Kind: agent.EventText, Text: "Checking the sample."})
+	emit(agent.Event{Kind: agent.EventToolStart, ToolID: "check", ToolAction: agent.ToolActionCommand, ToolTarget: "mock-check", ToolDetail: "Initial output."})
+	tester.Advance(300 * time.Millisecond)
+	command := a.resolveToolDisplay(msg.Tools.Items[1]).AccessibleLabel
+	if err := tester.Click(command); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(300 * time.Millisecond)
+
+	labels := []string{"Read 1 file", a.t("chat.usingToolOne"), command, "Initial output."}
+	bounds := make([]ui.Rect, len(labels))
+	for i, label := range labels {
+		var found bool
+		bounds[i], found = tester.Find(label)
+		if !found {
+			t.Fatalf("expected %q to be visible", label)
+		}
+	}
+	if tester.HasText("sample.txt") {
+		t.Fatal("expected the earlier group to be collapsed")
+	}
+	assertStable := func() {
+		t.Helper()
+		tester.Frame()
+		for i, label := range labels {
+			got, found := tester.Find(label)
+			if !found || got.Y != bounds[i].Y {
+				t.Errorf("%q moved during a tool update: before %v, after %v (visible=%v)", label, bounds[i], got, found)
+			}
+		}
+	}
+	emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "check", ToolDetail: "Sample check output."})
+	labels[3] = "Sample check output."
+	assertStable()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-tools-streaming.png"), tester.Image())
+	}
+
+	emit(agent.Event{Kind: agent.EventToolStart, ToolID: "more", ToolAction: agent.ToolActionCommand, ToolTarget: "mock-more"})
+	labels[1] = "Using 2 tools"
+	assertStable()
+	if !tester.HasText("mock-more") || tester.HasText("sample.txt") {
+		t.Fatal("adding a tool should keep the previous group collapsed and the latest group open")
+	}
+}
+
 func TestLatestActivityOpensUntilManuallyCollapsed(t *testing.T) {
 	for _, tc := range []struct {
-		locale, read, command string
-		dark                  bool
+		locale, read, command, commands string
+		dark                            bool
 	}{
-		{locale: "en", read: "Read 1 file", command: "Ran 1 command", dark: true},
-		{locale: "zh-Hans", read: "已读取 1 个文件", command: "已运行 1 条命令"},
+		{locale: "en", read: "Read 1 file", command: "Ran 1 command", commands: "Ran 2 commands", dark: true},
+		{locale: "zh-Hans", read: "已读取 1 个文件", command: "已运行 1 条命令", commands: "已运行 2 条命令"},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			a, tester := newHeadlessApp(tc.dark, tc.locale)
@@ -338,12 +397,21 @@ func TestLatestActivityOpensUntilManuallyCollapsed(t *testing.T) {
 			if tester.HasText("mock-check") || tester.HasText("mock-more") {
 				t.Fatal("additional tools should respect the manual collapse")
 			}
+			if err := tester.Click(tc.read); err != nil {
+				t.Fatal(err)
+			}
+			if err := tester.Click(tc.commands); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if !tester.HasText("example.txt") || !tester.HasText("mock-more") {
+				t.Fatal("expected both groups to be open before completion")
+			}
 
 			emit(agent.Event{Kind: agent.EventTurnCompleted})
-			tester.Frame()
 			tester.Advance(260 * time.Millisecond)
-			if tester.HasText("mock-check") || tester.HasText("mock-more") || !tester.HasText("Synthetic response.") {
-				t.Fatal("expected the response to stay visible and the manually collapsed group to stay closed")
+			if tester.HasText("example.txt") || tester.HasText("mock-check") || tester.HasText("mock-more") || !tester.HasText("Synthetic response.") {
+				t.Fatal("expected all groups to collapse and the response to stay visible at completion")
 			}
 			if th.Status != StatusRunning {
 				t.Fatal("process cleanup should still be pending")
@@ -352,16 +420,13 @@ func TestLatestActivityOpensUntilManuallyCollapsed(t *testing.T) {
 				savePNG(t, filepath.Join(dir, "cove-tools-collapsed-"+tc.locale+".png"), tester.Image())
 			}
 
-			emit(agent.Event{Kind: agent.EventDone})
-			tester.Frame()
-			if tester.HasText("mock-check") || tester.HasText("mock-more") {
-				t.Fatal("finishing the turn should respect the manual collapse")
-			}
 			if err := tester.Click(tc.read); err != nil {
 				t.Fatal(err)
 			}
-			if !tester.HasText("example.txt") {
-				t.Fatal("expected earlier tool rows to remain accessible")
+			emit(agent.Event{Kind: agent.EventDone})
+			tester.Advance(260 * time.Millisecond)
+			if !tester.HasText("example.txt") || tester.HasText("mock-check") || tester.HasText("mock-more") {
+				t.Fatal("expected process cleanup to preserve the group reopened after completion")
 			}
 		})
 	}
@@ -377,13 +442,17 @@ func TestLatestReasoningGroupOpensByDefault(t *testing.T) {
 		{Kind: agent.EventThinking, Text: "An earlier sample summary."},
 		{Kind: agent.EventText, Text: "I’ll verify the result."},
 		{Kind: agent.EventThinking, Text: "The latest sample summary."},
-		{Kind: agent.EventDone},
 	} {
 		a.applyAgentEvent(th, msg, ev, nil, false)
 	}
 	tester.Advance(time.Second)
 	if tester.HasText("An earlier sample summary.") || !tester.HasText("The latest sample summary.") {
-		t.Fatal("only the latest standalone reasoning group should start open")
+		t.Fatal("only the latest standalone reasoning group should open while streaming")
+	}
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	tester.Advance(260 * time.Millisecond)
+	if tester.HasText("An earlier sample summary.") || tester.HasText("The latest sample summary.") {
+		t.Fatal("expected all reasoning groups to collapse when the process finishes")
 	}
 }
 

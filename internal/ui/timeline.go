@@ -7,6 +7,7 @@ import (
 
 	"cove/internal/components"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
@@ -120,23 +121,39 @@ func proseOffset(raw, prose string, offset int) int {
 	return len(prose)
 }
 
-func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, group activityGroup, latest bool) {
-	first := group.items[0]
-	open := latest
-	if first.groupOpen != nil {
-		open = *first.groupOpen
-	}
+func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, group *ui.Store[activityGroup], groups *ui.Memo[[]activityGroup]) {
+	id := group.Peek().items[0].ID
+	open := ui.NewMemo(func() bool {
+		_ = a.sig.chatRev.Get()
+		first := group.Get().items[0]
+		if first.groupOpen != nil {
+			return *first.groupOpen
+		}
+		if !m.ThinkingLive || m.activityComplete {
+			return false
+		}
+		entries := groups.Get()
+		return len(entries) > 0 && entries[len(entries)-1].items[0] == first
+	})
 	toggle := func() {
-		expanded := !open
-		first.groupOpen = &expanded
+		expanded := !open.Peek()
+		group.Peek().items[0].groupOpen = &expanded
 	}
-	if len(group.items) == 1 && first.Kind == "reasoning" {
-		a.renderReasoningTextRow(pal, first.ID, first.Detail, open, toggle)
-		return
-	}
-	g := &ToolCallGroup{ID: "group-" + first.ID, Items: group.items}
-	running := slices.ContainsFunc(group.items, func(item *ToolCallItem) bool { return item.Running })
-	a.renderToolGroup(pal, pane, t, m, g, open, toggle, nil, m.ThinkingLive && running && !open)
+	ui.Show(func() bool {
+		_ = a.sig.chatRev.Get()
+		items := group.Get().items
+		return len(items) == 1 && items[0].Kind == "reasoning"
+	}, func() {
+		a.renderReasoningTextRow(pal, t, id, func() string { return group.Get().items[0].Detail }, open.Get, toggle)
+	}, func() {
+		a.renderToolGroup(pal, pane, t, m, "group-"+id, func() ToolCallGroup {
+			return ToolCallGroup{Open: open.Get(), Items: group.Get().items}
+		}, toggle, nil, func() bool {
+			return m.ThinkingLive && !open.Get() && slices.ContainsFunc(group.Get().items, func(item *ToolCallItem) bool {
+				return item.Running
+			})
+		})
+	})
 }
 
 func (a *App) bindRenderThread(t *Thread) func() {
