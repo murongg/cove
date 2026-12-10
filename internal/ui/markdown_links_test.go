@@ -1,7 +1,9 @@
 package coveui
 
 import (
+	"image"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -631,6 +633,76 @@ func TestMarkdownFileLinkUsesItsPaneWorktree(t *testing.T) {
 	pf := app.activePreviewFile()
 	if app.focusedPane() != left || app.activeThread() != first || pf == nil || pf.PanelDiff.New.String() != "text from the first worktree\n" {
 		t.Fatalf("expected preview from the clicked pane, got thread=%s file=%+v", app.activeThread().ID, pf)
+	}
+}
+
+func TestChatLinkColors(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		dark bool
+	}{
+		{name: "light"},
+		{name: "dark", dark: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(mode.dark, "zh-Hans")
+			app.ShowDiff = false
+			app.activeThread().Messages = []*Message{
+				{ID: "user-links", IsUser: true, Text: "请帮我整理这次的改动，参考 https://example.com/guide"},
+				{
+					ID:       "assistant-links",
+					WorkOpen: true,
+					Reasoning: &ReasoningBlock{
+						ID:    "reasoning-links",
+						Open:  true,
+						Steps: []string{"先查阅[接口说明](https://example.com/api)，再核对示例。"},
+					},
+					Text: "已整理本次改动，以下是相关链接。\n\n" +
+						"参考文档：[使用指南](https://example.com/guide)\n\n" +
+						"代码变更：[查看拉取请求](https://github.com/sample-project/demo/pull/42)\n\n" +
+						"本地文件：[internal/app.go:15](file:///demo/internal/app.go#L15)",
+					CreatedPR: &PRBadge{
+						Repo: "demo", Number: "42", URL: "https://github.com/sample-project/demo/pull/42",
+					},
+				},
+			}
+			app.markChat()
+			tester.Frame()
+			frame := tester.Image()
+
+			for _, row := range []struct {
+				text string
+				blue bool
+			}{
+				{"请帮我整理这次的改动，参考 https://example.com/guide", true},
+				{"先查阅接口说明，再核对示例。", true},
+				{"参考文档：使用指南", true},
+				{"已创建 demo#42", true},
+				{"已整理本次改动，以下是相关链接。", false},
+			} {
+				rect, ok := tester.Find(row.text)
+				if !ok {
+					t.Errorf("missing chat row %q in %q", row.text, tester.Texts())
+					continue
+				}
+				bounds := image.Rect(int(rect.X), int(rect.Y), int(math.Ceil(float64(rect.X+rect.W))), int(math.Ceil(float64(rect.Y+rect.H))))
+				bluePixels := 0
+				for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+					for x := bounds.Min.X; x < bounds.Max.X; x++ {
+						pixel := frame.RGBAAt(x, y)
+						if int(pixel.B)-int(pixel.R) >= 35 && pixel.B > pixel.G {
+							bluePixels++
+						}
+					}
+				}
+				if (bluePixels >= 8) != row.blue {
+					t.Errorf("chat row %q has %d blue pixels, want blue text: %t", row.text, bluePixels, row.blue)
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "chat-links-"+mode.name+".png"), frame)
+			}
+		})
 	}
 }
 

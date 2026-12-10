@@ -30,6 +30,7 @@ type Palette struct {
 	Text          s.Color
 	TextSecondary s.Color
 	TextMuted     s.Color
+	Link          s.Color
 
 	PrimaryBg   s.Color // solid monochrome CTA fill
 	PrimaryText s.Color
@@ -131,6 +132,7 @@ func NewPalette(dark bool) Palette {
 			Text:           fg,
 			TextSecondary:  s.Oklch(0.77, 0, 0),
 			TextMuted:      s.Oklch(0.64, 0, 0),
+			Link:           s.Oklch(0.76, 0.09, 250),
 			PrimaryBg:      s.Oklch(0.93, 0, 0),
 			PrimaryText:    bg,
 			ControlTrack:   s.Oklch(0.33, 0, 0),
@@ -171,6 +173,7 @@ func NewPalette(dark bool) Palette {
 		Text:           fg,
 		TextSecondary:  s.Oklch(0.46, 0, 0),
 		TextMuted:      s.Oklch(0.56, 0, 0),
+		Link:           s.Oklch(0.49, 0.11, 255),
 		PrimaryBg:      s.Oklch(0.22, 0, 0),
 		PrimaryText:    bg,
 		ControlTrack:   s.Oklch(0.895, 0, 0),
@@ -217,6 +220,7 @@ func AdaptivePalette() Palette {
 			Text:           s.LightDark(l.Text, d.Text),
 			TextSecondary:  s.LightDark(l.TextSecondary, d.TextSecondary),
 			TextMuted:      s.LightDark(l.TextMuted, d.TextMuted),
+			Link:           s.LightDark(l.Link, d.Link),
 			PrimaryBg:      s.LightDark(l.PrimaryBg, d.PrimaryBg),
 			PrimaryText:    s.LightDark(l.PrimaryText, d.PrimaryText),
 			ControlTrack:   s.LightDark(l.ControlTrack, d.ControlTrack),

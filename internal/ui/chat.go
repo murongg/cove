@@ -2829,9 +2829,9 @@ func (a *App) renderCreatedPRRow(pal components.Palette, pr *PRBadge) {
 	row.Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 			ui.Icon(icons.pullRequest).Style(style.FontSize(13), style.TextColor(pal.Success), style.NoShrink(true))
-			ui.Text(summary).Style(style.FontSize(12.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			ui.Text(summary).Style(style.FontSize(12.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Link), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 		})
-		ui.Icon(icons.external).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.NoShrink(true))
+		ui.Icon(icons.external).Style(style.FontSize(11), style.TextColor(pal.Link), style.NoShrink(true))
 	})
 	row.OnClick(func() {
 		a.openExternalURL(pr.URL)

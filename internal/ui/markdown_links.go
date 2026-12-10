@@ -747,18 +747,13 @@ func (a *App) markdownLinkIcon(dest string, size float32) (markdown.InlineObject
 	}
 	iconSize := size * 0.96
 	gap := max(float32(3.5), size*0.28)
+	color := components.AdaptivePalette().Link
 	return markdown.InlineObject{
 		Width:  iconSize + gap,
 		Height: iconSize * 0.80,
 		Depth:  iconSize * 0.20,
 		Draw: func(p *ui.Painter, r ui.Rect) {
-			// Resolve color dynamically from the active Painter theme so
-			// Light/Dark switches repaint immediately without stale captures.
-			fg := p.Theme().Accent
-			if fg.A == 0 {
-				fg = p.Theme().Text
-			}
-			p.Icon(svg, ui.Rect{X: r.X, Y: r.Y, W: iconSize, H: iconSize}, fg)
+			p.Icon(svg, ui.Rect{X: r.X, Y: r.Y, W: iconSize, H: iconSize}, color)
 		},
 	}, true
 }
