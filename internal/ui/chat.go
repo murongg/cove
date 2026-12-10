@@ -105,22 +105,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						})
 						return
 					}
-
-					// Auto-follow the bottom on initial open and whenever new messages, tokens,
-					// or tool calls arrive (unless the user manually scrolled up to read history).
-					ui.Effect(func() {
-						_ = a.sig.chatRev.Get()
-						sig := threadContentSignature(t)
-						st := tab.chatScroll()
-						nearBottom := ui.Untrack(func() bool {
-							return st.MaxY() <= 0 || st.Y() >= st.MaxY()-24
-						})
-						if tab.ForceScrollBottom || (tab.LastContentSig == 0 && len(t.Messages) > 0) || (sig != tab.LastContentSig && nearBottom) {
-							st.ScrollTo(0, math.MaxFloat32)
-							tab.ForceScrollBottom = false
-						}
-						tab.LastContentSig = sig
-					})
+					a.bindApprovalShortcuts(p, t)
 
 					scrollWrap := ui.Box().Style(style.Grow(1), style.Width(style.Fill))
 					wrapSize := scrollWrap.Size()
@@ -138,19 +123,32 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 								})
 								return
 							}
-							ui.ScrollView().Key("scroll-"+tab.ID).TrackScroll(tab.chatScroll()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22)).Children(func() {
+							// The list owns scrolling so it only builds messages near the viewport.
+							list := ui.List(func() []*Message {
+								_ = a.sig.chatRev.Get()
+								return t.Messages
+							}, func(m *Message) string {
+								return m.ID
+							}, func(msg *Message, _ ui.ListRow) {
 								ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-									ui.Column().Style(style.Width(style.Fill), style.MaxWidth(740), style.Gap(20), style.Padding(0, 0, 14, 0)).Children(func() {
-										ui.For(func() []*Message {
-											_ = a.sig.chatRev.Get()
-											return t.Messages
-										}, func(m *Message) string {
-											return m.ID
-										}, func(msg *Message) {
-											a.renderMessage(pal, p, tab, t, msg)
-										})
+									ui.Column().Style(style.Width(style.Fill), style.MaxWidth(740)).Children(func() {
+										a.renderMessage(pal, p, tab, t, msg)
 									})
 								})
+							}).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22, 32, 22), style.Gap(20)).EstimatedRowHeight(120)
+							st := tab.chatScroll()
+							list.Key("scroll-" + tab.ID).TrackScroll(st)
+							ui.Effect(func() {
+								_ = a.sig.chatRev.Get()
+								sig := threadContentSignature(t)
+								nearBottom := ui.Untrack(func() bool { return st.Y() >= st.MaxY()-24 })
+								if tab.ForceScrollBottom || tab.LastContentSig == 0 || (sig != tab.LastContentSig && nearBottom) {
+									// Override any saved row position when opening with new content at the end.
+									st.ScrollTo(0, math.MaxFloat32)
+									list.ScrollToEnd()
+									tab.ForceScrollBottom = false
+								}
+								tab.LastContentSig = sig
 							})
 						})
 
@@ -2923,8 +2921,29 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 	})
 }
 
-func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thread, m *Message, ap *ApprovalCard) {
+func (a *App) bindApprovalShortcuts(pane *ChatPane, t *Thread) {
 	c := ui.Current()
+	// The shortcut must stay mounted when its message scrolls out of the list.
+	ui.Dynamic(func() {
+		_ = a.sig.chatRev.Get()
+		m, ap := t.pendingApprovalMessage()
+		if ap == nil || m.IsUser || (ap.Options != nil && !slices.Contains(ap.Options, agent.ApprovalAllowOnce)) {
+			return
+		}
+		approve := func() {
+			if ap.State != ApprovalPending || a.focusedPane() != pane || t.pendingApproval() != ap || a.CommandPalette.Open || c.FocusTakesText() {
+				return
+			}
+			a.focusPane(pane)
+			a.approveToolCall(t, m, ap, false)
+			a.Sync()
+		}
+		ui.Shortcut(0, ui.KeyEnter, approve)
+		ui.Shortcut(ui.Cmd, ui.KeyEnter, approve)
+	})
+}
+
+func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thread, m *Message, ap *ApprovalCard) {
 	headline := a.localizedApprovalHeadline(ap)
 	if ap.State != ApprovalPending {
 		statusText := a.t("chat.approvedBadge")
@@ -2956,22 +2975,8 @@ func (a *App) renderApprovalCard(pal components.Palette, pane *ChatPane, t *Thre
 		riskColor = pal.Success
 	}
 
-	// Wire the visible "↵" keycap on pending ApprovalCards to real keyboard approval
-	// when no text input holds focus (preserving Cmd+Enter newline inside the composer).
 	canAllowOnce := ap.Options == nil || slices.Contains(ap.Options, agent.ApprovalAllowOnce)
 	canAllowAlways := ap.Options == nil || slices.Contains(ap.Options, agent.ApprovalAllowAlways)
-	if canAllowOnce {
-		approveViaKey := func() {
-			if ap.State != ApprovalPending || a.focusedPane() != pane || t.pendingApproval() != ap || a.CommandPalette.Open || c.FocusTakesText() {
-				return
-			}
-			a.focusPane(pane)
-			a.approveToolCall(t, m, ap, false)
-			a.Sync()
-		}
-		ui.Shortcut(0, ui.KeyEnter, approveViaKey)
-		ui.Shortcut(ui.Cmd, ui.KeyEnter, approveViaKey)
-	}
 
 	components.Card(pal).Key(ap.ID).Style(style.Padding(16), style.Gap(12)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
@@ -3043,12 +3048,17 @@ func (m *Message) pendingApproval() *ApprovalCard {
 }
 
 func (t *Thread) pendingApproval() *ApprovalCard {
+	_, ap := t.pendingApprovalMessage()
+	return ap
+}
+
+func (t *Thread) pendingApprovalMessage() (*Message, *ApprovalCard) {
 	for _, m := range t.Messages {
 		if ap := m.pendingApproval(); ap != nil {
-			return ap
+			return m, ap
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func approvalTool(m *Message, ap *ApprovalCard) *ToolCallItem {

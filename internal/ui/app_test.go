@@ -134,6 +134,63 @@ func TestMultiTabOpenSwitchAndClose(t *testing.T) {
 	}
 }
 
+func TestSwitchToLongChat(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ThemeMode = 1
+	pane := app.focusedPane()
+	pane.Tabs[0].CustomTitle = "Short chat"
+	longTab := pane.Tabs[1]
+	longTab.CustomTitle = "Long chat"
+	thread := app.threadByID(longTab.ThreadID)
+	thread.Messages = nil
+	for i := range 60 {
+		thread.Messages = append(thread.Messages, &Message{
+			ID:   app.nextID("msg"),
+			Text: fmt.Sprintf("Message %d\n\n", i) + strings.Repeat("- Synthetic **result** with `code`\n", 8+i%5),
+		})
+	}
+	approval := &ApprovalCard{ID: "synthetic-approval", Headline: "Confirm synthetic action", State: ApprovalPending}
+	thread.Messages[0].Approvals = []*ApprovalCard{approval}
+	tester := ui.NewTester(app.View, 1320, 840)
+
+	before := tester.Stats().Made
+	if err := tester.Click("Tab Long chat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tester.Find("Message 59"); !ok {
+		t.Fatal("latest message missing after switching to long chat")
+	}
+	scroll := longTab.chatScroll()
+	if scroll.MaxY() <= 0 || scroll.Y() < scroll.MaxY()-1 {
+		t.Fatalf("expected long chat to open at the bottom, Y=%v MaxY=%v", scroll.Y(), scroll.MaxY())
+	}
+	if made := tester.Stats().Made - before; made > 1200 {
+		t.Errorf("switching to long chat made %d UI nodes, want at most 1200", made)
+	} else {
+		t.Logf("switching to long chat made %d UI nodes", made)
+	}
+
+	scroll.ScrollTo(0, 0)
+	tester.Frame()
+	if err := tester.Click("Tab Short chat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Tab Long chat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tester.Find("Message 0"); !ok || scroll.Y() > 1 {
+		t.Fatalf("expected to return to the start of long chat, Y=%v", scroll.Y())
+	}
+	if err := tester.Click("Scroll to bottom"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(ui.Cmd, ui.KeyEnter)
+	if approval.State != ApprovalApproved {
+		t.Fatal("approval shortcut stopped working when its message left the viewport")
+	}
+}
+
 func TestSplitChatSideBySide(t *testing.T) {
 	for _, tc := range []struct {
 		name string
