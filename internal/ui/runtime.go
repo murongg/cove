@@ -354,6 +354,7 @@ func (a *App) RefreshCLIStatus() {
 func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
 	firstSetup := a.ShowOnboarding && a.CLIStatus == nil
 	a.CLIStatus = status
+	a.refreshAgentQuotas(false)
 	if firstSetup {
 		// Seed the wizard once so later detection preserves the user's choices.
 		a.EnabledAgents = make(map[Provider]bool, len(status))

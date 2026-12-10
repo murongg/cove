@@ -1,6 +1,11 @@
 {
   "quota.shortcut": "Agent 額度",
   "quota.title": "帳戶額度",
+  "quota.subtitle": "按需開啟 Agent 額度追蹤。開啟後每 {minutes} 分鐘自動重新整理。",
+  "quota.tracking": "追蹤中",
+  "quota.available": "其他 Agent",
+  "quota.toggle": "追蹤 {agent} 的額度",
+  "quota.checked": "上次查詢 {time}",
   "quota.refresh": "重新整理額度",
   "quota.loading": "正在查詢額度…",
   "quota.unavailable": "目前無可用額度",

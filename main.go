@@ -270,6 +270,7 @@ func main() {
 		})
 		app.StartAutoUpdateCheck()
 		app.StartAutoAgentUpdateCheck()
+		app.StartQuotaPolling()
 	})
 
 	if err := mygo.App.Run(); err != nil {

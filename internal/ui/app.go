@@ -1,7 +1,6 @@
 package coveui
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -179,10 +178,7 @@ type App struct {
 	tailscaleDetect    func(port string) remote.TailscaleStatus
 	AgentUpdates       map[Provider]*AgentUpdateEntry
 	agentUpdateChecked bool
-	agentQuotas        map[Provider]quotaEntry
-	agentQuotaRead     func(context.Context, agent.CLIStatus) (agent.Quota, error)
-	agentQuotaCancel   context.CancelFunc
-	agentQuotaPending  int
+	quota              quotaState
 
 	// ID generator counter (starts above seeded fixture IDs).
 	seq int
@@ -308,6 +304,12 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
 			a.EnabledAgents[Provider(id)] = true
+		}
+	}
+	a.quota.tracked = make(map[Provider]bool, len(p.QuotaAgents))
+	for _, model := range availableModels {
+		if slices.Contains(p.QuotaAgents, string(model.Provider)) {
+			a.quota.tracked[model.Provider] = true
 		}
 	}
 	if p.LastProvider != "" {
@@ -764,10 +766,13 @@ func (a *App) savePreferences() {
 	if a.PrefsPath == "" {
 		return
 	}
-	var enabled []string
+	var enabled, quotaAgents []string
 	for _, m := range availableModels {
 		if a.EnabledAgents[m.Provider] {
 			enabled = append(enabled, string(m.Provider))
+		}
+		if a.quota.tracked[m.Provider] {
+			quotaAgents = append(quotaAgents, string(m.Provider))
 		}
 	}
 	var savedRepos []config.SavedRepo
@@ -866,6 +871,7 @@ func (a *App) savePreferences() {
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
 		EnabledAgents:     enabled,
+		QuotaAgents:       quotaAgents,
 		LastProvider:      string(a.LastProvider),
 		DefaultModels:     defaultModels,
 		DefaultEfforts:    defaultEfforts,
@@ -1238,10 +1244,7 @@ func (a *App) Close() {
 		a.Update.cancel = nil
 	}
 	a.closeAgentUpdates()
-	if a.agentQuotaCancel != nil {
-		a.agentQuotaCancel()
-		a.agentQuotaCancel = nil
-	}
+	a.closeQuotaPolling()
 	for _, t := range a.Threads {
 		t.cancelTurn()
 		if t.Term != nil {

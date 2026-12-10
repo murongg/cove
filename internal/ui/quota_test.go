@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 )
 
 func TestAgentQuotaSettings(t *testing.T) {
@@ -17,29 +18,32 @@ func TestAgentQuotaSettings(t *testing.T) {
 		dark                   bool
 		labels                 []string
 	}{
-		{"light", "en", "Agent usage", false, []string{"Refresh usage", "5 hours", "23% used", "Usage unavailable"}},
-		{"dark", "en", "Agent usage", true, []string{"Refresh usage", "5 hours", "23% used", "Usage unavailable"}},
-		{"compact-zh", "zh-Hans", "Agent 额度", false, []string{"刷新额度", "5 小时", "已用 23%", "暂无可用额度"}},
+		{"light", "en", "Agent usage", false, []string{"Refresh usage", "Tracking", "5 hours", "64% used"}},
+		{"dark", "en", "Agent usage", true, []string{"Refresh usage", "Tracking", "5 hours", "64% used"}},
+		{"compact-zh", "zh-Hans", "Agent 额度", false, []string{"刷新额度", "跟踪中", "5 小时", "已用 64%"}},
 	} {
 		t.Run(theme.name, func(t *testing.T) {
 			app, tester := newHeadlessApp(theme.dark, theme.locale)
-			app.CLIStatus = map[agent.Provider]agent.CLIStatus{
-				agent.ProviderCodex: {Provider: agent.ProviderCodex, Installed: true},
-				agent.ProviderPi:    {Provider: agent.ProviderPi, Installed: true},
-			}
-			app.agentQuotas = map[Provider]quotaEntry{
-				ProviderCodex: {reading: agent.Quota{Windows: []agent.QuotaWindow{
-					{Minutes: 300, UsedPercent: 23, ResetsAt: time.Date(2100, 1, 1, 12, 0, 0, 0, time.UTC)},
+			app.CLIStatus = agentQuotaTestCLIs()
+			app.quota.tracked = map[Provider]bool{ProviderCodex: true, ProviderClaude: true}
+			reset := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
+			app.quota.entries = map[Provider]*quotaEntry{
+				ProviderCodex: {checkedAt: reset.Add(-3 * time.Hour), reading: agent.Quota{Plan: "Example Plus", Windows: []agent.QuotaWindow{
+					{Minutes: 300, UsedPercent: 64, ResetsAt: reset},
+					{Minutes: 10080, UsedPercent: 28, ResetsAt: reset.Add(72 * time.Hour)},
 				}}},
-				ProviderPi: {err: agent.ErrQuotaUnavailable},
+				ProviderClaude: {checkedAt: reset.Add(-3 * time.Hour), reading: agent.Quota{Plan: "Example Pro", Windows: []agent.QuotaWindow{
+					{Minutes: 300, UsedPercent: 19, ResetsAt: reset.Add(30 * time.Minute)},
+					{Minutes: 10080, UsedPercent: 83, ResetsAt: reset.Add(48 * time.Hour)},
+				}}},
 			}
 			app.Sync()
 			tester.Frame()
 			if err := tester.Click(theme.shortcut); err != nil {
 				t.Fatal(err)
 			}
-			if !app.ShowSettings || app.SettingsSection != settingsSecAgents {
-				t.Fatal("usage shortcut did not open Agents settings")
+			if !app.ShowSettings || app.SettingsSection != settingsSecQuota {
+				t.Fatal("usage shortcut did not open the quota settings section")
 			}
 			for _, label := range theme.labels {
 				if !tester.HasText(label) {
@@ -57,39 +61,144 @@ func TestAgentQuotaSettings(t *testing.T) {
 	}
 }
 
-func TestAgentQuotaRefreshWhilePending(t *testing.T) {
+func TestAgentQuotaSwitchesDefaultOffAndPersist(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	app.CLIStatus = agentQuotaTestCLIs()
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	app.ApplyPreferences(path, config.DefaultPreferences())
+	t.Cleanup(app.Close)
+	app.ShowOnboarding = false
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Agent usage"); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.quota.tracked) != 0 {
+		t.Fatalf("tracking enabled by default: %v", app.quota.tracked)
+	}
+	if err := tester.Click("Track usage for Codex"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.quota.tracked[ProviderCodex] || app.quota.tracked[ProviderClaude] {
+		t.Fatalf("the switch changed the wrong agent: %v", app.quota.tracked)
+	}
+	saved, err := config.Load(path)
+	if err != nil || len(saved.QuotaAgents) != 1 || saved.QuotaAgents[0] != "codex" {
+		t.Fatalf("stored quota tracking = %v, %v", saved.QuotaAgents, err)
+	}
+	reopened := NewApp()
+	reopened.DisableLiveTerminal()
+	reopened.ApplyPreferences("", saved)
+	if !reopened.quota.tracked[ProviderCodex] || reopened.quota.tracked[ProviderClaude] {
+		t.Fatalf("reopened tracking = %v", reopened.quota.tracked)
+	}
+	tester.Frame()
+	if err := tester.Click("Track usage for Codex"); err != nil {
+		t.Fatal(err)
+	}
+	if app.quota.tracked[ProviderCodex] {
+		t.Fatal("Codex quota tracking was not turned off")
+	}
+	saved, err = config.Load(path)
+	if err != nil || len(saved.QuotaAgents) != 0 {
+		t.Fatalf("disabled tracking persisted as %v, %v", saved.QuotaAgents, err)
+	}
+}
+
+func TestAgentQuotaPollsOnlyTrackedAgentsOnTheirOwnSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		app := NewApp()
 		app.DisableLiveTerminal()
-		app.CLIStatus = map[agent.Provider]agent.CLIStatus{
-			agent.ProviderCodex:  {Installed: true},
-			agent.ProviderClaude: {Installed: true},
-		}
-		app.agentQuotas = map[Provider]quotaEntry{
-			ProviderClaude: {err: &agent.QuotaRateLimit{RetryAt: time.Now().Add(time.Hour)}},
-		}
-		unblock := make(chan struct{})
+		defer app.Close()
+		app.CLIStatus = agentQuotaTestCLIs()
 		calls := make(chan agent.Provider, 8)
-		app.agentQuotaRead = func(ctx context.Context, status agent.CLIStatus) (agent.Quota, error) {
+		app.quota.read = func(_ context.Context, status agent.CLIStatus) (agent.Quota, error) {
 			calls <- status.Provider
-			select {
-			case <-unblock:
-				return agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 12}}}, nil
-			case <-ctx.Done():
-				return agent.Quota{}, ctx.Err()
+			return agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 12}}}, nil
+		}
+		expect := func(want ...agent.Provider) {
+			t.Helper()
+			synctest.Wait()
+			if len(calls) != len(want) {
+				t.Fatalf("got %d probes, want %v", len(calls), want)
+			}
+			for _, p := range want {
+				if got := <-calls; got != p {
+					t.Fatalf("got %s probe, want %s", got, p)
+				}
 			}
 		}
-		app.refreshAgentQuotas()
-		app.refreshAgentQuotas()
-		synctest.Wait()
-		if len(calls) != 1 || <-calls != agent.ProviderCodex || !app.agentQuotas[ProviderCodex].loading {
-			t.Errorf("unexpected quota requests or loading state: %+v", app.agentQuotas)
-		}
-		close(unblock)
-		synctest.Wait()
-		got := app.agentQuotas[ProviderCodex]
-		if app.agentQuotaPending != 0 || got.loading || got.err != nil || len(got.reading.Windows) != 1 || got.reading.Windows[0].UsedPercent != 12 {
-			t.Fatalf("refresh did not publish the reading: %+v", got)
+		app.StartQuotaPolling()
+		app.refreshAgentQuotas(true)
+		expect()
+		app.setAgentQuotaTracking(ProviderCodex, true)
+		expect(agent.ProviderCodex)
+		<-time.After(5 * time.Minute)
+		app.setAgentQuotaTracking(ProviderClaude, true)
+		expect(agent.ProviderClaude)
+		<-time.After(quotaPollInterval - 5*time.Minute)
+		expect(agent.ProviderCodex)
+		<-time.After(5 * time.Minute)
+		expect(agent.ProviderClaude)
+		app.setAgentQuotaTracking(ProviderCodex, false)
+		<-time.After(quotaPollInterval)
+		expect(agent.ProviderClaude)
+		app.setAgentQuotaTracking(ProviderClaude, false)
+		if app.quota.timer != nil {
+			t.Fatal("quota timer is still armed with tracking off")
 		}
 	})
+}
+
+func TestAgentQuotaStopsPendingProbeAndHonorsRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app := NewApp()
+		app.DisableLiveTerminal()
+		defer app.Close()
+		app.CLIStatus = agentQuotaTestCLIs()
+		calls := make(chan agent.Provider, 8)
+		app.quota.read = func(ctx context.Context, status agent.CLIStatus) (agent.Quota, error) {
+			calls <- status.Provider
+			switch status.Provider {
+			case agent.ProviderClaude:
+				return agent.Quota{}, &agent.QuotaRateLimit{RetryAt: time.Now().Add(2 * quotaPollInterval)}
+			default:
+				<-ctx.Done()
+				return agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 99}}}, nil
+			}
+		}
+		app.setAgentQuotaTracking(ProviderClaude, true)
+		synctest.Wait()
+		app.setAgentQuotaTracking(ProviderCodex, true)
+		synctest.Wait()
+		app.refreshAgentQuotas(true)
+		app.setAgentQuotaTracking(ProviderCodex, false)
+		synctest.Wait()
+		if entry := app.quota.entries[ProviderCodex]; entry != nil {
+			t.Fatalf("stopped probe published a result: %+v", entry)
+		}
+		<-time.After(quotaPollInterval)
+		synctest.Wait()
+		if len(calls) != 2 {
+			t.Fatalf("unexpected probes during backoff: %d", len(calls))
+		}
+		<-time.After(quotaPollInterval)
+		synctest.Wait()
+		if len(calls) != 3 {
+			t.Fatalf("should retry after provider cooldown, got %d calls", len(calls))
+		}
+	})
+}
+
+func agentQuotaTestCLIs() map[agent.Provider]agent.CLIStatus {
+	return map[agent.Provider]agent.CLIStatus{
+		agent.ProviderCodex:       {Installed: true},
+		agent.ProviderClaude:      {Installed: true},
+		agent.ProviderAntigravity: {Installed: true},
+		agent.ProviderOpenCode:    {Installed: true},
+		agent.ProviderHermes:      {Installed: true},
+		agent.ProviderZCode:       {Installed: true},
+		agent.ProviderPi:          {Installed: true},
+		agent.ProviderGrok:        {Installed: false},
+	}
 }

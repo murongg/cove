@@ -158,6 +158,7 @@ type Preferences struct {
 	Onboarded         bool              `json:"onboarded"`
 	Locale            string            `json:"locale"` // "" = follow system, "en", "zh-Hans"
 	EnabledAgents     []string          `json:"enabled_agents"`
+	QuotaAgents       []string          `json:"quota_agents,omitempty"`
 	LastProvider      string            `json:"last_provider,omitempty"`
 	DefaultModels     map[string]string `json:"default_models,omitempty"`
 	DefaultEfforts    map[string]string `json:"default_efforts,omitempty"`

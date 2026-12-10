@@ -291,6 +291,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{settingsSecGeneral, "general", "settings.nav.general", icons.settings},
 		{settingsSecAppearance, "appearance", "settings.nav.appearance", icons.paletteIcon},
 		{settingsSecAgents, "agents", "settings.nav.agents", icons.wrench},
+		{settingsSecQuota, "quota", "quota.title", icons.gauge},
 		{settingsSecWorktrees, "worktrees", "settings.nav.worktrees", icons.branch},
 		{settingsSecNotifications, "notifications", "settings.nav.notifications", icons.bell},
 	}

@@ -1,6 +1,11 @@
 {
   "quota.shortcut": "Agent usage",
   "quota.title": "Account usage",
+  "quota.subtitle": "Choose which agents to track. Usage refreshes every {minutes} minutes.",
+  "quota.tracking": "Tracking",
+  "quota.available": "Other agents",
+  "quota.toggle": "Track usage for {agent}",
+  "quota.checked": "Checked {time}",
   "quota.refresh": "Refresh usage",
   "quota.loading": "Checking usage…",
   "quota.unavailable": "Usage unavailable",

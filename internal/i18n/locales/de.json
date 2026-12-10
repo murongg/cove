@@ -1,6 +1,11 @@
 {
   "quota.shortcut": "Agent-Nutzung",
   "quota.title": "Kontonutzung",
+  "quota.subtitle": "Wähle die Agenten aus, deren Nutzung du verfolgen möchtest. Die Daten werden alle {minutes} Min. aktualisiert.",
+  "quota.tracking": "Wird verfolgt",
+  "quota.available": "Weitere Agenten",
+  "quota.toggle": "Nutzung für {agent} verfolgen",
+  "quota.checked": "Zuletzt geprüft {time}",
   "quota.refresh": "Nutzung aktualisieren",
   "quota.loading": "Nutzung wird abgefragt…",
   "quota.unavailable": "Nutzung nicht verfügbar",
