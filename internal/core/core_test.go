@@ -441,7 +441,7 @@ func TestDeleteThreadRetainsWorktreeOnRefusal(t *testing.T) {
 	if err := os.WriteFile(path, []byte("draft\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.DeleteThread(ctx, thread.ID, true); err == nil {
+	if err := e.DeleteThread(ctx, thread.ID, true, true); err == nil {
 		t.Error("deletion unexpectedly succeeded")
 	}
 	if _, err := e.ThreadByID(thread.ID); err != nil {
@@ -449,6 +449,22 @@ func TestDeleteThreadRetainsWorktreeOnRefusal(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("draft disappeared after refusal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("draft.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var ignored *git.WorktreeIgnoredError
+	if err := e.DeleteThread(ctx, thread.ID, true, false); !errors.As(err, &ignored) || ignored.Count != 1 {
+		t.Fatalf("expected confirmation for one ignored path, got %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("ignored file disappeared before confirmation: %v", err)
+	}
+	if err := e.DeleteThread(ctx, thread.ID, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(thread.WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("worktree was not removed: %v", err)
 	}
 }
 

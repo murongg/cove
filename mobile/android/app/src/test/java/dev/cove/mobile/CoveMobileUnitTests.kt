@@ -154,7 +154,7 @@ private class SyntheticBackend(
     override suspend fun updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) =
         threads.first { it.id == threadID }.copy(modelID = modelID, model = modelLabel, effort = effort)
 
-    override suspend fun deleteThread(threadID: String, removeWorktree: Boolean) {}
+    override suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean) {}
     override suspend fun fetchDevices() = listOf(
         PairedDeviceInfo("dev-self", "Pixel 9 Pro", "刚刚", "刚刚", isCurrentDevice = true),
         PairedDeviceInfo("dev-old", "Old Phone", "昨天", "昨天", isCurrentDevice = false)

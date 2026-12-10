@@ -76,7 +76,7 @@ private struct SyntheticBackendClient: CoveBackendClient {
         return th
     }
 
-    func deleteThread(threadID: String, removeWorktree: Bool) async throws {}
+    func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws {}
 
     func fetchDevices() async throws -> [PairedDeviceInfo] {
         [

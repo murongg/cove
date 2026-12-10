@@ -18,6 +18,7 @@ public enum CoveRemoteError: LocalizedError {
     case invalidPairingInput
     case notConnected
     case httpError(Int, String)
+    case worktreeIgnored(Int, String)
     case unauthorized
 
     public var errorDescription: String? {
@@ -26,6 +27,7 @@ public enum CoveRemoteError: LocalizedError {
         case .invalidPairingInput: "配对二维码或配对码格式无效"
         case .notConnected: "尚未连接宿主机"
         case .unauthorized: "设备授权已失效，请重新配对"
+        case .worktreeIgnored(_, let message): message
         case .httpError(let code, let msg): "宿主机返回错误 (\(code))：\(msg)"
         }
     }
@@ -318,8 +320,11 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return dto.toDomain()
     }
 
-    public func deleteThread(threadID: String, removeWorktree: Bool) async throws {
-        let query = removeWorktree ? [URLQueryItem(name: "remove_worktree", value: "1")] : []
+    public func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws {
+        var query = removeWorktree ? [URLQueryItem(name: "remove_worktree", value: "1")] : []
+        if removeWorktree && discardIgnored {
+            query.append(URLQueryItem(name: "discard_ignored", value: "1"))
+        }
         _ = try await send(
             method: "DELETE",
             path: "api/v1/threads/\(threadID)",
@@ -440,9 +445,13 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             throw CoveRemoteError.unauthorized
         }
         if http.statusCode >= 300 {
-            let msg = (try? JSONDecoder().decode(ErrorDTO.self, from: data).error)
+            let error = try? JSONDecoder().decode(ErrorDTO.self, from: data)
+            let msg = error?.error
                 ?? String(data: data, encoding: .utf8)
                 ?? "unknown error"
+            if http.statusCode == 409, let count = error?.ignored_paths, count > 0 {
+                throw CoveRemoteError.worktreeIgnored(count, msg)
+            }
             throw CoveRemoteError.httpError(http.statusCode, msg)
         }
     }
@@ -488,6 +497,7 @@ private enum RelativeTimeFormatter {
 
 private struct ErrorDTO: Decodable {
     let error: String
+    let ignored_paths: Int?
 }
 
 private struct HostInfoDTO: Decodable {

@@ -114,7 +114,7 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 			}
 			savePNG(t, filepath.Join(dir, "cove-worktree-protected-"+mode+".png"), tester.Image())
 		}
-		if err := (&desktopRemoteAdapter{app: app}).DeleteThread(ctx, thread.ID, true); !errors.Is(err, git.ErrWorktreeDirty) {
+		if err := (&desktopRemoteAdapter{app: app}).DeleteThread(ctx, thread.ID, true, false); !errors.Is(err, git.ErrWorktreeDirty) {
 			t.Fatalf("wanted a dirty worktree error, got %v", err)
 		}
 		if app.threadByID(thread.ID) == nil || app.threadByID(sibling.ID) == nil {
@@ -124,10 +124,15 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 			t.Fatalf("draft disappeared after refusal: %v", err)
 		}
 		if dark {
-			if err := os.Remove(draft); err != nil {
+			if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("draft.txt\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := (&desktopRemoteAdapter{app: app}).DeleteThread(ctx, thread.ID, true); err != nil {
+			adapter := &desktopRemoteAdapter{app: app}
+			var ignored *git.WorktreeIgnoredError
+			if err := adapter.DeleteThread(ctx, thread.ID, true, false); !errors.As(err, &ignored) || ignored.Count != 1 {
+				t.Fatalf("expected confirmation for one ignored path, got %v", err)
+			}
+			if err := adapter.DeleteThread(ctx, thread.ID, true, true); err != nil {
 				t.Fatal(err)
 			}
 			if app.threadByID(thread.ID) != nil || app.threadByID(sibling.ID) != nil {

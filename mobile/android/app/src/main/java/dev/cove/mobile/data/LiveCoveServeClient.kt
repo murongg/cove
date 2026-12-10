@@ -34,6 +34,7 @@ sealed class CoveRemoteException(message: String) : Exception(message) {
     class InvalidPairingInput : CoveRemoteException("Invalid pairing QR or code")
     class NotConnected : CoveRemoteException("Host not connected")
     class Unauthorized : CoveRemoteException("Device authorization expired")
+    class WorktreeIgnored(val count: Int, message: String) : CoveRemoteException(message)
     class HttpError(val code: Int, val body: String) : CoveRemoteException("Host error ($code): $body")
 }
 
@@ -155,9 +156,10 @@ class LiveCoveServeClient(
         private fun validateResponse(code: Int, bodyStr: String) {
             if (code == 401) throw CoveRemoteException.Unauthorized()
             if (code !in 200..299) {
-                val errMsg = runCatching {
-                    json.decodeFromString(ErrorDTO.serializer(), bodyStr).error
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: bodyStr.ifBlank { "HTTP $code" }
+                val error = runCatching { json.decodeFromString(ErrorDTO.serializer(), bodyStr) }.getOrNull()
+                val errMsg = error?.error?.takeIf { it.isNotBlank() } ?: bodyStr.ifBlank { "HTTP $code" }
+                val ignored = error?.ignoredPaths ?: 0
+                if (code == 409 && ignored > 0) throw CoveRemoteException.WorktreeIgnored(ignored, errMsg)
                 throw CoveRemoteException.HttpError(code, errMsg)
             }
         }
@@ -273,9 +275,12 @@ class LiveCoveServeClient(
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
     }
 
-    override suspend fun deleteThread(threadID: String, removeWorktree: Boolean) {
+    override suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean) {
         withContext(Dispatchers.IO) {
-            val query = if (removeWorktree) mapOf("remove_worktree" to "1") else emptyMap()
+            val query = buildMap {
+                if (removeWorktree) put("remove_worktree", "1")
+                if (removeWorktree && discardIgnored) put("discard_ignored", "1")
+            }
             send("DELETE", "api/v1/threads/$threadID", query, null)
         }
     }
@@ -405,7 +410,10 @@ internal object RelativeTimeFormatter {
 // MARK: - Wire DTOs aligned 1:1 with internal/core/types.go
 
 @Serializable
-private data class ErrorDTO(val error: String = "")
+private data class ErrorDTO(
+    val error: String = "",
+    @SerialName("ignored_paths") val ignoredPaths: Int = 0
+)
 
 @Serializable
 private data class HostInfoDTO(

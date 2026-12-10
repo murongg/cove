@@ -828,11 +828,12 @@ public final class CoveStore {
         }
     }
 
-    public func deleteThread(threadID: String, removeWorktree: Bool = false) async {
-        guard let activeClient = client else { return }
+    @discardableResult
+    public func deleteThread(threadID: String, removeWorktree: Bool = false, discardIgnored: Bool = false) async -> Int? {
+        guard let activeClient = client else { return nil }
         let title = thread(id: threadID)?.title ?? ""
         do {
-            try await activeClient.deleteThread(threadID: threadID, removeWorktree: removeWorktree)
+            try await activeClient.deleteThread(threadID: threadID, removeWorktree: removeWorktree, discardIgnored: discardIgnored)
             withAnimation(CoveMotion.disclosure) {
                 threads.removeAll { $0.id == threadID }
                 threadPermissionOverrides.removeValue(forKey: threadID)
@@ -844,9 +845,12 @@ public final class CoveStore {
             syncLiveActivity()
             CoveHaptics.notify(.success)
             showToast(title: removeWorktree ? l10n.t("toast.deletedWorktree") : l10n.t("toast.deletedSession"), subtitle: title)
+        } catch CoveRemoteError.worktreeIgnored(let count, _) where removeWorktree && !discardIgnored {
+            return count
         } catch {
             showToast(title: l10n.t("toast.deleteFail"), subtitle: error.localizedDescription)
         }
+        return nil
     }
 
     public func cancelThread(threadID: String) async {

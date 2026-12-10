@@ -9,6 +9,7 @@ public struct InboxView: View {
     @Environment(\.coveL10n) private var l10n
 
     @State private var pendingDeleteThread: AgentThread? = nil
+    @State private var pendingIgnoredDelete: (threadID: String, count: Int)?
 
     public init(store: CoveStore) {
         self.store = store
@@ -184,7 +185,11 @@ public struct InboxView: View {
                     Button(l10n.t("inbox.deleteWithWorktree"), role: .destructive) {
                         let tid = target.id
                         pendingDeleteThread = nil
-                        Task { await store.deleteThread(threadID: tid, removeWorktree: true) }
+                        Task {
+                            if let count = await store.deleteThread(threadID: tid, removeWorktree: true) {
+                                pendingIgnoredDelete = (tid, count)
+                            }
+                        }
                     }
                 }
                 Button(l10n.t("common.cancel"), role: .cancel) {
@@ -195,6 +200,21 @@ public struct InboxView: View {
             if let target = pendingDeleteThread {
                 Text(target.workspace == "worktree" ? l10n.t("inbox.deleteWorktreeMsg") : l10n.t("inbox.deleteSessionMsg"))
             }
+        }
+        .alert(
+            l10n.t("confirm.deleteWorktreeTitle"),
+            isPresented: Binding(
+                get: { pendingIgnoredDelete != nil },
+                set: { if !$0 { pendingIgnoredDelete = nil } }
+            ),
+            presenting: pendingIgnoredDelete
+        ) { target in
+            Button(l10n.t("common.cancel"), role: .cancel) {}
+            Button(l10n.t("confirm.worktreeDeleteAnyway"), role: .destructive) {
+                Task { await store.deleteThread(threadID: target.threadID, removeWorktree: true, discardIgnored: true) }
+            }
+        } message: { target in
+            Text(l10n.tf("confirm.worktreeIgnored", ["count": String(target.count)]))
         }
     }
 

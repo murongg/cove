@@ -23,6 +23,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/core"
+	"cove/internal/git"
 )
 
 type stubRunner struct{}
@@ -34,6 +35,45 @@ func (stubRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(
 		onEvent(agent.Event{Kind: agent.EventText, Text: "Synthetic remote reply"})
 	}()
 	return agent.NewRunHandle(func() {}, done), nil
+}
+
+type worktreeDeleteBackend struct {
+	WorkspaceBackend
+	discardIgnored bool
+}
+
+func (b *worktreeDeleteBackend) DeleteThread(_ context.Context, _ string, _, discardIgnored bool) error {
+	b.discardIgnored = discardIgnored
+	if !discardIgnored {
+		return &git.WorktreeIgnoredError{Count: 3}
+	}
+	return nil
+}
+
+func TestDeleteThreadIgnoredPathsConfirmation(t *testing.T) {
+	backend := &worktreeDeleteBackend{}
+	server := &Server{engine: backend}
+
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/threads/mock-thread?remove_worktree=1", nil)
+	request.SetPathValue("id", "mock-thread")
+	response := httptest.NewRecorder()
+	server.handleDeleteThread(response, request, PairedDevice{})
+	var conflict struct {
+		IgnoredPaths int `json:"ignored_paths"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &conflict); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusConflict || conflict.IgnoredPaths != 3 || backend.discardIgnored {
+		t.Fatalf("expected ignored-path conflict, got %d %s", response.Code, response.Body)
+	}
+
+	request.URL.RawQuery += "&discard_ignored=1"
+	response = httptest.NewRecorder()
+	server.handleDeleteThread(response, request, PairedDevice{})
+	if response.Code != http.StatusOK || !backend.discardIgnored {
+		t.Fatalf("expected confirmed deletion, got %d %s", response.Code, response.Body)
+	}
 }
 
 func TestPairingAuthAndRESTEndpoints(t *testing.T) {

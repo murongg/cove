@@ -34,7 +34,7 @@ public protocol CoveBackendClient: Sendable {
     func cancelThread(threadID: String) async throws
     func createThread(draft: NewTaskDraft) async throws -> AgentThread
     func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread
-    func deleteThread(threadID: String, removeWorktree: Bool) async throws
+    func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws
     func fetchDevices() async throws -> [PairedDeviceInfo]
     func revokeDevice(id: String) async throws
     func pairHost(qrPayload: String) async throws -> HostProfile

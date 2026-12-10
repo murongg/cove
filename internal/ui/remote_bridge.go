@@ -1192,7 +1192,7 @@ func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in c
 	return updated, nil
 }
 
-func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, removeWorktree bool) error {
+func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, removeWorktree, discardIgnored bool) error {
 	done := make(chan error, 1)
 	if err := d.app.runOnUISync(ctx, true, func() {
 		th := d.app.threadByID(id)
@@ -1205,7 +1205,7 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 			return
 		}
 		if removeWorktree {
-			d.app.deleteThreadByID(ctx, id, false, func(_ git.WorktreeRemoval, err error) { done <- err })
+			d.app.deleteThreadByID(ctx, id, discardIgnored, func(_ git.WorktreeRemoval, err error) { done <- err })
 		} else {
 			d.app.deleteSessionOnly(id)
 			done <- nil

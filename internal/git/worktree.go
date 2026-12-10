@@ -15,6 +15,13 @@ var (
 	ErrDetachedWorktree = errors.New("create a branch for the detached worktree's commits before removing it")
 )
 
+type WorktreeIgnoredError struct {
+	Count int
+}
+
+func (e *WorktreeIgnoredError) Error() string { return ErrWorktreeDirty.Error() }
+func (e *WorktreeIgnoredError) Unwrap() error { return ErrWorktreeDirty }
+
 // WorktreeRemoval describes Git's current view of a removal candidate.
 type WorktreeRemoval struct {
 	Branch         string
@@ -125,11 +132,14 @@ func removeWorktree(ctx context.Context, repoRoot, worktreePath, base string, di
 	if err != nil {
 		return state, err
 	}
-	if state.Uncommitted > 0 || (state.Ignored > 0 && !discardIgnored) {
+	if state.Uncommitted > 0 {
 		return state, ErrWorktreeDirty
 	}
 	if state.DetachedAtRisk {
 		return state, ErrDetachedWorktree
+	}
+	if state.Ignored > 0 && !discardIgnored {
+		return state, &WorktreeIgnoredError{Count: state.Ignored}
 	}
 	// Git removes ignored files without --force and still protects local edits,
 	// initialized submodules, and locked worktrees.

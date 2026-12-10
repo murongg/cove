@@ -201,8 +201,15 @@ func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request, _ Pa
 
 func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	id := r.PathValue("id")
-	removeWT := r.URL.Query().Get("remove_worktree") == "1"
-	if err := s.engine.DeleteThread(r.Context(), id, removeWT); err != nil {
+	query := r.URL.Query()
+	removeWT := query.Get("remove_worktree") == "1"
+	discardIgnored := removeWT && query.Get("discard_ignored") == "1"
+	if err := s.engine.DeleteThread(r.Context(), id, removeWT, discardIgnored); err != nil {
+		var ignored *git.WorktreeIgnoredError
+		if errors.As(err, &ignored) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "ignored_paths": ignored.Count})
+			return
+		}
 		status := http.StatusInternalServerError
 		switch {
 		case errors.Is(err, core.ErrThreadNotFound):

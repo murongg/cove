@@ -772,7 +772,7 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 
 // DeleteThread deletes threadID from the workspace and removes its persisted
 // transcript file (and optionally its isolated Git worktree when removeWorktree is true).
-func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktree bool) error {
+func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktree, discardIgnored bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -818,7 +818,11 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 		e.mu.Unlock()
 		// A disconnected client must not interrupt Git between removing the
 		// checkout and the engine reconciling its saved sessions.
-		_, err := git.RemoveWorktree(context.WithoutCancel(ctx), repoPath, path, base)
+		remove := git.RemoveWorktree
+		if discardIgnored {
+			remove = git.RemoveWorktreeIncludingIgnored
+		}
+		_, err := remove(context.WithoutCancel(ctx), repoPath, path, base)
 		e.mu.Lock()
 		delete(e.removingWorktrees, path)
 		if err != nil {
