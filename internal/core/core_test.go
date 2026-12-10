@@ -88,6 +88,45 @@ func TestHeadlessTimelineSurvivesPiSnapshotsAndRestore(t *testing.T) {
 	assertTimeline(restored)
 }
 
+func TestHeadlessPreservesSavedChangedFiles(t *testing.T) {
+	const threadID = "mock-thread"
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	want := config.SavedChangedFile{
+		Path: "src/sample.txt", Name: "sample.txt", ChangeKind: "M", Added: 3, Deleted: 1,
+	}
+	if err := config.SaveThreadMessages(prefsPath, threadID, []config.SavedMessage{{
+		ID: "mock-answer", Text: "Updated the sample.", ChangedFiles: []config.SavedChangedFile{want},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	saved := config.Preferences{Threads: []config.SavedThread{{ID: threadID, Workspace: "quick"}}}
+	if err := config.SaveIndex(prefsPath, saved); err != nil {
+		t.Fatal(err)
+	}
+	restore := func() *Engine {
+		t.Helper()
+		loaded, err := config.Load(prefsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine := &Engine{prefsPath: prefsPath}
+		engine.hydrateFromPreferences(loaded)
+		return engine
+	}
+	engine := restore()
+	engine.persistThreadMessagesLocked(engine.findThreadLocked(threadID))
+
+	thread, err := restore().ThreadByID(threadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := thread.Messages[0].ChangedFiles
+	if len(files) != 1 || files[0].Path != want.Path || files[0].Name != want.Name ||
+		files[0].ChangeKind != want.ChangeKind || files[0].Added != want.Added || files[0].Deleted != want.Deleted {
+		t.Fatalf("changed files after saving and restoring = %+v, want %+v", files, want)
+	}
+}
+
 func TestHeadlessTimelineKeepsToolLabelAndClearsEmptyResult(t *testing.T) {
 	run := &activeRun{}
 	message := &Message{ID: "mock-answer", Role: "assistant", Text: "Inspecting the sample."}

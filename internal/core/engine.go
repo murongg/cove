@@ -1557,10 +1557,19 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 				Action:     string(tl.Action),
 			})
 		}
+		// Headless hosts can load and rewrite transcripts created by the desktop.
+		var changedFiles []config.SavedChangedFile
+		for _, file := range m.ChangedFiles {
+			changedFiles = append(changedFiles, config.SavedChangedFile{
+				Name: file.Name, Path: file.Path, ChangeKind: file.ChangeKind,
+				Added: file.Added, Deleted: file.Deleted,
+			})
+		}
 		saved = append(saved, config.SavedMessage{
 			ID:                m.ID,
 			IsUser:            m.Role == "user",
 			Text:              m.Text,
+			ChangedFiles:      changedFiles,
 			ReasoningDuration: m.ReasoningDuration,
 			ReasoningSteps:    slices.Clone(m.ReasoningSteps),
 			Plan:              plan,
