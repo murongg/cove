@@ -1218,13 +1218,17 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 	}
 
 	var out core.Message
-	var found bool
+	result := core.ErrThreadNotFound
 	if err := d.app.runOnUISync(ctx, true, func() {
 		th := d.app.threadByID(threadID)
 		if th == nil || th.IsDemo {
 			return
 		}
-		found = true
+		if n := len(th.Messages); n > 0 && th.Messages[n-1] != nil && len(remoteQuestionCards(th.Messages[n-1], th)) != 0 {
+			result = core.ErrQuestionPending
+			return
+		}
+		result = nil
 		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
 			th.Mode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
 		}
@@ -1241,10 +1245,7 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 	}); err != nil {
 		return core.Message{}, err
 	}
-	if !found {
-		return core.Message{}, core.ErrThreadNotFound
-	}
-	return out, nil
+	return out, result
 }
 
 // IDs include the message because some runners restart their question sequence each turn.

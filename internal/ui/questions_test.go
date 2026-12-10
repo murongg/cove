@@ -291,6 +291,48 @@ func TestLiveQuestionCardRepliesDuringRunningTurn(t *testing.T) {
 	}
 }
 
+func TestSecretQuestionDoesNotShowTypedAnswer(t *testing.T) {
+	const value = "mock-private-answer"
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		app.ShowDiff = false
+		thread := app.activeThread()
+		thread.Provider = ProviderCodex
+		thread.Status = StatusRunning
+		message := &Message{ID: "secret-question", ThinkingLive: true}
+		thread.Messages = []*Message{message}
+		reply := &captureQuestionReply{pending: true}
+		app.applyAgentEvent(thread, message, agent.Event{
+			Kind: agent.EventQuestions, QuestionRequest: reply,
+			Questions: []agent.QuestionItem{{Prompt: "Enter a test value", Required: true, IsSecret: true}},
+		}, nil, false)
+		card := message.LiveQuestions[0]
+		card.Answers[0].OtherText = value
+		app.Sync()
+		tester.Frame()
+		tester.Advance(220 * time.Millisecond)
+		if tester.HasText(value) {
+			t.Fatal("secret answer appears while typing")
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			name := "cove-secret-question-light.png"
+			if dark {
+				name = "cove-secret-question-dark.png"
+			}
+			savePNG(t, filepath.Join(dir, name), tester.Image())
+		}
+		if err := tester.Click("Submit answers"); err != nil {
+			t.Fatal(err)
+		}
+		if len(reply.answers) != 1 || reply.answers[0].Other != value {
+			t.Fatal("runner did not receive the secret answer")
+		}
+		if card.Answers[0].OtherText != "" || tester.HasText(value) {
+			t.Fatal("submitted card retained the secret answer")
+		}
+	}
+}
+
 func TestQuestionCardSplitPaneUniqueKeys(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	th := app.activeThread()

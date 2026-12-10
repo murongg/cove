@@ -315,6 +315,7 @@ public struct AgentQuestionnaire: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let items: [AgentQuestion]
     public let can_cancel: Bool
+    public let before_text: String?
     public let after_text: String?
 
     func canSubmit(_ answers: [AgentQuestionAnswer]) -> Bool {
@@ -335,6 +336,7 @@ public struct AgentQuestion: Hashable, Codable, Sendable {
     public let multi_select: Bool
     public let has_other: Bool
     public let required: Bool
+    public let is_secret: Bool?
 }
 
 public struct AgentQuestionAnswer: Hashable, Sendable {
@@ -358,6 +360,8 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public var tools: [ToolCallRecord]
     public var isStreaming: Bool
     public var questions: [AgentQuestionnaire]?
+
+    var assistantProse: String { questions?.first?.before_text ?? text }
 
     public init(
         id: String = UUID().uuidString,
@@ -403,6 +407,10 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var prNumber: String?
     public var messages: [ChatTurn]
     public var diffs: [DiffFile]
+
+    var hasPendingQuestion: Bool {
+        messages.last.map { $0.isStreaming && $0.questions?.isEmpty == false } ?? false
+    }
 }
 
 public enum HostConnectionState: Equatable, Sendable {

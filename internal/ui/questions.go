@@ -369,6 +369,16 @@ func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answe
 			state.OtherSelected = state.OtherText != ""
 		}
 	}
+	for i, question := range card.Questions {
+		if question.IsSecret {
+			// Keep the submitted choice visible without retaining the typed value.
+			state := &card.Answers[i]
+			state.OtherText = ""
+			if state.otherSig != nil {
+				state.otherSig.Set("")
+			}
+		}
+	}
 	card.Submitted = !cancel
 	if thread.Status == StatusWaiting && card.QuestionID != "" {
 		thread.Status = StatusRunning
@@ -657,10 +667,14 @@ func (a *App) renderQuestionCard(
 									fmt.Sprintf("qother-in-%s-%s-%d", pane.ID, cardID, qIdx),
 									otherSig,
 									a.t("chat.questionOtherPlaceholder"),
-								)
+								).Password(question.IsSecret)
 							})
 						})
-					} else if !interactive && ans.OtherSelected && strings.TrimSpace(ans.OtherText) != "" {
+					} else if !interactive && ans.OtherSelected && (question.IsSecret || strings.TrimSpace(ans.OtherText) != "") {
+						label := a.t("chat.questionOther")
+						if !question.IsSecret {
+							label += ": " + strings.TrimSpace(ans.OtherText)
+						}
 						ui.Row().
 							Key(fmt.Sprintf("qother-ro-%s-%s-%d", pane.ID, cardID, qIdx)).
 							Style(
@@ -675,7 +689,7 @@ func (a *App) renderQuestionCard(
 							).
 							Children(func() {
 								ui.Icon(icons.check).Style(style.FontSize(12), style.TextColor(pal.Success), style.Margin(2, 0, 0, 0), style.NoShrink(true))
-								ui.Text(a.t("chat.questionOther")+": "+strings.TrimSpace(ans.OtherText)).Style(
+								ui.Text(label).Style(
 									style.FontSize(12.5),
 									style.TextColor(pal.Text),
 									style.Grow(1),

@@ -26,6 +26,7 @@ type QuestionItem struct {
 	Options     []QuestionOption `json:"options"`
 	HasOther    bool             `json:"has_other"` // Suppresses the card's additional free-text option.
 	Required    bool             `json:"required"`
+	IsSecret    bool             `json:"is_secret,omitempty"`
 }
 
 type QuestionAnswer struct {

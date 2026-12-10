@@ -554,6 +554,7 @@ func startCodexAppServerWithArgs(
 						Header   string `json:"header"`
 						Question string `json:"question"`
 						IsOther  bool   `json:"isOther"`
+						IsSecret bool   `json:"isSecret"`
 						Options  []struct {
 							Label       string `json:"label"`
 							Description string `json:"description"`
@@ -584,6 +585,7 @@ func startCodexAppServerWithArgs(
 						Options:  opts,
 						HasOther: !q.IsOther && len(opts) > 0,
 						Required: true,
+						IsSecret: q.IsSecret,
 					})
 				}
 				reply := newQuestionRequest(runCtx, func(answers []QuestionAnswer) (any, bool) {

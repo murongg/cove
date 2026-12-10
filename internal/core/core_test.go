@@ -349,6 +349,9 @@ func TestRemoteQuestionReplyResumesActiveTurn(t *testing.T) {
 	if len(questions) != 1 || snapshot.Status != "waiting" {
 		t.Fatalf("pending question missing from thread detail: %+v", snapshot)
 	}
+	if _, err := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Premature follow-up"}); !errors.Is(err, ErrQuestionPending) {
+		t.Fatalf("message during live question returned %v", err)
+	}
 	answer := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{0}}}}
 	if err := engine.AnswerQuestion(t.Context(), thread.ID, questions[0].ID, answer); err != nil {
 		t.Fatal(err)
@@ -358,6 +361,95 @@ func TestRemoteQuestionReplyResumesActiveTurn(t *testing.T) {
 	}
 	if err := engine.AnswerQuestion(t.Context(), thread.ID, questions[0].ID, answer); !errors.Is(err, ErrQuestionClosed) {
 		t.Fatalf("duplicate reply returned %v", err)
+	}
+}
+
+func TestRemoteQuestionDisappearsOnStop(t *testing.T) {
+	done := make(chan struct{})
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		emit(agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-question", Questions: []agent.QuestionItem{{Prompt: "Which color?"}}})
+		return agent.NewRunHandle(func() {}, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	defer close(done)
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "Mock prompt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.CancelThread(thread.ID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message := snapshot.Messages[len(snapshot.Messages)-1]; message.IsStreaming || len(message.Questions) != 0 {
+		t.Fatalf("stopped turn still offers a question: %+v", message)
+	}
+}
+
+func TestStoppedTurnCannotTakeOverNewTurnWhileStarting(t *testing.T) {
+	starting := make(chan context.Context, 1)
+	releaseStart := make(chan struct{})
+	oldFinished := make(chan struct{})
+	newFinished := make(chan struct{})
+	closeOld := sync.OnceFunc(func() { close(oldFinished) })
+	closeNew := sync.OnceFunc(func() { close(newFinished) })
+	runner := &fakeRunner{onStart: func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		if req.Prompt == "First turn" {
+			starting <- ctx
+			<-releaseStart
+			emit(agent.Event{Kind: agent.EventSession, SessionID: "stale-session"})
+			emit(agent.Event{Kind: agent.EventError, Err: "stale error"})
+			return agent.NewRunHandle(closeOld, oldFinished), nil
+		}
+		emit(agent.Event{Kind: agent.EventSession, SessionID: "current-session"})
+		return agent.NewRunHandle(closeNew, newFinished), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	defer closeOld()
+	defer closeNew()
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstReturn := make(chan error, 1)
+	go func() {
+		_, err := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "First turn"})
+		firstReturn <- err
+	}()
+	firstContext := <-starting
+	stopErr := engine.CancelThread(thread.ID)
+	_, sendErr := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Second turn"})
+	close(releaseStart)
+	if err := errors.Join(stopErr, sendErr, <-firstReturn); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Status != "running" || snapshot.SessionID != "current-session" {
+		t.Errorf("stopped turn changed the active run: status = %q, session = %q", snapshot.Status, snapshot.SessionID)
+	}
+	if firstContext.Err() != context.Canceled {
+		t.Errorf("stopping the launch left its context alive: %v", firstContext.Err())
+	}
+	if err := engine.CancelThread(thread.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-newFinished:
+	default:
+		t.Error("stopping the second turn did not reach its runner")
 	}
 }
 
@@ -387,8 +479,11 @@ func TestRemoteTextQuestionContinuesSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	message := snapshot.Messages[len(snapshot.Messages)-1]
-	if len(message.Questions) != 1 {
+	if len(message.Questions) != 1 || message.Text != transcript {
 		t.Fatalf("completed Codex question missing: %+v", message)
+	}
+	if before := message.Questions[0].BeforeText; before == nil || *before != "Pick a value." || message.Questions[0].AfterText != "Thanks." {
+		t.Fatalf("question card did not preserve surrounding prose: %+v", message.Questions[0])
 	}
 	answer := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}}
 	if err := engine.AnswerQuestion(t.Context(), thread.ID, message.Questions[0].ID, answer); err != nil {

@@ -250,8 +250,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, _ Pai
 	msg, err := s.engine.SendMessage(r.Context(), id, in)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, core.ErrThreadNotFound) {
+		switch {
+		case errors.Is(err, core.ErrThreadNotFound):
 			status = http.StatusNotFound
+		case errors.Is(err, core.ErrQuestionPending):
+			status = http.StatusConflict
 		}
 		writeJSONError(w, status, err.Error())
 		return

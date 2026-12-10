@@ -205,6 +205,7 @@ data class AgentQuestionnaire(
     val id: String,
     val items: List<AgentQuestion>,
     @SerialName("can_cancel") val canCancel: Boolean,
+    @SerialName("before_text") val beforeText: String? = null,
     @SerialName("after_text") val afterText: String? = null
 ) {
     fun canSubmit(answers: List<AgentQuestionAnswer>): Boolean {
@@ -221,7 +222,8 @@ data class AgentQuestion(
     val options: List<Option>? = null,
     @SerialName("multi_select") val multiSelect: Boolean,
     @SerialName("has_other") val hasOther: Boolean,
-    val required: Boolean
+    val required: Boolean,
+    @SerialName("is_secret") val isSecret: Boolean = false
 ) {
     @Serializable
     data class Option(val label: String, val description: String, val recommended: Boolean)
@@ -242,6 +244,7 @@ data class ChatTurn(
     val isStreaming: Boolean = false,
     val questions: List<AgentQuestionnaire> = emptyList()
 ) {
+    val assistantProse: String get() = questions.firstOrNull()?.beforeText ?: text
     enum class Role { USER, ASSISTANT }
 }
 
@@ -284,7 +287,10 @@ data class AgentThread(
     val prNumber: String? = null,
     val messages: List<ChatTurn> = emptyList(),
     val diffs: List<DiffFile> = emptyList()
-)
+) {
+    val hasPendingQuestion: Boolean
+        get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.isNotEmpty() } == true
+}
 
 data class ApprovalGate(
     val id: String,

@@ -640,7 +640,11 @@ public final class CoveStore {
         }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
+        guard !threads[tIdx].hasPendingQuestion else { return }
 
+        let draftText = composerText
+        let previousStatus = threads[tIdx].status
+        let previousSnippet = threads[tIdx].snippet
         let attachedChips = composerChips
         let summary = attachedChips.isEmpty
             ? nil
@@ -676,6 +680,19 @@ public final class CoveStore {
             } else {
                 await loadThreadDetailIfLive(id: threadID)
             }
+        } catch CoveRemoteError.httpError(409, let message) {
+            if let idx = threads.firstIndex(where: { $0.id == threadID }),
+               threads[idx].messages.contains(where: { $0.id == assistantID }) {
+                threads[idx].messages.removeAll { $0.id == userTurn.id || $0.id == assistantID }
+                threads[idx].status = previousStatus
+                threads[idx].snippet = previousSnippet
+            }
+            if navigationPath.last == threadID {
+                if composerText.isEmpty { composerText = draftText }
+                if composerChips.isEmpty { composerChips = attachedChips }
+            }
+            await loadThreadMessagesOnlyIfLive(id: threadID)
+            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: message)
         } catch {
             if let ti = threads.firstIndex(where: { $0.id == threadID }),
                let mi = threads[ti].messages.firstIndex(where: { $0.id == assistantID }) {

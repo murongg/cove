@@ -10,25 +10,26 @@ import (
 )
 
 var (
-	ErrQuestionClosed = errors.New("question is no longer awaiting an answer")
-	ErrQuestionAnswer = errors.New("invalid questionnaire answers")
+	ErrQuestionClosed  = errors.New("question is no longer awaiting an answer")
+	ErrQuestionAnswer  = errors.New("invalid questionnaire answers")
+	ErrQuestionPending = errors.New("answer or dismiss the current question before sending another message")
 )
 
 type Questionnaire struct {
-	ID        string               `json:"id"`
-	Items     []agent.QuestionItem `json:"items"`
-	CanCancel bool                 `json:"can_cancel"`
-	AfterText string               `json:"after_text,omitempty"`
+	ID         string               `json:"id"`
+	Items      []agent.QuestionItem `json:"items"`
+	CanCancel  bool                 `json:"can_cancel"`
+	BeforeText *string              `json:"before_text,omitempty"`
+	AfterText  string               `json:"after_text,omitempty"`
 
 	runnerID string
 	response agent.QuestionResponder
 }
 
-// PresentTextQuestion changes only the remote snapshot. The stored transcript
-// keeps the original Markdown for history and session resume.
+// PresentTextQuestion adds presentation metadata without hiding the original
+// Markdown questionnaire from older remote clients.
 func (m *Message) PresentTextQuestion(prompt agent.QuestionPrompt) {
-	m.Text = prompt.BeforeText
-	m.Questions = []Questionnaire{{ID: m.ID + "-text", Items: prompt.Questions, AfterText: prompt.AfterText}}
+	m.Questions = []Questionnaire{{ID: m.ID + "-text", Items: prompt.Questions, BeforeText: &prompt.BeforeText, AfterText: prompt.AfterText}}
 }
 
 func textQuestionMessage(thread *Thread) (Message, bool) {
@@ -110,7 +111,11 @@ func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string
 		if !in.Validate(question.Items, question.CanCancel) {
 			return ErrQuestionAnswer
 		}
-		if !question.reply(e.activeRuns[threadID], in) {
+		var handle *agent.RunHandle
+		if run := e.activeRuns[threadID]; run != nil {
+			handle = run.handle
+		}
+		if !question.reply(handle, in) {
 			return ErrQuestionClosed
 		}
 		// Copy before mutation: thread detail can be encoding a previous snapshot.
@@ -126,6 +131,18 @@ func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string
 
 func (q Questionnaire) pending() bool {
 	return q.response == nil || q.response.Pending()
+}
+
+func (m Message) hasPendingQuestion() bool {
+	if !m.IsStreaming {
+		return false
+	}
+	for _, question := range m.Questions {
+		if question.pending() {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) hasPendingApprovalLocked(threadID string) bool {

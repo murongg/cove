@@ -47,6 +47,19 @@ type Options struct {
 	CreatePRFunc  func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
 }
 
+type activeRun struct {
+	messageID string
+	cancel    context.CancelFunc
+	handle    *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+}
+
+func (r *activeRun) stop() {
+	if r != nil {
+		r.cancel()
+		r.handle.Cancel()
+	}
+}
+
 // Engine is Cove's UI-agnostic workspace orchestrator.
 type Engine struct {
 	mu           sync.RWMutex
@@ -56,7 +69,7 @@ type Engine struct {
 	repos        []Repo
 	threads      []*Thread
 	approvals    []*Approval
-	activeRuns   map[string]*agent.RunHandle
+	activeRuns   map[string]*activeRun
 	runner       agent.Runner
 	hookServer   *agent.HookServer
 	bus          *EventBus
@@ -108,7 +121,7 @@ func NewEngine(opts Options) (*Engine, error) {
 			Version:       ver,
 			Online:        true,
 		},
-		activeRuns:   map[string]*agent.RunHandle{},
+		activeRuns:   map[string]*activeRun{},
 		runner:       runner,
 		bus:          NewEventBus(defaultRingCapacity),
 		notifier:     opts.Notifier,
@@ -148,16 +161,17 @@ func (e *Engine) Close() error {
 	e.closeCancel()
 	e.mu.Lock()
 	e.closed = true
-	handles := make([]*agent.RunHandle, 0, len(e.activeRuns))
-	for id, h := range e.activeRuns {
-		handles = append(handles, h)
+	runs := make([]*activeRun, 0, len(e.activeRuns))
+	for id, run := range e.activeRuns {
+		runs = append(runs, run)
+		e.persistThreadMessagesLocked(e.findThreadLocked(id))
 		delete(e.activeRuns, id)
 	}
 	hs := e.hookServer
 	e.mu.Unlock()
 
-	for _, h := range handles {
-		h.Cancel()
+	for _, run := range runs {
+		run.stop()
 	}
 	var closeErr error
 	if hs != nil {
@@ -544,6 +558,10 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	}
 
 	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return Message{}, errors.New("engine is closed")
+	}
 	th := e.findThreadLocked(threadID)
 	if th == nil {
 		e.mu.Unlock()
@@ -561,12 +579,16 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 			return Message{}, ErrQuestionAnswer
 		}
 		text = agent.FormatQuestionReply(question.Items, answer.Answers, "Other")
+	} else if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion() {
+		e.mu.Unlock()
+		return Message{}, ErrQuestionPending
 	}
 
-	// Cancel any existing run on this thread before starting the next turn.
-	if prev := e.activeRuns[threadID]; prev != nil {
-		prev.Cancel()
-		delete(e.activeRuns, threadID)
+	prev := e.activeRuns[threadID]
+	if prev != nil && len(th.Messages) > 0 {
+		previous := &th.Messages[len(th.Messages)-1]
+		previous.IsStreaming = false
+		previous.Questions = nil
 	}
 
 	userMsg := Message{
@@ -608,11 +630,17 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	if e.hookServer != nil {
 		req.HookURL = e.hookServer.ThreadURL(th.ID)
 	}
+	// Register the turn before Start, which may block or emit events synchronously.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	run := &activeRun{messageID: assistantID, cancel: cancel}
+	e.activeRuns[threadID] = run
+	e.bgWG.Add(1)
 
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	e.mu.Unlock()
 
+	prev.stop()
 	e.bus.Publish("message.added", map[string]any{
 		"thread_id": threadID,
 		"message":   userMsg,
@@ -623,24 +651,32 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		"snippet":   "工作中…",
 	})
 
-	runCtx := context.WithoutCancel(ctx)
 	handle, err := e.runner.Start(runCtx, req, func(ev agent.Event) {
 		e.applyAgentEvent(threadID, assistantID, ev)
 	})
 	if err != nil {
+		defer e.bgWG.Done()
+		defer cancel()
 		e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+		e.finishTurn(threadID, run)
 		return userMsg, err
 	}
 
 	e.mu.Lock()
-	e.activeRuns[threadID] = handle
+	stillActive := e.activeRuns[threadID] == run
+	if stillActive {
+		run.handle = handle
+	}
 	e.mu.Unlock()
+	if !stillActive {
+		handle.Cancel()
+	}
 
-	e.bgWG.Add(1)
 	go func() {
 		defer e.bgWG.Done()
+		defer cancel()
 		<-handle.Done()
-		e.finishTurn(threadID, assistantID, handle)
+		e.finishTurn(threadID, run)
 	}()
 
 	return userMsg, nil
@@ -654,25 +690,32 @@ func (e *Engine) CancelThread(threadID string) error {
 		e.mu.Unlock()
 		return ErrThreadNotFound
 	}
-	h := e.activeRuns[threadID]
+	run := e.activeRuns[threadID]
 	delete(e.activeRuns, threadID)
 	th.Status = "ready"
 	th.Snippet = "已取消运行"
 	th.UpdatedAt = time.Now().UTC()
 	if len(th.Messages) > 0 {
-		th.Messages[len(th.Messages)-1].IsStreaming = false
+		message := &th.Messages[len(th.Messages)-1]
+		message.IsStreaming = false
+		message.Questions = nil
 	}
+	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
+	runCount, pendCount := e.countsLocked()
+	notifier := e.notifier
+	stopped := cloneThread(th, false)
 	e.mu.Unlock()
 
-	if h != nil {
-		h.Cancel()
-	}
+	run.stop()
 	e.bus.Publish("thread.status", map[string]any{
 		"thread_id": threadID,
 		"status":    "ready",
 		"snippet":   "已取消运行",
 	})
+	if notifier != nil {
+		notifier.OnThreadStatusChanged(stopped, runCount, pendCount)
+	}
 	return nil
 }
 
@@ -716,7 +759,7 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 		return ErrThreadNotFound
 	}
 	th := e.threads[idx]
-	h := e.activeRuns[threadID]
+	run := e.activeRuns[threadID]
 	delete(e.activeRuns, threadID)
 	e.threads = append(e.threads[:idx], e.threads[idx+1:]...)
 
@@ -732,9 +775,7 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 	e.persistLocked()
 	e.mu.Unlock()
 
-	if h != nil {
-		h.Cancel()
-	}
+	run.stop()
 	if prefsPath != "" {
 		_ = os.Remove(filepath.Join(filepath.Dir(prefsPath), "threads", threadID+".json"))
 	}
@@ -792,7 +833,10 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	}
 	target.Decision = norm
 	threadID := target.ThreadID
-	handle := e.activeRuns[threadID]
+	var handle *agent.RunHandle
+	if run := e.activeRuns[threadID]; run != nil {
+		handle = run.handle
+	}
 	hs := e.hookServer
 	resolved := *target
 
@@ -960,7 +1004,7 @@ func (e *Engine) CreatePR(ctx context.Context, threadID, title, body string) (PR
 func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 	switch ev.EventName {
 	case "PreToolUse":
-		e.registerApproval(ev.ThreadID, ev.ApprovalID, ev.ToolName, ev.Command)
+		e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command)
 	case "Stop":
 		e.mu.Lock()
 		if th := e.findThreadLocked(ev.ThreadID); th != nil {
@@ -987,7 +1031,7 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 	}
 }
 
-func (e *Engine) registerApproval(threadID, approvalID, toolName, command string) {
+func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command string) {
 	if approvalID == "" {
 		approvalID = "appr-" + randomHex(4)
 	}
@@ -996,6 +1040,10 @@ func (e *Engine) registerApproval(threadID, approvalID, toolName, command string
 	}
 
 	e.mu.Lock()
+	if run := e.activeRuns[threadID]; assistantID != "" && (run == nil || run.messageID != assistantID) {
+		e.mu.Unlock()
+		return
+	}
 	th := e.findThreadLocked(threadID)
 	repoName, branch, relPath, provider := "cove", "main", ".", "claude"
 	if th != nil {
@@ -1039,27 +1087,17 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		if cmd == "" {
 			cmd = ev.ApprovalHeadline
 		}
-		e.registerApproval(threadID, ev.ApprovalID, ev.ToolLabel, cmd)
+		e.registerApproval(threadID, assistantID, ev.ApprovalID, ev.ToolLabel, cmd)
 		return
 	}
 
 	e.mu.Lock()
+	if run := e.activeRuns[threadID]; run == nil || run.messageID != assistantID {
+		e.mu.Unlock()
+		return
+	}
 	th := e.findThreadLocked(threadID)
-	if th == nil {
-		e.mu.Unlock()
-		return
-	}
-	var msg *Message
-	for i := range th.Messages {
-		if th.Messages[i].ID == assistantID {
-			msg = &th.Messages[i]
-			break
-		}
-	}
-	if msg == nil {
-		e.mu.Unlock()
-		return
-	}
+	msg := &th.Messages[len(th.Messages)-1]
 
 	var pubKind string
 	var pubPayload any
@@ -1133,6 +1171,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		}
 	case agent.EventError:
 		msg.IsStreaming = false
+		msg.Questions = nil
 		if ev.Err != "" {
 			if msg.Text != "" {
 				msg.Text += "\n\n"
@@ -1152,47 +1191,40 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	}
 }
 
-func (e *Engine) finishTurn(threadID, assistantID string, handle *agent.RunHandle) {
+func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	e.mu.Lock()
-	if e.activeRuns[threadID] == handle {
-		delete(e.activeRuns, threadID)
+	if e.activeRuns[threadID] != run {
+		e.mu.Unlock()
+		// A stopped run may have made edits before its process exited.
+		_, _ = e.RefreshThreadDiffs(e.closeCtx, threadID)
+		return
 	}
+	delete(e.activeRuns, threadID)
 	th := e.findThreadLocked(threadID)
-	var thSnap *Thread
-	if th != nil {
-		hasLatestQuestion := false
-		for i := range th.Messages {
-			if th.Messages[i].ID == assistantID {
-				hasLatestQuestion = i == len(th.Messages)-1 && len(th.Messages[i].Questions) > 0
-				th.Messages[i].IsStreaming = false
-				th.Messages[i].Questions = nil
-			}
-		}
-		if e.activeRuns[threadID] == nil && (th.Status == "running" || hasLatestQuestion && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID)) {
-			th.Status = "ready"
-		}
-		th.UpdatedAt = time.Now().UTC()
-		e.persistThreadMessagesLocked(th)
-		e.persistLocked()
-		c := cloneThread(th, false)
-		thSnap = &c
+	message := &th.Messages[len(th.Messages)-1]
+	if th.Status == "running" || len(message.Questions) > 0 && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
+		th.Status = "ready"
 	}
+	message.IsStreaming = false
+	message.Questions = nil
+	th.UpdatedAt = time.Now().UTC()
+	e.persistThreadMessagesLocked(th)
+	e.persistLocked()
+	thSnap := cloneThread(th, false)
 	runCount, pendCount := e.countsLocked()
 	notifier := e.notifier
 	e.mu.Unlock()
 
 	// Refresh git diffs asynchronously after turn finishes.
-	_, _ = e.RefreshThreadDiffs(context.Background(), threadID)
+	_, _ = e.RefreshThreadDiffs(e.closeCtx, threadID)
 
-	if thSnap != nil {
-		e.bus.Publish("thread.finished", map[string]any{
-			"thread_id": thSnap.ID,
-			"status":    thSnap.Status,
-			"snippet":   thSnap.Snippet,
-		})
-		if notifier != nil {
-			notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
-		}
+	e.bus.Publish("thread.finished", map[string]any{
+		"thread_id": thSnap.ID,
+		"status":    thSnap.Status,
+		"snippet":   thSnap.Snippet,
+	})
+	if notifier != nil {
+		notifier.OnThreadStatusChanged(thSnap, runCount, pendCount)
 	}
 }
 

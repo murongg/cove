@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -34,6 +35,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -522,8 +526,8 @@ private fun AssistantTurnCard(
         }
 
         // Full Block + Inline Markdown Prose
-        if (turn.text.isNotBlank()) {
-            CoveMarkdownView(turn.text, baseFontSize = 14.5.sp)
+        if (turn.assistantProse.isNotBlank()) {
+            CoveMarkdownView(turn.assistantProse, baseFontSize = 14.5.sp)
         }
 
         // Inline Diff Summary Card on latest assistant message
@@ -705,7 +709,7 @@ private fun ComposerDock(
                 Spacer(Modifier.weight(1f))
 
                 val hasDraft = state.composerText.trim().isNotEmpty()
-                if (thread.status == ThreadStatus.RUNNING && !hasDraft) {
+                if (thread.hasPendingQuestion || (thread.status == ThreadStatus.RUNNING && !hasDraft)) {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -820,6 +824,9 @@ private fun AgentQuestionCard(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !sending,
+                        singleLine = item.isSecret,
+                        visualTransformation = if (item.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                        keyboardOptions = if (item.isSecret) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
                         label = { Text(l10n.t("chat.questionOtherPlaceholder")) }
                     )
                 }

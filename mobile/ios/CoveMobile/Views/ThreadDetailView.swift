@@ -504,8 +504,8 @@ public struct ThreadDetailView: View {
             }
 
             // Full block + inline Markdown prose
-            if !turn.text.isEmpty {
-                CoveMarkdownView(turn.text, baseFontSize: 14.5)
+            if !turn.assistantProse.isEmpty {
+                CoveMarkdownView(turn.assistantProse, baseFontSize: 14.5)
             }
 
             // Diff summary card on the latest assistant turn when uncommitted diffs exist
@@ -605,7 +605,7 @@ public struct ThreadDetailView: View {
                 Spacer(minLength: 4)
 
                 let hasDraft = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if thread.status == .running && !hasDraft {
+                if thread.hasPendingQuestion || (thread.status == .running && !hasDraft) {
                     Button {
                         Task {
                             await store.cancelThread(threadID: thread.id)
@@ -893,7 +893,13 @@ private struct AgentQuestionCard: View {
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                     if !item.has_other {
-                        TextField(l10n.t("chat.questionOtherPlaceholder"), text: $answers[index].other, axis: .vertical)
+                        Group {
+                            if item.is_secret == true {
+                                SecureField(l10n.t("chat.questionOtherPlaceholder"), text: $answers[index].other)
+                            } else {
+                                TextField(l10n.t("chat.questionOtherPlaceholder"), text: $answers[index].other, axis: .vertical)
+                            }
+                        }
                             .font(.subheadline)
                             .padding(10)
                             .background(pal.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))

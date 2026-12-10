@@ -18,7 +18,10 @@ import org.junit.Test
 import java.io.File
 import java.util.Locale
 
-private class SyntheticBackend : CoveBackendClient {
+private class SyntheticBackend(
+    private val question: AgentQuestionnaire? = null,
+    private val rejectSend: Boolean = false
+) : CoveBackendClient {
     val cancelledIds = mutableListOf<String>()
     val revokedIds = mutableListOf<String>()
 
@@ -97,7 +100,11 @@ private class SyntheticBackend : CoveBackendClient {
                 models = listOf(HostModelOption("claude-opus-4-6", "Claude Opus 4.6", "high", listOf("low", "high", "max")))
             )
         ),
-        threads = threads,
+        threads = threads.map { thread ->
+            if (thread.id == "t1" && question != null) {
+                thread.copy(messages = thread.messages + ChatTurn(role = ChatTurn.Role.ASSISTANT, text = "", isStreaming = true, questions = listOf(question)))
+            } else thread
+        },
         approvals = approvals
     )
 
@@ -114,8 +121,10 @@ private class SyntheticBackend : CoveBackendClient {
     override suspend fun answerQuestion(threadID: String, questionID: String, answers: List<AgentQuestionAnswer>?) {}
 
     override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {}
-    override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode) =
-        "synthetic reply (${mode.shortCode})"
+    override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode): String {
+        if (rejectSend) throw CoveRemoteException.HttpError(409, "Question pending")
+        return "synthetic reply (${mode.shortCode})"
+    }
 
     override suspend fun cancelThread(threadID: String) {
         cancelledIds.add(threadID)
@@ -160,11 +169,45 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 class CoveMobileUnitTests {
     @Test
     fun remoteQuestionDecodingAndRequiredAnswers() {
-        val raw = """{"id":"mock-q","can_cancel":true,"items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true,"options":null}]}"""
+        val raw = """{"id":"mock-q","can_cancel":true,"before_text":"","after_text":"Thanks.","items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true,"is_secret":true,"options":null}]}"""
         val questionnaire = kotlinx.serialization.json.Json.decodeFromString(AgentQuestionnaire.serializer(), raw)
         assertNull(questionnaire.items.single().options)
+        assertTrue(questionnaire.items.single().isSecret)
+        assertEquals("Thanks.", questionnaire.afterText)
+        assertEquals("", ChatTurn(role = ChatTurn.Role.ASSISTANT, text = "Full transcript", questions = listOf(questionnaire)).assistantProse)
         assertFalse(questionnaire.canSubmit(listOf(AgentQuestionAnswer())))
         assertTrue(questionnaire.canSubmit(listOf(AgentQuestionAnswer(other = "Blue"))))
+    }
+
+    @Test
+    fun liveQuestionKeepsComposerDraft() = runTest {
+        val question = AgentQuestionnaire(
+            "mock-q", listOf(AgentQuestion("Which color?", multiSelect = false, hasOther = false, required = true)),
+            canCancel = true
+        )
+        val store = makeStore(client = SyntheticBackend(question))
+        store.refreshSnapshot(silent = true)
+        store.setComposerText("Keep this draft")
+        store.sendComposerMessage("t1")
+        assertEquals("Keep this draft", store.state.value.composerText)
+        assertEquals(listOf(question), store.state.value.thread("t1")?.messages?.lastOrNull()?.questions)
+    }
+
+    @Test
+    fun questionConflictRestoresDraftAndRemovesUnsentTurn() = runTest {
+        val store = makeStore(client = SyntheticBackend(rejectSend = true))
+        store.refreshSnapshot(silent = true)
+        store.openThread("t1")
+        val thread = checkNotNull(store.state.value.thread("t1"))
+        store.quoteFileInChat(thread.diffs.first())
+        val chips = store.state.value.composerChips
+        store.setComposerText("  Keep this draft  ")
+        store.sendComposerMessage("t1")
+
+        val state = store.state.value
+        assertEquals("  Keep this draft  ", state.composerText)
+        assertEquals(chips, state.composerChips)
+        assertEquals(thread.messages, state.thread("t1")?.messages)
     }
 
 

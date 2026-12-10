@@ -362,7 +362,7 @@ func TestHelperCodexAppServer(t *testing.T) {
 					"isBlocking": true,
 					"itemId":     "ask-1",
 					"questions": []map[string]any{
-						{"id": "q_db", "question": "Choose database", "options": []map[string]any{{"label": "SQLite"}, {"label": "Postgres"}}},
+						{"id": "q_db", "question": "Choose database", "isSecret": true, "options": []map[string]any{{"label": "SQLite"}, {"label": "Postgres"}}},
 					},
 				},
 			})
@@ -470,6 +470,10 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 				}(ev.ApprovalID)
 			}
 			if ev.Kind == EventQuestions && ev.QuestionID != "" {
+				encoded, err := json.Marshal(ev.Questions)
+				if err != nil || !strings.Contains(string(encoded), `"is_secret":true`) {
+					t.Errorf("Codex secret input was not marked in the question payload: %s (%v)", encoded, err)
+				}
 				if ev.QuestionRequest == nil || !ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{1}}}) {
 					t.Error("Codex should accept a structured choice")
 					go func() {

@@ -484,6 +484,9 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 		t.Fatalf("pending question missing from thread detail: %s", w.Body.String())
 	}
 	answerPath := path + "/questions/" + detail.Messages[0].Questions[0].ID
+	if w := request("POST", path+"/messages", `{"text":"Premature follow-up"}`); w.Code != http.StatusConflict {
+		t.Fatalf("message during live question: status %d (%s)", w.Code, w.Body)
+	}
 	for _, tc := range []struct {
 		body   string
 		status int
