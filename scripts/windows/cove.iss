@@ -1,7 +1,7 @@
 ; Inno Setup 6 installer script for Cove.
 ; Invoked by scripts/package-windows.ps1 via iscc.exe with preprocessor defines:
 ;   AppVersion, NumericVersion, ArchAllowed, ArchInstall64Bit,
-;   ExePath, IconPath, OutputDir, OutputBaseFilename
+;   ExePath, LicensePath, IconPath, OutputDir, OutputBaseFilename
 
 #ifndef AppVersion
   #define AppVersion "dev"
@@ -58,6 +58,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#ExePath}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LicensePath}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Cove"; Filename: "{app}\Cove.exe"; Comment: "Parallel AI coding agents in isolated Git worktrees"

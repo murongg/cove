@@ -173,7 +173,8 @@ jobs:
           LDFLAGS="-s -w -X main.version=${TAG}"
           go build -trimpath -ldflags "${LDFLAGS}" -o stage/cove .
           chmod +x stage/cove
-          tar -C stage -czf "dist/Cove-${TAG}-linux-${GOARCH}.tar.gz" cove
+          cp LICENSE stage/LICENSE
+          tar -C stage -czf "dist/Cove-${TAG}-linux-${GOARCH}.tar.gz" cove LICENSE
           ls -lh dist/
 
       - name: Upload Linux release archive

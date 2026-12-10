@@ -1,0 +1,4 @@
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/murongg/cove/blob/main/SECURITY.md
+    about: Find the private reporting channels for security vulnerabilities.

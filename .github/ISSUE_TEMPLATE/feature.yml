@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to Cove
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Describe your workflow and where you get stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What change would help?
+      description: Include the affected platforms and any workaround you use today.
+    validations:
+      required: true

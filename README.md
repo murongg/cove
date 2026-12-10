@@ -170,4 +170,12 @@ CGO_ENABLED=0 go test -v ./...
 COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 ```
 
-For design tokens, component contracts, and contributor guidelines, see [DESIGN.md](DESIGN.md) and [AGENTS.md](AGENTS.md).
+For design tokens and engineering conventions, see [DESIGN.md](DESIGN.md) and [AGENTS.md](AGENTS.md).
+
+## Project information
+
+Cove is distributed under the [MIT License](LICENSE). Third-party components retain their own licenses.
+
+- [Contributing](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Private vulnerability reporting](SECURITY.md)
+- [Privacy and data flow](docs/privacy.md)

@@ -170,4 +170,12 @@ CGO_ENABLED=0 go test -v ./...
 COVE_SCREENSHOT_DIR=/tmp/cove-shots CGO_ENABLED=0 go test -v ./internal/ui
 ```
 
-设计规范、组件契约与协作开发约定请参阅 [DESIGN.md](DESIGN.md) 与 [AGENTS.md](AGENTS.md)。
+设计规范和工程约定请参阅 [DESIGN.md](DESIGN.md) 与 [AGENTS.md](AGENTS.md)。
+
+## 项目信息
+
+Cove 采用 [MIT 许可证](LICENSE)。第三方组件沿用各自的许可证。
+
+- [贡献指南](CONTRIBUTING.md)和[行为准则](CODE_OF_CONDUCT.md)
+- [私密漏洞报告](SECURITY.md)
+- [隐私与数据流](docs/privacy.md#简体中文)

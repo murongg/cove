@@ -2,7 +2,7 @@
 <!--
   WiX Toolset v4/v5 MSI manifest for Cove.
   Built by scripts/package-windows.ps1 via `wix build` with preprocessor defines:
-    MsiVersion, ExePath, IconPath
+    MsiVersion, ExePath, LicensePath, IconPath
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!-- Stable UpgradeCode links all Cove MSI releases for major upgrades (never change). -->
@@ -46,6 +46,10 @@
               Type="integer"
               Value="1"
               KeyPath="yes" />
+          </Component>
+          <Component Id="LicenseComponent" Guid="90AD930E-2F02-4458-8843-E5BE0D99C166">
+            <File Id="CoveLicense" Source="$(var.LicensePath)" KeyPath="no" />
+            <RegistryValue Root="HKCU" Key="Software\Cove" Name="LicenseInstalled" Type="integer" Value="1" KeyPath="yes" />
           </Component>
         </Directory>
       </Directory>
@@ -91,6 +95,7 @@
 
     <Feature Id="MainFeature" Title="Cove" Level="1">
       <ComponentRef Id="MainExecutableComponent" />
+      <ComponentRef Id="LicenseComponent" />
       <ComponentRef Id="StartMenuShortcutComponent" />
       <ComponentRef Id="DesktopShortcutComponent" />
     </Feature>
