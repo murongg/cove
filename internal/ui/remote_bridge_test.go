@@ -684,3 +684,23 @@ func TestRemoteCreateThreadKeepsSelectedModel(t *testing.T) {
 		t.Fatalf("unexpected model settings: %q / %q / %q", thread.Model, thread.ModelID, thread.Effort)
 	}
 }
+
+func TestDesktopRemoteProjectsTurnChangedFiles(t *testing.T) {
+	msg := &Message{ID: "mock-answer", InlineDiff: &InlineDiffBlock{
+		Files: []*DiffFile{newDiffFile("sample.txt", "src/sample.txt", "A", "", "sample\n")},
+	}}
+	data, err := json.Marshal(convertDesktopMessage(msg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Files []core.DiffFile `json:"changed_files"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Files) != 1 || wire.Files[0].Path != "src/sample.txt" ||
+		wire.Files[0].ChangeKind != "A" || wire.Files[0].Added != 1 || len(wire.Files[0].Lines) != 0 {
+		t.Fatalf("expected per-turn file summary, got %s", data)
+	}
+}

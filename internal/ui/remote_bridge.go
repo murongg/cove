@@ -778,6 +778,17 @@ func convertDesktopMessage(m *Message) core.Message {
 		Text:        m.Text,
 		IsStreaming: m.ThinkingLive,
 	}
+	// Use the turn snapshot so later edits to the same path cannot change this summary.
+	if m.InlineDiff != nil {
+		for _, f := range m.InlineDiff.Files {
+			if f != nil {
+				cm.ChangedFiles = append(cm.ChangedFiles, core.DiffFile{
+					ID: f.Path, Name: f.Name, Path: f.Path, ChangeKind: f.ChangeKind,
+					Added: f.Added, Deleted: f.Deleted,
+				})
+			}
+		}
+	}
 	if len(m.Attachments) != 0 {
 		var names []string
 		for _, attachment := range m.Attachments {

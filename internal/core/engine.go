@@ -1396,9 +1396,14 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 					Action:       agent.ToolAction(tl.Action),
 				})
 			}
+			var changedFiles []DiffFile
 			if len(sm.ChangedFiles) > 0 {
 				savedAdd, savedDel = 0, 0
 				for _, cf := range sm.ChangedFiles {
+					changedFiles = append(changedFiles, DiffFile{
+						ID: cf.Path, Name: cf.Name, Path: cf.Path, ChangeKind: cf.ChangeKind,
+						Added: cf.Added, Deleted: cf.Deleted,
+					})
 					savedAdd += cf.Added
 					savedDel += cf.Deleted
 				}
@@ -1411,6 +1416,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				ID:                sm.ID,
 				Role:              role,
 				Text:              sm.Text,
+				ChangedFiles:      changedFiles,
 				ReasoningDuration: sm.ReasoningDuration,
 				ReasoningSteps:    slices.Clone(sm.ReasoningSteps),
 				PlanSteps:         plan,

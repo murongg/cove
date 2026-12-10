@@ -264,7 +264,8 @@ data class ChatTurn(
     val isStreaming: Boolean = false,
     val questions: List<AgentQuestionnaire> = emptyList(),
     val timeline: List<ChatTimelineEntry> = emptyList(),
-    val images: List<ChatImage> = emptyList()
+    val images: List<ChatImage> = emptyList(),
+    val changedFiles: List<DiffFile> = emptyList()
 ) {
     val assistantProse: String
         get() = if (timeline.isEmpty()) questions.firstOrNull()?.beforeText ?: text else ""

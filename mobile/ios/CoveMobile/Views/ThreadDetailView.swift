@@ -519,8 +519,25 @@ public struct ThreadDetailView: View {
 
             messageImages(turn, threadID: thread.id)
 
-            // Diff summary card on the latest assistant turn when uncommitted diffs exist
-            if isLastAssistant, !thread.diffs.isEmpty {
+            if let files = turn.changedFiles, !files.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l10n.tf("detail.filesChanged", ["count": "\(files.count)"]))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                    ForEach(files) { file in
+                        HStack(spacing: 8) {
+                            Text(file.changeKind).foregroundStyle(pal.textSecondary)
+                            Text(file.path).foregroundStyle(pal.text)
+                            Spacer(minLength: 4)
+                            Text("+\(file.added)").foregroundStyle(pal.success)
+                            Text("-\(file.deleted)").foregroundStyle(pal.danger)
+                        }
+                        .font(.system(size: 11, design: .monospaced))
+                    }
+                }
+                .padding(12)
+                .background(pal.surface, in: RoundedRectangle(cornerRadius: 15))
+            } else if isLastAssistant, !thread.diffs.isEmpty {
                 Button {
                     withAnimation(CoveMotion.spring) {
                         store.detailTab = .diff

@@ -72,6 +72,7 @@ type Message struct {
 	Timeline          []TimelineEntry `json:"timeline,omitempty"`
 	IsStreaming       bool            `json:"is_streaming,omitempty"`
 	Questions         []Questionnaire `json:"questions,omitempty"`
+	ChangedFiles      []DiffFile      `json:"changed_files,omitempty"`
 	Images            []MessageImage  `json:"images,omitempty"`
 	ImageFiles        []string        `json:"-"` // Host-only attachment paths.
 

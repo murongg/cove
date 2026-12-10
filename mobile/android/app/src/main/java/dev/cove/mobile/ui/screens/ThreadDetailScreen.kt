@@ -585,8 +585,28 @@ private fun AssistantTurnCard(
 
         MessageImages(turn, thread.id, store)
 
-        // Inline Diff Summary Card on latest assistant message
-        if (isLastAssistant && thread.diffs.isNotEmpty()) {
+        if (turn.changedFiles.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
+                    .background(pal.surface).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    l10n.tf("detail.filesChanged", mapOf("count" to "${turn.changedFiles.size}")),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pal.text
+                )
+                for (file in turn.changedFiles) key(file.id) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(file.changeKind, color = pal.textSecondary, fontSize = 11.sp)
+                        Text(file.path, Modifier.weight(1f), color = pal.text, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        Text("+${file.added}", color = pal.success, fontSize = 11.sp)
+                        Text("-${file.deleted}", color = pal.danger, fontSize = 11.sp)
+                    }
+                }
+            }
+        } else if (isLastAssistant && thread.diffs.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

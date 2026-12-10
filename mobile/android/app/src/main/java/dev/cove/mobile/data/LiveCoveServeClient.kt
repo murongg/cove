@@ -630,7 +630,8 @@ private data class MessageDTO(
     @SerialName("is_streaming") val isStreaming: Boolean = false,
     val questions: List<AgentQuestionnaire>? = null,
     val timeline: List<TimelineEntryDTO>? = null,
-    val images: List<ChatImage>? = null
+    val images: List<ChatImage>? = null,
+    @SerialName("changed_files") val changedFiles: List<DiffFileDTO>? = null
 ) {
     fun toDomain() = ChatTurn(
         id = id.ifEmpty { java.util.UUID.randomUUID().toString() },
@@ -644,7 +645,8 @@ private data class MessageDTO(
         isStreaming = isStreaming,
         questions = questions.orEmpty(),
         timeline = timeline.orEmpty().mapNotNull { it.toDomain() },
-        images = images.orEmpty()
+        images = images.orEmpty(),
+        changedFiles = changedFiles.orEmpty().map { it.toDomain() }
     )
 }
 
