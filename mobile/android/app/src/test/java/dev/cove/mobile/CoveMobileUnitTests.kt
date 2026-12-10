@@ -151,8 +151,6 @@ private class SyntheticBackend(
         threads.first { it.id == threadID }.copy(modelID = modelID, model = modelLabel, effort = effort)
 
     override suspend fun deleteThread(threadID: String, removeWorktree: Boolean) {}
-    override suspend fun commitAndPush(threadID: String, message: String) {}
-    override suspend fun createPullRequest(threadID: String, title: String) = "#42"
     override suspend fun fetchDevices() = listOf(
         PairedDeviceInfo("dev-self", "Pixel 9 Pro", "刚刚", "刚刚", isCurrentDevice = true),
         PairedDeviceInfo("dev-old", "Old Phone", "昨天", "昨天", isCurrentDevice = false)
@@ -384,16 +382,13 @@ class CoveMobileUnitTests {
     }
 
     @Test
-    fun biometricGateProtectsApprovalsAndGitOperations() = runTest {
+    fun biometricGateProtectsApprovals() = runTest {
         val blocked = makeStore(allowAuth = false)
         blocked.refreshSnapshot(silent = true)
         blocked.setRequireBiometrics(true)
 
         blocked.resolveApprovalWithAuth("ap-1", ApprovalDecision.APPROVED)
         assertNull(blocked.state.value.approvals.first { it.id == "ap-1" }.decision)
-
-        blocked.createPullRequest("t1", "blocked PR")
-        assertNull(blocked.state.value.thread("t1")?.prNumber)
 
         // Safe deny works without biometric confirmation
         blocked.resolveApprovalWithAuth("ap-1", ApprovalDecision.DENIED)
@@ -403,10 +398,7 @@ class CoveMobileUnitTests {
         allowed.refreshSnapshot(silent = true)
         allowed.setRequireBiometrics(true)
         allowed.resolveApprovalWithAuth("ap-1", ApprovalDecision.APPROVED)
-        assertEquals(ApprovalDecision.APPROVED, allowed.state.value.approvals.first { it.id == "ap-1" }.decision)
-        allowed.createPullRequest("t1", "allowed PR")
-        assertEquals("#42", allowed.state.value.thread("t1")?.prNumber)
-    }
+        assertEquals(ApprovalDecision.APPROVED, allowed.state.value.approvals.first { it.id == "ap-1" }.decision)    }
 
     @Test
     fun cancelModelSwitchCreateDeleteAndDevicesFlows() = runTest {

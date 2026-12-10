@@ -40,8 +40,6 @@ data class CoveUiState(
 
     val showNewTaskSheet: Boolean = false,
     val showQRPairingSheet: Boolean = false,
-    val commitSheetThreadId: String? = null,
-    val prSheetThreadId: String? = null,
     val toast: ToastBanner? = null,
 
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -368,8 +366,6 @@ class CoveStore(
     fun setDetailTab(tab: DetailTab) = _state.update { it.copy(detailTab = tab) }
     fun setShowNewTaskSheet(show: Boolean) = _state.update { it.copy(showNewTaskSheet = show) }
     fun setShowQRPairingSheet(show: Boolean) = _state.update { it.copy(showQRPairingSheet = show, pairingErrorMessage = if (show) null else it.pairingErrorMessage) }
-    fun setCommitSheetThread(id: String?) = _state.update { it.copy(commitSheetThreadId = id) }
-    fun setPRSheetThread(id: String?) = _state.update { it.copy(prSheetThreadId = id) }
     fun setComposerText(text: String) = _state.update { it.copy(composerText = text) }
     fun toggleDiffWrapLines() = _state.update { it.copy(diffWrapLines = !it.diffWrapLines) }
     fun selectDiffFile(threadId: String, fileId: String) = _state.update {
@@ -686,58 +682,6 @@ class CoveStore(
             )
         } catch (e: Exception) {
             showToast(l10n.t("toast.deleteFail"), e.message.orEmpty())
-        }
-    }
-
-    // MARK: - Git Commit & PR (with Biometric Guard)
-
-    suspend fun commitAndPush(threadId: String, message: String) {
-        val activeClient = client ?: return
-        if (_state.value.requireBiometrics) {
-            val ok = authenticator.authenticate(l10n.t("toast.authCancelledTitle"), l10n.t("auth.reasonGit"))
-            if (!ok) {
-                showToast(l10n.t("toast.authCancelledTitle"), l10n.t("toast.authCancelledDesc"))
-                return
-            }
-        }
-        try {
-            activeClient.commitAndPush(threadId, message)
-            val branch = _state.value.thread(threadId)?.branch ?: "branch"
-            _state.update { it.copy(commitSheetThreadId = null) }
-            showToast(l10n.t("toast.committedTitle"), l10n.tf("toast.committedDesc", mapOf("branch" to branch)))
-            loadThreadDetailIfLive(threadId)
-        } catch (e: Exception) {
-            showToast(l10n.t("toast.commitFail"), e.message.orEmpty())
-        }
-    }
-
-    suspend fun createPullRequest(threadId: String, title: String) {
-        val activeClient = client ?: return
-        if (_state.value.requireBiometrics) {
-            val ok = authenticator.authenticate(l10n.t("toast.authCancelledTitle"), l10n.t("auth.reasonGit"))
-            if (!ok) {
-                showToast(l10n.t("toast.authCancelledTitle"), l10n.t("toast.authCancelledDesc"))
-                return
-            }
-        }
-        try {
-            val prNum = activeClient.createPullRequest(threadId, title)
-            _state.update { cur ->
-                cur.copy(
-                    prSheetThreadId = null,
-                    threads = cur.threads.map { th ->
-                        if (th.id != threadId) th
-                        else th.copy(
-                            prNumber = prNum,
-                            status = ThreadStatus.READY,
-                            snippet = l10n.tf("toast.prCreated", mapOf("number" to prNum))
-                        )
-                    }
-                )
-            }
-            showToast(l10n.tf("toast.prCreated", mapOf("number" to prNum)), title)
-        } catch (e: Exception) {
-            showToast(l10n.t("toast.prFail"), e.message.orEmpty())
         }
     }
 

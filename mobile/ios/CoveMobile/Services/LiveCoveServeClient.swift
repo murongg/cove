@@ -332,24 +332,6 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         )
     }
 
-    public func commitAndPush(threadID: String, message: String) async throws {
-        _ = try await send(
-            method: "POST",
-            path: "api/v1/threads/\(threadID)/git/commit",
-            body: ["message": message]
-        )
-    }
-
-    public func createPullRequest(threadID: String, title: String) async throws -> String {
-        let data = try await send(
-            method: "POST",
-            path: "api/v1/threads/\(threadID)/git/pr",
-            body: ["title": title, "body": ""]
-        )
-        let dto = try Self.makeDecoder().decode(PRResultDTO.self, from: data)
-        return dto.number
-    }
-
     public func fetchDevices() async throws -> [PairedDeviceInfo] {
         let data = try await send(method: "GET", path: "api/v1/devices", body: nil)
         let dto = try Self.makeDecoder().decode(DevicesListDTO.self, from: data)
@@ -836,11 +818,6 @@ private struct SnapshotDTO: Decodable {
             approvals: (approvals ?? []).map { $0.toDomain() }
         )
     }
-}
-
-private struct PRResultDTO: Decodable {
-    let number: String
-    let url: String
 }
 
 private struct DevicesListDTO: Decodable {

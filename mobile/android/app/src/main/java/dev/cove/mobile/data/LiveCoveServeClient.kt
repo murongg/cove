@@ -279,22 +279,6 @@ class LiveCoveServeClient(
         }
     }
 
-    override suspend fun commitAndPush(threadID: String, message: String) {
-        withContext(Dispatchers.IO) {
-            val payload = buildJsonObject { put("message", message) }
-            send("POST", "api/v1/threads/$threadID/git/commit", emptyMap(), payload)
-        }
-    }
-
-    override suspend fun createPullRequest(threadID: String, title: String): String = withContext(Dispatchers.IO) {
-        val payload = buildJsonObject {
-            put("title", title)
-            put("body", "")
-        }
-        val body = send("POST", "api/v1/threads/$threadID/git/pr", emptyMap(), payload)
-        json.decodeFromString(PRResultDTO.serializer(), body).number
-    }
-
     override suspend fun fetchDevices(): List<PairedDeviceInfo> = withContext(Dispatchers.IO) {
         val body = send("GET", "api/v1/devices", emptyMap(), null)
         val dto = json.decodeFromString(DevicesListDTO.serializer(), body)
@@ -731,12 +715,6 @@ private data class SnapshotDTO(
         )
     }
 }
-
-@Serializable
-private data class PRResultDTO(
-    val number: String = "",
-    val url: String = ""
-)
 
 @Serializable
 private data class DevicesListDTO(val devices: List<PairedDeviceDTO>? = null)

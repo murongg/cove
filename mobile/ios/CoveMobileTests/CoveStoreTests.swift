@@ -78,12 +78,6 @@ private struct SyntheticBackendClient: CoveBackendClient {
 
     func deleteThread(threadID: String, removeWorktree: Bool) async throws {}
 
-    func commitAndPush(threadID: String, message: String) async throws {}
-
-    func createPullRequest(threadID: String, title: String) async throws -> String {
-        "#42"
-    }
-
     func fetchDevices() async throws -> [PairedDeviceInfo] {
         [
             PairedDeviceInfo(id: "dev-self", name: "Synthetic Phone", pairedAtText: "刚刚", lastSeenText: "刚刚", isCurrentDevice: true),
@@ -384,16 +378,6 @@ struct CoveStoreTests {
         #expect(store.repos.isEmpty)
     }
 
-    @Test func createPullRequestUpdatesThreadBadgeAndStatus() async {
-        let store = await makeLoadedStore()
-
-        await store.createPullRequest(threadID: "t1", title: "fix: race")
-
-        let t1 = store.thread(id: "t1")!
-        #expect(t1.prNumber == "#42")
-        #expect(t1.status == .ready)
-    }
-
     @Test func deepLinksAndProviderMappingSupportAllFiveAgents() async {
         let store = await makeLoadedStore()
 
@@ -527,7 +511,7 @@ struct CoveStoreTests {
         #expect(store2.permissionMode == .autoEdit)
     }
 
-    @Test func biometricGateProtectsApprovalsAndGitOperations() async {
+    @Test func biometricGateProtectsApprovals() async {
         struct StubAuth: CoveBiometricAuthenticator {
             let allow: Bool
             func authenticate(reason: String) async -> Bool { allow }
@@ -546,9 +530,6 @@ struct CoveStoreTests {
         await blocked.resolveApprovalWithAuth(id: gateID, decision: .approved)
         #expect(blocked.approvals.first(where: { $0.id == gateID })?.decision == nil)
 
-        await blocked.createPullRequest(threadID: "t1", title: "blocked pr")
-        #expect(blocked.thread(id: "t1")?.prNumber == nil)
-
         await blocked.resolveApprovalWithAuth(id: gateID, decision: .denied)
         #expect(blocked.approvals.first(where: { $0.id == gateID })?.decision == .denied)
 
@@ -559,9 +540,6 @@ struct CoveStoreTests {
 
         await allowed.resolveApprovalWithAuth(id: gateID, decision: .approved)
         #expect(allowed.approvals.first(where: { $0.id == gateID })?.decision == .approved)
-
-        await allowed.createPullRequest(threadID: "t1", title: "allowed pr")
-        #expect(allowed.thread(id: "t1")?.prNumber == "#42")
     }
 
     @Test func cancelRunningThreadAndManagePairedDevices() async {

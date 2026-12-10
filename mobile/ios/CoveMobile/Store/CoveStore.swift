@@ -77,8 +77,6 @@ public final class CoveStore {
     // Sheets & Overlays
     public var showNewTaskSheet: Bool = false
     public var showQRPairingSheet: Bool = false
-    public var commitSheetThreadID: String? = nil
-    public var prSheetThreadID: String? = nil
     public var toast: ToastBanner? = nil
 
     // Settings (persisted in UserDefaults)
@@ -703,7 +701,7 @@ public final class CoveStore {
         }
     }
 
-    // MARK: - New Task, Git Commit & PR, Host Pairing
+    // MARK: - New Task & Host Pairing
 
     public func createNewTask(_ draft: NewTaskDraft) async {
         guard let activeClient = client else {
@@ -821,52 +819,6 @@ public final class CoveStore {
             showToast(title: l10n.t("toast.deviceRevokedTitle"), subtitle: target?.name ?? id)
         } catch {
             showToast(title: l10n.t("toast.deviceRevokeFail"), subtitle: error.localizedDescription)
-        }
-    }
-
-    public func commitAndPush(threadID: String, message: String) async {
-        guard let activeClient = client else { return }
-        if requireFaceIDForApprovals {
-            let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonGit"))
-            guard ok else {
-                showToast(title: l10n.t("toast.authCancelledTitle"), subtitle: l10n.t("toast.authCancelledDesc"))
-                return
-            }
-        }
-        do {
-            try await activeClient.commitAndPush(threadID: threadID, message: message)
-            commitSheetThreadID = nil
-            let branch = thread(id: threadID)?.branch ?? "branch"
-            showToast(title: l10n.t("toast.committedTitle"), subtitle: l10n.tf("toast.committedDesc", ["branch": branch]))
-            await loadThreadDetailIfLive(id: threadID)
-        } catch {
-            showToast(title: l10n.t("toast.commitFail"), subtitle: error.localizedDescription)
-        }
-    }
-
-    public func createPullRequest(threadID: String, title: String) async {
-        guard let activeClient = client else { return }
-        if requireFaceIDForApprovals {
-            let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonGit"))
-            guard ok else {
-                showToast(title: l10n.t("toast.authCancelledTitle"), subtitle: l10n.t("toast.authCancelledDesc"))
-                return
-            }
-        }
-        do {
-            let pr = try await activeClient.createPullRequest(threadID: threadID, title: title)
-            if let idx = threads.firstIndex(where: { $0.id == threadID }) {
-                withAnimation(CoveMotion.spring) {
-                    threads[idx].prNumber = pr
-                    threads[idx].status = .ready
-                    threads[idx].snippet = l10n.tf("toast.prCreated", ["number": pr])
-                }
-            }
-            prSheetThreadID = nil
-            showToast(title: l10n.tf("toast.prCreated", ["number": pr]), subtitle: title)
-            syncLiveActivity()
-        } catch {
-            showToast(title: l10n.t("toast.prFail"), subtitle: error.localizedDescription)
         }
     }
 
