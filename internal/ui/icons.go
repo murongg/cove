@@ -71,6 +71,7 @@ type iconSet struct {
 	sparkles     *ui.SVG
 	eyeOff       *ui.SVG
 	gripVertical *ui.SVG
+	ellipsis     *ui.SVG
 	globe        *ui.SVG
 	qrCode       *ui.SVG
 }
@@ -87,6 +88,7 @@ func mustSVG(src string) *ui.SVG {
 
 func loadIcons() iconSet {
 	return iconSet{
+		ellipsis: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`),
 		// Cove "Worktree Fork" app emblem (Concept D): base commit node branching
 		// into 3 parallel multi-agent worktree lanes forming a subtle C-inlet.
 		// Shared userSpaceOnUse gradients keep rail-to-orb transitions seamless.

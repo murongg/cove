@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -39,9 +40,10 @@ type App struct {
 	FocusedPane int
 	chatLayout  *paneLayout
 
-	// Floating right-click context menu, command palette, modals, and composer dropdown pickers.
+	// Floating right-click context menus, command palette, modals, and composer dropdown pickers.
 	CommandPalette    CommandPaletteState
 	TabMenu           TabContextMenuState
+	repoMenu          repoMenuState
 	RenameTab         RenameTabState
 	ConfirmDelete     ConfirmDeleteState
 	removingWorktrees map[string]bool
@@ -159,6 +161,7 @@ type App struct {
 	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (0.25..4.0)
 	imageCache            sync.Map
 	remoteImageCache      sync.Map
+	remoteImageClient     *http.Client
 	renderingThread       *Thread
 	renderingWorktreePath string
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
@@ -387,6 +390,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Branches:   []string{base},
 				RemoteHost: sr.RemoteHost,
 				RemoteSlug: sr.RemoteSlug,
+				AvatarPath: sr.AvatarPath,
 				IsDemo:     false,
 			})
 		}
@@ -801,6 +805,7 @@ func (a *App) savePreferences() {
 			BaseBranch: r.BaseBranch,
 			RemoteHost: r.RemoteHost,
 			RemoteSlug: r.RemoteSlug,
+			AvatarPath: r.AvatarPath,
 		})
 	}
 
@@ -937,6 +942,7 @@ func (a *App) SavePreferences() {
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
 	a.LangPicker.Open = false
+	a.closeRepoMenu()
 	a.closeFontPicker()
 	a.closeModelPicker()
 	a.ShowSettings = true
@@ -946,6 +952,7 @@ func (a *App) OpenSettings() {
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
 	a.LangPicker.Open = false
+	a.closeRepoMenu()
 	a.closeFontPicker()
 	a.closeModelPicker()
 	a.OnboardingStep = 0
@@ -1526,6 +1533,8 @@ func (a *App) View() {
 		} else if a.TabMenu.Open {
 			a.closeTabContextMenu()
 			a.markOverlays()
+		} else if a.repoMenu.id != "" {
+			a.closeRepoMenu()
 		} else if a.ModelPicker.Open {
 			a.closeModelPicker()
 			a.markOverlays()
@@ -1543,6 +1552,7 @@ func (a *App) View() {
 			return
 		}
 		a.SidebarHidden = !a.SidebarHidden
+		a.closeRepoMenu()
 		a.markScreen()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
@@ -1688,6 +1698,7 @@ func (a *App) View() {
 			// Floating overlays, popovers, and modals stay outside the main workspace
 			// layout tree and mount/unmount independently via their own signals.
 			a.renderTabContextMenu(activePal)
+			a.renderRepoMenu(activePal)
 			a.renderModelPickerPopover(activePal)
 			a.renderSimplePickerPopover(activePal)
 			a.renderLangPickerPopover(activePal)

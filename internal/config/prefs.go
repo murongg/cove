@@ -17,6 +17,7 @@ type SavedRepo struct {
 	BaseBranch string `json:"base_branch"`
 	RemoteHost string `json:"remote_host,omitempty"`
 	RemoteSlug string `json:"remote_slug,omitempty"`
+	AvatarPath string `json:"avatar_path,omitempty"`
 }
 
 // SavedToolItem persists one completed tool execution row in a chat turn.

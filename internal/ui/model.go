@@ -63,6 +63,7 @@ type Repo struct {
 	Branches   []string
 	RemoteHost string
 	RemoteSlug string
+	AvatarPath string
 	IsDemo     bool
 }
 

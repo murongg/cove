@@ -31,6 +31,7 @@ const (
 	maxRemoteImageBytes = 15 << 20 // 15 MiB
 	maxGalleryImages    = 8
 	imageStatInterval   = time.Second
+	avatarRetryInterval = time.Minute
 )
 
 var (
@@ -48,15 +49,16 @@ var (
 )
 
 type cachedImage struct {
-	mu          sync.Mutex
-	src         ui.ImageSource
-	w, h        float32
-	err         error
-	done        bool
-	loading     bool
-	modTime     time.Time
-	size        int64
-	lastChecked time.Time
+	mu            sync.Mutex
+	src           ui.ImageSource
+	w, h          float32
+	err           error
+	done          bool
+	loading       bool
+	modTime       time.Time
+	size          int64
+	lastChecked   time.Time
+	usedInSidebar bool
 }
 
 func isSupportedImageExt(p string) bool {
@@ -345,7 +347,10 @@ func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		return ui.DecodeImage(data)
 	}
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		client := &http.Client{Timeout: 10 * time.Second}
+		client := a.remoteImageClient
+		if client == nil {
+			client = &http.Client{Timeout: 10 * time.Second}
+		}
 		resp, err := client.Get(s)
 		if err != nil {
 			return nil, err
@@ -472,6 +477,10 @@ func (a *App) invalidateLocalImageChecks() {
 // headless tests (a.Win == nil), stat + decoding run synchronously so snapshots
 // stay deterministic on the first frame.
 func (a *App) loadCachedImage(path string) *cachedImage {
+	return a.loadLocalImage(path, false)
+}
+
+func (a *App) loadLocalImage(path string, inSidebar bool) *cachedImage {
 	c := ui.Current()
 	v, loaded := a.imageCache.LoadOrStore(path, &cachedImage{})
 	entry := v.(*cachedImage)
@@ -514,6 +523,8 @@ func (a *App) loadCachedImage(path string) *cachedImage {
 
 	now := time.Now()
 	entry.mu.Lock()
+	// The same file can be requested by chat and the sidebar while one load is in flight.
+	entry.usedInSidebar = entry.usedInSidebar || inSidebar
 	shouldRun := !entry.loading && (!entry.done || entry.lastChecked.IsZero() || now.Sub(entry.lastChecked) >= imageStatInterval)
 	isInitial := !entry.done
 	var prevMod time.Time
@@ -527,16 +538,7 @@ func (a *App) loadCachedImage(path string) *cachedImage {
 	entry.mu.Unlock()
 
 	if shouldRun {
-		ctx := c
 		go func() {
-			notifyImage := func() {
-				if ctx != nil {
-					ctx.Post(func() {
-						a.markChat()
-						a.markOverlays()
-					})
-				}
-			}
 			if !isInitial {
 				mod, size, statErr := statLocalImageFile(path)
 				if statErr == nil && prevErr == nil && mod.Equal(prevMod) && size == prevSize {
@@ -555,7 +557,7 @@ func (a *App) loadCachedImage(path string) *cachedImage {
 					entry.loading = false
 					entry.mu.Unlock()
 					if changed {
-						notifyImage()
+						a.postImageUpdate(c, entry)
 					}
 					return
 				}
@@ -567,43 +569,65 @@ func (a *App) loadCachedImage(path string) *cachedImage {
 			entry.modTime, entry.size, entry.err, entry.done = mod, size, err, true
 			entry.loading = false
 			entry.mu.Unlock()
-			notifyImage()
+			a.postImageUpdate(c, entry)
 		}()
 	}
 	return entry
 }
 
 func (a *App) loadCachedRemoteImage(rawURL string) *cachedImage {
+	return a.loadRemoteImage(rawURL, false)
+}
+
+func (a *App) loadRemoteImage(rawURL string, inSidebar bool) *cachedImage {
 	c := ui.Current()
-	v, loaded := a.remoteImageCache.LoadOrStore(rawURL, &cachedImage{})
+	v, _ := a.remoteImageCache.LoadOrStore(rawURL, &cachedImage{})
 	entry := v.(*cachedImage)
-	if !loaded {
-		loadFn := func() {
-			src, err := a.loadMarkdownImage(rawURL)
-			var w, h float32
-			if src != nil {
-				w, h = ui.ImageSize(src)
-			}
-			entry.mu.Lock()
-			entry.src, entry.w, entry.h, entry.err, entry.done = src, w, h, err, true
-			entry.mu.Unlock()
-		}
-		if a.Win == nil {
-			loadFn()
-		} else {
-			ctx := c
-			go func() {
-				loadFn()
-				if ctx != nil {
-					ctx.Post(func() {
-						a.markChat()
-						a.markOverlays()
-					})
-				}
-			}()
-		}
+	now := time.Now()
+	entry.mu.Lock()
+	entry.usedInSidebar = entry.usedInSidebar || inSidebar
+	retry := inSidebar && entry.err != nil && now.Sub(entry.lastChecked) >= avatarRetryInterval
+	if entry.loading || (entry.done && !retry) {
+		entry.mu.Unlock()
+		return entry
+	}
+	entry.loading = true
+	entry.lastChecked = now
+	entry.mu.Unlock()
+
+	load := func() {
+		src, err := a.loadMarkdownImage(rawURL)
+		w, h := ui.ImageSize(src)
+		entry.mu.Lock()
+		entry.src, entry.w, entry.h, entry.err = src, w, h, err
+		entry.done, entry.loading = true, false
+		entry.mu.Unlock()
+	}
+	if a.Win == nil {
+		load()
+	} else {
+		go func() {
+			load()
+			a.postImageUpdate(c, entry)
+		}()
 	}
 	return entry
+}
+
+func (a *App) postImageUpdate(c *ui.Context, entry *cachedImage) {
+	if c == nil {
+		return
+	}
+	c.Post(func() {
+		a.markChat()
+		a.markOverlays()
+		entry.mu.Lock()
+		usedInSidebar := entry.usedInSidebar
+		entry.mu.Unlock()
+		if usedInSidebar {
+			a.markSidebar()
+		}
+	})
 }
 
 // markdownImagesOnly mirrors mygo/ui/markdown's imagesOnly predicate: true when
