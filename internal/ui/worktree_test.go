@@ -4,25 +4,81 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"cove/internal/git"
 )
 
+func TestDesktopWorktreeDeleteAnyway(t *testing.T) {
+	for _, tc := range []struct {
+		name, locale, openLabel, deleteLabel string
+		dark                                 bool
+	}{
+		{"light-en", "en", "Delete Worktree", "Delete Anyway", false},
+		{"dark-zh", "zh-Hans", "删除 Worktree", "直接删除", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			runSyntheticGit(t, root, "init", "-b", "main")
+			runSyntheticGit(t, root, "commit", "--allow-empty", "-m", "initial")
+			if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("draft.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			branch, path, _, err := git.CreateWorktree(context.Background(), root, filepath.Join(t.TempDir(), "task"), "task/synthetic", "main", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runSyntheticGit(t, path, "commit", "--allow-empty", "-m", "retain me")
+			if err := os.WriteFile(filepath.Join(path, "draft.txt"), []byte("draft\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			thread := app.activeThread()
+			thread.IsDemo, thread.Status = false, StatusReady
+			thread.Branch, thread.WorktreePath, thread.BaseBranch = branch, path, "main"
+			thread.Messages, thread.Files = nil, nil
+			app.repoByID(thread.RepoID).Path = root
+			app.ShowDiff = true
+			sibling := &Thread{ID: "th-sibling", RepoID: thread.RepoID, Branch: branch, WorktreePath: path, Status: StatusReady}
+			app.Threads = append(app.Threads, sibling)
+			app.Sync()
+			tester.Frame()
+			synctest.Test(t, func(t *testing.T) {
+				if err := tester.Click(tc.openLabel); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+			})
+			tester.Advance(260 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				// The CPU renderer shares its worker pool across tests.
+				savePNG(t, filepath.Join(dir, "cove-worktree-delete-anyway-"+tc.name+".png"), tester.Image())
+			}
+			synctest.Test(t, func(t *testing.T) {
+				if err := tester.Click(tc.deleteLabel); err != nil {
+					t.Fatalf("expected a direct delete action for protected files: %v", err)
+				}
+				synctest.Wait()
+			})
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("worktree directory still exists: %v", err)
+			}
+			if app.ConfirmDelete.Open || app.threadByID(thread.ID) != nil || app.threadByID(sibling.ID) != nil {
+				t.Fatal("confirmed removal did not close the modal and remove the worktree sessions")
+			}
+			runSyntheticGit(t, root, "show-ref", "--verify", "refs/heads/"+branch)
+		})
+	}
+}
+
 func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	for _, args := range [][]string{
-		{"init", "-b", "main"},
-		{"-c", "user.name=Synthetic", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "initial"},
-	} {
-		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	runSyntheticGit(t, root, "init", "-b", "main")
+	runSyntheticGit(t, root, "commit", "--allow-empty", "-m", "initial")
 	branch, path, _, err := git.CreateWorktree(ctx, root, filepath.Join(t.TempDir(), "task"), "task/synthetic", "main", false)
 	if err != nil {
 		t.Fatal(err)
@@ -48,8 +104,8 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 		app.ConfirmDelete = ConfirmDeleteState{Open: true, ThreadID: thread.ID, Branch: branch, WorktreePath: path, Inspection: preview}
 		app.Sync()
 		tester.Advance(260 * time.Millisecond)
-		if !tester.HasText("Files with uncommitted changes (1). Commit or move your changes, then refresh.") || tester.HasExactText("Delete") {
-			t.Fatal("dirty worktree dialog did not display the conflict and hide deletion")
+		if !tester.HasText("Files with uncommitted changes (1).") || tester.HasExactText("Delete") || tester.HasExactText("Delete Anyway") {
+			t.Fatal("uncommitted changes must leave only the refresh and cancel actions")
 		}
 		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 			mode := "light"

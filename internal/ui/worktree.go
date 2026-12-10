@@ -53,7 +53,7 @@ func (a *App) inspectWorktreeRemoval(t *Thread) {
 }
 
 // deleteThreadByID starts Git work from the UI thread and delivers its result there.
-func (a *App) deleteThreadByID(ctx context.Context, id string, done func(git.WorktreeRemoval, error)) {
+func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bool, done func(git.WorktreeRemoval, error)) {
 	t := a.threadByID(id)
 	if err := ctx.Err(); err != nil {
 		done(git.WorktreeRemoval{}, err)
@@ -92,9 +92,13 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, done func(git.Wor
 	}
 	a.removingWorktrees[key] = true
 	root, path, base := repo.Path, t.WorktreePath, worktreeBase(t, repo)
+	remove := git.RemoveWorktree
+	if discardIgnored {
+		remove = git.RemoveWorktreeIncludingIgnored
+	}
 	go func() {
 		// Finish reconciling desktop state even if a remote caller disconnects.
-		result, err := git.RemoveWorktree(context.WithoutCancel(ctx), root, path, base)
+		result, err := remove(context.WithoutCancel(ctx), root, path, base)
 		a.runOnUI(func() {
 			delete(a.removingWorktrees, key)
 			// Keep sibling sessions and their history until Git removes the checkout.
@@ -114,12 +118,15 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, done func(git.Wor
 	}()
 }
 
-func (a *App) confirmWorktreeRemoval() {
+func (a *App) confirmWorktreeRemoval(discardIgnored bool) {
 	state := &a.ConfirmDelete
+	if !state.Open || state.Removing {
+		return
+	}
 	id, request := state.ThreadID, state.request
 	state.Removing = true
 	a.markOverlays()
-	a.deleteThreadByID(context.Background(), id, func(result git.WorktreeRemoval, err error) {
+	a.deleteThreadByID(context.Background(), id, discardIgnored, func(result git.WorktreeRemoval, err error) {
 		if a.ConfirmDelete.ThreadID == id && a.ConfirmDelete.request == request {
 			a.ConfirmDelete.Removing = false
 			a.ConfirmDelete.Err = err

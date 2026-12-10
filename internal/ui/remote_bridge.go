@@ -1200,7 +1200,7 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 			return
 		}
 		if removeWorktree {
-			d.app.deleteThreadByID(ctx, id, func(_ git.WorktreeRemoval, err error) { done <- err })
+			d.app.deleteThreadByID(ctx, id, false, func(_ git.WorktreeRemoval, err error) { done <- err })
 		} else {
 			d.app.deleteSessionOnly(id)
 			done <- nil

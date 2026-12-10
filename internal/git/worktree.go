@@ -112,16 +112,27 @@ func InspectWorktreeRemoval(ctx context.Context, repoRoot, worktreePath, base st
 // RemoveWorktree rechecks the candidate and asks Git to remove it without force.
 // A branch with unmerged commits, or without a trustworthy base, is retained.
 func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, base string) (WorktreeRemoval, error) {
+	return removeWorktree(ctx, repoRoot, worktreePath, base, false)
+}
+
+// RemoveWorktreeIncludingIgnored allows removal of a clean checkout containing ignored files.
+func RemoveWorktreeIncludingIgnored(ctx context.Context, repoRoot, worktreePath, base string) (WorktreeRemoval, error) {
+	return removeWorktree(ctx, repoRoot, worktreePath, base, true)
+}
+
+func removeWorktree(ctx context.Context, repoRoot, worktreePath, base string, discardIgnored bool) (WorktreeRemoval, error) {
 	state, err := InspectWorktreeRemoval(ctx, repoRoot, worktreePath, base)
 	if err != nil {
 		return state, err
 	}
-	if state.Uncommitted > 0 || state.Ignored > 0 {
+	if state.Uncommitted > 0 || (state.Ignored > 0 && !discardIgnored) {
 		return state, ErrWorktreeDirty
 	}
 	if state.DetachedAtRisk {
 		return state, ErrDetachedWorktree
 	}
+	// Git removes ignored files without --force and still protects local edits,
+	// initialized submodules, and locked worktrees.
 	root := expandHome(repoRoot)
 	if _, err := runGit(ctx, root, "worktree", "remove", "--", state.path); err != nil {
 		return state, fmt.Errorf("remove worktree: %w", err)
