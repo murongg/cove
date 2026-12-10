@@ -154,6 +154,7 @@ public struct NewTaskSheet: View {
                                 let selected = draft.provider == agent.provider
                                 Button {
                                     withAnimation(CoveMotion.fast) {
+                                        if !selected { draft.model = nil }
                                         store.rememberTaskAgent(agent.provider)
                                         draft.provider = agent.provider
                                         draft.permissionMode = store.permissionSelection(for: agent.provider)
@@ -207,6 +208,22 @@ public struct NewTaskSheet: View {
                         }
                         .pickerStyle(.menu)
                         .tint(pal.textSecondary)
+                    }
+
+                    let models = store.models(for: draft.provider).filter { !$0.id.isEmpty }
+                    if !models.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            fieldLabel(l10n.t("model.pickerTitle"))
+                            Picker(l10n.t("model.pickerTitle"), selection: $draft.model) {
+                                Text(l10n.t("model.default")).tag(nil as HostModelOption?)
+                                ForEach(models) { model in
+                                    Text(model.label).tag(Optional(model))
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .tint(pal.text)
+                        }
                     }
 
                     // Task prompt (optional)

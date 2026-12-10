@@ -121,8 +121,10 @@ type Thread struct {
 	PRNumber       string               `json:"pr_number,omitempty"`
 	PRURL          string               `json:"pr_url,omitempty"`
 	Messages       []Message            `json:"messages,omitempty"`
+	QueuedMessages []Message            `json:"queued_messages,omitempty"`
 	Diffs          []DiffFile           `json:"diffs,omitempty"`
 	PermissionMode agent.PermissionMode `json:"permission_mode,omitempty"`
+	queue          []queuedMessage
 	reviewNotes    []config.SavedReviewNote
 }
 
@@ -201,14 +203,17 @@ type Event struct {
 
 // CreateThreadInput describes a remote request to launch a new agent task.
 type CreateThreadInput struct {
-	RepoName       string `json:"repo_name,omitempty"`
-	RepoPath       string `json:"repo_path,omitempty"`
-	WorkspaceMode  string `json:"workspace_mode"` // "worktree", "main", or "quick"
-	BaseBranch     string `json:"base_branch,omitempty"`
-	Provider       string `json:"provider"`
-	Model          string `json:"model,omitempty"`
-	Prompt         string `json:"prompt"`
-	PermissionMode string `json:"permission_mode,omitempty"`
+	RepoName       string  `json:"repo_name,omitempty"`
+	RepoPath       string  `json:"repo_path,omitempty"`
+	WorkspaceMode  string  `json:"workspace_mode"` // "worktree", "main", or "quick"
+	BaseBranch     string  `json:"base_branch,omitempty"`
+	Provider       string  `json:"provider"`
+	Model          string  `json:"model,omitempty"`    // Legacy model field.
+	ModelID        *string `json:"model_id,omitempty"` // An explicit empty ID selects the CLI default.
+	ModelLabel     string  `json:"model_label,omitempty"`
+	Effort         string  `json:"effort,omitempty"`
+	Prompt         string  `json:"prompt"`
+	PermissionMode string  `json:"permission_mode,omitempty"`
 }
 
 // UpdateThreadInput updates editable thread settings such as model & thinking effort.
@@ -220,10 +225,11 @@ type UpdateThreadInput struct {
 
 // SendMessageInput describes a follow-up prompt sent to an existing thread.
 type SendMessageInput struct {
-	Text            string   `json:"text"`
-	AttachedSummary string   `json:"attached_summary,omitempty"`
-	QuotedFiles     []string `json:"quoted_files,omitempty"`
-	PermissionMode  string   `json:"permission_mode,omitempty"`
+	Attachments     []AttachmentUpload `json:"attachments,omitempty"`
+	Text            string             `json:"text"`
+	AttachedSummary string             `json:"attached_summary,omitempty"`
+	QuotedFiles     []string           `json:"quoted_files,omitempty"`
+	PermissionMode  string             `json:"permission_mode,omitempty"` // "ask", "auto_edit", "plan_only"
 }
 
 // PRResult reports a newly created GitHub pull request.

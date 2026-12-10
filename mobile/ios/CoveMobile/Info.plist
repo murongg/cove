@@ -23,7 +23,7 @@
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>扫描桌面端 Cove 的二维码以配对局域网宿主机。</string>
+	<string>扫描桌面端 Cove 的二维码，通过局域网或 Tailscale 配对。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在局域网内直连同一 Wi-Fi 下的 Cove 宿主机。</string>
 	<key>NSAppTransportSecurity</key>

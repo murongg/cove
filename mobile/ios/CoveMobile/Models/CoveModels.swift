@@ -426,6 +426,7 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var prNumber: String?
     public var messages: [ChatTurn]
     public var diffs: [DiffFile]
+    public var queuedMessages: [ChatTurn]? = nil
 
     var hasPendingQuestion: Bool {
         messages.last.map { $0.isStreaming && $0.questions?.isEmpty == false } ?? false
@@ -507,11 +508,25 @@ public struct ComposerChip: Identifiable, Hashable, Sendable {
     public let id: String
     public let label: String
     public let kind: Kind
+    public let attachmentData: Data?
+    let attachmentThreadID: String?
 
     public init(id: String = UUID().uuidString, label: String, kind: Kind) {
+        self.init(id: id, label: label, kind: kind, attachmentData: nil, attachmentThreadID: nil)
+    }
+
+    init(id: String = UUID().uuidString, label: String, kind: Kind, attachmentData: Data?, attachmentThreadID: String?) {
         self.id = id
         self.label = label
         self.kind = kind
+        self.attachmentData = attachmentData
+        self.attachmentThreadID = attachmentThreadID
+    }
+
+    static let maxAttachmentBytes = 10 * 1024 * 1024
+
+    var summaryLabel: String {
+        kind == .file && attachmentData == nil ? "@\(label)" : "[\(label)]"
     }
 }
 
@@ -537,6 +552,7 @@ public struct NewTaskDraft: Sendable {
     public var provider: AgentProvider
     public var prompt: String
     public var permissionMode: PermissionMode
+    public var model: HostModelOption?
 
     public init(
         repoName: String = "",
@@ -545,8 +561,10 @@ public struct NewTaskDraft: Sendable {
         baseBranch: String = "main",
         provider: AgentProvider = .claude,
         prompt: String = "",
-        permissionMode: PermissionMode = .host
+        permissionMode: PermissionMode = .host,
+        model: HostModelOption? = nil
     ) {
+        self.model = model
         self.repoName = repoName
         self.repoPath = repoPath
         self.workspaceMode = workspaceMode

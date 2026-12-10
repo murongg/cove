@@ -34,6 +34,7 @@ sealed class CoveRemoteException(message: String) : Exception(message) {
     class InvalidPairingInput : CoveRemoteException("Invalid pairing QR or code")
     class NotConnected : CoveRemoteException("Host not connected")
     class Unauthorized : CoveRemoteException("Device authorization expired")
+    class WorktreeIgnored(val count: Int, message: String) : CoveRemoteException(message)
     class HttpError(val code: Int, val body: String) : CoveRemoteException("Host error ($code): $body")
 }
 
@@ -155,9 +156,10 @@ class LiveCoveServeClient(
         private fun validateResponse(code: Int, bodyStr: String) {
             if (code == 401) throw CoveRemoteException.Unauthorized()
             if (code !in 200..299) {
-                val errMsg = runCatching {
-                    json.decodeFromString(ErrorDTO.serializer(), bodyStr).error
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: bodyStr.ifBlank { "HTTP $code" }
+                val error = runCatching { json.decodeFromString(ErrorDTO.serializer(), bodyStr) }.getOrNull()
+                val errMsg = error?.error?.takeIf { it.isNotBlank() } ?: bodyStr.ifBlank { "HTTP $code" }
+                val ignored = error?.ignoredPaths ?: 0
+                if (code == 409 && ignored > 0) throw CoveRemoteException.WorktreeIgnored(ignored, errMsg)
                 throw CoveRemoteException.HttpError(code, errMsg)
             }
         }
@@ -250,17 +252,25 @@ class LiveCoveServeClient(
         chips: List<ComposerChip>,
         mode: PermissionMode
     ): String = withContext(Dispatchers.IO) {
-        val quoted = chips.filter { it.kind == ComposerChip.Kind.FILE }.map { it.label }
-        val attachedSummary = if (chips.isEmpty()) "" else chips.joinToString(" · ") {
-            if (it.kind == ComposerChip.Kind.FILE) "@${it.label}" else "[${it.label}]"
-        }
+        val quoted = chips.filter { it.kind == ComposerChip.Kind.FILE && it.attachmentData == null }.map { it.label }
+        val attachedSummary = if (chips.isEmpty()) "" else chips.joinToString(" · ") { it.summaryLabel }
+        val attachments = chips.filter { it.attachmentData != null }
         val payload = buildJsonObject {
             put("text", text)
             put("attached_summary", attachedSummary)
             put("quoted_files", buildJsonArray { quoted.forEach { add(JsonPrimitive(it)) } })
             put("permission_mode", mode.wireValue)
+            if (attachments.isNotEmpty()) put("attachments", buildJsonArray {
+                attachments.forEach { chip ->
+                    add(buildJsonObject {
+                        put("name", chip.label)
+                        put("data", java.util.Base64.getEncoder().encodeToString(checkNotNull(chip.attachmentData)))
+                    })
+                }
+            })
         }
-        send("POST", "api/v1/threads/$threadID/messages", emptyMap(), payload)
+        val suffix = if (attachments.isEmpty()) "" else "/attachments"
+        send("POST", "api/v1/threads/$threadID/messages$suffix", emptyMap(), payload)
         ""
     }
 
@@ -277,6 +287,11 @@ class LiveCoveServeClient(
             put("provider", draft.provider.apiId)
             put("prompt", draft.prompt)
             if (draft.permissionMode.wireValue.isNotEmpty()) put("permission_mode", draft.permissionMode.wireValue)
+            draft.model?.let { model ->
+                put("model_label", model.label)
+                put("model_id", model.id)
+                put("effort", model.defaultEffort)
+            }
             if (draft.repoPath.isNotEmpty()) put("repo_path", draft.repoPath)
             if (draft.repoName.isNotEmpty()) put("repo_name", draft.repoName)
         }
@@ -299,9 +314,12 @@ class LiveCoveServeClient(
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
     }
 
-    override suspend fun deleteThread(threadID: String, removeWorktree: Boolean) {
+    override suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean) {
         withContext(Dispatchers.IO) {
-            val query = if (removeWorktree) mapOf("remove_worktree" to "1") else emptyMap()
+            val query = buildMap {
+                if (removeWorktree) put("remove_worktree", "1")
+                if (removeWorktree && discardIgnored) put("discard_ignored", "1")
+            }
             send("DELETE", "api/v1/threads/$threadID", query, null)
         }
     }
@@ -431,7 +449,10 @@ internal object RelativeTimeFormatter {
 // MARK: - Wire DTOs aligned 1:1 with internal/core/types.go
 
 @Serializable
-private data class ErrorDTO(val error: String = "")
+private data class ErrorDTO(
+    val error: String = "",
+    @SerialName("ignored_paths") val ignoredPaths: Int = 0
+)
 
 @Serializable
 private data class HostInfoDTO(
@@ -691,6 +712,7 @@ private data class ThreadDTO(
     val deleted: Int = 0,
     @SerialName("pr_number") val prNumber: String = "",
     val messages: List<MessageDTO>? = null,
+    @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
     val diffs: List<DiffFileDTO>? = null
 ) {
     fun toDomain(): AgentThread {
@@ -715,7 +737,8 @@ private data class ThreadDTO(
             deleted = deleted,
             prNumber = prNumber.ifEmpty { null },
             messages = messages.orEmpty().map { it.toDomain() },
-            diffs = diffs.orEmpty().map { it.toDomain() }
+            diffs = diffs.orEmpty().map { it.toDomain() },
+            queuedMessages = queuedMessages.orEmpty().map { it.toDomain() }
         )
     }
 }

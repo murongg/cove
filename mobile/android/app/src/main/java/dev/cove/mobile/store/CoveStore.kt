@@ -34,6 +34,7 @@ data class CoveUiState(
 
     val composerText: String = "",
     val composerChips: List<ComposerChip> = emptyList(),
+    val sendingAttachmentThreadIds: Set<String> = emptySet(),
     val permissionMode: PermissionMode = PermissionMode.HOST,
     val threadPermissionOverrides: Map<String, String> = emptyMap(),
     val taskPermissions: Map<AgentProvider, String> = emptyMap(),
@@ -86,6 +87,9 @@ data class CoveUiState(
                 HostAgent(p.apiId, p, p.displayName, p.displayName, true, false, p.defaultModel)
             }
         }
+
+    fun chipsFor(threadId: String): List<ComposerChip> =
+        composerChips.filter { it.attachmentThreadId == null || it.attachmentThreadId == threadId }
 
     fun permissionChoices(provider: AgentProvider, legacy: Boolean = false): List<PermissionMode> {
         val choices = agents.firstOrNull { it.provider == provider }?.permissions
@@ -205,6 +209,7 @@ class CoveStore(
                     if (prev != null) {
                         incoming.copy(
                             messages = if (incoming.messages.isEmpty()) prev.messages else incoming.messages,
+                            queuedMessages = prev.queuedMessages,
                             diffs = if (incoming.diffs.all { it.lines.isEmpty() } && prev.diffs.isNotEmpty()) prev.diffs else incoming.diffs
                         )
                     } else incoming
@@ -289,7 +294,7 @@ class CoveStore(
 
     private fun handleSSEFrame(frame: CoveSSEFrame) {
         pendingThreadSync = true
-        val isLightDelta = frame.event == "message.delta"
+        val isLightDelta = frame.event == "message.delta" || frame.event == "thread.queue"
         if (!isLightDelta || _state.value.activeThreadId == null) {
             pendingSnapshotSync = true
         }
@@ -531,6 +536,23 @@ class CoveStore(
         showToast(l10n.t("toast.quotedTitle"), l10n.tf("toast.quotedDesc", mapOf("path" to file.path)))
     }
 
+    fun addAttachment(threadId: String, name: String, data: ByteArray, isImage: Boolean) {
+        val state = _state.value
+        if (state.activeThreadId != threadId || threadId in state.sendingAttachmentThreadIds) return
+        val uploads = state.chipsFor(threadId).mapNotNull { it.attachmentData }
+        if (data.isEmpty() || uploads.size >= 10 || data.size + uploads.sumOf { it.size } > ComposerChip.MAX_ATTACHMENT_BYTES) {
+            showToast(l10n.t("detail.attach"), l10n.t("detail.attachmentLimit"))
+            return
+        }
+        val chip = ComposerChip(
+            label = name,
+            kind = if (isImage) ComposerChip.Kind.IMAGE else ComposerChip.Kind.FILE,
+            attachmentData = data,
+            attachmentThreadId = threadId
+        )
+        _state.update { it.copy(composerChips = it.composerChips + chip) }
+    }
+
     fun removeChip(id: String) {
         _state.update { cur -> cur.copy(composerChips = cur.composerChips.filterNot { it.id == id }) }
     }
@@ -550,6 +572,10 @@ class CoveStore(
         loadThreadMessagesOnlyIfLive(threadId)
     }
 
+    fun submitComposerMessage(threadId: String) {
+        scope.launch { sendComposerMessage(threadId) }
+    }
+
     suspend fun sendComposerMessage(threadId: String) {
         val activeClient = client ?: run {
             showToast(l10n.t("toast.notConnectedTitle"), l10n.t("toast.notConnectedDesc"))
@@ -558,12 +584,12 @@ class CoveStore(
         val state = _state.value
         val thread = state.thread(threadId) ?: return
         val trimmed = state.composerText.trim()
-        if (trimmed.isEmpty() || thread.hasPendingQuestion) return
+        val chips = state.chipsFor(threadId)
+        val hasUploads = chips.any { it.attachmentData != null }
+        if ((trimmed.isEmpty() && !hasUploads) || thread.hasPendingQuestion || threadId in state.sendingAttachmentThreadIds) return
 
-        val chips = state.composerChips
-        val summary = if (chips.isEmpty()) null else chips.joinToString(" · ") {
-            if (it.kind == ComposerChip.Kind.FILE) "@${it.label}" else "[${it.label}]"
-        }
+        val waitsForHost = liveClient != null && thread.status != ThreadStatus.READY
+        val summary = if (chips.isEmpty()) null else chips.joinToString(" · ") { it.summaryLabel }
         val userTurn = ChatTurn(role = ChatTurn.Role.USER, text = trimmed, attachedSummary = summary)
         val assistantId = UUID.randomUUID().toString()
         val placeholder = ChatTurn(id = assistantId, role = ChatTurn.Role.ASSISTANT, text = "", isStreaming = true)
@@ -571,9 +597,10 @@ class CoveStore(
         _state.update { cur ->
             cur.copy(
                 composerText = "",
-                composerChips = emptyList(),
+                composerChips = cur.composerChips.filterNot { it.attachmentThreadId == null || it.attachmentThreadId == threadId },
+                sendingAttachmentThreadIds = if (hasUploads) cur.sendingAttachmentThreadIds + threadId else cur.sendingAttachmentThreadIds,
                 threads = cur.threads.map { th ->
-                    if (th.id != threadId) th
+                    if (th.id != threadId || waitsForHost) th
                     else th.copy(status = ThreadStatus.RUNNING, messages = th.messages + userTurn + placeholder)
                 }
             )
@@ -602,28 +629,35 @@ class CoveStore(
                     })
                 }
             } else {
-                loadThreadDetailIfLive(threadId)
+                loadThreadMessagesOnlyIfLive(threadId)
             }
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
+            if (e is CancellationException && !hasUploads) throw e
             val questionPending = e is CoveRemoteException.HttpError && e.code == 409
+            val restore = questionPending || hasUploads || waitsForHost
             _state.update { cur ->
-                val restoreDraft = questionPending && cur.activeThreadId == threadId
+                val active = cur.activeThreadId == threadId
+                val restoreDraft = restore && active
+                val restoredChips = if (restore && cur.thread(threadId) != null) chips.filter {
+                    (it.attachmentData != null || active) && cur.composerChips.none { existing -> existing.id == it.id }
+                } else emptyList()
                 cur.copy(
                     composerText = if (restoreDraft && cur.composerText.isEmpty()) state.composerText else cur.composerText,
-                    composerChips = if (restoreDraft && cur.composerChips.isEmpty()) chips else cur.composerChips,
+                    composerChips = cur.composerChips + restoredChips,
                     threads = cur.threads.map { th ->
                         if (th.id != threadId || th.messages.none { it.id == assistantId }) th
                         else th.copy(
-                            status = if (questionPending) thread.status else ThreadStatus.READY,
-                            messages = th.messages.filterNot { it.id == assistantId || questionPending && it.id == userTurn.id }
+                            status = if (restore) thread.status else ThreadStatus.READY,
+                            messages = th.messages.filterNot { it.id == assistantId || restore && it.id == userTurn.id }
                         )
                     }
                 )
             }
+            if (e is CancellationException) throw e
             if (questionPending) loadThreadMessagesOnlyIfLive(threadId)
             showToast(l10n.t("toast.sendFailTitle"), e.message.orEmpty())
+        } finally {
+            if (hasUploads) _state.update { it.copy(sendingAttachmentThreadIds = it.sendingAttachmentThreadIds - threadId) }
         }
     }
 
@@ -733,6 +767,7 @@ class CoveStore(
                     if (th.id != threadId) th
                     else updated.copy(
                         messages = if (updated.messages.isEmpty()) th.messages else updated.messages,
+                        queuedMessages = th.queuedMessages,
                         diffs = if (updated.diffs.all { it.lines.isEmpty() } && th.diffs.isNotEmpty()) th.diffs else updated.diffs
                     )
                 })
@@ -744,14 +779,16 @@ class CoveStore(
         }
     }
 
-    suspend fun deleteThread(threadId: String, removeWorktree: Boolean) {
-        val activeClient = client ?: return
+    suspend fun deleteThread(threadId: String, removeWorktree: Boolean, discardIgnored: Boolean = false): Int? {
+        val activeClient = client ?: return null
         val title = _state.value.thread(threadId)?.title.orEmpty()
         try {
-            activeClient.deleteThread(threadId, removeWorktree)
+            activeClient.deleteThread(threadId, removeWorktree, discardIgnored)
             _state.update { cur ->
                 cur.copy(
                     threads = cur.threads.filterNot { it.id == threadId },
+                    composerChips = cur.composerChips.filterNot { it.attachmentThreadId == threadId },
+
                     threadPermissionOverrides = cur.threadPermissionOverrides - threadId,
                     approvals = cur.approvals.filterNot { it.threadID == threadId },
                     activeThreadId = if (cur.activeThreadId == threadId) null else cur.activeThreadId
@@ -762,8 +799,10 @@ class CoveStore(
                 title
             )
         } catch (e: Exception) {
+            if (e is CoveRemoteException.WorktreeIgnored && removeWorktree && !discardIgnored) return e.count
             showToast(l10n.t("toast.deleteFail"), e.message.orEmpty())
         }
+        return null
     }
 
     // MARK: - Pairing, Devices & Test Notification
@@ -823,6 +862,7 @@ class CoveStore(
                 threadPermissionOverrides = emptyMap(),
                 approvals = emptyList(),
                 pairedDevices = emptyList(),
+                composerChips = it.composerChips.filter { chip -> chip.attachmentData == null },
                 activeThreadId = null
             )
         }

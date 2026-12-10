@@ -6,6 +6,7 @@ import Testing
 private struct SyntheticBackendClient: CoveBackendClient {
     var snapshot: WorkspaceSnapshot
     var rejectSend = false
+    var failUpload = false
 
     init() {
         self.snapshot = Self.makeSnapshot()
@@ -42,6 +43,7 @@ private struct SyntheticBackendClient: CoveBackendClient {
     func resolveApproval(id: String, decision: ApprovalDecision) async throws {}
 
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
+        if failUpload { throw CoveRemoteError.httpError(503, "Synthetic failure") }
         if rejectSend { throw CoveRemoteError.httpError(409, "Question pending") }
         return "synthetic reply (\(mode.rawValue))"
     }
@@ -76,7 +78,7 @@ private struct SyntheticBackendClient: CoveBackendClient {
         return th
     }
 
-    func deleteThread(threadID: String, removeWorktree: Bool) async throws {}
+    func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws {}
 
     func fetchDevices() async throws -> [PairedDeviceInfo] {
         [
@@ -344,6 +346,21 @@ struct CoveStoreTests {
         #expect(store.composerText == "  Keep this draft  ")
         #expect(store.composerChips == chips)
         #expect(store.thread(id: thread.id)?.messages == thread.messages)
+    }
+
+    @Test func failedAttachmentOnlySendRestoresDraft() async throws {
+        var backend = SyntheticBackendClient()
+        backend.failUpload = true
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+        store.openThread(id: "t1")
+        store.addAttachment(threadID: "t1", name: "trace.log", data: Data([1]), isImage: false)
+        let original = store.thread(id: "t1")?.messages
+        await store.sendComposerMessage(threadID: "t1")
+        #expect(store.composerChips(for: "t1").first?.attachmentData == Data([1]))
+        #expect(store.thread(id: "t1")?.messages == original)
+        #expect(store.toast != nil)
     }
 
     @Test func createNewTaskWithDirectoryAndQuickMode() async {
@@ -668,6 +685,46 @@ struct CoveStoreTests {
     #expect(ChatTurn(role: .assistant, text: "Full transcript", questions: [question]).assistantProse.isEmpty)
     #expect(!question.canSubmit([AgentQuestionAnswer()]))
     #expect(question.canSubmit([AgentQuestionAnswer(other: "Blue")]))
+}
+
+private final class QueueFixtureProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "mock-host.invalid"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        let queue = url.lastPathComponent == "active"
+            ? #", "queued_messages":[{"id":"q1","role":"user","text":"First follow-up"},{"id":"q2","role":"user","text":"Second follow-up"}]"#
+            : ""
+        let body = """
+        {"id":"sample","repo_name":"","title":"Sample","snippet":"","branch":"","base_branch":"main","provider":"codex","model":"","status":"running","added":0,"deleted":0,"messages":[{"id":"active","role":"assistant","text":"","is_streaming":true}]\(queue)}
+        """
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: Data(body.utf8))
+        client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@Test func remoteThreadDecodesQueueSeparatelyFromTranscript() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [QueueFixtureProtocol.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    let client = try LiveCoveServeClient(
+        credentials: PairedHostCredentials(baseURL: "https://mock-host.invalid", token: "mock-token", deviceID: "mock-device", hostName: "Mock host"),
+        session: session
+    )
+    let active = try await client.fetchThread(id: "active")
+    #expect(active.messages.map(\.id) == ["active"])
+    #expect(active.queuedMessages?.map(\.id) == ["q1", "q2"])
+    let drained = try await client.fetchThread(id: "drained")
+    #expect(drained.queuedMessages == nil)
 }
 
 @Test func qrScanResumesAfterPairingAttempt() {

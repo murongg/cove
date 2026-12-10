@@ -46,6 +46,7 @@ fun NewTaskSheet(
     var draft by remember { mutableStateOf(store.newTaskDraft()) }
     var repoMenuOpen by remember { mutableStateOf(false) }
     var permissionMenuOpen by remember { mutableStateOf(false) }
+    var modelMenuOpen by remember { mutableStateOf(false) }
     var showDirPicker by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
 
@@ -203,7 +204,8 @@ fun NewTaskSheet(
                                                     store.rememberTaskAgent(agent.provider)
                                                     draft = draft.copy(
                                                         provider = agent.provider,
-                                                        permissionMode = state.permissionSelection(agent.provider)
+                                                        permissionMode = state.permissionSelection(agent.provider),
+                                                        model = if (selected) draft.model else null
                                                     )
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -226,6 +228,40 @@ fun NewTaskSheet(
                                         }
                                     }
                                     if (rowAgents.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    val models = state.modelsFor(draft.provider).filter { it.id.isNotEmpty() }
+                    if (models.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text(l10n.t("model.pickerTitle"), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = pal.textMuted)
+                            Box {
+                                OutlinedButton(
+                                    onClick = { modelMenuOpen = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(draft.model?.label ?: l10n.t("model.default"), color = pal.text, modifier = Modifier.weight(1f))
+                                    Icon(Icons.Rounded.UnfoldMore, null, tint = pal.textMuted, modifier = Modifier.size(16.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = modelMenuOpen,
+                                    onDismissRequest = { modelMenuOpen = false },
+                                    containerColor = pal.surface
+                                ) {
+                                    (listOf(null) + models).forEach { model ->
+                                        DropdownMenuItem(
+                                            text = { Text(model?.label ?: l10n.t("model.default"), color = pal.text) },
+                                            trailingIcon = if (draft.model == model) {
+                                                { Icon(Icons.Rounded.Check, null, tint = pal.text, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                draft = draft.copy(model = model)
+                                                modelMenuOpen = false
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -441,7 +441,7 @@ func TestDeleteThreadRetainsWorktreeOnRefusal(t *testing.T) {
 	if err := os.WriteFile(path, []byte("draft\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.DeleteThread(ctx, thread.ID, true); err == nil {
+	if err := e.DeleteThread(ctx, thread.ID, true, true); err == nil {
 		t.Error("deletion unexpectedly succeeded")
 	}
 	if _, err := e.ThreadByID(thread.ID); err != nil {
@@ -449,6 +449,22 @@ func TestDeleteThreadRetainsWorktreeOnRefusal(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("draft disappeared after refusal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("draft.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var ignored *git.WorktreeIgnoredError
+	if err := e.DeleteThread(ctx, thread.ID, true, false); !errors.As(err, &ignored) || ignored.Count != 1 {
+		t.Fatalf("expected confirmation for one ignored path, got %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("ignored file disappeared before confirmation: %v", err)
+	}
+	if err := e.DeleteThread(ctx, thread.ID, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(thread.WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("worktree was not removed: %v", err)
 	}
 }
 
@@ -698,5 +714,112 @@ func TestRemoteProviderAndSettingsSurviveReload(t *testing.T) {
 	if req := runner.lastReq; req.Provider != agent.ProviderZCode || req.SessionID != "mock-session" ||
 		req.Mode != agent.ModeZCodePlan || req.Model != "mock-id" || req.Effort != "high" {
 		t.Fatalf("follow-up did not use the saved session settings: %+v", req)
+	}
+}
+
+func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
+	type turn struct {
+		req    agent.RunRequest
+		ctx    context.Context
+		finish func()
+	}
+	started := make(chan turn, 3)
+	runner := &fakeRunner{onStart: func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		done := make(chan struct{})
+		finish := sync.OnceFunc(func() { close(done) })
+		emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
+		started <- turn{req, ctx, finish}
+		return agent.NewRunHandle(finish, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(in SendMessageInput) Message {
+		t.Helper()
+		msg, err := engine.SendMessage(t.Context(), thread.ID, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	next := func() turn {
+		t.Helper()
+		select {
+		case run := <-started:
+			return run
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for next turn")
+			return turn{}
+		}
+	}
+	send(SendMessageInput{Text: "First"})
+	first := next()
+	secondMessage := send(SendMessageInput{Text: "Second", Attachments: []AttachmentUpload{{Name: "mock.log", Data: []byte("synthetic")}}, QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only"})
+	send(SendMessageInput{Text: "Third"})
+	snapshot, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Messages) != 2 || first.ctx.Err() != nil {
+		t.Fatalf("follow-ups replaced active turn: messages=%d, context=%v", len(snapshot.Messages), first.ctx.Err())
+	}
+	payload, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		Queued []Message `json:"queued_messages"`
+	}
+	if err := json.Unmarshal(payload, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Queued) != 2 || detail.Queued[0].ID != secondMessage.ID || detail.Queued[1].Text != "Third" {
+		t.Fatalf("remote detail did not expose FIFO queue: %s", payload)
+	}
+	first.finish()
+	second := next()
+	if !strings.HasPrefix(second.req.Prompt, "Referenced files: sample.txt\n\nSecond\n\n[Attached file: ") || len(second.req.Files) != 1 || second.req.SessionID != "mock-session" || second.req.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, ParsePermissionMode("plan_only")) {
+		t.Fatalf("unexpected second turn: %+v", second.req)
+	}
+	if data, err := os.ReadFile(second.req.Files[0]); err != nil || string(data) != "synthetic" {
+		t.Fatalf("queued attachment content: %q, %v", data, err)
+	}
+	snapshot, err = engine.ThreadByID(thread.ID)
+	if err != nil || len(snapshot.Messages) != 4 || snapshot.Messages[2].ID != secondMessage.ID {
+		t.Fatalf("queued message identity changed: %+v, %v", snapshot.Messages, err)
+	}
+	second.finish()
+	if third := next(); third.req.Prompt != "Third" {
+		t.Fatalf("unexpected third prompt: %q", third.req.Prompt)
+	}
+}
+
+func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
+	runner := &fakeRunner{}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	var input CreateThreadInput
+	if err := json.Unmarshal([]byte(`{"workspace_mode":"quick","provider":"codex","model_label":"Mock Model","model_id":"mock-model","effort":"high","prompt":"Mock prompt"}`), &input); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := engine.CreateThread(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thread.Model != "Mock Model" || thread.ModelID != "mock-model" || thread.Effort != "high" {
+		t.Fatalf("unexpected model settings: %q / %q / %q", thread.Model, thread.ModelID, thread.Effort)
+	}
+	if req := runner.lastReq; req.Model != "mock-model" || req.Effort != "high" {
+		t.Fatalf("initial prompt used %q / %q", req.Model, req.Effort)
 	}
 }

@@ -41,6 +41,7 @@ fun InboxScreen(
     val l10n = LocalCoveL10n.current
     val scope = rememberCoroutineScope()
     var pendingDelete by remember { mutableStateOf<AgentThread?>(null) }
+    var pendingIgnoredDelete by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     Column(
         modifier = Modifier
@@ -233,7 +234,11 @@ fun InboxScreen(
                         TextButton(onClick = {
                             val tid = target.id
                             pendingDelete = null
-                            scope.launch { store.deleteThread(tid, removeWorktree = true) }
+                            scope.launch {
+                                store.deleteThread(tid, removeWorktree = true)?.let { count ->
+                                    pendingIgnoredDelete = tid to count
+                                }
+                            }
                         }) {
                             Text(l10n.t("inbox.deleteWithWorktree"), color = pal.danger, fontWeight = FontWeight.SemiBold)
                         }
@@ -249,6 +254,29 @@ fun InboxScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
+                    Text(l10n.t("common.cancel"), color = pal.textSecondary)
+                }
+            }
+        )
+    }
+    pendingIgnoredDelete?.let { (threadId, count) ->
+        AlertDialog(
+            onDismissRequest = { pendingIgnoredDelete = null },
+            containerColor = pal.surface,
+            titleContentColor = pal.text,
+            textContentColor = pal.textSecondary,
+            title = { Text(l10n.t("confirm.deleteWorktreeTitle")) },
+            text = { Text(l10n.tf("confirm.worktreeIgnored", mapOf("count" to count.toString()))) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingIgnoredDelete = null
+                    scope.launch { store.deleteThread(threadId, removeWorktree = true, discardIgnored = true) }
+                }) {
+                    Text(l10n.t("confirm.worktreeDeleteAnyway"), color = pal.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingIgnoredDelete = null }) {
                     Text(l10n.t("common.cancel"), color = pal.textSecondary)
                 }
             }

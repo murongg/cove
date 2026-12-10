@@ -330,7 +330,8 @@ data class AgentThread(
     val deleted: Int,
     val prNumber: String? = null,
     val messages: List<ChatTurn> = emptyList(),
-    val diffs: List<DiffFile> = emptyList()
+    val diffs: List<DiffFile> = emptyList(),
+    val queuedMessages: List<ChatTurn> = emptyList()
 ) {
     val hasPendingQuestion: Boolean
         get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.isNotEmpty() } == true
@@ -354,9 +355,18 @@ data class ApprovalGate(
 data class ComposerChip(
     val id: String = UUID.randomUUID().toString(),
     val label: String,
-    val kind: Kind
+    val kind: Kind,
+    val attachmentData: ByteArray? = null,
+    val attachmentThreadId: String? = null
 ) {
     enum class Kind { FILE, IMAGE }
+
+    val summaryLabel: String
+        get() = if (kind == Kind.FILE && attachmentData == null) "@$label" else "[$label]"
+
+    companion object {
+        const val MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+    }
 }
 
 data class ToastBanner(
@@ -373,7 +383,8 @@ data class NewTaskDraft(
     val baseBranch: String = "main",
     val provider: AgentProvider = AgentProvider.CLAUDE,
     val prompt: String = "",
-    val permissionMode: PermissionMode = PermissionMode.HOST
+    val permissionMode: PermissionMode = PermissionMode.HOST,
+    val model: HostModelOption? = null
 )
 
 data class PairedDeviceInfo(

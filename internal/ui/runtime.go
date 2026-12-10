@@ -1264,7 +1264,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
 			next := th.Queue[0]
 			th.Queue = th.Queue[1:]
-			a.dispatchPromptToThread(nil, th, next.Text, next.QuotedRefs, next.Attachments)
+			a.dispatchQueuedMessage(nil, th, next)
 			return
 		}
 		if a.NotifyComplete {

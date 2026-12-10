@@ -73,6 +73,7 @@ public final class CoveStore {
     // Composer & Diff state
     public var composerText: String = ""
     public var composerChips: [ComposerChip] = []
+    private(set) var sendingAttachmentThreadIDs: Set<String> = []
     public var permissionMode: PermissionMode {
         didSet { defaults.set(permissionMode.rawValue, forKey: Self.permissionModeDefaultsKey) }
     }
@@ -222,6 +223,7 @@ public final class CoveStore {
                 var merged = incoming
                 if let prev = existingByID[incoming.id] {
                     if merged.messages.isEmpty { merged.messages = prev.messages }
+                    merged.queuedMessages = prev.queuedMessages
                     if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !prev.diffs.isEmpty {
                         merged.diffs = prev.diffs
                     }
@@ -319,7 +321,7 @@ public final class CoveStore {
         // so the SSE stream never stalls and every trailing delta or completion
         // event is guaranteed to trigger a follow-up fetch.
         pendingSSENeedsThread = true
-        let isLightDelta = (frame.event == "message.delta")
+        let isLightDelta = frame.event == "message.delta" || frame.event == "thread.queue"
         if !isLightDelta || navigationPath.isEmpty {
             pendingSSENeedsSnapshot = true
         }
@@ -613,6 +615,23 @@ public final class CoveStore {
         }
     }
 
+    func composerChips(for threadID: String) -> [ComposerChip] {
+        composerChips.filter { $0.attachmentThreadID == nil || $0.attachmentThreadID == threadID }
+    }
+
+    func addAttachment(threadID: String, name: String, data: Data, isImage: Bool) {
+        guard navigationPath.last == threadID, !sendingAttachmentThreadIDs.contains(threadID) else { return }
+        let uploads = composerChips(for: threadID).compactMap(\.attachmentData)
+        guard !data.isEmpty, uploads.count < 10,
+              data.count + uploads.reduce(0, { $0 + $1.count }) <= ComposerChip.maxAttachmentBytes else {
+            showToast(title: l10n.t("detail.attach"), subtitle: l10n.t("detail.attachmentLimit"))
+            return
+        }
+        composerChips.append(ComposerChip(
+            label: name, kind: isImage ? .image : .file, attachmentData: data, attachmentThreadID: threadID
+        ))
+    }
+
     public func removeChip(id: String) {
         withAnimation(CoveMotion.chip) {
             composerChips.removeAll { $0.id == id }
@@ -646,30 +665,36 @@ public final class CoveStore {
             return
         }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
-        guard !threads[tIdx].hasPendingQuestion else { return }
+        let attachedChips = composerChips(for: threadID)
+        let hasUploads = attachedChips.contains { $0.attachmentData != nil }
+        guard (!trimmed.isEmpty || hasUploads), let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
+        guard !threads[tIdx].hasPendingQuestion, !sendingAttachmentThreadIDs.contains(threadID) else { return }
+        if hasUploads { sendingAttachmentThreadIDs.insert(threadID) }
+        defer { if hasUploads { sendingAttachmentThreadIDs.remove(threadID) } }
 
         let mode = composerPermission(for: threads[tIdx])
         let draftText = composerText
         let previousStatus = threads[tIdx].status
         let previousSnippet = threads[tIdx].snippet
-        let attachedChips = composerChips
+        let waitsForHost = liveClient != nil && previousStatus != .ready
         let summary = attachedChips.isEmpty
             ? nil
-            : attachedChips.map { $0.kind == .file ? "@\($0.label)" : "[\($0.label)]" }.joined(separator: " · ")
+            : attachedChips.map(\.summaryLabel).joined(separator: " · ")
 
         let userTurn = ChatTurn(role: .user, text: trimmed, attachedSummary: summary)
         withAnimation(CoveMotion.disclosure) {
-            threads[tIdx].messages.append(userTurn)
-            threads[tIdx].status = .running
-            threads[tIdx].snippet = "正在思考并应用修改…"
+            if !waitsForHost {
+                threads[tIdx].messages.append(userTurn)
+                threads[tIdx].status = .running
+                threads[tIdx].snippet = "正在思考并应用修改…"
+            }
             composerText = ""
-            composerChips = []
+            composerChips.removeAll { $0.attachmentThreadID == nil || $0.attachmentThreadID == threadID }
         }
 
         let assistantID = UUID().uuidString
         let placeholder = ChatTurn(id: assistantID, role: .assistant, text: "", isStreaming: true)
-        threads[tIdx].messages.append(placeholder)
+        if !waitsForHost { threads[tIdx].messages.append(placeholder) }
         syncLiveActivity()
 
         do {
@@ -692,28 +717,29 @@ public final class CoveStore {
                 threads[ti].messages[mi].isStreaming = false
                 threads[ti].snippet = immediateReply
             } else {
-                await loadThreadDetailIfLive(id: threadID)
+                await loadThreadMessagesOnlyIfLive(id: threadID)
             }
-        } catch CoveRemoteError.httpError(409, let message) {
+        } catch {
+            let questionPending: Bool
+            if case CoveRemoteError.httpError(409, _) = error { questionPending = true }
+            else { questionPending = false }
+            let restore = questionPending || hasUploads || waitsForHost
             if let idx = threads.firstIndex(where: { $0.id == threadID }),
                threads[idx].messages.contains(where: { $0.id == assistantID }) {
-                threads[idx].messages.removeAll { $0.id == userTurn.id || $0.id == assistantID }
-                threads[idx].status = previousStatus
-                threads[idx].snippet = previousSnippet
+                threads[idx].messages.removeAll { $0.id == assistantID || (restore && $0.id == userTurn.id) }
+                threads[idx].status = restore ? previousStatus : .ready
+                if restore { threads[idx].snippet = previousSnippet }
             }
-            if navigationPath.last == threadID {
-                if composerText.isEmpty { composerText = draftText }
-                if composerChips.isEmpty { composerChips = attachedChips }
+            if restore, client != nil, threads.contains(where: { $0.id == threadID }) {
+                let active = navigationPath.last == threadID
+                if active && composerText.isEmpty { composerText = draftText }
+                let existingIDs = Set(composerChips.map(\.id))
+                composerChips.append(contentsOf: attachedChips.filter {
+                    !existingIDs.contains($0.id) && ($0.attachmentData != nil || active)
+                })
             }
-            await loadThreadMessagesOnlyIfLive(id: threadID)
-            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: message)
-        } catch {
-            if let ti = threads.firstIndex(where: { $0.id == threadID }),
-               let mi = threads[ti].messages.firstIndex(where: { $0.id == assistantID }) {
-                threads[ti].messages.remove(at: mi)
-                threads[ti].status = .ready
-            }
-            showToast(title: "发送失败", subtitle: error.localizedDescription)
+            if questionPending { await loadThreadMessagesOnlyIfLive(id: threadID) }
+            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: error.localizedDescription)
         }
     }
 
@@ -821,6 +847,7 @@ public final class CoveStore {
             if let idx = threads.firstIndex(where: { $0.id == threadID }) {
                 var merged = updated
                 if merged.messages.isEmpty { merged.messages = threads[idx].messages }
+                merged.queuedMessages = threads[idx].queuedMessages
                 if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
                     merged.diffs = threads[idx].diffs
                 }
@@ -833,15 +860,17 @@ public final class CoveStore {
         }
     }
 
-    public func deleteThread(threadID: String, removeWorktree: Bool = false) async {
-        guard let activeClient = client else { return }
+    @discardableResult
+    public func deleteThread(threadID: String, removeWorktree: Bool = false, discardIgnored: Bool = false) async -> Int? {
+        guard let activeClient = client else { return nil }
         let title = thread(id: threadID)?.title ?? ""
         do {
-            try await activeClient.deleteThread(threadID: threadID, removeWorktree: removeWorktree)
+            try await activeClient.deleteThread(threadID: threadID, removeWorktree: removeWorktree, discardIgnored: discardIgnored)
             withAnimation(CoveMotion.disclosure) {
                 threads.removeAll { $0.id == threadID }
                 threadPermissionOverrides.removeValue(forKey: threadID)
                 approvals.removeAll { $0.threadID == threadID }
+                composerChips.removeAll { $0.attachmentThreadID == threadID }
                 if navigationPath.contains(threadID) {
                     navigationPath.removeAll { $0 == threadID }
                 }
@@ -849,9 +878,12 @@ public final class CoveStore {
             syncLiveActivity()
             CoveHaptics.notify(.success)
             showToast(title: removeWorktree ? l10n.t("toast.deletedWorktree") : l10n.t("toast.deletedSession"), subtitle: title)
+        } catch CoveRemoteError.worktreeIgnored(let count, _) where removeWorktree && !discardIgnored {
+            return count
         } catch {
             showToast(title: l10n.t("toast.deleteFail"), subtitle: error.localizedDescription)
         }
+        return nil
     }
 
     public func cancelThread(threadID: String) async {
@@ -965,6 +997,7 @@ public final class CoveStore {
         approvals = []
         pairedDevices = []
         notifiedApprovalIDs = []
+        composerChips.removeAll { $0.attachmentData != nil }
         navigationPath = []
         liveActivities.endAll()
         showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))

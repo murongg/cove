@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -670,6 +671,9 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 	}
 
 	if includeDetail {
+		for _, msg := range th.Queue {
+			out.QueuedMessages = append(out.QueuedMessages, remoteQueuedMessage(msg))
+		}
 		out.Messages = make([]core.Message, 0, len(th.Messages))
 		for _, m := range th.Messages {
 			if m == nil {
@@ -774,10 +778,15 @@ func convertDesktopMessage(m *Message) core.Message {
 		Text:        m.Text,
 		IsStreaming: m.ThinkingLive,
 	}
-	for _, attachment := range m.Attachments {
-		if attachment.IsImage && attachment.Path != "" {
-			cm.ImageFiles = append(cm.ImageFiles, attachment.Path)
+	if len(m.Attachments) != 0 {
+		var names []string
+		for _, attachment := range m.Attachments {
+			names = append(names, attachment.Name)
+			if attachment.IsImage && attachment.Path != "" {
+				cm.ImageFiles = append(cm.ImageFiles, attachment.Path)
+			}
 		}
+		cm.AttachedSummary = strings.Join(names, " · ")
 	}
 	if m.Reasoning != nil {
 		cm.ReasoningDuration = m.Reasoning.Duration
@@ -1112,6 +1121,14 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	if err := d.app.runOnUISync(ctx, true, func() {
 		a := d.app
 		modelLabel := strings.TrimSpace(in.Model)
+		var modelID string
+		if in.ModelID != nil {
+			modelID = strings.TrimSpace(*in.ModelID)
+			modelLabel = strings.TrimSpace(in.ModelLabel)
+			if modelLabel == "" {
+				modelLabel = modelID
+			}
+		}
 		if modelLabel == "" {
 			for _, m := range availableModels {
 				if m.Provider == prov {
@@ -1130,6 +1147,8 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 			Workspace:    wsMode,
 			Provider:     prov,
 			ModelLabel:   modelLabel,
+			ModelID:      modelID,
+			Effort:       strings.TrimSpace(in.Effort),
 			Mode:         a.defaultModeFor(prov),
 			Status:       StatusReady,
 			StartedAt:    time.Now(),
@@ -1198,7 +1217,7 @@ func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in c
 	return updated, nil
 }
 
-func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, removeWorktree bool) error {
+func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, removeWorktree, discardIgnored bool) error {
 	done := make(chan error, 1)
 	if err := d.app.runOnUISync(ctx, true, func() {
 		th := d.app.threadByID(id)
@@ -1211,7 +1230,7 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 			return
 		}
 		if removeWorktree {
-			d.app.deleteThreadByID(ctx, id, false, func(_ git.WorktreeRemoval, err error) { done <- err })
+			d.app.deleteThreadByID(ctx, id, discardIgnored, func(_ git.WorktreeRemoval, err error) { done <- err })
 		} else {
 			d.app.deleteSessionOnly(id)
 			done <- nil
@@ -1232,8 +1251,21 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 
 func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
 	text := strings.TrimSpace(in.Text)
-	if text == "" {
+	if text == "" && len(in.Attachments) == 0 {
 		return core.Message{}, errors.New("message text is required")
+	}
+
+	staged, cleanup, err := core.StageAttachments(d.app.attachmentsCacheDir(), in.Attachments)
+	if err != nil {
+		return core.Message{}, err
+	}
+	var ownership sync.Once
+	defer ownership.Do(cleanup)
+	var attachments []Attachment
+	for _, file := range staged {
+		attachments = append(attachments, Attachment{
+			Name: file.Name, Path: file.Path, Size: file.Size, IsImage: file.IsImage,
+		})
 	}
 
 	var out core.Message
@@ -1251,24 +1283,39 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 			result = core.ErrQuestionPending
 			return
 		}
-		result = nil
-		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
-			th.Mode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
+		// A timed-out request may have already cleaned up before the UI callback runs.
+		claimed := false
+		ownership.Do(func() { claimed = true })
+		if !claimed {
+			return
 		}
-		d.app.dispatchPromptToThread(nil, th, text, in.QuotedFiles, nil)
+		result = nil
+		msg := QueuedMessage{
+			ID:          d.app.nextID("msg-u"),
+			Text:        text,
+			QuotedRefs:  slices.Clone(in.QuotedFiles),
+			Attachments: attachments,
+		}
+		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
+			msg.PermissionMode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
+		}
+		out = remoteQueuedMessage(msg)
+		if busy, _ := threadActiveRun(th); busy {
+			d.app.enqueueMessage(th, msg)
+			d.app.markChat()
+			return
+		}
+		d.app.dispatchQueuedMessage(nil, th, msg)
 		d.app.markChat()
 		d.app.markSidebar()
-		// Find the newly appended user message to return in the HTTP response.
-		for i := len(th.Messages) - 1; i >= 0; i-- {
-			if th.Messages[i] != nil && th.Messages[i].IsUser {
-				out = convertDesktopMessage(th.Messages[i])
-				break
-			}
-		}
 	}); err != nil {
 		return core.Message{}, err
 	}
 	return out, result
+}
+
+func remoteQueuedMessage(msg QueuedMessage) core.Message {
+	return convertDesktopMessage(&Message{ID: msg.ID, IsUser: true, Text: formatPromptDisplay(msg.Text, msg.QuotedRefs), Attachments: msg.Attachments})
 }
 
 // IDs include the message because some runners restart their question sequence each turn.

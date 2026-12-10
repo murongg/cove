@@ -595,3 +595,92 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 		t.Fatalf("answer did not resume the existing turn: %+v", reply)
 	}
 }
+
+func TestDesktopPhoneAttachmentMessage(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.attachmentDir = t.TempDir()
+	app.Threads = []*Thread{{ID: "synthetic-thread", Provider: ProviderCodex, Status: StatusReady}}
+	defer app.Close()
+
+	adapter := &desktopRemoteAdapter{app: app}
+	msg, err := adapter.SendMessage(t.Context(), "synthetic-thread", core.SendMessageInput{
+		Attachments: []core.AttachmentUpload{{Name: "mock.log", Data: []byte("synthetic")}},
+	})
+	if err != nil || msg.AttachedSummary != "mock.log" {
+		t.Fatalf("unexpected user message: %+v, %v", msg, err)
+	}
+	attachment := app.Threads[0].Messages[0].Attachments[0]
+	if data, err := os.ReadFile(attachment.Path); err != nil || string(data) != "synthetic" {
+		t.Fatalf("desktop attachment contents: %q, %v", data, err)
+	}
+}
+
+func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.attachmentDir = t.TempDir()
+	defer app.Close()
+	active := &Message{ID: "mock-active", ThinkingLive: true}
+	thread := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{active}}
+	app.Runner = nil
+	app.Threads = []*Thread{thread}
+	adapter := &desktopRemoteAdapter{app: app}
+	msg, err := adapter.SendMessage(t.Context(), thread.ID, core.SendMessageInput{Text: "Follow-up", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only", Attachments: []core.AttachmentUpload{{Name: "queued.log", Data: []byte("synthetic")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(thread.Messages) != 1 || !active.ThinkingLive || len(thread.Queue) != 1 {
+		t.Fatalf("expected follow-up to wait behind active turn: messages=%d, queue=%+v", len(thread.Messages), thread.Queue)
+	}
+	if msg.Text != "@sample.txt Follow-up" || msg.ID != thread.Queue[0].ID {
+		t.Fatalf("unexpected queued message receipt: %+v", msg)
+	}
+	if thread.Mode != "" {
+		t.Fatalf("queued permission mode changed active turn: %q", thread.Mode)
+	}
+	detail, err := adapter.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Queued []core.Message `json:"queued_messages"`
+	}
+	if err := json.Unmarshal(payload, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Queued) != 1 || response.Queued[0].ID != msg.ID || response.Queued[0].Text != msg.Text || response.Queued[0].AttachedSummary != "queued.log" {
+		t.Fatalf("remote detail did not expose desktop queue: %s", payload)
+	}
+	app.applyAgentEvent(thread, active, agent.Event{Kind: agent.EventDone}, nil, false)
+	if len(thread.Queue) != 0 || len(thread.Messages) != 3 || thread.Messages[1].ID != msg.ID || thread.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, core.ParsePermissionMode("plan_only")) {
+		t.Fatalf("queued prompt did not start with saved settings: messages=%d, queue=%+v, mode=%q", len(thread.Messages), thread.Queue, thread.Mode)
+	}
+	if len(thread.Messages[1].Attachments) != 1 {
+		t.Fatalf("dispatched turn lost the staged attachment: %+v", thread.Messages[1])
+	}
+	if data, err := os.ReadFile(thread.Messages[1].Attachments[0].Path); err != nil || string(data) != "synthetic" {
+		t.Fatalf("dispatched attachment content: %q, %v", data, err)
+	}
+
+}
+
+func TestRemoteCreateThreadKeepsSelectedModel(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	var input core.CreateThreadInput
+	if err := json.Unmarshal([]byte(`{"workspace_mode":"quick","provider":"codex","model_label":"Mock Model","model_id":"mock-model","effort":"high"}`), &input); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := (&desktopRemoteAdapter{app: app}).CreateThread(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thread.Model != "Mock Model" || thread.ModelID != "mock-model" || thread.Effort != "high" {
+		t.Fatalf("unexpected model settings: %q / %q / %q", thread.Model, thread.ModelID, thread.Effort)
+	}
+}

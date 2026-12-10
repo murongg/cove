@@ -18,6 +18,7 @@ public enum CoveRemoteError: LocalizedError {
     case invalidPairingInput
     case notConnected
     case httpError(Int, String)
+    case worktreeIgnored(Int, String)
     case unauthorized
 
     public var errorDescription: String? {
@@ -26,6 +27,7 @@ public enum CoveRemoteError: LocalizedError {
         case .invalidPairingInput: "配对二维码或配对码格式无效"
         case .notConnected: "尚未连接宿主机"
         case .unauthorized: "设备授权已失效，请重新配对"
+        case .worktreeIgnored(_, let message): message
         case .httpError(let code, let msg): "宿主机返回错误 (\(code))：\(msg)"
         }
     }
@@ -274,21 +276,23 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     }
 
     public func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
-        let quotedFiles = chips.filter { $0.kind == .file }.map(\.label)
+        let quotedFiles = chips.filter { $0.kind == .file && $0.attachmentData == nil }.map(\.label)
         let attachedSummary = chips.isEmpty
             ? ""
-            : chips.map { $0.kind == .file ? "@\($0.label)" : "[\($0.label)]" }.joined(separator: " · ")
+            : chips.map(\.summaryLabel).joined(separator: " · ")
 
-        _ = try await send(
-            method: "POST",
-            path: "api/v1/threads/\(threadID)/messages",
-            body: [
-                "text": text,
-                "attached_summary": attachedSummary,
-                "quoted_files": quotedFiles,
-                "permission_mode": mode.wireValue
-            ]
-        )
+        let attachments = chips.compactMap { chip in
+            chip.attachmentData.map { ["name": chip.label, "data": $0.base64EncodedString()] }
+        }
+        var body: [String: Any] = [
+            "text": text,
+            "attached_summary": attachedSummary,
+            "quoted_files": quotedFiles,
+            "permission_mode": mode.wireValue
+        ]
+        if !attachments.isEmpty { body["attachments"] = attachments }
+        let suffix = attachments.isEmpty ? "" : "/attachments"
+        _ = try await send(method: "POST", path: "api/v1/threads/\(threadID)/messages\(suffix)", body: body)
         // Live streaming updates arrive incrementally over SSE (`streamEvents`).
         return ""
     }
@@ -310,6 +314,11 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         ]
         if !draft.permissionMode.wireValue.isEmpty {
             payload["permission_mode"] = draft.permissionMode.wireValue
+        }
+        if let model = draft.model {
+            payload["model_label"] = model.label
+            payload["model_id"] = model.id
+            payload["effort"] = model.defaultEffort
         }
         if !draft.repoPath.isEmpty {
             payload["repo_path"] = draft.repoPath
@@ -341,8 +350,11 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return dto.toDomain()
     }
 
-    public func deleteThread(threadID: String, removeWorktree: Bool) async throws {
-        let query = removeWorktree ? [URLQueryItem(name: "remove_worktree", value: "1")] : []
+    public func deleteThread(threadID: String, removeWorktree: Bool, discardIgnored: Bool) async throws {
+        var query = removeWorktree ? [URLQueryItem(name: "remove_worktree", value: "1")] : []
+        if removeWorktree && discardIgnored {
+            query.append(URLQueryItem(name: "discard_ignored", value: "1"))
+        }
         _ = try await send(
             method: "DELETE",
             path: "api/v1/threads/\(threadID)",
@@ -463,9 +475,13 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             throw CoveRemoteError.unauthorized
         }
         if http.statusCode >= 300 {
-            let msg = (try? JSONDecoder().decode(ErrorDTO.self, from: data).error)
+            let error = try? JSONDecoder().decode(ErrorDTO.self, from: data)
+            let msg = error?.error
                 ?? String(data: data, encoding: .utf8)
                 ?? "unknown error"
+            if http.statusCode == 409, let count = error?.ignored_paths, count > 0 {
+                throw CoveRemoteError.worktreeIgnored(count, msg)
+            }
             throw CoveRemoteError.httpError(http.statusCode, msg)
         }
     }
@@ -511,6 +527,7 @@ private enum RelativeTimeFormatter {
 
 private struct ErrorDTO: Decodable {
     let error: String
+    let ignored_paths: Int?
 }
 
 private struct HostInfoDTO: Decodable {
@@ -787,6 +804,7 @@ private struct ThreadDTO: Decodable {
     let deleted: Int
     let pr_number: String?
     let messages: [MessageDTO]?
+    let queued_messages: [MessageDTO]?
     let diffs: [DiffFileDTO]?
 
     func toDomain() -> AgentThread {
@@ -816,7 +834,8 @@ private struct ThreadDTO: Decodable {
             deleted: deleted,
             prNumber: (pr_number?.isEmpty == false) ? pr_number : nil,
             messages: (messages ?? []).map { $0.toDomain() },
-            diffs: (diffs ?? []).map { $0.toDomain() }
+            diffs: (diffs ?? []).map { $0.toDomain() },
+            queuedMessages: queued_messages?.map { $0.toDomain() }
         )
     }
 }
