@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -178,6 +179,10 @@ type App struct {
 	tailscaleDetect    func(port string) remote.TailscaleStatus
 	AgentUpdates       map[Provider]*AgentUpdateEntry
 	agentUpdateChecked bool
+	agentQuotas        map[Provider]quotaEntry
+	agentQuotaRead     func(context.Context, agent.CLIStatus) (agent.Quota, error)
+	agentQuotaCancel   context.CancelFunc
+	agentQuotaPending  int
 
 	// ID generator counter (starts above seeded fixture IDs).
 	seq int
@@ -1233,6 +1238,10 @@ func (a *App) Close() {
 		a.Update.cancel = nil
 	}
 	a.closeAgentUpdates()
+	if a.agentQuotaCancel != nil {
+		a.agentQuotaCancel()
+		a.agentQuotaCancel = nil
+	}
 	for _, t := range a.Threads {
 		t.cancelTurn()
 		if t.Term != nil {

@@ -806,7 +806,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 	anyMatch := false
 	for _, m := range availableModels {
 		modelText, _, _ := a.settingsDefaultModelDisplay(pal, m.Provider)
-		if matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "更新", "版本") {
+		if matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, a.t("quota.title"), "agent", "model", "default", "update", "version", "更新", "版本") {
 			anyMatch = true
 			break
 		}
@@ -879,12 +879,14 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			})
 		})
 
+		a.renderQuotaControls(pal)
+
 		for _, item := range availableModels {
 			m := item
 			desc := a.t(m.DescKey)
 			prov := m.Provider
 			modelText, modelIcon, modelIconColor := a.settingsDefaultModelDisplay(pal, prov)
-			if !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "更新", "版本") {
+			if !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, a.t("quota.title"), "agent", "model", "default", "update", "version", "更新", "版本") {
 				continue
 			}
 			known, installed := a.isCLIInstalled(prov)
@@ -1000,6 +1002,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 						})
 					})
 
+					a.renderAgentQuota(pal, prov)
 					a.renderSettingsAgentUpdateLogs(pal, prov, updEntry)
 				}
 			})
