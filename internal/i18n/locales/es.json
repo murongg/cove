@@ -76,6 +76,7 @@
   "sidebar.repoAvatarInvalid": "No se pudo abrir la imagen del icono del proyecto.",
   "sidebar.removeRepo": "Quitar {name}",
   "sidebar.removeSession": "Quitar sesión {title}",
+  "sidebar.openPullRequest": "Abrir la solicitud de cambios {pr} en GitHub",
   "sidebar.deleteWorktreeAction": "Eliminar worktree {branch}",
   "sidebar.simulateHook": "Simular Hook",
   "tab.newChat": "Nuevo chat",

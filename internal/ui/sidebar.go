@@ -996,6 +996,15 @@ func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag str
 	return title, tag
 }
 
+func latestSessionPR(th *Thread) *PRBadge {
+	for _, msg := range slices.Backward(th.Messages) {
+		if msg != nil && msg.CreatedPR != nil && msg.CreatedPR.Number != "" && msg.CreatedPR.URL != "" {
+			return msg.CreatedPR
+		}
+	}
+	return nil
+}
+
 func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thread, worktreeShortBranch string, active, showQuickRemove bool) {
 	padV := float32(5)
 	if a.CompactDensity {
@@ -1031,7 +1040,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 	}
 	// Keep OnClick on the outer ui.Row (without RoleButton) so the full pill card—
 	// including vertical/horizontal padding and the trailing model tag—selects the
-	// session while pin/remove buttons still handle their own clicks without bubbling.
+	// session while PR, pin and remove buttons handle their own clicks without bubbling.
 	wrap := ui.Row().Key(keyPrefix + th.ID).Group().Label(rowLabel).Focusable().Style(wrapAttrs...).OnClick(func() {
 		a.selectThread(th.ID)
 		a.Sync()
@@ -1066,6 +1075,26 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 		})
 
 		ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			if pr := latestSessionPR(th); pr != nil {
+				ref := "#" + pr.Number
+				ui.ButtonBase().Key(keyPrefix+"pr-"+th.ID).
+					Label(a.tf("sidebar.openPullRequest", map[string]any{"pr": ref})).
+					Style(
+						s.Height(18),
+						s.Padding(0, 4),
+						s.Radius(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.NoShrink(true),
+						s.Hover(s.Background(pal.SurfaceHover)),
+						components.HoverTransition,
+					).
+					OnClick(func() { a.openExternalURL(pr.URL) }).
+					Children(func() {
+						ui.Text(ref).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Link), s.SingleLine(true))
+					})
+			}
 			if th.Status == StatusWaiting {
 				components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.badgeWaiting"))
 			} else if modelTag != "" {

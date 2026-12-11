@@ -76,6 +76,7 @@
   "sidebar.repoAvatarInvalid": "無法開啟專案頭像圖片。",
   "sidebar.removeRepo": "移除儲存庫 {name}",
   "sidebar.removeSession": "移除工作階段 {title}",
+  "sidebar.openPullRequest": "在 GitHub 上開啟提取要求 {pr}",
   "sidebar.deleteWorktreeAction": "刪除 Worktree {branch}",
   "sidebar.simulateHook": "模擬 Hook",
   "tab.newChat": "新對話",

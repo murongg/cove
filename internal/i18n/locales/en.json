@@ -76,6 +76,7 @@
   "sidebar.repoAvatarInvalid": "Could not open the project avatar image.",
   "sidebar.removeRepo": "Remove {name}",
   "sidebar.removeSession": "Remove session {title}",
+  "sidebar.openPullRequest": "Open pull request {pr} on GitHub",
   "sidebar.deleteWorktreeAction": "Delete {branch}",
   "sidebar.simulateHook": "Sim Hook",
   "tab.newChat": "New Chat",

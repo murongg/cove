@@ -76,6 +76,7 @@
   "sidebar.repoAvatarInvalid": "プロジェクトアイコンの画像を開けませんでした。",
   "sidebar.removeRepo": "{name} を削除",
   "sidebar.removeSession": "セッション {title} を削除",
+  "sidebar.openPullRequest": "GitHub でプルリクエスト {pr} を開く",
   "sidebar.deleteWorktreeAction": "Worktree {branch} を削除",
   "sidebar.simulateHook": "Hook テスト",
   "tab.newChat": "新しいチャット",

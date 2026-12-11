@@ -76,6 +76,7 @@
   "sidebar.repoAvatarInvalid": "无法打开项目头像图片。",
   "sidebar.removeRepo": "移除仓库 {name}",
   "sidebar.removeSession": "移除会话 {title}",
+  "sidebar.openPullRequest": "在 GitHub 上打开拉取请求 {pr}",
   "sidebar.deleteWorktreeAction": "删除 Worktree {branch}",
   "sidebar.simulateHook": "模拟 Hook",
   "tab.newChat": "新对话",

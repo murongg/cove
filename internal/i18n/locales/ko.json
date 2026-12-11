@@ -76,6 +76,7 @@
   "sidebar.repoAvatarInvalid": "프로젝트 아이콘 이미지를 열 수 없습니다.",
   "sidebar.removeRepo": "{name} 제거",
   "sidebar.removeSession": "세션 {title} 제거",
+  "sidebar.openPullRequest": "GitHub에서 풀 리퀘스트 {pr} 열기",
   "sidebar.deleteWorktreeAction": "Worktree {branch} 삭제",
   "sidebar.simulateHook": "Hook 테스트",
   "tab.newChat": "새 채팅",
