@@ -264,6 +264,24 @@ function Assert-ValidVersion {
     return $v
 }
 
+function Get-FileSha256Hex {
+    param([Parameter(Mandatory = $true)][string]$FilePath)
+    # Use .NET SHA256 directly instead of Get-FileHash so checksum verification
+    # works on Windows PowerShell 5.1 even when PSModulePath is inherited from pwsh 7.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($FilePath)
+        try {
+            $hashBytes = $sha.ComputeHash($stream)
+            return ([System.BitConverter]::ToString($hashBytes) -replace "-", "").ToLowerInvariant()
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Assert-Sha256Match {
     param(
         [Parameter(Mandatory = $true)][string]$ArchivePath,
@@ -293,7 +311,7 @@ function Assert-Sha256Match {
         throw "SHA-256 checksum entry for $AssetName not found in SHA256SUMS.txt."
     }
 
-    $actual = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = Get-FileSha256Hex -FilePath $ArchivePath
     if ($actual -ne $expected) {
         throw "SHA-256 checksum mismatch for $AssetName (expected $expected, got $actual)."
     }
