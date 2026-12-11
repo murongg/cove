@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // SavedRepo persists a user-registered local repository or folder across launches.
@@ -80,6 +81,13 @@ type SavedPRBadge struct {
 	URL    string `json:"url"`
 }
 
+// SavedAgentRun links a chat message to its background event journal.
+type SavedAgentRun struct {
+	ID        string          `json:"id"`
+	StartedAt time.Time       `json:"started_at"`
+	Request   json.RawMessage `json:"request,omitempty"`
+}
+
 // SavedMessage persists a chat turn (user prompt or assistant reply with
 // reasoning and tool summary) so real worktree conversations survive restarts.
 type SavedMessage struct {
@@ -96,6 +104,7 @@ type SavedMessage struct {
 	ChangedFiles      []SavedChangedFile `json:"changed_files,omitempty"`
 	CreatedPR         *SavedPRBadge      `json:"created_pr,omitempty"`
 	WorkDuration      string             `json:"work_duration,omitempty"`
+	BackgroundRun     *SavedAgentRun     `json:"background_run,omitempty"`
 }
 
 // SavedThread persists a conversation and its CLI session ID (isolated Git

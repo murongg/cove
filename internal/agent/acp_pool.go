@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -205,7 +206,7 @@ func spawnACPPersistentWorker(binPath string, cfg acpConfig, req RunRequest, sig
 		}
 		cmd.Dir = req.WorktreePath
 	}
-	env := os.Environ()
+	env := req.environ()
 	if req.HookURL != "" {
 		env = append(env, "COVE_HOOK_URL="+req.HookURL)
 	}
@@ -481,6 +482,12 @@ func startACPWithPool(
 	}
 
 	sig := acpWorkerSignature(req.Provider, binPath, req.WorktreePath, cfg.Args, cfg.ExtraEnv)
+	if req.Environment != nil {
+		// Credentials and PATH can change between UI launches. A warm worker
+		// must not silently reuse the previous desktop's environment.
+		env := sha256.Sum256([]byte(strings.Join(req.Environment, "\x00")))
+		sig += fmt.Sprintf("\x1f%x", env)
+	}
 	var worker *acpPersistentWorker
 	if pooled {
 		worker = pool.checkout(req.ThreadID, sig)

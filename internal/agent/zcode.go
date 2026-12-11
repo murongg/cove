@@ -60,9 +60,13 @@ func zcodeModeID(req RunRequest) string {
 }
 
 func resolveZCodeExec(binPath string, args []string) (string, []string, error) {
+	return resolveZCodeExecWithLookup(binPath, args, ResolveCLI)
+}
+
+func resolveZCodeExecWithLookup(binPath string, args []string, lookup func(string) (string, error)) (string, []string, error) {
 	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(binPath)))
 	if ext == ".cjs" || ext == ".js" || ext == ".mjs" {
-		nodeBin, err := ResolveCLI("node")
+		nodeBin, err := lookup("node")
 		if err != nil {
 			return "", nil, fmt.Errorf("node runtime required to run %s: %w", filepath.Base(binPath), err)
 		}
@@ -86,7 +90,7 @@ func startZCodeAppServerWithArgs(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	execBin, execArgs, err := resolveZCodeExec(binPath, args)
+	execBin, execArgs, err := resolveZCodeExecWithLookup(binPath, args, req.resolveCLI)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +105,7 @@ func startZCodeAppServerWithArgs(
 		}
 		cmd.Dir = req.WorktreePath
 	}
-	env := os.Environ()
+	env := req.environ()
 	if req.HookURL != "" {
 		env = append(env, "COVE_HOOK_URL="+req.HookURL)
 	}
@@ -917,7 +921,7 @@ func startZCodeAppServerWithArgs(
 		defer stopWatch()
 
 		var turnErr error
-		mcpServers := resolveZCodeMCPServers(req.MCPServers)
+		mcpServers := resolveZCodeMCPServers(req)
 
 		runProtocol := func() error {
 			var sid string
@@ -1172,14 +1176,14 @@ func parseZCodeUserInputQuestions(raw json.RawMessage) []QuestionItem {
 	}
 }
 
-func resolveZCodeMCPServers(explicit []map[string]any) []map[string]any {
-	if len(explicit) > 0 {
-		return explicit
+func resolveZCodeMCPServers(req RunRequest) []map[string]any {
+	if len(req.MCPServers) > 0 {
+		return req.MCPServers
 	}
 	var baseDirs []string
-	if zcodeHome := strings.TrimSpace(os.Getenv("ZCODE_HOME")); zcodeHome != "" {
+	if zcodeHome := strings.TrimSpace(req.getenv("ZCODE_HOME")); zcodeHome != "" {
 		baseDirs = append(baseDirs, zcodeHome)
-	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+	} else if home := req.getenv("HOME"); home != "" {
 		baseDirs = append(baseDirs, filepath.Join(home, ".zcode"))
 	}
 	for _, base := range baseDirs {

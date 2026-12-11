@@ -3,6 +3,7 @@ package coveui
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -180,6 +181,7 @@ type App struct {
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner       agent.Runner
+	background   backgroundRuntime
 	HookServer   *agent.HookServer
 	CLIStatus    map[agent.Provider]agent.CLIStatus
 	CLIAuth      map[agent.Provider]agent.AuthStatus
@@ -209,11 +211,10 @@ type App struct {
 	sig             appSignals
 	testMu          sync.Mutex
 	deferSignalSync atomic.Bool
-	persistOnce     sync.Once
 	persistMu       sync.Mutex
 	persistWG       sync.WaitGroup
 	diffRefreshWG   sync.WaitGroup
-	persistCh       chan func()
+	persistJobs     []func()
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
@@ -468,6 +469,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					IsUser:           sm.IsUser,
 					Text:             sm.Text,
 					WorkDuration:     sm.WorkDuration,
+					backgroundRun:    sm.BackgroundRun,
 					Usage:            (*MessageUsage)(sm.Usage),
 					CreatedPR:        (*PRBadge)(sm.CreatedPR),
 					timelineRecorded: sm.TimelineRecorded,
@@ -648,39 +650,47 @@ func (a *App) enqueuePersist(fn func()) {
 		fn()
 		return
 	}
-	a.persistOnce.Do(func() {
-		a.persistCh = make(chan func(), 64)
-		go func() {
-			for job := range a.persistCh {
-				job()
-			}
-		}()
-	})
 	a.persistWG.Add(1)
-	wrapped := func() {
-		defer a.persistWG.Done()
-		// Serialize disk writes even if the fallback goroutine runs when the
-		// channel is temporarily full, so an older snapshot cannot overwrite a newer one.
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	a.persistJobs = append(a.persistJobs, fn)
+	if len(a.persistJobs) == 1 {
+		go a.drainPersistence()
+	}
+}
+
+func (a *App) drainPersistence() {
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	for len(a.persistJobs) > 0 {
+		job := a.persistJobs[0]
+		a.persistMu.Unlock()
+		job()
 		a.persistMu.Lock()
-		defer a.persistMu.Unlock()
-		fn()
+		a.persistJobs[0] = nil
+		a.persistJobs = a.persistJobs[1:]
+		a.persistWG.Done()
 	}
-	select {
-	case a.persistCh <- wrapped:
-	default:
-		go wrapped()
+}
+
+func savedMessagesStart(th *Thread) int {
+	start := max(0, len(th.Messages)-60)
+	for i, message := range th.Messages[:start] {
+		if message.backgroundRun != nil {
+			return max(0, i-1)
+		}
 	}
+	if start > 0 && th.Messages[start].backgroundRun != nil {
+		return start - 1
+	}
+	return start
 }
 
 func buildSavedMessages(th *Thread) []config.SavedMessage {
 	if th == nil || len(th.Messages) == 0 {
 		return nil
 	}
-	// Keep up to the most recent 60 messages per thread to bound per-thread file size.
-	start := 0
-	if len(th.Messages) > 60 {
-		start = len(th.Messages) - 60
-	}
+	start := savedMessagesStart(th)
 	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages)-start)
 	for _, m := range th.Messages[start:] {
 		sm := config.SavedMessage{
@@ -688,6 +698,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			IsUser:           m.IsUser,
 			Text:             m.Text,
 			WorkDuration:     m.WorkDuration,
+			BackgroundRun:    m.backgroundRun,
 			Usage:            (*config.SavedUsage)(m.Usage),
 			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
 			TimelineRecorded: m.timelineRecorded,
@@ -762,10 +773,7 @@ func threadMessagesFingerprint(th *Thread) string {
 		_, _ = h.Write([]byte(s))
 		_, _ = h.Write([]byte{0})
 	}
-	start := 0
-	if len(th.Messages) > 60 {
-		start = len(th.Messages) - 60
-	}
+	start := savedMessagesStart(th)
 	for _, m := range th.Messages[start:] {
 		writeSep(m.ID)
 		if m.IsUser {
@@ -778,6 +786,9 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep("timeline")
 		}
 		writeSep(m.WorkDuration)
+		if m.backgroundRun != nil {
+			writeSep(m.backgroundRun.ID)
+		}
 		if m.Usage != nil {
 			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",
 				m.Usage.InputTokens, m.Usage.OutputTokens, m.Usage.CachedTokens, m.Usage.ThinkingTokens, m.Usage.TotalTokens, m.Usage.CostUSD))
@@ -821,7 +832,14 @@ func threadMessagesFingerprint(th *Thread) string {
 }
 
 func (a *App) savePreferences() {
+	a.savePreferencesAfter(nil)
+}
+
+func (a *App) savePreferencesAfter(onSaved func(error)) {
 	if a.PrefsPath == "" {
+		if onSaved != nil {
+			onSaved(errors.New("Cove preferences path is unavailable"))
+		}
 		return
 	}
 	var enabled, quotaAgents []string
@@ -973,11 +991,15 @@ func (a *App) savePreferences() {
 		// Crash-safe ordering: write dirty thread files first so legacy migration
 		// never strips inline messages from preferences.json before threads/<id>.json
 		// exists, then update the lightweight index, and prune orphans last.
+		var err error
 		for _, dw := range dirtyWrites {
-			_ = config.SaveThreadMessages(prefsPath, dw.id, dw.msgs)
+			err = errors.Join(err, config.SaveThreadMessages(prefsPath, dw.id, dw.msgs))
 		}
-		_ = config.SaveIndex(prefsPath, indexPrefs)
+		err = errors.Join(err, config.SaveIndex(prefsPath, indexPrefs))
 		_ = config.PruneOrphanThreadFiles(prefsPath, activeIDs)
+		if onSaved != nil {
+			onSaved(err)
+		}
 	})
 }
 
@@ -1308,6 +1330,9 @@ func expandHome(p string) string {
 // Close shuts down active agent processes, Ghostty terminals, the embedded
 // remote sync server, and the Hook server.
 func (a *App) Close() {
+	if a.background.disconnect != nil {
+		a.background.disconnect()
+	}
 	a.StopRemoteServer()
 	if a.Update.cancel != nil {
 		a.Update.cancel()
@@ -1316,7 +1341,9 @@ func (a *App) Close() {
 	a.closeAgentUpdates()
 	a.closeQuotaPolling()
 	for _, t := range a.Threads {
-		t.cancelTurn()
+		if t.background == nil {
+			t.cancelTurn()
+		}
 		if t.Term != nil {
 			t.Term.Close()
 			t.Term = nil
@@ -2083,7 +2110,12 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	tab.Attachments = nil
 
 	if busy, liveMsg := threadActiveRun(t); busy {
-		if a.trySteerActiveRun(tab, t, liveMsg, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
+		prompt := QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}
+		if t.background != nil {
+			a.steerBackgroundRun(t, prompt)
+			return
+		}
+		if a.trySteerActiveRun(tab, t, liveMsg, prompt) {
 			return
 		}
 		a.cancelActiveTurnForSteer(t, liveMsg)
@@ -2106,6 +2138,10 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)
 	if busy, liveMsg := threadActiveRun(t); busy {
+		if t.background != nil {
+			a.steerBackgroundRun(t, qm)
+			return true
+		}
 		if (qm.PermissionMode == "" || qm.PermissionMode == t.Mode) && a.trySteerActiveRun(tab, t, liveMsg, qm) {
 			return true
 		}
@@ -3170,6 +3206,10 @@ func (a *App) deleteSessionOnly(id string) {
 	if t == nil {
 		return
 	}
+	if a.stopBackgroundBefore(func() { a.deleteSessionOnly(id) }, t) {
+		return
+	}
+	a.closeBackgroundThread(t)
 	t.cancelTurn()
 	if t.Term != nil {
 		t.Term.Close()
@@ -3209,12 +3249,23 @@ func (a *App) forgetWorktree(id string) {
 	targetKey := threadWorktreeKey(t)
 	isDemo := t.IsDemo
 
+	siblings := slices.Collect(func(yield func(*Thread) bool) {
+		for _, thread := range a.Threads {
+			if thread.isWorktree() && threadWorktreeKey(thread) == targetKey && !yield(thread) {
+				return
+			}
+		}
+	})
+	if a.stopBackgroundBefore(func() { a.forgetWorktree(id) }, siblings...) {
+		return
+	}
 	// Deleting a worktree removes all sibling sessions sharing that worktree.
 	var removedIDs []string
 	for _, th := range a.Threads {
 		if !th.isWorktree() || threadWorktreeKey(th) != targetKey {
 			continue
 		}
+		a.closeBackgroundThread(th)
 		th.cancelTurn()
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 			closer.CloseThread(th.ID)
@@ -3256,12 +3307,22 @@ func (a *App) removeRepo(repoID string) {
 	}
 	repoName := repo.Name
 	isDemo := repo.IsDemo
+	var threads []*Thread
+	for _, thread := range a.Threads {
+		if thread.RepoID == repoID {
+			threads = append(threads, thread)
+		}
+	}
+	if a.stopBackgroundBefore(func() { a.removeRepo(repoID) }, threads...) {
+		return
+	}
 
 	var removedIDs []string
 	for _, th := range a.Threads {
 		if th.RepoID != repoID {
 			continue
 		}
+		a.closeBackgroundThread(th)
 		th.cancelTurn()
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
 			closer.CloseThread(th.ID)

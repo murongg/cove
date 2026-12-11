@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 
 	"cove/internal/agent"
 	"cove/internal/config"
@@ -234,6 +235,11 @@ func main() {
 	if prefsPath, err := config.DefaultPath(); err == nil {
 		if prefs, err := config.Load(prefsPath); err == nil {
 			app.ApplyPreferences(prefsPath, prefs)
+			if runtime.GOOS == "darwin" {
+				if executable, err := os.Executable(); err == nil {
+					app.EnableBackgroundRuns(remote.NewDesktopClient(prefsPath, executable))
+				}
+			}
 		}
 	}
 	app.EnableLiveRuntime()
@@ -277,6 +283,7 @@ func main() {
 		app.Win.OnClosed(func() {
 			app.Close()
 		})
+		app.ResumeBackgroundRuns()
 		app.StartAutoUpdateCheck()
 		app.StartAutoAgentUpdateCheck()
 		app.StartQuotaPolling()

@@ -547,9 +547,13 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 // ServeWithGracefulShutdown runs srv until ctx is canceled, then drains in-flight
 // HTTP requests cleanly within 3 seconds.
 func ServeWithGracefulShutdown(ctx context.Context, srv *http.Server) error {
+	return serveWithGracefulShutdown(ctx, srv, srv.ListenAndServe)
+}
+
+func serveWithGracefulShutdown(ctx context.Context, srv *http.Server, serve func() error) error {
 	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)

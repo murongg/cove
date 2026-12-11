@@ -148,7 +148,7 @@ func startCodexAppServerWithArgs(
 		}
 		cmd.Dir = req.WorktreePath
 	}
-	env := os.Environ()
+	env := req.environ()
 	if req.HookURL != "" {
 		env = append(env, "COVE_HOOK_URL="+req.HookURL)
 	}
