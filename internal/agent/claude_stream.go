@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,23 +58,11 @@ func startClaudeStreamWithArgs(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := newAgentProcess(exec.Command(binPath, args...))
-	if req.WorktreePath != "" {
-		st, err := os.Stat(req.WorktreePath)
-		if err != nil || !st.IsDir() {
-			cancelCtx()
-			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
-		}
-		cmd.Dir = req.WorktreePath
+	cmd, err := newCLIProcess(req, binPath, args, nil)
+	if err != nil {
+		cancelCtx()
+		return nil, err
 	}
-	env := req.environ()
-	if req.HookURL != "" {
-		env = append(env, "COVE_HOOK_URL="+req.HookURL)
-	}
-	if req.ThreadID != "" {
-		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
-	}
-	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -36,13 +36,9 @@ func buildPiArgs(req RunRequest, jsonMode bool) []string {
 }
 
 func startPi(ctx context.Context, bin string, req RunRequest, emit func(Event)) (*RunHandle, error) {
-	bin, args, err := piCommand(bin, buildPiArgs(req, true))
-	if err != nil {
-		return nil, err
-	}
 	stream := &piStream{}
 	// Send the prompt on stdin so Pi never treats a leading '-' or '@' as a CLI option or local file.
-	return startSubprocess(ctx, bin, args, req, strings.NewReader(req.Prompt), stream.parse, func(event Event) {
+	return startSubprocess(ctx, bin, buildPiArgs(req, true), req, strings.NewReader(req.Prompt), stream.parse, func(event Event) {
 		if emit == nil {
 			return
 		}

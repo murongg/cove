@@ -46,7 +46,9 @@ type quotaSource struct {
 }
 
 func ReadQuota(ctx context.Context, cli CLIStatus) (Quota, error) {
-	if !cli.Installed {
+	// The native quota sources can read credentials belonging to a different
+	// account from the one used in the WSL distribution.
+	if !cli.Installed || cli.InWSL() {
 		return Quota{}, ErrQuotaUnavailable
 	}
 	home, _ := os.UserHomeDir()
