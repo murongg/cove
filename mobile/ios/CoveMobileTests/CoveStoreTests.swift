@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import CoveMobile
 
 /// Synthetic in-memory backend used exclusively in unit tests.
@@ -802,4 +803,322 @@ private final class QueueFixtureProtocol: URLProtocol, @unchecked Sendable {
     #expect(sameCodeHeld)
     let sameCodeReturned = scan.begin(second, at: 2)
     #expect(sameCodeReturned)
+}
+
+private final class SyntheticLiveActivityDriver: CoveLiveActivityDriver, @unchecked Sendable {
+    private let lock = NSLock()
+    var enabled = true
+    var activities: [LiveActivitySnapshot] = []
+    var requested: [(id: String, attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState)] = []
+    var updated: [(id: String, state: CoveLiveActivityAttributes.ContentState)] = []
+    var endAllCount = 0
+    private var nextSeq = 1
+
+    func areActivitiesEnabled() -> Bool {
+        lock.withLock { enabled }
+    }
+
+    func currentActivities() -> [LiveActivitySnapshot] {
+        lock.withLock { activities }
+    }
+
+    func request(attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState) throws -> String {
+        lock.withLock {
+            let id = "act-\(nextSeq)"
+            nextSeq += 1
+            activities.append(LiveActivitySnapshot(id: id, attributes: attributes, isAlive: true))
+            requested.append((id: id, attributes: attributes, state: state))
+            return id
+        }
+    }
+
+    func update(id: String, state: CoveLiveActivityAttributes.ContentState) async {
+        lock.withLock {
+            updated.append((id: id, state: state))
+        }
+    }
+
+    func endAll() async {
+        lock.withLock {
+            endAllCount += 1
+            activities.removeAll()
+        }
+    }
+
+    func simulateSystemDismiss(id: String) {
+        lock.withLock {
+            if let idx = activities.firstIndex(where: { $0.id == id }) {
+                let old = activities[idx]
+                activities[idx] = LiveActivitySnapshot(id: old.id, attributes: old.attributes, isAlive: false)
+            }
+        }
+    }
+
+    func simulateSystemRemoveAll() {
+        lock.withLock {
+            activities.removeAll()
+        }
+    }
+}
+
+@MainActor
+private final class SyntheticBackgroundTaskManager: CoveBackgroundTaskManaging {
+    var begunNames: [String] = []
+    var endedIDs: [UIBackgroundTaskIdentifier] = []
+    private var nextRaw = 100
+    private var handlers: [UIBackgroundTaskIdentifier: @MainActor () -> Void] = [:]
+
+    func begin(name: String, expirationHandler: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier {
+        let id = UIBackgroundTaskIdentifier(rawValue: nextRaw)
+        nextRaw += 1
+        begunNames.append(name)
+        handlers[id] = expirationHandler
+        return id
+    }
+
+    func end(_ identifier: UIBackgroundTaskIdentifier) {
+        endedIDs.append(identifier)
+        handlers.removeValue(forKey: identifier)
+    }
+
+    func triggerExpiration(for identifier: UIBackgroundTaskIdentifier) {
+        handlers[identifier]?()
+    }
+}
+
+@MainActor
+struct CoveLiveActivityAndBackgroundTests {
+    private func makeHost(name: String = "Test Host", tailscaleHost: String = "http://127.0.0.1:8420") -> HostProfile {
+        HostProfile(
+            id: "host-test",
+            name: name,
+            tailscaleHost: tailscaleHost,
+            latencyMs: 12,
+            isOnline: true,
+            sseConnected: true,
+            version: "v0.20.0",
+            latencyHistory: [12]
+        )
+    }
+
+    @Test func contentStateDecodesWithoutActiveThreadIDAndBuildsDeepLink() throws {
+        let legacyJSON = """
+        {"runningCount":1,"pendingApprovalCount":0,"headline":"Working","activeRepo":"cove","activeBranch":"main","activeProvider":"Claude","latencyMs":15,"progress":0.45}
+        """
+        let decoded = try JSONDecoder().decode(CoveLiveActivityAttributes.ContentState.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.activeThreadID == nil)
+        #expect(decoded.deepLinkURL == URL(string: "cove://tab/inbox"))
+
+        let withThread = CoveLiveActivityAttributes.ContentState(
+            runningCount: 1,
+            pendingApprovalCount: 0,
+            headline: "Working",
+            activeRepo: "cove",
+            activeBranch: "main",
+            activeProvider: "Claude",
+            latencyMs: 15,
+            progress: 0.45,
+            activeThreadID: "t2"
+        )
+        #expect(withThread.deepLinkURL == URL(string: "cove://thread/t2"))
+    }
+
+    @Test func liveActivityManagerRecreatesAfterDismissalDeduplicatesAndHandlesHostChange() async {
+        let driver = SyntheticLiveActivityDriver()
+        let manager = CoveLiveActivityManager(driver: driver)
+        let hostA = makeHost(name: "Host A", tailscaleHost: "http://10.0.0.1:8420")
+
+        manager.sync(
+            enabled: true,
+            host: hostA,
+            runningCount: 1,
+            pendingApprovalCount: 0,
+            headline: "Running tests",
+            activeRepo: "sample-repo",
+            activeBranch: "feat/api",
+            activeProvider: "Codex",
+            activeThreadID: "t2"
+        )
+        await manager.waitForPendingOperations()
+        #expect(driver.requested.count == 1)
+        #expect(driver.requested[0].id == "act-1")
+        #expect(driver.requested[0].state.activeThreadID == "t2")
+        #expect(driver.updated.isEmpty)
+
+        // Identical state while activity is alive should skip redundant update.
+        manager.sync(
+            enabled: true,
+            host: hostA,
+            runningCount: 1,
+            pendingApprovalCount: 0,
+            headline: "Running tests",
+            activeRepo: "sample-repo",
+            activeBranch: "feat/api",
+            activeProvider: "Codex",
+            activeThreadID: "t2"
+        )
+        await manager.waitForPendingOperations()
+        #expect(driver.requested.count == 1)
+        #expect(driver.updated.isEmpty)
+
+        // Changed state updates the active activity in place.
+        manager.sync(
+            enabled: true,
+            host: hostA,
+            runningCount: 1,
+            pendingApprovalCount: 0,
+            headline: "Writing patch",
+            activeRepo: "sample-repo",
+            activeBranch: "feat/api",
+            activeProvider: "Codex",
+            activeThreadID: "t2"
+        )
+        await manager.waitForPendingOperations()
+        #expect(driver.updated.count == 1)
+        #expect(driver.updated[0].id == "act-1")
+        #expect(driver.updated[0].state.headline == "Writing patch")
+
+        // If user dismisses the Live Activity on Lock Screen, next sync must recreate it.
+        driver.simulateSystemDismiss(id: "act-1")
+        manager.sync(
+            enabled: true,
+            host: hostA,
+            runningCount: 1,
+            pendingApprovalCount: 0,
+            headline: "Writing patch",
+            activeRepo: "sample-repo",
+            activeBranch: "feat/api",
+            activeProvider: "Codex",
+            activeThreadID: "t2"
+        )
+        await manager.waitForPendingOperations()
+        #expect(driver.requested.count == 2)
+        #expect(driver.requested[1].id == "act-2")
+
+        // Changing host attributes ends previous activity and creates a new one.
+        let hostB = makeHost(name: "Host B", tailscaleHost: "http://10.0.0.2:8420")
+        manager.sync(
+            enabled: true,
+            host: hostB,
+            runningCount: 1,
+            pendingApprovalCount: 0,
+            headline: "Writing patch",
+            activeRepo: "sample-repo",
+            activeBranch: "feat/api",
+            activeProvider: "Codex",
+            activeThreadID: "t2"
+        )
+        await manager.waitForPendingOperations()
+        #expect(driver.endAllCount >= 1)
+        #expect(driver.requested.count == 3)
+        #expect(driver.requested[2].attributes.hostName == "Host B")
+
+        // Going idle ends all activities cleanly.
+        manager.sync(
+            enabled: true,
+            host: hostB,
+            runningCount: 0,
+            pendingApprovalCount: 0,
+            headline: "Idle",
+            activeRepo: "sample-repo",
+            activeBranch: "main",
+            activeProvider: "Codex",
+            activeThreadID: nil
+        )
+        await manager.waitForPendingOperations()
+        #expect(driver.activities.isEmpty)
+    }
+
+    @Test func storeBackgroundGraceWindowStartsOnActiveWorkAndEndsPromptly() async throws {
+        let suiteName = "cove.test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let driver = SyntheticLiveActivityDriver()
+        let bgTasks = SyntheticBackgroundTaskManager()
+        let store = CoveStore(
+            client: SyntheticBackendClient(),
+            liveActivities: CoveLiveActivityManager(driver: driver),
+            authenticator: PassBiometricAuth(),
+            defaults: defaults,
+            backgroundTasks: bgTasks
+        )
+        await store.refreshSnapshot(silent: true)
+        await store.liveActivities.waitForPendingOperations()
+
+        // Pending approval on t1 drives activeThreadID to t1.
+        #expect(driver.requested.last?.state.activeThreadID == "t1")
+
+        // Entering background with active tasks starts one background grace task.
+        store.handleSceneDidEnterBackground()
+        #expect(bgTasks.begunNames.count == 1)
+        #expect(bgTasks.endedIDs.isEmpty)
+
+        // Returning to foreground immediately ends the background grace task.
+        await store.handleSceneBecameActive()
+        #expect(bgTasks.endedIDs.count == 1)
+
+        // Entering background again and letting expiration handler fire ends it once.
+        store.handleSceneDidEnterBackground()
+        #expect(bgTasks.begunNames.count == 2)
+        bgTasks.triggerExpiration(for: UIBackgroundTaskIdentifier(rawValue: 101))
+        #expect(bgTasks.endedIDs.count == 2)
+
+        // Entering background and finishing all active tasks proactively ends the background task.
+        store.handleSceneDidEnterBackground()
+        #expect(bgTasks.begunNames.count == 3)
+        store.resolveApproval(id: "appr-1", decision: .denied)
+        await store.liveActivities.waitForPendingOperations()
+        // t2 is still running, so activeThreadID switches to t2 and background task stays active.
+        #expect(driver.updated.last?.state.activeThreadID == "t2")
+        #expect(bgTasks.endedIDs.count == 2)
+
+        await store.cancelThread(threadID: "t2")
+        await store.liveActivities.waitForPendingOperations()
+        // All work finished -> background task ended proactively and Live Activity ended.
+        #expect(bgTasks.endedIDs.count == 3)
+        #expect(driver.activities.isEmpty)
+
+        // Entering background when idle does not start a background task.
+        store.handleSceneDidEnterBackground()
+        #expect(bgTasks.begunNames.count == 3)
+    }
+
+    @Test func foregroundDetailUpdateRefreshesLiveActivitySnippet() async throws {
+        let suiteName = "cove.test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let driver = SyntheticLiveActivityDriver()
+        let store = CoveStore(
+            client: SyntheticBackendClient(),
+            liveActivities: CoveLiveActivityManager(driver: driver),
+            authenticator: PassBiometricAuth(),
+            defaults: defaults
+        )
+        await store.refreshSnapshot(silent: true)
+        await store.liveActivities.waitForPendingOperations()
+
+        // Deny approval on t1 so t2 is the focus thread, then send a message on t2 (updates snippet immediately).
+        store.resolveApproval(id: "appr-1", decision: .denied)
+        await store.liveActivities.waitForPendingOperations()
+
+        store.composerText = "Run integration tests"
+        await store.sendComposerMessage(threadID: "t2")
+        await store.liveActivities.waitForPendingOperations()
+
+        let lastHeadline = driver.updated.last?.state.headline ?? ""
+        #expect(lastHeadline.contains("synthetic reply"))
+        #expect(driver.updated.last?.state.activeThreadID == "t2")
+
+        // Streaming detail updates via applyThreadDetail also refresh the Live Activity directly.
+        let t2Index = try #require(store.threads.firstIndex(where: { $0.id == "t2" }))
+        var streamed = store.threads[t2Index]
+        streamed.snippet = "Streaming step 3/5..."
+        await store.applyThreadDetail(streamed, at: t2Index)
+        await store.liveActivities.waitForPendingOperations()
+
+        #expect(driver.updated.last?.state.headline.contains("Streaming step 3/5...") == true)
+        #expect(driver.updated.last?.state.activeThreadID == "t2")
+    }
 }

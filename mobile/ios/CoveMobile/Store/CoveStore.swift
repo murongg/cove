@@ -2,6 +2,25 @@ import Foundation
 import SwiftUI
 import UIKit
 
+@MainActor
+public protocol CoveBackgroundTaskManaging: AnyObject {
+    func begin(name: String, expirationHandler: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier
+    func end(_ identifier: UIBackgroundTaskIdentifier)
+}
+
+@MainActor
+public final class LiveBackgroundTaskManager: CoveBackgroundTaskManaging {
+    public init() {}
+
+    public func begin(name: String, expirationHandler: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier {
+        UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expirationHandler)
+    }
+
+    public func end(_ identifier: UIBackgroundTaskIdentifier) {
+        UIApplication.shared.endBackgroundTask(identifier)
+    }
+}
+
 public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
     case inbox = 0
     case projects = 1
@@ -47,6 +66,8 @@ public final class CoveStore {
     private var liveClient: LiveCoveServeClient?
     private let defaults: UserDefaults
     private let authenticator: any CoveBiometricAuthenticator
+    private let backgroundTasks: any CoveBackgroundTaskManaging
+    private var backgroundSyncTaskID: UIBackgroundTaskIdentifier = .invalid
     public let notifications: CoveNotificationManager
     public let liveActivities: CoveLiveActivityManager
 
@@ -136,13 +157,15 @@ public final class CoveStore {
         notifications: CoveNotificationManager = CoveNotificationManager(),
         liveActivities: CoveLiveActivityManager = CoveLiveActivityManager(),
         authenticator: any CoveBiometricAuthenticator = LiveBiometricAuthenticator(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        backgroundTasks: any CoveBackgroundTaskManaging = LiveBackgroundTaskManager()
     ) {
         self.client = client
         self.notifications = notifications
         self.liveActivities = liveActivities
         self.authenticator = authenticator
         self.defaults = defaults
+        self.backgroundTasks = backgroundTasks
         self.taskPermissions = defaults.dictionary(forKey: Self.taskPermissionsKey) as? [String: String] ?? [:]
 
         if let savedLang = defaults.string(forKey: Self.languageDefaultsKey),
@@ -309,11 +332,39 @@ public final class CoveStore {
     }
 
     public func handleSceneBecameActive() async {
+        endBackgroundSyncTask()
         guard isLiveMode else { return }
         await refreshSnapshot(silent: true)
         if let openID = navigationPath.last {
             await loadThreadDetailIfLive(id: openID)
         }
+    }
+
+    /// Requests a short (~30s) iOS background execution grace window when leaving the app
+    /// while agents are active so the live SSE stream can keep updating the Live Activity
+    /// without requiring an APNs push gateway.
+    public func handleSceneDidEnterBackground() {
+        guard isLiveMode, enableLiveActivities, (runningThreadCount > 0 || !pendingApprovals.isEmpty) else {
+            endBackgroundSyncTask()
+            return
+        }
+        beginBackgroundSyncTask()
+        syncLiveActivity()
+    }
+
+    private func beginBackgroundSyncTask() {
+        endBackgroundSyncTask()
+        let taskID = backgroundTasks.begin(name: "dev.cove.live-activity-sync") { [weak self] in
+            self?.endBackgroundSyncTask()
+        }
+        backgroundSyncTaskID = taskID
+    }
+
+    private func endBackgroundSyncTask() {
+        let id = backgroundSyncTaskID
+        guard id != .invalid else { return }
+        backgroundSyncTaskID = .invalid
+        backgroundTasks.end(id)
     }
 
     private func handleSSEFrame(_ frame: CoveSSEFrame) async {
@@ -419,9 +470,12 @@ public final class CoveStore {
         }
     }
 
-    private func applyThreadDetail(_ updated: AgentThread, at index: Int, opened: Bool = false) async {
+    internal func applyThreadDetail(_ updated: AgentThread, at index: Int, opened: Bool = false) async {
         let justFinished = threads[index].status != .ready && updated.status == .ready
         threads[index] = updated
+        // Keep Live Activity in sync during streaming message.delta detail fetches
+        // (which skip full snapshot refreshes when viewing an open thread).
+        syncLiveActivity()
         if (opened || justFinished), updated.unread == true,
            navigationPath.last == updated.id, UIApplication.shared.applicationState == .active {
             await setThreadUnread(id: updated.id, unread: false)
@@ -738,6 +792,7 @@ public final class CoveStore {
                 threads[ti].messages[mi].text = immediateReply
                 threads[ti].messages[mi].isStreaming = false
                 threads[ti].snippet = immediateReply
+                syncLiveActivity()
             } else {
                 await loadThreadMessagesOnlyIfLive(id: threadID)
             }
@@ -751,6 +806,7 @@ public final class CoveStore {
                 threads[idx].messages.removeAll { $0.id == assistantID || (restore && $0.id == userTurn.id) }
                 threads[idx].status = restore ? previousStatus : .ready
                 if restore { threads[idx].snippet = previousSnippet }
+                syncLiveActivity()
             }
             if restore, client != nil, threads.contains(where: { $0.id == threadID }) {
                 let active = navigationPath.last == threadID
@@ -1031,6 +1087,7 @@ public final class CoveStore {
         notifiedApprovalIDs = []
         composerChips.removeAll { $0.attachmentData != nil }
         navigationPath = []
+        endBackgroundSyncTask()
         liveActivities.endAll()
         showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
     }
@@ -1060,12 +1117,18 @@ public final class CoveStore {
 
     public func syncLiveActivity() {
         guard let host else {
+            endBackgroundSyncTask()
             liveActivities.endAll()
             return
         }
-        let focusThread = threads.first(where: { $0.status == .waiting }) ?? threads.first(where: { $0.status == .running }) ?? threads.first
+        let pendingGate = pendingApprovals.first
+        let gateThread = pendingGate.flatMap { gate in threads.first(where: { $0.id == gate.threadID }) }
+        let focusThread = gateThread
+            ?? threads.first(where: { $0.status == .waiting })
+            ?? threads.first(where: { $0.status == .running })
+            ?? threads.first
         let headline: String
-        if let gate = pendingApprovals.first {
+        if let gate = pendingGate {
             headline = "\(gate.provider.displayName) 等待批准 \(gate.command)"
         } else if let t = focusThread {
             headline = "\(t.provider.displayName) · \(t.snippet)"
@@ -1073,15 +1136,22 @@ public final class CoveStore {
             headline = "所有 Agent 已空闲"
         }
 
+        let runningCount = runningThreadCount
+        let pendingCount = pendingApprovals.count
+        if !enableLiveActivities || (runningCount == 0 && pendingCount == 0) {
+            endBackgroundSyncTask()
+        }
+
         liveActivities.sync(
             enabled: enableLiveActivities,
             host: host,
-            runningCount: runningThreadCount,
-            pendingApprovalCount: pendingApprovals.count,
+            runningCount: runningCount,
+            pendingApprovalCount: pendingCount,
             headline: headline,
-            activeRepo: focusThread?.repoName ?? "workspace",
-            activeBranch: focusThread?.branch ?? "main",
-            activeProvider: focusThread?.provider.displayName ?? "Claude"
+            activeRepo: pendingGate?.repoName ?? focusThread?.repoName ?? "workspace",
+            activeBranch: pendingGate?.branch ?? focusThread?.branch ?? "main",
+            activeProvider: pendingGate?.provider.displayName ?? focusThread?.provider.displayName ?? "Claude",
+            activeThreadID: pendingGate?.threadID ?? focusThread?.id
         )
     }
 
