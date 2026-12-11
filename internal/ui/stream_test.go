@@ -1262,6 +1262,10 @@ func TestClickingToolFileRowOpensRightDiffPanel(t *testing.T) {
 	})
 	a.Sync()
 	tester.Frame()
+	// The expanded tool details above can push the new row below the viewport.
+	scroll := a.activeTab().chatScroll()
+	scroll.ScrollTo(0, scroll.MaxY())
+	tester.Frame()
 	if err := tester.Click("创建 snapshot.go"); err != nil {
 		t.Fatalf("click 创建 snapshot.go: %v", err)
 	}
