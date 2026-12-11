@@ -351,6 +351,7 @@ func startCodexAppServerWithArgs(
 			emittedImages = map[string]bool{}
 			openHooks     = map[string][]string{}
 			hookSequence  int
+			reviewText    string
 			doneEvent     = Event{Kind: EventDone}
 		)
 
@@ -789,6 +790,7 @@ func startCodexAppServerWithArgs(
 						ID               string          `json:"id"`
 						Type             string          `json:"type"`
 						Text             string          `json:"text"`
+						Review           string          `json:"review"`
 						Command          string          `json:"command"`
 						AggregatedOutput string          `json:"aggregatedOutput"`
 						ExitCode         *int            `json:"exitCode"`
@@ -835,6 +837,10 @@ func startCodexAppServerWithArgs(
 				case "contextCompaction":
 					if completed {
 						emit(Event{Kind: EventStatus, Text: "Context compacted"})
+					}
+				case "exitedReviewMode":
+					if completed {
+						reviewText = strings.TrimSpace(it.Review)
 					}
 				case "commandExecution":
 					cleanCmd := truncateLine(UnwrapShellCommand(it.Command), 80)
@@ -1038,6 +1044,20 @@ func startCodexAppServerWithArgs(
 					doneEvent.Outcome = TurnInterrupted
 					finishTurn(nil)
 				default:
+					// Some Codex versions emit the same review as an assistant message before completing the turn.
+					if reviewText != "" {
+						msgMu.Lock()
+						for _, text := range msgBufs {
+							if strings.TrimSpace(text) == reviewText {
+								reviewText = ""
+								break
+							}
+						}
+						msgMu.Unlock()
+						if reviewText != "" {
+							feedAgentText("review-result", reviewText, true)
+						}
+					}
 					emit(Event{Kind: EventTurnCompleted})
 					finishTurn(nil)
 				}
@@ -1206,6 +1226,21 @@ func startCodexAppServerWithArgs(
 			stateMu.Unlock()
 			emit(Event{Kind: EventSession, SessionID: sid})
 
+			var skills map[string]codexSkill
+			listCtx, cancelList := context.WithTimeout(initCtx, slashCommandListTimeout)
+			listParams := map[string]any{}
+			if req.WorktreePath != "" {
+				listParams["cwds"] = []string{req.WorktreePath}
+			}
+			list, listErr := callRPC(listCtx, "skills/list", listParams)
+			cancelList()
+			if listErr == nil && list.Error == nil {
+				if commands, discovered, parseErr := codexSkillCommands(list.Result); parseErr == nil {
+					skills = discovered
+					emit(Event{Kind: EventCommands, Commands: commands})
+				}
+			}
+
 			turnParams := map[string]any{
 				"threadId":          sid,
 				"input":             buildCodexAppServerInput(req.Prompt, req.Images),
@@ -1222,9 +1257,10 @@ func startCodexAppServerWithArgs(
 				turnParams["effort"] = eff
 			}
 
-			turnResp, err := callRPC(initCtx, "turn/start", turnParams)
+			method, params := codexSlashTurn(req, sid, skills, turnParams)
+			turnResp, err := callRPC(initCtx, method, params)
 			if err != nil {
-				return fmt.Errorf("codex app-server turn/start failed: %w", err)
+				return fmt.Errorf("codex app-server %s failed: %w", method, err)
 			}
 			if turnResp.Error != nil {
 				return fmt.Errorf("%s", turnResp.Error.Message)

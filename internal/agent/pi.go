@@ -36,6 +36,17 @@ func buildPiArgs(req RunRequest, jsonMode bool) []string {
 }
 
 func startPi(ctx context.Context, bin string, req RunRequest, emit func(Event)) (*RunHandle, error) {
+	if name, args := SplitSlashCommand(req.Prompt); name == "compact" && len(req.Images) == 0 {
+		return startPiCompact(ctx, bin, req, args, emit), nil
+	}
+	if emit != nil {
+		if commands, err := piCommands(ctx, bin, req); err == nil {
+			emit(Event{Kind: EventCommands, Commands: commands})
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	stream := &piStream{}
 	// Send the prompt on stdin so Pi never treats a leading '-' or '@' as a CLI option or local file.
 	return startSubprocess(ctx, bin, buildPiArgs(req, true), req, strings.NewReader(req.Prompt), stream.parse, func(event Event) {

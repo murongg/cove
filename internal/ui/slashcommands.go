@@ -23,12 +23,12 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 	var out []slashCommandOption
 
 	add := func(opt slashCommandOption) {
-		key := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(opt.Name), "/"))
+		opt.Name = strings.TrimPrefix(strings.TrimSpace(opt.Name), "/")
+		key := strings.ToLower(opt.Name)
 		if key == "" || seen[key] {
 			return
 		}
 		seen[key] = true
-		opt.Name = key
 		out = append(out, opt)
 	}
 
@@ -40,13 +40,12 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 				InputHint:   c.InputHint,
 			})
 		}
+		switch t.Provider {
+		case ProviderClaude, ProviderCodex, ProviderPi:
+			add(slashCommandOption{Name: "compact", Description: a.t("chat.slashCompactDesc")})
+		}
 	}
 
-	// Built-in cross-agent commands.
-	add(slashCommandOption{
-		Name:        "compact",
-		Description: a.t("chat.slashCompactDesc"),
-	})
 	add(slashCommandOption{
 		Name:        "review",
 		Description: a.t("chat.slashReviewDesc"),
@@ -65,6 +64,23 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 		})
 	}
 	return out
+}
+
+func slashCommandPrompt(t *Thread, prompt string) string {
+	name, args := agent.SplitSlashCommand(prompt)
+	if name != "review" || t.Provider == ProviderCodex {
+		return prompt
+	}
+	for _, command := range t.AvailableCommands {
+		if command.Name == name {
+			return prompt
+		}
+	}
+	const review = "Review the changes on the current branch. Report actionable findings with file and line references where available. Do not edit files."
+	if args != "" {
+		return review + "\n\n" + args
+	}
+	return review
 }
 
 func filterSlashCommands(all []slashCommandOption, input string) []slashCommandOption {
@@ -90,6 +106,10 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 		return
 	}
 	cur := composerSig.Get()
+	if !strings.HasPrefix(strings.TrimLeft(cur, " \t"), "/") {
+		return
+	}
+	_ = a.sig.chatRev.Get()
 	matches := filterSlashCommands(a.slashCommandsForThread(pane, tab, t), cur)
 	if len(matches) == 0 {
 		return
@@ -142,6 +162,3 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 		}
 	})
 }
-
-// Keep agent import referenced cleanly.
-var _ = agent.SlashCommand{}

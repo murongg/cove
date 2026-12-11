@@ -1004,7 +1004,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	req := agent.RunRequest{
 		Provider:     agent.Provider(th.Provider),
 		WorktreePath: wtPath,
-		Prompt:       prompt,
+		Prompt:       slashCommandPrompt(th, prompt),
 		Images:       images,
 		Files:        filePaths,
 		SessionID:    th.SessionID,
@@ -1466,9 +1466,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventCommands:
-		if len(ev.Commands) > 0 {
-			th.AvailableCommands = append([]agent.SlashCommand(nil), ev.Commands...)
-		}
+		th.AvailableCommands = append([]agent.SlashCommand(nil), ev.Commands...)
 
 	case agent.EventSessionInfo:
 		if title := strings.TrimSpace(ev.SessionTitle); title != "" {

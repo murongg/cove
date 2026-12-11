@@ -129,9 +129,42 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	if !tester.HasText("/deploy") || !tester.HasText("/compact") || !tester.HasText("Add tests next") {
 		t.Fatalf("expected slash menu (/deploy, /compact) and suggestion chip rendered in frame")
 	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "slash-commands-light.png"), tester.Image())
+	}
 	app.ThemeMode = 2
 	app.Sync()
 	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+
+	// A command update must refresh an already-open menu and preserve CLI spelling.
+	app.applyAgentEvent(th, lastMsg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "Mock:Check"}}}, nil, false)
+	tester.Frame()
+	if tester.HasText("/deploy") || !tester.HasText("/Mock:Check") {
+		t.Fatal("slash menu did not refresh with the updated command list")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "slash-commands-dark.png"), tester.Image())
+	}
+	if err := tester.Click("/Mock:Check"); err != nil {
+		t.Fatal(err)
+	}
+	if tab.ComposerInput != "/Mock:Check " {
+		t.Fatalf("command selection = %q", tab.ComposerInput)
+	}
+	tab.ComposerInput += "sample arguments"
+	app.sendMessageInTab(app.Panes[0], tab)
+	if th.RunHandle != nil {
+		<-th.RunHandle.Done()
+	}
+	tester.Frame()
+	if len(runner.reqs) != 2 || runner.reqs[1].Prompt != "/Mock:Check sample arguments" {
+		t.Fatalf("command did not reach the runner with its original spelling and arguments: %+v", runner.reqs)
+	}
+	app.applyAgentEvent(th, lastMsg, agent.Event{Kind: agent.EventCommands}, nil, false)
+	if len(th.AvailableCommands) != 0 {
+		t.Fatal("empty command update did not clear the old list")
+	}
 
 	// Fork the conversation and verify the first turn passes ForkSession=true.
 	forked := app.forkThreadToNewTab(app.Panes[0], th)
@@ -154,11 +187,62 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	}
 	tester.Frame()
 
-	if len(runner.reqs) != 3 || !runner.reqs[2].ForkSession || runner.reqs[2].SessionID != "sess-captured-1" {
+	if len(runner.reqs) != 4 || !runner.reqs[3].ForkSession || runner.reqs[3].SessionID != "sess-captured-1" {
 		t.Fatalf("expected retry to fork the source session, got %+v", runner.reqs)
 	}
 	if forked.ForkPending {
 		t.Fatal("expected ForkPending cleared after first forked turn")
+	}
+}
+
+func TestSlashCommandMenuForEveryAgent(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	for _, model := range availableModels {
+		t.Run(string(model.Provider), func(t *testing.T) {
+			th := &Thread{Provider: model.Provider, AvailableCommands: []agent.SlashCommand{{Name: "example-command"}}}
+			commands := app.slashCommandsForThread(nil, nil, th)
+			if matches := filterSlashCommands(commands, "/example-command"); len(matches) != 1 || matches[0].Name != "example-command" {
+				t.Fatalf("advertised command missing from menu: %+v", commands)
+			}
+			if matches := filterSlashCommands(commands, "/review"); len(matches) != 1 || matches[0].Name != "review" {
+				t.Fatalf("review command missing from menu: %+v", commands)
+			}
+			supportsCompact := model.Provider == ProviderCodex || model.Provider == ProviderPi || model.Provider == ProviderClaude
+			if matches := filterSlashCommands(commands, "/compact"); (len(matches) > 0) != supportsCompact {
+				t.Fatalf("unexpected compact entry for %s: %+v", model.Provider, matches)
+			}
+		})
+	}
+}
+
+func TestSlashReviewDispatch(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	runner := &featureCaptureRunner{}
+	app.Runner = runner
+	for _, tc := range []struct {
+		name     string
+		provider Provider
+		commands []agent.SlashCommand
+		want     string
+	}{
+		{name: "fallback", provider: ProviderZCode, want: "Review the changes on the current branch."},
+		{name: "advertised", provider: ProviderOpenCode, commands: []agent.SlashCommand{{Name: "review"}}, want: "/review example"},
+		{name: "native", provider: ProviderCodex, want: "/review example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			th := &Thread{ID: tc.name, Provider: tc.provider, Workspace: WorkspaceQuick, AvailableCommands: tc.commands}
+			app.Threads = []*Thread{th}
+			app.dispatchPromptToThread(nil, th, "/review example", nil, nil)
+			<-th.RunHandle.Done()
+			prompt := runner.reqs[len(runner.reqs)-1].Prompt
+			if !strings.HasPrefix(prompt, tc.want) || !strings.HasSuffix(prompt, "example") || th.Messages[0].Text != "/review example" {
+				t.Fatalf("review prompt = %q, visible command = %q, want prefix %q", prompt, th.Messages[0].Text, tc.want)
+			}
+		})
 	}
 }
 
