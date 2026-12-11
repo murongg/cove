@@ -809,5 +809,11 @@
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "{url} 감지됨. 같은 Tailscale 계정의 휴대폰에서 어떤 네트워크에서도 연결할 수 있습니다.",
   "settings.remote.tailscaleStatusReady": "감지됨",
-  "settings.remote.tailscaleStatusMissing": "감지 안 됨"
+  "settings.remote.tailscaleStatusMissing": "감지 안 됨",
+  "diagram.preview": "다이어그램",
+  "diagram.code": "코드",
+  "diagram.expand": "크게 보기",
+  "diagram.copy": "복사",
+  "diagram.copied": "복사됨",
+  "diagram.details": "세부 정보"
 }

@@ -809,5 +809,11 @@
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "Detected at {url}. Phones on the same tailnet can connect from any network.",
   "settings.remote.tailscaleStatusReady": "Detected",
-  "settings.remote.tailscaleStatusMissing": "Not detected"
+  "settings.remote.tailscaleStatusMissing": "Not detected",
+  "diagram.preview": "Diagram",
+  "diagram.code": "Code",
+  "diagram.expand": "Expand diagram",
+  "diagram.copy": "Copy",
+  "diagram.copied": "Copied",
+  "diagram.details": "Details"
 }
