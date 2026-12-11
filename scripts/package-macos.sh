@@ -4,6 +4,7 @@ set -euo pipefail
 # Packages Cove as a native macOS Cove.app bundle, compressed .dmg installer,
 # and .zip archive using built-in macOS tools (sips, iconutil, codesign,
 # hdiutil, ditto, and optionally xcrun notarytool + stapler).
+# Downloads the terminal library from the pinned MyGo plugin manifest.
 #
 # Usage:
 #   ./scripts/package-macos.sh [version] [arch] [out_dir]
@@ -46,9 +47,39 @@ trap cleanup EXIT
 
 APP_NAME="Cove"
 APP_DIR="${WORK_DIR}/${APP_NAME}.app"
+RESOURCES_DIR="${APP_DIR}/Contents/Resources"
+TERMINAL_DYLIB="${RESOURCES_DIR}/libghostty-vt.dylib"
 ENTITLEMENTS="${ROOT_DIR}/scripts/entitlements.plist"
-mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources" "${OUT_DIR}"
-cp "${ROOT_DIR}/LICENSE" "${APP_DIR}/Contents/Resources/LICENSE"
+mkdir -p "${APP_DIR}/Contents/MacOS" "${RESOURCES_DIR}" "${OUT_DIR}"
+cp "${ROOT_DIR}/LICENSE" "${RESOURCES_DIR}/LICENSE"
+
+bundle_terminal_library() {
+  local plugin_dir manifest count i entry url sha256
+  plugin_dir="$(cd "${ROOT_DIR}" && CGO_ENABLED=0 go list -f '{{.Dir}}' github.com/egoist/mygo/plugins/terminal)"
+  manifest="${plugin_dir}/mygo-plugin.json"
+  count="$(plutil -extract libraries raw -expect array -o - "${manifest}")"
+  for ((i = 0; i < count; i++)); do
+    if [[ "$(plutil -extract "libraries.${i}.name" raw -expect string -o - "${manifest}")" == "libghostty-vt" ]]; then
+      entry="libraries.${i}.files.darwin-${ARCH}"
+      url="$(plutil -extract "${entry}.url" raw -expect string -o - "${manifest}")"
+      sha256="$(plutil -extract "${entry}.sha256" raw -expect string -o - "${manifest}")"
+      if [[ ! "${sha256}" =~ ^[a-f0-9]{64}$ ]]; then
+        echo "Invalid libghostty-vt SHA-256 for darwin/${ARCH}" >&2
+        return 1
+      fi
+      echo "==> Downloading libghostty-vt for darwin/${ARCH}"
+      curl --fail --silent --show-error --location --max-time 120 --output "${TERMINAL_DYLIB}" "${url}"
+      printf '%s  %s\n' "${sha256}" "${TERMINAL_DYLIB}" | shasum -a 256 -c -
+      cp "${ROOT_DIR}/assets/licenses/ghostty.txt" "${RESOURCES_DIR}/LICENSE.libghostty-vt"
+      return
+    fi
+  done
+  echo "Missing libghostty-vt in ${manifest}" >&2
+  return 1
+}
+
+# MyGo resolves the terminal library from Resources in a packaged app.
+bundle_terminal_library
 
 echo "==> Building ${APP_NAME} ${VERSION} (darwin/${ARCH})"
 (
@@ -146,14 +177,18 @@ notarize_file() {
 
 if [[ "${IS_DEVELOPER_ID}" == "true" ]]; then
   echo "==> Signing ${APP_NAME}.app with Developer ID (Hardened Runtime)"
+  # codesign --deep leaves code under Resources unsigned.
+  codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${TERMINAL_DYLIB}"
   codesign --force --deep --options runtime --timestamp \
     --entitlements "${ENTITLEMENTS}" \
     --sign "${SIGN_IDENTITY}" \
     "${APP_DIR}"
 else
   echo "==> Ad-hoc signing ${APP_NAME}.app (no APPLE_SIGNING_IDENTITY configured)"
+  codesign --force --sign - "${TERMINAL_DYLIB}"
   codesign --force --deep --sign - "${APP_DIR}"
 fi
+codesign --verify --strict "${TERMINAL_DYLIB}"
 codesign --verify --deep --strict "${APP_DIR}"
 
 ZIP_PATH="${OUT_DIR}/${APP_NAME}-${VERSION}-macos-${ARCH}.zip"
