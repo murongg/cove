@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	sqlite3 "github.com/ncruces/go-sqlite3"
 )
 
 func TestQuotaResponses(t *testing.T) {
@@ -63,6 +65,71 @@ func TestQuotaPreservesZeroAndDoesNotGuessGrokPeriod(t *testing.T) {
 	}
 	if _, err := parseGrokQuota([]byte(`{"creditUsagePercent":25}`)); !errors.Is(err, ErrQuotaUnavailable) {
 		t.Fatalf("Grok result without a window = %v", err)
+	}
+}
+
+func TestGrokQuotaPrefersCurrentCreditPeriod(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload string
+		minutes int
+		used    float64
+	}{
+		{"monthly credits", `{"config":{"creditUsagePercent":30,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY","end":"2030-01-01T00:00:00Z"}}}`, quotaMonth, 30},
+		{"weekly credits with legacy fields", `{"config":{"creditUsagePercent":0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2030-01-01T00:00:00Z"},"monthlyLimit":{"val":100},"used":{"val":40}}}`, quotaWeek, 0},
+		{"legacy monthly credits", `{"config":{"monthlyLimit":{"val":100},"used":{"val":40},"billingPeriodEnd":"2030-01-01T00:00:00Z"}}`, quotaMonth, 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, err := parseGrokQuota([]byte(tc.payload))
+			if err != nil || len(q.Windows) != 1 {
+				t.Fatalf("quota = %+v, err = %v", q, err)
+			}
+			w := q.Windows[0]
+			if w.Minutes != tc.minutes || w.UsedPercent != tc.used || w.ResetsAt != quotaTime("2030-01-01T00:00:00Z") {
+				t.Fatalf("window = %+v", w)
+			}
+		})
+	}
+}
+
+func TestPiQuotaPreservesPartialResultsAndLongestCooldown(t *testing.T) {
+	dir := t.TempDir()
+	auth := `{"openai-codex":{"type":"oauth","access":"mock-codex"},"anthropic":{"type":"oauth","access":"mock-claude"},"opencode-go":{"type":"api_key","key":"mock-go"}}`
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(auth), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := quotaSource{
+		getenv: func(key string) string {
+			if key == "PI_CODING_AGENT_DIR" {
+				return dir
+			}
+			return ""
+		},
+		http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch r.URL.Host {
+			case "chatgpt.com":
+				w.Header().Set("Retry-After", "3600")
+				w.WriteHeader(http.StatusTooManyRequests)
+			case "api.anthropic.com":
+				w.Header().Set("Retry-After", "1800")
+				w.WriteHeader(http.StatusTooManyRequests)
+			case "opencode.ai":
+				w.WriteString(`{"usage":{"rolling":{"percent":25}}}`)
+			default:
+				t.Fatalf("unexpected quota host %q", r.URL.Host)
+			}
+			return w.Result(), nil
+		})},
+	}
+	start := time.Now()
+	q, err := s.read(t.Context(), CLIStatus{Provider: ProviderPi, Installed: true})
+	if len(q.Windows) != 1 || q.Windows[0].Name != "OpenCode Go" || q.Windows[0].UsedPercent != 25 {
+		t.Fatalf("partial quota = %+v", q)
+	}
+	var limited *QuotaRateLimit
+	if !errors.As(err, &limited) || limited.RetryAt.Before(start.Add(time.Hour)) {
+		t.Fatalf("expected the longest provider cooldown, got %v", err)
 	}
 }
 
@@ -248,28 +315,30 @@ func TestZCodeV2UsesSelectedCodingPlan(t *testing.T) {
 }
 
 func TestOpenCodeConsoleQuotaCredential(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "mock.db"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
 	for _, tt := range []struct {
-		name string
-		data string
-		key  string
-		org  string
+		name, integration, credentials, key, org string
 	}{
-		{"Go key", `{"integration_id":"opencode-go","value":"{\"type\":\"key\",\"key\":\"mock-go\"}"}`, "mock-go", ""},
-		{"Console login", `{"integration_id":"opencode","value":"{\"type\":\"oauth\",\"access\":\"mock-oauth\",\"metadata\":{\"orgID\":\"example-org\"}}"}`, "mock-oauth", "example-org"},
-		{"Different console", `{"integration_id":"opencode","value":"{\"type\":\"oauth\",\"access\":\"mock-other\",\"metadata\":{\"server\":\"https://example.test\",\"orgID\":\"example-org\"}}"}`, "", ""},
+		{"Go key", "opencode-go", `{"type":"key","key":"mock-go"}`, "mock-go", ""},
+		{"Console login", "opencode", `{"type":"oauth","access":"mock-oauth","metadata":{"orgID":"example-org"}}`, "mock-oauth", "example-org"},
+		{"Different console", "opencode", `{"type":"oauth","access":"mock-other","metadata":{"server":"https://example.test","orgID":"example-org"}}`, "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := sqlite3.Open(filepath.Join(dir, "mock.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if err := db.Exec(`PRAGMA journal_mode=WAL;
+CREATE TABLE credential (id INTEGER, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER);
+INSERT INTO credential VALUES (1, ` + sqlite3.Quote(tt.integration) + `, ` + sqlite3.Quote(tt.credentials) + `, 1, 0);`); err != nil {
+				t.Fatal(err)
+			}
 			s := quotaSource{
 				getenv: func(string) string { return "mock.db" },
-				run: func(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
-					if !slices.Contains(args, "-readonly") {
-						t.Fatal("OpenCode database must be read-only")
-					}
-					return []byte(tt.data), nil
+				run: func(context.Context, string, []string, ...string) ([]byte, error) {
+					t.Error("OpenCode quota required an external command")
+					return nil, errQuotaRead
 				},
 			}
 			key, console := s.openCodeDatabaseLogin(t.Context(), dir)

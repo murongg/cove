@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	sqlite3 "github.com/ncruces/go-sqlite3"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -120,21 +120,31 @@ func (s quotaSource) openCodeDatabaseLogin(ctx context.Context, dir string) (str
 	if st, err := os.Stat(db); err != nil || !st.Mode().IsRegular() {
 		return "", console
 	}
-	// OpenCode 2 stores /connect credentials in SQLite. Use the system CLI
-	// read-only, with no startup script and a fixed query.
+	// OpenCode may still be writing to this database. Leave its WAL visible and
+	// use a read-only connection with trusted schema disabled.
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	const query = `PRAGMA trusted_schema=OFF;
-SELECT json_object('integration_id', integration_id, 'value', value) FROM credential
-WHERE integration_id IN ('opencode-go', 'opencode') ORDER BY active DESC, time_created DESC, id DESC LIMIT 16;`
-	raw, err := s.run(ctx, "sqlite3", nil, "-readonly", "-batch", "-noheader", "-init", os.DevNull, db, query)
+	conn, err := sqlite3.OpenFlags(db, sqlite3.OPEN_READONLY)
 	if err != nil {
 		return "", console
 	}
-	for _, line := range bytes.Split(raw, []byte("\n")) {
-		var row struct {
-			Integration string `json:"integration_id"`
-			Value       string `json:"value"`
+	defer conn.Close()
+	conn.SetInterrupt(ctx)
+	if err := conn.Exec("PRAGMA trusted_schema=OFF"); err != nil {
+		return "", console
+	}
+	const query = `SELECT integration_id, value FROM credential
+WHERE integration_id IN ('opencode-go', 'opencode') ORDER BY active DESC, time_created DESC, id DESC LIMIT 16;`
+	stmt, _, err := conn.Prepare(query)
+	if err != nil {
+		return "", console
+	}
+	defer stmt.Close()
+	for stmt.Step() {
+		integration := stmt.ColumnText(0)
+		raw := stmt.ColumnRawText(1)
+		if len(raw) > maxQuotaResponse {
+			continue
 		}
 		var entry struct {
 			Type     string `json:"type"`
@@ -146,13 +156,13 @@ WHERE integration_id IN ('opencode-go', 'opencode') ORDER BY active DESC, time_c
 				Org    string `json:"orgID"`
 			} `json:"metadata"`
 		}
-		if json.Unmarshal(line, &row) != nil || json.Unmarshal([]byte(row.Value), &entry) != nil {
+		if json.Unmarshal(raw, &entry) != nil {
 			continue
 		}
-		if row.Integration == "opencode-go" && entry.Type == "key" && strings.TrimSpace(entry.Key) != "" {
+		if integration == "opencode-go" && entry.Type == "key" && strings.TrimSpace(entry.Key) != "" {
 			return entry.Key, console
 		}
-		if row.Integration != "opencode" || console.org != "" || entry.Metadata.Org == "" || !openCodeConsoleServer(entry.Metadata.Server) {
+		if integration != "opencode" || console.org != "" || entry.Metadata.Org == "" || !openCodeConsoleServer(entry.Metadata.Server) {
 			continue
 		}
 		if entry.Type == "oauth" && (entry.Expires == 0 || entry.Expires > time.Now().UnixMilli()) {
@@ -160,6 +170,9 @@ WHERE integration_id IN ('opencode-go', 'opencode') ORDER BY active DESC, time_c
 		} else if entry.Type == "key" {
 			console = openCodeConsoleLogin{key: entry.Key, org: entry.Metadata.Org}
 		}
+	}
+	if stmt.Err() != nil {
+		return "", openCodeConsoleLogin{}
 	}
 	return "", console
 }
@@ -222,6 +235,7 @@ func (s quotaSource) pi(ctx context.Context) (Quota, error) {
 	auth, _ := quotaJSON[map[string]credential](filepath.Join(dir, "auth.json"))
 	var result Quota
 	var readErr error = ErrQuotaUnavailable
+	var cooldown *QuotaRateLimit
 	for _, id := range []string{"openai-codex", "anthropic", "opencode-go", "zai", "zai-coding-cn"} {
 		entry := auth[id]
 		var q Quota
@@ -254,7 +268,11 @@ func (s quotaSource) pi(ctx context.Context) (Quota, error) {
 		}
 		if err != nil {
 			var limited *QuotaRateLimit
-			if errors.As(err, &limited) || errors.Is(readErr, ErrQuotaUnavailable) {
+			if errors.As(err, &limited) {
+				if cooldown == nil || limited.RetryAt.After(cooldown.RetryAt) {
+					cooldown = limited
+				}
+			} else if errors.Is(readErr, ErrQuotaUnavailable) {
 				readErr = err
 			}
 			continue
@@ -267,6 +285,10 @@ func (s quotaSource) pi(ctx context.Context) (Quota, error) {
 			}
 			result.Windows = append(result.Windows, meter)
 		}
+	}
+	if cooldown != nil {
+		// A successful provider's meters can remain visible during the cooldown.
+		return result, cooldown
 	}
 	if len(result.Windows) == 0 {
 		return Quota{}, readErr
