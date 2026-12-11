@@ -8,6 +8,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/i18n"
+	"cove/internal/remote"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -19,6 +20,7 @@ const (
 	settingsSecAgents        = 2
 	settingsSecWorktrees     = 3
 	settingsSecNotifications = 4
+	settingsSecRemote        = 5
 )
 
 func (a *App) closeSettings() {
@@ -151,6 +153,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 					{settingsSecAppearance, "settings.nav.appearance", icons.paletteIcon},
 					{settingsSecAgents, "settings.nav.agents", icons.terminal},
 					{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
+					{settingsSecRemote, "settings.nav.remote", icons.globe},
 					{settingsSecNotifications, "settings.nav.notifications", icons.bell},
 				}
 				for _, item := range items {
@@ -215,6 +218,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 									matchedAny = true
 								}
 							}
+							if showSec(settingsSecRemote) {
+								if a.renderSettingsRemote(pal, q) {
+									matchedAny = true
+								}
+							}
 							if showSec(settingsSecNotifications) {
 								if a.renderSettingsNotifications(pal, q) {
 									matchedAny = true
@@ -261,17 +269,6 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	updTitle := a.t("settings.general.updates")
 	updDesc := a.tf("settings.general.updatesDesc", map[string]any{"version": a.currentAppVersion()})
 	autoUpdTitle, autoUpdDesc := a.t("settings.general.autoUpdate"), a.t("settings.general.autoUpdateDesc")
-	mobileTitle := a.t("settings.general.mobileSync")
-	mobileDesc := a.t("settings.general.mobileSyncOffline")
-	if a.RemoteRunning() {
-		mobileDesc = a.tf("settings.general.mobileSyncDesc", map[string]any{
-			"url":     a.RemotePairingURL(),
-			"code":    a.RemotePairingCode(),
-			"devices": fmt.Sprintf("%d", a.RemotePairedDeviceCount()),
-		})
-	} else if errMsg := a.RemoteError(); errMsg != "" {
-		mobileDesc = mobileDesc + " (" + errMsg + ")"
-	}
 	obTitle, obDesc := a.t("settings.general.setupGuide"), a.t("settings.general.setupGuideDesc")
 
 	showName := matchesQuery(q, nameTitle, nameDesc)
@@ -279,9 +276,8 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
-	showMobile := matchesQuery(q, mobileTitle, mobileDesc, "mobile", "iphone", "lan", "sync", "pair", "tailscale", "remote", "手机", "同步", "局域网", "配对", "远程")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showUpd && !showAutoUpd && !showMobile && !showOb {
+	if !showName && !showLang && !showEd && !showUpd && !showAutoUpd && !showOb {
 		return false
 	}
 
@@ -396,6 +392,50 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 			})
 		}
 
+		if showOb {
+			components.SettingRow(pal, obTitle, obDesc, func() {
+				components.SecondaryButton(pal, a.t("settings.general.reopenGuide"), nil).OnClick(func() {
+					a.ShowSettings = false
+					a.OpenOnboarding()
+					a.Sync()
+				})
+			})
+		}
+	})
+	return true
+}
+
+func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
+	c := ui.Current()
+	mobileTitle := a.t("settings.general.mobileSync")
+	mobileDesc := a.t("settings.general.mobileSyncOffline")
+	if a.RemoteRunning() {
+		mobileDesc = a.tf("settings.general.mobileSyncDesc", map[string]any{
+			"url":     a.RemotePairingURL(),
+			"code":    a.RemotePairingCode(),
+			"devices": fmt.Sprintf("%d", a.RemotePairedDeviceCount()),
+		})
+	} else if errMsg := a.RemoteError(); errMsg != "" {
+		mobileDesc = mobileDesc + " (" + errMsg + ")"
+	}
+	tsURL := a.RemoteTailscaleURL()
+	tsTitle := a.t("settings.remote.tailscaleTitle")
+	tsDesc := a.t("settings.general.mobileSyncTailscaleMissing")
+	if tsURL != "" {
+		tsDesc = a.tf("settings.remote.tailscaleDetected", map[string]any{"url": tsURL})
+	}
+	relayTitle, relayDesc := a.t("settings.general.relayTitle"), a.t("settings.general.relayDesc")
+
+	showMobile := matchesQuery(q, mobileTitle, mobileDesc, "mobile", "iphone", "android", "lan", "sync", "pair", "remote", "qr", "手机", "同步", "局域网", "配对", "远程", "二维码")
+	showTailscale := matchesQuery(q, tsTitle, tsDesc, tsURL, "tailscale", "tailnet", "vpn", "remote", "远程", "跨网")
+	showRelay := matchesQuery(q, relayTitle, relayDesc, a.RelayURL, "relay", "tunnel", "remote", "vps", "vpn", "中转", "穿透", "远程", "服务器")
+	if !showMobile && !showTailscale && !showRelay {
+		return false
+	}
+
+	ui.Column().Key("sec-remote").Style(s.Width(s.Fill)).Children(func() {
+		renderSettingsSectionHeader(pal, a.t("settings.nav.remote"), a.t("settings.remote.subtitle"))
+
 		if showMobile {
 			components.SettingRow(pal, mobileTitle, mobileDesc, func() {
 				mobileSig := ui.NewSignal(a.MobileSyncEnabled && a.RemoteRunning())
@@ -429,6 +469,8 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 									s.FontSize(11),
 									s.TextColor(pal.TextSecondary),
 									s.SingleLine(true),
+									s.Grow(1),
+									s.MinWidth(0),
 								)
 								ui.Box().Style(
 									s.Padding(2, 7),
@@ -462,7 +504,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 								})
 							})
 						})
-						a.renderMobileSyncNetworkRow(pal, "set-mobile-net")
+						a.renderMobileSyncNetworkRow(pal, "set-mobile-net", false)
 					})
 				})
 			} else if a.MobileSyncEnabled && a.RemoteError() != "" {
@@ -481,14 +523,12 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 			}
 		}
 
-		if showOb {
-			components.SettingRow(pal, obTitle, obDesc, func() {
-				components.SecondaryButton(pal, a.t("settings.general.reopenGuide"), nil).OnClick(func() {
-					a.ShowSettings = false
-					a.OpenOnboarding()
-					a.Sync()
-				})
-			})
+		if showTailscale {
+			a.renderMobileSyncTailscaleRow(pal)
+		}
+
+		if showRelay {
+			a.renderMobileSyncRelayRow(pal)
 		}
 	})
 	return true
@@ -1433,13 +1473,18 @@ func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool
 	return true
 }
 
-// renderMobileSyncNetworkRow shows the Tailscale / LAN pairing switch when a
-// tailnet address was detected, or a hint with a re-detect action otherwise.
+// renderMobileSyncNetworkRow shows the Relay / Tailscale / LAN pairing switch
+// when remote routes are available, or (when showMissingHint is true, such as
+// inside the QR modal) a Tailscale hint with a re-detect action otherwise.
 // keyPrefix scopes widget keys because Settings and the QR modal render this
 // row at the same time.
-func (a *App) renderMobileSyncNetworkRow(pal components.Palette, keyPrefix string) {
+func (a *App) renderMobileSyncNetworkRow(pal components.Palette, keyPrefix string, showMissingHint bool) {
 	tsURL := a.RemoteTailscaleURL()
-	if tsURL == "" {
+	relayURL := a.RemoteRelayURL()
+	if tsURL == "" && relayURL == "" {
+		if !showMissingHint {
+			return
+		}
 		ui.Row().Key(keyPrefix+"-missing").Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 			ui.Text(a.t("settings.general.mobileSyncTailscaleMissing")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Grow(1), s.MinWidth(0))
 			components.GhostButton(pal, a.t("settings.general.mobileSyncDetect"), icons.refresh, pal.TextSecondary, false).Key(keyPrefix + "-detect").OnClick(func() {
@@ -1449,31 +1494,189 @@ func (a *App) renderMobileSyncNetworkRow(pal components.Palette, keyPrefix strin
 		return
 	}
 
+	type netChoice struct {
+		mode  string
+		label string
+	}
+	var choices []netChoice
+	if relayURL != "" {
+		choices = append(choices, netChoice{mode: mobileSyncNetworkRelay, label: a.t("settings.general.mobileSyncViaRelay")})
+	}
+	if tsURL != "" {
+		tsMode := ""
+		if relayURL != "" {
+			tsMode = mobileSyncNetworkTailscale
+		}
+		choices = append(choices, netChoice{mode: tsMode, label: a.t("settings.general.mobileSyncViaTailscale")})
+	}
+	choices = append(choices, netChoice{mode: mobileSyncNetworkLAN, label: a.t("settings.general.mobileSyncViaLAN")})
+
+	activeIdx := 0
+	activeURL := a.RemotePairingURL()
+	for i, ch := range choices {
+		switch ch.mode {
+		case mobileSyncNetworkRelay:
+			if activeURL == relayURL {
+				activeIdx = i
+			}
+		case mobileSyncNetworkLAN:
+			if activeURL == a.RemoteLANURL() {
+				activeIdx = i
+			}
+		default:
+			if activeURL == tsURL {
+				activeIdx = i
+			}
+		}
+	}
+
+	labels := make([]string, len(choices))
+	for i, ch := range choices {
+		labels[i] = ch.label
+	}
+
 	ui.Column().Key(keyPrefix).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 			ui.Text(a.t("settings.general.mobileSyncVia")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-			idx := 0
-			if a.MobileSyncNetwork == mobileSyncNetworkLAN {
-				idx = 1
-			}
-			netSeg := ui.NewSignal(idx)
+			netSeg := ui.NewSignal(activeIdx)
 			ui.Watch(netSeg.Get, func(next, _ int) {
-				if next == 1 {
-					a.SetMobileSyncNetwork(mobileSyncNetworkLAN)
-				} else {
-					a.SetMobileSyncNetwork("")
+				if next >= 0 && next < len(choices) {
+					a.SetMobileSyncNetwork(choices[next].mode)
 				}
 			})
-			components.Segmented(pal, netSeg, false,
-				a.t("settings.general.mobileSyncViaTailscale"),
-				a.t("settings.general.mobileSyncViaLAN"),
-			)
+			components.Segmented(pal, netSeg, false, labels...)
 		})
 		// Plain-HTTP tailnet URLs work, but HTTPS via `tailscale serve` avoids
 		// iOS ATS edge cases, so nudge users toward it until it is detected.
-		if a.MobileSyncNetwork != mobileSyncNetworkLAN && strings.HasPrefix(tsURL, "http://") {
+		if showMissingHint && tsURL != "" && activeURL == tsURL && strings.HasPrefix(tsURL, "http://") {
 			ui.Text(a.tf("settings.general.mobileSyncServeTip", map[string]any{"port": a.remoteListenPort()})).
 				Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+		}
+	})
+}
+
+func (a *App) renderMobileSyncTailscaleRow(pal components.Palette) {
+	tsURL := a.RemoteTailscaleURL()
+	statusText := a.t("settings.remote.tailscaleStatusMissing")
+	statusCol := pal.TextMuted
+	desc := a.t("settings.general.mobileSyncTailscaleMissing")
+	if tsURL != "" {
+		statusText = a.t("settings.remote.tailscaleStatusReady")
+		statusCol = pal.Success
+		desc = a.tf("settings.remote.tailscaleDetected", map[string]any{"url": tsURL})
+		if strings.HasPrefix(tsURL, "http://") {
+			desc += "\n" + a.tf("settings.general.mobileSyncServeTip", map[string]any{"port": a.remoteListenPort()})
+		}
+	}
+
+	ui.Column().Key("set-mobile-tailscale").Style(s.Width(s.Fill)).Children(func() {
+		components.SettingRow(pal, a.t("settings.remote.tailscaleTitle"), desc, func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(
+						s.Width(6),
+						s.Height(6),
+						s.Radius(components.RadiusPill),
+						s.Background(statusCol),
+						s.NoShrink(true),
+					)
+					ui.Text(statusText).Style(
+						s.FontSize(11),
+						s.TextColor(statusCol),
+						s.SingleLine(true),
+					)
+				})
+				components.SecondaryButton(pal, a.t("settings.general.mobileSyncDetect"), icons.refresh).Key("set-ts-detect").OnClick(func() {
+					a.refreshTailscaleAsync()
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderMobileSyncRelayRow(pal components.Palette) {
+	st := a.RemoteRelayStatus()
+	statusText := a.t("settings.general.relayStatusOff")
+	statusCol := pal.TextMuted
+	if a.RelayEnabled {
+		switch st.State {
+		case remote.RelayConnected:
+			statusText = a.t("settings.general.relayStatusConnected")
+			statusCol = pal.Success
+		case remote.RelayConnecting:
+			statusText = a.t("settings.general.relayStatusConnecting")
+			statusCol = pal.Warning
+		case remote.RelayReconnecting:
+			statusText = a.t("settings.general.relayStatusReconnecting")
+			statusCol = pal.Warning
+		case remote.RelayAuthError:
+			statusText = a.t("settings.general.relayStatusAuthError")
+			statusCol = pal.Danger
+		}
+	}
+
+	ui.Column().Key("set-mobile-relay").Style(s.Width(s.Fill)).Children(func() {
+		components.SettingRow(pal, a.t("settings.general.relayTitle"), a.t("settings.general.relayDesc"), func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(
+						s.Width(6),
+						s.Height(6),
+						s.Radius(components.RadiusPill),
+						s.Background(statusCol),
+						s.NoShrink(true),
+					)
+					ui.Text(statusText).Style(
+						s.FontSize(11),
+						s.TextColor(statusCol),
+						s.SingleLine(true),
+					)
+				})
+				relaySig := ui.NewSignal(a.RelayEnabled)
+				components.Switch(pal, "set-relay-toggle", relaySig, a.t("settings.general.relayTitle"), func(on bool) {
+					if on {
+						a.RelayEnabled = true
+						a.savePreferences()
+						if strings.TrimSpace(a.RelayURL) != "" && strings.TrimSpace(a.RelaySecret) != "" {
+							_ = a.ConfigureRelay(a.RelayURL, a.RelaySecret, true)
+						} else {
+							a.markSettings()
+						}
+					} else {
+						_ = a.ConfigureRelay(a.RelayURL, a.RelaySecret, false)
+					}
+				})
+			})
+		})
+
+		if a.RelayEnabled {
+			applyRelay := func() {
+				_ = a.ConfigureRelay(a.sig.relayURL.Peek(), a.sig.relaySecret.Peek(), true)
+			}
+			components.Inset(pal).Key("set-relay-card").Style(
+				s.Width(s.Fill),
+				s.Padding(10, 12),
+				s.Margin(8, 0, 8, 0),
+			).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					ui.Row().Key("set-relay-form").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							components.TextField(pal, "set-relay-url", a.sig.relayURL, a.t("settings.general.relayURLPlaceholder")).OnSubmit(applyRelay)
+						})
+						ui.Box().Style(s.Width(180), s.NoShrink(true)).Children(func() {
+							components.TextField(pal, "set-relay-secret", a.sig.relaySecret, a.t("settings.general.relaySecretPlaceholder")).OnSubmit(applyRelay)
+						})
+						btnLabel := a.t("settings.general.relayConnect")
+						if st.State == remote.RelayConnected || st.State == remote.RelayReconnecting {
+							btnLabel = a.t("settings.general.relayReconnect")
+						}
+						components.SecondaryButton(pal, btnLabel, icons.refresh).Key("set-relay-apply").OnClick(applyRelay)
+					})
+					if errMsg := a.RemoteRelayError(); errMsg != "" {
+						ui.Text(errMsg).Style(s.FontSize(11), s.TextColor(pal.Danger))
+					}
+				})
+			})
 		}
 	})
 }

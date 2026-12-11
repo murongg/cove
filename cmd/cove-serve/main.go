@@ -18,6 +18,11 @@ func main() {
 		case "--version", "-version", "-v":
 			fmt.Printf("cove-serve %s\n", version)
 			return
+		case "relay":
+			if err := remote.RunRelayCLI(args[1:], version); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "serve":
 			// Accept an optional leading "serve" subcommand so scripts and launchd plists
 			// written for `cove serve ...` also work with `cove-serve`.

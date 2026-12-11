@@ -135,9 +135,13 @@ type App struct {
 	NotifyComplete    bool
 	HookPort          string
 	MobileSyncEnabled bool
-	// MobileSyncNetwork is "" (prefer Tailscale when detected) or "lan".
+	// MobileSyncNetwork is "" (auto: relay -> tailscale -> lan), "relay", "tailscale", or "lan".
 	MobileSyncNetwork string
 	MobileQRModalOpen bool
+	RelayEnabled      bool
+	RelayURL          string
+	RelaySecret       string
+	RelayHostID       string
 
 	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
 	SearchQuery              string
@@ -315,6 +319,14 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.SkippedVersion = p.SkippedVersion
 	a.MobileSyncEnabled = p.MobileSyncOn()
 	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
+	a.RelayEnabled = p.RelayEnabled
+	a.RelayURL = strings.TrimSpace(p.RelayURL)
+	a.RelayHostID = strings.TrimSpace(p.RelayHostID)
+	if secPath := a.relaySecretPath(); secPath != "" {
+		if sec, err := remote.LoadRelaySecret(secPath); err == nil {
+			a.RelaySecret = sec
+		}
+	}
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -941,6 +953,9 @@ func (a *App) savePreferences() {
 		SkippedVersion:    a.SkippedVersion,
 		MobileSyncEnabled: &mobileSyncOn,
 		MobileSyncNetwork: a.MobileSyncNetwork,
+		RelayEnabled:      a.RelayEnabled,
+		RelayURL:          strings.TrimSpace(a.RelayURL),
+		RelayHostID:       strings.TrimSpace(a.RelayHostID),
 	}
 
 	a.enqueuePersist(func() {
