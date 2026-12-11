@@ -255,6 +255,13 @@ func resolveMessageQuestions(t *Thread, m *Message, displayText string) (string,
 	if m.ThinkingLive && (m.Questions == nil || m.Questions.QuestionID == "") {
 		return displayText, nil, ""
 	}
+	// Codex sends questions over RPC. Preserve its Markdown even alongside a question card.
+	if t != nil && t.Provider == ProviderCodex {
+		if card := m.Questions; card != nil && card.Structured && len(card.Questions) > 0 {
+			return displayText, card, ""
+		}
+		return displayText, nil, ""
+	}
 	if m.Questions != nil && m.Questions.Structured {
 		if m.Questions.SourceText != displayText {
 			m.Questions.SourceText = displayText
@@ -276,9 +283,6 @@ func resolveMessageQuestions(t *Thread, m *Message, displayText string) (string,
 
 	if m.Questions == nil || !m.Questions.Parsed || m.Questions.SourceText != displayText {
 		parsed, ok := agent.ExtractQuestionPrompt(displayText)
-		if !ok && t != nil && t.Provider == ProviderCodex {
-			parsed, ok = agent.ExtractCodexQuestionPrompt(displayText)
-		}
 		if ok && len(parsed.Questions) > 0 {
 			st := newQuestionCardState(parsed.Questions, false)
 			st.SourceText = displayText
