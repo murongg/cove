@@ -564,6 +564,8 @@
   "settings.general.langAuto": "Système",
   "settings.general.editor": "Éditeur externe",
   "settings.general.editorDesc": "Ouvert lors d'un clic sur IDE dans une conversation.",
+  "settings.general.backgroundRuns": "Exécuter les tâches de chat en arrière-plan",
+  "settings.general.backgroundRunsDesc": "Les nouvelles tâches de chat peuvent continuer après avoir quitté Cove. Les changements s’appliquent aux tâches lancées ensuite.",
   "settings.general.setupGuide": "Guide de premier lancement",
   "settings.general.setupGuideDesc": "Rouvrir l'assistant en 2 étapes pour la langue et les agents.",
   "settings.general.reopenGuide": "Ouvrir le guide",

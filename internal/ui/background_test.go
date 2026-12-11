@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/remote"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type backgroundFixture struct {
@@ -88,6 +91,8 @@ func TestBackgroundChatRestoresStartedTurn(t *testing.T) {
 	if pending := prefs.Threads[0].Messages[1].BackgroundRun; pending == nil || pending.ID != id {
 		t.Fatalf("pending background run was lost: %+v", pending)
 	}
+	disabled := false
+	prefs.BackgroundRuns = &disabled
 	second := newApp(prefs)
 	defer second.Close()
 	second.ResumeBackgroundRuns()
@@ -111,6 +116,70 @@ func TestBackgroundChatRestoresStartedTurn(t *testing.T) {
 		message.Text != "first" || message.BackgroundRun != nil || len(message.Approvals) != 1 ||
 		message.Approvals[0].Decision != "approved" || len(client.started) != 0 {
 		t.Fatalf("finished background run = %+v, repeated starts = %d", message, len(client.started))
+	}
+}
+
+func TestBackgroundChatSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	prefs := config.DefaultPreferences()
+	prefs.Onboarded = true
+	prefs.ThemeMode = 1
+	prefs.Threads = []config.SavedThread{{
+		ID: "th-1", Workspace: string(WorkspaceQuick), Provider: string(ProviderCodex),
+		Messages: []config.SavedMessage{{ID: "msg-u-2", IsUser: true, Text: "synthetic prompt"}, {ID: "msg-a-3"}},
+	}}
+	client := &backgroundFixture{started: make(chan string, 1), watchStarted: make(chan struct{}, 1)}
+	newApp := func(p config.Preferences) *App {
+		app := NewApp()
+		app.DisableLiveTerminal()
+		app.ApplyPreferences(path, p)
+		app.EnableBackgroundRuns(client)
+		return app
+	}
+	app := newApp(prefs)
+	defer app.Close()
+	app.OpenSettings()
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("en")
+	if !app.BackgroundRuns {
+		t.Fatal("existing preferences should enable background runs")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-background-setting-light.png"), tester.Image())
+	}
+	if err := tester.Click("Run chat tasks in the background"); err != nil {
+		t.Fatal(err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		if err := tester.Click("Dark"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-background-setting-dark.png"), tester.Image())
+	}
+	persisted, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.BackgroundRuns || persisted.BackgroundRuns == nil || *persisted.BackgroundRuns {
+		t.Fatal("the switch did not persist the disabled setting")
+	}
+
+	reopened := newApp(persisted)
+	defer reopened.Close()
+	finished := make(chan struct{}, 1)
+	reopened.Runner = &captureRunner{finished: finished}
+	thread := reopened.threadByID("th-1")
+	reopened.launchAgentTurnWithImages(thread, thread.Messages[1], "synthetic prompt", nil)
+	select {
+	case <-finished:
+		if got := thread.Messages[1].Text; got != "Synthetic reply for synthetic prompt" {
+			t.Fatalf("local reply = %q", got)
+		}
+	case <-client.started:
+		t.Fatal("a new turn was sent to the background service with the switch off")
+	case <-time.After(3 * time.Second):
+		t.Fatal("local turn did not finish")
 	}
 }
 

@@ -40,13 +40,14 @@ type backgroundRun struct {
 	request  agent.RunRequest
 }
 
-// EnableBackgroundRuns routes new desktop chat turns through the local serve process.
+// EnableBackgroundRuns connects eligible desktop chat turns to the local serve process.
 func (a *App) EnableBackgroundRuns(client backgroundClient) {
 	ctx, disconnect := context.WithCancel(context.Background())
 	a.background = backgroundRuntime{client: client, ctx: ctx, disconnect: disconnect}
 }
 
 // ResumeBackgroundRuns attaches to the original processes after the window opens.
+// The current setting applies at submission time, so previously submitted turns still reconnect.
 func (a *App) ResumeBackgroundRuns() {
 	if a.background.client == nil {
 		return

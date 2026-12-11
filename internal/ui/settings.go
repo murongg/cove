@@ -266,6 +266,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	nameTitle, nameDesc := a.t("settings.general.workspaceName"), a.t("settings.general.workspaceNameDesc")
 	langTitle, langDesc := a.t("settings.general.language"), a.t("settings.general.languageDesc")
 	edTitle, edDesc := a.t("settings.general.editor"), a.t("settings.general.editorDesc")
+	backgroundTitle, backgroundDesc := a.t("settings.general.backgroundRuns"), a.t("settings.general.backgroundRunsDesc")
 	updTitle := a.t("settings.general.updates")
 	updDesc := a.tf("settings.general.updatesDesc", map[string]any{"version": a.currentAppVersion()})
 	autoUpdTitle, autoUpdDesc := a.t("settings.general.autoUpdate"), a.t("settings.general.autoUpdateDesc")
@@ -274,10 +275,11 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showName := matchesQuery(q, nameTitle, nameDesc)
 	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "简体", "繁體", "日本語", "한국어", "español", "français", "deutsch", "language", "locale")
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
+	showBackground := a.background.client != nil && matchesQuery(q, backgroundTitle, backgroundDesc, "background", "quit")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showUpd && !showAutoUpd && !showOb {
+	if !showName && !showLang && !showEd && !showBackground && !showUpd && !showAutoUpd && !showOb {
 		return false
 	}
 
@@ -347,6 +349,16 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					}
 				})
 				components.Segmented(pal, edSig, false, "VS Code", "Cursor", "Zed")
+			})
+		}
+
+		if showBackground {
+			components.SettingRow(pal, backgroundTitle, backgroundDesc, func() {
+				enabled := ui.NewSignal(a.BackgroundRuns)
+				components.Switch(pal, "set-background-runs", enabled, backgroundTitle, func(on bool) {
+					a.BackgroundRuns = on
+					a.savePreferences()
+				})
 			})
 		}
 

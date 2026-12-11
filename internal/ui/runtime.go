@@ -971,7 +971,8 @@ func (a *App) effectiveWorkDir(th *Thread) string {
 }
 
 func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
-	if a.Runner == nil && a.background.client == nil {
+	useBackground := a.BackgroundRuns && a.background.client != nil && !th.IsDemo && a.PrefsPath != ""
+	if a.Runner == nil && !useBackground {
 		return
 	}
 	th.cancelTurn()
@@ -1042,7 +1043,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 
 		return baseline
 	}
-	if a.background.client != nil && !th.IsDemo && a.PrefsPath != "" {
+	if useBackground {
 		a.launchBackgroundRun(th, msg, req, terminalDone, captureBaseline)
 		return
 	}

@@ -221,6 +221,7 @@ type Preferences struct {
 	HookPort          string            `json:"hook_port,omitempty"`
 	DisableAutoUpdate bool              `json:"disable_auto_update,omitempty"`
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
+	BackgroundRuns    *bool             `json:"background_runs_enabled,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
 	// "" auto-prefers Relay -> Custom -> Tailscale -> LAN,

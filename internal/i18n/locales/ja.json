@@ -564,6 +564,8 @@
   "settings.general.langAuto": "システム",
   "settings.general.editor": "外部エディタ",
   "settings.general.editorDesc": "チャット上部から「エディタ」を押したときに起動するツール。",
+  "settings.general.backgroundRuns": "チャットのタスクをバックグラウンドで実行",
+  "settings.general.backgroundRunsDesc": "新しいチャットタスクは Cove を終了しても続行できます。変更は今後開始するタスクに適用されます。",
   "settings.general.setupGuide": "初回セットアップガイド",
   "settings.general.setupGuideDesc": "言語と Agent を選ぶ 2 ステップのガイドを再度開きます。",
   "settings.general.reopenGuide": "ガイドを開く",

@@ -564,6 +564,8 @@
   "settings.general.langAuto": "跟隨系統",
   "settings.general.editor": "外部編輯器",
   "settings.general.editorDesc": "在對話頂部點擊編輯器按鈕時預設開啟的工具。",
+  "settings.general.backgroundRuns": "在背景執行對話任務",
+  "settings.general.backgroundRunsDesc": "新的對話任務可在結束 Cove 後繼續執行。變更只會影響之後開始的任務。",
   "settings.general.setupGuide": "首次啟動引導",
   "settings.general.setupGuideDesc": "重新開啟兩步驟語言與 Agent 設定精靈。",
   "settings.general.reopenGuide": "開啟引導",
