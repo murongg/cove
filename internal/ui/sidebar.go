@@ -1075,7 +1075,8 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 		})
 
 		ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			if pr := latestSessionPR(th); pr != nil {
+			pr := latestSessionPR(th)
+			if pr != nil {
 				ref := "#" + pr.Number
 				ui.ButtonBase().Key(keyPrefix+"pr-"+th.ID).
 					Label(a.tf("sidebar.openPullRequest", map[string]any{"pr": ref})).
@@ -1098,7 +1099,10 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 			if th.Status == StatusWaiting {
 				components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.badgeWaiting"))
 			} else if modelTag != "" {
-				ui.Text(modelTag).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				// Give the title and PR link priority in a narrow sidebar.
+				ui.Show(func() bool { return pr == nil || a.sig.sidebarWidth.Get() >= defaultSidebarWidth }, func() {
+					ui.Text(modelTag).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				})
 			}
 
 			pinLabelKey := "sidebar.pinSession"

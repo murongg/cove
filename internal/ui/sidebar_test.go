@@ -28,7 +28,7 @@ func TestSidebarSessionPRLink(t *testing.T) {
 			app.Repos = []Repo{{ID: "repo-1", Name: "example-owner/example-project", Path: "/tmp/example-project"}}
 			active := &Thread{
 				ID: "th-1", RepoID: "repo-1", Title: "Check build", Branch: "feat/example",
-				WorktreePath: "/tmp/example-project/feature", Provider: ProviderClaude, Status: StatusReady, IsDemo: true,
+				WorktreePath: "/tmp/example-project/feature", Provider: ProviderClaude, ModelID: "claude-sonnet", Status: StatusReady, IsDemo: true,
 			}
 			reply := &Message{ID: "reply-3"}
 			withPR := &Thread{
@@ -67,12 +67,40 @@ func TestSidebarSessionPRLink(t *testing.T) {
 				savePNG(t, filepath.Join(dir, "cove-sidebar-pr-"+tc.name+".png"), tester.Image())
 			}
 
+			divider, ok := tester.Find("Divider")
+			if !ok {
+				t.Fatal("could not find the sidebar divider")
+			}
+			widePoint := divider.Center()
+			narrowPoint := ui.Point{X: widePoint.X - 36, Y: widePoint.Y}
+			wideWidth := app.SidebarWidth
+			tester.Drag(widePoint, narrowPoint)
+			if app.SidebarWidth >= wideWidth {
+				t.Fatal("dragging the sidebar divider did not narrow the sidebar")
+			}
+			prRect, hasPR = tester.Find("#42")
+			if !hasPR || tester.HasText("gpt-6.2") || !tester.HasText("sonnet") {
+				t.Fatal("narrow sidebar should keep the PR link and hide the model only on the row with a PR")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-pr-narrow-"+tc.name+".png"), tester.Image())
+			}
+
 			tester.ClickAt(prRect.Center())
 			if openedURL != prURL {
 				t.Fatalf("clicking the PR opened %q, want %q", openedURL, prURL)
 			}
 			if got := app.activeTab().ThreadID; got != active.ID {
 				t.Fatalf("clicking the PR switched to session %q", got)
+			}
+			divider, ok = tester.Find("Divider")
+			if !ok {
+				t.Fatal("could not find the narrowed sidebar divider")
+			}
+			widerPoint := ui.Point{X: widePoint.X + 12, Y: widePoint.Y}
+			tester.Drag(divider.Center(), widerPoint)
+			if app.SidebarWidth <= wideWidth || !tester.HasText("gpt-6.2") || !tester.HasText("#42") {
+				t.Fatalf("widening the sidebar should restore the model beside the PR link, width %.1f (initial %.1f)", app.SidebarWidth, wideWidth)
 			}
 			if err := tester.Click(withPR.Title); err != nil {
 				t.Fatalf("click session: %v", err)

@@ -29,6 +29,8 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
+const defaultSidebarWidth = 260
+
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
 	Win          *mygo.Window
@@ -245,7 +247,7 @@ func NewApp() *App {
 			},
 		},
 		FocusedPane:  0,
-		SidebarWidth: 260,
+		SidebarWidth: defaultSidebarWidth,
 		DiffWidth:    410,
 		ShowDiff:     false,
 		// Start generated IDs above seeded fixture IDs to avoid key collisions in ui.Context.Key.
@@ -1780,7 +1782,7 @@ func (a *App) View() {
 							ui.Split(a.sig.sidebarWidth,
 								func() { a.renderSidebar(activePal) },
 								func() { a.renderMainArea(activePal) },
-							).Reset(260).Style(style.Width(style.Fill), style.Height(style.Fill))
+							).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
 						},
 					)
 				}
