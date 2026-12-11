@@ -2,9 +2,11 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -738,4 +740,136 @@ func TestInspectWorkspaceGitPlainAndMultiRepo(t *testing.T) {
 	if ch, ok := byPath["web/new.ts"]; !ok || ch.ChangeKind != "A" {
 		t.Fatalf("expected prefixed web/new.ts addition, got %+v", byPath)
 	}
+}
+
+func TestInspectRepoClassifiesNonGitDir(t *testing.T) {
+	resetGitBinaryCacheForTest()
+	t.Cleanup(resetGitBinaryCacheForTest)
+
+	plainDir := t.TempDir()
+	_, err := InspectRepo(context.Background(), plainDir)
+	if !errors.Is(err, ErrNotGitRepo) {
+		t.Fatalf("expected ErrNotGitRepo for non-git dir, got: %v", err)
+	}
+	if errors.Is(err, ErrGitUnavailable) {
+		t.Fatalf("non-git dir must not be classified as ErrGitUnavailable: %v", err)
+	}
+}
+
+func TestRunGitFallsBackOnXCRunErrorAndCachesWorkingBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub test")
+	}
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	repoDir := initSyntheticRepo(t)
+
+	// Put a broken macOS xcrun stub named "git" first on PATH.
+	stubDir := t.TempDir()
+	brokenGit := filepath.Join(stubDir, "git")
+	stubScript := "#!/bin/sh\necho 'xcrun: error: unable to load libxcrun (dlopen(/Library/Developer/CommandLineTools/usr/lib/libxcrun.dylib, 0x0005))' >&2\nexit 1\n"
+	if err := os.WriteFile(brokenGit, []byte(stubScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prevFallbacks := gitFallbackCandidates
+	gitFallbackCandidates = []string{filepath.Join(t.TempDir(), "missing-git"), realGit}
+	resetGitBinaryCacheForTest()
+	t.Cleanup(func() {
+		gitFallbackCandidates = prevFallbacks
+		resetGitBinaryCacheForTest()
+	})
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	info, err := InspectRepo(context.Background(), repoDir)
+	if err != nil {
+		t.Fatalf("expected InspectRepo to recover via fallback git, got: %v", err)
+	}
+	if info.BaseBranch != "main" {
+		t.Fatalf("expected base branch main, got %q", info.BaseBranch)
+	}
+	if cached := cachedGitBinary(); cached != realGit {
+		t.Fatalf("expected working fallback %q to be cached, got %q", realGit, cached)
+	}
+}
+
+func TestInspectRepoClassifiesXCRunAndDubiousOwnershipAccurately(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub test")
+	}
+
+	t.Run("xcrun broken with no fallback", func(t *testing.T) {
+		stubDir := t.TempDir()
+		brokenGit := filepath.Join(stubDir, "git")
+		stubScript := "#!/bin/sh\necho 'xcrun: error: unable to load libxcrun (dlopen(/Library/Developer/CommandLineTools/usr/lib/libxcrun.dylib, 0x0005))' >&2\nexit 1\n"
+		if err := os.WriteFile(brokenGit, []byte(stubScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		prevFallbacks := gitFallbackCandidates
+		gitFallbackCandidates = nil
+		resetGitBinaryCacheForTest()
+		t.Cleanup(func() {
+			gitFallbackCandidates = prevFallbacks
+			resetGitBinaryCacheForTest()
+		})
+		t.Setenv("PATH", stubDir)
+
+		_, err := InspectRepo(context.Background(), t.TempDir())
+		if !errors.Is(err, ErrGitUnavailable) {
+			t.Fatalf("expected ErrGitUnavailable for broken xcrun, got: %v", err)
+		}
+		if errors.Is(err, ErrNotGitRepo) {
+			t.Fatalf("broken xcrun must not be mislabeled as ErrNotGitRepo: %v", err)
+		}
+		if !strings.Contains(err.Error(), "xcode-select --install") {
+			t.Fatalf("expected actionable xcode-select hint, got: %v", err)
+		}
+
+		// InspectWorkspace must propagate ErrGitUnavailable for a .git folder,
+		// while still allowing a plain non-Git folder to open.
+		fakeRepo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(fakeRepo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InspectWorkspace(context.Background(), fakeRepo); !errors.Is(err, ErrGitUnavailable) {
+			t.Fatalf("expected InspectWorkspace on .git dir to return ErrGitUnavailable, got: %v", err)
+		}
+		plainInfo, err := InspectWorkspace(context.Background(), t.TempDir())
+		if err != nil || plainInfo.IsGit {
+			t.Fatalf("expected InspectWorkspace on plain dir to succeed without git, got info=%+v err=%v", plainInfo, err)
+		}
+	})
+
+	t.Run("dubious ownership is not mislabeled as not a git repo", func(t *testing.T) {
+		stubDir := t.TempDir()
+		stubGit := filepath.Join(stubDir, "git")
+		stubScript := "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /tmp/demo' >&2\nexit 128\n"
+		if err := os.WriteFile(stubGit, []byte(stubScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		prevFallbacks := gitFallbackCandidates
+		gitFallbackCandidates = nil
+		resetGitBinaryCacheForTest()
+		t.Cleanup(func() {
+			gitFallbackCandidates = prevFallbacks
+			resetGitBinaryCacheForTest()
+		})
+		t.Setenv("PATH", stubDir)
+
+		_, err := InspectRepo(context.Background(), t.TempDir())
+		if err == nil {
+			t.Fatal("expected error for dubious ownership")
+		}
+		if errors.Is(err, ErrNotGitRepo) || errors.Is(err, ErrGitUnavailable) {
+			t.Fatalf("dubious ownership should not be mislabeled as ErrNotGitRepo or ErrGitUnavailable: %v", err)
+		}
+		if !strings.Contains(err.Error(), "dubious ownership") {
+			t.Fatalf("expected original dubious ownership message preserved, got: %v", err)
+		}
+	})
 }

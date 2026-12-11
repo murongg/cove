@@ -789,5 +789,6 @@
   "folderImport.selectAll": "Alle auswählen",
   "folderImport.deselectAll": "Leeren",
   "folderImport.importBtn": "{count} Repositories importieren",
-  "toast.importedRepos": "{count} Git-Repositories importiert"
+  "toast.importedRepos": "{count} Git-Repositories importiert",
+  "toast.gitUnavailable": "Git ist nicht verfügbar: {err}"
 }
