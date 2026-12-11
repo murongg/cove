@@ -135,6 +135,7 @@ type App struct {
 	NotifyApproval    bool
 	NotifyComplete    bool
 	HookPort          string
+	BackgroundRuns    bool
 	MobileSyncEnabled bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
 	MobileSyncNetwork string
@@ -295,6 +296,7 @@ func NewApp() *App {
 		NotifyApproval:        true,
 		NotifyComplete:        true,
 		HookPort:              "54912",
+		BackgroundRuns:        true,
 		MobileSyncEnabled:     true,
 	}
 	a.chatLayout = &paneLayout{pane: a.Panes[0]}
@@ -326,6 +328,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.HookPort = p.HookPort
 	a.DisableAutoUpdate = p.DisableAutoUpdate
 	a.SkippedVersion = p.SkippedVersion
+	a.BackgroundRuns = p.BackgroundRuns == nil || *p.BackgroundRuns
 	a.MobileSyncEnabled = p.MobileSyncOn()
 	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
 	if norm, err := remote.NormalizeCustomEndpointURL(p.CustomSyncURL); err == nil {
@@ -955,6 +958,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		}
 	}
 	prefsPath := a.PrefsPath
+	backgroundRuns := a.BackgroundRuns
 	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
 		Onboarded:         !a.ShowOnboarding,
@@ -986,6 +990,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		HookPort:          a.HookPort,
 		DisableAutoUpdate: a.DisableAutoUpdate,
 		SkippedVersion:    a.SkippedVersion,
+		BackgroundRuns:    &backgroundRuns,
 		MobileSyncEnabled: &mobileSyncOn,
 		MobileSyncNetwork: a.MobileSyncNetwork,
 		CustomSyncURL:     strings.TrimSpace(a.CustomSyncURL),

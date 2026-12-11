@@ -564,6 +564,8 @@
   "settings.general.langAuto": "跟随系统",
   "settings.general.editor": "外部编辑器",
   "settings.general.editorDesc": "在对话顶部点击编辑器按钮时默认唤起的工具。",
+  "settings.general.backgroundRuns": "后台运行对话任务",
+  "settings.general.backgroundRunsDesc": "新对话任务可在退出 Cove 后继续运行。更改仅影响之后开始的任务。",
   "settings.general.setupGuide": "首次启动引导",
   "settings.general.setupGuideDesc": "重新打开两步语言与 Agent 选择向导。",
   "settings.general.reopenGuide": "打开引导",

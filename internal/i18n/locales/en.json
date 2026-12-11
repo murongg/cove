@@ -564,6 +564,8 @@
   "settings.general.langAuto": "System",
   "settings.general.editor": "External editor",
   "settings.general.editorDesc": "Opened when clicking IDE from a worktree conversation.",
+  "settings.general.backgroundRuns": "Run chat tasks in the background",
+  "settings.general.backgroundRunsDesc": "New chat tasks can continue after you quit Cove. Changes apply to future tasks.",
   "settings.general.setupGuide": "First-launch setup guide",
   "settings.general.setupGuideDesc": "Reopen the 2-step language and agent onboarding wizard.",
   "settings.general.reopenGuide": "Open guide",

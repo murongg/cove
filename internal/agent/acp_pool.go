@@ -472,6 +472,9 @@ func startACPWithPool(
 	// The wrapped argv records the WSL distribution and Linux PATH. A warm
 	// worker belongs to the same executable, environment, and worktree.
 	sig := acpWorkerSignature(req.Provider, cmd.Path, cmd.Dir, cmd.Args, cfg.ExtraEnv)
+	if req.SessionCacheGeneration != "" {
+		sig += "\x1f" + req.SessionCacheGeneration
+	}
 	if req.Environment != nil {
 		// Credentials and PATH can change between UI launches. A warm worker
 		// must not silently reuse the previous desktop's environment.

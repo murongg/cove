@@ -192,6 +192,8 @@ type RunRequest struct {
 
 	Environment []string `json:"-"` // Optional inherited environment supplied by the desktop over its private socket.
 
+	SessionCacheGeneration string `json:"session_cache_generation,omitempty"` // A new generation reloads the same provider session in a fresh process.
+
 	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
 
 	wsl *wslRun
