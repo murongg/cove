@@ -18,36 +18,48 @@ import (
 )
 
 const (
-	droidAPIBaseURL          = "https://api.factory.ai"
-	droidAuthMePath          = "/api/app/auth/me"
-	droidBillingLimitsPath   = "/api/billing/limits"
-	droidSubscriptionPath    = "/api/organization/subscription/usage"
-	droidKeychainService     = "Factory CLI"
-	droidKeychainAccount     = "auth-encryption-key"
-	droidKeychainReadTimeout = 5 * time.Second
+	droidAPIBaseURL           = "https://api.factory.ai"
+	droidAuthMePath           = "/api/app/auth/me"
+	droidBillingLimitsPath    = "/api/billing/limits"
+	droidSubscriptionPath     = "/api/organization/subscription/usage"
+	droidKeychainService      = "Factory CLI"
+	droidKeychainAccount      = "auth-encryption-key"
+	droidLoginKeychainAccount = "auth-encryption-key-security-cli"
 )
 
+type droidQuotaCredentials struct {
+	token string
+	orgID string
+	cli   bool
+}
+
 func (s quotaSource) droid(ctx context.Context) (Quota, error) {
-	token := s.droidToken(ctx)
+	credentials := s.droidCredentials(ctx)
+	token := credentials.token
 	if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n") {
 		return Quota{}, ErrQuotaUnavailable
 	}
 
+	webHeaders := droidQuotaHeaders()
 	var (
 		plan   string
 		userID string
 	)
-	if body, status, err := s.droidGET(ctx, droidAPIBaseURL+droidAuthMePath, token); err == nil {
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return Quota{}, ErrQuotaUnavailable
-		}
-		if status == http.StatusOK {
-			plan, userID = parseDroidAuthMe(body)
+	// Missing account metadata must not prevent a separate billing request.
+	if body, status, err := s.droidGET(ctx, droidAPIBaseURL+droidAuthMePath, token, webHeaders); err == nil && status == http.StatusOK {
+		plan, userID = parseDroidAuthMe(body)
+	}
+
+	billingHeaders := webHeaders
+	if credentials.cli {
+		billingHeaders = map[string]string{"X-Factory-Client": "cli"}
+		if credentials.orgID != "" {
+			billingHeaders["X-Factory-Org-Id"] = credentials.orgID
 		}
 	}
 
 	// Prefer Factory's rolling token-rate-limits endpoint when enabled for the account.
-	if body, status, err := s.droidGET(ctx, droidAPIBaseURL+droidBillingLimitsPath, token); err == nil {
+	if body, status, err := s.droidGET(ctx, droidAPIBaseURL+droidBillingLimitsPath, token, billingHeaders); err == nil {
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
 			return Quota{}, ErrQuotaUnavailable
 		}
@@ -64,7 +76,7 @@ func (s quotaSource) droid(ctx context.Context) (Quota, error) {
 	if userID != "" {
 		usageURL += "&userId=" + url.QueryEscape(userID)
 	}
-	q, err := s.fetch(ctx, usageURL, token, droidQuotaHeaders(), parseDroidSubscriptionUsage)
+	q, err := s.fetch(ctx, usageURL, token, webHeaders, parseDroidSubscriptionUsage)
 	if err != nil {
 		return Quota{}, err
 	}
@@ -81,7 +93,7 @@ func droidQuotaHeaders() map[string]string {
 	}
 }
 
-func (s quotaSource) droidGET(ctx context.Context, rawURL, token string) ([]byte, int, error) {
+func (s quotaSource) droidGET(ctx context.Context, rawURL, token string, headers map[string]string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, quotaHTTPTimeout)
 	defer cancel()
 
@@ -91,7 +103,7 @@ func (s quotaSource) droidGET(ctx context.Context, rawURL, token string) ([]byte
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	for k, v := range droidQuotaHeaders() {
+	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	client := *s.http
@@ -108,23 +120,24 @@ func (s quotaSource) droidGET(ctx context.Context, rawURL, token string) ([]byte
 	return body, res.StatusCode, nil
 }
 
-func (s quotaSource) droidToken(ctx context.Context) string {
+func (s quotaSource) droidCredentials(ctx context.Context) droidQuotaCredentials {
 	if tok := strings.TrimSpace(s.getenv("FACTORY_API_KEY")); tok != "" {
-		return tok
+		return droidQuotaCredentials{token: tok}
 	}
-	dir := s.dir("FACTORY_HOME", ".factory")
+	homeVariable := "FACTORY_HOME"
+	if strings.TrimSpace(s.getenv("FACTORY_HOME_OVERRIDE")) != "" {
+		homeVariable = "FACTORY_HOME_OVERRIDE"
+	}
+	dir := s.dir(homeVariable, ".factory")
 	if dir == "" {
-		return ""
+		return droidQuotaCredentials{}
 	}
 	for _, name := range []string{"auth.json", "credentials.json"} {
 		if tok := readDroidJSONToken(filepath.Join(dir, name)); tok != "" {
-			return tok
+			return droidQuotaCredentials{token: tok}
 		}
 	}
-	if tok := s.readDroidAuthV2Token(ctx, dir); tok != "" {
-		return tok
-	}
-	return ""
+	return s.readDroidAuthV2Credentials(ctx, dir)
 }
 
 func readDroidJSONToken(path string) string {
@@ -151,54 +164,73 @@ func extractDroidTokenFromMap(m map[string]any) string {
 	return ""
 }
 
-// readDroidAuthV2Token decrypts Factory CLI's AES-256-GCM auth.v2.file using
-// either the plaintext fallback auth.v2.key or the macOS Keychain encryption key
-// stored under service "Factory CLI" / account "auth-encryption-key".
-func (s quotaSource) readDroidAuthV2Token(ctx context.Context, dir string) string {
-	encPath := filepath.Join(dir, "auth.v2.file")
-	info, err := os.Stat(encPath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxQuotaResponse {
-		return ""
+func (s quotaSource) readDroidAuthV2Credentials(ctx context.Context, dir string) droidQuotaCredentials {
+	// The CLI prefers secure storage if files from multiple backends coexist.
+	for _, source := range []struct{ file, account string }{
+		{"auth.v2.loginkeychain", droidLoginKeychainAccount},
+		{"auth.v2.keyring", droidKeychainAccount},
+		{"auth.v2.file", ""},
+	} {
+		path := filepath.Join(dir, source.file)
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxQuotaResponse {
+			continue
+		}
+		encrypted, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		key := s.readDroidAuthV2Key(ctx, dir, source.account)
+		if len(key) == 0 {
+			continue
+		}
+		envelope := strings.TrimSpace(string(encrypted))
+		plain, err := decryptDroidAuthV2(envelope, key)
+		if err != nil {
+			continue
+		}
+		var doc map[string]any
+		if json.Unmarshal(plain, &doc) != nil {
+			continue
+		}
+		if token := extractDroidTokenFromMap(doc); token != "" {
+			organization, _ := doc["active_organization_id"].(string)
+			// Existing JSON envelopes used the web billing request.
+			return droidQuotaCredentials{
+				token: token,
+				orgID: strings.TrimSpace(organization),
+				cli:   !strings.HasPrefix(envelope, "{"),
+			}
+		}
 	}
-	encRaw, err := os.ReadFile(encPath)
-	if err != nil || len(encRaw) == 0 {
-		return ""
-	}
-	key := s.readDroidAuthV2Key(ctx, dir)
-	if len(key) == 0 {
-		return ""
-	}
-	plain, err := decryptDroidAuthV2(encRaw, key)
-	if err != nil {
-		return ""
-	}
-	var doc map[string]any
-	if json.Unmarshal(plain, &doc) != nil {
-		return ""
-	}
-	return extractDroidTokenFromMap(doc)
+	return droidQuotaCredentials{}
 }
 
-func (s quotaSource) readDroidAuthV2Key(ctx context.Context, dir string) []byte {
-	keyPath := filepath.Join(dir, "auth.v2.key")
-	if info, err := os.Stat(keyPath); err == nil && info.Mode().IsRegular() && info.Size() <= 4096 {
-		if raw, err := os.ReadFile(keyPath); err == nil {
-			if k := decodeDroidAESKey(raw); len(k) > 0 {
-				return k
+func (s quotaSource) readDroidAuthV2Key(ctx context.Context, dir, account string) []byte {
+	if account == "" {
+		keyPath := filepath.Join(dir, "auth.v2.key")
+		if info, err := os.Stat(keyPath); err == nil && info.Mode().IsRegular() && info.Size() <= 4096 {
+			if raw, err := os.ReadFile(keyPath); err == nil {
+				if k := decodeDroidAESKey(raw); len(k) > 0 {
+					return k
+				}
 			}
 		}
-	}
-	if runtime.GOOS == "darwin" && s.run != nil {
-		keyCtx, cancel := context.WithTimeout(ctx, droidKeychainReadTimeout)
-		raw, err := s.run(keyCtx, "/usr/bin/security", nil, "find-generic-password", "-s", droidKeychainService, "-a", droidKeychainAccount, "-w")
-		cancel()
-		if err == nil {
-			if k := decodeDroidAESKey(raw); len(k) > 0 {
-				return k
-			}
+		// Only macOS has a legacy Keychain fallback for auth.v2.file.
+		if runtime.GOOS != "darwin" {
+			return nil
 		}
+		account = droidKeychainAccount
 	}
-	return nil
+	return s.readDroidSecureKey(ctx, account)
+}
+
+func readDroidWindowsKey(account string, lookup func(string) []byte) []byte {
+	if account != droidKeychainAccount {
+		return nil
+	}
+	// Droid's Windows keyring stores a generic credential under service/account.
+	return decodeDroidAESKey(lookup(droidKeychainService + "/" + account))
 }
 
 func decodeDroidAESKey(raw []byte) []byte {
@@ -217,14 +249,22 @@ func decodeDroidAESKey(raw []byte) []byte {
 	return nil
 }
 
-func decryptDroidAuthV2(raw, key []byte) ([]byte, error) {
+func decryptDroidAuthV2(encrypted string, key []byte) ([]byte, error) {
 	var env struct {
 		IV         string `json:"iv"`
 		Tag        string `json:"tag"`
 		Ciphertext string `json:"ciphertext"`
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, err
+	if strings.HasPrefix(encrypted, "{") {
+		if err := json.Unmarshal([]byte(encrypted), &env); err != nil {
+			return nil, err
+		}
+	} else {
+		parts := strings.SplitN(encrypted, ":", 3)
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("invalid Droid credential envelope")
+		}
+		env.IV, env.Tag, env.Ciphertext = parts[0], parts[1], parts[2]
 	}
 	decodeB64 := func(s string) ([]byte, error) {
 		s = strings.TrimSpace(s)
