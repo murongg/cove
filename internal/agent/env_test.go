@@ -4,8 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtractMarkedPATHHandlesNoisyShellOutput(t *testing.T) {
@@ -86,6 +88,150 @@ func TestHydratePATHFindsCLIsFromMinimalGUIPath(t *testing.T) {
 	}
 }
 
+func TestHydrateWindowsPATHFindsPackageManagerCLIs(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PATH hydration test")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		env      string
+		binary   string
+		provider Provider
+	}{
+		{name: "pnpm default", env: "LOCALAPPDATA", binary: `pnpm\bin\opencode.cmd`, provider: ProviderOpenCode},
+		{name: "pnpm custom", env: "PNPM_HOME", binary: `bin\opencode.cmd`, provider: ProviderOpenCode},
+		{name: "pnpm legacy custom", env: "PNPM_HOME", binary: "opencode.cmd", provider: ProviderOpenCode},
+		{name: "pnpm XDG home", env: "XDG_DATA_HOME", binary: `pnpm\bin\opencode.cmd`, provider: ProviderOpenCode},
+		{name: "WinGet user", env: "LOCALAPPDATA", binary: `Microsoft\WinGet\Links\claude.exe`, provider: ProviderClaude},
+		{name: "WinGet machine", env: "ProgramFiles", binary: `WinGet\Links\claude.exe`, provider: ProviderClaude},
+		{name: "WinGet x86 machine", env: "ProgramFiles(x86)", binary: `WinGet\Links\claude.exe`, provider: ProviderClaude},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			pathDir := filepath.Join(root, "inherited PATH")
+			installDir := filepath.Join(root, "package manager")
+			t.Setenv("PATH", pathDir)
+			t.Setenv("PATHEXT", ".EXE")
+			t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+			t.Setenv("USERPROFILE", root)
+			for _, name := range []string{
+				"APPDATA", "LOCALAPPDATA", "PNPM_HOME", "XDG_DATA_HOME",
+				"ProgramFiles", "ProgramFiles(x86)", "ProgramData", "NVM_HOME", "NVM_SYMLINK",
+				"CODEX_HOME", "CODEX_INSTALL_DIR",
+			} {
+				t.Setenv(name, "")
+			}
+			t.Setenv(tc.env, installDir)
+
+			writeCLI := func(path string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, nil, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			installed := filepath.Join(installDir, tc.binary)
+			writeCLI(installed)
+			HydrateShellPATH()
+			if status := DetectCLIs()[tc.provider]; !status.Installed || status.Path != installed {
+				t.Fatalf("detected %s as %+v, want %q", tc.provider, status, installed)
+			}
+
+			preferred := filepath.Join(pathDir, filepath.Base(tc.binary))
+			writeCLI(preferred)
+			HydrateShellPATH()
+			if status := DetectCLIs()[tc.provider]; !status.Installed || status.Path != preferred {
+				t.Fatalf("detected %s as %+v, want the existing PATH entry %q", tc.provider, status, preferred)
+			}
+		})
+	}
+}
+
+func TestDetectWindowsCodex(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows CLI lookup test")
+	}
+
+	for _, tc := range []struct {
+		name  string
+		path  string
+		extra []string
+	}{
+		{name: "standalone installer", path: `local\Programs\OpenAI\Codex\bin\codex.exe`},
+		{name: "custom install directory", path: `custom bin\codex.exe`},
+		{name: "custom Codex home", path: `codex home\packages\standalone\current\bin\codex.exe`},
+		{name: "desktop runtime", path: `local\OpenAI\Codex\bin\codex.exe`},
+		{
+			name: "newest installed desktop runtime",
+			path: `local\OpenAI\Codex\bin\0000000000000001\codex.exe`,
+			extra: []string{
+				`local\OpenAI\Codex\bin\0000000000000002\codex.exe`,
+				`local\OpenAI\Codex\bin\.staging-0000000000000003-test\codex.exe`,
+			},
+		},
+		{
+			name:  "PATH takes precedence",
+			path:  `path\codex.cmd`,
+			extra: []string{`local\Programs\OpenAI\Codex\bin\codex.exe`},
+		},
+		{
+			name:  "missing",
+			extra: []string{`local\OpenAI\Codex\bin\.staging-0000000000000001-test\codex.exe`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("PATH", filepath.Join(root, "path"))
+			t.Setenv("PATHEXT", ".EXE")
+			t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+			t.Setenv("USERPROFILE", filepath.Join(root, "home"))
+			t.Setenv("LOCALAPPDATA", filepath.Join(root, "local"))
+			t.Setenv("CODEX_HOME", filepath.Join(root, "codex home"))
+			t.Setenv("CODEX_INSTALL_DIR", filepath.Join(root, "custom bin"))
+
+			writeCLI := func(rel string, modified time.Time) string {
+				t.Helper()
+				path := filepath.Join(root, rel)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, nil, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, modified, modified); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			installedAt := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+			for _, extra := range tc.extra {
+				modified := installedAt.Add(-time.Hour)
+				if strings.Contains(extra, `\.staging-`) {
+					modified = installedAt.Add(time.Hour)
+				}
+				writeCLI(extra, modified)
+			}
+			var want string
+			if tc.path != "" {
+				want = writeCLI(tc.path, installedAt)
+			}
+
+			if status := DetectCLIs()[ProviderCodex]; status.Installed != (want != "") || status.Path != want {
+				t.Fatalf("DetectCLIs()[Codex] = %+v, want path %q", status, want)
+			}
+			if want != "" {
+				spec, err := BuildInteractiveCommand(RunRequest{Provider: ProviderCodex}, true)
+				if err != nil || len(spec.Command) == 0 || spec.Command[0] != want {
+					t.Fatalf("BuildInteractiveCommand() = %v, %v, want executable %q", spec.Command, err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestShellProbeArgsSupportsPOSIXAndFish(t *testing.T) {
 	argsPOSIX := shellProbeArgs("/bin/zsh", true)
 	if len(argsPOSIX) < 3 || argsPOSIX[0] != "-l" || argsPOSIX[1] != "-i" || argsPOSIX[2] != "-c" {
@@ -112,7 +258,8 @@ func TestCommonWindowsCLIDirsIncludesStandardToolchains(t *testing.T) {
 		"ProgramData":  `C:\ProgramData`,
 		"NVM_SYMLINK":  `C:\nvm4w\nodejs`,
 	}
-	dirs := commonWindowsCLIDirs(`C:\Users\demo`, func(k string) string { return envMap[k] })
+	const home = `C:\Users\demo`
+	dirs := commonWindowsCLIDirs(home, func(k string) string { return envMap[k] })
 	joined := strings.Join(dirs, "|")
 	for _, want := range []string{
 		`.local`,
@@ -126,6 +273,17 @@ func TestCommonWindowsCLIDirsIncludesStandardToolchains(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected Windows fallback dirs to include %q, got %v", want, dirs)
+		}
+	}
+	for _, want := range []string{
+		home + `\.pnpm\bin`,
+		envMap["APPDATA"] + `\pnpm\bin`,
+		envMap["LOCALAPPDATA"] + `\pnpm\bin`,
+		envMap["LOCALAPPDATA"] + `\Microsoft\WinGet\Links`,
+		envMap["ProgramFiles"] + `\WinGet\Links`,
+	} {
+		if !slices.Contains(dirs, want) {
+			t.Errorf("missing Windows fallback directory %q", want)
 		}
 	}
 }

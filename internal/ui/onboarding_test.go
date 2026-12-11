@@ -21,6 +21,9 @@ func mockCLIPath(t *testing.T, providers ...Provider) {
 	if runtime.GOOS == "windows" {
 		t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
 		t.Setenv("PATHEXT", ".EXE")
+		t.Setenv("LOCALAPPDATA", dir)
+		t.Setenv("CODEX_HOME", dir)
+		t.Setenv("CODEX_INSTALL_DIR", "")
 		ext = ".exe"
 	}
 	for _, provider := range providers {

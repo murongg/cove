@@ -289,7 +289,7 @@ type Runner interface {
 	Start(ctx context.Context, req RunRequest, onEvent func(Event)) (*RunHandle, error)
 }
 
-// CLIStatus reports whether a local CLI binary is available on PATH.
+// CLIStatus reports whether a local CLI binary is available.
 type CLIStatus struct {
 	Provider  Provider
 	Binary    string
@@ -325,9 +325,8 @@ func BinaryName(p Provider) string {
 	}
 }
 
-// ResolveCLI locates a local CLI binary on PATH. On Windows, if exec.LookPath
-// misses due to a customized PATHEXT, it also checks explicit .exe/.cmd/.bat
-// suffixes so npm/pnpm shims and standalone binaries are consistently found.
+// ResolveCLI looks on PATH first. On Windows it also tries explicit executable
+// suffixes for customized PATHEXT and checks Codex's local installation paths.
 func ResolveCLI(bin string) (string, error) {
 	if p, err := exec.LookPath(bin); err == nil && p != "" {
 		return p, nil
@@ -335,6 +334,11 @@ func ResolveCLI(bin string) (string, error) {
 	if runtime.GOOS == "windows" && filepath.Ext(bin) == "" {
 		for _, ext := range []string{".exe", ".cmd", ".bat"} {
 			if p, err := exec.LookPath(bin + ext); err == nil && p != "" {
+				return p, nil
+			}
+		}
+		if bin == "codex" {
+			if p := windowsCodexPath(); p != "" {
 				return p, nil
 			}
 		}
@@ -358,7 +362,7 @@ func ResolveCLI(bin string) (string, error) {
 	return "", fmt.Errorf("%s CLI not found in PATH", bin)
 }
 
-// DetectCLIs checks PATH for all supported local agent CLIs.
+// DetectCLIs checks for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
 	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH}
 	out := make(map[Provider]CLIStatus, len(providers))
