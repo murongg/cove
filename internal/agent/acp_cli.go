@@ -65,7 +65,15 @@ func acpCLICommand(provider Provider, binPath string, args []string) (string, []
 
 // FetchACPCLIModels reads the models advertised by the installed ACP CLI.
 func FetchACPCLIModels(ctx context.Context, provider Provider, binPath string) ([]ModelChoice, error) {
-	cfg := acpCLIConfig(RunRequest{Provider: provider})
+	return fetchACPCLIModels(ctx, provider, binPath, "")
+}
+
+func fetchACPCLIModels(ctx context.Context, provider Provider, binPath, workDir string) ([]ModelChoice, error) {
+	req := RunRequest{Provider: provider, WorktreePath: workDir}
+	cfg := acpCLIConfig(req)
+	if provider == ProviderGrok {
+		cfg = grokACPConfig(req)
+	}
 	if len(cfg.Args) == 0 {
 		return nil, fmt.Errorf("unsupported ACP CLI: %s", provider)
 	}
@@ -73,7 +81,7 @@ func FetchACPCLIModels(ctx context.Context, provider Provider, binPath string) (
 	if err != nil {
 		return nil, err
 	}
-	models, err := probeACPModels(ctx, bin, args, string(provider))
+	models, err := probeACPModelsInDir(ctx, bin, args, string(provider), workDir, cfg.AuthMethod)
 	if err != nil {
 		return nil, err
 	}

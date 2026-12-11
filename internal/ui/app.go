@@ -79,6 +79,7 @@ type App struct {
 	// Per-provider selectable models (populated with defaults + live `agy models`)
 	// and user's last-picked provider, model, thinking effort, permission mode, and per-repo base branch.
 	ProviderModels   map[Provider][]agent.ModelChoice
+	modelCatalogs    map[modelCatalogKey]*modelCatalog
 	LastProvider     Provider
 	DefaultModels    map[Provider]string
 	DefaultEfforts   map[Provider]string

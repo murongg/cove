@@ -647,6 +647,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 						a.NewWorktree.AgentDropOpen = !a.NewWorktree.AgentDropOpen
 						if a.NewWorktree.AgentDropOpen {
 							a.NewWorktree.BranchDropOpen = false
+							a.refreshWorkspaceModelsAsync(prov, expandHome(repo.Path))
 						}
 						a.markOverlays()
 					})
@@ -904,6 +905,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 										a.NewWorktree.Effort = a.defaultEffortFor(opt.Provider)
 										a.NewWorktree.ModelSearch = ""
 										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+										a.refreshWorkspaceModelsAsync(opt.Provider, expandHome(repo.Path))
 										a.markOverlays()
 									}
 								})
@@ -950,7 +952,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 								s.Cursor(s.CursorPointer),
 								s.Hover(s.Background(pal.SurfaceHover)),
 							).OnClick(func() {
-								a.refreshModelsForProviderAsync(prov)
+								a.refreshModelsAsync(prov, expandHome(repo.Path))
 							})
 							refBtn.Children(func() {
 								ui.Icon(icons.refresh).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -963,7 +965,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 						mq := strings.ToLower(strings.TrimSpace(a.sig.newWorktreeModelSearch.Get()))
 						a.sig.overlayRev.Get()
 						prov := a.NewWorktree.Provider
-						choices := a.modelsForProvider(prov)
+						choices := a.modelsForWorkspace(prov, expandHome(repo.Path))
 						var activeChoice *agent.ModelChoice
 						for i := range choices {
 							if matched, _ := choices[i].MatchesModel(a.NewWorktree.ModelID, a.NewWorktree.Effort); matched {

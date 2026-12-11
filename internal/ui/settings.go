@@ -922,18 +922,6 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 					Key("agents-redetect").
 					OnClick(func() {
 						a.RefreshCLIStatus()
-						if a.Win != nil {
-							a.refreshModelsForProviderAsync(ProviderClaude)
-							a.refreshModelsForProviderAsync(ProviderAntigravity)
-							a.refreshModelsForProviderAsync(ProviderCodex)
-							a.refreshModelsForProviderAsync(ProviderOpenCode)
-							a.refreshModelsForProviderAsync(ProviderHermes)
-							a.refreshModelsForProviderAsync(ProviderZCode)
-							a.refreshModelsForProviderAsync(ProviderPi)
-							a.refreshModelsForProviderAsync(ProviderKimi)
-							a.refreshModelsForProviderAsync(ProviderDSH)
-							a.refreshModelsForProviderAsync(ProviderDroid)
-						}
 						a.markSettings()
 					})
 			})

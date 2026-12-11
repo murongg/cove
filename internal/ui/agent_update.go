@@ -341,7 +341,7 @@ func (a *App) UpdateAgent(prov Provider) {
 			cur.ErrorMsg = ""
 			cur.Phase = AgentUpdateUpdated
 			if a.Win != nil {
-				a.refreshModelsForProviderAsync(prov)
+				a.refreshModelsAsync(prov, "")
 			}
 			verLabel := formatAgentVersion(cur.CurrentVersion)
 			if verLabel == "" {

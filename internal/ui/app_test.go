@@ -948,6 +948,7 @@ func TestChatToTUISwitcherAndSessionResume(t *testing.T) {
 }
 
 func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
+	mockCLIPath(t)
 	app := NewApp()
 	app.DisableLiveTerminal()
 	t.Cleanup(app.Close)

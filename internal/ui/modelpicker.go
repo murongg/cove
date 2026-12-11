@@ -25,6 +25,7 @@ type ModelPickerState struct {
 	SubmenuIdx  int     // Index in choices whose Thinking-effort side card is open (-1 = none)
 	SubmenuTopY float32 // Vertical alignment anchor for the floating Thinking-effort card
 	CustomDraft string
+	workDir     string
 	customSig   *ui.Signal[string]
 	submenuRev  *ui.Signal[int]
 }
@@ -51,8 +52,19 @@ func (m *ModelPickerState) ensureCustomSig() *ui.Signal[string] {
 }
 
 func (a *App) modelsForProvider(p Provider) []agent.ModelChoice {
+	return a.modelsForWorkspace(p, "")
+}
+
+func (a *App) modelsForWorkspace(p Provider, workDir string) []agent.ModelChoice {
 	if p == "" {
 		return nil
+	}
+	status := a.CLIStatus[agent.Provider(p)]
+	if catalog := a.modelCatalogs[modelCatalogKey{p, workDir}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
+		return catalog.models
+	}
+	if catalog := a.modelCatalogs[modelCatalogKey{p, ""}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
+		return catalog.models
 	}
 	if list := a.ProviderModels[p]; len(list) > 0 {
 		return list
@@ -564,7 +576,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 	})
 }
 
-func (a *App) openModelPicker(pane *ChatPane, tab *ChatTab, isBlank bool, curProv Provider, curModelID, curEffort string, anchor ui.Rect) {
+func (a *App) openModelPicker(pane *ChatPane, tab *ChatTab, isBlank bool, curProv Provider, workDir string, anchor ui.Rect) {
 	a.closeTabContextMenu()
 	a.SimplePicker.Open = false
 	a.ModelPicker = ModelPickerState{
@@ -575,9 +587,9 @@ func (a *App) openModelPicker(pane *ChatPane, tab *ChatTab, isBlank bool, curPro
 		Provider:   curProv,
 		Anchor:     anchor,
 		SubmenuIdx: -1,
+		workDir:    workDir,
 	}
-	_ = curModelID
-	_ = curEffort
+	a.refreshWorkspaceModelsAsync(curProv, workDir)
 	a.markOverlays()
 }
 
@@ -606,6 +618,7 @@ func (a *App) openSettingsModelPicker(prov Provider, anchor ui.Rect) {
 		Anchor:      anchor,
 		SubmenuIdx:  -1,
 	}
+	a.refreshWorkspaceModelsAsync(prov, "")
 	a.markOverlays()
 }
 
@@ -945,7 +958,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 			_, installed := a.isCLIInstalled(viewingProv)
 			var choices []agent.ModelChoice
 			if installed {
-				choices = a.modelsForProvider(viewingProv)
+				choices = a.modelsForWorkspace(viewingProv, a.ModelPicker.workDir)
 			}
 			if a.ModelPicker.SubmenuIdx >= len(choices) {
 				a.ModelPicker.SubmenuIdx = -1
@@ -974,6 +987,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						if idx >= 0 && idx < len(agents) && agents[idx].Provider != a.ModelPicker.Provider {
 							a.ModelPicker.Provider = agents[idx].Provider
 							a.ModelPicker.SubmenuIdx = -1
+							a.refreshWorkspaceModelsAsync(a.ModelPicker.Provider, a.ModelPicker.workDir)
 							a.markOverlays()
 						}
 					})
@@ -1100,7 +1114,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 							s.Hover(s.Background(pal.SurfaceHover)),
 						).
 						OnClick(func() {
-							a.refreshModelsForProviderAsync(prov)
+							a.refreshModelsAsync(prov, "")
 						})
 					refBtn.Children(func() {
 						ui.Icon(icons.refresh).Style(s.FontSize(12), s.TextColor(pal.TextMuted))

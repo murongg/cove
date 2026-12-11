@@ -141,7 +141,8 @@ func TestMiMoCodeACP(t *testing.T) {
 	t.Setenv("COVE_TEST_ACP_SCENARIO", "mimocode")
 	script := `#!/bin/sh
 case "$*" in
-  models) printf 'example/mock — window 128K\nexample/mock\n' ;;
+  models) [ . -ef "$COVE_TEST_MIMO_WORKTREE" ] || exit 1
+          printf 'example/mock — window 128K\nexample/mock\nexample/alternate\n' ;;
   acp) [ . -ef "$COVE_TEST_MIMO_WORKTREE" ] || exit 1
        exec "$COVE_TEST_MIMO_EXE" -test.run='^TestHelperACPServer$' ;;
   *) exit 64 ;;
@@ -154,17 +155,17 @@ esac
 	if status := DetectCLIs()[p]; !status.Installed || status.Binary != "mimo" {
 		t.Fatalf("MiMo Code detection = %+v", status)
 	}
-	models, err := FetchMiMoCodeModels(t.Context())
-	if err != nil || len(models) != 2 || models[0].ID != "" || models[1].ID != "example/mock" || len(models[1].Efforts) != 0 {
+	models, err := FetchMiMoCodeModels(t.Context(), worktree)
+	if err != nil || len(models) != 3 || models[0].ID != "" || models[1].ID != "example/mock" || models[2].ID != "example/alternate" || len(models[1].Efforts) != 0 {
 		t.Fatalf("models = %+v, err = %v", models, err)
 	}
 
-	run := func(runner *ExecRunner, sessionID, wantSession, mode string) {
+	run := func(runner *ExecRunner, sessionID, wantSession, mode, model string) {
 		t.Helper()
 		events := make(chan Event, 32)
 		h, err := runner.Start(t.Context(), RunRequest{
 			Provider: p, ThreadID: "mock-thread", WorktreePath: worktree, SessionID: sessionID,
-			Prompt: "Inspect the sample", Mode: PermissionMode(mode), Model: "example/mock",
+			Prompt: "Inspect the sample", Mode: PermissionMode(mode), Model: model,
 		}, func(e Event) { events <- e })
 		if err != nil {
 			t.Fatal(err)
@@ -187,7 +188,7 @@ esac
 				case EventError:
 					t.Fatal(e.Err)
 				case EventDone:
-					if session != wantSession || !approval || !strings.Contains(reply, "mode="+mode+" model=example/mock opt=allow") {
+					if session != wantSession || !approval || !strings.Contains(reply, "mode="+mode+" model="+model+" opt=allow") {
 						t.Fatalf("session = %q, approval = %t, reply = %q", session, approval, reply)
 					}
 					return
@@ -200,7 +201,8 @@ esac
 
 	runner := NewExecRunner()
 	defer runner.Close()
-	run(runner, "", "acp-sess-101", "build")
+	run(runner, "", "acp-sess-101", "build", models[1].ID)
+	run(runner, "acp-sess-101", "acp-sess-101", "build", models[2].ID)
 	runner.CloseThread("mock-thread")
-	run(runner, "mock-session", "mock-session", "plan")
+	run(runner, "mock-session", "mock-session", "plan", models[2].ID)
 }
