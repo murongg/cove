@@ -17,6 +17,8 @@ import (
 const (
 	pathMarkerBegin = "__COVE_PATH_BEGIN__"
 	pathMarkerEnd   = "__COVE_PATH_END__"
+
+	windowsCodexStandaloneBin = `packages\standalone\current\bin`
 )
 
 // HydrateShellPATH enriches the current process PATH with the user's shell /
@@ -152,6 +154,11 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 		parts := append([]string{base}, elems...)
 		dirs = append(dirs, strings.Join(parts, `\`))
 	}
+	addPnpmDirs := func(base string, elems ...string) {
+		// pnpm 11 moved global shims into bin. Older installs use the home directory directly.
+		addJoin(base, append(elems, "bin")...)
+		addJoin(base, elems...)
+	}
 	if home != "" {
 		addJoin(home, ".local", "bin")
 		addJoin(home, ".pi", "agent", "bin")
@@ -163,25 +170,32 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 		addJoin(home, ".mimocode", "bin")
 		addJoin(home, ".zcode", "bin")
 		addJoin(home, ".antigravity", "antigravity", "bin")
-		addJoin(home, ".codex", "packages", "standalone", "current", "bin")
+		addJoin(home, ".codex", windowsCodexStandaloneBin)
 		addJoin(home, "bin")
 		addJoin(home, ".bun", "bin")
 		addJoin(home, ".volta", "bin")
-		addJoin(home, ".pnpm")
+		addPnpmDirs(home, ".pnpm")
 		addJoin(home, "scoop", "shims")
 		addJoin(home, ".cargo", "bin")
 		addJoin(home, "go", "bin")
 		addJoin(home, ".mise", "shims")
 	}
 	if getenv != nil {
+		if pnpmHome := strings.TrimSpace(getenv("PNPM_HOME")); filepath.IsAbs(pnpmHome) {
+			addPnpmDirs(pnpmHome)
+		}
+		if xdgDataHome := strings.TrimSpace(getenv("XDG_DATA_HOME")); filepath.IsAbs(xdgDataHome) {
+			addPnpmDirs(xdgDataHome, "pnpm")
+		}
 		if appData := getenv("APPDATA"); appData != "" {
 			addJoin(appData, "npm")
-			addJoin(appData, "pnpm")
+			addPnpmDirs(appData, "pnpm")
 		}
 		if localAppData := getenv("LOCALAPPDATA"); localAppData != "" {
 			addJoin(localAppData, "pi-node", "current")
 			addJoin(localAppData, "npm")
-			addJoin(localAppData, "pnpm")
+			addPnpmDirs(localAppData, "pnpm")
+			addJoin(localAppData, "Microsoft", "WinGet", "Links")
 			addJoin(localAppData, "Yarn", "bin")
 			addJoin(localAppData, "Volta", "bin")
 			addJoin(localAppData, "Programs", "Antigravity", "bin")
@@ -206,9 +220,59 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 			addJoin(progFiles, "nodejs")
 			addJoin(progFiles, "Git", "cmd")
 			addJoin(progFiles, "Git", "usr", "bin")
+			addJoin(progFiles, "WinGet", "Links")
 		}
+		addJoin(getenv("ProgramFiles(x86)"), "WinGet", "Links")
 	}
 	return dirs
+}
+
+func windowsCodexPath() string {
+	codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if codexHome == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			codexHome = filepath.Join(home, ".codex")
+		}
+	}
+	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	for _, dir := range []string{
+		strings.TrimSpace(os.Getenv("CODEX_INSTALL_DIR")),
+		filepath.Join(codexHome, windowsCodexStandaloneBin),
+		filepath.Join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+	} {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		path := filepath.Join(dir, "codex.exe")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return windowsCodexDesktopPath(filepath.Join(localAppData, "OpenAI", "Codex", "bin"))
+}
+
+func windowsCodexDesktopPath(binDir string) string {
+	if !filepath.IsAbs(binDir) {
+		return ""
+	}
+	dirs := []string{binDir}
+	entries, _ := os.ReadDir(binDir)
+	for _, entry := range entries {
+		// Desktop retains previous runtimes by hash and stages updates in dot directories.
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+			dirs = append(dirs, filepath.Join(binDir, entry.Name()))
+		}
+	}
+	var newestPath string
+	var newestTime time.Time
+	for _, dir := range dirs {
+		path := filepath.Join(dir, "codex.exe")
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() && info.ModTime().After(newestTime) {
+			newestPath, newestTime = path, info.ModTime()
+		}
+	}
+	return newestPath
 }
 
 func mergeWindowsPATHEXT(current string) string {
