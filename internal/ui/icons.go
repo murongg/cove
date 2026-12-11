@@ -25,6 +25,8 @@ type iconSet struct {
 	chevronD     *ui.SVG
 	chevronL     *ui.SVG
 	chevronR     *ui.SVG
+	chevronsOut  *ui.SVG
+	chevronsIn   *ui.SVG
 	file         *ui.SVG
 	fileCode     *ui.SVG
 	paperclip    *ui.SVG
@@ -86,6 +88,10 @@ func mustSVG(src string) *ui.SVG {
 func loadIcons() iconSet {
 	return iconSet{
 		ellipsis: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`),
+
+		chevronsOut: mustSVG(`<svg viewBox="-6 -6 36 36" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6-6 6 6m-12 6 6 6 6-6"/></svg>`),
+		chevronsIn:  mustSVG(`<svg viewBox="-6 -6 36 36" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 6 6 6-6m-12 18 6-6 6 6"/></svg>`),
+
 		// Cove "Worktree Fork" app emblem (Concept D): base commit node branching
 		// into 3 parallel multi-agent worktree lanes forming a subtle C-inlet.
 		// Shared userSpaceOnUse gradients keep rail-to-orb transitions seamless.
