@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -347,7 +348,8 @@ func TestMobileSyncTogglePersistenceAndQRModal(t *testing.T) {
 		t.Fatalf("expected RemoteQRSVG to regenerate after code rotation")
 	}
 
-	// Render Settings -> General and open the QR modal via button click.
+	// Render Settings -> Remote & Mobile and open the QR modal via button click.
+	app.SettingsSection = settingsSecRemote
 	app.OpenSettings()
 	tester.Frame()
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -445,6 +447,7 @@ func TestMobileSyncAdvertisesTailscaleURLAndLANSwitch(t *testing.T) {
 		t.Fatalf("snapshot TailscaleHost=%q", snap.Host.TailscaleHost)
 	}
 
+	app.SettingsSection = settingsSecRemote
 	app.OpenSettings()
 	tester.Frame()
 	if !tester.HasExactText(wantTS) {
@@ -525,6 +528,7 @@ func TestMobileSyncWithoutTailscaleShowsHintAndUsesLAN(t *testing.T) {
 		t.Fatalf("expected LAN-only pairing without Tailscale, ts=%q pair=%q", app.RemoteTailscaleURL(), app.RemotePairingURL())
 	}
 
+	app.SettingsSection = settingsSecRemote
 	app.OpenSettings()
 	tester.Frame()
 	if !tester.HasText(app.t("settings.general.mobileSyncTailscaleMissing")) {
@@ -832,5 +836,152 @@ func TestDesktopRemoteProjectsTurnChangedFiles(t *testing.T) {
 	if len(wire.Files) != 1 || wire.Files[0].Path != "src/sample.txt" ||
 		wire.Files[0].ChangeKind != "A" || wire.Files[0].Added != 1 || len(wire.Files[0].Lines) != 0 {
 		t.Fatalf("expected per-turn file summary, got %s", data)
+	}
+}
+
+func TestMobileSyncSelfHostedRelayEndToEndAndUI(t *testing.T) {
+	const relaySecret = "synthetic-relay-secret-99"
+
+	relay := remote.NewRelayServer(remote.RelayServerOptions{
+		Secret:            relaySecret,
+		Version:           "v0.9.0-test",
+		KeepAliveInterval: 2 * time.Second,
+	})
+	defer relay.Close()
+	relayTS := httptest.NewServer(relay)
+	defer relayTS.Close()
+
+	tmp := t.TempDir()
+	prefsPath := filepath.Join(tmp, "preferences.json")
+	devicesPath := filepath.Join(tmp, "remote-devices.json")
+
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = prefsPath
+	app.WorkspaceName = "Synthetic Mac"
+	defer app.Close()
+
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", devicesPath); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+	if err := app.ConfigureRelay(relayTS.URL, relaySecret, true); err != nil {
+		t.Fatalf("ConfigureRelay: %v", err)
+	}
+
+	// Wait for the background tunnel to finish connecting to the httptest relay.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if app.RemoteRelayStatus().State == remote.RelayConnected {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := app.RemoteRelayStatus(); st.State != remote.RelayConnected {
+		t.Fatalf("expected relay connected, got %+v", st)
+	}
+
+	relayPubURL := app.RemoteRelayURL()
+	if !strings.HasPrefix(relayPubURL, relayTS.URL+"/h/host-") {
+		t.Fatalf("unexpected relay public URL %q", relayPubURL)
+	}
+	if app.RemotePairingURL() != relayPubURL {
+		t.Fatalf("expected pairing URL to advertise relay %q, got %q", relayPubURL, app.RemotePairingURL())
+	}
+
+	// Secret must live in 0600 relay-secret file and never leak into preferences.json.
+	app.persistWG.Wait()
+	prefsBytes, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatalf("read preferences.json: %v", err)
+	}
+	if strings.Contains(string(prefsBytes), relaySecret) {
+		t.Fatalf("relay secret leaked into preferences.json")
+	}
+	savedSec, err := remote.LoadRelaySecret(filepath.Join(tmp, "relay-secret"))
+	if err != nil || savedSec != relaySecret {
+		t.Fatalf("LoadRelaySecret = %q, %v", savedSec, err)
+	}
+
+	// Synthetic phone pairs and pulls snapshot straight through the relay tunnel.
+	pairPayload, _ := json.Marshal(map[string]string{
+		"code":        app.RemotePairingCode(),
+		"device_name": "Synthetic Phone",
+	})
+	pairResp, err := http.Post(relayPubURL+"/api/v1/pair", "application/json", bytes.NewReader(pairPayload))
+	if err != nil {
+		t.Fatalf("pair via relay: %v", err)
+	}
+	defer pairResp.Body.Close()
+	if pairResp.StatusCode != http.StatusOK {
+		t.Fatalf("pair via relay status = %d", pairResp.StatusCode)
+	}
+	var paired struct {
+		Token string        `json:"token"`
+		Host  core.HostInfo `json:"host"`
+	}
+	if err := json.NewDecoder(pairResp.Body).Decode(&paired); err != nil {
+		t.Fatalf("decode pair response: %v", err)
+	}
+	if paired.Token == "" || paired.Host.Name != "Synthetic Mac" {
+		t.Fatalf("unexpected pair payload: %+v", paired)
+	}
+
+	snapReq, _ := http.NewRequest(http.MethodGet, relayPubURL+"/api/v1/snapshot", nil)
+	snapReq.Header.Set("Authorization", "Bearer "+paired.Token)
+	snapResp, err := http.DefaultClient.Do(snapReq)
+	if err != nil {
+		t.Fatalf("snapshot via relay: %v", err)
+	}
+	defer snapResp.Body.Close()
+	if snapResp.StatusCode != http.StatusOK {
+		t.Fatalf("snapshot via relay status = %d", snapResp.StatusCode)
+	}
+
+	// Exercise Settings -> Remote & Mobile nav click & QR Modal in both Light and Dark themes.
+	app.OpenSettings()
+	tester.Frame()
+	if err := tester.Click(app.t("settings.nav.remote")); err != nil {
+		t.Fatalf("click Remote & Mobile settings nav: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasExactText(app.t("settings.general.relayTitle")) {
+		t.Fatalf("expected Settings to display relay section")
+	}
+	if !tester.HasExactText(app.t("settings.general.relayStatusConnected")) {
+		t.Fatalf("expected Settings to display Connected relay status")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-mobile-sync-relay-light.png"), tester.Image())
+	}
+
+	if err := tester.Click("Show QR"); err != nil {
+		t.Fatalf("open QR modal: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText(app.t("settings.general.mobileSyncQRHintRelay")) {
+		t.Fatalf("expected relay-specific QR hint in modal")
+	}
+	app.ThemeMode = 2
+	app.Sync()
+	tester.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-relay-dark.png"), tester.Image())
+	}
+
+	// Switching to LAN inside the QR modal preserves code and swaps host.
+	codeBefore := app.RemotePairingCode()
+	if err := tester.Click("LAN"); err != nil {
+		t.Fatalf("switch to LAN: %v", err)
+	}
+	tester.Frame()
+	if app.RemotePairingURL() != app.RemoteLANURL() || app.RemotePairingCode() != codeBefore {
+		t.Fatalf("LAN switch failed: url=%q code=%q", app.RemotePairingURL(), app.RemotePairingCode())
+	}
+
+	// Disabling relay tears down the tunnel cleanly.
+	if err := app.SetRelayEnabled(false); err != nil {
+		t.Fatalf("disable relay: %v", err)
+	}
+	if app.RemoteRelayURL() != "" || app.RemoteRelayStatus().State != remote.RelayDisconnected {
+		t.Fatalf("expected relay disconnected after disabling, url=%q status=%+v", app.RemoteRelayURL(), app.RemoteRelayStatus())
 	}
 }

@@ -211,6 +211,11 @@ func main() {
 				log.Fatal(err)
 			}
 			return
+		case "relay":
+			if err := remote.RunRelayCLI(os.Args[2:], version); err != nil {
+				log.Fatal(err)
+			}
+			return
 		}
 	}
 

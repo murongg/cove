@@ -212,8 +212,12 @@ type Preferences struct {
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
-	// "" auto-prefers Tailscale when detected, "lan" forces the Wi-Fi address.
+	// "" auto-prefers Tailscale when detected, "lan" forces the Wi-Fi address,
+	// "relay" advertises the configured self-hosted relay tunnel URL.
 	MobileSyncNetwork string `json:"mobile_sync_network,omitempty"`
+	RelayEnabled      bool   `json:"relay_enabled,omitempty"`
+	RelayURL          string `json:"relay_url,omitempty"`
+	RelayHostID       string `json:"relay_host_id,omitempty"`
 }
 
 // MobileSyncOn reports whether embedded LAN mobile sync should auto-start (default true).

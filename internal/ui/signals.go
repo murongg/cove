@@ -58,6 +58,8 @@ type appSignals struct {
 	notifyComplete    *ui.Signal[bool]
 	disableAutoUpdate *ui.Signal[bool]
 	mobileSyncEnabled *ui.Signal[bool]
+	relayURL          *ui.Signal[string]
+	relaySecret       *ui.Signal[string]
 	workspaceName     *ui.Signal[string]
 	worktreeRoot      *ui.Signal[string]
 	defaultBaseBranch *ui.Signal[string]
@@ -133,6 +135,8 @@ func (a *App) ensureSignals() {
 	a.sig.notifyComplete = ui.NewSignal(a.NotifyComplete)
 	a.sig.disableAutoUpdate = ui.NewSignal(a.DisableAutoUpdate)
 	a.sig.mobileSyncEnabled = ui.NewSignal(a.MobileSyncEnabled)
+	a.sig.relayURL = ui.NewSignal(a.RelayURL)
+	a.sig.relaySecret = ui.NewSignal(a.RelaySecret)
 	a.sig.workspaceName = ui.NewSignal(a.WorkspaceName)
 	a.sig.worktreeRoot = ui.NewSignal(a.WorktreeRoot)
 	a.sig.defaultBaseBranch = ui.NewSignal(a.DefaultBaseBranch)
@@ -359,6 +363,8 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.notifyComplete, a.NotifyComplete)
 	setIfDiff(a.sig.disableAutoUpdate, a.DisableAutoUpdate)
 	setIfDiff(a.sig.mobileSyncEnabled, a.MobileSyncEnabled)
+	setIfDiff(a.sig.relayURL, a.RelayURL)
+	setIfDiff(a.sig.relaySecret, a.RelaySecret)
 	setIfDiff(a.sig.workspaceName, a.WorkspaceName)
 	setIfDiff(a.sig.worktreeRoot, a.WorktreeRoot)
 	setIfDiff(a.sig.defaultBaseBranch, a.DefaultBaseBranch)
@@ -558,6 +564,8 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NotifyComplete = a.sig.notifyComplete.Get() })
 	ui.Effect(func() { a.DisableAutoUpdate = a.sig.disableAutoUpdate.Get() })
 	ui.Effect(func() { a.MobileSyncEnabled = a.sig.mobileSyncEnabled.Get() })
+	ui.Effect(func() { a.RelayURL = a.sig.relayURL.Get() })
+	ui.Effect(func() { a.RelaySecret = a.sig.relaySecret.Get() })
 	ui.Effect(func() { a.WorkspaceName = a.sig.workspaceName.Get() })
 	ui.Effect(func() { a.WorktreeRoot = a.sig.worktreeRoot.Get() })
 	ui.Effect(func() { a.DefaultBaseBranch = a.sig.defaultBaseBranch.Get() })

@@ -300,7 +300,9 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 			a.sig.settingsRev.Get()
 
 			hintKey := "settings.general.mobileSyncQRHint"
-			if ts := a.RemoteTailscaleURL(); ts != "" && a.RemotePairingURL() == ts {
+			if relay := a.RemoteRelayURL(); relay != "" && a.RemotePairingURL() == relay {
+				hintKey = "settings.general.mobileSyncQRHintRelay"
+			} else if ts := a.RemoteTailscaleURL(); ts != "" && a.RemotePairingURL() == ts {
 				hintKey = "settings.general.mobileSyncQRHintTailscale"
 			}
 			ui.Text(a.t(hintKey)).
@@ -330,6 +332,8 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 							s.FontSize(11),
 							s.TextColor(pal.TextSecondary),
 							s.SingleLine(true),
+							s.Grow(1),
+							s.MinWidth(0),
 						)
 						ui.Text(a.RemotePairingCode()).Style(
 							s.Font(pal.EffectiveMonoFont()),
@@ -339,7 +343,7 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 							s.SingleLine(true),
 						)
 					})
-					a.renderMobileSyncNetworkRow(pal, "mobile-qr-net")
+					a.renderMobileSyncNetworkRow(pal, "mobile-qr-net", true)
 				})
 			})
 

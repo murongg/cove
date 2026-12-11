@@ -41,6 +41,9 @@ func RunServeCLI(args []string, version string) error {
 	apnsSandbox := fs.Bool("apns-sandbox", true, "Use APNs sandbox endpoint (true for Xcode debug builds)")
 	printLaunchd := fs.Bool("print-launchd", false, "Print a ready-to-use macOS launchd plist and exit")
 	noTailscale := fs.Bool("no-tailscale", false, "Do not auto-advertise the Tailscale address in the pairing QR (LAN only)")
+	relayURL := fs.String("relay", os.Getenv("COVE_RELAY_URL"), "Self-hosted Cove relay server URL (e.g. https://cove.example.com)")
+	relaySecret := fs.String("relay-secret", os.Getenv("COVE_RELAY_SECRET"), "Shared secret for authenticating with the Cove relay server")
+	relayHostID := fs.String("relay-host-id", os.Getenv("COVE_RELAY_HOST_ID"), "Stable host ID registered on the relay server (auto-generated and persisted if empty)")
 	var repos multiFlag
 	fs.Var(&repos, "repo", "Register a local Git repository path (repeatable)")
 
@@ -72,6 +75,42 @@ func RunServeCLI(args []string, version string) error {
 		tsStatus = DetectTailscaleSystem(listenPort)
 	}
 	advHost, viaTailscale := resolveServeAdvertisedHost(*publicHost, lanHost, tsStatus, *noTailscale, listenPort)
+
+	cleanRelayURL := strings.TrimSpace(*relayURL)
+	cleanRelaySecret := strings.TrimSpace(*relaySecret)
+	cleanRelayHostID := strings.TrimSpace(*relayHostID)
+	if cleanRelayURL != "" {
+		normRelay, normErr := NormalizeRelayBaseURL(cleanRelayURL)
+		if normErr != nil {
+			return fmt.Errorf("invalid --relay URL: %w", normErr)
+		}
+		cleanRelayURL = normRelay
+		if cleanRelaySecret == "" {
+			if secPath, secErr := DefaultRelaySecretPath(); secErr == nil {
+				cleanRelaySecret, _ = LoadRelaySecret(secPath)
+			}
+		}
+		if cleanRelaySecret == "" {
+			return fmt.Errorf("--relay-secret (or COVE_RELAY_SECRET) is required when --relay is set")
+		}
+		if cleanRelayHostID == "" {
+			if prefs, loadErr := config.Load(prefsPath); loadErr == nil && ValidateRelayHostID(prefs.RelayHostID) {
+				cleanRelayHostID = prefs.RelayHostID
+			} else {
+				cleanRelayHostID = GenerateRelayHostID()
+				if loadErr == nil {
+					prefs.RelayHostID = cleanRelayHostID
+					_ = config.Save(prefsPath, prefs)
+				}
+			}
+		} else if !ValidateRelayHostID(cleanRelayHostID) {
+			return fmt.Errorf("invalid --relay-host-id %q", cleanRelayHostID)
+		}
+		if strings.TrimSpace(*publicHost) == "" {
+			advHost = RelayPublicHostURL(cleanRelayURL, cleanRelayHostID)
+			viaTailscale = false
+		}
+	}
 
 	auth, err := NewAuthStore(devicesPath)
 	if err != nil {
@@ -129,20 +168,49 @@ func RunServeCLI(args []string, version string) error {
 	if tsURL := tsStatus.BaseURL(listenPort); tsURL != "" {
 		fmt.Printf("Tailscale address (any network):\n  %s\n", tsURL)
 	}
-	if viaTailscale {
+	if cleanRelayURL != "" {
+		fmt.Printf("Relay address (any network, no VPN):\n  %s\n", RelayPublicHostURL(cleanRelayURL, cleanRelayHostID))
+	} else if viaTailscale {
 		fmt.Printf("Pairing QR advertises Tailscale (use --no-tailscale for LAN only).\n")
 	}
 	fmt.Printf("\nOne-time mobile pairing code (valid 10m): %s\n", pairCode)
 	fmt.Printf("Pairing URI: %s\n\n", pairURI)
 
+	apiHandler := NewServer(eng, auth)
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           NewServer(eng, auth),
+		Handler:           apiHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if cleanRelayURL != "" {
+		tunnel, tErr := NewRelayTunnel(RelayTunnelConfig{
+			RelayURL: cleanRelayURL,
+			Secret:   cleanRelaySecret,
+			HostID:   cleanRelayHostID,
+			HostName: *hostName,
+			Handler:  apiHandler,
+			OnStatus: func(st RelayStatus) {
+				switch st.State {
+				case RelayConnected:
+					fmt.Printf("Relay tunnel connected: %s\n", st.PublicURL)
+				case RelayReconnecting:
+					fmt.Fprintf(os.Stderr, "Relay tunnel disconnected (%s); reconnecting...\n", st.Err)
+				case RelayAuthError:
+					fmt.Fprintf(os.Stderr, "Relay tunnel authentication failed: %s\n", st.Err)
+				}
+			},
+		})
+		if tErr != nil {
+			return fmt.Errorf("init relay tunnel: %w", tErr)
+		}
+		tunnel.Start(ctx)
+		defer tunnel.Stop()
+	}
+
 	return ServeWithGracefulShutdown(ctx, srv)
 }
 
