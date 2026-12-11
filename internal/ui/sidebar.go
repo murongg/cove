@@ -326,35 +326,37 @@ func (a *App) renderSidebar(pal components.Palette) {
 								repoCollapsed := q == "" && a.RepoCollapsed[repo.ID]
 
 								ui.Column().Key(repo.ID).Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-									repoHdr := ui.Row().Key("repo-hdr-"+repo.ID).Group().Style(
+									// Keep click/pointer handlers on the outer ui.Row (without RoleButton) so the
+									// entire hovered row is clickable while nested action buttons stay independent
+									// in hit-testing and remain visible in the accessibility tree.
+									repoHdr := ui.Row().Key("repo-hdr-"+repo.ID).Group().Label(repo.Name).Focusable().Style(
+										s.Width(s.Fill),
 										s.Padding(2, 4, 2, 2),
 										s.Radius(7),
 										s.Align(s.Center),
 										s.Justify(s.SpaceBetween),
 										s.Gap(4),
+										s.Cursor(s.CursorPointer),
 										s.Hover(s.Background(pal.SurfaceHover)),
 										components.HoverTransition,
-									)
+									).OnClick(func() {
+										a.RepoCollapsed[repoCopy.ID] = !a.RepoCollapsed[repoCopy.ID]
+										a.markSidebar()
+									})
+									repoHdr.OnPointer(func(ev ui.PointerEvent) {
+										if ev.Kind == ui.PointerPress && ev.Button == 1 {
+											a.openRepoMenu(repo.ID, repoHdr.Bounds())
+										}
+									})
 									repoHdr.Children(func() {
-										toggleBtn := ui.ButtonBase().Key("toggle-repo-"+repo.ID).Label(repo.Name).Style(
+										ui.Row().Key("toggle-repo-"+repo.ID).Style(
 											s.Grow(1),
 											s.MinWidth(0),
 											s.Padding(3, 4),
-											s.Radius(6),
 											s.Gap(5),
 											s.Align(s.Center),
 											s.Justify(s.Start),
-											s.Cursor(s.CursorPointer),
-										).OnClick(func() {
-											a.RepoCollapsed[repoCopy.ID] = !a.RepoCollapsed[repoCopy.ID]
-											a.markSidebar()
-										})
-										toggleBtn.OnPointer(func(ev ui.PointerEvent) {
-											if ev.Kind == ui.PointerPress && ev.Button == 1 {
-												a.openRepoMenu(repo.ID, repoHdr.Bounds())
-											}
-										})
-										toggleBtn.Children(func() {
+										).Children(func() {
 											components.AnimatedChevron(icons.chevronR, !repoCollapsed, 10, pal.TextMuted)
 											folderCol := pal.TextSecondary
 											if repoContainsActive {
@@ -706,16 +708,30 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 	box := ui.Column().Key("wt-"+g.key).Group().Style(s.Width(s.Fill), s.Gap(2))
 	box.Children(func() {
 		// Level 2 — Worktree row: single left chevron + branch icon + short branch name.
-		hdrRow := ui.Row().Key("wt-row-"+g.key).Style(
+		// Attach OnClick to the full row (without RoleButton) so clicking padding or
+		// trailing diff stats selects the worktree while fold/delete/add buttons still
+		// capture their own clicks cleanly.
+		unread := cardCollapsed && slices.ContainsFunc(g.threads, func(th *Thread) bool { return th.Unread })
+		label := g.shortBranch
+		if unread {
+			label = a.tf("sidebar.unreadSession", map[string]any{"title": label})
+		}
+		hdrRow := ui.Row().Key("wt-row-"+g.key).Label(label).Focusable().Style(
 			s.Width(s.Fill),
 			s.Padding(2, 4, 2, 2),
 			s.Radius(7),
 			s.Gap(4),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
+			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(pal.SurfaceHover)),
 			components.HoverTransition,
-		)
+		).OnClick(func() {
+			if len(g.threads) > 0 {
+				a.selectThread(g.threads[0].ID)
+				a.Sync()
+			}
+		})
 		hdrRow.Children(func() {
 			foldLabel := a.tf("sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})
 			if g.isMainRepo {
@@ -743,30 +759,14 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 				components.AnimatedChevron(icons.chevronR, !cardCollapsed, 9.5, pal.TextMuted)
 			})
 
-			unread := cardCollapsed && slices.ContainsFunc(g.threads, func(th *Thread) bool { return th.Unread })
-			label := g.shortBranch
-			if unread {
-				label = a.tf("sidebar.unreadSession", map[string]any{"title": label})
-			}
-			hdrBtn := ui.ButtonBase().Key("wt-hdr-"+g.key).
-				Label(label).
-				Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.Padding(2, 2),
-					s.Radius(6),
-					s.Gap(5),
-					s.Align(s.Center),
-					s.Justify(s.Start),
-					s.Cursor(s.CursorPointer),
-				).
-				OnClick(func() {
-					if len(g.threads) > 0 {
-						a.selectThread(g.threads[0].ID)
-						a.Sync()
-					}
-				})
-			hdrBtn.Children(func() {
+			ui.Row().Key("wt-hdr-"+g.key).Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Padding(2, 2),
+				s.Gap(5),
+				s.Align(s.Center),
+				s.Justify(s.Start),
+			).Children(func() {
 				branchCol := pal.TextMuted
 				nameCol := pal.TextSecondary
 				nameWeight := components.WeightRegular
@@ -992,6 +992,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.BorderWidth(1),
+		s.Cursor(s.CursorPointer),
 		components.HoverTransition,
 	}
 	if active {
@@ -1010,20 +1011,21 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 	if th.Unread {
 		rowLabel = a.tf("sidebar.unreadSession", map[string]any{"title": displayTitle})
 	}
-	wrap := ui.Row().Key(keyPrefix + th.ID).Group().Style(wrapAttrs...)
+	// Keep OnClick on the outer ui.Row (without RoleButton) so the full pill card—
+	// including vertical/horizontal padding and the trailing model tag—selects the
+	// session while pin/remove buttons still handle their own clicks without bubbling.
+	wrap := ui.Row().Key(keyPrefix + th.ID).Group().Label(rowLabel).Focusable().Style(wrapAttrs...).OnClick(func() {
+		a.selectThread(th.ID)
+		a.Sync()
+	})
 	wrap.Children(func() {
-		sel := ui.ButtonBase().Key(keyPrefix+"sel-"+th.ID).Label(rowLabel).Style(
+		ui.Row().Key(keyPrefix+"sel-"+th.ID).Style(
 			s.Grow(1),
 			s.MinWidth(0),
 			s.Gap(6),
 			s.Align(s.Center),
 			s.Justify(s.Start),
-			s.Cursor(s.CursorPointer),
-		).OnClick(func() {
-			a.selectThread(th.ID)
-			a.Sync()
-		})
-		sel.Children(func() {
+		).Children(func() {
 			switch th.Status {
 			case StatusWaiting:
 				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Warning), s.NoShrink(true))
