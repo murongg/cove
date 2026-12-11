@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -196,26 +195,7 @@ type acpPersistentWorker struct {
 	idleTimer   *time.Timer
 }
 
-func spawnACPPersistentWorker(binPath string, cfg acpConfig, req RunRequest, sig string) (*acpPersistentWorker, error) {
-	cmd := newAgentProcess(exec.Command(binPath, cfg.Args...))
-	if req.WorktreePath != "" {
-		st, err := os.Stat(req.WorktreePath)
-		if err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
-		}
-		cmd.Dir = req.WorktreePath
-	}
-	env := os.Environ()
-	if req.HookURL != "" {
-		env = append(env, "COVE_HOOK_URL="+req.HookURL)
-	}
-	if req.ThreadID != "" {
-		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
-	}
-	if len(cfg.ExtraEnv) > 0 {
-		env = append(env, cfg.ExtraEnv...)
-	}
-	cmd.Env = env
+func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*acpPersistentWorker, error) {
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -480,15 +460,20 @@ func startACPWithPool(
 		formatTool = formatToolCall
 	}
 
-	sig := acpWorkerSignature(req.Provider, binPath, req.WorktreePath, cfg.Args, cfg.ExtraEnv)
+	cmd, err := newCLIProcess(req, binPath, cfg.Args, cfg.ExtraEnv)
+	if err != nil {
+		return nil, err
+	}
+	// The wrapped argv records the WSL distribution and Linux PATH. A warm
+	// worker belongs to the same executable, environment, and worktree.
+	sig := acpWorkerSignature(req.Provider, cmd.Path, cmd.Dir, cmd.Args, cfg.ExtraEnv)
 	var worker *acpPersistentWorker
 	if pooled {
 		worker = pool.checkout(req.ThreadID, sig)
 	}
 	reused := worker != nil
 	if worker == nil {
-		var err error
-		worker, err = spawnACPPersistentWorker(binPath, cfg, req, sig)
+		worker, err = spawnACPPersistentWorker(cmd, cfg, sig)
 		if err != nil {
 			return nil, err
 		}
@@ -825,7 +810,7 @@ func startACPWithPool(
 				preTurnState = cfg.PreTurnHook(sid)
 			}
 
-			promptBlocks := buildACPPromptBlocks(req.Prompt, req.Images, req.Files)
+			promptBlocks := acpPromptBlocks(req)
 			promptResp, err := worker.callRPCWithSend(runCtx, "session/prompt", map[string]any{
 				"sessionId": sid,
 				"prompt":    promptBlocks,

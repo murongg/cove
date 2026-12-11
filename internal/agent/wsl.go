@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,10 +16,36 @@ type wslCLI struct {
 	launcher string
 	distro   string
 	pathEnv  string
+	home     string
+	dshTUI   bool
 }
 
-const wslProbe = `PATH="$PATH:$HOME/.local/bin:$HOME/.codex/packages/standalone/current/bin"
-printf "cove-wsl\000%s\000%s\000%s\000%s\000" "$WSL_DISTRO_NAME" "$PATH" "$(command -v codex)" "$(command -v claude)"`
+type wslRun struct {
+	cli     *wslCLI
+	hostDir string
+	images  []string
+	files   []string
+}
+
+const wslProbe = `PATH="$PATH:$HOME/.local/bin:$HOME/.codex/packages/standalone/current/bin:$HOME/.opencode/bin:$HOME/.hermes/bin:$HOME/.dsh/bin:$HOME/.factory/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.mimocode/bin:$HOME/.zcode/bin:$HOME/.pi/agent/bin:$HOME/.antigravity/antigravity/bin"
+printf "cove-wsl\000%s\000%s\000%s\000" "$WSL_DISTRO_NAME" "$PATH" "$HOME"
+for bin do
+  candidate=$(command -v "$bin")
+  if [ "$bin" = zcode ] && [ -z "$candidate" ] && command -v node >/dev/null; then
+    IFS=:
+    set -f
+    for dir in $PATH; do
+      if [ -f "$dir/zcode.cjs" ]; then candidate="$dir/zcode.cjs"; break; fi
+    done
+    unset IFS
+  fi
+  case "$candidate" in
+    /*) if [ -f "$candidate" ]; then printf "%s\000%s\000" "$bin" "$candidate"; fi ;;
+  esac
+done
+profile="${DSH_HOME:-$HOME/.dsh}/profiles/tui"
+if [ -e "$profile" ] || [ -e "$profile.yaml" ] || [ -e "$profile.yml" ]; then printf "dsh-tui\0001\000"; fi
+printf "\000"`
 
 func detectWSLCLIs(ctx context.Context) map[Provider]CLIStatus {
 	if runtime.GOOS != "windows" {
@@ -34,11 +61,17 @@ func detectWSLCLIs(ctx context.Context) map[Provider]CLIStatus {
 func probeWSLCLIs(ctx context.Context, launcher string) map[Provider]CLIStatus {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	// Read the same shell initialization as an interactive WSL session so npm
-	// shims and their Node runtime (e.g. nvm) are both on PATH. The inner sh
-	// keeps the probe compatible with shells that use different syntax.
-	cmd := exec.CommandContext(ctx, launcher, "--cd", "~", "--exec", "/bin/sh", "-c",
-		`"${SHELL:-/bin/sh}" -lic "$1" || exec /bin/sh -c "$2"`, "cove", `exec /bin/sh -c '`+wslProbe+`'`, wslProbe)
+	var bins []string
+	for _, p := range cliProviders {
+		bins = append(bins, BinaryName(p))
+	}
+	// These arguments are executable names from BinaryName, not user input.
+	// The inner sh parses the probe regardless of the configured login shell.
+	login := `exec /bin/sh -c '` + wslProbe + `' cove ` + strings.Join(bins, " ")
+	args := []string{"--cd", "~", "--exec", "/bin/sh", "-c", `
+login=$1; probe=$2; shift 2
+"${SHELL:-/bin/sh}" -lic "$login" || exec /bin/sh -c "$probe" cove "$@"`, "cove", login, wslProbe}
+	cmd := exec.CommandContext(ctx, launcher, append(args, bins...)...)
 	process.HideConsoleWindow(cmd)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
@@ -53,27 +86,61 @@ func parseWSLCLIs(launcher, output string) map[Provider]CLIStatus {
 	if !found {
 		return nil
 	}
-	fields := strings.SplitN(payload, "\x00", 5)
-	if len(fields) != 5 || fields[0] == "" || strings.ContainsAny(fields[0], `/\`) {
+	header := strings.SplitN(payload, "\x00", 4)
+	if len(header) != 4 || header[0] == "" || strings.ContainsAny(header[0], `/\`) || !strings.HasPrefix(header[2], "/") {
 		return nil
 	}
 	// Relative PATH entries from the login shell would resolve against the
 	// worktree at launch time and could pick up a different executable.
 	var dirs []string
-	for _, dir := range strings.Split(fields[1], ":") {
+	for _, dir := range strings.Split(header[1], ":") {
 		if strings.HasPrefix(dir, "/") {
 			dirs = append(dirs, dir)
 		}
 	}
-	wsl := &wslCLI{launcher: launcher, distro: fields[0], pathEnv: strings.Join(dirs, ":")}
-	statuses := make(map[Provider]CLIStatus, 2)
-	for i, p := range []Provider{ProviderCodex, ProviderClaude} {
-		path := fields[i+2]
+	paths := make(map[string]string, len(cliProviders))
+	rest := header[3]
+	for !strings.HasPrefix(rest, "\x00") {
+		bin, tail, ok := strings.Cut(rest, "\x00")
+		if !ok {
+			return nil
+		}
+		path, tail, ok := strings.Cut(tail, "\x00")
+		if !ok {
+			return nil
+		}
+		paths[bin], rest = path, tail
+	}
+	wsl := &wslCLI{launcher: launcher, distro: header[0], home: header[2], pathEnv: strings.Join(dirs, ":"), dshTUI: paths["dsh-tui"] == "1"}
+	statuses := make(map[Provider]CLIStatus, len(paths))
+	for _, p := range cliProviders {
+		bin := BinaryName(p)
+		path := paths[bin]
 		if strings.HasPrefix(path, "/") {
-			statuses[p] = CLIStatus{Provider: p, Binary: BinaryName(p), Installed: true, Path: path, wsl: wsl}
+			statuses[p] = CLIStatus{Provider: p, Binary: bin, Installed: true, Path: path, wsl: wsl}
 		}
 	}
 	return statuses
+}
+
+func wslEnv(current string, overrides []string) string {
+	// Export Cove's per-process overrides through WSLENV without putting their
+	// values in argv. Preserve the user's mappings for unrelated variables.
+	names := []string{"COVE_HOOK_URL", "COVE_THREAD_ID"}
+	for _, entry := range overrides {
+		name, _, _ := strings.Cut(entry, "=")
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	var mappings []string
+	for _, entry := range strings.Split(current, ":") {
+		name, _, _ := strings.Cut(entry, "/")
+		if name != "" && !slices.Contains(names, name) {
+			mappings = append(mappings, entry)
+		}
+	}
+	return "WSLENV=" + strings.Join(append(mappings, names...), ":")
 }
 
 func (w *wslCLI) command(dir, binary string, args ...string) []string {
@@ -151,7 +218,8 @@ func (w *wslCLI) linuxRequest(ctx context.Context, req RunRequest) (RunRequest, 
 	}
 	startImages := 1 + len(req.AddDirs)
 	startFiles := startImages + len(req.Images)
-	req.WorktreePath = converted[0]
+	req.wsl = &wslRun{cli: w, hostDir: req.WorktreePath, images: converted[startImages:startFiles], files: converted[startFiles:]}
+	req.WorktreePath = firstNonEmpty(converted[0], w.home)
 	req.AddDirs = converted[1:startImages]
 	for i, path := range req.Images {
 		req.Prompt = strings.ReplaceAll(req.Prompt, "[Attached image: "+path+"]", "[Attached image: "+converted[startImages+i]+"]")
@@ -159,25 +227,10 @@ func (w *wslCLI) linuxRequest(ctx context.Context, req RunRequest) (RunRequest, 
 	for i, path := range req.Files {
 		req.Prompt = strings.ReplaceAll(req.Prompt, "[Attached file: "+path+"]", "[Attached file: "+converted[startFiles+i]+"]")
 	}
-	// Claude reads and encodes images on the Windows side before sending JSON.
-	if req.Provider == ProviderCodex {
-		req.Images = converted[startImages:startFiles]
+	// Codex and Pi open image paths themselves. Other runners encode images
+	// from the original Windows path on the Cove side of the protocol.
+	if req.Provider == ProviderCodex || req.Provider == ProviderPi {
+		req.Images = req.wsl.images
 	}
 	return req, nil
-}
-
-func (s CLIStatus) startWSL(ctx context.Context, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
-	linux, err := s.wsl.linuxRequest(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	if req.Provider == ProviderCodex {
-		argv := s.wsl.command(linux.WorktreePath, s.Path, buildCodexAppServerArgs(linux)...)
-		return startCodexAppServerCommand(ctx, exec.Command(argv[0], argv[1:]...), req.WorktreePath, linux, s.wsl, onEvent)
-	}
-	argv := s.wsl.command(linux.WorktreePath, s.Path, buildClaudeStreamArgs(linux)...)
-	// The protocol speaks Linux paths, but Cove still validates the original
-	// Windows worktree and loads local Claude image attachments on the host.
-	linux.WorktreePath = req.WorktreePath
-	return startClaudeStreamCommand(ctx, exec.Command(argv[0], argv[1:]...), linux, onEvent)
 }

@@ -27,7 +27,11 @@ func dshInteractiveArgsWithEnv(req RunRequest, home string, getenv func(string) 
 	if dshHome == "" && home != "" {
 		dshHome = filepath.Join(home, ".dsh")
 	}
-	if dshHome != "" && hasDSHProfile(dshHome, "tui") {
+	return dshProfileArgs(req, dshHome != "" && hasDSHProfile(dshHome, "tui"))
+}
+
+func dshProfileArgs(req RunRequest, hasTUI bool) []string {
+	if hasTUI {
 		args := []string{"--profile", "tui"}
 		if sid := strings.TrimSpace(req.SessionID); sid != "" {
 			args = append(args, "--resume", sid)

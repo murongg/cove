@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -167,7 +168,7 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		}
 
 	case ProviderZCode:
-		if req.WorktreePath != "" {
+		if req.WorktreePath != "" && !cli.InWSL() {
 			args = append(args, "--cwd", req.WorktreePath)
 		}
 		if req.SessionID != "" {
@@ -185,7 +186,11 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 	case ProviderKimi:
 		args = kimiInteractiveArgs(req)
 	case ProviderDSH:
-		args = dshInteractiveArgs(req)
+		if cli.InWSL() {
+			args = dshProfileArgs(req, cli.wsl.dshTUI)
+		} else {
+			args = dshInteractiveArgs(req)
+		}
 	case ProviderDroid:
 		args = droidInteractiveArgs(req)
 
@@ -209,20 +214,8 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 	}
 
 	cmd := append([]string{execBin}, args...)
-	if req.Provider == ProviderZCode {
-		if nodeBin, nodeArgs, err := resolveZCodeExec(execBin, args); err == nil {
-			cmd = append([]string{nodeBin}, nodeArgs...)
-		} else if resolvePath {
-			return InteractiveSpec{}, err
-		}
-	} else if req.Provider == ProviderPi && resolvePath {
-		path, launchArgs, err := piCommand(execBin, args)
-		if err != nil {
-			return InteractiveSpec{}, err
-		}
-		cmd = append([]string{path}, launchArgs...)
-	} else if resolvePath && (req.Provider == ProviderOhMyPi || req.Provider == ProviderCodeBuddy) {
-		path, launchArgs, err := acpCLICommand(req.Provider, execBin, args)
+	if resolvePath {
+		path, launchArgs, err := resolveCLICommand(req.Provider, execBin, args, cli.InWSL())
 		if err != nil {
 			return InteractiveSpec{}, err
 		}
@@ -249,7 +242,8 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		if err != nil {
 			return InteractiveSpec{}, err
 		}
-		cmd = cli.wsl.command(dir, execBin, cmd[1:]...)
+		cmd = cli.wsl.command(dir, cmd[0], cmd[1:]...)
+		env = append(env, wslEnv(os.Getenv("WSLENV"), env))
 	}
 	return InteractiveSpec{
 		Command: cmd,

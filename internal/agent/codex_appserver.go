@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -138,28 +136,12 @@ func startCodexAppServerWithArgs(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	return startCodexAppServerCommand(ctx, exec.Command(binPath, args...), req.WorktreePath, req, nil, onEvent)
-}
-
-func startCodexAppServerCommand(ctx context.Context, command *exec.Cmd, hostDir string, req RunRequest, wsl *wslCLI, onEvent func(Event)) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := newAgentProcess(command)
-	if hostDir != "" {
-		st, err := os.Stat(hostDir)
-		if err != nil || !st.IsDir() {
-			cancelCtx()
-			return nil, fmt.Errorf("worktree directory does not exist: %s", hostDir)
-		}
-		cmd.Dir = hostDir
+	cmd, err := newCLIProcess(req, binPath, args, nil)
+	if err != nil {
+		cancelCtx()
+		return nil, err
 	}
-	env := os.Environ()
-	if req.HookURL != "" {
-		env = append(env, "COVE_HOOK_URL="+req.HookURL)
-	}
-	if req.ThreadID != "" {
-		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
-	}
-	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -335,8 +317,8 @@ func startCodexAppServerCommand(ctx context.Context, command *exec.Cmd, hostDir 
 		}
 		steerCtx, cancelSteer := context.WithTimeout(runCtx, 10*time.Second)
 		defer cancelSteer()
-		if wsl != nil {
-			linux, err := wsl.linuxRequest(steerCtx, RunRequest{Provider: ProviderCodex, Prompt: prompt, Images: images})
+		if req.wsl != nil {
+			linux, err := req.wsl.cli.linuxRequest(steerCtx, RunRequest{Provider: ProviderCodex, Prompt: prompt, Images: images})
 			if err != nil {
 				return false
 			}

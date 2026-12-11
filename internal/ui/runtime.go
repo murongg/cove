@@ -278,6 +278,9 @@ func (a *App) hasWorktreePath(p string) bool {
 // refreshModelsForProviderAsync reloads live model catalogs from local CLIs
 // (agy models / Codex models_cache.json) when requested from the model picker.
 func (a *App) refreshModelsForProviderAsync(p Provider) {
+	if a.CLIStatus[agent.Provider(p)].InWSL() {
+		return
+	}
 	switch p {
 	case ProviderClaude:
 		go func() {

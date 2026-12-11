@@ -17,7 +17,7 @@ import (
 
 const mockWSL = `C:\Windows\System32\wsl.exe`
 
-const mockWSLProbe = "shell startup output\ncove-wsl\x00Mock Linux\x00/usr/bin:/home/mock/nvm/bin\x00/home/mock/nvm/bin/codex\x00/home/mock/.local/bin/claude\x00"
+const mockWSLProbe = "shell startup output\ncove-wsl\x00Mock Linux\x00/usr/bin:/home/mock/nvm/bin\x00/home/mock\x00codex\x00/home/mock/nvm/bin/codex\x00claude\x00/home/mock/.local/bin/claude\x00opencode\x00/home/mock/.local/bin/opencode\x00dsh\x00/home/mock/.local/bin/dsh\x00\x00"
 
 func TestDetectCLIsFallsBackToWSL(t *testing.T) {
 	for _, nativeCodex := range []bool{false, true} {
@@ -38,7 +38,10 @@ func TestDetectCLIsFallsBackToWSL(t *testing.T) {
 			t.Fatalf("Codex = %+v, native installed = %t", codex, nativeCodex)
 		}
 		if status[ProviderAntigravity].Installed {
-			t.Fatal("WSL discovery enabled an unrelated provider")
+			t.Fatal("WSL discovery enabled a missing provider")
+		}
+		if st := status[ProviderOpenCode]; !st.Installed || !st.InWSL() || st.Path != "/home/mock/.local/bin/opencode" {
+			t.Fatalf("OpenCode = %+v", st)
 		}
 	}
 }
@@ -46,11 +49,35 @@ func TestDetectCLIsFallsBackToWSL(t *testing.T) {
 func TestParseWSLCLIsIgnoresShellAliasesAndIncompleteOutput(t *testing.T) {
 	for _, output := range []string{
 		"WSL has no default distribution",
-		"cove-wsl\x00Mock Linux\x00/usr/bin\x00/usr/bin/codex",
-		"cove-wsl\x00Mock Linux\x00/usr/bin\x00codex is an alias\x00claude\x00",
+		"cove-wsl\x00Mock Linux\x00/usr/bin\x00/home/mock\x00codex\x00/usr/bin/codex",
+		"cove-wsl\x00Mock Linux\x00/usr/bin\x00/home/mock\x00codex\x00codex is an alias\x00claude\x00claude\x00\x00",
 	} {
 		if got := parseWSLCLIs(mockWSL, output); len(got) != 0 {
 			t.Fatalf("accepted invalid discovery output %q: %v", output, got)
+		}
+	}
+}
+
+func TestWSLDiscoveryIncludesEveryProvider(t *testing.T) {
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
+	output := "cove-wsl\x00Mock Linux\x00/usr/bin\x00/home/mock\x00"
+	for _, p := range providers {
+		bin := BinaryName(p)
+		output += bin + "\x00/usr/bin/" + bin + "\x00"
+	}
+	statuses := parseWSLCLIs(mockWSL, output+"\x00")
+	for _, p := range providers {
+		status := statuses[p]
+		if !status.InWSL() || !status.Installed || status.Path != "/usr/bin/"+BinaryName(p) {
+			t.Errorf("WSL %s status = %+v", p, status)
+			continue
+		}
+		spec, err := status.BuildInteractiveCommand(RunRequest{Provider: p, WorktreePath: `C:\mock repo`})
+		if err != nil || len(spec.Command) < 9 || spec.Command[0] != mockWSL || spec.Command[8] != status.Path {
+			t.Fatalf("%s interactive command = %q, %v", p, spec.Command, err)
+		}
+		if slices.Contains(spec.Command[9:], `C:\mock repo`) {
+			t.Fatalf("%s passed a Windows path to the Linux CLI: %q", p, spec.Command)
 		}
 	}
 }
@@ -109,13 +136,23 @@ func TestWSLProbeLoadsUserShellPATH(t *testing.T) {
 	launcher := writeWSLTestScript(t, filepath.Join(root, "wsl"), `shift 3; exec "$@"`)
 	shell := writeWSLTestScript(t, filepath.Join(root, "shell"), `export PATH="$MOCK_WSL_BIN:/usr/bin:/bin"; exec /bin/sh -c "$2"`)
 	bin := writeWSLTestScript(t, filepath.Join(root, "codex"), `exit 0`)
+	writeWSLTestScript(t, filepath.Join(root, "node"), `exit 0`)
+	zcode := filepath.Join(root, "zcode.cjs")
+	if err := os.WriteFile(zcode, []byte("// mock ZCode script\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("MOCK_WSL_BIN", root)
 	t.Setenv("WSL_DISTRO_NAME", "Mock Linux")
 	t.Setenv("SHELL", shell)
 	t.Setenv("HOME", root)
-	status := probeWSLCLIs(t.Context(), launcher)[ProviderCodex]
+	statuses := probeWSLCLIs(t.Context(), launcher)
+	status := statuses[ProviderCodex]
 	if status.Path != bin || status.wsl == nil || !strings.HasPrefix(status.wsl.pathEnv, root+":") {
 		t.Fatalf("Codex = %+v", status)
+	}
+	spec, err := statuses[ProviderZCode].BuildInteractiveCommand(RunRequest{Provider: ProviderZCode})
+	if err != nil || len(spec.Command) < 10 || spec.Command[8] != "node" || spec.Command[9] != zcode {
+		t.Fatalf("ZCode command = %q, %v", spec.Command, err)
 	}
 }
 
@@ -137,6 +174,48 @@ esac`)
 	want := []string{"/vol/c/mock repo", "/home/mock/other", "/vol/d/image.png"}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("paths = %q, %v, want %q", got, err, want)
+	}
+	pi, err := wsl.linuxRequest(t.Context(), RunRequest{Provider: ProviderPi, WorktreePath: `C:\mock repo`, Images: []string{`D:\image.png`}})
+	if err != nil || !slices.Contains(buildPiArgs(pi, true), "@/vol/d/image.png") {
+		t.Fatalf("Pi request = %+v, %v", pi, err)
+	}
+}
+
+func TestWSLACPFileLinkAndEnvironment(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "mock file.txt")
+	if err := os.WriteFile(file, []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli := parseWSLCLIs(mockWSL, mockWSLProbe)[ProviderOpenCode]
+	req := RunRequest{
+		Provider: ProviderOpenCode, Files: []string{file}, Mode: ModeOpenCodeAllowAll,
+		wsl: &wslRun{cli: cli.wsl, files: []string{"/home/mock/mock file.txt"}},
+	}
+	blocks := acpPromptBlocks(req)
+	if len(blocks) != 2 || blocks[1]["uri"] != "file:///home/mock/mock%20file.txt" {
+		t.Fatalf("ACP prompt blocks = %v", blocks)
+	}
+	t.Setenv("WSLENV", "MOCK_HOME/p:OPENCODE_PERMISSION/u")
+	cmd, err := newCLIProcess(req, cli.Path, []string{"acp"}, buildOpenCodeACPEnv(req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cmd.Env, "WSLENV=MOCK_HOME/p:COVE_HOOK_URL:COVE_THREAD_ID:OPENCODE_PERMISSION") || !slices.Contains(cmd.Env, "OPENCODE_PERMISSION="+openCodeAllowAllPermission) {
+		t.Fatal("CLI launch did not forward the OpenCode settings to WSL")
+	}
+}
+
+func TestWSLZCodeImageReadsHostAndSendsLinuxPath(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "mock.png")
+	if err := os.WriteFile(file, []byte("mock-image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const guest = "/home/mock/mock.png"
+	blocks, attachments := buildZCodeMultimodalPayload(RunRequest{
+		Images: []string{file}, wsl: &wslRun{images: []string{guest}},
+	})
+	if len(blocks) != 2 || len(attachments) != 1 || blocks[1]["path"] != guest || attachments[0]["path"] != guest || attachments[0]["data"] != "bW9jay1pbWFnZQ==" {
+		t.Fatalf("ZCode payload = %v, %v", blocks, attachments)
 	}
 }
 
@@ -169,6 +248,19 @@ IFS= read -r unused || :`},
 IFS= read -r user
 case "$user" in *'Mock prompt'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"type":"result","subtype":"success","session_id":"mock-session","result":"Mock result"}'`},
+		{ProviderOpenCode, `
+[ "$1" = acp ] || exit 1
+IFS= read -r initialize && printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+IFS= read -r session
+case "$session" in *'"cwd":"'"$MOCK_WSL_WORKTREE"'"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock-session"}}'
+IFS= read -r mode
+case "$mode" in *'"method":"session/set_mode"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'
+IFS= read -r prompt
+case "$prompt" in *'Mock prompt'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+IFS= read -r unused || :`},
 	} {
 		t.Run(string(fixture.provider), func(t *testing.T) {
 			cli := CLIStatus{Provider: fixture.provider, Installed: true,
@@ -178,7 +270,9 @@ printf '%s\n' '{"type":"result","subtype":"success","session_id":"mock-session",
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			var complete, session atomic.Bool
-			handle, err := cli.startWSL(ctx, RunRequest{Provider: fixture.provider, WorktreePath: worktree, Prompt: "Mock prompt"}, func(event Event) {
+			runner := NewExecRunner()
+			defer runner.Close()
+			handle, err := runner.startCLI(ctx, cli, RunRequest{Provider: fixture.provider, WorktreePath: worktree, Prompt: "Mock prompt"}, func(event Event) {
 				switch event.Kind {
 				case EventError:
 					t.Errorf("agent turn failed: %s", event.Err)
@@ -196,6 +290,62 @@ printf '%s\n' '{"type":"result","subtype":"success","session_id":"mock-session",
 			<-handle.Done()
 			if !complete.Load() || !session.Load() {
 				t.Fatalf("turn complete = %t, session detected = %t", complete.Load(), session.Load())
+			}
+		})
+	}
+}
+
+func TestWSLRunnerDispatchesEveryProvider(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the synthetic WSL launcher is a POSIX script")
+	}
+	workspace := t.TempDir()
+	launcher := writeWSLTestScript(t, filepath.Join(workspace, "wsl"), `
+shift 5
+printf '%s\n' "$@" > "$MOCK_WSL_CAPTURE"
+IFS= read -r unused || :`)
+	for _, tc := range []struct {
+		provider Provider
+		args     []string
+	}{
+		{ProviderClaude, []string{"-p", "--input-format", "stream-json"}},
+		{ProviderCodex, []string{"app-server", "--stdio"}},
+		{ProviderAntigravity, []string{"acp"}},
+		{ProviderOpenCode, []string{"acp"}},
+		{ProviderHermes, []string{"acp", "--accept-hooks"}},
+		{ProviderZCode, []string{"app-server", "--stdio"}},
+		{ProviderPi, []string{"--mode", "json"}},
+		{ProviderGrok, []string{"--no-auto-update", "agent", "stdio"}},
+		{ProviderMiMoCode, []string{"acp"}},
+		{ProviderKimi, []string{"acp"}},
+		{ProviderDSH, []string{"--profile", "acp"}},
+		{ProviderDroid, []string{"exec", "--output-format", "acp"}},
+		{ProviderOhMyPi, []string{"acp"}},
+		{ProviderCodeBuddy, []string{"--acp"}},
+	} {
+		t.Run(string(tc.provider), func(t *testing.T) {
+			capture := filepath.Join(t.TempDir(), "argv")
+			t.Setenv("MOCK_WSL_CAPTURE", capture)
+			status := CLIStatus{Provider: tc.provider, Path: "/mock/" + BinaryName(tc.provider), wsl: &wslCLI{
+				launcher: launcher, distro: "Mock Linux", pathEnv: "/usr/bin:/bin",
+			}}
+			runner := NewExecRunner()
+			defer runner.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			handle, err := runner.startCLI(ctx, status, RunRequest{Provider: tc.provider, WorktreePath: workspace, Prompt: "mock prompt"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-handle.Done()
+			raw, err := os.ReadFile(capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+			want := append([]string{"/usr/bin/env", "PATH=/usr/bin:/bin", status.Path}, tc.args...)
+			if len(argv) < len(want) || !slices.Equal(argv[:len(want)], want) {
+				t.Fatalf("argv = %q, want prefix %q", argv, want)
 			}
 		})
 	}

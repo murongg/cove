@@ -191,6 +191,8 @@ type RunRequest struct {
 	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
 
 	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
+
+	wsl *wslRun
 }
 
 // RunHandle controls an active background agent process.
@@ -399,10 +401,12 @@ func DetectCLIs() map[Provider]CLIStatus {
 	})
 }
 
+var cliProviders = [...]Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
+
 func detectCLIs(resolve func(string) (string, error), probeWSL func() map[Provider]CLIStatus) map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
-	out := make(map[Provider]CLIStatus, len(providers))
-	for _, p := range providers {
+	out := make(map[Provider]CLIStatus, len(cliProviders))
+	missing := false
+	for _, p := range cliProviders {
 		bin := BinaryName(p)
 		path, err := resolve(bin)
 		out[p] = CLIStatus{
@@ -411,8 +415,9 @@ func detectCLIs(resolve func(string) (string, error), probeWSL func() map[Provid
 			Installed: err == nil && path != "",
 			Path:      path,
 		}
+		missing = missing || !out[p].Installed
 	}
-	if !out[ProviderCodex].Installed || !out[ProviderClaude].Installed {
+	if missing {
 		for provider, status := range probeWSL() {
 			if !out[provider].Installed {
 				out[provider] = status
@@ -455,18 +460,27 @@ func (r *ExecRunner) CloseThread(threadID string) {
 func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 	bin := BinaryName(req.Provider)
 	binPath, err := ResolveCLI(bin)
-	if err != nil {
-		if req.Provider == ProviderCodex || req.Provider == ProviderClaude {
-			if status, ok := detectWSLCLIs(ctx)[req.Provider]; ok {
-				return status.startWSL(ctx, req, onEvent)
-			}
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-		}
-		return nil, err
+	if err == nil {
+		return r.startCLI(ctx, CLIStatus{Path: binPath}, req, onEvent)
 	}
+	if status, ok := detectWSLCLIs(ctx)[req.Provider]; ok {
+		return r.startCLI(ctx, status, req, onEvent)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, err
+}
 
+func (r *ExecRunner) startCLI(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	if cli.InWSL() {
+		var err error
+		req, err = cli.wsl.linuxRequest(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	binPath := cli.Path
 	var pool *acpSessionPool
 	if r != nil {
 		pool = r.acpPool
@@ -494,13 +508,7 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 	case ProviderDroid:
 		return startDroidACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderOhMyPi, ProviderCodeBuddy:
-		cfg := acpCLIConfig(req)
-		bin, args, err := acpCLICommand(req.Provider, binPath, cfg.Args)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Args = args
-		return startACPWithPool(ctx, pool, bin, cfg, req, onEvent)
+		return startACPWithPool(ctx, pool, binPath, acpCLIConfig(req), req, onEvent)
 	case ProviderCodex:
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:
@@ -518,26 +526,12 @@ func startSubprocess(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := newAgentProcess(exec.Command(binPath, args...))
+	cmd, err := newCLIProcess(req, binPath, args, nil)
+	if err != nil {
+		cancelCtx()
+		return nil, err
+	}
 	cmd.Stdin = stdin
-	if req.WorktreePath != "" {
-		// Fail fast if the target worktree directory is missing; silently falling
-		// back to the Cove process's CWD would run the agent in the wrong repository.
-		st, err := os.Stat(req.WorktreePath)
-		if err != nil || !st.IsDir() {
-			cancelCtx()
-			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
-		}
-		cmd.Dir = req.WorktreePath
-	}
-	env := os.Environ()
-	if req.HookURL != "" {
-		env = append(env, "COVE_HOOK_URL="+req.HookURL)
-	}
-	if req.ThreadID != "" {
-		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
-	}
-	cmd.Env = env
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
