@@ -190,7 +190,8 @@ try {
         Write-Host "==> Embedding Windows icon & version resources via go-winres ($GoArch)"
         $WinresConfig = [ordered]@{
             RT_GROUP_ICON = [ordered]@{
-                APP = [ordered]@{
+                # MyGo loads the executable icon by resource ID 1 for Windows notifications.
+                "#1" = [ordered]@{
                     "0000" = "Cove.ico"
                 }
             }
