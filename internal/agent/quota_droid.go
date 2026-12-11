@@ -25,7 +25,6 @@ const (
 	droidKeychainService      = "Factory CLI"
 	droidKeychainAccount      = "auth-encryption-key"
 	droidLoginKeychainAccount = "auth-encryption-key-security-cli"
-	droidKeychainReadTimeout  = 5 * time.Second
 )
 
 type droidQuotaCredentials struct {
@@ -217,19 +216,21 @@ func (s quotaSource) readDroidAuthV2Key(ctx context.Context, dir, account string
 				}
 			}
 		}
-		// Keep the original Keychain fallback for auth.v2.file.
+		// Only macOS has a legacy Keychain fallback for auth.v2.file.
+		if runtime.GOOS != "darwin" {
+			return nil
+		}
 		account = droidKeychainAccount
 	}
-	if runtime.GOOS != "darwin" || s.run == nil {
+	return s.readDroidSecureKey(ctx, account)
+}
+
+func readDroidWindowsKey(account string, lookup func(string) []byte) []byte {
+	if account != droidKeychainAccount {
 		return nil
 	}
-	keyCtx, cancel := context.WithTimeout(ctx, droidKeychainReadTimeout)
-	defer cancel()
-	raw, err := s.run(keyCtx, "/usr/bin/security", nil, "find-generic-password", "-s", droidKeychainService, "-a", account, "-w")
-	if err != nil {
-		return nil
-	}
-	return decodeDroidAESKey(raw)
+	// Droid's Windows keyring stores a generic credential under service/account.
+	return decodeDroidAESKey(lookup(droidKeychainService + "/" + account))
 }
 
 func decodeDroidAESKey(raw []byte) []byte {

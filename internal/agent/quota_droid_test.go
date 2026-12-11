@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -13,6 +14,36 @@ import (
 	"slices"
 	"testing"
 )
+
+func TestDroidWindowsKey(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	for _, tc := range []struct {
+		name        string
+		account     string
+		blob        []byte
+		want        []byte
+		wantLookups int
+	}{
+		{name: "keyring", account: "auth-encryption-key", blob: []byte(base64.StdEncoding.EncodeToString(key)), want: key, wantLookups: 1},
+		{name: "missing", account: "auth-encryption-key", wantLookups: 1},
+		{name: "invalid", account: "auth-encryption-key", blob: []byte("invalid key"), wantLookups: 1},
+		{name: "macOS account", account: "auth-encryption-key-security-cli"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			got := readDroidWindowsKey(tc.account, func(target string) []byte {
+				calls++
+				if target != "Factory CLI/auth-encryption-key" {
+					t.Fatalf("unexpected Credential Manager target %q", target)
+				}
+				return tc.blob
+			})
+			if !bytes.Equal(got, tc.want) || calls != tc.wantLookups {
+				t.Fatalf("key match = %v, credential lookups = %d, want %d", bytes.Equal(got, tc.want), calls, tc.wantLookups)
+			}
+		})
+	}
+}
 
 func TestDroidQuotaEncryptedLogin(t *testing.T) {
 	for _, tc := range []struct {
