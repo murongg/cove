@@ -116,7 +116,13 @@ tailscale serve --https=443 off   # 或者 tailscale serve reset
 3. **关闭这台机器的密钥过期**：管理后台 → Machines → 选中这台电脑 → **Disable key expiry**，避免 180 天后自动掉线。
 4. **Cove 常驻**：二选一
    - 桌面 App 一直开着；或
-   - 无界面运行 `cove serve`。它会自动优先在二维码里放 Tailscale 地址（加 `--no-tailscale` 则只用局域网地址）：
+   - 无界面运行 `cove serve`。它会自动优先在二维码里放 Tailscale 地址（加 `--no-tailscale` 则只用局域网地址）。可以直接用一键脚本安装并配置后台自启（支持 Linux `systemd` 与 macOS `launchd`）：
+
+     ```sh
+     curl -fsSL https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.sh | sh -s -- --repo ~/code/my-project
+     ```
+
+     也可以手动启动或生成 `launchd` 配置：
 
      ```sh
      cove serve --repo ~/code/my-project
