@@ -250,6 +250,7 @@ func NewApp() *App {
 			ProviderHermes:      true,
 			ProviderZCode:       true,
 			ProviderPi:          true,
+			ProviderMiMoCode:    true,
 		},
 		ProviderModels: map[Provider][]agent.ModelChoice{
 			ProviderClaude:      agent.DefaultModels(agent.ProviderClaude),

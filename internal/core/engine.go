@@ -393,6 +393,7 @@ func (e *Engine) agentCatalogLocked() []AgentInfo {
 		{agent.ProviderZCode, "ZCode", "ZCode"},
 		{agent.ProviderPi, "Pi", "Pi"},
 		{agent.ProviderGrok, "Grok Build", "Grok Build"},
+		{agent.ProviderMiMoCode, "MiMo Code", "MiMo Code"},
 	}
 	out := make([]AgentInfo, 0, len(defs))
 	for _, d := range defs {
@@ -1688,6 +1689,8 @@ func NormalizeProvider(raw string) agent.Provider {
 		return agent.ProviderPi
 	case "grok":
 		return agent.ProviderGrok
+	case "mimocode", "mimo":
+		return agent.ProviderMiMoCode
 	default:
 		return agent.ProviderClaude
 	}

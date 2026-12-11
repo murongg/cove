@@ -33,6 +33,7 @@ func TestHelperACPServer(t *testing.T) {
 	var authMethod string
 	var sawMode, sawModel, sawImage bool
 	var lastModeID, lastModelID, lastEffort string
+	mimoOptions := []map[string]any{{"id": "mode", "category": "mode"}, {"id": "model", "category": "model"}}
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -87,6 +88,8 @@ func TestHelperACPServer(t *testing.T) {
 			var configOptions []map[string]any
 			if scenario == "advertised_effort" {
 				configOptions = []map[string]any{{"id": "synthetic-effort", "category": "thought_level"}}
+			} else if scenario == "mimocode" {
+				configOptions = mimoOptions
 			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
@@ -108,6 +111,10 @@ func TestHelperACPServer(t *testing.T) {
 			}
 			_ = json.Unmarshal(msg.Params, &p)
 			sid = p.SessionID
+			if scenario == "mimocode" {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"configOptions": mimoOptions}})
+				continue
+			}
 			if scenario == "resume_wrong_session" {
 				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
 					"_meta": map[string]any{"hermes": map[string]any{"sessionProvenance": map[string]any{"acpSessionId": "synthetic-replacement"}}},
@@ -165,6 +172,9 @@ func TestHelperACPServer(t *testing.T) {
 				continue
 			}
 			switch p.ConfigID {
+			case "mode":
+				lastModeID = p.Value
+				sawMode = true
 			case "model":
 				lastModelID = p.Value
 				sawModel = true
@@ -716,6 +726,8 @@ func TestHelperACPServer(t *testing.T) {
 				reply := fmt.Sprintf("PR created (mode=%v model=%v img=%v opt=%s)", sawMode, sawModel, sawImage, chosenOption)
 				if scenario == "opencode_env" {
 					reply = fmt.Sprintf("OpenCode ok (mode=%s model=%s perm=%s opt=%s)", lastModeID, lastModelID, os.Getenv("OPENCODE_PERMISSION"), chosenOption)
+				} else if scenario == "mimocode" {
+					reply = fmt.Sprintf("mode=%s model=%s opt=%s", lastModeID, lastModelID, chosenOption)
 				} else if scenario == "hermes_env" {
 					reply = fmt.Sprintf("Hermes ok (mode=%s model=%s effort=%s yolo=%s opt=%s)", lastModeID, lastModelID, lastEffort, os.Getenv("HERMES_YOLO_MODE"), chosenOption)
 				}

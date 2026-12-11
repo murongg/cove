@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -164,6 +165,8 @@ func DefaultModels(p Provider) []ModelChoice {
 		}
 	case ProviderGrok:
 		return []ModelChoice{{Label: "Default (CLI)", IconKind: "grok"}}
+	case ProviderMiMoCode:
+		return []ModelChoice{{Label: "Default (CLI)", IconKind: "mimocode"}}
 	default: // ProviderClaude
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "claude"},
@@ -651,7 +654,11 @@ func cleanYAMLScalar(raw string) string {
 // FetchOpenCodeModels queries `opencode models` to discover live provider/model
 // identifiers configured in the user's OpenCode installation.
 func FetchOpenCodeModels(ctx context.Context) ([]ModelChoice, error) {
-	bin, err := ResolveCLI("opencode")
+	return fetchCLIModels(ctx, ProviderOpenCode, standardEfforts(false))
+}
+
+func fetchCLIModels(ctx context.Context, provider Provider, defaultEfforts []EffortOption) ([]ModelChoice, error) {
+	bin, err := ResolveCLI(BinaryName(provider))
 	if err != nil {
 		return nil, err
 	}
@@ -663,17 +670,21 @@ func FetchOpenCodeModels(ctx context.Context) ([]ModelChoice, error) {
 	if err != nil {
 		return nil, err
 	}
-	parsed := ParseOpenCodeModels(string(out))
+	parsed := parseCLIModels(string(out), string(provider), defaultEfforts)
 	if len(parsed) == 0 {
 		return nil, nil
 	}
-	return append([]ModelChoice{{ID: "", Label: "Default (CLI)", IconKind: "opencode"}}, parsed...), nil
+	return append([]ModelChoice{{Label: "Default (CLI)", IconKind: string(provider)}}, parsed...), nil
 }
 
 // ParseOpenCodeModels parses `provider/model` (and optional `#variant`) lines
 // emitted by `opencode models` into deduplicated ModelChoices while ignoring
 // blank lines or non-model chatter.
 func ParseOpenCodeModels(raw string) []ModelChoice {
+	return parseCLIModels(raw, "opencode", standardEfforts(false))
+}
+
+func parseCLIModels(raw, icon string, defaultEfforts []EffortOption) []ModelChoice {
 	seen := map[string]bool{}
 	var order []string
 	groups := map[string]*ModelChoice{}
@@ -694,7 +705,7 @@ func ParseOpenCodeModels(raw string) []ModelChoice {
 				g = &ModelChoice{
 					ID:       base,
 					Label:    base,
-					IconKind: inferIconKindWithFallback(base, base, "opencode"),
+					IconKind: inferIconKindWithFallback(base, base, icon),
 				}
 				groups[base] = g
 				order = append(order, base)
@@ -711,8 +722,8 @@ func ParseOpenCodeModels(raw string) []ModelChoice {
 			groups[id] = &ModelChoice{
 				ID:       id,
 				Label:    id,
-				IconKind: inferIconKindWithFallback(id, id, "opencode"),
-				Efforts:  standardEfforts(false),
+				IconKind: inferIconKindWithFallback(id, id, icon),
+				Efforts:  slices.Clone(defaultEfforts),
 			}
 			order = append(order, id)
 		}

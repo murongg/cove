@@ -195,7 +195,7 @@ fun ProviderBrandIcon(provider: AgentProvider, size: Dp = 18.dp, tint: Color? = 
                 drawPath(p, color = fg, style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 drawLine(fg, Offset(w * 0.50f, w * 0.22f), Offset(w * 0.50f, w * 0.82f), strokeWidth = w * 0.11f, cap = StrokeCap.Round)
             }
-            AgentProvider.ZCODE, AgentProvider.PI, AgentProvider.GROK -> {
+            AgentProvider.ZCODE, AgentProvider.PI, AgentProvider.GROK, AgentProvider.MIMOCODE -> {
                 val prompt = Path().apply {
                     moveTo(w * 0.20f, w * 0.25f)
                     lineTo(w * 0.48f, w * 0.50f)

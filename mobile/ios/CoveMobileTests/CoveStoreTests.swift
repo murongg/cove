@@ -395,7 +395,7 @@ struct CoveStoreTests {
         #expect(store.repos.isEmpty)
     }
 
-    @Test func deepLinksAndProviderMappingSupportAllFiveAgents() async {
+    @Test func deepLinksAndProviderMapping() async {
         let store = await makeLoadedStore()
 
         store.handleDeepLink(URL(string: "cove://thread/t1?tab=diff")!)
@@ -411,6 +411,7 @@ struct CoveStoreTests {
         #expect(AgentProvider.from(apiID: "agy") == .antigravity)
         #expect(AgentProvider.from(apiID: "opencode") == .opencode)
         #expect(AgentProvider.from(apiID: "hermes") == .hermes)
+        #expect(AgentProvider.from(apiID: "mimocode").id == "mimocode")
     }
 
     @Test func liveClientNormalizesLANAddressesAndParsesPairingURI() {

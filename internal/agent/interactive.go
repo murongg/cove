@@ -113,6 +113,15 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 			env = append(env, "OPENCODE_PERMISSION="+openCodeAllowAllPermission)
 		}
 
+	case ProviderMiMoCode:
+		if req.SessionID != "" {
+			args = append(args, "--session", req.SessionID)
+		}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		args = append(args, "--agent", string(NormalizePermissionMode(req.Provider, req.Mode)))
+
 	case ProviderHermes:
 		args = append(args, "chat", "--tui", "--accept-hooks", "--checkpoints")
 		if req.SessionID != "" {

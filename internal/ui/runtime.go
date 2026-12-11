@@ -266,6 +266,23 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 				})
 			}
 		}()
+	case ProviderMiMoCode:
+		status := a.CLIStatus[agent.ProviderMiMoCode]
+		if !status.Installed {
+			return
+		}
+		go func() {
+			if models, err := agent.FetchMiMoCodeModels(context.Background()); err == nil {
+				a.runOnUI(func() {
+					if a.CLIStatus[agent.ProviderMiMoCode] != status {
+						return
+					}
+					a.ProviderModels[ProviderMiMoCode] = models
+					a.markSettings()
+					a.markOverlays()
+				})
+			}
+		}()
 	case ProviderAntigravity:
 		go func() {
 			if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
@@ -343,6 +360,7 @@ func (a *App) RefreshCLIStatus() {
 				a.CLIAuth = auth
 				a.applyCLIStatus(status)
 				a.refreshModelsForProviderAsync(ProviderPi)
+				a.refreshModelsForProviderAsync(ProviderMiMoCode)
 			})
 		}()
 		return

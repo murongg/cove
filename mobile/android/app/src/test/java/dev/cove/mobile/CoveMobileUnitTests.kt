@@ -173,6 +173,11 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
     @Test
+    fun mapsMiMoCodeProvider() {
+        assertEquals("mimocode", AgentProvider.fromApiId("mimocode").apiId)
+    }
+
+    @Test
     fun remoteTimelineReplacesLegacyAssistantProse() = runTest {
         val raw = """
             {

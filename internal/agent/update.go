@@ -299,7 +299,7 @@ func classifyInstallPath(paths ...string) InstallMethod {
 		return InstallMethodYarn
 	case hasAny("/node_modules/", "/.nvm/", "/.npm-global/", "/.npm-packages/", "/.npm/", "/.volta/", "/.fnm/", "/appdata/roaming/npm/", "/appdata/local/npm/", "/program files/nodejs/"):
 		return InstallMethodNpm
-	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.hermes/", "/.zcode/", "/zcode.app/", "/opt/zcode/", "/programs/zcode/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
+	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.mimocode/", "/.hermes/", "/.zcode/", "/zcode.app/", "/opt/zcode/", "/programs/zcode/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
 		return InstallMethodNative
 	default:
 		return InstallMethodUnknown
@@ -435,18 +435,17 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			DisplayCommand: "agy update",
 		}, nil
 
-	case ProviderOpenCode:
+	case ProviderOpenCode, ProviderMiMoCode:
+		bin := BinaryName(provider)
 		if strings.TrimSpace(binPath) == "" {
-			return UpdatePlan{}, errors.New("opencode binary not found")
+			return UpdatePlan{}, fmt.Errorf("%s binary not found", bin)
 		}
-		// OpenCode ships a built-in `opencode upgrade` command that automatically
-		// detects whether it was installed via curl, Homebrew, npm, pnpm, or bun.
 		return UpdatePlan{
 			Provider:       provider,
 			Method:         method,
 			Command:        binPath,
 			Args:           []string{"upgrade"},
-			DisplayCommand: "opencode upgrade",
+			DisplayCommand: bin + " upgrade",
 		}, nil
 
 	case ProviderHermes, ProviderGrok:
@@ -602,6 +601,8 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 
 	case ProviderHermes:
 		return u.fetchGitHubLatest(ctx, "NousResearch/hermes-agent")
+	case ProviderMiMoCode:
+		return u.fetchGitHubLatest(ctx, "XiaomiMiMo/MiMo-Code")
 	case ProviderGrok:
 		ver, err := u.fetchPlainVersion(ctx, grokLatestURL)
 		if err != nil {

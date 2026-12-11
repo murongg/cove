@@ -151,3 +151,41 @@ func TestCLIStatusPreservesSavedAgentPreferences(t *testing.T) {
 		t.Fatalf("expected only the saved Agent to be enabled, got %v", app.EnabledAgents)
 	}
 }
+
+func TestOnboardingMiMoCode(t *testing.T) {
+	const provider Provider = "mimocode"
+	mockCLIPath(t, provider)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences("", config.DefaultPreferences())
+	app.RefreshCLIStatus()
+
+	tester := ui.NewTester(app.View, 880, 580)
+	tester.SetLocale("zh-Hans")
+	if err := tester.Click("继续"); err != nil {
+		t.Fatal(err)
+	}
+	if count := app.enabledAgentCount(); count != 1 || !app.canSelectAgent(provider) {
+		t.Fatalf("expected only MiMo Code to be available and selected, got %v", app.EnabledAgents)
+	}
+	tester.Scroll(ui.Point{X: 440, Y: 315}, 0, 900)
+	tester.Advance(260 * time.Millisecond)
+	if bounds, ok := tester.Find("MiMo Code"); !ok || bounds.Y < 0 || bounds.Y+bounds.H > 540 {
+		t.Fatalf("MiMo Code card is outside the minimum window after scrolling: %+v", bounds)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-onboarding-mimocode-light.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		tester.Scroll(ui.Point{X: 440, Y: 315}, 0, 900)
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-onboarding-mimocode-dark.png"), tester.Image())
+	}
+	if err := tester.Click("进入 Cove (1)"); err != nil {
+		t.Fatal(err)
+	}
+	if opt := app.syncBlankAgent(&ChatTab{}); opt.Provider != provider || opt.CLI != "mimo" {
+		t.Fatalf("new session picked %+v, want MiMo Code", opt)
+	}
+}

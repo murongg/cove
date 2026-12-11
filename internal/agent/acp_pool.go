@@ -487,6 +487,7 @@ func startACPWithPool(
 		done            = make(chan struct{})
 		faultCh         = make(chan error, 1)
 	)
+	mimoDrain := newMiMoCodeDrain(req.Provider)
 
 	var cancelOnce sync.Once
 	cancelAll := func() {
@@ -560,6 +561,9 @@ func startACPWithPool(
 			var upd acpUpdate
 			if err := json.Unmarshal(env.Update, &upd); err != nil {
 				return
+			}
+			if mimoDrain != nil {
+				defer mimoDrain.received()
 			}
 
 			switch upd.SessionUpdate {
@@ -810,6 +814,9 @@ func startACPWithPool(
 			}
 			switch pr.StopReason {
 			case "end_turn", "":
+				if err := mimoDrain.wait(runCtx, worker.stdoutEOF); err != nil {
+					return err
+				}
 			case "cancelled":
 				doneEvent.Outcome = TurnCancelled
 			default:

@@ -16,6 +16,8 @@ const (
 // Pi determines tool execution policy through its own configuration and extensions.
 const ModePiDefault PermissionMode = "pi-default"
 
+const ModeMiMoCodeBuild PermissionMode = "build"
+
 // Native Claude Code CLI (`claude --permission-mode <mode>`) modes.
 const (
 	ModeClaudeAuto        PermissionMode = "auto"
@@ -165,6 +167,11 @@ func PermissionChoices(p Provider) []PermissionOption {
 				DescKey:  "perm.opencode.allowAllDesc",
 				Danger:   true,
 			},
+		}
+	case ProviderMiMoCode:
+		return []PermissionOption{
+			{ID: ModeMiMoCodeBuild, FlagHint: "--agent build", LabelKey: "perm.opencode.build", DescKey: "perm.mimocode.buildDesc"},
+			{ID: ModePlan, FlagHint: "--agent plan", LabelKey: "perm.opencode.plan", DescKey: "perm.opencode.planDesc"},
 		}
 	case ProviderHermes:
 		return []PermissionOption{
@@ -328,6 +335,13 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeOpenCodeAllowAll
 		default:
 			return ModeOpenCodeBuild
+		}
+	case ProviderMiMoCode:
+		switch low {
+		case "read-only", "readonly":
+			return ModePlan
+		default:
+			return ModeMiMoCodeBuild
 		}
 	case ProviderHermes:
 		switch low {

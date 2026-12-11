@@ -268,6 +268,7 @@ func startACP(
 		stdoutFault     = make(chan error, 1)
 		done            = make(chan struct{})
 	)
+	mimoDrain := newMiMoCodeDrain(req.Provider)
 
 	writeJSON := func(v any) error {
 		raw, err := json.Marshal(v)
@@ -449,6 +450,9 @@ func startACP(
 			var upd acpUpdate
 			if err := json.Unmarshal(env.Update, &upd); err != nil {
 				return
+			}
+			if mimoDrain != nil {
+				defer mimoDrain.received()
 			}
 
 			switch upd.SessionUpdate {
@@ -1016,6 +1020,9 @@ func startACP(
 			}
 			switch pr.StopReason {
 			case "end_turn", "":
+				if err := mimoDrain.wait(runCtx, stdoutEOF); err != nil {
+					return err
+				}
 			case "cancelled":
 				doneEvent.Outcome = TurnCancelled
 			default:

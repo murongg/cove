@@ -47,6 +47,7 @@ Cove wraps your existing local agent CLIs — bring your own accounts, keys, and
 | **Codex CLI** | `codex` | OpenAI Codex CLI for autonomous coding & patch generation |
 | **Antigravity** | `agy` | Antigravity agentic coding & multi-agent orchestration CLI |
 | **OpenCode** | `opencode` | Open-source multi-provider coding CLI with ACP & BYOK model support |
+| **MiMo Code** | `mimo` | Xiaomi's coding CLI with ACP support. Sign in with `mimo auth login`. |
 | **Hermes** | `hermes` | Nous Research autonomous coding agent with ACP, persistent memory & skills |
 | **ZCode** | `zcode` | Z.ai open-source coding agent harness for GLM models with app-server streaming |
 | **Pi** | `pi` | Extensible coding agent with local sessions and configurable models |

@@ -47,6 +47,7 @@ Cove 直接调度你本机已安装的 Agent CLI，继续使用你自己的账�
 | **Codex CLI** | `codex` | OpenAI Codex CLI，适合自动化编码与补丁生成 |
 | **Antigravity** | `agy` | Antigravity Agentic 编程与多 Agent 编排 CLI |
 | **OpenCode** | `opencode` | 开源多模型编码 CLI，支持 ACP 协议与自定义模型供应商 |
+| **MiMo Code** | `mimo` | 小米编程 CLI，支持 ACP 协议。通过 `mimo auth login` 登录。 |
 | **Hermes** | `hermes` | Nous Research 自主编码 Agent，支持 ACP、持久记忆与技能 |
 | **ZCode** | `zcode` | 智谱 Z.ai 开源编码 Agent，支持 GLM 模型与流式协议 |
 | **Pi** | `pi` | 支持本地会话和模型配置的可扩展编程助手 |

@@ -69,6 +69,7 @@ func commonCLIDirs(home string) []string {
 			filepath.Join(home, ".grok", "bin"),
 			filepath.Join(home, ".hermes", "bin"),
 			filepath.Join(home, ".opencode", "bin"),
+			filepath.Join(home, ".mimocode", "bin"),
 			filepath.Join(home, ".zcode", "bin"),
 			filepath.Join(home, ".antigravity", "antigravity", "bin"),
 			filepath.Join(home, ".codex", "packages", "standalone", "current", "bin"),
@@ -155,6 +156,7 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 		addJoin(home, ".grok", "bin")
 		addJoin(home, ".hermes", "bin")
 		addJoin(home, ".opencode", "bin")
+		addJoin(home, ".mimocode", "bin")
 		addJoin(home, ".zcode", "bin")
 		addJoin(home, ".antigravity", "antigravity", "bin")
 		addJoin(home, ".codex", "packages", "standalone", "current", "bin")

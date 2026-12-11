@@ -17,7 +17,8 @@ enum class AgentProvider(
     HERMES("hermes", "Hermes", "Hermes", true),
     ZCODE("zcode", "ZCode", "ZCode", true),
     PI("pi", "Pi", "Pi", true),
-    GROK("grok", "Grok Build", "Grok Build", true);
+    GROK("grok", "Grok Build", "Grok Build", true),
+    MIMOCODE("mimocode", "MiMo Code", "MiMo Code", true);
 
     companion object {
         fun fromApiId(raw: String): AgentProvider = when (raw.lowercase().trim()) {
@@ -29,6 +30,7 @@ enum class AgentProvider(
             "zcode" -> ZCODE
             "pi" -> PI
             "grok" -> GROK
+            "mimocode" -> MIMOCODE
             else -> CLAUDE
         }
     }
