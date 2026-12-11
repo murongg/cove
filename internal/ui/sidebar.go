@@ -34,15 +34,19 @@ func normalizeWorktreeKey(repoID, wtPath, branch string) string {
 	return repoID + "::" + branch
 }
 
+func worktreeGroupKey(th *Thread) string {
+	if th.isMainRepo() {
+		return th.RepoID + "::main::" + filepath.Clean(expandHome(th.WorktreePath))
+	}
+	return threadWorktreeKey(th)
+}
+
 func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadID string) []*worktreeGroup {
 	byKey := map[string]*worktreeGroup{}
 	var mainOrder []*worktreeGroup
 	var wtOrder []*worktreeGroup
 	for _, th := range threads {
-		key := normalizeWorktreeKey(repo.ID, th.WorktreePath, th.Branch)
-		if th.isMainRepo() {
-			key = repo.ID + "::main::" + filepath.Clean(expandHome(th.WorktreePath))
-		}
+		key := worktreeGroupKey(th)
 		g, ok := byKey[key]
 		if !ok {
 			add, del := th.diffStats()
@@ -78,6 +82,46 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 		}
 	}
 	return append(mainOrder, wtOrder...)
+}
+
+func (a *App) setProjectTreeCollapsed(collapsed bool) {
+	// Keep the repository names visible after folding their descendants.
+	a.ProjectsSectionCollapsed = false
+	if collapsed {
+		a.RepoCollapsed = make(map[string]bool, len(a.Repos))
+		a.WorktreeCardCollapsed = make(map[string]bool)
+		for _, repo := range a.Repos {
+			a.RepoCollapsed[repo.ID] = true
+		}
+		for _, th := range a.Threads {
+			if th != nil && a.RepoCollapsed[th.RepoID] {
+				a.WorktreeCardCollapsed[worktreeGroupKey(th)] = true
+			}
+		}
+	} else {
+		clear(a.RepoCollapsed)
+		clear(a.WorktreeCardCollapsed)
+	}
+	a.markSidebar()
+}
+
+func (a *App) setRepoSessionsCollapsed(repoID string, collapsed bool) {
+	a.RepoCollapsed[repoID] = false
+	for _, th := range a.Threads {
+		if th != nil && th.RepoID == repoID {
+			a.WorktreeCardCollapsed[worktreeGroupKey(th)] = collapsed
+		}
+	}
+	a.markSidebar()
+}
+
+func sidebarDisclosureButton(pal components.Palette, key, label string, collapsed bool, onClick func()) {
+	icon := icons.chevronsIn
+	if collapsed {
+		icon = icons.chevronsOut
+	}
+	components.IconButton(pal, label, icon, false).Key(key).Tooltip(label).
+		Style(s.Width(18), s.Height(18), s.Radius(5)).OnClick(onClick)
 }
 
 func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
@@ -260,7 +304,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						a.renderSidebarSectionHeader(pal, "pinned", a.t("sidebar.sectionPinned"), a.t("sidebar.togglePinnedSection"), len(pinnedThreads), pinnedCollapsed, "", nil, func() {
 							a.PinnedSectionCollapsed = !a.PinnedSectionCollapsed
 							a.markSidebar()
-						})
+						}, nil)
 						if pinnedCollapsed {
 							return
 						}
@@ -294,6 +338,21 @@ func (a *App) renderSidebar(pal components.Palette) {
 						}, func() {
 							a.ProjectsSectionCollapsed = !a.ProjectsSectionCollapsed
 							a.markSidebar()
+						}, func() {
+							// Search forces matching descendants open, so the disclosure actions are hidden.
+							if q != "" || len(a.Repos) == 0 {
+								return
+							}
+							collapsed := projectsCollapsed || !slices.ContainsFunc(a.Repos, func(repo Repo) bool {
+								return !a.RepoCollapsed[repo.ID]
+							})
+							labelKey := "sidebar.collapseProjects"
+							if collapsed {
+								labelKey = "sidebar.expandProjects"
+							}
+							sidebarDisclosureButton(pal, "projects-disclosure", a.t(labelKey), collapsed, func() {
+								a.setProjectTreeCollapsed(!collapsed)
+							})
 						})
 						if projectsCollapsed {
 							return
@@ -306,9 +365,15 @@ func (a *App) renderSidebar(pal components.Palette) {
 							for _, repo := range a.Repos {
 								repoCopy := repo
 								var matched []*Thread
+								hasSessions, hasExpandedWorktree := false, false
 								for _, th := range a.Threads {
-									if th.RepoID != repo.ID {
+									if th == nil || th.RepoID != repo.ID {
 										continue
+									}
+									// The bulk action covers worktrees hidden by the status filter too.
+									hasSessions = true
+									if !hasExpandedWorktree {
+										hasExpandedWorktree = !a.WorktreeCardCollapsed[worktreeGroupKey(th)]
 									}
 									if !threadMatchesSidebarFilter(th, statusFilter, q) {
 										continue
@@ -429,6 +494,18 @@ func (a *App) renderSidebar(pal components.Palette) {
 												}
 											})
 
+											if q == "" && hasSessions {
+												collapsed := repoCollapsed || !hasExpandedWorktree
+												labelKey := "sidebar.collapseRepoSessions"
+												if collapsed {
+													labelKey = "sidebar.expandRepoSessions"
+												}
+												label := a.tf(labelKey, map[string]any{"name": repo.Name})
+												sidebarDisclosureButton(pal, "repo-disclosure-"+repo.ID, label, collapsed, func() {
+													a.setRepoSessionsCollapsed(repoCopy.ID, !collapsed)
+												})
+											}
+
 											addWtLbl := a.tf("sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name})
 											if repo.NonGit {
 												addWtLbl = a.tf("sidebar.newSessionInFolder", map[string]any{"name": repo.Name})
@@ -507,7 +584,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 											s.Gap(3),
 										).Children(func() {
 											for _, grp := range groups {
-												a.renderWorktreeGroup(pal, grp, activeThreadID)
+												a.renderWorktreeGroup(pal, grp, activeThreadID, q != "")
 											}
 										})
 									})
@@ -531,7 +608,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						}, func() {
 							a.ChatsSectionCollapsed = !a.ChatsSectionCollapsed
 							a.markSidebar()
-						})
+						}, nil)
 						if chatsCollapsed {
 							return
 						}
@@ -633,6 +710,7 @@ func (a *App) renderSidebarSectionHeader(
 	addLabel string,
 	onAdd func(),
 	onToggle func(),
+	beforeAdd func(),
 ) {
 	row := ui.Row().Key("sec-hdr-"+id).Style(
 		s.Width(s.Fill),
@@ -688,6 +766,9 @@ func (a *App) renderSidebarSectionHeader(
 			})
 		})
 
+		if beforeAdd != nil {
+			beforeAdd()
+		}
 		if onAdd != nil && addLabel != "" {
 			addBtn := ui.ButtonBase().Key("sec-add-"+id).Label(addLabel).Style(
 				s.Width(18),
@@ -710,11 +791,15 @@ func (a *App) renderSidebarSectionHeader(
 	})
 }
 
-func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, activeThreadID string) {
+func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, activeThreadID string, searching bool) {
 	if a.WorktreeCardCollapsed == nil {
 		a.WorktreeCardCollapsed = map[string]bool{}
 	}
-	cardCollapsed := strings.TrimSpace(a.SearchQuery) == "" && a.WorktreeCardCollapsed[g.key]
+	cardCollapsed := !searching && a.WorktreeCardCollapsed[g.key]
+	toggleSessions := func() {
+		a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
+		a.markSidebar()
+	}
 
 	box := ui.Column().Key("wt-"+g.key).Group().Style(s.Width(s.Fill), s.Gap(2))
 	box.Children(func() {
@@ -762,10 +847,7 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 					components.PressScale(0.9),
 					components.HoverTransition,
 				).
-				OnClick(func() {
-					a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
-					a.markSidebar()
-				})
+				OnClick(toggleSessions)
 			foldBtn.Children(func() {
 				components.AnimatedChevron(icons.chevronR, !cardCollapsed, 9.5, pal.TextMuted)
 			})
@@ -845,6 +927,19 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 					delBtn.Children(func() {
 						ui.Icon(icons.trash).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
 					})
+				}
+
+				if !searching {
+					labelKey := "sidebar.collapseWorktreeSessions"
+					if cardCollapsed {
+						labelKey = "sidebar.expandWorktreeSessions"
+					}
+					name := g.shortBranch
+					if g.isMainRepo {
+						name = g.repo.Name
+					}
+					label := a.tf(labelKey, map[string]any{"name": name})
+					sidebarDisclosureButton(pal, "wt-disclosure-"+g.key, label, cardCollapsed, toggleSessions)
 				}
 
 				addLabel := a.tf("sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch})

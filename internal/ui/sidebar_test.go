@@ -10,6 +10,106 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestSidebarScopedDisclosure(t *testing.T) {
+	for _, tc := range []struct {
+		name, locale string
+		theme        int
+	}{
+		{"light", "en", 1},
+		{"dark", "zh-Hans", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := NewApp()
+			app.DisableLiveTerminal()
+			app.LocaleOverride = tc.locale
+			app.ThemeMode = tc.theme
+			app.Repos = []Repo{
+				{ID: "repo-1", Name: "Example Project", Path: "/tmp/example-project"},
+				{ID: "repo-2", Name: "Example Library", Path: "/tmp/example-library"},
+			}
+			app.Threads = []*Thread{
+				{ID: "main", RepoID: "repo-1", Title: "Synthetic main session", Branch: "main", WorktreePath: "/tmp/example-project", Workspace: WorkspaceMainRepo, IsDemo: true},
+				{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review", IsDemo: true},
+				{ID: "feature", RepoID: "repo-2", Title: "Synthetic feature session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", IsDemo: true},
+				{ID: "pinned", Title: "Synthetic pinned chat", Workspace: WorkspaceQuick, Pinned: true, IsDemo: true},
+				{ID: "quick", Title: "Synthetic quick chat", Workspace: WorkspaceQuick, IsDemo: true},
+			}
+			app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1"}}}}
+			tester := ui.NewTester(app.View, 1200, 840)
+			click := func(label string) {
+				t.Helper()
+				if err := tester.Click(label); err != nil {
+					t.Fatalf("click %q: %v", label, err)
+				}
+			}
+			checkVisible := func(visible bool, labels ...string) {
+				t.Helper()
+				for _, label := range labels {
+					if got := tester.HasText(label); got != visible {
+						t.Errorf("%q visible = %t, want %t", label, got, visible)
+					}
+				}
+			}
+			checkBeforeAdd := func(label, addLabel string) {
+				t.Helper()
+				button, hasButton := tester.Find(label)
+				add, hasAdd := tester.Find(addLabel)
+				if !hasButton || !hasAdd || button.X+button.W > add.X || button.Center().Y < add.Y || button.Center().Y > add.Y+add.H {
+					t.Errorf("expected %q immediately before %q on the same row, got %+v and %+v", label, addLabel, button, add)
+				}
+			}
+
+			projectName := map[string]any{"name": "Example Project"}
+			worktreeName := map[string]any{"name": "review"}
+			collapseProjects := app.t("sidebar.collapseProjects")
+			expandProjects := app.t("sidebar.expandProjects")
+			collapseRepo := app.tf("sidebar.collapseRepoSessions", projectName)
+			expandRepo := app.tf("sidebar.expandRepoSessions", projectName)
+			collapseWorktree := app.tf("sidebar.collapseWorktreeSessions", worktreeName)
+			expandWorktree := app.tf("sidebar.expandWorktreeSessions", worktreeName)
+			checkBeforeAdd(collapseProjects, app.t("sidebar.addRepoTitle"))
+			checkBeforeAdd(collapseRepo, app.tf("sidebar.newWorktreeInRepo", projectName))
+			checkBeforeAdd(collapseWorktree, app.tf("sidebar.newSessionInWorktree", map[string]any{"branch": "review"}))
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-projects-expanded-"+tc.name+".png"), tester.Image())
+			}
+
+			click(collapseWorktree)
+			checkVisible(false, "Synthetic review session")
+			checkVisible(true, "review", "Synthetic main session", "Synthetic feature session")
+			click(expandWorktree)
+			checkVisible(true, "Synthetic review session")
+
+			click(collapseRepo)
+			checkVisible(false, "Synthetic main session", "Synthetic review session")
+			checkVisible(true, "review", "Synthetic feature session")
+			click(expandRepo)
+			checkVisible(true, "Synthetic main session", "Synthetic review session")
+
+			click(collapseProjects)
+			checkVisible(false, "Synthetic main session", "Synthetic review session", "Synthetic feature session")
+			checkVisible(true, "Example Project", "Example Library", "Synthetic pinned chat", "Synthetic quick chat")
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-projects-collapsed-"+tc.name+".png"), tester.Image())
+			}
+
+			click(app.t("sidebar.searchPlaceholder"))
+			tester.Type("synthetic feature")
+			checkVisible(true, "Synthetic feature session")
+			if _, ok := tester.Find(expandProjects); ok {
+				t.Error("project disclosure should be hidden while search forces matched groups open")
+			}
+			click("Clear search")
+			checkVisible(false, "Synthetic feature session")
+			click(expandProjects)
+			checkVisible(true, "Synthetic main session", "Synthetic review session", "Synthetic feature session")
+			if got := app.activeTab().ThreadID; got != "" {
+				t.Errorf("sidebar actions changed the active tab to thread %q", got)
+			}
+		})
+	}
+}
+
 func TestSidebarSessionPRLink(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
