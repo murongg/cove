@@ -71,16 +71,23 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 	grpSessions := a.t("cmdPalette.groupSessions")
 	for _, th := range a.Threads {
 		thread := th
+		repo := a.repoByID(thread.RepoID)
 		repoName := ""
-		if r := a.repoByID(thread.RepoID); r != nil {
-			repoName = r.Name
+		if repo != nil {
+			repoName = repo.Name
 		}
 		title, _ := sessionDisplayLabel(thread, thread.shortBranch())
 		sub := thread.shortBranch()
 		if thread.isQuickChat() {
 			sub = a.t("chat.quickChatPill")
 		} else if thread.isMainRepo() {
-			sub = a.tf("blank.mainDirPill", map[string]any{"branch": thread.shortBranch()})
+			if repo != nil && repo.isMultiRepo() {
+				sub = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
+			} else if repo != nil && repo.NonGit {
+				sub = a.t("sidebar.folderBadge")
+			} else {
+				sub = a.tf("blank.mainDirPill", map[string]any{"branch": thread.shortBranch()})
+			}
 			if repoName != "" {
 				sub = repoName + " · " + sub
 			}

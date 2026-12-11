@@ -9,15 +9,17 @@ import (
 	"strings"
 )
 
-// SavedRepo persists a user-registered local Git repository across launches.
+// SavedRepo persists a user-registered local repository or folder across launches.
 type SavedRepo struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	BaseBranch string `json:"base_branch"`
-	RemoteHost string `json:"remote_host,omitempty"`
-	RemoteSlug string `json:"remote_slug,omitempty"`
-	AvatarPath string `json:"avatar_path,omitempty"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Path       string   `json:"path"`
+	BaseBranch string   `json:"base_branch,omitempty"`
+	NonGit     bool     `json:"non_git,omitempty"`
+	SubRepos   []string `json:"sub_repos,omitempty"`
+	RemoteHost string   `json:"remote_host,omitempty"`
+	RemoteSlug string   `json:"remote_slug,omitempty"`
+	AvatarPath string   `json:"avatar_path,omitempty"`
 }
 
 // SavedToolItem persists one completed tool execution row in a chat turn.

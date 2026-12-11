@@ -128,7 +128,7 @@ func (a *App) EnableLiveRuntime() {
 		}
 	}
 	for _, th := range a.Threads {
-		if !th.IsDemo && th.hasGitRepo() {
+		if !th.IsDemo && a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -160,30 +160,41 @@ func (a *App) clearDemoData() {
 }
 
 // syncRealRepoAsync refreshes local branches and discovers any existing linked
-// Git worktrees for repo on disk without blocking the UI frame.
+// Git worktrees (or child Git repositories for multi-repo folders) on disk
+// without blocking the UI frame.
 func (a *App) syncRealRepoAsync(repo Repo) {
 	go func() {
-		info, err := git.InspectRepo(context.Background(), repo.Path)
-		wts, _ := git.ListWorktrees(context.Background(), repo.Path)
+		info, err := git.InspectWorkspace(context.Background(), repo.Path)
+		var wts []git.WorktreeInfo
+		if err == nil && info.IsGit {
+			wts, _ = git.ListWorktrees(context.Background(), repo.Path)
+		}
+		subRels := repoSubRepoRels(info)
 		a.runOnUI(func() {
-			remoteChanged := false
+			metaChanged := false
 			if err == nil {
 				for i := range a.Repos {
 					if a.Repos[i].ID == repo.ID {
-						if a.Repos[i].RemoteHost != info.RemoteHost || a.Repos[i].RemoteSlug != info.RemoteSlug {
-							remoteChanged = true
+						if a.Repos[i].RemoteHost != info.RemoteHost ||
+							a.Repos[i].RemoteSlug != info.RemoteSlug ||
+							a.Repos[i].NonGit != !info.IsGit ||
+							!slices.Equal(a.Repos[i].SubRepos, subRels) {
+							metaChanged = true
 						}
 						a.Repos[i].Name = info.Name
 						a.Repos[i].BaseBranch = info.BaseBranch
 						a.Repos[i].Branches = info.Branches
+						a.Repos[i].NonGit = !info.IsGit
+						a.Repos[i].SubRepos = subRels
 						a.Repos[i].RemoteHost = info.RemoteHost
 						a.Repos[i].RemoteSlug = info.RemoteSlug
 						break
 					}
 				}
 			}
-			if remoteChanged {
+			if metaChanged {
 				a.markChat()
+				a.markSidebar()
 				a.savePreferences()
 			}
 			added := false
@@ -229,15 +240,15 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 	}()
 }
 
-// refreshRepoWorktrees rescans branches, linked Git worktrees, and active
-// diffs for a repository on demand from the sidebar header.
+// refreshRepoWorktrees rescans branches, linked Git worktrees, child repos, and
+// active diffs for a repository or workspace folder on demand from the sidebar header.
 func (a *App) refreshRepoWorktrees(repo Repo) {
 	if repo.IsDemo {
 		return
 	}
 	a.syncRealRepoAsync(repo)
 	for _, th := range a.Threads {
-		if th.RepoID == repo.ID && !th.IsDemo && th.hasGitRepo() {
+		if th.RepoID == repo.ID && !th.IsDemo && a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -474,8 +485,52 @@ func (a *App) currentLocaleTag() string {
 	return "en"
 }
 
-// addLocalRepoDialog opens the native OS folder picker and registers the
-// selected directory as a real local Git repository.
+func repoSubRepoRels(info git.RepoInfo) []string {
+	if len(info.SubRepos) == 0 {
+		return nil
+	}
+	rels := make([]string, 0, len(info.SubRepos))
+	for _, sub := range info.SubRepos {
+		if rel := strings.TrimSpace(sub.RelPath); rel != "" {
+			rels = append(rels, rel)
+		}
+	}
+	return rels
+}
+
+func (a *App) threadHasGitDiffs(th *Thread) bool {
+	if !th.hasWorkspaceDir() {
+		return false
+	}
+	if r := a.repoByID(th.RepoID); r != nil {
+		return !r.NonGit || len(r.SubRepos) > 0
+	}
+	return true
+}
+
+func (a *App) threadCanCommit(th *Thread) bool {
+	if !th.hasWorkspaceDir() {
+		return false
+	}
+	if r := a.repoByID(th.RepoID); r != nil && r.NonGit {
+		return false
+	}
+	return true
+}
+
+func (a *App) threadMultiSubRepos(th *Thread) (bool, []string) {
+	if th == nil {
+		return false, nil
+	}
+	if r := a.repoByID(th.RepoID); r != nil && r.isMultiRepo() {
+		return true, slices.Clone(r.SubRepos)
+	}
+	return false, nil
+}
+
+// addLocalRepoDialog opens the native OS folder picker and registers a local
+// Git repository, a plain non-Git directory, or prompts to open/import when
+// the selected folder contains child Git repositories.
 func (a *App) addLocalRepoDialog() {
 	if a.Win == nil {
 		return
@@ -491,25 +546,161 @@ func (a *App) addLocalRepoDialog() {
 			return
 		}
 		dir := paths[0]
-		info, err := git.InspectRepo(context.Background(), dir)
+		info, err := git.InspectWorkspace(context.Background(), dir)
 		a.runOnUI(func() {
 			if err != nil {
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.repoInvalid", map[string]any{"err": err.Error()})
 				return
 			}
-			repo := a.registerRealRepo(info)
-			a.savePreferences()
-			a.syncRealRepoAsync(repo)
-			tab := a.openBlankTab(a.focusedPane())
-			tab.NewRepoIdx = a.repoIndexByID(repo.ID)
-			tab.NewBranchIdx = a.preferredBranchIndex(repo)
+			a.handlePickedDirectory(info)
 		})
 	}()
 }
 
-// AddLocalRepo inspects dir as a Git repository and registers it synchronously.
+// OpenLocalFolder inspects dir and either registers it directly (Git repo or
+// plain non-Git folder) or opens the multi-repo folder import modal when dir
+// is a non-Git parent directory containing child Git repositories.
+func (a *App) OpenLocalFolder(dir string) error {
+	info, err := git.InspectWorkspace(context.Background(), dir)
+	if err != nil {
+		return err
+	}
+	a.handlePickedDirectory(info)
+	a.Sync()
+	return nil
+}
+
+func (a *App) handlePickedDirectory(info git.RepoInfo) {
+	if !info.IsGit && len(info.SubRepos) > 0 {
+		a.openFolderImportModal(info)
+		return
+	}
+	repo := a.registerRealRepo(info)
+	a.savePreferences()
+	// Only scan existing linked worktrees asynchronously in live desktop windows;
+	// headless tests have no window loop and would race with subsequent tests' reactive runtime.
+	if a.Win != nil && !repo.NonGit {
+		a.syncRealRepoAsync(repo)
+	}
+	tab := a.openBlankTab(a.focusedPane())
+	tab.NewRepoIdx = a.repoIndexByID(repo.ID)
+	if repo.NonGit {
+		tab.NewSessionMode = NewSessionMainRepo
+		tab.NewBranchIdx = 0
+		tab.clearWorktreeTarget()
+	} else {
+		tab.NewSessionMode = NewSessionWorktree
+		tab.NewBranchIdx = a.preferredBranchIndex(repo)
+	}
+}
+
+func (a *App) openFolderImportModal(info git.RepoInfo) {
+	a.closeTabContextMenu()
+	a.closeModelPicker()
+	a.SimplePicker.Open = false
+	sel := make(map[string]bool, len(info.SubRepos))
+	for _, sub := range info.SubRepos {
+		sel[sub.Root] = true
+	}
+	a.FolderImport = FolderImportModalState{
+		Open:     true,
+		Root:     info.Root,
+		Name:     info.Name,
+		SubRepos: slices.Clone(info.SubRepos),
+		Selected: sel,
+	}
+	a.markOverlays()
+}
+
+func (a *App) folderImportSelectedCount() int {
+	n := 0
+	for _, sub := range a.FolderImport.SubRepos {
+		if a.FolderImport.Selected[sub.Root] {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *App) toggleFolderImportRepo(root string) {
+	if a.FolderImport.Selected == nil {
+		a.FolderImport.Selected = map[string]bool{}
+	}
+	a.FolderImport.Selected[root] = !a.FolderImport.Selected[root]
+	a.markOverlays()
+}
+
+func (a *App) setAllFolderImportRepos(selected bool) {
+	if a.FolderImport.Selected == nil {
+		a.FolderImport.Selected = map[string]bool{}
+	}
+	for _, sub := range a.FolderImport.SubRepos {
+		a.FolderImport.Selected[sub.Root] = selected
+	}
+	a.markOverlays()
+}
+
+func (a *App) confirmFolderImportAsWorkspace() {
+	if !a.FolderImport.Open {
+		return
+	}
+	info := git.RepoInfo{
+		Root:     a.FolderImport.Root,
+		Name:     a.FolderImport.Name,
+		IsGit:    false,
+		SubRepos: slices.Clone(a.FolderImport.SubRepos),
+	}
+	a.FolderImport.Open = false
+	repo := a.registerRealRepo(info)
+	a.savePreferences()
+	tab := a.openBlankTab(a.focusedPane())
+	tab.NewRepoIdx = a.repoIndexByID(repo.ID)
+	tab.NewSessionMode = NewSessionMainRepo
+	tab.NewBranchIdx = 0
+	tab.clearWorktreeTarget()
+	a.Sync()
+}
+
+func (a *App) confirmFolderImportSubRepos() {
+	if !a.FolderImport.Open {
+		return
+	}
+	var chosen []git.RepoInfo
+	for _, sub := range a.FolderImport.SubRepos {
+		if a.FolderImport.Selected[sub.Root] {
+			chosen = append(chosen, sub)
+		}
+	}
+	if len(chosen) == 0 {
+		return
+	}
+	a.FolderImport.Open = false
+
+	// Register in reverse order so the top of a.Repos preserves sorted discovery order.
+	var first Repo
+	for i := len(chosen) - 1; i >= 0; i-- {
+		r := a.registerRealRepo(chosen[i])
+		if a.Win != nil {
+			a.syncRealRepoAsync(r)
+		}
+		if i == 0 {
+			first = r
+		}
+	}
+	a.savePreferences()
+	tab := a.openBlankTab(a.focusedPane())
+	tab.NewRepoIdx = a.repoIndexByID(first.ID)
+	tab.NewSessionMode = NewSessionWorktree
+	tab.NewBranchIdx = a.preferredBranchIndex(first)
+	tab.clearWorktreeTarget()
+	a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.importedRepos", map[string]any{"count": len(chosen)})
+	a.Sync()
+}
+
+// AddLocalRepo inspects dir (Git repository, multi-repo parent folder, or plain
+// non-Git directory) and registers it synchronously as a single project entry.
 func (a *App) AddLocalRepo(dir string) (*Repo, error) {
-	info, err := git.InspectRepo(context.Background(), dir)
+	info, err := git.InspectWorkspace(context.Background(), dir)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +711,7 @@ func (a *App) AddLocalRepo(dir string) (*Repo, error) {
 
 func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 	// If the workspace only had seeded preview repos, replace them cleanly once
-	// the user attaches their first real repository.
+	// the user attaches their first real repository or folder.
 	allDemo := len(a.Repos) > 0
 	for _, r := range a.Repos {
 		if !r.IsDemo {
@@ -534,11 +725,14 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		a.ActiveThreadID = ""
 	}
 
+	subRels := repoSubRepoRels(info)
 	for i, existing := range a.Repos {
 		if existing.Path == info.Root {
 			a.Repos[i].Name = info.Name
 			a.Repos[i].BaseBranch = info.BaseBranch
 			a.Repos[i].Branches = info.Branches
+			a.Repos[i].NonGit = !info.IsGit
+			a.Repos[i].SubRepos = subRels
 			a.Repos[i].RemoteHost = info.RemoteHost
 			a.Repos[i].RemoteSlug = info.RemoteSlug
 			a.Repos[i].IsDemo = false
@@ -552,6 +746,8 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		Path:       info.Root,
 		BaseBranch: info.BaseBranch,
 		Branches:   info.Branches,
+		NonGit:     !info.IsGit,
+		SubRepos:   subRels,
 		RemoteHost: info.RemoteHost,
 		RemoteSlug: info.RemoteSlug,
 		IsDemo:     false,
@@ -559,7 +755,7 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 	a.Repos = append([]Repo{repo}, a.Repos...)
 	if allDemo {
 		// Create replacement blank tabs after a.Repos is populated so newBlankTab
-		// selects NewSessionWorktree and the new repo's preferred base branch.
+		// picks the right default mode and branch for the newly registered project.
 		for _, p := range a.Panes {
 			p.Tabs = []*ChatTab{a.newBlankTab()}
 			p.ActiveTab = 0
@@ -749,7 +945,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	}
 
 	wtPath := a.effectiveWorkDir(th)
-	hasGit := th.hasGitRepo()
+	hasGitDiffs := a.threadHasGitDiffs(th)
+	isMultiRepo, multiSubRepos := a.threadMultiSubRepos(th)
 	baseBranch := th.BaseBranch
 	isDemo := th.IsDemo
 	req := agent.RunRequest{
@@ -840,12 +1037,19 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			}
 		}
 		baseline := turnDiffBaseline{StartedAt: startedAt}
-		if !isDemo && hasGit && wtPath != "" {
-			baseline.Head = git.HeadSHA(turnCtx, wtPath)
-			baseline.ReflogCount = git.HeadReflogCount(turnCtx, wtPath)
-			if changes, err := git.StatusAndDiffs(turnCtx, wtPath, baseBranch); err == nil {
-				baseline.Snap = fileChangesSnapshot(changes)
-				baseline.Valid = true
+		if !isDemo && hasGitDiffs && wtPath != "" {
+			if isMultiRepo {
+				if changes, err := git.MultiRepoStatusAndDiffs(turnCtx, wtPath, multiSubRepos); err == nil {
+					baseline.Snap = fileChangesSnapshot(changes)
+					baseline.Valid = true
+				}
+			} else {
+				baseline.Head = git.HeadSHA(turnCtx, wtPath)
+				baseline.ReflogCount = git.HeadReflogCount(turnCtx, wtPath)
+				if changes, err := git.StatusAndDiffs(turnCtx, wtPath, baseBranch); err == nil {
+					baseline.Snap = fileChangesSnapshot(changes)
+					baseline.Valid = true
+				}
 			}
 		}
 
@@ -1325,7 +1529,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		if !th.IsDemo {
 			a.savePreferences()
-			if th.hasGitRepo() {
+			if a.threadHasGitDiffs(th) {
 				a.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
 			}
 		}
@@ -1510,11 +1714,12 @@ func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify b
 // Using previewRequestSeq prevents an older slow git call from overwriting a
 // newer file click when the user clicks multiple rows rapidly.
 func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
-	if th == nil || th.IsDemo || !th.hasGitRepo() {
+	if th == nil || th.IsDemo || !a.threadHasGitDiffs(th) {
 		return
 	}
 	wtPath := th.WorktreePath
 	baseBranch := th.BaseBranch
+	isMultiRepo, multiSubRepos := a.threadMultiSubRepos(th)
 	relPath := ref.RelPath
 	a.previewRequestSeq++
 	reqSeq := a.previewRequestSeq
@@ -1524,7 +1729,15 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 		defer a.diffRefreshWG.Done()
 		ctx := context.Background()
 
-		changes, statusErr := git.StatusAndDiffs(ctx, wtPath, baseBranch)
+		var (
+			changes   []git.FileChange
+			statusErr error
+		)
+		if isMultiRepo {
+			changes, statusErr = git.MultiRepoStatusAndDiffs(ctx, wtPath, multiSubRepos)
+		} else {
+			changes, statusErr = git.StatusAndDiffs(ctx, wtPath, baseBranch)
+		}
 		var files []*DiffFile
 		matchedIdx := -1
 		if statusErr == nil {
@@ -1537,7 +1750,14 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 
 		var fallbackPreview *DiffFile
 		if matchedIdx < 0 {
-			if branchCh, err := git.FileDiffAgainstBase(ctx, wtPath, baseBranch, relPath); err == nil && branchCh != nil {
+			var branchCh *git.FileChange
+			var branchErr error
+			if isMultiRepo {
+				branchCh, branchErr = git.MultiRepoFileDiffAgainstBase(ctx, wtPath, multiSubRepos, relPath)
+			} else {
+				branchCh, branchErr = git.FileDiffAgainstBase(ctx, wtPath, baseBranch, relPath)
+			}
+			if branchErr == nil && branchCh != nil {
 				fallbackPreview = newDiffFile(branchCh.Name, branchCh.Path, branchCh.ChangeKind, branchCh.OldContent, branchCh.NewContent)
 			} else if absPath := resolveToolFilePath(wtPath, &ref); absPath != "" {
 				fallbackPreview = readLocalPreviewFile(absPath, relPath)
@@ -1570,16 +1790,25 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 // (`git pull`, `git merge --ff-only`, `git checkout`, `git reset`, `git rebase`)
 // that move HEAD without local file edits.
 func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, baseline turnDiffBaseline, notify bool) {
-	if th == nil || th.IsDemo || !th.hasGitRepo() {
+	if th == nil || th.IsDemo || !a.threadHasGitDiffs(th) {
 		return
 	}
 	wtPath := th.WorktreePath
 	baseBranch := th.BaseBranch
+	isMultiRepo, multiSubRepos := a.threadMultiSubRepos(th)
 	a.diffRefreshWG.Add(1)
 	go func() {
 		defer a.diffRefreshWG.Done()
 		ctx := context.Background()
-		changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch)
+		var (
+			changes []git.FileChange
+			err     error
+		)
+		if isMultiRepo {
+			changes, err = git.MultiRepoStatusAndDiffs(ctx, wtPath, multiSubRepos)
+		} else {
+			changes, err = git.StatusAndDiffs(ctx, wtPath, baseBranch)
+		}
 		if err != nil {
 			a.runOnUI(func() {
 				if notify {
@@ -1594,7 +1823,11 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 
 		var turnChanges []git.FileChange
 		if attachToMsg != nil && baseline.Valid {
-			turnChanges = computeTurnChanges(ctx, wtPath, baseline, changes)
+			if isMultiRepo {
+				turnChanges = filterChangedFromBaseline(baseline.Snap, changes)
+			} else {
+				turnChanges = computeTurnChanges(ctx, wtPath, baseline, changes)
+			}
 		}
 
 		a.runOnUI(func() {
@@ -1816,7 +2049,7 @@ func diffChangedPaths(before map[string]string, after []git.FileChange) []string
 }
 
 func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
-	if th == nil || !th.hasGitRepo() {
+	if th == nil || !a.threadCanCommit(th) {
 		return
 	}
 	msg := strings.TrimSpace(message)
@@ -1849,7 +2082,7 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 }
 
 func (a *App) openThreadInIDE(th *Thread) {
-	if th == nil || th.IsDemo || !th.hasGitRepo() {
+	if th == nil || th.IsDemo || !th.hasWorkspaceDir() {
 		return
 	}
 	if err := git.OpenInEditor(a.ExternalEditor, th.WorktreePath); err != nil {
@@ -1976,7 +2209,7 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 			} else {
 				th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0")
 			}
-			if th.hasGitRepo() {
+			if a.threadHasGitDiffs(th) {
 				a.refreshThreadDiffsAsync(th, nil, false)
 			}
 		})

@@ -5,6 +5,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/git"
 	"cove/internal/i18n"
 
 	s "github.com/egoist/mygo/style"
@@ -283,6 +284,18 @@ type NewWorktreeModalState struct {
 	ModelSearch    string
 }
 
+// FolderImportModalState holds the dialog shown when the user picks a non-Git
+// folder that contains one or more child Git repositories, letting them either
+// open the parent folder as a single multi-repo workspace or batch-import
+// selected child Git repositories individually.
+type FolderImportModalState struct {
+	Open     bool
+	Root     string
+	Name     string
+	SubRepos []git.RepoInfo
+	Selected map[string]bool
+}
+
 func (p *ChatPane) currentTab() *ChatTab {
 	if len(p.Tabs) == 0 {
 		return nil
@@ -397,6 +410,8 @@ func (a *App) newBlankTab() *ChatTab {
 	mode := NewSessionWorktree
 	if len(a.Repos) == 0 {
 		mode = NewSessionQuick
+	} else if a.Repos[0].NonGit {
+		mode = NewSessionMainRepo
 	}
 	tab := &ChatTab{
 		ID:             a.nextID("tab"),
@@ -406,7 +421,7 @@ func (a *App) newBlankTab() *ChatTab {
 		NewEffort:      a.defaultEffortFor(prov),
 		NewMode:        a.defaultModeFor(prov),
 	}
-	if len(a.Repos) > 0 {
+	if len(a.Repos) > 0 && !a.Repos[0].NonGit {
 		tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[0])
 	}
 	return tab

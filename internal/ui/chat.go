@@ -494,7 +494,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, isFocused, to
 							a.markTabs()
 						})
 
-					if active := a.activeThread(); active != nil && active.hasGitRepo() {
+					if active := a.activeThread(); active != nil && a.threadHasGitDiffs(active) {
 						diffLbl := a.tf("tab.diffCount", map[string]any{"count": len(active.Files)})
 						components.SecondaryButton(pal, diffLbl, nil).
 							Key("toggle-diff-btn").
@@ -767,6 +767,8 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 							ui.Text(a.t("chat.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 						})
 				} else {
+					repo := a.repoByID(t.RepoID)
+					isNonGit := repo != nil && repo.NonGit
 					branchKey := "branch-" + t.ID
 					branchCopied := a.isCopied(branchKey)
 					pillAttrs := []style.Attr{
@@ -785,17 +787,29 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					} else {
 						pillAttrs = append(pillAttrs, style.Background(pal.SurfaceMuted), style.Hover(style.Background(pal.SurfaceHover)))
 					}
+					copyText := t.Branch
+					ariaLbl := "Copy branch " + t.Branch
+					if isNonGit {
+						copyText = t.WorktreePath
+						ariaLbl = "Copy path " + t.WorktreePath
+					}
 					branchPill := ui.ButtonBase().Key("copy-branch-" + t.ID).
 						Style(pillAttrs...).
-						Label("Copy branch " + t.Branch)
+						Label(ariaLbl)
 					branchPill.Children(func() {
 						ic := icons.branch
-						if t.isMainRepo() {
+						if t.isMainRepo() || isNonGit {
 							ic = icons.folder
 						}
 						fg := pal.TextMuted
 						lbl := t.Branch
-						if t.isMainRepo() {
+						if isNonGit {
+							if repo.isMultiRepo() {
+								lbl = repo.Name + " · " + a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
+							} else {
+								lbl = a.t("blank.folderPill")
+							}
+						} else if t.isMainRepo() {
 							lbl = a.tf("blank.mainDirPill", map[string]any{"branch": t.Branch})
 						}
 						if branchCopied {
@@ -807,7 +821,7 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 						ui.Text(lbl).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(fg), style.SingleLine(true))
 					})
 					branchPill.OnClick(func() {
-						c.WriteClipboard(t.Branch)
+						c.WriteClipboard(copyText)
 						a.markCopied(branchKey)
 					})
 				}
@@ -843,7 +857,7 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					a.Sync()
 				})
 
-				if t.hasGitRepo() {
+				if t.hasWorkspaceDir() {
 					if !compact {
 						components.GhostButton(pal, a.t("header.ide"), icons.external, pal.TextMuted, false).
 							Key("open-ide-" + tab.ID).
@@ -1017,17 +1031,23 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 		effectiveMode = tab.NewSessionMode
 		if !hasRepos {
 			effectiveMode = NewSessionQuick
-		} else if tab.TargetWorktreePath != "" && effectiveMode == NewSessionWorktree {
-			// Honor legacy callers that only populated TargetWorktreePath.
-			effectiveMode = NewSessionExistingWorktree
-			tab.NewSessionMode = NewSessionExistingWorktree
-		}
-		if hasRepos {
+		} else {
 			repo = a.Repos[tab.NewRepoIdx%len(a.Repos)]
-			bases := a.repoBranches(repo)
-			base = bases[tab.NewBranchIdx%len(bases)]
-			if effectiveMode == NewSessionExistingWorktree {
-				a.syncExistingWorktreeTarget(tab, repo)
+			if repo.NonGit {
+				if effectiveMode != NewSessionQuick {
+					effectiveMode = NewSessionMainRepo
+				}
+			} else {
+				if tab.TargetWorktreePath != "" && effectiveMode == NewSessionWorktree {
+					// Honor legacy callers that only populated TargetWorktreePath.
+					effectiveMode = NewSessionExistingWorktree
+					tab.NewSessionMode = NewSessionExistingWorktree
+				}
+				bases := a.repoBranches(repo)
+				base = bases[tab.NewBranchIdx%len(bases)]
+				if effectiveMode == NewSessionExistingWorktree {
+					a.syncExistingWorktreeTarget(tab, repo)
+				}
 			}
 		}
 		return hasRepos, effectiveMode, repo, base
@@ -1064,21 +1084,29 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					}
 
 					heroIcon := icons.chatIcon
-					titleKey := "blank.title"
-					subtitleKey := "blank.subtitle"
+					titleText := a.t("blank.title")
+					subtitleText := a.t("blank.subtitle")
 					switch effectiveMode {
 					case NewSessionExistingWorktree:
 						heroIcon = icons.branch
-						titleKey = "blank.titleExistingWorktree"
-						subtitleKey = "blank.subtitleExistingWorktree"
+						titleText = a.t("blank.titleExistingWorktree")
+						subtitleText = a.t("blank.subtitleExistingWorktree")
 					case NewSessionMainRepo:
 						heroIcon = icons.folder
-						titleKey = "blank.titleMainRepo"
-						subtitleKey = "blank.subtitleMainRepo"
+						if repo.isMultiRepo() {
+							titleText = a.t("blank.titleMultiRepo")
+							subtitleText = a.tf("blank.subtitleMultiRepo", map[string]any{"count": len(repo.SubRepos)})
+						} else if repo.NonGit {
+							titleText = a.t("blank.titleFolder")
+							subtitleText = a.t("blank.subtitleFolder")
+						} else {
+							titleText = a.t("blank.titleMainRepo")
+							subtitleText = a.t("blank.subtitleMainRepo")
+						}
 					case NewSessionQuick:
 						heroIcon = icons.chatIcon
-						titleKey = "blank.titleQuickChat"
-						subtitleKey = "blank.subtitleQuickChat"
+						titleText = a.t("blank.titleQuickChat")
+						subtitleText = a.t("blank.subtitleQuickChat")
 					}
 
 					ui.Column().Style(style.Width(style.Fill), style.MaxWidth(580), style.Gap(18), style.Padding(28, 0, 12, 0), style.Align(style.Center)).Children(func() {
@@ -1089,37 +1117,68 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							})
 
 						ui.Column().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
-							ui.Text(a.t(titleKey)).Style(style.FontSize(16), style.FontWeight(components.WeightMedium), style.LetterSpacing(components.TrackingHeading), style.TextColor(pal.Text))
-							ui.Text(a.t(subtitleKey)).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
+							ui.Text(titleText).Style(style.FontSize(16), style.FontWeight(components.WeightMedium), style.LetterSpacing(components.TrackingHeading), style.TextColor(pal.Text))
+							ui.Text(subtitleText).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
 						})
 
-						modeSig := ui.NewSignal(int(effectiveMode))
-						ui.Watch(modeSig.Get, func(modeIdx, _ int) {
-							nextMode := NewSessionMode(modeIdx)
-							if nextMode == tab.NewSessionMode {
-								return
+						if repo.NonGit {
+							segIdx := 0
+							if effectiveMode == NewSessionQuick {
+								segIdx = 1
 							}
-							a.focusPane(pane)
-							a.SimplePicker.Open = false
-							tab.NewSessionMode = nextMode
-							if nextMode == NewSessionExistingWorktree {
-								a.syncExistingWorktreeTarget(tab, repo)
-							} else {
+							modeSig := ui.NewSignal(segIdx)
+							ui.Watch(modeSig.Get, func(idx, _ int) {
+								nextMode := NewSessionMainRepo
+								if idx == 1 {
+									nextMode = NewSessionQuick
+								}
+								if nextMode == tab.NewSessionMode {
+									return
+								}
+								a.focusPane(pane)
+								a.SimplePicker.Open = false
+								tab.NewSessionMode = nextMode
 								tab.clearWorktreeTarget()
-							}
-							a.markChat()
-							a.markOverlays()
-						})
-						ui.ScrollView().Key("blank-mode-"+tab.ID).Scrollbars(false).
-							Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.MaxWidth(style.Percent(100))).
-							Children(func() {
-								components.Segmented(pal, modeSig, false,
-									a.t("blank.modeNewWorktree"),
-									a.t("blank.modeExistingWorktree"),
-									a.t("blank.modeMainRepo"),
-									a.t("blank.modeQuickChat"),
-								)
+								a.markChat()
+								a.markOverlays()
 							})
+							ui.ScrollView().Key("blank-mode-folder-"+tab.ID).Scrollbars(false).
+								Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.MaxWidth(style.Percent(100))).
+								Children(func() {
+									components.Segmented(pal, modeSig, false,
+										a.t("blank.modeFolder"),
+										a.t("blank.modeQuickChat"),
+									)
+								})
+						} else {
+							modeSig := ui.NewSignal(int(effectiveMode))
+							ui.Watch(modeSig.Get, func(modeIdx, _ int) {
+								nextMode := NewSessionMode(modeIdx)
+								if nextMode == tab.NewSessionMode {
+									return
+								}
+								a.focusPane(pane)
+								a.SimplePicker.Open = false
+								tab.NewSessionMode = nextMode
+								if nextMode == NewSessionExistingWorktree {
+									a.syncExistingWorktreeTarget(tab, repo)
+								} else {
+									tab.clearWorktreeTarget()
+								}
+								a.markChat()
+								a.markOverlays()
+							})
+							ui.ScrollView().Key("blank-mode-"+tab.ID).Scrollbars(false).
+								Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.MaxWidth(style.Percent(100))).
+								Children(func() {
+									components.Segmented(pal, modeSig, false,
+										a.t("blank.modeNewWorktree"),
+										a.t("blank.modeExistingWorktree"),
+										a.t("blank.modeMainRepo"),
+										a.t("blank.modeQuickChat"),
+									)
+								})
+						}
 
 						suggestions := []string{
 							a.t("blank.suggestion1"),
@@ -1218,6 +1277,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 								return a.tf("blank.placeholderExisting", map[string]any{"branch": shortBranchName(tab.TargetBranch)})
 							}
 						case NewSessionMainRepo:
+							if repo.NonGit {
+								return a.tf("blank.placeholderFolder", map[string]any{"folder": repo.Name})
+							}
 							return a.tf("blank.placeholderMainRepo", map[string]any{"repo": repo.Name})
 						case NewSessionQuick:
 							return a.t("blank.placeholderQuick")
@@ -1290,7 +1352,11 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							startLabel = a.t("blank.startShort")
 						}
 					case NewSessionMainRepo:
-						startLabel = a.t("blank.startMainRepo")
+						if repo.NonGit {
+							startLabel = a.t("blank.startFolder")
+						} else {
+							startLabel = a.t("blank.startMainRepo")
+						}
 					case NewSessionQuick:
 						startLabel = a.t("blank.startQuickChat")
 					}
@@ -1329,11 +1395,17 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
 										})
 								})
+								pillText := a.tf("blank.mainDirPill", map[string]any{"branch": repo.BaseBranch})
+								if repo.isMultiRepo() {
+									pillText = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
+								} else if repo.NonGit {
+									pillText = a.t("blank.folderPill")
+								}
 								ui.Row().
 									Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
 									Children(func() {
 										ui.Icon(icons.folder).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-										ui.Text(a.tf("blank.mainDirPill", map[string]any{"branch": repo.BaseBranch})).
+										ui.Text(pillText).
 											Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text), style.SingleLine(true))
 									})
 							case NewSessionExistingWorktree:
@@ -1489,8 +1561,17 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 							emptyTitle = a.t("chat.emptyTitleQuick")
 							emptySubtitle = a.tf("chat.emptySubtitleQuick", map[string]any{"agent": agentName})
 						case t.isMainRepo():
-							emptyTitle = a.tf("chat.emptyTitleMainRepo", map[string]any{"repo": repoName, "branch": t.shortBranch()})
-							emptySubtitle = a.tf("chat.emptySubtitleMainRepo", map[string]any{"agent": agentName})
+							if r := a.repoByID(t.RepoID); r != nil && r.NonGit {
+								emptyTitle = a.tf("chat.emptyTitleFolder", map[string]any{"folder": repoName})
+								if r.isMultiRepo() {
+									emptySubtitle = a.tf("chat.emptySubtitleMultiRepo", map[string]any{"agent": agentName, "count": len(r.SubRepos)})
+								} else {
+									emptySubtitle = a.tf("chat.emptySubtitleFolder", map[string]any{"agent": agentName})
+								}
+							} else {
+								emptyTitle = a.tf("chat.emptyTitleMainRepo", map[string]any{"repo": repoName, "branch": t.shortBranch()})
+								emptySubtitle = a.tf("chat.emptySubtitleMainRepo", map[string]any{"agent": agentName})
+							}
 						}
 						ui.Text(emptyTitle).
 							Style(style.FontSize(17), style.FontWeight(components.WeightMedium), style.LetterSpacing(components.TrackingHeading), style.TextColor(pal.Text))
@@ -3740,6 +3821,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							case t.isQuickChat():
 								return a.t("chat.composerPlaceholderQuick")
 							case t.isMainRepo():
+								if r := a.repoByID(t.RepoID); r != nil && r.NonGit {
+									return a.t("chat.composerPlaceholderFolder")
+								}
 								return a.t("chat.composerPlaceholderMainRepo")
 							default:
 								return a.t("chat.composerPlaceholder")
@@ -3846,7 +3930,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 												a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
 											})
 									})
-									if t.hasGitRepo() {
+									if a.threadHasGitDiffs(t) {
 										components.GhostButton(pal, "@git-diff", nil, pal.TextMuted, false).
 											Key("comp-gitdiff-" + tab.ID).
 											OnClick(func() {

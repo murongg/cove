@@ -885,3 +885,74 @@ func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 		t.Fatalf("initial prompt used %q / %q", req.Model, req.Effort)
 	}
 }
+
+func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
+	ctx := context.Background()
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	eng, err := NewEngine(Options{PrefsPath: prefsPath, Runner: &fakeRunner{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// 1. Plain non-Git folder registers cleanly and runs threads in main mode.
+	plainDir := filepath.Join(t.TempDir(), "scratch-docs")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plainRepo, err := eng.RegisterRepo(ctx, plainDir)
+	if err != nil {
+		t.Fatalf("RegisterRepo(plainDir): %v", err)
+	}
+	if !plainRepo.NonGit || len(plainRepo.SubRepos) != 0 {
+		t.Fatalf("expected plain NonGit repo, got %+v", plainRepo)
+	}
+	thPlain, err := eng.CreateThread(ctx, CreateThreadInput{
+		RepoName:      plainRepo.ID,
+		WorkspaceMode: "worktree", // should fall back to main for non-Git folders
+		Provider:      "codex",
+		Prompt:        "Inspect folder",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread(plain): %v", err)
+	}
+	if thPlain.Workspace != "main" || thPlain.WorktreePath != plainRepo.Path {
+		t.Fatalf("expected plain folder thread in main mode at %q, got %+v", plainRepo.Path, thPlain)
+	}
+	if diffs, err := eng.RefreshThreadDiffs(ctx, thPlain.ID); err != nil || len(diffs) != 0 {
+		t.Fatalf("expected empty diffs without error on plain folder, got diffs=%+v err=%v", diffs, err)
+	}
+
+	// 2. Multi-repo folder aggregates diffs from child repositories.
+	multiDir := filepath.Join(t.TempDir(), "multi-suite")
+	initTempGitRepo(t, filepath.Join(multiDir, "api"))
+	initTempGitRepo(t, filepath.Join(multiDir, "web"))
+	multiRepo, err := eng.RegisterRepo(ctx, multiDir)
+	if err != nil {
+		t.Fatalf("RegisterRepo(multiDir): %v", err)
+	}
+	if !multiRepo.NonGit || len(multiRepo.SubRepos) != 2 {
+		t.Fatalf("expected multi-repo NonGit folder with 2 sub-repos, got %+v", multiRepo)
+	}
+	thMulti, err := eng.CreateThread(ctx, CreateThreadInput{
+		RepoName:      multiRepo.ID,
+		WorkspaceMode: "worktree",
+		Provider:      "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread(multi): %v", err)
+	}
+	if thMulti.Workspace != "main" || thMulti.WorktreePath != multiRepo.Path {
+		t.Fatalf("expected multi-repo thread in main mode at %q, got %+v", multiRepo.Path, thMulti)
+	}
+	if err := os.WriteFile(filepath.Join(multiDir, "api", "README.md"), []byte("# demo\nchanged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diffs, err := eng.RefreshThreadDiffs(ctx, thMulti.ID)
+	if err != nil {
+		t.Fatalf("RefreshThreadDiffs(multi): %v", err)
+	}
+	if len(diffs) != 1 || diffs[0].Path != "api/README.md" {
+		t.Fatalf("expected aggregated api/README.md diff, got %+v", diffs)
+	}
+}

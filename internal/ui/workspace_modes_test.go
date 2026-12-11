@@ -588,3 +588,258 @@ func TestSidebarVisualHierarchyPopulatedAndEmptyRepos(t *testing.T) {
 		})
 	}
 }
+
+func initSynthGitRepo(t *testing.T, dir, branch string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+		}
+	}
+	runGitCmd("init", "-b", branch)
+	runGitCmd("config", "user.name", "Test Bot")
+	runGitCmd("config", "user.email", "bot@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Sample\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd("add", ".")
+	runGitCmd("commit", "-m", "init")
+}
+
+func TestPlainNonGitFolderWorkflowAndPersistence(t *testing.T) {
+	plainDir := filepath.Join(t.TempDir(), "design-notes")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plainDir, "notes.md"), []byte("# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	finished := make(chan struct{}, 1)
+	runner := &captureRunner{finished: finished}
+
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = prefsPath
+	app.Runner = runner
+	app.clearDemoData()
+	tester.Frame()
+
+	if err := app.OpenLocalFolder(plainDir); err != nil {
+		t.Fatalf("OpenLocalFolder(plainDir): %v", err)
+	}
+	tester.Frame()
+
+	if app.FolderImport.Open {
+		t.Fatalf("plain non-Git folder should not open FolderImport modal")
+	}
+	if len(app.Repos) != 1 || !app.Repos[0].NonGit || len(app.Repos[0].SubRepos) != 0 {
+		t.Fatalf("expected 1 plain NonGit repo, got %+v", app.Repos)
+	}
+	if app.activeTab().NewSessionMode != NewSessionMainRepo {
+		t.Fatalf("expected blank tab in NewSessionMainRepo for non-Git folder, got %v", app.activeTab().NewSessionMode)
+	}
+	if !tester.HasText("Local folder") {
+		t.Fatalf("expected Local folder pill on blank canvas")
+	}
+	if tester.HasText("New Worktree") {
+		t.Fatalf("non-Git folder blank canvas must not offer New Worktree mode")
+	}
+
+	app.activeTab().NewPrompt = "Summarize notes.md"
+	if err := tester.Click("Start in folder"); err != nil {
+		t.Fatalf("click Start in folder: %v", err)
+	}
+	th := app.activeThread()
+	if th == nil || !th.isMainRepo() || th.WorktreePath != plainDir || th.Branch != "" {
+		t.Fatalf("unexpected non-Git folder thread: %+v", th)
+	}
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for non-Git folder turn")
+	}
+	req, ok := runner.lastRequest()
+	if !ok || req.WorktreePath != plainDir {
+		t.Fatalf("expected runner to execute in %q, got %+v", plainDir, req)
+	}
+	tester.Frame()
+	if !tester.HasText("IDE") {
+		t.Fatalf("expected IDE button available for non-Git folder session")
+	}
+	if tester.HasText("Diff 0") {
+		t.Fatalf("plain non-Git folder must hide Diff button")
+	}
+	if tester.HasText("@git-diff") {
+		t.Fatalf("plain non-Git folder must hide @git-diff button")
+	}
+	if app.threadHasGitDiffs(th) || app.threadCanCommit(th) {
+		t.Fatalf("plain non-Git folder thread should report hasGitDiffs=false, canCommit=false")
+	}
+
+	// Opening "+" modal on a non-Git folder hides branch/worktree controls and opens directly.
+	app.openNewWorktreeModal(app.Repos[0])
+	app.Sync()
+	tester.Frame()
+	if tester.HasText("Base branch") {
+		t.Fatalf("non-Git folder modal must not render Base branch picker")
+	}
+	if err := tester.Click("Open in Chat"); err != nil {
+		t.Fatalf("click Open in Chat on non-Git folder modal: %v", err)
+	}
+	modalTh := app.activeThread()
+	if modalTh == nil || !modalTh.isMainRepo() || modalTh.WorktreePath != plainDir || modalTh.WorktreeCreating {
+		t.Fatalf("unexpected modal thread for non-Git folder: %+v", modalTh)
+	}
+
+	// Persist and reload to ensure NonGit flag survives restart.
+	app.Close()
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	reloaded, _ := newHeadlessApp(false, "en")
+	reloaded.ApplyPreferences(prefsPath, loaded)
+	if len(reloaded.Repos) != 1 || !reloaded.Repos[0].NonGit || reloaded.Repos[0].Path != plainDir {
+		t.Fatalf("expected persisted NonGit repo after reload, got %+v", reloaded.Repos)
+	}
+}
+
+func TestMultiRepoFolderImportModalBothFlows(t *testing.T) {
+	parentDir := filepath.Join(t.TempDir(), "acme-platform")
+	initSynthGitRepo(t, filepath.Join(parentDir, "api"), "main")
+	initSynthGitRepo(t, filepath.Join(parentDir, "web"), "develop")
+	initSynthGitRepo(t, filepath.Join(parentDir, "services", "auth"), "main")
+
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	runner := &captureRunner{
+		onStart: func(req agent.RunRequest) {
+			_ = os.WriteFile(filepath.Join(req.WorktreePath, "api", "README.md"), []byte("# Sample\napi edit\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(req.WorktreePath, "web", "new.ts"), []byte("export const x = 1;\n"), 0o644)
+		},
+	}
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	t.Cleanup(app.Close)
+	app.PrefsPath = prefsPath
+	app.Runner = runner
+	app.clearDemoData()
+	tester.Frame()
+
+	// 1. Opening a parent folder with child Git repos opens the FolderImport modal.
+	if err := app.OpenLocalFolder(parentDir); err != nil {
+		t.Fatalf("OpenLocalFolder(parentDir): %v", err)
+	}
+	tester.Frame()
+	if !app.FolderImport.Open || len(app.FolderImport.SubRepos) != 3 {
+		t.Fatalf("expected FolderImport modal with 3 sub-repos, got open=%v count=%d", app.FolderImport.Open, len(app.FolderImport.SubRepos))
+	}
+	if !tester.HasText("检测到多个 Git 仓库") || !tester.HasText("作为工作区打开") || !tester.HasText("导入 3 个仓库") {
+		t.Fatalf("expected FolderImport modal options rendered in zh-Hans")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-folder-import-modal-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-folder-import-modal-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Advance(400 * time.Millisecond)
+	}
+
+	// 2. Flow A: Open as single multi-repo workspace and verify aggregated diffs across child repos.
+	if err := tester.Click("作为工作区打开"); err != nil {
+		t.Fatalf("click 作为工作区打开: %v", err)
+	}
+	if app.FolderImport.Open {
+		t.Fatalf("expected FolderImport modal closed after opening workspace")
+	}
+	if len(app.Repos) != 1 || !app.Repos[0].isMultiRepo() || len(app.Repos[0].SubRepos) != 3 {
+		t.Fatalf("expected 1 multi-repo workspace with 3 SubRepos, got %+v", app.Repos)
+	}
+	if !tester.HasText("3 个仓库") {
+		t.Fatalf("expected 3 个仓库 badge on multi-repo blank canvas")
+	}
+
+	app.activeTab().NewPrompt = "跨 api 与 web 同步字段"
+	if err := tester.Click("在此目录启动"); err != nil {
+		t.Fatalf("click 在此目录启动: %v", err)
+	}
+	th := app.activeThread()
+	if th == nil || !th.isMainRepo() || !app.threadHasGitDiffs(th) || app.threadCanCommit(th) {
+		t.Fatalf("expected multi-repo thread with hasGitDiffs=true, canCommit=false, got %+v", th)
+	}
+
+	// Wait for runner turn + multi-repo diff aggregation to populate th.Files.
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		app.testMu.Lock()
+		ready := th.Status == StatusReady && th.RunHandle == nil && len(th.Files) >= 2
+		app.testMu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	app.testMu.Lock()
+	gotPaths := make([]string, 0, len(th.Files))
+	for _, f := range th.Files {
+		gotPaths = append(gotPaths, f.Path)
+	}
+	app.testMu.Unlock()
+	if len(gotPaths) != 2 {
+		t.Fatalf("expected 2 aggregated diff files across api & web, got %v", gotPaths)
+	}
+	tester.Frame()
+	if err := tester.Click("Diff 2"); err != nil {
+		t.Fatalf("open Diff 2 panel on multi-repo workspace: %v", err)
+	}
+	if !tester.HasText("api/README.md") || !tester.HasText("web/new.ts") {
+		t.Fatalf("expected prefixed multi-repo paths in Diff panel")
+	}
+	if !tester.HasText("移除会话") {
+		t.Fatalf("expected 移除会话 in multi-repo Diff footer")
+	}
+	if tester.HasText("提交并推送") {
+		t.Fatalf("multi-repo workspace must hide single-repo Commit & Push button")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-multirepo-diff-light-zh.png"), tester.Image())
+	}
+
+	// 3. Flow B: Open the same parent folder again, deselect services/auth, and batch-import 2 Git repos.
+	if err := app.OpenLocalFolder(parentDir); err != nil {
+		t.Fatalf("second OpenLocalFolder(parentDir): %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("services/auth"); err != nil {
+		t.Fatalf("deselect services/auth: %v", err)
+	}
+	if !tester.HasText("导入 2 个仓库") {
+		t.Fatalf("expected import CTA updated to 导入 2 个仓库")
+	}
+	if err := tester.Click("导入 2 个仓库"); err != nil {
+		t.Fatalf("click 导入 2 个仓库: %v", err)
+	}
+	if app.FolderImport.Open {
+		t.Fatalf("expected FolderImport modal closed after importing sub-repos")
+	}
+	// Expect original multi-repo workspace + 2 newly imported Git repos = 3 total.
+	if len(app.Repos) != 3 {
+		t.Fatalf("expected 3 total repos (2 imported + 1 workspace), got %d: %+v", len(app.Repos), app.Repos)
+	}
+	if app.Repos[0].NonGit || app.Repos[1].NonGit {
+		t.Fatalf("expected imported child repos to be full Git repos, got %+v", app.Repos[:2])
+	}
+	if app.activeTab().NewSessionMode != NewSessionWorktree {
+		t.Fatalf("expected blank tab in NewSessionWorktree after importing Git repos, got %v", app.activeTab().NewSessionMode)
+	}
+}

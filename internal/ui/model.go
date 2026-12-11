@@ -60,17 +60,28 @@ const (
 	StatusReady
 )
 
-// Repo represents a registered local git repository.
+// Repo represents a registered local Git repository, multi-repo parent folder,
+// or plain non-Git directory.
 type Repo struct {
 	ID         string
 	Name       string
 	Path       string
 	BaseBranch string
 	Branches   []string
+	NonGit     bool     // True when Path is not itself a Git repository
+	SubRepos   []string // Slash-separated relative paths of child Git repos when NonGit is true
 	RemoteHost string
 	RemoteSlug string
 	AvatarPath string
 	IsDemo     bool
+}
+
+func (r Repo) isGitRepo() bool {
+	return !r.NonGit
+}
+
+func (r Repo) isMultiRepo() bool {
+	return r.NonGit && len(r.SubRepos) > 0
 }
 
 // DiffFile holds both a fit-content DiffState for inline chat review and a
@@ -444,8 +455,12 @@ func (t *Thread) isQuickChat() bool {
 	return t.workspaceMode() == WorkspaceQuick
 }
 
-func (t *Thread) hasGitRepo() bool {
+func (t *Thread) hasWorkspaceDir() bool {
 	return t != nil && !t.isQuickChat() && strings.TrimSpace(t.WorktreePath) != ""
+}
+
+func (t *Thread) hasGitRepo() bool {
+	return t.hasWorkspaceDir()
 }
 
 func (t *Thread) diffStats() (added, deleted int) {

@@ -20,13 +20,15 @@ type HostInfo struct {
 	Online        bool   `json:"online"`
 }
 
-// Repo describes a local Git repository registered in Cove.
+// Repo describes a local Git repository or workspace folder registered in Cove.
 type Repo struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name"`
 	Path       string   `json:"path"`
-	BaseBranch string   `json:"base_branch"`
+	BaseBranch string   `json:"base_branch,omitempty"`
 	Branches   []string `json:"branches,omitempty"`
+	NonGit     bool     `json:"non_git,omitempty"`
+	SubRepos   []string `json:"sub_repos,omitempty"`
 }
 
 // PlanStep represents one checklist item inside an assistant turn.

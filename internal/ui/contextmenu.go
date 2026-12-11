@@ -33,6 +33,7 @@ func (a *App) renderTabContextMenu(pal components.Palette) {
 	a.renderReviewModal(pal)
 	a.renderCommitModal(pal)
 	a.renderNewWorktreeModal(pal)
+	a.renderFolderImportModal(pal)
 	a.renderMobileQRModal(pal)
 }
 
@@ -465,7 +466,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			}
 		})
 
-		// Target repo badge + New Worktree / Main Directory mode switcher.
+		// Target repo badge + New Worktree / Main Directory mode switcher (Git repos only).
 		ui.Dynamic(func() {
 			a.sig.overlayRev.Get()
 			repo := a.repoByID(a.NewWorktree.RepoID)
@@ -477,6 +478,14 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 					ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
 					ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				})
+				if repo.NonGit {
+					badgeLbl := a.t("sidebar.folderBadge")
+					if repo.isMultiRepo() {
+						badgeLbl = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
+					}
+					components.Badge(pal.SurfaceMuted, pal.TextMuted, badgeLbl)
+					return
+				}
 				modeSig := ui.NewSignal(a.NewWorktree.TargetMode)
 				ui.Watch(modeSig.Get, func(mode, _ int) {
 					if mode != a.NewWorktree.TargetMode {
@@ -499,7 +508,8 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 		// Branch name input (retained while modal is open in worktree mode so typing never resets focus).
 		ui.Show(func() bool {
 			a.sig.overlayRev.Get()
-			return a.NewWorktree.TargetMode == 0
+			repo := a.repoByID(a.NewWorktree.RepoID)
+			return repo != nil && !repo.NonGit && a.NewWorktree.TargetMode == 0
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				ui.Text(a.t("newWorktree.branchLabel")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
@@ -516,9 +526,11 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			if repo == nil {
 				return
 			}
-			branches := a.repoBranches(*repo)
-			if a.NewWorktree.BaseBranch == "" && len(branches) > 0 {
-				a.NewWorktree.BaseBranch = branches[0]
+			if !repo.NonGit {
+				branches := a.repoBranches(*repo)
+				if a.NewWorktree.BaseBranch == "" && len(branches) > 0 {
+					a.NewWorktree.BaseBranch = branches[0]
+				}
 			}
 			agents := a.selectableAgents()
 			if !a.canSelectAgent(a.NewWorktree.Provider) {
@@ -533,14 +545,19 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			}
 			prov := a.NewWorktree.Provider
 
-			if a.NewWorktree.TargetMode == 1 {
+			if repo.NonGit || a.NewWorktree.TargetMode == 1 {
 				components.Inset(pal).Style(s.Padding(10, 12), s.Gap(5)).Children(func() {
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 						ui.Text(repo.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 					})
-					ui.Text(a.tf("newWorktree.mainDirHint", map[string]any{"branch": repo.BaseBranch})).
-						Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary))
+					hintText := a.tf("newWorktree.mainDirHint", map[string]any{"branch": repo.BaseBranch})
+					if repo.isMultiRepo() {
+						hintText = a.tf("newWorktree.multiRepoHint", map[string]any{"count": len(repo.SubRepos)})
+					} else if repo.NonGit {
+						hintText = a.t("newWorktree.folderHint")
+					}
+					ui.Text(hintText).Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary))
 				})
 			} else {
 				// Base branch trigger.
@@ -1186,6 +1203,143 @@ func (a *App) renderLangPickerPopover(pal components.Palette) {
 						})
 					}
 				})
+			})
+		})
+	})
+}
+
+func (a *App) renderFolderImportModal(pal components.Palette) {
+	components.Modal(pal, a.sig.folderImportOpen, 500, a.t("folderImport.title"), func() {
+		ui.Dynamic(func() {
+			a.sig.overlayRev.Get()
+			a.sig.locale.Get()
+			state := a.FolderImport
+			if !state.Open {
+				return
+			}
+
+			// Target parent folder path summary.
+			components.Inset(pal).Style(s.Padding(10, 12), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+					ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+					ui.Text(state.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+					components.Badge(pal.Surface, pal.TextSecondary, a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(state.SubRepos)}))
+				})
+				ui.Text(state.Root).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			})
+
+			// Option 1: Open the parent folder as a single multi-repo workspace.
+			components.Card(pal).Style(s.Padding(12, 14), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(a.t("folderImport.openAsWorkspace")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+						ui.Text(a.t("folderImport.openAsWorkspaceDesc")).Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary))
+					})
+					components.SecondaryButton(pal, a.t("folderImport.openWorkspaceBtn"), icons.folder).
+						Key("fi-open-workspace").
+						OnClick(func() {
+							a.confirmFolderImportAsWorkspace()
+						})
+				})
+			})
+
+			// Option 2: Batch-import selected child Git repositories individually.
+			selectedCount := a.folderImportSelectedCount()
+			allSelected := selectedCount == len(state.SubRepos) && len(state.SubRepos) > 0
+			components.Card(pal).Style(s.Padding(12, 14), s.Gap(10)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(a.t("folderImport.importRepos")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+						toggleLbl := a.t("folderImport.selectAll")
+						if allSelected {
+							toggleLbl = a.t("folderImport.deselectAll")
+						}
+						components.GhostButton(pal, toggleLbl, nil, pal.TextMuted, false).
+							Key("fi-toggle-all").
+							OnClick(func() {
+								a.setAllFolderImportRepos(!allSelected)
+							})
+					})
+					ui.Text(a.t("folderImport.importReposDesc")).Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary))
+				})
+
+				ui.ScrollView().Key("fi-repo-list").Style(s.Width(s.Fill), s.MaxHeight(196)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+						for _, sub := range state.SubRepos {
+							item := sub
+							checked := state.Selected[item.Root]
+							displayRel := item.RelPath
+							if displayRel == "" {
+								displayRel = item.Name
+							}
+							rowAttrs := []s.Attr{
+								s.Width(s.Fill),
+								s.Padding(7, 9),
+								s.Radius(8),
+								s.Justify(s.SpaceBetween),
+								s.Align(s.Center),
+								s.Gap(8),
+								s.Cursor(s.CursorPointer),
+								components.HoverTransition,
+							}
+							if checked {
+								rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
+							} else {
+								rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+							}
+							row := ui.ButtonBase().Key("fi-repo-" + displayRel).Label(displayRel).Style(rowAttrs...).OnClick(func() {
+								a.toggleFolderImportRepo(item.Root)
+							})
+							row.Children(func() {
+								ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+									boxAttrs := []s.Attr{
+										s.Width(16),
+										s.Height(16),
+										s.Radius(5),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.NoShrink(true),
+										s.BorderWidth(1),
+									}
+									if checked {
+										boxAttrs = append(boxAttrs, s.Background(pal.PrimaryBg), s.BorderColor(pal.PrimaryBg))
+									} else {
+										boxAttrs = append(boxAttrs, s.Background(pal.Surface), s.BorderColor(pal.BorderStrong))
+									}
+									ui.Box().Style(boxAttrs...).Children(func() {
+										if checked {
+											ui.Icon(icons.check).Style(s.FontSize(10), s.TextColor(pal.PrimaryText))
+										}
+									})
+									ui.Text(displayRel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+								})
+								if item.BaseBranch != "" {
+									ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+										ui.Icon(icons.branch).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
+										ui.Text(item.BaseBranch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+									})
+								}
+							})
+						}
+					})
+				})
+			})
+
+			// Footer actions.
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Padding(2, 0, 0, 0)).Children(func() {
+				components.SecondaryButton(pal, a.t("rename.cancel"), nil).
+					Key("fi-cancel").
+					OnClick(func() {
+						a.FolderImport.Open = false
+						a.markOverlays()
+					})
+				importLbl := a.tf("folderImport.importBtn", map[string]any{"count": selectedCount})
+				components.PrimaryButton(pal, importLbl, icons.plus).
+					Key("fi-import-selected").
+					Disabled(selectedCount == 0).
+					OnClick(func() {
+						a.confirmFolderImportSubRepos()
+					})
 			})
 		})
 	})

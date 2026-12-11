@@ -211,19 +211,37 @@ func (e *Engine) SetNotifier(n Notifier) {
 	e.mu.Unlock()
 }
 
-// RegisterRepo inspects and registers a local Git repository if not already tracked.
+func subRepoRelPaths(info git.RepoInfo) []string {
+	if len(info.SubRepos) == 0 {
+		return nil
+	}
+	rels := make([]string, 0, len(info.SubRepos))
+	for _, sub := range info.SubRepos {
+		if rel := strings.TrimSpace(sub.RelPath); rel != "" {
+			rels = append(rels, rel)
+		}
+	}
+	return rels
+}
+
+// RegisterRepo inspects and registers a local Git repository, multi-repo
+// parent folder, or plain non-Git directory if not already tracked.
 func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
-	info, err := git.InspectRepo(ctx, dir)
+	info, err := git.InspectWorkspace(ctx, dir)
 	if err != nil {
 		return Repo{}, err
 	}
+	subRels := subRepoRelPaths(info)
 	e.mu.Lock()
 	for i := range e.repos {
 		if filepath.Clean(e.repos[i].Path) == filepath.Clean(info.Root) {
 			e.repos[i].Name = info.Name
 			e.repos[i].BaseBranch = info.BaseBranch
 			e.repos[i].Branches = info.Branches
+			e.repos[i].NonGit = !info.IsGit
+			e.repos[i].SubRepos = subRels
 			rep := e.repos[i]
+			e.persistLocked()
 			e.mu.Unlock()
 			return rep, nil
 		}
@@ -234,6 +252,8 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 		Path:       info.Root,
 		BaseBranch: info.BaseBranch,
 		Branches:   info.Branches,
+		NonGit:     !info.IsGit,
+		SubRepos:   subRels,
 	}
 	e.repos = append(e.repos, repo)
 	e.persistLocked()
@@ -496,11 +516,16 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		return Thread{}, ErrRepoNotFound
 	}
 
+	if targetRepo != nil && targetRepo.NonGit && workspaceMode == "worktree" {
+		// Non-Git and multi-repo parent folders cannot create Git worktrees; run directly in the directory.
+		workspaceMode = "main"
+	}
+
 	baseBranch := strings.TrimSpace(in.BaseBranch)
 	if baseBranch == "" && targetRepo != nil {
 		baseBranch = targetRepo.BaseBranch
 	}
-	if baseBranch == "" {
+	if baseBranch == "" && (targetRepo == nil || !targetRepo.NonGit) {
 		baseBranch = "main"
 	}
 
@@ -1025,13 +1050,33 @@ func (e *Engine) RefreshThreadDiffs(ctx context.Context, threadID string) ([]Dif
 	}
 	wtPath := th.WorktreePath
 	baseBranch := th.BaseBranch
+	var nonGit bool
+	var subRepos []string
+	for i := range e.repos {
+		if e.repos[i].ID == th.RepoID {
+			nonGit = e.repos[i].NonGit
+			subRepos = slices.Clone(e.repos[i].SubRepos)
+			break
+		}
+	}
 	e.mu.RUnlock()
 
 	if strings.TrimSpace(wtPath) == "" {
 		return nil, nil
 	}
+	if nonGit && len(subRepos) == 0 {
+		return nil, nil
+	}
 
-	changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch)
+	var (
+		changes []git.FileChange
+		err     error
+	)
+	if nonGit {
+		changes, err = git.MultiRepoStatusAndDiffs(ctx, wtPath, subRepos)
+	} else {
+		changes, err = git.StatusAndDiffs(ctx, wtPath, baseBranch)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1364,6 +1409,8 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			Name:       r.Name,
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
+			NonGit:     r.NonGit,
+			SubRepos:   slices.Clone(r.SubRepos),
 		})
 	}
 	for _, st := range p.Threads {
@@ -1523,6 +1570,8 @@ func (e *Engine) persistLocked() {
 			Name:       r.Name,
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
+			NonGit:     r.NonGit,
+			SubRepos:   slices.Clone(r.SubRepos),
 		})
 	}
 	e.prefs.Threads = make([]config.SavedThread, 0, len(e.threads))
