@@ -65,6 +65,7 @@ func TestDesktopWorktreeDeleteAnyway(t *testing.T) {
 				}
 				synctest.Wait()
 			})
+			tester.Frame()
 			if _, err := os.Stat(path); !os.IsNotExist(err) {
 				t.Fatalf("worktree directory still exists: %v", err)
 			}
@@ -116,7 +117,14 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 			}
 			savePNG(t, filepath.Join(dir, "cove-worktree-protected-"+mode+".png"), tester.Image())
 		}
-		if err := (&desktopRemoteAdapter{app: app}).DeleteThread(ctx, thread.ID, true, false); !errors.Is(err, git.ErrWorktreeDirty) {
+		adapter := &desktopRemoteAdapter{app: app}
+		deleteThread := func(discardIgnored bool) error {
+			result := make(chan error, 1)
+			go func() { result <- adapter.DeleteThread(t.Context(), thread.ID, true, discardIgnored) }()
+			frameUntil(t, tester, "remote worktree removal", func() bool { return len(result) > 0 })
+			return <-result
+		}
+		if err := deleteThread(false); !errors.Is(err, git.ErrWorktreeDirty) {
 			t.Fatalf("wanted a dirty worktree error, got %v", err)
 		}
 		if app.threadByID(thread.ID) == nil || app.threadByID(sibling.ID) == nil {
@@ -129,12 +137,11 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("draft.txt\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			adapter := &desktopRemoteAdapter{app: app}
 			var ignored *git.WorktreeIgnoredError
-			if err := adapter.DeleteThread(ctx, thread.ID, true, false); !errors.As(err, &ignored) || ignored.Count != 1 {
+			if err := deleteThread(false); !errors.As(err, &ignored) || ignored.Count != 1 {
 				t.Fatalf("expected confirmation for one ignored path, got %v", err)
 			}
-			if err := adapter.DeleteThread(ctx, thread.ID, true, true); err != nil {
+			if err := deleteThread(true); err != nil {
 				t.Fatal(err)
 			}
 			if app.threadByID(thread.ID) != nil || app.threadByID(sibling.ID) != nil {

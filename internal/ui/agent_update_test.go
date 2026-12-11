@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"cove/internal/agent"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type stubRoundTripper func(*http.Request) (*http.Response, error)
@@ -29,33 +32,18 @@ func stubJSONResp(status int, body string) *http.Response {
 	}
 }
 
-func waitForAgentPhase(t *testing.T, app *App, prov Provider, want AgentUpdatePhase) {
+func waitForAgentPhase(t *testing.T, app *App, tester *ui.Tester, prov Provider, want AgentUpdatePhase) {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		app.testMu.Lock()
-		var got AgentUpdatePhase
-		var errMsg string
-		if entry := app.AgentUpdates[prov]; entry != nil {
-			got = entry.Phase
-			errMsg = entry.ErrorMsg
+	frameUntil(t, tester, fmt.Sprintf("%s agent update phase %v", prov, want), func() bool {
+		entry := app.AgentUpdates[prov]
+		if entry == nil {
+			return false
 		}
-		app.testMu.Unlock()
-		if got == want {
-			return
+		if entry.Phase == AgentUpdateError && want != AgentUpdateError {
+			t.Fatalf("unexpected AgentUpdateError for %s while waiting for %v: %s", prov, want, entry.ErrorMsg)
 		}
-		if got == AgentUpdateError && want != AgentUpdateError {
-			t.Fatalf("unexpected AgentUpdateError for %s while waiting for %v: %s", prov, want, errMsg)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	app.testMu.Lock()
-	var got AgentUpdatePhase
-	if entry := app.AgentUpdates[prov]; entry != nil {
-		got = entry.Phase
-	}
-	app.testMu.Unlock()
-	t.Fatalf("timed out waiting for %s AgentUpdatePhase=%v (last=%v)", prov, want, got)
+		return entry.Phase == want
+	})
 }
 
 func TestAgentUpdatesSettingsSidebarAndInAppUpgradeFlow(t *testing.T) {
@@ -136,9 +124,9 @@ func TestAgentUpdatesSettingsSidebarAndInAppUpgradeFlow(t *testing.T) {
 	if err := tester.Click("检查更新"); err != nil {
 		t.Fatalf("click 检查更新: %v", err)
 	}
-	waitForAgentPhase(t, app, ProviderClaude, AgentUpdateAvailable)
-	waitForAgentPhase(t, app, ProviderCodex, AgentUpdateAvailable)
-	waitForAgentPhase(t, app, ProviderAntigravity, AgentUpdateUpToDate)
+	waitForAgentPhase(t, app, tester, ProviderClaude, AgentUpdateAvailable)
+	waitForAgentPhase(t, app, tester, ProviderCodex, AgentUpdateAvailable)
+	waitForAgentPhase(t, app, tester, ProviderAntigravity, AgentUpdateUpToDate)
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
 
@@ -190,7 +178,7 @@ func TestAgentUpdatesSettingsSidebarAndInAppUpgradeFlow(t *testing.T) {
 	if err := tester.Click("更新 Claude"); err != nil {
 		t.Fatalf("click 更新 Claude: %v", err)
 	}
-	waitForAgentPhase(t, app, ProviderClaude, AgentUpdateUpdated)
+	waitForAgentPhase(t, app, tester, ProviderClaude, AgentUpdateUpdated)
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
 	if !tester.HasText("已更新至 v2.1.90") {
@@ -297,15 +285,15 @@ func TestAgentUpdateErrorRetryAndCancel(t *testing.T) {
 	if err := tester.Click("Check Agent Updates"); err != nil {
 		t.Fatalf("click Check Agent Updates in command palette: %v", err)
 	}
-	waitForAgentPhase(t, app, ProviderClaude, AgentUpdateAvailable)
-	waitForAgentPhase(t, app, ProviderCodex, AgentUpdateAvailable)
+	waitForAgentPhase(t, app, tester, ProviderClaude, AgentUpdateAvailable)
+	waitForAgentPhase(t, app, tester, ProviderCodex, AgentUpdateAvailable)
 	tester.Frame()
 
 	// Trigger Claude update -> fails first time -> shows Retry button -> Retry succeeds.
 	if err := tester.Click("Update Claude"); err != nil {
 		t.Fatalf("click Update Claude: %v", err)
 	}
-	waitForAgentPhase(t, app, ProviderClaude, AgentUpdateError)
+	waitForAgentPhase(t, app, tester, ProviderClaude, AgentUpdateError)
 	tester.Frame()
 	if !tester.HasText("permission denied") {
 		t.Fatalf("expected error detail text in inset")
@@ -313,7 +301,7 @@ func TestAgentUpdateErrorRetryAndCancel(t *testing.T) {
 	if err := tester.Click("Retry Claude update"); err != nil {
 		t.Fatalf("click Retry Claude update: %v", err)
 	}
-	waitForAgentPhase(t, app, ProviderClaude, AgentUpdateUpdated)
+	waitForAgentPhase(t, app, tester, ProviderClaude, AgentUpdateUpdated)
 	tester.Frame()
 	if !tester.HasText("Updated to v2.2.0") {
 		t.Fatalf("expected 'Updated to v2.2.0' after retry")
@@ -332,6 +320,6 @@ func TestAgentUpdateErrorRetryAndCancel(t *testing.T) {
 	if err := tester.Click("Cancel Codex update"); err != nil {
 		t.Fatalf("click Cancel Codex update: %v", err)
 	}
-	waitForAgentPhase(t, app, ProviderCodex, AgentUpdateAvailable)
+	waitForAgentPhase(t, app, tester, ProviderCodex, AgentUpdateAvailable)
 	close(blockCh)
 }

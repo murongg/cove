@@ -433,6 +433,7 @@ func TestMobileSyncAdvertisesTailscaleURLAndLANSwitch(t *testing.T) {
 
 	_, port, _ := strings.Cut(app.RemoteLANURL()[len("http://"):], ":")
 	wantTS := "http://100.101.102.103:" + port
+	tester.Frame()
 	if got := app.RemoteTailscaleURL(); got != wantTS {
 		t.Fatalf("RemoteTailscaleURL=%q want %q", got, wantTS)
 	}
@@ -867,17 +868,9 @@ func TestMobileSyncSelfHostedRelayEndToEndAndUI(t *testing.T) {
 		t.Fatalf("ConfigureRelay: %v", err)
 	}
 
-	// Wait for the background tunnel to finish connecting to the httptest relay.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if app.RemoteRelayStatus().State == remote.RelayConnected {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if st := app.RemoteRelayStatus(); st.State != remote.RelayConnected {
-		t.Fatalf("expected relay connected, got %+v", st)
-	}
+	frameUntil(t, tester, "test relay connection", func() bool {
+		return app.RemoteRelayStatus().State == remote.RelayConnected
+	})
 
 	relayPubURL := app.RemoteRelayURL()
 	if !strings.HasPrefix(relayPubURL, relayTS.URL+"/h/host-") {

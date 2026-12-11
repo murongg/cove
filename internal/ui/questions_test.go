@@ -20,12 +20,12 @@ func newCapturePromptRunner() *capturePromptRunner {
 }
 
 func (r *capturePromptRunner) Start(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-	r.prompts <- req.Prompt
 	done := make(chan struct{})
 	close(done)
 	if emit != nil {
 		emit(agent.Event{Kind: agent.EventDone})
 	}
+	r.prompts <- req.Prompt
 	return agent.NewRunHandle(func() {}, done), nil
 }
 
@@ -227,6 +227,7 @@ func TestCodexQuestionCardRenderAndSubmit(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("timed out waiting for submitted choice")
 			}
+			tester.Frame()
 		})
 	}
 }
