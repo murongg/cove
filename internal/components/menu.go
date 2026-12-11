@@ -52,8 +52,18 @@ func MenuBackdrop(key string, zIndex int, onDismiss func()) ui.Element {
 	})
 }
 
-// MenuCard creates a positioned floating context-menu container with Arc
-// rounded corners, hairline border, and elevated shadow.
+// MenuSurface styles a floating menu or popover independently of its placement.
+func MenuSurface(pal Palette) s.Attr {
+	return s.Of(
+		s.Radius(14),
+		s.Background(pal.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(pal.Border),
+		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: pal.ShadowSoft}),
+	)
+}
+
+// MenuCard creates a positioned floating context-menu container.
 func MenuCard(pal Palette, key string, x, y, width float32, zIndex int) ui.Element {
 	return ui.Column().Key(key).Style(
 		s.Position(s.Absolute),
@@ -61,11 +71,7 @@ func MenuCard(pal Palette, key string, x, y, width float32, zIndex int) ui.Eleme
 		s.Top(y),
 		s.Width(width),
 		s.Padding(6),
-		s.Radius(14),
-		s.Background(pal.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(pal.Border),
-		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: pal.ShadowSoft}),
+		MenuSurface(pal),
 		s.ZIndex(zIndex),
 		PopoverDownTransition,
 	)
@@ -82,11 +88,7 @@ func MenuCardBottom(pal Palette, key string, x, bottom, width float32, zIndex in
 		s.Bottom(bottom),
 		s.Width(width),
 		s.Padding(6),
-		s.Radius(14),
-		s.Background(pal.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(pal.Border),
-		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: pal.ShadowSoft}),
+		MenuSurface(pal),
 		s.ZIndex(zIndex),
 		PopoverUpTransition,
 	)

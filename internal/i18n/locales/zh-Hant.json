@@ -2,6 +2,7 @@
   "quota.shortcut": "Agent 額度",
   "quota.title": "帳戶額度",
   "quota.subtitle": "已開啟追蹤的 Agent 每 {minutes} 分鐘重新整理一次。",
+  "quota.empty": "尚未開啟任何 Agent 的額度追蹤。",
   "quota.tracking": "額度追蹤",
   "quota.toggle": "追蹤 {agent} 的額度",
   "quota.checked": "上次查詢 {time}",

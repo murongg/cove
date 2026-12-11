@@ -2,6 +2,7 @@
   "quota.shortcut": "Agent-Nutzung",
   "quota.title": "Kontonutzung",
   "quota.subtitle": "Verfolgte Agenten werden alle {minutes} Min. aktualisiert.",
+  "quota.empty": "Die Nutzungsverfolgung ist für alle Agenten deaktiviert.",
   "quota.tracking": "Nutzung verfolgen",
   "quota.toggle": "Nutzung für {agent} verfolgen",
   "quota.checked": "Zuletzt geprüft {time}",

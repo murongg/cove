@@ -561,18 +561,17 @@ func (a *App) renderSidebar(pal components.Palette) {
 			a.renderSidebarAgentUpdatePill(pal)
 		})
 
-		// Footer: Live Hook port / runtime indicator + Settings gear.
-		ui.Dynamic(func() {
-			a.sig.sidebarRev.Get()
-			ui.Row().Style(
-				s.Padding(10, 12),
-				s.BorderColor(pal.BorderSubtle),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.NoShrink(true),
-				s.BorderWidth(1, 0, 0, 0),
-			).Children(func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(
+			s.Padding(10, 12),
+			s.BorderColor(pal.BorderSubtle),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.NoShrink(true),
+			s.BorderWidth(1, 0, 0, 0),
+		).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Dynamic(func() {
+					a.sig.sidebarRev.Get()
 					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Success))
 					footLbl := "mygo · native"
 					if port := a.hookPortLabel(); port != "" {
@@ -580,22 +579,22 @@ func (a *App) renderSidebar(pal components.Palette) {
 					}
 					ui.Text(footLbl).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
-				ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+			})
+			ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+				ui.Dynamic(func() {
+					a.sig.sidebarRev.Get()
 					if a.Runner == nil {
 						components.GhostButton(pal, a.t("sidebar.simulateHook"), nil, pal.TextMuted, false).OnClick(func() {
 							a.simulateBackgroundHook()
 							a.Sync()
 						})
 					}
-					components.IconButton(pal, a.t("quota.shortcut"), icons.gauge, false).Key("agent-usage").OnClick(func() {
-						a.SettingsSection = settingsSecAgents
-						a.SettingsSearch = ""
-						a.OpenSettings()
-					})
-					components.IconButton(pal, a.t("settings.title"), icons.settings, a.ShowSettings).OnClick(func() {
-						a.OpenSettings()
-						a.Sync()
-					})
+				})
+				// Keep the popover anchor mounted when sidebar state refreshes.
+				a.renderQuotaPopover(pal)
+				components.IconButton(pal, a.t("settings.title"), icons.settings, false).OnClick(func() {
+					a.OpenSettings()
+					a.Sync()
 				})
 			})
 		})

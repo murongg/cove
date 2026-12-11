@@ -2,6 +2,7 @@
   "quota.shortcut": "Agent 额度",
   "quota.title": "账户额度",
   "quota.subtitle": "已开启跟踪的 Agent 每 {minutes} 分钟刷新一次。",
+  "quota.empty": "尚未开启任何 Agent 的额度跟踪。",
   "quota.tracking": "额度跟踪",
   "quota.toggle": "跟踪 {agent} 的额度",
   "quota.checked": "上次查询 {time}",
