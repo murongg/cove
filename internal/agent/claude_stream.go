@@ -59,8 +59,12 @@ func startClaudeStreamWithArgs(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
+	return startClaudeStreamCommand(ctx, exec.Command(binPath, args...), req, onEvent)
+}
+
+func startClaudeStreamCommand(ctx context.Context, command *exec.Cmd, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := newAgentProcess(exec.Command(binPath, args...))
+	cmd := newAgentProcess(command)
 	if req.WorktreePath != "" {
 		st, err := os.Stat(req.WorktreePath)
 		if err != nil || !st.IsDir() {

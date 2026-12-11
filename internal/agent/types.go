@@ -315,7 +315,11 @@ type CLIStatus struct {
 	Binary    string
 	Installed bool
 	Path      string
+	wsl       *wslCLI
 }
+
+// InWSL reports whether the CLI runs inside a Windows Subsystem for Linux distribution.
+func (s CLIStatus) InWSL() bool { return s.wsl != nil }
 
 // BinaryName returns the executable name for a provider.
 func BinaryName(p Provider) string {
@@ -390,16 +394,29 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
+	return detectCLIs(ResolveCLI, func() map[Provider]CLIStatus {
+		return detectWSLCLIs(context.Background())
+	})
+}
+
+func detectCLIs(resolve func(string) (string, error), probeWSL func() map[Provider]CLIStatus) map[Provider]CLIStatus {
 	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
-		path, err := ResolveCLI(bin)
+		path, err := resolve(bin)
 		out[p] = CLIStatus{
 			Provider:  p,
 			Binary:    bin,
 			Installed: err == nil && path != "",
 			Path:      path,
+		}
+	}
+	if !out[ProviderCodex].Installed || !out[ProviderClaude].Installed {
+		for provider, status := range probeWSL() {
+			if !out[provider].Installed {
+				out[provider] = status
+			}
 		}
 	}
 	return out
@@ -439,6 +456,14 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 	bin := BinaryName(req.Provider)
 	binPath, err := ResolveCLI(bin)
 	if err != nil {
+		if req.Provider == ProviderCodex || req.Provider == ProviderClaude {
+			if status, ok := detectWSLCLIs(ctx)[req.Provider]; ok {
+				return status.startWSL(ctx, req, onEvent)
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		}
 		return nil, err
 	}
 

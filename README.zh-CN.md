@@ -96,6 +96,12 @@ CGO_ENABLED=0 go run .
 CGO_ENABLED=0 go build -o cove .
 ```
 
+### 使用 WSL 中的 Codex 和 Claude Code
+
+在 Windows 上，如果 Cove 找不到 Codex 或 Claude Code 的 Windows 可执行文件，就会在默认 WSL 发行版中查找对应的 CLI。在 WSL 中安装并登录后，打开 Cove 的 **设置 → Agent → 重新检测**。如果 CLI 安装在其他发行版，可以用 `wsl.exe --set-default <发行版名>` 切换默认发行版。请在相应的发行版中更新 CLI。
+
+Windows Git 和 Linux Git 共用链接工作树时，两边都需要能解析其 Git 元数据路径。较新的 Git 版本支持为这种场景使用相对路径链接。
+
 ## 移动端实时同步与无界面模式（`cove serve`）
 
 你可以在手机上的 **Cove Mobile** 实时查看 Agent 输出、处理权限审批并浏览代码变更：

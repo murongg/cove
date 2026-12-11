@@ -138,15 +138,19 @@ func startCodexAppServerWithArgs(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
+	return startCodexAppServerCommand(ctx, exec.Command(binPath, args...), req.WorktreePath, req, nil, onEvent)
+}
+
+func startCodexAppServerCommand(ctx context.Context, command *exec.Cmd, hostDir string, req RunRequest, wsl *wslCLI, onEvent func(Event)) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := newAgentProcess(exec.Command(binPath, args...))
-	if req.WorktreePath != "" {
-		st, err := os.Stat(req.WorktreePath)
+	cmd := newAgentProcess(command)
+	if hostDir != "" {
+		st, err := os.Stat(hostDir)
 		if err != nil || !st.IsDir() {
 			cancelCtx()
-			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
+			return nil, fmt.Errorf("worktree directory does not exist: %s", hostDir)
 		}
-		cmd.Dir = req.WorktreePath
+		cmd.Dir = hostDir
 	}
 	env := os.Environ()
 	if req.HookURL != "" {
@@ -331,6 +335,13 @@ func startCodexAppServerWithArgs(
 		}
 		steerCtx, cancelSteer := context.WithTimeout(runCtx, 10*time.Second)
 		defer cancelSteer()
+		if wsl != nil {
+			linux, err := wsl.linuxRequest(steerCtx, RunRequest{Provider: ProviderCodex, Prompt: prompt, Images: images})
+			if err != nil {
+				return false
+			}
+			prompt, images = linux.Prompt, linux.Images
+		}
 		resp, err := callRPC(steerCtx, "turn/steer", map[string]any{
 			"threadId":       tid,
 			"expectedTurnId": turnID,
