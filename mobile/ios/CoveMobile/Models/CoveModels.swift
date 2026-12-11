@@ -13,6 +13,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
     case mimocode
     case kimi
     case dsh
+    case droid
 
     public var id: String { rawValue }
 
@@ -29,6 +30,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .mimocode: "MiMo Code"
         case .kimi: "Kimi"
         case .dsh: "DSH"
+        case .droid: "Droid"
         }
     }
 
@@ -45,6 +47,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .mimocode: "MiMo Code"
         case .kimi: "Kimi Code"
         case .dsh: "DeepSeek Harness"
+        case .droid: "Factory Droid"
         }
     }
 
@@ -55,14 +58,14 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .antigravity: "agent-antigravity"
         case .opencode: "agent-opencode"
         case .hermes: "agent-hermes"
-        case .zcode, .pi, .grok, .mimocode, .kimi, .dsh: nil
+        case .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid: nil
         }
     }
 
     /// Monochrome brand marks inherit the active theme foreground color.
     public var isTemplateIcon: Bool {
         switch self {
-        case .codex, .opencode, .hermes, .zcode, .pi, .grok, .mimocode, .kimi, .dsh: true
+        case .codex, .opencode, .hermes, .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid: true
         case .claude, .antigravity: false
         }
     }
@@ -80,6 +83,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case "mimocode": return .mimocode
         case "kimi", "kimi-code", "kimicode": return .kimi
         case "dsh", "deepseek", "deepseek-harness": return .dsh
+        case "droid", "factory", "factory-droid", "factorydroid": return .droid
         default: return .claude
         }
     }
