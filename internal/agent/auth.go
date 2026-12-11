@@ -252,6 +252,9 @@ func probeAuthStatusWithEnv(p Provider, home string, getenv func(string) string)
 			factoryHome = filepath.Join(home, ".factory")
 		}
 		if factoryHome != "" {
+			if nonEmptyFile(filepath.Join(factoryHome, "auth.v2.file")) {
+				return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: "auth.v2.file"}
+			}
 			for _, name := range []string{"auth.json", "credentials.json"} {
 				if nonEmptyJSONObject(filepath.Join(factoryHome, name)) {
 					return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: name}
