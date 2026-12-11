@@ -46,11 +46,15 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 		g, ok := byKey[key]
 		if !ok {
 			add, del := th.diffStats()
+			shortBr := th.shortBranch()
+			if th.isMainRepo() && repo.NonGit && shortBr == "" {
+				shortBr = repo.Name
+			}
 			g = &worktreeGroup{
 				key:          key,
 				repo:         repo,
 				branch:       th.Branch,
-				shortBranch:  th.shortBranch(),
+				shortBranch:  shortBr,
 				baseBranch:   th.BaseBranch,
 				worktreePath: th.WorktreePath,
 				isMainRepo:   th.isMainRepo(),
@@ -423,8 +427,12 @@ func (a *App) renderSidebar(pal components.Palette) {
 												}
 											})
 
+											addWtLbl := a.tf("sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name})
+											if repo.NonGit {
+												addWtLbl = a.tf("sidebar.newSessionInFolder", map[string]any{"name": repo.Name})
+											}
 											addWtBtn := ui.ButtonBase().Key("add-wt-"+repo.ID).
-												Label(a.tf("sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name})).
+												Label(addWtLbl).
 												Style(
 													s.Width(18),
 													s.Height(18),
@@ -461,7 +469,11 @@ func (a *App) renderSidebar(pal components.Palette) {
 									if len(groups) == 0 {
 										emptyKey := "sidebar.noMatches"
 										if q == "" && statusFilter == 0 {
-											emptyKey = "sidebar.emptyWorktrees"
+											if repo.NonGit {
+												emptyKey = "sidebar.emptyFolderSessions"
+											} else {
+												emptyKey = "sidebar.emptyWorktrees"
+											}
 										}
 										ui.Box().Key("repo-empty-wrap-"+repo.ID).Style(
 											s.Width(s.Fill),
@@ -785,7 +797,13 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 				}
 				ui.Text(g.shortBranch).Style(s.FontSize(12), s.FontWeight(nameWeight), s.TextColor(nameCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				if g.isMainRepo {
-					components.Badge(pal.SurfaceMuted, pal.TextMuted, a.t("sidebar.mainRepoBadge"))
+					badgeLbl := a.t("sidebar.mainRepoBadge")
+					if g.repo.isMultiRepo() {
+						badgeLbl = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(g.repo.SubRepos)})
+					} else if g.repo.NonGit {
+						badgeLbl = a.t("sidebar.folderBadge")
+					}
+					components.Badge(pal.SurfaceMuted, pal.TextMuted, badgeLbl)
 				}
 			})
 

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,8 @@ import (
 	"cove/internal/process"
 )
 
-// RepoInfo describes a validated local Git repository.
+// RepoInfo describes a validated local Git repository, a plain non-Git folder,
+// or a parent workspace directory containing multiple child Git repositories.
 type RepoInfo struct {
 	Root       string
 	Name       string
@@ -26,6 +28,9 @@ type RepoInfo struct {
 	Branches   []string
 	RemoteHost string
 	RemoteSlug string
+	IsGit      bool
+	RelPath    string     // Slash-separated path relative to parent when listed in SubRepos
+	SubRepos   []RepoInfo // Discovered child Git repositories when IsGit is false
 }
 
 // WorktreeInfo describes one linked Git worktree returned by `git worktree list`.
@@ -117,7 +122,199 @@ func InspectRepo(ctx context.Context, dir string) (RepoInfo, error) {
 		Branches:   branches,
 		RemoteHost: remoteHost,
 		RemoteSlug: remoteSlug,
+		IsGit:      true,
 	}, nil
+}
+
+var skipSubRepoScanDirs = map[string]bool{
+	"node_modules": true,
+	"vendor":       true,
+	"target":       true,
+	"dist":         true,
+	"build":        true,
+	"__pycache__":  true,
+	"Pods":         true,
+	"DerivedData":  true,
+	"venv":         true,
+	".venv":        true,
+}
+
+// InspectWorkspace inspects any existing local directory:
+//   - If dir is inside a Git repository, it returns that repository (IsGit=true).
+//   - Otherwise it returns the directory itself (IsGit=false) along with any
+//     child Git repositories discovered within two directory levels.
+func InspectWorkspace(ctx context.Context, dir string) (RepoInfo, error) {
+	abs, err := filepath.Abs(expandHome(dir))
+	if err != nil {
+		return RepoInfo{}, err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return RepoInfo{}, err
+	}
+	if !st.IsDir() {
+		return RepoInfo{}, fmt.Errorf("not a directory: %s", abs)
+	}
+	if info, err := InspectRepo(ctx, abs); err == nil {
+		return info, nil
+	}
+
+	relPaths := DiscoverSubRepoRelPaths(abs)
+	var subs []RepoInfo
+	seenRoots := map[string]bool{}
+	for _, rel := range relPaths {
+		childDir := filepath.Join(abs, filepath.FromSlash(rel))
+		info, err := InspectRepo(ctx, childDir)
+		if err != nil {
+			continue
+		}
+		canon, symErr := filepath.EvalSymlinks(info.Root)
+		if symErr != nil {
+			canon = filepath.Clean(info.Root)
+		}
+		if seenRoots[canon] {
+			continue
+		}
+		seenRoots[canon] = true
+		info.RelPath = rel
+		subs = append(subs, info)
+	}
+	name := filepath.Base(abs)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = abs
+	}
+	return RepoInfo{
+		Root:     abs,
+		Name:     name,
+		IsGit:    false,
+		SubRepos: subs,
+	}, nil
+}
+
+// DiscoverSubRepoRelPaths returns sorted slash-separated relative paths of
+// child Git repositories directly under workspaceRoot (up to depth 2), stopping
+// descent inside discovered repositories and skipping hidden/build directories.
+func DiscoverSubRepoRelPaths(workspaceRoot string) []string {
+	abs, err := filepath.Abs(expandHome(workspaceRoot))
+	if err != nil {
+		return nil
+	}
+	const (
+		maxDepth       = 2
+		maxVisitedDirs = 500
+	)
+	visited := 0
+	var rels []string
+	var walk func(curDir, relPrefix string, depth int)
+	walk = func(curDir, relPrefix string, depth int) {
+		if depth > maxDepth || visited >= maxVisitedDirs {
+			return
+		}
+		entries, err := os.ReadDir(curDir)
+		if err != nil {
+			return
+		}
+		for _, ent := range entries {
+			if visited >= maxVisitedDirs {
+				return
+			}
+			name := ent.Name()
+			if strings.HasPrefix(name, ".") || skipSubRepoScanDirs[name] {
+				continue
+			}
+			full := filepath.Join(curDir, name)
+			isDir := ent.IsDir()
+			if !isDir && ent.Type()&os.ModeSymlink != 0 {
+				if st, statErr := os.Stat(full); statErr == nil && st.IsDir() {
+					isDir = true
+				}
+			}
+			if !isDir {
+				continue
+			}
+			visited++
+			rel := name
+			if relPrefix != "" {
+				rel = relPrefix + "/" + name
+			}
+			if _, err := os.Stat(filepath.Join(full, ".git")); err == nil {
+				rels = append(rels, rel)
+				continue // Do not descend into a discovered Git repo.
+			}
+			if depth < maxDepth {
+				walk(full, rel, depth+1)
+			}
+		}
+	}
+	walk(abs, "", 1)
+	sort.Strings(rels)
+	return rels
+}
+
+// MultiRepoStatusAndDiffs aggregates uncommitted working-tree diffs across
+// child Git repositories under workspaceRoot, prefixing each FileChange.Path
+// with its slash-separated sub-repo relative path (e.g. "api/server.go").
+func MultiRepoStatusAndDiffs(ctx context.Context, workspaceRoot string, subRepoRels []string) ([]FileChange, error) {
+	root := expandHome(workspaceRoot)
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("workspace directory not found: %s", root)
+	}
+	rels := subRepoRels
+	if len(rels) == 0 {
+		rels = DiscoverSubRepoRelPaths(root)
+	}
+	if len(rels) == 0 {
+		return nil, nil
+	}
+	var all []FileChange
+	for _, rel := range rels {
+		cleanRel := strings.Trim(filepath.ToSlash(strings.TrimSpace(rel)), "/")
+		if cleanRel == "" {
+			continue
+		}
+		subDir := filepath.Join(root, filepath.FromSlash(cleanRel))
+		changes, err := diffAgainstRef(ctx, subDir, "HEAD")
+		if err != nil {
+			continue
+		}
+		for _, ch := range changes {
+			ch.Path = cleanRel + "/" + strings.TrimPrefix(filepath.ToSlash(ch.Path), "./")
+			all = append(all, ch)
+		}
+	}
+	return all, nil
+}
+
+// MultiRepoFileDiffAgainstBase looks up a committed branch diff for relPath
+// inside the matching child Git repository under workspaceRoot.
+func MultiRepoFileDiffAgainstBase(ctx context.Context, workspaceRoot string, subRepoRels []string, relPath string) (*FileChange, error) {
+	target := strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/")), "./")
+	if target == "" {
+		return nil, nil
+	}
+	root := expandHome(workspaceRoot)
+	rels := subRepoRels
+	if len(rels) == 0 {
+		rels = DiscoverSubRepoRelPaths(root)
+	}
+	for _, rel := range rels {
+		cleanRel := strings.Trim(filepath.ToSlash(strings.TrimSpace(rel)), "/")
+		if cleanRel == "" {
+			continue
+		}
+		prefix := cleanRel + "/"
+		if !strings.HasPrefix(target, prefix) {
+			continue
+		}
+		inner := strings.TrimPrefix(target, prefix)
+		ch, err := FileDiffAgainstBase(ctx, filepath.Join(root, filepath.FromSlash(cleanRel)), "", inner)
+		if err != nil || ch == nil {
+			return ch, err
+		}
+		ch.Path = prefix + strings.TrimPrefix(filepath.ToSlash(ch.Path), "./")
+		return ch, nil
+	}
+	return nil, nil
 }
 
 func repoRemoteMeta(ctx context.Context, root string) (displayName, host, slug string) {

@@ -36,12 +36,13 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				a.sig.diffRev.Get()
 				t := a.activeThread()
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					hasDiffs := a.threadHasGitDiffs(t)
 					title := "diff.changes"
-					if !t.hasGitRepo() {
+					if !hasDiffs {
 						title = "diff.preview"
 					}
 					ui.Text(a.t(title)).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					if t.hasGitRepo() {
+					if hasDiffs {
 						add, del := t.diffStats()
 						ui.Row().Style(s.Gap(4)).Children(func() {
 							ui.Textf("+%d", add).ContentTransition(ui.ContentTransition{Numeric: true}).Style(
@@ -69,7 +70,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				ui.Dynamic(func() {
 					a.sig.diffRev.Get()
 					t := a.activeThread()
-					if t.hasGitRepo() && !t.IsDemo {
+					if a.threadHasGitDiffs(t) && !t.IsDemo {
 						components.IconButton(pal, a.t("diff.refresh"), icons.refresh, false).OnClick(func() {
 							a.refreshThreadDiffsAsync(t, nil, true)
 						})
@@ -345,7 +346,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 			a.sig.diffRev.Get()
 			a.sig.tabsRev.Get()
 			t := a.activeThread()
-			if !t.hasGitRepo() {
+			if !a.threadHasGitDiffs(t) {
 				return
 			}
 			ui.Row().Style(
@@ -372,12 +373,14 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 						}
 					})
 				}
-				components.SecondaryButton(pal, a.t("diff.commitPush"), nil).OnClick(func() {
-					if cur := a.activeThread(); cur != nil {
-						a.openCommitModal(cur)
-						a.markOverlays()
-					}
-				})
+				if a.threadCanCommit(t) {
+					components.SecondaryButton(pal, a.t("diff.commitPush"), nil).OnClick(func() {
+						if cur := a.activeThread(); cur != nil {
+							a.openCommitModal(cur)
+							a.markOverlays()
+						}
+					})
+				}
 			})
 		})
 	})

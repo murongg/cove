@@ -525,6 +525,8 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
 			Branches:   append([]string(nil), r.Branches...),
+			NonGit:     r.NonGit,
+			SubRepos:   append([]string(nil), r.SubRepos...),
 		})
 	}
 
@@ -894,21 +896,24 @@ func (d *desktopRemoteAdapter) ThreadByID(id string) (core.Thread, error) {
 
 func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
 	type target struct {
-		id     string
-		wtPath string
-		base   string
+		id       string
+		wtPath   string
+		base     string
+		multi    bool
+		subRepos []string
 	}
 	var targets []target
 	_ = d.app.runOnUISync(ctx, false, func() {
 		for _, th := range d.app.Threads {
-			if th == nil || th.IsDemo || !th.hasGitRepo() {
+			if th == nil || th.IsDemo || !d.app.threadHasGitDiffs(th) {
 				continue
 			}
 			wt := expandHome(th.WorktreePath)
 			if wt == "" {
 				continue
 			}
-			targets = append(targets, target{id: th.ID, wtPath: wt, base: th.BaseBranch})
+			multi, subs := d.app.threadMultiSubRepos(th)
+			targets = append(targets, target{id: th.ID, wtPath: wt, base: th.BaseBranch, multi: multi, subRepos: subs})
 		}
 	})
 	if len(targets) == 0 {
@@ -923,7 +928,15 @@ func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			changes, err := git.StatusAndDiffs(ctx, t.wtPath, t.base)
+			var (
+				changes []git.FileChange
+				err     error
+			)
+			if t.multi {
+				changes, err = git.MultiRepoStatusAndDiffs(ctx, t.wtPath, t.subRepos)
+			} else {
+				changes, err = git.StatusAndDiffs(ctx, t.wtPath, t.base)
+			}
 			if err != nil {
 				return
 			}
@@ -946,7 +959,8 @@ func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
 
 func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string) ([]core.DiffFile, error) {
 	var wtPath, base string
-	var hasGit bool
+	var hasGit, isMulti bool
+	var subRepos []string
 	var found bool
 	if err := d.app.runOnUISync(ctx, false, func() {
 		th := d.app.threadByID(id)
@@ -954,7 +968,8 @@ func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string
 			return
 		}
 		found = true
-		hasGit = th.hasGitRepo()
+		hasGit = d.app.threadHasGitDiffs(th)
+		isMulti, subRepos = d.app.threadMultiSubRepos(th)
 		wtPath = expandHome(th.WorktreePath)
 		base = th.BaseBranch
 	}); err != nil {
@@ -967,7 +982,15 @@ func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string
 		return []core.DiffFile{}, nil
 	}
 
-	changes, err := git.StatusAndDiffs(ctx, wtPath, base)
+	var (
+		changes []git.FileChange
+		err     error
+	)
+	if isMulti {
+		changes, err = git.MultiRepoStatusAndDiffs(ctx, wtPath, subRepos)
+	} else {
+		changes, err = git.StatusAndDiffs(ctx, wtPath, base)
+	}
 	if err != nil {
 		return []core.DiffFile{}, nil
 	}
@@ -1011,7 +1034,7 @@ func (d *desktopRemoteAdapter) ListDirectory(dir string) (core.DirListing, error
 }
 
 func (d *desktopRemoteAdapter) RegisterRepo(ctx context.Context, path string) (core.Repo, error) {
-	info, err := git.InspectRepo(ctx, expandHome(path))
+	info, err := git.InspectWorkspace(ctx, expandHome(path))
 	if err != nil {
 		return core.Repo{}, err
 	}
@@ -1025,6 +1048,8 @@ func (d *desktopRemoteAdapter) RegisterRepo(ctx context.Context, path string) (c
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
 			Branches:   append([]string(nil), r.Branches...),
+			NonGit:     r.NonGit,
+			SubRepos:   append([]string(nil), r.SubRepos...),
 		}
 	}); err != nil {
 		return core.Repo{}, err
@@ -1052,16 +1077,16 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	if mode != "quick" {
 		if rawPath := strings.TrimSpace(in.RepoPath); rawPath != "" {
 			absPath := expandHome(rawPath)
-			if info, err := git.InspectRepo(ctx, absPath); err == nil {
+			if info, err := git.InspectWorkspace(ctx, absPath); err == nil {
 				var registered Repo
 				_ = d.app.runOnUISync(ctx, true, func() {
 					registered = d.app.registerRealRepo(info)
 					d.app.savePreferences()
 				})
 				targetRepo = &registered
-			} else if st, statErr := os.Stat(absPath); statErr == nil && st.IsDir() {
-				customDir = absPath
-				mode = "main"
+				if !info.IsGit {
+					mode = "main"
+				}
 			} else {
 				return core.Thread{}, fmt.Errorf("directory not found: %s", rawPath)
 			}
@@ -1099,11 +1124,14 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 		baseBranch = "main"
 	case targetRepo != nil:
 		repoID = targetRepo.ID
+		if targetRepo.NonGit {
+			mode = "main"
+		}
 		baseBranch = strings.TrimSpace(in.BaseBranch)
 		if baseBranch == "" {
 			baseBranch = targetRepo.BaseBranch
 		}
-		if baseBranch == "" {
+		if baseBranch == "" && !targetRepo.NonGit {
 			baseBranch = "main"
 		}
 		if mode == "main" {
