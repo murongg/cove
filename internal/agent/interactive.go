@@ -36,6 +36,19 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	switch req.Provider {
 	case ProviderPi:
 		args = buildPiArgs(req, false)
+	case ProviderOhMyPi, ProviderCodeBuddy:
+		if req.SessionID != "" {
+			args = append(args, "--resume", req.SessionID)
+		}
+		if model != "" {
+			if req.Provider == ProviderOhMyPi && effort != "" {
+				model += ":" + effort
+			}
+			args = append(args, "--model", model)
+		}
+		if req.Provider == ProviderCodeBuddy && effort != "" {
+			args = append(args, "--effort", effort)
+		}
 	case ProviderCodex:
 		if req.SessionID != "" {
 			args = append(args, "resume")
@@ -184,6 +197,12 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		}
 	} else if req.Provider == ProviderPi && resolvePath {
 		path, launchArgs, err := piCommand(execBin, args)
+		if err != nil {
+			return InteractiveSpec{}, err
+		}
+		cmd = append([]string{path}, launchArgs...)
+	} else if resolvePath && (req.Provider == ProviderOhMyPi || req.Provider == ProviderCodeBuddy) {
+		path, launchArgs, err := acpCLICommand(req.Provider, execBin, args)
 		if err != nil {
 			return InteractiveSpec{}, err
 		}

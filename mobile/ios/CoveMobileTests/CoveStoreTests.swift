@@ -412,6 +412,9 @@ struct CoveStoreTests {
         #expect(AgentProvider.from(apiID: "opencode") == .opencode)
         #expect(AgentProvider.from(apiID: "hermes") == .hermes)
         #expect(AgentProvider.from(apiID: "mimocode").id == "mimocode")
+        #expect(AgentProvider.from(apiID: "omp").id == "ohmypi")
+        #expect(AgentProvider.from(apiID: "ohmypi").id == "ohmypi")
+        #expect(AgentProvider.from(apiID: "codebuddy").id == "codebuddy")
     }
 
     @Test func liveClientNormalizesLANAddressesAndParsesPairingURI() {

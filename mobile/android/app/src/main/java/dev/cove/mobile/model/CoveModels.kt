@@ -20,7 +20,9 @@ enum class AgentProvider(
     GROK("grok", "Grok Build", "Grok Build", true),
     MIMOCODE("mimocode", "MiMo Code", "MiMo Code", true),
     KIMI("kimi", "Kimi", "Kimi Code", true),
-    DSH("dsh", "DSH", "DeepSeek Harness", true);
+    DSH("dsh", "DSH", "DeepSeek Harness", true),
+    OH_MY_PI("ohmypi", "Oh My Pi", "Oh My Pi", true),
+    CODEBUDDY("codebuddy", "CodeBuddy", "CodeBuddy", true);
 
     companion object {
         fun fromApiId(raw: String): AgentProvider = when (raw.lowercase().trim()) {
@@ -35,6 +37,8 @@ enum class AgentProvider(
             "mimocode" -> MIMOCODE
             "kimi", "kimi-code", "kimicode" -> KIMI
             "dsh", "deepseek", "deepseek-harness" -> DSH
+            "ohmypi", "oh-my-pi", "oh my pi", "omp" -> OH_MY_PI
+            "codebuddy", "codebuddy-code", "cbc" -> CODEBUDDY
             else -> CLAUDE
         }
     }

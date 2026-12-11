@@ -33,6 +33,8 @@ const (
 	ProviderMiMoCode    Provider = "mimocode"
 	ProviderKimi        Provider = "kimi"
 	ProviderDSH         Provider = "dsh"
+	ProviderOhMyPi      Provider = "ohmypi"
+	ProviderCodeBuddy   Provider = "codebuddy"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -318,6 +320,10 @@ func BinaryName(p Provider) string {
 		return "kimi"
 	case ProviderDSH:
 		return "dsh"
+	case ProviderOhMyPi:
+		return "omp"
+	case ProviderCodeBuddy:
+		return "codebuddy"
 	default:
 		return "claude"
 	}
@@ -362,7 +368,7 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderOhMyPi, ProviderCodeBuddy}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -438,6 +444,14 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return startKimiACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderDSH:
 		return startDSHACPWithPool(ctx, pool, binPath, req, onEvent)
+	case ProviderOhMyPi, ProviderCodeBuddy:
+		cfg := acpCLIConfig(req.Provider)
+		bin, args, err := acpCLICommand(req.Provider, binPath, cfg.Args)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Args = args
+		return startACPWithPool(ctx, pool, bin, cfg, req, onEvent)
 	case ProviderCodex:
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:

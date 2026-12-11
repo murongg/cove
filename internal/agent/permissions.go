@@ -277,6 +277,8 @@ func PermissionChoices(p Provider) []PermissionOption {
 		}
 	case ProviderDSH:
 		return []PermissionOption{{ID: ModeAsk, LabelKey: "perm.dsh.default", DescKey: "perm.dsh.defaultDesc"}}
+	case ProviderOhMyPi, ProviderCodeBuddy:
+		return []PermissionOption{{ID: ModeAsk, LabelKey: "model.default", DescKey: "perm.cli.defaultDesc"}}
 	default: // ProviderClaude
 		return []PermissionOption{
 			{
@@ -407,7 +409,7 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		default:
 			return ModeZCodeBuild
 		}
-	case ProviderGrok, ProviderDSH:
+	case ProviderGrok, ProviderDSH, ProviderOhMyPi, ProviderCodeBuddy:
 		return ModeAsk
 	case ProviderKimi:
 		switch low {

@@ -198,6 +198,13 @@ func TestResolveUpdatePlan(t *testing.T) {
 	if err != nil || plan.Command != "/mock/bin/grok" || strings.Join(plan.Args, " ") != "update" || plan.DisplayCommand != "grok update" {
 		t.Fatalf("grok update plan = %+v, %v", plan, err)
 	}
+	for provider, name := range map[Provider]string{ProviderOhMyPi: "omp", ProviderCodeBuddy: "codebuddy"} {
+		bin := "/mock/bin/" + name
+		plan, err := ResolveUpdatePlan(provider, bin, InstallMethodNative, fakeLook(nil))
+		if err != nil || plan.Command != bin || strings.Join(plan.Args, " ") != "update" || plan.DisplayCommand != name+" update" {
+			t.Errorf("%s update plan = %+v, %v", provider, plan, err)
+		}
+	}
 }
 
 func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
@@ -221,6 +228,8 @@ func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
 					return jsonResponse(200, `{"tag_name":"v0.24.1","html_url":"https://github.com/NousResearch/hermes-agent/releases/tag/v0.24.1"}`), nil
 				case "https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/latest":
 					return jsonResponse(200, `{"version":"1.2.3"}`), nil
+				case "https://registry.npmjs.org/@oh-my-pi%2Fpi-coding-agent/latest", "https://registry.npmjs.org/@tencent-ai%2Fcodebuddy-code/latest":
+					return jsonResponse(200, `{"version":"9.8.7"}`), nil
 				case "https://x.ai/cli/unified/latest":
 					return textResponse(200, "2.0.99\n"), nil
 				default:
@@ -228,6 +237,12 @@ func TestCLIUpdaterCheckLatestAndFallback(t *testing.T) {
 				}
 			}),
 		},
+	}
+	for _, provider := range []Provider{ProviderOhMyPi, ProviderCodeBuddy} {
+		latest, url, err := u.CheckLatestVersion(t.Context(), provider, "1.0.0")
+		if err != nil || latest != "9.8.7" || url == "" {
+			t.Errorf("%s latest = (%q, %q, %v), want 9.8.7", provider, latest, url, err)
+		}
 	}
 
 	// Claude from npm primary.

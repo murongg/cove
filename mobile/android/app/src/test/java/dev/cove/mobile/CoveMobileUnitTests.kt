@@ -178,6 +178,13 @@ class CoveMobileUnitTests {
     }
 
     @Test
+    fun mapsOhMyPiAndCodeBuddyProviders() {
+        assertEquals("ohmypi", AgentProvider.fromApiId("omp").apiId)
+        assertEquals("ohmypi", AgentProvider.fromApiId("ohmypi").apiId)
+        assertEquals("codebuddy", AgentProvider.fromApiId("codebuddy").apiId)
+    }
+
+    @Test
     fun remoteTimelineReplacesLegacyAssistantProse() = runTest {
         val raw = """
             {

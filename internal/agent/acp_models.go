@@ -16,16 +16,17 @@ import (
 const acpModelProbeTimeout = 6 * time.Second
 
 type acpConfigSelectOption struct {
-	Value string `json:"value"`
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Label string `json:"label"`
+	Value   string                  `json:"value"`
+	ID      string                  `json:"id"`
+	Name    string                  `json:"name"`
+	Label   string                  `json:"label"`
+	Options []acpConfigSelectOption `json:"options"`
 }
 
 type acpConfigOptionEntry struct {
 	ID           string                  `json:"id"`
 	Category     string                  `json:"category"`
-	CurrentValue string                  `json:"currentValue"`
+	CurrentValue json.RawMessage         `json:"currentValue"`
 	Options      []acpConfigSelectOption `json:"options"`
 	Groups       []struct {
 		Options []acpConfigSelectOption `json:"options"`
@@ -33,11 +34,14 @@ type acpConfigOptionEntry struct {
 }
 
 func (o acpConfigOptionEntry) allOptions() []acpConfigSelectOption {
-	if len(o.Groups) == 0 {
-		return o.Options
-	}
 	out := make([]acpConfigSelectOption, 0, len(o.Options)+len(o.Groups)*4)
-	out = append(out, o.Options...)
+	for _, item := range o.Options {
+		if len(item.Options) > 0 {
+			out = append(out, item.Options...)
+		} else {
+			out = append(out, item)
+		}
+	}
 	for _, g := range o.Groups {
 		out = append(out, g.Options...)
 	}
@@ -195,7 +199,10 @@ func extractACPProbeModels(res acpSessionProbeResult, fallbackIcon string) []Mod
 		if cat != "thought_level" && id != "thought_level" && id != "reasoning_effort" {
 			continue
 		}
-		if def := strings.ToLower(strings.TrimSpace(opt.CurrentValue)); def != "" && def != "off" && def != "none" {
+		// ACP also advertises boolean options. Only select values carry an effort.
+		var current string
+		_ = json.Unmarshal(opt.CurrentValue, &current)
+		if def := strings.ToLower(strings.TrimSpace(current)); def != "" && def != "off" && def != "none" {
 			defaultEffort = def
 		}
 		for _, item := range opt.allOptions() {

@@ -31,7 +31,7 @@ Instead of juggling terminal tabs or risking branch conflicts when delegating ta
 ## Highlights
 
 - **Parallel Git Worktree Isolation** — Spin up a fresh Git worktree and branch per task without stashing. Inspect changes, commit, push, and create pull requests (via `git` and `gh`) directly from the workspace.
-- **8 Local CLI Coding Agents** — Auto-detects installed CLIs on your `PATH`, streams thinking/tool/plan/usage updates, supports session resume, model & thinking-effort pickers, image/file attachments, inline tool approval cards, and built-in CLI update checks.
+- **Local CLI Coding Agents** — Auto-detects installed CLIs on your `PATH`, streams thinking/tool/plan/usage updates, supports session resume, model & thinking-effort pickers, image/file attachments, inline tool approval cards, and built-in CLI update checks.
 - **Multi-Tab & Split-Pane Workflow** — Organize active worktrees across tabs (pin, color-tag, rename, drag-reorder), open side-by-side split panes (`Cmd/Ctrl+\`), and jump anywhere with the `Cmd/Ctrl+K` Command Palette.
 - **Built-in Diff Inspector & Embedded Terminal** — Review changes in a collapsible Unified/Split diff inspector (`Cmd/Ctrl+D`) and pop up a worktree-scoped native `libghostty-vt` terminal tray (`Ctrl+\``) whenever you need a shell.
 - **Native Mobile Companion & Headless Daemon** — Pair **Cove Mobile** (native SwiftUI for iOS 18+ with Live Activities & Face ID, native Kotlin Jetpack Compose for Android 8.0+) via QR code over LAN or [Tailscale](docs/tailscale-setup.md), or run `cove serve` headless on an always-on host.
@@ -52,6 +52,8 @@ Cove wraps your existing local agent CLIs — bring your own accounts, keys, and
 | **ZCode** | `zcode` | Z.ai open-source coding agent harness for GLM models with app-server streaming |
 | **Pi** | `pi` | Extensible coding agent with local sessions and configurable models |
 | **Grok Build** | `grok` | Grok Build coding agent CLI |
+| **Oh My Pi** | `omp` | Extensible coding agent with configurable models and tool permissions over ACP |
+| **CodeBuddy** | `codebuddy` | Tencent coding CLI with session resume and tool approvals over ACP |
 
 ## Download & Installation
 

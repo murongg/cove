@@ -20,6 +20,10 @@ func TestHelperACPServer(t *testing.T) {
 	if os.Getenv("COVE_TEST_ACP_HELPER") != "1" {
 		return
 	}
+	runFixtureACPServer()
+}
+
+func runFixtureACPServer() {
 	scenario := os.Getenv("COVE_TEST_ACP_SCENARIO")
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -45,7 +49,7 @@ func TestHelperACPServer(t *testing.T) {
 			continue
 		}
 		if (scenario == "resume_rejected" && (msg.Method == "session/resume" || msg.Method == "session/load")) ||
-			(scenario == "resume_via_load" && msg.Method == "session/resume") ||
+			((scenario == "resume_via_load" || scenario == "fixture_cli") && msg.Method == "session/resume") ||
 			scenario == "reject_"+msg.Method ||
 			(scenario == "reject_model" && (msg.Method == "session/set_model" || msg.Method == "session/set_config_option")) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "Synthetic rejection"}})
@@ -161,6 +165,18 @@ func TestHelperACPServer(t *testing.T) {
 				"id":      msg.ID,
 				"result":  res,
 			})
+
+		case "session/fork", "unstable_session/fork":
+			want := "session/fork"
+			if os.Getenv("COVE_TEST_ACP_BINARY") == "omp" {
+				want = "unstable_session/fork"
+			}
+			if scenario != "fixture_cli" || msg.Method != want {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "Unknown method"}})
+				continue
+			}
+			sid = "mock-fork"
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]string{"sessionId": sid}})
 
 		case "session/resume", "session/load":
 			var p struct {

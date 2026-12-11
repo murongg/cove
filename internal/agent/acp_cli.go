@@ -1,0 +1,75 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+const (
+	ohMyPiPackage    = "@oh-my-pi/pi-coding-agent"
+	codeBuddyPackage = "@tencent-ai/codebuddy-code"
+)
+
+func acpCLIConfig(provider Provider) acpConfig {
+	switch provider {
+	case ProviderOhMyPi:
+		return acpConfig{Label: "omp acp", ProviderName: "Oh My Pi", Args: []string{"acp"}, FormatToolCall: formatToolCall}
+	case ProviderCodeBuddy:
+		return acpConfig{Label: "codebuddy --acp", ProviderName: "CodeBuddy", Args: []string{"--acp"}, FormatToolCall: formatToolCall}
+	default:
+		return acpConfig{}
+	}
+}
+
+func acpCLICommand(provider Provider, binPath string, args []string) (string, []string, error) {
+	ext := strings.ToLower(filepath.Ext(binPath))
+	if runtime.GOOS != "windows" || (ext != ".cmd" && ext != ".bat") {
+		return binPath, args, nil
+	}
+	var runtimeName, pkg, entry string
+	switch provider {
+	case ProviderOhMyPi:
+		runtimeName, pkg, entry = "bun", ohMyPiPackage, "dist/cli.js"
+	case ProviderCodeBuddy:
+		runtimeName, pkg, entry = "node", codeBuddyPackage, "bin/codebuddy"
+	default:
+		return binPath, args, nil
+	}
+	// Start the official npm entry point directly. A batch wrapper would reparse
+	// model IDs and session arguments through cmd.exe instead of passing argv.
+	dir := filepath.Dir(binPath)
+	script := filepath.Join(dir, "node_modules", filepath.FromSlash(pkg), filepath.FromSlash(entry))
+	if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("%s launcher not found next to %s", BinaryName(provider), binPath)
+	}
+	runtimePath := filepath.Join(dir, runtimeName+".exe")
+	if info, err := os.Stat(runtimePath); err != nil || !info.Mode().IsRegular() {
+		resolved, err := ResolveCLI(runtimeName)
+		if err != nil {
+			return "", nil, err
+		}
+		runtimePath = resolved
+	}
+	return runtimePath, append([]string{script}, args...), nil
+}
+
+// FetchACPCLIModels reads the models advertised by the installed ACP CLI.
+func FetchACPCLIModels(ctx context.Context, provider Provider, binPath string) ([]ModelChoice, error) {
+	cfg := acpCLIConfig(provider)
+	if len(cfg.Args) == 0 {
+		return nil, fmt.Errorf("unsupported ACP CLI: %s", provider)
+	}
+	bin, args, err := acpCLICommand(provider, binPath, cfg.Args)
+	if err != nil {
+		return nil, err
+	}
+	models, err := probeACPModels(ctx, bin, args, string(provider))
+	if err != nil {
+		return nil, err
+	}
+	return mergeModelChoices(provider, string(provider), models), nil
+}

@@ -302,6 +302,26 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 				})
 			}
 		}()
+	case ProviderOhMyPi, ProviderCodeBuddy:
+		provider := agent.Provider(p)
+		status := a.CLIStatus[provider]
+		if !status.Installed {
+			return
+		}
+		go func() {
+			models, err := agent.FetchACPCLIModels(context.Background(), provider, status.Path)
+			if err != nil {
+				return
+			}
+			a.runOnUI(func() {
+				if a.CLIStatus[provider] != status {
+					return
+				}
+				a.ProviderModels[p] = models
+				a.markSettings()
+				a.markOverlays()
+			})
+		}()
 	case ProviderAntigravity:
 		go func() {
 			if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
@@ -402,6 +422,8 @@ func (a *App) RefreshCLIStatus() {
 				a.applyCLIStatus(status)
 				a.refreshModelsForProviderAsync(ProviderPi)
 				a.refreshModelsForProviderAsync(ProviderMiMoCode)
+				a.refreshModelsForProviderAsync(ProviderOhMyPi)
+				a.refreshModelsForProviderAsync(ProviderCodeBuddy)
 			})
 		}()
 		return
@@ -743,11 +765,6 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	for _, list := range files {
 		filePaths = append(filePaths, list...)
 	}
-	forkSession := th.ForkPending && strings.TrimSpace(th.SessionID) != ""
-	if forkSession {
-		th.ForkPending = false
-	}
-
 	wtPath := a.effectiveWorkDir(th)
 	hasGit := th.hasGitRepo()
 	baseBranch := th.BaseBranch
@@ -759,7 +776,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Images:       images,
 		Files:        filePaths,
 		SessionID:    th.SessionID,
-		ForkSession:  forkSession,
+		ForkSession:  th.ForkPending && strings.TrimSpace(th.SessionID) != "",
 		Model:        th.ModelID,
 		Effort:       th.Effort,
 		Mode:         th.Mode,
@@ -962,6 +979,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	switch ev.Kind {
 	case agent.EventSession:
+		// Keep a failed fork pending for the next attempt.
+		if ev.SessionID != "" {
+			th.ForkPending = false
+		}
 		a.setThreadSession(th, ev.SessionID)
 
 	case agent.EventThinking:

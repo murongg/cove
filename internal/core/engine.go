@@ -396,6 +396,8 @@ func (e *Engine) agentCatalogLocked() []AgentInfo {
 		{agent.ProviderMiMoCode, "MiMo Code", "MiMo Code"},
 		{agent.ProviderKimi, "Kimi", "Kimi Code"},
 		{agent.ProviderDSH, "DSH", "DeepSeek Harness"},
+		{agent.ProviderOhMyPi, "Oh My Pi", "Oh My Pi"},
+		{agent.ProviderCodeBuddy, "CodeBuddy", "CodeBuddy"},
 	}
 	out := make([]AgentInfo, 0, len(defs))
 	for _, d := range defs {
@@ -1697,6 +1699,10 @@ func NormalizeProvider(raw string) agent.Provider {
 		return agent.ProviderKimi
 	case "dsh", "deepseek", "deepseek-harness":
 		return agent.ProviderDSH
+	case "ohmypi", "oh-my-pi", "oh my pi", "omp":
+		return agent.ProviderOhMyPi
+	case "codebuddy", "codebuddy-code", "cbc":
+		return agent.ProviderCodeBuddy
 	default:
 		return agent.ProviderClaude
 	}

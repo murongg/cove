@@ -511,6 +511,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
 	app, tester := newHeadlessApp(false, "en")
 	app.PrefsPath = prefsPath
+	initialEnabled := app.enabledAgentCount()
 
 	// Open Settings from sidebar footer gear button.
 	if err := tester.Click("Settings"); err != nil {
@@ -554,7 +555,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load persisted settings: %v", err)
 	}
-	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 9 {
+	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != initialEnabled-1 {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 

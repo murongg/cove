@@ -516,6 +516,17 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 		}
 		return UpdatePlan{Provider: provider, Method: method, Command: bin, Args: args, DisplayCommand: "pi update --self"}, nil
 
+	case ProviderOhMyPi, ProviderCodeBuddy:
+		name := BinaryName(provider)
+		if strings.TrimSpace(binPath) == "" {
+			return UpdatePlan{}, fmt.Errorf("%s binary not found", name)
+		}
+		bin, args, err := acpCLICommand(provider, binPath, []string{"update"})
+		if err != nil {
+			return UpdatePlan{}, err
+		}
+		return UpdatePlan{Provider: provider, Method: method, Command: bin, Args: args, DisplayCommand: name + " update"}, nil
+
 	case ProviderKimi:
 		switch method {
 		case InstallMethodNpm:
@@ -615,6 +626,8 @@ func (u *CLIUpdater) ProbeInstalledVersion(ctx context.Context, provider Provide
 		execBin, execArgs, err = resolveZCodeExec(binPath, execArgs)
 	case ProviderPi:
 		execBin, execArgs, err = piCommand(binPath, execArgs)
+	case ProviderOhMyPi, ProviderCodeBuddy:
+		execBin, execArgs, err = acpCLICommand(provider, binPath, execArgs)
 	}
 	if err != nil {
 		return "", err
@@ -698,6 +711,14 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 	case ProviderPi:
 		ver, err := u.fetchNPMLatest(ctx, "@earendil-works%2Fpi-coding-agent")
 		return ver, "https://github.com/earendil-works/pi/releases", err
+
+	case ProviderOhMyPi:
+		ver, err := u.fetchNPMLatest(ctx, strings.ReplaceAll(ohMyPiPackage, "/", "%2F"))
+		return ver, "https://github.com/can1357/oh-my-pi/releases", err
+
+	case ProviderCodeBuddy:
+		ver, err := u.fetchNPMLatest(ctx, strings.ReplaceAll(codeBuddyPackage, "/", "%2F"))
+		return ver, "https://www.npmjs.com/package/" + codeBuddyPackage, err
 
 	case ProviderKimi:
 		ver, err := u.fetchNPMLatest(ctx, "@moonshot-ai%2Fkimi-code")

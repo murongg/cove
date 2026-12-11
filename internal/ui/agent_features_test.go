@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,11 +12,15 @@ import (
 )
 
 type featureCaptureRunner struct {
-	reqs []agent.RunRequest
+	reqs     []agent.RunRequest
+	failFork bool
 }
 
 func (r *featureCaptureRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
 	r.reqs = append(r.reqs, req)
+	if r.failFork && req.ForkSession {
+		return nil, errors.New("synthetic fork failure")
+	}
 	done := make(chan struct{})
 	close(done)
 	if onEvent != nil {
@@ -130,14 +135,23 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	if forked == nil || !forked.ForkPending || forked.SessionID != "sess-captured-1" {
 		t.Fatalf("expected forked thread with ForkPending=true and inherited SessionID, got %+v", forked)
 	}
+	runner.failFork = true
+	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
+	if forked.RunHandle != nil {
+		<-forked.RunHandle.Done()
+	}
+	if !forked.ForkPending {
+		t.Fatal("expected the failed fork to stay pending for retry")
+	}
+	runner.failFork = false
 	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
 	if forked.RunHandle != nil {
 		<-forked.RunHandle.Done()
 	}
 	tester.Frame()
 
-	if len(runner.reqs) < 2 || !runner.reqs[1].ForkSession || runner.reqs[1].SessionID != "sess-captured-1" {
-		t.Fatalf("expected forked turn to pass ForkSession=true, got %+v", runner.reqs)
+	if len(runner.reqs) != 3 || !runner.reqs[2].ForkSession || runner.reqs[2].SessionID != "sess-captured-1" {
+		t.Fatalf("expected retry to fork the source session, got %+v", runner.reqs)
 	}
 	if forked.ForkPending {
 		t.Fatal("expected ForkPending cleared after first forked turn")

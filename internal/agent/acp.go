@@ -1200,8 +1200,20 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 
 	params["sessionId"] = sid
 	if req.ForkSession {
-		if err := callACPSetup(ctx, callRPC, "session/fork", params, &session); err == nil && session.SessionID != "" {
+		method := "session/fork"
+		if req.Provider == ProviderOhMyPi {
+			method = "unstable_session/fork"
+		}
+		err := callACPSetup(ctx, callRPC, method, params, &session)
+		if err == nil && session.SessionID != "" && session.SessionID != sid {
 			return session, nil
+		}
+		if req.Provider == ProviderOhMyPi || req.Provider == ProviderCodeBuddy {
+			// A forked turn requires its own session before it can send a prompt.
+			if err == nil {
+				err = errors.New("fork returned no new session ID")
+			}
+			return acpSessionResult{}, fmt.Errorf("%s could not fork session %s: %w", label, sid, err)
 		}
 		session = acpSessionResult{}
 	}
