@@ -57,31 +57,43 @@ func ReadQuota(ctx context.Context, cli CLIStatus) (Quota, error) {
 }
 
 func (s quotaSource) read(ctx context.Context, cli CLIStatus) (Quota, error) {
+	if read := s.quotaReader(cli); read != nil {
+		return read(ctx)
+	}
+	return Quota{}, ErrQuotaUnavailable
+}
+
+// SupportsQuota reports whether Cove has an account usage reader for the provider.
+func SupportsQuota(provider Provider) bool {
+	return (quotaSource{}).quotaReader(CLIStatus{Provider: provider}) != nil
+}
+
+func (s quotaSource) quotaReader(cli CLIStatus) func(context.Context) (Quota, error) {
 	switch cli.Provider {
 	case ProviderCodex:
-		return s.codex(ctx, cli.Path)
+		return func(ctx context.Context) (Quota, error) { return s.codex(ctx, cli.Path) }
 	case ProviderClaude:
-		return s.claude(ctx)
+		return s.claude
 	case ProviderAntigravity:
-		return s.antigravity(ctx, cli.Path)
+		return func(ctx context.Context) (Quota, error) { return s.antigravity(ctx, cli.Path) }
 	case ProviderOpenCode:
-		return s.openCode(ctx)
+		return s.openCode
 	case ProviderHermes:
-		return s.hermes(ctx, cli.Path)
+		return func(ctx context.Context) (Quota, error) { return s.hermes(ctx, cli.Path) }
 	case ProviderZCode:
-		return s.zcode(ctx)
+		return s.zcode
 	case ProviderPi:
-		return s.pi(ctx)
+		return s.pi
 	case ProviderGrok:
-		return s.grok(ctx)
+		return s.grok
 	case ProviderKimi:
-		return s.kimi(ctx)
+		return s.kimi
 	case ProviderDSH:
-		return s.dsh(ctx)
+		return s.dsh
 	case ProviderDroid:
-		return s.droid(ctx)
+		return s.droid
 	default:
-		return Quota{}, ErrQuotaUnavailable
+		return nil
 	}
 }
 
