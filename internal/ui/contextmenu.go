@@ -302,6 +302,8 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 			hintKey := "settings.general.mobileSyncQRHint"
 			if relay := a.RemoteRelayURL(); relay != "" && a.RemotePairingURL() == relay {
 				hintKey = "settings.general.mobileSyncQRHintRelay"
+			} else if custom := a.RemoteCustomURL(); custom != "" && a.RemotePairingURL() == custom {
+				hintKey = "settings.remote.mobileSyncQRHintCustom"
 			} else if ts := a.RemoteTailscaleURL(); ts != "" && a.RemotePairingURL() == ts {
 				hintKey = "settings.general.mobileSyncQRHintTailscale"
 			}

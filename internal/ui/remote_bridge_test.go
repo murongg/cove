@@ -978,3 +978,104 @@ func TestMobileSyncSelfHostedRelayEndToEndAndUI(t *testing.T) {
 		t.Fatalf("expected relay disconnected after disabling, url=%q status=%+v", app.RemoteRelayURL(), app.RemoteRelayStatus())
 	}
 }
+
+func TestMobileSyncCustomURLForwardingAndUI(t *testing.T) {
+	tmp := t.TempDir()
+	prefsPath := filepath.Join(tmp, "preferences.json")
+	devicesPath := filepath.Join(tmp, "remote-devices.json")
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	app.PrefsPath = prefsPath
+	app.WorkspaceName = "我的 Mac 工作站"
+	defer app.Close()
+
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", devicesPath); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+
+	// Invalid scheme is rejected cleanly and surfaced via RemoteCustomError.
+	if err := app.ConfigureCustomSyncURL("ftp://home.example.com"); err == nil {
+		t.Fatalf("expected error for unsupported scheme")
+	}
+	if app.RemoteCustomError() == "" || app.RemoteCustomURL() != "" {
+		t.Fatalf("expected custom error without setting custom URL, err=%q url=%q", app.RemoteCustomError(), app.RemoteCustomURL())
+	}
+
+	// Bare IP:port (typical frp / SSH port-forward target) normalizes to http://
+	// and updates the pairing URL/URI without rotating the active pairing code.
+	codeBefore := app.RemotePairingCode()
+	if err := app.ConfigureCustomSyncURL("198.51.100.10:18420/"); err != nil {
+		t.Fatalf("ConfigureCustomSyncURL: %v", err)
+	}
+	const wantCustom = "http://198.51.100.10:18420"
+	if app.RemoteCustomURL() != wantCustom || app.RemotePairingURL() != wantCustom {
+		t.Fatalf("custom=%q pairing=%q want %q", app.RemoteCustomURL(), app.RemotePairingURL(), wantCustom)
+	}
+	if app.RemotePairingCode() != codeBefore {
+		t.Fatalf("pairing code rotated unexpectedly: %q -> %q", codeBefore, app.RemotePairingCode())
+	}
+	if !strings.Contains(app.RemotePairingURI(), url.QueryEscape(wantCustom)) {
+		t.Fatalf("pairing URI missing custom URL: %q", app.RemotePairingURI())
+	}
+
+	app.persistWG.Wait()
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load saved prefs: %v", err)
+	}
+	if saved.CustomSyncURL != wantCustom || saved.MobileSyncNetwork != mobileSyncNetworkCustom {
+		t.Fatalf("persisted custom=%q net=%q", saved.CustomSyncURL, saved.MobileSyncNetwork)
+	}
+
+	// Render Settings -> Remote & Mobile in Light and Dark themes + QR modal.
+	app.SettingsSection = settingsSecRemote
+	app.OpenSettings()
+	tester.Advance(300 * time.Millisecond)
+	if !tester.HasExactText(app.t("settings.remote.customTitle")) {
+		t.Fatalf("expected custom address section in Remote & Mobile settings")
+	}
+	if !tester.HasExactText(app.t("settings.remote.customStatusReady")) {
+		t.Fatalf("expected configured status badge for custom address")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-remote-custom-zh-light.png"), tester.Image())
+	}
+
+	if err := tester.Click(app.t("settings.general.mobileSyncShowQR")); err != nil {
+		t.Fatalf("open QR modal: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText(app.t("settings.remote.mobileSyncQRHintCustom")) {
+		t.Fatalf("expected custom-specific QR hint in modal")
+	}
+	app.ThemeMode = 2
+	app.Sync()
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-custom-zh-dark.png"), tester.Image())
+	}
+
+	// Switch to LAN inside QR modal, then back to Custom.
+	if err := tester.Click(app.t("settings.general.mobileSyncViaLAN")); err != nil {
+		t.Fatalf("switch to LAN: %v", err)
+	}
+	tester.Frame()
+	if app.RemotePairingURL() != app.RemoteLANURL() {
+		t.Fatalf("expected LAN URL, got %q", app.RemotePairingURL())
+	}
+	if err := tester.Click(app.t("settings.remote.mobileSyncViaCustom")); err != nil {
+		t.Fatalf("switch back to Custom: %v", err)
+	}
+	tester.Frame()
+	if app.RemotePairingURL() != wantCustom {
+		t.Fatalf("expected Custom URL after switching back, got %q", app.RemotePairingURL())
+	}
+
+	// Clearing custom URL falls back cleanly to LAN and persists empty value.
+	if err := app.ConfigureCustomSyncURL(""); err != nil {
+		t.Fatalf("clear custom URL: %v", err)
+	}
+	if app.RemoteCustomURL() != "" || app.RemotePairingURL() != app.RemoteLANURL() {
+		t.Fatalf("expected LAN fallback after clear, custom=%q pairing=%q", app.RemoteCustomURL(), app.RemotePairingURL())
+	}
+}

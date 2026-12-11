@@ -102,8 +102,9 @@ CGO_ENABLED=0 go build -o cove .
 
 1. **桌面端一键开启：** 打开 **设置 → 远程与手机 → 手机端局域网实时同步**，打开开关后用手机扫码配对。
 2. **通过 Tailscale 跨网访问（4G/5G）：** Cove 会自动检测本机 Tailscale，并在配对二维码中优先广播 Tailscale 地址或 `tailscale serve` HTTPS 域名。完整配置步骤请参阅 [docs/zh-CN/tailscale-setup.md](docs/zh-CN/tailscale-setup.md)。
-3. **通过自建中转服务器免 VPN 直连（任意网络）：** Cove 仍运行在你自己的电脑上，在公网 VPS 启动无状态的 `cove-serve relay` 即可通过出站 WebSocket/`yamux` 反向隧道透传手机请求，手机端无需安装或开启任何 VPN。可在 **设置 → 远程与手机 → 自建中转服务器** 配置，或为 `cove-serve` 传入 `--relay` 与 `--relay-secret`。完整部署指南（含 Caddy / Nginx / systemd 示例）请参阅 [docs/zh-CN/relay-setup.md](docs/zh-CN/relay-setup.md)。
-4. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或 Windows 电脑上无 GUI 运行。一键脚本会优先下载裁剪掉 GUI 依赖的轻量级 `cove-serve` 二进制（由 `cmd/cove-serve` 编译，旧版本自动回退至完整包），完成 SHA-256 校验并配置开机自启（Linux `systemd` / macOS `launchd` / Windows 任务计划程序）：
+3. **通过自定义地址 / TCP 端口转发（`frp`、SSH、Cloudflare Tunnel、反向代理）：** 如果你已经用 `frp`、`ssh -R`、Cloudflare Tunnel 或 Nginx/Caddy 把本机 `8420` 端口映射到公网，直接在 **设置 → 远程与手机 → 自定义地址 / 端口转发** 填入外部地址（如 `https://home.example.com` 或 `1.2.3.4:18420`，命令行模式使用 `--public-host`），即可一键生成直连配对二维码。
+4. **通过自建中转服务器免 VPN 直连（任意网络）：** Cove 仍运行在你自己的电脑上，在公网 VPS 启动无状态的 `cove-serve relay` 即可通过出站 WebSocket/`yamux` 反向隧道透传手机请求，手机端无需安装或开启任何 VPN。可在 **设置 → 远程与手机 → 自建中转服务器** 配置，或为 `cove-serve` 传入 `--relay` 与 `--relay-secret`。完整部署指南（含 Caddy / Nginx / systemd 示例）请参阅 [docs/zh-CN/relay-setup.md](docs/zh-CN/relay-setup.md)。
+5. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或 Windows 电脑上无 GUI 运行。一键脚本会优先下载裁剪掉 GUI 依赖的轻量级 `cove-serve` 二进制（由 `cmd/cove-serve` 编译，旧版本自动回退至完整包），完成 SHA-256 校验并配置开机自启（Linux `systemd` / macOS `launchd` / Windows 任务计划程序）：
 
 ```sh
 # macOS / Linux — 一键安装并启动后台服务

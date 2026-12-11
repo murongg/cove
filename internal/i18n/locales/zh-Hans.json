@@ -840,5 +840,14 @@
   "diagram.expand": "放大查看",
   "diagram.copy": "复制",
   "diagram.copied": "已复制",
-  "diagram.details": "详情"
+  "diagram.details": "详情",
+  "settings.remote.mobileSyncViaCustom": "自定义",
+  "settings.remote.mobileSyncQRHintCustom": "打开手机端 Cove 扫描此二维码，直接连接你配置的自定义转发地址。",
+  "settings.remote.customTitle": "自定义地址 / 端口转发",
+  "settings.remote.customDesc": "填入通过 frp、SSH 端口转发、Cloudflare Tunnel 或反向代理暴露的外部地址（转发到本机端口 {port}）。",
+  "settings.remote.customURLPlaceholder": "https://home.example.com 或 1.2.3.4:18420",
+  "settings.remote.customApply": "应用",
+  "settings.remote.customClear": "清除",
+  "settings.remote.customStatusReady": "已配置",
+  "settings.remote.customStatusOff": "未配置"
 }
