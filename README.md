@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/badge/Go-Pure%20Go%20%7C%20CGO__ENABLED%3D0-00ADD8?logo=go&logoColor=white" alt="Pure Go Zero CGO" />
     <a href="https://github.com/murongg/cove/releases/latest"><img src="https://img.shields.io/badge/Desktop-macOS%20%7C%20Linux%20%7C%20Windows-11131A" alt="Desktop Platforms" /></a>
     <a href="https://testflight.apple.com/join/egc2MqMT"><img src="https://img.shields.io/badge/iOS-TestFlight-0A84FF?logo=apple&logoColor=white" alt="iOS TestFlight" /></a>
-    <a href="https://github.com/murongg/cove/releases?q=android-v"><img src="https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white" alt="Android APK" /></a>
+    <a href="https://github.com/murongg/cove/releases?q=%22Cove+Mobile+android%22"><img src="https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white" alt="Android APK" /></a>
   </p>
 
   <br />
@@ -71,10 +71,8 @@ Open **Assets** on the latest release and choose the file for your system. The r
 
 | Platform | Requirement | Download |
 | :--- | :--- | :--- |
-| **iOS** | iOS 18.0+ | [**Join TestFlight** (Recommended)](https://testflight.apple.com/join/egc2MqMT) · [GitHub Releases (`.ipa`)](https://github.com/murongg/cove/releases?q=ios-v) |
-| **Android** | Android 8.0+ | [Android Releases (`.apk`)](https://github.com/murongg/cove/releases?q=android-v) |
-
-[Combined mobile releases (`mobile-v`)](https://github.com/murongg/cove/releases?q=mobile-v) list both platforms' packages and notes together.
+| **iOS** | iOS 18.0+ | [**Join TestFlight** (Recommended)](https://testflight.apple.com/join/egc2MqMT) · [GitHub Releases (`.ipa`)](https://github.com/murongg/cove/releases?q=%22Cove+Mobile+ios%22) |
+| **Android** | Android 8.0+ | [Android Releases (`.apk`)](https://github.com/murongg/cove/releases?q=%22Cove+Mobile+android%22) |
 
 > Desktop releases (`v*.*.*`) and mobile companion releases (`ios-v*`, `android-v*`) are versioned independently and negotiate compatibility at runtime. Both desktop and Android apps support in-app auto-updates.
 

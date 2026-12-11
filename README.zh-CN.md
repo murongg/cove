@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/badge/Go-Pure%20Go%20%7C%20CGO__ENABLED%3D0-00ADD8?logo=go&logoColor=white" alt="Pure Go Zero CGO" />
     <a href="https://github.com/murongg/cove/releases/latest"><img src="https://img.shields.io/badge/Desktop-macOS%20%7C%20Linux%20%7C%20Windows-11131A" alt="Desktop Platforms" /></a>
     <a href="https://testflight.apple.com/join/egc2MqMT"><img src="https://img.shields.io/badge/iOS-TestFlight-0A84FF?logo=apple&logoColor=white" alt="iOS TestFlight" /></a>
-    <a href="https://github.com/murongg/cove/releases?q=android-v"><img src="https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white" alt="Android APK" /></a>
+    <a href="https://github.com/murongg/cove/releases?q=%22Cove+Mobile+android%22"><img src="https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white" alt="Android APK" /></a>
   </p>
 
   <br />
@@ -71,10 +71,8 @@ Cove 直接调度你本机已安装的 Agent CLI，继续使用你自己的账�
 
 | 平台 | 系统要求 | 下载地址 |
 | :--- | :--- | :--- |
-| **iOS** | iOS 18.0+ | [**加入 TestFlight**（推荐）](https://testflight.apple.com/join/egc2MqMT) · [GitHub Releases (`.ipa`)](https://github.com/murongg/cove/releases?q=ios-v) |
-| **Android** | Android 8.0+ | [Android 发布列表（`.apk`）](https://github.com/murongg/cove/releases?q=android-v) |
-
-[移动端合发版本（`mobile-v`）](https://github.com/murongg/cove/releases?q=mobile-v)同时提供两端的安装包和更新说明。
+| **iOS** | iOS 18.0+ | [**加入 TestFlight**（推荐）](https://testflight.apple.com/join/egc2MqMT) · [GitHub Releases (`.ipa`)](https://github.com/murongg/cove/releases?q=%22Cove+Mobile+ios%22) |
+| **Android** | Android 8.0+ | [Android 发布列表（`.apk`）](https://github.com/murongg/cove/releases?q=%22Cove+Mobile+android%22) |
 
 > 桌面端（`v*.*.*`）与移动端（`ios-v*`、`android-v*`）采用独立版本轨道，并在运行时自动协商协议兼容性。桌面端与 Android 端均内置应用内自动更新。
 
