@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"cove/internal/agent"
@@ -1893,6 +1894,141 @@ func TestDiffPanelHiddenByDefault(t *testing.T) {
 	}
 }
 
+func TestMainDirectoryTerminalDoesNotBlockUI(t *testing.T) {
+	mockCLIPath(t, ProviderMiMoCode)
+	synctest.Test(t, func(t *testing.T) {
+		app := NewApp()
+		app.DisableLiveTerminal()
+		app.ShowOnboarding = false
+		app.LastProvider = ProviderMiMoCode
+		repo := Repo{ID: "sample", Name: "org/sample", Path: "/mock/sample", BaseBranch: "main", IsDemo: true}
+		app.Repos = []Repo{repo}
+		app.Threads = nil
+		app.resetChatPanes()
+
+		unblock := make(chan struct{})
+		release := sync.OnceFunc(func() { close(unblock) })
+		// A synchronous opener stalls the click until fake time advances.
+		timeout := time.AfterFunc(time.Second, release)
+		defer timeout.Stop()
+		defer release()
+		var dirs []string
+		app.openAgentTerminal = func(dir string, command, env []string) (*terminal.Terminal, error) {
+			dirs = append(dirs, dir)
+			<-unblock
+			return nil, fmt.Errorf("mock terminal initialization failed")
+		}
+
+		tester := ui.NewTester(app.View, 1280, 820)
+		tester.SetLocale("zh-Hans")
+		if err := tester.Click("在 org/sample 新建 Worktree"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.Click("主目录"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.Click("以终端方式打开"); err != nil {
+			t.Fatal(err)
+		}
+		if !timeout.Stop() {
+			t.Fatal("opening a main-directory terminal waited for initialization on the UI thread")
+		}
+		synctest.Wait()
+		th := app.activeThread()
+		if app.NewWorktree.Open || th == nil || th.Workspace != WorkspaceMainRepo || app.activeTab().ViewMode != 1 {
+			t.Fatal("expected the modal to close and the main-directory terminal tab to open while initialization is blocked")
+		}
+		app.ensureAgentTUI(th, false)
+		synctest.Wait()
+		if len(dirs) != 1 || dirs[0] != repo.Path {
+			t.Fatalf("terminal opened in %v, want one launch in %q", dirs, repo.Path)
+		}
+		release()
+		synctest.Wait()
+		tester.Frame()
+		if !tester.HasText("✕ mock terminal initialization failed") {
+			t.Fatal("expected initialization failure in the terminal tab")
+		}
+	})
+}
+
+func TestAgentTerminalDiscardsSupersededLaunch(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
+	for _, action := range []string{"restart", "delete", "close"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				app := NewApp()
+				app.DisableLiveTerminal()
+				th := app.activeThread()
+				unblock := make(chan struct{})
+				release := sync.OnceFunc(func() { close(unblock) })
+				defer release()
+				app.openAgentTerminal = func(string, []string, []string) (*terminal.Terminal, error) {
+					<-unblock
+					return nil, fmt.Errorf("mock cancelled launch")
+				}
+				app.ensureAgentTUI(th, false)
+				synctest.Wait()
+
+				wantErr := ""
+				switch action {
+				case "restart":
+					wantErr = "mock replacement launch failed"
+					app.openAgentTerminal = func(string, []string, []string) (*terminal.Terminal, error) {
+						return nil, fmt.Errorf("mock replacement launch failed")
+					}
+					app.ensureAgentTUI(th, true)
+				case "delete":
+					app.deleteSessionOnly(th.ID)
+				case "close":
+					app.Close()
+				}
+				synctest.Wait()
+				release()
+				synctest.Wait()
+				if th.AgentTermErr != wantErr {
+					t.Fatalf("terminal error after %s = %q, want %q", action, th.AgentTermErr, wantErr)
+				}
+			})
+		})
+	}
+}
+
+func TestDSHTerminalShowsResolvedProfile(t *testing.T) {
+	mockCLIPath(t, ProviderDSH)
+	home := t.TempDir()
+	t.Setenv("DSH_HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, "profiles", "tui"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		app, tester := newHeadlessApp(false, "en")
+		th := app.activeThread()
+		th.Provider = ProviderDSH
+		th.SessionID = "mock-session"
+		unblock := make(chan struct{})
+		release := sync.OnceFunc(func() { close(unblock) })
+		defer release()
+		app.openAgentTerminal = func(string, []string, []string) (*terminal.Terminal, error) {
+			<-unblock
+			return nil, fmt.Errorf("mock terminal initialization failed")
+		}
+		if err := tester.Click("TUI"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if th.AgentTermCmd != "dsh" {
+			t.Fatalf("pending command = %q, want dsh", th.AgentTermCmd)
+		}
+		release()
+		synctest.Wait()
+		tester.Frame()
+		if !tester.HasText("$ dsh --profile tui --resume mock-session") {
+			t.Fatalf("terminal did not show resolved command, got %q", th.AgentTermCmd)
+		}
+	})
+}
+
 func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) {
 	gitPath := os.Getenv("PATH")
 	mockCLIPath(t, ProviderClaude)
@@ -1921,6 +2057,7 @@ func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) 
 
 	wtRoot := filepath.Join(t.TempDir(), "wt-root")
 	app := NewApp()
+	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 	app.WorktreeRoot = wtRoot
 	app.Repos = []Repo{{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}}}

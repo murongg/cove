@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 )
 
@@ -18,7 +19,8 @@ type InteractiveSpec struct {
 // BuildInteractiveCommand constructs the interactive TUI argv for a provider,
 // resuming SessionID when available and applying the thread's PermissionMode.
 // If resolvePath is true, it resolves the native CLI and returns an error when
-// it is unavailable. Use a detected CLIStatus for WSL-backed launches.
+// it is unavailable. Otherwise the preview avoids filesystem access and may
+// omit install-dependent arguments. Use a detected CLIStatus for WSL launches.
 func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec, error) {
 	return buildInteractiveCommand(req, CLIStatus{}, resolvePath)
 }
@@ -188,7 +190,7 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 	case ProviderDSH:
 		if cli.InWSL() {
 			args = dshProfileArgs(req, cli.wsl.dshTUI)
-		} else {
+		} else if resolvePath {
 			args = dshInteractiveArgs(req)
 		}
 	case ProviderDroid:
@@ -244,6 +246,12 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		}
 		cmd = cli.wsl.command(dir, cmd[0], cmd[1:]...)
 		env = append(env, wslEnv(os.Getenv("WSLENV"), env))
+	} else if resolvePath && runtime.GOOS == "windows" {
+		var err error
+		cmd, err = windowsInteractiveCommand(req.Provider, cmd)
+		if err != nil {
+			return InteractiveSpec{}, err
+		}
 	}
 	return InteractiveSpec{
 		Command: cmd,

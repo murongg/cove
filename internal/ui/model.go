@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -430,6 +431,7 @@ type Thread struct {
 	Term              *terminal.Terminal
 	TermErr           string
 	AgentTerm         *terminal.Terminal
+	cancelTUIStart    context.CancelFunc
 	agentTermToken    string
 	AgentTermCmd      string
 	AgentTermErr      string

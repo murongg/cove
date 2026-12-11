@@ -23,6 +23,7 @@ import (
 	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
 )
 
 // EnableLiveRuntime attaches the production local CLI runner (claude, codex,
@@ -913,7 +914,7 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 					}
 				}
 			}
-			if wantsTUI {
+			if wantsTUI && a.threadByID(th.ID) == th {
 				a.ensureAgentTUI(th, true)
 			}
 		})
@@ -979,12 +980,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		return
 	}
 	th.cancelTurn()
-	th.agentTermToken = ""
-	var terminalDone <-chan struct{}
-	if th.AgentTerm != nil {
-		terminalDone = th.AgentTerm.Done()
-		th.AgentTerm.Close()
-		th.AgentTerm = nil
+	terminalDone := th.closeAgentTUI()
+	if terminalDone != nil {
 		th.AgentTermCmd = ""
 	}
 
@@ -2347,22 +2344,32 @@ func removeRepoByID(repos []Repo, id string) []Repo {
 	return slices.DeleteFunc(repos, func(r Repo) bool { return r.ID == id })
 }
 
+func (th *Thread) closeAgentTUI() <-chan struct{} {
+	if th.cancelTUIStart != nil {
+		th.cancelTUIStart()
+		th.cancelTUIStart = nil
+	}
+	th.agentTermToken = ""
+	if th.AgentTerm == nil {
+		return nil
+	}
+	done := th.AgentTerm.Done()
+	th.AgentTerm.Close()
+	th.AgentTerm = nil
+	return done
+}
+
 // ensureAgentTUI launches (or restarts) the interactive CLI TUI inside a
 // dedicated libghostty-vt PTY for th, resuming th.SessionID when present.
 func (a *App) ensureAgentTUI(th *Thread, restart bool) {
-	if th != nil && a.isRemovingWorktree(th) {
-		return
-	}
-	c := a.uiCtx
-	if th == nil {
+	if th == nil || a.isRemovingWorktree(th) {
 		return
 	}
 	if restart {
-		th.agentTermToken = ""
-		if th.AgentTerm != nil {
-			th.AgentTerm.Close()
-			th.AgentTerm = nil
-		}
+		th.closeAgentTUI()
+	}
+	if th.AgentTerm != nil || th.cancelTUIStart != nil {
+		return
 	}
 
 	req := agent.RunRequest{
@@ -2375,12 +2382,13 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		ThreadID:     th.ID,
 	}
 
-	// Always compute the human-readable launch command so fallback/preview mode
-	// shows the exact CLI invocation (including --resume / --conversation).
+	// Show the command preview while the background launch resolves any
+	// installation-dependent arguments.
 	previewSpec, _ := agent.BuildInteractiveCommand(req, false)
 	th.AgentTermCmd = previewSpec.Display
 
-	if th.AgentTerm != nil || a.openAgentTerminal == nil || th.WorktreeCreating {
+	open := a.openAgentTerminal
+	if open == nil || th.WorktreeCreating {
 		return
 	}
 
@@ -2398,22 +2406,6 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		sessionToken = rand.Text()
 		req.HookURL = a.HookServer.ThreadURL(th.ID) + "?tui=" + sessionToken
 	}
-	cli := a.CLIStatus[req.Provider]
-	if cli.InWSL() {
-		req.WorktreePath = a.effectiveWorkDir(th)
-	}
-	resolvedSpec, err := cli.BuildInteractiveCommand(req)
-	if err != nil {
-		th.AgentTermErr = err.Error()
-		msg := i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()})
-		if c != nil {
-			c.Toast(msg)
-		} else {
-			a.pendingToast = msg
-		}
-		return
-	}
-
 	var env []string
 	if a.HookServer != nil {
 		env = append(env,
@@ -2421,23 +2413,54 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			"COVE_THREAD_ID="+th.ID,
 		)
 	}
-	if len(resolvedSpec.Env) > 0 {
-		env = append(env, resolvedSpec.Env...)
+	dir := a.effectiveWorkDir(th)
+	cli := a.CLIStatus[req.Provider]
+	if cli.InWSL() {
+		req.WorktreePath = dir
 	}
-
-	term, err := a.openAgentTerminal(a.effectiveWorkDir(th), resolvedSpec.Command, env)
-	if err != nil {
-		th.AgentTermErr = err.Error()
-		msg := i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()})
-		if c != nil {
-			c.Toast(msg)
-		} else {
-			a.pendingToast = msg
-		}
-		return
-	}
-	th.AgentTerm = term
-	th.agentTermToken = sessionToken
+	ctx, cancel := context.WithCancel(context.Background())
+	th.cancelTUIStart = cancel
 	th.AgentTermErr = ""
-	th.TerminalLogs = append(th.TerminalLogs, "$ "+resolvedSpec.Display)
+
+	// CLI lookup and Ghostty library loading can block the window's event loop.
+	go func() {
+		spec, err := cli.BuildInteractiveCommand(req)
+		if ctx.Err() != nil {
+			return
+		}
+		var term *terminal.Terminal
+		var stopClosing func() bool
+		if err == nil {
+			term, err = open(dir, spec.Command, append(env, spec.Env...))
+			if term != nil {
+				// The terminal can start before the UI takes ownership. Release it
+				// on cancellation even if the window stops processing updates.
+				stopClosing = context.AfterFunc(ctx, func() { term.Close() })
+			}
+		}
+		a.runOnUI(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			th.cancelTUIStart = nil
+			if spec.Display != "" {
+				th.AgentTermCmd = spec.Display
+			}
+			if err != nil {
+				cancel()
+				th.AgentTermErr = err.Error()
+				a.toast(i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()}))
+				return
+			}
+			if term != nil {
+				stopClosing()
+				// Font preferences can change while the terminal is opening.
+				term.SetFont(terminal.Font{Family: a.EffectiveMonoFont()})
+			}
+			cancel()
+			th.AgentTerm = term
+			th.agentTermToken = sessionToken
+			th.TerminalLogs = append(th.TerminalLogs, "$ "+spec.Display)
+		})
+	}()
 }
