@@ -58,7 +58,7 @@ struct CoveLiveActivityWidget: Widget {
             .padding(16)
             .activityBackgroundTint(Color(red: 0.09, green: 0.10, blue: 0.13))
             .activitySystemActionForegroundColor(.white)
-            .widgetURL(URL(string: "cove://thread/t1"))
+            .widgetURL(context.state.deepLinkURL)
         } dynamicIsland: { context in
             let hasPending = context.state.pendingApprovalCount > 0
             let statusColor = hasPending
@@ -116,7 +116,7 @@ struct CoveLiveActivityWidget: Widget {
                     .fill(statusColor)
                     .frame(width: 8, height: 8)
             }
-            .widgetURL(URL(string: "cove://thread/t1"))
+            .widgetURL(context.state.deepLinkURL)
         }
     }
 }

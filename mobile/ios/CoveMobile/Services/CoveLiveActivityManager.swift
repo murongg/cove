@@ -1,13 +1,84 @@
 import ActivityKit
 import Foundation
 
+public struct LiveActivitySnapshot: Equatable, Sendable {
+    public let id: String
+    public let attributes: CoveLiveActivityAttributes
+    public let isAlive: Bool
+
+    public init(id: String, attributes: CoveLiveActivityAttributes, isAlive: Bool) {
+        self.id = id
+        self.attributes = attributes
+        self.isAlive = isAlive
+    }
+}
+
+public protocol CoveLiveActivityDriver: Sendable {
+    func areActivitiesEnabled() -> Bool
+    func currentActivities() -> [LiveActivitySnapshot]
+    func request(attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState) throws -> String
+    func update(id: String, state: CoveLiveActivityAttributes.ContentState) async
+    func endAll() async
+}
+
+public struct ActivityKitLiveActivityDriver: CoveLiveActivityDriver {
+    public init() {}
+
+    public func areActivitiesEnabled() -> Bool {
+        ActivityAuthorizationInfo().areActivitiesEnabled
+    }
+
+    public func currentActivities() -> [LiveActivitySnapshot] {
+        Activity<CoveLiveActivityAttributes>.activities.map { activity in
+            LiveActivitySnapshot(
+                id: activity.id,
+                attributes: activity.attributes,
+                isAlive: activity.activityState == .active || activity.activityState == .stale
+            )
+        }
+    }
+
+    public func request(attributes: CoveLiveActivityAttributes, state: CoveLiveActivityAttributes.ContentState) throws -> String {
+        // Use local Live Activity updates (`pushType: nil`) so Dynamic Island & Lock Screen
+        // work without requiring APNs push entitlements or a hosted push gateway.
+        let requested = try Activity.request(
+            attributes: attributes,
+            content: ActivityContent(state: state, staleDate: nil),
+            pushType: nil
+        )
+        return requested.id
+    }
+
+    // Performing ActivityKit async mutations inside a nonisolated Sendable driver avoids
+    // sending non-Sendable Activity<T> references across MainActor boundaries under Swift 6.
+    public func update(id: String, state: CoveLiveActivityAttributes.ContentState) async {
+        guard let activity = Activity<CoveLiveActivityAttributes>.activities.first(where: {
+            $0.id == id && ($0.activityState == .active || $0.activityState == .stale)
+        }) else {
+            return
+        }
+        await activity.update(ActivityContent(state: state, staleDate: nil))
+    }
+
+    public func endAll() async {
+        for activity in Activity<CoveLiveActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+}
+
 /// Coordinates iOS Live Activities (Dynamic Island & Lock Screen) with CoveStore's live counts.
 /// Gracefully no-ops in unit tests or when the user disables Live Activities in Settings.
 @MainActor
 public final class CoveLiveActivityManager {
+    private let driver: any CoveLiveActivityDriver
     private var currentActivityID: String?
+    private var lastSyncedState: CoveLiveActivityAttributes.ContentState?
+    private var pendingOperation: Task<Void, Never>?
 
-    public init() {}
+    public init(driver: any CoveLiveActivityDriver = ActivityKitLiveActivityDriver()) {
+        self.driver = driver
+    }
 
     public func sync(
         enabled: Bool,
@@ -17,15 +88,18 @@ public final class CoveLiveActivityManager {
         headline: String,
         activeRepo: String,
         activeBranch: String,
-        activeProvider: String
+        activeProvider: String,
+        activeThreadID: String? = nil
     ) {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-
         if !enabled || (runningCount == 0 && pendingApprovalCount == 0) {
             endAll()
             return
         }
 
+        let attributes = CoveLiveActivityAttributes(
+            hostName: host.name,
+            tailscaleHost: host.tailscaleHost
+        )
         let state = CoveLiveActivityAttributes.ContentState(
             runningCount: runningCount,
             pendingApprovalCount: pendingApprovalCount,
@@ -34,54 +108,75 @@ public final class CoveLiveActivityManager {
             activeBranch: activeBranch,
             activeProvider: activeProvider,
             latencyMs: host.latencyMs,
-            progress: pendingApprovalCount > 0 ? 0.65 : 0.45
+            progress: pendingApprovalCount > 0 ? 0.65 : 0.45,
+            activeThreadID: activeThreadID
         )
 
-        if let existingID = currentActivityID ?? Activity<CoveLiveActivityAttributes>.activities.first?.id {
-            currentActivityID = existingID
-            Task.detached {
-                await Self.updateActivity(id: existingID, state: state)
-            }
-            return
-        }
-
-        let attributes = CoveLiveActivityAttributes(
-            hostName: host.name,
-            tailscaleHost: host.tailscaleHost
-        )
-        do {
-            // Use local Live Activity updates (`pushType: nil`) so Dynamic Island & Lock Screen
-            // work immediately on Personal Developer Team builds without APNs push entitlements.
-            let requested = try Activity.request(
-                attributes: attributes,
-                content: ActivityContent(state: state, staleDate: nil),
-                pushType: nil
-            )
-            currentActivityID = requested.id
-        } catch {
-            // Live Activities require a host app context; silently ignore in headless/test runs.
+        enqueue { [weak self] in
+            await self?.reconcile(attributes: attributes, state: state)
         }
     }
 
     public func endAll() {
-        currentActivityID = nil
-        Task.detached {
-            await Self.endAllActivities()
+        enqueue { [weak self] in
+            guard let self else { return }
+            self.currentActivityID = nil
+            self.lastSyncedState = nil
+            await self.driver.endAll()
         }
     }
 
-    // Performing ActivityKit async mutations inside nonisolated helpers avoids sending
-    // non-Sendable Activity<T> references across MainActor boundaries under Swift 6.
-    nonisolated private static func updateActivity(id: String, state: CoveLiveActivityAttributes.ContentState) async {
-        guard let activity = Activity<CoveLiveActivityAttributes>.activities.first(where: { $0.id == id }) else {
+    internal func waitForPendingOperations() async {
+        await pendingOperation?.value
+    }
+
+    // Serialize ActivityKit mutations so an in-flight endAll() never races with a
+    // subsequent request() or update(), and stale IDs after Lock Screen dismissal
+    // are always detected against live activities before deciding to update vs. request.
+    private func enqueue(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = pendingOperation
+        pendingOperation = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+    }
+
+    private func reconcile(
+        attributes: CoveLiveActivityAttributes,
+        state: CoveLiveActivityAttributes.ContentState
+    ) async {
+        guard driver.areActivitiesEnabled() else { return }
+
+        let activities = driver.currentActivities()
+        let matchingAlive = activities.first(where: {
+            $0.isAlive && $0.id == currentActivityID && $0.attributes == attributes
+        }) ?? activities.first(where: {
+            $0.isAlive && $0.attributes == attributes
+        })
+
+        if let existing = matchingAlive {
+            if currentActivityID == existing.id && lastSyncedState == state {
+                return
+            }
+            currentActivityID = existing.id
+            lastSyncedState = state
+            await driver.update(id: existing.id, state: state)
             return
         }
-        await activity.update(ActivityContent(state: state, staleDate: nil))
-    }
 
-    nonisolated private static func endAllActivities() async {
-        for activity in Activity<CoveLiveActivityAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
+        if activities.contains(where: \.isAlive) {
+            await driver.endAll()
+        }
+        currentActivityID = nil
+        lastSyncedState = nil
+
+        do {
+            let requestedID = try driver.request(attributes: attributes, state: state)
+            currentActivityID = requestedID
+            lastSyncedState = state
+        } catch {
+            // Activity.request fails in headless tests or when called from background;
+            // leaving currentActivityID nil ensures the next foreground sync retries.
         }
     }
 }

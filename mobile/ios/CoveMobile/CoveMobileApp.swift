@@ -55,6 +55,8 @@ private struct CoveRootContainer: View {
                     Task {
                         await store.handleSceneBecameActive()
                     }
+                } else if phase == .background {
+                    store.handleSceneDidEnterBackground()
                 }
             }
     }
