@@ -507,6 +507,9 @@ func TestDroidQuotaBillingLimitsAndSubscriptionFallback(t *testing.T) {
 			case droidAuthMePath:
 				return mkResp(http.StatusOK, `{"userProfile":{"id":"usr-99"},"organization":{"subscription":{"factoryTier":"team"}}}`), nil
 			case droidBillingLimitsPath:
+				if r.Header.Get("X-Factory-Client") != "web-app" {
+					t.Error("legacy credential envelope did not keep its existing billing client")
+				}
 				return mkResp(http.StatusOK, `{"usesTokenRateLimitsBilling":false}`), nil
 			case droidSubscriptionPath:
 				seenUsageQuery = r.URL.RawQuery
