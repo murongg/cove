@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -21,9 +22,10 @@ type backgroundClient interface {
 }
 
 type backgroundRuntime struct {
-	client     backgroundClient
-	ctx        context.Context
-	disconnect context.CancelFunc
+	client                 backgroundClient
+	ctx                    context.Context
+	disconnect             context.CancelFunc
+	sessionCacheGeneration string
 }
 
 type backgroundRun struct {
@@ -43,7 +45,18 @@ type backgroundRun struct {
 // EnableBackgroundRuns connects eligible desktop chat turns to the local serve process.
 func (a *App) EnableBackgroundRuns(client backgroundClient) {
 	ctx, disconnect := context.WithCancel(context.Background())
-	a.background = backgroundRuntime{client: client, ctx: ctx, disconnect: disconnect}
+	a.background = backgroundRuntime{
+		client: client, ctx: ctx, disconnect: disconnect,
+		sessionCacheGeneration: rand.Text(),
+	}
+}
+
+func (a *App) setBackgroundRuns(on bool) {
+	a.BackgroundRuns = on
+	// Each runtime can retain an idle ACP process with this session ID. A
+	// subsequent turn after a switch must load the latest provider history.
+	a.background.sessionCacheGeneration = rand.Text()
+	a.savePreferences()
 }
 
 // ResumeBackgroundRuns attaches to the original processes after the window opens.

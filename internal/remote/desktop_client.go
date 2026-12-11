@@ -72,6 +72,11 @@ func (c *DesktopClient) Start(ctx context.Context, id string, req DesktopRunRequ
 	// Inherit this desktop's CLI configuration without storing credentials
 	// in the LaunchAgent plist or the replay journal.
 	req.Environment = os.Environ()
+	if req.SessionCacheGeneration != "" {
+		// Earlier helpers already include the incoming environment in their ACP
+		// cache signature, so a helper surviving an update sees the switch too.
+		req.Environment = append(req.Environment, "COVE_SESSION_CACHE_GENERATION="+req.SessionCacheGeneration)
+	}
 	response, err := c.request(ctx, http.MethodPut, "/runs/"+id, req)
 	if err != nil {
 		// Resending is safe even if the service received the first request.

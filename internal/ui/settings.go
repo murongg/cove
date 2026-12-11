@@ -355,10 +355,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 		if showBackground {
 			components.SettingRow(pal, backgroundTitle, backgroundDesc, func() {
 				enabled := ui.NewSignal(a.BackgroundRuns)
-				components.Switch(pal, "set-background-runs", enabled, backgroundTitle, func(on bool) {
-					a.BackgroundRuns = on
-					a.savePreferences()
-				})
+				components.Switch(pal, "set-background-runs", enabled, backgroundTitle, a.setBackgroundRuns)
 			})
 		}
 

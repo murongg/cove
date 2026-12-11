@@ -1014,7 +1014,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 
-		ContextWindow: th.ContextWindowID,
+		ContextWindow:          th.ContextWindowID,
+		SessionCacheGeneration: a.background.sessionCacheGeneration,
 	}
 	if a.HookServer != nil {
 		req.HookURL = a.HookServer.ThreadURL(th.ID)

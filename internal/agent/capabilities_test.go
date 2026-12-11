@@ -630,6 +630,8 @@ func TestHelperACPPoolServer(t *testing.T) {
 					},
 				},
 			})
+		case "session/resume", "session/load":
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "pool-sess-1"}})
 		case "session/set_mode", "session/set_model", "session/set_config_option":
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 		case "session/prompt":
@@ -702,7 +704,7 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 	pool := newACPSessionPool()
 	defer pool.CloseAll()
 
-	runTurn := func(prompt string, files []string) (text string, cmds []SlashCommand, title string, usage *UsageStats) {
+	runTurn := func(prompt string, files []string, sessionID, generation string) (text string, cmds []SlashCommand, title string, usage *UsageStats) {
 		var mu sync.Mutex
 		h, err := startACPWithPool(
 			context.Background(),
@@ -715,11 +717,13 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 				ModeID:       "auto",
 			},
 			RunRequest{
-				Provider:     ProviderAntigravity,
-				ThreadID:     "th-pool-1",
-				WorktreePath: workDir,
-				Prompt:       prompt,
-				Files:        files,
+				Provider:               ProviderAntigravity,
+				ThreadID:               "th-pool-1",
+				WorktreePath:           workDir,
+				Prompt:                 prompt,
+				Files:                  files,
+				SessionID:              sessionID,
+				SessionCacheGeneration: generation,
 			},
 			func(ev Event) {
 				mu.Lock()
@@ -751,7 +755,7 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 		return text, cmds, title, usage
 	}
 
-	txt1, cmds1, title1, usage1 := runTurn("first", []string{docFile})
+	txt1, cmds1, title1, usage1 := runTurn("first", []string{docFile}, "", "mock-generation-1")
 	if txt1 != "inits=1 prompts=1 res=true" {
 		t.Fatalf("turn 1 text = %q, want inits=1 prompts=1 res=true", txt1)
 	}
@@ -766,9 +770,15 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 	}
 
 	// Second turn on the same ThreadID must reuse the warm process without re-initializing.
-	txt2, _, _, _ := runTurn("second", nil)
+	txt2, _, _, _ := runTurn("second", nil, "pool-sess-1", "mock-generation-1")
 	if txt2 != "inits=1 prompts=2 res=false" {
 		t.Fatalf("turn 2 text = %q, want warm worker reuse (inits=1 prompts=2 res=false)", txt2)
+	}
+
+	// A turn in another runtime can update this same session ID on disk.
+	txt3, _, _, _ := runTurn("third", nil, "pool-sess-1", "mock-generation-2")
+	if txt3 != "inits=1 prompts=1 res=false" {
+		t.Fatalf("turn 3 text = %q, want a fresh worker for the reloaded session", txt3)
 	}
 }
 

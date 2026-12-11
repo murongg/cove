@@ -144,11 +144,15 @@ func TestBackgroundChatSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
 	if !app.BackgroundRuns {
 		t.Fatal("existing preferences should enable background runs")
 	}
+	before := app.background.sessionCacheGeneration
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-background-setting-light.png"), tester.Image())
 	}
 	if err := tester.Click("Run chat tasks in the background"); err != nil {
 		t.Fatal(err)
+	}
+	if before == "" || app.background.sessionCacheGeneration == before {
+		t.Fatal("the switch should invalidate ACP processes from the previous execution mode")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		if err := tester.Click("Dark"); err != nil {
@@ -168,13 +172,18 @@ func TestBackgroundChatSettingPersistsAndRoutesNewTurnsLocally(t *testing.T) {
 	reopened := newApp(persisted)
 	defer reopened.Close()
 	finished := make(chan struct{}, 1)
-	reopened.Runner = &captureRunner{finished: finished}
+	local := &captureRunner{finished: finished}
+	reopened.Runner = local
 	thread := reopened.threadByID("th-1")
 	reopened.launchAgentTurnWithImages(thread, thread.Messages[1], "synthetic prompt", nil)
 	select {
 	case <-finished:
 		if got := thread.Messages[1].Text; got != "Synthetic reply for synthetic prompt" {
 			t.Fatalf("local reply = %q", got)
+		}
+		if got := local.requests[0].SessionCacheGeneration; got != reopened.background.sessionCacheGeneration ||
+			got == "" || got == app.background.sessionCacheGeneration {
+			t.Fatalf("local turn did not receive a fresh cache generation after reopening: %q", got)
 		}
 	case <-client.started:
 		t.Fatal("a new turn was sent to the background service with the switch off")
