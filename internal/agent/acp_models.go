@@ -62,131 +62,154 @@ type acpSessionProbeResult struct {
 	} `json:"models"`
 }
 
-// probeACPModels spawns an ACP server briefly, runs `initialize` + `session/new`,
-// and extracts advertised models and thinking-effort tiers from `models` and
-// `configOptions` without executing any prompt turn.
+// probeACPModels requests the inventory advertised by a session in cwd without sending a prompt.
 func probeACPModels(ctx context.Context, binPath string, args []string, fallbackIcon string) ([]ModelChoice, error) {
+	return probeACPModelsInDir(ctx, binPath, args, fallbackIcon, "", nil)
+}
+
+func probeACPModelsInDir(ctx context.Context, binPath string, args []string, icon, cwd string, authMethod func(json.RawMessage) (string, error)) ([]ModelChoice, error) {
 	if strings.TrimSpace(binPath) == "" {
 		return nil, errors.New("empty ACP binary path")
 	}
+	if cwd == "" {
+		cwd = os.TempDir()
+	}
+	cmd := newAgentProcess(exec.Command(binPath, args...))
+	cmd.Dir = cwd
+	return withModelProbe(ctx, cmd, func(rpc modelProbeRPC) ([]ModelChoice, error) {
+		init, err := rpc.call("initialize", map[string]any{
+			"protocolVersion":    1,
+			"clientCapabilities": map[string]any{},
+			"clientInfo":         map[string]any{"name": "cove", "version": "1.0.0"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if authMethod != nil {
+			method, err := authMethod(init)
+			if err != nil {
+				return nil, err
+			}
+			if method != "" {
+				if _, err := rpc.call("authenticate", map[string]any{
+					"methodId": method,
+					"_meta":    map[string]bool{"headless": true},
+				}); err != nil {
+					return nil, err
+				}
+			}
+		}
+		session, err := rpc.call("session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}})
+		if err != nil {
+			return nil, err
+		}
+		var parsed acpSessionProbeResult
+		if err := json.Unmarshal(session, &parsed); err != nil {
+			return nil, err
+		}
+		return extractACPProbeModels(parsed, icon), nil
+	})
+}
+
+type modelProbeRPC struct {
+	call   func(method string, params any) (json.RawMessage, error)
+	notify func(method string) error
+}
+
+// Model probes issue one request at a time and have their own short-lived process.
+func withModelProbe(ctx context.Context, cmd *agentProcess, probe func(modelProbeRPC) ([]ModelChoice, error)) ([]ModelChoice, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, acpModelProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, acpModelProbeTimeout)
 	defer cancel()
-
-	cmd := newAgentProcess(exec.Command(binPath, args...))
-	cwd := os.TempDir()
-	if cwd != "" {
-		cmd.Dir = cwd
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	cmd.Env = os.Environ()
-
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, err
 	}
 	cmd.Stderr = io.Discard
-
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	stopWatch := context.AfterFunc(probeCtx, func() {
+	stopProbe := func() {
 		_ = stdin.Close()
 		_ = cmd.kill()
+		_ = stdout.Close()
+	}
+	stopped := make(chan struct{})
+	stopWatch := context.AfterFunc(ctx, func() {
+		stopProbe()
+		close(stopped)
 	})
 	defer func() {
-		stopWatch()
-		_ = stdin.Close()
-		_ = cmd.kill()
+		// Finish cancellation before reaping the child and releasing its process group.
+		if stopWatch() {
+			stopProbe()
+		} else {
+			<-stopped
+		}
+		cancel()
 		_ = cmd.Wait()
 	}()
 
-	writeRPC := func(id int64, method string, params any) error {
-		raw, err := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      id,
-			"method":  method,
-			"params":  params,
-		})
-		if err != nil {
-			return err
-		}
-		_, err = stdin.Write(append(raw, '\n'))
-		return err
-	}
-
-	replyCh := make(chan acpMessage, 8)
-	scanDone := make(chan struct{})
+	replies := make(chan acpMessage, 8)
 	go func() {
-		defer close(scanDone)
+		defer close(replies)
 		scanLines(stdout, func(line string) {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				return
-			}
 			var msg acpMessage
-			if json.Unmarshal([]byte(line), &msg) != nil {
+			if json.Unmarshal([]byte(line), &msg) != nil || msg.Method != "" || len(msg.ID) == 0 {
 				return
 			}
-			if len(msg.ID) > 0 && string(msg.ID) != "null" && msg.Method == "" {
-				select {
-				case replyCh <- msg:
-				case <-probeCtx.Done():
-				}
+			select {
+			case replies <- msg:
+			case <-ctx.Done():
 			}
 		}, func(error) {})
 	}()
 
-	waitReply := func(wantID int64) (acpMessage, error) {
-		for {
-			select {
-			case msg := <-replyCh:
-				if num, ok := parseRPCNumericID(msg.ID); ok && num == wantID {
-					if msg.Error != nil {
-						return acpMessage{}, fmt.Errorf("%s", msg.Error.Message)
-					}
-					return msg, nil
-				}
-			case <-scanDone:
-				return acpMessage{}, io.EOF
-			case <-probeCtx.Done():
-				return acpMessage{}, probeCtx.Err()
+	encoder := json.NewEncoder(stdin)
+	var nextID int64
+	return probe(modelProbeRPC{
+		notify: func(method string) error {
+			return encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": method})
+		},
+		call: func(method string, params any) (json.RawMessage, error) {
+			nextID++
+			if err := encoder.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": nextID, "method": method, "params": params,
+			}); err != nil {
+				return nil, err
 			}
-		}
-	}
-
-	if err := writeRPC(1, "initialize", map[string]any{
-		"protocolVersion":    1,
-		"clientCapabilities": map[string]any{},
-		"clientInfo":         map[string]any{"name": "cove", "version": "1.0.0"},
-	}); err != nil {
-		return nil, err
-	}
-	if _, err := waitReply(1); err != nil {
-		return nil, err
-	}
-
-	if err := writeRPC(2, "session/new", map[string]any{
-		"cwd":        cwd,
-		"mcpServers": []any{},
-	}); err != nil {
-		return nil, err
-	}
-	sessMsg, err := waitReply(2)
-	if err != nil {
-		return nil, err
-	}
-
-	var parsed acpSessionProbeResult
-	if err := json.Unmarshal(sessMsg.Result, &parsed); err != nil {
-		return nil, err
-	}
-	return extractACPProbeModels(parsed, fallbackIcon), nil
+			for {
+				select {
+				case msg, ok := <-replies:
+					if !ok {
+						if ctx.Err() != nil {
+							return nil, ctx.Err()
+						}
+						return nil, io.EOF
+					}
+					if id, ok := parseRPCNumericID(msg.ID); !ok || id != nextID {
+						continue
+					}
+					if msg.Error != nil {
+						return nil, fmt.Errorf("%s: %s", method, msg.Error.Message)
+					}
+					return msg.Result, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+		},
+	})
 }
 
 func extractACPProbeModels(res acpSessionProbeResult, fallbackIcon string) []ModelChoice {

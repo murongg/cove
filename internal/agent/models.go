@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"cove/internal/process"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // EffortOption represents one selectable thinking-effort tier (or variant)
@@ -199,6 +201,10 @@ func DefaultModels(p Provider) []ModelChoice {
 // $CLAUDE_CONFIG_DIR or ~/.claude) and merges any user-configured model IDs
 // ahead of the curated built-in aliases (opus, sonnet, fable, haiku).
 func FetchClaudeModels() ([]ModelChoice, error) {
+	return fetchClaudeModels("")
+}
+
+func fetchClaudeModels(workDir string) ([]ModelChoice, error) {
 	cfgDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
 	if cfgDir == "" {
 		home, err := os.UserHomeDir()
@@ -207,49 +213,83 @@ func FetchClaudeModels() ([]ModelChoice, error) {
 		}
 		cfgDir = filepath.Join(home, ".claude")
 	}
-	raw, err := os.ReadFile(filepath.Join(cfgDir, "settings.json"))
-	if err != nil {
-		return nil, err
+	var paths []string
+	if workDir != "" && filepath.Clean(filepath.Join(workDir, ".claude")) != filepath.Clean(cfgDir) {
+		projectConfig := filepath.Join(workDir, ".claude")
+		paths = append(paths, filepath.Join(projectConfig, "settings.local.json"), filepath.Join(projectConfig, "settings.json"))
 	}
-	parsed := ParseClaudeSettingsModels(raw)
-	if len(parsed) == 0 {
-		return nil, nil
-	}
-	defaults := DefaultModels(ProviderClaude)
-	out := make([]ModelChoice, 0, len(parsed)+len(defaults))
-	out = append(out, ModelChoice{ID: "", Label: "Default (CLI)", IconKind: "claude"})
-	seen := map[string]bool{"": true}
-	for _, m := range parsed {
-		if m.ID == "" || seen[m.ID] {
-			continue
+	paths = append(paths, filepath.Join(cfgDir, "settings.json"))
+	var parsed []ModelChoice
+	var allowed []string
+	var hasAllowlist bool
+	var userErr error
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			var settings claudeModelSettings
+			if json.Unmarshal(raw, &settings) == nil {
+				parsed = append(parsed, settings.models()...)
+				if settings.AvailableModels != nil {
+					hasAllowlist = true
+					allowed = append(allowed, settings.AvailableModels...)
+				}
+			}
 		}
-		seen[m.ID] = true
-		out = append(out, m)
+		userErr = err
 	}
-	for _, m := range defaults {
-		if seen[m.ID] {
-			continue
+	if len(parsed) == 0 && !hasAllowlist {
+		return nil, userErr
+	}
+	models := mergeModelChoices(ProviderClaude, "claude", parsed)
+	if hasAllowlist {
+		// The local settings lists merge across scopes. Claude enforces managed settings itself.
+		models = slices.DeleteFunc(models, func(model ModelChoice) bool {
+			return model.ID != "" && !claudeModelAllowed(model.ID, allowed)
+		})
+	}
+	return models, nil
+}
+
+func claudeModelAllowed(id string, allowed []string) bool {
+	id = strings.ToLower(id)
+	for _, entry := range allowed {
+		entry = strings.ToLower(strings.TrimSpace(entry))
+		if entry != "" && (id == entry || strings.HasPrefix(id, entry+"-")) {
+			return true
 		}
-		seen[m.ID] = true
-		out = append(out, m)
+		if claudeFamilyAlias(entry) && strings.HasPrefix(id, "claude-"+entry+"-") ||
+			claudeFamilyAlias(id) && strings.HasPrefix(entry, "claude-"+id+"-") {
+			return true
+		}
 	}
-	return out, nil
+	return false
+}
+
+func claudeFamilyAlias(id string) bool {
+	switch id {
+	case "opus", "sonnet", "haiku", "fable":
+		return true
+	}
+	return false
+}
+
+type claudeModelSettings struct {
+	Model           string            `json:"model"`
+	AvailableModels []string          `json:"availableModels"`
+	Env             map[string]string `json:"env"`
 }
 
 // ParseClaudeSettingsModels extracts custom model IDs configured in Claude
 // Code's settings.json (`model`, `availableModels`, and `env.ANTHROPIC_MODEL`).
 func ParseClaudeSettingsModels(raw []byte) []ModelChoice {
-	if len(raw) == 0 {
-		return nil
-	}
-	var doc struct {
-		Model           string            `json:"model"`
-		AvailableModels []string          `json:"availableModels"`
-		Env             map[string]string `json:"env"`
-	}
+	var doc claudeModelSettings
 	if json.Unmarshal(raw, &doc) != nil {
 		return nil
 	}
+	return doc.models()
+}
+
+func (doc claudeModelSettings) models() []ModelChoice {
 	seen := map[string]bool{}
 	var out []ModelChoice
 	add := func(id string) {
@@ -258,8 +298,7 @@ func ParseClaudeSettingsModels(raw []byte) []ModelChoice {
 			return
 		}
 		// Skip built-in aliases so they retain their curated labels/defaults.
-		switch strings.ToLower(id) {
-		case "opus", "sonnet", "haiku", "fable", "default":
+		if claudeFamilyAlias(strings.ToLower(id)) || strings.EqualFold(id, "default") {
 			return
 		}
 		seen[id] = true
@@ -583,105 +622,139 @@ func ParseZCodeConfigModels(raw []byte) []ModelChoice {
 	return out
 }
 
-// ParseHermesConfigModels extracts configured model IDs from Hermes's
-// config.yaml (`model.default` / `model.model` / scalar `model:` and
-// `fallback_providers[].model`) without pulling in a full YAML dependency.
+type hermesProviderModels struct {
+	Name         string    `yaml:"name"`
+	Model        string    `yaml:"model"`
+	DefaultModel string    `yaml:"default_model"`
+	Models       yaml.Node `yaml:"models"`
+	Enabled      *bool     `yaml:"enabled"`
+	API          string    `yaml:"api"`
+	BaseURL      string    `yaml:"base_url"`
+	URL          string    `yaml:"url"`
+}
+
+// ParseHermesConfigModels extracts the primary and fallback models and the
+// catalogs declared by configured providers in Hermes's config.yaml.
 func ParseHermesConfigModels(raw []byte) []ModelChoice {
-	var (
-		section string
-		seen    = map[string]bool{}
-		out     []ModelChoice
-	)
-	addModel := func(val string) {
-		id := cleanYAMLScalar(val)
+	var doc struct {
+		Model     yaml.Node              `yaml:"model"`
+		Providers yaml.Node              `yaml:"providers"`
+		Legacy    []hermesProviderModels `yaml:"custom_providers"`
+		Fallbacks []struct {
+			Model string `yaml:"model"`
+		} `yaml:"fallback_providers"`
+	}
+	if yaml.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []ModelChoice
+	addModel := func(id, label string, efforts []EffortOption) {
+		id = strings.TrimSpace(id)
 		if id == "" || seen[id] {
 			return
 		}
 		seen[id] = true
 		out = append(out, ModelChoice{
 			ID:       id,
-			Label:    id,
-			IconKind: inferIconKindWithFallback(id, id, "hermes"),
-			Efforts:  standardEfforts(true),
+			Label:    strings.TrimSpace(label),
+			IconKind: inferIconKindWithFallback(id, label, "hermes"),
+			Efforts:  efforts,
 		})
 	}
-
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+	addPrimary := func(model string) { addModel(model, model, standardEfforts(true)) }
+	var primary string
+	if doc.Model.Decode(&primary) == nil {
+		addPrimary(primary)
+	} else {
+		var model struct {
+			Default string `yaml:"default"`
+			ID      string `yaml:"model"`
 		}
-		indent := len(line) - len(strings.TrimLeft(line, " \t"))
-		if indent == 0 {
-			if rest, ok := strings.CutPrefix(trimmed, "model:"); ok {
-				if val := cleanYAMLScalar(rest); val != "" {
-					addModel(val)
-					section = ""
-				} else {
-					section = "model"
+		if doc.Model.Decode(&model) == nil {
+			addPrimary(firstNonEmpty(model.Default, model.ID))
+		}
+	}
+	for _, fallback := range doc.Fallbacks {
+		addPrimary(fallback.Model)
+	}
+
+	addProvider := func(identity string, provider hermesProviderModels, custom bool) {
+		if provider.Enabled != nil && !*provider.Enabled {
+			return
+		}
+		slug := strings.ToLower(strings.TrimSpace(identity))
+		if slug == "" {
+			return
+		}
+		if custom && !strings.HasPrefix(slug, "custom:") {
+			slug = "custom:" + strings.ReplaceAll(slug, " ", "-")
+		}
+		add := func(model string) {
+			model = strings.TrimSpace(model)
+			if model == "" || model == "__explicit_model_allowlist__" || model == "__discovered_model_catalog__" {
+				return
+			}
+			// Hermes selection IDs include the provider to distinguish identical IDs across endpoints.
+			addModel(slug+":"+model, model+" ("+firstNonEmpty(provider.Name, identity)+")", nil)
+		}
+		add(firstNonEmpty(provider.DefaultModel, provider.Model))
+		switch provider.Models.Kind {
+		case yaml.MappingNode:
+			for i := 0; i < len(provider.Models.Content); i += 2 {
+				add(provider.Models.Content[i].Value)
+			}
+		case yaml.SequenceNode:
+			for _, node := range provider.Models.Content {
+				var id string
+				if node.Decode(&id) != nil {
+					var entry struct {
+						ID   string `yaml:"id"`
+						Name string `yaml:"name"`
+					}
+					if node.Decode(&entry) == nil {
+						id = firstNonEmpty(entry.ID, entry.Name)
+					}
 				}
-				continue
+				add(id)
 			}
-			if strings.HasPrefix(trimmed, "fallback_providers:") {
-				section = "fallback_providers"
-				continue
-			}
-			section = ""
-			continue
+		case yaml.ScalarNode:
+			add(provider.Models.Value)
 		}
-
-		switch section {
-		case "model":
-			if rest, ok := strings.CutPrefix(trimmed, "default:"); ok {
-				addModel(rest)
-			} else if rest, ok := strings.CutPrefix(trimmed, "model:"); ok {
-				addModel(rest)
-			}
-		case "fallback_providers":
-			entry := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
-			if rest, ok := strings.CutPrefix(entry, "model:"); ok {
-				addModel(rest)
+	}
+	if doc.Providers.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(doc.Providers.Content); i += 2 {
+			key, node := doc.Providers.Content[i], doc.Providers.Content[i+1]
+			var provider hermesProviderModels
+			if node.Decode(&provider) == nil {
+				addProvider(key.Value, provider, firstNonEmpty(provider.API, provider.BaseURL, provider.URL) != "")
 			}
 		}
+	}
+	for _, provider := range doc.Legacy {
+		addProvider(provider.Name, provider, true)
 	}
 	return out
-}
-
-func cleanYAMLScalar(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') {
-		q := s[0]
-		if end := strings.IndexByte(s[1:], q); end >= 0 {
-			return strings.TrimSpace(s[1 : 1+end])
-		}
-	}
-	if idx := strings.Index(s, " #"); idx >= 0 {
-		s = s[:idx]
-	}
-	s = strings.TrimSpace(s)
-	if s == "null" || s == "~" || s == `""` || s == "''" {
-		return ""
-	}
-	return s
 }
 
 // FetchOpenCodeModels queries `opencode models` to discover live provider/model
 // identifiers configured in the user's OpenCode installation.
 func FetchOpenCodeModels(ctx context.Context) ([]ModelChoice, error) {
-	return fetchCLIModels(ctx, ProviderOpenCode, standardEfforts(false))
+	return fetchCLIModels(ctx, ProviderOpenCode, "", "", standardEfforts(false))
 }
 
-func fetchCLIModels(ctx context.Context, provider Provider, defaultEfforts []EffortOption) ([]ModelChoice, error) {
-	bin, err := ResolveCLI(BinaryName(provider))
-	if err != nil {
-		return nil, err
+func fetchCLIModels(ctx context.Context, provider Provider, bin, workDir string, defaultEfforts []EffortOption) ([]ModelChoice, error) {
+	if bin == "" {
+		var err error
+		bin, err = ResolveCLI(BinaryName(provider))
+		if err != nil {
+			return nil, err
+		}
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, bin, "models")
+	cmd.Dir = workDir
 	process.HideConsoleWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
@@ -951,9 +1024,14 @@ func inferIconKindWithFallback(id, label, fallback string) string {
 // plus Kimi Code CLI's local config.toml (from $KIMI_CODE_HOME, ~/.kimi-code, or
 // legacy ~/.kimi) and merges them ahead of the built-in defaults.
 func FetchKimiModels(ctx context.Context) ([]ModelChoice, error) {
+	bin, _ := ResolveCLI("kimi")
+	return fetchKimiModels(ctx, bin, "")
+}
+
+func fetchKimiModels(ctx context.Context, bin, workDir string) ([]ModelChoice, error) {
 	var discovered []ModelChoice
-	if bin, err := ResolveCLI("kimi"); err == nil && bin != "" {
-		if probed, err := probeACPModels(ctx, bin, buildKimiACPArgs(RunRequest{}), "kimi"); err == nil {
+	if bin != "" {
+		if probed, err := probeACPModelsInDir(ctx, bin, buildKimiACPArgs(RunRequest{}), "kimi", workDir, nil); err == nil {
 			discovered = append(discovered, probed...)
 		}
 	}
@@ -1071,9 +1149,14 @@ func ParseKimiConfigModels(raw []byte) []ModelChoice {
 // installed) plus DeepSeek Harness's local settings.yaml and profile patch
 // layers ($DSH_HOME/profiles/*/*.{yaml,yml}), merging ahead of built-in defaults.
 func FetchDSHModels(ctx context.Context) ([]ModelChoice, error) {
+	bin, _ := ResolveCLI("dsh")
+	return fetchDSHModels(ctx, bin, "")
+}
+
+func fetchDSHModels(ctx context.Context, bin, workDir string) ([]ModelChoice, error) {
 	var discovered []ModelChoice
-	if bin, err := ResolveCLI("dsh"); err == nil && bin != "" {
-		if probed, err := probeACPModels(ctx, bin, buildDSHACPArgs(RunRequest{}), "dsh"); err == nil {
+	if bin != "" {
+		if probed, err := probeACPModelsInDir(ctx, bin, buildDSHACPArgs(RunRequest{}), "dsh", workDir, nil); err == nil {
 			discovered = append(discovered, probed...)
 		}
 	}
@@ -1212,9 +1295,14 @@ func ParseDSHSettingsModels(raw []byte) []ModelChoice {
 // (`$FACTORY_HOME` or `~/.factory`: `settings.local.json`, `settings.json`),
 // merging them ahead of the built-in defaults.
 func FetchDroidModels(ctx context.Context) ([]ModelChoice, error) {
+	bin, _ := ResolveCLI("droid")
+	return fetchDroidModels(ctx, bin, "")
+}
+
+func fetchDroidModels(ctx context.Context, bin, workDir string) ([]ModelChoice, error) {
 	var discovered []ModelChoice
-	if bin, err := ResolveCLI("droid"); err == nil && bin != "" {
-		if probed, err := probeACPModels(ctx, bin, buildDroidACPArgs(RunRequest{}), "droid"); err == nil {
+	if bin != "" {
+		if probed, err := probeACPModelsInDir(ctx, bin, buildDroidACPArgs(RunRequest{}), "droid", workDir, nil); err == nil {
 			discovered = append(discovered, probed...)
 		}
 	}

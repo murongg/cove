@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"time"
 )
 
@@ -20,11 +21,13 @@ func miMoCodeACPConfig(req RunRequest) acpConfig {
 	}
 }
 
-// FetchMiMoCodeModels lists the models configured in the local MiMo Code CLI.
-func FetchMiMoCodeModels(ctx context.Context) ([]ModelChoice, error) {
-	// MiMo Code's ACP server accepts variants as model IDs and only advertises
-	// model and mode config options. The plain models command lists base IDs.
-	return fetchCLIModels(ctx, ProviderMiMoCode, nil)
+// FetchMiMoCodeModels lists the models available in workDir or the user's home.
+func FetchMiMoCodeModels(ctx context.Context, workDir string) ([]ModelChoice, error) {
+	if workDir == "" {
+		workDir, _ = os.UserHomeDir()
+	}
+	// MiMo Code resolves project configuration relative to the CLI's working directory.
+	return fetchCLIModels(ctx, ProviderMiMoCode, "", workDir, nil)
 }
 
 type miMoCodeDrain chan struct{}

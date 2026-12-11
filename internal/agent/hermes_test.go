@@ -337,6 +337,30 @@ func TestHermesACPRichOutputFeatures(t *testing.T) {
 	}
 }
 
+func TestHermesProviderModelChoices(t *testing.T) {
+	raw := []byte(`
+model:
+  default: example-primary
+providers:
+  sample:
+    api: https://example.test/v1
+    models:
+      example-local: {context_length: 32768}
+  disabled:
+    enabled: false
+    models: [example-disabled]
+custom_providers:
+  - name: mock-gateway
+    base_url: https://example.test/v1
+    models:
+      example-legacy: {context_length: 32768}
+`)
+	got := ParseHermesConfigModels(raw)
+	if len(got) != 3 || got[0].ID != "example-primary" || got[1].ID != "custom:sample:example-local" || got[2].ID != "custom:mock-gateway:example-legacy" {
+		t.Fatalf("expected routed choices beside the configured default, got %+v", got)
+	}
+}
+
 func TestParseAndFetchHermesModels(t *testing.T) {
 	raw := []byte(`# Synthetic Hermes config
 model:

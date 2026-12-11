@@ -44,96 +44,6 @@ func (a *App) EnableLiveRuntime() {
 			a.HookServer = hs
 		}
 	}
-	go func() {
-		if models, err := agent.FetchClaudeModels(); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderClaude] = models
-			})
-		}
-	}()
-	go func() {
-		if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderAntigravity] = models
-			})
-		}
-	}()
-	go func() {
-		if models, err := agent.FetchCodexModels(); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderCodex] = models
-			})
-		}
-	}()
-	go func() {
-		if models, err := agent.FetchOpenCodeModels(context.Background()); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderOpenCode] = models
-			})
-		}
-	}()
-	go func() {
-		if models, err := agent.FetchHermesModels(); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderHermes] = models
-			})
-		}
-	}()
-	go func() {
-		if models, err := agent.FetchZCodeModels(); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderZCode] = models
-			})
-		}
-	}()
-	go func() {
-		if models, err := agent.FetchKimiModels(context.Background()); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderKimi] = models
-			})
-		}
-	}()
-	go func() {
-		if models, err := agent.FetchDSHModels(context.Background()); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderDSH] = models
-			})
-		}
-	}()
-	go func() {
-		if models, err := agent.FetchDroidModels(context.Background()); err == nil && len(models) > 0 {
-			a.runOnUI(func() {
-				if a.ProviderModels == nil {
-					a.ProviderModels = map[Provider][]agent.ModelChoice{}
-				}
-				a.ProviderModels[ProviderDroid] = models
-			})
-		}
-	}()
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
@@ -276,167 +186,90 @@ func (a *App) hasWorktreePath(p string) bool {
 	return false
 }
 
-// refreshModelsForProviderAsync reloads live model catalogs from local CLIs
-// (agy models / Codex models_cache.json) when requested from the model picker.
-func (a *App) refreshModelsForProviderAsync(p Provider) {
-	if a.CLIStatus[agent.Provider(p)].InWSL() {
+type modelCatalogKey struct {
+	provider Provider
+	workDir  string
+}
+
+type modelCatalog struct {
+	status  agent.CLIStatus
+	models  []agent.ModelChoice
+	loading bool
+}
+
+// RefreshModelCatalogs starts the provider-wide probes once a window can apply their results.
+func (a *App) RefreshModelCatalogs() {
+	if a.Win == nil {
 		return
 	}
-	switch p {
-	case ProviderClaude:
-		go func() {
-			if models, err := agent.FetchClaudeModels(); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderClaude] = models
-				})
-			}
-		}()
-	case ProviderPi:
-		status := a.CLIStatus[agent.ProviderPi]
-		if !status.Installed {
-			return
+	for _, option := range availableModels {
+		a.refreshModelsAsync(option.Provider, "")
+	}
+}
+
+func (a *App) refreshWorkspaceModelsAsync(p Provider, workDir string) {
+	if agent.UsesWorkspaceModels(agent.Provider(p)) {
+		a.refreshModelsAsync(p, workDir)
+	}
+}
+
+func (a *App) refreshModelsAsync(p Provider, workDir string) {
+	provider := agent.Provider(p)
+	status := a.CLIStatus[provider]
+	if !status.Installed || status.InWSL() {
+		return
+	}
+	workspaceModels := agent.UsesWorkspaceModels(provider)
+	if !workspaceModels {
+		workDir = ""
+	}
+	key := modelCatalogKey{p, workDir}
+	if a.modelCatalogs == nil {
+		a.modelCatalogs = make(map[modelCatalogKey]*modelCatalog)
+	}
+	catalog := a.modelCatalogs[key]
+	if catalog == nil || catalog.status != status {
+		catalog = &modelCatalog{status: status}
+		a.modelCatalogs[key] = catalog
+	}
+	if catalog.loading {
+		return
+	}
+	catalog.loading = true
+	go func() {
+		ctx := context.Background()
+		var models []agent.ModelChoice
+		var err error
+		switch {
+		case workspaceModels:
+			models, err = agent.FetchWorkspaceModels(ctx, provider, status.Path, workDir)
+		case p == ProviderPi:
+			models, err = agent.FetchPiModels(ctx, status.Path)
+		case p == ProviderAntigravity:
+			models, err = agent.FetchAntigravityModels(ctx)
+		case p == ProviderHermes:
+			models, err = agent.FetchHermesModels()
+		case p == ProviderZCode:
+			models, err = agent.FetchZCodeModels()
 		}
-		go func() {
-			if models, err := agent.FetchPiModels(context.Background(), status.Path); err == nil {
-				a.runOnUI(func() {
-					if a.CLIStatus[agent.ProviderPi] != status {
-						return
-					}
-					a.ProviderModels[ProviderPi] = models
-					a.markSettings()
-					a.markOverlays()
-				})
-			}
-		}()
-	case ProviderMiMoCode:
-		status := a.CLIStatus[agent.ProviderMiMoCode]
-		if !status.Installed {
-			return
-		}
-		go func() {
-			if models, err := agent.FetchMiMoCodeModels(context.Background()); err == nil {
-				a.runOnUI(func() {
-					if a.CLIStatus[agent.ProviderMiMoCode] != status {
-						return
-					}
-					a.ProviderModels[ProviderMiMoCode] = models
-					a.markSettings()
-					a.markOverlays()
-				})
-			}
-		}()
-	case ProviderOhMyPi, ProviderCodeBuddy:
-		provider := agent.Provider(p)
-		status := a.CLIStatus[provider]
-		if !status.Installed {
-			return
-		}
-		go func() {
-			models, err := agent.FetchACPCLIModels(context.Background(), provider, status.Path)
-			if err != nil {
+		a.runOnUI(func() {
+			catalog.loading = false
+			if err != nil || a.CLIStatus[provider] != status || a.modelCatalogs[key] != catalog {
 				return
 			}
-			a.runOnUI(func() {
-				if a.CLIStatus[provider] != status {
-					return
-				}
-				a.ProviderModels[p] = models
+			if len(models) == 0 {
+				models = agent.DefaultModels(provider)
+			}
+			catalog.models = models
+			if workDir == "" {
 				a.markSettings()
-				a.markOverlays()
-			})
-		}()
-	case ProviderAntigravity:
-		go func() {
-			if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderAntigravity] = models
-				})
 			}
-		}()
-	case ProviderCodex:
-		go func() {
-			if models, err := agent.FetchCodexModels(); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderCodex] = models
-				})
+			if a.ModelPicker.Open && a.ModelPicker.Provider == p && a.ModelPicker.workDir == workDir {
+				a.ModelPicker.SubmenuIdx = -1
 			}
-		}()
-	case ProviderOpenCode:
-		go func() {
-			if models, err := agent.FetchOpenCodeModels(context.Background()); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderOpenCode] = models
-				})
-			}
-		}()
-	case ProviderHermes:
-		go func() {
-			if models, err := agent.FetchHermesModels(); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderHermes] = models
-				})
-			}
-		}()
-	case ProviderZCode:
-		go func() {
-			if models, err := agent.FetchZCodeModels(); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderZCode] = models
-				})
-			}
-		}()
-	case ProviderKimi:
-		go func() {
-			if models, err := agent.FetchKimiModels(context.Background()); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderKimi] = models
-				})
-			}
-		}()
-	case ProviderDSH:
-		go func() {
-			if models, err := agent.FetchDSHModels(context.Background()); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderDSH] = models
-				})
-			}
-		}()
-	case ProviderDroid:
-		go func() {
-			if models, err := agent.FetchDroidModels(context.Background()); err == nil && len(models) > 0 {
-				a.runOnUI(func() {
-					if a.ProviderModels == nil {
-						a.ProviderModels = map[Provider][]agent.ModelChoice{}
-					}
-					a.ProviderModels[ProviderDroid] = models
-				})
-			}
-		}()
-	}
+			a.markOverlays()
+		})
+	}()
 }
 
 // RefreshCLIStatus scans PATH for claude, codex, and agy binaries.
@@ -457,10 +290,7 @@ func (a *App) RefreshCLIStatus() {
 			a.runOnUI(func() {
 				a.CLIAuth = auth
 				a.applyCLIStatus(status)
-				a.refreshModelsForProviderAsync(ProviderPi)
-				a.refreshModelsForProviderAsync(ProviderMiMoCode)
-				a.refreshModelsForProviderAsync(ProviderOhMyPi)
-				a.refreshModelsForProviderAsync(ProviderCodeBuddy)
+				a.RefreshModelCatalogs()
 			})
 		}()
 		return

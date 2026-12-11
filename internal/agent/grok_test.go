@@ -20,6 +20,30 @@ func TestGrokAdvertisedDefaultAuthentication(t *testing.T) {
 	}
 }
 
+func TestGrokAppliesTypedModelAndEffort(t *testing.T) {
+	session := acpSessionResult{SessionID: "mock-session", ConfigOptions: []acpConfigOptionEntry{
+		{ID: "model", Category: "model"},
+		{ID: "reasoning_effort", Category: "thought_level"},
+	}}
+	var changed []string
+	call := func(_ context.Context, method string, raw any) (acpMessage, error) {
+		params := raw.(map[string]any)
+		if method != "session/set_config_option" || params["sessionId"] != session.SessionID {
+			t.Fatalf("unexpected RPC %s %v", method, params)
+		}
+		value, ok := params["value"].(map[string]string)
+		if !ok {
+			return acpMessage{Error: &acpRPCError{Code: -32602, Message: "expected typed select value"}}, nil
+		}
+		changed = append(changed, params["configId"].(string)+"="+value["value"])
+		return acpMessage{}, nil
+	}
+	err := configureACPSession(t.Context(), call, &session, "grok", "", RunRequest{Provider: ProviderGrok, Model: "sample-model", Effort: "high"})
+	if err != nil || !slices.Equal(changed, []string{"model=sample-model", "reasoning_effort=high"}) {
+		t.Fatalf("applied config = %v, err = %v", changed, err)
+	}
+}
+
 func TestGrokACP(t *testing.T) {
 	oldMediaDir := mediaDirOverride
 	mediaDirOverride = t.TempDir()

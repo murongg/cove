@@ -1272,16 +1272,22 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 	}
 	setConfig := func(configID, value string) error {
 		const method = "session/set_config_option"
-		resp, err := callRPC(ctx, method, map[string]any{
+		params := map[string]any{
 			"sessionId": sid, "configId": configID, "value": value,
-		})
+		}
+		resp, err := callRPC(ctx, method, params)
+		if req.Provider == ProviderGrok && err == nil && resp.Error != nil && resp.Error.Code == -32602 {
+			// Grok releases accept either a bare selection or ACP's typed value object.
+			params["value"] = map[string]string{"value": value}
+			resp, err = callRPC(ctx, method, params)
+		}
 		if err != nil {
 			return fmt.Errorf("%s %q: %s: %w", configID, value, method, err)
 		}
 		if resp.Error != nil {
 			return fmt.Errorf("%s %q: %s: %s", configID, value, method, resp.Error.Message)
 		}
-		if supportsACPCLISessions(req.Provider) {
+		if supportsACPCLISessions(req.Provider) || req.Provider == ProviderGrok {
 			var changed acpSessionResult
 			if json.Unmarshal(resp.Result, &changed) == nil && changed.ConfigOptions != nil {
 				sessRes.setConfigOptions(changed.ConfigOptions)

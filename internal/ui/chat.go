@@ -1466,7 +1466,14 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 									Key("blank-mdl-btn-" + tab.ID).
 									OnClick(func() {
 										a.focusPane(pane)
-										a.openModelPicker(pane, tab, true, model.Provider, selectedModelID, selectedEffort, modelWrap.Bounds())
+										workDir := repo.Path
+										switch effectiveMode {
+										case NewSessionQuick:
+											workDir = ""
+										case NewSessionExistingWorktree:
+											workDir = tab.TargetWorktreePath
+										}
+										a.openModelPicker(pane, tab, true, model.Provider, expandHome(workDir), modelWrap.Bounds())
 									})
 							})
 							if !compact {
@@ -3918,7 +3925,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										Key("comp-mdl-btn-" + tab.ID).
 										OnClick(func() {
 											a.focusPane(pane)
-											a.openModelPicker(pane, tab, false, t.Provider, t.ModelID, t.Effort, modelWrap.Bounds())
+											a.openModelPicker(pane, tab, false, t.Provider, expandHome(t.WorktreePath), modelWrap.Bounds())
 										})
 								})
 								if !compact {

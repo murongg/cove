@@ -3,11 +3,242 @@ package coveui
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"cove/internal/agent"
 )
+
+func TestModelCatalogsWaitForWindow(t *testing.T) {
+	mockCLIPath(t, ProviderGrok)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.HookPort = "0"
+	t.Cleanup(app.Close)
+	app.EnableLiveRuntime()
+	if len(app.modelCatalogs) != 0 {
+		t.Fatal("model catalog probes started before the window could serialize UI updates")
+	}
+}
+
+func TestWorkspaceModelPicker(t *testing.T) {
+	for _, provider := range []Provider{ProviderMiMoCode, ProviderOpenCode} {
+		t.Run(string(provider), func(t *testing.T) { testWorkspaceModelPicker(t, provider) })
+	}
+}
+
+func testWorkspaceModelPicker(t *testing.T, provider Provider) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell launcher")
+	}
+	mockCLIPath(t, provider)
+	workspace := t.TempDir()
+	t.Chdir(t.TempDir())
+	t.Setenv("COVE_TEST_MIMO_WORKSPACE", workspace)
+	script := `#!/bin/sh
+[ "$*" = models ] || exit 64
+if [ . -ef "$COVE_TEST_MIMO_WORKSPACE" ]; then
+  printf '%s\n' sample/primary sample/alternate sample/third sample/fourth
+else
+  printf '%s\n' sample/outside
+fi
+`
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), agent.BinaryName(agent.Provider(provider))), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, newWorktree := range []bool{false, true} {
+		agentName := providerDisplayName(provider)
+		name, trigger := "chat", agentName+" ▾"
+		if newWorktree {
+			name, trigger = "new worktree", "Agent "+agentName
+		}
+		t.Run(name, func(t *testing.T) {
+			app, tester := newHeadlessApp(newWorktree, "zh-Hans")
+			app.LastProvider = provider
+			app.RefreshCLIStatus()
+			thread := app.activeThread()
+			thread.Provider, thread.ModelID, thread.WorktreePath = provider, "", workspace
+			if newWorktree {
+				app.repoByID("repo-2").Path = workspace
+				if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app.Sync()
+			tester.Frame()
+			if err := tester.Click(trigger); err != nil {
+				t.Fatal(err)
+			}
+			frameUntil(t, tester, agentName+" workspace models", func() bool { return tester.HasText("sample/alternate") })
+			for _, model := range []string{"sample/primary", "sample/third", "sample/fourth"} {
+				if !tester.HasText(model) {
+					t.Errorf("picker is missing %q", model)
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				screenshot := "cove-" + string(provider) + "-models-chat-light.png"
+				if newWorktree {
+					screenshot = "cove-" + string(provider) + "-models-worktree-dark.png"
+				}
+				tester.Advance(260 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, screenshot), tester.Image())
+			}
+			if err := tester.Click("sample/alternate"); err != nil {
+				t.Fatal(err)
+			}
+			got := thread.ModelID
+			if newWorktree {
+				got = app.NewWorktree.ModelID
+			}
+			if got != "sample/alternate" {
+				t.Fatalf("selected model = %q, want sample/alternate", got)
+			}
+			if !newWorktree {
+				thread.WorktreePath = t.TempDir()
+				app.Sync()
+				tester.Frame()
+				if err := tester.Click("sample/alternate ▾"); err != nil {
+					t.Fatal(err)
+				}
+				frameUntil(t, tester, "other workspace model", func() bool { return tester.HasText("sample/outside") })
+				if tester.HasText("sample/primary") {
+					t.Fatal("picker showed a model from the previous worktree")
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceACPModelPicker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell launcher")
+	}
+	for _, provider := range []Provider{ProviderCodeBuddy, ProviderOhMyPi, ProviderGrok, ProviderKimi, ProviderDSH, ProviderDroid} {
+		t.Run(string(provider), func(t *testing.T) {
+			mockCLIPath(t, provider)
+			workspace := t.TempDir()
+			t.Setenv("COVE_TEST_ACP_WORKSPACE", workspace)
+			t.Setenv("XAI_API_KEY", "synthetic-key")
+			configDir := t.TempDir()
+			t.Setenv("KIMI_CODE_HOME", configDir)
+			t.Setenv("DSH_HOME", configDir)
+			t.Setenv("FACTORY_HOME", configDir)
+			script := `#!/bin/sh
+[ . -ef "$COVE_TEST_ACP_WORKSPACE" ] || exit 1
+IFS= read -r request || exit 1
+case "$*" in
+  *grok*|*'agent stdio'*)
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"authMethods":[{"id":"xai.api_key"}]}}'
+    IFS= read -r request || exit 1
+    case "$request" in *'"headless":true'*'"methodId":"xai.api_key"'*) ;; *) exit 1 ;; esac
+    printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
+    session_id=3 ;;
+  *)
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
+    session_id=2 ;;
+esac
+IFS= read -r request || exit 1
+case "$request" in *'"cwd":"'"$COVE_TEST_ACP_WORKSPACE"'"'*) ;; *) exit 1 ;; esac
+printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"mock-session","configOptions":[{"id":"model","options":[{"value":"sample/acp","name":"Workspace Model"}]}]}}\n' "$session_id"
+IFS= read -r request
+`
+			binary := filepath.Join(os.Getenv("PATH"), agent.BinaryName(agent.Provider(provider)))
+			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			app, tester := newHeadlessApp(false, "en")
+			app.RefreshCLIStatus()
+			thread := app.activeThread()
+			thread.Provider, thread.ModelID, thread.WorktreePath = provider, "", workspace
+			app.Sync()
+			tester.Frame()
+			if err := tester.Click(providerDisplayName(provider) + " ▾"); err != nil {
+				t.Fatal(err)
+			}
+			frameUntil(t, tester, "workspace ACP model", func() bool { return tester.HasText("Workspace Model") })
+			if err := tester.Click("Workspace Model"); err != nil {
+				t.Fatal(err)
+			}
+			if thread.ModelID != "sample/acp" {
+				t.Fatalf("selected model = %q, want sample/acp", thread.ModelID)
+			}
+		})
+	}
+}
+
+func TestClaudeModelPickerReadsProjectSettings(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
+	workspace := t.TempDir()
+	userConfig := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", userConfig)
+	if err := os.WriteFile(filepath.Join(userConfig, "settings.json"), []byte(`{"availableModels":["example-user"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projectConfig := filepath.Join(workspace, ".claude")
+	if err := os.Mkdir(projectConfig, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, config := range map[string]string{
+		"settings.json":       `{"model":"example-shared","availableModels":["example-shared"]}`,
+		"settings.local.json": `{"model":"example-local","availableModels":["example-local","example-allowed"]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(projectConfig, name), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, tester := newHeadlessApp(false, "en")
+	app.RefreshCLIStatus()
+	thread := app.activeThread()
+	thread.Provider, thread.ModelID, thread.WorktreePath = ProviderClaude, "", workspace
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatal(err)
+	}
+	frameUntil(t, tester, "Claude project settings", func() bool {
+		return tester.HasText("example-local") && tester.HasText("example-shared") && tester.HasText("example-allowed") && tester.HasText("example-user")
+	})
+	if tester.HasText("Claude Opus") {
+		t.Fatal("picker showed a built-in model excluded by the settings allowlist")
+	}
+}
+
+func TestCodexModelPickerUsesAppServerCatalog(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell launcher")
+	}
+	mockCLIPath(t, ProviderCodex)
+	workspace := t.TempDir()
+	t.Setenv("COVE_TEST_CODEX_WORKSPACE", workspace)
+	script := `#!/bin/sh
+[ . -ef "$COVE_TEST_CODEX_WORKSPACE" ] || exit 1
+IFS= read -r request || exit 1
+case "$request" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r request || exit 1
+case "$request" in *'"method":"initialized"'*) ;; *) exit 1 ;; esac
+IFS= read -r request || exit 1
+case "$request" in *'"method":"model/list"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":2,"result":{"data":[{"id":"synthetic-row","model":"sample-model","displayName":"Custom Catalog Model","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}],"nextCursor":null}}'
+IFS= read -r request
+`
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "codex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	app, tester := newHeadlessApp(false, "en")
+	app.RefreshCLIStatus()
+	thread := app.activeThread()
+	thread.Provider, thread.ModelID, thread.WorktreePath = ProviderCodex, "", workspace
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Codex ▾"); err != nil {
+		t.Fatal(err)
+	}
+	frameUntil(t, tester, "Codex custom catalog", func() bool { return tester.HasText("Custom Catalog Model") })
+}
 
 func TestModelPickersShowDetectedAgents(t *testing.T) {
 	for _, tc := range []struct {

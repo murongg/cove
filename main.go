@@ -283,6 +283,7 @@ func main() {
 		app.Win.OnClosed(func() {
 			app.Close()
 		})
+		app.RefreshModelCatalogs()
 		app.ResumeBackgroundRuns()
 		app.StartAutoUpdateCheck()
 		app.StartAutoAgentUpdateCheck()
