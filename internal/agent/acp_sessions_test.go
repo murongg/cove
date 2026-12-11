@@ -260,3 +260,36 @@ func awaitFixtureSteeredTurn(t *testing.T, ctx context.Context, h *RunHandle, ev
 		t.Fatalf("original turn continued = %v, want %v; active after turn = %v", continued, wantContinued, h.CanSteer())
 	}
 }
+
+type acpPromptWriter func([]byte) (int, error)
+
+func (w acpPromptWriter) Write(data []byte) (int, error) { return w(data) }
+func (acpPromptWriter) Close() error                     { return nil }
+
+func TestACPPromptPublishesSteeringBeforeAgentCanRespond(t *testing.T) {
+	worker := &acpPersistentWorker{pendingRPC: make(map[int64]chan acpMessage)}
+	steeringReady := false
+	worker.stdin = acpPromptWriter(func(data []byte) (int, error) {
+		var req acpMessage
+		if err := json.Unmarshal(data, &req); err != nil {
+			t.Fatal(err)
+		}
+		id, ok := parseRPCNumericID(req.ID)
+		if !ok || req.Method != "session/prompt" {
+			t.Fatalf("unexpected prompt request: %s", data)
+		}
+		// A fast provider can read the request and emit an update while
+		// Write is still returning to the caller.
+		if !steeringReady {
+			t.Error("provider received the prompt before steering was enabled")
+		}
+		worker.pendingRPC[id] <- acpMessage{ID: req.ID}
+		return len(data), nil
+	})
+	_, err := worker.callRPCWithSend(t.Context(), "session/prompt", nil, func() {
+		steeringReady = true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

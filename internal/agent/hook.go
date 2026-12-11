@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -22,6 +23,7 @@ type HookEvent struct {
 	Command      string
 	Message      string
 	ApprovalID   string
+	Blocking     bool
 }
 
 // HookServer listens on 127.0.0.1 for local CLI agent hook callbacks and
@@ -35,6 +37,7 @@ type HookServer struct {
 
 	mu      sync.Mutex
 	seq     int
+	prefix  string
 	pending map[string]chan bool
 }
 
@@ -59,6 +62,7 @@ func StartHookServer(port string, onHook func(HookEvent)) (*HookServer, error) {
 		addr:    ln.Addr().String(),
 		onHook:  onHook,
 		pending: map[string]chan bool{},
+		prefix:  rand.Text(),
 	}
 
 	mux := http.NewServeMux()
@@ -163,7 +167,7 @@ func (s *HookServer) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	s.seq++
-	apID := fmt.Sprintf("hook-ap-%d", s.seq)
+	apID := fmt.Sprintf("hook-ap-%s-%d", s.prefix, s.seq)
 	var waitCh chan bool
 	blocking := r.URL.Query().Get("wait") == "1" && strings.EqualFold(evName, "PreToolUse")
 	if blocking {
@@ -182,6 +186,7 @@ func (s *HookServer) handleHook(w http.ResponseWriter, r *http.Request) {
 			Command:      cmd,
 			Message:      p.Message,
 			ApprovalID:   apID,
+			Blocking:     blocking,
 		})
 	}
 

@@ -215,7 +215,7 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 
 	cmd := append([]string{execBin}, args...)
 	if resolvePath {
-		path, launchArgs, err := resolveCLICommand(req.Provider, execBin, args, cli.InWSL())
+		path, launchArgs, err := resolveCLICommand(req, execBin, args, cli.InWSL())
 		if err != nil {
 			return InteractiveSpec{}, err
 		}

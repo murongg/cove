@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -98,6 +99,49 @@ func NormalizeRelayBaseURL(raw string) (string, error) {
 	}
 	if strings.TrimSpace(u.Host) == "" {
 		return "", errors.New("relay URL missing host")
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.Path = strings.TrimRight(u.Path, "/")
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// NormalizeCustomEndpointURL normalizes a user-configured external endpoint
+// (e.g. exposed via frp, SSH port forwarding, Cloudflare Tunnel, or Nginx/Caddy)
+// into an http(s) base URL without trailing slash. Bare IP/localhost addresses
+// default to http://; bare domain names default to https://.
+func NormalizeCustomEndpointURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if !strings.Contains(s, "://") {
+		hostOnly := s
+		if idx := strings.IndexByte(hostOnly, '/'); idx >= 0 {
+			hostOnly = hostOnly[:idx]
+		}
+		if h, _, err := net.SplitHostPort(hostOnly); err == nil {
+			hostOnly = h
+		}
+		hostOnly = strings.Trim(hostOnly, "[]")
+		if strings.EqualFold(hostOnly, "localhost") || net.ParseIP(hostOnly) != nil {
+			s = "http://" + s
+		} else {
+			s = "https://" + s
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("invalid custom URL: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		u.Scheme = strings.ToLower(u.Scheme)
+	default:
+		return "", fmt.Errorf("unsupported URL scheme %q (use http:// or https://)", u.Scheme)
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return "", errors.New("custom URL missing host")
 	}
 	u.RawQuery = ""
 	u.Fragment = ""

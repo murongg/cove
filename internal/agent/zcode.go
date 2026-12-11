@@ -59,8 +59,12 @@ func zcodeModeID(req RunRequest) string {
 }
 
 func resolveZCodeExec(binPath string, args []string) (string, []string, error) {
+	return resolveZCodeExecWithLookup(binPath, args, ResolveCLI)
+}
+
+func resolveZCodeExecWithLookup(binPath string, args []string, lookup func(string) (string, error)) (string, []string, error) {
 	if zcodeScript(binPath) {
-		nodeBin, err := ResolveCLI("node")
+		nodeBin, err := lookup("node")
 		if err != nil {
 			return "", nil, fmt.Errorf("node runtime required to run %s: %w", filepath.Base(binPath), err)
 		}
@@ -909,7 +913,7 @@ func startZCodeAppServerWithArgs(
 		var turnErr error
 		mcpServers := req.MCPServers
 		if req.wsl == nil {
-			mcpServers = resolveZCodeMCPServers(mcpServers)
+			mcpServers = resolveZCodeMCPServers(req)
 		}
 
 		runProtocol := func() error {
@@ -1169,14 +1173,14 @@ func parseZCodeUserInputQuestions(raw json.RawMessage) []QuestionItem {
 	}
 }
 
-func resolveZCodeMCPServers(explicit []map[string]any) []map[string]any {
-	if len(explicit) > 0 {
-		return explicit
+func resolveZCodeMCPServers(req RunRequest) []map[string]any {
+	if len(req.MCPServers) > 0 {
+		return req.MCPServers
 	}
 	var baseDirs []string
-	if zcodeHome := strings.TrimSpace(os.Getenv("ZCODE_HOME")); zcodeHome != "" {
+	if zcodeHome := strings.TrimSpace(req.getenv("ZCODE_HOME")); zcodeHome != "" {
 		baseDirs = append(baseDirs, zcodeHome)
-	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+	} else if home := req.getenv("HOME"); home != "" {
 		baseDirs = append(baseDirs, filepath.Join(home, ".zcode"))
 	}
 	for _, base := range baseDirs {

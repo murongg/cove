@@ -9,20 +9,20 @@ import (
 )
 
 // resolveCLICommand handles installs that need a runtime or a platform-specific launcher.
-func resolveCLICommand(provider Provider, bin string, args []string, inWSL bool) (string, []string, error) {
+func resolveCLICommand(req RunRequest, bin string, args []string, inWSL bool) (string, []string, error) {
 	if inWSL {
-		if provider == ProviderZCode && zcodeScript(bin) {
+		if req.Provider == ProviderZCode && zcodeScript(bin) {
 			return "node", append([]string{bin}, args...), nil
 		}
 		return bin, args, nil
 	}
-	switch provider {
+	switch req.Provider {
 	case ProviderZCode:
-		return resolveZCodeExec(bin, args)
+		return resolveZCodeExecWithLookup(bin, args, req.resolveCLI)
 	case ProviderPi:
 		return piCommand(bin, args)
 	case ProviderOhMyPi, ProviderCodeBuddy:
-		return acpCLICommand(provider, bin, args)
+		return acpCLICommand(req.Provider, bin, args)
 	default:
 		return bin, args, nil
 	}
@@ -37,7 +37,7 @@ func zcodeScript(bin string) bool {
 }
 
 func newCLIProcess(req RunRequest, bin string, args, extraEnv []string) (*agentProcess, error) {
-	bin, args, err := resolveCLICommand(req.Provider, bin, args, req.wsl != nil)
+	bin, args, err := resolveCLICommand(req, bin, args, req.wsl != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -64,8 +64,8 @@ func newCLIProcess(req RunRequest, bin string, args, extraEnv []string) (*agentP
 	}
 	env = append(env, extraEnv...)
 	if req.wsl != nil {
-		env = append(env, wslEnv(os.Getenv("WSLENV"), env))
+		env = append(env, wslEnv(req.getenv("WSLENV"), env))
 	}
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(req.environ(), env...)
 	return cmd, nil
 }

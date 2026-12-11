@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -329,6 +330,10 @@ func (w *acpPersistentWorker) alive() bool {
 }
 
 func (w *acpPersistentWorker) writeJSON(v any) error {
+	return w.writeJSONBefore(v, nil)
+}
+
+func (w *acpPersistentWorker) writeJSONBefore(v any, beforeSend func()) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -339,6 +344,9 @@ func (w *acpPersistentWorker) writeJSON(v any) error {
 	if w.stdinClosed {
 		return io.ErrClosedPipe
 	}
+	if beforeSend != nil {
+		beforeSend()
+	}
 	_, err = w.stdin.Write(raw)
 	return err
 }
@@ -347,7 +355,7 @@ func (w *acpPersistentWorker) callRPC(ctx context.Context, method string, params
 	return w.callRPCWithSend(ctx, method, params, nil)
 }
 
-func (w *acpPersistentWorker) callRPCWithSend(ctx context.Context, method string, params any, sent func()) (acpMessage, error) {
+func (w *acpPersistentWorker) callRPCWithSend(ctx context.Context, method string, params any, beforeSend func()) (acpMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return acpMessage{}, err
 	}
@@ -364,17 +372,14 @@ func (w *acpPersistentWorker) callRPCWithSend(ctx context.Context, method string
 		w.rpcMu.Unlock()
 	}
 
-	if err := w.writeJSON(map[string]any{
+	if err := w.writeJSONBefore(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"method":  method,
 		"params":  params,
-	}); err != nil {
+	}, beforeSend); err != nil {
 		cleanup()
 		return acpMessage{}, err
-	}
-	if sent != nil {
-		sent()
 	}
 
 	var failure error
@@ -467,6 +472,12 @@ func startACPWithPool(
 	// The wrapped argv records the WSL distribution and Linux PATH. A warm
 	// worker belongs to the same executable, environment, and worktree.
 	sig := acpWorkerSignature(req.Provider, cmd.Path, cmd.Dir, cmd.Args, cfg.ExtraEnv)
+	if req.Environment != nil {
+		// Credentials and PATH can change between UI launches. A warm worker
+		// must not silently reuse the previous desktop's environment.
+		env := sha256.Sum256([]byte(strings.Join(req.Environment, "\x00")))
+		sig += fmt.Sprintf("\x1f%x", env)
+	}
 	var worker *acpPersistentWorker
 	if pooled {
 		worker = pool.checkout(req.ThreadID, sig)
@@ -815,6 +826,8 @@ func startACPWithPool(
 				"sessionId": sid,
 				"prompt":    promptBlocks,
 			}, func() {
+				// A provider can emit output before Write returns. Publish readiness
+				// first, while the stdin lock still keeps steering behind the prompt.
 				if worker.canSteer {
 					steeringSession.Store(&sid)
 				}

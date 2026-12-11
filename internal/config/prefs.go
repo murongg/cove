@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // SavedRepo persists a user-registered local repository or folder across launches.
@@ -80,6 +81,13 @@ type SavedPRBadge struct {
 	URL    string `json:"url"`
 }
 
+// SavedAgentRun links a chat message to its background event journal.
+type SavedAgentRun struct {
+	ID        string          `json:"id"`
+	StartedAt time.Time       `json:"started_at"`
+	Request   json.RawMessage `json:"request,omitempty"`
+}
+
 // SavedMessage persists a chat turn (user prompt or assistant reply with
 // reasoning and tool summary) so real worktree conversations survive restarts.
 type SavedMessage struct {
@@ -96,6 +104,7 @@ type SavedMessage struct {
 	ChangedFiles      []SavedChangedFile `json:"changed_files,omitempty"`
 	CreatedPR         *SavedPRBadge      `json:"created_pr,omitempty"`
 	WorkDuration      string             `json:"work_duration,omitempty"`
+	BackgroundRun     *SavedAgentRun     `json:"background_run,omitempty"`
 }
 
 // SavedThread persists a conversation and its CLI session ID (isolated Git
@@ -214,9 +223,10 @@ type Preferences struct {
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
-	// "" auto-prefers Tailscale when detected, "lan" forces the Wi-Fi address,
-	// "relay" advertises the configured self-hosted relay tunnel URL.
+	// "" auto-prefers Relay -> Custom -> Tailscale -> LAN,
+	// "relay", "custom", "tailscale", or "lan" pins the corresponding route.
 	MobileSyncNetwork string `json:"mobile_sync_network,omitempty"`
+	CustomSyncURL     string `json:"custom_sync_url,omitempty"`
 	RelayEnabled      bool   `json:"relay_enabled,omitempty"`
 	RelayURL          string `json:"relay_url,omitempty"`
 	RelayHostID       string `json:"relay_host_id,omitempty"`

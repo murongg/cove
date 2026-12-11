@@ -14,7 +14,7 @@ func TestGrokAdvertisedDefaultAuthentication(t *testing.T) {
 	t.Setenv("XAI_API_KEY", "")
 	for _, method := range []string{"grok.com", "xai.api_key"} {
 		raw := json.RawMessage(`{"authMethods":[{"id":"` + method + `"}],"_meta":{"defaultAuthMethodId":"` + method + `"}}`)
-		if got, err := grokAuthMethod(raw); got != method || err != nil {
+		if got, err := grokAuthMethod(raw, ""); got != method || err != nil {
 			t.Errorf("auth method = %q, %v; want %q", got, err, method)
 		}
 	}
@@ -39,7 +39,7 @@ func TestGrokACP(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := RunRequest{Provider: Provider("grok"), WorktreePath: t.TempDir(), SessionID: tc.session, Prompt: "Say hello"}
-			cfg := grokACPConfig()
+			cfg := grokACPConfig(req)
 			if !slices.Equal(cfg.Args, []string{"--no-auto-update", "agent", "stdio"}) {
 				t.Fatalf("unexpected ACP arguments: %v", cfg.Args)
 			}

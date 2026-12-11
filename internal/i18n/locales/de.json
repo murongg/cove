@@ -840,5 +840,14 @@
   "diagram.expand": "Diagramm vergrößern",
   "diagram.copy": "Kopieren",
   "diagram.copied": "Kopiert",
-  "diagram.details": "Details"
+  "diagram.details": "Details",
+  "settings.remote.mobileSyncViaCustom": "Benutzerdefiniert",
+  "settings.remote.mobileSyncQRHintCustom": "Scanne diesen QR-Code in Cove Mobile, um dich direkt mit deiner weitergeleiteten Adresse zu verbinden.",
+  "settings.remote.customTitle": "Eigene Adresse / Portweiterleitung",
+  "settings.remote.customDesc": "Verwende eine über frp, SSH-Portweiterleitung, Cloudflare Tunnel oder Reverse-Proxy freigegebene Adresse (Ziel: lokaler Port {port}).",
+  "settings.remote.customURLPlaceholder": "https://home.example.com oder 1.2.3.4:18420",
+  "settings.remote.customApply": "Anwenden",
+  "settings.remote.customClear": "Leeren",
+  "settings.remote.customStatusReady": "Konfiguriert",
+  "settings.remote.customStatusOff": "Nicht gesetzt"
 }

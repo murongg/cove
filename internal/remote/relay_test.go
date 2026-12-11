@@ -57,6 +57,29 @@ func TestRelayURLAndHostIDHelpers(t *testing.T) {
 	if err != nil || got != "" {
 		t.Fatalf("LoadRelaySecret after clear = %q, %v", got, err)
 	}
+
+	customCases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"", "", true},
+		{"198.51.100.10:18420", "http://198.51.100.10:18420", true},
+		{"localhost:18420/", "http://localhost:18420", true},
+		{"cove.example.com/", "https://cove.example.com", true},
+		{"https://cove.example.com/proxy/", "https://cove.example.com/proxy", true},
+		{"http://198.51.100.10:8420", "http://198.51.100.10:8420", true},
+		{"ftp://cove.example.com", "", false},
+	}
+	for _, tc := range customCases {
+		got, err := NormalizeCustomEndpointURL(tc.in)
+		if tc.ok && (err != nil || got != tc.want) {
+			t.Fatalf("NormalizeCustomEndpointURL(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+		if !tc.ok && err == nil {
+			t.Fatalf("NormalizeCustomEndpointURL(%q) succeeded with %q, want error", tc.in, got)
+		}
+	}
 }
 
 func waitForRelayState(t *testing.T, ch <-chan RelayStatus, want RelayState, timeout time.Duration) RelayStatus {
