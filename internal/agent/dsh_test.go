@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -103,14 +104,31 @@ func TestDSHACPTurnSkipsSetModeAndResumesSession(t *testing.T) {
 }
 
 func TestDSHInteractiveCommand(t *testing.T) {
-	spec, err := BuildInteractiveCommand(RunRequest{
-		Provider: ProviderDSH,
-	}, false)
+	home := t.TempDir()
+	t.Setenv("DSH_HOME", home)
+	t.Setenv("PATH", home)
+	if err := os.MkdirAll(filepath.Join(home, "profiles", "tui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "dsh")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+		t.Setenv("PATHEXT", ".EXE")
+	}
+	if err := os.WriteFile(bin, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req := RunRequest{Provider: ProviderDSH, SessionID: "mock-session"}
+	spec, err := BuildInteractiveCommand(req, false)
 	if err != nil {
 		t.Fatalf("BuildInteractiveCommand: %v", err)
 	}
-	if !slices.Equal(spec.Command, []string{"dsh", "web"}) {
-		t.Fatalf("Command = %v, want [dsh web]", spec.Command)
+	if !slices.Equal(spec.Command, []string{"dsh"}) || spec.Display != "dsh" {
+		t.Fatalf("preview inspected the installed TUI profile: %+v", spec)
+	}
+	spec, err = BuildInteractiveCommand(req, true)
+	if want := []string{bin, "--profile", "tui", "--resume", "mock-session"}; err != nil || !slices.Equal(spec.Command, want) {
+		t.Fatalf("resolved command = %q, err = %v, want %q", spec.Command, err, want)
 	}
 }
 

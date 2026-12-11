@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 )
 
@@ -17,7 +18,8 @@ type InteractiveSpec struct {
 // BuildInteractiveCommand constructs the interactive TUI argv for a provider,
 // resuming SessionID when available and applying the thread's PermissionMode.
 // If resolvePath is true, Command[0] is resolved via exec.LookPath and returns
-// an error when the CLI binary is not installed.
+// an error when the CLI binary is not installed. With resolvePath false, the
+// preview avoids filesystem access and may omit install-dependent arguments.
 func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec, error) {
 	bin := BinaryName(req.Provider)
 	execBin := bin
@@ -172,7 +174,9 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	case ProviderKimi:
 		args = kimiInteractiveArgs(req)
 	case ProviderDSH:
-		args = dshInteractiveArgs(req)
+		if resolvePath {
+			args = dshInteractiveArgs(req)
+		}
 	case ProviderDroid:
 		args = droidInteractiveArgs(req)
 
@@ -230,6 +234,13 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 			return InteractiveSpec{}, err
 		}
 		cmd = append(cmd, "--settings", string(settings))
+	}
+	if resolvePath && runtime.GOOS == "windows" {
+		var err error
+		cmd, err = windowsInteractiveCommand(req.Provider, cmd)
+		if err != nil {
+			return InteractiveSpec{}, err
+		}
 	}
 	return InteractiveSpec{
 		Command: cmd,

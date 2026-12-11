@@ -1288,7 +1288,6 @@ func (a *App) defaultOpenAgentTerminal(dir string, command []string, env []strin
 		Command:          command,
 		Dir:              workDir,
 		Env:              env,
-		Font:             terminal.Font{Family: a.EffectiveMonoFont()},
 		OnZoom:           a.handleTerminalZoom,
 		ShellIntegration: true,
 	})
@@ -1321,10 +1320,7 @@ func (a *App) Close() {
 			t.Term.Close()
 			t.Term = nil
 		}
-		if t.AgentTerm != nil {
-			t.AgentTerm.Close()
-			t.AgentTerm = nil
-		}
+		t.closeAgentTUI()
 	}
 	if closer, ok := a.Runner.(interface{ Close() }); ok {
 		closer.Close()
@@ -3175,10 +3171,7 @@ func (a *App) deleteSessionOnly(id string) {
 		t.Term.Close()
 		t.Term = nil
 	}
-	if t.AgentTerm != nil {
-		t.AgentTerm.Close()
-		t.AgentTerm = nil
-	}
+	t.closeAgentTUI()
 	title := t.Title
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.ID == id })
 	a.removeThreadFromTabs(id)
@@ -3223,10 +3216,7 @@ func (a *App) forgetWorktree(id string) {
 			th.Term.Close()
 			th.Term = nil
 		}
-		if th.AgentTerm != nil {
-			th.AgentTerm.Close()
-			th.AgentTerm = nil
-		}
+		th.closeAgentTUI()
 		removedIDs = append(removedIDs, th.ID)
 	}
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
@@ -3270,10 +3260,7 @@ func (a *App) removeRepo(repoID string) {
 			th.Term.Close()
 			th.Term = nil
 		}
-		if th.AgentTerm != nil {
-			th.AgentTerm.Close()
-			th.AgentTerm = nil
-		}
+		th.closeAgentTUI()
 		removedIDs = append(removedIDs, th.ID)
 	}
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.RepoID == repoID })
