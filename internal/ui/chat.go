@@ -11,6 +11,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/i18n"
+	"cove/internal/remote"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
@@ -3420,15 +3421,23 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 	if ap.State != ApprovalPending {
 		return false
 	}
+	if t.background != nil && ap.HookApprovalID != "" {
+		return a.sendBackgroundAction(t, remote.DesktopAction{ApprovalID: ap.HookApprovalID, Decision: decision})
+	}
 	approved := decision != agent.ApprovalDeny
 	if ap.HookApprovalID != "" && !t.RunHandle.ResolveApproval(ap.HookApprovalID, decision) {
 		if a.HookServer == nil || !a.HookServer.ResolveApproval(ap.HookApprovalID, approved) {
 			return false
 		}
 	}
+	a.applyApprovalDecision(t, m, ap, decision)
+	return true
+}
+
+func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, decision agent.ApprovalDecision) {
 	outcome := "denied"
 	ap.State = ApprovalDenied
-	if approved {
+	if decision != agent.ApprovalDeny {
 		outcome = "approved"
 		ap.State = ApprovalApproved
 	}
@@ -3445,7 +3454,6 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 		t.Status = StatusReady
 	}
 	a.publishRemoteEvent("approval.resolved", map[string]string{"thread_id": t.ID, "id": ap.ID})
-	return true
 }
 
 func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {
@@ -3457,7 +3465,7 @@ func (a *App) approveToolCall(t *Thread, m *Message, ap *ApprovalCard, always bo
 	if always {
 		decision = agent.ApprovalAllowAlways
 	}
-	if !a.resolveApproval(t, m, ap, decision) {
+	if !a.resolveApproval(t, m, ap, decision) || t.background != nil {
 		return
 	}
 	cmd := strings.TrimPrefix(ap.Headline, "Run ")

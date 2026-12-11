@@ -30,6 +30,7 @@ func (m *multiFlag) Set(v string) error {
 // mobile access over Tailscale.
 func RunServeCLI(args []string, version string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	desktopDir := fs.String("desktop-dir", "", "Serve local desktop agent tasks from a private directory")
 	addr := fs.String("addr", "0.0.0.0:8420", "Listen address (defaults to LAN 0.0.0.0:8420; use 127.0.0.1:8420 for loopback only)")
 	hostName := fs.String("host-name", DefaultHostname(), "Display name shown in Cove Mobile")
 	publicHost := fs.String("public-host", "", "Explicit host or URL advertised to mobile clients (auto-detects LAN IP if empty)")
@@ -49,6 +50,10 @@ func RunServeCLI(args []string, version string) error {
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if *desktopDir != "" {
+		return runDesktopServe(*desktopDir)
 	}
 
 	if *printLaunchd {

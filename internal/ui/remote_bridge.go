@@ -901,10 +901,13 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 				continue
 			}
 			message := convertDesktopMessage(m)
-			if m == th.Messages[len(th.Messages)-1] {
+			last := m == th.Messages[len(th.Messages)-1]
+			if last || th.background != nil {
 				for _, card := range remoteQuestionCards(m, th) {
 					message.Questions = append(message.Questions, core.Questionnaire{ID: remoteQuestionID(m, card), Items: card.Questions, CanCancel: card.Responder != nil})
 				}
+			}
+			if last {
 				if prompt, _ := remoteTextQuestion(m, th); prompt != nil {
 					message.PresentTextQuestion(*prompt)
 				}
@@ -1498,8 +1501,13 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 		if removeWorktree {
 			d.app.deleteThreadByID(ctx, id, discardIgnored, func(_ git.WorktreeRemoval, err error) { done <- err })
 		} else {
-			d.app.deleteSessionOnly(id)
-			done <- nil
+			remove := func() {
+				d.app.deleteSessionOnly(id)
+				done <- nil
+			}
+			if !d.app.stopBackgroundBefore(remove, th) {
+				remove()
+			}
 		}
 		d.app.markSidebar()
 		d.app.markTabs()
@@ -1634,7 +1642,15 @@ func remoteQuestionID(message *Message, card *QuestionCardState) string {
 
 func remoteQuestionCards(message *Message, thread *Thread) []*QuestionCardState {
 	if !message.ThinkingLive {
-		return nil
+		var pending []*QuestionCardState
+		if thread.background != nil {
+			for _, card := range backgroundQuestionCards(message) {
+				if card.backgroundPending {
+					pending = append(pending, card)
+				}
+			}
+		}
+		return pending
 	}
 	var cards []*QuestionCardState
 	for _, card := range message.LiveQuestions {
@@ -1691,19 +1707,24 @@ func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, que
 			result = nil
 			return
 		}
-		for _, card := range remoteQuestionCards(message, thread) {
-			if remoteQuestionID(message, card) != questionID {
-				continue
-			}
-			if !in.Validate(card.Questions, card.Responder != nil) {
-				result = core.ErrQuestionAnswer
+		messages := thread.Messages[len(thread.Messages)-1:]
+		if thread.background != nil {
+			messages = thread.Messages
+		}
+		for _, candidate := range messages {
+			for _, card := range remoteQuestionCards(candidate, thread) {
+				if remoteQuestionID(candidate, card) != questionID {
+					continue
+				}
+				if !in.Validate(card.Questions, card.Responder != nil) {
+					result = core.ErrQuestionAnswer
+					return
+				}
+				if d.app.resolveLiveQuestion(thread, card, in.Answers, in.Cancel) {
+					result = nil
+				}
 				return
 			}
-			if !d.app.resolveLiveQuestion(thread, card, in.Answers, in.Cancel) {
-				return
-			}
-			result = nil
-			return
 		}
 	})
 	if err != nil {

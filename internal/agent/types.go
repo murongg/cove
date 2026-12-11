@@ -190,6 +190,8 @@ type RunRequest struct {
 	MCPServers   []map[string]any
 	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
 
+	Environment []string `json:"-"` // Optional inherited environment supplied by the desktop over its private socket.
+
 	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
 }
 
@@ -354,12 +356,16 @@ func BinaryName(p Provider) string {
 // ResolveCLI looks on PATH first. On Windows it also tries explicit executable
 // suffixes for customized PATHEXT and checks Codex's local installation paths.
 func ResolveCLI(bin string) (string, error) {
-	if p, err := exec.LookPath(bin); err == nil && p != "" {
+	return resolveCLI(bin, exec.LookPath, os.Getenv("PATH"))
+}
+
+func resolveCLI(bin string, lookPath func(string) (string, error), path string) (string, error) {
+	if p, err := lookPath(bin); err == nil && p != "" {
 		return p, nil
 	}
 	if runtime.GOOS == "windows" && filepath.Ext(bin) == "" {
 		for _, ext := range []string{".exe", ".cmd", ".bat"} {
-			if p, err := exec.LookPath(bin + ext); err == nil && p != "" {
+			if p, err := lookPath(bin + ext); err == nil && p != "" {
 				return p, nil
 			}
 		}
@@ -373,8 +379,8 @@ func ResolveCLI(bin string) (string, error) {
 	// inside directories hydrated onto PATH (e.g. ZCode.app/Contents/Resources/glm).
 	// Only treat `zcode.cjs` as installed when `node` is also available to run it.
 	if bin == "zcode" {
-		if _, nodeErr := ResolveCLI("node"); nodeErr == nil {
-			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if _, nodeErr := resolveCLI("node", lookPath, path); nodeErr == nil {
+			for _, dir := range filepath.SplitList(path) {
 				if strings.TrimSpace(dir) == "" {
 					continue
 				}
@@ -437,7 +443,7 @@ func (r *ExecRunner) CloseThread(threadID string) {
 // the process exits or handle.Cancel() is invoked.
 func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 	bin := BinaryName(req.Provider)
-	binPath, err := ResolveCLI(bin)
+	binPath, err := req.resolveCLI(bin)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +467,7 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 	case ProviderPi:
 		return startPi(ctx, binPath, req, onEvent)
 	case ProviderGrok:
-		return startACP(ctx, binPath, grokACPConfig(), req, onEvent)
+		return startACP(ctx, binPath, grokACPConfig(req), req, onEvent)
 	case ProviderKimi:
 		return startKimiACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderDSH:
@@ -505,7 +511,7 @@ func startSubprocess(
 		}
 		cmd.Dir = req.WorktreePath
 	}
-	env := os.Environ()
+	env := req.environ()
 	if req.HookURL != "" {
 		env = append(env, "COVE_HOOK_URL="+req.HookURL)
 	}
