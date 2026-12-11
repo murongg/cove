@@ -166,19 +166,92 @@ func TestOhMyPiAndCodeBuddyInteractive(t *testing.T) {
 	for _, tc := range []struct {
 		provider Provider
 		command  []string
+		mode     PermissionMode
 	}{
-		{"ohmypi", []string{"omp", "--resume", "mock-session", "--model", "example/mock:high"}},
-		{"codebuddy", []string{"codebuddy", "--resume", "mock-session", "--model", "example/mock", "--effort", "high"}},
+		{"ohmypi", []string{"omp", "--resume", "mock-session", "--model", "example/mock:high"}, ModeAsk},
+		{"codebuddy", []string{"codebuddy", "--resume", "mock-session", "--model", "example/mock", "--effort", "high"}, ModeAsk},
+		{"codebuddy", []string{"codebuddy", "--resume", "mock-session", "--model", "example/mock", "--effort", "high", "--permission-mode", "acceptEdits"}, "acceptEdits"},
 	} {
 		t.Run(string(tc.provider), func(t *testing.T) {
 			spec, err := BuildInteractiveCommand(RunRequest{
-				Provider: tc.provider, SessionID: "mock-session", Model: "example/mock", Effort: "high",
+				Provider: tc.provider, SessionID: "mock-session", Model: "example/mock", Effort: "high", Mode: tc.mode,
 			}, false)
 			if err != nil || !slices.Equal(spec.Command, tc.command) {
 				t.Fatalf("interactive command = %v, want %v, err = %v", spec.Command, tc.command, err)
 			}
 			if mode := DefaultPermissionMode(tc.provider); mode != ModeAsk {
 				t.Fatalf("default permission = %q, want CLI policy", mode)
+			}
+		})
+	}
+}
+
+func TestACPCLIHonorsSelectedModes(t *testing.T) {
+	for _, provider := range []Provider{ProviderOhMyPi, ProviderCodeBuddy} {
+		t.Run(string(provider), func(t *testing.T) {
+			binDir, worktree := t.TempDir(), t.TempDir()
+			bin := BinaryName(provider)
+			installFixtureACPBinary(t, binDir, bin)
+			t.Setenv("PATH", binDir)
+			t.Setenv("COVE_TEST_ACP_BINARY", bin)
+			t.Setenv("COVE_TEST_ACP_WORKTREE", worktree)
+			t.Setenv("COVE_TEST_ACP_SCENARIO", "fixture_cli_modes")
+
+			type turn struct {
+				mode PermissionMode
+				want string
+				cold bool
+			}
+			turns := []turn{
+				{mode: ModeAsk, want: "configured"},
+				{mode: ModePlan, want: "plan"},
+				{mode: ModePlan, want: "plan"},
+				{mode: "default", want: "default"},
+				{mode: ModePlan, want: "plan", cold: true},
+			}
+			if provider == ProviderCodeBuddy {
+				turns = append(turns, turn{mode: "accept-edits", want: "acceptEdits"})
+			}
+
+			runner := NewExecRunner()
+			defer runner.Close()
+			var sessionID string
+			for i, turn := range turns {
+				if turn.cold {
+					runner.CloseThread("mock-thread")
+				}
+				events := make(chan Event, 24)
+				h, err := runner.Start(t.Context(), RunRequest{
+					Provider: provider, WorktreePath: worktree, ThreadID: "mock-thread",
+					SessionID: sessionID, Prompt: "Inspect the sample", Mode: turn.mode,
+				}, func(e Event) { events <- e })
+				if err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-h.Done():
+				case <-time.After(5 * time.Second):
+					h.Cancel()
+					t.Fatalf("turn %d did not finish", i)
+				}
+				close(events)
+				var reply string
+				var reused bool
+				for e := range events {
+					switch e.Kind {
+					case EventSession:
+						sessionID = e.SessionID
+					case EventText:
+						reply += e.Text
+					case EventLog:
+						reused = reused || strings.Contains(e.Text, "reused warm session")
+					case EventError:
+						t.Fatalf("turn %d: %s", i, e.Err)
+					}
+				}
+				if reply != turn.want || sessionID != "acp-sess-101" || reused != (i > 0 && !turn.cold) {
+					t.Fatalf("turn %d mode=%q session=%q reused=%t, want mode=%q", i, reply, sessionID, reused, turn.want)
+				}
 			}
 		})
 	}

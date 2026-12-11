@@ -14,15 +14,21 @@ const (
 	codeBuddyPackage = "@tencent-ai/codebuddy-code"
 )
 
-func acpCLIConfig(provider Provider) acpConfig {
-	switch provider {
+func acpCLIConfig(req RunRequest) acpConfig {
+	var cfg acpConfig
+	switch req.Provider {
 	case ProviderOhMyPi:
-		return acpConfig{Label: "omp acp", ProviderName: "Oh My Pi", Args: []string{"acp"}, FormatToolCall: formatToolCall}
+		cfg = acpConfig{Label: "omp acp", ProviderName: "Oh My Pi", Args: []string{"acp"}, FormatToolCall: formatToolCall}
 	case ProviderCodeBuddy:
-		return acpConfig{Label: "codebuddy --acp", ProviderName: "CodeBuddy", Args: []string{"--acp"}, FormatToolCall: formatToolCall}
+		cfg = acpConfig{Label: "codebuddy --acp", ProviderName: "CodeBuddy", Args: []string{"--acp"}, FormatToolCall: formatToolCall}
 	default:
 		return acpConfig{}
 	}
+	if mode := NormalizePermissionMode(req.Provider, req.Mode); mode != ModeAsk {
+		cfg.ModeID = string(mode)
+		cfg.ModePerTurn = true
+	}
+	return cfg
 }
 
 func acpCLICommand(provider Provider, binPath string, args []string) (string, []string, error) {
@@ -59,7 +65,7 @@ func acpCLICommand(provider Provider, binPath string, args []string) (string, []
 
 // FetchACPCLIModels reads the models advertised by the installed ACP CLI.
 func FetchACPCLIModels(ctx context.Context, provider Provider, binPath string) ([]ModelChoice, error) {
-	cfg := acpCLIConfig(provider)
+	cfg := acpCLIConfig(RunRequest{Provider: provider})
 	if len(cfg.Args) == 0 {
 		return nil, fmt.Errorf("unsupported ACP CLI: %s", provider)
 	}

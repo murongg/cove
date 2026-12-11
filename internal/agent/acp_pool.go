@@ -778,7 +778,7 @@ func startACPWithPool(
 			}
 			sid := worker.sessionID
 			mode := cfg.ModeID
-			if mode == worker.lastMode {
+			if !cfg.ModePerTurn && mode == worker.lastMode {
 				mode = ""
 			}
 			if err := configureACPSession(initCtx, worker.callRPC, worker.sessRes, cfg.Label, mode, req.Model, req.Effort); err != nil {

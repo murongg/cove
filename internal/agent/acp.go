@@ -23,6 +23,7 @@ type acpConfig struct {
 	Args             []string
 	ExtraEnv         []string
 	ModeID           string
+	ModePerTurn      bool // Reapply the selected mode when the CLI can change it after processing a prompt.
 	SendAddDirs      bool
 	AuthMethod       func(json.RawMessage) (string, error)
 	Notification     func(method, sessionID string, params json.RawMessage, emit func(Event))

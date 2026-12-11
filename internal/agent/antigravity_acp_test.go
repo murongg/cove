@@ -35,8 +35,11 @@ func runFixtureACPServer() {
 
 	var sid string
 	var authMethod string
-	var sawMode, sawModel, sawImage bool
+	var sawMode, sawModel, sawImage, exitedPlan bool
 	var lastModeID, lastModelID, lastEffort string
+	if scenario == "fixture_cli_modes" {
+		lastModeID = "configured"
+	}
 	mimoOptions := []map[string]any{{"id": "mode", "category": "mode"}, {"id": "model", "category": "model"}}
 	var lastAddDirs []string
 	for sc.Scan() {
@@ -98,7 +101,7 @@ func runFixtureACPServer() {
 			var configOptions []map[string]any
 			if scenario == "advertised_effort" {
 				configOptions = []map[string]any{{"id": "synthetic-effort", "category": "thought_level"}}
-			} else if scenario == "mimocode" {
+			} else if scenario == "mimocode" || scenario == "fixture_cli_modes" {
 				configOptions = mimoOptions
 			}
 			if scenario == "acp_models_kimi" {
@@ -184,7 +187,7 @@ func runFixtureACPServer() {
 			}
 			_ = json.Unmarshal(msg.Params, &p)
 			sid = p.SessionID
-			if scenario == "mimocode" {
+			if scenario == "mimocode" || scenario == "fixture_cli_modes" {
 				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"configOptions": mimoOptions}})
 				continue
 			}
@@ -257,6 +260,22 @@ func runFixtureACPServer() {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/prompt":
+			if scenario == "fixture_cli_modes" {
+				write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+					"sessionId": sid,
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]string{"type": "text", "text": lastModeID},
+					},
+				}})
+				// Both CLIs can exit plan mode within their own turn.
+				if lastModeID == "plan" && !exitedPlan {
+					lastModeID = "default"
+					exitedPlan = true
+				}
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]string{"stopReason": "end_turn"}})
+				continue
+			}
 			if scenario == "grok" {
 				update := func(method, session, data string) {
 					write(map[string]any{"jsonrpc": "2.0", "method": method, "params": map[string]any{

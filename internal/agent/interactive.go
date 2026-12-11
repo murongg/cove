@@ -46,8 +46,13 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 			}
 			args = append(args, "--model", model)
 		}
-		if req.Provider == ProviderCodeBuddy && effort != "" {
-			args = append(args, "--effort", effort)
+		if req.Provider == ProviderCodeBuddy {
+			if effort != "" {
+				args = append(args, "--effort", effort)
+			}
+			if mode := NormalizePermissionMode(req.Provider, req.Mode); mode != ModeAsk {
+				args = append(args, "--permission-mode", string(mode))
+			}
 		}
 	case ProviderCodex:
 		if req.SessionID != "" {

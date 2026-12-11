@@ -445,7 +445,7 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 	case ProviderDSH:
 		return startDSHACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderOhMyPi, ProviderCodeBuddy:
-		cfg := acpCLIConfig(req.Provider)
+		cfg := acpCLIConfig(req)
 		bin, args, err := acpCLICommand(req.Provider, binPath, cfg.Args)
 		if err != nil {
 			return nil, err
