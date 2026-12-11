@@ -180,6 +180,10 @@ func DefaultModels(p Provider) []ModelChoice {
 			{ID: "deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "dsh", DefaultEffort: "high", Efforts: standardEfforts(false)},
 			{ID: "deepseek-chat", Label: "DeepSeek Chat", IconKind: "dsh"},
 		}
+	case ProviderDroid:
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "droid"},
+		}
 	default: // ProviderClaude
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "claude"},
@@ -936,6 +940,8 @@ func inferIconKindWithFallback(id, label, fallback string) string {
 		return "zcode"
 	case strings.Contains(low, "kimi") || strings.Contains(low, "moonshot"):
 		return "kimi"
+	case strings.Contains(low, "droid") || strings.Contains(low, "factory"):
+		return "droid"
 	default:
 		return fallback
 	}
@@ -1197,6 +1203,98 @@ func ParseDSHSettingsModels(raw []byte) []ModelChoice {
 			IconKind: inferIconKindWithFallback(id, lbl, "dsh"),
 			Efforts:  standardEfforts(true),
 		})
+	}
+	return out
+}
+
+// FetchDroidModels discovers models from a live `droid exec --output-format acp`
+// probe (when installed) plus Factory Droid's local settings files
+// (`$FACTORY_HOME` or `~/.factory`: `settings.local.json`, `settings.json`),
+// merging them ahead of the built-in defaults.
+func FetchDroidModels(ctx context.Context) ([]ModelChoice, error) {
+	var discovered []ModelChoice
+	if bin, err := ResolveCLI("droid"); err == nil && bin != "" {
+		if probed, err := probeACPModels(ctx, bin, buildDroidACPArgs(RunRequest{}), "droid"); err == nil {
+			discovered = append(discovered, probed...)
+		}
+	}
+
+	factoryHome := strings.TrimSpace(os.Getenv("FACTORY_HOME"))
+	if factoryHome == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			factoryHome = filepath.Join(home, ".factory")
+		}
+	}
+	var lastErr error
+	if factoryHome != "" {
+		for _, name := range []string{"settings.local.json", "settings.json"} {
+			b, err := os.ReadFile(filepath.Join(factoryHome, name))
+			if err == nil {
+				discovered = append(discovered, ParseDroidSettingsModels(b)...)
+				lastErr = nil
+			} else if lastErr == nil {
+				lastErr = err
+			}
+		}
+	}
+	if len(discovered) == 0 {
+		return nil, lastErr
+	}
+	return mergeModelChoices(ProviderDroid, "droid", discovered), nil
+}
+
+// ParseDroidSettingsModels extracts the configured default `model` and any BYOK
+// `customModels` entries from Factory Droid's `settings.json` / `settings.local.json`.
+func ParseDroidSettingsModels(raw []byte) []ModelChoice {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Model        string `json:"model"`
+		CustomModels []struct {
+			ID          string `json:"id"`
+			Model       string `json:"model"`
+			DisplayName string `json:"displayName"`
+			Provider    string `json:"provider"`
+		} `json:"customModels"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+
+	var out []ModelChoice
+	seen := map[string]bool{}
+	add := func(id, label, provider string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		label = strings.TrimSpace(label)
+		if label == "" {
+			label = id
+		}
+		icon := inferIconKindWithFallback(id+" "+provider, label, "droid")
+		out = append(out, ModelChoice{
+			ID:       id,
+			Label:    label,
+			IconKind: icon,
+			Efforts:  standardEfforts(false),
+		})
+	}
+	if m := strings.TrimSpace(doc.Model); m != "" {
+		add(m, m, "")
+	}
+	for _, cm := range doc.CustomModels {
+		id := strings.TrimSpace(cm.ID)
+		if id == "" {
+			id = strings.TrimSpace(cm.Model)
+		}
+		label := strings.TrimSpace(cm.DisplayName)
+		if label == "" {
+			label = strings.TrimSpace(cm.Model)
+		}
+		add(id, label, cm.Provider)
 	}
 	return out
 }

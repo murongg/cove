@@ -123,6 +123,16 @@ func (a *App) EnableLiveRuntime() {
 			})
 		}
 	}()
+	go func() {
+		if models, err := agent.FetchDroidModels(context.Background()); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderDroid] = models
+			})
+		}
+	}()
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
@@ -388,6 +398,17 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 						a.ProviderModels = map[Provider][]agent.ModelChoice{}
 					}
 					a.ProviderModels[ProviderDSH] = models
+				})
+			}
+		}()
+	case ProviderDroid:
+		go func() {
+			if models, err := agent.FetchDroidModels(context.Background()); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderDroid] = models
 				})
 			}
 		}()

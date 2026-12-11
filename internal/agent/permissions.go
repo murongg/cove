@@ -79,6 +79,15 @@ const (
 	ModeKimiNeverAsk PermissionMode = "full-auto"
 )
 
+// Native Factory Droid CLI (`droid exec --output-format acp` / `--auto` / `--use-spec`) modes.
+const (
+	ModeDroidAutoMedium PermissionMode = "auto-medium"
+	ModeDroidAutoLow    PermissionMode = "auto-low"
+	ModeDroidNormal     PermissionMode = "normal"
+	ModeDroidSpec       PermissionMode = "spec"
+	ModeDroidAutoHigh   PermissionMode = "auto-high"
+)
+
 // PermissionOption describes one selectable native permission mode for a CLI provider.
 type PermissionOption struct {
 	ID       PermissionMode
@@ -277,6 +286,40 @@ func PermissionChoices(p Provider) []PermissionOption {
 		}
 	case ProviderDSH:
 		return []PermissionOption{{ID: ModeAsk, LabelKey: "perm.dsh.default", DescKey: "perm.dsh.defaultDesc"}}
+	case ProviderDroid:
+		return []PermissionOption{
+			{
+				ID:       ModeDroidAutoMedium,
+				FlagHint: "--auto medium",
+				LabelKey: "perm.droid.autoMedium",
+				DescKey:  "perm.droid.autoMediumDesc",
+			},
+			{
+				ID:       ModeDroidAutoLow,
+				FlagHint: "--auto low",
+				LabelKey: "perm.droid.autoLow",
+				DescKey:  "perm.droid.autoLowDesc",
+			},
+			{
+				ID:       ModeDroidNormal,
+				FlagHint: "normal",
+				LabelKey: "perm.droid.normal",
+				DescKey:  "perm.droid.normalDesc",
+			},
+			{
+				ID:       ModeDroidSpec,
+				FlagHint: "--use-spec",
+				LabelKey: "perm.droid.spec",
+				DescKey:  "perm.droid.specDesc",
+			},
+			{
+				ID:       ModeDroidAutoHigh,
+				FlagHint: "--auto high",
+				LabelKey: "perm.droid.autoHigh",
+				DescKey:  "perm.droid.autoHighDesc",
+				Danger:   true,
+			},
+		}
 	default: // ProviderClaude
 		return []PermissionOption{
 			{
@@ -419,6 +462,19 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeKimiNeverAsk
 		default:
 			return ModeKimiYolo
+		}
+	case ProviderDroid:
+		switch low {
+		case "spec", "plan", "read-only", "readonly", "use-spec":
+			return ModeDroidSpec
+		case "normal", "ask", "manual", "default", "guarded", "off":
+			return ModeDroidNormal
+		case "auto-low", "auto_low", "low", "accept-edits", "acceptedits", "accept_edits", "workspace-write", "edit":
+			return ModeDroidAutoLow
+		case "auto-high", "auto_high", "high", "bypass", "bypasspermissions", "yolo", "allow-all", "allowall", "dontask", "dont_ask", "full-access", "danger-full-access":
+			return ModeDroidAutoHigh
+		default:
+			return ModeDroidAutoMedium
 		}
 	default: // ProviderClaude
 		switch low {

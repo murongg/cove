@@ -212,7 +212,7 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
 	name := baseLbl
-	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes && p != ProviderZCode && p != ProviderPi && p != ProviderMiMoCode && p != ProviderKimi && p != ProviderDSH {
+	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes && p != ProviderZCode && p != ProviderPi && p != ProviderMiMoCode && p != ProviderKimi && p != ProviderDSH && p != ProviderDroid {
 		name = provName + " · " + name
 	}
 	if effLbl != "" {

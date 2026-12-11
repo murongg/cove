@@ -777,14 +777,18 @@ func startACPWithPool(
 				worker.lastMode = ""
 			}
 			sid := worker.sessionID
-			mode := cfg.ModeID
+			targetMode := cfg.ModeID
+			if cfg.ResolveMode != nil {
+				targetMode = cfg.ResolveMode(worker.sessRes, targetMode)
+			}
+			mode := targetMode
 			if mode == worker.lastMode {
 				mode = ""
 			}
 			if err := configureACPSession(initCtx, worker.callRPC, worker.sessRes, cfg.Label, mode, req.Model, req.Effort); err != nil {
 				return err
 			}
-			worker.lastMode = cfg.ModeID
+			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
 
 			var preTurnState any

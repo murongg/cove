@@ -27,6 +27,7 @@ const (
 	ProviderMiMoCode    Provider = Provider(agent.ProviderMiMoCode)
 	ProviderKimi        Provider = Provider(agent.ProviderKimi)
 	ProviderDSH         Provider = Provider(agent.ProviderDSH)
+	ProviderDroid       Provider = Provider(agent.ProviderDroid)
 )
 
 type modelOption struct {
@@ -49,6 +50,7 @@ var availableModels = []modelOption{
 	{Provider: ProviderMiMoCode, Name: "MiMo Code", Label: "MiMo Code", CLI: "mimo", DescKey: "onboarding.agentMiMoCodeDesc"},
 	{Provider: ProviderKimi, Name: "Kimi", Label: "Kimi Code", CLI: "kimi", DescKey: "onboarding.agentKimiDesc"},
 	{Provider: ProviderDSH, Name: "DSH", Label: "DeepSeek Harness", CLI: "dsh", DescKey: "onboarding.agentDSHDesc"},
+	{Provider: ProviderDroid, Name: "Droid", Label: "Factory Droid", CLI: "droid", DescKey: "onboarding.agentDroidDesc"},
 }
 
 // ThreadStatus summarizes the live state of an agent running in a worktree.

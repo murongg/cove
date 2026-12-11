@@ -916,6 +916,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 							a.refreshModelsForProviderAsync(ProviderPi)
 							a.refreshModelsForProviderAsync(ProviderKimi)
 							a.refreshModelsForProviderAsync(ProviderDSH)
+							a.refreshModelsForProviderAsync(ProviderDroid)
 						}
 						a.markSettings()
 					})

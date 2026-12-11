@@ -23,6 +23,7 @@ type acpConfig struct {
 	Args             []string
 	ExtraEnv         []string
 	ModeID           string
+	ResolveMode      func(sessRes acpSessionResult, desired string) string
 	SendAddDirs      bool
 	AuthMethod       func(json.RawMessage) (string, error)
 	Notification     func(method, sessionID string, params json.RawMessage, emit func(Event))
@@ -46,11 +47,14 @@ type acpRPCError struct {
 }
 
 type acpSessionResult struct {
-	SessionID     string `json:"sessionId"`
-	ConfigOptions []struct {
-		ID       string `json:"id"`
-		Category string `json:"category"`
-	} `json:"configOptions"`
+	SessionID     string                 `json:"sessionId"`
+	ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
+	Modes         *struct {
+		AvailableModes []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"availableModes"`
+	} `json:"modes"`
 	Models *struct {
 		AvailableModels []struct {
 			ModelID string `json:"modelId"`
@@ -73,6 +77,40 @@ func (r acpSessionResult) configID(category string) string {
 		}
 	}
 	return ""
+}
+
+func (r acpSessionResult) availableModeIDs() []string {
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if r.Modes != nil {
+		for _, m := range r.Modes.AvailableModes {
+			add(m.ID)
+		}
+	}
+	for _, opt := range r.ConfigOptions {
+		if opt.Category != "mode" {
+			continue
+		}
+		for _, choice := range opt.allOptions() {
+			if v := strings.TrimSpace(choice.Value); v != "" {
+				add(v)
+			} else {
+				add(choice.ID)
+			}
+		}
+	}
+	return out
 }
 
 type acpPromptResult struct {
@@ -989,7 +1027,11 @@ func startACP(
 			sessionID = sid
 			sessionMu.Unlock()
 
-			if err := configureACPSession(initCtx, callRPC, sessRes, cfg.Label, cfg.ModeID, req.Model, req.Effort); err != nil {
+			targetMode := cfg.ModeID
+			if cfg.ResolveMode != nil {
+				targetMode = cfg.ResolveMode(sessRes, targetMode)
+			}
+			if err := configureACPSession(initCtx, callRPC, sessRes, cfg.Label, targetMode, req.Model, req.Effort); err != nil {
 				return err
 			}
 			emit(Event{Kind: EventSession, SessionID: sid})
