@@ -313,6 +313,43 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	}
 }
 
+func TestDesktopRemoteSnapshotIncludesBaseBranchForNonGitWorkspace(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	app.Repos = []Repo{{ID: "notes", Name: "Notes", Path: t.TempDir(), NonGit: true}}
+	auth, err := remote.NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(time.Minute), "Synthetic Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/snapshot", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	app.RemoteHandler(auth).ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("snapshot returned HTTP %d", response.Code)
+	}
+	var snapshot struct {
+		Repos []struct {
+			BaseBranch *string `json:"base_branch"`
+			NonGit     bool    `json:"non_git"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Repos) != 1 || !snapshot.Repos[0].NonGit {
+		t.Fatalf("expected one non-Git workspace, got %+v", snapshot.Repos)
+	}
+	if branch := snapshot.Repos[0].BaseBranch; branch == nil || *branch != "" {
+		t.Fatal("non-Git workspace must serialize base_branch as an empty string")
+	}
+}
+
 func TestMobileSyncTogglePersistenceAndQRModal(t *testing.T) {
 	tmp := t.TempDir()
 	prefsPath := filepath.Join(tmp, "preferences.json")
