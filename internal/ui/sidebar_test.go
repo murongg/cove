@@ -1,10 +1,130 @@
 package coveui
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+
+	"cove/internal/agent"
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestSidebarSessionPRLink(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		locale    string
+		themeMode int
+	}{
+		{"light", "en", 1},
+		{"dark", "zh-Hans", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const prURL = "https://github.com/example-owner/example-project/pull/42"
+			const latestPRURL = "https://github.com/example-owner/example-library/pull/12"
+			app := NewApp()
+			app.DisableLiveTerminal()
+			app.LocaleOverride = tc.locale
+			app.ThemeMode = tc.themeMode
+			app.Repos = []Repo{{ID: "repo-1", Name: "example-owner/example-project", Path: "/tmp/example-project"}}
+			active := &Thread{
+				ID: "th-1", RepoID: "repo-1", Title: "Check build", Branch: "feat/example",
+				WorktreePath: "/tmp/example-project/feature", Provider: ProviderClaude, ModelID: "claude-sonnet", Status: StatusReady, IsDemo: true,
+			}
+			reply := &Message{ID: "reply-3"}
+			withPR := &Thread{
+				ID: "th-2", RepoID: "repo-1", Title: "Add a long example session title", Branch: "feat/example",
+				WorktreePath: active.WorktreePath, Provider: ProviderCodex, ModelID: "gpt-6.2", Status: StatusRunning, IsDemo: true,
+				Messages: []*Message{
+					{ID: "reply-1", CreatedPR: &PRBadge{Number: "17", URL: "https://github.com/example-owner/example-project/pull/17"}},
+					{ID: "reply-2", CreatedPR: &PRBadge{Number: "28"}},
+					{ID: "ref-1", IsUser: true, Text: "Related PR: https://github.com/example-owner/example-project/pull/99"},
+					reply,
+				},
+			}
+			app.Threads = []*Thread{active, withPR}
+			app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1", ThreadID: active.ID}}}}
+			var openedURL string
+			app.openURLFunc = func(url string) { openedURL = url }
+			tester := ui.NewTester(app.View, 1200, 760)
+			if !tester.HasText("#17") || tester.HasText("#28") || tester.HasText("#99") {
+				t.Fatalf("sidebar should show only the previously recorded PR with a link, got %q", tester.Texts())
+			}
+
+			app.applyAgentEvent(withPR, reply, agent.Event{
+				Kind: agent.EventToolStart, ToolID: "create-pr", ToolCommand: "gh pr create --fill",
+			}, nil, false)
+			exitCode := 0
+			app.applyAgentEvent(withPR, reply, agent.Event{
+				Kind: agent.EventToolEnd, ToolID: "create-pr", ToolExitCode: &exitCode, ToolDetail: prURL,
+			}, nil, false)
+			tester.Frame()
+			prRect, hasPR := tester.Find("#42")
+			modelRect, hasModel := tester.Find("gpt-6.2")
+			if !hasPR || !hasModel || prRect.X+prRect.W > modelRect.X || tester.HasText("#17") {
+				t.Fatal("latest PR should appear before the model tag as soon as creation finishes")
+			}
+
+			app.applyAgentEvent(withPR, reply, agent.Event{
+				Kind: agent.EventToolEnd, ToolID: "create-second-pr", ToolCommand: "gh pr create --fill",
+				ToolExitCode: &exitCode, ToolDetail: latestPRURL,
+			}, nil, false)
+			app.applyAgentEvent(withPR, reply, agent.Event{
+				Kind: agent.EventToolEnd, ToolID: "view-older-pr", ToolCommand: "gh pr view 42 --json url --jq .url",
+				ToolExitCode: &exitCode, ToolDetail: prURL,
+			}, nil, false)
+			tester.Frame()
+			if !tester.HasText("#12") || tester.HasText("#42") {
+				t.Fatal("the sidebar should show only the latest created PR, even within the same reply")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-pr-"+tc.name+".png"), tester.Image())
+			}
+
+			divider, ok := tester.Find("Divider")
+			if !ok {
+				t.Fatal("could not find the sidebar divider")
+			}
+			widePoint := divider.Center()
+			narrowPoint := ui.Point{X: widePoint.X - 36, Y: widePoint.Y}
+			wideWidth := app.SidebarWidth
+			tester.Drag(widePoint, narrowPoint)
+			if app.SidebarWidth >= wideWidth {
+				t.Fatal("dragging the sidebar divider did not narrow the sidebar")
+			}
+			prRect, hasPR = tester.Find("#12")
+			if !hasPR || tester.HasText("gpt-6.2") || !tester.HasText("sonnet") {
+				t.Fatal("narrow sidebar should keep the PR link and hide the model only on the row with a PR")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-pr-narrow-"+tc.name+".png"), tester.Image())
+			}
+
+			tester.ClickAt(prRect.Center())
+			if openedURL != latestPRURL {
+				t.Fatalf("clicking the PR opened %q, want %q", openedURL, latestPRURL)
+			}
+			if got := app.activeTab().ThreadID; got != active.ID {
+				t.Fatalf("clicking the PR switched to session %q", got)
+			}
+			divider, ok = tester.Find("Divider")
+			if !ok {
+				t.Fatal("could not find the narrowed sidebar divider")
+			}
+			widerPoint := ui.Point{X: widePoint.X + 12, Y: widePoint.Y}
+			tester.Drag(divider.Center(), widerPoint)
+			if app.SidebarWidth <= wideWidth || !tester.HasText("gpt-6.2") || !tester.HasText("#12") {
+				t.Fatalf("widening the sidebar should restore the model beside the PR link, width %.1f (initial %.1f)", app.SidebarWidth, wideWidth)
+			}
+			if err := tester.Click(withPR.Title); err != nil {
+				t.Fatalf("click session: %v", err)
+			}
+			if got := app.activeTab().ThreadID; got != withPR.ID {
+				t.Fatalf("clicking the session selected %q, want %q", got, withPR.ID)
+			}
+		})
+	}
+}
 
 func TestSidebarSessionRowFullHitArea(t *testing.T) {
 	for _, tc := range []struct {
