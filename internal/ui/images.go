@@ -121,18 +121,19 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 		if err != nil {
 			return "", 0, 0
 		}
-		unescaped, err := url.PathUnescape(u.Path)
-		if err != nil {
-			unescaped = u.Path
-		}
+		urlPath := u.Path
 		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-			unescaped = "/" + u.Host + unescaped
+			prefix := "/"
+			if runtime.GOOS == "windows" && !(len(u.Host) == 2 && u.Host[1] == ':') {
+				prefix = "//"
+			}
+			urlPath = prefix + u.Host + urlPath
 		}
 		// On Windows file:///C:/foo parses with a leading slash before drive letter.
-		if runtime.GOOS == "windows" && len(unescaped) >= 3 && unescaped[0] == '/' && unescaped[2] == ':' {
-			unescaped = unescaped[1:]
+		if runtime.GOOS == "windows" && len(urlPath) >= 3 && urlPath[0] == '/' && urlPath[2] == ':' {
+			urlPath = urlPath[1:]
 		}
-		path = filepath.FromSlash(unescaped)
+		path = filepath.FromSlash(urlPath)
 		if u.Fragment != "" {
 			line, col = parseLineFragment(u.Fragment)
 		}

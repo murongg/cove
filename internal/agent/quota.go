@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"cove/internal/process"
 )
 
 const (
@@ -181,17 +179,11 @@ func quotaRetryAt(value string, now time.Time) time.Time {
 	return now.Add(5 * time.Minute)
 }
 
-func quotaCommand(ctx context.Context, bin string, env []string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, bin, args...)
+func quotaCommand(ctx context.Context, bin string, env []string, args ...string) *agentProcess {
+	cmd := newAgentProcess(exec.CommandContext(ctx, bin, args...))
 	cmd.Env = append(cmd.Environ(), env...)
 	// Read-time probes should not inherit repository-specific agent configuration.
 	cmd.Dir, _ = os.UserHomeDir()
-	process.HideConsoleWindow(cmd)
-	configureProcGroup(cmd)
-	cmd.Cancel = func() error {
-		killProcGroup(cmd)
-		return nil
-	}
 	cmd.WaitDelay = time.Second
 	return cmd
 }
@@ -272,7 +264,7 @@ func probeCodexQuota(ctx context.Context, bin string) (Quota, error) {
 	}
 	defer func() {
 		in.Close()
-		killProcGroup(cmd)
+		_ = cmd.kill()
 		_ = cmd.Wait()
 	}()
 	return readCodexQuotaRPC(out, in)

@@ -205,7 +205,7 @@ func TestAbbreviateGitLabAndLongWebURL(t *testing.T) {
 func TestAbbreviateLocalFileURL(t *testing.T) {
 	wt := t.TempDir()
 	codePath := filepath.Join(wt, "internal", "ui", "chat.go")
-	urlInWT := "file://" + filepath.ToSlash(codePath) + "#L120-L140"
+	urlInWT := testFileURL(codePath) + "#L120-L140"
 
 	got, ok := abbreviateLocalFileURL(urlInWT, wt)
 	if !ok || got != "internal/ui/chat.go#L120-L140" {
@@ -213,7 +213,9 @@ func TestAbbreviateLocalFileURL(t *testing.T) {
 	}
 
 	// Deep external path collapses middle segments cleanly.
-	extURL := "file:///opt/very/deep/nested/workspace/pkg/server.go#L42"
+	root := filepath.VolumeName(wt) + string(filepath.Separator)
+	external := filepath.Join(root, "opt", "very", "deep", "nested", "workspace", "pkg", "server.go")
+	extURL := testFileURL(external) + "#L42"
 	gotExt, okExt := abbreviateLocalFileURL(extURL, wt)
 	if !okExt || gotExt != "…/pkg/server.go#L42" {
 		t.Fatalf("abbreviateLocalFileURL(external deep) = (%q, %v), want (%q, true)", gotExt, okExt, "…/pkg/server.go#L42")
@@ -663,7 +665,7 @@ func TestChatLinkColors(t *testing.T) {
 					Reasoning: &ReasoningBlock{
 						ID:    "reasoning-links",
 						Open:  true,
-						Steps: []string{"Check the [API reference](https://example.com/api) for examples."},
+						Steps: []string{"Check the [API reference and developer guide](https://example.com/api) for examples."},
 					},
 					Text: "Here are the links for this change.\n\n" +
 						"Documentation: [User guide](https://example.com/guide)\n\n" +
@@ -683,7 +685,7 @@ func TestChatLinkColors(t *testing.T) {
 				blue bool
 			}{
 				{"Summarize the changes using https://example.com/guide", true},
-				{"Check the API reference for examples.", true},
+				{"Check the API reference and developer guide for examples.", true},
 				{"Documentation: User guide", true},
 				{"Created demo#42", true},
 				{"Here are the links for this change.", false},
@@ -694,17 +696,20 @@ func TestChatLinkColors(t *testing.T) {
 					continue
 				}
 				bounds := image.Rect(int(rect.X), int(rect.Y), int(math.Ceil(float64(rect.X+rect.W))), int(math.Ceil(float64(rect.Y+rect.H))))
-				bluePixels := 0
+				var red, green, blue int
 				for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 					for x := bounds.Min.X; x < bounds.Max.X; x++ {
 						pixel := frame.RGBAAt(x, y)
-						if int(pixel.B)-int(pixel.R) >= 35 && pixel.B > pixel.G {
-							bluePixels++
-						}
+						red += int(pixel.R)
+						green += int(pixel.G)
+						blue += int(pixel.B)
 					}
 				}
-				if (bluePixels >= 8) != row.blue {
-					t.Errorf("chat row %q has %d blue pixels, want blue text: %t", row.text, bluePixels, row.blue)
+				// ClearType's colored glyph edges balance out across neutral text.
+				// Blue link ink consistently leads both other channels.
+				blueLead := blue - max(red, green)
+				if (blueLead > 4*bounds.Dx()) != row.blue {
+					t.Errorf("chat row %q has a blue channel lead of %d, want blue text: %t", row.text, blueLead, row.blue)
 				}
 			}
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {

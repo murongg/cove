@@ -15,8 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"cove/internal/process"
 )
 
 type zcodeRPCMessage struct {
@@ -94,7 +92,7 @@ func startZCodeAppServerWithArgs(
 	}
 
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := exec.Command(execBin, execArgs...)
+	cmd := newAgentProcess(exec.Command(execBin, execArgs...))
 	if req.WorktreePath != "" {
 		st, err := os.Stat(req.WorktreePath)
 		if err != nil || !st.IsDir() {
@@ -114,8 +112,6 @@ func startZCodeAppServerWithArgs(
 		env = append(env, "ZCODE_APP_SERVER_AUTH_MODE="+authMode)
 	}
 	cmd.Env = env
-	configureProcGroup(cmd)
-	process.HideConsoleWindow(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -209,7 +205,7 @@ func startZCodeAppServerWithArgs(
 			}
 			closeStdin()
 			cancelCtx()
-			killProcGroup(cmd)
+			_ = cmd.kill()
 		})
 	}
 
@@ -1072,7 +1068,7 @@ func startZCodeAppServerWithArgs(
 		select {
 		case <-waitDone:
 		case <-time.After(750 * time.Millisecond):
-			killProcGroup(cmd)
+			_ = cmd.kill()
 			<-waitDone
 		}
 

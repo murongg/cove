@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -106,6 +107,9 @@ func waitForUpdatePhase(t *testing.T, app *App, want UpdatePhase) {
 }
 
 func TestInAppUpdateCheckDownloadStageAndRestartFlow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Setenv("LOCALAPPDATA", t.TempDir())
+	}
 	_, client := buildTestReleaseServer(t, "v0.2.0", "### What's New\n- In-app auto updater with SHA-256 verification\n- 8 bundled display languages\n- Empty worktree starter canvas")
 
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")

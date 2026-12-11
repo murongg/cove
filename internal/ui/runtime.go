@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1963,9 +1962,8 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", cmdLine)
+		cmd := process.ShellCommand(ctx, cmdLine)
 		cmd.Dir = wt
-		process.HideConsoleWindow(cmd)
 		out, err := cmd.CombinedOutput()
 		a.runOnUI(func() {
 			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {

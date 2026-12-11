@@ -12,8 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"cove/internal/process"
 )
 
 type claudeControlRequest struct {
@@ -62,7 +60,7 @@ func startClaudeStreamWithArgs(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := exec.Command(binPath, args...)
+	cmd := newAgentProcess(exec.Command(binPath, args...))
 	if req.WorktreePath != "" {
 		st, err := os.Stat(req.WorktreePath)
 		if err != nil || !st.IsDir() {
@@ -79,8 +77,6 @@ func startClaudeStreamWithArgs(
 		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
 	}
 	cmd.Env = env
-	configureProcGroup(cmd)
-	process.HideConsoleWindow(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -156,7 +152,7 @@ func startClaudeStreamWithArgs(
 			})
 			closeStdin()
 			cancelCtx()
-			killProcGroup(cmd)
+			_ = cmd.kill()
 		})
 	}
 
@@ -428,7 +424,7 @@ func startClaudeStreamWithArgs(
 		select {
 		case waitErr = <-closeStdinAfter:
 		case <-runCtx.Done():
-			killProcGroup(cmd)
+			_ = cmd.kill()
 			waitErr = <-closeStdinAfter
 		}
 

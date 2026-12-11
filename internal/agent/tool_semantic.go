@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -409,6 +410,10 @@ func RecoverTruncatedPath(target, detail string) string {
 		return target
 	}
 	idx := strings.Index(detail, prefix)
+	if idx < 0 && runtime.GOOS == "windows" {
+		// Older labels may join paths with a different separator from the CLI detail.
+		idx = strings.Index(filepath.ToSlash(detail), filepath.ToSlash(prefix))
+	}
 	if idx < 0 {
 		return target
 	}

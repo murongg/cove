@@ -246,6 +246,37 @@ func TestCreateWorktreeOnEmptyUnbornRepo(t *testing.T) {
 	}
 }
 
+func TestCreateWorktreeRunsSetupScript(t *testing.T) {
+	ctx := t.Context()
+	repo := initSyntheticRepo(t)
+	if _, err := runGit(ctx, repo, "config", "core.autocrlf", "false"); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(repo, ".cove", "setup.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("echo setup-complete > marker.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "add", ".cove/setup.sh"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "Add setup script"); err != nil {
+		t.Fatal(err)
+	}
+
+	worktree := filepath.Join(t.TempDir(), "worktree with spaces")
+	_, actual, logs, err := CreateWorktree(ctx, repo, worktree, "task/setup", "main", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := os.ReadFile(filepath.Join(actual, "marker.txt"))
+	if err != nil || strings.TrimSpace(string(output)) != "setup-complete" {
+		t.Fatalf("setup output = %q, err = %v, worktree logs = %v", output, err, logs)
+	}
+}
+
 func TestCreateWorktreeRejectsRelativePath(t *testing.T) {
 	ctx := context.Background()
 	repo := t.TempDir()

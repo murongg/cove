@@ -253,8 +253,9 @@ func TestSegmentedAndNavItemSlidingThumbNeverOccludesText(t *testing.T) {
 		})
 	}, 360, 260)
 
-	// Helper: assert dark text pixels exist inside the button's rendered bounds
-	// (an occluded blank white pill would have zero dark pixels inside its interior).
+	// Measure contrast against the track so antialiased muted labels count
+	// across rasterizers, while the thumb's surface and shadow stay above it.
+	inkThreshold := (int(pal.TextMuted.R) + int(pal.SurfaceMuted.R)) / 2
 	assertHasVisibleDarkText := func(label, phase string) {
 		t.Helper()
 		r, ok := tester.Find(label)
@@ -270,7 +271,7 @@ func TestSegmentedAndNavItemSlidingThumbNeverOccludesText(t *testing.T) {
 		for y := y0; y < y1; y++ {
 			for x := x0; x < x1; x++ {
 				px := img.RGBAAt(x, y)
-				if px.R < 150 && px.G < 150 && px.B < 150 {
+				if (int(px.R)+int(px.G)+int(px.B))/3 < inkThreshold {
 					darkPixels++
 				}
 			}

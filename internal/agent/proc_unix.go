@@ -3,23 +3,31 @@
 package agent
 
 import (
-	"os/exec"
+	"errors"
+	"os"
 	"syscall"
 )
 
-// configureProcGroup puts the CLI agent in its own process group so cancelling
-// a turn kills child shells, tests, and MCP helpers along with the CLI itself.
-func configureProcGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+type processGroup struct{}
+
+func (p *agentProcess) startGroup() error {
+	p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return p.Cmd.Start()
 }
 
-func terminateProc(cmd *exec.Cmd) bool {
-	return cmd.Process.Signal(syscall.SIGTERM) == nil
+func (p *agentProcess) terminate() bool {
+	return p.Process.Signal(syscall.SIGTERM) == nil
 }
 
-func killProcGroup(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
-		return
+func (p *agentProcess) kill() error {
+	if p.Process == nil {
+		return os.ErrProcessDone
 	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	err := syscall.Kill(-p.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	return err
 }
+
+func (p *agentProcess) releaseGroup() {}

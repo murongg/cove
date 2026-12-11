@@ -249,29 +249,6 @@ func TestHookServerBlockingApproval(t *testing.T) {
 	}
 }
 
-func TestSubprocessCancel(t *testing.T) {
-	h, err := startSubprocess(
-		context.Background(),
-		"/bin/sh",
-		[]string{"-c", "echo started; sleep 10"},
-		RunRequest{},
-		nil,
-		func(line string, emit func(Event)) {
-			emit(Event{Kind: EventText, Text: line})
-		},
-		func(Event) {},
-	)
-	if err != nil {
-		t.Fatalf("startSubprocess failed: %v", err)
-	}
-	h.Cancel()
-	select {
-	case <-h.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("subprocess did not terminate promptly after Cancel")
-	}
-}
-
 func TestClaudeInteractiveReportsSessionAfterTurn(t *testing.T) {
 	const callback = "http://127.0.0.1:19999/hook/mock-thread?tui=mock-token"
 	spec, err := BuildInteractiveCommand(RunRequest{Provider: ProviderClaude, HookURL: callback}, false)

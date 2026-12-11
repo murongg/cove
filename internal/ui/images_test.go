@@ -7,14 +7,44 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 )
+
+func testFileURL(path string) string {
+	path = filepath.ToSlash(path)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	return u.String()
+}
+
+func TestParseWindowsFileRef(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows file path semantics")
+	}
+	for _, tc := range []struct {
+		url  string
+		path string
+	}{
+		{"file://sample-server/shared/dir%20name/sample%2520.go#L7", `\\sample-server\shared\dir name\sample%20.go`},
+		{"file:///C:/sample/dir%20name/file.go#L7", `C:\sample\dir name\file.go`},
+		{"file://C:/sample/file.go#L7", `C:\sample\file.go`},
+	} {
+		path, line, _ := parseLocalFileRef(tc.url, t.TempDir())
+		if path != tc.path || line != 7 {
+			t.Errorf("parseLocalFileRef(%q) = %q at line %d, want %q at line 7", tc.url, path, line, tc.path)
+		}
+	}
+}
 
 func writeSyntheticJPEG(t *testing.T, path string, w, h int) {
 	t.Helper()
@@ -543,7 +573,7 @@ func TestChatMarkdownImagesKeepAspectRatioWhenWidthIsClamped(t *testing.T) {
 			app, tester := newHeadlessApp(theme.dark, theme.locale)
 			app.activeThread().Messages = []*Message{{
 				ID:   "test-images",
-				Text: "![First screenshot](file://" + first + ")\n\n\n\n![Second screenshot](file://" + second + ")",
+				Text: "![First screenshot](" + testFileURL(first) + ")\n\n\n\n![Second screenshot](" + testFileURL(second) + ")",
 			}}
 			app.Sync()
 			tester.Frame()

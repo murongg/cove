@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"cove/internal/process"
 )
 
 const acpModelProbeTimeout = 6 * time.Second
@@ -73,14 +71,12 @@ func probeACPModels(ctx context.Context, binPath string, args []string, fallback
 	probeCtx, cancel := context.WithTimeout(ctx, acpModelProbeTimeout)
 	defer cancel()
 
-	cmd := exec.Command(binPath, args...)
+	cmd := newAgentProcess(exec.Command(binPath, args...))
 	cwd := os.TempDir()
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
 	cmd.Env = os.Environ()
-	configureProcGroup(cmd)
-	process.HideConsoleWindow(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -97,12 +93,12 @@ func probeACPModels(ctx context.Context, binPath string, args []string, fallback
 	}
 	stopWatch := context.AfterFunc(probeCtx, func() {
 		_ = stdin.Close()
-		killProcGroup(cmd)
+		_ = cmd.kill()
 	})
 	defer func() {
 		stopWatch()
 		_ = stdin.Close()
-		killProcGroup(cmd)
+		_ = cmd.kill()
 		_ = cmd.Wait()
 	}()
 

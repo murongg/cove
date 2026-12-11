@@ -11,8 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"cove/internal/process"
 )
 
 const acpPoolIdleTTL = 5 * time.Minute
@@ -177,7 +175,7 @@ func (s *acpTurnSink) stderrSummary() string {
 type acpPersistentWorker struct {
 	sig         string
 	label       string
-	cmd         *exec.Cmd
+	cmd         *agentProcess
 	stdin       io.WriteCloser
 	stdinMu     sync.Mutex
 	stdinClosed bool
@@ -199,7 +197,7 @@ type acpPersistentWorker struct {
 }
 
 func spawnACPPersistentWorker(binPath string, cfg acpConfig, req RunRequest, sig string) (*acpPersistentWorker, error) {
-	cmd := exec.Command(binPath, cfg.Args...)
+	cmd := newAgentProcess(exec.Command(binPath, cfg.Args...))
 	if req.WorktreePath != "" {
 		st, err := os.Stat(req.WorktreePath)
 		if err != nil || !st.IsDir() {
@@ -218,8 +216,6 @@ func spawnACPPersistentWorker(binPath string, cfg acpConfig, req RunRequest, sig
 		env = append(env, cfg.ExtraEnv...)
 	}
 	cmd.Env = env
-	configureProcGroup(cmd)
-	process.HideConsoleWindow(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -436,7 +432,7 @@ func (w *acpPersistentWorker) close() {
 		select {
 		case <-w.stdoutEOF:
 		case <-time.After(1500 * time.Millisecond):
-			killProcGroup(w.cmd)
+			_ = w.cmd.kill()
 		}
 		w.exited.Store(true)
 	})

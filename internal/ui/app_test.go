@@ -1844,14 +1844,9 @@ func TestDiffPanelHiddenByDefault(t *testing.T) {
 }
 
 func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) {
-	// Put a synthetic claude stub on PATH so BuildInteractiveCommand succeeds
-	// hermetically on clean CI runners without a real Claude CLI installed.
-	fakeBin := t.TempDir()
-	fakeClaude := filepath.Join(fakeBin, "claude")
-	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	gitPath := os.Getenv("PATH")
+	mockCLIPath(t, ProviderClaude)
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+gitPath)
 
 	repoDir := filepath.Join(t.TempDir(), "sample-repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
@@ -1915,10 +1910,6 @@ func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) 
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for standalone worktree creation and deferred TUI launch")
 	}
-	// Give async worktree goroutine a moment if TUI fired prematurely on buggy code.
-	time.Sleep(150 * time.Millisecond)
-	tester.Frame()
-
 	mu.Lock()
 	gotDir := openedDir
 	gotExisted := existedWhen

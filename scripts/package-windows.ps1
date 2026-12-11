@@ -4,9 +4,9 @@
   installer, and a WiX v5 .msi installer.
 
 .DESCRIPTION
-  Builds Cove.exe with CGO_ENABLED=0 and -H=windowsgui, generates a multi-size
-  Cove.ico from assets/icon.png, optionally embeds executable icon & version
-  metadata when go-winres is installed, optionally Authenticode-signs outputs
+  Builds Cove.exe with CGO_ENABLED=0, -H=windowsgui, and a bundled terminal DLL.
+  It generates a multi-size Cove.ico, embeds executable metadata when go-winres
+  is installed, optionally Authenticode-signs outputs
   when WINDOWS_CERTIFICATE_PFX is set, and emits:
     - Cove-<version>-windows-<arch>.zip         (portable & in-app updater target)
     - Cove-<version>-windows-<arch>-setup.exe   (Inno Setup installer)
@@ -51,6 +51,32 @@ function Find-Executable {
         }
     }
     return $null
+}
+
+function New-TerminalOverlay {
+    param([string]$RootDir, [string]$WorkDir, [string]$GoArch)
+
+    Invoke-Checked -FilePath "go" -Arguments @("mod", "download", "github.com/egoist/mygo")
+    $moduleDir = (Invoke-Checked -FilePath "go" -Arguments @("list", "-m", "-f", "{{.Dir}}", "github.com/egoist/mygo")).Trim()
+    $manifestPath = Join-Path $moduleDir "plugins/terminal/mygo-plugin.json"
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $terminal = $manifest.libraries | Where-Object { $_.name -eq "libghostty-vt" }
+    $native = $terminal.files."windows-$GoArch"
+    if ($native.name -ne "ghostty-vt.dll" -or $native.sha256 -notmatch '^[a-f0-9]{64}$') {
+        throw "Unexpected Windows terminal library manifest entry for $GoArch"
+    }
+    $dll = Join-Path $WorkDir $native.name
+    Write-Host "==> Downloading libghostty-vt for windows/$GoArch"
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -Uri $native.url -OutFile $dll
+    if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $native.sha256) {
+        throw "libghostty-vt SHA-256 mismatch"
+    }
+    $files = @{}
+    $files[(Join-Path $RootDir "assets/ghostty-vt.dll")] = $dll
+    $path = Join-Path $WorkDir "terminal-overlay.json"
+    $json = @{ Replace = $files } | ConvertTo-Json -Depth 3
+    [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
+    return $path
 }
 
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -248,8 +274,9 @@ try {
         $env:CGO_ENABLED = "0"
         $env:GOOS = "windows"
         $env:GOARCH = $GoArch
+        $terminalOverlay = New-TerminalOverlay -RootDir $RootDir -WorkDir $WorkDir -GoArch $GoArch
         $ldflags = "-s -w -H=windowsgui -X main.version=$Version"
-        Invoke-Checked -FilePath "go" -Arguments @("build", "-trimpath", "-ldflags", $ldflags, "-o", $ExePath, ".")
+        Invoke-Checked -FilePath "go" -Arguments @("build", "-trimpath", "-tags", "cove_release", "-overlay", $terminalOverlay, "-ldflags", $ldflags, "-o", $ExePath, ".")
     } finally {
         $env:CGO_ENABLED = $prevCgo
         $env:GOOS = $prevGoos
@@ -260,7 +287,14 @@ try {
     Invoke-SignIfConfigured -TargetPath $ExePath
 
     # 4. Package portable .zip (in-app updater target).
-    $LicensePath = Join-Path $RootDir "LICENSE"
+    $LicensePath = Join-Path $StageDir "LICENSE"
+    $licenses = @(
+        (Get-Content -LiteralPath (Join-Path $RootDir "LICENSE") -Raw).TrimEnd()
+        "libghostty-vt"
+        (Get-Content -LiteralPath (Join-Path $RootDir "assets/licenses/ghostty.txt") -Raw).TrimEnd()
+    )
+    $lineBreak = [System.Environment]::NewLine
+    [System.IO.File]::WriteAllText($LicensePath, ($licenses -join ($lineBreak + $lineBreak)) + $lineBreak, (New-Object System.Text.UTF8Encoding($false)))
     $ZipPath = Join-Path $OutDir ("Cove-{0}-windows-{1}.zip" -f $Version, $GoArch)
     if (Test-Path -LiteralPath $ZipPath) {
         Remove-Item -LiteralPath $ZipPath -Force

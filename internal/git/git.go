@@ -284,9 +284,12 @@ func CreateWorktree(ctx context.Context, repoRoot, worktreePath, branch, baseBra
 			script := filepath.Join(finalWt, scriptRel)
 			if st, err := os.Stat(script); err == nil && !st.IsDir() {
 				setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-				cmd := backgroundCommand(setupCtx, "/bin/sh", script)
-				cmd.Dir = finalWt
-				out, err := cmd.CombinedOutput()
+				cmd, err := process.ShellScript(setupCtx, script)
+				var out []byte
+				if err == nil {
+					cmd.Dir = finalWt
+					out, err = cmd.CombinedOutput()
+				}
 				cancel()
 				if err != nil {
 					logs = append(logs, fmt.Sprintf("[setup] %s failed: %v", scriptRel, err))
