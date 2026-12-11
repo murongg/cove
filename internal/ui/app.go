@@ -135,9 +135,10 @@ type App struct {
 	NotifyComplete    bool
 	HookPort          string
 	MobileSyncEnabled bool
-	// MobileSyncNetwork is "" (auto: relay -> tailscale -> lan), "relay", "tailscale", or "lan".
+	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
 	MobileSyncNetwork string
 	MobileQRModalOpen bool
+	CustomSyncURL     string
 	RelayEnabled      bool
 	RelayURL          string
 	RelaySecret       string
@@ -326,6 +327,11 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.SkippedVersion = p.SkippedVersion
 	a.MobileSyncEnabled = p.MobileSyncOn()
 	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
+	if norm, err := remote.NormalizeCustomEndpointURL(p.CustomSyncURL); err == nil {
+		a.CustomSyncURL = norm
+	} else {
+		a.CustomSyncURL = strings.TrimSpace(p.CustomSyncURL)
+	}
 	a.RelayEnabled = p.RelayEnabled
 	a.RelayURL = strings.TrimSpace(p.RelayURL)
 	a.RelayHostID = strings.TrimSpace(p.RelayHostID)
@@ -964,6 +970,7 @@ func (a *App) savePreferences() {
 		SkippedVersion:    a.SkippedVersion,
 		MobileSyncEnabled: &mobileSyncOn,
 		MobileSyncNetwork: a.MobileSyncNetwork,
+		CustomSyncURL:     strings.TrimSpace(a.CustomSyncURL),
 		RelayEnabled:      a.RelayEnabled,
 		RelayURL:          strings.TrimSpace(a.RelayURL),
 		RelayHostID:       strings.TrimSpace(a.RelayHostID),

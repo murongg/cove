@@ -840,5 +840,14 @@
   "diagram.expand": "Expand diagram",
   "diagram.copy": "Copy",
   "diagram.copied": "Copied",
-  "diagram.details": "Details"
+  "diagram.details": "Details",
+  "settings.remote.mobileSyncViaCustom": "Custom",
+  "settings.remote.mobileSyncQRHintCustom": "Scan this QR code in Cove Mobile to connect directly to your custom forwarded address.",
+  "settings.remote.customTitle": "Custom address / Port forwarding",
+  "settings.remote.customDesc": "Use an address exposed via frp, SSH port forwarding, Cloudflare Tunnel, or reverse proxy (forward to local port {port}).",
+  "settings.remote.customURLPlaceholder": "https://home.example.com or 1.2.3.4:18420",
+  "settings.remote.customApply": "Apply",
+  "settings.remote.customClear": "Clear",
+  "settings.remote.customStatusReady": "Configured",
+  "settings.remote.customStatusOff": "Not set"
 }

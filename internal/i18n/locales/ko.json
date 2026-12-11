@@ -840,5 +840,14 @@
   "diagram.expand": "크게 보기",
   "diagram.copy": "복사",
   "diagram.copied": "복사됨",
-  "diagram.details": "세부 정보"
+  "diagram.details": "세부 정보",
+  "settings.remote.mobileSyncViaCustom": "사용자 지정",
+  "settings.remote.mobileSyncQRHintCustom": "Cove Mobile로 이 QR 코드를 스캔하면 설정한 사용자 지정 전달 주소에 직접 연결됩니다.",
+  "settings.remote.customTitle": "사용자 지정 주소 / 포트 포워딩",
+  "settings.remote.customDesc": "frp, SSH 포트 포워딩, Cloudflare Tunnel 또는 리버스 프록시로 노출한 외부 주소를 입력합니다(로컬 포트 {port}로 전달).",
+  "settings.remote.customURLPlaceholder": "https://home.example.com 또는 1.2.3.4:18420",
+  "settings.remote.customApply": "적용",
+  "settings.remote.customClear": "지우기",
+  "settings.remote.customStatusReady": "설정됨",
+  "settings.remote.customStatusOff": "미설정"
 }
