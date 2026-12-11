@@ -809,5 +809,11 @@
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "{url} を検出しました。同じ Tailscale アカウントのスマートフォンからどのネットワークでも接続できます。",
   "settings.remote.tailscaleStatusReady": "検出済み",
-  "settings.remote.tailscaleStatusMissing": "未検出"
+  "settings.remote.tailscaleStatusMissing": "未検出",
+  "diagram.preview": "図表",
+  "diagram.code": "コード",
+  "diagram.expand": "拡大表示",
+  "diagram.copy": "コピー",
+  "diagram.copied": "コピー済み",
+  "diagram.details": "詳細"
 }

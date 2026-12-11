@@ -176,6 +176,7 @@ type App struct {
 	MarkdownOpts          markdown.Options
 	ReasoningMDOpts       markdown.Options
 	UserMDOpts            markdown.Options
+	diagramCache          diagramCacheStore
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner       agent.Runner
@@ -1388,7 +1389,7 @@ func (a *App) resolvePalette() components.Palette {
 		a.MarkdownOpts.LoadImage = a.loadMarkdownImage
 	}
 	if a.MarkdownOpts.Block == nil {
-		a.MarkdownOpts.Block = a.renderMarkdownImageBlock
+		a.MarkdownOpts.Block = a.renderMarkdownBlock
 	}
 	if a.MarkdownOpts.OnLink == nil {
 		a.MarkdownOpts.OnLink = a.openMarkdownLink
@@ -1408,6 +1409,7 @@ func (a *App) resolvePalette() components.Palette {
 	if a.MarkdownOpts.CodeLink == nil {
 		a.MarkdownOpts.CodeLink = a.resolveCodeLink
 	}
+	a.installMarkdownDiagramHooks(&a.MarkdownOpts)
 
 	rsTheme := markdown.DefaultTheme(uiTheme)
 	rsTheme.Font = pal.UIFont
@@ -1427,7 +1429,7 @@ func (a *App) resolvePalette() components.Palette {
 		a.ReasoningMDOpts.LoadImage = a.loadMarkdownImage
 	}
 	if a.ReasoningMDOpts.Block == nil {
-		a.ReasoningMDOpts.Block = a.renderMarkdownImageBlock
+		a.ReasoningMDOpts.Block = a.renderMarkdownBlock
 	}
 	if a.ReasoningMDOpts.OnLink == nil {
 		a.ReasoningMDOpts.OnLink = a.openMarkdownLink
@@ -1447,6 +1449,7 @@ func (a *App) resolvePalette() components.Palette {
 	if a.ReasoningMDOpts.CodeLink == nil {
 		a.ReasoningMDOpts.CodeLink = a.resolveCodeLink
 	}
+	a.installMarkdownDiagramHooks(&a.ReasoningMDOpts)
 
 	userTheme := markdown.DefaultTheme(uiTheme)
 	userTheme.Font = pal.UIFont

@@ -1052,6 +1052,9 @@ func isRemoteOrDataImageURL(raw string) bool {
 func lightboxDisplayTitle(target string) string {
 	lower := strings.ToLower(strings.TrimSpace(target))
 	if strings.HasPrefix(lower, "data:") {
+		if strings.HasPrefix(lower, "data:image/svg+xml") {
+			return "diagram.svg"
+		}
 		return "image"
 	}
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {

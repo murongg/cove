@@ -809,5 +809,11 @@
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "已偵測到 {url}，同一 Tailscale 帳號下的手機可在任何網路直連。",
   "settings.remote.tailscaleStatusReady": "已就緒",
-  "settings.remote.tailscaleStatusMissing": "未偵測到"
+  "settings.remote.tailscaleStatusMissing": "未偵測到",
+  "diagram.preview": "圖表",
+  "diagram.code": "原始碼",
+  "diagram.expand": "放大檢視",
+  "diagram.copy": "複製",
+  "diagram.copied": "已複製",
+  "diagram.details": "詳情"
 }
