@@ -696,7 +696,7 @@ func TestStoppedTurnCannotTakeOverNewTurnWhileStarting(t *testing.T) {
 }
 
 func TestRemoteTextQuestionContinuesSession(t *testing.T) {
-	const transcript = "Pick a value.\n\nWhich color?\n- Red\n- Blue\n\nThanks."
+	const transcript = "Pick a value.\n\nWhich color?\n- [1] Red\n- [2] Blue\n\nThanks."
 	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
 		if req.SessionID == "" {
 			emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
@@ -711,7 +711,7 @@ func TestRemoteTextQuestionContinuesSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "Mock prompt"})
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "antigravity", Prompt: "Mock prompt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -722,7 +722,7 @@ func TestRemoteTextQuestionContinuesSession(t *testing.T) {
 	}
 	message := snapshot.Messages[len(snapshot.Messages)-1]
 	if len(message.Questions) != 1 || message.Text != transcript {
-		t.Fatalf("completed Codex question missing: %+v", message)
+		t.Fatalf("completed Antigravity question missing: %+v", message)
 	}
 	if before := message.Questions[0].BeforeText; before == nil || *before != "Pick a value." || message.Questions[0].AfterText != "Thanks." {
 		t.Fatalf("question card did not preserve surrounding prose: %+v", message.Questions[0])

@@ -21,6 +21,45 @@ const (
 	windowsCodexStandaloneBin = `packages\standalone\current\bin`
 )
 
+func (req RunRequest) environ() []string {
+	if req.Environment == nil {
+		return os.Environ()
+	}
+	return append([]string{}, req.Environment...)
+}
+
+func (req RunRequest) getenv(name string) string {
+	if req.Environment == nil {
+		return os.Getenv(name)
+	}
+	for i := len(req.Environment) - 1; i >= 0; i-- {
+		if key, value, ok := strings.Cut(req.Environment[i], "="); ok && key == name {
+			return value
+		}
+	}
+	return ""
+}
+
+func (req RunRequest) resolveCLI(name string) (string, error) {
+	if req.Environment == nil {
+		return ResolveCLI(name)
+	}
+	path := req.getenv("PATH")
+	lookPath := func(name string) (string, error) {
+		for _, dir := range filepath.SplitList(path) {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			executable := filepath.Join(dir, name)
+			if info, err := os.Stat(executable); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+				return executable, nil
+			}
+		}
+		return "", exec.ErrNotFound
+	}
+	return resolveCLI(name, lookPath, path)
+}
+
 // HydrateShellPATH enriches the current process PATH with the user's shell /
 // registry PATH plus common CLI installation directories on macOS, Linux, and
 // Windows.

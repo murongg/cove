@@ -564,6 +564,8 @@
   "settings.general.langAuto": "跟隨系統",
   "settings.general.editor": "外部編輯器",
   "settings.general.editorDesc": "在對話頂部點擊編輯器按鈕時預設開啟的工具。",
+  "settings.general.backgroundRuns": "在背景執行對話任務",
+  "settings.general.backgroundRunsDesc": "新的對話任務可在結束 Cove 後繼續執行。變更只會影響之後開始的任務。",
   "settings.general.setupGuide": "首次啟動引導",
   "settings.general.setupGuideDesc": "重新開啟兩步驟語言與 Agent 設定精靈。",
   "settings.general.reopenGuide": "開啟引導",
@@ -840,5 +842,14 @@
   "diagram.expand": "放大檢視",
   "diagram.copy": "複製",
   "diagram.copied": "已複製",
-  "diagram.details": "詳情"
+  "diagram.details": "詳情",
+  "settings.remote.mobileSyncViaCustom": "自訂",
+  "settings.remote.mobileSyncQRHintCustom": "開啟手機端 Cove 掃描此 QR 碼，直接連線你設定的自訂轉發位址。",
+  "settings.remote.customTitle": "自訂位址 / 連接埠轉發",
+  "settings.remote.customDesc": "填入透過 frp、SSH 連接埠轉發、Cloudflare Tunnel 或反向代理暴露的外部位址（轉發至本機連接埠 {port}）。",
+  "settings.remote.customURLPlaceholder": "https://home.example.com 或 1.2.3.4:18420",
+  "settings.remote.customApply": "套用",
+  "settings.remote.customClear": "清除",
+  "settings.remote.customStatusReady": "已設定",
+  "settings.remote.customStatusOff": "未設定"
 }

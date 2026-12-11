@@ -43,7 +43,7 @@ func (a *App) canRefreshQuota() bool {
 func (a *App) renderAgentQuota(pal components.Palette, model modelOption, installed bool) {
 	provider := model.Provider
 	tracked := a.quota.tracked[provider]
-	if !installed && !tracked {
+	if !agent.SupportsQuota(agent.Provider(provider)) || (!installed && !tracked) {
 		return
 	}
 	entry := a.quota.entries[provider]

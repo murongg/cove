@@ -190,7 +190,13 @@ type RunRequest struct {
 	MCPServers   []map[string]any
 	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
 
+	Environment []string `json:"-"` // Optional inherited environment supplied by the desktop over its private socket.
+
+	SessionCacheGeneration string `json:"session_cache_generation,omitempty"` // A new generation reloads the same provider session in a fresh process.
+
 	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
+
+	wsl *wslRun
 }
 
 // RunHandle controls an active background agent process.
@@ -315,7 +321,11 @@ type CLIStatus struct {
 	Binary    string
 	Installed bool
 	Path      string
+	wsl       *wslCLI
 }
+
+// InWSL reports whether the CLI runs inside a Windows Subsystem for Linux distribution.
+func (s CLIStatus) InWSL() bool { return s.wsl != nil }
 
 // BinaryName returns the executable name for a provider.
 func BinaryName(p Provider) string {
@@ -354,12 +364,16 @@ func BinaryName(p Provider) string {
 // ResolveCLI looks on PATH first. On Windows it also tries explicit executable
 // suffixes for customized PATHEXT and checks Codex's local installation paths.
 func ResolveCLI(bin string) (string, error) {
-	if p, err := exec.LookPath(bin); err == nil && p != "" {
+	return resolveCLI(bin, exec.LookPath, os.Getenv("PATH"))
+}
+
+func resolveCLI(bin string, lookPath func(string) (string, error), path string) (string, error) {
+	if p, err := lookPath(bin); err == nil && p != "" {
 		return p, nil
 	}
 	if runtime.GOOS == "windows" && filepath.Ext(bin) == "" {
 		for _, ext := range []string{".exe", ".cmd", ".bat"} {
-			if p, err := exec.LookPath(bin + ext); err == nil && p != "" {
+			if p, err := lookPath(bin + ext); err == nil && p != "" {
 				return p, nil
 			}
 		}
@@ -373,8 +387,8 @@ func ResolveCLI(bin string) (string, error) {
 	// inside directories hydrated onto PATH (e.g. ZCode.app/Contents/Resources/glm).
 	// Only treat `zcode.cjs` as installed when `node` is also available to run it.
 	if bin == "zcode" {
-		if _, nodeErr := ResolveCLI("node"); nodeErr == nil {
-			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if _, nodeErr := resolveCLI("node", lookPath, path); nodeErr == nil {
+			for _, dir := range filepath.SplitList(path) {
 				if strings.TrimSpace(dir) == "" {
 					continue
 				}
@@ -390,16 +404,32 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
-	out := make(map[Provider]CLIStatus, len(providers))
-	for _, p := range providers {
+	return detectCLIs(ResolveCLI, func() map[Provider]CLIStatus {
+		return detectWSLCLIs(context.Background())
+	})
+}
+
+var cliProviders = [...]Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
+
+func detectCLIs(resolve func(string) (string, error), probeWSL func() map[Provider]CLIStatus) map[Provider]CLIStatus {
+	out := make(map[Provider]CLIStatus, len(cliProviders))
+	missing := false
+	for _, p := range cliProviders {
 		bin := BinaryName(p)
-		path, err := ResolveCLI(bin)
+		path, err := resolve(bin)
 		out[p] = CLIStatus{
 			Provider:  p,
 			Binary:    bin,
 			Installed: err == nil && path != "",
 			Path:      path,
+		}
+		missing = missing || !out[p].Installed
+	}
+	if missing {
+		for provider, status := range probeWSL() {
+			if !out[provider].Installed {
+				out[provider] = status
+			}
 		}
 	}
 	return out
@@ -437,11 +467,28 @@ func (r *ExecRunner) CloseThread(threadID string) {
 // the process exits or handle.Cancel() is invoked.
 func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 	bin := BinaryName(req.Provider)
-	binPath, err := ResolveCLI(bin)
-	if err != nil {
-		return nil, err
+	binPath, err := req.resolveCLI(bin)
+	if err == nil {
+		return r.startCLI(ctx, CLIStatus{Path: binPath}, req, onEvent)
 	}
+	if status, ok := detectWSLCLIs(ctx)[req.Provider]; ok {
+		return r.startCLI(ctx, status, req, onEvent)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, err
+}
 
+func (r *ExecRunner) startCLI(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	if cli.InWSL() {
+		var err error
+		req, err = cli.wsl.linuxRequest(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	binPath := cli.Path
 	var pool *acpSessionPool
 	if r != nil {
 		pool = r.acpPool
@@ -461,7 +508,7 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 	case ProviderPi:
 		return startPi(ctx, binPath, req, onEvent)
 	case ProviderGrok:
-		return startACP(ctx, binPath, grokACPConfig(), req, onEvent)
+		return startACP(ctx, binPath, grokACPConfig(req), req, onEvent)
 	case ProviderKimi:
 		return startKimiACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderDSH:
@@ -469,13 +516,7 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 	case ProviderDroid:
 		return startDroidACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderOhMyPi, ProviderCodeBuddy:
-		cfg := acpCLIConfig(req)
-		bin, args, err := acpCLICommand(req.Provider, binPath, cfg.Args)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Args = args
-		return startACPWithPool(ctx, pool, bin, cfg, req, onEvent)
+		return startACPWithPool(ctx, pool, binPath, acpCLIConfig(req), req, onEvent)
 	case ProviderCodex:
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:
@@ -493,26 +534,12 @@ func startSubprocess(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := newAgentProcess(exec.Command(binPath, args...))
+	cmd, err := newCLIProcess(req, binPath, args, nil)
+	if err != nil {
+		cancelCtx()
+		return nil, err
+	}
 	cmd.Stdin = stdin
-	if req.WorktreePath != "" {
-		// Fail fast if the target worktree directory is missing; silently falling
-		// back to the Cove process's CWD would run the agent in the wrong repository.
-		st, err := os.Stat(req.WorktreePath)
-		if err != nil || !st.IsDir() {
-			cancelCtx()
-			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
-		}
-		cmd.Dir = req.WorktreePath
-	}
-	env := os.Environ()
-	if req.HookURL != "" {
-		env = append(env, "COVE_HOOK_URL="+req.HookURL)
-	}
-	if req.ThreadID != "" {
-		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
-	}
-	cmd.Env = env
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

@@ -353,3 +353,28 @@ func TestLinuxDefaultShellAndNVMFallbackDiscovery(t *testing.T) {
 		}
 	}
 }
+
+func TestRunEnvironmentResolvesCallerCLI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("desktop background runs use a Unix socket and POSIX PATH")
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "synthetic-agent")
+	if err := os.WriteFile(binary, []byte("synthetic executable"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COVE_TEST_RUN_SETTING", "service")
+	req := RunRequest{Environment: []string{"PATH=" + dir, "COVE_TEST_RUN_SETTING=desktop"}}
+	got, err := req.resolveCLI("synthetic-agent")
+	if err != nil || got != binary {
+		t.Fatalf("resolve caller CLI = %q, %v, want %q", got, err, binary)
+	}
+	if got := req.getenv("COVE_TEST_RUN_SETTING"); got != "desktop" || os.Getenv("COVE_TEST_RUN_SETTING") != "service" {
+		t.Fatalf("run environment leaked or was ignored: %q", got)
+	}
+	env := req.environ()
+	env[1] = "COVE_TEST_RUN_SETTING=child"
+	if req.getenv("COVE_TEST_RUN_SETTING") != "desktop" {
+		t.Fatal("child environment modified the caller's snapshot")
+	}
+}

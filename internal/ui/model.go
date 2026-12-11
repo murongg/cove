@@ -320,6 +320,7 @@ type Message struct {
 	activityComplete   bool
 	outcome            agent.TurnOutcome
 	lastError          string
+	backgroundRun      *config.SavedAgentRun
 	textNeedsBreak     bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
 	timelineRecorded   bool
 	textBlocks         agent.TextBlocks
@@ -436,6 +437,7 @@ type Thread struct {
 	AgentTermErr      string
 	RunHandle         *agent.RunHandle
 	runningMessage    *Message
+	background        *backgroundRun
 	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
 }
 

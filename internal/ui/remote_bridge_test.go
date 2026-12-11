@@ -26,52 +26,66 @@ import (
 type syntheticRemoteRunner struct{}
 
 func TestDesktopRemoteProjectsAssistantTimeline(t *testing.T) {
-	a := &App{}
-	a.DisableLiveTerminal()
-	msg := &Message{ID: "mock-answer", ThinkingLive: true}
-	th := &Thread{ID: "mock-thread", Provider: ProviderCodex, IsDemo: true, Messages: []*Message{msg}}
-	for _, ev := range []agent.Event{
-		{Kind: agent.EventText, Text: "先检查示例。"},
-		{Kind: agent.EventThinking, Text: "Sample reasoning."},
-		{Kind: agent.EventToolStart, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
-		{Kind: agent.EventText, Text: "Which sample?\n- Alpha\n- Beta"},
-		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolDetail: "Sample contents."},
-		{Kind: agent.EventToolEnd, ToolID: "mock-check", ToolAction: agent.ToolActionCommand, ToolTarget: "check-sample"},
-		{Kind: agent.EventText, Text: "Follow-up."},
-		{Kind: agent.EventDone},
-	} {
-		a.applyAgentEvent(th, msg, ev, nil, false)
-	}
-	adapter := &desktopRemoteAdapter{app: a}
-	want := adapter.convertThreadLocked(th, nil, true).Messages[0]
-	data, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wire struct {
-		Timeline []struct {
-			Kind       string
-			Text       string
-			Tools      []core.ToolCall
-			QuestionID string `json:"question_id"`
-		}
-	}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		t.Fatal(err)
-	}
-	if len(wire.Timeline) != 5 {
-		t.Fatalf("expected prose, tools, question, tools, prose, got %s", data)
-	}
-	entries := wire.Timeline
-	if entries[0].Text != "先检查示例。" || entries[4].Text != "Follow-up." ||
-		entries[1].Kind != "activity" || len(entries[1].Tools) != 2 ||
-		entries[1].Tools[0].Kind != "reasoning" || entries[1].Tools[1].Output != "Sample contents." ||
-		entries[2].Kind != "question" || entries[2].QuestionID != want.Questions[0].ID ||
-		len(entries[3].Tools) != 1 || entries[3].Tools[0].ID != "mock-check" {
-		t.Fatalf("incorrect timeline: %s", data)
-	}
-	if len(want.Tools) != 2 || len(want.ReasoningSteps) != 1 {
-		t.Fatalf("legacy mobile fields were not retained: %s", data)
+	for _, provider := range []Provider{ProviderCodex, ProviderAntigravity} {
+		t.Run(string(provider), func(t *testing.T) {
+			a := &App{}
+			a.DisableLiveTerminal()
+			msg := &Message{ID: "mock-answer", ThinkingLive: true}
+			th := &Thread{ID: "mock-thread", Provider: provider, IsDemo: true, Messages: []*Message{msg}}
+			const prompt = "Which sample?\n- [1] Alpha\n- [2] Beta"
+			for _, ev := range []agent.Event{
+				{Kind: agent.EventText, Text: "先检查示例。"},
+				{Kind: agent.EventThinking, Text: "Sample reasoning."},
+				{Kind: agent.EventToolStart, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
+				{Kind: agent.EventText, Text: prompt},
+				{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolDetail: "Sample contents."},
+				{Kind: agent.EventToolEnd, ToolID: "mock-check", ToolAction: agent.ToolActionCommand, ToolTarget: "check-sample"},
+				{Kind: agent.EventText, Text: "Follow-up."},
+				{Kind: agent.EventDone},
+			} {
+				a.applyAgentEvent(th, msg, ev, nil, false)
+			}
+			adapter := &desktopRemoteAdapter{app: a}
+			want := adapter.convertThreadLocked(th, nil, true).Messages[0]
+			data, err := json.Marshal(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Timeline []struct {
+					Kind       string
+					Text       string
+					Tools      []core.ToolCall
+					QuestionID string `json:"question_id"`
+				}
+			}
+			if err := json.Unmarshal(data, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if len(wire.Timeline) != 5 {
+				t.Fatalf("expected five timeline entries, got %s", data)
+			}
+			entries := wire.Timeline
+			if entries[0].Text != "先检查示例。" || strings.TrimSpace(entries[4].Text) != "Follow-up." ||
+				entries[1].Kind != "activity" || len(entries[1].Tools) != 2 ||
+				entries[1].Tools[0].Kind != "reasoning" || entries[1].Tools[1].Output != "Sample contents." ||
+				len(entries[3].Tools) != 1 || entries[3].Tools[0].ID != "mock-check" {
+				t.Fatalf("incorrect timeline: %s", data)
+			}
+			switch provider {
+			case ProviderCodex:
+				if entries[2].Kind != "text" || entries[2].Text != prompt || len(want.Questions) != 0 {
+					t.Fatalf("expected Codex Markdown between activity entries: %s", data)
+				}
+			case ProviderAntigravity:
+				if len(want.Questions) != 1 || entries[2].Kind != "question" || entries[2].QuestionID != want.Questions[0].ID {
+					t.Fatalf("expected Antigravity question between activity entries: %s", data)
+				}
+			}
+			if len(want.Tools) != 2 || len(want.ReasoningSteps) != 1 {
+				t.Fatalf("legacy mobile fields were not retained: %s", data)
+			}
+		})
 	}
 }
 
@@ -310,6 +324,43 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	app.testMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("expected thread deleted from desktop App, still have %d", remaining)
+	}
+}
+
+func TestDesktopRemoteSnapshotIncludesBaseBranchForNonGitWorkspace(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	app.Repos = []Repo{{ID: "notes", Name: "Notes", Path: t.TempDir(), NonGit: true}}
+	auth, err := remote.NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(time.Minute), "Synthetic Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/snapshot", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	app.RemoteHandler(auth).ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("snapshot returned HTTP %d", response.Code)
+	}
+	var snapshot struct {
+		Repos []struct {
+			BaseBranch *string `json:"base_branch"`
+			NonGit     bool    `json:"non_git"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Repos) != 1 || !snapshot.Repos[0].NonGit {
+		t.Fatalf("expected one non-Git workspace, got %+v", snapshot.Repos)
+	}
+	if branch := snapshot.Repos[0].BaseBranch; branch == nil || *branch != "" {
+		t.Fatal("non-Git workspace must serialize base_branch as an empty string")
 	}
 }
 
@@ -976,5 +1027,106 @@ func TestMobileSyncSelfHostedRelayEndToEndAndUI(t *testing.T) {
 	}
 	if app.RemoteRelayURL() != "" || app.RemoteRelayStatus().State != remote.RelayDisconnected {
 		t.Fatalf("expected relay disconnected after disabling, url=%q status=%+v", app.RemoteRelayURL(), app.RemoteRelayStatus())
+	}
+}
+
+func TestMobileSyncCustomURLForwardingAndUI(t *testing.T) {
+	tmp := t.TempDir()
+	prefsPath := filepath.Join(tmp, "preferences.json")
+	devicesPath := filepath.Join(tmp, "remote-devices.json")
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	app.PrefsPath = prefsPath
+	app.WorkspaceName = "我的 Mac 工作站"
+	defer app.Close()
+
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", devicesPath); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+
+	// Invalid scheme is rejected cleanly and surfaced via RemoteCustomError.
+	if err := app.ConfigureCustomSyncURL("ftp://home.example.com"); err == nil {
+		t.Fatalf("expected error for unsupported scheme")
+	}
+	if app.RemoteCustomError() == "" || app.RemoteCustomURL() != "" {
+		t.Fatalf("expected custom error without setting custom URL, err=%q url=%q", app.RemoteCustomError(), app.RemoteCustomURL())
+	}
+
+	// Bare IP:port (typical frp / SSH port-forward target) normalizes to http://
+	// and updates the pairing URL/URI without rotating the active pairing code.
+	codeBefore := app.RemotePairingCode()
+	if err := app.ConfigureCustomSyncURL("198.51.100.10:18420/"); err != nil {
+		t.Fatalf("ConfigureCustomSyncURL: %v", err)
+	}
+	const wantCustom = "http://198.51.100.10:18420"
+	if app.RemoteCustomURL() != wantCustom || app.RemotePairingURL() != wantCustom {
+		t.Fatalf("custom=%q pairing=%q want %q", app.RemoteCustomURL(), app.RemotePairingURL(), wantCustom)
+	}
+	if app.RemotePairingCode() != codeBefore {
+		t.Fatalf("pairing code rotated unexpectedly: %q -> %q", codeBefore, app.RemotePairingCode())
+	}
+	if !strings.Contains(app.RemotePairingURI(), url.QueryEscape(wantCustom)) {
+		t.Fatalf("pairing URI missing custom URL: %q", app.RemotePairingURI())
+	}
+
+	app.persistWG.Wait()
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load saved prefs: %v", err)
+	}
+	if saved.CustomSyncURL != wantCustom || saved.MobileSyncNetwork != mobileSyncNetworkCustom {
+		t.Fatalf("persisted custom=%q net=%q", saved.CustomSyncURL, saved.MobileSyncNetwork)
+	}
+
+	// Render Settings -> Remote & Mobile in Light and Dark themes + QR modal.
+	app.SettingsSection = settingsSecRemote
+	app.OpenSettings()
+	tester.Advance(300 * time.Millisecond)
+	if !tester.HasExactText(app.t("settings.remote.customTitle")) {
+		t.Fatalf("expected custom address section in Remote & Mobile settings")
+	}
+	if !tester.HasExactText(app.t("settings.remote.customStatusReady")) {
+		t.Fatalf("expected configured status badge for custom address")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-remote-custom-zh-light.png"), tester.Image())
+	}
+
+	if err := tester.Click(app.t("settings.general.mobileSyncShowQR")); err != nil {
+		t.Fatalf("open QR modal: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText(app.t("settings.remote.mobileSyncQRHintCustom")) {
+		t.Fatalf("expected custom-specific QR hint in modal")
+	}
+	app.ThemeMode = 2
+	app.Sync()
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-custom-zh-dark.png"), tester.Image())
+	}
+
+	// Switch to LAN inside QR modal, then back to Custom.
+	if err := tester.Click(app.t("settings.general.mobileSyncViaLAN")); err != nil {
+		t.Fatalf("switch to LAN: %v", err)
+	}
+	tester.Frame()
+	if app.RemotePairingURL() != app.RemoteLANURL() {
+		t.Fatalf("expected LAN URL, got %q", app.RemotePairingURL())
+	}
+	if err := tester.Click(app.t("settings.remote.mobileSyncViaCustom")); err != nil {
+		t.Fatalf("switch back to Custom: %v", err)
+	}
+	tester.Frame()
+	if app.RemotePairingURL() != wantCustom {
+		t.Fatalf("expected Custom URL after switching back, got %q", app.RemotePairingURL())
+	}
+
+	// Clearing custom URL falls back cleanly to LAN and persists empty value.
+	if err := app.ConfigureCustomSyncURL(""); err != nil {
+		t.Fatalf("clear custom URL: %v", err)
+	}
+	if app.RemoteCustomURL() != "" || app.RemotePairingURL() != app.RemoteLANURL() {
+		t.Fatalf("expected LAN fallback after clear, custom=%q pairing=%q", app.RemoteCustomURL(), app.RemotePairingURL())
 	}
 }

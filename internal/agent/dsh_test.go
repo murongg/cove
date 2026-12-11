@@ -337,3 +337,30 @@ func TestDSHQuotaParsingAndCredentials(t *testing.T) {
 		t.Fatalf("got quota = %+v", got)
 	}
 }
+
+func TestDSHQuotaCredentialPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	managed := filepath.Join(dir, ".credentials.yaml")
+	records := "version: 1\nrecords:\n  test-plugin/example:\n    kind: api-key\n    env:\n      DEEPSEEK_API_KEY: mock-plugin-key\n"
+	if err := os.WriteFile(managed, []byte(records+"refs:\n  DEEPSEEK_API_KEY: mock-saved\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("OTHER_KEY=unused\nexport DEEPSEEK_API_KEY = 'mock-dotenv' # comment\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"DSH_HOME": dir, "DEEPSEEK_API_KEY": "mock-process"}
+	source := quotaSource{getenv: func(name string) string { return env[name] }}
+	if got := source.dshToken(); got != "mock-saved" {
+		t.Errorf("expected managed credentials to take precedence")
+	}
+	if err := os.WriteFile(managed, []byte(records), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.dshToken(); got != "mock-process" {
+		t.Errorf("expected the process environment before the harness .env, without using a plugin key")
+	}
+	delete(env, "DEEPSEEK_API_KEY")
+	if got := source.dshToken(); got != "mock-dotenv" {
+		t.Errorf("expected the harness .env fallback")
+	}
+}

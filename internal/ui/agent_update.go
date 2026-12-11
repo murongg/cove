@@ -164,7 +164,7 @@ func (a *App) checkInstalledAgentsNow(manual bool) {
 // for a newer release without blocking the UI frame.
 func (a *App) CheckAgentUpdate(prov Provider, manual bool) {
 	st, ok := a.CLIStatus[agent.Provider(prov)]
-	if !ok || !st.Installed || strings.TrimSpace(st.Path) == "" {
+	if !ok || !st.Installed || st.InWSL() || strings.TrimSpace(st.Path) == "" {
 		return
 	}
 	entry := a.agentUpdateEntry(prov)
@@ -231,7 +231,7 @@ func (a *App) CheckAgentUpdate(prov Provider, manual bool) {
 // completion.
 func (a *App) UpdateAgent(prov Provider) {
 	st, ok := a.CLIStatus[agent.Provider(prov)]
-	if !ok || !st.Installed || strings.TrimSpace(st.Path) == "" {
+	if !ok || !st.Installed || st.InWSL() || strings.TrimSpace(st.Path) == "" {
 		return
 	}
 	entry := a.agentUpdateEntry(prov)
@@ -387,6 +387,9 @@ func (a *App) isAnyAgentChecking() bool {
 func (a *App) availableAgentUpdates() []Provider {
 	var out []Provider
 	for _, m := range availableModels {
+		if a.CLIStatus[agent.Provider(m.Provider)].InWSL() {
+			continue
+		}
 		entry := a.AgentUpdates[m.Provider]
 		if entry != nil && entry.Phase == AgentUpdateAvailable {
 			if known, installed := a.isCLIInstalled(m.Provider); known && installed {

@@ -105,6 +105,57 @@ func TestAgentQuotaSwitchesDefaultOffAndPersist(t *testing.T) {
 	}
 }
 
+func TestAgentQuotaHidesUnsupportedProviders(t *testing.T) {
+	for _, theme := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		t.Run(theme.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(theme.dark, "en")
+			defer app.Close()
+			prefs := config.DefaultPreferences()
+			prefs.Onboarded = true
+			prefs.QuotaAgents = []string{string(ProviderKimi), string(ProviderMiMoCode), string(ProviderOhMyPi), string(ProviderCodeBuddy)}
+			app.ApplyPreferences("", prefs)
+			app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+				agent.ProviderKimi:      {Installed: true},
+				agent.ProviderMiMoCode:  {Installed: true},
+				agent.ProviderOhMyPi:    {Installed: true},
+				agent.ProviderCodeBuddy: {Installed: true},
+			}
+			app.ShowSettings = true
+			app.SettingsSection = settingsSecAgents
+			app.Sync()
+			tester.Frame()
+			if _, ok := tester.Find("Track usage for Kimi"); !ok || !app.quota.tracked[ProviderKimi] {
+				t.Error("a supported Agent lost its quota setting")
+			}
+			for _, provider := range []struct {
+				id   Provider
+				name string
+			}{{ProviderMiMoCode, "MiMo Code"}, {ProviderOhMyPi, "Oh My Pi"}, {ProviderCodeBuddy, "CodeBuddy"}} {
+				if _, ok := tester.Find("Track usage for " + provider.name); ok {
+					t.Errorf("found a quota switch for %s", provider.name)
+				}
+				if app.quota.tracked[provider.id] {
+					t.Errorf("restored an unsupported quota setting for %s", provider.name)
+				}
+				app.setAgentQuotaTracking(provider.id, true)
+				if app.quota.tracked[provider.id] {
+					t.Errorf("%s was tracked without an implemented reader", provider.name)
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				if header, ok := tester.Find("Account usage"); ok {
+					tester.Scroll(header.Center(), 0, 1600)
+					tester.Frame()
+				}
+				savePNG(t, filepath.Join(dir, "cove-agent-quota-support-"+theme.name+".png"), tester.Image())
+			}
+		})
+	}
+}
+
 func TestAgentQuotaPollsOnlyTrackedAgentsOnTheirOwnSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		app := NewApp()

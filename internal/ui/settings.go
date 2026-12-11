@@ -266,6 +266,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	nameTitle, nameDesc := a.t("settings.general.workspaceName"), a.t("settings.general.workspaceNameDesc")
 	langTitle, langDesc := a.t("settings.general.language"), a.t("settings.general.languageDesc")
 	edTitle, edDesc := a.t("settings.general.editor"), a.t("settings.general.editorDesc")
+	backgroundTitle, backgroundDesc := a.t("settings.general.backgroundRuns"), a.t("settings.general.backgroundRunsDesc")
 	updTitle := a.t("settings.general.updates")
 	updDesc := a.tf("settings.general.updatesDesc", map[string]any{"version": a.currentAppVersion()})
 	autoUpdTitle, autoUpdDesc := a.t("settings.general.autoUpdate"), a.t("settings.general.autoUpdateDesc")
@@ -274,10 +275,11 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showName := matchesQuery(q, nameTitle, nameDesc)
 	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "简体", "繁體", "日本語", "한국어", "español", "français", "deutsch", "language", "locale")
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
+	showBackground := a.background.client != nil && matchesQuery(q, backgroundTitle, backgroundDesc, "background", "quit")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showUpd && !showAutoUpd && !showOb {
+	if !showName && !showLang && !showEd && !showBackground && !showUpd && !showAutoUpd && !showOb {
 		return false
 	}
 
@@ -347,6 +349,13 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					}
 				})
 				components.Segmented(pal, edSig, false, "VS Code", "Cursor", "Zed")
+			})
+		}
+
+		if showBackground {
+			components.SettingRow(pal, backgroundTitle, backgroundDesc, func() {
+				enabled := ui.NewSignal(a.BackgroundRuns)
+				components.Switch(pal, "set-background-runs", enabled, backgroundTitle, a.setBackgroundRuns)
 			})
 		}
 
@@ -424,12 +433,15 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 	if tsURL != "" {
 		tsDesc = a.tf("settings.remote.tailscaleDetected", map[string]any{"url": tsURL})
 	}
+	customTitle := a.t("settings.remote.customTitle")
+	customDesc := a.tf("settings.remote.customDesc", map[string]any{"port": a.remoteListenPort()})
 	relayTitle, relayDesc := a.t("settings.general.relayTitle"), a.t("settings.general.relayDesc")
 
 	showMobile := matchesQuery(q, mobileTitle, mobileDesc, "mobile", "iphone", "android", "lan", "sync", "pair", "remote", "qr", "手机", "同步", "局域网", "配对", "远程", "二维码")
 	showTailscale := matchesQuery(q, tsTitle, tsDesc, tsURL, "tailscale", "tailnet", "vpn", "remote", "远程", "跨网")
+	showCustom := matchesQuery(q, customTitle, customDesc, a.CustomSyncURL, "custom", "tcp", "frp", "ssh", "proxy", "forward", "port", "tunnel", "ddns", "自定义", "端口", "转发", "穿透", "反代")
 	showRelay := matchesQuery(q, relayTitle, relayDesc, a.RelayURL, "relay", "tunnel", "remote", "vps", "vpn", "中转", "穿透", "远程", "服务器")
-	if !showMobile && !showTailscale && !showRelay {
+	if !showMobile && !showTailscale && !showCustom && !showRelay {
 		return false
 	}
 
@@ -525,6 +537,10 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 
 		if showTailscale {
 			a.renderMobileSyncTailscaleRow(pal)
+		}
+
+		if showCustom {
+			a.renderMobileSyncCustomRow(pal)
 		}
 
 		if showRelay {
@@ -938,6 +954,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			enabled := installed && a.EnabledAgents[prov]
 			pickerOpen := installed && a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov
 			updEntry := a.AgentUpdates[prov]
+			inWSL := a.CLIStatus[agent.Provider(prov)].InWSL()
 
 			ui.Column().Key("agent-row-"+string(prov)).Style(
 				s.Width(s.Fill),
@@ -968,7 +985,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 								ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
 									ui.Text(m.CLI).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 								})
-								if installed {
+								if installed && !inWSL {
 									a.renderAgentInlineVersionMeta(pal, updEntry)
 									if auth, ok := a.CLIAuth[agent.Provider(prov)]; ok {
 										switch auth.State {
@@ -984,7 +1001,9 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 						})
 					})
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-						if installed {
+						if inWSL {
+							components.Badge(pal.SuccessBg, pal.Success, a.t("cli.installed"))
+						} else if installed {
 							a.renderAgentInlineUpdateControls(pal, m, known, updEntry)
 						} else if known {
 							components.Badge(pal.WarningBg, pal.Warning, a.t("cli.missing"))
@@ -1481,8 +1500,9 @@ func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool
 // row at the same time.
 func (a *App) renderMobileSyncNetworkRow(pal components.Palette, keyPrefix string, showMissingHint bool) {
 	tsURL := a.RemoteTailscaleURL()
+	customURL := a.RemoteCustomURL()
 	relayURL := a.RemoteRelayURL()
-	if tsURL == "" && relayURL == "" {
+	if tsURL == "" && customURL == "" && relayURL == "" {
 		if !showMissingHint {
 			return
 		}
@@ -1503,9 +1523,12 @@ func (a *App) renderMobileSyncNetworkRow(pal components.Palette, keyPrefix strin
 	if relayURL != "" {
 		choices = append(choices, netChoice{mode: mobileSyncNetworkRelay, label: a.t("settings.general.mobileSyncViaRelay")})
 	}
+	if customURL != "" {
+		choices = append(choices, netChoice{mode: mobileSyncNetworkCustom, label: a.t("settings.remote.mobileSyncViaCustom")})
+	}
 	if tsURL != "" {
 		tsMode := ""
-		if relayURL != "" {
+		if relayURL != "" || customURL != "" {
 			tsMode = mobileSyncNetworkTailscale
 		}
 		choices = append(choices, netChoice{mode: tsMode, label: a.t("settings.general.mobileSyncViaTailscale")})
@@ -1518,6 +1541,10 @@ func (a *App) renderMobileSyncNetworkRow(pal components.Palette, keyPrefix strin
 		switch ch.mode {
 		case mobileSyncNetworkRelay:
 			if activeURL == relayURL {
+				activeIdx = i
+			}
+		case mobileSyncNetworkCustom:
+			if activeURL == customURL {
 				activeIdx = i
 			}
 		case mobileSyncNetworkLAN:
@@ -1590,6 +1617,61 @@ func (a *App) renderMobileSyncTailscaleRow(pal components.Palette) {
 				components.SecondaryButton(pal, a.t("settings.general.mobileSyncDetect"), icons.refresh).Key("set-ts-detect").OnClick(func() {
 					a.refreshTailscaleAsync()
 				})
+			})
+		})
+	})
+}
+
+func (a *App) renderMobileSyncCustomRow(pal components.Palette) {
+	customURL := a.RemoteCustomURL()
+	statusText := a.t("settings.remote.customStatusOff")
+	statusCol := pal.TextMuted
+	if customURL != "" {
+		statusText = a.t("settings.remote.customStatusReady")
+		statusCol = pal.Success
+	}
+	applyCustom := func() {
+		_ = a.ConfigureCustomSyncURL(a.sig.customSyncURL.Peek())
+	}
+
+	ui.Column().Key("set-mobile-custom").Style(s.Width(s.Fill)).Children(func() {
+		components.SettingRow(pal, a.t("settings.remote.customTitle"), a.tf("settings.remote.customDesc", map[string]any{"port": a.remoteListenPort()}), func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+				ui.Box().Style(
+					s.Width(6),
+					s.Height(6),
+					s.Radius(components.RadiusPill),
+					s.Background(statusCol),
+					s.NoShrink(true),
+				)
+				ui.Text(statusText).Style(
+					s.FontSize(11),
+					s.TextColor(statusCol),
+					s.SingleLine(true),
+				)
+			})
+		})
+
+		components.Inset(pal).Key("set-custom-card").Style(
+			s.Width(s.Fill),
+			s.Padding(10, 12),
+			s.Margin(8, 0, 8, 0),
+		).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Row().Key("set-custom-form").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						components.TextField(pal, "set-custom-url", a.sig.customSyncURL, a.t("settings.remote.customURLPlaceholder")).OnSubmit(applyCustom)
+					})
+					components.SecondaryButton(pal, a.t("settings.remote.customApply"), icons.check).Key("set-custom-apply").OnClick(applyCustom)
+					if customURL != "" {
+						components.GhostButton(pal, a.t("settings.remote.customClear"), icons.closeX, pal.TextMuted, false).Key("set-custom-clear").OnClick(func() {
+							_ = a.ConfigureCustomSyncURL("")
+						})
+					}
+				})
+				if errMsg := a.RemoteCustomError(); errMsg != "" {
+					ui.Text(errMsg).Style(s.FontSize(11), s.TextColor(pal.Danger))
+				}
 			})
 		})
 	})

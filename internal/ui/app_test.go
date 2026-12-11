@@ -1408,15 +1408,12 @@ func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
 
 func TestBrandIconsUseSupportedSVG(t *testing.T) {
 	brands := map[string]*ui.SVG{
-		"cove":        icons.logo,
-		"cove-mono":   icons.logoMono,
-		"claude":      icons.claude,
-		"codex":       icons.codex,
-		"gemini":      icons.gemini,
-		"antigravity": icons.antigravity,
-		"opencode":    icons.opencode,
-		"hermes":      icons.hermes,
-		"zcode":       icons.zcode,
+		"cove":      icons.logo,
+		"cove-mono": icons.logoMono,
+		"gemini":    icons.gemini,
+	}
+	for _, model := range availableModels {
+		brands[string(model.Provider)] = providerIcon(model.Provider)
 	}
 	for name, svg := range brands {
 		if svg == nil {
@@ -1425,6 +1422,27 @@ func TestBrandIconsUseSupportedSVG(t *testing.T) {
 		if unsupported := svg.Unsupported(); len(unsupported) > 0 {
 			t.Fatalf("brand icon %q uses unsupported SVG features: %v", name, unsupported)
 		}
+	}
+}
+
+func TestAgentsUseDistinctBrandIcons(t *testing.T) {
+	seen := make(map[*ui.SVG]Provider)
+	pal := components.NewPalette(false)
+	for _, model := range availableModels {
+		p := model.Provider
+		t.Run(string(p), func(t *testing.T) {
+			icon := providerIcon(p)
+			if icon == nil || icon == icons.terminal {
+				t.Error("agent has no brand icon")
+			}
+			if other, exists := seen[icon]; exists {
+				t.Errorf("agent shares its icon with %s", other)
+			}
+			seen[icon] = p
+			if modelIcon, _ := modelIconAndColor(string(p), pal); modelIcon != icon {
+				t.Error("default model uses a different icon from its agent")
+			}
+		})
 	}
 }
 

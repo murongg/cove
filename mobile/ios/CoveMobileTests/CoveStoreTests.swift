@@ -428,6 +428,22 @@ struct CoveStoreTests {
         #expect(LiveCoveServeClient.parsePairingURI("https://example.com") == nil)
     }
 
+    @Test func liveClientDecodesSnapshotWithBranchlessWorkspace() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotFixtureProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let client = try LiveCoveServeClient(
+            credentials: PairedHostCredentials(baseURL: "https://mock-host.invalid", token: "mock-token", deviceID: "mock-device", hostName: "Mock host"),
+            session: session
+        )
+
+        let snapshot = try await client.fetchSnapshot()
+        #expect(snapshot.host.isOnline)
+        #expect(snapshot.repos.map(\.id) == ["notes", "drafts", "project"])
+        #expect(snapshot.repos.map(\.baseBranch) == ["main", "main", "develop"])
+    }
+
     @Test func sseByteParserEmitsFramesAcrossBlankLineDelimiters() {
         let stream =
             ": ping\n\n" +
@@ -689,6 +705,35 @@ struct CoveStoreTests {
     #expect(ChatTurn(role: .assistant, text: "Full transcript", questions: [question]).assistantProse.isEmpty)
     #expect(!question.canSubmit([AgentQuestionAnswer()]))
     #expect(question.canSubmit([AgentQuestionAnswer(other: "Blue")]))
+}
+
+private final class SnapshotFixtureProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "mock-host.invalid" && request.url?.path == "/api/v1/snapshot"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let client,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
+        let body = """
+        {
+          "host":{"id":"mock-host","name":"Mock host","tailscale_host":"","version":"v0.20.0","online":true},
+          "repos":[
+            {"id":"notes","name":"Notes","path":"/synthetic/notes","non_git":true},
+            {"id":"drafts","name":"Drafts","path":"/synthetic/drafts","non_git":true,"base_branch":""},
+            {"id":"project","name":"Project","path":"/synthetic/project","base_branch":"develop","branches":["develop"]}
+          ],
+          "event_seq":0
+        }
+        """
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: Data(body.utf8))
+        client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private final class QueueFixtureProtocol: URLProtocol, @unchecked Sendable {

@@ -3,18 +3,17 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
 )
 
-func grokACPConfig() acpConfig {
+func grokACPConfig(req RunRequest) acpConfig {
 	return acpConfig{
 		Label:        "grok agent stdio",
 		ProviderName: "Grok Build",
 		Args:         []string{"--no-auto-update", "agent", "stdio"},
-		AuthMethod:   grokAuthMethod,
+		AuthMethod:   func(raw json.RawMessage) (string, error) { return grokAuthMethod(raw, req.getenv("XAI_API_KEY")) },
 		Notification: (&grokNotifications{workflows: make(map[string]string)}).handle,
 	}
 }
@@ -153,7 +152,7 @@ func (n *grokNotifications) emitHooks(eventID, eventName string, runs []grokHook
 	}
 }
 
-func grokAuthMethod(raw json.RawMessage) (string, error) {
+func grokAuthMethod(raw json.RawMessage, apiKey string) (string, error) {
 	type authMethod struct{ ID string }
 	var init struct {
 		AuthMethods []authMethod `json:"authMethods"`
@@ -167,7 +166,7 @@ func grokAuthMethod(raw json.RawMessage) (string, error) {
 	if len(init.AuthMethods) == 0 {
 		return "", nil
 	}
-	if strings.TrimSpace(os.Getenv("XAI_API_KEY")) != "" && slices.Contains(init.AuthMethods, authMethod{"xai.api_key"}) {
+	if strings.TrimSpace(apiKey) != "" && slices.Contains(init.AuthMethods, authMethod{"xai.api_key"}) {
 		return "xai.api_key", nil
 	}
 	// Newer Grok builds advertise the method for their saved credentials in initialization metadata.

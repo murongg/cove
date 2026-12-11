@@ -6,6 +6,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/remote"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -33,18 +34,19 @@ func (a *QuestionAnswerState) ensureOtherSig() *ui.Signal[string] {
 // QuestionCardState holds a parsed or structured questionnaire attached to an
 // assistant message along with per-question selection state.
 type QuestionCardState struct {
-	ID         string
-	Responder  agent.QuestionResponder
-	QuestionID string
-	SourceText string
-	SourceEnd  int
-	Parsed     bool
-	Structured bool
-	BeforeText string
-	AfterText  string
-	Questions  []agent.QuestionItem
-	Answers    []QuestionAnswerState
-	Submitted  bool
+	ID                string
+	Responder         agent.QuestionResponder
+	QuestionID        string
+	backgroundPending bool
+	SourceText        string
+	SourceEnd         int
+	Parsed            bool
+	Structured        bool
+	BeforeText        string
+	AfterText         string
+	Questions         []agent.QuestionItem
+	Answers           []QuestionAnswerState
+	Submitted         bool
 
 	// rev notifies reactive regions inside this card (header progress, option
 	// highlights, and footer controls) without remounting focused Other inputs.
@@ -253,6 +255,13 @@ func resolveMessageQuestions(t *Thread, m *Message, displayText string) (string,
 	if m.ThinkingLive && (m.Questions == nil || m.Questions.QuestionID == "") {
 		return displayText, nil, ""
 	}
+	// Codex sends questions over RPC. Preserve its Markdown even alongside a question card.
+	if t != nil && t.Provider == ProviderCodex {
+		if card := m.Questions; card != nil && card.Structured && len(card.Questions) > 0 {
+			return displayText, card, ""
+		}
+		return displayText, nil, ""
+	}
 	if m.Questions != nil && m.Questions.Structured {
 		if m.Questions.SourceText != displayText {
 			m.Questions.SourceText = displayText
@@ -274,9 +283,6 @@ func resolveMessageQuestions(t *Thread, m *Message, displayText string) (string,
 
 	if m.Questions == nil || !m.Questions.Parsed || m.Questions.SourceText != displayText {
 		parsed, ok := agent.ExtractQuestionPrompt(displayText)
-		if !ok && t != nil && t.Provider == ProviderCodex {
-			parsed, ok = agent.ExtractCodexQuestionPrompt(displayText)
-		}
 		if ok && len(parsed.Questions) > 0 {
 			st := newQuestionCardState(parsed.Questions, false)
 			st.SourceText = displayText
@@ -350,6 +356,17 @@ func (a *App) replyToQuestion(pane *ChatPane, thread *Thread, card *QuestionCard
 }
 
 func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer, cancel bool) bool {
+	if thread.background != nil && card.QuestionID != "" {
+		if card.Responder != nil {
+			if cancel {
+				answers = nil
+			}
+			return card.Responder.Reply(answers)
+		}
+		return !cancel && a.sendBackgroundAction(thread, remote.DesktopAction{
+			QuestionID: card.QuestionID, Answer: agent.FormatQuestionReply(card.Questions, answers, a.t("chat.questionOther")),
+		})
+	}
 	if card.Responder != nil {
 		if cancel {
 			answers = nil
@@ -361,6 +378,11 @@ func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answe
 		!thread.RunHandle.ResolveUserInput(card.QuestionID, agent.FormatQuestionReply(card.Questions, answers, a.t("chat.questionOther"))) {
 		return false
 	}
+	a.applyQuestionDecision(thread, card, answers, cancel)
+	return true
+}
+
+func (a *App) applyQuestionDecision(thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer, cancel bool) {
 	if !cancel {
 		card.ensureAnswerSlices()
 		for i, answer := range answers {
@@ -384,11 +406,12 @@ func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answe
 		}
 	}
 	card.Submitted = !cancel
+	card.backgroundPending = false
 	if thread.Status == StatusWaiting && card.QuestionID != "" {
 		thread.Status = StatusRunning
 	}
+	card.bump()
 	a.publishRemoteEvent("question.resolved", map[string]string{"thread_id": thread.ID})
-	return true
 }
 
 func (a *App) renderQuestionCard(
@@ -415,6 +438,9 @@ func (a *App) renderQuestionCard(
 	if qCard.ID != "" {
 		cardID += "-" + qCard.ID
 		interactive = isLast && m.ThinkingLive && qCard.Responder != nil && qCard.Responder.Pending()
+	}
+	if t != nil && t.background != nil && qCard.backgroundPending && !qCard.Submitted {
+		interactive = true
 	}
 	total := len(qCard.Questions)
 

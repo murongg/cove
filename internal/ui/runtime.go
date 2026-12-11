@@ -279,6 +279,9 @@ func (a *App) hasWorktreePath(p string) bool {
 // refreshModelsForProviderAsync reloads live model catalogs from local CLIs
 // (agy models / Codex models_cache.json) when requested from the model picker.
 func (a *App) refreshModelsForProviderAsync(p Provider) {
+	if a.CLIStatus[agent.Provider(p)].InWSL() {
+		return
+	}
 	switch p {
 	case ProviderClaude:
 		go func() {
@@ -447,7 +450,7 @@ func (a *App) RefreshCLIStatus() {
 			status := agent.DetectCLIs()
 			auth := make(map[agent.Provider]agent.AuthStatus, len(status))
 			for prov, st := range status {
-				if st.Installed {
+				if st.Installed && !st.InWSL() {
 					auth[prov] = agent.ProbeAuthStatus(prov)
 				}
 			}
@@ -972,7 +975,8 @@ func (a *App) effectiveWorkDir(th *Thread) string {
 }
 
 func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
-	if a.Runner == nil {
+	useBackground := a.BackgroundRuns && a.background.client != nil && !th.IsDemo && a.PrefsPath != ""
+	if a.Runner == nil && !useBackground {
 		return
 	}
 	th.cancelTurn()
@@ -1010,13 +1014,40 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 
-		ContextWindow: th.ContextWindowID,
+		ContextWindow:          th.ContextWindowID,
+		SessionCacheGeneration: a.background.sessionCacheGeneration,
 	}
 	if a.HookServer != nil {
 		req.HookURL = a.HookServer.ThreadURL(th.ID)
 	}
 
 	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
+
+	startedAt := th.StartedAt
+	captureBaseline := func(ctx context.Context) turnDiffBaseline {
+		baseline := turnDiffBaseline{StartedAt: startedAt}
+		if !isDemo && hasGitDiffs && wtPath != "" {
+			if isMultiRepo {
+				if changes, err := git.MultiRepoStatusAndDiffs(ctx, wtPath, multiSubRepos); err == nil {
+					baseline.Snap = fileChangesSnapshot(changes)
+					baseline.Valid = true
+				}
+			} else {
+				baseline.Head = git.HeadSHA(ctx, wtPath)
+				baseline.ReflogCount = git.HeadReflogCount(ctx, wtPath)
+				if changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch); err == nil {
+					baseline.Snap = fileChangesSnapshot(changes)
+					baseline.Valid = true
+				}
+			}
+		}
+
+		return baseline
+	}
+	if useBackground {
+		a.launchBackgroundRun(th, msg, req, terminalDone, captureBaseline)
+		return
+	}
 
 	// Snapshot the worktree's pre-turn diff strictly before spawning the agent CLI
 	// (in the same goroutine to guarantee happens-before ordering without blocking
@@ -1074,7 +1105,6 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	})
 	th.RunHandle = wrapperHandle
 	th.runningMessage = msg
-	startedAt := th.StartedAt
 
 	go func() {
 		// The TUI may still be writing its transcript while the PTY shuts down.
@@ -1086,22 +1116,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				return
 			}
 		}
-		baseline := turnDiffBaseline{StartedAt: startedAt}
-		if !isDemo && hasGitDiffs && wtPath != "" {
-			if isMultiRepo {
-				if changes, err := git.MultiRepoStatusAndDiffs(turnCtx, wtPath, multiSubRepos); err == nil {
-					baseline.Snap = fileChangesSnapshot(changes)
-					baseline.Valid = true
-				}
-			} else {
-				baseline.Head = git.HeadSHA(turnCtx, wtPath)
-				baseline.ReflogCount = git.HeadReflogCount(turnCtx, wtPath)
-				if changes, err := git.StatusAndDiffs(turnCtx, wtPath, baseBranch); err == nil {
-					baseline.Snap = fileChangesSnapshot(changes)
-					baseline.Valid = true
-				}
-			}
-		}
+		baseline := captureBaseline(turnCtx)
 
 		handleMu.Lock()
 		aborted := cancelled || turnCtx.Err() != nil
@@ -1401,12 +1416,12 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	case agent.EventQuestions:
 		if len(ev.Questions) > 0 {
 			card := newQuestionCardState(ev.Questions, true)
+			card.QuestionID = ev.QuestionID
 			if ev.QuestionRequest != nil {
 				card.ID = a.nextID("q")
 				card.Responder = ev.QuestionRequest
 				msg.LiveQuestions = append(msg.LiveQuestions, card)
 			} else {
-				card.QuestionID = ev.QuestionID
 				msg.Questions = card
 				if ev.QuestionID != "" {
 					th.Status = StatusWaiting
@@ -1643,19 +1658,31 @@ func (m *Message) completeActivity() {
 }
 
 func (m *Message) finishStream() {
-	m.textBlocks = nil
-	m.ThinkingLive = false
-	m.completeActivity()
+	m.finishOutput()
+	m.clearAgentRequests()
+}
+
+func (m *Message) clearAgentRequests() {
 	for _, card := range m.LiveQuestions {
 		card.Responder = nil
+		card.backgroundPending = false
 	}
-	m.WorkOpen = false
-	m.WorkLiveCollapsed = false
+	if m.Questions != nil {
+		m.Questions.backgroundPending = false
+	}
 	for _, ap := range m.Approvals {
 		if ap.State == ApprovalPending {
 			ap.State = ApprovalCancelled
 		}
 	}
+}
+
+func (m *Message) finishOutput() {
+	m.textBlocks = nil
+	m.ThinkingLive = false
+	m.completeActivity()
+	m.WorkOpen = false
+	m.WorkLiveCollapsed = false
 	if m.Tools == nil {
 		return
 	}
@@ -1745,6 +1772,10 @@ func (th *Thread) cancelTurn() {
 }
 
 func (a *App) stopThreadRun(th *Thread, m *Message) {
+	if th.background != nil {
+		th.RunHandle.Cancel()
+		return
+	}
 	if th.runningMessage != nil {
 		m = th.runningMessage
 	}
@@ -2358,6 +2389,11 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		return
 	}
 
+	if th.background != nil {
+		th.background.openTUI = true
+		th.RunHandle.Cancel()
+		return
+	}
 	// Cancel any active headless stream turn before attaching interactive TUI to
 	// avoid two processes mutating the same session/worktree concurrently.
 	th.cancelTurn()
@@ -2375,13 +2411,17 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		)
 	}
 	dir := a.effectiveWorkDir(th)
+	cli := a.CLIStatus[req.Provider]
+	if cli.InWSL() {
+		req.WorktreePath = dir
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	th.cancelTUIStart = cancel
 	th.AgentTermErr = ""
 
 	// CLI lookup and Ghostty library loading can block the window's event loop.
 	go func() {
-		spec, err := agent.BuildInteractiveCommand(req, true)
+		spec, err := cli.BuildInteractiveCommand(req)
 		if ctx.Err() != nil {
 			return
 		}

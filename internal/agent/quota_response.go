@@ -364,10 +364,18 @@ func parseGrokQuota(data []byte) (Quota, error) {
 	if reply.Config != nil {
 		b = *reply.Config
 	}
-	q := Quota{Plan: b.Plan}
-	reset := quotaTime(firstNonEmpty(b.Period.End, b.End))
-	if b.Period.Type == "USAGE_PERIOD_TYPE_WEEKLY" {
-		q.addWindow("", quotaWeek, b.Percent, reset)
+	q := Quota{Plan: firstNonEmpty(b.Plan, reply.billing.Plan)}
+	var minutes int
+	switch b.Period.Type {
+	case "USAGE_PERIOD_TYPE_WEEKLY":
+		minutes = quotaWeek
+	case "USAGE_PERIOD_TYPE_MONTHLY":
+		minutes = quotaMonth
+	}
+	if minutes != 0 && b.Percent != nil {
+		// The legacy amount fields may describe a different billing period.
+		q.addWindow("", minutes, b.Percent, quotaTime(firstNonEmpty(b.Period.End, b.End)))
+		return q.reading()
 	}
 	number := func(a amount) (float64, error) {
 		return strconv.ParseFloat(strings.Trim(string(a.Value), "\""), 64)
@@ -376,7 +384,11 @@ func parseGrokQuota(data []byte) (Quota, error) {
 	used, usedErr := number(b.Used)
 	if limitErr == nil && usedErr == nil && limit > 0 {
 		percent := used / limit * 100
-		q.addWindow("", quotaMonth, &percent, reset)
+		reset := b.End
+		if minutes == quotaMonth {
+			reset = firstNonEmpty(reset, b.Period.End)
+		}
+		q.addWindow("", quotaMonth, &percent, quotaTime(reset))
 	}
 	return q.reading()
 }

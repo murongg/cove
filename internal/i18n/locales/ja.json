@@ -564,6 +564,8 @@
   "settings.general.langAuto": "システム",
   "settings.general.editor": "外部エディタ",
   "settings.general.editorDesc": "チャット上部から「エディタ」を押したときに起動するツール。",
+  "settings.general.backgroundRuns": "チャットのタスクをバックグラウンドで実行",
+  "settings.general.backgroundRunsDesc": "新しいチャットタスクは Cove を終了しても続行できます。変更は今後開始するタスクに適用されます。",
   "settings.general.setupGuide": "初回セットアップガイド",
   "settings.general.setupGuideDesc": "言語と Agent を選ぶ 2 ステップのガイドを再度開きます。",
   "settings.general.reopenGuide": "ガイドを開く",
@@ -840,5 +842,14 @@
   "diagram.expand": "拡大表示",
   "diagram.copy": "コピー",
   "diagram.copied": "コピー済み",
-  "diagram.details": "詳細"
+  "diagram.details": "詳細",
+  "settings.remote.mobileSyncViaCustom": "カスタム",
+  "settings.remote.mobileSyncQRHintCustom": "Cove Mobile でこの QR コードをスキャンすると、設定したカスタム転送アドレスに直接接続します。",
+  "settings.remote.customTitle": "カスタムアドレス / ポート転送",
+  "settings.remote.customDesc": "frp、SSH ポート転送、Cloudflare Tunnel、リバースプロキシ等で公開した外部アドレスを指定します（ローカルポート {port} へ転送）。",
+  "settings.remote.customURLPlaceholder": "https://home.example.com または 1.2.3.4:18420",
+  "settings.remote.customApply": "適用",
+  "settings.remote.customClear": "クリア",
+  "settings.remote.customStatusReady": "設定済み",
+  "settings.remote.customStatusOff": "未設定"
 }

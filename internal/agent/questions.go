@@ -193,67 +193,8 @@ func ExtractQuestionPrompt(text string) (*QuestionPrompt, bool) {
 	}, true
 }
 
-// ExtractCodexQuestionPrompt recovers the latest questionnaire in a Codex
-// transcript using the plain Markdown form of an async question.
-func ExtractCodexQuestionPrompt(text string) (*QuestionPrompt, bool) {
-	if !strings.Contains(text, "\n- ") {
-		return nil, false
-	}
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	var fenceChar byte
-	var fenceLen int
-	var questions []QuestionItem
-	var start, end int
-	for i, line := range lines {
-		wasFenced := fenceLen > 0
-		updateFenceState(line, &fenceChar, &fenceLen)
-		if wasFenced || fenceLen > 0 || (i > 0 && strings.TrimSpace(lines[i-1]) != "") {
-			continue
-		}
-		// shortcut: plain transcripts lack question metadata, so require a
-		// question mark and adjacent, unindented bullets. Prefer metadata when available.
-		title := strings.TrimSpace(line)
-		if title != line || !(strings.HasSuffix(title, "?") || strings.HasSuffix(title, "？")) {
-			continue
-		}
-		var options []QuestionOption
-		hasOther := false
-		j := i + 1
-		for ; j < len(lines); j++ {
-			label, bullet := strings.CutPrefix(lines[j], "- ")
-			label = strings.TrimSpace(label)
-			// Bracketed lists can be tasks, references, or the numbered
-			// format already handled by ExtractQuestionPrompt.
-			if !bullet || label == "" || strings.HasPrefix(label, "[") {
-				break
-			}
-			option := buildQuestionOption(len(options)+1, label)
-			options = append(options, option)
-			hasOther = hasOther || isExplicitOtherOption(option.Label)
-		}
-		if len(options) < 2 || (j < len(lines) && strings.TrimSpace(lines[j]) != "") {
-			continue
-		}
-		if len(questions) == 0 || strings.TrimSpace(strings.Join(lines[end:i], "\n")) != "" {
-			questions = nil
-			start = i
-		}
-		questions = append(questions, QuestionItem{Prompt: title, Options: options, HasOther: hasOther})
-		end = j
-	}
-	if len(questions) == 0 {
-		return nil, false
-	}
-	return &QuestionPrompt{
-		BeforeText: strings.TrimRight(strings.Join(lines[:start], "\n"), " \t\n"),
-		AfterText:  strings.TrimLeft(strings.Join(lines[end:], "\n"), " \t\n"),
-		Questions:  questions,
-		EndOffset:  questionEndOffset(text, end),
-	}, true
-}
-
 func questionEndOffset(text string, endLine int) int {
-	// Both parsers normalize line endings. Count bytes in the original text
+	// Parsing normalizes line endings. Count bytes in the original text
 	// and stop before the final option's line break and any following prose.
 	remaining := text
 	for range endLine - 1 {

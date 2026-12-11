@@ -64,8 +64,13 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		return
 	}
 	if t.IsDemo || !t.isWorktree() {
-		a.forgetWorktree(id)
-		done(git.WorktreeRemoval{}, nil)
+		remove := func() {
+			a.forgetWorktree(id)
+			done(git.WorktreeRemoval{}, nil)
+		}
+		if !a.stopBackgroundBefore(remove, t) {
+			remove()
+		}
 		return
 	}
 	repo := a.repoByID(t.RepoID)

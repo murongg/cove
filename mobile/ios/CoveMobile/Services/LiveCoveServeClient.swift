@@ -561,15 +561,17 @@ private struct RepoDTO: Decodable {
     let id: String
     let name: String
     let path: String
-    let base_branch: String
+    // Some desktop releases omit this key for non-Git workspaces.
+    let base_branch: String?
     let branches: [String]?
 
     func toDomain() -> HostRepo {
-        HostRepo(
+        let branch = base_branch ?? ""
+        return HostRepo(
             id: id,
             name: name,
             path: path,
-            baseBranch: base_branch.isEmpty ? "main" : base_branch,
+            baseBranch: branch.isEmpty ? "main" : branch,
             branches: branches ?? []
         )
     }

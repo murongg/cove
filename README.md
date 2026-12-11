@@ -96,14 +96,21 @@ CGO_ENABLED=0 go run .
 CGO_ENABLED=0 go build -o cove .
 ```
 
+### Agent CLIs in WSL
+
+On Windows, Cove looks for each supported agent CLI in your default WSL distribution when its Windows executable is unavailable. Install and sign in to the CLI inside WSL, then choose **Settings → Agents → Re-detect** in Cove. Use `wsl.exe --set-default <Distribution>` if you installed the CLI in a different distribution. Update WSL installations from within that distribution.
+
+When sharing a linked worktree between Windows Git and Linux Git, both need to be able to resolve its Git metadata paths. Recent Git versions support relative links for this setup.
+
 ## Mobile Sync & Headless Mode (`cove serve`)
 
 Cove can stream live agent sessions, tool approvals, and diffs to **Cove Mobile** on your phone:
 
 1. **From Desktop:** Open **Settings → Remote & Mobile → Mobile LAN sync**, toggle it on, and scan the QR code from Cove Mobile.
 2. **Over Tailscale (anywhere, 4G/5G):** Cove automatically detects your local Tailscale tailnet and advertises your Tailscale IP or `tailscale serve` HTTPS URL in the pairing QR code. See [docs/en/tailscale-setup.md](docs/en/tailscale-setup.md) for the step-by-step setup guide.
-3. **Via Self-Hosted Relay (anywhere, no VPN):** Keep Cove running on your local computer and route mobile traffic through a lightweight stateless `cove-serve relay` server on your own VPS (`cove-serve relay` + outbound WebSocket/`yamux` reverse tunnel — no Tailscale or mobile VPN needed). Configure it in **Settings → Remote & Mobile → Self-hosted relay** or pass `--relay` / `--relay-secret` to `cove-serve`. See [docs/en/relay-setup.md](docs/en/relay-setup.md) for Caddy, Nginx, and systemd setup examples.
-4. **Headless Daemon:** Run Cove on an always-on Mac mini, Linux box, or Windows host without a GUI. The one-click installers download the lightweight headless `cove-serve` binary (built from `cmd/cove-serve` with zero GUI dependencies, falling back to the full archive on older releases) and configure auto-start (`systemd` on Linux, `launchd` on macOS, Scheduled Task on Windows):
+3. **Via Custom Address / Port Forwarding (`frp`, SSH, Cloudflare Tunnel, reverse proxy):** Already forwarding local port `8420` via `frp`, `ssh -R`, Cloudflare Tunnel, or Nginx/Caddy? Enter your external URL (e.g. `https://home.example.com` or `1.2.3.4:18420`) under **Settings → Remote & Mobile → Custom address / Port forwarding** (or pass `--public-host` to `cove-serve`) to generate a direct pairing QR code.
+4. **Via Self-Hosted Relay (anywhere, no VPN):** Keep Cove running on your local computer and route mobile traffic through a lightweight stateless `cove-serve relay` server on your own VPS (`cove-serve relay` + outbound WebSocket/`yamux` reverse tunnel — no Tailscale or mobile VPN needed). Configure it in **Settings → Remote & Mobile → Self-hosted relay** or pass `--relay` / `--relay-secret` to `cove-serve`. See [docs/en/relay-setup.md](docs/en/relay-setup.md) for Caddy, Nginx, and systemd setup examples.
+5. **Headless Daemon:** Run Cove on an always-on Mac mini, Linux box, or Windows host without a GUI. The one-click installers download the lightweight headless `cove-serve` binary (built from `cmd/cove-serve` with zero GUI dependencies, falling back to the full archive on older releases) and configure auto-start (`systemd` on Linux, `launchd` on macOS, Scheduled Task on Windows):
 
 ```sh
 # macOS & Linux — one-click install & start background service

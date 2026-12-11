@@ -96,14 +96,21 @@ CGO_ENABLED=0 go run .
 CGO_ENABLED=0 go build -o cove .
 ```
 
+### 使用 WSL 中的 Agent CLI
+
+在 Windows 上，Cove 会优先查找各 Agent 的 Windows 可执行文件，找不到时再查找默认 WSL 发行版中的 CLI。在 WSL 中安装并登录后，打开 Cove 的 **设置 → Agent → 重新检测**。如果 CLI 安装在其他发行版，可以用 `wsl.exe --set-default <发行版名>` 切换默认发行版。请在相应的发行版中更新 CLI。
+
+Windows Git 和 Linux Git 共用链接工作树时，两边都需要能解析其 Git 元数据路径。较新的 Git 版本支持为这种场景使用相对路径链接。
+
 ## 移动端实时同步与无界面模式（`cove serve`）
 
 你可以在手机上的 **Cove Mobile** 实时查看 Agent 输出、处理权限审批并浏览代码变更：
 
 1. **桌面端一键开启：** 打开 **设置 → 远程与手机 → 手机端局域网实时同步**，打开开关后用手机扫码配对。
 2. **通过 Tailscale 跨网访问（4G/5G）：** Cove 会自动检测本机 Tailscale，并在配对二维码中优先广播 Tailscale 地址或 `tailscale serve` HTTPS 域名。完整配置步骤请参阅 [docs/zh-CN/tailscale-setup.md](docs/zh-CN/tailscale-setup.md)。
-3. **通过自建中转服务器免 VPN 直连（任意网络）：** Cove 仍运行在你自己的电脑上，在公网 VPS 启动无状态的 `cove-serve relay` 即可通过出站 WebSocket/`yamux` 反向隧道透传手机请求，手机端无需安装或开启任何 VPN。可在 **设置 → 远程与手机 → 自建中转服务器** 配置，或为 `cove-serve` 传入 `--relay` 与 `--relay-secret`。完整部署指南（含 Caddy / Nginx / systemd 示例）请参阅 [docs/zh-CN/relay-setup.md](docs/zh-CN/relay-setup.md)。
-4. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或 Windows 电脑上无 GUI 运行。一键脚本会优先下载裁剪掉 GUI 依赖的轻量级 `cove-serve` 二进制（由 `cmd/cove-serve` 编译，旧版本自动回退至完整包），完成 SHA-256 校验并配置开机自启（Linux `systemd` / macOS `launchd` / Windows 任务计划程序）：
+3. **通过自定义地址 / TCP 端口转发（`frp`、SSH、Cloudflare Tunnel、反向代理）：** 如果你已经用 `frp`、`ssh -R`、Cloudflare Tunnel 或 Nginx/Caddy 把本机 `8420` 端口映射到公网，直接在 **设置 → 远程与手机 → 自定义地址 / 端口转发** 填入外部地址（如 `https://home.example.com` 或 `1.2.3.4:18420`，命令行模式使用 `--public-host`），即可一键生成直连配对二维码。
+4. **通过自建中转服务器免 VPN 直连（任意网络）：** Cove 仍运行在你自己的电脑上，在公网 VPS 启动无状态的 `cove-serve relay` 即可通过出站 WebSocket/`yamux` 反向隧道透传手机请求，手机端无需安装或开启任何 VPN。可在 **设置 → 远程与手机 → 自建中转服务器** 配置，或为 `cove-serve` 传入 `--relay` 与 `--relay-secret`。完整部署指南（含 Caddy / Nginx / systemd 示例）请参阅 [docs/zh-CN/relay-setup.md](docs/zh-CN/relay-setup.md)。
+5. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或 Windows 电脑上无 GUI 运行。一键脚本会优先下载裁剪掉 GUI 依赖的轻量级 `cove-serve` 二进制（由 `cmd/cove-serve` 编译，旧版本自动回退至完整包），完成 SHA-256 校验并配置开机自启（Linux `systemd` / macOS `launchd` / Windows 任务计划程序）：
 
 ```sh
 # macOS / Linux — 一键安装并启动后台服务

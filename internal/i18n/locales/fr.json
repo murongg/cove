@@ -564,6 +564,8 @@
   "settings.general.langAuto": "Système",
   "settings.general.editor": "Éditeur externe",
   "settings.general.editorDesc": "Ouvert lors d'un clic sur IDE dans une conversation.",
+  "settings.general.backgroundRuns": "Exécuter les tâches de chat en arrière-plan",
+  "settings.general.backgroundRunsDesc": "Les nouvelles tâches de chat peuvent continuer après avoir quitté Cove. Les changements s’appliquent aux tâches lancées ensuite.",
   "settings.general.setupGuide": "Guide de premier lancement",
   "settings.general.setupGuideDesc": "Rouvrir l'assistant en 2 étapes pour la langue et les agents.",
   "settings.general.reopenGuide": "Ouvrir le guide",
@@ -840,5 +842,14 @@
   "diagram.expand": "Agrandir le diagramme",
   "diagram.copy": "Copier",
   "diagram.copied": "Copié",
-  "diagram.details": "Détails"
+  "diagram.details": "Détails",
+  "settings.remote.mobileSyncViaCustom": "Personnalisé",
+  "settings.remote.mobileSyncQRHintCustom": "Scannez ce code QR dans Cove Mobile pour vous connecter directement à votre adresse transférée personnalisée.",
+  "settings.remote.customTitle": "Adresse personnalisée / Redirection de port",
+  "settings.remote.customDesc": "Utilisez une adresse exposée via frp, tunnel SSH, Cloudflare Tunnel ou proxy inverse (redirigée vers le port local {port}).",
+  "settings.remote.customURLPlaceholder": "https://home.example.com ou 1.2.3.4:18420",
+  "settings.remote.customApply": "Appliquer",
+  "settings.remote.customClear": "Effacer",
+  "settings.remote.customStatusReady": "Configuré",
+  "settings.remote.customStatusOff": "Non défini"
 }

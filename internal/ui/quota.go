@@ -34,7 +34,7 @@ func (a *App) StartQuotaPolling() {
 }
 
 func (a *App) setAgentQuotaTracking(provider Provider, enabled bool) {
-	if enabled == a.quota.tracked[provider] || a.quota.closed {
+	if enabled == a.quota.tracked[provider] || a.quota.closed || (enabled && !agent.SupportsQuota(agent.Provider(provider))) {
 		return
 	}
 	if enabled {

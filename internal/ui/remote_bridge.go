@@ -38,6 +38,8 @@ type remoteSyncState struct {
 	// unavailable); relayURL is the active self-hosted relay base URL;
 	// pairingURL is whichever URL the pairing QR currently advertises.
 	tailscaleURL string
+	customURL    string
+	customErr    string
 	relayURL     string
 	relayTunnel  *remote.RelayTunnel
 	relayStatus  remote.RelayStatus
@@ -104,6 +106,11 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	a.remote.listenAddr = actualAddr
 	a.remote.lanURL = lanURL
 	a.remote.tailscaleURL = ""
+	a.remote.customURL = ""
+	a.remote.customErr = ""
+	if norm, normErr := remote.NormalizeCustomEndpointURL(a.CustomSyncURL); normErr == nil && norm != "" {
+		a.remote.customURL = norm
+	}
 	a.remote.relayURL = ""
 	a.remote.relayErr = ""
 	a.remote.errMsg = ""
@@ -306,10 +313,12 @@ func (a *App) RegenerateRemotePairingCode() string {
 }
 
 // mobileSyncNetwork* values pin the pairing QR to a specific transport when
-// multiple routes (self-hosted Relay, Tailscale, LAN) are available.
+// multiple routes (self-hosted Relay, Custom forwarded URL, Tailscale, LAN)
+// are available.
 const (
 	mobileSyncNetworkLAN       = "lan"
 	mobileSyncNetworkTailscale = "tailscale"
+	mobileSyncNetworkCustom    = "custom"
 	mobileSyncNetworkRelay     = "relay"
 )
 
@@ -319,6 +328,8 @@ func normalizeMobileSyncNetwork(v string) string {
 		return mobileSyncNetworkLAN
 	case mobileSyncNetworkTailscale:
 		return mobileSyncNetworkTailscale
+	case mobileSyncNetworkCustom:
+		return mobileSyncNetworkCustom
 	case mobileSyncNetworkRelay:
 		return mobileSyncNetworkRelay
 	default:
@@ -334,9 +345,9 @@ func (a *App) relaySecretPath() string {
 }
 
 // setRemotePairing rebuilds the advertised base URL and `cove://pair` URI for
-// code from the current LAN/Tailscale/Relay URLs and the user's network choice,
-// and invalidates the cached QR code. Must run on the UI thread because it reads
-// MobileSyncNetwork.
+// code from the current LAN/Tailscale/Custom/Relay URLs and the user's network
+// choice, and invalidates the cached QR code. Must run on the UI thread because
+// it reads MobileSyncNetwork.
 func (a *App) setRemotePairing(code string) {
 	a.remote.mu.Lock()
 	base := a.remote.lanURL
@@ -345,6 +356,16 @@ func (a *App) setRemotePairing(code string) {
 		base = a.remote.lanURL
 	case mobileSyncNetworkRelay:
 		if a.remote.relayURL != "" {
+			base = a.remote.relayURL
+		} else if a.remote.customURL != "" {
+			base = a.remote.customURL
+		} else if a.remote.tailscaleURL != "" {
+			base = a.remote.tailscaleURL
+		}
+	case mobileSyncNetworkCustom:
+		if a.remote.customURL != "" {
+			base = a.remote.customURL
+		} else if a.remote.relayURL != "" {
 			base = a.remote.relayURL
 		} else if a.remote.tailscaleURL != "" {
 			base = a.remote.tailscaleURL
@@ -356,6 +377,8 @@ func (a *App) setRemotePairing(code string) {
 	default:
 		if a.remote.relayURL != "" {
 			base = a.remote.relayURL
+		} else if a.remote.customURL != "" {
+			base = a.remote.customURL
 		} else if a.remote.tailscaleURL != "" {
 			base = a.remote.tailscaleURL
 		}
@@ -366,6 +389,69 @@ func (a *App) setRemotePairing(code string) {
 	a.remote.qrSVGURI = ""
 	a.remote.qrSVG = nil
 	a.remote.mu.Unlock()
+}
+
+// ConfigureCustomSyncURL validates, persists, and activates a custom externally
+// reachable URL (such as an frp / SSH port forward / Cloudflare Tunnel / reverse
+// proxy address) for mobile QR pairing without rotating the pairing code.
+func (a *App) ConfigureCustomSyncURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		a.CustomSyncURL = ""
+		if a.sig.inited && a.sig.customSyncURL != nil {
+			a.sig.customSyncURL.Set("")
+		}
+		a.remote.mu.Lock()
+		a.remote.customURL = ""
+		a.remote.customErr = ""
+		a.remote.mu.Unlock()
+		if a.MobileSyncNetwork == mobileSyncNetworkCustom {
+			a.MobileSyncNetwork = ""
+		}
+		a.setRemotePairing(a.RemotePairingCode())
+		a.savePreferences()
+		a.markSettings()
+		a.markOverlays()
+		return nil
+	}
+
+	norm, err := remote.NormalizeCustomEndpointURL(trimmed)
+	if err != nil {
+		a.remote.mu.Lock()
+		a.remote.customErr = err.Error()
+		a.remote.mu.Unlock()
+		a.markSettings()
+		return err
+	}
+
+	a.CustomSyncURL = norm
+	if a.sig.inited && a.sig.customSyncURL != nil {
+		a.sig.customSyncURL.Set(norm)
+	}
+	a.remote.mu.Lock()
+	a.remote.customURL = norm
+	a.remote.customErr = ""
+	a.remote.mu.Unlock()
+	a.MobileSyncNetwork = mobileSyncNetworkCustom
+	a.setRemotePairing(a.RemotePairingCode())
+	a.savePreferences()
+	a.markSettings()
+	a.markOverlays()
+	return nil
+}
+
+// RemoteCustomURL returns the active custom forwarded base URL, or "".
+func (a *App) RemoteCustomURL() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.customURL
+}
+
+// RemoteCustomError returns the last custom URL validation error, or "".
+func (a *App) RemoteCustomError() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.customErr
 }
 
 // ConfigureRelay updates the desktop app's self-hosted relay configuration,
@@ -901,10 +987,13 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 				continue
 			}
 			message := convertDesktopMessage(m)
-			if m == th.Messages[len(th.Messages)-1] {
+			last := m == th.Messages[len(th.Messages)-1]
+			if last || th.background != nil {
 				for _, card := range remoteQuestionCards(m, th) {
 					message.Questions = append(message.Questions, core.Questionnaire{ID: remoteQuestionID(m, card), Items: card.Questions, CanCancel: card.Responder != nil})
 				}
+			}
+			if last {
 				if prompt, _ := remoteTextQuestion(m, th); prompt != nil {
 					message.PresentTextQuestion(*prompt)
 				}
@@ -1498,8 +1587,13 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 		if removeWorktree {
 			d.app.deleteThreadByID(ctx, id, discardIgnored, func(_ git.WorktreeRemoval, err error) { done <- err })
 		} else {
-			d.app.deleteSessionOnly(id)
-			done <- nil
+			remove := func() {
+				d.app.deleteSessionOnly(id)
+				done <- nil
+			}
+			if !d.app.stopBackgroundBefore(remove, th) {
+				remove()
+			}
 		}
 		d.app.markSidebar()
 		d.app.markTabs()
@@ -1634,7 +1728,15 @@ func remoteQuestionID(message *Message, card *QuestionCardState) string {
 
 func remoteQuestionCards(message *Message, thread *Thread) []*QuestionCardState {
 	if !message.ThinkingLive {
-		return nil
+		var pending []*QuestionCardState
+		if thread.background != nil {
+			for _, card := range backgroundQuestionCards(message) {
+				if card.backgroundPending {
+					pending = append(pending, card)
+				}
+			}
+		}
+		return pending
 	}
 	var cards []*QuestionCardState
 	for _, card := range message.LiveQuestions {
@@ -1691,19 +1793,24 @@ func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, que
 			result = nil
 			return
 		}
-		for _, card := range remoteQuestionCards(message, thread) {
-			if remoteQuestionID(message, card) != questionID {
-				continue
-			}
-			if !in.Validate(card.Questions, card.Responder != nil) {
-				result = core.ErrQuestionAnswer
+		messages := thread.Messages[len(thread.Messages)-1:]
+		if thread.background != nil {
+			messages = thread.Messages
+		}
+		for _, candidate := range messages {
+			for _, card := range remoteQuestionCards(candidate, thread) {
+				if remoteQuestionID(candidate, card) != questionID {
+					continue
+				}
+				if !in.Validate(card.Questions, card.Responder != nil) {
+					result = core.ErrQuestionAnswer
+					return
+				}
+				if d.app.resolveLiveQuestion(thread, card, in.Answers, in.Cancel) {
+					result = nil
+				}
 				return
 			}
-			if !d.app.resolveLiveQuestion(thread, card, in.Answers, in.Cancel) {
-				return
-			}
-			result = nil
-			return
 		}
 	})
 	if err != nil {

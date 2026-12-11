@@ -2,11 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -196,26 +196,7 @@ type acpPersistentWorker struct {
 	idleTimer   *time.Timer
 }
 
-func spawnACPPersistentWorker(binPath string, cfg acpConfig, req RunRequest, sig string) (*acpPersistentWorker, error) {
-	cmd := newAgentProcess(exec.Command(binPath, cfg.Args...))
-	if req.WorktreePath != "" {
-		st, err := os.Stat(req.WorktreePath)
-		if err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
-		}
-		cmd.Dir = req.WorktreePath
-	}
-	env := os.Environ()
-	if req.HookURL != "" {
-		env = append(env, "COVE_HOOK_URL="+req.HookURL)
-	}
-	if req.ThreadID != "" {
-		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
-	}
-	if len(cfg.ExtraEnv) > 0 {
-		env = append(env, cfg.ExtraEnv...)
-	}
-	cmd.Env = env
+func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*acpPersistentWorker, error) {
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -349,6 +330,10 @@ func (w *acpPersistentWorker) alive() bool {
 }
 
 func (w *acpPersistentWorker) writeJSON(v any) error {
+	return w.writeJSONBefore(v, nil)
+}
+
+func (w *acpPersistentWorker) writeJSONBefore(v any, beforeSend func()) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -359,6 +344,9 @@ func (w *acpPersistentWorker) writeJSON(v any) error {
 	if w.stdinClosed {
 		return io.ErrClosedPipe
 	}
+	if beforeSend != nil {
+		beforeSend()
+	}
 	_, err = w.stdin.Write(raw)
 	return err
 }
@@ -367,7 +355,7 @@ func (w *acpPersistentWorker) callRPC(ctx context.Context, method string, params
 	return w.callRPCWithSend(ctx, method, params, nil)
 }
 
-func (w *acpPersistentWorker) callRPCWithSend(ctx context.Context, method string, params any, sent func()) (acpMessage, error) {
+func (w *acpPersistentWorker) callRPCWithSend(ctx context.Context, method string, params any, beforeSend func()) (acpMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return acpMessage{}, err
 	}
@@ -384,17 +372,14 @@ func (w *acpPersistentWorker) callRPCWithSend(ctx context.Context, method string
 		w.rpcMu.Unlock()
 	}
 
-	if err := w.writeJSON(map[string]any{
+	if err := w.writeJSONBefore(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"method":  method,
 		"params":  params,
-	}); err != nil {
+	}, beforeSend); err != nil {
 		cleanup()
 		return acpMessage{}, err
-	}
-	if sent != nil {
-		sent()
 	}
 
 	var failure error
@@ -480,15 +465,29 @@ func startACPWithPool(
 		formatTool = formatToolCall
 	}
 
-	sig := acpWorkerSignature(req.Provider, binPath, req.WorktreePath, cfg.Args, cfg.ExtraEnv)
+	cmd, err := newCLIProcess(req, binPath, cfg.Args, cfg.ExtraEnv)
+	if err != nil {
+		return nil, err
+	}
+	// The wrapped argv records the WSL distribution and Linux PATH. A warm
+	// worker belongs to the same executable, environment, and worktree.
+	sig := acpWorkerSignature(req.Provider, cmd.Path, cmd.Dir, cmd.Args, cfg.ExtraEnv)
+	if req.SessionCacheGeneration != "" {
+		sig += "\x1f" + req.SessionCacheGeneration
+	}
+	if req.Environment != nil {
+		// Credentials and PATH can change between UI launches. A warm worker
+		// must not silently reuse the previous desktop's environment.
+		env := sha256.Sum256([]byte(strings.Join(req.Environment, "\x00")))
+		sig += fmt.Sprintf("\x1f%x", env)
+	}
 	var worker *acpPersistentWorker
 	if pooled {
 		worker = pool.checkout(req.ThreadID, sig)
 	}
 	reused := worker != nil
 	if worker == nil {
-		var err error
-		worker, err = spawnACPPersistentWorker(binPath, cfg, req, sig)
+		worker, err = spawnACPPersistentWorker(cmd, cfg, sig)
 		if err != nil {
 			return nil, err
 		}
@@ -825,11 +824,13 @@ func startACPWithPool(
 				preTurnState = cfg.PreTurnHook(sid)
 			}
 
-			promptBlocks := buildACPPromptBlocks(req.Prompt, req.Images, req.Files)
+			promptBlocks := acpPromptBlocks(req)
 			promptResp, err := worker.callRPCWithSend(runCtx, "session/prompt", map[string]any{
 				"sessionId": sid,
 				"prompt":    promptBlocks,
 			}, func() {
+				// A provider can emit output before Write returns. Publish readiness
+				// first, while the stdin lock still keeps steering behind the prompt.
 				if worker.canSteer {
 					steeringSession.Store(&sid)
 				}

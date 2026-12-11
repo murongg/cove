@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -26,38 +29,49 @@ func (s quotaSource) kimi(ctx context.Context) (Quota, error) {
 	return s.fetch(ctx, "https://"+host+kimiQuotaPath, token, nil, parseKimiQuota)
 }
 
-func (s quotaSource) kimiCredentials() (host, token string) {
-	host = kimiChinaHost
+func (s quotaSource) kimiCredentials() (string, string) {
+	defaultHost := firstNonEmpty(kimiQuotaHost(s.getenv("KIMI_CODE_BASE_URL")), kimiChinaHost)
 	var dirs []string
-	if strings.TrimSpace(s.getenv("KIMI_CODE_HOME")) != "" {
+	switch {
+	case strings.TrimSpace(s.getenv("KIMI_CODE_HOME")) != "":
 		dirs = append(dirs, s.dir("KIMI_CODE_HOME"))
-	} else if s.home != "" {
+	case strings.TrimSpace(s.getenv("KIMI_SHARE_DIR")) != "":
+		dirs = append(dirs, s.dir("KIMI_SHARE_DIR"))
+	case s.home != "":
 		dirs = append(dirs, filepath.Join(s.home, ".kimi-code"), filepath.Join(s.home, ".kimi"))
 	}
 
-	// Read config.toml first to determine regional host (api.kimi.com vs api.kimi.ai)
-	// and any configured Kimi provider API key.
-	var configKey string
+	var preferredHost, configHost, configKey string
 	for _, dir := range dirs {
+		host := defaultHost
+		var oauthName string
 		if raw, err := os.ReadFile(filepath.Join(dir, "config.toml")); err == nil && len(raw) > 0 {
-			h, k := parseKimiConfigAuth(raw)
+			h, k, name := parseKimiConfigAuth(raw)
 			if h != "" {
 				host = h
+				preferredHost = firstNonEmpty(preferredHost, h)
 			}
+			oauthName = name
 			if k != "" && configKey == "" {
-				configKey = k
+				configHost, configKey = host, k
 			}
 		}
-		for _, name := range []string{"credentials.json", "oauth.json", "auth.json"} {
-			if tok := readKimiJSONToken(filepath.Join(dir, name)); tok != "" {
+		oauthName = firstNonEmpty(oauthName, "kimi-code")
+		paths := []string{filepath.Join("credentials", oauthName+".json")}
+		if oauthName == "kimi-code" {
+			paths = append(paths, "credentials/managed:kimi-code.json")
+		}
+		paths = append(paths, "credentials.json", "oauth.json", "auth.json")
+		for _, path := range paths {
+			if tok := readKimiJSONToken(filepath.Join(dir, path)); tok != "" {
 				return host, tok
 			}
 		}
 	}
 	if configKey != "" {
-		return host, configKey
+		return configHost, configKey
 	}
-	return host, firstNonEmpty(s.getenv("KIMI_API_KEY"), s.getenv("MOONSHOT_API_KEY"))
+	return firstNonEmpty(preferredHost, defaultHost), firstNonEmpty(s.getenv("KIMI_API_KEY"), s.getenv("MOONSHOT_API_KEY"))
 }
 
 func kimiQuotaHost(rawURL string) string {
@@ -75,7 +89,7 @@ func kimiQuotaHost(rawURL string) string {
 	}
 }
 
-func parseKimiConfigAuth(raw []byte) (host, apiKey string) {
+func parseKimiConfigAuth(raw []byte) (host, apiKey, oauthName string) {
 	unquote := func(s string) string {
 		s = strings.TrimSpace(s)
 		if idx := strings.Index(s, " #"); idx >= 0 {
@@ -83,7 +97,7 @@ func parseKimiConfigAuth(raw []byte) (host, apiKey string) {
 		}
 		return strings.Trim(s, `"'`)
 	}
-	inKimiProvider := false
+	var inKimiProvider, inOAuth bool
 	for _, line := range strings.Split(string(raw), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -92,6 +106,7 @@ func parseKimiConfigAuth(raw []byte) (host, apiKey string) {
 		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 			hdr := strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
 			inKimiProvider = strings.HasPrefix(hdr, "providers.") && (strings.Contains(hdr, "kimi") || strings.Contains(hdr, "moonshot"))
+			inOAuth = strings.HasSuffix(hdr, ".oauth")
 			continue
 		}
 		if !inKimiProvider {
@@ -103,6 +118,12 @@ func parseKimiConfigAuth(raw []byte) (host, apiKey string) {
 		}
 		key = strings.TrimSpace(key)
 		v := unquote(val)
+		if inOAuth {
+			if key == "key" {
+				oauthName = kimiOAuthName(v)
+			}
+			continue
+		}
 		switch key {
 		case "base_url":
 			if h := kimiQuotaHost(v); h != "" {
@@ -114,7 +135,21 @@ func parseKimiConfigAuth(raw []byte) (host, apiKey string) {
 			}
 		}
 	}
-	return host, apiKey
+	return host, apiKey, oauthName
+}
+
+func kimiOAuthName(key string) string {
+	// Limit credential references to the managed Kimi login files.
+	key = strings.TrimPrefix(key, "oauth/")
+	if key == "kimi-code" {
+		return key
+	}
+	if suffix, ok := strings.CutPrefix(key, "kimi-code-env-"); ok && len(suffix) == 16 {
+		if _, err := hex.DecodeString(suffix); err == nil {
+			return key
+		}
+	}
+	return ""
 }
 
 func readKimiJSONToken(path string) string {
@@ -140,6 +175,10 @@ func readKimiJSONToken(path string) string {
 }
 
 func parseKimiQuota(data []byte) (Quota, error) {
+	type managedBucket struct {
+		UsedRatio json.RawMessage `json:"used_ratio"`
+		ResetTime string          `json:"reset_time"`
+	}
 	type bucket struct {
 		Limit     json.RawMessage `json:"limit"`
 		Used      json.RawMessage `json:"used"`
@@ -152,6 +191,12 @@ func parseKimiQuota(data []byte) (Quota, error) {
 				Level string `json:"level"`
 			} `json:"membership"`
 		} `json:"user"`
+		Usages struct {
+			FiveHours managedBucket `json:"limit_5h"`
+			Weekly    managedBucket `json:"limit_7d"`
+			Monthly   managedBucket `json:"limit_month_total"`
+			Code      managedBucket `json:"limit_month_code"`
+		} `json:"usages"`
 		Usage  *bucket `json:"usage"`
 		Limits []struct {
 			Window struct {
@@ -169,13 +214,30 @@ func parseKimiQuota(data []byte) (Quota, error) {
 	}
 
 	parseNum := func(raw json.RawMessage) (float64, bool) {
-		s := strings.TrimSpace(strings.Trim(string(raw), `"`))
-		if s == "" || s == "null" {
-			return 0, false
-		}
-		v, err := strconv.ParseFloat(s, 64)
+		value := strings.TrimSpace(strings.Trim(string(raw), `"`))
+		v, err := strconv.ParseFloat(value, 64)
 		return v, err == nil
 	}
+	q := Quota{Plan: formatKimiPlan(reply.User.Membership.Level)}
+	for _, window := range []struct {
+		name    string
+		minutes int
+		bucket  managedBucket
+	}{
+		{"", quotaFiveHours, reply.Usages.FiveHours},
+		{"", quotaWeek, reply.Usages.Weekly},
+		{"Kimi", quotaMonth, reply.Usages.Monthly},
+		{"Kimi Code", quotaMonth, reply.Usages.Code},
+	} {
+		if ratio, ok := parseNum(window.bucket.UsedRatio); ok {
+			percent := ratio * 100
+			q.addWindow(window.name, window.minutes, &percent, quotaTime(window.bucket.ResetTime))
+		}
+	}
+	if len(q.Windows) > 0 {
+		return q, nil
+	}
+
 	bucketPercent := func(b bucket) *float64 {
 		limit, okL := parseNum(b.Limit)
 		if !okL || limit <= 0 {
@@ -192,7 +254,6 @@ func parseKimiQuota(data []byte) (Quota, error) {
 		return nil
 	}
 
-	q := Quota{Plan: formatKimiPlan(reply.User.Membership.Level)}
 	for _, lim := range reply.Limits {
 		mins := lim.Window.Duration
 		switch strings.ToUpper(strings.TrimSpace(lim.Window.TimeUnit)) {
@@ -235,21 +296,53 @@ func (s quotaSource) dsh(ctx context.Context) (Quota, error) {
 }
 
 func (s quotaSource) dshToken() string {
+	dshHome := s.dir("DSH_HOME", ".dsh")
+	if dshHome != "" {
+		if raw, err := os.ReadFile(filepath.Join(dshHome, ".credentials.yaml")); err == nil {
+			if key := parseDSHCredentialsKey(raw); key != "" {
+				return key
+			}
+		}
+	}
 	if key := strings.TrimSpace(s.getenv("DEEPSEEK_API_KEY")); key != "" {
 		return key
 	}
-	dshHome := s.dir("DSH_HOME", ".dsh")
 	if dshHome == "" {
 		return ""
 	}
-	raw, err := os.ReadFile(filepath.Join(dshHome, ".credentials.yaml"))
-	if err != nil || len(raw) == 0 {
+	raw, err := os.ReadFile(filepath.Join(dshHome, ".env"))
+	if err != nil {
 		return ""
 	}
-	return parseDSHCredentialsKey(raw)
+	var key string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "export ")
+		name, value, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(name) == "DEEPSEEK_API_KEY" {
+			key = dshCredentialValue(value)
+		}
+	}
+	return key
 }
 
 func parseDSHCredentialsKey(raw []byte) string {
+	var doc map[string]yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return ""
+	}
+	if refs, ok := doc["refs"]; ok {
+		// Plugin records can carry their own keys. Only refs selects the managed DeepSeek key.
+		var keys map[string]string
+		if refs.Decode(&keys) == nil {
+			return strings.TrimSpace(keys["DEEPSEEK_API_KEY"])
+		}
+		return ""
+	}
+	if doc["version"].Kind != 0 || doc["records"].Kind != 0 {
+		return ""
+	}
+	// Older credential files did not have a refs table.
 	for _, line := range strings.Split(string(raw), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -263,16 +356,24 @@ func parseDSHCredentialsKey(raw []byte) string {
 		if key != "apikey" && key != "api_key" && key != "deepseek_api_key" {
 			continue
 		}
-		val := strings.TrimSpace(v)
-		if idx := strings.Index(val, " #"); idx >= 0 {
-			val = strings.TrimSpace(val[:idx])
-		}
-		val = strings.Trim(val, `"'`)
-		if val != "" {
+		if val := dshCredentialValue(v); val != "" {
 			return val
 		}
 	}
 	return ""
+}
+
+func dshCredentialValue(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "'") || strings.HasPrefix(value, `"`) {
+		unquoted, _, ok := strings.Cut(value[1:], value[:1])
+		if !ok {
+			return ""
+		}
+		return unquoted
+	}
+	value, _, _ = strings.Cut(value, " #")
+	return strings.TrimSpace(value)
 }
 
 func parseDSHQuota(data []byte) (Quota, error) {

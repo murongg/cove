@@ -37,7 +37,7 @@ func (m *Message) PresentTextQuestion(prompt agent.QuestionPrompt) {
 }
 
 func textQuestionMessage(thread *Thread) (Message, bool) {
-	if thread.Status != "ready" || len(thread.Messages) == 0 {
+	if thread.Status != "ready" || len(thread.Messages) == 0 || thread.Provider == string(agent.ProviderCodex) {
 		return Message{}, false
 	}
 	message := thread.Messages[len(thread.Messages)-1]
@@ -45,9 +45,6 @@ func textQuestionMessage(thread *Thread) (Message, bool) {
 		return Message{}, false
 	}
 	prompt, ok := agent.ExtractQuestionPrompt(message.Text)
-	if !ok && thread.Provider == string(agent.ProviderCodex) {
-		prompt, ok = agent.ExtractCodexQuestionPrompt(message.Text)
-	}
 	if !ok {
 		return Message{}, false
 	}
