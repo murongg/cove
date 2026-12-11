@@ -96,6 +96,12 @@ CGO_ENABLED=0 go run .
 CGO_ENABLED=0 go build -o cove .
 ```
 
+### Agent CLIs in WSL
+
+On Windows, Cove looks for each supported agent CLI in your default WSL distribution when its Windows executable is unavailable. Install and sign in to the CLI inside WSL, then choose **Settings → Agents → Re-detect** in Cove. Use `wsl.exe --set-default <Distribution>` if you installed the CLI in a different distribution. Update WSL installations from within that distribution.
+
+When sharing a linked worktree between Windows Git and Linux Git, both need to be able to resolve its Git metadata paths. Recent Git versions support relative links for this setup.
+
 ## Mobile Sync & Headless Mode (`cove serve`)
 
 Cove can stream live agent sessions, tool approvals, and diffs to **Cove Mobile** on your phone:

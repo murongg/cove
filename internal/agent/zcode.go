@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -64,8 +63,7 @@ func resolveZCodeExec(binPath string, args []string) (string, []string, error) {
 }
 
 func resolveZCodeExecWithLookup(binPath string, args []string, lookup func(string) (string, error)) (string, []string, error) {
-	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(binPath)))
-	if ext == ".cjs" || ext == ".js" || ext == ".mjs" {
+	if zcodeScript(binPath) {
 		nodeBin, err := lookup("node")
 		if err != nil {
 			return "", nil, fmt.Errorf("node runtime required to run %s: %w", filepath.Base(binPath), err)
@@ -90,32 +88,16 @@ func startZCodeAppServerWithArgs(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	execBin, execArgs, err := resolveZCodeExecWithLookup(binPath, args, req.resolveCLI)
-	if err != nil {
-		return nil, err
-	}
-
-	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := newAgentProcess(exec.Command(execBin, execArgs...))
-	if req.WorktreePath != "" {
-		st, err := os.Stat(req.WorktreePath)
-		if err != nil || !st.IsDir() {
-			cancelCtx()
-			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
-		}
-		cmd.Dir = req.WorktreePath
-	}
-	env := req.environ()
-	if req.HookURL != "" {
-		env = append(env, "COVE_HOOK_URL="+req.HookURL)
-	}
-	if req.ThreadID != "" {
-		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
-	}
+	var env []string
 	if authMode := strings.TrimSpace(req.AuthMode); authMode != "" {
 		env = append(env, "ZCODE_APP_SERVER_AUTH_MODE="+authMode)
 	}
-	cmd.Env = env
+	runCtx, cancelCtx := context.WithCancel(ctx)
+	cmd, err := newCLIProcess(req, binPath, args, env)
+	if err != nil {
+		cancelCtx()
+		return nil, err
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -281,8 +263,8 @@ func startZCodeAppServerWithArgs(
 	// sendTurnPayload submits a prompt (with optional multimodal image blocks)
 	// and falls back to string `content` + `attachments` when an older ZCode
 	// server rejects array-shaped `content` with `-32602`.
-	sendTurnPayload := func(callCtx context.Context, method, sid, prompt string, images []string, extra map[string]any) (zcodeRPCMessage, error) {
-		blocks, attachments := buildZCodeMultimodalPayload(prompt, images)
+	sendTurnPayload := func(callCtx context.Context, method, sid string, turn RunRequest, extra map[string]any) (zcodeRPCMessage, error) {
+		blocks, attachments := buildZCodeMultimodalPayload(turn)
 		makeParams := func(useBlocks bool) map[string]any {
 			p := map[string]any{
 				"sessionId": sid,
@@ -291,7 +273,7 @@ func startZCodeAppServerWithArgs(
 			if useBlocks && len(blocks) > 0 {
 				p["content"] = blocks
 			} else {
-				p["content"] = prompt
+				p["content"] = turn.Prompt
 			}
 			if len(attachments) > 0 {
 				p["attachments"] = attachments
@@ -332,7 +314,15 @@ func startZCodeAppServerWithArgs(
 		steerCtx, cancelSteer := context.WithTimeout(runCtx, 2*time.Second)
 		defer cancelSteer()
 
-		resp, err := sendTurnPayload(steerCtx, "session/steer", sid, prompt, images, map[string]any{
+		turn := RunRequest{Provider: ProviderZCode, Prompt: prompt, Images: images}
+		if req.wsl != nil && len(images) > 0 {
+			var err error
+			turn, err = req.wsl.cli.linuxRequest(steerCtx, turn)
+			if err != nil {
+				return false
+			}
+		}
+		resp, err := sendTurnPayload(steerCtx, "session/steer", sid, turn, map[string]any{
 			"delivery": "steer",
 		})
 		if err != nil {
@@ -341,7 +331,7 @@ func startZCodeAppServerWithArgs(
 		if resp.Error != nil && resp.Error.Code == -32601 {
 			// Fallback for ZCode builds that handle mid-flight steering through
 			// `session/send` with explicit steer / immediate preemption flags.
-			resp, err = sendTurnPayload(steerCtx, "session/send", sid, prompt, images, map[string]any{
+			resp, err = sendTurnPayload(steerCtx, "session/send", sid, turn, map[string]any{
 				"steer":         true,
 				"sendQueuedNow": true,
 				"delivery":      "steer",
@@ -921,7 +911,10 @@ func startZCodeAppServerWithArgs(
 		defer stopWatch()
 
 		var turnErr error
-		mcpServers := resolveZCodeMCPServers(req)
+		mcpServers := req.MCPServers
+		if req.wsl == nil {
+			mcpServers = resolveZCodeMCPServers(req)
+		}
 
 		runProtocol := func() error {
 			var sid string
@@ -1035,7 +1028,7 @@ func startZCodeAppServerWithArgs(
 			}
 
 			turnSubmitted.Store(true)
-			sendResp, err := sendTurnPayload(runCtx, "session/send", sid, req.Prompt, req.Images, extraSend)
+			sendResp, err := sendTurnPayload(runCtx, "session/send", sid, req, extraSend)
 			if err != nil {
 				return fmt.Errorf("zcode session/send failed: %w", err)
 			}
@@ -1101,16 +1094,16 @@ func startZCodeAppServerWithArgs(
 		WithSteer(steerTurn), nil
 }
 
-func buildZCodeMultimodalPayload(prompt string, images []string) ([]map[string]any, []map[string]any) {
-	if len(images) == 0 {
+func buildZCodeMultimodalPayload(req RunRequest) ([]map[string]any, []map[string]any) {
+	if len(req.Images) == 0 {
 		return nil, nil
 	}
 	const maxImageBytes = 10 * 1024 * 1024
 	var attachments []map[string]any
 	blocks := []map[string]any{
-		{"type": "text", "text": prompt},
+		{"type": "text", "text": req.Prompt},
 	}
-	for _, imgPath := range images {
+	for i, imgPath := range req.Images {
 		clean := strings.TrimSpace(imgPath)
 		mime := acpImageMIME(clean)
 		if mime == "" {
@@ -1125,11 +1118,15 @@ func buildZCodeMultimodalPayload(prompt string, images []string) ([]map[string]a
 			continue
 		}
 		b64 := base64.StdEncoding.EncodeToString(raw)
+		agentPath := clean
+		if req.wsl != nil {
+			agentPath = req.wsl.images[i]
+		}
 		blocks = append(blocks, map[string]any{
 			"type":     "image",
 			"mimeType": mime,
 			"data":     b64,
-			"path":     clean,
+			"path":     agentPath,
 			"source": map[string]any{
 				"type":       "base64",
 				"media_type": mime,
@@ -1139,7 +1136,7 @@ func buildZCodeMultimodalPayload(prompt string, images []string) ([]map[string]a
 		attachments = append(attachments, map[string]any{
 			"type":     "image",
 			"name":     filepath.Base(clean),
-			"path":     clean,
+			"path":     agentPath,
 			"mimeType": mime,
 			"data":     b64,
 		})

@@ -403,3 +403,65 @@ func TestKimiQuotaParsingAndCredentials(t *testing.T) {
 		t.Fatalf("got quota = %+v", got)
 	}
 }
+
+func TestKimiQuotaReadsCLIFileLoginsAndManagedUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, override, dir, credentials, config, wantHost string
+	}{
+		{name: "current CLI", dir: ".kimi-code", credentials: "kimi-code.json", wantHost: "api.kimi.com"},
+		{name: "legacy with custom home", override: "KIMI_SHARE_DIR", dir: "legacy-kimi", credentials: "kimi-code.json", wantHost: "api.kimi.com"},
+		{
+			name: "scoped current login", override: "KIMI_CODE_HOME", dir: "custom-kimi",
+			credentials: "kimi-code-env-0123456789abcdef.json", wantHost: "api.kimi.ai",
+			config: "[providers.\"managed:kimi-code\"]\nbase_url = \"https://api.kimi.ai/coding/v1\"\n" +
+				"[providers.\"managed:kimi-code\".oauth]\nstorage = \"file\"\nkey = \"oauth/kimi-code-env-0123456789abcdef\"\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, tc.dir)
+			credentials := filepath.Join(dir, "credentials")
+			if err := os.MkdirAll(credentials, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(credentials, tc.credentials), []byte(`{"access_token":"mock-kimi-login"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.config != "" {
+				if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tc.config), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(credentials, "kimi-code.json"), []byte(`{"access_token":"mock-other-login"}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source := quotaSource{
+				home: home,
+				getenv: func(name string) string {
+					if name == tc.override {
+						return dir
+					}
+					return ""
+				},
+				http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Host != tc.wantHost || r.URL.Path != "/coding/v1/usages" || r.Header.Get("Authorization") != "Bearer mock-kimi-login" {
+						t.Errorf("wrong quota endpoint or credentials: %s", r.URL)
+					}
+					w := httptest.NewRecorder()
+					w.WriteString(`{"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2030-01-01T00:00:00Z"},"limit_7d":{"used_ratio":"0.4"},"limit_month_total":{"used_ratio":0.5},"limit_month_code":{"used_ratio":0.25}}}`)
+					return w.Result(), nil
+				})},
+			}
+			got, err := source.read(t.Context(), CLIStatus{Provider: ProviderKimi, Installed: true})
+			want := []QuotaWindow{
+				{Minutes: quotaFiveHours, ResetsAt: quotaTime("2030-01-01T00:00:00Z")},
+				{Minutes: quotaWeek, UsedPercent: 40},
+				{Name: "Kimi", Minutes: quotaMonth, UsedPercent: 50},
+				{Name: "Kimi Code", Minutes: quotaMonth, UsedPercent: 25},
+			}
+			if err != nil || !slices.Equal(got.Windows, want) {
+				t.Fatalf("quota = %+v, err = %v", got, err)
+			}
+		})
+	}
+}

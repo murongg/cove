@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -16,12 +17,24 @@ type InteractiveSpec struct {
 
 // BuildInteractiveCommand constructs the interactive TUI argv for a provider,
 // resuming SessionID when available and applying the thread's PermissionMode.
-// If resolvePath is true, Command[0] is resolved via exec.LookPath and returns
-// an error when the CLI binary is not installed.
+// If resolvePath is true, it resolves the native CLI and returns an error when
+// it is unavailable. Use a detected CLIStatus for WSL-backed launches.
 func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec, error) {
+	return buildInteractiveCommand(req, CLIStatus{}, resolvePath)
+}
+
+// BuildInteractiveCommand builds a TUI command from a detected CLI without
+// probing the WSL distribution again on the UI thread.
+func (s CLIStatus) BuildInteractiveCommand(req RunRequest) (InteractiveSpec, error) {
+	return buildInteractiveCommand(req, s, true)
+}
+
+func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (InteractiveSpec, error) {
 	bin := BinaryName(req.Provider)
 	execBin := bin
-	if resolvePath {
+	if cli.InWSL() {
+		execBin = cli.Path
+	} else if resolvePath {
 		p, err := ResolveCLI(bin)
 		if err != nil {
 			return InteractiveSpec{}, err
@@ -58,7 +71,8 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		if req.SessionID != "" {
 			args = append(args, "resume")
 		}
-		if req.WorktreePath != "" {
+		// wsl.exe sets the process CWD before launching Codex inside Linux.
+		if req.WorktreePath != "" && !cli.InWSL() {
 			args = append(args, "-C", req.WorktreePath)
 		}
 		if model != "" {
@@ -154,7 +168,7 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		}
 
 	case ProviderZCode:
-		if req.WorktreePath != "" {
+		if req.WorktreePath != "" && !cli.InWSL() {
 			args = append(args, "--cwd", req.WorktreePath)
 		}
 		if req.SessionID != "" {
@@ -172,7 +186,11 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	case ProviderKimi:
 		args = kimiInteractiveArgs(req)
 	case ProviderDSH:
-		args = dshInteractiveArgs(req)
+		if cli.InWSL() {
+			args = dshProfileArgs(req, cli.wsl.dshTUI)
+		} else {
+			args = dshInteractiveArgs(req)
+		}
 	case ProviderDroid:
 		args = droidInteractiveArgs(req)
 
@@ -196,20 +214,8 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	}
 
 	cmd := append([]string{execBin}, args...)
-	if req.Provider == ProviderZCode {
-		if nodeBin, nodeArgs, err := resolveZCodeExec(execBin, args); err == nil {
-			cmd = append([]string{nodeBin}, nodeArgs...)
-		} else if resolvePath {
-			return InteractiveSpec{}, err
-		}
-	} else if req.Provider == ProviderPi && resolvePath {
-		path, launchArgs, err := piCommand(execBin, args)
-		if err != nil {
-			return InteractiveSpec{}, err
-		}
-		cmd = append([]string{path}, launchArgs...)
-	} else if resolvePath && (req.Provider == ProviderOhMyPi || req.Provider == ProviderCodeBuddy) {
-		path, launchArgs, err := acpCLICommand(req.Provider, execBin, args)
+	if resolvePath {
+		path, launchArgs, err := resolveCLICommand(req, execBin, args, cli.InWSL())
 		if err != nil {
 			return InteractiveSpec{}, err
 		}
@@ -230,6 +236,14 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 			return InteractiveSpec{}, err
 		}
 		cmd = append(cmd, "--settings", string(settings))
+	}
+	if cli.InWSL() {
+		dir, err := cli.wsl.workDir(req.WorktreePath)
+		if err != nil {
+			return InteractiveSpec{}, err
+		}
+		cmd = cli.wsl.command(dir, cmd[0], cmd[1:]...)
+		env = append(env, wslEnv(os.Getenv("WSLENV"), env))
 	}
 	return InteractiveSpec{
 		Command: cmd,

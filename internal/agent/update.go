@@ -874,7 +874,7 @@ func (u *CLIUpdater) CheckProvider(ctx context.Context, status CLIStatus) AgentU
 		Installed:  status.Installed,
 		BinaryPath: status.Path,
 	}
-	if !status.Installed || strings.TrimSpace(status.Path) == "" {
+	if !status.Installed || status.InWSL() || strings.TrimSpace(status.Path) == "" {
 		return info
 	}
 

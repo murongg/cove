@@ -352,7 +352,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	}
 	a.quota.tracked = make(map[Provider]bool, len(p.QuotaAgents))
 	for _, model := range availableModels {
-		if slices.Contains(p.QuotaAgents, string(model.Provider)) {
+		if slices.Contains(p.QuotaAgents, string(model.Provider)) && agent.SupportsQuota(agent.Provider(model.Provider)) {
 			a.quota.tracked[model.Provider] = true
 		}
 	}

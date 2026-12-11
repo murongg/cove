@@ -278,6 +278,9 @@ func (a *App) hasWorktreePath(p string) bool {
 // refreshModelsForProviderAsync reloads live model catalogs from local CLIs
 // (agy models / Codex models_cache.json) when requested from the model picker.
 func (a *App) refreshModelsForProviderAsync(p Provider) {
+	if a.CLIStatus[agent.Provider(p)].InWSL() {
+		return
+	}
 	switch p {
 	case ProviderClaude:
 		go func() {
@@ -446,7 +449,7 @@ func (a *App) RefreshCLIStatus() {
 			status := agent.DetectCLIs()
 			auth := make(map[agent.Provider]agent.AuthStatus, len(status))
 			for prov, st := range status {
-				if st.Installed {
+				if st.Installed && !st.InWSL() {
 					auth[prov] = agent.ProbeAuthStatus(prov)
 				}
 			}
@@ -2392,7 +2395,11 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		sessionToken = rand.Text()
 		req.HookURL = a.HookServer.ThreadURL(th.ID) + "?tui=" + sessionToken
 	}
-	resolvedSpec, err := agent.BuildInteractiveCommand(req, true)
+	cli := a.CLIStatus[req.Provider]
+	if cli.InWSL() {
+		req.WorktreePath = a.effectiveWorkDir(th)
+	}
+	resolvedSpec, err := cli.BuildInteractiveCommand(req)
 	if err != nil {
 		th.AgentTermErr = err.Error()
 		msg := i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()})

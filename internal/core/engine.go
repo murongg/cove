@@ -265,6 +265,9 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 
 // Snapshot returns a consistent copy of all repos, threads, pending/recent approvals, and current event seq.
 func (e *Engine) Snapshot() Snapshot {
+	// WSL CLI discovery may need to start a distribution. Keep it outside the
+	// engine lock so a snapshot cannot stall active turns and approvals.
+	cliMap := agent.DetectCLIs()
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
@@ -280,7 +283,7 @@ func (e *Engine) Snapshot() Snapshot {
 	return Snapshot{
 		Host:      e.host,
 		Repos:     repos,
-		Agents:    e.agentCatalogLocked(),
+		Agents:    e.agentCatalogLocked(cliMap),
 		Threads:   threads,
 		Approvals: approvals,
 		EventSeq:  e.bus.Seq(),
@@ -394,8 +397,7 @@ func isGitDir(path string) bool {
 	return err == nil
 }
 
-func (e *Engine) agentCatalogLocked() []AgentInfo {
-	cliMap := agent.DetectCLIs()
+func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) []AgentInfo {
 	enabledSet := map[string]bool{}
 	for _, id := range e.prefs.EnabledAgents {
 		enabledSet[strings.ToLower(strings.TrimSpace(id))] = true

@@ -954,6 +954,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			enabled := installed && a.EnabledAgents[prov]
 			pickerOpen := installed && a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov
 			updEntry := a.AgentUpdates[prov]
+			inWSL := a.CLIStatus[agent.Provider(prov)].InWSL()
 
 			ui.Column().Key("agent-row-"+string(prov)).Style(
 				s.Width(s.Fill),
@@ -984,7 +985,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 								ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
 									ui.Text(m.CLI).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 								})
-								if installed {
+								if installed && !inWSL {
 									a.renderAgentInlineVersionMeta(pal, updEntry)
 									if auth, ok := a.CLIAuth[agent.Provider(prov)]; ok {
 										switch auth.State {
@@ -1000,7 +1001,9 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 						})
 					})
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-						if installed {
+						if inWSL {
+							components.Badge(pal.SuccessBg, pal.Success, a.t("cli.installed"))
+						} else if installed {
 							a.renderAgentInlineUpdateControls(pal, m, known, updEntry)
 						} else if known {
 							components.Badge(pal.WarningBg, pal.Warning, a.t("cli.missing"))

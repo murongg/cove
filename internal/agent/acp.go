@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -248,26 +247,11 @@ func startACP(
 	}
 
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := newAgentProcess(exec.Command(binPath, cfg.Args...))
-	if req.WorktreePath != "" {
-		st, err := os.Stat(req.WorktreePath)
-		if err != nil || !st.IsDir() {
-			cancelCtx()
-			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
-		}
-		cmd.Dir = req.WorktreePath
+	cmd, err := newCLIProcess(req, binPath, cfg.Args, cfg.ExtraEnv)
+	if err != nil {
+		cancelCtx()
+		return nil, err
 	}
-	env := req.environ()
-	if req.HookURL != "" {
-		env = append(env, "COVE_HOOK_URL="+req.HookURL)
-	}
-	if req.ThreadID != "" {
-		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
-	}
-	if len(cfg.ExtraEnv) > 0 {
-		env = append(env, cfg.ExtraEnv...)
-	}
-	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -1045,7 +1029,7 @@ func startACP(
 				preTurnState = cfg.PreTurnHook(sid)
 			}
 
-			promptBlocks := buildACPPromptBlocks(req.Prompt, req.Images, req.Files)
+			promptBlocks := acpPromptBlocks(req)
 			promptResp, err := callRPC(runCtx, "session/prompt", map[string]any{
 				"sessionId": sid,
 				"prompt":    promptBlocks,
@@ -1391,27 +1375,45 @@ func buildACPPromptBlocks(prompt string, images []string, files ...[]string) []m
 	}
 	for _, list := range files {
 		for _, fp := range list {
-			p := strings.TrimSpace(fp)
-			if p == "" {
-				continue
+			if link := acpFileLink(fp, ""); link != nil {
+				blocks = append(blocks, link)
 			}
-			st, err := os.Stat(p)
-			if err != nil || st.IsDir() {
-				continue
-			}
-			abs, err := filepath.Abs(p)
-			if err != nil {
-				abs = p
-			}
-			uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String()
-			blocks = append(blocks, map[string]any{
-				"type": "resource_link",
-				"uri":  uri,
-				"name": filepath.Base(abs),
-			})
 		}
 	}
 	return blocks
+}
+
+func acpPromptBlocks(req RunRequest) []map[string]any {
+	if req.wsl == nil {
+		return buildACPPromptBlocks(req.Prompt, req.Images, req.Files)
+	}
+	blocks := buildACPPromptBlocks(req.Prompt, req.Images)
+	for i, file := range req.Files {
+		if link := acpFileLink(file, req.wsl.files[i]); link != nil {
+			blocks = append(blocks, link)
+		}
+	}
+	return blocks
+}
+
+func acpFileLink(file, linuxPath string) map[string]any {
+	p := strings.TrimSpace(file)
+	if p == "" {
+		return nil
+	}
+	if st, err := os.Stat(p); err != nil || st.IsDir() {
+		return nil
+	}
+	uriPath := linuxPath
+	if uriPath == "" {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			abs = p
+		}
+		uriPath = filepath.ToSlash(abs)
+	}
+	uri := (&url.URL{Scheme: "file", Path: uriPath}).String()
+	return map[string]any{"type": "resource_link", "uri": uri, "name": filepath.Base(p)}
 }
 
 func firstNonEmptyRaw(vals ...json.RawMessage) json.RawMessage {
