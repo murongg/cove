@@ -25,7 +25,7 @@ func TestACPCLISessionSettingsPicker(t *testing.T) {
 			app := NewApp()
 			app.DisableLiveTerminal()
 			t.Cleanup(app.Close)
-			runner := &sessionHistoryRunner{requests: make(chan agent.RunRequest, 1)}
+			runner := &sessionConfigRunner{requests: make(chan agent.RunRequest, 1)}
 			app.Runner = runner
 			app.ShowOnboarding = false
 			app.ThemeMode, app.LocaleOverride = tc.theme, tc.locale
@@ -91,12 +91,12 @@ func TestACPCLISessionSettingsPicker(t *testing.T) {
 	}
 }
 
-type sessionHistoryRunner struct {
+type sessionConfigRunner struct {
 	requests chan agent.RunRequest
 	finish   chan struct{}
 }
 
-func (r *sessionHistoryRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+func (r *sessionConfigRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
 	r.requests <- req
 	select {
 	case <-r.finish:
@@ -109,7 +109,7 @@ func (r *sessionHistoryRunner) Start(ctx context.Context, req agent.RunRequest, 
 	return agent.NewRunHandle(func() {}, done), nil
 }
 
-func captureSessionFollowup(t *testing.T, app *App, th *Thread, runner *sessionHistoryRunner) agent.RunRequest {
+func captureSessionFollowup(t *testing.T, app *App, th *Thread, runner *sessionConfigRunner) agent.RunRequest {
 	t.Helper()
 	runner.finish = make(chan struct{})
 	msg := &Message{ID: "mock-followup"}
@@ -128,91 +128,6 @@ func captureSessionFollowup(t *testing.T, app *App, th *Thread, runner *sessionH
 	case <-time.After(5 * time.Second):
 		t.Fatal("fixture did not receive a follow-up")
 		return agent.RunRequest{}
-	}
-}
-
-func (*sessionHistoryRunner) ListSessions(_ context.Context, _ agent.Provider, _ string, cwd, cursor string) (agent.HistoryPage, error) {
-	if cursor == "mock-next" {
-		return agent.HistoryPage{Sessions: []agent.HistorySession{{ID: "mock-second", Cwd: cwd, Title: "Second mock conversation"}}}, nil
-	}
-	return agent.HistoryPage{
-		Sessions:   []agent.HistorySession{{ID: "mock-first", Cwd: cwd, Title: "First mock conversation"}},
-		NextCursor: "mock-next",
-	}, nil
-}
-
-func (*sessionHistoryRunner) LoadSession(_ context.Context, _ agent.Provider, _, _, _ string) ([]agent.HistoryMessage, error) {
-	return []agent.HistoryMessage{{IsUser: true, Text: "Mock imported question"}, {Text: "Mock imported reply"}}, nil
-}
-
-func TestACPCLIHistoryImport(t *testing.T) {
-	for _, tc := range []struct {
-		locale, action, more string
-		theme                int
-	}{
-		{"en", "Import Oh My Pi sessions", "Load more", 1},
-		{"zh-Hans", "导入 Oh My Pi 会话", "加载更多", 2},
-	} {
-		t.Run(tc.locale, func(t *testing.T) {
-			testACPCLIHistoryImport(t, tc.locale, tc.theme, tc.action, tc.more)
-		})
-	}
-}
-
-func testACPCLIHistoryImport(t *testing.T, locale string, theme int, action, more string) {
-	app := NewApp()
-	app.DisableLiveTerminal()
-	t.Cleanup(app.Close)
-	app.ShowOnboarding = false
-	app.LocaleOverride, app.ThemeMode = locale, theme
-	runner := &sessionHistoryRunner{requests: make(chan agent.RunRequest, 1)}
-	app.Runner = runner
-	app.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderOhMyPi: {Installed: true, Path: "mock-omp"}}
-	app.clearDemoData()
-	app.Repos = []Repo{{ID: "mock-repo", Name: "Mock project", Path: t.TempDir()}}
-	app.resetChatPanes()
-	tester := ui.NewTester(app.View, 880, 580)
-	tester.SetLocale(locale)
-
-	openHistory := func() {
-		t.Helper()
-		app.OpenCommandPalette()
-		app.CommandPalette.Query = action
-		app.markOverlays()
-		tester.Advance(260 * time.Millisecond)
-		if err := tester.Click(action); err != nil {
-			t.Fatal(err)
-		}
-		waitForHistoryLabel(t, tester, "First mock conversation")
-		tester.Advance(260 * time.Millisecond)
-	}
-	openHistory()
-	if err := tester.Click(more); err != nil {
-		t.Fatal(err)
-	}
-	waitForHistoryLabel(t, tester, "Second mock conversation")
-	tester.Advance(260 * time.Millisecond)
-	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
-		savePNG(t, filepath.Join(dir, "cove-ohmypi-history-"+locale+".png"), tester.Image())
-	}
-	if err := tester.Click("First mock conversation"); err != nil {
-		t.Fatal(err)
-	}
-	waitForHistoryLabel(t, tester, "Mock imported reply")
-	th := app.activeThread()
-	if th == nil || th.SessionID != "mock-first" || th.Provider != ProviderOhMyPi || len(th.Messages) != 2 {
-		t.Fatalf("import did not open a resumable conversation: %+v", th)
-	}
-	openHistory()
-	if err := tester.Click("First mock conversation"); err != nil {
-		t.Fatal(err)
-	}
-	tester.Frame()
-	if len(app.Threads) != 1 || app.activeThread() != th {
-		t.Fatal("opening the same CLI session must focus the existing thread")
-	}
-	if req := captureSessionFollowup(t, app, th, runner); req.SessionID != "mock-first" || req.WorktreePath != app.Repos[0].Path {
-		t.Fatalf("imported chat did not resume from its workspace: %+v", req)
 	}
 }
 
@@ -235,16 +150,5 @@ func TestOhMyPiSteerAcceptedAsTurnEnds(t *testing.T) {
 	}
 	if th.Status != StatusReady || th.runningMessage != nil || len(th.Messages) != 2 || !th.Messages[1].IsUser {
 		t.Fatalf("completed turn gained a second reply: status=%v, messages=%v", th.Status, th.Messages)
-	}
-}
-
-func waitForHistoryLabel(t *testing.T, tester *ui.Tester, label string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !tester.HasText(label) && time.Now().Before(deadline) {
-		tester.Frame()
-	}
-	if !tester.HasText(label) {
-		t.Fatalf("missing %q", label)
 	}
 }

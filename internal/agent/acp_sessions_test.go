@@ -4,14 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
-func startACPSessionFixture(t *testing.T, provider Provider, scenario string) (string, string) {
+func startACPSessionFixture(t *testing.T, provider Provider, scenario string) string {
 	t.Helper()
 	binDir, worktree := t.TempDir(), t.TempDir()
 	bin := BinaryName(provider)
@@ -20,11 +19,7 @@ func startACPSessionFixture(t *testing.T, provider Provider, scenario string) (s
 	t.Setenv("COVE_TEST_ACP_BINARY", bin)
 	t.Setenv("COVE_TEST_ACP_WORKTREE", worktree)
 	t.Setenv("COVE_TEST_ACP_SCENARIO", "session_features_"+scenario)
-	path, err := ResolveCLI(bin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path, worktree
+	return worktree
 }
 
 func runACPSessionFixture() {
@@ -42,7 +37,6 @@ func runACPSessionFixture() {
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	var promptID json.RawMessage
-	isHistory := scenario == "session_features_history"
 	isConfig := scenario == "session_features_config"
 	mode, model, window := "default", "mock/short", ""
 	configOptions := func() []map[string]any {
@@ -65,14 +59,9 @@ func runACPSessionFixture() {
 		}
 		switch req.Method {
 		case "initialize":
-			caps := map[string]any{"loadSession": true}
-			if isHistory {
-				caps["sessionCapabilities"] = map[string]any{"list": map[string]any{}}
-			}
 			reply(req.ID, map[string]any{
-				"protocolVersion":   1,
-				"agentCapabilities": caps,
-				"_meta":             map[string]any{"steering": map[string]bool{"supported": scenario != "session_features_no_steering"}},
+				"protocolVersion": 1,
+				"_meta":           map[string]any{"steering": map[string]bool{"supported": scenario != "session_features_no_steering"}},
 			})
 		case "session/new":
 			reply(req.ID, map[string]any{"sessionId": sid, "configOptions": configOptions()})
@@ -98,41 +87,6 @@ func runACPSessionFixture() {
 				window = params.Value
 			}
 			reply(req.ID, map[string]any{"configOptions": configOptions()})
-		case "session/list":
-			if !isHistory {
-				return
-			}
-			var params struct {
-				Cwd    string `json:"cwd"`
-				Cursor string `json:"cursor"`
-			}
-			_ = json.Unmarshal(req.Params, &params)
-			if params.Cwd != os.Getenv("COVE_TEST_ACP_WORKTREE") {
-				return
-			}
-			page := map[string]any{"sessions": []map[string]any{
-				{"sessionId": sid, "cwd": params.Cwd, "title": "Mock history"},
-			}}
-			if params.Cursor == "" {
-				page["nextCursor"] = "mock-page-2"
-			} else {
-				page["sessions"] = []map[string]any{}
-			}
-			reply(req.ID, page)
-		case "session/load":
-			var params struct {
-				SessionID string `json:"sessionId"`
-				Cwd       string `json:"cwd"`
-			}
-			_ = json.Unmarshal(req.Params, &params)
-			if !isHistory || params.SessionID != sid || params.Cwd != os.Getenv("COVE_TEST_ACP_WORKTREE") {
-				return
-			}
-			text("mock-other-session", "user_message_chunk", "Unrelated history")
-			text(sid, "user_message_chunk", "Mock question")
-			text(sid, "agent_message_chunk", "Mock ")
-			text(sid, "agent_message_chunk", "answer")
-			reply(req.ID, map[string]any{})
 		case "session/prompt":
 			promptID = req.ID
 			if isConfig {
@@ -182,7 +136,7 @@ func TestACPCLISessionConfig(t *testing.T) {
 		{ProviderCodeBuddy, "mock/short", "1000000", ""},
 	} {
 		t.Run(string(tc.provider)+"/"+tc.model, func(t *testing.T) {
-			_, cwd := startACPSessionFixture(t, tc.provider, "config")
+			cwd := startACPSessionFixture(t, tc.provider, "config")
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			runner := NewExecRunner()
@@ -235,43 +189,6 @@ func TestACPCLISessionConfig(t *testing.T) {
 	}
 }
 
-func TestACPCLIHistory(t *testing.T) {
-	for _, tc := range []struct {
-		provider  Provider
-		scenario  string
-		supported bool
-	}{
-		{ProviderOhMyPi, "history", true},
-		{ProviderCodeBuddy, "history", true},
-		{ProviderCodeBuddy, "no_history", false},
-	} {
-		t.Run(string(tc.provider)+"/"+tc.scenario, func(t *testing.T) {
-			bin, cwd := startACPSessionFixture(t, tc.provider, tc.scenario)
-			runner := NewExecRunner()
-			defer runner.Close()
-			page, err := runner.ListSessions(t.Context(), tc.provider, bin, cwd, "")
-			if !tc.supported {
-				if !errors.Is(err, ErrSessionListUnsupported) {
-					t.Fatalf("ListSessions() = %v, want unsupported", err)
-				}
-				return
-			}
-			if err != nil || len(page.Sessions) != 1 || page.Sessions[0].ID != "mock-acp-session" || page.NextCursor != "mock-page-2" {
-				t.Fatalf("first history page = %+v, err = %v", page, err)
-			}
-			selected := page.Sessions[0]
-			page, err = runner.ListSessions(t.Context(), tc.provider, bin, cwd, page.NextCursor)
-			if err != nil || len(page.Sessions) != 0 || page.NextCursor != "" {
-				t.Fatalf("last history page = %+v, err = %v", page, err)
-			}
-			msgs, err := runner.LoadSession(t.Context(), tc.provider, bin, cwd, selected.ID)
-			if err != nil || len(msgs) != 2 || !msgs[0].IsUser || msgs[0].Text != "Mock question" || msgs[1].IsUser || msgs[1].Text != "Mock answer" {
-				t.Fatalf("loaded history = %+v, err = %v", msgs, err)
-			}
-		})
-	}
-}
-
 func TestOhMyPiNativeSteering(t *testing.T) {
 	for _, tc := range []struct {
 		scenario string
@@ -285,7 +202,7 @@ func TestOhMyPiNativeSteering(t *testing.T) {
 		{"no_steering", "mock-thread", false, false},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
-			_, worktree := startACPSessionFixture(t, ProviderOhMyPi, tc.scenario)
+			worktree := startACPSessionFixture(t, ProviderOhMyPi, tc.scenario)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			runner := NewExecRunner()

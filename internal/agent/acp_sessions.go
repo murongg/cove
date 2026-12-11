@@ -9,12 +9,6 @@ import (
 )
 
 type acpInitialization struct {
-	AgentCapabilities struct {
-		LoadSession         bool `json:"loadSession"`
-		SessionCapabilities struct {
-			List *struct{} `json:"list"`
-		} `json:"sessionCapabilities"`
-	} `json:"agentCapabilities"`
 	Meta struct {
 		Steering struct {
 			Supported bool `json:"supported"`

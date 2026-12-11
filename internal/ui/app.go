@@ -43,7 +43,6 @@ type App struct {
 
 	// Floating right-click context menus, command palette, modals, and composer dropdown pickers.
 	CommandPalette    CommandPaletteState
-	sessionHistory    *sessionHistoryPicker
 	TabMenu           TabContextMenuState
 	repoMenu          repoMenuState
 	RenameTab         RenameTabState
@@ -1282,7 +1281,6 @@ func expandHome(p string) string {
 // Close shuts down active agent processes, Ghostty terminals, the embedded
 // remote sync server, and the Hook server.
 func (a *App) Close() {
-	a.closeSessionHistory()
 	a.StopRemoteServer()
 	if a.Update.cancel != nil {
 		a.Update.cancel()
@@ -1734,7 +1732,6 @@ func (a *App) View() {
 			a.renderUpdateModal(activePal)
 			a.renderImageLightbox(activePal)
 			a.renderCommandPalette(activePal)
-			a.renderSessionHistory(activePal)
 		})
 		a.renderToastViewport(pal)
 	})

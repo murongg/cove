@@ -141,7 +141,6 @@ type acpUpdate struct {
 	ThoughtTokens     int                   `json:"thoughtTokens"`
 	TotalTokens       int                   `json:"totalTokens"`
 
-	MessageID     string                 `json:"messageId"`
 	CurrentModeID PermissionMode         `json:"currentModeId"`
 	ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
 }
@@ -1149,7 +1148,7 @@ func acpMCPServers(explicit []map[string]any) []any {
 	return out
 }
 
-func callACPSetup(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), method string, params map[string]any, result any) error {
+func callACPSetup(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), method string, params map[string]any, result *acpSessionResult) error {
 	resp, err := callRPC(ctx, method, params)
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
