@@ -101,15 +101,24 @@ CGO_ENABLED=0 go build -o cove .
 
 1. **桌面端一键开启：** 打开 **设置 → 通用 → 手机端局域网实时同步**，打开开关后用手机扫码配对。
 2. **通过 Tailscale 跨网访问（4G/5G）：** Cove 会自动检测本机 Tailscale，并在配对二维码中优先广播 Tailscale 地址或 `tailscale serve` HTTPS 域名。完整配置步骤请参阅 [docs/tailscale-setup.md](docs/tailscale-setup.md)。
-3. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或家庭服务器上无 GUI 运行。可使用一键脚本自动下载校验、安装 `cove` 并配置开机自启（Linux `systemd` / macOS `launchd`）：
+3. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或 Windows 电脑上无 GUI 运行。可使用一键脚本自动下载校验、安装 `cove` 并配置开机自启（Linux `systemd` / macOS `launchd` / Windows 任务计划程序）：
 
 ```sh
-# 一键安装并启动后台服务（支持 Linux & macOS）
+# macOS / Linux — 一键安装并启动后台服务
 curl -fsSL https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.sh | sh
 
 # 指定仓库目录、监听地址，或一键卸载
 curl -fsSL https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.sh | sh -s -- --addr 0.0.0.0:8420 --repo ~/code/my-project
 curl -fsSL https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.sh | sh -s -- --uninstall
+```
+
+```powershell
+# Windows（PowerShell 5.1+ / pwsh）— 一键安装并注册后台自启任务
+irm https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.ps1 | iex
+
+# 指定仓库目录、监听地址，或一键卸载
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.ps1))) -Addr 0.0.0.0:8420 -Repo C:\code\my-project
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.ps1))) -Uninstall
 ```
 
 也可以手动运行 `cove serve`：

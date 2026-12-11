@@ -463,3 +463,215 @@ func TestInstallServeNoServiceAndAPIFallback(t *testing.T) {
 		t.Fatalf("expected no systemd unit when --no-service is set")
 	}
 }
+
+func findPowerShell(t *testing.T) []string {
+	t.Helper()
+	var shells []string
+	if runtime.GOOS == "windows" {
+		if p, err := exec.LookPath("powershell.exe"); err == nil {
+			shells = append(shells, p)
+		}
+	}
+	if p, err := exec.LookPath("pwsh"); err == nil {
+		shells = append(shells, p)
+	}
+	if len(shells) == 0 {
+		t.Skip("no PowerShell interpreter (powershell.exe / pwsh) found on PATH")
+	}
+	return shells
+}
+
+func runWindowsInstaller(t *testing.T, shellPath string, extraEnv []string, args ...string) (string, error) {
+	t.Helper()
+	scriptPath, err := filepath.Abs("install-serve.ps1")
+	if err != nil {
+		t.Fatalf("resolve ps1 path: %v", err)
+	}
+	cmdArgs := []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath}
+	cmdArgs = append(cmdArgs, args...)
+	cmd := exec.Command(shellPath, cmdArgs...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestInstallServeWindowsFlowAndUninstall(t *testing.T) {
+	shells := findPowerShell(t)
+	for _, shellPath := range shells {
+		shellPath := shellPath
+		t.Run(filepath.Base(shellPath), func(t *testing.T) {
+			version := "v9.9.6"
+			assetName := fmt.Sprintf("Cove-%s-windows-amd64.zip", version)
+			exeV1 := []byte("synthetic-windows-exe-v1")
+			archive := makeZipArchive(t, map[string][]byte{
+				"Cove.exe": exeV1,
+				"LICENSE":  []byte("MIT"),
+			})
+			srv := startMockReleaseServer(t, version, map[string][]byte{assetName: archive}, "")
+
+			root := t.TempDir()
+			installDir := filepath.Join(root, "Programs", "Cove")
+			dataDir := filepath.Join(root, "Data")
+			repoDir := filepath.Join(root, "my projects", "cove demo")
+			if err := os.MkdirAll(repoDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			env := []string{
+				"COVE_RELEASE_BASE_URL=" + srv.server.URL + "/releases",
+				"COVE_ARCH=amd64",
+			}
+
+			out, err := runWindowsInstaller(t, shellPath, env,
+				"-InstallDir", installDir,
+				"-DataDir", dataDir,
+				"-Addr", "0.0.0.0:9420",
+				"-HostName", "Lab 'Win' Box",
+				"-Repo", repoDir,
+				"-NoTailscale",
+				"-NoStart",
+				"-NoPath",
+			)
+			if err != nil {
+				t.Fatalf("Windows install failed: %v\n%s", err, out)
+			}
+
+			exePath := filepath.Join(installDir, "Cove.exe")
+			gotExe, err := os.ReadFile(exePath)
+			if err != nil {
+				t.Fatalf("read installed Cove.exe: %v", err)
+			}
+			if !bytes.Equal(gotExe, exeV1) {
+				t.Fatalf("installed Cove.exe mismatch: got %q, want %q", gotExe, exeV1)
+			}
+
+			launcherPath := filepath.Join(dataDir, "run-cove-serve.ps1")
+			launcherBytes, err := os.ReadFile(launcherPath)
+			if err != nil {
+				t.Fatalf("read launcher script: %v", err)
+			}
+			launcher := string(launcherBytes)
+			for _, want := range []string{
+				`--addr 0.0.0.0:9420`,
+				`--host-name "Lab ''Win'' Box"`,
+				`--no-tailscale`,
+				`--repo "` + repoDir + `"`,
+				`-RedirectStandardOutput`,
+			} {
+				if !strings.Contains(launcher, want) {
+					t.Fatalf("launcher script missing %q:\n%s", want, launcher)
+				}
+			}
+
+			// Flagless upgrade should update Cove.exe while preserving existing launcher config.
+			v2 := "v9.9.7"
+			assetV2 := fmt.Sprintf("Cove-%s-windows-amd64.zip", v2)
+			exeV2 := []byte("synthetic-windows-exe-v2")
+			archiveV2 := makeZipArchive(t, map[string][]byte{
+				"Cove.exe": exeV2,
+				"LICENSE":  []byte("MIT"),
+			})
+			srv2 := startMockReleaseServer(t, v2, map[string][]byte{assetV2: archiveV2}, "")
+			env2 := []string{
+				"COVE_RELEASE_BASE_URL=" + srv2.server.URL + "/releases",
+				"COVE_ARCH=amd64",
+			}
+
+			out2, err := runWindowsInstaller(t, shellPath, env2,
+				"-InstallDir", installDir,
+				"-DataDir", dataDir,
+				"-NoStart",
+				"-NoPath",
+			)
+			if err != nil {
+				t.Fatalf("Windows upgrade failed: %v\n%s", err, out2)
+			}
+			gotExe2, err := os.ReadFile(exePath)
+			if err != nil {
+				t.Fatalf("read upgraded Cove.exe: %v", err)
+			}
+			if !bytes.Equal(gotExe2, exeV2) {
+				t.Fatalf("upgraded Cove.exe mismatch: got %q, want %q", gotExe2, exeV2)
+			}
+			launcherAfterUpgrade, err := os.ReadFile(launcherPath)
+			if err != nil {
+				t.Fatalf("read launcher after upgrade: %v", err)
+			}
+			if string(launcherAfterUpgrade) != launcher {
+				t.Fatalf("expected flagless upgrade to preserve launcher.\nbefore:\n%s\nafter:\n%s", launcher, string(launcherAfterUpgrade))
+			}
+
+			// -Reconfigure should rewrite the launcher with default arguments.
+			outReconf, err := runWindowsInstaller(t, shellPath, env2,
+				"-InstallDir", installDir,
+				"-DataDir", dataDir,
+				"-Reconfigure",
+				"-NoStart",
+				"-NoPath",
+			)
+			if err != nil {
+				t.Fatalf("Windows reconfigure failed: %v\n%s", err, outReconf)
+			}
+			launcherReconf, err := os.ReadFile(launcherPath)
+			if err != nil {
+				t.Fatalf("read reconfigured launcher: %v", err)
+			}
+			if !strings.Contains(string(launcherReconf), "--addr 0.0.0.0:8420") || strings.Contains(string(launcherReconf), "9420") {
+				t.Fatalf("expected -Reconfigure to reset launcher to defaults:\n%s", string(launcherReconf))
+			}
+
+			// Uninstall should remove Cove.exe, LICENSE, and launcher script.
+			uninstOut, err := runWindowsInstaller(t, shellPath, env2,
+				"-InstallDir", installDir,
+				"-DataDir", dataDir,
+				"-Uninstall",
+				"-NoPath",
+			)
+			if err != nil {
+				t.Fatalf("Windows uninstall failed: %v\n%s", err, uninstOut)
+			}
+			for _, removed := range []string{exePath, launcherPath} {
+				if _, err := os.Stat(removed); !os.IsNotExist(err) {
+					t.Fatalf("expected %s to be removed, stat err=%v", removed, err)
+				}
+			}
+		})
+	}
+}
+
+func TestInstallServeWindowsRejectsBadChecksum(t *testing.T) {
+	shells := findPowerShell(t)
+	shellPath := shells[0]
+
+	version := "v9.9.8"
+	assetName := fmt.Sprintf("Cove-%s-windows-amd64.zip", version)
+	archive := makeZipArchive(t, map[string][]byte{
+		"Cove.exe": []byte("tampered"),
+	})
+	badSums := fmt.Sprintf("%s  %s\n", strings.Repeat("0", 64), assetName)
+	srv := startMockReleaseServer(t, version, map[string][]byte{assetName: archive}, badSums)
+
+	root := t.TempDir()
+	installDir := filepath.Join(root, "Cove")
+	dataDir := filepath.Join(root, "Data")
+	env := []string{
+		"COVE_RELEASE_BASE_URL=" + srv.server.URL + "/releases",
+		"COVE_ARCH=amd64",
+	}
+
+	out, err := runWindowsInstaller(t, shellPath, env,
+		"-InstallDir", installDir,
+		"-DataDir", dataDir,
+		"-NoService",
+		"-NoPath",
+	)
+	if err == nil {
+		t.Fatalf("expected checksum mismatch to fail, output:\n%s", out)
+	}
+	if !strings.Contains(strings.ToLower(out), "checksum") && !strings.Contains(strings.ToLower(out), "sha-256") {
+		t.Fatalf("expected checksum error message, got:\n%s", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(installDir, "Cove.exe")); !os.IsNotExist(statErr) {
+		t.Fatalf("Cove.exe must not be installed on checksum mismatch")
+	}
+}

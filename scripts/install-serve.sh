@@ -218,7 +218,7 @@ detect_os() {
     Linux|linux)   printf 'linux' ;;
     Darwin|darwin) printf 'darwin' ;;
     MINGW*|MSYS*|CYGWIN*|Windows*)
-      die "Windows is not supported by this shell script. Download the Windows release from https://github.com/${REPO}/releases/latest"
+      die "Windows detected. Run the PowerShell installer instead: irm https://raw.githubusercontent.com/${REPO}/main/scripts/install-serve.ps1 | iex"
       ;;
     *)
       die "Unsupported operating system: $raw"
