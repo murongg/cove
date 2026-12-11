@@ -15,8 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"cove/internal/process"
 )
 
 type acpConfig struct {
@@ -208,7 +206,7 @@ func startACP(
 	}
 
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := exec.Command(binPath, cfg.Args...)
+	cmd := newAgentProcess(exec.Command(binPath, cfg.Args...))
 	if req.WorktreePath != "" {
 		st, err := os.Stat(req.WorktreePath)
 		if err != nil || !st.IsDir() {
@@ -228,8 +226,6 @@ func startACP(
 		env = append(env, cfg.ExtraEnv...)
 	}
 	cmd.Env = env
-	configureProcGroup(cmd)
-	process.HideConsoleWindow(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -310,7 +306,7 @@ func startACP(
 			}
 			closeStdin()
 			cancelCtx()
-			killProcGroup(cmd)
+			_ = cmd.kill()
 		})
 	}
 
@@ -1090,7 +1086,7 @@ func startACP(
 		select {
 		case waitErr = <-waitDone:
 		case <-time.After(2 * time.Second):
-			killProcGroup(cmd)
+			_ = cmd.kill()
 			waitErr = <-waitDone
 		}
 

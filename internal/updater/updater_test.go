@@ -222,8 +222,8 @@ func TestCheckHandles404NoReleaseYet(t *testing.T) {
 
 func TestStageUpdateTarGzAndDetectAppBundle(t *testing.T) {
 	bundle, ok := DetectAppBundle("/Applications/Cove.app/Contents/MacOS/Cove")
-	if !ok || bundle != "/Applications/Cove.app" {
-		t.Fatalf("DetectAppBundle = (%q, %v), want (/Applications/Cove.app, true)", bundle, ok)
+	if want := filepath.FromSlash("/Applications/Cove.app"); !ok || bundle != want {
+		t.Fatalf("DetectAppBundle = (%q, %v), want (%q, true)", bundle, ok, want)
 	}
 	if _, ok := DetectAppBundle("/usr/local/bin/cove"); ok {
 		t.Fatalf("expected /usr/local/bin/cove not to be detected as .app bundle")

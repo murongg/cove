@@ -214,6 +214,10 @@ func main() {
 		}
 	}
 
+	if err := cacheBundledTerminal(); err != nil {
+		log.Printf("prepare bundled terminal library: %v", err)
+	}
+
 	// Hydrate PATH from the user's login shell before probing CLIs or running
 	// git/gh, because macOS GUI apps launched from Finder only receive launchd's
 	// minimal /usr/bin:/bin:/usr/sbin:/sbin.

@@ -29,6 +29,7 @@ jobs:
         os:
           - macos-latest
           - ubuntu-latest
+          - windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -40,6 +41,7 @@ jobs:
           cache: true
 
       - name: Check formatting
+        shell: bash
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "${unformatted}" ]; then
@@ -56,22 +58,6 @@ jobs:
 
       - name: Test
         run: go test -count=1 ./...
-
-  test-windows-installer:
-    name: Test Windows Installer Script
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Test scripts/install-serve.ps1 and cmd/cove-serve
-        run: go test -v -count=1 ./cmd/cove-serve ./scripts
 
   cross-build:
     name: Cross-Compile (${{ matrix.goos }}/${{ matrix.goarch }})

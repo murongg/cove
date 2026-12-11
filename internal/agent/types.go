@@ -16,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"cove/internal/process"
 )
 
 // Provider identifies a supported local CLI coding agent.
@@ -457,7 +455,7 @@ func startSubprocess(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := exec.Command(binPath, args...)
+	cmd := newAgentProcess(exec.Command(binPath, args...))
 	cmd.Stdin = stdin
 	if req.WorktreePath != "" {
 		// Fail fast if the target worktree directory is missing; silently falling
@@ -477,8 +475,6 @@ func startSubprocess(
 		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
 	}
 	cmd.Env = env
-	configureProcGroup(cmd)
-	process.HideConsoleWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -502,17 +498,17 @@ func startSubprocess(
 		cancelOnce.Do(func() {
 			cancelCtx()
 			// Pi starts shell tools in separate groups and cleans them up on SIGTERM.
-			if req.Provider == ProviderPi && terminateProc(cmd) {
+			if req.Provider == ProviderPi && cmd.terminate() {
 				time.AfterFunc(3*time.Second, func() {
 					select {
 					case <-done:
 					default:
-						killProcGroup(cmd)
+						_ = cmd.kill()
 					}
 				})
 				return
 			}
-			killProcGroup(cmd)
+			_ = cmd.kill()
 		})
 	}
 

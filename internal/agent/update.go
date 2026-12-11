@@ -856,11 +856,9 @@ func (u *CLIUpdater) RunUpdate(ctx context.Context, plan UpdatePlan, onLog func(
 		return errors.New("update command is empty")
 	}
 
-	cmd := exec.Command(plan.Command, plan.Args...)
+	cmd := newAgentProcess(exec.Command(plan.Command, plan.Args...))
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Env = append(os.Environ(), "CI=1", "NO_COLOR=1")
-	configureProcGroup(cmd)
-	process.HideConsoleWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -885,7 +883,7 @@ func (u *CLIUpdater) RunUpdate(ctx context.Context, plan UpdatePlan, onLog func(
 		killMu.Lock()
 		defer killMu.Unlock()
 		if !reaping {
-			killProcGroup(cmd)
+			_ = cmd.kill()
 		}
 	}
 	killAll := func() {

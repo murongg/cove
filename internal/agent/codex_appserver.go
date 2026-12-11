@@ -12,8 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"cove/internal/process"
 )
 
 func buildCodexAppServerArgs(_ RunRequest) []string {
@@ -141,7 +139,7 @@ func startCodexAppServerWithArgs(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd := exec.Command(binPath, args...)
+	cmd := newAgentProcess(exec.Command(binPath, args...))
 	if req.WorktreePath != "" {
 		st, err := os.Stat(req.WorktreePath)
 		if err != nil || !st.IsDir() {
@@ -158,8 +156,6 @@ func startCodexAppServerWithArgs(
 		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
 	}
 	cmd.Env = env
-	configureProcGroup(cmd)
-	process.HideConsoleWindow(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -295,7 +291,7 @@ func startCodexAppServerWithArgs(
 			}
 			closeStdin()
 			cancelCtx()
-			killProcGroup(cmd)
+			_ = cmd.kill()
 		})
 	}
 
@@ -1273,7 +1269,7 @@ func startCodexAppServerWithArgs(
 		select {
 		case <-waitDone:
 		case <-time.After(2 * time.Second):
-			killProcGroup(cmd)
+			_ = cmd.kill()
 			<-waitDone
 		}
 
