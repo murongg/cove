@@ -172,12 +172,11 @@ function Resolve-TargetArch {
             default { throw "Unsupported Windows architecture: $override" }
         }
     }
-    # Desktop releases currently publish Windows amd64 builds, which run natively on
-    # x64 and transparently via Windows 11 Prism emulation on ARM64 hosts.
     $arch = $env:PROCESSOR_ARCHITECTURE
     if ($arch -eq "ARM64") {
-        Write-Info "Detected Windows ARM64; using Windows amd64 release (runs via Windows Prism emulation)"
-    } elseif ($arch -and $arch -ne "AMD64" -and $env:PROCESSOR_ARCHITEW6432 -ne "AMD64") {
+        return "arm64"
+    }
+    if ($arch -and $arch -ne "AMD64" -and $env:PROCESSOR_ARCHITEW6432 -ne "AMD64") {
         throw "Unsupported Windows architecture: $arch (64-bit Windows is required)"
     }
     return "amd64"
@@ -282,13 +281,11 @@ function Get-FileSha256Hex {
     }
 }
 
-function Assert-Sha256Match {
+function Find-ExpectedSha256 {
     param(
-        [Parameter(Mandatory = $true)][string]$ArchivePath,
         [Parameter(Mandatory = $true)][string]$AssetName,
         [Parameter(Mandatory = $true)][string]$SumsPath
     )
-    $expected = ""
     foreach ($line in (Get-Content -LiteralPath $SumsPath)) {
         $trimmed = $line.Trim()
         if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith("#")) {
@@ -302,10 +299,19 @@ function Assert-Sha256Match {
         $name = $parts[1].TrimStart("*")
         $name = [System.IO.Path]::GetFileName($name)
         if ($name -eq $AssetName) {
-            $expected = $sum
-            break
+            return $sum
         }
     }
+    return ""
+}
+
+function Assert-Sha256Match {
+    param(
+        [Parameter(Mandatory = $true)][string]$ArchivePath,
+        [Parameter(Mandatory = $true)][string]$AssetName,
+        [Parameter(Mandatory = $true)][string]$SumsPath
+    )
+    $expected = Find-ExpectedSha256 -AssetName $AssetName -SumsPath $SumsPath
 
     if ([string]::IsNullOrWhiteSpace($expected) -or $expected -notmatch '^[0-9a-f]{64}$') {
         throw "SHA-256 checksum entry for $AssetName not found in SHA256SUMS.txt."
@@ -381,10 +387,11 @@ function Stop-CoveServeTaskAndProcess {
             } catch {}
         }
     }
-    # Stop any Cove.exe processes launched from our target install path so the binary can be replaced cleanly.
+    # Stop any matching processes launched from our target install path so the binary can be replaced cleanly.
     $normExe = [System.IO.Path]::GetFullPath($ExePath)
+    $procName = [System.IO.Path]::GetFileNameWithoutExtension($ExePath)
     try {
-        $procs = @(Get-Process -Name "Cove" -ErrorAction SilentlyContinue)
+        $procs = @(Get-Process -Name $procName -ErrorAction SilentlyContinue)
         foreach ($p in $procs) {
             $procPath = $null
             try { $procPath = $p.Path } catch {}
@@ -490,8 +497,10 @@ function Invoke-Uninstall {
         [Parameter(Mandatory = $true)][string]$TargetDataDir
     )
     Write-Info "Uninstalling cove serve (windows)"
-    $exePath = Join-Path $TargetInstallDir "Cove.exe"
-    Stop-CoveServeTaskAndProcess -ExePath $exePath
+    $headlessExe = Join-Path $TargetInstallDir "cove-serve.exe"
+    $legacyExe = Join-Path $TargetInstallDir "Cove.exe"
+    Stop-CoveServeTaskAndProcess -ExePath $headlessExe
+    Stop-CoveServeTaskAndProcess -ExePath $legacyExe
 
     if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
         $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -502,24 +511,46 @@ function Invoke-Uninstall {
     }
 
     $launcherPath = Join-Path $TargetDataDir "run-cove-serve.ps1"
+    $launcherUsedLegacy = $false
     if (Test-Path -LiteralPath $launcherPath) {
+        try {
+            $launcherBody = Get-Content -LiteralPath $launcherPath -Raw -ErrorAction SilentlyContinue
+            if ($launcherBody -and $launcherBody.Contains("Cove.exe")) {
+                $launcherUsedLegacy = $true
+            }
+        } catch {}
         Remove-Item -LiteralPath $launcherPath -Force
         Write-Ok "Removed $launcherPath"
     }
 
-    foreach ($fileName in @("Cove.exe", "Cove.exe.old", "LICENSE")) {
+    $removedHeadless = $false
+    foreach ($fileName in @("cove-serve.exe", "cove-serve.exe.old")) {
         $p = Join-Path $TargetInstallDir $fileName
         if (Test-Path -LiteralPath $p) {
             Remove-Item -LiteralPath $p -Force
             Write-Ok "Removed $p"
+            $removedHeadless = $true
+        }
+    }
+
+    # Only remove Cove.exe if this host used the legacy fallback install (never delete
+    # a coexisting desktop Cove.exe when uninstalling headless cove-serve.exe).
+    if ($launcherUsedLegacy -or (-not $removedHeadless)) {
+        foreach ($fileName in @("Cove.exe", "Cove.exe.old", "LICENSE")) {
+            $p = Join-Path $TargetInstallDir $fileName
+            if (Test-Path -LiteralPath $p) {
+                Remove-Item -LiteralPath $p -Force
+                Write-Ok "Removed $p"
+            }
         }
     }
 
     if ((Test-Path -LiteralPath $TargetInstallDir) -and (@(Get-ChildItem -LiteralPath $TargetInstallDir -Force).Count -eq 0)) {
         Remove-Item -LiteralPath $TargetInstallDir -Force
-    }
-
-    if (-not $NoPath) {
+        if (-not $NoPath) {
+            Remove-UserPathEntry -Dir $TargetInstallDir
+        }
+    } elseif ((-not (Test-Path -LiteralPath $legacyExe)) -and (-not $NoPath)) {
         Remove-UserPathEntry -Dir $TargetInstallDir
     }
 
@@ -531,7 +562,8 @@ function Show-EnvironmentHints {
     param(
         [Parameter(Mandatory = $true)][string]$ExePath,
         [Parameter(Mandatory = $true)][string]$OutLog,
-        [Parameter(Mandatory = $true)][bool]$ServiceConfigured
+        [Parameter(Mandatory = $true)][bool]$ServiceConfigured,
+        [Parameter(Mandatory = $true)][bool]$UseServeSubcommand
     )
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         Write-Warn "'git' was not found on PATH. Install Git for Windows so Cove can manage worktrees and diffs."
@@ -557,7 +589,11 @@ function Show-EnvironmentHints {
         Write-Host "  Restart:  Stop-ScheduledTask -TaskName $TaskName; Start-ScheduledTask -TaskName $TaskName   # generates a fresh pairing code"
     } else {
         Write-Host "Start Cove headless daemon:"
-        Write-Host "  `"$ExePath`" serve --addr $Addr"
+        if ($UseServeSubcommand) {
+            Write-Host "  `"$ExePath`" serve --addr $Addr"
+        } else {
+            Write-Host "  `"$ExePath`" --addr $Addr"
+        }
     }
 }
 
@@ -595,36 +631,54 @@ if ([string]::IsNullOrWhiteSpace($Version) -or $Version.Trim().Equals("latest", 
 }
 $Version = Assert-ValidVersion -Raw $Version
 
-$AssetName = "Cove-$Version-windows-$Arch.zip"
-$ArchiveUrl = "$ReleaseBaseUrl/download/$Version/$AssetName"
 $SumsUrl = "$ReleaseBaseUrl/download/$Version/SHA256SUMS.txt"
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cove-serve-install-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
 try {
-    $ArchivePath = Join-Path $TempDir $AssetName
     $SumsPath = Join-Path $TempDir "SHA256SUMS.txt"
     $ExtractDir = Join-Path $TempDir "extract"
 
+    Invoke-DownloadFile -Url $SumsUrl -OutFile $SumsPath
+
+    $HeadlessAsset = "cove-serve-$Version-windows-$Arch.zip"
+    $FallbackAsset = "Cove-$Version-windows-amd64.zip"
+
+    # Prefer the lightweight headless cove-serve package when published in this release;
+    # fall back to the full desktop archive on older releases (e.g. <= v0.18.0).
+    $UseHeadless = -not [string]::IsNullOrWhiteSpace((Find-ExpectedSha256 -AssetName $HeadlessAsset -SumsPath $SumsPath))
+    if ($UseHeadless) {
+        $AssetName = $HeadlessAsset
+        $ExeName = "cove-serve.exe"
+        $UseServeSubcommand = $false
+    } else {
+        $AssetName = $FallbackAsset
+        $ExeName = "Cove.exe"
+        $UseServeSubcommand = $true
+        Write-Info "Headless cove-serve package not in $Version; falling back to full $AssetName"
+    }
+
+    $ArchiveUrl = "$ReleaseBaseUrl/download/$Version/$AssetName"
+    $ArchivePath = Join-Path $TempDir $AssetName
+
     Write-Info "Downloading $AssetName (windows/$Arch)"
     Invoke-DownloadFile -Url $ArchiveUrl -OutFile $ArchivePath
-    Invoke-DownloadFile -Url $SumsUrl -OutFile $SumsPath
 
     Assert-Sha256Match -ArchivePath $ArchivePath -AssetName $AssetName -SumsPath $SumsPath
 
-    Write-Info "Installing Cove $Version"
+    Write-Info "Installing Cove Serve $Version"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $ExtractDir)
 
-    $ExtractedExe = Join-Path $ExtractDir "Cove.exe"
+    $ExtractedExe = Join-Path $ExtractDir $ExeName
     if (-not (Test-Path -LiteralPath $ExtractedExe)) {
-        throw "Release archive did not contain the expected 'Cove.exe' binary."
+        throw "Release archive did not contain the expected '$ExeName' binary."
     }
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    $TargetExe = Join-Path $InstallDir "Cove.exe"
-    $BackupExe = Join-Path $InstallDir "Cove.exe.old"
+    $TargetExe = Join-Path $InstallDir $ExeName
+    $BackupExe = Join-Path $InstallDir ($ExeName + ".old")
 
     if (-not $NoStart) {
         Stop-CoveServeTaskAndProcess -ExePath $TargetExe
@@ -653,7 +707,7 @@ try {
     if (Test-Path -LiteralPath $ExtractedLicense) {
         Copy-Item -LiteralPath $ExtractedLicense -Destination (Join-Path $InstallDir "LICENSE") -Force
     }
-    Write-Ok "Installed Cove.exe to $TargetExe"
+    Write-Ok "Installed $ExeName to $TargetExe"
 
     if (-not $NoPath) {
         Ensure-UserPathEntry -Dir $InstallDir
@@ -675,7 +729,11 @@ try {
 
     $ServiceConfigured = $false
     if (-not $NoService) {
-        $serveArgs = @("serve", "--addr", $Addr)
+        $serveArgs = @()
+        if ($UseServeSubcommand) {
+            $serveArgs += "serve"
+        }
+        $serveArgs += @("--addr", $Addr)
         if (-not [string]::IsNullOrWhiteSpace($HostName)) {
             $serveArgs += @("--host-name", $HostName)
         }
@@ -692,7 +750,17 @@ try {
             $serveArgs += @("--repo", $r)
         }
 
+        $preserveExisting = $false
         if ((Test-Path -LiteralPath $LauncherPath) -and (-not $hasServeFlags) -and (-not $Reconfigure)) {
+            try {
+                $existingBody = Get-Content -LiteralPath $LauncherPath -Raw -ErrorAction SilentlyContinue
+                if ($existingBody -and $existingBody.Contains($TargetExe)) {
+                    $preserveExisting = $true
+                }
+            } catch {}
+        }
+
+        if ($preserveExisting) {
             Write-Ok "Preserved existing launcher at $LauncherPath (pass -Reconfigure to overwrite)"
         } else {
             Write-ServeLauncher -LauncherPath $LauncherPath -ExePath $TargetExe -OutLog $OutLog -ErrLog $ErrLog -ServeArgs $serveArgs
@@ -709,7 +777,7 @@ try {
         }
     }
 
-    Show-EnvironmentHints -ExePath $TargetExe -OutLog $OutLog -ServiceConfigured $ServiceConfigured
+    Show-EnvironmentHints -ExePath $TargetExe -OutLog $OutLog -ServiceConfigured $ServiceConfigured -UseServeSubcommand $UseServeSubcommand
 } finally {
     if (Test-Path -LiteralPath $TempDir) {
         Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue

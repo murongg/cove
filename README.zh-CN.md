@@ -101,7 +101,7 @@ CGO_ENABLED=0 go build -o cove .
 
 1. **桌面端一键开启：** 打开 **设置 → 通用 → 手机端局域网实时同步**，打开开关后用手机扫码配对。
 2. **通过 Tailscale 跨网访问（4G/5G）：** Cove 会自动检测本机 Tailscale，并在配对二维码中优先广播 Tailscale 地址或 `tailscale serve` HTTPS 域名。完整配置步骤请参阅 [docs/tailscale-setup.md](docs/tailscale-setup.md)。
-3. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或 Windows 电脑上无 GUI 运行。可使用一键脚本自动下载校验、安装 `cove` 并配置开机自启（Linux `systemd` / macOS `launchd` / Windows 任务计划程序）：
+3. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或 Windows 电脑上无 GUI 运行。一键脚本会优先下载裁剪掉 GUI 依赖的轻量级 `cove-serve` 二进制（由 `cmd/cove-serve` 编译，旧版本自动回退至完整包），完成 SHA-256 校验并配置开机自启（Linux `systemd` / macOS `launchd` / Windows 任务计划程序）：
 
 ```sh
 # macOS / Linux — 一键安装并启动后台服务

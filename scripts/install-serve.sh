@@ -328,12 +328,10 @@ compute_sha256() {
   fi
 }
 
-verify_checksum() {
-  archive_path="$1"
-  asset_name="$2"
-  sums_path="$3"
-
-  expected="$(awk -v target="$asset_name" '
+lookup_checksum() {
+  asset_name="$1"
+  sums_path="$2"
+  awk -v target="$asset_name" '
     /^[[:space:]]*#/ || NF < 2 { next }
     {
       sum = tolower($1)
@@ -345,7 +343,15 @@ verify_checksum() {
         exit
       }
     }
-  ' "$sums_path")"
+  ' "$sums_path"
+}
+
+verify_checksum() {
+  archive_path="$1"
+  asset_name="$2"
+  sums_path="$3"
+
+  expected="$(lookup_checksum "$asset_name" "$sums_path")"
 
   if [ -z "$expected" ] || ! printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then
     die "SHA-256 checksum entry for ${asset_name} not found in SHA256SUMS.txt."
@@ -360,24 +366,26 @@ verify_checksum() {
 
 # --- Installation helpers ---
 
-install_linux_binary() {
+install_standalone_binary() {
   archive_path="$1"
   bin_dir="$2"
+  bin_name="$3"
   extract_dir="${TMP_DIR}/extract"
+  rm -rf "$extract_dir"
   mkdir -p "$extract_dir" "$bin_dir"
 
   tar -xzf "$archive_path" -C "$extract_dir"
-  if [ ! -f "${extract_dir}/cove" ]; then
-    die "Release archive did not contain the expected 'cove' binary."
+  if [ ! -f "${extract_dir}/${bin_name}" ]; then
+    die "Release archive did not contain the expected '${bin_name}' binary."
   fi
 
   # Stage in the target directory and mv atomically so upgrades succeed even while
-  # an existing `cove serve` process is running (avoids ETXTBSY).
-  staged="${bin_dir}/.cove.new.$$"
-  cp "${extract_dir}/cove" "$staged"
+  # an existing daemon process is running (avoids ETXTBSY on Linux).
+  staged="${bin_dir}/.${bin_name}.new.$$"
+  cp "${extract_dir}/${bin_name}" "$staged"
   chmod 0755 "$staged"
-  mv -f "$staged" "${bin_dir}/cove"
-  ok "Installed binary to ${bin_dir}/cove"
+  mv -f "$staged" "${bin_dir}/${bin_name}"
+  ok "Installed binary to ${bin_dir}/${bin_name}"
 }
 
 install_macos_bundle() {
@@ -451,10 +459,15 @@ write_systemd_unit() {
   unit_path="$1"
   service_bin="$2"
   service_path="$3"
+  use_subcommand="$4"
 
   mkdir -p "$(dirname "$unit_path")"
 
-  exec_cmd="$(systemd_format_arg "$service_bin") serve --addr $(systemd_format_arg "$SERVE_ADDR")"
+  if [ "$use_subcommand" -eq 1 ]; then
+    exec_cmd="$(systemd_format_arg "$service_bin") serve --addr $(systemd_format_arg "$SERVE_ADDR")"
+  else
+    exec_cmd="$(systemd_format_arg "$service_bin") --addr $(systemd_format_arg "$SERVE_ADDR")"
+  fi
   if [ -n "$SERVE_HOST_NAME" ]; then
     exec_cmd="${exec_cmd} --host-name $(systemd_format_arg "$SERVE_HOST_NAME")"
   fi
@@ -505,6 +518,7 @@ write_launchd_plist() {
   plist_path="$1"
   service_bin="$2"
   service_path="$3"
+  use_subcommand="$4"
   log_dir="${HOME}/Library/Logs/cove"
 
   mkdir -p "$(dirname "$plist_path")" "$log_dir"
@@ -523,7 +537,11 @@ write_launchd_plist() {
   <key>ProgramArguments</key>
   <array>
     <string>$(xml_escape "$service_bin")</string>
-    <string>serve</string>
+EOF
+    if [ "$use_subcommand" -eq 1 ]; then
+      printf '    <string>serve</string>\n'
+    fi
+    cat <<EOF
     <string>--addr</string>
     <string>$(xml_escape "$SERVE_ADDR")</string>
 EOF
@@ -708,6 +726,10 @@ do_uninstall() {
         fi
       fi
     fi
+    if [ -e "${bin_dir}/cove-serve" ] || [ -L "${bin_dir}/cove-serve" ]; then
+      rm -f "${bin_dir}/cove-serve"
+      ok "Removed ${bin_dir}/cove-serve"
+    fi
     if [ -e "${bin_dir}/cove" ] || [ -L "${bin_dir}/cove" ]; then
       rm -f "${bin_dir}/cove"
       ok "Removed ${bin_dir}/cove"
@@ -723,7 +745,11 @@ do_uninstall() {
       rm -f "$plist_path"
       ok "Removed ${plist_path}"
     fi
-    if [ -e "${bin_dir}/cove" ] || [ -L "${bin_dir}/cove" ]; then
+    if [ -e "${bin_dir}/cove-serve" ] || [ -L "${bin_dir}/cove-serve" ]; then
+      rm -f "${bin_dir}/cove-serve"
+      ok "Removed ${bin_dir}/cove-serve"
+    fi
+    if [ -L "${bin_dir}/cove" ] && [ -d "${app_dir}/Cove.app" ]; then
       rm -f "${bin_dir}/cove"
       ok "Removed ${bin_dir}/cove"
     fi
@@ -741,6 +767,8 @@ print_environment_hints() {
   os_name="$1"
   bin_dir="$2"
   service_enabled="$3"
+  cli_bin="$4"
+  use_subcommand="$5"
 
   case ":${PATH:-}:" in
     *":${bin_dir}:"*) ;;
@@ -788,7 +816,11 @@ print_environment_hints() {
     fi
   else
     printf '\nStart Cove headless daemon:\n'
-    printf '  %s/cove serve --addr %s\n' "$bin_dir" "$SERVE_ADDR"
+    if [ "$use_subcommand" -eq 1 ]; then
+      printf '  %s serve --addr %s\n' "$cli_bin" "$SERVE_ADDR"
+    else
+      printf '  %s --addr %s\n' "$cli_bin" "$SERVE_ADDR"
+    fi
   fi
 }
 
@@ -966,9 +998,6 @@ ${abs_repo}"
   fi
 
   BIN_DIR="$(ensure_abs_writable_dir "$BIN_DIR")"
-  if [ "$OS" = "darwin" ]; then
-    APP_DIR="$(ensure_abs_writable_dir "$APP_DIR")"
-  fi
 
   TMP_DIR="$(mktemp -d)"
 
@@ -978,33 +1007,57 @@ ${abs_repo}"
   fi
   VERSION="$(validate_version "$VERSION")"
 
+  SUMS_URL="${RELEASE_BASE_URL}/download/${VERSION}/SHA256SUMS.txt"
+  SUMS_PATH="${TMP_DIR}/SHA256SUMS.txt"
+  fetch_file "$SUMS_URL" "$SUMS_PATH" || die "Failed to download ${SUMS_URL}"
+
   if [ "$OS" = "darwin" ]; then
-    ASSET_NAME="Cove-${VERSION}-macos-${ARCH}.zip"
+    HEADLESS_ASSET="cove-serve-${VERSION}-macos-${ARCH}.tar.gz"
+    FALLBACK_ASSET="Cove-${VERSION}-macos-${ARCH}.zip"
   else
-    ASSET_NAME="Cove-${VERSION}-linux-${ARCH}.tar.gz"
+    HEADLESS_ASSET="cove-serve-${VERSION}-linux-${ARCH}.tar.gz"
+    FALLBACK_ASSET="Cove-${VERSION}-linux-${ARCH}.tar.gz"
+  fi
+
+  # Prefer the lightweight headless cove-serve package when published in this release;
+  # fall back to the full desktop archive on older releases (e.g. <= v0.18.0).
+  USE_HEADLESS=0
+  if [ -n "$(lookup_checksum "$HEADLESS_ASSET" "$SUMS_PATH")" ]; then
+    USE_HEADLESS=1
+    ASSET_NAME="$HEADLESS_ASSET"
+  else
+    ASSET_NAME="$FALLBACK_ASSET"
+    info "Headless cove-serve package not in ${VERSION}; falling back to full ${ASSET_NAME}"
   fi
 
   ARCHIVE_URL="${RELEASE_BASE_URL}/download/${VERSION}/${ASSET_NAME}"
-  SUMS_URL="${RELEASE_BASE_URL}/download/${VERSION}/SHA256SUMS.txt"
   ARCHIVE_PATH="${TMP_DIR}/${ASSET_NAME}"
-  SUMS_PATH="${TMP_DIR}/SHA256SUMS.txt"
 
   info "Downloading ${ASSET_NAME} (${OS}/${ARCH})"
   fetch_file "$ARCHIVE_URL" "$ARCHIVE_PATH" || die "Failed to download ${ARCHIVE_URL}"
-  fetch_file "$SUMS_URL" "$SUMS_PATH" || die "Failed to download ${SUMS_URL}"
 
   verify_checksum "$ARCHIVE_PATH" "$ASSET_NAME" "$SUMS_PATH"
 
-  info "Installing Cove ${VERSION}"
-  if [ "$OS" = "darwin" ]; then
+  info "Installing Cove Serve ${VERSION}"
+  USE_SERVE_SUBCOMMAND=0
+  if [ "$USE_HEADLESS" -eq 1 ]; then
+    install_standalone_binary "$ARCHIVE_PATH" "$BIN_DIR" "cove-serve"
+    CLI_BIN="${BIN_DIR}/cove-serve"
+    SERVICE_BIN="${BIN_DIR}/cove-serve"
+  elif [ "$OS" = "darwin" ]; then
+    APP_DIR="$(ensure_abs_writable_dir "$APP_DIR")"
     install_macos_bundle "$ARCHIVE_PATH" "$APP_DIR" "$BIN_DIR"
+    CLI_BIN="${BIN_DIR}/cove"
     SERVICE_BIN="${APP_DIR}/Cove.app/Contents/MacOS/Cove"
+    USE_SERVE_SUBCOMMAND=1
   else
-    install_linux_binary "$ARCHIVE_PATH" "$BIN_DIR"
+    install_standalone_binary "$ARCHIVE_PATH" "$BIN_DIR" "cove"
+    CLI_BIN="${BIN_DIR}/cove"
     SERVICE_BIN="${BIN_DIR}/cove"
+    USE_SERVE_SUBCOMMAND=1
   fi
 
-  installed_ver="$("${BIN_DIR}/cove" --version 2>&1 || true)"
+  installed_ver="$("${CLI_BIN}" --version 2>&1 || true)"
   if [ -n "$installed_ver" ]; then
     ok "Verified executable: ${installed_ver}"
   fi
@@ -1014,10 +1067,10 @@ ${abs_repo}"
     service_path="$(build_service_path "$BIN_DIR")"
     if [ "$OS" = "linux" ]; then
       unit_path="$(systemd_unit_path)"
-      if [ -f "$unit_path" ] && [ "$HAS_SERVE_FLAGS" -eq 0 ] && [ "$RECONFIGURE" -eq 0 ]; then
+      if [ -f "$unit_path" ] && [ "$HAS_SERVE_FLAGS" -eq 0 ] && [ "$RECONFIGURE" -eq 0 ] && grep -Fq "$SERVICE_BIN" "$unit_path"; then
         ok "Preserved existing systemd unit at ${unit_path} (pass --reconfigure to overwrite)"
       else
-        write_systemd_unit "$unit_path" "$SERVICE_BIN" "$service_path"
+        write_systemd_unit "$unit_path" "$SERVICE_BIN" "$service_path" "$USE_SERVE_SUBCOMMAND"
       fi
       if [ "$NO_START" -eq 0 ]; then
         if start_systemd_service; then
@@ -1029,10 +1082,10 @@ ${abs_repo}"
       fi
     else
       plist_path="$(launchd_plist_path)"
-      if [ -f "$plist_path" ] && [ "$HAS_SERVE_FLAGS" -eq 0 ] && [ "$RECONFIGURE" -eq 0 ]; then
+      if [ -f "$plist_path" ] && [ "$HAS_SERVE_FLAGS" -eq 0 ] && [ "$RECONFIGURE" -eq 0 ] && grep -Fq "$SERVICE_BIN" "$plist_path"; then
         ok "Preserved existing LaunchAgent at ${plist_path} (pass --reconfigure to overwrite)"
       else
-        write_launchd_plist "$plist_path" "$SERVICE_BIN" "$service_path"
+        write_launchd_plist "$plist_path" "$SERVICE_BIN" "$service_path" "$USE_SERVE_SUBCOMMAND"
       fi
       if [ "$NO_START" -eq 0 ]; then
         if start_launchd_service "$plist_path"; then
@@ -1045,7 +1098,7 @@ ${abs_repo}"
     fi
   fi
 
-  print_environment_hints "$OS" "$BIN_DIR" "$service_active"
+  print_environment_hints "$OS" "$BIN_DIR" "$service_active" "$CLI_BIN" "$USE_SERVE_SUBCOMMAND"
 }
 
 main "$@"

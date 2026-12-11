@@ -125,14 +125,18 @@ func startMockReleaseServer(t *testing.T, version string, assets map[string][]by
 	return &mockReleaseServer{server: srv, version: version}
 }
 
-func syntheticCoveScript(version string) []byte {
+func syntheticBinaryScript(binName, version string) []byte {
 	return []byte(fmt.Sprintf(`#!/usr/bin/env sh
 if [ "${1:-}" = "--version" ]; then
-  echo "cove %s"
+  echo "%s %s"
   exit 0
 fi
-echo "synthetic cove $*"
-`, version))
+echo "synthetic %s $*"
+`, binName, version, binName))
+}
+
+func syntheticCoveScript(version string) []byte {
+	return syntheticBinaryScript("cove", version)
 }
 
 func runInstaller(t *testing.T, home string, extraEnv []string, args ...string) (string, error) {
@@ -673,5 +677,162 @@ func TestInstallServeWindowsRejectsBadChecksum(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(installDir, "Cove.exe")); !os.IsNotExist(statErr) {
 		t.Fatalf("Cove.exe must not be installed on checksum mismatch")
+	}
+}
+
+func TestInstallServePrefersHeadlessPackageOnLinuxAndMacOS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script test skipped on Windows")
+	}
+	for _, tc := range []struct {
+		name      string
+		osName    string
+		arch      string
+		assetName string
+	}{
+		{"linux-amd64", "linux", "amd64", "cove-serve-v9.10.0-linux-amd64.tar.gz"},
+		{"macos-arm64", "darwin", "arm64", "cove-serve-v9.10.0-macos-arm64.tar.gz"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			version := "v9.10.0"
+			headlessArchive := makeTarGzArchive(t, map[string][]byte{
+				"cove-serve": syntheticBinaryScript("cove-serve", version),
+				"LICENSE":    []byte("MIT"),
+			})
+			// Include both headless and full assets in SHA256SUMS.txt; installer must pick headless.
+			fullAsset := fmt.Sprintf("Cove-%s-%s-%s.tar.gz", version, tc.osName, tc.arch)
+			if tc.osName == "darwin" {
+				fullAsset = fmt.Sprintf("Cove-%s-macos-%s.zip", version, tc.arch)
+			}
+			srv := startMockReleaseServer(t, version, map[string][]byte{
+				tc.assetName: headlessArchive,
+				fullAsset:    []byte("should-not-be-used"),
+			}, "")
+
+			home := t.TempDir()
+			binDir := filepath.Join(home, "bin")
+			env := []string{
+				"COVE_RELEASE_BASE_URL=" + srv.server.URL + "/releases",
+				"COVE_OS=" + tc.osName,
+				"COVE_ARCH=" + tc.arch,
+			}
+
+			out, err := runInstaller(t, home, env, "--bin-dir", binDir, "--addr", "127.0.0.1:8420", "--no-start")
+			if err != nil {
+				t.Fatalf("headless install failed: %v\n%s", err, out)
+			}
+
+			binPath := filepath.Join(binDir, "cove-serve")
+			verOut, err := exec.Command(binPath, "--version").CombinedOutput()
+			if err != nil {
+				t.Fatalf("installed cove-serve failed: %v\n%s", err, verOut)
+			}
+			if strings.TrimSpace(string(verOut)) != "cove-serve "+version {
+				t.Fatalf("unexpected version output: %q", string(verOut))
+			}
+
+			if tc.osName == "linux" {
+				unit, err := os.ReadFile(filepath.Join(home, ".config", "systemd", "user", "cove-serve.service"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(unit), binPath+" --addr 127.0.0.1:8420") {
+					t.Fatalf("expected systemd unit to run cove-serve directly:\n%s", string(unit))
+				}
+			} else {
+				plist, err := os.ReadFile(filepath.Join(home, "Library", "LaunchAgents", "dev.cove.serve.plist"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(plist), "<string>"+binPath+"</string>") || strings.Contains(string(plist), "<string>serve</string>") {
+					t.Fatalf("expected launchd plist to run standalone cove-serve directly:\n%s", string(plist))
+				}
+			}
+
+			if uninstOut, err := runInstaller(t, home, env, "--bin-dir", binDir, "--uninstall"); err != nil {
+				t.Fatalf("uninstall failed: %v\n%s", err, uninstOut)
+			}
+			if _, err := os.Stat(binPath); !os.IsNotExist(err) {
+				t.Fatalf("expected %s to be removed", binPath)
+			}
+		})
+	}
+}
+
+func TestInstallServeWindowsPrefersHeadlessPackageAndPreservesDesktop(t *testing.T) {
+	shells := findPowerShell(t)
+	shellPath := shells[0]
+
+	version := "v9.10.1"
+	headlessAsset := fmt.Sprintf("cove-serve-%s-windows-arm64.zip", version)
+	exeBytes := []byte("synthetic-headless-arm64-exe")
+	headlessArchive := makeZipArchive(t, map[string][]byte{
+		"cove-serve.exe": exeBytes,
+		"LICENSE":        []byte("MIT"),
+	})
+	srv := startMockReleaseServer(t, version, map[string][]byte{
+		headlessAsset: headlessArchive,
+		fmt.Sprintf("Cove-%s-windows-amd64.zip", version): []byte("should-not-be-used"),
+	}, "")
+
+	root := t.TempDir()
+	installDir := filepath.Join(root, "Programs", "Cove")
+	dataDir := filepath.Join(root, "Data")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a pre-existing desktop Cove.exe that must remain intact during headless install/uninstall.
+	desktopExe := filepath.Join(installDir, "Cove.exe")
+	if err := os.WriteFile(desktopExe, []byte("desktop-cove"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	env := []string{
+		"COVE_RELEASE_BASE_URL=" + srv.server.URL + "/releases",
+		"COVE_ARCH=arm64",
+	}
+
+	out, err := runWindowsInstaller(t, shellPath, env,
+		"-InstallDir", installDir,
+		"-DataDir", dataDir,
+		"-Addr", "127.0.0.1:8420",
+		"-NoStart",
+		"-NoPath",
+	)
+	if err != nil {
+		t.Fatalf("Windows headless install failed: %v\n%s", err, out)
+	}
+
+	headlessExe := filepath.Join(installDir, "cove-serve.exe")
+	got, err := os.ReadFile(headlessExe)
+	if err != nil {
+		t.Fatalf("read cove-serve.exe: %v", err)
+	}
+	if !bytes.Equal(got, exeBytes) {
+		t.Fatalf("cove-serve.exe content mismatch: got %q, want %q", got, exeBytes)
+	}
+
+	launcher, err := os.ReadFile(filepath.Join(dataDir, "run-cove-serve.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(launcher), "cove-serve.exe") || strings.Contains(string(launcher), "'serve ") {
+		t.Fatalf("expected launcher to invoke cove-serve.exe directly:\n%s", string(launcher))
+	}
+
+	if uninstOut, err := runWindowsInstaller(t, shellPath, env,
+		"-InstallDir", installDir,
+		"-DataDir", dataDir,
+		"-Uninstall",
+		"-NoPath",
+	); err != nil {
+		t.Fatalf("Windows headless uninstall failed: %v\n%s", err, uninstOut)
+	}
+	if _, err := os.Stat(headlessExe); !os.IsNotExist(err) {
+		t.Fatalf("expected cove-serve.exe to be removed")
+	}
+	if _, err := os.Stat(desktopExe); err != nil {
+		t.Fatalf("expected coexisting desktop Cove.exe to be preserved: %v", err)
 	}
 }

@@ -249,6 +249,60 @@ jobs:
             dist/*.msi
           if-no-files-found: error
 
+  build-serve:
+    name: Package Headless cove-serve
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build and archive headless cove-serve binaries
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          LDFLAGS="-s -w -X main.version=${TAG}"
+
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64 windows/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="$(mktemp -d)"
+            if [[ "${GOOS}" == "windows" ]]; then
+              GOOS="${GOOS}" GOARCH="${GOARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/cove-serve.exe" ./cmd/cove-serve
+              cp LICENSE "${STAGE}/LICENSE"
+              (cd "${STAGE}" && zip -q "${GITHUB_WORKSPACE}/dist/cove-serve-${TAG}-windows-${GOARCH}.zip" cove-serve.exe LICENSE)
+            else
+              ASSET_OS="${GOOS}"
+              if [[ "${GOOS}" == "darwin" ]]; then
+                ASSET_OS="macos"
+              fi
+              GOOS="${GOOS}" GOARCH="${GOARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/cove-serve" ./cmd/cove-serve
+              chmod +x "${STAGE}/cove-serve"
+              cp LICENSE "${STAGE}/LICENSE"
+              tar -C "${STAGE}" -czf "dist/cove-serve-${TAG}-${ASSET_OS}-${GOARCH}.tar.gz" cove-serve LICENSE
+            fi
+            rm -rf "${STAGE}"
+          done
+          ls -lh dist/
+
+      - name: Upload headless cove-serve release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: cove-serve
+          path: |
+            dist/cove-serve-*.tar.gz
+            dist/cove-serve-*.zip
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
     needs:
@@ -256,6 +310,7 @@ jobs:
       - build-macos
       - build-linux
       - build-windows
+      - build-serve
     runs-on: ubuntu-latest
     steps:
       - name: Checkout release history
