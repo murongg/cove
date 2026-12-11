@@ -98,7 +98,7 @@
   "header.ide": "IDE",
   "blank.title": "Start a new Cove Worktree chat",
   "blank.noRepoTitle": "Add a folder or Git repository to begin",
-  "blank.noRepoSubtitle": "Open a Git repository, a multi-repo folder, or any local directory to run coding agents.",
+  "blank.noRepoSubtitle": "Open a Git repository for isolated worktrees, a multi-repo folder, or any local directory to run coding agents.",
   "blank.addRepoCTA": "Add Folder or Repository",
   "blank.subtitle": "Creates an isolated Git branch and runs your selected local agent",
   "blank.placeholder": "Describe a task to run in an isolated worktree…",

@@ -177,6 +177,7 @@ func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 	runner := &captureRunner{finished: finished}
 
 	app, tester := newHeadlessApp(true, "en")
+	t.Cleanup(app.Close)
 	app.PrefsPath = prefsPath
 	app.Runner = runner
 	app.clearDemoData()
@@ -261,6 +262,7 @@ func TestMainRepoSessionLiveGitDiffAndSafeDeletion(t *testing.T) {
 	}
 
 	app, tester := newHeadlessApp(false, "en")
+	t.Cleanup(app.Close)
 	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
 	app.Runner = runner
 	app.clearDemoData()
@@ -482,6 +484,7 @@ func TestSidebarPinnedSessionPersistsAcrossRestart(t *testing.T) {
 	runner := &captureRunner{}
 
 	app, tester := newHeadlessApp(false, "en")
+	t.Cleanup(app.Close)
 	app.PrefsPath = prefsPath
 	app.Runner = runner
 	app.clearDemoData()
@@ -626,6 +629,7 @@ func TestPlainNonGitFolderWorkflowAndPersistence(t *testing.T) {
 	runner := &captureRunner{finished: finished}
 
 	app, tester := newHeadlessApp(false, "en")
+	t.Cleanup(app.Close)
 	app.PrefsPath = prefsPath
 	app.Runner = runner
 	app.clearDemoData()
@@ -650,6 +654,9 @@ func TestPlainNonGitFolderWorkflowAndPersistence(t *testing.T) {
 	}
 	if tester.HasText("New Worktree") {
 		t.Fatalf("non-Git folder blank canvas must not offer New Worktree mode")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-nongit-folder-light-en.png"), tester.Image())
 	}
 
 	app.activeTab().NewPrompt = "Summarize notes.md"
@@ -812,6 +819,7 @@ func TestMultiRepoFolderImportModalBothFlows(t *testing.T) {
 		t.Fatalf("multi-repo workspace must hide single-repo Commit & Push button")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(400 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-multirepo-diff-light-zh.png"), tester.Image())
 	}
 
