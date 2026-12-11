@@ -225,7 +225,7 @@ func DefaultPreferences() Preferences {
 	return Preferences{
 		Onboarded:      false,
 		Locale:         "",
-		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "mimocode"},
+		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "mimocode", "kimi", "dsh"},
 		WorkspaceName:  "Cove Workspace",
 		FontSize:       DefaultFontSize,
 		WorktreeRoot:   "~/.worktrees",

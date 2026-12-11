@@ -40,6 +40,10 @@ public struct ProviderBrandIcon: View {
                     .renderingMode(provider.isTemplateIcon ? .template : .original)
                     .scaledToFit()
                     .foregroundStyle(pal.text)
+            } else if provider == .kimi {
+                KimiBrandMark(color: pal.text)
+            } else if provider == .dsh {
+                DSHBrandMark(color: pal.text)
             } else {
                 Image(systemName: "terminal")
                     .resizable()
@@ -95,6 +99,57 @@ public struct ProviderAvatarBadge: View {
         case .waiting: pal.warning
         case .running: pal.text
         case .ready: pal.success
+        }
+    }
+}
+
+private struct KimiBrandMark: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let w = min(sz.width, sz.height)
+            let stroke = StrokeStyle(lineWidth: w * 0.13, lineCap: .round, lineJoin: .round)
+            var p = Path()
+            p.move(to: CGPoint(x: w * 0.25, y: w * 0.18))
+            p.addLine(to: CGPoint(x: w * 0.25, y: w * 0.82))
+            p.move(to: CGPoint(x: w * 0.72, y: w * 0.20))
+            p.addLine(to: CGPoint(x: w * 0.29, y: w * 0.52))
+            p.move(to: CGPoint(x: w * 0.36, y: w * 0.47))
+            p.addLine(to: CGPoint(x: w * 0.76, y: w * 0.82))
+            ctx.stroke(p, with: .color(color), style: stroke)
+            let r = w * 0.085
+            let dot = Path(ellipseIn: CGRect(x: w * 0.77 - r, y: w * 0.24 - r, width: r * 2, height: r * 2))
+            ctx.fill(dot, with: .color(color.opacity(0.45)))
+        }
+    }
+}
+
+private struct DSHBrandMark: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let w = min(sz.width, sz.height)
+            let stroke = StrokeStyle(lineWidth: w * 0.13, lineCap: .round, lineJoin: .round)
+            var d = Path()
+            d.move(to: CGPoint(x: w * 0.22, y: w * 0.22))
+            d.addLine(to: CGPoint(x: w * 0.50, y: w * 0.22))
+            d.addCurve(
+                to: CGPoint(x: w * 0.82, y: w * 0.50),
+                control1: CGPoint(x: w * 0.76, y: w * 0.22),
+                control2: CGPoint(x: w * 0.82, y: w * 0.36)
+            )
+            d.addCurve(
+                to: CGPoint(x: w * 0.50, y: w * 0.78),
+                control1: CGPoint(x: w * 0.82, y: w * 0.64),
+                control2: CGPoint(x: w * 0.76, y: w * 0.78)
+            )
+            d.addLine(to: CGPoint(x: w * 0.22, y: w * 0.78))
+            d.closeSubpath()
+            ctx.stroke(d, with: .color(color), style: stroke)
+            let inner = Path(roundedRect: CGRect(x: w * 0.40, y: w * 0.43, width: w * 0.22, height: w * 0.14), cornerRadius: w * 0.07)
+            ctx.fill(inner, with: .color(color.opacity(0.42)))
         }
     }
 }

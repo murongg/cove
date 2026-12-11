@@ -34,6 +34,7 @@ func TestHelperACPServer(t *testing.T) {
 	var sawMode, sawModel, sawImage bool
 	var lastModeID, lastModelID, lastEffort string
 	mimoOptions := []map[string]any{{"id": "mode", "category": "mode"}, {"id": "model", "category": "model"}}
+	var lastAddDirs []string
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -84,6 +85,11 @@ func TestHelperACPServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/new":
+			var newP struct {
+				AdditionalDirectories []string `json:"additionalDirectories"`
+			}
+			_ = json.Unmarshal(msg.Params, &newP)
+			lastAddDirs = newP.AdditionalDirectories
 			sid = "acp-sess-101"
 			var configOptions []map[string]any
 			if scenario == "advertised_effort" {
@@ -91,18 +97,69 @@ func TestHelperACPServer(t *testing.T) {
 			} else if scenario == "mimocode" {
 				configOptions = mimoOptions
 			}
+			if scenario == "acp_models_kimi" {
+				configOptions = []map[string]any{
+					{
+						"id":       "model",
+						"category": "model",
+						"options": []map[string]any{
+							{"value": "kimi-k3-pro", "name": "Kimi K3 Pro"},
+							{"value": "kimi-for-coding", "name": "Kimi for Coding"},
+						},
+					},
+					{
+						"id":       "thought_level",
+						"category": "thought_level",
+						"options": []map[string]any{
+							{"value": "low", "name": "Low"},
+							{"value": "high", "name": "High"},
+						},
+					},
+				}
+			}
+			if scenario == "acp_models_dsh" {
+				configOptions = []map[string]any{
+					{
+						"id":       "model",
+						"category": "model",
+						"options": []map[string]any{
+							{"value": "deepseek-v4-pro", "name": "DeepSeek V4 Pro"},
+							{"value": "deepseek-v4-flash", "name": "DeepSeek V4 Flash"},
+						},
+					},
+					{
+						"id":       "reasoning_effort",
+						"category": "thought_level",
+						"options": []map[string]any{
+							{"value": "low", "name": "Low"},
+							{"value": "medium", "name": "Medium"},
+							{"value": "high", "name": "High"},
+							{"value": "max", "name": "Max"},
+						},
+					},
+				}
+			}
+			var availModels []map[string]any
+			if scenario == "acp_models_kimi" {
+				availModels = []map[string]any{
+					{"modelId": "kimi-k3-pro", "name": "Kimi K3 Pro"},
+				}
+			} else if scenario != "acp_models_dsh" {
+				availModels = []map[string]any{
+					{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+				}
+			}
+			res := map[string]any{
+				"sessionId":     sid,
+				"configOptions": configOptions,
+			}
+			if len(availModels) > 0 {
+				res["models"] = map[string]any{"availableModels": availModels}
+			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
-				"result": map[string]any{
-					"sessionId":     sid,
-					"configOptions": configOptions,
-					"models": map[string]any{
-						"availableModels": []map[string]any{
-							{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
-						},
-					},
-				},
+				"result":  res,
 			})
 
 		case "session/resume", "session/load":
@@ -216,6 +273,21 @@ func TestHelperACPServer(t *testing.T) {
 						"type": "text", "text": "Hello via " + authMethod,
 					}},
 				}})
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
+			if scenario == "kimi_add_dirs" {
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "addDirs=" + strings.Join(lastAddDirs, ",")},
+						},
+					},
+				})
 				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
 				continue
 			}

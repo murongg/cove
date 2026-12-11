@@ -74,6 +74,10 @@ func (s quotaSource) read(ctx context.Context, cli CLIStatus) (Quota, error) {
 		return s.pi(ctx)
 	case ProviderGrok:
 		return s.grok(ctx)
+	case ProviderKimi:
+		return s.kimi(ctx)
+	case ProviderDSH:
+		return s.dsh(ctx)
 	default:
 		return Quota{}, ErrQuotaUnavailable
 	}

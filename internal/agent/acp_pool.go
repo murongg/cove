@@ -772,7 +772,7 @@ func startACPWithPool(
 
 			wantSID := strings.TrimSpace(req.SessionID)
 			if worker.sessionID == "" || (wantSID != "" && wantSID != worker.sessionID) {
-				session, err := startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, req, &suppressUpdates)
+				session, err := startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
 				if err != nil {
 					return err
 				}

@@ -138,6 +138,52 @@ func TestOnboardingGrokBuild(t *testing.T) {
 	}
 }
 
+func TestOnboardingKimiAndDSH(t *testing.T) {
+	mockCLIPath(t, ProviderKimi, ProviderDSH)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences("", config.DefaultPreferences())
+	app.RefreshCLIStatus()
+
+	tester := ui.NewTester(app.View, 1080, 720)
+	tester.SetLocale("en")
+	if err := tester.Click("Continue"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.canSelectAgent(ProviderKimi) || !app.canSelectAgent(ProviderDSH) {
+		t.Fatalf("expected detected Kimi and DSH to be selected, got %v", app.EnabledAgents)
+	}
+	if !tester.HasText("Kimi") || !tester.HasText("DSH") {
+		t.Fatalf("expected Kimi and DSH rows in onboarding")
+	}
+	if err := tester.Click("Get started (2)"); err != nil {
+		t.Fatal(err)
+	}
+	tab := &ChatTab{}
+	if opt := app.syncBlankAgent(tab); opt.Provider != ProviderKimi || opt.CLI != "kimi" {
+		t.Fatalf("new session picked %+v; want Kimi", opt)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.OpenSettings()
+		app.SettingsSection = settingsSecAgents
+		app.SettingsSearch = "kimi"
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-settings-kimi-light.png"), tester.Image())
+		app.SettingsSearch = "dsh"
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-settings-dsh-dark.png"), tester.Image())
+	}
+	app.EnabledAgents[ProviderKimi] = false
+	tab2 := &ChatTab{}
+	if opt := app.syncBlankAgent(tab2); opt.Provider != ProviderDSH || opt.CLI != "dsh" {
+		t.Fatalf("new session picked %+v; want DSH", opt)
+	}
+}
+
 func TestCLIStatusPreservesSavedAgentPreferences(t *testing.T) {
 	mockCLIPath(t, ProviderCodex)
 	app := NewApp()

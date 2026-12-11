@@ -69,6 +69,16 @@ const (
 	ModeZCodeYolo    PermissionMode = "yolo"
 )
 
+// Native Kimi Code CLI (`kimi acp` / `--yolo` / `--plan` / `--auto`) modes.
+// ModeKimiNeverAsk uses a distinct Cove ID instead of "auto" so cross-provider
+// ModeAuto maps safely to ModeKimiYolo (Ask When Needed) without escalating.
+const (
+	ModeKimiYolo     PermissionMode = "yolo"
+	ModeKimiDefault  PermissionMode = "default"
+	ModeKimiPlan     PermissionMode = "plan"
+	ModeKimiNeverAsk PermissionMode = "full-auto"
+)
+
 // PermissionOption describes one selectable native permission mode for a CLI provider.
 type PermissionOption struct {
 	ID       PermissionMode
@@ -237,6 +247,36 @@ func PermissionChoices(p Provider) []PermissionOption {
 		}
 	case ProviderGrok:
 		return []PermissionOption{{ID: ModeAsk, LabelKey: "perm.grok.default", DescKey: "perm.grok.defaultDesc"}}
+	case ProviderKimi:
+		return []PermissionOption{
+			{
+				ID:       ModeKimiYolo,
+				FlagHint: "--yolo",
+				LabelKey: "perm.kimi.yolo",
+				DescKey:  "perm.kimi.yoloDesc",
+			},
+			{
+				ID:       ModeKimiDefault,
+				FlagHint: "default",
+				LabelKey: "perm.kimi.default",
+				DescKey:  "perm.kimi.defaultDesc",
+			},
+			{
+				ID:       ModeKimiPlan,
+				FlagHint: "--plan",
+				LabelKey: "perm.kimi.plan",
+				DescKey:  "perm.kimi.planDesc",
+			},
+			{
+				ID:       ModeKimiNeverAsk,
+				FlagHint: "--auto",
+				LabelKey: "perm.kimi.auto",
+				DescKey:  "perm.kimi.autoDesc",
+				Danger:   true,
+			},
+		}
+	case ProviderDSH:
+		return []PermissionOption{{ID: ModeAsk, LabelKey: "perm.dsh.default", DescKey: "perm.dsh.defaultDesc"}}
 	default: // ProviderClaude
 		return []PermissionOption{
 			{
@@ -367,8 +407,19 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		default:
 			return ModeZCodeBuild
 		}
-	case ProviderGrok:
+	case ProviderGrok, ProviderDSH:
 		return ModeAsk
+	case ProviderKimi:
+		switch low {
+		case "plan", "read-only", "readonly":
+			return ModeKimiPlan
+		case "ask", "manual", "default", "guarded":
+			return ModeKimiDefault
+		case "bypass", "bypasspermissions", "allow-all", "allowall", "dontask", "dont_ask", "never-ask", "never_ask":
+			return ModeKimiNeverAsk
+		default:
+			return ModeKimiYolo
+		}
 	default: // ProviderClaude
 		switch low {
 		case "plan", "read-only", "readonly":

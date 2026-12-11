@@ -196,6 +196,52 @@ func probeAuthStatusWithEnv(p Provider, home string, getenv func(string) string)
 			}
 		}
 		return AuthStatus{Provider: p, State: AuthStateUnauthenticated}
+
+	case ProviderKimi:
+		for _, k := range []string{"KIMI_API_KEY", "MOONSHOT_API_KEY"} {
+			if env(k) != "" {
+				return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: k}
+			}
+		}
+		var dirs []string
+		if kimiHome := env("KIMI_CODE_HOME"); kimiHome != "" {
+			dirs = append(dirs, kimiHome)
+		} else if home != "" {
+			dirs = append(dirs, filepath.Join(home, ".kimi-code"), filepath.Join(home, ".kimi"))
+		}
+		for _, dir := range dirs {
+			for _, name := range []string{"credentials.json", "oauth.json", "auth.json"} {
+				if nonEmptyJSONObject(filepath.Join(dir, name)) {
+					return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: name}
+				}
+			}
+			if raw, err := os.ReadFile(filepath.Join(dir, "config.toml")); err == nil && len(raw) > 2 {
+				text := string(raw)
+				if strings.Contains(text, "[providers.") || strings.Contains(text, "api_key") {
+					return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: "config.toml"}
+				}
+			}
+		}
+		return AuthStatus{Provider: p, State: AuthStateUnauthenticated}
+
+	case ProviderDSH:
+		for _, k := range []string{"DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"} {
+			if env(k) != "" {
+				return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: k}
+			}
+		}
+		dshHome := env("DSH_HOME")
+		if dshHome == "" && home != "" {
+			dshHome = filepath.Join(home, ".dsh")
+		}
+		if dshHome != "" {
+			for _, name := range []string{".credentials.yaml", "settings.yaml"} {
+				if nonEmptyFile(filepath.Join(dshHome, name)) {
+					return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: name}
+				}
+			}
+		}
+		return AuthStatus{Provider: p, State: AuthStateUnauthenticated}
 	}
 
 	return AuthStatus{Provider: p, State: AuthStateUnknown}

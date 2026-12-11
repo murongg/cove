@@ -103,6 +103,26 @@ func (a *App) EnableLiveRuntime() {
 			})
 		}
 	}()
+	go func() {
+		if models, err := agent.FetchKimiModels(context.Background()); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderKimi] = models
+			})
+		}
+	}()
+	go func() {
+		if models, err := agent.FetchDSHModels(context.Background()); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderDSH] = models
+			})
+		}
+	}()
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
@@ -335,6 +355,28 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 						a.ProviderModels = map[Provider][]agent.ModelChoice{}
 					}
 					a.ProviderModels[ProviderZCode] = models
+				})
+			}
+		}()
+	case ProviderKimi:
+		go func() {
+			if models, err := agent.FetchKimiModels(context.Background()); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderKimi] = models
+				})
+			}
+		}()
+	case ProviderDSH:
+		go func() {
+			if models, err := agent.FetchDSHModels(context.Background()); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderDSH] = models
 				})
 			}
 		}()

@@ -39,6 +39,8 @@ type iconSet struct {
 	hermes       *ui.SVG
 	zcode        *ui.SVG
 	pi           *ui.SVG
+	kimi         *ui.SVG
+	dsh          *ui.SVG
 	external     *ui.SVG
 	split        *ui.SVG
 	chatIcon     *ui.SVG
@@ -129,7 +131,11 @@ func loadIcons() iconSet {
 		// Hermes winged caduceus emblem in monochrome currentColor for crisp Light/Dark rendering.
 		hermes: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="4.5" r="2" fill="currentColor"/><line x1="12" y1="6.5" x2="12" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 7.2C7.4 5 4.2 4.8 1.8 6.5c1.8.8 3.2 2 3.8 3.6 1.5-.7 3-.7 4.4-.2V7.2z" fill="currentColor"/><path d="M14 7.2c2.6-2.2 5.8-2.4 8.2-.7-1.8.8-3.2 2-3.8 3.6-1.5-.7-3-.7-4.4-.2V7.2z" fill="currentColor"/><path d="M8.2 12.2c0 2.2 7.6 2.2 7.6 4.6 0 1.4-1.7 2.2-3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M15.8 12.2c0 2.2-7.6 2.2-7.6 4.6 0 1.4 1.7 2.2 3.8 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`),
 		// ZCode geometric "Z" emblem in monochrome currentColor for crisp Light/Dark rendering.
-		zcode:        mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4.5 5h15v3.2L9.8 15.8h9.7V19h-15v-3.2L14.2 8.2H4.5V5z" fill="currentColor"/><rect x="4.5" y="10.8" width="4.2" height="2.4" rx="1" fill="currentColor" fill-opacity="0.38"/><rect x="15.3" y="10.8" width="4.2" height="2.4" rx="1" fill="currentColor" fill-opacity="0.38"/></svg>`),
+		zcode: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4.5 5h15v3.2L9.8 15.8h9.7V19h-15v-3.2L14.2 8.2H4.5V5z" fill="currentColor"/><rect x="4.5" y="10.8" width="4.2" height="2.4" rx="1" fill="currentColor" fill-opacity="0.38"/><rect x="15.3" y="10.8" width="4.2" height="2.4" rx="1" fill="currentColor" fill-opacity="0.38"/></svg>`),
+		// Kimi geometric "K" with moon-dot accent in monochrome currentColor.
+		kimi: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M5 4h3.2v7.2L14.8 4H19l-6.6 7.4L19.4 20h-4.3l-5.3-6.6-1.6 1.8V20H5V4z" fill="currentColor"/><circle cx="18.2" cy="5.8" r="2.1" fill="currentColor" fill-opacity="0.45"/></svg>`),
+		// DeepSeek Harness geometric stylized whale/D emblem in monochrome currentColor.
+		dsh:          mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4.5 5h7.2c4.4 0 7.8 3 7.8 7s-3.4 7-7.8 7H4.5V5zm3.3 3.1v7.8h3.7c2.6 0 4.5-1.6 4.5-3.9s-1.9-3.9-4.5-3.9H7.8z" fill="currentColor"/><path d="M10.2 10.6h2.8a1.4 1.4 0 0 1 0 2.8h-2.8v-2.8z" fill="currentColor" fill-opacity="0.42"/></svg>`),
 		external:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`),
 		split:        mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="12" y1="4" x2="12" y2="20"/></svg>`),
 		chatIcon:     mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`),
@@ -183,6 +189,10 @@ func providerIcon(p Provider) *ui.SVG {
 		return icons.pi
 	case ProviderGrok, ProviderMiMoCode:
 		return icons.terminal
+	case ProviderKimi:
+		return icons.kimi
+	case ProviderDSH:
+		return icons.dsh
 	default:
 		return icons.claude
 	}
@@ -190,7 +200,7 @@ func providerIcon(p Provider) *ui.SVG {
 
 func providerColor(p Provider, pal components.Palette) style.Color {
 	switch p {
-	case ProviderCodex, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode:
+	case ProviderCodex, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH:
 		return pal.Text
 	case ProviderAntigravity:
 		return pal.GeminiBrand
@@ -219,6 +229,10 @@ func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, style.
 		return providerIcon(ProviderGrok), providerColor(ProviderGrok, pal)
 	case "mimocode":
 		return providerIcon(ProviderMiMoCode), providerColor(ProviderMiMoCode, pal)
+	case "kimi":
+		return icons.kimi, pal.Text
+	case "dsh":
+		return icons.dsh, pal.Text
 	default:
 		return icons.antigravity, pal.GeminiBrand
 	}

@@ -299,7 +299,7 @@ func classifyInstallPath(paths ...string) InstallMethod {
 		return InstallMethodYarn
 	case hasAny("/node_modules/", "/.nvm/", "/.npm-global/", "/.npm-packages/", "/.npm/", "/.volta/", "/.fnm/", "/appdata/roaming/npm/", "/appdata/local/npm/", "/program files/nodejs/"):
 		return InstallMethodNpm
-	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.mimocode/", "/.hermes/", "/.zcode/", "/zcode.app/", "/opt/zcode/", "/programs/zcode/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
+	case hasAny("/.local/bin/", "/.local/share/claude/", "/.claude/", "/.opencode/", "/.mimocode/", "/.hermes/", "/.zcode/", "/.kimi-code/", "/.dsh/", "/zcode.app/", "/opt/zcode/", "/programs/zcode/", "/.antigravity/", "/antigravity.app/", "/opt/antigravity/", "/.codex/packages/standalone/", "/programs/claude/", "/programs/antigravity/", "/anthropicclaude/"):
 		return InstallMethodNative
 	default:
 		return InstallMethodUnknown
@@ -516,6 +516,81 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 		}
 		return UpdatePlan{Provider: provider, Method: method, Command: bin, Args: args, DisplayCommand: "pi update --self"}, nil
 
+	case ProviderKimi:
+		switch method {
+		case InstallMethodNpm:
+			if plan, ok := makePkgPlan("npm", "install", "-g", "@moonshot-ai/kimi-code@latest"); ok {
+				return plan, nil
+			}
+		case InstallMethodPnpm:
+			if plan, ok := makePkgPlan("pnpm", "add", "-g", "@moonshot-ai/kimi-code@latest"); ok {
+				return plan, nil
+			}
+		case InstallMethodBun:
+			if plan, ok := makePkgPlan("bun", "add", "-g", "@moonshot-ai/kimi-code@latest"); ok {
+				return plan, nil
+			}
+		case InstallMethodYarn:
+			if plan, ok := makePkgPlan("yarn", "global", "add", "@moonshot-ai/kimi-code@latest"); ok {
+				return plan, nil
+			}
+		case InstallMethodHomebrewCask:
+			if plan, ok := makePkgPlan("brew", "upgrade", "--cask", "kimi-code"); ok {
+				return plan, nil
+			}
+		case InstallMethodHomebrew:
+			if plan, ok := makePkgPlan("brew", "upgrade", "kimi-code"); ok {
+				return plan, nil
+			}
+		}
+		if strings.TrimSpace(binPath) == "" {
+			return UpdatePlan{}, errors.New("kimi binary not found")
+		}
+		return UpdatePlan{
+			Provider:       provider,
+			Method:         InstallMethodNative,
+			Command:        binPath,
+			Args:           []string{"upgrade"},
+			DisplayCommand: "kimi upgrade",
+		}, nil
+
+	case ProviderDSH:
+		pkg := "@deepseek-ai/dsh@latest"
+		switch method {
+		case InstallMethodPnpm:
+			if plan, ok := makePkgPlan("pnpm", "add", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodBun:
+			if plan, ok := makePkgPlan("bun", "add", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodYarn:
+			if plan, ok := makePkgPlan("yarn", "global", "add", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodNpm:
+			if plan, ok := makePkgPlan("npm", "install", "-g", pkg); ok {
+				return plan, nil
+			}
+		}
+		for _, fallback := range []struct {
+			pm     string
+			method InstallMethod
+			args   []string
+		}{
+			{"npm", InstallMethodNpm, []string{"install", "-g", pkg}},
+			{"pnpm", InstallMethodPnpm, []string{"add", "-g", pkg}},
+			{"bun", InstallMethodBun, []string{"add", "-g", pkg}},
+			{"yarn", InstallMethodYarn, []string{"global", "add", pkg}},
+		} {
+			if plan, ok := makePkgPlan(fallback.pm, fallback.args...); ok {
+				plan.Method = fallback.method
+				return plan, nil
+			}
+		}
+		return UpdatePlan{}, errors.New("no supported package manager (npm, pnpm, bun, or yarn) found in PATH to update dsh")
+
 	default:
 		return UpdatePlan{}, fmt.Errorf("unsupported agent provider: %s", provider)
 	}
@@ -623,6 +698,19 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 	case ProviderPi:
 		ver, err := u.fetchNPMLatest(ctx, "@earendil-works%2Fpi-coding-agent")
 		return ver, "https://github.com/earendil-works/pi/releases", err
+
+	case ProviderKimi:
+		ver, err := u.fetchNPMLatest(ctx, "@moonshot-ai%2Fkimi-code")
+		if err != nil {
+			return "", "", err
+		}
+		return ver, "https://www.npmjs.com/package/@moonshot-ai/kimi-code", nil
+
+	case ProviderDSH:
+		if ver, err := u.fetchNPMLatest(ctx, "@deepseek-ai%2Fdsh"); err == nil && ver != "" {
+			return ver, "https://github.com/deepseek-ai/deepseek-harness/releases", nil
+		}
+		return u.fetchGitHubLatest(ctx, "deepseek-ai/deepseek-harness")
 
 	default:
 		return "", "", fmt.Errorf("unsupported provider %s", provider)

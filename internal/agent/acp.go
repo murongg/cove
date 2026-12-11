@@ -25,6 +25,7 @@ type acpConfig struct {
 	Args             []string
 	ExtraEnv         []string
 	ModeID           string
+	SendAddDirs      bool
 	AuthMethod       func(json.RawMessage) (string, error)
 	Notification     func(method, sessionID string, params json.RawMessage, emit func(Event))
 	FormatToolCall   func(name string, rawInput json.RawMessage) (label, detail string)
@@ -983,7 +984,7 @@ func startACP(
 				}
 			}
 
-			sessRes, err := startACPSession(initCtx, callRPC, cfg.Label, cwd, req, &suppressUpdates)
+			sessRes, err := startACPSession(initCtx, callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
 			if err != nil {
 				return err
 			}
@@ -1165,10 +1166,32 @@ func callACPSetup(ctx context.Context, callRPC func(context.Context, string, any
 	return nil
 }
 
-func startACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), label, cwd string, req RunRequest, suppressUpdates *atomic.Bool) (acpSessionResult, error) {
+func cleanUniqueDirs(dirs []string) []string {
+	if len(dirs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(dirs))
+	out := make([]string, 0, len(dirs))
+	for _, raw := range dirs {
+		d := strings.TrimSpace(raw)
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	return out
+}
+
+func startACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), label, cwd string, sendAddDirs bool, req RunRequest, suppressUpdates *atomic.Bool) (acpSessionResult, error) {
 	var session acpSessionResult
 	sid := strings.TrimSpace(req.SessionID)
 	params := map[string]any{"cwd": cwd, "mcpServers": acpMCPServers(req.MCPServers)}
+	if sendAddDirs {
+		if extra := cleanUniqueDirs(req.AddDirs); len(extra) > 0 {
+			params["additionalDirectories"] = extra
+		}
+	}
 	if sid == "" {
 		if err := callACPSetup(ctx, callRPC, "session/new", params, &session); err != nil {
 			return session, fmt.Errorf("%s: %w", label, err)

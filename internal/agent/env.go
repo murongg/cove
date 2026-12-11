@@ -67,6 +67,8 @@ func commonCLIDirs(home string) []string {
 			filepath.Join(home, ".pi", "agent", "bin"),
 			filepath.Join(home, ".local", "share", "pi-node", "current", "bin"),
 			filepath.Join(home, ".grok", "bin"),
+			filepath.Join(home, ".kimi-code", "bin"),
+			filepath.Join(home, ".dsh", "bin"),
 			filepath.Join(home, ".hermes", "bin"),
 			filepath.Join(home, ".opencode", "bin"),
 			filepath.Join(home, ".mimocode", "bin"),
@@ -154,6 +156,8 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 		addJoin(home, ".local", "bin")
 		addJoin(home, ".pi", "agent", "bin")
 		addJoin(home, ".grok", "bin")
+		addJoin(home, ".kimi-code", "bin")
+		addJoin(home, ".dsh", "bin")
 		addJoin(home, ".hermes", "bin")
 		addJoin(home, ".opencode", "bin")
 		addJoin(home, ".mimocode", "bin")
@@ -185,6 +189,7 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 			addJoin(localAppData, "Programs", "claude")
 			addJoin(localAppData, "AnthropicClaude")
 			addJoin(localAppData, "hermes", "bin")
+			addJoin(localAppData, "kimi-code", "bin")
 			addJoin(localAppData, "Programs", "ZCode", "bin")
 			addJoin(localAppData, "Programs", "ZCode", "resources", "glm")
 		}

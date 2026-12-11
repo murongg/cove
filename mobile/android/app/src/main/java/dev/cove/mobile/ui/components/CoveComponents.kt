@@ -195,6 +195,31 @@ fun ProviderBrandIcon(provider: AgentProvider, size: Dp = 18.dp, tint: Color? = 
                 drawPath(p, color = fg, style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 drawLine(fg, Offset(w * 0.50f, w * 0.22f), Offset(w * 0.50f, w * 0.82f), strokeWidth = w * 0.11f, cap = StrokeCap.Round)
             }
+            AgentProvider.KIMI -> {
+                val stroke = w * 0.13f
+                drawLine(fg, Offset(w * 0.25f, w * 0.18f), Offset(w * 0.25f, w * 0.82f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(fg, Offset(w * 0.72f, w * 0.20f), Offset(w * 0.29f, w * 0.52f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(fg, Offset(w * 0.36f, w * 0.47f), Offset(w * 0.76f, w * 0.82f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawCircle(fg.copy(alpha = 0.45f), radius = w * 0.085f, center = Offset(w * 0.77f, w * 0.24f))
+            }
+            AgentProvider.DSH -> {
+                val stroke = w * 0.13f
+                val dPath = Path().apply {
+                    moveTo(w * 0.22f, w * 0.22f)
+                    lineTo(w * 0.50f, w * 0.22f)
+                    cubicTo(w * 0.76f, w * 0.22f, w * 0.82f, w * 0.36f, w * 0.82f, w * 0.50f)
+                    cubicTo(w * 0.82f, w * 0.64f, w * 0.76f, w * 0.78f, w * 0.50f, w * 0.78f)
+                    lineTo(w * 0.22f, w * 0.78f)
+                    close()
+                }
+                drawPath(dPath, color = fg, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawRoundRect(
+                    color = fg.copy(alpha = 0.42f),
+                    topLeft = Offset(w * 0.40f, w * 0.43f),
+                    size = Size(w * 0.22f, w * 0.14f),
+                    cornerRadius = CornerRadius(w * 0.07f, w * 0.07f)
+                )
+            }
             AgentProvider.ZCODE, AgentProvider.PI, AgentProvider.GROK, AgentProvider.MIMOCODE -> {
                 val prompt = Path().apply {
                     moveTo(w * 0.20f, w * 0.25f)

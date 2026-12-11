@@ -167,6 +167,19 @@ func DefaultModels(p Provider) []ModelChoice {
 		return []ModelChoice{{Label: "Default (CLI)", IconKind: "grok"}}
 	case ProviderMiMoCode:
 		return []ModelChoice{{Label: "Default (CLI)", IconKind: "mimocode"}}
+	case ProviderKimi:
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "kimi"},
+			{ID: "kimi-for-coding", Label: "Kimi for Coding", IconKind: "kimi", Efforts: standardEfforts(false)},
+		}
+	case ProviderDSH:
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "dsh"},
+			{ID: "deepseek-v4-pro", Label: "DeepSeek V4 Pro", IconKind: "dsh", DefaultEffort: "high", Efforts: standardEfforts(true)},
+			{ID: "deepseek-v4-flash", Label: "DeepSeek V4 Flash", IconKind: "dsh", DefaultEffort: "medium", Efforts: standardEfforts(false)},
+			{ID: "deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "dsh", DefaultEffort: "high", Efforts: standardEfforts(false)},
+			{ID: "deepseek-chat", Label: "DeepSeek Chat", IconKind: "dsh"},
+		}
 	default: // ProviderClaude
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "claude"},
@@ -921,9 +934,293 @@ func inferIconKindWithFallback(id, label, fallback string) string {
 		return "codex"
 	case strings.Contains(low, "glm") || strings.Contains(low, "zcode"):
 		return "zcode"
+	case strings.Contains(low, "kimi") || strings.Contains(low, "moonshot"):
+		return "kimi"
 	default:
 		return fallback
 	}
+}
+
+// FetchKimiModels discovers models from a live `kimi acp` probe (when installed)
+// plus Kimi Code CLI's local config.toml (from $KIMI_CODE_HOME, ~/.kimi-code, or
+// legacy ~/.kimi) and merges them ahead of the built-in defaults.
+func FetchKimiModels(ctx context.Context) ([]ModelChoice, error) {
+	var discovered []ModelChoice
+	if bin, err := ResolveCLI("kimi"); err == nil && bin != "" {
+		if probed, err := probeACPModels(ctx, bin, buildKimiACPArgs(RunRequest{}), "kimi"); err == nil {
+			discovered = append(discovered, probed...)
+		}
+	}
+
+	var candidates []string
+	if kimiHome := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME")); kimiHome != "" {
+		candidates = append(candidates, filepath.Join(kimiHome, "config.toml"))
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".kimi-code", "config.toml"),
+			filepath.Join(home, ".kimi", "config.toml"),
+		)
+	}
+	var lastErr error
+	for _, p := range candidates {
+		b, err := os.ReadFile(p)
+		if err == nil {
+			discovered = append(discovered, ParseKimiConfigModels(b)...)
+			lastErr = nil
+			break
+		}
+		lastErr = err
+	}
+	if len(discovered) == 0 {
+		return nil, lastErr
+	}
+	return mergeModelChoices(ProviderKimi, "kimi", discovered), nil
+}
+
+// ParseKimiConfigModels extracts `default_model` and `[models.<alias>]` entries
+// (with optional `display_name`) from Kimi Code CLI's `config.toml`.
+func ParseKimiConfigModels(raw []byte) []ModelChoice {
+	if len(raw) == 0 {
+		return nil
+	}
+	var defaultModel string
+	var order []string
+	labels := map[string]string{}
+	curModel := ""
+
+	unquote := func(s string) string {
+		s = strings.TrimSpace(s)
+		if idx := strings.Index(s, " #"); idx >= 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+		return strings.Trim(s, `"'`)
+	}
+
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			header := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			curModel = ""
+			if rest, ok := strings.CutPrefix(header, "models."); ok {
+				alias := unquote(rest)
+				if alias != "" && !strings.Contains(alias, " ") {
+					curModel = alias
+					if _, exists := labels[alias]; !exists {
+						labels[alias] = alias
+						order = append(order, alias)
+					}
+				}
+			}
+			continue
+		}
+		key, val, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		v := unquote(val)
+		if curModel == "" && key == "default_model" && v != "" {
+			defaultModel = v
+		} else if curModel != "" && key == "display_name" && v != "" {
+			labels[curModel] = v
+		}
+	}
+
+	if defaultModel != "" {
+		if _, exists := labels[defaultModel]; !exists {
+			labels[defaultModel] = defaultModel
+			order = append([]string{defaultModel}, order...)
+		} else if len(order) > 0 && order[0] != defaultModel {
+			reordered := make([]string, 0, len(order))
+			reordered = append(reordered, defaultModel)
+			for _, id := range order {
+				if id != defaultModel {
+					reordered = append(reordered, id)
+				}
+			}
+			order = reordered
+		}
+	}
+
+	out := make([]ModelChoice, 0, len(order))
+	for _, id := range order {
+		lbl := labels[id]
+		if lbl == "" {
+			lbl = id
+		}
+		out = append(out, ModelChoice{
+			ID:       id,
+			Label:    lbl,
+			IconKind: inferIconKindWithFallback(id, lbl, "kimi"),
+			Efforts:  standardEfforts(false),
+		})
+	}
+	return out
+}
+
+// FetchDSHModels discovers models from a live `dsh --profile acp` probe (when
+// installed) plus DeepSeek Harness's local settings.yaml and profile patch
+// layers ($DSH_HOME/profiles/*/*.{yaml,yml}), merging ahead of built-in defaults.
+func FetchDSHModels(ctx context.Context) ([]ModelChoice, error) {
+	var discovered []ModelChoice
+	if bin, err := ResolveCLI("dsh"); err == nil && bin != "" {
+		if probed, err := probeACPModels(ctx, bin, buildDSHACPArgs(RunRequest{}), "dsh"); err == nil {
+			discovered = append(discovered, probed...)
+		}
+	}
+
+	dshHome := strings.TrimSpace(os.Getenv("DSH_HOME"))
+	if dshHome == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			dshHome = filepath.Join(home, ".dsh")
+		}
+	}
+	var lastErr error
+	if dshHome != "" {
+		if b, err := os.ReadFile(filepath.Join(dshHome, "settings.yaml")); err == nil {
+			discovered = append(discovered, ParseDSHSettingsModels(b)...)
+		} else {
+			lastErr = err
+		}
+		for _, pattern := range []string{
+			filepath.Join(dshHome, "profiles", "*", "*.yaml"),
+			filepath.Join(dshHome, "profiles", "*", "*.yml"),
+			filepath.Join(dshHome, "profiles", "*.yaml"),
+			filepath.Join(dshHome, "profiles", "*.yml"),
+		} {
+			matches, _ := filepath.Glob(pattern)
+			sort.Strings(matches)
+			for _, p := range matches {
+				if b, err := os.ReadFile(p); err == nil {
+					discovered = append(discovered, ParseDSHSettingsModels(b)...)
+				}
+			}
+		}
+	}
+	if len(discovered) == 0 {
+		return nil, lastErr
+	}
+	return mergeModelChoices(ProviderDSH, "dsh", discovered), nil
+}
+
+// ParseDSHSettingsModels extracts `agent-default-model.model` and model list
+// entries (`- id: ...` / `name: ...`) from DeepSeek Harness's `settings.yaml`.
+func ParseDSHSettingsModels(raw []byte) []ModelChoice {
+	if len(raw) == 0 {
+		return nil
+	}
+	var order []string
+	labels := map[string]string{}
+	add := func(id, label string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, exists := labels[id]; !exists {
+			order = append(order, id)
+		}
+		if strings.TrimSpace(label) != "" {
+			labels[id] = strings.TrimSpace(label)
+		} else if labels[id] == "" {
+			labels[id] = id
+		}
+	}
+	cleanYAMLVal := func(s string) string {
+		s = strings.TrimSpace(s)
+		if idx := strings.Index(s, " #"); idx >= 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+		return strings.Trim(s, `"'`)
+	}
+
+	inDefault := false
+	inModels := false
+	modelsIndent := -1
+	lastItemID := ""
+
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if indent == 0 {
+			inDefault = strings.HasPrefix(trimmed, "agent-default-model:")
+			inModels = false
+			modelsIndent = -1
+			lastItemID = ""
+			continue
+		}
+		if inDefault {
+			if rest, ok := strings.CutPrefix(trimmed, "model:"); ok {
+				add(cleanYAMLVal(rest), "")
+			}
+			continue
+		}
+		if trimmed == "models:" {
+			inModels = true
+			modelsIndent = indent
+			lastItemID = ""
+			continue
+		}
+		if inModels && indent <= modelsIndent {
+			inModels = false
+			modelsIndent = -1
+			lastItemID = ""
+		}
+		if !inModels {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "- id:"); ok {
+			lastItemID = cleanYAMLVal(rest)
+			add(lastItemID, "")
+		} else if rest, ok := strings.CutPrefix(trimmed, "id:"); ok {
+			lastItemID = cleanYAMLVal(rest)
+			add(lastItemID, "")
+		} else if rest, ok := strings.CutPrefix(trimmed, "name:"); ok && lastItemID != "" {
+			add(lastItemID, cleanYAMLVal(rest))
+		}
+	}
+
+	out := make([]ModelChoice, 0, len(order))
+	for _, id := range order {
+		lbl := labels[id]
+		if lbl == "" {
+			lbl = id
+		}
+		out = append(out, ModelChoice{
+			ID:       id,
+			Label:    lbl,
+			IconKind: inferIconKindWithFallback(id, lbl, "dsh"),
+			Efforts:  standardEfforts(true),
+		})
+	}
+	return out
+}
+
+func mergeModelChoices(p Provider, iconKind string, parsed []ModelChoice) []ModelChoice {
+	defaults := DefaultModels(p)
+	out := make([]ModelChoice, 0, len(parsed)+len(defaults))
+	out = append(out, ModelChoice{ID: "", Label: "Default (CLI)", IconKind: iconKind})
+	seen := map[string]bool{"": true}
+	for _, m := range parsed {
+		if m.ID == "" || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	for _, m := range defaults {
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	return out
 }
 
 // MatchesModel checks whether (modelID, effort) selects this ModelChoice and

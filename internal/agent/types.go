@@ -33,6 +33,8 @@ const (
 	ProviderPi          Provider = "pi"
 	ProviderGrok        Provider = "grok"
 	ProviderMiMoCode    Provider = "mimocode"
+	ProviderKimi        Provider = "kimi"
+	ProviderDSH         Provider = "dsh"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -314,6 +316,10 @@ func BinaryName(p Provider) string {
 		return "grok"
 	case ProviderMiMoCode:
 		return "mimo"
+	case ProviderKimi:
+		return "kimi"
+	case ProviderDSH:
+		return "dsh"
 	default:
 		return "claude"
 	}
@@ -354,7 +360,7 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks PATH for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -426,6 +432,10 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return startPi(ctx, binPath, req, onEvent)
 	case ProviderGrok:
 		return startACP(ctx, binPath, grokACPConfig(), req, onEvent)
+	case ProviderKimi:
+		return startKimiACPWithPool(ctx, pool, binPath, req, onEvent)
+	case ProviderDSH:
+		return startDSHACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderCodex:
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:
