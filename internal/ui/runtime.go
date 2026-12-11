@@ -493,27 +493,28 @@ func (a *App) hookPortLabel() string {
 	return a.HookPort
 }
 
-// runOnUI marshals state mutations from background goroutines onto MyGo's UI
-// thread when running live, or serializes them safely in headless tests.
+// runOnUI posts state mutations to the live window or the headless tester.
 func (a *App) runOnUI(fn func()) {
+	apply := func() {
+		fn()
+		a.Sync()
+	}
 	if a.Win != nil {
-		a.Win.Update(func() {
-			fn()
-			a.Sync()
-		})
+		a.Win.Update(apply)
 		return
 	}
 	a.testMu.Lock()
-	a.deferSignalSync.Store(true)
-	fn()
-	a.deferSignalSync.Store(false)
-	ctx := a.uiCtx
-	a.testMu.Unlock()
-	if ctx != nil {
-		// Marshal signal updates back onto the UI thread so background goroutines
-		// never mutate reactive signals off-thread during headless Tester runs.
-		ctx.Post(a.Sync)
+	defer a.testMu.Unlock()
+	if a.uiCtx != nil {
+		// Even callbacks that only change Go fields can read MyGo signals.
+		// Run the whole callback during a tester frame to avoid racing the graph.
+		a.uiCtx.Post(apply)
+		return
 	}
+	// Tests without a mounted view have no frame to drain posted callbacks.
+	a.deferSignalSync.Store(true)
+	defer a.deferSignalSync.Store(false)
+	fn()
 }
 
 func (a *App) currentLocaleTag() string {
@@ -1127,8 +1128,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)
 				}
 			})
-			// Signal turn completion after applying EventDone so callers waiting on
-			// RunHandle.Done() observe the finalized thread and message state.
+			// Queue the final update before signaling completion so a caller can
+			// drain it with the next frame after RunHandle.Done().
 			if ev.Kind == agent.EventDone {
 				finishTurn()
 			}

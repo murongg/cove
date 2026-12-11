@@ -17,6 +17,8 @@ import (
 
 	"cove/internal/config"
 	"cove/internal/updater"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func buildTestReleaseServer(t *testing.T, version, notes string) (*httptest.Server, *updater.Client) {
@@ -84,26 +86,14 @@ func buildTestReleaseServer(t *testing.T, version, notes string) (*httptest.Serv
 	return srv, client
 }
 
-func waitForUpdatePhase(t *testing.T, app *App, want UpdatePhase) {
+func waitForUpdatePhase(t *testing.T, app *App, tester *ui.Tester, want UpdatePhase) {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		app.testMu.Lock()
-		got := app.Update.Phase
-		errMsg := app.Update.ErrorMsg
-		app.testMu.Unlock()
-		if got == want {
-			return
+	frameUntil(t, tester, fmt.Sprintf("software update phase %v", want), func() bool {
+		if app.Update.Phase == UpdateError && want != UpdateError {
+			t.Fatalf("unexpected UpdateError while waiting for %v: %s", want, app.Update.ErrorMsg)
 		}
-		if got == UpdateError && want != UpdateError {
-			t.Fatalf("unexpected UpdateError while waiting for %v: %s", want, errMsg)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	app.testMu.Lock()
-	got := app.Update.Phase
-	app.testMu.Unlock()
-	t.Fatalf("timed out waiting for UpdatePhase=%v (last=%v)", want, got)
+		return app.Update.Phase == want
+	})
 }
 
 func TestInAppUpdateCheckDownloadStageAndRestartFlow(t *testing.T) {
@@ -153,7 +143,7 @@ func TestInAppUpdateCheckDownloadStageAndRestartFlow(t *testing.T) {
 	if err := tester.Click("检查更新"); err != nil {
 		t.Fatalf("click 检查更新 in Settings: %v", err)
 	}
-	waitForUpdatePhase(t, app, UpdateAvailable)
+	waitForUpdatePhase(t, app, tester, UpdateAvailable)
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -179,7 +169,7 @@ func TestInAppUpdateCheckDownloadStageAndRestartFlow(t *testing.T) {
 	if err := tester.Click("下载并安装"); err != nil {
 		t.Fatalf("click 下载并安装: %v", err)
 	}
-	waitForUpdatePhase(t, app, UpdateReady)
+	waitForUpdatePhase(t, app, tester, UpdateReady)
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -209,7 +199,7 @@ func TestInAppUpdateSkipVersionAndUpToDate(t *testing.T) {
 	app.Updater = client
 
 	app.CheckForUpdates(true)
-	waitForUpdatePhase(t, app, UpdateAvailable)
+	waitForUpdatePhase(t, app, tester, UpdateAvailable)
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
 
@@ -227,7 +217,7 @@ func TestInAppUpdateSkipVersionAndUpToDate(t *testing.T) {
 	app.AppVersion = "v0.2.0"
 	app.Update.Phase = UpdateIdle
 	app.CheckForUpdates(true)
-	waitForUpdatePhase(t, app, UpdateUpToDate)
+	waitForUpdatePhase(t, app, tester, UpdateUpToDate)
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
 	if !tester.HasText("Cove is up to date") {

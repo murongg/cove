@@ -143,6 +143,7 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	if forked.RunHandle != nil {
 		<-forked.RunHandle.Done()
 	}
+	tester.Frame()
 	if !forked.ForkPending {
 		t.Fatal("expected the failed fork to stay pending for retry")
 	}

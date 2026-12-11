@@ -1490,8 +1490,10 @@ func (a *App) resolvePalette() components.Palette {
 // the window mounts; all reactive updates flow through signals.
 func (a *App) View() {
 	c := ui.Current()
-	a.windowActive = c.WindowActive()
+	a.testMu.Lock()
 	a.uiCtx = c
+	a.testMu.Unlock()
+	a.windowActive = c.WindowActive()
 	if loc := strings.TrimSpace(c.Locale()); loc != "" {
 		a.lastLocale = i18n.Normalize(loc)
 	}

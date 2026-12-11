@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,39 @@ func newHeadlessApp(dark bool, locale string) (*App, *ui.Tester) {
 		tester.SetLocale(locale)
 	}
 	return app, tester
+}
+
+func frameUntil(t *testing.T, tester *ui.Tester, description string, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ready() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", description)
+		}
+		if tester.FrameRequested() {
+			tester.Frame()
+		} else {
+			runtime.Gosched()
+		}
+	}
+}
+
+func TestRunOnUIAppliesCallbacksDuringFrame(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	posted := make(chan struct{})
+	go func() {
+		app.runOnUI(func() { app.ThemeMode = 2 })
+		close(posted)
+	}()
+	<-posted
+
+	if app.ThemeMode != 1 {
+		t.Fatal("background callback changed app state before the tester frame")
+	}
+	tester.Frame()
+	if app.ThemeMode != 2 || app.sig.themeMode.Peek() != 2 {
+		t.Fatal("tester frame did not apply the callback and synchronize its signals")
+	}
 }
 
 func TestInitialMultiTabRenderLightAndDark(t *testing.T) {
@@ -746,11 +780,9 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 		t.Fatalf("click Start worktree: %v", err)
 	}
 
-	select {
-	case <-runner.doneCh:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for first mock agent turn")
-	}
+	frameUntil(t, tester, "first mock agent turn", func() bool { return len(runner.doneCh) > 0 })
+	<-runner.doneCh
+	tester.Frame()
 
 	th := app.activeThread()
 	if th == nil || th.IsDemo {
@@ -774,11 +806,9 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 		t.Fatalf("click Send follow-up: %v", err)
 	}
 
-	select {
-	case <-runner.doneCh:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for second mock agent turn")
-	}
+	frameUntil(t, tester, "second mock agent turn", func() bool { return len(runner.doneCh) > 0 })
+	<-runner.doneCh
+	tester.Frame()
 
 	runner.mu.Lock()
 	reqs := append([]agent.RunRequest(nil), runner.requests...)
@@ -805,7 +835,7 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 }
 
 func TestTerminalSessionHookBindsToItsLaunch(t *testing.T) {
-	app, _ := newHeadlessApp(false, "en")
+	app, tester := newHeadlessApp(false, "en")
 	th := app.activeThread()
 	th.agentTermToken = "mock-current-launch"
 	for _, incoming := range []struct {
@@ -823,6 +853,7 @@ func TestTerminalSessionHookBindsToItsLaunch(t *testing.T) {
 			ThreadID: incoming.threadID, EventName: "Stop",
 			SessionID: incoming.session, SessionToken: incoming.token,
 		})
+		tester.Frame()
 		if th.SessionID != incoming.want {
 			t.Fatalf("session ID = %q, want %q", th.SessionID, incoming.want)
 		}
@@ -1906,11 +1937,7 @@ func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) 
 		t.Fatalf("submit modal with TUI: %v", err)
 	}
 
-	select {
-	case <-tuiDone:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for standalone worktree creation and deferred TUI launch")
-	}
+	frameUntil(t, tester, "standalone worktree creation and deferred TUI launch", func() bool { return len(tuiDone) > 0 })
 	mu.Lock()
 	gotDir := openedDir
 	gotExisted := existedWhen
@@ -2732,16 +2759,9 @@ func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
 
 	app.launchAgentTurn(th, msg, "open PR")
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		app.testMu.Lock()
-		pending := msg.pendingApproval() != nil && th.Status == StatusWaiting
-		app.testMu.Unlock()
-		if pending {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	frameUntil(t, tester, "pending approval", func() bool {
+		return msg.pendingApproval() != nil && th.Status == StatusWaiting
+	})
 
 	tester.Frame()
 	if !tester.HasText("运行 gh pr create --repo demo/repo") {
@@ -2752,18 +2772,11 @@ func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
 		t.Fatalf("click approve button on ApprovalCard: %v", err)
 	}
 
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		app.testMu.Lock()
-		done := th.Status == StatusReady && strings.Contains(msg.Text, "PR created after approval.")
-		app.testMu.Unlock()
-		if done {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	frameUntil(t, tester, "approved turn completion", func() bool {
+		return th.Status == StatusReady && strings.Contains(msg.Text, "PR created after approval.")
+	})
 
-	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
 	if len(runner.gotDecisions) != 1 || runner.gotDecisions[0] != agent.ApprovalAllowOnce {
@@ -3112,16 +3125,9 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	th.Messages = append(th.Messages, msg)
 	app.launchAgentTurn(th, msg, "edit and commit main.go")
 
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		app.testMu.Lock()
-		ready := msg.InlineDiff != nil && len(msg.InlineDiff.Files) > 0 && th.Status == StatusReady
-		app.testMu.Unlock()
-		if ready {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	frameUntil(t, tester, "completed turn with committed changes", func() bool {
+		return msg.InlineDiff != nil && len(msg.InlineDiff.Files) > 0 && th.Status == StatusReady
+	})
 	if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "main.go" {
 		t.Fatalf("expected Changed Files card attached even after agent ran git commit, got %+v", msg.InlineDiff)
 	}
@@ -3226,7 +3232,7 @@ func setupRepoWithUpstreamCommit(t *testing.T) (workDir, otherDir string) {
 
 func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message {
 	t.Helper()
-	app, _ := newHeadlessApp(true, "zh-Hans")
+	app, tester := newHeadlessApp(true, "zh-Hans")
 	t.Cleanup(app.Close)
 	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
 	app.Runner = &actionTurnRunner{run: action}
@@ -3255,13 +3261,7 @@ func runHeadlessTurnOnRepo(t *testing.T, repoDir string, action func()) *Message
 	th.Messages = append(th.Messages, msg)
 	app.launchAgentTurn(th, msg, "run git action")
 
-	select {
-	case <-diffDone:
-	case <-time.After(4 * time.Second):
-		t.Fatal("timed out waiting for post-turn diff refresh")
-	}
-	app.testMu.Lock()
-	defer app.testMu.Unlock()
+	frameUntil(t, tester, "post-turn diff refresh", func() bool { return len(diffDone) > 0 })
 	return msg
 }
 
@@ -3470,15 +3470,10 @@ func (r *mockQueueRunner) Start(ctx context.Context, req agent.RunRequest, onEve
 	return agent.NewRunHandle(cancelFn, ct.done), nil
 }
 
-func waitTurnStart(t *testing.T, ch <-chan *controllableTurn) *controllableTurn {
+func waitTurnStart(t *testing.T, tester *ui.Tester, ch <-chan *controllableTurn) *controllableTurn {
 	t.Helper()
-	select {
-	case ct := <-ch:
-		return ct
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for mock turn to start")
-		return nil
-	}
+	frameUntil(t, tester, "mock turn to start", func() bool { return len(ch) > 0 })
+	return <-ch
 }
 
 func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
@@ -3499,7 +3494,7 @@ func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 	if err := tester.Click("发送"); err != nil {
 		t.Fatalf("send first task: %v", err)
 	}
-	turn1 := waitTurnStart(t, runner.started)
+	turn1 := waitTurnStart(t, tester, runner.started)
 	if turn1.prompt != "first task" {
 		t.Fatalf("expected turn1 prompt 'first task', got %q", turn1.prompt)
 	}
@@ -3574,27 +3569,20 @@ func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
 
 	// 5. Complete Turn 1 -> auto-drains "third task" -> complete -> auto-drains "second task".
 	close(turn1.release)
-	turn2 := waitTurnStart(t, runner.started)
+	turn2 := waitTurnStart(t, tester, runner.started)
 	if turn2.prompt != "third task" {
 		t.Fatalf("expected auto-drained turn2 'third task', got %q", turn2.prompt)
 	}
 	close(turn2.release)
-	turn3 := waitTurnStart(t, runner.started)
+	turn3 := waitTurnStart(t, tester, runner.started)
 	if turn3.prompt != "second task" {
 		t.Fatalf("expected auto-drained turn3 'second task', got %q", turn3.prompt)
 	}
 	close(turn3.release)
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		app.testMu.Lock()
-		done := th.Status == StatusReady && len(th.Queue) == 0 && th.RunHandle == nil
-		app.testMu.Unlock()
-		if done {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	frameUntil(t, tester, "queue to drain", func() bool {
+		return th.Status == StatusReady && len(th.Queue) == 0 && th.RunHandle == nil
+	})
 	if th.Status != StatusReady || len(th.Queue) != 0 {
 		t.Fatalf("expected thread idle with empty queue after drain, status=%v queue=%d", th.Status, len(th.Queue))
 	}
@@ -3618,7 +3606,7 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	if err := tester.Click("发送"); err != nil {
 		t.Fatalf("send slow refactor: %v", err)
 	}
-	turn1 := waitTurnStart(t, runner.started)
+	turn1 := waitTurnStart(t, tester, runner.started)
 
 	// 2. Steer directly from composer -> cancels Turn 1 and immediately starts Turn 2.
 	tab.ComposerInput = "urgent hotfix"
@@ -3632,16 +3620,14 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected turn1 to be cancelled by steer")
 	}
-	turn2 := waitTurnStart(t, runner.started)
+	turn2 := waitTurnStart(t, tester, runner.started)
 	if turn2.prompt != "urgent hotfix" {
 		t.Fatalf("expected steered turn2 'urgent hotfix', got %q", turn2.prompt)
 	}
 	// Wait for turn1's stale EventDone to flush and confirm turn2 stays active.
 	<-turn1.done
-	time.Sleep(30 * time.Millisecond)
-	app.testMu.Lock()
+	tester.Frame()
 	stillRunning := th.Status == StatusRunning && th.RunHandle != nil
-	app.testMu.Unlock()
 	if !stillRunning {
 		t.Fatalf("stale EventDone from cancelled turn1 must not clobber active steered turn2 (status=%v handle=%v)", th.Status, th.RunHandle)
 	}
@@ -3658,7 +3644,7 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 		t.Fatalf("click stop while queue non-empty: %v", err)
 	}
 	<-turn2.done
-	time.Sleep(30 * time.Millisecond)
+	tester.Frame()
 	if th.Status != StatusReady || len(th.Queue) != 1 || th.Queue[0].Text != "later cleanup" {
 		t.Fatalf("expected Stop to preserve queued prompt without auto-starting it, status=%v queue=%+v", th.Status, th.Queue)
 	}
@@ -3668,12 +3654,13 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	if err := tester.Click("立即发送"); err != nil {
 		t.Fatalf("click send now on queued prompt: %v", err)
 	}
-	turn3 := waitTurnStart(t, runner.started)
+	turn3 := waitTurnStart(t, tester, runner.started)
 	if turn3.prompt != "later cleanup" {
 		t.Fatalf("expected turn3 'later cleanup', got %q", turn3.prompt)
 	}
 	close(turn3.release)
 	<-turn3.done
+	tester.Frame()
 }
 
 func TestSplitStorageMigratesLegacyPrefsAndCleansDeletedThreads(t *testing.T) {
@@ -4059,6 +4046,7 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	// 2. Mid-flight steering invokes RunHandle.Steer without cancelling the live process
 	//    and routes subsequent streamed text into the new post-steer assistant message.
 	emitEvent(agent.Event{Kind: agent.EventText, Text: "Initial draft"})
+	tester.Frame()
 	tab.ComposerInput = "Switch to Go tests"
 	app.steerMessageInTab(pane, tab)
 
@@ -4071,6 +4059,7 @@ func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
 	emitEvent(agent.Event{Kind: agent.EventText, Text: "Updated with Go tests"})
 	emitEvent(agent.Event{Kind: agent.EventDone})
 	close(turnDoneCh)
+	tester.Frame()
 
 	if len(th.Messages) != 4 {
 		t.Fatalf("expected 4 chronological messages [user1, assistant1, userSteer, assistant2], got %d", len(th.Messages))

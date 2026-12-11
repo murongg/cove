@@ -200,12 +200,13 @@ func TestEmptyWorkspaceSupportsQuickChatAndPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("expected live non-demo quick chat thread, got %+v", th)
 	}
 
-	// The headless EventDone callback persists the final reply before returning.
+	// The runner has posted EventDone. Apply it before reading persisted state.
 	select {
 	case <-finished:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for quick chat persistence")
 	}
+	tester.Frame()
 	req, ok := runner.lastRequest()
 	if !ok {
 		t.Fatalf("expected captureRunner to receive request")
@@ -285,23 +286,9 @@ func TestMainRepoSessionLiveGitDiffAndSafeDeletion(t *testing.T) {
 		t.Fatalf("expected main-repo thread, got %+v", th)
 	}
 
-	// Wait for runner turn + diff refresh to finish.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		app.testMu.Lock()
-		ready := th.Status == StatusReady && th.RunHandle == nil && len(th.Files) > 0
-		app.testMu.Unlock()
-		if ready {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	app.testMu.Lock()
-	fileCount := len(th.Files)
-	app.testMu.Unlock()
-	if fileCount == 0 {
-		t.Fatalf("expected live git diff on main-repo session to detect README.md edit")
-	}
+	frameUntil(t, tester, "main-repo turn and README.md diff", func() bool {
+		return th.Status == StatusReady && th.RunHandle == nil && len(th.Files) > 0
+	})
 
 	// Confirm zero linked worktrees were created on disk.
 	wts, err := git.ListWorktrees(context.Background(), repoDir)
@@ -501,6 +488,7 @@ func TestSidebarPinnedSessionPersistsAcrossRestart(t *testing.T) {
 	if th.RunHandle != nil {
 		<-th.RunHandle.Done()
 	}
+	tester.Frame()
 
 	app.togglePinThread(th.ID)
 	app.Close()
@@ -785,23 +773,13 @@ func TestMultiRepoFolderImportModalBothFlows(t *testing.T) {
 		t.Fatalf("expected multi-repo thread with hasGitDiffs=true, canCommit=false, got %+v", th)
 	}
 
-	// Wait for runner turn + multi-repo diff aggregation to populate th.Files.
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		app.testMu.Lock()
-		ready := th.Status == StatusReady && th.RunHandle == nil && len(th.Files) >= 2
-		app.testMu.Unlock()
-		if ready {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	app.testMu.Lock()
+	frameUntil(t, tester, "multi-repo turn and aggregated diffs", func() bool {
+		return th.Status == StatusReady && th.RunHandle == nil && len(th.Files) >= 2
+	})
 	gotPaths := make([]string, 0, len(th.Files))
 	for _, f := range th.Files {
 		gotPaths = append(gotPaths, f.Path)
 	}
-	app.testMu.Unlock()
 	if len(gotPaths) != 2 {
 		t.Fatalf("expected 2 aggregated diff files across api & web, got %v", gotPaths)
 	}

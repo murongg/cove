@@ -84,6 +84,7 @@ func TestACPCLISessionSettingsPicker(t *testing.T) {
 				t.Fatalf("selected budget was not saved separately from actual usage: threads=%+v, actual=%d, err=%v", prefs.Threads, th.ContextWindow, err)
 			}
 			req := captureSessionFollowup(t, app, th, runner)
+			tester.Frame()
 			if req.SessionID != "mock-session" || req.ContextWindow != "1000000" {
 				t.Fatalf("next prompt missing selected budget: %+v", req)
 			}
