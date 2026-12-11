@@ -19,8 +19,20 @@ func TestShellCommandUsesWindowsShell(t *testing.T) {
 		t.Fatalf("execute shell command: %v (%s)", err, out)
 	}
 	got := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n")
-	if len(got) != 2 || got[0] != "sample Unicode \u4e2d\u6587" || !strings.EqualFold(got[1], dir) {
-		t.Fatalf("shell output = %q, want UTF-8 output and the Worktree directory", out)
+	if len(got) != 2 || got[0] != "sample Unicode \u4e2d\u6587" {
+		t.Fatalf("shell output = %q, want UTF-8 text followed by the working directory", out)
+	}
+	wantDir, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotDir, err := os.Stat(got[1])
+	if err != nil {
+		t.Fatalf("stat reported working directory %q: %v", got[1], err)
+	}
+	// PowerShell can expand short Windows paths before returning the directory.
+	if !os.SameFile(gotDir, wantDir) {
+		t.Fatalf("shell worked in %q, want the directory at %q", got[1], dir)
 	}
 }
 
