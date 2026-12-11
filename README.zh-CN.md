@@ -34,7 +34,7 @@ Cove 是基于 [MyGo](https://github.com/egoist/mygo) 构建的 GPU 渲染原生
 - **支持 8 款本地 CLI 编程 Agent** — 自动探测 `PATH` 中已安装的 CLI，提供流式输出、会话恢复、模型与思考深度切换、图片/文件附件、内联权限审批卡片，以及内置 CLI 版本更新检查。
 - **多标签页与分屏工作流** — 支持多标签管理（固定、颜色标记、重命名、拖拽排序）、左右分屏并行对话（`Cmd/Ctrl+\`）以及全局 `Cmd/Ctrl+K` 命令面板。
 - **内置 Diff 审查与嵌入式终端** — 右侧可折叠的 Unified / Split 视图变更面板（`Cmd/Ctrl+D`），配合按 Worktree 隔离的上滑式原生 `libghostty-vt` 终端托盘（`Ctrl+\``）。
-- **原生移动端协同与无界面守护进程** — 支持二维码一键配对原生 **iOS**（SwiftUI，iOS 18+，支持实时活动 Live Activity 与 Face ID）和 **Android**（Kotlin Jetpack Compose，Android 8.0+）客户端；支持局域网、[Tailscale](docs/tailscale-setup.md) 或[自建中转服务器](docs/zh-CN/relay-setup.md)（`cove-serve relay`，手机免 VPN 直连）跨网访问，并可通过 `cove serve` 在常驻主机上无界面运行。
+- **原生移动端协同与无界面守护进程** — 支持二维码一键配对原生 **iOS**（SwiftUI，iOS 18+，支持实时活动 Live Activity 与 Face ID）和 **Android**（Kotlin Jetpack Compose，Android 8.0+）客户端；支持局域网、[Tailscale](docs/zh-CN/tailscale-setup.md) 或[自建中转服务器](docs/zh-CN/relay-setup.md)（`cove-serve relay`，手机免 VPN 直连）跨网访问，并可通过 `cove serve` 在常驻主机上无界面运行。
 - **原生体验与 8 国语言支持** — OKLCH 浅色/深色主题、自定义界面与等宽字体及缩放、SHA-256 校验的应用内自动更新，并内置 **English**、**简体中文**、**繁體中文**、**日本語**、**한국어**、**Español**、**Français**、**Deutsch** 八种语言。
 
 ## 支持的编程 Agent
@@ -99,7 +99,7 @@ CGO_ENABLED=0 go build -o cove .
 你可以在手机上的 **Cove Mobile** 实时查看 Agent 输出、处理权限审批并浏览代码变更：
 
 1. **桌面端一键开启：** 打开 **设置 → 远程与手机 → 手机端局域网实时同步**，打开开关后用手机扫码配对。
-2. **通过 Tailscale 跨网访问（4G/5G）：** Cove 会自动检测本机 Tailscale，并在配对二维码中优先广播 Tailscale 地址或 `tailscale serve` HTTPS 域名。完整配置步骤请参阅 [docs/tailscale-setup.md](docs/tailscale-setup.md)。
+2. **通过 Tailscale 跨网访问（4G/5G）：** Cove 会自动检测本机 Tailscale，并在配对二维码中优先广播 Tailscale 地址或 `tailscale serve` HTTPS 域名。完整配置步骤请参阅 [docs/zh-CN/tailscale-setup.md](docs/zh-CN/tailscale-setup.md)。
 3. **通过自建中转服务器免 VPN 直连（任意网络）：** Cove 仍运行在你自己的电脑上，在公网 VPS 启动无状态的 `cove-serve relay` 即可通过出站 WebSocket/`yamux` 反向隧道透传手机请求，手机端无需安装或开启任何 VPN。可在 **设置 → 远程与手机 → 自建中转服务器** 配置，或为 `cove-serve` 传入 `--relay` 与 `--relay-secret`。完整部署指南（含 Caddy / Nginx / systemd 示例）请参阅 [docs/zh-CN/relay-setup.md](docs/zh-CN/relay-setup.md)。
 4. **无界面常驻守护进程：** 在 Mac mini、Linux 主机或 Windows 电脑上无 GUI 运行。一键脚本会优先下载裁剪掉 GUI 依赖的轻量级 `cove-serve` 二进制（由 `cmd/cove-serve` 编译，旧版本自动回退至完整包），完成 SHA-256 校验并配置开机自启（Linux `systemd` / macOS `launchd` / Windows 任务计划程序）：
 
@@ -198,4 +198,4 @@ Cove 采用 [MIT 许可证](LICENSE)。第三方组件沿用各自的许可证�
 
 - [贡献指南](CONTRIBUTING.md)和[行为准则](CODE_OF_CONDUCT.md)
 - [私密漏洞报告](SECURITY.md)
-- [隐私与数据流](docs/privacy.md#简体中文)
+- [隐私与数据流](docs/zh-CN/privacy.md)

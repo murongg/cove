@@ -1,5 +1,7 @@
 # Cove × Tailscale：从零接入指南
 
+[English](../en/tailscale-setup.md) | 简体中文
+
 用 Tailscale 把 Cove 桌面端（Mac / Linux / Windows）和手机组成一个私有网络。手机在 4G/5G、公司 Wi-Fi、咖啡馆网络下，都能像在家里同一个 Wi-Fi 下一样连上 Cove，看 Agent 实时输出、审批命令、提交 PR。
 
 ```mermaid
@@ -67,7 +69,7 @@ tailscale ip -4       # 输出一个 100.x.y.z 地址
 
 ## 3. 在 Cove 里配对（默认 HTTP 方式，最快）
 
-1. 电脑上打开 Cove，进入 **设置 → 通用 → 手机端局域网实时同步**，把开关打开。
+1. 电脑上打开 Cove，进入 **设置 → 远程与手机 → 手机端局域网实时同步**，把开关打开。
 2. 检测到 Tailscale 后，地址栏会显示 `http://100.x.y.z:8420`，下方出现 **配对方式：Tailscale | 局域网** 切换。默认选 Tailscale。
    - 如果显示的是 “未检测到 Tailscale”，先确认第 1 步已经登录，再点 **重新检测**。
 3. 点 **显示二维码**，在手机 Cove App 里扫码完成配对。
@@ -94,7 +96,7 @@ HTTP 走的已经是 WireGuard 加密隧道，安全性没问题。但 iOS 的 A
    tailscale serve status   # 应显示 https://<机器名>.<tailnet>.ts.net 转发到 http://127.0.0.1:8420
    ```
 
-3. 回到 Cove，点 **重新检测** 或 **新配对码**。地址会自动变成 `https://<机器名>.<tailnet>.ts.net`，再扫码重新配对一次即可。
+3. 回到 Cove，点 **重新检测** 或 **刷新配对码**。地址会自动变成 `https://<机器名>.<tailnet>.ts.net`，再扫码重新配对一次即可。
 
 需要关闭时执行：
 
