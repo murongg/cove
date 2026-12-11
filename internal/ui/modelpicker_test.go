@@ -250,12 +250,15 @@ func TestModelPickersShowDetectedAgents(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockCLIPath(t, ProviderCodex)
+			// The mock CLI cannot serve a catalog, so discovery must use a synthetic cache.
+			codexHome := t.TempDir()
+			t.Setenv("CODEX_HOME", codexHome)
+			catalog := []byte(`{"models":[{"slug":"mock-model","display_name":"Mock Model","visibility":"list"}]}`)
+			if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), catalog, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			app, tester := newHeadlessApp(tc.dark, "zh-Hans")
 			app.LastProvider = ProviderClaude
-			app.ProviderModels[ProviderCodex] = []agent.ModelChoice{
-				{IconKind: "codex"},
-				{ID: "mock-model", Label: "Mock Model", IconKind: "codex"},
-			}
 			app.RefreshCLIStatus()
 			if err := tester.Click(tc.open); err != nil {
 				t.Fatalf("open %s: %v", tc.name, err)
@@ -263,9 +266,7 @@ func TestModelPickersShowDetectedAgents(t *testing.T) {
 			if err := tester.Click(tc.trigger); err != nil {
 				t.Fatalf("expected the picker to start on Codex: %v", err)
 			}
-			if !tester.HasText("Mock Model") {
-				t.Fatal("expected the detected Agent's model list")
-			}
+			frameUntil(t, tester, "the detected Agent's model list", func() bool { return tester.HasText("Mock Model") })
 			for _, label := range []string{"Claude", "Antigravity", "OpenCode", "Hermes", "ZCode"} {
 				if _, found := tester.Find(label); found {
 					t.Errorf("found a selector for undetected Agent %s", label)
