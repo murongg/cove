@@ -10,17 +10,125 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+
+	"github.com/egoist/mygo/ui"
 )
+
+func TestAgentQuotaPopover(t *testing.T) {
+	for _, theme := range []struct {
+		name, locale, shortcut, title, usage string
+		dark                                 bool
+	}{
+		{"light", "en", "Agent usage", "Account usage", "64% used", false},
+		{"dark", "en", "Agent usage", "Account usage", "64% used", true},
+		{"compact-zh", "zh-Hans", "Agent 额度", "账户额度", "已用 64%", false},
+	} {
+		t.Run(theme.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(theme.dark, theme.locale)
+			t.Cleanup(app.Close)
+			app.CLIStatus = agentQuotaTestCLIs()
+			app.CLIStatus[agent.ProviderKimi] = agent.CLIStatus{Installed: true}
+			app.quota.tracked = map[Provider]bool{ProviderCodex: true, ProviderClaude: true}
+			reset := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
+			app.quota.entries = map[Provider]*quotaEntry{
+				ProviderCodex: {checkedAt: reset.Add(-3 * time.Hour), reading: agent.Quota{Plan: "Example Plus", Windows: []agent.QuotaWindow{
+					{Minutes: 300, UsedPercent: 64, ResetsAt: reset},
+					{Minutes: 10080, UsedPercent: 28, ResetsAt: reset.Add(72 * time.Hour)},
+				}}},
+				ProviderClaude: {checkedAt: reset.Add(-3 * time.Hour), reading: agent.Quota{
+					Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 83, ResetsAt: reset}},
+					Details: []string{"Example credits remaining"},
+				}},
+				ProviderKimi: {reading: agent.Quota{Details: []string{"Disabled example quota"}}},
+			}
+			if theme.name == "compact-zh" {
+				tester.Resize(880, 580)
+			}
+			app.Sync()
+			tester.Frame()
+			trigger, ok := tester.Find(theme.shortcut)
+			if !ok {
+				t.Fatal("quota button is missing")
+			}
+			open := func() {
+				t.Helper()
+				if err := tester.Click(theme.shortcut); err != nil {
+					t.Fatal(err)
+				}
+				if app.ShowSettings || !tester.HasExactText(theme.title) {
+					t.Fatal("quota button did not open a popover in the workspace")
+				}
+			}
+			open()
+			heading, ok := tester.Find(theme.title)
+			if !ok || heading.Y >= trigger.Y || heading.X < 0 || heading.Y < 0 {
+				t.Fatalf("popover heading %+v is not above the quota button %+v", heading, trigger)
+			}
+			for _, label := range []string{theme.usage, "Example Plus", "Example credits remaining"} {
+				if !tester.HasText(label) {
+					t.Errorf("popover is missing %q", label)
+				}
+			}
+			if tester.HasExactText("Kimi") || tester.HasText("Disabled example quota") {
+				t.Error("popover shows an agent with quota tracking off")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(260 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "cove-quota-popover-"+theme.name+".png"), tester.Image())
+			}
+			app.quota.entries[ProviderClaude].reading.Details[0] = "Updated example credits"
+			app.markSettings()
+			app.markSidebar()
+			tester.Frame()
+			if !tester.HasText("Updated example credits") || tester.HasText("Example credits remaining") {
+				t.Error("open popover did not update when the quota changed")
+			}
+			app.setAgentQuotaTracking(ProviderClaude, false)
+			tester.Frame()
+			if tester.HasText("Updated example credits") || !tester.HasExactText(theme.usage) {
+				t.Error("open popover did not remove the disabled quota")
+			}
+			tester.Key(0, ui.KeyEscape)
+			if tester.HasExactText(theme.title) {
+				t.Error("Escape did not dismiss the quota popover")
+			}
+			open()
+			tester.ClickAt(ui.Point{X: 780, Y: 100})
+			if tester.HasExactText(theme.title) {
+				t.Error("clicking outside did not dismiss the quota popover")
+			}
+			open()
+			tester.ClickAt(trigger.Center())
+			if tester.HasExactText(theme.title) {
+				t.Error("clicking the button again did not dismiss the quota popover")
+			}
+		})
+	}
+}
+
+func TestAgentQuotaPopoverEmpty(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	t.Cleanup(app.Close)
+	app.CLIStatus = agentQuotaTestCLIs()
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Agent usage"); err != nil {
+		t.Fatal(err)
+	}
+	if app.ShowSettings || !tester.HasExactText("Usage tracking is off for all agents.") {
+		t.Fatal("popover did not show the empty tracking state")
+	}
+}
 
 func TestAgentQuotaSettings(t *testing.T) {
 	for _, theme := range []struct {
-		name, locale, shortcut string
-		dark                   bool
-		labels                 []string
+		name, locale string
+		dark         bool
+		labels       []string
 	}{
-		{"light", "en", "Agent usage", false, []string{"Check Updates", "Default model", "Account usage", "Refresh usage", "Track usage", "5 hours", "64% used"}},
-		{"dark", "en", "Agent usage", true, []string{"Check Updates", "Default model", "Account usage", "Refresh usage", "Track usage", "5 hours", "64% used"}},
-		{"compact-zh", "zh-Hans", "Agent 额度", false, []string{"检查更新", "默认模型", "账户额度", "刷新额度", "额度跟踪", "5 小时", "已用 64%"}},
+		{"light", "en", false, []string{"Check Updates", "Default model", "Account usage", "Refresh usage", "Track usage", "5 hours", "64% used"}},
+		{"dark", "en", true, []string{"Check Updates", "Default model", "Account usage", "Refresh usage", "Track usage", "5 hours", "64% used"}},
+		{"compact-zh", "zh-Hans", false, []string{"检查更新", "默认模型", "账户额度", "刷新额度", "额度跟踪", "5 小时", "已用 64%"}},
 	} {
 		t.Run(theme.name, func(t *testing.T) {
 			app, tester := newHeadlessApp(theme.dark, theme.locale)
@@ -37,14 +145,9 @@ func TestAgentQuotaSettings(t *testing.T) {
 					{Minutes: 10080, UsedPercent: 83, ResetsAt: reset.Add(48 * time.Hour)},
 				}}},
 			}
-			app.Sync()
+			app.SettingsSection = settingsSecAgents
+			app.OpenSettings()
 			tester.Frame()
-			if err := tester.Click(theme.shortcut); err != nil {
-				t.Fatal(err)
-			}
-			if !app.ShowSettings || app.SettingsSection != settingsSecAgents {
-				t.Fatal("usage shortcut did not open the Agents settings page")
-			}
 			for _, label := range theme.labels {
 				if !tester.HasText(label) {
 					t.Errorf("missing %q", label)
@@ -67,12 +170,9 @@ func TestAgentQuotaSwitchesDefaultOffAndPersist(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	app.ApplyPreferences(path, config.DefaultPreferences())
 	t.Cleanup(app.Close)
-	app.ShowOnboarding = false
-	app.Sync()
+	app.SettingsSection = settingsSecAgents
+	app.OpenSettings()
 	tester.Frame()
-	if err := tester.Click("Agent usage"); err != nil {
-		t.Fatal(err)
-	}
 	if len(app.quota.tracked) != 0 {
 		t.Fatalf("tracking enabled by default: %v", app.quota.tracked)
 	}

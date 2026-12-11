@@ -2,6 +2,7 @@
   "quota.shortcut": "エージェントの使用量",
   "quota.title": "アカウントの使用量",
   "quota.subtitle": "追跡中の使用量は {minutes} 分ごとに更新されます。",
+  "quota.empty": "使用量の追跡が有効なエージェントはありません。",
   "quota.tracking": "使用量を追跡",
   "quota.toggle": "{agent} の使用量を追跡",
   "quota.checked": "最終確認 {time}",
