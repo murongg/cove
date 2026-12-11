@@ -19,6 +19,15 @@ func TestPiRunner(t *testing.T) {
 	script := `#!/bin/sh
 set -eu
 [ "$PWD" = "$TEST_PI_WORKTREE" ]
+if [ "$1 $2" = "--mode rpc" ]; then
+  IFS= read -r request
+  case "$request" in
+    *get_commands*) printf '%s\n' '{"type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"check-example","description":"Check example"}]}}' ;;
+    *notes*compact*) printf '%s\n' '{"type":"response","command":"compact","success":true,"data":{}}' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 [ "$*" = "--mode json --session test-session" ]
 IFS= read -r prompt
 [ "$prompt" = '@test-prompt' ]
@@ -54,12 +63,32 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
 	var kinds []EventKind
 	for e := range events {
 		kinds = append(kinds, e.Kind)
+		if e.Kind == EventCommands && (len(e.Commands) != 1 || e.Commands[0].Name != "check-example") {
+			t.Fatalf("Pi command list = %+v", e.Commands)
+		}
 		if e.Kind == EventError {
 			t.Fatalf("Pi runner failed: %s", e.Err)
 		}
 	}
-	if !slices.Equal(kinds, []EventKind{EventText, EventSession, EventDone}) {
+	if !slices.Equal(kinds, []EventKind{EventCommands, EventText, EventSession, EventDone}) {
 		t.Fatalf("Pi runner event kinds = %v", kinds)
+	}
+
+	events = make(chan Event, 16)
+	h, err = NewExecRunner().Start(ctx, RunRequest{Provider: ProviderPi, WorktreePath: worktree, SessionID: "test-session", Prompt: "/compact notes"}, func(ev Event) {
+		events <- ev
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.Done()
+	close(events)
+	kinds = nil
+	for ev := range events {
+		kinds = append(kinds, ev.Kind)
+	}
+	if !slices.Equal(kinds, []EventKind{EventStatus, EventDone}) {
+		t.Fatalf("Pi compaction event kinds = %v", kinds)
 	}
 }
 

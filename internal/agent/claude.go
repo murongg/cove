@@ -120,6 +120,9 @@ type claudeEnvelope struct {
 	Text            string                      `json:"text"`
 	Message         *claudeMessage              `json:"message"`
 	Event           json.RawMessage             `json:"event"`
+
+	SlashCommands    []string `json:"slash_commands"`
+	TerminalCommands []string `json:"terminal_slash_commands"`
 }
 
 type claudeMessage struct {
@@ -164,6 +167,20 @@ func newClaudeParser() func(string, func(Event)) {
 		switch env.Type {
 		case "system":
 			switch env.Subtype {
+			case "init":
+				if env.SlashCommands != nil {
+					terminal := make(map[string]bool, len(env.TerminalCommands))
+					for _, raw := range env.TerminalCommands {
+						terminal[slashCommandName(raw)] = true
+					}
+					commands := make([]SlashCommand, 0, len(env.SlashCommands))
+					for _, raw := range env.SlashCommands {
+						if name := slashCommandName(raw); name != "" && !terminal[name] {
+							commands = append(commands, SlashCommand{Name: name})
+						}
+					}
+					emit(Event{Kind: EventCommands, Commands: commands})
+				}
 			case "compact_boundary", "compaction":
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
 			case "hook_started", "hook_progress", "hook_response":

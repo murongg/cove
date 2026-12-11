@@ -239,9 +239,12 @@ IFS= read -r initialize && printf '%s\n' '{"id":1,"result":{}}'
 IFS= read -r initialized && IFS= read -r thread
 case "$thread" in *'"cwd":"'"$MOCK_WSL_WORKTREE"'"'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"id":2,"result":{"thread":{"id":"mock-session"}}}'
+IFS= read -r skills
+case "$skills" in *'"method":"skills/list"'*'"cwds":["'"$MOCK_WSL_WORKTREE"'"]'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":3,"result":{"data":[]}}'
 IFS= read -r turn
 case "$turn" in *'"text":"Mock prompt"'*) ;; *) exit 1 ;; esac
-printf '%s\n' '{"id":3,"result":{"turn":{"id":"mock-turn"}}}' '{"method":"turn/completed","params":{"turn":{"id":"mock-turn","status":"completed"}}}'
+printf '%s\n' '{"id":4,"result":{"turn":{"id":"mock-turn"}}}' '{"method":"turn/completed","params":{"turn":{"id":"mock-turn","status":"completed"}}}'
 IFS= read -r unused || :`},
 		{ProviderClaude, `
 [ "$1 $2 $3" = '-p --input-format stream-json' ] || exit 1

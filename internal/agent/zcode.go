@@ -78,6 +78,14 @@ func resolveZCodeExecWithLookup(binPath string, args []string, lookup func(strin
 // tool lifecycles, token usage, multimodal image inputs, interactive approvals,
 // interactive user-input questionnaires, mid-flight steering, and MCP injection.
 func startZCodeAppServer(ctx context.Context, binPath string, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	if onEvent != nil {
+		if commands, err := zcodeCommands(ctx, binPath, req); err == nil {
+			onEvent(Event{Kind: EventCommands, Commands: commands})
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return startZCodeAppServerWithArgs(ctx, binPath, buildZCodeAppServerArgs(req), req, onEvent)
 }
 

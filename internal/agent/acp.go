@@ -153,6 +153,25 @@ type acpAvailableCommand struct {
 	} `json:"input"`
 }
 
+func emitACPCommands(list []acpAvailableCommand, emit func(Event)) {
+	if list == nil {
+		return
+	}
+	commands := make([]SlashCommand, 0, len(list))
+	for _, command := range list {
+		name := slashCommandName(command.Name)
+		if name == "" {
+			continue
+		}
+		var hint string
+		if command.Input != nil {
+			hint = strings.TrimSpace(command.Input.Hint)
+		}
+		commands = append(commands, SlashCommand{Name: name, Description: strings.TrimSpace(command.Description), InputHint: hint})
+	}
+	emit(Event{Kind: EventCommands, Commands: commands})
+}
+
 type acpUpdate struct {
 	SessionUpdate     string                `json:"sessionUpdate"`
 	Text              string                `json:"text"`
@@ -516,27 +535,7 @@ func startACP(
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
 
 			case "available_commands_update":
-				if len(upd.AvailableCommands) > 0 {
-					cmds := make([]SlashCommand, 0, len(upd.AvailableCommands))
-					for _, c := range upd.AvailableCommands {
-						name := strings.TrimSpace(c.Name)
-						if name == "" {
-							continue
-						}
-						hint := ""
-						if c.Input != nil {
-							hint = strings.TrimSpace(c.Input.Hint)
-						}
-						cmds = append(cmds, SlashCommand{
-							Name:        name,
-							Description: strings.TrimSpace(c.Description),
-							InputHint:   hint,
-						})
-					}
-					if len(cmds) > 0 {
-						emit(Event{Kind: EventCommands, Commands: cmds})
-					}
-				}
+				emitACPCommands(upd.AvailableCommands, emit)
 
 			case "session_info_update":
 				if title := strings.TrimSpace(firstNonEmpty(upd.Title, upd.Name)); title != "" {

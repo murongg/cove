@@ -271,6 +271,8 @@ func TestHelperCodexAppServer(t *testing.T) {
 		switch msg.Method {
 		case "initialize":
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"userAgent": "codex-test"}})
+		case "skills/list":
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "Method not found"}})
 		case "thread/start", "thread/fork":
 			tid := "codex-th-1"
 			if msg.Method == "thread/fork" {
@@ -645,6 +647,9 @@ func TestHelperACPPoolServer(t *testing.T) {
 				if blk["type"] == "resource_link" {
 					sawResourceLink = true
 				}
+				if blk["type"] == "text" && blk["text"] == "/compact example" {
+					write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"pool-sess-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}`)})
+				}
 			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
@@ -770,9 +775,9 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 	}
 
 	// Second turn on the same ThreadID must reuse the warm process without re-initializing.
-	txt2, _, _, _ := runTurn("second", nil, "pool-sess-1", "mock-generation-1")
-	if txt2 != "inits=1 prompts=2 res=false" {
-		t.Fatalf("turn 2 text = %q, want warm worker reuse (inits=1 prompts=2 res=false)", txt2)
+	txt2, cmds2, _, _ := runTurn("/compact example", nil, "pool-sess-1", "mock-generation-1")
+	if txt2 != "inits=1 prompts=2 res=false" || cmds2 == nil || len(cmds2) != 0 {
+		t.Fatalf("turn 2 = %q, commands = %+v, want warm worker reuse and an empty command replacement", txt2, cmds2)
 	}
 
 	// A turn in another runtime can update this same session ID on disk.

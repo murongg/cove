@@ -14,6 +14,7 @@ Cove is a lightweight, pure-Go desktop workspace for running and reviewing multi
 - **Never block the UI frame.** Run `git`, `gh`, CLI agent streams, update checks/downloads, and local hook servers on background goroutines, then apply state mutations on the UI thread via `app.Win.Update(func() { ... })`.
 - **Keep headless tests deterministic and isolated.** Never spawn real PTY shells or hit the public internet in unit tests (use `httptest.NewServer` for HTTP logic). Tests must call `app.DisableLiveTerminal()` and use synthetic fixtures only.
 - **Keep translations in sync.** All user-facing UI strings belong in all 8 bundled catalogs under `internal/i18n/locales/` (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `es`, `fr`, `de`, verified by `TestCatalogKeyAndPlaceholderParity`). Never hardcode new UI copy in views.
+- **Wire up slash commands for every new Agent.** Surface its available chat commands in the `/` composer menu via `agent.EventCommands`, and route invocations through the Agent's supported prompt or command API with arguments intact. Keep command discovery scoped to the session or worktree and off the UI thread. Cover discovery and invocation with synthetic tests, and document any terminal-only commands or upstream limitations in the integration.
 
 ## Architecture & Directory Map
 

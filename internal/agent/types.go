@@ -57,14 +57,14 @@ const (
 	EventDone
 	EventError
 	EventTurnCompleted // Provider reported success while subprocess cleanup may still be pending.
-	EventCommands      // Available slash commands pushed by an agent session (e.g. ACP available_commands_update).
+	EventCommands      // Current slash command list for an agent session, including an empty replacement.
 	EventSessionInfo   // Session metadata updates (e.g. auto-generated title from ACP / Codex app-server).
 	EventSuggestions   // Predicted next user prompts (e.g. Claude prompt_suggestion).
 	EventToolDiscard   // Discard a proposed tool call that never executed.
 	EventSessionConfig // Current session settings reported by the CLI.
 )
 
-// SlashCommand describes one dynamic slash command advertised by a CLI agent.
+// SlashCommand describes a slash command available through a CLI agent.
 type SlashCommand struct {
 	Name        string
 	Description string

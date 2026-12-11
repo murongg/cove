@@ -621,27 +621,7 @@ func startACPWithPool(
 					}
 				}
 			case "available_commands_update":
-				if len(upd.AvailableCommands) > 0 {
-					cmds := make([]SlashCommand, 0, len(upd.AvailableCommands))
-					for _, c := range upd.AvailableCommands {
-						name := strings.TrimSpace(c.Name)
-						if name == "" {
-							continue
-						}
-						hint := ""
-						if c.Input != nil {
-							hint = strings.TrimSpace(c.Input.Hint)
-						}
-						cmds = append(cmds, SlashCommand{
-							Name:        name,
-							Description: strings.TrimSpace(c.Description),
-							InputHint:   hint,
-						})
-					}
-					if len(cmds) > 0 {
-						emit(Event{Kind: EventCommands, Commands: cmds})
-					}
-				}
+				emitACPCommands(upd.AvailableCommands, emit)
 			case "session_info_update":
 				if title := strings.TrimSpace(firstNonEmpty(upd.Title, upd.Name)); title != "" {
 					emit(Event{Kind: EventSessionInfo, SessionTitle: title})
