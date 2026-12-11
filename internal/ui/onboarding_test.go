@@ -278,3 +278,48 @@ func TestOnboardingMiMoCode(t *testing.T) {
 		t.Fatalf("new session picked %+v, want MiMo Code", opt)
 	}
 }
+
+func TestOnboardingOhMyPiAndCodeBuddy(t *testing.T) {
+	const omp, codebuddy Provider = "ohmypi", "codebuddy"
+	mockCLIPath(t, omp, codebuddy)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences("", config.DefaultPreferences())
+	app.RefreshCLIStatus()
+
+	tester := ui.NewTester(app.View, 880, 580)
+	tester.SetLocale("en")
+	if err := tester.Click("Continue"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.canSelectAgent(omp) || !app.canSelectAgent(codebuddy) || app.enabledAgentCount() != 2 {
+		t.Fatalf("expected both detected Agents to be available and selected, got %v", app.EnabledAgents)
+	}
+	tester.Scroll(ui.Point{X: 440, Y: 315}, 0, 1500)
+	tester.Advance(260 * time.Millisecond)
+	for _, label := range []string{"Oh My Pi", "CodeBuddy"} {
+		if bounds, ok := tester.Find(label); !ok || bounds.Y < 0 || bounds.Y+bounds.H > 540 {
+			t.Fatalf("%s card is outside the minimum window after scrolling: %+v", label, bounds)
+		}
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-onboarding-new-agents-light.png"), tester.Image())
+	}
+	if err := tester.Click("Get started (2)"); err != nil {
+		t.Fatal(err)
+	}
+	for p, bin := range map[Provider]string{omp: "omp", codebuddy: "codebuddy"} {
+		if opt := app.syncBlankAgent(&ChatTab{NewProvider: p}); opt.Provider != p || opt.CLI != bin {
+			t.Fatalf("new session picked %+v, want %s", opt, p)
+		}
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.OpenSettings()
+		app.SettingsSection = settingsSecAgents
+		app.SettingsSearch = "codebuddy"
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-settings-codebuddy-dark.png"), tester.Image())
+	}
+}

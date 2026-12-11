@@ -28,6 +28,8 @@ const (
 	ProviderKimi        Provider = Provider(agent.ProviderKimi)
 	ProviderDSH         Provider = Provider(agent.ProviderDSH)
 	ProviderDroid       Provider = Provider(agent.ProviderDroid)
+	ProviderOhMyPi      Provider = Provider(agent.ProviderOhMyPi)
+	ProviderCodeBuddy   Provider = Provider(agent.ProviderCodeBuddy)
 )
 
 type modelOption struct {
@@ -51,6 +53,8 @@ var availableModels = []modelOption{
 	{Provider: ProviderKimi, Name: "Kimi", Label: "Kimi Code", CLI: "kimi", DescKey: "onboarding.agentKimiDesc"},
 	{Provider: ProviderDSH, Name: "DSH", Label: "DeepSeek Harness", CLI: "dsh", DescKey: "onboarding.agentDSHDesc"},
 	{Provider: ProviderDroid, Name: "Droid", Label: "Factory Droid", CLI: "droid", DescKey: "onboarding.agentDroidDesc"},
+	{Provider: ProviderOhMyPi, Name: "Oh My Pi", Label: "Oh My Pi", CLI: "omp", DescKey: "onboarding.agentOhMyPiDesc"},
+	{Provider: ProviderCodeBuddy, Name: "CodeBuddy", Label: "CodeBuddy", CLI: "codebuddy", DescKey: "onboarding.agentCodeBuddyDesc"},
 }
 
 // ThreadStatus summarizes the live state of an agent running in a worktree.
@@ -405,6 +409,9 @@ type Thread struct {
 	SessionID         string
 	ForkPending       bool // Next turn forks SessionID into a new child session
 	Mode              agent.PermissionMode
+	SessionMode       agent.PermissionMode
+	ContextWindowID   string
+	ContextOptions    *agent.ContextWindowConfig
 	AvailableCommands []agent.SlashCommand
 	ContextUsed       int
 	ContextWindow     int

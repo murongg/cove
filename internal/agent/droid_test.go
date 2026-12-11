@@ -62,20 +62,15 @@ func TestResolveDroidACPMode(t *testing.T) {
 
 	// Matches alternate naming advertised by newer/older Droid ACP servers.
 	var sess acpSessionResult
-	sess.Modes = &struct {
-		AvailableModes []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"availableModes"`
-	}{
-		AvailableModes: []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		}{
-			{ID: "default", Name: "Default"},
-			{ID: "plan", Name: "Plan"},
-			{ID: "medium", Name: "Auto Medium"},
-		},
+	if err := json.Unmarshal([]byte(`{"modes":{"currentModeId":"default","availableModes":[
+		{"id":"default","name":"Default"},
+		{"id":"plan","name":"Plan"},
+		{"id":"medium","name":"Auto Medium"}
+	]}}`), &sess); err != nil {
+		t.Fatal(err)
+	}
+	if sess.Modes.CurrentModeID != "default" {
+		t.Fatalf("current mode = %q, want default", sess.Modes.CurrentModeID)
 	}
 	if got := resolveDroidACPMode(sess, "normal"); got != "default" {
 		t.Fatalf("resolve normal against [default plan medium] = %q, want default", got)

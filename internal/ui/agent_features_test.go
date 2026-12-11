@@ -2,8 +2,12 @@ package coveui
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"cove/internal/agent"
 
@@ -11,11 +15,15 @@ import (
 )
 
 type featureCaptureRunner struct {
-	reqs []agent.RunRequest
+	reqs     []agent.RunRequest
+	failFork bool
 }
 
 func (r *featureCaptureRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
 	r.reqs = append(r.reqs, req)
+	if r.failFork && req.ForkSession {
+		return nil, errors.New("synthetic fork failure")
+	}
 	done := make(chan struct{})
 	close(done)
 	if onEvent != nil {
@@ -130,16 +138,72 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	if forked == nil || !forked.ForkPending || forked.SessionID != "sess-captured-1" {
 		t.Fatalf("expected forked thread with ForkPending=true and inherited SessionID, got %+v", forked)
 	}
+	runner.failFork = true
+	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
+	if forked.RunHandle != nil {
+		<-forked.RunHandle.Done()
+	}
+	if !forked.ForkPending {
+		t.Fatal("expected the failed fork to stay pending for retry")
+	}
+	runner.failFork = false
 	app.dispatchPromptToThread(app.activeTab(), forked, "Explore alternative", nil, nil)
 	if forked.RunHandle != nil {
 		<-forked.RunHandle.Done()
 	}
 	tester.Frame()
 
-	if len(runner.reqs) < 2 || !runner.reqs[1].ForkSession || runner.reqs[1].SessionID != "sess-captured-1" {
-		t.Fatalf("expected forked turn to pass ForkSession=true, got %+v", runner.reqs)
+	if len(runner.reqs) != 3 || !runner.reqs[2].ForkSession || runner.reqs[2].SessionID != "sess-captured-1" {
+		t.Fatalf("expected retry to fork the source session, got %+v", runner.reqs)
 	}
 	if forked.ForkPending {
 		t.Fatal("expected ForkPending cleared after first forked turn")
+	}
+}
+
+func TestACPCLIPermissionPicker(t *testing.T) {
+	for _, tc := range []struct {
+		provider Provider
+		label    string
+		mode     agent.PermissionMode
+		theme    int
+	}{
+		{ProviderOhMyPi, "Plan", agent.ModePlan, 1},
+		{ProviderCodeBuddy, "Accept Edits", "acceptEdits", 2},
+	} {
+		t.Run(string(tc.provider), func(t *testing.T) {
+			app := NewApp()
+			app.DisableLiveTerminal()
+			t.Cleanup(app.Close)
+			app.ShowOnboarding = false
+			app.ThemeMode = tc.theme
+			app.LocaleOverride = "en"
+			thread := &Thread{
+				ID: "mock-thread", Title: "Mock session", Workspace: WorkspaceQuick,
+				Provider: tc.provider, Mode: agent.ModeAsk, Status: StatusReady,
+			}
+			app.Threads = []*Thread{thread}
+			app.ActiveThreadID = thread.ID
+			app.resetChatPanes()
+			tester := ui.NewTester(app.View, 880, 580)
+			tester.SetLocale("en")
+
+			if err := tester.Click("Default (CLI) ▾"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if !tester.HasText(tc.label) {
+				t.Fatalf("missing %s option for %s", tc.label, tc.provider)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-permissions-"+string(tc.provider)+".png"), tester.Image())
+			}
+			if err := tester.Click(tc.label); err != nil {
+				t.Fatal(err)
+			}
+			if thread.Mode != tc.mode {
+				t.Fatalf("selected mode = %q, want %q", thread.Mode, tc.mode)
+			}
+		})
 	}
 }

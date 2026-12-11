@@ -402,7 +402,7 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 
 	// 1. Desktop agents are exposed in Snapshot.Agents.
 	snap := eng.Snapshot()
-	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "grok", "mimocode", "kimi", "dsh", "droid"}
+	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "grok", "mimocode", "kimi", "dsh", "droid", "ohmypi", "codebuddy"}
 	if len(snap.Agents) != len(wantIDs) {
 		t.Fatalf("expected %d agents in catalog, got %d", len(wantIDs), len(snap.Agents))
 	}
@@ -414,8 +414,15 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 	if got := NormalizeProvider(" MiMoCode "); got != "mimocode" {
 		t.Fatalf("NormalizeProvider(MiMoCode) = %q", got)
 	}
-	if got := NormalizeProvider(" factory-droid "); got != "droid" {
-		t.Fatalf("NormalizeProvider(factory-droid) = %q", got)
+	for raw, want := range map[string]string{
+		" factory-droid ": "droid",
+		" OMP ":           "ohmypi",
+		"ohmypi":          "ohmypi",
+		" CodeBuddy ":     "codebuddy",
+	} {
+		if got := string(NormalizeProvider(raw)); got != want {
+			t.Errorf("NormalizeProvider(%q) = %q, want %q", raw, got, want)
+		}
 	}
 
 	// 2. ListDirectory marks git repos and sorts them before plain directories.

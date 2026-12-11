@@ -190,7 +190,7 @@ func providerIcon(p Provider) *ui.SVG {
 		return icons.zcode
 	case ProviderPi:
 		return icons.pi
-	case ProviderGrok, ProviderMiMoCode:
+	case ProviderGrok, ProviderMiMoCode, ProviderOhMyPi, ProviderCodeBuddy:
 		return icons.terminal
 	case ProviderKimi:
 		return icons.kimi
@@ -205,7 +205,7 @@ func providerIcon(p Provider) *ui.SVG {
 
 func providerColor(p Provider, pal components.Palette) style.Color {
 	switch p {
-	case ProviderCodex, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid:
+	case ProviderCodex, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy:
 		return pal.Text
 	case ProviderAntigravity:
 		return pal.GeminiBrand
@@ -234,6 +234,8 @@ func modelIconAndColor(iconKind string, pal components.Palette) (*ui.SVG, style.
 		return providerIcon(ProviderGrok), providerColor(ProviderGrok, pal)
 	case "mimocode":
 		return providerIcon(ProviderMiMoCode), providerColor(ProviderMiMoCode, pal)
+	case "ohmypi", "codebuddy":
+		return icons.terminal, pal.Text
 	case "kimi":
 		return icons.kimi, pal.Text
 	case "dsh":

@@ -23,6 +23,7 @@ type acpConfig struct {
 	Args             []string
 	ExtraEnv         []string
 	ModeID           string
+	ModePerTurn      bool // Reapply the selected mode when the CLI can change it after processing a prompt.
 	ResolveMode      func(sessRes acpSessionResult, desired string) string
 	SendAddDirs      bool
 	AuthMethod       func(json.RawMessage) (string, error)
@@ -49,7 +50,8 @@ type acpRPCError struct {
 type acpSessionResult struct {
 	SessionID     string                 `json:"sessionId"`
 	ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
-	Modes         *struct {
+	Modes         struct {
+		CurrentModeID  PermissionMode `json:"currentModeId"`
 		AvailableModes []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -68,6 +70,7 @@ type acpSessionResult struct {
 			} `json:"sessionProvenance"`
 		} `json:"hermes"`
 	} `json:"_meta"`
+	reportedMode PermissionMode
 }
 
 func (r acpSessionResult) configID(category string) string {
@@ -93,10 +96,8 @@ func (r acpSessionResult) availableModeIDs() []string {
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	if r.Modes != nil {
-		for _, m := range r.Modes.AvailableModes {
-			add(m.ID)
-		}
+	for _, m := range r.Modes.AvailableModes {
+		add(m.ID)
 	}
 	for _, opt := range r.ConfigOptions {
 		if opt.Category != "mode" {
@@ -176,6 +177,9 @@ type acpUpdate struct {
 	CachedReadTokens  int                   `json:"cachedReadTokens"`
 	ThoughtTokens     int                   `json:"thoughtTokens"`
 	TotalTokens       int                   `json:"totalTokens"`
+
+	CurrentModeID PermissionMode         `json:"currentModeId"`
+	ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
 }
 
 type acpPermissionParams struct {
@@ -1031,7 +1035,7 @@ func startACP(
 			if cfg.ResolveMode != nil {
 				targetMode = cfg.ResolveMode(sessRes, targetMode)
 			}
-			if err := configureACPSession(initCtx, callRPC, sessRes, cfg.Label, targetMode, req.Model, req.Effort); err != nil {
+			if err := configureACPSession(initCtx, callRPC, &sessRes, cfg.Label, targetMode, req); err != nil {
 				return err
 			}
 			emit(Event{Kind: EventSession, SessionID: sid})
@@ -1242,8 +1246,20 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 
 	params["sessionId"] = sid
 	if req.ForkSession {
-		if err := callACPSetup(ctx, callRPC, "session/fork", params, &session); err == nil && session.SessionID != "" {
+		method := "session/fork"
+		if req.Provider == ProviderOhMyPi {
+			method = "unstable_session/fork"
+		}
+		err := callACPSetup(ctx, callRPC, method, params, &session)
+		if err == nil && session.SessionID != "" && session.SessionID != sid {
 			return session, nil
+		}
+		if req.Provider == ProviderOhMyPi || req.Provider == ProviderCodeBuddy {
+			// A forked turn requires its own session before it can send a prompt.
+			if err == nil {
+				err = errors.New("fork returned no new session ID")
+			}
+			return acpSessionResult{}, fmt.Errorf("%s could not fork session %s: %w", label, sid, err)
 		}
 		session = acpSessionResult{}
 	}
@@ -1265,17 +1281,27 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 	return session, nil
 }
 
-func configureACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), sessRes acpSessionResult, label, mode, rawModel, rawEffort string) error {
+func configureACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), sessRes *acpSessionResult, label, mode string, req RunRequest) error {
 	sid := sessRes.SessionID
 	callSetup := func(method string, params map[string]any) error {
 		return callACPSetup(ctx, callRPC, method, params, nil)
 	}
 	setConfig := func(configID, value string) error {
-		err := callSetup("session/set_config_option", map[string]any{
+		const method = "session/set_config_option"
+		resp, err := callRPC(ctx, method, map[string]any{
 			"sessionId": sid, "configId": configID, "value": value,
 		})
 		if err != nil {
-			return fmt.Errorf("%s %q: %w", configID, value, err)
+			return fmt.Errorf("%s %q: %s: %w", configID, value, method, err)
+		}
+		if resp.Error != nil {
+			return fmt.Errorf("%s %q: %s: %s", configID, value, method, resp.Error.Message)
+		}
+		if supportsACPCLISessions(req.Provider) {
+			var changed acpSessionResult
+			if json.Unmarshal(resp.Result, &changed) == nil && changed.ConfigOptions != nil {
+				sessRes.setConfigOptions(changed.ConfigOptions)
+			}
 		}
 		return nil
 	}
@@ -1288,20 +1314,23 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 			err = callSetup("session/set_mode", map[string]any{
 				"sessionId": sid, "modeId": mode,
 			})
+			if err == nil {
+				sessRes.reportedMode = PermissionMode(mode)
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("%s could not apply permission mode %q: %w", label, mode, err)
 		}
 	}
 
-	model := strings.TrimSpace(rawModel)
-	effort := strings.TrimSpace(rawEffort)
+	model := strings.TrimSpace(req.Model)
+	effort := strings.TrimSpace(req.Effort)
 	if model != "" {
 		if effort != "" && !strings.HasSuffix(model, "-"+effort) && !strings.HasSuffix(model, "#"+effort) {
 			switch {
-			case acpHasModel(sessRes, model+"-"+effort):
+			case acpHasModel(*sessRes, model+"-"+effort):
 				model += "-" + effort
-			case acpHasModel(sessRes, model+"#"+effort):
+			case acpHasModel(*sessRes, model+"#"+effort):
 				model += "#" + effort
 			}
 		}
@@ -1327,6 +1356,20 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		} else if err := setConfig("thought_level", effort); err != nil {
 			if fallbackErr := setConfig("reasoning_effort", effort); fallbackErr != nil {
 				return fmt.Errorf("%s could not apply reasoning effort: %w", label, errors.Join(err, fallbackErr))
+			}
+		}
+	}
+	if req.Provider == ProviderCodeBuddy && req.ContextWindow != "" {
+		// The model selection can replace the available budgets in its config response.
+		window := sessRes.contextWindow()
+		if window.Current != req.ContextWindow {
+			for _, choice := range window.Choices {
+				if choice.Value == req.ContextWindow {
+					if err := setConfig("context_window", choice.Value); err != nil {
+						return fmt.Errorf("%s could not apply context window: %w", label, err)
+					}
+					break
+				}
 			}
 		}
 	}

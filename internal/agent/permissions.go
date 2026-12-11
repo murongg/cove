@@ -18,6 +18,13 @@ const ModePiDefault PermissionMode = "pi-default"
 
 const ModeMiMoCodeBuild PermissionMode = "build"
 
+const ModeOhMyPiStandard PermissionMode = "default"
+
+const (
+	ModeCodeBuddyManual      PermissionMode = "default"
+	ModeCodeBuddyAcceptEdits PermissionMode = "acceptEdits"
+)
+
 // Native Claude Code CLI (`claude --permission-mode <mode>`) modes.
 const (
 	ModeClaudeAuto        PermissionMode = "auto"
@@ -286,6 +293,19 @@ func PermissionChoices(p Provider) []PermissionOption {
 		}
 	case ProviderDSH:
 		return []PermissionOption{{ID: ModeAsk, LabelKey: "perm.dsh.default", DescKey: "perm.dsh.defaultDesc"}}
+	case ProviderOhMyPi:
+		return []PermissionOption{
+			{ID: ModeAsk, LabelKey: "model.default", DescKey: "perm.cli.defaultDesc"},
+			{ID: ModeOhMyPiStandard, LabelKey: "perm.ohmypi.standard", DescKey: "perm.ohmypi.standardDesc"},
+			{ID: ModePlan, LabelKey: "perm.cli.plan", DescKey: "perm.ohmypi.planDesc"},
+		}
+	case ProviderCodeBuddy:
+		return []PermissionOption{
+			{ID: ModeAsk, LabelKey: "model.default", DescKey: "perm.cli.defaultDesc"},
+			{ID: ModeCodeBuddyManual, FlagHint: "--permission-mode default", LabelKey: "perm.codebuddy.manual", DescKey: "perm.codebuddy.manualDesc"},
+			{ID: ModeCodeBuddyAcceptEdits, FlagHint: "--permission-mode acceptEdits", LabelKey: "perm.codebuddy.acceptEdits", DescKey: "perm.codebuddy.acceptEditsDesc"},
+			{ID: ModePlan, FlagHint: "--permission-mode plan", LabelKey: "perm.cli.plan", DescKey: "perm.codebuddy.planDesc"},
+		}
 	case ProviderDroid:
 		return []PermissionOption{
 			{
@@ -452,6 +472,20 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		}
 	case ProviderGrok, ProviderDSH:
 		return ModeAsk
+	case ProviderOhMyPi:
+		if low == "read-only" || low == "readonly" {
+			return ModePlan
+		}
+		return ModeAsk
+	case ProviderCodeBuddy:
+		switch low {
+		case "manual":
+			return ModeCodeBuddyManual
+		case "accept-edits", "accept_edits":
+			return ModeCodeBuddyAcceptEdits
+		default:
+			return ModeAsk
+		}
 	case ProviderKimi:
 		switch low {
 		case "plan", "read-only", "readonly":

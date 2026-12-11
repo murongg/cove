@@ -14,6 +14,8 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
     case kimi
     case dsh
     case droid
+    case ohmypi
+    case codebuddy
 
     public var id: String { rawValue }
 
@@ -31,6 +33,8 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .kimi: "Kimi"
         case .dsh: "DSH"
         case .droid: "Droid"
+        case .ohmypi: "Oh My Pi"
+        case .codebuddy: "CodeBuddy"
         }
     }
 
@@ -48,6 +52,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .kimi: "Kimi Code"
         case .dsh: "DeepSeek Harness"
         case .droid: "Factory Droid"
+        case .ohmypi, .codebuddy: displayName
         }
     }
 
@@ -58,14 +63,14 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .antigravity: "agent-antigravity"
         case .opencode: "agent-opencode"
         case .hermes: "agent-hermes"
-        case .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid: nil
+        case .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy: nil
         }
     }
 
     /// Monochrome brand marks inherit the active theme foreground color.
     public var isTemplateIcon: Bool {
         switch self {
-        case .codex, .opencode, .hermes, .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid: true
+        case .codex, .opencode, .hermes, .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy: true
         case .claude, .antigravity: false
         }
     }
@@ -84,6 +89,8 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case "kimi", "kimi-code", "kimicode": return .kimi
         case "dsh", "deepseek", "deepseek-harness": return .dsh
         case "droid", "factory", "factory-droid", "factorydroid": return .droid
+        case "ohmypi", "oh-my-pi", "oh my pi", "omp": return .ohmypi
+        case "codebuddy", "codebuddy-code", "cbc": return .codebuddy
         default: return .claude
         }
     }

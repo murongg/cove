@@ -184,9 +184,9 @@ type acpPersistentWorker struct {
 	nextRPCID  int64
 	pendingRPC map[int64]chan acpMessage
 
-	sessionID string
-	sessRes   acpSessionResult
-	lastMode  string
+	session  atomic.Pointer[acpSessionResult]
+	lastMode string
+	canSteer bool
 
 	sink        acpTurnSink
 	stdoutEOF   chan struct{}
@@ -364,6 +364,13 @@ func (w *acpPersistentWorker) writeJSON(v any) error {
 }
 
 func (w *acpPersistentWorker) callRPC(ctx context.Context, method string, params any) (acpMessage, error) {
+	return w.callRPCWithSend(ctx, method, params, nil)
+}
+
+func (w *acpPersistentWorker) callRPCWithSend(ctx context.Context, method string, params any, sent func()) (acpMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return acpMessage{}, err
+	}
 	w.rpcMu.Lock()
 	w.nextRPCID++
 	id := w.nextRPCID
@@ -386,16 +393,26 @@ func (w *acpPersistentWorker) callRPC(ctx context.Context, method string, params
 		cleanup()
 		return acpMessage{}, err
 	}
+	if sent != nil {
+		sent()
+	}
 
+	var failure error
 	select {
 	case resp := <-ch:
 		return resp, nil
 	case <-ctx.Done():
-		cleanup()
-		return acpMessage{}, ctx.Err()
+		failure = ctx.Err()
 	case <-w.stdoutEOF:
-		cleanup()
-		return acpMessage{}, fmt.Errorf("%s exited before replying to %s", w.label, method)
+		failure = fmt.Errorf("%s exited before replying to %s", w.label, method)
+	}
+	cleanup()
+	// The last response can already be queued when the prompt completes or stdout closes.
+	select {
+	case resp := <-ch:
+		return resp, nil
+	default:
+		return acpMessage{}, failure
 	}
 }
 
@@ -448,7 +465,8 @@ func startACPWithPool(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	if pool == nil || strings.TrimSpace(req.ThreadID) == "" || req.ForkSession {
+	pooled := pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession
+	if !pooled && !supportsACPCLISessions(req.Provider) {
 		return startACP(ctx, binPath, cfg, req, onEvent)
 	}
 	if strings.TrimSpace(cfg.Label) == "" {
@@ -463,7 +481,10 @@ func startACPWithPool(
 	}
 
 	sig := acpWorkerSignature(req.Provider, binPath, req.WorktreePath, cfg.Args, cfg.ExtraEnv)
-	worker := pool.checkout(req.ThreadID, sig)
+	var worker *acpPersistentWorker
+	if pooled {
+		worker = pool.checkout(req.ThreadID, sig)
+	}
 	reused := worker != nil
 	if worker == nil {
 		var err error
@@ -474,6 +495,9 @@ func startACPWithPool(
 	}
 
 	runCtx, cancelCtx := context.WithCancel(ctx)
+	steeringCtx, stopSteering := context.WithCancel(runCtx)
+	var steeringSession atomic.Pointer[string]
+	var steeringMu sync.Mutex
 	var (
 		permMu          sync.Mutex
 		permSeq         int
@@ -488,11 +512,11 @@ func startACPWithPool(
 	var cancelOnce sync.Once
 	cancelAll := func() {
 		cancelOnce.Do(func() {
-			if worker.sessionID != "" {
+			if session := worker.session.Load(); session != nil {
 				_ = worker.writeJSON(map[string]any{
 					"jsonrpc": "2.0",
 					"method":  "session/cancel",
-					"params":  map[string]any{"sessionId": worker.sessionID},
+					"params":  map[string]any{"sessionId": session.SessionID},
 				})
 			}
 			cancelCtx()
@@ -522,6 +546,7 @@ func startACPWithPool(
 		defer close(done)
 		defer cancelCtx()
 		defer stopWatch()
+		defer stopSteering()
 
 		var (
 			toolsMu       sync.Mutex
@@ -563,6 +588,12 @@ func startACPWithPool(
 			}
 
 			switch upd.SessionUpdate {
+			case "current_mode_update", "config_option_update":
+				if supportsACPCLISessions(req.Provider) {
+					if snapshot := worker.updateSessionConfig(env.SessionID, upd); snapshot != nil {
+						emit(snapshot.configEvent(req.Provider))
+					}
+				}
 			case "agent_thought_chunk":
 				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
 					emittedThought.Store(true)
@@ -738,20 +769,11 @@ func startACPWithPool(
 			defer cancelInit()
 
 			if !reused {
-				initResp, err := worker.callRPC(initCtx, "initialize", map[string]any{
-					"protocolVersion":    1,
-					"clientCapabilities": acpClientCapabilities(),
-					"clientInfo": map[string]any{
-						"name":    "cove",
-						"version": "1.0.0",
-					},
-				})
+				init, err := worker.initialize(initCtx)
 				if err != nil {
-					return fmt.Errorf("%s initialize failed: %w", cfg.Label, err)
+					return err
 				}
-				if initResp.Error != nil {
-					return fmt.Errorf("%s initialize: %s", cfg.Label, initResp.Error.Message)
-				}
+				worker.canSteer = req.Provider == ProviderOhMyPi && init.Meta.Steering.Supported
 				emit(Event{Kind: EventLog, Text: cfg.Label + " session initialized"})
 			} else {
 				emit(Event{Kind: EventLog, Text: cfg.Label + " reused warm session"})
@@ -767,29 +789,36 @@ func startACPWithPool(
 			}
 
 			wantSID := strings.TrimSpace(req.SessionID)
-			if worker.sessionID == "" || (wantSID != "" && wantSID != worker.sessionID) {
+			session := worker.session.Load()
+			if session == nil || (wantSID != "" && wantSID != session.SessionID) {
 				session, err := startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
 				if err != nil {
 					return err
 				}
-				worker.sessionID = session.SessionID
-				worker.sessRes = session
+				worker.session.Store(&session)
 				worker.lastMode = ""
 			}
-			sid := worker.sessionID
+			session = worker.session.Load()
+			sid := session.SessionID
 			targetMode := cfg.ModeID
 			if cfg.ResolveMode != nil {
-				targetMode = cfg.ResolveMode(worker.sessRes, targetMode)
+				targetMode = cfg.ResolveMode(*session, targetMode)
 			}
 			mode := targetMode
-			if mode == worker.lastMode {
+			if !cfg.ModePerTurn && mode == worker.lastMode {
 				mode = ""
 			}
-			if err := configureACPSession(initCtx, worker.callRPC, worker.sessRes, cfg.Label, mode, req.Model, req.Effort); err != nil {
+			configured := *session
+			if err := configureACPSession(initCtx, worker.callRPC, &configured, cfg.Label, mode, req); err != nil {
 				return err
 			}
+			// A live notification received during setup may be newer than the setup snapshot.
+			worker.session.CompareAndSwap(session, &configured)
 			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
+			if supportsACPCLISessions(req.Provider) {
+				emit(worker.session.Load().configEvent(req.Provider))
+			}
 
 			var preTurnState any
 			if cfg.PreTurnHook != nil {
@@ -797,10 +826,19 @@ func startACPWithPool(
 			}
 
 			promptBlocks := buildACPPromptBlocks(req.Prompt, req.Images, req.Files)
-			promptResp, err := worker.callRPC(runCtx, "session/prompt", map[string]any{
+			promptResp, err := worker.callRPCWithSend(runCtx, "session/prompt", map[string]any{
 				"sessionId": sid,
 				"prompt":    promptBlocks,
+			}, func() {
+				if worker.canSteer {
+					steeringSession.Store(&sid)
+				}
 			})
+			steeringSession.Store(nil)
+			stopSteering()
+			// Finish any concurrent write before returning this worker to the pool.
+			steeringMu.Lock()
+			steeringMu.Unlock()
 			if err != nil {
 				return err
 			}
@@ -881,7 +919,7 @@ func startACPWithPool(
 			}
 		default:
 		}
-		if runCtx.Err() == nil && turnErr == nil && doneEvent.Outcome == "" && worker.alive() {
+		if pooled && runCtx.Err() == nil && turnErr == nil && doneEvent.Outcome == "" && worker.alive() {
 			pool.checkin(req.ThreadID, worker)
 		} else {
 			worker.close()
@@ -900,7 +938,16 @@ func startACPWithPool(
 		emit(doneEvent)
 	}()
 
-	return NewInteractiveRunHandle(cancelAll, done, resolveApproval), nil
+	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithSteer(func(prompt string, images []string) bool {
+			steeringMu.Lock()
+			defer steeringMu.Unlock()
+			sid := steeringSession.Load()
+			return sid != nil && worker.steer(steeringCtx, *sid, prompt, images)
+		}).
+		WithSteerCheck(func() bool {
+			return steeringSession.Load() != nil && steeringCtx.Err() == nil
+		}), nil
 }
 
 // processACPToolUpdate handles both `tool_call` and `tool_call_update` frames

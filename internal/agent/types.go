@@ -34,6 +34,8 @@ const (
 	ProviderKimi        Provider = "kimi"
 	ProviderDSH         Provider = "dsh"
 	ProviderDroid       Provider = "droid"
+	ProviderOhMyPi      Provider = "ohmypi"
+	ProviderCodeBuddy   Provider = "codebuddy"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -59,6 +61,7 @@ const (
 	EventSessionInfo   // Session metadata updates (e.g. auto-generated title from ACP / Codex app-server).
 	EventSuggestions   // Predicted next user prompts (e.g. Claude prompt_suggestion).
 	EventToolDiscard   // Discard a proposed tool call that never executed.
+	EventSessionConfig // Current session settings reported by the CLI.
 )
 
 // SlashCommand describes one dynamic slash command advertised by a CLI agent.
@@ -93,6 +96,21 @@ type UsageStats struct {
 	ContextUsed    int
 	ContextWindow  int
 	CostUSD        float64
+}
+
+type ContextWindowChoice struct {
+	Value string
+	Label string
+}
+
+type ContextWindowConfig struct {
+	Current string
+	Choices []ContextWindowChoice
+}
+
+type SessionConfig struct {
+	Mode          PermissionMode
+	ContextWindow *ContextWindowConfig
 }
 
 // ApprovalParam is one key-value pair rendered inside an inline ApprovalCard.
@@ -147,6 +165,7 @@ type Event struct {
 	ApprovalOptions  []ApprovalDecision // nil means the caller provides the default controls
 	Commands         []SlashCommand
 	SessionTitle     string
+	SessionConfig    *SessionConfig
 	Suggestions      []string
 	Err              string
 	Outcome          TurnOutcome
@@ -170,6 +189,8 @@ type RunRequest struct {
 	ThreadID     string
 	MCPServers   []map[string]any
 	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
+
+	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
 }
 
 // RunHandle controls an active background agent process.
@@ -321,6 +342,10 @@ func BinaryName(p Provider) string {
 		return "dsh"
 	case ProviderDroid:
 		return "droid"
+	case ProviderOhMyPi:
+		return "omp"
+	case ProviderCodeBuddy:
+		return "codebuddy"
 	default:
 		return "claude"
 	}
@@ -365,7 +390,7 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -443,6 +468,14 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return startDSHACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderDroid:
 		return startDroidACPWithPool(ctx, pool, binPath, req, onEvent)
+	case ProviderOhMyPi, ProviderCodeBuddy:
+		cfg := acpCLIConfig(req)
+		bin, args, err := acpCLICommand(req.Provider, binPath, cfg.Args)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Args = args
+		return startACPWithPool(ctx, pool, bin, cfg, req, onEvent)
 	case ProviderCodex:
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:

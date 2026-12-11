@@ -119,6 +119,8 @@ type SavedThread struct {
 	Pinned       bool              `json:"pinned,omitempty"`
 	ReviewNotes  []SavedReviewNote `json:"review_notes,omitempty"`
 	Messages     []SavedMessage    `json:"messages,omitempty"`
+
+	ContextWindowID string `json:"context_window_id,omitempty"`
 }
 
 type SavedReviewNote struct {

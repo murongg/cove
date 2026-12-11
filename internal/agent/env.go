@@ -195,6 +195,7 @@ func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
 		}
 		if localAppData := getenv("LOCALAPPDATA"); localAppData != "" {
 			addJoin(localAppData, "pi-node", "current")
+			addJoin(localAppData, "omp")
 			addJoin(localAppData, "npm")
 			addPnpmDirs(localAppData, "pnpm")
 			addJoin(localAppData, "Microsoft", "WinGet", "Links")
