@@ -1,0 +1,258 @@
+package coveui
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestSidebarSessionRowFullHitArea(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		themeMode int
+	}{
+		{"light", 1},
+		{"dark", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := NewApp()
+			app.DisableLiveTerminal()
+			app.LocaleOverride = "en"
+			app.ThemeMode = tc.themeMode
+			app.Repos = []Repo{{
+				ID:         "repo-1",
+				Name:       "example/workspace",
+				Path:       "/tmp/example-workspace",
+				BaseBranch: "main",
+			}}
+			app.Threads = []*Thread{
+				{
+					ID:           "th-1",
+					RepoID:       "repo-1",
+					Title:        "Active session",
+					Branch:       "feat/alpha",
+					BaseBranch:   "main",
+					WorktreePath: "/tmp/example-workspace/.worktrees/alpha",
+					Provider:     ProviderAntigravity,
+					ModelID:      "gemini-4-neon",
+					ModelLabel:   "Gemini 4 Neon",
+					Status:       StatusReady,
+					IsDemo:       true,
+				},
+				{
+					ID:           "th-2",
+					RepoID:       "repo-1",
+					Title:        "Second session",
+					Branch:       "main",
+					BaseBranch:   "main",
+					WorktreePath: "/tmp/example-workspace",
+					Workspace:    WorkspaceMainRepo,
+					Provider:     ProviderAntigravity,
+					ModelID:      "gemini-4-neon",
+					ModelLabel:   "Gemini 4 Neon",
+					Status:       StatusReady,
+					IsDemo:       true,
+				},
+			}
+			app.Panes = []*ChatPane{{
+				ID:        "pane-1",
+				ActiveTab: 0,
+				Tabs:      []*ChatTab{{ID: "tab-1", ThreadID: "th-1"}},
+			}}
+			app.FocusedPane = 0
+
+			tester := ui.NewTester(app.View, 1200, 760)
+
+			rowRect, ok := tester.Find("Second session")
+			if !ok {
+				t.Fatalf("could not find Second session row")
+			}
+			pinLabel := app.tf("sidebar.pinSession", map[string]any{"title": "Second session"})
+			pinRect, ok := tester.Find(pinLabel)
+			if !ok {
+				t.Fatalf("could not find pin button %q", pinLabel)
+			}
+			// Outer session card wraps the 18px pin button plus 5px vertical padding and 1px border on both sides (~30px total).
+			if rowRect.H < pinRect.H+8 {
+				t.Fatalf("expected session clickable row height to include card padding (>= %.1f), got %.1f", pinRect.H+8, rowRect.H)
+			}
+
+			// Clicking the top padding, bottom padding, left padding, and right-side model tag ("neon")
+			// must all select the session.
+			modelTagPt := ui.Point{X: pinRect.X - 10, Y: pinRect.Y + pinRect.H/2}
+			targets := []struct {
+				name string
+				pt   ui.Point
+			}{
+				{"top padding", ui.Point{X: rowRect.X + 24, Y: rowRect.Y + 2}},
+				{"bottom padding", ui.Point{X: rowRect.X + 24, Y: rowRect.Y + rowRect.H - 2}},
+				{"left padding", ui.Point{X: rowRect.X + 2, Y: rowRect.Y + rowRect.H/2}},
+				{"right model tag", modelTagPt},
+			}
+			for _, target := range targets {
+				app.selectThread("th-1")
+				app.Sync()
+				tester.Frame()
+				if app.activeTab().ThreadID != "th-1" {
+					t.Fatalf("reset to th-1 failed")
+				}
+				tester.ClickAt(target.pt)
+				if got := app.activeTab().ThreadID; got != "th-2" {
+					t.Errorf("clicking %s at (%.1f, %.1f) did not select th-2 (active=%q, rowRect=%+v, pinRect=%+v)", target.name, target.pt.X, target.pt.Y, got, rowRect, pinRect)
+				}
+			}
+
+			// Clicking the inner pin button on an inactive row must pin without switching the active thread.
+			app.selectThread("th-1")
+			app.Sync()
+			tester.Frame()
+			if err := tester.Click(pinLabel); err != nil {
+				t.Fatalf("click pin button: %v", err)
+			}
+			if !app.Threads[1].Pinned {
+				t.Fatalf("expected th-2 to be pinned after clicking pin button")
+			}
+			if got := app.activeTab().ThreadID; got != "th-1" {
+				t.Fatalf("clicking pin button must not select th-2 (active=%q)", got)
+			}
+
+			// Clicking the inner remove button on an inactive row must arm removal without switching the active thread.
+			rmLabel := app.tf("sidebar.removeSession", map[string]any{"title": "Second session"})
+			if err := tester.Click(rmLabel); err != nil {
+				t.Fatalf("click remove button: %v", err)
+			}
+			if !app.isConfirmArmed("sess-rm-th-2") && !app.isConfirmArmed("pin-rm-th-2") {
+				t.Fatalf("expected remove confirmation armed after clicking remove button")
+			}
+			if got := app.activeTab().ThreadID; got != "th-1" {
+				t.Fatalf("clicking remove button must not select th-2 (active=%q)", got)
+			}
+		})
+	}
+}
+
+func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.LocaleOverride = "en"
+	app.Repos = []Repo{{
+		ID:         "repo-1",
+		Name:       "example/workspace",
+		Path:       "/tmp/example-workspace",
+		BaseBranch: "main",
+	}}
+	app.Threads = []*Thread{
+		{
+			ID:           "th-1",
+			RepoID:       "repo-1",
+			Title:        "First session",
+			Branch:       "feat/alpha",
+			BaseBranch:   "main",
+			WorktreePath: "/tmp/example-workspace/.worktrees/alpha",
+			Provider:     ProviderClaude,
+			Status:       StatusReady,
+			IsDemo:       true,
+		},
+		{
+			ID:           "th-2",
+			RepoID:       "repo-1",
+			Title:        "Second session",
+			Branch:       "feat/beta",
+			BaseBranch:   "main",
+			WorktreePath: "/tmp/example-workspace/.worktrees/beta",
+			Provider:     ProviderClaude,
+			Status:       StatusReady,
+			IsDemo:       true,
+			Files:        []*DiffFile{{Path: "a.go", Added: 12, Deleted: 3}},
+		},
+	}
+	app.Panes = []*ChatPane{{
+		ID:        "pane-1",
+		ActiveTab: 0,
+		Tabs:      []*ChatTab{{ID: "tab-1", ThreadID: "th-1"}},
+	}}
+	app.FocusedPane = 0
+
+	tester := ui.NewTester(app.View, 1200, 760)
+
+	// Clicking the top padding and right-side diff stat ("+12") on the beta worktree header row must select th-2.
+	wtRect, ok := tester.Find("beta")
+	if !ok {
+		t.Fatalf("could not find beta worktree row")
+	}
+	diffRect, ok := tester.Find("+12")
+	if !ok {
+		t.Fatalf("could not find worktree diff stat '+12'")
+	}
+	for _, tc := range []struct {
+		name string
+		pt   ui.Point
+	}{
+		{"worktree top edge", ui.Point{X: wtRect.X + 40, Y: wtRect.Y + 1}},
+		{"worktree diff stat", diffRect.Center()},
+	} {
+		app.selectThread("th-1")
+		app.Sync()
+		tester.Frame()
+		tester.ClickAt(tc.pt)
+		if got := app.activeTab().ThreadID; got != "th-2" {
+			t.Fatalf("clicking %s did not select th-2 (active=%q)", tc.name, got)
+		}
+	}
+
+	// Clicking the worktree fold chevron must collapse without switching the active thread.
+	app.selectThread("th-1")
+	app.Sync()
+	tester.Frame()
+	foldLabel := app.tf("sidebar.toggleWorktree", map[string]any{"branch": "beta"})
+	if err := tester.Click(foldLabel); err != nil {
+		t.Fatalf("click fold chevron: %v", err)
+	}
+	wtKey := normalizeWorktreeKey("repo-1", "/tmp/example-workspace/.worktrees/beta", "feat/beta")
+	if !app.WorktreeCardCollapsed[wtKey] {
+		t.Fatalf("expected beta worktree collapsed after clicking chevron")
+	}
+	if got := app.activeTab().ThreadID; got != "th-1" {
+		t.Fatalf("clicking worktree chevron must not switch active thread (active=%q)", got)
+	}
+
+	// Clicking the top edge and right-side worktree count ("2") on the repo header row must toggle RepoCollapsed.
+	repoRect, ok := tester.Find("example/workspace")
+	if !ok {
+		t.Fatalf("could not find repo header")
+	}
+	addWtLabel := app.tf("sidebar.newWorktreeInRepo", map[string]any{"name": "example/workspace"})
+	addWtRect, ok := tester.Find(addWtLabel)
+	if !ok {
+		t.Fatalf("could not find add worktree button")
+	}
+	countPt := ui.Point{X: addWtRect.X + addWtRect.W + 6, Y: addWtRect.Y + addWtRect.H/2}
+	topEdgePt := ui.Point{X: repoRect.X + 24, Y: repoRect.Y + 1}
+
+	tester.ClickAt(topEdgePt)
+	if !app.RepoCollapsed["repo-1"] {
+		t.Fatalf("clicking repo header top edge at (%.1f, %.1f) did not collapse repo-1", topEdgePt.X, topEdgePt.Y)
+	}
+	tester.ClickAt(countPt)
+	if app.RepoCollapsed["repo-1"] {
+		t.Fatalf("clicking repo worktree count at (%.1f, %.1f) did not expand repo-1 (repoRect=%+v, addWtRect=%+v)", countPt.X, countPt.Y, repoRect, addWtRect)
+	}
+
+	// Right-clicking the right-side worktree count on the repo header must open the repo menu.
+	tester.RightClickAt(countPt)
+	if app.repoMenu.id != "repo-1" {
+		t.Fatalf("right-clicking repo worktree count at (%.1f, %.1f) did not open repo menu", countPt.X, countPt.Y)
+	}
+	tester.Key(0, ui.KeyEscape)
+
+	// Clicking the inner "+" button on the repo header must open the New Worktree modal without collapsing the repo.
+	if err := tester.Click(addWtLabel); err != nil {
+		t.Fatalf("click add worktree button: %v", err)
+	}
+	if app.RepoCollapsed["repo-1"] {
+		t.Fatalf("clicking '+' button must not collapse repo-1")
+	}
+	if !app.NewWorktree.Open {
+		t.Fatalf("expected New Worktree modal open after clicking '+' button")
+	}
+}
