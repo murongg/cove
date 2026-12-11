@@ -360,6 +360,13 @@ func TestResolveMarkdownReferences(t *testing.T) {
 	}
 }
 
+func markdownIconCenter(app *App, rect ui.Rect) ui.Point {
+	// Draw reports content DIPs, while tester pointer input uses window DIPs.
+	center := rect.Center()
+	zoom := app.uiCtx.Zoom()
+	return ui.Point{X: center.X * zoom, Y: center.Y * zoom}
+}
+
 func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 	wt := t.TempDir()
 	codeFile := filepath.Join(wt, "internal", "app.go")
@@ -469,13 +476,13 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 
 		// 2. Clicking GitHub icon opens full PR URL.
 		openedURLs = nil
-		tester.ClickAt(ui.Point{X: ghIconRect.X + ghIconRect.W/2, Y: ghIconRect.Y + ghIconRect.H/2})
+		tester.ClickAt(markdownIconCenter(app, ghIconRect))
 		if len(openedURLs) != 1 || openedURLs[0] != rawGitHubURL {
 			t.Fatalf("%s: clicking GitHub icon opened %v, want [%q]", mode.name, openedURLs, rawGitHubURL)
 		}
 
 		// Clicking the file link opens its contents at the referenced line.
-		tester.ClickAt(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
+		tester.ClickAt(markdownIconCenter(app, fileIconRect))
 		tester.Frame()
 		pf := app.activePreviewFile()
 		if !app.ShowDiff || pf == nil || pf.Path != "internal/app.go" || pf.PanelDiff.New.String() != code || openedEditorPath != "" {
@@ -492,7 +499,7 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 		}
 
 		// 4. Right-clicking GitHub link shows web link context menu and copies full URL.
-		tester.RightClickAt(ui.Point{X: ghIconRect.X + ghIconRect.W/2, Y: ghIconRect.Y + ghIconRect.H/2})
+		tester.RightClickAt(markdownIconCenter(app, ghIconRect))
 		if !slices.Contains(tester.Menu(), "复制链接") || !slices.Contains(tester.Menu(), "在浏览器中打开") {
 			t.Fatalf("%s: unexpected GitHub link menu: %q", mode.name, tester.Menu())
 		}
@@ -504,7 +511,7 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 		}
 
 		// 5. Right-clicking local file link shows file context menu and reveals/copies path.
-		tester.RightClickAt(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
+		tester.RightClickAt(markdownIconCenter(app, fileIconRect))
 		if !slices.Contains(tester.Menu(), "在右侧预览") || !slices.Contains(tester.Menu(), "在编辑器中打开") || !slices.Contains(tester.Menu(), "在文件夹中显示") || !slices.Contains(tester.Menu(), "复制路径") {
 			t.Fatalf("%s: unexpected file link menu: %q", mode.name, tester.Menu())
 		}
@@ -514,7 +521,7 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 		if openedEditorPath != codeFile || openedEditorLine != 72 {
 			t.Fatalf("%s: editor opened (%q, %d), want (%q, 72)", mode.name, openedEditorPath, openedEditorLine, codeFile)
 		}
-		tester.RightClickAt(ui.Point{X: fileIconRect.X + fileIconRect.W/2, Y: fileIconRect.Y + fileIconRect.H/2})
+		tester.RightClickAt(markdownIconCenter(app, fileIconRect))
 		if err := tester.ChooseMenuItem("在文件夹中显示"); err != nil {
 			t.Fatalf("%s: choose 在文件夹中显示: %v", mode.name, err)
 		}
@@ -629,7 +636,7 @@ func TestMarkdownFileLinkUsesItsPaneWorktree(t *testing.T) {
 		t.Fatalf("expected the second pane focused with the first pane link visible, got thread=%s link=%+v", app.activeThread().ID, linkRect)
 	}
 
-	tester.ClickAt(ui.Point{X: linkRect.X + linkRect.W/2, Y: linkRect.Y + linkRect.H/2})
+	tester.ClickAt(markdownIconCenter(app, linkRect))
 	pf := app.activePreviewFile()
 	if app.focusedPane() != left || app.activeThread() != first || pf == nil || pf.PanelDiff.New.String() != "text from the first worktree\n" {
 		t.Fatalf("expected preview from the clicked pane, got thread=%s file=%+v", app.activeThread().ID, pf)
@@ -852,7 +859,7 @@ func testMarkdownLinkPreviews(t *testing.T, dark bool, locale string) {
 	}
 
 	// Hover the local file link -> tooltip should display decoded path + line range, not raw %20 URI.
-	tester.MoveTo(fileIconRect.Center())
+	tester.MoveTo(markdownIconCenter(app, fileIconRect))
 	tester.Advance(time.Second)
 	tester.Frame()
 	if !tester.HasText("my docs/guide.go#L12-L20") {
@@ -864,7 +871,7 @@ func testMarkdownLinkPreviews(t *testing.T, dark bool, locale string) {
 	checkBackground("file")
 
 	// Hover the PR link matching CreatedPR -> tooltip should show the PR title alongside the full URL.
-	tester.MoveTo(prIconRect.Center())
+	tester.MoveTo(markdownIconCenter(app, prIconRect))
 	tester.Advance(time.Second)
 	tester.Frame()
 	if !tester.HasText(prTitle) || !tester.HasText(rawPRURL) {

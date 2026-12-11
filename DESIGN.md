@@ -166,7 +166,7 @@ Surfaces step smoothly through four luminance tiers so containment is legible wi
   - `components.WeightRegular` (`300`): body prose, descriptions, inactive sidebar/nav labels, Markdown text.
   - `components.WeightMedium` (`400`): buttons, tabs, active nav/sidebar items, section headings, modal titles, badges, and key labels. Hierarchy comes from size, ink contrast (`Text` vs `TextSecondary` / `TextMuted`), and spacing rather than bold weight.
 - **Tracking & Tabular Numerals:** Body applies subtle negative tracking (`components.TrackingBody`), headings `14–18px` apply `components.TrackingHeading`, and changing/aligned counters (`+N -M`, file/group counts, sizes, progress) enable `s.FontFeatures(components.TabularNums)` (`tnum`).
-- **Type Scale:**
+- **Type Scale:** Sizes are measured at 100% zoom. The default appearance setting scales the `13px` body size to `14px`.
   - `11px`: micro metadata — branch pills, diff counts, keycaps, section captions (`Tab color`), CLI tags, terminal lines.
   - `12px`: buttons, tabs, sidebar thread titles, status pills, setting descriptions, tool rows.
   - `13px`: chat prose, user bubbles, composer input, context menu items, setting row titles, onboarding option titles.

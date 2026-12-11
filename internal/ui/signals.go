@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"cove/internal/components"
-	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -539,7 +538,7 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	})
 	ui.Effect(func() {
 		size := a.sig.fontSize.Get()
-		c.SetZoom(float32(size) / float32(config.DefaultFontSize))
+		c.SetZoom(float32(size) / components.BaseFontSize)
 	})
 	ui.Effect(func() { a.SidebarWidth = a.sig.sidebarWidth.Get() })
 	ui.Effect(func() { a.DiffWidth = (100 - a.sig.diffChatPct.Get()) * 11.5 })

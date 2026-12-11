@@ -1171,7 +1171,7 @@ func (a *App) AdjustFontSize(delta int) {
 	a.SetFontSize(a.EffectiveFontSize() + delta)
 }
 
-// ResetFontSize restores the default 13px base font size.
+// ResetFontSize restores the default appearance font size.
 func (a *App) ResetFontSize() {
 	a.SetFontSize(config.DefaultFontSize)
 }
@@ -1337,7 +1337,7 @@ func (a *App) resolvePalette() components.Palette {
 	// Scale the entire native UI crisply via MyGo's content zoom so typography,
 	// Markdown, DiffView, Ghostty terminals, icons, and fixed-height chrome stay
 	// proportionally balanced without text clipping at larger sizes.
-	c.SetZoom(float32(a.EffectiveFontSize()) / float32(config.DefaultFontSize))
+	c.SetZoom(float32(a.EffectiveFontSize()) / components.BaseFontSize)
 
 	pal := components.AdaptivePalette()
 	pal.UIFont = a.EffectiveUIFont()

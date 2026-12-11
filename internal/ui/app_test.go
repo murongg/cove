@@ -965,12 +965,15 @@ func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
 
 			// Use the same fonts and geometry so fallback glyphs cannot skew an estimated center.
 			pal := components.NewPalette(tc.dark)
+			zoom := app.uiCtx.Zoom()
 			reference := func(align style.Alignment) *image.RGBA {
 				ref := ui.NewTester(func() {
 					c := ui.Current()
 					c.SetTheme(components.UITheme(pal))
+					c.SetZoom(zoom)
 					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background), style.Font(components.UIFont), style.FontWeight(components.WeightRegular), style.LetterSpacing(components.TrackingBody)).Children(func() {
-						ui.Text(subtitle).Style(style.Position(style.Absolute), style.Left(bounds.X), style.Top(bounds.Y), style.Width(bounds.W), style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(align))
+						// Find returns window DIPs. Style lengths use content DIPs.
+						ui.Text(subtitle).Style(style.Position(style.Absolute), style.Left(bounds.X/zoom), style.Top(bounds.Y/zoom), style.Width(bounds.W/zoom), style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(align))
 					})
 				}, float32(frame.Bounds().Dx()), float32(frame.Bounds().Dy()))
 				ref.SetLocale(tc.locale)
@@ -4437,12 +4440,16 @@ func TestTypographySettingsFontSizeAndPickers(t *testing.T) {
 	tester.SetLocale("en")
 	tester.Frame()
 
-	// 1. Default font size (13 px) applies 1.0 zoom and hides Reset button.
-	if app.EffectiveFontSize() != config.DefaultFontSize {
-		t.Fatalf("expected default font size %d, got %d", config.DefaultFontSize, app.EffectiveFontSize())
+	// 1. The default renders 14 px body text and hides the Reset button.
+	if got := app.EffectiveFontSize(); got != 14 {
+		t.Fatalf("expected default font size 14, got %d", got)
 	}
-	if app.uiCtx.Zoom() != 1 {
-		t.Fatalf("expected initial zoom 1, got %v", app.uiCtx.Zoom())
+	wantZoom := float32(14) / 13
+	if gotZoom := app.uiCtx.Zoom(); gotZoom < wantZoom-0.01 || gotZoom > wantZoom+0.01 {
+		t.Fatalf("expected initial zoom ~%v, got %v", wantZoom, gotZoom)
+	}
+	if !tester.HasText("14 px") {
+		t.Fatalf("expected '14 px' readout in Appearance settings")
 	}
 	if _, ok := tester.Find("Reset"); ok {
 		t.Fatalf("expected Reset button hidden at default font size")
@@ -4456,21 +4463,21 @@ func TestTypographySettingsFontSizeAndPickers(t *testing.T) {
 		t.Fatalf("click increase font size 2nd time: %v", err)
 	}
 	tester.Frame()
-	if app.EffectiveFontSize() != 15 {
-		t.Fatalf("expected font size 15, got %d", app.EffectiveFontSize())
+	if app.EffectiveFontSize() != 16 {
+		t.Fatalf("expected font size 16, got %d", app.EffectiveFontSize())
 	}
-	wantZoom := float32(15) / float32(config.DefaultFontSize)
+	wantZoom = float32(16) / 13
 	if gotZoom := app.uiCtx.Zoom(); gotZoom < wantZoom-0.01 || gotZoom > wantZoom+0.01 {
 		t.Fatalf("expected zoom ~%v, got %v", wantZoom, gotZoom)
 	}
-	if !tester.HasText("15 px") {
-		t.Fatalf("expected '15 px' readout in Appearance settings")
+	if !tester.HasText("16 px") {
+		t.Fatalf("expected '16 px' readout in Appearance settings")
 	}
 	if err := tester.Click("Decrease font size"); err != nil {
 		t.Fatalf("click decrease font size: %v", err)
 	}
-	if app.EffectiveFontSize() != 14 {
-		t.Fatalf("expected font size 14 after decrease, got %d", app.EffectiveFontSize())
+	if app.EffectiveFontSize() != 15 {
+		t.Fatalf("expected font size 15 after decrease, got %d", app.EffectiveFontSize())
 	}
 	if err := tester.Click("Reset"); err != nil {
 		t.Fatalf("click Reset: %v", err)
@@ -4482,12 +4489,12 @@ func TestTypographySettingsFontSizeAndPickers(t *testing.T) {
 	// 3. Global Cmd+= / Cmd+- / Cmd+0 shortcuts adjust and reset font size.
 	tester.Key(ui.Cmd, ui.KeyEqual)
 	tester.Key(ui.Cmd, ui.KeyEqual)
-	if app.EffectiveFontSize() != 15 {
-		t.Fatalf("expected Cmd+= twice -> 15, got %d", app.EffectiveFontSize())
+	if app.EffectiveFontSize() != 16 {
+		t.Fatalf("expected Cmd+= twice -> 16, got %d", app.EffectiveFontSize())
 	}
 	tester.Key(ui.Cmd, ui.KeyMinus)
-	if app.EffectiveFontSize() != 14 {
-		t.Fatalf("expected Cmd+- -> 14, got %d", app.EffectiveFontSize())
+	if app.EffectiveFontSize() != 15 {
+		t.Fatalf("expected Cmd+- -> 15, got %d", app.EffectiveFontSize())
 	}
 	tester.Key(ui.Cmd, ui.Key0)
 	if app.EffectiveFontSize() != config.DefaultFontSize {

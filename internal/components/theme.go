@@ -107,6 +107,10 @@ const (
 	TabularNums              = "tnum"
 	UIFont                   = "Inter, Hiragino Sans GB, PingFang SC, system-ui, sans-serif"
 	MonoFont                 = "SF Mono, Menlo, Monaco, Consolas, monospace"
+
+	// BaseFontSize is the 100% zoom body size used to convert absolute
+	// Appearance sizes to MyGo content zoom.
+	BaseFontSize float32 = 13
 )
 
 // NewPalette returns the Arc UI Pro neutral OKLCH palette for light or dark mode.
@@ -274,6 +278,6 @@ func UITheme(p Palette) *ui.Theme {
 	base.Focus = p.Text.Alpha(0.32)
 	base.Radius = RadiusControl
 	base.Font = p.EffectiveUIFont()
-	base.FontSize = 13
+	base.FontSize = BaseFontSize
 	return base
 }

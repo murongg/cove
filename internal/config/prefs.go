@@ -138,7 +138,7 @@ type SavedReviewAnchor struct {
 
 // Typography preference bounds (base body size in DIPs).
 const (
-	DefaultFontSize = 13
+	DefaultFontSize = 14
 	MinFontSize     = 11
 	MaxFontSize     = 18
 )
@@ -196,7 +196,7 @@ type Preferences struct {
 	ThemeMode         int               `json:"theme_mode,omitempty"`      // 0 System, 1 Light, 2 Dark
 	CompactDensity    bool              `json:"compact_density,omitempty"`
 	DiffLayout        int               `json:"diff_layout,omitempty"` // 0 Unified, 1 Split
-	FontSize          int               `json:"font_size,omitempty"`   // base body size in DIPs (11..18, default 13)
+	FontSize          int               `json:"font_size,omitempty"`   // base body size in DIPs
 	UIFont            string            `json:"ui_font,omitempty"`     // "" = default UI font stack
 	MonoFont          string            `json:"mono_font,omitempty"`   // "" = default monospace font stack
 	WorktreeRoot      string            `json:"worktree_root,omitempty"`
