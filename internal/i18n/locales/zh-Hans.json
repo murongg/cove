@@ -789,5 +789,6 @@
   "folderImport.selectAll": "全选",
   "folderImport.deselectAll": "取消全选",
   "folderImport.importBtn": "导入 {count} 个仓库",
-  "toast.importedRepos": "已导入 {count} 个 Git 仓库"
+  "toast.importedRepos": "已导入 {count} 个 Git 仓库",
+  "toast.gitUnavailable": "本机 Git 环境异常：{err}"
 }

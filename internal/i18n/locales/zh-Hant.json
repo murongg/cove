@@ -789,5 +789,6 @@
   "folderImport.selectAll": "全選",
   "folderImport.deselectAll": "清除",
   "folderImport.importBtn": "匯入 {count} 個儲存庫",
-  "toast.importedRepos": "已匯入 {count} 個 Git 儲存庫"
+  "toast.importedRepos": "已匯入 {count} 個 Git 儲存庫",
+  "toast.gitUnavailable": "本機 Git 環境異常：{err}"
 }

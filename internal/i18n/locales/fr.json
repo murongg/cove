@@ -789,5 +789,6 @@
   "folderImport.selectAll": "Tout sélectionner",
   "folderImport.deselectAll": "Effacer",
   "folderImport.importBtn": "Importer {count} dépôts",
-  "toast.importedRepos": "{count} dépôts Git importés"
+  "toast.importedRepos": "{count} dépôts Git importés",
+  "toast.gitUnavailable": "Git est indisponible : {err}"
 }

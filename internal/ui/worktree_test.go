@@ -3,8 +3,10 @@ package coveui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -139,5 +141,22 @@ func TestDesktopWorktreeRemovalRetainsSessionsOnRefusal(t *testing.T) {
 				t.Fatal("removed worktree still has sessions")
 			}
 		}
+	}
+}
+
+func TestAddLocalRepoErrorToastClassification(t *testing.T) {
+	unavail := addLocalRepoErrorToast("zh-Hans", fmt.Errorf("%w: xcrun failed", git.ErrGitUnavailable))
+	if !strings.Contains(unavail, "本机 Git 环境异常") || strings.Contains(unavail, "无法打开目录") {
+		t.Fatalf("unexpected git unavailable toast: %q", unavail)
+	}
+
+	notRepo := addLocalRepoErrorToast("zh-Hans", fmt.Errorf("%w: fatal", git.ErrNotGitRepo))
+	if !strings.Contains(notRepo, "无法打开目录") {
+		t.Fatalf("unexpected not-a-repo toast: %q", notRepo)
+	}
+
+	other := addLocalRepoErrorToast("en", errors.New("detected dubious ownership"))
+	if !strings.Contains(other, "dubious ownership") || strings.Contains(other, "Could not open folder") {
+		t.Fatalf("unexpected generic git error toast: %q", other)
 	}
 }

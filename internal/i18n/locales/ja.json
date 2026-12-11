@@ -789,5 +789,6 @@
   "folderImport.selectAll": "すべて選択",
   "folderImport.deselectAll": "選択解除",
   "folderImport.importBtn": "{count} 件のリポジトリをインポート",
-  "toast.importedRepos": "{count} 件の Git リポジトリをインポートしました"
+  "toast.importedRepos": "{count} 件の Git リポジトリをインポートしました",
+  "toast.gitUnavailable": "Git を実行できません: {err}"
 }

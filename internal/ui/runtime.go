@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -549,7 +550,7 @@ func (a *App) addLocalRepoDialog() {
 		info, err := git.InspectWorkspace(context.Background(), dir)
 		a.runOnUI(func() {
 			if err != nil {
-				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.repoInvalid", map[string]any{"err": err.Error()})
+				a.pendingToast = addLocalRepoErrorToast(a.currentLocaleTag(), err)
 				return
 			}
 			a.handlePickedDirectory(info)
@@ -695,6 +696,17 @@ func (a *App) confirmFolderImportSubRepos() {
 	tab.clearWorktreeTarget()
 	a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.importedRepos", map[string]any{"count": len(chosen)})
 	a.Sync()
+}
+
+func addLocalRepoErrorToast(locale string, err error) string {
+	switch {
+	case errors.Is(err, git.ErrGitUnavailable):
+		return i18n.Tf(locale, "toast.gitUnavailable", map[string]any{"err": err.Error()})
+	case errors.Is(err, git.ErrNotGitRepo):
+		return i18n.Tf(locale, "toast.repoInvalid", map[string]any{"err": err.Error()})
+	default:
+		return i18n.Tf(locale, "toast.gitError", map[string]any{"err": err.Error()})
+	}
 }
 
 // AddLocalRepo inspects dir (Git repository, multi-repo parent folder, or plain
