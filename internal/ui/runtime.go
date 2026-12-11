@@ -1390,8 +1390,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				code := *ev.ToolExitCode
 				target.ExitCode = &code
 			}
-			if !target.Failed && target.Meta != "denied" && target.Meta != "stopped" && msg.CreatedPR == nil {
-				msg.CreatedPR = extractCreatedPR(target.command, ev.ToolDetail)
+			if !target.Failed && target.Meta != "denied" && target.Meta != "stopped" {
+				if pr := extractCreatedPR(target.command, ev.ToolDetail); pr != nil {
+					// A reply can create several PRs. Keep its most recent creation.
+					msg.CreatedPR = pr
+				}
 			}
 		}
 		updateToolGroupLabel(msg.Tools)

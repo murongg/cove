@@ -21,6 +21,7 @@ func TestSidebarSessionPRLink(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const prURL = "https://github.com/example-owner/example-project/pull/42"
+			const latestPRURL = "https://github.com/example-owner/example-library/pull/12"
 			app := NewApp()
 			app.DisableLiveTerminal()
 			app.LocaleOverride = tc.locale
@@ -63,6 +64,19 @@ func TestSidebarSessionPRLink(t *testing.T) {
 			if !hasPR || !hasModel || prRect.X+prRect.W > modelRect.X || tester.HasText("#17") {
 				t.Fatal("latest PR should appear before the model tag as soon as creation finishes")
 			}
+
+			app.applyAgentEvent(withPR, reply, agent.Event{
+				Kind: agent.EventToolEnd, ToolID: "create-second-pr", ToolCommand: "gh pr create --fill",
+				ToolExitCode: &exitCode, ToolDetail: latestPRURL,
+			}, nil, false)
+			app.applyAgentEvent(withPR, reply, agent.Event{
+				Kind: agent.EventToolEnd, ToolID: "view-older-pr", ToolCommand: "gh pr view 42 --json url --jq .url",
+				ToolExitCode: &exitCode, ToolDetail: prURL,
+			}, nil, false)
+			tester.Frame()
+			if !tester.HasText("#12") || tester.HasText("#42") {
+				t.Fatal("the sidebar should show only the latest created PR, even within the same reply")
+			}
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "cove-sidebar-pr-"+tc.name+".png"), tester.Image())
 			}
@@ -78,7 +92,7 @@ func TestSidebarSessionPRLink(t *testing.T) {
 			if app.SidebarWidth >= wideWidth {
 				t.Fatal("dragging the sidebar divider did not narrow the sidebar")
 			}
-			prRect, hasPR = tester.Find("#42")
+			prRect, hasPR = tester.Find("#12")
 			if !hasPR || tester.HasText("gpt-6.2") || !tester.HasText("sonnet") {
 				t.Fatal("narrow sidebar should keep the PR link and hide the model only on the row with a PR")
 			}
@@ -87,8 +101,8 @@ func TestSidebarSessionPRLink(t *testing.T) {
 			}
 
 			tester.ClickAt(prRect.Center())
-			if openedURL != prURL {
-				t.Fatalf("clicking the PR opened %q, want %q", openedURL, prURL)
+			if openedURL != latestPRURL {
+				t.Fatalf("clicking the PR opened %q, want %q", openedURL, latestPRURL)
 			}
 			if got := app.activeTab().ThreadID; got != active.ID {
 				t.Fatalf("clicking the PR switched to session %q", got)
@@ -99,7 +113,7 @@ func TestSidebarSessionPRLink(t *testing.T) {
 			}
 			widerPoint := ui.Point{X: widePoint.X + 12, Y: widePoint.Y}
 			tester.Drag(divider.Center(), widerPoint)
-			if app.SidebarWidth <= wideWidth || !tester.HasText("gpt-6.2") || !tester.HasText("#42") {
+			if app.SidebarWidth <= wideWidth || !tester.HasText("gpt-6.2") || !tester.HasText("#12") {
 				t.Fatalf("widening the sidebar should restore the model beside the PR link, width %.1f (initial %.1f)", app.SidebarWidth, wideWidth)
 			}
 			if err := tester.Click(withPR.Title); err != nil {
