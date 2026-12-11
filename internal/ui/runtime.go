@@ -781,6 +781,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Effort:       th.Effort,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
+
+		ContextWindow: th.ContextWindowID,
 	}
 	if a.HookServer != nil {
 		req.HookURL = a.HookServer.ThreadURL(th.ID)
@@ -985,6 +987,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		a.setThreadSession(th, ev.SessionID)
 
+	case agent.EventSessionConfig:
+		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
+			a.applySessionConfig(th, msg, ev.SessionConfig)
+		}
+
 	case agent.EventThinking:
 		if ev.BlockID != "" {
 			a.applyThinkingBlock(th, msg, ev)
@@ -1176,6 +1183,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if ev.Usage != nil {
 			ctxUsed := ev.Usage.ContextUsed
 			ctxWin := ev.Usage.ContextWindow
+			if ctxWin == 0 && th.Provider == ProviderCodeBuddy && th.ContextOptions != nil {
+				ctxWin = th.ContextWindow
+			}
 			if msg.Usage != nil {
 				if ctxUsed == 0 {
 					ctxUsed = msg.Usage.ContextUsed
@@ -1881,6 +1891,12 @@ func (a *App) openThreadInIDE(th *Thread) {
 func (a *App) setThreadSession(th *Thread, sessionID string) {
 	if sessionID != "" && sessionID != th.SessionID {
 		th.SessionID = sessionID
+		th.SessionMode = ""
+		th.ContextOptions = nil
+		if th.Provider == ProviderCodeBuddy {
+			th.ContextWindow = 0
+			th.ContextUsed = 0
+		}
 		if !th.IsDemo {
 			a.savePreferences()
 		}

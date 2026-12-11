@@ -28,6 +28,10 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, "unexpected fixture worktree", actualErr, expectedErr)
 			os.Exit(2)
 		}
+		if strings.HasPrefix(os.Getenv("COVE_TEST_ACP_SCENARIO"), "session_features") {
+			runACPSessionFixture()
+			os.Exit(0)
+		}
 		runFixtureACPServer()
 	}
 	os.Exit(m.Run())

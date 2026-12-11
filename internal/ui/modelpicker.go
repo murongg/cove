@@ -478,6 +478,17 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 			ui.Text(a.tf("picker.selectModeFor", map[string]any{"agent": providerDisplayName(prov)})).
 				Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 		})
+		if boundThread != nil && boundThread.SessionMode != "" {
+			label := string(boundThread.SessionMode)
+			for _, choice := range choices {
+				if choice.ID == boundThread.SessionMode {
+					label = a.t(choice.LabelKey)
+					break
+				}
+			}
+			ui.Text(a.tf("picker.currentSessionMode", map[string]any{"mode": label})).
+				Style(s.Padding(0, 4), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+		}
 
 		ui.ScrollView().Key("mode-picker-scroll").Style(s.MaxHeight(320), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
@@ -691,6 +702,12 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 			// Active sessions remain bound to their original vendor so CLI session
 			// resumption IDs never cross incompatible backends.
 			prov = th.Provider
+			if prov == ProviderCodeBuddy && th.ModelID != modelID {
+				th.ContextWindowID = ""
+				th.ContextOptions = nil
+				th.ContextWindow = 0
+				th.ContextUsed = 0
+			}
 			th.ModelID = modelID
 			th.Effort = effort
 			th.ModelLabel = a.composerModelLabel(prov, modelID, effort, false)
@@ -797,6 +814,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		AvailableCommands: append([]agent.SlashCommand(nil), src.AvailableCommands...),
 		ContextUsed:       src.ContextUsed,
 		ContextWindow:     src.ContextWindow,
+		ContextWindowID:   src.ContextWindowID,
 		Status:            StatusReady,
 		IsDemo:            src.IsDemo,
 		Files:             src.Files,
@@ -965,6 +983,9 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, 210, func(modelID, effort string) {
 					a.applyPickedModel(viewingProv, modelID, effort)
 				})
+				if installed && boundThread != nil && boundThread.Provider == ProviderCodeBuddy {
+					a.renderContextWindowChoices(pal, boundThread)
+				}
 
 				if !isBlank && boundThread != nil {
 					var others []modelOption

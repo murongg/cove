@@ -70,6 +70,7 @@ type appSignals struct {
 	renameOpen              *ui.Signal[bool]
 	renameDraft             *ui.Signal[string]
 	confirmDeleteOpen       *ui.Signal[bool]
+	sessionHistoryOpen      *ui.Signal[bool]
 	commitOpen              *ui.Signal[bool]
 	commitMsg               *ui.Signal[string]
 	newWorktreeOpen         *ui.Signal[bool]
@@ -143,6 +144,7 @@ func (a *App) ensureSignals() {
 	a.sig.renameOpen = ui.NewSignal(a.RenameTab.Open)
 	a.sig.renameDraft = ui.NewSignal(a.RenameTab.Draft)
 	a.sig.confirmDeleteOpen = ui.NewSignal(a.ConfirmDelete.Open)
+	a.sig.sessionHistoryOpen = ui.NewSignal(false)
 	a.sig.commitOpen = ui.NewSignal(a.CommitModal.Open)
 	a.sig.commitMsg = ui.NewSignal(a.CommitModal.Message)
 	a.sig.newWorktreeOpen = ui.NewSignal(a.NewWorktree.Open)
@@ -368,6 +370,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.renameOpen, a.RenameTab.Open)
 	setIfDiff(a.sig.renameDraft, a.RenameTab.Draft)
 	setIfDiff(a.sig.confirmDeleteOpen, a.ConfirmDelete.Open)
+	setIfDiff(a.sig.sessionHistoryOpen, a.sessionHistory != nil)
 	setIfDiff(a.sig.commitOpen, a.CommitModal.Open)
 	setIfDiff(a.sig.commitMsg, a.CommitModal.Message)
 	setIfDiff(a.sig.newWorktreeOpen, a.NewWorktree.Open)

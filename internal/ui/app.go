@@ -43,6 +43,7 @@ type App struct {
 
 	// Floating right-click context menus, command palette, modals, and composer dropdown pickers.
 	CommandPalette    CommandPaletteState
+	sessionHistory    *sessionHistoryPicker
 	TabMenu           TabContextMenuState
 	repoMenu          repoMenuState
 	RenameTab         RenameTabState
@@ -585,6 +586,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Pinned:       st.Pinned,
 				IsDemo:       false,
 				Messages:     restoredMsgs,
+
+				ContextWindowID: st.ContextWindowID,
 			}
 			if len(restoredMsgs) > 0 {
 				if config.HasThreadMessagesFile(path, thID) {
@@ -864,6 +867,8 @@ func (a *App) savePreferences() {
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
 			Pinned:       th.Pinned,
 			ReviewNotes:  slices.Clone(th.ReviewNotes),
+
+			ContextWindowID: th.ContextWindowID,
 		})
 	}
 	var defaultModels map[string]string
@@ -1277,6 +1282,7 @@ func expandHome(p string) string {
 // Close shuts down active agent processes, Ghostty terminals, the embedded
 // remote sync server, and the Hook server.
 func (a *App) Close() {
+	a.closeSessionHistory()
 	a.StopRemoteServer()
 	if a.Update.cancel != nil {
 		a.Update.cancel()
@@ -1728,6 +1734,7 @@ func (a *App) View() {
 			a.renderUpdateModal(activePal)
 			a.renderImageLightbox(activePal)
 			a.renderCommandPalette(activePal)
+			a.renderSessionHistory(activePal)
 		})
 		a.renderToastViewport(pal)
 	})
@@ -2136,29 +2143,35 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 	expectedHandle := t.RunHandle
 
 	applySteered := func() {
-		if t.runningMessage != nil {
-			liveMsg = t.runningMessage
-		}
-		if liveMsg != nil {
-			liveMsg.finishStream()
+		if a.threadByID(t.ID) != t {
+			return
 		}
 		id := prompt.ID
 		if id == "" {
 			id = a.nextID("msg-u")
 		}
-		t.Messages = append(t.Messages, &Message{
+		userMessage := &Message{
 			ID:          id,
 			IsUser:      true,
 			Text:        displayText,
 			Attachments: atts,
-		})
-		nextReply := &Message{
-			ID:           a.nextID("msg-a"),
-			ThinkingLive: true,
 		}
-		t.Messages = append(t.Messages, nextReply)
-		t.runningMessage = nextReply
-		t.Status = StatusRunning
+		if t.RunHandle == expectedHandle {
+			if t.runningMessage != nil {
+				liveMsg = t.runningMessage
+			}
+			if liveMsg != nil {
+				liveMsg.finishStream()
+			}
+			nextReply := &Message{ID: a.nextID("msg-a"), ThinkingLive: true}
+			t.Messages = append(t.Messages, userMessage, nextReply)
+			t.runningMessage = nextReply
+			t.Status = StatusRunning
+		} else if idx := slices.Index(t.Messages, liveMsg); idx >= 0 {
+			// The CLI accepted the request before the turn ended. Record it next to the
+			// original reply without starting a second, unowned assistant response.
+			t.Messages = slices.Insert(t.Messages, idx+1, userMessage)
+		}
 		t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("↯ steered active session: %q", agentPrompt))
 		if tab != nil {
 			tab.ForceScrollBottom = true
@@ -2178,11 +2191,23 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 		go func() {
 			ok := expectedHandle.Steer(agentPrompt, imagePaths)
 			a.runOnUI(func() {
-				if ok && t.RunHandle == expectedHandle {
+				if a.threadByID(t.ID) != t {
+					return
+				}
+				if ok {
 					applySteered()
 					return
 				}
 				if busy, curLive := threadActiveRun(t); busy {
+					if t.RunHandle != expectedHandle {
+						if prompt.ID == "" {
+							prompt.ID = a.nextID("qm")
+						}
+						t.Queue = slices.Insert(t.Queue, 0, prompt)
+						a.publishQueue(t)
+						a.markChat()
+						return
+					}
 					a.cancelActiveTurnForSteer(t, curLive)
 				}
 				if a.uiCtx != nil {

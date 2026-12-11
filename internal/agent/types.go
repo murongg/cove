@@ -60,6 +60,7 @@ const (
 	EventSessionInfo   // Session metadata updates (e.g. auto-generated title from ACP / Codex app-server).
 	EventSuggestions   // Predicted next user prompts (e.g. Claude prompt_suggestion).
 	EventToolDiscard   // Discard a proposed tool call that never executed.
+	EventSessionConfig // Current session settings reported by the CLI.
 )
 
 // SlashCommand describes one dynamic slash command advertised by a CLI agent.
@@ -94,6 +95,21 @@ type UsageStats struct {
 	ContextUsed    int
 	ContextWindow  int
 	CostUSD        float64
+}
+
+type ContextWindowChoice struct {
+	Value string
+	Label string
+}
+
+type ContextWindowConfig struct {
+	Current string
+	Choices []ContextWindowChoice
+}
+
+type SessionConfig struct {
+	Mode          PermissionMode
+	ContextWindow *ContextWindowConfig
 }
 
 // ApprovalParam is one key-value pair rendered inside an inline ApprovalCard.
@@ -148,6 +164,7 @@ type Event struct {
 	ApprovalOptions  []ApprovalDecision // nil means the caller provides the default controls
 	Commands         []SlashCommand
 	SessionTitle     string
+	SessionConfig    *SessionConfig
 	Suggestions      []string
 	Err              string
 	Outcome          TurnOutcome
@@ -171,6 +188,8 @@ type RunRequest struct {
 	ThreadID     string
 	MCPServers   []map[string]any
 	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
+
+	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
 }
 
 // RunHandle controls an active background agent process.

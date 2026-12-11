@@ -279,6 +279,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			run:      fn,
 		})
 	}
+	if workspace, ok := a.sessionHistoryWorkspace(); ok {
+		items = append(items, a.sessionHistoryActions(workspace, grpActions, match)...)
+	}
 
 	// 3. Settings sections
 	grpSettings := a.t("cmdPalette.groupSettings")
