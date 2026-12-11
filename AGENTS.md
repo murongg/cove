@@ -123,6 +123,10 @@ Cove uses **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`) with Git tags as 
 
 ### Cutting a Release
 
+Before every release, compare the candidate with the previous published version for each platform being released. Review the changes and run regression checks on existing workflows affected by them before creating or pushing release tags.
+
+If a regression is found, pause the release immediately and try to fix it in a new pull request. Resume the release only after the fix is merged and the regression checks pass on the updated candidate.
+
 ```sh
 # 1. Verify main is clean and all checks pass
 gofmt -l .
