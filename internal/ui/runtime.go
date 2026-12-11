@@ -859,9 +859,6 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		}
 
 		handle, err := runner.Start(turnCtx, req, func(ev agent.Event) {
-			if ev.Kind == agent.EventDone {
-				finishTurn()
-			}
 			a.runOnUI(func() {
 				targetMsg := th.runningMessage
 				if targetMsg == nil {
@@ -875,9 +872,13 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)
 				}
 			})
+			// Signal turn completion after applying EventDone so callers waiting on
+			// RunHandle.Done() observe the finalized thread and message state.
+			if ev.Kind == agent.EventDone {
+				finishTurn()
+			}
 		})
 		if err != nil {
-			finishTurn()
 			a.runOnUI(func() {
 				if th.RunHandle != wrapperHandle {
 					return
@@ -897,6 +898,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 					a.notifyThreadFailed(th, msg, err.Error())
 				}
 			})
+			finishTurn()
 			return
 		}
 
