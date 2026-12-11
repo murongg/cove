@@ -187,6 +187,46 @@ func TestOnboardingKimiAndDSH(t *testing.T) {
 	}
 }
 
+func TestOnboardingDroid(t *testing.T) {
+	mockCLIPath(t, ProviderDroid)
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences("", config.DefaultPreferences())
+	app.RefreshCLIStatus()
+
+	tester := ui.NewTester(app.View, 1080, 720)
+	tester.SetLocale("en")
+	if err := tester.Click("Continue"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.canSelectAgent(ProviderDroid) {
+		t.Fatalf("expected detected Droid to be selected, got %v", app.EnabledAgents)
+	}
+	if !tester.HasText("Droid") {
+		t.Fatalf("expected Droid row in onboarding")
+	}
+	if err := tester.Click("Get started (1)"); err != nil {
+		t.Fatal(err)
+	}
+	tab := &ChatTab{}
+	if opt := app.syncBlankAgent(tab); opt.Provider != ProviderDroid || opt.CLI != "droid" {
+		t.Fatalf("new session picked %+v; want Droid", opt)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.OpenSettings()
+		app.SettingsSection = settingsSecAgents
+		app.SettingsSearch = "droid"
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-settings-droid-light.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-settings-droid-dark.png"), tester.Image())
+	}
+}
+
 func TestCLIStatusPreservesSavedAgentPreferences(t *testing.T) {
 	mockCLIPath(t, ProviderCodex)
 	app := NewApp()

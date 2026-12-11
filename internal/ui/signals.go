@@ -58,6 +58,8 @@ type appSignals struct {
 	notifyComplete    *ui.Signal[bool]
 	disableAutoUpdate *ui.Signal[bool]
 	mobileSyncEnabled *ui.Signal[bool]
+	relayURL          *ui.Signal[string]
+	relaySecret       *ui.Signal[string]
 	workspaceName     *ui.Signal[string]
 	worktreeRoot      *ui.Signal[string]
 	defaultBaseBranch *ui.Signal[string]
@@ -76,6 +78,7 @@ type appSignals struct {
 	newWorktreeBranch       *ui.Signal[string]
 	newWorktreeBranchSearch *ui.Signal[string]
 	newWorktreeModelSearch  *ui.Signal[string]
+	folderImportOpen        *ui.Signal[bool]
 	updateModalOpen         *ui.Signal[bool]
 	mobileQRModalOpen       *ui.Signal[bool]
 	tabMenuOpen             *ui.Signal[bool]
@@ -132,6 +135,8 @@ func (a *App) ensureSignals() {
 	a.sig.notifyComplete = ui.NewSignal(a.NotifyComplete)
 	a.sig.disableAutoUpdate = ui.NewSignal(a.DisableAutoUpdate)
 	a.sig.mobileSyncEnabled = ui.NewSignal(a.MobileSyncEnabled)
+	a.sig.relayURL = ui.NewSignal(a.RelayURL)
+	a.sig.relaySecret = ui.NewSignal(a.RelaySecret)
 	a.sig.workspaceName = ui.NewSignal(a.WorkspaceName)
 	a.sig.worktreeRoot = ui.NewSignal(a.WorktreeRoot)
 	a.sig.defaultBaseBranch = ui.NewSignal(a.DefaultBaseBranch)
@@ -149,6 +154,7 @@ func (a *App) ensureSignals() {
 	a.sig.newWorktreeBranch = ui.NewSignal(a.NewWorktree.BranchName)
 	a.sig.newWorktreeBranchSearch = ui.NewSignal(a.NewWorktree.BranchSearch)
 	a.sig.newWorktreeModelSearch = ui.NewSignal(a.NewWorktree.ModelSearch)
+	a.sig.folderImportOpen = ui.NewSignal(a.FolderImport.Open)
 	a.sig.updateModalOpen = ui.NewSignal(a.Update.ModalOpen)
 	a.sig.mobileQRModalOpen = ui.NewSignal(a.MobileQRModalOpen)
 	a.sig.tabMenuOpen = ui.NewSignal(a.TabMenu.Open)
@@ -207,7 +213,7 @@ func (a *App) shouldShowDiffPanel() bool {
 	if th == nil {
 		return false
 	}
-	return th.hasGitRepo() || a.activePreviewFile() != nil
+	return a.threadHasGitDiffs(th) || a.activePreviewFile() != nil
 }
 
 func (a *App) activeDiffPanelFile() *DiffFile {
@@ -357,6 +363,8 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.notifyComplete, a.NotifyComplete)
 	setIfDiff(a.sig.disableAutoUpdate, a.DisableAutoUpdate)
 	setIfDiff(a.sig.mobileSyncEnabled, a.MobileSyncEnabled)
+	setIfDiff(a.sig.relayURL, a.RelayURL)
+	setIfDiff(a.sig.relaySecret, a.RelaySecret)
 	setIfDiff(a.sig.workspaceName, a.WorkspaceName)
 	setIfDiff(a.sig.worktreeRoot, a.WorktreeRoot)
 	setIfDiff(a.sig.defaultBaseBranch, a.DefaultBaseBranch)
@@ -374,6 +382,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.newWorktreeBranch, a.NewWorktree.BranchName)
 	setIfDiff(a.sig.newWorktreeBranchSearch, a.NewWorktree.BranchSearch)
 	setIfDiff(a.sig.newWorktreeModelSearch, a.NewWorktree.ModelSearch)
+	setIfDiff(a.sig.folderImportOpen, a.FolderImport.Open)
 	setIfDiff(a.sig.updateModalOpen, a.Update.ModalOpen)
 	setIfDiff(a.sig.mobileQRModalOpen, a.MobileQRModalOpen)
 	setIfDiff(a.sig.tabMenuOpen, a.TabMenu.Open)
@@ -555,6 +564,8 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NotifyComplete = a.sig.notifyComplete.Get() })
 	ui.Effect(func() { a.DisableAutoUpdate = a.sig.disableAutoUpdate.Get() })
 	ui.Effect(func() { a.MobileSyncEnabled = a.sig.mobileSyncEnabled.Get() })
+	ui.Effect(func() { a.RelayURL = a.sig.relayURL.Get() })
+	ui.Effect(func() { a.RelaySecret = a.sig.relaySecret.Get() })
 	ui.Effect(func() { a.WorkspaceName = a.sig.workspaceName.Get() })
 	ui.Effect(func() { a.WorktreeRoot = a.sig.worktreeRoot.Get() })
 	ui.Effect(func() { a.DefaultBaseBranch = a.sig.defaultBaseBranch.Get() })
@@ -572,6 +583,7 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NewWorktree.BranchName = a.sig.newWorktreeBranch.Get() })
 	ui.Effect(func() { a.NewWorktree.BranchSearch = a.sig.newWorktreeBranchSearch.Get() })
 	ui.Effect(func() { a.NewWorktree.ModelSearch = a.sig.newWorktreeModelSearch.Get() })
+	ui.Effect(func() { a.FolderImport.Open = a.sig.folderImportOpen.Get() })
 	ui.Effect(func() { a.Update.ModalOpen = a.sig.updateModalOpen.Get() })
 	ui.Effect(func() { a.MobileQRModalOpen = a.sig.mobileQRModalOpen.Get() })
 	ui.Effect(func() { a.TabMenu.ShowSplitSubmenu = a.sig.tabMenuSubmenu.Get() })

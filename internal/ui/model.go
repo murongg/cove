@@ -27,6 +27,7 @@ const (
 	ProviderMiMoCode    Provider = Provider(agent.ProviderMiMoCode)
 	ProviderKimi        Provider = Provider(agent.ProviderKimi)
 	ProviderDSH         Provider = Provider(agent.ProviderDSH)
+	ProviderDroid       Provider = Provider(agent.ProviderDroid)
 	ProviderOhMyPi      Provider = Provider(agent.ProviderOhMyPi)
 	ProviderCodeBuddy   Provider = Provider(agent.ProviderCodeBuddy)
 )
@@ -51,6 +52,7 @@ var availableModels = []modelOption{
 	{Provider: ProviderMiMoCode, Name: "MiMo Code", Label: "MiMo Code", CLI: "mimo", DescKey: "onboarding.agentMiMoCodeDesc"},
 	{Provider: ProviderKimi, Name: "Kimi", Label: "Kimi Code", CLI: "kimi", DescKey: "onboarding.agentKimiDesc"},
 	{Provider: ProviderDSH, Name: "DSH", Label: "DeepSeek Harness", CLI: "dsh", DescKey: "onboarding.agentDSHDesc"},
+	{Provider: ProviderDroid, Name: "Droid", Label: "Factory Droid", CLI: "droid", DescKey: "onboarding.agentDroidDesc"},
 	{Provider: ProviderOhMyPi, Name: "Oh My Pi", Label: "Oh My Pi", CLI: "omp", DescKey: "onboarding.agentOhMyPiDesc"},
 	{Provider: ProviderCodeBuddy, Name: "CodeBuddy", Label: "CodeBuddy", CLI: "codebuddy", DescKey: "onboarding.agentCodeBuddyDesc"},
 }
@@ -64,17 +66,28 @@ const (
 	StatusReady
 )
 
-// Repo represents a registered local git repository.
+// Repo represents a registered local Git repository, multi-repo parent folder,
+// or plain non-Git directory.
 type Repo struct {
 	ID         string
 	Name       string
 	Path       string
 	BaseBranch string
 	Branches   []string
+	NonGit     bool     // True when Path is not itself a Git repository
+	SubRepos   []string // Slash-separated relative paths of child Git repos when NonGit is true
 	RemoteHost string
 	RemoteSlug string
 	AvatarPath string
 	IsDemo     bool
+}
+
+func (r Repo) isGitRepo() bool {
+	return !r.NonGit
+}
+
+func (r Repo) isMultiRepo() bool {
+	return r.NonGit && len(r.SubRepos) > 0
 }
 
 // DiffFile holds both a fit-content DiffState for inline chat review and a
@@ -451,8 +464,12 @@ func (t *Thread) isQuickChat() bool {
 	return t.workspaceMode() == WorkspaceQuick
 }
 
-func (t *Thread) hasGitRepo() bool {
+func (t *Thread) hasWorkspaceDir() bool {
 	return t != nil && !t.isQuickChat() && strings.TrimSpace(t.WorktreePath) != ""
+}
+
+func (t *Thread) hasGitRepo() bool {
+	return t.hasWorkspaceDir()
 }
 
 func (t *Thread) diffStats() (added, deleted int) {

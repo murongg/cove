@@ -782,6 +782,11 @@ func (a *App) markdownLinkOptions(base *markdown.Options, pane *ChatPane, th *Th
 		CodeLink:   base.CodeLink,
 		LoadImage:  base.LoadImage,
 		Block:      base.Block,
+		Code:       base.Code,
+		CodeBlock:  base.CodeBlock,
+		HTML:       base.HTML,
+		Math:       base.Math,
+		InlineMath: base.InlineMath,
 	}
 	opts.OnLink = func(dest string) { a.openMarkdownLinkFrom(pane, th, dest) }
 	opts.LinkMenu = func(m *ui.Menu, dest string) { a.buildMarkdownLinkMenuFrom(m, pane, th, dest) }

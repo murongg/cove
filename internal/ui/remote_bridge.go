@@ -29,14 +29,19 @@ type remoteSyncState struct {
 	mu         sync.RWMutex
 	bus        *core.EventBus
 	auth       *remote.AuthStore
+	handler    http.Handler
 	server     *http.Server
 	listener   net.Listener
 	listenAddr string
 	lanURL     string
 	// tailscaleURL is the detected tailnet base URL ("" when Tailscale is
-	// unavailable); pairingURL is whichever of lanURL / tailscaleURL the
-	// pairing QR currently advertises.
+	// unavailable); relayURL is the active self-hosted relay base URL;
+	// pairingURL is whichever URL the pairing QR currently advertises.
 	tailscaleURL string
+	relayURL     string
+	relayTunnel  *remote.RelayTunnel
+	relayStatus  remote.RelayStatus
+	relayErr     string
 	pairingURL   string
 	pairingCode  string
 	pairingURI   string
@@ -93,11 +98,14 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 
 	a.remote.mu.Lock()
 	a.remote.auth = auth
+	a.remote.handler = handler
 	a.remote.server = srv
 	a.remote.listener = ln
 	a.remote.listenAddr = actualAddr
 	a.remote.lanURL = lanURL
 	a.remote.tailscaleURL = ""
+	a.remote.relayURL = ""
+	a.remote.relayErr = ""
 	a.remote.errMsg = ""
 	a.remote.mu.Unlock()
 	a.setRemotePairing(pairCode)
@@ -111,21 +119,33 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	if a.tailscaleDetect != nil {
 		go a.refreshTailscaleStatus()
 	}
+	if a.RelayEnabled && strings.TrimSpace(a.RelayURL) != "" && strings.TrimSpace(a.RelaySecret) != "" {
+		_ = a.restartRelayTunnel()
+	}
 	a.markSettings()
 	return nil
 }
 
-// StopRemoteServer shuts down the embedded LAN HTTP + SSE server cleanly.
+// StopRemoteServer shuts down the embedded LAN HTTP + SSE server and any active
+// outbound relay tunnel cleanly.
 func (a *App) StopRemoteServer() {
 	a.remote.mu.Lock()
 	srv := a.remote.server
 	ln := a.remote.listener
+	tunnel := a.remote.relayTunnel
 	a.remote.server = nil
 	a.remote.listener = nil
+	a.remote.handler = nil
+	a.remote.relayTunnel = nil
+	a.remote.relayURL = ""
+	a.remote.relayStatus = remote.RelayStatus{State: remote.RelayDisconnected}
 	a.remote.qrSVGURI = ""
 	a.remote.qrSVG = nil
 	a.remote.mu.Unlock()
 
+	if tunnel != nil {
+		tunnel.Stop()
+	}
 	if srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -285,26 +305,60 @@ func (a *App) RegenerateRemotePairingCode() string {
 	return code
 }
 
-// mobileSyncNetworkLAN pins pairing to the Wi-Fi address even when Tailscale
-// is available (for phones that do not run Tailscale).
-const mobileSyncNetworkLAN = "lan"
+// mobileSyncNetwork* values pin the pairing QR to a specific transport when
+// multiple routes (self-hosted Relay, Tailscale, LAN) are available.
+const (
+	mobileSyncNetworkLAN       = "lan"
+	mobileSyncNetworkTailscale = "tailscale"
+	mobileSyncNetworkRelay     = "relay"
+)
 
 func normalizeMobileSyncNetwork(v string) string {
-	if strings.EqualFold(strings.TrimSpace(v), mobileSyncNetworkLAN) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case mobileSyncNetworkLAN:
 		return mobileSyncNetworkLAN
+	case mobileSyncNetworkTailscale:
+		return mobileSyncNetworkTailscale
+	case mobileSyncNetworkRelay:
+		return mobileSyncNetworkRelay
+	default:
+		return ""
+	}
+}
+
+func (a *App) relaySecretPath() string {
+	if strings.TrimSpace(a.PrefsPath) != "" {
+		return filepath.Join(filepath.Dir(a.PrefsPath), "relay-secret")
 	}
 	return ""
 }
 
 // setRemotePairing rebuilds the advertised base URL and `cove://pair` URI for
-// code from the current LAN/Tailscale URLs and the user's network choice, and
-// invalidates the cached QR code. Must run on the UI thread because it reads
+// code from the current LAN/Tailscale/Relay URLs and the user's network choice,
+// and invalidates the cached QR code. Must run on the UI thread because it reads
 // MobileSyncNetwork.
 func (a *App) setRemotePairing(code string) {
 	a.remote.mu.Lock()
 	base := a.remote.lanURL
-	if a.remote.tailscaleURL != "" && a.MobileSyncNetwork != mobileSyncNetworkLAN {
-		base = a.remote.tailscaleURL
+	switch a.MobileSyncNetwork {
+	case mobileSyncNetworkLAN:
+		base = a.remote.lanURL
+	case mobileSyncNetworkRelay:
+		if a.remote.relayURL != "" {
+			base = a.remote.relayURL
+		} else if a.remote.tailscaleURL != "" {
+			base = a.remote.tailscaleURL
+		}
+	case mobileSyncNetworkTailscale:
+		if a.remote.tailscaleURL != "" {
+			base = a.remote.tailscaleURL
+		}
+	default:
+		if a.remote.relayURL != "" {
+			base = a.remote.relayURL
+		} else if a.remote.tailscaleURL != "" {
+			base = a.remote.tailscaleURL
+		}
 	}
 	a.remote.pairingURL = base
 	a.remote.pairingCode = code
@@ -312,6 +366,168 @@ func (a *App) setRemotePairing(code string) {
 	a.remote.qrSVGURI = ""
 	a.remote.qrSVG = nil
 	a.remote.mu.Unlock()
+}
+
+// ConfigureRelay updates the desktop app's self-hosted relay configuration,
+// persists non-secret fields to preferences.json and the secret to a 0600 file,
+// and starts or stops the outbound reverse tunnel immediately.
+func (a *App) ConfigureRelay(rawURL, secret string, enabled bool) error {
+	a.RelayURL = strings.TrimSpace(rawURL)
+	a.RelaySecret = strings.TrimSpace(secret)
+	a.RelayEnabled = enabled
+	if a.sig.inited {
+		if a.sig.relayURL != nil {
+			a.sig.relayURL.Set(a.RelayURL)
+		}
+		if a.sig.relaySecret != nil {
+			a.sig.relaySecret.Set(a.RelaySecret)
+		}
+	}
+
+	if enabled {
+		if !remote.ValidateRelayHostID(a.RelayHostID) {
+			a.RelayHostID = remote.GenerateRelayHostID()
+		}
+		if norm, err := remote.NormalizeRelayBaseURL(a.RelayURL); err == nil {
+			a.RelayURL = norm
+			if a.sig.inited && a.sig.relayURL != nil {
+				a.sig.relayURL.Set(a.RelayURL)
+			}
+		}
+	}
+
+	if secPath := a.relaySecretPath(); secPath != "" {
+		_ = remote.SaveRelaySecret(secPath, a.RelaySecret)
+	}
+
+	var retErr error
+	if !enabled {
+		a.stopRelayTunnel()
+		if a.MobileSyncNetwork == mobileSyncNetworkRelay {
+			a.MobileSyncNetwork = ""
+		}
+		a.setRemotePairing(a.RemotePairingCode())
+	} else {
+		retErr = a.restartRelayTunnel()
+		if retErr == nil {
+			a.MobileSyncNetwork = mobileSyncNetworkRelay
+			a.setRemotePairing(a.RemotePairingCode())
+		}
+	}
+
+	a.savePreferences()
+	a.markSettings()
+	a.markOverlays()
+	return retErr
+}
+
+// SetRelayEnabled toggles the outbound relay tunnel using the currently entered
+// RelayURL and RelaySecret.
+func (a *App) SetRelayEnabled(on bool) error {
+	return a.ConfigureRelay(a.RelayURL, a.RelaySecret, on)
+}
+
+func (a *App) stopRelayTunnel() {
+	a.remote.mu.Lock()
+	tunnel := a.remote.relayTunnel
+	a.remote.relayTunnel = nil
+	a.remote.relayURL = ""
+	a.remote.relayErr = ""
+	a.remote.relayStatus = remote.RelayStatus{State: remote.RelayDisconnected}
+	a.remote.mu.Unlock()
+	if tunnel != nil {
+		tunnel.Stop()
+	}
+}
+
+func (a *App) restartRelayTunnel() error {
+	a.stopRelayTunnel()
+
+	a.remote.mu.RLock()
+	handler := a.remote.handler
+	a.remote.mu.RUnlock()
+	if handler == nil {
+		return nil
+	}
+
+	if !remote.ValidateRelayHostID(a.RelayHostID) {
+		a.RelayHostID = remote.GenerateRelayHostID()
+	}
+	hostName := strings.TrimSpace(a.WorkspaceName)
+	if hostName == "" {
+		hostName = remote.DefaultHostname()
+	}
+
+	var tunnel *remote.RelayTunnel
+	var err error
+	tunnel, err = remote.NewRelayTunnel(remote.RelayTunnelConfig{
+		RelayURL: a.RelayURL,
+		Secret:   a.RelaySecret,
+		HostID:   a.RelayHostID,
+		HostName: hostName,
+		Handler:  handler,
+		OnStatus: func(st remote.RelayStatus) {
+			a.runOnUI(func() {
+				a.remote.mu.Lock()
+				// Ignore stale callbacks from an already-replaced tunnel instance.
+				if a.remote.relayTunnel != tunnel {
+					a.remote.mu.Unlock()
+					return
+				}
+				a.remote.relayStatus = st
+				a.remote.relayErr = st.Err
+				if st.PublicURL != "" {
+					a.remote.relayURL = st.PublicURL
+				}
+				code := a.remote.pairingCode
+				a.remote.mu.Unlock()
+				a.setRemotePairing(code)
+				a.markSettings()
+				a.markOverlays()
+			})
+		},
+	})
+	if err != nil {
+		a.remote.mu.Lock()
+		a.remote.relayErr = err.Error()
+		a.remote.relayStatus = remote.RelayStatus{State: remote.RelayDisconnected, Err: err.Error()}
+		a.remote.mu.Unlock()
+		return err
+	}
+
+	a.remote.mu.Lock()
+	a.remote.relayTunnel = tunnel
+	a.remote.relayURL = tunnel.PublicURL()
+	a.remote.relayErr = ""
+	a.remote.relayStatus = remote.RelayStatus{
+		State:     remote.RelayConnecting,
+		HostID:    tunnel.HostID(),
+		PublicURL: tunnel.PublicURL(),
+	}
+	a.remote.mu.Unlock()
+	tunnel.Start(context.Background())
+	return nil
+}
+
+// RemoteRelayURL returns the externally reachable relay URL for this desktop host, or "".
+func (a *App) RemoteRelayURL() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.relayURL
+}
+
+// RemoteRelayStatus returns the live outbound relay tunnel status.
+func (a *App) RemoteRelayStatus() remote.RelayStatus {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.relayStatus
+}
+
+// RemoteRelayError returns the latest relay configuration or connection error.
+func (a *App) RemoteRelayError() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.relayErr
 }
 
 // refreshTailscaleStatus probes Tailscale synchronously (blocking on the CLI)
@@ -525,6 +741,8 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
 			Branches:   append([]string(nil), r.Branches...),
+			NonGit:     r.NonGit,
+			SubRepos:   append([]string(nil), r.SubRepos...),
 		})
 	}
 
@@ -894,21 +1112,24 @@ func (d *desktopRemoteAdapter) ThreadByID(id string) (core.Thread, error) {
 
 func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
 	type target struct {
-		id     string
-		wtPath string
-		base   string
+		id       string
+		wtPath   string
+		base     string
+		multi    bool
+		subRepos []string
 	}
 	var targets []target
 	_ = d.app.runOnUISync(ctx, false, func() {
 		for _, th := range d.app.Threads {
-			if th == nil || th.IsDemo || !th.hasGitRepo() {
+			if th == nil || th.IsDemo || !d.app.threadHasGitDiffs(th) {
 				continue
 			}
 			wt := expandHome(th.WorktreePath)
 			if wt == "" {
 				continue
 			}
-			targets = append(targets, target{id: th.ID, wtPath: wt, base: th.BaseBranch})
+			multi, subs := d.app.threadMultiSubRepos(th)
+			targets = append(targets, target{id: th.ID, wtPath: wt, base: th.BaseBranch, multi: multi, subRepos: subs})
 		}
 	})
 	if len(targets) == 0 {
@@ -923,7 +1144,15 @@ func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			changes, err := git.StatusAndDiffs(ctx, t.wtPath, t.base)
+			var (
+				changes []git.FileChange
+				err     error
+			)
+			if t.multi {
+				changes, err = git.MultiRepoStatusAndDiffs(ctx, t.wtPath, t.subRepos)
+			} else {
+				changes, err = git.StatusAndDiffs(ctx, t.wtPath, t.base)
+			}
 			if err != nil {
 				return
 			}
@@ -946,7 +1175,8 @@ func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
 
 func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string) ([]core.DiffFile, error) {
 	var wtPath, base string
-	var hasGit bool
+	var hasGit, isMulti bool
+	var subRepos []string
 	var found bool
 	if err := d.app.runOnUISync(ctx, false, func() {
 		th := d.app.threadByID(id)
@@ -954,7 +1184,8 @@ func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string
 			return
 		}
 		found = true
-		hasGit = th.hasGitRepo()
+		hasGit = d.app.threadHasGitDiffs(th)
+		isMulti, subRepos = d.app.threadMultiSubRepos(th)
 		wtPath = expandHome(th.WorktreePath)
 		base = th.BaseBranch
 	}); err != nil {
@@ -967,7 +1198,15 @@ func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string
 		return []core.DiffFile{}, nil
 	}
 
-	changes, err := git.StatusAndDiffs(ctx, wtPath, base)
+	var (
+		changes []git.FileChange
+		err     error
+	)
+	if isMulti {
+		changes, err = git.MultiRepoStatusAndDiffs(ctx, wtPath, subRepos)
+	} else {
+		changes, err = git.StatusAndDiffs(ctx, wtPath, base)
+	}
 	if err != nil {
 		return []core.DiffFile{}, nil
 	}
@@ -1011,7 +1250,7 @@ func (d *desktopRemoteAdapter) ListDirectory(dir string) (core.DirListing, error
 }
 
 func (d *desktopRemoteAdapter) RegisterRepo(ctx context.Context, path string) (core.Repo, error) {
-	info, err := git.InspectRepo(ctx, expandHome(path))
+	info, err := git.InspectWorkspace(ctx, expandHome(path))
 	if err != nil {
 		return core.Repo{}, err
 	}
@@ -1025,6 +1264,8 @@ func (d *desktopRemoteAdapter) RegisterRepo(ctx context.Context, path string) (c
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
 			Branches:   append([]string(nil), r.Branches...),
+			NonGit:     r.NonGit,
+			SubRepos:   append([]string(nil), r.SubRepos...),
 		}
 	}); err != nil {
 		return core.Repo{}, err
@@ -1052,16 +1293,16 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	if mode != "quick" {
 		if rawPath := strings.TrimSpace(in.RepoPath); rawPath != "" {
 			absPath := expandHome(rawPath)
-			if info, err := git.InspectRepo(ctx, absPath); err == nil {
+			if info, err := git.InspectWorkspace(ctx, absPath); err == nil {
 				var registered Repo
 				_ = d.app.runOnUISync(ctx, true, func() {
 					registered = d.app.registerRealRepo(info)
 					d.app.savePreferences()
 				})
 				targetRepo = &registered
-			} else if st, statErr := os.Stat(absPath); statErr == nil && st.IsDir() {
-				customDir = absPath
-				mode = "main"
+				if !info.IsGit {
+					mode = "main"
+				}
 			} else {
 				return core.Thread{}, fmt.Errorf("directory not found: %s", rawPath)
 			}
@@ -1099,11 +1340,14 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 		baseBranch = "main"
 	case targetRepo != nil:
 		repoID = targetRepo.ID
+		if targetRepo.NonGit {
+			mode = "main"
+		}
 		baseBranch = strings.TrimSpace(in.BaseBranch)
 		if baseBranch == "" {
 			baseBranch = targetRepo.BaseBranch
 		}
-		if baseBranch == "" {
+		if baseBranch == "" && !targetRepo.NonGit {
 			baseBranch = "main"
 		}
 		if mode == "main" {

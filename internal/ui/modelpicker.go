@@ -212,7 +212,7 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
 	name := baseLbl
-	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes && p != ProviderZCode && p != ProviderPi && p != ProviderMiMoCode && p != ProviderKimi && p != ProviderDSH {
+	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes && p != ProviderZCode && p != ProviderPi && p != ProviderMiMoCode && p != ProviderKimi && p != ProviderDSH && p != ProviderDroid {
 		name = provName + " · " + name
 	}
 	if effLbl != "" {
@@ -329,10 +329,19 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 								}
 								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Style(rowAttrs...).OnClick(func() {
 									tab.NewRepoIdx = idx
-									tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[idx])
-									if tab.NewSessionMode == NewSessionExistingWorktree {
+									pickedRepo := a.Repos[idx]
+									if pickedRepo.NonGit {
+										tab.NewBranchIdx = 0
+										if tab.NewSessionMode != NewSessionQuick {
+											tab.NewSessionMode = NewSessionMainRepo
+										}
 										tab.clearWorktreeTarget()
-										a.syncExistingWorktreeTarget(tab, a.Repos[idx])
+									} else {
+										tab.NewBranchIdx = a.preferredBranchIndex(pickedRepo)
+										if tab.NewSessionMode == NewSessionExistingWorktree {
+											tab.clearWorktreeTarget()
+											a.syncExistingWorktreeTarget(tab, pickedRepo)
+										}
 									}
 									a.SimplePicker.Open = false
 									a.markChat()
@@ -342,6 +351,11 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 									ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 										ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 										ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+										if repo.isMultiRepo() {
+											components.Badge(pal.SurfaceMuted, pal.TextMuted, a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)}))
+										} else if repo.NonGit {
+											components.Badge(pal.SurfaceMuted, pal.TextMuted, a.t("sidebar.folderBadge"))
+										}
 									})
 									if selected {
 										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
@@ -754,7 +768,7 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 	a.openThreadInPane(pane, th.ID)
 	if !th.IsDemo {
 		a.savePreferences()
-		if th.hasGitRepo() {
+		if a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
@@ -827,7 +841,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 	a.openThreadInPane(pane, th.ID)
 	if !th.IsDemo {
 		a.savePreferences()
-		if th.hasGitRepo() {
+		if a.threadHasGitDiffs(th) {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}

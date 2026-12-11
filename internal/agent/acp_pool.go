@@ -800,7 +800,11 @@ func startACPWithPool(
 			}
 			session = worker.session.Load()
 			sid := session.SessionID
-			mode := cfg.ModeID
+			targetMode := cfg.ModeID
+			if cfg.ResolveMode != nil {
+				targetMode = cfg.ResolveMode(*session, targetMode)
+			}
+			mode := targetMode
 			if !cfg.ModePerTurn && mode == worker.lastMode {
 				mode = ""
 			}
@@ -810,7 +814,7 @@ func startACPWithPool(
 			}
 			// A live notification received during setup may be newer than the setup snapshot.
 			worker.session.CompareAndSwap(session, &configured)
-			worker.lastMode = cfg.ModeID
+			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
 			if supportsACPCLISessions(req.Provider) {
 				emit(worker.session.Load().configEvent(req.Provider))

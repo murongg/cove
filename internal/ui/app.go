@@ -50,6 +50,7 @@ type App struct {
 	removingWorktrees map[string]bool
 	CommitModal       CommitModalState
 	NewWorktree       NewWorktreeModalState
+	FolderImport      FolderImportModalState
 	ModelPicker       ModelPickerState
 	SimplePicker      SimplePickerState
 	LangPicker        LangPickerState
@@ -134,9 +135,13 @@ type App struct {
 	NotifyComplete    bool
 	HookPort          string
 	MobileSyncEnabled bool
-	// MobileSyncNetwork is "" (prefer Tailscale when detected) or "lan".
+	// MobileSyncNetwork is "" (auto: relay -> tailscale -> lan), "relay", "tailscale", or "lan".
 	MobileSyncNetwork string
 	MobileQRModalOpen bool
+	RelayEnabled      bool
+	RelayURL          string
+	RelaySecret       string
+	RelayHostID       string
 
 	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
 	SearchQuery              string
@@ -171,6 +176,7 @@ type App struct {
 	MarkdownOpts          markdown.Options
 	ReasoningMDOpts       markdown.Options
 	UserMDOpts            markdown.Options
+	diagramCache          diagramCacheStore
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner       agent.Runner
@@ -253,6 +259,7 @@ func NewApp() *App {
 			ProviderMiMoCode:    true,
 			ProviderKimi:        true,
 			ProviderDSH:         true,
+			ProviderDroid:       true,
 			ProviderOhMyPi:      true,
 			ProviderCodeBuddy:   true,
 		},
@@ -268,6 +275,7 @@ func NewApp() *App {
 			ProviderMiMoCode:    agent.DefaultModels(agent.ProviderMiMoCode),
 			ProviderKimi:        agent.DefaultModels(agent.ProviderKimi),
 			ProviderDSH:         agent.DefaultModels(agent.ProviderDSH),
+			ProviderDroid:       agent.DefaultModels(agent.ProviderDroid),
 			ProviderOhMyPi:      agent.DefaultModels(agent.ProviderOhMyPi),
 			ProviderCodeBuddy:   agent.DefaultModels(agent.ProviderCodeBuddy),
 		},
@@ -318,6 +326,14 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.SkippedVersion = p.SkippedVersion
 	a.MobileSyncEnabled = p.MobileSyncOn()
 	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
+	a.RelayEnabled = p.RelayEnabled
+	a.RelayURL = strings.TrimSpace(p.RelayURL)
+	a.RelayHostID = strings.TrimSpace(p.RelayHostID)
+	if secPath := a.relaySecretPath(); secPath != "" {
+		if sec, err := remote.LoadRelaySecret(secPath); err == nil {
+			a.RelaySecret = sec
+		}
+	}
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -385,8 +401,12 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		seenRepoIDs := map[string]bool{}
 		for _, sr := range p.Repos {
 			base := sr.BaseBranch
-			if base == "" {
-				base = a.DefaultBaseBranch
+			var branches []string
+			if !sr.NonGit {
+				if base == "" {
+					base = a.DefaultBaseBranch
+				}
+				branches = []string{base}
 			}
 			repoID := sr.ID
 			if repoID == "" || seenRepoIDs[repoID] {
@@ -399,7 +419,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Name:       sr.Name,
 				Path:       sr.Path,
 				BaseBranch: base,
-				Branches:   []string{base},
+				Branches:   branches,
+				NonGit:     sr.NonGit,
+				SubRepos:   slices.Clone(sr.SubRepos),
 				RemoteHost: sr.RemoteHost,
 				RemoteSlug: sr.RemoteSlug,
 				AvatarPath: sr.AvatarPath,
@@ -821,6 +843,8 @@ func (a *App) savePreferences() {
 			Name:       r.Name,
 			Path:       r.Path,
 			BaseBranch: r.BaseBranch,
+			NonGit:     r.NonGit,
+			SubRepos:   slices.Clone(r.SubRepos),
 			RemoteHost: r.RemoteHost,
 			RemoteSlug: r.RemoteSlug,
 			AvatarPath: r.AvatarPath,
@@ -940,6 +964,9 @@ func (a *App) savePreferences() {
 		SkippedVersion:    a.SkippedVersion,
 		MobileSyncEnabled: &mobileSyncOn,
 		MobileSyncNetwork: a.MobileSyncNetwork,
+		RelayEnabled:      a.RelayEnabled,
+		RelayURL:          strings.TrimSpace(a.RelayURL),
+		RelayHostID:       strings.TrimSpace(a.RelayHostID),
 	}
 
 	a.enqueuePersist(func() {
@@ -1372,7 +1399,7 @@ func (a *App) resolvePalette() components.Palette {
 		a.MarkdownOpts.LoadImage = a.loadMarkdownImage
 	}
 	if a.MarkdownOpts.Block == nil {
-		a.MarkdownOpts.Block = a.renderMarkdownImageBlock
+		a.MarkdownOpts.Block = a.renderMarkdownBlock
 	}
 	if a.MarkdownOpts.OnLink == nil {
 		a.MarkdownOpts.OnLink = a.openMarkdownLink
@@ -1392,6 +1419,7 @@ func (a *App) resolvePalette() components.Palette {
 	if a.MarkdownOpts.CodeLink == nil {
 		a.MarkdownOpts.CodeLink = a.resolveCodeLink
 	}
+	a.installMarkdownDiagramHooks(&a.MarkdownOpts)
 
 	rsTheme := markdown.DefaultTheme(uiTheme)
 	rsTheme.Font = pal.UIFont
@@ -1411,7 +1439,7 @@ func (a *App) resolvePalette() components.Palette {
 		a.ReasoningMDOpts.LoadImage = a.loadMarkdownImage
 	}
 	if a.ReasoningMDOpts.Block == nil {
-		a.ReasoningMDOpts.Block = a.renderMarkdownImageBlock
+		a.ReasoningMDOpts.Block = a.renderMarkdownBlock
 	}
 	if a.ReasoningMDOpts.OnLink == nil {
 		a.ReasoningMDOpts.OnLink = a.openMarkdownLink
@@ -1431,6 +1459,7 @@ func (a *App) resolvePalette() components.Palette {
 	if a.ReasoningMDOpts.CodeLink == nil {
 		a.ReasoningMDOpts.CodeLink = a.resolveCodeLink
 	}
+	a.installMarkdownDiagramHooks(&a.ReasoningMDOpts)
 
 	userTheme := markdown.DefaultTheme(uiTheme)
 	userTheme.Font = pal.UIFont
@@ -2513,19 +2542,31 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
+	if repo.NonGit {
+		// Non-Git and multi-repo parent folders always launch directly in the folder.
+		effectiveMode = NewSessionMainRepo
+	}
 	bases := a.repoBranches(repo)
-	base := bases[tab.NewBranchIdx%len(bases)]
+	base := ""
+	if len(bases) > 0 {
+		base = bases[tab.NewBranchIdx%len(bases)]
+	}
 	slug := a.branchSlugForPrompt(titleSrc)
 	branch := "task/" + slug
-	a.rememberRepoBranch(repo, base)
+	if !repo.NonGit {
+		a.rememberRepoBranch(repo, base)
+	}
 	a.rememberModelSelection(model.Provider, modelID, effort, !repo.IsDemo)
 	a.rememberModeSelection(model.Provider, mode, !repo.IsDemo)
 
-	// Case 1: Main repository checkout directory (no new `git worktree add`).
+	// Case 1: Main repository checkout or local folder directory (no new `git worktree add`).
 	if effectiveMode == NewSessionMainRepo {
-		mainBranch := repo.BaseBranch
-		if mainBranch == "" {
-			mainBranch = base
+		mainBranch := ""
+		if !repo.NonGit {
+			mainBranch = repo.BaseBranch
+			if mainBranch == "" {
+				mainBranch = base
+			}
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
@@ -2553,11 +2594,18 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			},
 		}
 		if th.IsDemo || a.Runner == nil {
-			reply.Text = a.tf("reply.openedInMainRepo", map[string]any{
-				"repo":   repo.Name,
-				"branch": mainBranch,
-				"model":  displayLabel,
-			})
+			if repo.NonGit {
+				reply.Text = a.tf("reply.openedInFolder", map[string]any{
+					"folder": repo.Name,
+					"model":  displayLabel,
+				})
+			} else {
+				reply.Text = a.tf("reply.openedInMainRepo", map[string]any{
+					"repo":   repo.Name,
+					"branch": mainBranch,
+					"model":  displayLabel,
+				})
+			}
 			th.Status = StatusReady
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
@@ -2573,7 +2621,9 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		if !th.IsDemo && a.Runner != nil {
 			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
-			a.refreshThreadDiffsAsync(th, nil, false)
+			if a.threadHasGitDiffs(th) {
+				a.refreshThreadDiffsAsync(th, nil, false)
+			}
 		}
 		return
 	}
@@ -2937,12 +2987,19 @@ func (a *App) openNewWorktreeModal(repo Repo) {
 	a.closeModelPicker()
 	a.SimplePicker.Open = false
 
-	base := a.preferredBaseBranch(repo)
+	base := ""
+	targetMode := 0
+	if repo.NonGit {
+		targetMode = 1
+	} else {
+		base = a.preferredBaseBranch(repo)
+	}
 	prov := a.preferredAgent(a.selectableAgents()).Provider
 	a.NewWorktree = NewWorktreeModalState{
 		Open:           true,
 		RepoID:         repo.ID,
 		RepoName:       repo.Name,
+		TargetMode:     targetMode,
 		BranchName:     "",
 		BaseBranch:     base,
 		BranchDropOpen: false,
@@ -2963,7 +3020,7 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 	}
 	rawBranch := strings.TrimSpace(a.NewWorktree.BranchName)
 	baseBranch := strings.TrimSpace(a.NewWorktree.BaseBranch)
-	if baseBranch == "" {
+	if baseBranch == "" && !repo.NonGit {
 		branches := a.repoBranches(repo)
 		if len(branches) > 0 {
 			baseBranch = branches[0]
@@ -2979,6 +3036,9 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		effort = a.defaultEffortFor(prov)
 	}
 	targetMode := a.NewWorktree.TargetMode
+	if repo.NonGit {
+		targetMode = 1
+	}
 	a.NewWorktree.Open = false
 	a.NewWorktree.BranchDropOpen = false
 	a.NewWorktree.AgentDropOpen = false
@@ -2992,16 +3052,21 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
 	}
 
-	// Direct Main Directory session: attach to repo.Path without creating a worktree.
+	// Direct Main Directory / Local Folder session: attach to repo.Path without creating a worktree.
 	if targetMode == 1 {
-		mainBranch := repo.BaseBranch
-		if mainBranch == "" {
-			mainBranch = baseBranch
+		mainBranch := ""
+		title := repo.Name
+		if !repo.NonGit {
+			mainBranch = repo.BaseBranch
+			if mainBranch == "" {
+				mainBranch = baseBranch
+			}
+			title = mainBranch
 		}
 		th := &Thread{
 			ID:           a.nextID("th"),
 			RepoID:       repo.ID,
-			Title:        mainBranch,
+			Title:        title,
 			Branch:       mainBranch,
 			BaseBranch:   mainBranch,
 			WorktreePath: repo.Path,
@@ -3025,7 +3090,9 @@ func (a *App) submitNewWorktreeModal(repo Repo, openInTUI bool) {
 		}
 		if !repo.IsDemo {
 			a.savePreferences()
-			a.refreshThreadDiffsAsync(th, nil, false)
+			if a.threadHasGitDiffs(th) {
+				a.refreshThreadDiffsAsync(th, nil, false)
+			}
 		}
 		return
 	}

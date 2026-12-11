@@ -220,6 +220,25 @@ fun ProviderBrandIcon(provider: AgentProvider, size: Dp = 18.dp, tint: Color? = 
                     cornerRadius = CornerRadius(w * 0.07f, w * 0.07f)
                 )
             }
+            AgentProvider.DROID -> {
+                val stroke = w * 0.11f
+                drawLine(fg, Offset(w * 0.50f, w * 0.14f), Offset(w * 0.50f, w * 0.28f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawRoundRect(
+                    color = fg,
+                    topLeft = Offset(w * 0.16f, w * 0.28f),
+                    size = Size(w * 0.68f, w * 0.54f),
+                    cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawRoundRect(
+                    color = fg.copy(alpha = 0.28f),
+                    topLeft = Offset(w * 0.29f, w * 0.45f),
+                    size = Size(w * 0.42f, w * 0.19f),
+                    cornerRadius = CornerRadius(w * 0.095f, w * 0.095f)
+                )
+                drawCircle(fg, radius = w * 0.055f, center = Offset(w * 0.40f, w * 0.545f))
+                drawCircle(fg, radius = w * 0.055f, center = Offset(w * 0.60f, w * 0.545f))
+            }
             AgentProvider.ZCODE, AgentProvider.PI, AgentProvider.GROK, AgentProvider.MIMOCODE,
             AgentProvider.OH_MY_PI, AgentProvider.CODEBUDDY -> {
                 val prompt = Path().apply {

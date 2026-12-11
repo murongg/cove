@@ -2,9 +2,11 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -617,4 +619,257 @@ func TestFileDiffAgainstBase(t *testing.T) {
 	if unchanged != nil {
 		t.Fatalf("expected nil for unchanged file hello.go, got %+v", unchanged)
 	}
+}
+
+func initSyntheticRepoAt(t *testing.T, dir, branch, fileName, content string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+		}
+	}
+	run("init", "-b", branch)
+	if err := os.WriteFile(filepath.Join(dir, fileName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", fileName)
+	run("commit", "-m", "initial commit")
+}
+
+func TestInspectWorkspaceGitPlainAndMultiRepo(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Regular Git repository.
+	gitDir := initSyntheticRepo(t)
+	gitInfo, err := InspectWorkspace(ctx, gitDir)
+	if err != nil {
+		t.Fatalf("InspectWorkspace(gitDir): %v", err)
+	}
+	if !gitInfo.IsGit || len(gitInfo.SubRepos) != 0 {
+		t.Fatalf("expected regular Git repo, got %+v", gitInfo)
+	}
+
+	// 2. Plain non-Git folder.
+	plainDir := filepath.Join(t.TempDir(), "notes-workspace")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plainDir, "todo.md"), []byte("# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plainInfo, err := InspectWorkspace(ctx, plainDir)
+	if err != nil {
+		t.Fatalf("InspectWorkspace(plainDir): %v", err)
+	}
+	if plainInfo.IsGit || plainInfo.Name != "notes-workspace" || len(plainInfo.SubRepos) != 0 {
+		t.Fatalf("expected plain non-Git folder, got %+v", plainInfo)
+	}
+
+	// 3. Non-existent directory fails cleanly.
+	if _, err := InspectWorkspace(ctx, filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
+		t.Fatalf("expected error for missing directory")
+	}
+
+	// 4. Multi-repo parent folder (depth 1 & depth 2, skipping hidden and node_modules).
+	parent := filepath.Join(t.TempDir(), "acme-suite")
+	initSyntheticRepoAt(t, filepath.Join(parent, "api"), "main", "server.go", "package api\n")
+	initSyntheticRepoAt(t, filepath.Join(parent, "web"), "develop", "index.ts", "export const v = 1;\n")
+	initSyntheticRepoAt(t, filepath.Join(parent, "services", "auth"), "main", "auth.go", "package auth\n")
+	initSyntheticRepoAt(t, filepath.Join(parent, ".hidden-repo"), "main", "x.txt", "hidden\n")
+	initSyntheticRepoAt(t, filepath.Join(parent, "node_modules", "ignored-pkg"), "main", "x.txt", "ignored\n")
+
+	multiInfo, err := InspectWorkspace(ctx, parent)
+	if err != nil {
+		t.Fatalf("InspectWorkspace(parent): %v", err)
+	}
+	if multiInfo.IsGit || multiInfo.Name != "acme-suite" {
+		t.Fatalf("expected multi-repo non-Git parent, got %+v", multiInfo)
+	}
+	if len(multiInfo.SubRepos) != 3 {
+		t.Fatalf("expected 3 discovered sub-repos, got %d: %+v", len(multiInfo.SubRepos), multiInfo.SubRepos)
+	}
+	wantRels := []string{"api", "services/auth", "web"}
+	for i, wantRel := range wantRels {
+		sub := multiInfo.SubRepos[i]
+		if sub.RelPath != wantRel || !sub.IsGit {
+			t.Fatalf("sub[%d] = %+v, want RelPath=%q IsGit=true", i, sub, wantRel)
+		}
+	}
+	if multiInfo.SubRepos[2].BaseBranch != "develop" {
+		t.Fatalf("expected web sub-repo base branch develop, got %q", multiInfo.SubRepos[2].BaseBranch)
+	}
+
+	// 5. MultiRepoStatusAndDiffs aggregates edits across child repos with relative prefixes.
+	clean, err := MultiRepoStatusAndDiffs(ctx, parent, wantRels)
+	if err != nil {
+		t.Fatalf("MultiRepoStatusAndDiffs clean: %v", err)
+	}
+	if len(clean) != 0 {
+		t.Fatalf("expected 0 clean changes, got %+v", clean)
+	}
+
+	if err := os.WriteFile(filepath.Join(parent, "api", "server.go"), []byte("package api\n// updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "web", "new.ts"), []byte("export const n = 2;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := MultiRepoStatusAndDiffs(ctx, parent, wantRels)
+	if err != nil {
+		t.Fatalf("MultiRepoStatusAndDiffs dirty: %v", err)
+	}
+	byPath := map[string]FileChange{}
+	for _, ch := range changes {
+		byPath[ch.Path] = ch
+	}
+	if ch, ok := byPath["api/server.go"]; !ok || ch.ChangeKind != "M" || !strings.Contains(ch.NewContent, "updated") {
+		t.Fatalf("expected prefixed api/server.go modification, got %+v", byPath)
+	}
+	if ch, ok := byPath["web/new.ts"]; !ok || ch.ChangeKind != "A" {
+		t.Fatalf("expected prefixed web/new.ts addition, got %+v", byPath)
+	}
+}
+
+func TestInspectRepoClassifiesNonGitDir(t *testing.T) {
+	resetGitBinaryCacheForTest()
+	t.Cleanup(resetGitBinaryCacheForTest)
+
+	plainDir := t.TempDir()
+	_, err := InspectRepo(context.Background(), plainDir)
+	if !errors.Is(err, ErrNotGitRepo) {
+		t.Fatalf("expected ErrNotGitRepo for non-git dir, got: %v", err)
+	}
+	if errors.Is(err, ErrGitUnavailable) {
+		t.Fatalf("non-git dir must not be classified as ErrGitUnavailable: %v", err)
+	}
+}
+
+func TestRunGitFallsBackOnXCRunErrorAndCachesWorkingBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub test")
+	}
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	repoDir := initSyntheticRepo(t)
+
+	// Put a broken macOS xcrun stub named "git" first on PATH.
+	stubDir := t.TempDir()
+	brokenGit := filepath.Join(stubDir, "git")
+	stubScript := "#!/bin/sh\necho 'xcrun: error: unable to load libxcrun (dlopen(/Library/Developer/CommandLineTools/usr/lib/libxcrun.dylib, 0x0005))' >&2\nexit 1\n"
+	if err := os.WriteFile(brokenGit, []byte(stubScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prevFallbacks := gitFallbackCandidates
+	gitFallbackCandidates = []string{filepath.Join(t.TempDir(), "missing-git"), realGit}
+	resetGitBinaryCacheForTest()
+	t.Cleanup(func() {
+		gitFallbackCandidates = prevFallbacks
+		resetGitBinaryCacheForTest()
+	})
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	info, err := InspectRepo(context.Background(), repoDir)
+	if err != nil {
+		t.Fatalf("expected InspectRepo to recover via fallback git, got: %v", err)
+	}
+	if info.BaseBranch != "main" {
+		t.Fatalf("expected base branch main, got %q", info.BaseBranch)
+	}
+	if cached := cachedGitBinary(); cached != realGit {
+		t.Fatalf("expected working fallback %q to be cached, got %q", realGit, cached)
+	}
+}
+
+func TestInspectRepoClassifiesXCRunAndDubiousOwnershipAccurately(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub test")
+	}
+
+	t.Run("xcrun broken with no fallback", func(t *testing.T) {
+		stubDir := t.TempDir()
+		brokenGit := filepath.Join(stubDir, "git")
+		stubScript := "#!/bin/sh\necho 'xcrun: error: unable to load libxcrun (dlopen(/Library/Developer/CommandLineTools/usr/lib/libxcrun.dylib, 0x0005))' >&2\nexit 1\n"
+		if err := os.WriteFile(brokenGit, []byte(stubScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		prevFallbacks := gitFallbackCandidates
+		gitFallbackCandidates = nil
+		resetGitBinaryCacheForTest()
+		t.Cleanup(func() {
+			gitFallbackCandidates = prevFallbacks
+			resetGitBinaryCacheForTest()
+		})
+		t.Setenv("PATH", stubDir)
+
+		_, err := InspectRepo(context.Background(), t.TempDir())
+		if !errors.Is(err, ErrGitUnavailable) {
+			t.Fatalf("expected ErrGitUnavailable for broken xcrun, got: %v", err)
+		}
+		if errors.Is(err, ErrNotGitRepo) {
+			t.Fatalf("broken xcrun must not be mislabeled as ErrNotGitRepo: %v", err)
+		}
+		if !strings.Contains(err.Error(), "xcode-select --install") {
+			t.Fatalf("expected actionable xcode-select hint, got: %v", err)
+		}
+
+		// InspectWorkspace must propagate ErrGitUnavailable for a .git folder,
+		// while still allowing a plain non-Git folder to open.
+		fakeRepo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(fakeRepo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InspectWorkspace(context.Background(), fakeRepo); !errors.Is(err, ErrGitUnavailable) {
+			t.Fatalf("expected InspectWorkspace on .git dir to return ErrGitUnavailable, got: %v", err)
+		}
+		plainInfo, err := InspectWorkspace(context.Background(), t.TempDir())
+		if err != nil || plainInfo.IsGit {
+			t.Fatalf("expected InspectWorkspace on plain dir to succeed without git, got info=%+v err=%v", plainInfo, err)
+		}
+	})
+
+	t.Run("dubious ownership is not mislabeled as not a git repo", func(t *testing.T) {
+		stubDir := t.TempDir()
+		stubGit := filepath.Join(stubDir, "git")
+		stubScript := "#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /tmp/demo' >&2\nexit 128\n"
+		if err := os.WriteFile(stubGit, []byte(stubScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		prevFallbacks := gitFallbackCandidates
+		gitFallbackCandidates = nil
+		resetGitBinaryCacheForTest()
+		t.Cleanup(func() {
+			gitFallbackCandidates = prevFallbacks
+			resetGitBinaryCacheForTest()
+		})
+		t.Setenv("PATH", stubDir)
+
+		_, err := InspectRepo(context.Background(), t.TempDir())
+		if err == nil {
+			t.Fatal("expected error for dubious ownership")
+		}
+		if errors.Is(err, ErrNotGitRepo) || errors.Is(err, ErrGitUnavailable) {
+			t.Fatalf("dubious ownership should not be mislabeled as ErrNotGitRepo or ErrGitUnavailable: %v", err)
+		}
+		if !strings.Contains(err.Error(), "dubious ownership") {
+			t.Fatalf("expected original dubious ownership message preserved, got: %v", err)
+		}
+	})
 }

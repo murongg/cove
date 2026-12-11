@@ -34,7 +34,7 @@ Instead of juggling terminal tabs or risking branch conflicts when delegating ta
 - **Local CLI Coding Agents** — Auto-detects installed CLIs on your `PATH`, streams thinking/tool/plan/usage updates, supports session resume, model & thinking-effort pickers, image/file attachments, inline tool approval cards, and built-in CLI update checks.
 - **Multi-Tab & Split-Pane Workflow** — Organize active worktrees across tabs (pin, color-tag, rename, drag-reorder), open side-by-side split panes (`Cmd/Ctrl+\`), and jump anywhere with the `Cmd/Ctrl+K` Command Palette.
 - **Built-in Diff Inspector & Embedded Terminal** — Review changes in a collapsible Unified/Split diff inspector (`Cmd/Ctrl+D`) and pop up a worktree-scoped native `libghostty-vt` terminal tray (`Ctrl+\``) whenever you need a shell.
-- **Native Mobile Companion & Headless Daemon** — Pair **Cove Mobile** (native SwiftUI for iOS 18+ with Live Activities & Face ID, native Kotlin Jetpack Compose for Android 8.0+) via QR code over LAN or [Tailscale](docs/tailscale-setup.md), or run `cove serve` headless on an always-on host.
+- **Native Mobile Companion & Headless Daemon** — Pair **Cove Mobile** (native SwiftUI for iOS 18+ with Live Activities & Face ID, native Kotlin Jetpack Compose for Android 8.0+) via QR code over LAN, [Tailscale](docs/en/tailscale-setup.md), or a [self-hosted relay](docs/en/relay-setup.md) (`cove-serve relay`, no VPN required), or run `cove serve` headless on an always-on host.
 - **Polished Native UX & 8 Languages** — Light/Dark OKLCH themes, customizable UI/monospace fonts & zoom, SHA-256 verified in-app auto-updates, and full localization in **English**, **简体中文**, **繁體中文**, **日本語**, **한국어**, **Español**, **Français**, and **Deutsch**.
 
 ## Supported Coding Agents
@@ -100,9 +100,10 @@ CGO_ENABLED=0 go build -o cove .
 
 Cove can stream live agent sessions, tool approvals, and diffs to **Cove Mobile** on your phone:
 
-1. **From Desktop:** Open **Settings → General → Mobile LAN Real-Time Sync**, toggle it on, and scan the QR code from Cove Mobile.
-2. **Over Tailscale (anywhere, 4G/5G):** Cove automatically detects your local Tailscale tailnet and advertises your Tailscale IP or `tailscale serve` HTTPS URL in the pairing QR code. See [docs/tailscale-setup.md](docs/tailscale-setup.md) for the step-by-step setup guide.
-3. **Headless Daemon:** Run Cove on an always-on Mac mini, Linux box, or Windows host without a GUI. The one-click installers download the lightweight headless `cove-serve` binary (built from `cmd/cove-serve` with zero GUI dependencies, falling back to the full archive on older releases) and configure auto-start (`systemd` on Linux, `launchd` on macOS, Scheduled Task on Windows):
+1. **From Desktop:** Open **Settings → Remote & Mobile → Mobile LAN sync**, toggle it on, and scan the QR code from Cove Mobile.
+2. **Over Tailscale (anywhere, 4G/5G):** Cove automatically detects your local Tailscale tailnet and advertises your Tailscale IP or `tailscale serve` HTTPS URL in the pairing QR code. See [docs/en/tailscale-setup.md](docs/en/tailscale-setup.md) for the step-by-step setup guide.
+3. **Via Self-Hosted Relay (anywhere, no VPN):** Keep Cove running on your local computer and route mobile traffic through a lightweight stateless `cove-serve relay` server on your own VPS (`cove-serve relay` + outbound WebSocket/`yamux` reverse tunnel — no Tailscale or mobile VPN needed). Configure it in **Settings → Remote & Mobile → Self-hosted relay** or pass `--relay` / `--relay-secret` to `cove-serve`. See [docs/en/relay-setup.md](docs/en/relay-setup.md) for Caddy, Nginx, and systemd setup examples.
+4. **Headless Daemon:** Run Cove on an always-on Mac mini, Linux box, or Windows host without a GUI. The one-click installers download the lightweight headless `cove-serve` binary (built from `cmd/cove-serve` with zero GUI dependencies, falling back to the full archive on older releases) and configure auto-start (`systemd` on Linux, `launchd` on macOS, Scheduled Task on Windows):
 
 ```sh
 # macOS & Linux — one-click install & start background service
@@ -159,7 +160,7 @@ Use `--no-tailscale` to restrict pairing advertisements to LAN only, or configur
 cove/
 ├── main.go                 # Desktop entry point, native menus, CLI dispatch (`--version`, `serve`)
 ├── assets/                 # App icon and SVG branding assets
-├── docs/                   # Guides (e.g. Tailscale mobile setup)
+├── docs/                   # Guides (Tailscale, self-hosted relay, privacy)
 ├── internal/
 │   ├── agent/              # Streaming runners for 8 local CLI agents, ACP pool, hook server, CLI updater
 │   ├── components/         # Reusable, domain-agnostic native UI kit (MyGo)
@@ -199,4 +200,4 @@ Cove is distributed under the [MIT License](LICENSE). Third-party components ret
 
 - [Contributing](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Private vulnerability reporting](SECURITY.md)
-- [Privacy and data flow](docs/privacy.md)
+- [Privacy and data flow](docs/en/privacy.md)

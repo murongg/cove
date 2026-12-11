@@ -409,7 +409,7 @@ func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, ref *toolF
 		a.Sync()
 		return true
 	}
-	if !t.IsDemo && t.hasGitRepo() && strings.TrimSpace(t.WorktreePath) != "" {
+	if !t.IsDemo && a.threadHasGitDiffs(t) && strings.TrimSpace(t.WorktreePath) != "" {
 		a.ActiveThreadID = t.ID
 		a.ShowDiff = true
 		a.Sync()

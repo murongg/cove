@@ -242,6 +242,45 @@ func probeAuthStatusWithEnv(p Provider, home string, getenv func(string) string)
 			}
 		}
 		return AuthStatus{Provider: p, State: AuthStateUnauthenticated}
+
+	case ProviderDroid:
+		if env("FACTORY_API_KEY") != "" {
+			return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: "FACTORY_API_KEY"}
+		}
+		factoryHome := env("FACTORY_HOME")
+		if factoryHome == "" && home != "" {
+			factoryHome = filepath.Join(home, ".factory")
+		}
+		if factoryHome != "" {
+			if nonEmptyFile(filepath.Join(factoryHome, "auth.v2.file")) {
+				return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: "auth.v2.file"}
+			}
+			for _, name := range []string{"auth.json", "credentials.json"} {
+				if nonEmptyJSONObject(filepath.Join(factoryHome, name)) {
+					return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: name}
+				}
+			}
+			for _, name := range []string{"settings.local.json", "settings.json"} {
+				if raw, err := os.ReadFile(filepath.Join(factoryHome, name)); err == nil {
+					var doc struct {
+						CustomModels []struct {
+							APIKey string `json:"apiKey"`
+						} `json:"customModels"`
+					}
+					if json.Unmarshal(raw, &doc) == nil {
+						for _, cm := range doc.CustomModels {
+							if strings.TrimSpace(cm.APIKey) != "" {
+								return AuthStatus{Provider: p, State: AuthStateAuthenticated, Source: name}
+							}
+						}
+					}
+				}
+			}
+		}
+		// Interactive `droid login` stores OAuth tokens in the OS system keyring
+		// rather than a plaintext file, so avoid flagging an unconfirmed install
+		// as unauthenticated.
+		return AuthStatus{Provider: p, State: AuthStateUnknown}
 	}
 
 	return AuthStatus{Provider: p, State: AuthStateUnknown}

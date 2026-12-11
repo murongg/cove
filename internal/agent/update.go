@@ -602,6 +602,37 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 		}
 		return UpdatePlan{}, errors.New("no supported package manager (npm, pnpm, bun, or yarn) found in PATH to update dsh")
 
+	case ProviderDroid:
+		pkg := "droid@latest"
+		switch method {
+		case InstallMethodNpm:
+			if plan, ok := makePkgPlan("npm", "install", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodPnpm:
+			if plan, ok := makePkgPlan("pnpm", "add", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodBun:
+			if plan, ok := makePkgPlan("bun", "add", "-g", pkg); ok {
+				return plan, nil
+			}
+		case InstallMethodYarn:
+			if plan, ok := makePkgPlan("yarn", "global", "add", pkg); ok {
+				return plan, nil
+			}
+		}
+		if strings.TrimSpace(binPath) == "" {
+			return UpdatePlan{}, errors.New("droid binary not found")
+		}
+		return UpdatePlan{
+			Provider:       provider,
+			Method:         InstallMethodNative,
+			Command:        binPath,
+			Args:           []string{"update"},
+			DisplayCommand: "droid update",
+		}, nil
+
 	default:
 		return UpdatePlan{}, fmt.Errorf("unsupported agent provider: %s", provider)
 	}
@@ -732,6 +763,13 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 			return ver, "https://github.com/deepseek-ai/deepseek-harness/releases", nil
 		}
 		return u.fetchGitHubLatest(ctx, "deepseek-ai/deepseek-harness")
+
+	case ProviderDroid:
+		ver, err := u.fetchNPMLatest(ctx, "droid")
+		if err != nil {
+			return "", "", err
+		}
+		return ver, "https://docs.factory.ai/changelog/cli-updates", nil
 
 	default:
 		return "", "", fmt.Errorf("unsupported provider %s", provider)

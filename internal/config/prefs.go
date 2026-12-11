@@ -9,15 +9,17 @@ import (
 	"strings"
 )
 
-// SavedRepo persists a user-registered local Git repository across launches.
+// SavedRepo persists a user-registered local repository or folder across launches.
 type SavedRepo struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	BaseBranch string `json:"base_branch"`
-	RemoteHost string `json:"remote_host,omitempty"`
-	RemoteSlug string `json:"remote_slug,omitempty"`
-	AvatarPath string `json:"avatar_path,omitempty"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Path       string   `json:"path"`
+	BaseBranch string   `json:"base_branch,omitempty"`
+	NonGit     bool     `json:"non_git,omitempty"`
+	SubRepos   []string `json:"sub_repos,omitempty"`
+	RemoteHost string   `json:"remote_host,omitempty"`
+	RemoteSlug string   `json:"remote_slug,omitempty"`
+	AvatarPath string   `json:"avatar_path,omitempty"`
 }
 
 // SavedToolItem persists one completed tool execution row in a chat turn.
@@ -212,8 +214,12 @@ type Preferences struct {
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
-	// "" auto-prefers Tailscale when detected, "lan" forces the Wi-Fi address.
+	// "" auto-prefers Tailscale when detected, "lan" forces the Wi-Fi address,
+	// "relay" advertises the configured self-hosted relay tunnel URL.
 	MobileSyncNetwork string `json:"mobile_sync_network,omitempty"`
+	RelayEnabled      bool   `json:"relay_enabled,omitempty"`
+	RelayURL          string `json:"relay_url,omitempty"`
+	RelayHostID       string `json:"relay_host_id,omitempty"`
 }
 
 // MobileSyncOn reports whether embedded LAN mobile sync should auto-start (default true).
@@ -227,7 +233,7 @@ func DefaultPreferences() Preferences {
 	return Preferences{
 		Onboarded:      false,
 		Locale:         "",
-		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "mimocode", "kimi", "dsh"},
+		EnabledAgents:  []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "mimocode", "kimi", "dsh", "droid"},
 		WorkspaceName:  "Cove Workspace",
 		FontSize:       DefaultFontSize,
 		WorktreeRoot:   "~/.worktrees",

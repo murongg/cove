@@ -21,6 +21,7 @@ enum class AgentProvider(
     MIMOCODE("mimocode", "MiMo Code", "MiMo Code", true),
     KIMI("kimi", "Kimi", "Kimi Code", true),
     DSH("dsh", "DSH", "DeepSeek Harness", true),
+    DROID("droid", "Droid", "Factory Droid", true),
     OH_MY_PI("ohmypi", "Oh My Pi", "Oh My Pi", true),
     CODEBUDDY("codebuddy", "CodeBuddy", "CodeBuddy", true);
 
@@ -37,6 +38,7 @@ enum class AgentProvider(
             "mimocode" -> MIMOCODE
             "kimi", "kimi-code", "kimicode" -> KIMI
             "dsh", "deepseek", "deepseek-harness" -> DSH
+            "droid", "factory", "factory-droid", "factorydroid" -> DROID
             "ohmypi", "oh-my-pi", "oh my pi", "omp" -> OH_MY_PI
             "codebuddy", "codebuddy-code", "cbc" -> CODEBUDDY
             else -> CLAUDE

@@ -173,6 +173,8 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 		args = kimiInteractiveArgs(req)
 	case ProviderDSH:
 		args = dshInteractiveArgs(req)
+	case ProviderDroid:
+		args = droidInteractiveArgs(req)
 
 	default: // ProviderClaude
 		if req.SessionID != "" {

@@ -17,7 +17,7 @@ func TestPreferencesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load missing file: %v", err)
 	}
-	if got.Onboarded || got.Locale != "" || len(got.EnabledAgents) != 10 || !slices.Contains(got.EnabledAgents, "mimocode") || !slices.Contains(got.EnabledAgents, "kimi") || !slices.Contains(got.EnabledAgents, "dsh") {
+	if got.Onboarded || got.Locale != "" || len(got.EnabledAgents) != 11 || !slices.Contains(got.EnabledAgents, "mimocode") || !slices.Contains(got.EnabledAgents, "kimi") || !slices.Contains(got.EnabledAgents, "dsh") || !slices.Contains(got.EnabledAgents, "droid") {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
 
@@ -249,5 +249,43 @@ func TestSavedRepoRemoteRoundTrip(t *testing.T) {
 	}
 	if len(got.Repos) != 1 || got.Repos[0].RemoteHost != "github.com" || got.Repos[0].RemoteSlug != "acme/demo" {
 		t.Fatalf("expected persisted repo remote metadata, got %+v", got.Repos)
+	}
+}
+
+func TestSavedRepoNonGitAndSubReposRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	want := Preferences{
+		Onboarded: true,
+		Repos: []SavedRepo{
+			{
+				ID:     "repo-plain",
+				Name:   "notes",
+				Path:   "/tmp/notes",
+				NonGit: true,
+			},
+			{
+				ID:       "repo-multi",
+				Name:     "suite",
+				Path:     "/tmp/suite",
+				NonGit:   true,
+				SubRepos: []string{"api", "web"},
+			},
+		},
+	}
+	if err := Save(path, want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(got.Repos) != 2 {
+		t.Fatalf("expected 2 saved repos, got %+v", got.Repos)
+	}
+	if !got.Repos[0].NonGit || len(got.Repos[0].SubRepos) != 0 {
+		t.Fatalf("unexpected plain folder repo: %+v", got.Repos[0])
+	}
+	if !got.Repos[1].NonGit || len(got.Repos[1].SubRepos) != 2 || got.Repos[1].SubRepos[0] != "api" || got.Repos[1].SubRepos[1] != "web" {
+		t.Fatalf("unexpected multi-repo folder: %+v", got.Repos[1])
 	}
 }

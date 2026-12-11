@@ -44,6 +44,8 @@ public struct ProviderBrandIcon: View {
                 KimiBrandMark(color: pal.text)
             } else if provider == .dsh {
                 DSHBrandMark(color: pal.text)
+            } else if provider == .droid {
+                DroidBrandMark(color: pal.text)
             } else {
                 Image(systemName: "terminal")
                     .resizable()
@@ -150,6 +152,33 @@ private struct DSHBrandMark: View {
             ctx.stroke(d, with: .color(color), style: stroke)
             let inner = Path(roundedRect: CGRect(x: w * 0.40, y: w * 0.43, width: w * 0.22, height: w * 0.14), cornerRadius: w * 0.07)
             ctx.fill(inner, with: .color(color.opacity(0.42)))
+        }
+    }
+}
+
+private struct DroidBrandMark: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let w = min(sz.width, sz.height)
+            let stroke = StrokeStyle(lineWidth: w * 0.11, lineCap: .round, lineJoin: .round)
+            var stem = Path()
+            stem.move(to: CGPoint(x: w * 0.50, y: w * 0.14))
+            stem.addLine(to: CGPoint(x: w * 0.50, y: w * 0.28))
+            ctx.stroke(stem, with: .color(color), style: stroke)
+
+            let head = Path(roundedRect: CGRect(x: w * 0.16, y: w * 0.28, width: w * 0.68, height: w * 0.54), cornerRadius: w * 0.14)
+            ctx.stroke(head, with: .color(color), style: stroke)
+
+            let visor = Path(roundedRect: CGRect(x: w * 0.29, y: w * 0.45, width: w * 0.42, height: w * 0.19), cornerRadius: w * 0.095)
+            ctx.fill(visor, with: .color(color.opacity(0.28)))
+
+            let r = w * 0.055
+            let leftEye = Path(ellipseIn: CGRect(x: w * 0.40 - r, y: w * 0.545 - r, width: r * 2, height: r * 2))
+            let rightEye = Path(ellipseIn: CGRect(x: w * 0.60 - r, y: w * 0.545 - r, width: r * 2, height: r * 2))
+            ctx.fill(leftEye, with: .color(color))
+            ctx.fill(rightEye, with: .color(color))
         }
     }
 }

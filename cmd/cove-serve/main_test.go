@@ -41,6 +41,16 @@ func TestCoveServeBinaryCLI(t *testing.T) {
 			}
 		}
 	}
+
+	relayHelpOut, err := exec.Command(binPath, "relay", "--help").CombinedOutput()
+	if err != nil {
+		t.Fatalf("relay --help failed: %v\n%s", err, relayHelpOut)
+	}
+	for _, want := range []string{"-addr", "-public-url", "-secret"} {
+		if !strings.Contains(string(relayHelpOut), want) {
+			t.Fatalf("relay --help missing %q:\n%s", want, string(relayHelpOut))
+		}
+	}
 }
 
 func TestCoveServeHasNoGUIDependencies(t *testing.T) {

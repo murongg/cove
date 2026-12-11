@@ -483,26 +483,26 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 	}
 
 	// All other agents should remain enabled after toggling off Codex.
-	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] || !app.EnabledAgents[ProviderZCode] || !app.EnabledAgents[ProviderPi] || !app.EnabledAgents[ProviderMiMoCode] || !app.EnabledAgents[ProviderKimi] || !app.EnabledAgents[ProviderDSH] {
+	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] || !app.EnabledAgents[ProviderZCode] || !app.EnabledAgents[ProviderPi] || !app.EnabledAgents[ProviderMiMoCode] || !app.EnabledAgents[ProviderKimi] || !app.EnabledAgents[ProviderDSH] || !app.EnabledAgents[ProviderDroid] {
 		t.Fatalf("unexpected enabled agents map: %+v", app.EnabledAgents)
 	}
 
 	// Finish onboarding and verify workspace opens + preferences persisted.
-	if err := tester.Click("进入 Cove (9)"); err != nil {
-		t.Fatalf("click 进入 Cove (9): %v", err)
+	if err := tester.Click("进入 Cove (10)"); err != nil {
+		t.Fatalf("click 进入 Cove (10): %v", err)
 	}
 	if app.ShowOnboarding {
 		t.Fatalf("expected ShowOnboarding false after completion")
 	}
-	if got := len(app.enabledModels()); got != 9 {
-		t.Fatalf("expected 9 enabled models, got %d", got)
+	if got := len(app.enabledModels()); got != 10 {
+		t.Fatalf("expected 10 enabled models, got %d", got)
 	}
 
 	saved, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("reload saved prefs: %v", err)
 	}
-	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 9 {
+	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 10 {
 		t.Fatalf("unexpected persisted prefs: %+v", saved)
 	}
 }

@@ -33,6 +33,7 @@ const (
 	ProviderMiMoCode    Provider = "mimocode"
 	ProviderKimi        Provider = "kimi"
 	ProviderDSH         Provider = "dsh"
+	ProviderDroid       Provider = "droid"
 	ProviderOhMyPi      Provider = "ohmypi"
 	ProviderCodeBuddy   Provider = "codebuddy"
 )
@@ -339,6 +340,8 @@ func BinaryName(p Provider) string {
 		return "kimi"
 	case ProviderDSH:
 		return "dsh"
+	case ProviderDroid:
+		return "droid"
 	case ProviderOhMyPi:
 		return "omp"
 	case ProviderCodeBuddy:
@@ -387,7 +390,7 @@ func ResolveCLI(bin string) (string, error) {
 
 // DetectCLIs checks for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderOhMyPi, ProviderCodeBuddy}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -463,6 +466,8 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return startKimiACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderDSH:
 		return startDSHACPWithPool(ctx, pool, binPath, req, onEvent)
+	case ProviderDroid:
+		return startDroidACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderOhMyPi, ProviderCodeBuddy:
 		cfg := acpCLIConfig(req)
 		bin, args, err := acpCLICommand(req.Provider, binPath, cfg.Args)
