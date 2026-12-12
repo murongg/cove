@@ -1296,6 +1296,33 @@ func (a *App) toggleLocale() {
 	a.savePreferences()
 }
 
+// ToggleSidebar returns to the workspace and toggles its sidebar.
+func (a *App) ToggleSidebar() {
+	if a.ShowOnboarding {
+		return
+	}
+	if a.ShowSettings {
+		a.closeSettings()
+	}
+	a.SidebarHidden = !a.SidebarHidden
+	a.closeRepoMenu()
+	a.closeSessionMenu()
+	a.markScreen()
+}
+
+// ToggleDiffPanel returns to the workspace and toggles the changes inspector.
+func (a *App) ToggleDiffPanel() {
+	if a.ShowOnboarding {
+		return
+	}
+	if a.ShowSettings {
+		a.closeSettings()
+	}
+	a.toggleDiffPanel()
+	a.markScreen()
+	a.markDiff()
+}
+
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
 	a.toggleSplitPane()
@@ -1736,23 +1763,8 @@ func (a *App) View() {
 		}
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
-		if a.ShowOnboarding || a.ShowSettings {
-			return
-		}
-		a.SidebarHidden = !a.SidebarHidden
-		a.closeRepoMenu()
-		a.closeSessionMenu()
-		a.markScreen()
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
-		if a.ShowOnboarding || a.ShowSettings {
-			return
-		}
-		a.toggleDiffPanel()
-		a.markScreen()
-		a.markDiff()
-	})
+	ui.Shortcut(ui.Cmd, ui.KeyB, a.ToggleSidebar)
+	ui.Shortcut(ui.Cmd, ui.KeyD, a.ToggleDiffPanel)
 	openNewTab := func() {
 		if a.ShowOnboarding || a.ShowSettings {
 			return

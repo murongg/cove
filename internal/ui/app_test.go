@@ -5406,3 +5406,37 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspacePanelCommandsCloseSettings(t *testing.T) {
+	for _, action := range []string{"act-toggle-sidebar", "act-toggle-diff"} {
+		t.Run(action, func(t *testing.T) {
+			a, tt := newHeadlessApp(false, "en")
+			defer a.Close()
+			a.ShowDiff = true
+			a.setPreviewFile(a.activeThread().ID, newDiffFile("sample.md", "sample.md", "", "", "sample"))
+			a.OpenSettings()
+			a.LangPicker.Open = true
+			a.Sync()
+			tt.Frame()
+			for _, item := range a.buildCommandPaletteItems() {
+				if item.id != action {
+					continue
+				}
+				item.run()
+				tt.Frame()
+				if a.ShowSettings || a.LangPicker.Open || !a.chatWrapEl.Valid() {
+					t.Error("panel command did not close settings and its picker")
+				}
+				if action == "act-toggle-sidebar" {
+					if !a.SidebarHidden || a.PreviewFile == nil {
+						t.Error("sidebar toggle changed the preview or left the sidebar open")
+					}
+				} else if a.ShowDiff || a.PreviewFile != nil || a.PreviewThreadID != "" {
+					t.Error("closed diff retained the file preview")
+				}
+				return
+			}
+			t.Fatal("missing panel command")
+		})
+	}
+}
