@@ -171,6 +171,52 @@ type Event struct {
 	Outcome          TurnOutcome
 }
 
+// TitleForSession ignores metadata from other sessions multiplexed on this stream.
+// Some CLIs (including Pi) omit the ID on their own title updates.
+func (e Event) TitleForSession(sessionID string) string {
+	if e.SessionID != "" && sessionID != "" && e.SessionID != sessionID {
+		return ""
+	}
+	return truncateLine(strings.Join(strings.Fields(e.SessionTitle), " "), 48)
+}
+
+// A CLI can announce names before the RPC that identifies the primary session
+// returns. Keep only the last name per ID until setup succeeds, including on forks.
+type sessionTitles struct {
+	mu      sync.Mutex
+	id      string
+	pending map[string]string
+}
+
+func (t *sessionTitles) update(id, title string, emit func(Event)) {
+	title = strings.TrimSpace(title)
+	if id == "" || title == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.id == "" {
+		if t.pending == nil {
+			t.pending = make(map[string]string)
+		}
+		t.pending[id] = title
+	} else if id == t.id {
+		emit(Event{Kind: EventSessionInfo, SessionID: id, SessionTitle: title})
+	}
+}
+
+func (t *sessionTitles) bind(id, initial string, emit func(Event)) {
+	// Serialize the setup snapshot with live notifications from the stdout reader.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.id = id
+	title := firstNonEmpty(t.pending[id], initial)
+	t.pending = nil
+	if title != "" {
+		emit(Event{Kind: EventSessionInfo, SessionID: id, SessionTitle: title})
+	}
+}
+
 // RunRequest describes one prompt turn to execute inside a worktree.
 type RunRequest struct {
 	Provider     Provider

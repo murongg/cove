@@ -309,6 +309,13 @@ func (p *ChatPane) currentTab() *ChatTab {
 	return p.Tabs[p.ActiveTab]
 }
 
+// A name chosen on a blank tab belongs to the session once the first prompt is sent.
+func (tab *ChatTab) bindThread(th *Thread) {
+	tab.ThreadID = th.ID
+	th.CustomTitle = tab.CustomTitle
+	tab.CustomTitle = ""
+}
+
 func (a *App) tabTitle(locale string, tab *ChatTab) string {
 	if tab == nil {
 		return i18n.T(locale, "tab.newChat")
@@ -318,7 +325,7 @@ func (a *App) tabTitle(locale string, tab *ChatTab) string {
 	}
 	if tab.ThreadID != "" {
 		if th := a.threadByID(tab.ThreadID); th != nil {
-			return th.Title
+			return th.displayTitle()
 		}
 	}
 	return i18n.T(locale, "tab.newChat")
@@ -597,7 +604,13 @@ func (a *App) commitRenameTab() {
 	}
 	_, _, tab := a.findPaneAndTab(a.RenameTab.PaneID, a.RenameTab.TabID)
 	if tab != nil {
-		tab.CustomTitle = a.RenameTab.Draft
+		if th := a.threadByID(tab.ThreadID); th != nil {
+			th.CustomTitle = a.RenameTab.Draft
+			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+		} else {
+			tab.CustomTitle = a.RenameTab.Draft
+		}
+		a.savePreferences()
 	}
 	a.RenameTab.Open = false
 	a.markTabs()

@@ -131,6 +131,7 @@ type Thread struct {
 	QueuedMessages []Message            `json:"queued_messages"`
 	Diffs          []DiffFile           `json:"diffs,omitempty"`
 	PermissionMode agent.PermissionMode `json:"permission_mode,omitempty"`
+	customTitle    string
 	queue          []queuedMessage
 	reviewNotes    []config.SavedReviewNote
 }

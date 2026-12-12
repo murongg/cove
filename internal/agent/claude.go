@@ -93,6 +93,7 @@ type claudeEnvelope struct {
 	Type            string                      `json:"type"`
 	Subtype         string                      `json:"subtype"`
 	SessionID       string                      `json:"session_id"`
+	Title           string                      `json:"title"`
 	ParentToolUseID string                      `json:"parent_tool_use_id"`
 	Result          string                      `json:"result"`
 	Errors          []string                    `json:"errors"`
@@ -158,6 +159,13 @@ func newClaudeParser() func(string, func(Event)) {
 		var env claudeEnvelope
 		if err := json.Unmarshal([]byte(line), &env); err != nil {
 			emit(Event{Kind: EventLog, Text: line})
+			return
+		}
+		// Title metadata can arrive from a subagent and must never rebind the session.
+		if env.Type == "system" && env.Subtype == "session_title_changed" {
+			if title := strings.TrimSpace(env.Title); title != "" && env.ParentToolUseID == "" {
+				emit(Event{Kind: EventSessionInfo, SessionID: env.SessionID, SessionTitle: title})
+			}
 			return
 		}
 		if env.SessionID != "" {

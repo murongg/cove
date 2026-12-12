@@ -32,6 +32,7 @@ Cove 是基于 [MyGo](https://github.com/egoist/mygo) 构建的 GPU 渲染原生
 
 - **并行 Git Worktree 隔离** — 为每个任务创建独立的 Git worktree 与分支，无需 `git stash`。可在工作区内直接查看变更、提交、推送并创建 Pull Request（基于系统 `git` 与 `gh` CLI）。
 - **支持本地 CLI 编程 Agent** — 自动探测 `PATH` 中已安装的 CLI，提供流式输出、会话恢复、模型与思考深度切换、图片/文件附件、内联权限审批卡片，以及内置 CLI 版本更新检查。
+- **会话标题** — Cove 先显示首条消息，收到本地 Agent 返回的标题后自动更新，无需额外调用模型。按 `Cmd/Ctrl+R` 可同时修改标签页和侧边栏中的会话名，清空名称即可恢复自动标题。
 - **多标签页与分屏工作流** — 支持多标签管理（固定、颜色标记、重命名、拖拽排序）、左右分屏并行对话（`Cmd/Ctrl+\`）以及全局 `Cmd/Ctrl+K` 命令面板。
 - **内置 Diff 审查与嵌入式终端** — 右侧可折叠的 Unified / Split 视图变更面板（`Cmd/Ctrl+D`），配合按 Worktree 隔离的上滑式原生 `libghostty-vt` 终端托盘（`Ctrl+\``）。
 - **原生移动端协同与无界面守护进程** — 支持二维码一键配对原生 **iOS**（SwiftUI，iOS 18+，支持实时活动 Live Activity 与 Face ID）和 **Android**（Kotlin Jetpack Compose，Android 8.0+）客户端；支持局域网、[Tailscale](docs/zh-CN/tailscale-setup.md) 或[自建中转服务器](docs/zh-CN/relay-setup.md)（`cove-serve relay`，手机免 VPN 直连）跨网访问，并可通过 `cove serve` 在常驻主机上无界面运行。

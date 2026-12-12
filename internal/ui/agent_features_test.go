@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -46,6 +47,117 @@ func (r *featureCaptureRunner) Start(_ context.Context, req agent.RunRequest, on
 		onEvent(agent.Event{Kind: agent.EventDone})
 	}
 	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestSessionTitleFollowsThreadAcrossRenameAndRestore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	prefs := config.DefaultPreferences()
+	prefs.Onboarded = true
+	prefs.Threads = []config.SavedThread{{
+		ID: "th-301", Title: "Sample prompt", SessionID: "session-a", Workspace: "quick", Provider: "codex",
+	}}
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences(path, prefs)
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("en")
+	th := app.activeThread()
+	update := func(id, title string) {
+		app.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionID: id, SessionTitle: title}, nil, false)
+		tester.Frame()
+	}
+	check := func(want string) {
+		t.Helper()
+		if _, ok := tester.Find("Tab " + want); !ok {
+			t.Errorf("tab title = %q, want %q", app.tabTitle("en", app.activeTab()), want)
+		}
+		if _, ok := tester.Find(want); !ok || !threadMatchesSidebarFilter(th, 0, strings.ToLower(want)) {
+			t.Errorf("sidebar missing %q", want)
+		}
+		app.CommandPalette.Query = want
+		if items := app.buildCommandPaletteItems(); len(items) == 0 || items[0].label != want {
+			t.Errorf("command palette missing %q", want)
+		}
+		if got := app.threadNotificationTaskTitle(th, "Codex"); got != want {
+			t.Errorf("notification title = %q, want %q", got, want)
+		}
+	}
+	update("session-a", "  Sample\n  parser  ")
+	update("session-b", "Different task")
+	update("session-a", "  ")
+	check("Sample parser")
+
+	app.startRenameTab("en", app.focusedPane(), app.activeTab())
+	app.RenameTab.Draft = "Pinned name"
+	app.commitRenameTab()
+	app.ThemeMode = 2
+	app.Sync()
+	update("session-a", "New suggestion")
+	check("Pinned name")
+	app.closeTab(app.focusedPane(), 0)
+	app.Close()
+
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app = NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	app.ApplyPreferences(path, loaded)
+	app.openThreadInPane(app.focusedPane(), "th-301")
+	th = app.threadByID("th-301")
+	tester = ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("en")
+	check("Pinned name")
+	app.startRenameTab("en", app.focusedPane(), app.activeTab())
+	app.RenameTab.Draft = ""
+	app.commitRenameTab()
+	tester.Frame()
+	check("New suggestion")
+}
+
+func TestSessionTitleOnRenamedBlankTab(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	pane := app.focusedPane()
+	tab := app.openBlankTabInMode(pane, NewSessionQuick)
+	tab.NewPrompt = "Sample\n  prompt"
+	app.startRenameTab("en", pane, tab)
+	app.RenameTab.Draft = "Chosen title"
+	app.commitRenameTab()
+	app.createThreadInTab(pane, tab)
+	th := app.threadByID(tab.ThreadID)
+	if th == nil || th.Title != "Sample prompt" {
+		t.Fatalf("missing single-line fallback for %q", tab.ThreadID)
+	}
+	app.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Suggested title"}, nil, false)
+	if title, _ := sessionDisplayLabel(th, ""); title != "Chosen title" {
+		t.Fatalf("sidebar title = %q", title)
+	}
+}
+
+func TestSessionTitleRestoresExistingTabName(t *testing.T) {
+	prefs := config.DefaultPreferences()
+	prefs.Threads = []config.SavedThread{{ID: "th-401", Title: "Sample prompt", Workspace: "quick", Provider: "pi"}}
+	prefs.ChatLayout = &config.SavedPane{Tabs: []config.SavedTab{{ThreadID: "th-401", Title: "User choice"}}}
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	if err := config.SaveIndex(path, prefs); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.ApplyPreferences(path, loaded)
+	th := app.threadByID("th-401")
+	app.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Agent choice"}, nil, false)
+	if title, _ := sessionDisplayLabel(th, ""); title != "User choice" {
+		t.Fatalf("restored sidebar title = %q", title)
+	}
 }
 
 func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
@@ -91,7 +203,7 @@ func TestUIContextWindowSuggestionsSlashCommandsAndFork(t *testing.T) {
 	if len(runner.reqs) != 1 || len(runner.reqs[0].Files) != 1 || runner.reqs[0].Files[0] != "/tmp/synthetic-readme.md" {
 		t.Fatalf("expected non-image file passed in req.Files, got %+v", runner.reqs)
 	}
-	if th.Title != "Auto Generated Title" && th.Title != "Check this file" {
+	if th.Title != "Auto Generated Title" {
 		t.Fatalf("unexpected thread title: %q", th.Title)
 	}
 	if len(th.AvailableCommands) != 1 || th.AvailableCommands[0].Name != "deploy" {

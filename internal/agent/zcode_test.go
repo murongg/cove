@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +80,7 @@ func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 
 	var (
 		gotSession   string
+		gotTitles    []string
 		gotThinking  strings.Builder
 		gotText      strings.Builder
 		gotApproval  *Event
@@ -98,6 +100,8 @@ func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 		switch ev.Kind {
 		case EventSession:
 			gotSession = ev.SessionID
+		case EventSessionInfo:
+			gotTitles = append(gotTitles, ev.SessionTitle)
 		case EventThinking:
 			gotThinking.WriteString(ev.Text)
 		case EventText:
@@ -124,6 +128,9 @@ func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 
 	if gotSession != "sess_zcode_001" {
 		t.Fatalf("expected session sess_zcode_001, got %q", gotSession)
+	}
+	if !slices.Equal(gotTitles, []string{"Run workspace checks", "Workspace audit"}) {
+		t.Errorf("unexpected ZCode session titles: %q", gotTitles)
 	}
 	if !strings.Contains(gotThinking.String(), "Planning shell check") {
 		t.Fatalf("expected streamed thinking text, got %q", gotThinking.String())
@@ -212,7 +219,7 @@ func TestZCodeAppServerResumeAndLegacyFallback(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	var gotSession string
+	var gotSession, gotTitle string
 	var gotText strings.Builder
 	for _, ev := range events {
 		if ev.Kind == EventError {
@@ -221,12 +228,18 @@ func TestZCodeAppServerResumeAndLegacyFallback(t *testing.T) {
 		if ev.Kind == EventSession {
 			gotSession = ev.SessionID
 		}
+		if ev.Kind == EventSessionInfo {
+			gotTitle = ev.SessionTitle
+		}
 		if ev.Kind == EventText {
 			gotText.WriteString(ev.Text)
 		}
 	}
 	if gotSession != "sess_existing_42" {
 		t.Fatalf("expected resumed session sess_existing_42, got %q", gotSession)
+	}
+	if gotTitle != "Resume workspace checks" {
+		t.Errorf("unexpected resumed session title: %q", gotTitle)
 	}
 	if !strings.Contains(gotText.String(), "resumed=sess_existing_42") || !strings.Contains(gotText.String(), "legacy_sub=1") {
 		t.Fatalf("expected legacy fallback + resume echo, got %q", gotText.String())
@@ -951,18 +964,23 @@ func TestHelperZCodeServer(t *testing.T) {
 					os.Exit(0)
 				}
 			}
-			writeObj(map[string]any{
-				"id":     id,
-				"result": map[string]any{"sessionId": sessionID},
-			})
+			result := map[string]any{"sessionId": sessionID}
+			if scenario == "full_turn" {
+				result = map[string]any{"session": map[string]any{
+					"sessionId": sessionID, "title": "New session", "titleSource": "default",
+				}}
+			}
+			writeObj(map[string]any{"id": id, "result": result})
 
 		case "session/resume":
 			if sid, ok := params["sessionId"].(string); ok && sid != "" {
 				sessionID = sid
 			}
 			writeObj(map[string]any{
-				"id":     id,
-				"result": map[string]any{"sessionId": sessionID},
+				"id": id,
+				"result": map[string]any{"session": map[string]any{
+					"sessionId": sessionID, "title": "Resume workspace checks", "titleSource": "generated",
+				}},
 			})
 
 		case "session/subscribe":
@@ -1069,6 +1087,26 @@ func TestHelperZCodeServer(t *testing.T) {
 
 			switch scenario {
 			case "full_turn":
+				for _, update := range []struct{ sid, source, title string }{
+					{sessionID, "first_input", "Inspect workspace and run go test"},
+					{sessionID, "", "Unknown source"},
+					{"", "generated", "Missing session"},
+					{"sess_child", "generated", "Child task"},
+					{sessionID, "generated", "  "},
+					{sessionID, "generated", " Run workspace checks "},
+				} {
+					writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+						"sessionId": update.sid, "type": "session.titleUpdated",
+						"payload": map[string]any{"source": update.source, "title": update.title, "previousTitle": ""},
+					}})
+				}
+				writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+					"sessionId": sessionID,
+					"event": map[string]any{
+						"type":    "session.titleUpdated",
+						"payload": map[string]any{"source": "custom", "title": "Workspace audit", "previousTitle": "Run workspace checks"},
+					},
+				}})
 				writeObj(map[string]any{
 					"method": "session/event",
 					"params": map[string]any{

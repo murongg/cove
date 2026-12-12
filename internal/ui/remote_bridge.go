@@ -955,7 +955,7 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 		ID:             th.ID,
 		RepoID:         th.RepoID,
 		RepoName:       repoName,
-		Title:          th.Title,
+		Title:          th.displayTitle(),
 		Snippet:        snippet,
 		Branch:         th.Branch,
 		BaseBranch:     th.BaseBranch,
@@ -1375,7 +1375,7 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	if title == "" {
 		title = "新会话"
 	}
-	title = truncateRunes(title, 44)
+	title = promptTitle(title)
 
 	var targetRepo *Repo
 	var customDir string

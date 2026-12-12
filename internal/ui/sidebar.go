@@ -612,7 +612,7 @@ func threadMatchesSidebarFilter(th *Thread, statusFilter int, q string) bool {
 		return false
 	}
 	if q != "" {
-		return strings.Contains(strings.ToLower(th.Title), q) ||
+		return strings.Contains(strings.ToLower(th.displayTitle()), q) ||
 			strings.Contains(strings.ToLower(th.Branch), q) ||
 			strings.Contains(strings.ToLower(th.ModelLabel), q) ||
 			strings.Contains(strings.ToLower(string(th.Provider)), q)
@@ -969,7 +969,7 @@ func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag str
 	if th == nil {
 		return "", ""
 	}
-	rawTitle := strings.TrimSpace(th.Title)
+	rawTitle := strings.TrimSpace(th.displayTitle())
 	shortB := strings.TrimSpace(worktreeShortBranch)
 	fullB := strings.TrimSpace(th.Branch)
 	tag = shortModelTag(th)
@@ -977,7 +977,7 @@ func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag str
 	isBranchDup := rawTitle == "" ||
 		strings.EqualFold(rawTitle, shortB) ||
 		strings.EqualFold(rawTitle, fullB)
-	if !isBranchDup {
+	if th.CustomTitle != "" || !isBranchDup {
 		return rawTitle, tag
 	}
 
