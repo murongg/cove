@@ -34,6 +34,10 @@ func TestFeedRetryAndRecovery(t *testing.T) {
 	if len(m.Tools.Items) != 1 || !strings.Contains(m.Tools.Items[0].Label, "2/3") {
 		t.Fatal("retries should update a single row")
 	}
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventText, Text: "mock partial reply"}, nil, false)
+	if !m.Tools.Items[0].Running {
+		t.Error("partial output settled a Pi retry")
+	}
 	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventStatus, StatusKey: "pi.status.retryRecovered"}, nil, false)
 	if len(m.Tools.Items) != 1 || m.Tools.Items[0].Running || m.Tools.Items[0].Label != a.t("pi.status.retryRecovered") {
 		t.Fatal("retry did not settle")
@@ -62,5 +66,24 @@ func TestFeedFullOutput(t *testing.T) {
 	raw, _ := json.Marshal(buildSavedMessages(th))
 	if strings.Contains(string(raw), "mock-middle") {
 		t.Fatal("full log saved to chat history")
+	}
+}
+
+func TestPiRetryFailureAfterOutput(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	m := &Message{ID: "mock-turn", ThinkingLive: true}
+	th.Messages = []*Message{m}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventStatus, StatusKey: "pi.status.retry", StatusArgs: map[string]any{"attempt": 1, "max": 2, "delay": "1s"}},
+		{Kind: agent.EventThinking, Text: "mock progress"},
+		{Kind: agent.EventText, Text: "mock fragment"},
+		{Kind: agent.EventStatus, StatusKey: "pi.status.retryFailed", ToolDetail: "mock error"},
+	} {
+		a.applyAgentEvent(th, m, ev, nil, false)
+	}
+	row := m.Tools.Items[0]
+	if len(m.Tools.Items) != 2 || row.Running || !row.Failed || row.Detail != "mock error" || row.Label != a.t("pi.status.retryFailed") {
+		t.Fatalf("expected one failed retry and one reasoning row, got %d rows, retry %+v", len(m.Tools.Items), row)
 	}
 }

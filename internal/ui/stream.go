@@ -91,6 +91,8 @@ func (a *App) updateStatus(m *Message, ev agent.Event) {
 			m.retry = m.Tools.Items[len(m.Tools.Items)-1]
 		}
 		m.retry.Label, m.retry.Detail, m.retry.Running = label, ev.ToolDetail, true
+		m.retryNeedsResult = ev.StatusKey == "pi.status.retry"
+		updateToolGroupLabel(m.Tools)
 	case "pi.status.retryRecovered", "pi.status.retryFailed":
 		if m.retry != nil {
 			m.retry.Detail = ev.ToolDetail
@@ -106,4 +108,6 @@ func (a *App) updateStatus(m *Message, ev agent.Event) {
 func (a *App) settleRetry(m *Message, label string, failed bool) {
 	m.retry.Label, m.retry.Failed, m.retry.Running, m.retry.Open = label, failed, false, false
 	m.retry = nil
+	m.retryNeedsResult = false
+	updateToolGroupLabel(m.Tools)
 }

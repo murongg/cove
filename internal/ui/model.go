@@ -313,6 +313,7 @@ type Message struct {
 	Reasoning          *ReasoningBlock
 	Tools              *ToolCallGroup
 	retry              *ToolCallItem
+	retryNeedsResult   bool
 	PlanSteps          []PlanStep
 	PlanOpen           bool
 	Questions          *QuestionCardState

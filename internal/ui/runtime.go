@@ -1069,6 +1069,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	if msg.retry != nil {
 		switch ev.Kind {
 		case agent.EventText, agent.EventThinking, agent.EventToolStart, agent.EventTurnCompleted:
+			// Pi may stream a partial response before auto_retry_end reports failure.
+			if msg.retryNeedsResult {
+				break
+			}
 			a.settleRetry(msg, a.t("chat.retryRecovered"), false)
 			if a.canSyncSignals() {
 				bumpSig(msg.activityRev)
