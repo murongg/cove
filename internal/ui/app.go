@@ -508,6 +508,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					ID:               msgID,
 					HandoffFrom:      Provider(sm.HandoffFrom),
 					HandoffTo:        Provider(sm.HandoffTo),
+					autoHandoff:      sm.AutoHandoff,
+					outcome:          agent.TurnOutcome(sm.Outcome),
 					IsUser:           sm.IsUser,
 					Text:             sm.Text,
 					WorkDuration:     sm.WorkDuration,
@@ -745,6 +747,8 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			ID:               m.ID,
 			HandoffFrom:      string(m.HandoffFrom),
 			HandoffTo:        string(m.HandoffTo),
+			AutoHandoff:      m.autoHandoff,
+			Outcome:          string(m.outcome),
 			IsUser:           m.IsUser,
 			Text:             m.Text,
 			WorkDuration:     m.WorkDuration,
@@ -836,6 +840,10 @@ func threadMessagesFingerprint(th *Thread) string {
 		writeSep(m.Text)
 		writeSep(string(m.HandoffFrom))
 		writeSep(string(m.HandoffTo))
+		if m.autoHandoff {
+			writeSep("auto-handoff")
+		}
+		writeSep(string(m.outcome))
 		if data := m.savedQuestions(); len(data) > 0 {
 			writeSep(string(data))
 		}
@@ -2500,9 +2508,13 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		Text:        displayText,
 		Attachments: atts,
 	}
-	if h := msg.handoff; h != nil && (len(t.Messages) == 0 || h.sourceID == t.ID && h.messages == len(t.Messages)) {
-		user.HandoffFrom = h.from
-		user.HandoffTo = h.target
+	if h := msg.handoff; h != nil {
+		// Retries reuse the generated caption but must not repeat the switch marker.
+		user.autoHandoff = h.autoNote
+		if len(t.Messages) == 0 || h.sourceID == t.ID && h.messages == len(t.Messages) {
+			user.HandoffFrom = h.from
+			user.HandoffTo = h.target
+		}
 	}
 	t.Messages = append(t.Messages, user)
 	if tab != nil {

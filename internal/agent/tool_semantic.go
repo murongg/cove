@@ -750,6 +750,18 @@ func isBareCommandWord(s string) bool {
 	}
 }
 
+// IsGenericToolLabel reports whether a display label names only an action.
+func IsGenericToolLabel(label, kind string) bool {
+	if isRedundantRawTitle(label, kind) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(label)) {
+	case "web search", "web fetch", "fetch", "create", "search", "update plan", "ask user", "applying patch", "edited files":
+		return true
+	}
+	return false
+}
+
 func isBareActionWord(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "read", "read_file", "edit", "edit_file", "write", "write_file", "delete", "delete_file",

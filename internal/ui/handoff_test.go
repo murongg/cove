@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/git"
 	"github.com/egoist/mygo/ui"
 )
@@ -89,9 +90,147 @@ func TestHandoffToolSummaries(t *testing.T) {
 	if got.context != want.context || got.snapshot != want.snapshot {
 		t.Error("generic tools changed the handoff prompt or extended history")
 	}
-	for _, text := range []string{got.context, got.snapshot} {
-		if !strings.Contains(text, "[tool failed] Check retry limits") || !strings.Contains(text, "[tool exit=3] go test") {
-			t.Error("missing tool summary or failure status")
+	if !strings.Contains(got.context, "[tool failed] Check retry limits") || !strings.Contains(got.context, "[tool exit=3] go test") {
+		t.Error("missing tool summary or failure status")
+	}
+	if got.snapshot != "" {
+		t.Error("short conversation should not generate a duplicate attachment")
+	}
+}
+
+func TestHandoffEvidence(t *testing.T) {
+	th := sampleHandoff()
+	th.Messages[1].PlanSteps = []PlanStep{{Title: "finished task", Status: "done"}, {Title: "check limits", Status: "failed"}, {Title: "try again", Status: "in_progress"}}
+	last := th.Messages[3]
+	last.PlanSteps = nil
+	last.Tools.Items = []*ToolCallItem{
+		{Kind: "web", Label: "Web search"}, {Kind: "file", Label: "Read"},
+		{Kind: "plan", Label: "Update plan"}, {Kind: "file", Label: "工具调用"},
+		{Kind: "command", Summary: "Run checks", Failed: true},
+		{Kind: "command", Summary: "Run checks", Failed: true},
+		{Kind: "command", Summary: "Run checks"},
+		{Kind: "command", Summary: "Run checks"},
+		{Kind: "file", Label: "Read mock.go"},
+		{Kind: "command", Summary: "Run checks"},
+	}
+	got := handoffExcerpt(th, handoffBudget)
+	if strings.Count(got, "[tool") != 4 || strings.Count(got, "[tool failed] Run checks") != 1 ||
+		strings.Count(got, "[tool] Run checks") != 2 || !strings.Contains(got, "Read mock.go") || strings.Contains(got, "finished task") {
+		t.Fatal(got)
+	}
+	for i := range 20 {
+		last.Tools.Items = append(last.Tools.Items, &ToolCallItem{Kind: "command", Summary: strings.Repeat("x", 480+i)})
+	}
+	got = handoffExcerpt(th, handoffBudget)
+	if !strings.Contains(got, "[plan failed] check limits") || !strings.Contains(got, "[plan in_progress] try again") {
+		t.Error("newer tools displaced unresolved plan steps")
+	}
+}
+
+func TestHandoffExtraHistory(t *testing.T) {
+	th := sampleHandoff()
+	th.Messages[1].Text = "old finding"
+	th.Messages[2].Text = "head" + strings.Repeat("测", 5000) + "middle constraint" + strings.Repeat("试", 5000) + "tail"
+	for range 6 {
+		th.Messages = append(th.Messages, &Message{Text: strings.Repeat("x", 7000)})
+	}
+	h := (&App{}).makeHandoff(th, handoffContinue, ProviderCodex, "", "", true)
+	for _, s := range []string{"old finding", "middle constraint"} {
+		if !strings.Contains(h.snapshot, s) || strings.Contains(h.context, s) {
+			t.Errorf("expected %q only in additional history", s)
+		}
+	}
+	for _, s := range []string{"initial goal", "head", "tail", "fixture.go", "todo item", "go test"} {
+		if !strings.Contains(h.context, s) || strings.Contains(h.snapshot, s) {
+			t.Errorf("expected %q only in prompt", s)
+		}
+	}
+	if !utf8.ValidString(h.snapshot) || utf8.RuneCountInString(h.snapshot) > 180000 {
+		t.Fatal("invalid extended history")
+	}
+	th.Messages[1].Text = strings.Repeat("旧", 400000)
+	h = (&App{}).makeHandoff(th, handoffContinue, ProviderCodex, "", "", true)
+	if !utf8.ValidString(h.snapshot) || utf8.RuneCountInString(h.snapshot) > 180000 || !strings.Contains(h.snapshot, "middle constraint") {
+		t.Fatal("large old reply displaced the latest user constraint")
+	}
+}
+
+func TestHandoffProgress(t *testing.T) {
+	th := sampleHandoff()
+	m := th.Messages[3]
+	progress := "Checking the mock fixture."
+	m.Text = progress + "\n\nFinal conclusion"
+	m.Tools.Items[0].textOffset = len(progress)
+	h := (&App{}).makeHandoff(th, handoffContinue, ProviderCodex, "", "", true)
+	if strings.Contains(h.context, progress) || !strings.Contains(h.context, "Final conclusion") ||
+		!strings.Contains(h.snapshot, progress) || strings.Contains(h.snapshot, "Final conclusion") {
+		t.Fatalf("unexpected split %q / %q", h.context, h.snapshot)
+	}
+	m.Text = "Keep this decision intact"
+	m.Tools.Items[0].textOffset = 4
+	if !strings.Contains(handoffExcerpt(th, handoffBudget), m.Text) {
+		t.Fatal("split an uninterrupted paragraph")
+	}
+	m.Text = "Use the offline fixture.\n\n" + progress + "\n\nFinal conclusion"
+	m.Tools.Items[0].textOffset = strings.Index(m.Text, "\n\nFinal")
+	if !strings.Contains(handoffExcerpt(th, handoffBudget), "Use the offline fixture.") {
+		t.Fatal("lost a decision from an earlier paragraph")
+	}
+	for _, finding := range []string{"Running the mock tests failed.", "我先检查了配置，发现缺少重试限制。"} {
+		m.Text = finding + "\n\nFinal conclusion"
+		m.Tools.Items[0].textOffset = len(finding)
+		if !strings.Contains(handoffExcerpt(th, handoffBudget), finding) {
+			t.Errorf("lost finding %q", finding)
+		}
+	}
+	m.Text = "我先检查一下。\n\n已完成。"
+	m.Tools.Items[0].textOffset = len("我先检查一下。")
+	if got := handoffExcerpt(th, handoffBudget); strings.Contains(got, "我先检查") || !strings.Contains(got, "已完成。") {
+		t.Fatal(got)
+	}
+}
+
+func TestHandoffGeneratedNotesAndOutcomes(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+	src := a.activeThread()
+	src.Messages, src.Status = sampleHandoff().Messages, StatusReady
+	a.openHandoff(src, handoffContinue)
+	f := a.handoff
+	h, note := a.handoffRequest(f)
+	if strings.Contains(h.prompt(note), note) {
+		t.Error("sent button label as an instruction")
+	}
+	f.note.Set(note)
+	explicit, text := a.handoffRequest(f)
+	if !strings.HasSuffix(explicit.prompt(text), note) {
+		t.Error("lost user-authored note matching button label")
+	}
+	dst := a.startHandoff(a.focusedPane(), src, h, note)
+	// A startup retry reuses the handoff without inserting another switch marker.
+	a.dispatchQueuedMessage(a.activeTab(), dst, QueuedMessage{Text: note, handoff: h})
+	if strings.Contains(handoffExcerpt(dst, handoffBudget), "[user] "+note) {
+		t.Fatal("retry promoted the generated note to a user instruction")
+	}
+	dst.Branch, dst.Files = "", nil
+	dst.Messages = append(dst.Messages[:1], &Message{Text: "confirmed result"},
+		&Message{Text: "partial result", outcome: agent.TurnInterrupted},
+		&Message{Text: "cancelled result", outcome: agent.TurnCancelled},
+		&Message{Text: "startup error", outcome: agent.TurnFailed})
+	restored := NewApp()
+	restored.DisableLiveTerminal()
+	defer restored.Close()
+	restored.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{
+		ID: "mock", Workspace: "quick", Provider: "codex", HandoffGoal: dst.HandoffGoal, Messages: buildSavedMessages(dst),
+	}}})
+	for _, th := range []*Thread{dst, restored.threadByID("mock")} {
+		got := handoffExcerpt(th, handoffBudget)
+		if strings.Contains(got, note) || strings.Contains(got, "startup error") || handoffGoal(th) != h.goal ||
+			!strings.Contains(got, "[assistant interrupted] partial result") || !strings.Contains(got, "[assistant cancelled] cancelled result") {
+			t.Errorf("incorrect handoff %q, goal %q", got, handoffGoal(th))
+		}
+		if !strings.Contains(handoffExcerpt(th, 110), "confirmed result") {
+			t.Error("partial reply displaced latest completed answer")
 		}
 	}
 }
@@ -207,6 +346,7 @@ func TestHandoffNewChat(t *testing.T) {
 	src.WorktreePath = t.TempDir()
 	src.Status = StatusReady
 	src.Messages = sampleHandoff().Messages
+	src.Messages[1].Text = strings.Repeat("a", 5000) + "missing detail" + strings.Repeat("b", 5000)
 	src.SessionID = "original"
 	src.Files = nil
 	src.Workspace = WorkspaceMainRepo
@@ -219,8 +359,12 @@ func TestHandoffNewChat(t *testing.T) {
 	}
 	<-dst.RunHandle.Done()
 	tester.Frame()
-	if len(runner.reqs) != 1 || !strings.Contains(runner.reqs[0].HandoffSnapshot, "initial goal") || runner.reqs[0].SessionID != "" || src.SessionID != "original" || src.Provider != ProviderClaude {
+	if len(runner.reqs) != 1 || runner.reqs[0].SessionID != "" || src.SessionID != "original" || src.Provider != ProviderClaude {
 		t.Fatal("expected separate sessions")
+	}
+	req := runner.reqs[0]
+	if req.Prompt != h.prompt("next action") || req.HandoffSnapshot != h.snapshot || !strings.Contains(req.HandoffSnapshot, "missing detail") || strings.Contains(req.HandoffSnapshot, "initial goal") {
+		t.Fatal("outgoing context does not match the preview and its supplemental history")
 	}
 	if next := handoffExcerpt(dst, handoffBudget); !strings.Contains(next, "initial goal") || !strings.Contains(next, "next action") {
 		t.Errorf("second handoff lost the task: %s", next)

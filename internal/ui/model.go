@@ -325,6 +325,7 @@ type ApprovalCard struct {
 type Message struct {
 	HandoffFrom        Provider
 	HandoffTo          Provider
+	autoHandoff        bool
 	handoff            *handoffInput
 	ID                 string
 	IsUser             bool
