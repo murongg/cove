@@ -316,6 +316,7 @@ type Message struct {
 	Suggestions        []string
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
+	CI                 []config.SavedCI
 	Approvals          []*ApprovalCard
 	activityComplete   bool
 	outcome            agent.TurnOutcome

@@ -318,7 +318,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						}
 						ui.Column().Key("sec-pinned-list").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 4), s.Gap(2)).Children(func() {
 							for _, th := range pinnedThreads {
-								a.renderSessionRow(pal, "pin-", th, th.shortBranch(), th.ID == activeThreadID, th.isQuickChat())
+								a.renderSessionRow(pal, "pin-", th, a.currentPR(th), th.shortBranch(), th.ID == activeThreadID, th.isQuickChat())
 							}
 						})
 					})
@@ -622,7 +622,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						}
 						ui.Column().Key("sec-chats-list").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 4), s.Gap(2)).Children(func() {
 							for _, th := range quickThreads {
-								a.renderSessionRow(pal, "chat-", th, "", th.ID == activeThreadID, true)
+								a.renderSessionRow(pal, "chat-", th, a.currentPR(th), "", th.ID == activeThreadID, true)
 							}
 						})
 					})
@@ -800,6 +800,11 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 		a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
 		a.markSidebar()
 	}
+	target := g.threads[0]
+	if g.containsActive {
+		target = a.threadByID(activeThreadID)
+	}
+	shared := a.prs.worktrees[threadWorktreeKey(target)] != nil
 
 	box := ui.Column().Key("wt-"+g.key).Group().Style(s.Width(s.Fill), s.Gap(2))
 	box.Children(func() {
@@ -889,6 +894,9 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 			})
 
 			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				if shared {
+					a.renderSidebarPR(pal, "wt-", target, a.currentPR(target))
+				}
 				if cardCollapsed && len(g.threads) > 1 {
 					ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Padding(1, 5), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
 						a.renderAggregateStatusIcon(pal, g.threads)
@@ -993,7 +1001,11 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 			).Children(func() {
 				showQuickRemove := g.isMainRepo || len(g.threads) > 1
 				for _, th := range g.threads {
-					a.renderSessionRow(pal, "sess-", th, g.shortBranch, th.ID == activeThreadID, showQuickRemove)
+					var pr *PRBadge
+					if !shared {
+						pr = latestSessionPR(th)
+					}
+					a.renderSessionRow(pal, "sess-", th, pr, g.shortBranch, th.ID == activeThreadID, showQuickRemove)
 				}
 			})
 		})
@@ -1099,7 +1111,32 @@ func latestSessionPR(th *Thread) *PRBadge {
 	return nil
 }
 
-func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thread, worktreeShortBranch string, active, showQuickRemove bool) {
+func (a *App) renderSidebarPR(pal components.Palette, keyPrefix string, th *Thread, pr *PRBadge) {
+	if pr == nil {
+		return
+	}
+	ref := "#" + pr.Number
+	ui.ButtonBase().Key(keyPrefix+"pr-"+th.ID).
+		Label(a.tf("sidebar.openPullRequest", map[string]any{"pr": ref})).
+		Style(
+			s.Height(18),
+			s.Padding(0, 4),
+			s.Radius(5),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+			s.Hover(s.Background(pal.SurfaceHover)),
+			components.HoverTransition,
+		).
+		OnClick(func() { a.openExternalURL(pr.URL) }).
+		Children(func() {
+			ui.Text(ref).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Link), s.SingleLine(true))
+		})
+	a.renderPRStatus(pal, keyPrefix, th, pr)
+}
+
+func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thread, pr *PRBadge, worktreeShortBranch string, active, showQuickRemove bool) {
 	padV := float32(5)
 	if a.CompactDensity {
 		padV = 3
@@ -1169,27 +1206,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 		})
 
 		ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			pr := latestSessionPR(th)
-			if pr != nil {
-				ref := "#" + pr.Number
-				ui.ButtonBase().Key(keyPrefix+"pr-"+th.ID).
-					Label(a.tf("sidebar.openPullRequest", map[string]any{"pr": ref})).
-					Style(
-						s.Height(18),
-						s.Padding(0, 4),
-						s.Radius(5),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.NoShrink(true),
-						s.Hover(s.Background(pal.SurfaceHover)),
-						components.HoverTransition,
-					).
-					OnClick(func() { a.openExternalURL(pr.URL) }).
-					Children(func() {
-						ui.Text(ref).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Link), s.SingleLine(true))
-					})
-			}
+			a.renderSidebarPR(pal, keyPrefix, th, pr)
 			if th.Status == StatusWaiting {
 				components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.badgeWaiting"))
 			} else if modelTag != "" {

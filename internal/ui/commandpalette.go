@@ -161,10 +161,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.file,
 			run: func() {
 				a.ShowSettings = false
-				a.ShowDiff = !a.ShowDiff
-				if !a.ShowDiff {
-					a.clearPreviewFile()
-				}
+				a.toggleDiffPanel()
 				a.Sync()
 			},
 		},

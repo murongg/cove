@@ -158,6 +158,9 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			if added || healed {
 				a.savePreferences()
 			}
+			if err == nil {
+				a.discoverPRs(repo.ID)
+			}
 		})
 	}()
 }
@@ -1223,6 +1226,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				if pr := extractCreatedPR(target.command, ev.ToolDetail); pr != nil {
 					// A reply can create several PRs. Keep its most recent creation.
 					msg.CreatedPR = pr
+					a.watchCI(th, msg, pr, "", "")
+				} else if r := a.repoByID(th.RepoID); r != nil {
+					if branch, oid := pushedBranch(target.command, ev.ToolDetail, r.RemoteSlug); branch != "" {
+						a.watchCI(th, msg, nil, branch, oid)
+					}
 				}
 			}
 		}
@@ -1561,7 +1569,6 @@ var (
 	// shortcut: matches direct gh invocations, including a standard shell wrapper, until a provider reports PR creation explicitly.
 	prCreateCommandRe = regexp.MustCompile(`^(?:(?:/[^\s'"]*/)?(?:sh|bash|zsh)[\t ]+-(?:l)?c[\t ]+['"])?(?:/[^\s'"]*/)?gh[\t ]+pr[\t ]+create(?:[\t ]|['"]?$)`)
 	prPreviewFlagRe   = regexp.MustCompile(`[\t ]--(?:dry-run|help)(?:[\t =]|['"]?$)`)
-	githubPRURLRe     = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9-]+/([a-zA-Z0-9_.-]+)/pull/([1-9][0-9]*)$`)
 	prTitleFlagRe     = regexp.MustCompile(`--title(?:=|\s+)(?:"([^"]+)"|'([^']+)')`)
 )
 
@@ -1573,24 +1580,23 @@ func extractCreatedPR(command, output string) *PRBadge {
 
 	// Command output can quote source code or mention an unrelated PR. Only
 	// accept the standalone URL returned by the creation command.
-	var match []string
+	var badge *PRBadge
 	for line := range strings.SplitSeq(output, "\n") {
-		if candidate := githubPRURLRe.FindStringSubmatch(strings.TrimSpace(line)); candidate != nil {
-			if match != nil && match[0] != candidate[0] {
+		raw := strings.TrimSpace(line)
+		if slug, number, ok := git.ParseGitHubPR(raw); ok {
+			if badge != nil && badge.URL != raw {
 				return nil
 			}
-			match = candidate
+			_, repo, _ := strings.Cut(slug, "/")
+			badge = &PRBadge{Repo: repo, Number: number, URL: raw}
 		}
 	}
-	if match == nil {
-		return nil
+	if badge != nil {
+		if tm := prTitleFlagRe.FindStringSubmatch(command); tm != nil {
+			badge.Title = strings.TrimSpace(tm[1] + tm[2])
+		}
 	}
-
-	var title string
-	if tm := prTitleFlagRe.FindStringSubmatch(command); tm != nil {
-		title = strings.TrimSpace(tm[1] + tm[2])
-	}
-	return &PRBadge{Repo: match[1], Number: match[2], Title: title, URL: match[0]}
+	return badge
 }
 
 func (th *Thread) cancelTurn() {
@@ -1995,8 +2001,9 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 	}
 	wt := th.WorktreePath
 	branch := th.Branch
+	reply := th.latestReply()
 	go func() {
-		summary, err := git.Commit(context.Background(), wt, branch, msg, push)
+		summary, pushed, err := git.CommitWithPushStatus(context.Background(), wt, branch, msg, push)
 		a.runOnUI(func() {
 			if err != nil {
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
@@ -2005,6 +2012,9 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 			}
 			th.TerminalLogs = append(th.TerminalLogs, "✓ "+summary)
 			a.pendingToast = summary
+			if pushed {
+				a.watchCI(th, reply, nil, branch, "")
+			}
 			a.refreshThreadDiffsAsync(th, nil, false)
 		})
 	}()

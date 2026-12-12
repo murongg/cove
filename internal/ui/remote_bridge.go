@@ -906,15 +906,14 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 	}
 
 	prNumber, prURL := "", ""
+	if pr := d.app.currentPR(th); pr != nil {
+		prNumber, prURL = pr.Number, pr.URL
+	}
 	snippet := ""
 	for i := len(th.Messages) - 1; i >= 0; i-- {
 		m := th.Messages[i]
 		if m == nil {
 			continue
-		}
-		if prNumber == "" && m.CreatedPR != nil && m.CreatedPR.Number != "" {
-			prNumber = m.CreatedPR.Number
-			prURL = m.CreatedPR.URL
 		}
 		if snippet == "" && strings.TrimSpace(m.Text) != "" {
 			snippet = collapseRemoteSnippet(m.Text)
@@ -1905,6 +1904,7 @@ func (d *desktopRemoteAdapter) ResolveApproval(id, decision string) (core.Approv
 
 func (d *desktopRemoteAdapter) CommitAndPush(ctx context.Context, threadID, message string) (string, error) {
 	var wtPath, branch string
+	var reply *Message
 	var found bool
 	if err := d.app.runOnUISync(ctx, false, func() {
 		th := d.app.threadByID(threadID)
@@ -1912,6 +1912,7 @@ func (d *desktopRemoteAdapter) CommitAndPush(ctx context.Context, threadID, mess
 			return
 		}
 		found = true
+		reply = th.latestReply()
 		wtPath = expandHome(th.WorktreePath)
 		branch = th.Branch
 	}); err != nil {
@@ -1920,9 +1921,16 @@ func (d *desktopRemoteAdapter) CommitAndPush(ctx context.Context, threadID, mess
 	if !found {
 		return "", core.ErrThreadNotFound
 	}
-	out, err := git.CommitAndPush(ctx, wtPath, branch, message)
+	out, pushed, err := git.CommitWithPushStatus(ctx, wtPath, branch, message, true)
 	if err != nil {
 		return "", err
+	}
+	if pushed {
+		_ = d.app.runOnUISync(ctx, true, func() {
+			if th := d.app.threadByID(threadID); th != nil {
+				d.app.watchCI(th, reply, nil, branch, "")
+			}
+		})
 	}
 	_, _ = d.RefreshThreadDiffs(ctx, threadID)
 	d.app.publishRemoteEvent("thread.updated", map[string]string{"thread_id": threadID})
@@ -1931,6 +1939,7 @@ func (d *desktopRemoteAdapter) CommitAndPush(ctx context.Context, threadID, mess
 
 func (d *desktopRemoteAdapter) CreatePR(ctx context.Context, threadID, title, body string) (core.PRResult, error) {
 	var wtPath, baseBranch string
+	var reply *Message
 	var found bool
 	if err := d.app.runOnUISync(ctx, false, func() {
 		th := d.app.threadByID(threadID)
@@ -1938,6 +1947,7 @@ func (d *desktopRemoteAdapter) CreatePR(ctx context.Context, threadID, title, bo
 			return
 		}
 		found = true
+		reply = th.latestReply()
 		wtPath = expandHome(th.WorktreePath)
 		baseBranch = th.BaseBranch
 	}); err != nil {
@@ -1956,13 +1966,11 @@ func (d *desktopRemoteAdapter) CreatePR(ctx context.Context, threadID, title, bo
 	_ = d.app.runOnUISync(ctx, true, func() {
 		if th := d.app.threadByID(threadID); th != nil {
 			th.Status = StatusReady
-			if len(th.Messages) > 0 {
-				th.Messages[len(th.Messages)-1].CreatedPR = &PRBadge{
-					Number: res.Number,
-					Title:  title,
-					URL:    res.URL,
-				}
+			pr := &PRBadge{Number: res.Number, Title: title, URL: res.URL}
+			if reply != nil {
+				reply.CreatedPR = pr
 			}
+			d.app.watchCI(th, reply, pr, "", "")
 			d.app.markChat()
 			d.app.markSidebar()
 			d.app.savePreferences()

@@ -506,10 +506,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, isFocused, to
 						components.SecondaryButton(pal, diffLbl, nil).
 							Key("toggle-diff-btn").
 							OnClick(func() {
-								a.ShowDiff = !a.ShowDiff
-								if !a.ShowDiff {
-									a.clearPreviewFile()
-								}
+								a.toggleDiffPanel()
 								a.markDiff()
 								a.markTabs()
 							})
@@ -1751,7 +1748,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Dynamic(func() {
 				_ = a.sig.chatRev.Get()
 				_ = a.sig.locale.Get()
-				a.renderWorkStatus(pal, m, false, nil)
+				a.renderWorkStatus(pal, pane, t, m, false, nil)
 			})
 		}, func() {
 			ui.Show(func() bool {
@@ -1759,6 +1756,13 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				return m.ThinkingLive || m.Reasoning != nil || m.Tools != nil
 			}, func() {
 				a.renderWorkLog(pal, pane, t, m)
+			}, func() {
+				// A manual push can belong to a reply without a work log.
+				ui.Dynamic(func() {
+					_ = a.sig.chatRev.Get()
+					_ = a.sig.locale.Get()
+					a.renderCIResults(pal, pane, t, m)
+				})
 			})
 		})
 
@@ -2241,7 +2245,7 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 					a.markChatDisclosure(pane)
 				}
 			}
-			a.renderWorkStatus(pal, m, expanded.Get(), toggle)
+			a.renderWorkStatus(pal, pane, t, m, expanded.Get(), toggle)
 		})
 
 		ui.Show(expanded, func() {
@@ -2266,7 +2270,7 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 	})
 }
 
-func (a *App) renderWorkStatus(pal components.Palette, m *Message, expanded bool, toggle func()) {
+func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread, m *Message, expanded bool, toggle func()) {
 	ui.Row().Style(
 		style.Width(style.Fill), style.Padding(0, 0, 6, 0),
 		style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0),
@@ -2279,23 +2283,26 @@ func (a *App) renderWorkStatus(pal components.Palette, m *Message, expanded bool
 			if m.ThinkingLive {
 				components.TextShimmer(pal, label, false, 12, 400)
 			} else {
-				ui.Text(label).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+				ui.Text(label).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.MinWidth(0))
 			}
 			if toggle != nil {
 				components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted)
 			}
 		}
 		if toggle == nil {
-			ui.Row().Style(style.Padding(3, 6, 3, 2)).Children(content)
-			return
+			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Padding(3, 6, 3, 2)).Children(content)
+		} else {
+			button := ui.ButtonBase().Key("work-hdr-"+m.ID).Style(
+				style.Grow(1), style.MinWidth(0), style.Justify(style.Start), style.Padding(3, 6, 3, 2),
+				style.Radius(6), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(pal.SurfaceHover)), components.HoverTransition,
+			).Label(label)
+			button.Children(content)
+			button.OnClick(toggle)
 		}
-		button := ui.ButtonBase().Key("work-hdr-"+m.ID).Style(
-			style.Width(style.Fill), style.Justify(style.Start), style.Padding(3, 6, 3, 2),
-			style.Radius(6), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(pal.SurfaceHover)), components.HoverTransition,
-		).Label(label)
-		button.Children(content)
-		button.OnClick(toggle)
+		if !m.ThinkingLive {
+			a.renderCIResults(pal, pane, t, m)
+		}
 	})
 }
 

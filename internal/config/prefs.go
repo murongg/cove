@@ -88,6 +88,16 @@ type SavedAgentRun struct {
 	Request   json.RawMessage `json:"request,omitempty"`
 }
 
+// SavedCI keeps the initiating turn and its checks together across restarts.
+// URL is empty until the pushed branch has an associated PR.
+type SavedCI struct {
+	Started int64  `json:"started"`
+	Branch  string `json:"branch"`
+	Head    string `json:"head"`
+	URL     string `json:"url,omitempty"`
+	Result  string `json:"result,omitempty"`
+}
+
 // SavedMessage persists a chat turn (user prompt or assistant reply with
 // reasoning and tool summary) so real worktree conversations survive restarts.
 type SavedMessage struct {
@@ -102,6 +112,7 @@ type SavedMessage struct {
 	Usage             *SavedUsage        `json:"usage,omitempty"`
 	Approvals         []SavedApproval    `json:"approvals,omitempty"`
 	ChangedFiles      []SavedChangedFile `json:"changed_files,omitempty"`
+	CI                []SavedCI          `json:"ci,omitempty"`
 	CreatedPR         *SavedPRBadge      `json:"created_pr,omitempty"`
 	WorkDuration      string             `json:"work_duration,omitempty"`
 	BackgroundRun     *SavedAgentRun     `json:"background_run,omitempty"`
