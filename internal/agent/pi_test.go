@@ -156,6 +156,32 @@ func TestPiModelList(t *testing.T) {
 	}
 }
 
+func TestPiSessionNames(t *testing.T) {
+	p := piStream{}
+	var titles, statuses []string
+	for _, line := range []string{
+		`{"type":"session_info_changed","name":"  mock session  "}`,
+		`{"type":"session_info_changed","name":"   "}`,
+		`{"type":"session_info_changed","name":"new name"}`,
+		`{"type":"session_info_changed"}`,
+	} {
+		p.parse(line, func(e Event) {
+			switch e.Kind {
+			case EventSessionInfo:
+				titles = append(titles, e.SessionTitle)
+			case EventStatus:
+				statuses = append(statuses, e.StatusKey)
+			}
+		})
+	}
+	if !slices.Equal(titles, []string{"mock session", "new name"}) {
+		t.Fatalf("session titles = %q", titles)
+	}
+	if !slices.Equal(statuses, []string{"pi.status.name", "pi.status.nameCleared", "pi.status.name", "pi.status.nameCleared"}) {
+		t.Fatalf("session statuses = %q", statuses)
+	}
+}
+
 func TestPiRichStream(t *testing.T) {
 	mediaDirOverride = t.TempDir()
 	t.Cleanup(func() { mediaDirOverride = "" })
@@ -171,7 +197,7 @@ func TestPiRichStream(t *testing.T) {
 		`{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000}`,
 		`{"type":"compaction_end","result":{"summary":"kept context"}}`,
 		`{"type":"queue_update","steering":["a"],"followUp":[]}`,
-		`{"type":"session_info_changed","name":"mock session"}`,
+		`{"type":"session_info_changed"}`,
 		`{"type":"thinking_level_changed","level":"high"}`,
 		`{"type":"agent_settled","aborted":true}`,
 	} {
@@ -188,7 +214,7 @@ func TestPiRichStream(t *testing.T) {
 	if tool.ToolMeta != "750ms" || tool.ToolParentID != "test-parent" || len(tool.ToolImages) != 1 || tool.ToolDetail != "result\n\n{\n  \"exitCode\": 0\n}" {
 		t.Fatalf("tool = %+v", tool)
 	}
-	for i, key := range []string{"pi.status.retry", "chat.statusContextCompacted", "pi.status.queue", "pi.status.name", "pi.status.thinking"} {
+	for i, key := range []string{"pi.status.retry", "chat.statusContextCompacted", "pi.status.queue", "pi.status.nameCleared", "pi.status.thinking"} {
 		if e := events[i+5]; e.Kind != EventStatus || e.StatusKey != key {
 			t.Fatalf("status = %+v, want %q", e, key)
 		}

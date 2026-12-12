@@ -502,6 +502,7 @@ func startACPWithPool(
 		permSeq         int
 		pendingPerms    = map[string]*acpPendingPerm{}
 		suppressUpdates atomic.Bool
+		titles          sessionTitles
 		emittedThought  atomic.Bool
 		done            = make(chan struct{})
 		faultCh         = make(chan error, 1)
@@ -571,15 +572,16 @@ func startACPWithPool(
 		}
 
 		handleUpdate := func(raw json.RawMessage) {
-			if suppressUpdates.Load() {
-				return
-			}
 			var env acpUpdateEnvelope
 			if err := json.Unmarshal(raw, &env); err != nil || len(env.Update) == 0 {
 				return
 			}
 			var upd acpUpdate
 			if err := json.Unmarshal(env.Update, &upd); err != nil {
+				return
+			}
+			// Resume can replay both old chat messages and the only available title.
+			if suppressUpdates.Load() && upd.SessionUpdate != "session_info_update" {
 				return
 			}
 			if mimoDrain != nil {
@@ -623,9 +625,8 @@ func startACPWithPool(
 			case "available_commands_update":
 				emitACPCommands(upd.AvailableCommands, emit)
 			case "session_info_update":
-				if title := strings.TrimSpace(firstNonEmpty(upd.Title, upd.Name)); title != "" {
-					emit(Event{Kind: EventSessionInfo, SessionTitle: title})
-				}
+				titles.update(env.SessionID, firstNonEmpty(upd.Title, upd.Name), emit)
+
 			case "checkpoint":
 				emit(Event{Kind: EventStatus, Text: "Checkpoint saved"})
 			case "compact_boundary", "compaction":
@@ -795,6 +796,7 @@ func startACPWithPool(
 			worker.session.CompareAndSwap(session, &configured)
 			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
+			titles.bind(sid, "", emit)
 			if supportsACPCLISessions(req.Provider) {
 				emit(worker.session.Load().configEvent(req.Provider))
 			}

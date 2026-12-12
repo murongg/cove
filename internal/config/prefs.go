@@ -114,6 +114,7 @@ type SavedThread struct {
 	ID           string            `json:"id"`
 	RepoID       string            `json:"repo_id,omitempty"`
 	Title        string            `json:"title"`
+	CustomTitle  string            `json:"custom_title,omitempty"`
 	Branch       string            `json:"branch,omitempty"`
 	BaseBranch   string            `json:"base_branch,omitempty"`
 	WorktreePath string            `json:"worktree_path,omitempty"`
@@ -304,7 +305,12 @@ func Load(path string) (Preferences, error) {
 	p.FontSize = ClampFontSize(p.FontSize)
 	p.UIFont = strings.TrimSpace(p.UIFont)
 	p.MonoFont = strings.TrimSpace(p.MonoFont)
+	tabTitles := make(map[string]string)
+	p.ChatLayout.takeTabTitles(tabTitles)
 	for i := range p.Threads {
+		if p.Threads[i].CustomTitle == "" {
+			p.Threads[i].CustomTitle = tabTitles[p.Threads[i].ID]
+		}
 		if len(p.Threads[i].Messages) == 0 && p.Threads[i].ID != "" {
 			if msgs, loadErr := LoadThreadMessages(path, p.Threads[i].ID); loadErr == nil && len(msgs) > 0 {
 				p.Threads[i].Messages = msgs
@@ -312,6 +318,25 @@ func Load(path string) (Preferences, error) {
 		}
 	}
 	return p, nil
+}
+
+// Earlier versions stored manual names on tabs. Move them to the session
+// for desktop and headless hosts, leaving named blank tabs intact.
+func (pane *SavedPane) takeTabTitles(titles map[string]string) {
+	if pane == nil {
+		return
+	}
+	for i, tab := range pane.Tabs {
+		if tab.ThreadID == "" || tab.Title == "" {
+			continue
+		}
+		if titles[tab.ThreadID] == "" {
+			titles[tab.ThreadID] = tab.Title
+		}
+		pane.Tabs[i].Title = ""
+	}
+	pane.First.takeTabTitles(titles)
+	pane.Second.takeTabTitles(titles)
 }
 
 // ThreadsDir returns the directory holding per-thread conversation JSON files
