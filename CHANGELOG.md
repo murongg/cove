@@ -4,6 +4,15 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.26.0 (2026-12-12)
+
+Changes since `v0.25.0`.
+
+- fix(sidebar): remember visibility and collapsed groups across restarts (#150)
+- feat(agent): support the legacy Cursor Agent CLI over ACP (#149)
+- feat(desktop): add per-chat speed controls for Codex, Claude and Hermes (#148)
+- fix(ui): prevent model picker flicker when switching agents (#147)
+
 ## android-v0.6.0 (2026-12-12)
 
 Changes since `android-v0.5.0`.
