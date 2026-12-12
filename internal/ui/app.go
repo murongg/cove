@@ -98,6 +98,7 @@ type App struct {
 	SidebarHidden bool
 	DiffWidth     float32
 	prs           prState
+	overlaps      overlapState
 	ShowDiff      bool
 	DiffLayout    int // 0 Unified, 1 Split
 
@@ -1367,6 +1368,7 @@ func (a *App) Close() {
 	a.closeAgentUpdates()
 	a.closeQuotaPolling()
 	a.stopPRPolling()
+	a.stopOverlapPolling()
 	for _, t := range a.Threads {
 		if t.background == nil {
 			t.cancelTurn()

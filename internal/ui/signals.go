@@ -21,6 +21,7 @@ type appSignals struct {
 	screenRev     *ui.Signal[int]
 	sidebarRev    *ui.Signal[int]
 	prRev         *ui.Signal[int]
+	overlapRev    *ui.Signal[int]
 	panesRev      *ui.Signal[int]
 	tabsRev       *ui.Signal[int]
 	chatRev       *ui.Signal[int]
@@ -104,6 +105,7 @@ func (a *App) ensureSignals() {
 	a.sig.screenRev = ui.NewSignal(0)
 	a.sig.sidebarRev = ui.NewSignal(0)
 	a.sig.prRev = ui.NewSignal(0)
+	a.sig.overlapRev = ui.NewSignal(0)
 	a.sig.panesRev = ui.NewSignal(0)
 	a.sig.tabsRev = ui.NewSignal(0)
 	a.sig.chatRev = ui.NewSignal(0)
@@ -555,6 +557,14 @@ func (a *App) markSidebar() {
 	}
 	a.syncScalarSignals()
 	bumpSig(a.sig.sidebarRev)
+}
+
+// Keep the surrounding buttons mounted while warnings appear and disappear.
+func (a *App) watchOverlap(th *Thread, path string) *ui.Memo[string] {
+	return ui.NewMemo(func() string {
+		a.sig.overlapRev.Get()
+		return a.overlapWarning(th, path)
+	})
 }
 
 // Polling another checkout must not rebuild the open panel or the sidebar rows.
