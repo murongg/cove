@@ -819,9 +819,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	}
 	th.cancelTurn()
 	terminalDone := th.closeAgentTUI()
-	if terminalDone != nil {
-		th.AgentTermCmd = ""
-	}
+	// A preview or failed launch can also hold a now-stale resume command.
+	th.AgentTermCmd = ""
+	th.AgentTermErr = ""
 
 	th.Status = StatusRunning
 	th.StartedAt = time.Now()
@@ -1699,6 +1699,7 @@ func (th *Thread) cancelTurn() {
 	if th.RunHandle == nil {
 		return
 	}
+	th.sessionRelease = th.RunHandle.Done()
 	th.RunHandle.Cancel()
 	th.tasks = nil
 	th.RunHandle = nil
@@ -2308,16 +2309,27 @@ func (th *Thread) closeAgentTUI() <-chan struct{} {
 	if th.AgentTerm == nil {
 		return nil
 	}
-	done := th.AgentTerm.Done()
+	th.sessionRelease = th.AgentTerm.Done()
 	th.AgentTerm.Close()
 	th.AgentTerm = nil
-	return done
+	return th.sessionRelease
+}
+
+func (th *Thread) needsTUISession() bool {
+	return !th.IsDemo && len(th.Messages) > 0 && th.SessionID == ""
 }
 
 // ensureAgentTUI launches (or restarts) the interactive CLI TUI inside a
 // dedicated libghostty-vt PTY for th, resuming th.SessionID when present.
 func (a *App) ensureAgentTUI(th *Thread, restart bool) {
-	if th == nil || a.isRemovingWorktree(th) {
+	if th == nil || th.ForkPending || a.isRemovingWorktree(th) {
+		return
+	}
+	if busy, _ := threadActiveRun(th); busy {
+		return
+	}
+	// Only an explicit new-session action may start over an existing chat.
+	if !restart && th.needsTUISession() {
 		return
 	}
 	if restart {
@@ -2348,15 +2360,6 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		return
 	}
 
-	if th.background != nil {
-		th.background.openTUI = true
-		th.RunHandle.Cancel()
-		return
-	}
-	// Cancel any active headless stream turn before attaching interactive TUI to
-	// avoid two processes mutating the same session/worktree concurrently.
-	th.cancelTurn()
-
 	var sessionToken string
 	if req.Provider == agent.ProviderClaude && a.HookServer != nil {
 		sessionToken = rand.Text()
@@ -2377,9 +2380,17 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	th.cancelTUIStart = cancel
 	th.AgentTermErr = ""
+	released := th.sessionRelease
 
 	// CLI lookup and Ghostty library loading can block the window's event loop.
 	go func() {
+		if released != nil {
+			select {
+			case <-released:
+			case <-ctx.Done():
+				return
+			}
+		}
 		spec, err := cli.BuildInteractiveCommand(req)
 		if ctx.Err() != nil {
 			return

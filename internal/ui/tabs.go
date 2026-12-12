@@ -170,6 +170,16 @@ func (t *ChatTab) ensureShowTraySig() *ui.Signal[bool] {
 	return t.showTraySig
 }
 
+// ViewMode records the user's choice. Keep the chat mounted for streaming,
+// approvals and questions until the last queued turn releases the session.
+func (t *ChatTab) showTUI(th *Thread) bool {
+	if t.ViewMode != 1 {
+		return false
+	}
+	busy, _ := threadActiveRun(th)
+	return !busy
+}
+
 func (t *ChatTab) ensureViewModeSig() *ui.Signal[int] {
 	if t.viewModeSig == nil {
 		t.viewModeSig = ui.NewSignal(t.ViewMode)

@@ -898,6 +898,206 @@ func TestTerminalCanLinkSessionIDForResume(t *testing.T) {
 	}
 }
 
+func TestTUIWaitsForChatSession(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
+	for _, tc := range []struct {
+		name, locale     string
+		background, back bool
+	}{
+		{"foreground", "en", false, false},
+		{"background", "zh-Hans", true, false},
+		{"cancel switch", "en", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.background, tc.locale)
+			th := app.activeThread()
+			msg := &Message{ID: "mock-response", ThinkingLive: true, Text: "Synthetic response"}
+			th.Messages = []*Message{{ID: "mock-input", Text: "Synthetic request", IsUser: true}, msg}
+			th.Status, th.runningMessage = StatusRunning, msg
+			cancelled := false
+			handle := agent.NewRunHandle(func() { cancelled = true }, make(chan struct{}))
+			th.RunHandle = handle
+			if tc.background {
+				th.background = &backgroundRun{}
+			}
+			commands := make(chan string, 3)
+			app.openAgentTerminal = func(_ string, command, _ []string) (*terminal.Terminal, error) {
+				commands <- strings.Join(command, " ")
+				return nil, fmt.Errorf("mock PTY")
+			}
+			app.Sync()
+			tester.Frame()
+			if err := tester.Click("TUI"); err != nil {
+				t.Fatal(err)
+			}
+
+			if cancelled || th.RunHandle != handle || !msg.ThinkingLive || th.cancelTUIStart != nil || len(commands) != 0 {
+				t.Fatalf("switch interrupted chat or launched early: cancelled=%v commands=%d", cancelled, len(commands))
+			}
+			if !tester.HasText(app.t("chat.tuiWaiting")) || !tester.HasText(app.t("chat.stop")) {
+				t.Fatal("pending switch should keep chat controls visible")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" && !tc.back {
+				tester.Advance(300 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "cove-tui-wait-"+tc.locale+".png"), tester.Image())
+			}
+			if tc.back {
+				if err := tester.Click("Chat"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventSession, SessionID: "mock-final-session"}, nil, false)
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+			tester.Frame()
+
+			if th.cancelTUIStart != nil || len(commands) != 0 {
+				t.Fatal("terminal launched before the final event")
+			}
+			done := agent.Event{Kind: agent.EventDone}
+			if tc.background {
+				app.finishBackgroundRun(th, msg, th.background, turnDiffBaseline{}, done)
+			} else {
+				app.applyAgentEvent(th, msg, done, nil, false)
+			}
+			tester.Frame()
+			if tc.back {
+				if th.cancelTUIStart != nil || len(commands) != 0 || app.activeTab().ViewMode != 0 {
+					t.Fatal("returning to chat did not cancel the pending switch")
+				}
+				return
+			}
+			frameUntil(t, tester, "resume after chat", func() bool { return th.AgentTermErr != "" })
+			if len(commands) != 1 || !strings.Contains(<-commands, "--resume mock-final-session") {
+				t.Fatalf("expected one resume after completion, got %q", th.AgentTermCmd)
+			}
+		})
+	}
+}
+
+func TestTUIWaitsForQueuedTurns(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	runner := make(streamRunner, 2)
+	app.Runner = runner
+	th, tab := app.activeThread(), app.activeTab()
+	th.IsDemo, th.Workspace, th.WorktreePath = false, WorkspaceQuick, ""
+	th.Messages = nil
+	th.AgentTermCmd = "stale preview"
+	app.sendOrQueuePrompt(tab, th, "First prompt", nil, nil)
+	app.sendOrQueuePrompt(tab, th, "Queued prompt", nil, nil)
+	app.Sync()
+	tester.Frame()
+	frameUntil(t, tester, "first turn", func() bool { return len(runner) > 0 })
+	first := <-runner
+	if err := tester.Click("TUI"); err != nil {
+		t.Fatal(err)
+	}
+	first(agent.Event{Kind: agent.EventSession, SessionID: "mock-first"})
+	first(agent.Event{Kind: agent.EventDone})
+	frameUntil(t, tester, "queued turn", func() bool { return len(runner) > 0 })
+	if th.AgentTermCmd != "" || !tester.HasText(app.t("chat.tuiWaiting")) {
+		t.Fatal("TUI took over between queued turns")
+	}
+	second := <-runner
+	second(agent.Event{Kind: agent.EventSession, SessionID: "mock-second"})
+	second(agent.Event{Kind: agent.EventDone})
+	tester.Frame()
+	if !strings.Contains(th.AgentTermCmd, "--resume mock-second") {
+		t.Fatalf("expected the final session after queued turns, got %q", th.AgentTermCmd)
+	}
+}
+
+func TestTUIRequiresSessionForChatHistory(t *testing.T) {
+	mockCLIPath(t, ProviderCodex)
+	for _, link := range []bool{true, false} {
+		app, tester := newHeadlessApp(!link, "en")
+		th := app.activeThread()
+		th.IsDemo, th.Provider, th.Workspace = false, ProviderCodex, WorkspaceQuick
+		th.Status, th.WorktreePath, th.RepoID = StatusReady, "", ""
+		th.Messages = []*Message{{ID: "mock-input", IsUser: true, Text: "Synthetic request"}}
+		commands := make(chan string, 2)
+		app.openAgentTerminal = func(_ string, command, _ []string) (*terminal.Terminal, error) {
+			commands <- strings.Join(command, " ")
+			return nil, fmt.Errorf("mock PTY")
+		}
+		app.Sync()
+		tester.Frame()
+		if err := tester.Click("TUI"); err != nil {
+			t.Fatal(err)
+		}
+		if th.cancelTUIStart != nil || len(commands) != 0 || !tester.HasText(app.t("chat.tuiMissingSession")) {
+			t.Fatal("existing chat started a fresh terminal without a session ID")
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			if !link {
+				tester.SetLocale("zh-Hans")
+			}
+			tester.Advance(300 * time.Millisecond)
+			savePNG(t, filepath.Join(dir, "cove-tui-missing-"+app.lang()+".png"), tester.Image())
+		}
+		if link {
+			if err := tester.Click("Link session"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			tester.Type("mock-session")
+			tester.Key(0, ui.KeyEnter)
+		} else if err := tester.Click(app.t("chat.tuiNewSession")); err != nil {
+			t.Fatal(err)
+		}
+		frameUntil(t, tester, "chosen terminal launch", func() bool { return th.AgentTermErr != "" })
+		if len(commands) != 1 {
+			t.Fatalf("expected one launch, got %d", len(commands))
+		}
+		cmd := <-commands
+		if strings.Contains(cmd, " resume ") != link || strings.Contains(cmd, "mock-session") != link {
+			t.Fatalf("unexpected command after session choice: %q", cmd)
+		}
+	}
+}
+
+func TestTUIWaitsForStoppedChatToExit(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
+	synctest.Test(t, func(t *testing.T) {
+		app := NewApp()
+		app.DisableLiveTerminal()
+		th := app.activeThread()
+		th.SessionID = "mock-stopping"
+		done := make(chan struct{})
+		th.RunHandle = agent.NewRunHandle(nil, done)
+		launches := 0
+		app.openAgentTerminal = func(string, []string, []string) (*terminal.Terminal, error) {
+			launches++
+			return nil, fmt.Errorf("mock PTY")
+		}
+		app.stopThreadRun(th, nil)
+		app.ensureAgentTUI(th, false)
+		synctest.Wait()
+		if launches != 0 {
+			t.Fatal("terminal resumed a session still owned by the stopped chat")
+		}
+		app.ensureAgentTUI(th, true)
+		close(done)
+		synctest.Wait()
+		if launches != 1 {
+			t.Fatalf("expected a single resume after exit, got %d", launches)
+		}
+	})
+}
+
+func TestTUIDoesNotResumeParentOfPendingFork(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	parent := app.activeThread()
+	parent.SessionID = "mock-parent"
+	fork := app.forkThreadToNewTab(app.focusedPane(), parent)
+	tester.Frame()
+	if err := tester.Click("TUI"); err != nil {
+		t.Fatal(err)
+	}
+	if fork.AgentTermCmd != "" || !tester.HasText(app.t("chat.tuiPendingFork")) {
+		t.Fatalf("pending fork offered the parent session: %q", fork.AgentTermCmd)
+	}
+}
+
 func TestChatToTUISwitcherAndSessionResume(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	th := app.activeThread()
