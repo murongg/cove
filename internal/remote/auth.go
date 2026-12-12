@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,9 +78,30 @@ func NewAuthStore(path string) (*AuthStore, error) {
 			if err := json.Unmarshal(raw, &list); err != nil {
 				return nil, err
 			}
+			// Re-pairing rotates credentials. A later request with an old token
+			// must not make it win over a more recent pairing.
+			latest := make(map[string]*PairedDevice)
+			changed := false
 			for _, d := range list {
-				if d != nil && d.ID != "" && d.TokenHash != "" {
-					s.devices[d.ID] = d
+				if d == nil || d.ID == "" || d.TokenHash == "" {
+					continue
+				}
+				d.ClientID = strings.TrimSpace(d.ClientID)
+				if d.ClientID != "" {
+					if old := latest[d.ClientID]; old != nil {
+						changed = true
+						if old.PairedAt.After(d.PairedAt) {
+							continue
+						}
+						delete(s.devices, old.ID)
+					}
+					latest[d.ClientID] = d
+				}
+				s.devices[d.ID] = d
+			}
+			if changed {
+				if err := s.persistLocked(); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -128,6 +150,7 @@ func (s *AuthStore) ExchangePairingCodeForClient(code, deviceName, clientID stri
 	if name == "" {
 		name = "iPhone"
 	}
+	previous := maps.Clone(s.devices)
 	cid := strings.TrimSpace(clientID)
 	if cid != "" {
 		for id, existing := range s.devices {
@@ -145,7 +168,10 @@ func (s *AuthStore) ExchangePairingCodeForClient(code, deviceName, clientID stri
 		LastSeenAt: now,
 	}
 	s.devices[dev.ID] = dev
-	_ = s.persistLocked()
+	if err := s.persistLocked(); err != nil {
+		s.devices = previous
+		return PairedDevice{}, "", err
+	}
 	return *dev, rawToken, nil
 }
 
@@ -218,14 +244,23 @@ func (s *AuthStore) SnapshotPushTargets() []PairedDevice {
 
 // RevokeDevice removes deviceID immediately so its bearer token is rejected.
 func (s *AuthStore) RevokeDevice(deviceID string) bool {
+	revoked, _ := s.revokeDevice(deviceID)
+	return revoked
+}
+
+func (s *AuthStore) revokeDevice(deviceID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.devices[deviceID]; !ok {
-		return false
+	dev, ok := s.devices[deviceID]
+	if !ok {
+		return false, nil
 	}
 	delete(s.devices, deviceID)
-	_ = s.persistLocked()
-	return true
+	if err := s.persistLocked(); err != nil {
+		s.devices[deviceID] = dev
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *AuthStore) pruneExpiredTicketsLocked(now time.Time) {

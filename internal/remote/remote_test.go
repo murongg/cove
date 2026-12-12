@@ -583,3 +583,77 @@ func TestMessageImageStreamsBoundedChunks(t *testing.T) {
 		t.Fatalf("largest write = %d bytes, received %d bytes", response.largestWrite, response.Body.Len())
 	}
 }
+
+func TestLoadKeepsNewestPairingPerKnownClient(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	var records []PairedDevice
+	for i, client := range []string{"a", "", "b", "", "a", "a"} {
+		id := string(rune('a' + i))
+		records = append(records, PairedDevice{ID: id, ClientID: client, Name: "Synthetic Phone",
+			TokenHash: hashToken(id), PairedAt: time.Unix(int64(i), 0)})
+	}
+	records[0], records[5] = records[5], records[0]
+	raw, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewAuthStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "e"} {
+		if _, err := store.Authenticate(id); err == nil {
+			t.Fatalf("superseded token %s accepted", id)
+		}
+	}
+	for _, id := range []string{"b", "c", "d", "f"} {
+		if _, err := store.Authenticate(id); err != nil {
+			t.Fatalf("expected valid token %s", id)
+		}
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &records); err != nil || len(records) != 4 {
+		t.Fatalf("persisted records = %d, err = %v", len(records), err)
+	}
+}
+
+func TestFailedPairingWritePreservesPreviousAuthorization(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	store, err := NewAuthStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := func() (PairedDevice, string, error) {
+		return store.ExchangePairingCodeForClient(store.CreatePairingCode(time.Minute), "Synthetic Phone", "client-a")
+	}
+	first, token, err := pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pair(); err == nil {
+		t.Fatal("reported success without persisting replacement")
+	}
+	if dev, err := store.Authenticate(token); err != nil || dev.ID != first.ID {
+		t.Fatal("lost original pairing after failed replacement")
+	}
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/"+first.ID, nil)
+	req.SetPathValue("id", first.ID)
+	rec := httptest.NewRecorder()
+	server := &Server{auth: store}
+	server.handleRevokeDevice(rec, req, first)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("revocation returned %d on storage failure", rec.Code)
+	}
+	if _, err := store.Authenticate(token); err != nil {
+		t.Fatal("in-memory state diverged from disk")
+	}
+}

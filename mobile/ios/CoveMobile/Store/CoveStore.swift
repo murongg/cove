@@ -1055,6 +1055,7 @@ public final class CoveStore {
         defer { isPairingInProgress = false }
 
         do {
+            let previous = CoveKeychainStore.load()
             let deviceName = Self.readableDeviceName()
             let (creds, pairedHost) = try await LiveCoveServeClient.pair(
                 rawHost: rawHost,
@@ -1070,7 +1071,9 @@ public final class CoveStore {
                 try? await live.registerPushTokens(apnsToken: apnsTok, liveActivityToken: nil)
             }
             await refreshSnapshot(silent: true, forceDiffs: true)
-            await refreshDevices()
+            if let devices = try? await live.devicesAfterPairing(creds, previous: previous), liveClient === live {
+                pairedDevices = devices
+            }
             showQRPairingSheet = false
             CoveHaptics.notify(.success)
             showToast(

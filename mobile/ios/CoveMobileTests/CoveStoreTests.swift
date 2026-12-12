@@ -219,6 +219,21 @@ private struct PassBiometricAuth: CoveBiometricAuthenticator {
 
 @MainActor
 struct CoveStoreTests {
+    @Test func replaceOnlyPreviousPairingOnSameHost() async throws {
+        let backend = SyntheticBackendClient()
+        let current = PairedHostCredentials(baseURL: "https://host.test", token: "new", deviceID: "dev-self", hostName: "test")
+        var old = current
+        old.deviceID = "dev-old"
+        old.baseURL = "https://other.test"
+        let unrelated = try await backend.devicesAfterPairing(current, previous: old)
+        #expect(unrelated.count == 2)
+        old.baseURL = current.baseURL
+        let devices = try await backend.devicesAfterPairing(current, previous: old)
+        #expect(devices.map(\.id) == ["dev-self"])
+        let unchanged = try await backend.devicesAfterPairing(current, previous: current)
+        #expect(unchanged.count == 2)
+    }
+
     @Test func pairingIdentitySurvivesVendorChanges() {
         let original = CoveKeychainStore.pairingID(stored: nil, vendor: "vendor-a")
         #expect(original == "vendor-a")
