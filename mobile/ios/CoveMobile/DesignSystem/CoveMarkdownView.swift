@@ -6,6 +6,7 @@ import UIKit
 public enum CoveMarkdownBlock: Equatable, Sendable {
     case heading(level: Int, text: String)
     case paragraph(String)
+    case image(ChatImage)
     case codeBlock(language: String, code: String, isClosed: Bool)
     case blockquote([String])
     case unorderedList([ListItem])
@@ -47,7 +48,7 @@ public enum CoveMarkdownBlock: Equatable, Sendable {
 // MARK: - Streaming-Safe Single-Pass Block Parser
 
 public enum CoveMarkdownParser {
-    public static func parse(_ raw: String) -> [CoveMarkdownBlock] {
+    public static func parse(_ raw: String, images: [ChatImage] = []) -> [CoveMarkdownBlock] {
         let normalized = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -214,10 +215,37 @@ public enum CoveMarkdownParser {
                 paraLines.append(next)
                 i += 1
             }
-            blocks.append(.paragraph(paraLines.joined(separator: "\n")))
+            let paragraph = paraLines.joined(separator: "\n")
+            blocks.append(contentsOf: splitImages(paragraph, images: images))
         }
 
         return blocks
+    }
+
+    // Match only host-provided image references, skipping literal examples in code spans.
+    private static let imageStart = try! NSRegularExpression(pattern: #"(`+).*?\1|\\.|!\["#, options: .dotMatchesLineSeparators)
+
+    private static func splitImages(_ text: String, images: [ChatImage]) -> [CoveMarkdownBlock] {
+        guard !images.isEmpty, text.contains("![") else { return [.paragraph(text)] }
+        var result: [CoveMarkdownBlock] = []
+        var cursor = text.startIndex
+        func appendText(until end: String.Index) {
+            let part = text[cursor..<end].trimmingCharacters(in: .newlines)
+            if !part.isEmpty { result.append(.paragraph(part)) }
+        }
+        for match in imageStart.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = Range(match.range, in: text), range.lowerBound >= cursor,
+                  text[range] == "![",
+                  let image = images.first(where: { image in
+                      guard let token = image.markdown, token.hasPrefix("![") else { return false }
+                      return text[range.lowerBound...].hasPrefix(token)
+                  }), let token = image.markdown else { continue }
+            appendText(until: range.lowerBound)
+            result.append(.image(image))
+            cursor = text.index(range.lowerBound, offsetBy: token.count)
+        }
+        appendText(until: text.endIndex)
+        return result
     }
 
     private static func isBlockStarter(_ trimmed: String) -> Bool {
@@ -357,6 +385,15 @@ public enum CoveMarkdownParser {
 /// task/bullet/ordered lists, blockquotes, tables, and thematic breaks.
 public struct CoveMarkdownView: View {
     public let markdown: String
+    private var parsed: [CoveMarkdownBlock]?
+    private var loadImage: ((ChatImage) async throws -> Data?)?
+
+    init(blocks: [CoveMarkdownBlock], compact: Bool, loadImage: @escaping (ChatImage) async throws -> Data?) {
+        self.init("", baseFontSize: compact ? 14 : 14.5, compact: compact)
+        self.parsed = blocks
+        self.loadImage = loadImage
+    }
+
     public var baseFontSize: CGFloat
     public var compact: Bool
 
@@ -369,7 +406,7 @@ public struct CoveMarkdownView: View {
     }
 
     public var body: some View {
-        let blocks = CoveMarkdownParser.parse(markdown)
+        let blocks = parsed ?? CoveMarkdownParser.parse(markdown)
         VStack(alignment: .leading, spacing: compact ? 7 : 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 renderBlock(block)
@@ -395,6 +432,9 @@ public struct CoveMarkdownView: View {
                 }
             }
             .padding(.top, level <= 2 ? 4 : 2)
+
+        case .image(let image):
+            ChatImagePreview(image: image) { try await loadImage?(image) }
 
         case .paragraph(let text):
             Text(styledInline(text, fontSize: baseFontSize))

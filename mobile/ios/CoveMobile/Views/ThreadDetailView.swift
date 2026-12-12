@@ -299,8 +299,18 @@ public struct ThreadDetailView: View {
         }
     }
 
-    private func messageImages(_ turn: ChatTurn, threadID: String) -> some View {
-        ForEach(turn.images ?? []) { image in
+    private func prose(_ blocks: [CoveMarkdownBlock], turn: ChatTurn, threadID: String) -> some View {
+        CoveMarkdownView(blocks: blocks, compact: turn.role == .user) { image in
+            try await store.fetchMessageImage(threadID: threadID, messageID: turn.id, image: image)
+        }
+    }
+
+    private func remainingImages(_ turn: ChatTurn, threadID: String, blocks: [CoveMarkdownBlock]) -> some View {
+        let placed = Set(blocks.compactMap { block -> String? in
+            if case .image(let image) = block { return image.id }
+            return nil
+        })
+        return ForEach((turn.images ?? []).filter { !placed.contains($0.id) }) { image in
             ChatImagePreview(image: image) {
                 try await store.fetchMessageImage(threadID: threadID, messageID: turn.id, image: image)
             }
@@ -308,7 +318,8 @@ public struct ThreadDetailView: View {
     }
 
     private func userBubble(_ turn: ChatTurn, threadID: String) -> some View {
-        HStack {
+        let blocks = CoveMarkdownParser.parse(turn.text, images: turn.images ?? [])
+        return HStack {
             Spacer(minLength: 44)
             VStack(alignment: .leading, spacing: 5) {
                 if let attached = turn.attachedSummary {
@@ -317,9 +328,9 @@ public struct ThreadDetailView: View {
                         .foregroundStyle(pal.textMuted)
                 }
                 if !turn.text.isEmpty {
-                    CoveMarkdownView(turn.text, baseFontSize: 14, compact: true)
+                    prose(blocks, turn: turn, threadID: threadID)
                 }
-                messageImages(turn, threadID: threadID)
+                remainingImages(turn, threadID: threadID, blocks: blocks)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -357,6 +368,14 @@ public struct ThreadDetailView: View {
 
     private func assistantTurnView(_ turn: ChatTurn, thread: AgentThread, isLastAssistant: Bool) -> some View {
         let timeline = turn.timeline ?? []
+        let images = turn.images ?? []
+        let blocks = timeline.isEmpty ? CoveMarkdownParser.parse(turn.assistantProse, images: images) : []
+        var sections: [String: [CoveMarkdownBlock]] = [:]
+        for entry in timeline {
+            if case .text(let text) = entry.content {
+                sections[entry.id] = CoveMarkdownParser.parse(text, images: images)
+            }
+        }
         let latestActivityID = turn.latestActivityID
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -499,13 +518,13 @@ public struct ThreadDetailView: View {
                         .background(toolCardBackground)
                 }
                 if !turn.assistantProse.isEmpty {
-                    CoveMarkdownView(turn.assistantProse, baseFontSize: 14.5)
+                    prose(blocks, turn: turn, threadID: thread.id)
                 }
             } else {
                 ForEach(timeline) { entry in
                     switch entry.content {
-                    case .text(let text):
-                        CoveMarkdownView(text, baseFontSize: 14.5)
+                    case .text:
+                        prose(sections[entry.id] ?? [], turn: turn, threadID: thread.id)
                     case .activity(let tools):
                         activityGroup(tools, id: .init(turnID: turn.id, entryID: entry.id), latestID: latestActivityID)
                     case .question(let id):
@@ -518,7 +537,7 @@ public struct ThreadDetailView: View {
                 }
             }
 
-            messageImages(turn, threadID: thread.id)
+            remainingImages(turn, threadID: thread.id, blocks: blocks + sections.values.flatMap { $0 })
 
             if let files = turn.changedFiles, !files.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -1215,14 +1234,17 @@ private struct AgentQuestionCard: View {
     }
 }
 
-private struct ChatImagePreview: View {
+struct ChatImagePreview: View {
     let image: ChatImage
     let load: () async throws -> Data?
     @State private var preview: CGImage?
     @State private var visible = false
 
     var body: some View {
-        Group {
+        let target = visible ? image : nil
+        // An empty alt leaves Group without a view to observe, so loading never starts.
+        ZStack(alignment: .leading) {
+            Color.clear
             if let preview {
                 Image(preview, scale: 1, label: Text(verbatim: image.alt))
                     .resizable()
@@ -1238,8 +1260,9 @@ private struct ChatImagePreview: View {
         .frame(maxWidth: 480)
         .frame(height: 180, alignment: .leading)
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .task(id: visible ? image : nil) {
-            guard visible else {
+        .task(id: target) {
+            // Use the visibility snapshot for this task, even if a new frame has already appeared.
+            guard target != nil else {
                 preview = nil
                 return
             }

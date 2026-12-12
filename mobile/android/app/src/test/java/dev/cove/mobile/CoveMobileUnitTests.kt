@@ -172,6 +172,20 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
+    @Test fun markdownImageKeepsItsPosition() {
+        val image = ChatImage("img", "mock", markdown = "![mock](a.png)")
+        val raw = "Before `![mock](a.png)`\n![mock](a.png)\nAfter"
+        assertEquals(listOf(
+            CoveMarkdownBlock.Paragraph("Before `![mock](a.png)`"),
+            CoveMarkdownBlock.Image(image),
+            CoveMarkdownBlock.Paragraph("After")
+        ), CoveMarkdownParser.parse(raw, listOf(image)))
+        val escaped = "\\![mock](a.png)"
+        assertEquals(listOf(CoveMarkdownBlock.Paragraph(escaped)), CoveMarkdownParser.parse(escaped, listOf(image)))
+        val web = ChatImage("web", "", "https://example.test/sample", "![](https://example.test/sample)")
+        assertEquals(listOf(CoveMarkdownBlock.Image(web)), CoveMarkdownParser.parse(web.markdown!!, listOf(web)))
+    }
+
     @Test
     fun mapsMiMoCodeProvider() {
         assertEquals("mimocode", AgentProvider.fromApiId("mimocode").apiId)
