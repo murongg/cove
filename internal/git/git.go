@@ -991,12 +991,21 @@ func diffAgainstRef(ctx context.Context, worktreePath, compareRef string) ([]Fil
 }
 
 func readDiffFile(path string) (string, error) {
+	// Opening a FIFO (including a symlink to one) can block a diff worker
+	// indefinitely. Check before opening, then verify the opened file too.
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("not a regular file: %s", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	info, err := f.Stat()
+	info, err = f.Stat()
 	if err != nil {
 		return "", err
 	}

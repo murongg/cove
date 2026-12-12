@@ -402,10 +402,10 @@ func (a *App) openToolFileDiff(pane *ChatPane, t *Thread, m *Message, ref *toolF
 		a.Sync()
 		return true
 	}
-	if df != nil && df.PanelDiff != nil {
+	if df != nil && (df.PanelDiff != nil || df.snapshot != nil) {
 		a.ActiveThreadID = t.ID
-		a.setPreviewFile(t.ID, df)
 		a.ShowDiff = true
+		a.openTurnDiff(t, df)
 		a.Sync()
 		return true
 	}

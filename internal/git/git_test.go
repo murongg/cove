@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func initSyntheticRepo(t *testing.T) string {
@@ -391,6 +392,38 @@ func TestDiffSinceRefBoundsLargeFileReads(t *testing.T) {
 	t.Logf("allocated %d bytes for two truncated previews", after.TotalAlloc-before.TotalAlloc)
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= 8<<20 {
 		t.Fatalf("allocated %d bytes for two truncated previews", allocated)
+	}
+}
+
+func TestReadDiffFileRejectsNamedPipeBeforeOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix FIFO")
+	}
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, "pipe")
+	if err := exec.Command("mkfifo", pipe).Run(); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "sample.txt")
+	if err := os.Symlink(pipe, link); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := readDiffFile(link)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("accepted a pipe as a diff source")
+		}
+	case <-time.After(2 * time.Second):
+		// Release a blocked reader on regression.
+		if f, err := os.OpenFile(pipe, os.O_RDWR, 0); err == nil {
+			f.Close()
+		}
+		t.Fatal("diff reader waited for a pipe writer")
 	}
 }
 

@@ -3510,12 +3510,20 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 		t.Fatalf("expected changed files card with 'main.go' rendered after commit")
 	}
 
+	if saved := msg.InlineDiff.Files[0]; saved.PanelDiff != nil || saved.InlineDiff != nil {
+		t.Error("historical summary retained live editor buffers")
+	}
 	// Clicking main.go opens the right-hand Diff drawer even though git status is clean.
 	if err := tester.Click("main.go"); err != nil {
 		t.Fatalf("click committed main.go row: %v", err)
 	}
 	if !app.ShowDiff {
 		t.Fatalf("expected clicking committed changed-file row to open Diff drawer")
+	}
+
+	frameUntil(t, tester, "restored turn preview", func() bool { return app.activePreviewFile() != nil })
+	if file := app.activePreviewFile(); !strings.Contains(file.PanelDiff.New.String(), "updated") || strings.Contains(file.PanelDiff.Old.String(), "updated") {
+		t.Fatal("historical preview did not restore both sides of the edit")
 	}
 
 	// Clicking header collapses the changed-files list cleanly.

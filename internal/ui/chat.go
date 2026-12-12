@@ -3285,22 +3285,8 @@ func inlineDiffFiles(t *Thread, block *InlineDiffBlock) []*DiffFile {
 		return nil
 	}
 	if len(block.Files) > 0 {
-		var liveByPath map[string]*DiffFile
-		if t != nil && len(t.Files) > 0 {
-			liveByPath = make(map[string]*DiffFile, len(t.Files))
-			for _, f := range t.Files {
-				liveByPath[f.Path] = f
-			}
-		}
-		out := make([]*DiffFile, 0, len(block.Files))
-		for _, sf := range block.Files {
-			if live, ok := liveByPath[sf.Path]; ok {
-				out = append(out, live)
-			} else {
-				out = append(out, sf)
-			}
-		}
-		return out
+		// Later edits at the same path must not rewrite the turn's summary.
+		return block.Files
 	}
 	if t == nil || len(t.Files) == 0 {
 		return nil
@@ -3482,8 +3468,8 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 				if threadIdx >= 0 {
 					a.clearPreviewFile()
 					a.ActiveFileIdx = threadIdx
-				} else if file.PanelDiff != nil {
-					a.setPreviewFile(t.ID, file)
+				} else if file.PanelDiff != nil || file.snapshot != nil {
+					a.openTurnDiff(t, file)
 				}
 				a.Sync()
 			})

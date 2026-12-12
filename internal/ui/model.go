@@ -105,6 +105,7 @@ func (r Repo) isMultiRepo() bool {
 // full-height DiffState for the right-hand inspector so scrolling and layout
 // modes stay independent.
 type DiffFile struct {
+	snapshot    *diffSnapshot
 	Name        string
 	Path        string
 	ChangeKind  string // "A", "M", "D"
@@ -141,7 +142,19 @@ func newDiffFile(name, path, kind, oldText, newText string) *DiffFile {
 		LineSelection: true,
 		Wrap:          true,
 	}
-	added, deleted := panel.Stats()
+	// DiffState.Stats subscribes to the UI signal graph. DiffPatch uses
+	// the same line comparison without touching UI state on a worker.
+	var added, deleted int
+	for _, h := range editor.DiffPatch(path, path, oldBuf.String(), newBuf.String()).Hunks {
+		for _, line := range h.Lines {
+			switch line[0] {
+			case '+':
+				added++
+			case '-':
+				deleted++
+			}
+		}
+	}
 	return &DiffFile{
 		Name:       name,
 		Path:       path,

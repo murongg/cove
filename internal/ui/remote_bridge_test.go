@@ -1130,3 +1130,17 @@ func TestMobileSyncCustomURLForwardingAndUI(t *testing.T) {
 		t.Fatalf("expected LAN fallback after clear, custom=%q pairing=%q", app.RemoteCustomURL(), app.RemotePairingURL())
 	}
 }
+
+func TestCanceledDiffRefreshDoesNotStartWork(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	th := a.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	adapter := &desktopRemoteAdapter{app: a}
+	if _, err := adapter.RefreshThreadDiffs(ctx, th.ID); err != context.Canceled {
+		t.Fatalf("canceled refresh should exit before starting Git, got %v", err)
+	}
+}

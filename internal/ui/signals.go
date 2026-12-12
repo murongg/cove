@@ -203,9 +203,17 @@ func (a *App) activePreviewFile() *DiffFile {
 	return a.PreviewFile
 }
 
+func (a *App) invalidatePreviewRequest() {
+	a.previewRequestSeq++
+	if a.cancelTurnPreview != nil {
+		a.cancelTurnPreview()
+		a.cancelTurnPreview = nil
+	}
+}
+
 func (a *App) setPreviewFile(threadID string, df *DiffFile) {
 	a.closePRPanel()
-	a.previewRequestSeq++
+	a.invalidatePreviewRequest()
 	a.PreviewFile = df
 	a.PreviewThreadID = threadID
 	a.previewRev++
@@ -213,7 +221,7 @@ func (a *App) setPreviewFile(threadID string, df *DiffFile) {
 
 func (a *App) clearPreviewFile() {
 	a.closePRPanel()
-	a.previewRequestSeq++
+	a.invalidatePreviewRequest()
 	a.PreviewFile = nil
 	a.PreviewThreadID = ""
 }

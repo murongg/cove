@@ -895,3 +895,118 @@ func TestLightboxPinchAndWheelZoom(t *testing.T) {
 		t.Fatalf("expected plain trackpad two-finger scroll to preserve zoom %v, got %v", afterWheelDown, app.LightboxZoom)
 	}
 }
+
+func TestImagePreviewPreservesNaturalSizeAndFullLightbox(t *testing.T) {
+	const width, height = 1920, 1080
+	pngData := writeSyntheticPNGBytes(t, width, height)
+	path := filepath.Join(t.TempDir(), "wide.png")
+	if err := os.WriteFile(path, pngData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData)
+	for _, target := range []string{path, dataURI} {
+		app, tester := newHeadlessApp(false, "en")
+		app.activeThread().Messages = []*Message{{ID: "image", Text: "![Wide](" + target + ")"}}
+		app.Sync()
+		tester.Frame()
+		cache := &app.imageCache
+		if target == dataURI {
+			cache = &app.remoteImageCache
+		}
+		v, ok := cache.Load(target)
+		if !ok {
+			t.Fatal("missing preview")
+		}
+		preview := v.(*cachedImage)
+		w, h := ui.ImageSize(preview.src)
+		if w >= width || h >= height || w <= 0 || h <= 0 || preview.w != width || preview.h != height {
+			t.Errorf("preview %.0fx%.0f, metadata %.0fx%.0f, want smaller preview with original dimensions", w, h, preview.w, preview.h)
+		}
+		if err := tester.Click("Wide"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+		if _, ok := tester.Find("1920×1080"); !ok {
+			t.Error("lightbox lost original dimensions")
+		}
+		if w, h := ui.ImageSize(app.lightboxImage.src); w != width || h != height {
+			t.Errorf("lightbox pixels %.0fx%.0f, want original", w, h)
+		}
+		app.closeImageLightbox()
+		if app.lightboxImage != nil {
+			t.Error("lightbox retained original after close")
+		}
+	}
+}
+
+func TestImageCacheEvictsLeastRecentlyUsedByDecodedSize(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	root := t.TempDir()
+	data := writeSyntheticPNGBytes(t, 1280, 1280)
+	var paths []string
+	for _, name := range []string{"a.png", "b.png", "c.png", "d.png", "e.png", "f.png"} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	app.uiCtx.Post(func() {
+		// Five previews fit in 32 MiB. Revisit the first before adding a sixth.
+		first := app.loadCachedImage(paths[0])
+		second := app.loadCachedImage(paths[1]).src
+		for _, p := range paths[2:5] {
+			app.loadCachedImage(p)
+		}
+		if app.loadCachedImage(paths[0]) != first {
+			t.Error("warm preview was not reused")
+		}
+		app.loadCachedImage(paths[5])
+		if _, ok := app.imageCache.Load(paths[1]); ok {
+			t.Error("least recently used preview still cached")
+		}
+		if v, ok := app.imageCache.Load(paths[0]); !ok || v != first {
+			t.Error("recently used preview was evicted")
+		}
+		if app.loadCachedImage(paths[1]).src != second {
+			t.Error("decoded an evicted bitmap still held by a mounted gallery")
+		}
+		if app.imageCache.bytes != 5*1280*1280*4 {
+			t.Errorf("incorrect resident pixel bytes after reuse: %d", app.imageCache.bytes)
+		}
+	})
+	tester.Frame()
+}
+
+func TestRemoteImageCacheBoundsFailedLoads(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	const missing = "data:image/png;base64,!"
+	for i := range 300 {
+		app.loadCachedRemoteImage(missing + strings.Repeat("x", i))
+	}
+	if _, ok := app.remoteImageCache.Load(missing); ok {
+		t.Error("old failed image still cached")
+	}
+}
+
+func TestRemoteImageLightboxReusesUnscaledPreview(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	target := "data:image/png;base64," + base64.StdEncoding.EncodeToString(writeSyntheticPNGBytes(t, 120, 80))
+	preview := app.loadCachedRemoteImage(target)
+	app.openImageLightboxWithList(nil, target)
+	if full := app.loadLightboxImage(target, true); full.src == nil || full.src != preview.src {
+		t.Fatal("opening an unscaled remote preview should not fetch and decode it again")
+	}
+}
+
+func TestRemoteImageCacheKeepsLargeVector(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	target := "data:image/svg+xml," + url.QueryEscape(`<svg width="6000" height="5000" xmlns="http://www.w3.org/2000/svg"><path d="M0 0L8 8"/></svg>`)
+	preview := app.loadCachedRemoteImage(target)
+	if preview.src == nil || app.loadCachedRemoteImage(target) != preview {
+		t.Fatal("vector dimensions should not cause a decode on every frame")
+	}
+}

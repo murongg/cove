@@ -2,8 +2,11 @@ package coveui
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"cove/internal/git"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -48,5 +51,93 @@ func TestLargeDiffListsOnlyMountVisibleRows(t *testing.T) {
 				t.Fatalf("wrong second selection: %d", a.ActiveFileIdx)
 			}
 		}
+	}
+}
+
+func TestDiffCountsMatchViewer(t *testing.T) {
+	for _, tc := range [][2]string{{"", "alpha\n"}, {"beta\r\n", ""}, {"one\ntwo", "one\ntwo\n"}, {"one\r\ntwo\r\n", "one\nthree\n"}, {"a\nb\nc\n", "c\nb\na\n"}} {
+		file := newDiffFile("sample.txt", "sample.txt", "M", tc[0], tc[1])
+		if added, deleted := file.PanelDiff.Stats(); added != file.Added || deleted != file.Deleted {
+			t.Fatalf("summary +%d -%d differs from viewer +%d -%d for %q", file.Added, file.Deleted, added, deleted, tc)
+		}
+	}
+}
+
+func TestTurnSnapshotRestoresCompressedFilesOnDemand(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	th.Files = nil
+	old := strings.Repeat("original line\n", 2000)
+	changes := []git.FileChange{
+		{Name: "first.go", Path: "first.go", ChangeKind: "M", OldContent: old, NewContent: old + "first"},
+		{Name: "second.go", Path: "second.go", ChangeKind: "M", OldContent: old, NewContent: "second\n" + old},
+	}
+	block := snapshotChanges(changes, buildDiffFiles(changes))
+	msg := &Message{ID: "turn", InlineDiff: block}
+	th.Messages = []*Message{msg}
+	a.Sync()
+	tester.Frame()
+	for i, ch := range changes {
+		saved := block.Files[i]
+		if saved.PanelDiff != nil || len(saved.snapshot.data) >= len(old) {
+			t.Fatal("snapshot retained full text or editor")
+		}
+		if !a.openToolFileDiff(a.focusedPane(), th, msg, &toolFileRef{RelPath: ch.Path}) {
+			t.Fatal("failed to open snapshot")
+		}
+		a.diffRefreshWG.Wait()
+		tester.Frame()
+		f := a.activePreviewFile()
+		if f == nil || f.PanelDiff.Old.String() != ch.OldContent || f.PanelDiff.New.String() != ch.NewContent || len(th.Files) != 0 {
+			t.Fatal("snapshot lost content or modified the working tree list")
+		}
+	}
+}
+
+func TestTurnSummaryKeepsCountsAcrossLaterEdits(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	turn := git.FileChange{Name: "sample.txt", Path: "sample.txt", ChangeKind: "M", OldContent: "base\n", NewContent: "base\nfirst\nsecond\n"}
+	th.Files = []*DiffFile{newDiffFile(turn.Name, turn.Path, "M", "base\nfirst\n", turn.NewContent)}
+	block := snapshotChanges([]git.FileChange{turn}, th.Files)
+	th.Messages = []*Message{{ID: "turn", InlineDiff: block}}
+	if block.Files[0].Added != 2 {
+		t.Errorf("turn includes both committed and pending additions, got +%d", block.Files[0].Added)
+	}
+	before := threadMessagesFingerprint(th)
+	th.Files = []*DiffFile{newDiffFile(turn.Name, turn.Path, "D", turn.NewContent, "")}
+	if before != threadMessagesFingerprint(th) {
+		t.Error("later edits changed the saved turn fingerprint")
+	}
+	if f := buildSavedMessages(th)[0].ChangedFiles[0]; f.ChangeKind != "M" || f.Added != 2 || f.Deleted != 0 {
+		t.Fatalf("saved turn contains later edits: %+v", f)
+	}
+}
+
+func TestTurnPreviewSupersededBeforeFrame(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	a.ShowDiff = true
+	tester.Frame()
+	files := snapshotChanges([]git.FileChange{
+		{Name: "first.txt", Path: "first.txt", NewContent: "first"},
+		{Name: "second.txt", Path: "second.txt", NewContent: "second"},
+	}, nil).Files
+	a.openTurnDiff(th, files[0])
+	a.openTurnDiff(th, files[1])
+	if a.activePreviewFile() != nil {
+		t.Error("snapshot decoded synchronously on the UI thread")
+	}
+	a.diffRefreshWG.Wait()
+	tester.Frame()
+	if got := a.activePreviewFile(); got == nil || got.Path != "second.txt" {
+		t.Fatal("most recent preview did not win")
+	}
+	a.openTurnDiff(th, files[0])
+	a.toggleDiffPanel()
+	a.diffRefreshWG.Wait()
+	tester.Frame()
+	if a.activePreviewFile() != nil || a.ShowDiff {
+		t.Fatal("preview reappeared after dismissal")
 	}
 }
