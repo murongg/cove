@@ -90,6 +90,23 @@ func TestHeadlessSessionTitleFromLegacyTab(t *testing.T) {
 	}
 }
 
+func TestHeadlessTimelineKeepsMessageDeltasTogether(t *testing.T) {
+	m := Message{Role: "assistant"}
+	var run activeRun
+	run.applyText(&m, agent.Event{TextID: "a", Text: "Preview.\n\n1. **Sample"})
+	run.applyTool(&m, agent.Event{Kind: agent.EventToolEnd, ToolID: "mock-check", ToolKind: "command"})
+	run.applyText(&m, agent.Event{TextID: "a", Text: "** output\n2. Another sample"})
+	run.appendActivity(&m, ToolCall{ID: "mock-status", Kind: "status"})
+	run.applyText(&m, agent.Event{TextID: "b", Text: "Next message."})
+	presentMessage(&m)
+	m.buildTimeline()
+	if len(m.Timeline) != 5 || m.Timeline[0].Text != "Preview." || m.Timeline[1].ID != "activity-mock-check" ||
+		m.Timeline[2].Text != "1. **Sample** output\n2. Another sample" || m.Timeline[3].ID != "activity-mock-status" ||
+		strings.TrimSpace(m.Timeline[4].Text) != "Next message." {
+		t.Fatalf("unexpected timeline: %+v", m.Timeline)
+	}
+}
+
 func TestHeadlessTimelineSurvivesPiSnapshotsAndRestore(t *testing.T) {
 	th := &Thread{
 		ID: "mock-thread", Provider: "pi", Workspace: "quick", Status: "running",

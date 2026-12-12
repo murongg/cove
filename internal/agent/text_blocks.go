@@ -3,7 +3,64 @@ package agent
 import (
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+// TextStream assembles append-only deltas and keeps activity outside interrupted prose.
+type TextStream struct {
+	lastID string
+}
+
+func (s *TextStream) Append(text string, ev Event, count int, activity func(int) (string, *int)) string {
+	if ev.Text == "" {
+		return text
+	}
+	previousID := s.lastID
+	s.lastID = ev.TextID
+	if count == 0 || text == "" || strings.HasSuffix(text, "\n") || strings.HasPrefix(ev.Text, "\n") {
+		return text + ev.Text
+	}
+
+	first := count
+	statusOnly := true
+	for first > 0 {
+		kind, offset := activity(first - 1)
+		if *offset != len(text) {
+			break
+		}
+		statusOnly = statusOnly && kind == "status"
+		first--
+	}
+	if first == count || strings.TrimSpace(text) == "" {
+		return text + ev.Text
+	}
+
+	// A hook or parallel command can arrive between two deltas of one message.
+	// Without message IDs, only join a word interrupted by status updates.
+	continues := previousID != "" && previousID == ev.TextID
+	if previousID == "" && ev.TextID == "" && statusOnly {
+		left, _ := utf8.DecodeLastRuneInString(text)
+		right, _ := utf8.DecodeRuneInString(ev.Text)
+		continues = unicode.IsLetter(left) && unicode.IsLetter(right)
+	}
+	if !continues {
+		return text + "\n\n" + ev.Text
+	}
+
+	// Move the whole interruption before the paragraph so the Markdown renderer
+	// and saved history both see one uninterrupted span.
+	start := max(0, strings.LastIndex(text, "\n\n"))
+	if first > 0 {
+		_, previous := activity(first - 1)
+		start = max(start, *previous)
+	}
+	for i := first; i < count; i++ {
+		_, offset := activity(i)
+		*offset = start
+	}
+	return text + ev.Text
+}
 
 type textBlock struct {
 	id   string

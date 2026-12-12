@@ -13,7 +13,6 @@ func (r *activeRun) appendActivity(m *Message, tool ToolCall) {
 	m.timelineRecorded = true
 	tool.TextOffset = len(m.Text)
 	tool.afterBlock = r.textBlocks.LastID()
-	r.textNeedsBreak = strings.TrimSpace(m.Text) != ""
 	if tool.blockID != "" {
 		tool.afterBlock = tool.blockID
 		tool.TextOffset = r.textBlocks.EndAt(tool.blockID)
@@ -39,14 +38,9 @@ func (r *activeRun) applyText(m *Message, ev agent.Event) {
 		}
 		return
 	}
-	if ev.Text == "" {
-		return
-	}
-	if r.textNeedsBreak && !strings.HasSuffix(m.Text, "\n") && !strings.HasPrefix(ev.Text, "\n") {
-		m.Text += "\n\n"
-	}
-	m.Text += ev.Text
-	r.textNeedsBreak = false
+	m.Text = r.textStream.Append(m.Text, ev, len(m.Tools), func(i int) (string, *int) {
+		return m.Tools[i].Kind, &m.Tools[i].TextOffset
+	})
 }
 
 func (r *activeRun) applyReasoning(m *Message, ev agent.Event) {

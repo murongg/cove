@@ -3,7 +3,6 @@ package coveui
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"cove/internal/agent"
@@ -29,7 +28,6 @@ func (m *Message) appendActivity(item *ToolCallItem) {
 		item.textOffset = len(m.Text)
 		item.afterBlock = m.textBlocks.LastID()
 	}
-	m.textNeedsBreak = strings.TrimSpace(m.Text) != ""
 	if item.blockID != "" {
 		// A Pi snapshot can fill in a block after a later tool preview. Insert
 		// it in content order so equal text offsets also survive a reload.

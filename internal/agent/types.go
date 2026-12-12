@@ -145,6 +145,7 @@ type Event struct {
 	Tasks            []BackgroundTask `json:",omitempty"`
 	SessionID        string
 	Text             string
+	TextID           string `json:",omitempty"` // Opaque provider message ID shared by its text deltas.
 	BlockID          string // Ordered content position for streamed text, reasoning, or a tool preview.
 	ReplaceBlock     bool
 	StatusKey        string

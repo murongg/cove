@@ -752,6 +752,52 @@ func TestChatQuestionPrecedesNextActivity(t *testing.T) {
 	}
 }
 
+func TestChatActivityKeepsStreamedWordsTogether(t *testing.T) {
+	for _, tc := range []struct {
+		locale, first, second, command string
+		dark                           bool
+	}{
+		{"zh-Hans", "样例包含三种颜", "色。", "已运行 1 条命令", true},
+		{"en", "The sample has three col", "ors.", "Ran 1 command", false},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.dark, tc.locale)
+			th := a.activeThread()
+			th.Provider = ProviderCodex
+			msg := &Message{ID: "mock-stream", ThinkingLive: true}
+			th.Messages = []*Message{msg}
+			for _, ev := range []agent.Event{
+				{Kind: agent.EventText, Text: "Sample preview."},
+				{Kind: agent.EventToolEnd, ToolID: "mock-command", ToolAction: agent.ToolActionCommand, ToolTarget: "mock-preview"},
+				{Kind: agent.EventText, Text: tc.first},
+				{Kind: agent.EventToolStart, ToolID: "mock-hook", ToolKind: "status", ToolLabel: "Sample hook", ToolHookName: "Sample hook"},
+				{Kind: agent.EventToolEnd, ToolID: "mock-hook"},
+				{Kind: agent.EventText, Text: tc.second},
+				{Kind: agent.EventText, Text: "\n\n1. Alpha\n2. Beta"},
+				{Kind: agent.EventDone},
+			} {
+				a.applyAgentEvent(th, msg, ev, nil, false)
+				tester.Frame()
+			}
+			tester.Advance(time.Second)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-stream-word-"+tc.locale+".png"), tester.Image())
+			}
+			sentence := tc.first + tc.second
+			if msg.Text != "Sample preview.\n\n"+sentence+"\n\n1. Alpha\n2. Beta" || !tester.HasText(sentence) {
+				t.Fatalf("activity split streamed prose: %q", msg.Text)
+			}
+			if err := tester.Click(tc.command); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if !tester.HasText("Sample hook") || !tester.HasText("mock-preview") {
+				t.Fatal("expected command and hook details together before the sentence")
+			}
+		})
+	}
+}
+
 func TestChatActivityKeepsCodeFenceTogether(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	th := a.activeThread()

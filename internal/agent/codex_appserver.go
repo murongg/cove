@@ -414,7 +414,7 @@ func startCodexAppServerWithArgs(
 			msgMu.Unlock()
 			f.feed(full, final, func(chunk string) {
 				if chunk != "" {
-					emit(Event{Kind: EventText, Text: chunk})
+					emit(Event{Kind: EventText, Text: chunk, TextID: itemID})
 				}
 			}, func(dir CodexDirective) {
 				if dir.Title != "" {
