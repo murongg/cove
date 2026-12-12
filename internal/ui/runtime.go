@@ -873,6 +873,10 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	captureBaseline := func(ctx context.Context) turnDiffBaseline {
 		baseline := turnDiffBaseline{StartedAt: startedAt}
 		if !isDemo && hasGitDiffs && wtPath != "" {
+			if acquireDiffWorker(ctx) != nil {
+				return baseline
+			}
+			defer releaseDiffWorker()
 			if isMultiRepo {
 				if changes, err := git.MultiRepoStatusAndDiffs(ctx, wtPath, multiSubRepos); err == nil {
 					baseline.Snap = fileChangesSnapshot(changes)
@@ -1761,13 +1765,17 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 	baseBranch := th.BaseBranch
 	isMultiRepo, multiSubRepos := a.threadMultiSubRepos(th)
 	relPath := ref.RelPath
-	a.previewRequestSeq++
+	a.invalidatePreviewRequest()
 	reqSeq := a.previewRequestSeq
 
 	a.diffRefreshWG.Add(1)
 	go func() {
 		defer a.diffRefreshWG.Done()
 		ctx := context.Background()
+		if acquireDiffWorker(ctx) != nil {
+			return
+		}
+		defer releaseDiffWorker()
 
 		var (
 			changes   []git.FileChange
@@ -1781,10 +1789,7 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 		var files []*DiffFile
 		matchedIdx := -1
 		if statusErr == nil {
-			files = make([]*DiffFile, 0, len(changes))
-			for _, ch := range changes {
-				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
-			}
+			files = buildDiffFiles(changes)
 			matchedIdx = findDiffFileIndex(files, relPath)
 		}
 
@@ -1824,6 +1829,32 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 	}()
 }
 
+// Share a single budget across desktop refreshes, remote requests and
+// turn baselines. Only workers may wait for a slot.
+var diffWorkers = make(chan struct{}, 4)
+
+func acquireDiffWorker(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case diffWorkers <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseDiffWorker() { <-diffWorkers }
+
+func buildDiffFiles(changes []git.FileChange) []*DiffFile {
+	files := make([]*DiffFile, 0, len(changes))
+	for _, ch := range changes {
+		files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
+	}
+	return files
+}
+
 // refreshThreadDiffsWithBaselineAsync refreshes th.Files and attaches a
 // self-contained changed-files card to attachToMsg whenever files were actually
 // modified or locally committed during the turn — ignoring upstream syncs
@@ -1840,6 +1871,10 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 	go func() {
 		defer a.diffRefreshWG.Done()
 		ctx := context.Background()
+		if acquireDiffWorker(ctx) != nil {
+			return
+		}
+		defer releaseDiffWorker()
 		var (
 			changes []git.FileChange
 			err     error
@@ -1870,31 +1905,13 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 			}
 		}
 
+		files := buildDiffFiles(changes)
+		snapshot := snapshotChanges(turnChanges, files)
 		a.postOnUI(func() {
-			files := make([]*DiffFile, 0, len(changes))
-			liveByPath := make(map[string]*DiffFile, len(changes))
-			for _, ch := range changes {
-				df := newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent)
-				files = append(files, df)
-				liveByPath[ch.Path] = df
-			}
 			th.Files = files
 			a.overlaps.nextIdle = time.Time{}
-			if attachToMsg != nil && len(turnChanges) > 0 && attachToMsg.InlineDiff == nil {
-				turnPaths := make([]string, 0, len(turnChanges))
-				turnFiles := make([]*DiffFile, 0, len(turnChanges))
-				for _, ch := range turnChanges {
-					turnPaths = append(turnPaths, ch.Path)
-					if live, ok := liveByPath[ch.Path]; ok {
-						turnFiles = append(turnFiles, live)
-					} else {
-						turnFiles = append(turnFiles, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
-					}
-				}
-				attachToMsg.InlineDiff = &InlineDiffBlock{
-					Paths: turnPaths,
-					Files: turnFiles,
-				}
+			if snapshot != nil && attachToMsg.InlineDiff == nil {
+				attachToMsg.InlineDiff = snapshot
 				a.savePreferences()
 			}
 			if a.canSyncSignals() {

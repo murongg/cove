@@ -2938,16 +2938,12 @@ func TestChangedFilesCardBoundsHeightAndScrollsOverflow(t *testing.T) {
 	}
 	scrollX := firstRect.X + firstRect.W/2
 	scrollY := firstRect.Y + firstRect.H/2
-	beforeLastRect, _ := tester.Find("file-21.go")
-	tester.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, -900)
-	afterLastRect, _ := tester.Find("file-21.go")
-	if afterLastRect.Y >= beforeLastRect.Y {
-		// MyGo touchpad scroll sign check: try positive delta if negative did not scroll down.
-		tester.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, 900)
-		afterLastRect, _ = tester.Find("file-21.go")
+	tester.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, 900)
+	if _, mounted := tester.Find("file-21.go"); !mounted {
+		t.Fatal("expected the last row to mount after scrolling")
 	}
-	if afterLastRect.Y >= beforeLastRect.Y {
-		t.Fatalf("expected scrolling changed-files list to move file-21.go upward (before=%.1f, after=%.1f)", beforeLastRect.Y, afterLastRect.Y)
+	if _, mounted := tester.Find("file-00.go"); mounted {
+		t.Fatal("expected the first row to leave the virtualized viewport")
 	}
 
 	hdrAfterScroll, ok := tester.Find("22 个已更改的文件")
@@ -2971,10 +2967,12 @@ func TestChangedFilesCardBoundsHeightAndScrollsOverflow(t *testing.T) {
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		app.ShowDiff = false
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-changed-files-scroll-light-zh.png"), tester.Image())
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-changed-files-scroll-dark-zh.png"), tester.Image())
@@ -3512,12 +3510,20 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 		t.Fatalf("expected changed files card with 'main.go' rendered after commit")
 	}
 
+	if saved := msg.InlineDiff.Files[0]; saved.PanelDiff != nil || saved.InlineDiff != nil {
+		t.Error("historical summary retained live editor buffers")
+	}
 	// Clicking main.go opens the right-hand Diff drawer even though git status is clean.
 	if err := tester.Click("main.go"); err != nil {
 		t.Fatalf("click committed main.go row: %v", err)
 	}
 	if !app.ShowDiff {
 		t.Fatalf("expected clicking committed changed-file row to open Diff drawer")
+	}
+
+	frameUntil(t, tester, "restored turn preview", func() bool { return app.activePreviewFile() != nil })
+	if file := app.activePreviewFile(); !strings.Contains(file.PanelDiff.New.String(), "updated") || strings.Contains(file.PanelDiff.Old.String(), "updated") {
+		t.Fatal("historical preview did not restore both sides of the edit")
 	}
 
 	// Clicking header collapses the changed-files list cleanly.

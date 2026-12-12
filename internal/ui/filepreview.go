@@ -73,7 +73,7 @@ func (a *App) openMarkdownLinkFrom(pane *ChatPane, th *Thread, rawURL string) {
 		}
 		return
 	}
-	a.previewRequestSeq++
+	a.invalidatePreviewRequest()
 	req, initialThread := a.previewRequestSeq, a.ActiveThreadID
 	live := a.Win != nil
 	load := func() {

@@ -11,6 +11,8 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
+func diffPath(file *DiffFile) string { return file.Path }
+
 func (a *App) renderDiffPanel(pal components.Palette) {
 	c := ui.Current()
 	bar := c.TitleBar()
@@ -122,69 +124,64 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 
 				// Changed Files List (shown whenever the working tree has live diffs).
 				if len(t.Files) > 0 {
-					ui.ScrollView().Style(
-						s.MaxHeight(136),
-						s.Width(s.Fill),
-						s.Padding(8, 10),
-						s.Background(pal.Stage),
-						s.BorderWidth(0, 0, 1, 0),
-						s.BorderColor(pal.BorderSubtle),
-						s.NoShrink(true),
-					).Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-							for i, f := range t.Files {
-								idx := i
-								file := f
-								active := preview == nil && idx == a.ActiveFileIdx
-								kindColor := pal.Warning
-								if file.ChangeKind == "A" {
-									kindColor = pal.Success
-								} else if file.ChangeKind == "D" {
-									kindColor = pal.Danger
-								}
+					if t.diffScroll == nil {
+						t.diffScroll = ui.NewScrollState()
+					}
+					list := ui.List(t.Files, diffPath, func(file *DiffFile, r ui.ListRow) {
+						idx := ui.Untrack(r.Index)
+						active := preview == nil && idx == a.ActiveFileIdx
+						kindColor := pal.Warning
+						if file.ChangeKind == "A" {
+							kindColor = pal.Success
+						} else if file.ChangeKind == "D" {
+							kindColor = pal.Danger
+						}
 
-								attrs := []s.Attr{
-									s.Width(s.Fill),
-									s.Padding(rowPadV, 9),
-									s.Radius(8),
-									s.Justify(s.SpaceBetween),
-									s.Align(s.Center),
-									s.Gap(8),
-									s.Cursor(s.CursorPointer),
-									s.BorderWidth(1),
-									components.PressScale(0.985),
-									components.HoverTransition,
-								}
-								if active {
-									attrs = append(attrs, s.Background(pal.Surface), s.BorderColor(pal.Border))
-								} else {
-									attrs = append(attrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
-								}
-								row := ui.ButtonBase().Key("panel-" + file.Path).Label(file.Path).Style(attrs...).OnClick(func() {
-									a.clearPreviewFile()
-									a.ActiveFileIdx = idx
-									a.markDiff()
-								})
-								warning := a.watchOverlap(t, file.Path)
-								row.Tooltip(warning.Get)
-								row.Children(func() {
-									ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-										ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(kindColor), s.SingleLine(true))
-										ui.Show(func() bool { return warning.Get() != "" }, func() {
-											ui.Icon(icons.alertCircle).Style(s.FontSize(12), s.TextColor(pal.Warning), s.NoShrink(true))
-										})
-										ui.Text(file.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
-									})
-									ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
-										ui.Textf("+%d", file.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.SingleLine(true))
-										if file.Deleted > 0 {
-											ui.Textf("-%d", file.Deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Danger), s.SingleLine(true))
-										}
-									})
-								})
-							}
+						attrs := []s.Attr{
+							s.Width(s.Fill),
+							s.Padding(rowPadV, 9),
+							s.Radius(8),
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Cursor(s.CursorPointer),
+							s.BorderWidth(1),
+							components.PressScale(0.985),
+							components.HoverTransition,
+						}
+						if active {
+							attrs = append(attrs, s.Background(pal.Surface), s.BorderColor(pal.Border))
+						} else {
+							attrs = append(attrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						row := ui.ButtonBase().Key("panel-" + file.Path).Label(file.Path).Style(attrs...).OnClick(func() {
+							a.clearPreviewFile()
+							a.ActiveFileIdx = idx
+							a.markDiff()
 						})
-					})
+						warning := a.watchOverlap(t, file.Path)
+						row.Tooltip(warning.Get)
+						row.Children(func() {
+							ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+								ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(kindColor), s.SingleLine(true))
+								ui.Show(func() bool { return warning.Get() != "" }, func() {
+									ui.Icon(icons.alertCircle).Style(s.FontSize(12), s.TextColor(pal.Warning), s.NoShrink(true))
+								})
+								ui.Text(file.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+							})
+							ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
+								ui.Textf("+%d", file.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.SingleLine(true))
+								if file.Deleted > 0 {
+									ui.Textf("-%d", file.Deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Danger), s.SingleLine(true))
+								}
+							})
+						})
+					}).EstimatedRowHeight(16 + 2*rowPadV)
+					list.Key("diff-files-"+t.ID).TrackScroll(t.diffScroll).Style(
+						s.MaxHeight(136), s.Width(s.Fill), s.Gap(3), s.Padding(8, 10),
+						s.Background(pal.Stage), s.BorderWidth(0, 0, 1, 0),
+						s.BorderColor(pal.BorderSubtle), s.NoShrink(true),
+					)
 				}
 
 				// Active File Bar + Markdown Preview/Diff toggle + Quote into Chat button.

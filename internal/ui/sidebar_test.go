@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -196,6 +197,59 @@ func TestSidebarRestoresCollapseStateAcrossRestarts(t *testing.T) {
 				t.Fatal("expanding the restored repository should reveal both sessions")
 			}
 			app.Close()
+		})
+	}
+}
+
+func TestSidebarVirtualizesLongWorktree(t *testing.T) {
+	for _, mode := range []int{1, 2} {
+		t.Run(fmt.Sprintf("theme-%d", mode), func(t *testing.T) {
+			app := NewApp()
+			app.DisableLiveTerminal()
+			app.LocaleOverride = "en"
+			app.ThemeMode = mode
+			app.CompactDensity = mode == 2
+			app.Repos = []Repo{{ID: "mock", Name: "Mock project"}, {ID: "other", Name: "Other project"}}
+			app.Threads = nil
+			for i := range 250 {
+				id := fmt.Sprintf("mock-%03d", i)
+				app.Threads = append(app.Threads, &Thread{
+					ID: id, Title: "Session " + id, RepoID: "mock", Branch: "feat/shared",
+					Provider: ProviderClaude, Status: StatusReady, IsDemo: true,
+				})
+			}
+			app.Panes = []*ChatPane{{ID: "pane", Tabs: []*ChatTab{{ID: "tab", ThreadID: app.Threads[0].ID}}}}
+			tester := ui.NewTester(app.View, 1200, 760)
+			pos, ok := tester.Find("Session mock-001")
+			if !ok || tester.HasText("Session mock-125") || tester.HasText("Other project") {
+				t.Fatal("sidebar should mount only sessions and projects near the viewport")
+			}
+
+			tester.Scroll(pos.Center(), 0, 50000)
+			tester.Frame()
+			last := app.Threads[len(app.Threads)-1]
+			if !tester.HasText(last.Title) || tester.HasText("Session mock-125") {
+				t.Fatal("scrolling to the end should mount the last session and retire distant rows")
+			}
+			if err := tester.Click(last.Title); err != nil || app.activeTab().ThreadID != last.ID {
+				t.Fatalf("select last visible session: %v", err)
+			}
+			if err := tester.RightClick("Other project"); err != nil || app.repoMenu.id != "other" {
+				t.Fatalf("open repository menu after scrolling and selecting: %v", err)
+			}
+			tester.Key(0, ui.KeyEscape)
+			app.SearchQuery = "mock-125"
+			app.markSidebar()
+			tester.Frame()
+			if !tester.HasText("Session mock-125") || tester.HasText("Session mock-124") {
+				t.Fatal("search should reveal a previously unmounted match")
+			}
+			app.Threads[125].Title = "Updated mock-125"
+			app.markSidebar()
+			tester.Frame()
+			if !tester.HasText("Updated mock-125") || tester.HasText("Session mock-125") {
+				t.Fatal("visible rows should reflect in-place thread changes")
+			}
 		})
 	}
 }

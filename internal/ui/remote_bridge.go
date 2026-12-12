@@ -1228,14 +1228,15 @@ func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
 		return
 	}
 
-	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for _, t := range targets {
 		wg.Add(1)
 		go func(t target) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			if acquireDiffWorker(ctx) != nil {
+				return
+			}
+			defer releaseDiffWorker()
 			var (
 				changes []git.FileChange
 				err     error
@@ -1248,10 +1249,7 @@ func (d *desktopRemoteAdapter) RefreshAllThreadDiffs(ctx context.Context) {
 			if err != nil {
 				return
 			}
-			files := make([]*DiffFile, 0, len(changes))
-			for _, ch := range changes {
-				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
-			}
+			files := buildDiffFiles(changes)
 			_ = d.app.runOnUISync(ctx, true, func() {
 				if th := d.app.threadByID(t.id); th != nil {
 					th.Files = files
@@ -1290,6 +1288,10 @@ func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string
 		return []core.DiffFile{}, nil
 	}
 
+	if err := acquireDiffWorker(ctx); err != nil {
+		return nil, err
+	}
+	defer releaseDiffWorker()
 	var (
 		changes []git.FileChange
 		err     error
@@ -1303,10 +1305,9 @@ func (d *desktopRemoteAdapter) RefreshThreadDiffs(ctx context.Context, id string
 		return []core.DiffFile{}, nil
 	}
 
-	uiFiles := make([]*DiffFile, 0, len(changes))
+	uiFiles := buildDiffFiles(changes)
 	coreFiles := make([]core.DiffFile, 0, len(changes))
 	for i, ch := range changes {
-		uiFiles = append(uiFiles, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
 		coreFiles = append(coreFiles, core.BuildDiffFile(fmt.Sprintf("df-%d", i+1), ch))
 	}
 

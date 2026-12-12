@@ -15,7 +15,9 @@ import (
 // fields so interactive inputs, splits, dialogs, terminals, and diff viewers
 // stay mounted across updates without losing focus or state.
 type appSignals struct {
-	inited bool
+	inited         bool
+	streamFrame    *ui.FrameLoop
+	streamMessages map[*Message]streamUpdate
 
 	// Section revision signals for scoped ui.Dynamic regions.
 	screenRev     *ui.Signal[int]
@@ -201,9 +203,17 @@ func (a *App) activePreviewFile() *DiffFile {
 	return a.PreviewFile
 }
 
+func (a *App) invalidatePreviewRequest() {
+	a.previewRequestSeq++
+	if a.cancelTurnPreview != nil {
+		a.cancelTurnPreview()
+		a.cancelTurnPreview = nil
+	}
+}
+
 func (a *App) setPreviewFile(threadID string, df *DiffFile) {
 	a.closePRPanel()
-	a.previewRequestSeq++
+	a.invalidatePreviewRequest()
 	a.PreviewFile = df
 	a.PreviewThreadID = threadID
 	a.previewRev++
@@ -211,7 +221,7 @@ func (a *App) setPreviewFile(threadID string, df *DiffFile) {
 
 func (a *App) clearPreviewFile() {
 	a.closePRPanel()
-	a.previewRequestSeq++
+	a.invalidatePreviewRequest()
 	a.PreviewFile = nil
 	a.PreviewThreadID = ""
 }
@@ -375,17 +385,45 @@ func (t *Thread) watchUnread() bool {
 	return t.Unread
 }
 
+type streamUpdate struct {
+	thread   *Thread
+	activity bool
+}
+
+// A hidden window can stop receiving frames. Apply the events immediately
+// for persistence and approvals, but publish their UI changes once per frame.
+func (a *App) bindStreamFrame() {
+	a.sig.streamMessages = make(map[*Message]streamUpdate)
+	a.sig.streamFrame = ui.OnFrame(func(ui.Frame) bool {
+		for msg, update := range a.sig.streamMessages {
+			msg.syncSignals()
+			if update.activity {
+				bumpSig(msg.activityRev)
+			}
+			bumpSig(update.thread.outputRev)
+		}
+		clear(a.sig.streamMessages)
+		return false
+	})
+	a.sig.streamFrame.Stop()
+}
+
 func (a *App) syncAgentEvent(th *Thread, msg *Message, kind agent.EventKind) {
 	if !a.canSyncSignals() {
 		return
 	}
 	setIfDiff(th.statusSig, th.Status)
 	switch kind {
-	case agent.EventThinking, agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd,
+	case agent.EventText, agent.EventThinking, agent.EventToolUpdate:
+		update := a.sig.streamMessages[msg]
+		update.thread = th
+		update.activity = update.activity || kind != agent.EventText
+		a.sig.streamMessages[msg] = update
+		a.sig.streamFrame.Start()
+		return
+	case agent.EventToolStart, agent.EventToolEnd,
 		agent.EventToolDiscard, agent.EventStatus, agent.EventPlan, agent.EventTurnCompleted:
 		bumpSig(msg.activityRev)
-	case agent.EventText:
-		msg.syncSignals()
 	case agent.EventLog:
 		bumpSig(th.terminalRev)
 	case agent.EventSession:
@@ -666,6 +704,7 @@ func (a *App) applyWindowTheme(c *ui.Context, mode int) {
 // (e.g., dragging a Split, typing in a TextInput, or pressing Escape on DialogBase).
 // None of these effects write to signals, so OwnedWrites stays zero.
 func (a *App) bindFieldEffects(c *ui.Context) {
+	a.bindStreamFrame()
 	ui.Effect(func() {
 		mode := a.sig.themeMode.Get()
 		_ = a.sig.uiFont.Get()

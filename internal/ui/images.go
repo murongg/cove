@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"cove/internal/agent"
@@ -47,19 +46,6 @@ var (
 	// Matches trailing :12, :12:5, or :12-34 line/column/range suffixes on file paths.
 	reColonLineSuffix = regexp.MustCompile(`^(.*?):(\d+)(?::(\d+)|-(\d+))?$`)
 )
-
-type cachedImage struct {
-	mu            sync.Mutex
-	src           ui.ImageSource
-	w, h          float32
-	err           error
-	done          bool
-	loading       bool
-	modTime       time.Time
-	size          int64
-	lastChecked   time.Time
-	usedInSidebar bool
-}
 
 func isSupportedImageExt(p string) bool {
 	switch strings.ToLower(filepath.Ext(p)) {
@@ -323,6 +309,26 @@ func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 	if s == "" {
 		return nil, os.ErrNotExist
 	}
+	if isRemoteOrDataImageURL(s) {
+		data, err := a.readRemoteImage(s)
+		if err != nil {
+			return nil, err
+		}
+		return ui.DecodeImage(data)
+	}
+
+	var worktree string
+	if th := a.activeThread(); th != nil {
+		worktree = th.WorktreePath
+	}
+	localPath := resolveLocalFilePath(s, worktree)
+	if localPath == "" {
+		return nil, os.ErrNotExist
+	}
+	return decodeLocalImageFile(localPath)
+}
+
+func (a *App) readRemoteImage(s string) ([]byte, error) {
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "data:image/") {
 		comma := strings.IndexByte(s, ',')
@@ -345,7 +351,7 @@ func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		if err != nil {
 			return nil, err
 		}
-		return ui.DecodeImage(data)
+		return data, nil
 	}
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		client := a.remoteImageClient
@@ -367,18 +373,9 @@ func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		if len(data) > maxRemoteImageBytes {
 			return nil, fmt.Errorf("remote image exceeds size limit")
 		}
-		return ui.DecodeImage(data)
+		return data, nil
 	}
-
-	var worktree string
-	if th := a.activeThread(); th != nil {
-		worktree = th.WorktreePath
-	}
-	localPath := resolveLocalFilePath(s, worktree)
-	if localPath == "" {
-		return nil, os.ErrNotExist
-	}
-	return decodeLocalImageFile(localPath)
+	return nil, os.ErrNotExist
 }
 
 func (a *App) currentRenderThread() *Thread {
@@ -409,26 +406,9 @@ func statLocalImageFile(path string) (time.Time, int64, error) {
 	return st.ModTime(), st.Size(), nil
 }
 
-func decodeLocalImageFileWithMeta(path string) (ui.ImageSource, float32, float32, time.Time, int64, error) {
-	modTime, size, err := statLocalImageFile(path)
-	if err != nil {
-		return nil, 0, 0, modTime, size, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, 0, 0, modTime, size, err
-	}
-	src, err := ui.DecodeImage(data)
-	if err != nil {
-		return nil, 0, 0, modTime, size, err
-	}
-	w, h := ui.ImageSize(src)
-	return src, w, h, modTime, size, nil
-}
-
 func decodeLocalImageFile(path string) (ui.ImageSource, error) {
-	src, _, _, _, _, err := decodeLocalImageFileWithMeta(path)
-	return src, err
+	result := readLocalImage(path, 0, time.Time{}, 0)
+	return result.src, result.err
 }
 
 func (a *App) revealLocalFile(path string) {
@@ -452,183 +432,6 @@ func (a *App) revealLocalFile(path string) {
 		}
 		_ = cmd.Start()
 	}()
-}
-
-// invalidateLocalImageChecks marks all cached local images for immediate
-// background stat revalidation on the next render without clearing their
-// current bitmaps (avoiding visual flicker when files did not change).
-func (a *App) invalidateLocalImageChecks() {
-	a.imageCache.Range(func(_, v any) bool {
-		if entry, ok := v.(*cachedImage); ok {
-			entry.mu.Lock()
-			entry.lastChecked = time.Time{}
-			entry.mu.Unlock()
-		}
-		return true
-	})
-}
-
-// loadCachedImage loads and caches a local image for inline Markdown images,
-// linked previews, and the Lightbox. Entries record file ModTime and Size so
-// overwritten or newly-written files at the same path reload instead of serving
-// stale bitmaps from earlier turns.
-//
-// In live desktop mode (a.Win != nil), both decoding and periodic stat checks
-// run on background goroutines so the UI frame never blocks on disk I/O. In
-// headless tests (a.Win == nil), stat + decoding run synchronously so snapshots
-// stay deterministic on the first frame.
-func (a *App) loadCachedImage(path string) *cachedImage {
-	return a.loadLocalImage(path, false)
-}
-
-func (a *App) loadLocalImage(path string, inSidebar bool) *cachedImage {
-	c := ui.Current()
-	v, loaded := a.imageCache.LoadOrStore(path, &cachedImage{})
-	entry := v.(*cachedImage)
-
-	if a.Win == nil {
-		if !loaded {
-			src, w, h, mod, size, err := decodeLocalImageFileWithMeta(path)
-			entry.mu.Lock()
-			entry.src, entry.w, entry.h = src, w, h
-			entry.modTime, entry.size, entry.err, entry.done = mod, size, err, true
-			entry.lastChecked = time.Now()
-			entry.mu.Unlock()
-			return entry
-		}
-		entry.mu.Lock()
-		prevMod, prevSize, prevErr := entry.modTime, entry.size, entry.err
-		entry.mu.Unlock()
-
-		mod, size, statErr := statLocalImageFile(path)
-		if statErr != nil {
-			if prevErr == nil {
-				entry.mu.Lock()
-				entry.src, entry.w, entry.h = nil, 0, 0
-				entry.modTime, entry.size, entry.err, entry.done = mod, size, statErr, true
-				entry.lastChecked = time.Now()
-				entry.mu.Unlock()
-			}
-			return entry
-		}
-		if prevErr != nil || !mod.Equal(prevMod) || size != prevSize {
-			src, w, h, decMod, decSize, err := decodeLocalImageFileWithMeta(path)
-			entry.mu.Lock()
-			entry.src, entry.w, entry.h = src, w, h
-			entry.modTime, entry.size, entry.err, entry.done = decMod, decSize, err, true
-			entry.lastChecked = time.Now()
-			entry.mu.Unlock()
-		}
-		return entry
-	}
-
-	now := time.Now()
-	entry.mu.Lock()
-	// The same file can be requested by chat and the sidebar while one load is in flight.
-	entry.usedInSidebar = entry.usedInSidebar || inSidebar
-	shouldRun := !entry.loading && (!entry.done || entry.lastChecked.IsZero() || now.Sub(entry.lastChecked) >= imageStatInterval)
-	isInitial := !entry.done
-	var prevMod time.Time
-	var prevSize int64
-	var prevErr error
-	if shouldRun {
-		entry.loading = true
-		entry.lastChecked = now
-		prevMod, prevSize, prevErr = entry.modTime, entry.size, entry.err
-	}
-	entry.mu.Unlock()
-
-	if shouldRun {
-		go func() {
-			if !isInitial {
-				mod, size, statErr := statLocalImageFile(path)
-				if statErr == nil && prevErr == nil && mod.Equal(prevMod) && size == prevSize {
-					entry.mu.Lock()
-					entry.loading = false
-					entry.mu.Unlock()
-					return
-				}
-				if statErr != nil {
-					changed := prevErr == nil
-					entry.mu.Lock()
-					if changed {
-						entry.src, entry.w, entry.h = nil, 0, 0
-						entry.modTime, entry.size, entry.err = mod, size, statErr
-					}
-					entry.loading = false
-					entry.mu.Unlock()
-					if changed {
-						a.postImageUpdate(c, entry)
-					}
-					return
-				}
-			}
-
-			src, w, h, mod, size, err := decodeLocalImageFileWithMeta(path)
-			entry.mu.Lock()
-			entry.src, entry.w, entry.h = src, w, h
-			entry.modTime, entry.size, entry.err, entry.done = mod, size, err, true
-			entry.loading = false
-			entry.mu.Unlock()
-			a.postImageUpdate(c, entry)
-		}()
-	}
-	return entry
-}
-
-func (a *App) loadCachedRemoteImage(rawURL string) *cachedImage {
-	return a.loadRemoteImage(rawURL, false)
-}
-
-func (a *App) loadRemoteImage(rawURL string, inSidebar bool) *cachedImage {
-	c := ui.Current()
-	v, _ := a.remoteImageCache.LoadOrStore(rawURL, &cachedImage{})
-	entry := v.(*cachedImage)
-	now := time.Now()
-	entry.mu.Lock()
-	entry.usedInSidebar = entry.usedInSidebar || inSidebar
-	retry := inSidebar && entry.err != nil && now.Sub(entry.lastChecked) >= avatarRetryInterval
-	if entry.loading || (entry.done && !retry) {
-		entry.mu.Unlock()
-		return entry
-	}
-	entry.loading = true
-	entry.lastChecked = now
-	entry.mu.Unlock()
-
-	load := func() {
-		src, err := a.loadMarkdownImage(rawURL)
-		w, h := ui.ImageSize(src)
-		entry.mu.Lock()
-		entry.src, entry.w, entry.h, entry.err = src, w, h, err
-		entry.done, entry.loading = true, false
-		entry.mu.Unlock()
-	}
-	if a.Win == nil {
-		load()
-	} else {
-		go func() {
-			load()
-			a.postImageUpdate(c, entry)
-		}()
-	}
-	return entry
-}
-
-func (a *App) postImageUpdate(c *ui.Context, entry *cachedImage) {
-	if c == nil {
-		return
-	}
-	c.Post(func() {
-		a.markChat()
-		a.markOverlays()
-		entry.mu.Lock()
-		usedInSidebar := entry.usedInSidebar
-		entry.mu.Unlock()
-		if usedInSidebar {
-			a.markSidebar()
-		}
-	})
 }
 
 // markdownImagesOnly mirrors mygo/ui/markdown's imagesOnly predicate: true when
@@ -740,7 +543,7 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 				imgAttrs := []style.Attr{style.Radius(4), style.MaxWidth(style.Percent(100))}
 				if natW > 0 && natH > 0 {
 					// Override ui.Image's natural height so it follows the clamped width.
-					imgAttrs = append(imgAttrs, style.Height(style.Auto), style.AspectRatio(natW/natH))
+					imgAttrs = append(imgAttrs, style.Width(natW), style.Height(style.Auto), style.AspectRatio(natW/natH))
 				}
 				if lightboxTarget != "" {
 					imgAttrs = append(imgAttrs, style.Cursor(style.CursorPointer))
@@ -1018,6 +821,7 @@ func (a *App) openImageLightboxWithList(rawList []string, target string) {
 	}
 	a.LightboxImages = imgs
 	a.LightboxIndex = idx
+	a.lightboxImage = nil
 	a.LightboxImagePath = imgs[idx]
 	a.LightboxZoom = 0
 }
@@ -1037,11 +841,13 @@ func (a *App) stepLightboxImage(delta int) {
 		return
 	}
 	a.LightboxIndex = next
+	a.lightboxImage = nil
 	a.LightboxImagePath = a.LightboxImages[next]
 	a.LightboxZoom = 0
 }
 
 func (a *App) closeImageLightbox() {
+	a.lightboxImage = nil
 	a.LightboxImagePath = ""
 	a.LightboxImages = nil
 	a.LightboxIndex = 0
@@ -1228,12 +1034,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 				isDataURI := strings.HasPrefix(strings.ToLower(strings.TrimSpace(imgTarget)), "data:")
 				baseName := lightboxDisplayTitle(imgTarget)
 
-				var entry *cachedImage
-				if isRemoteOrData {
-					entry = a.loadCachedRemoteImage(imgTarget)
-				} else {
-					entry = a.loadCachedImage(imgTarget)
-				}
+				entry := a.loadLightboxImage(imgTarget, isRemoteOrData)
 				entry.mu.Lock()
 				src, natW, natH := entry.src, entry.w, entry.h
 				entry.mu.Unlock()

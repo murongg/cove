@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -169,6 +170,7 @@ type App struct {
 	PreviewThreadID       string
 	previewRev            uint64
 	previewRequestSeq     uint64
+	cancelTurnPreview     context.CancelFunc
 	mdPreviewOverride     map[string]bool
 	review                reviewPanelState
 	handoff               *handoffForm
@@ -177,8 +179,9 @@ type App struct {
 	LightboxImages        []string
 	LightboxIndex         int
 	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (0.25..4.0)
-	imageCache            sync.Map
-	remoteImageCache      sync.Map
+	imageCache            imageCache
+	remoteImageCache      imageCache
+	lightboxImage         *cachedImage
 	remoteImageClient     *http.Client
 	renderingThread       *Thread
 	renderingWorktreePath string
