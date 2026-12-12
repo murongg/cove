@@ -906,6 +906,7 @@
   "goal.plugin": "Extension d’objectifs requise",
   "goal.missions": "Démarrer une mission",
   "goal.objective": "Objectif de la mission",
+  "goal.actions": "Actions de l’objectif",
   "goal.mode": "Mode objectif",
   "goal.description": "Continuer à travailler jusqu’à atteindre l’objectif",
   "goal.active": "Objectif actif",

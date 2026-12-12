@@ -906,6 +906,7 @@
   "goal.plugin": "需要目標外掛程式",
   "goal.missions": "啟動任務",
   "goal.objective": "任務目標",
+  "goal.actions": "目標操作",
   "goal.mode": "目標模式",
   "goal.description": "持續執行，直到達成目標",
   "goal.active": "目標進行中",

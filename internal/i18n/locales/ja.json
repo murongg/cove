@@ -906,6 +906,7 @@
   "goal.plugin": "目標プラグインが必要です",
   "goal.missions": "ミッションを開始",
   "goal.objective": "ミッションの目標",
+  "goal.actions": "目標の操作",
   "goal.mode": "目標モード",
   "goal.description": "目標を達成するまで作業を続ける",
   "goal.active": "目標を実行中",

@@ -906,6 +906,7 @@
   "goal.plugin": "Ziel-Plugin erforderlich",
   "goal.missions": "Mission starten",
   "goal.objective": "Missionsziel",
+  "goal.actions": "Zielaktionen",
   "goal.mode": "Zielmodus",
   "goal.description": "Weiterarbeiten, bis das Ziel erreicht ist",
   "goal.active": "Ziel aktiv",

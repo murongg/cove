@@ -906,6 +906,7 @@
   "goal.plugin": "목표 플러그인 필요",
   "goal.missions": "미션 시작",
   "goal.objective": "미션 목표",
+  "goal.actions": "목표 작업",
   "goal.mode": "목표 모드",
   "goal.description": "목표를 달성할 때까지 작업 계속",
   "goal.active": "목표 진행 중",

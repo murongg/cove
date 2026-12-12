@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"cove/internal/agent"
 
@@ -239,10 +240,34 @@ func TestNativeGoalShortcuts(t *testing.T) {
 			if tab.ComposerInput != "/"+tc.name+" Verify mock data" {
 				t.Fatalf("draft %q", tab.ComposerInput)
 			}
+			if _, ok := tester.Find(tc.action); ok {
+				t.Fatal("goal actions should be collapsed while drafting")
+			}
+			if err := tester.Click("Goal actions"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			if tc.provider == ProviderOpenCode {
+				tester.Key(0, ui.KeyEscape)
+				tester.Frame()
+				if a.SimplePicker.Open || tab.ComposerInput != "/goal Verify mock data" {
+					t.Fatal("dismissal changed the goal draft or left the menu open")
+				}
+				if err := tester.Click("Goal actions"); err != nil {
+					t.Fatal(err)
+				}
+				tester.Frame()
+			}
 			if tc.provider == ProviderGrok && tester.HasText("Clear") {
 				t.Error("Grok cannot clear goals")
 			}
 			if tc.provider == ProviderOpenCode {
+				tester.Advance(260 * time.Millisecond)
+				input, foundInput := tester.Find(a.t("chat.composerPlaceholder"))
+				last, foundLast := tester.Find("Open in TUI")
+				if !foundInput || !foundLast || last.Y+last.H > input.Y {
+					t.Fatalf("goal menu overlaps the draft: input %v last action %v", input, last)
+				}
 				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 					savePNG(t, filepath.Join(dir, "goal-controls.png"), tester.Image())
 				}
@@ -254,6 +279,9 @@ func TestNativeGoalShortcuts(t *testing.T) {
 				<-th.RunHandle.Done()
 			}
 			tester.Frame()
+			if a.SimplePicker.Open {
+				t.Fatal("goal menu stayed open after dispatch")
+			}
 			if len(runner.reqs) != 1 || runner.reqs[0].Prompt != tc.prompt || tab.ComposerInput != "/"+tc.name+" Verify mock data" {
 				t.Fatalf("control or draft mismatch: %v %q", runner.reqs, tab.ComposerInput)
 			}
@@ -335,6 +363,10 @@ func TestDroidMissionDraft(t *testing.T) {
 	tab := a.activeTab()
 	tab.ensureComposerSig().Set("/missions Verify mock data")
 	tester.Frame()
+	if err := tester.Click("Goal actions"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
 	if err := tester.Click("Open in TUI"); err != nil {
 		t.Fatal(err)
 	}
@@ -404,6 +436,10 @@ func TestClaudeTerminalOnlyGoalPreservesDraft(t *testing.T) {
 	if len(runner.reqs) != 0 || tab.ComposerInput != "/goal Check mock data" {
 		t.Fatal("an unavailable goal was submitted")
 	}
+	if err := tester.Click("Goal actions"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
 	if _, ok := tester.Find("Open in TUI"); !ok {
 		t.Fatal("missing terminal option")
 	}

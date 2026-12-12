@@ -24,46 +24,77 @@ func (a *App) goalHint(p Provider, available bool) string {
 	return a.t("goal.mode")
 }
 
-// Only Codex exposes a structured snapshot. Let other agents answer status
-// queries themselves instead of inferring a goal's lifecycle from prose.
-func (a *App) renderGoalCommands(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, draft string) {
-	if tab.pendingSwitch != nil || tab.edit != nil || t.Provider == ProviderCodex {
+func (a *App) renderGoalFallback(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
+	if tab.pendingSwitch != nil || tab.edit != nil {
 		return
 	}
 	a.trackChat(&t.turnRev)
 	trackRev(&t.sessionRev)
-	provider := agent.Provider(t.Provider)
-	editing := agent.IsGoalCommand(provider, draft)
-	if !editing && t.goalFallback == "" {
+	if t.goalFallback == "" {
 		return
 	}
-	key := "goal-commands-" + pane.ID + "-" + tab.ID
-	ui.Row().Key(key).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4), style.Wrap(true)).Children(func() {
-		available := t.supportsGoal()
-		hint := a.goalHint(t.Provider, available)
-		if !editing {
-			hint = a.t("goal.tuiOnly")
-		}
+	key := "goal-fallback-" + pane.ID + "-" + tab.ID
+	ui.Row().Key(key).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
+		ui.Icon(icons.info).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
+		hint := a.t("goal.tuiOnly")
 		ui.Text(hint).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(12), style.TextColor(pal.TextSecondary)).Tooltip(hint)
-		if available && editing {
-			for _, control := range agent.GoalControls(provider) {
+		components.GhostButton(pal, a.t("goal.openTUI"), icons.terminal, pal.TextSecondary, false).Key(key + "-open").OnClick(func() {
+			a.focusPane(pane)
+			tab.ensureViewModeSig().Set(1)
+		})
+		components.IconButton(pal, a.t("rename.cancel"), icons.closeX, false).Key(key + "-dismiss").OnClick(func() { t.goalFallback = ""; a.markChat() })
+	})
+}
+
+func goalControlIcon(key string) *ui.SVG {
+	switch key {
+	case "goal.pause":
+		return icons.pause
+	case "goal.resume":
+		return icons.resume
+	case "goal.clear":
+		return icons.trash
+	case "goal.off":
+		return icons.stopSquare
+	default:
+		return icons.goal
+	}
+}
+
+// Command-based agents report capabilities per session, even while the menu is open.
+func (a *App) renderGoalMenu(pal components.Palette, pane *ChatPane, tab *ChatTab, bounds ui.Rect) {
+	t := a.threadByID(tab.ThreadID)
+	if t == nil {
+		return
+	}
+	trackRev(&t.sessionRev)
+	key := "goal-menu-" + pane.ID + "-" + tab.ID
+	dismiss := func() { a.SimplePicker.Open = false; a.markOverlays() }
+	components.MenuBackdrop(key+"-backdrop", 80, dismiss)
+	card, _, _ := anchoredPopoverCard(pal, key, a.SimplePicker.Anchor, 260, 200, 81, bounds)
+	card.Children(func() {
+		if t.supportsGoal() {
+			controls := agent.GoalControls(agent.Provider(t.Provider))
+			for _, control := range controls {
 				prompt := strings.Replace(control.Prompt, "/goal", goalPrefix(t.Provider, t), 1)
-				components.GhostButton(pal, a.t(control.LabelKey), nil, pal.TextSecondary, false).Key(key + control.LabelKey).Tooltip(prompt).OnClick(func() {
-					a.focusPane(pane)
+				components.MenuItem(pal, key+control.LabelKey, goalControlIcon(control.LabelKey), a.t(control.LabelKey), prompt, nil).OnClick(func() {
+					dismiss()
 					if a.checkAgentCLI(t.Provider) && !a.isRemovingWorktree(t) {
 						a.sendOrQueuePrompt(tab, t, prompt, nil, nil)
 						a.Sync()
 					}
 				})
 			}
+			if len(controls) > 0 {
+				components.MenuDivider(pal)
+			}
+		} else {
+			ui.Text(a.goalHint(t.Provider, false)).Style(style.Padding(6, 10), style.FontSize(12), style.TextColor(pal.TextSecondary))
 		}
-		components.GhostButton(pal, a.t("goal.openTUI"), icons.terminal, pal.TextSecondary, false).Key(key + "-open").OnClick(func() {
-			a.focusPane(pane)
+		components.MenuItem(pal, key+"-open", icons.terminal, a.t("goal.openTUI"), "", nil).OnClick(func() {
+			dismiss()
 			tab.ensureViewModeSig().Set(1)
 		})
-		if t.goalFallback != "" {
-			components.IconButton(pal, a.t("rename.cancel"), icons.closeX, false).Key(key + "-dismiss").OnClick(func() { t.goalFallback = ""; a.markChat() })
-		}
 	})
 }
 

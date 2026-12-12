@@ -906,6 +906,7 @@
   "goal.plugin": "需要目标插件",
   "goal.missions": "启动任务",
   "goal.objective": "任务目标",
+  "goal.actions": "目标操作",
   "goal.mode": "目标模式",
   "goal.description": "持续执行，直到达成目标",
   "goal.active": "目标进行中",

@@ -1449,7 +1449,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 									a.openAttachmentPickerForTab(tab)
 								})
 							if model.Provider != "" {
-								a.renderGoalToggle(pal, pane, tab, nil, model.Provider, promptSig, area)
+								a.renderGoalToggle(pal, pane, tab, nil, model.Provider, promptSig, area, surface, nil)
 							}
 							switch effectiveMode {
 							case NewSessionQuick:
@@ -4024,7 +4024,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 
 				ui.Dynamic(func() {
 					_ = a.sig.locale.Get()
-					a.renderGoalCommands(pal, pane, tab, t, composerSig.Get())
+					a.renderGoalFallback(pal, pane, tab, t)
 					a.renderSlashCommandMenu(pal, pane, tab, t, composerSig)
 				})
 
@@ -4046,6 +4046,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						dragOverSig.Set(over)
 					})
 
+				surfaceSize := surface.Size()
 				surface.Children(func() {
 					ui.Show(dragOverSig, func() {
 						ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -4165,7 +4166,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									})
 								trackRev(&t.sessionRev)
 								if cliInstalled && tab.pendingSwitch == nil && tab.edit == nil && !(t.Provider == ProviderCodex && t.goalUnsupported) {
-									a.renderGoalToggle(pal, pane, tab, t, t.Provider, composerSig, area)
+									a.renderGoalToggle(pal, pane, tab, t, t.Provider, composerSig, area, surface, surfaceSize)
 								}
 								components.GhostButton(pal, a.t("chat.terminal"), icons.terminal, pal.TextMuted, tab.ShowTray).
 									Key("comp-term-" + tab.ID).

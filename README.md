@@ -76,7 +76,7 @@ Click the target beside the attachment button to turn a text draft into a goal. 
 
 **Codex** reports the objective and status above the composer. Use `/goal` to check a saved goal, `/goal pause` to pause, `/goal resume` to continue or `/goal clear` to remove it. Use Stop to interrupt the current turn immediately.
 
-For other agents, click the target to see shortcuts for the commands available in that session. Commands queue while the agent is busy. The CLI version, configuration and installed plugins determine what works.
+For other agents, click the target, then the arrow beside it to see this session’s goal commands. Press Esc to close the menu and keep your draft. Commands queue while the agent is busy. The CLI version, configuration and installed plugins determine what works.
 
 | Agent | Goal shortcuts |
 | --- | --- |

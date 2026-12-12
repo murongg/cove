@@ -31,6 +31,8 @@ type iconSet struct {
 	file         *ui.SVG
 	fileCode     *ui.SVG
 	goal         *ui.SVG
+	pause        *ui.SVG
+	resume       *ui.SVG
 	paperclip    *ui.SVG
 	edit         *ui.SVG
 	send         *ui.SVG
@@ -89,6 +91,8 @@ func mustSVG(src string) *ui.SVG {
 
 func loadIcons() iconSet {
 	return iconSet{
+		pause:    mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M8 5v14M16 5v14"/></svg>`),
+		resume:   mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 4l13 8-13 8z"/></svg>`),
 		ellipsis: mustSVG(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`),
 
 		chevronsOut: mustSVG(`<svg viewBox="-6 -6 36 36" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6-6 6 6m-12 6 6 6 6-6"/></svg>`),
