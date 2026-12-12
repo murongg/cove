@@ -285,7 +285,7 @@ func TestWorkspaceACPModelPicker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX shell launcher")
 	}
-	for _, provider := range []Provider{ProviderCodeBuddy, ProviderOhMyPi, ProviderGrok, ProviderKimi, ProviderDSH, ProviderDroid} {
+	for _, provider := range []Provider{ProviderCodeBuddy, ProviderOhMyPi, ProviderGrok, ProviderKimi, ProviderDSH, ProviderDroid, ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline} {
 		t.Run(string(provider), func(t *testing.T) {
 			mockCLIPath(t, provider)
 			workspace := t.TempDir()

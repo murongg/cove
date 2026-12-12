@@ -37,6 +37,10 @@ const (
 	ProviderOhMyPi      Provider = "ohmypi"
 	ProviderCodeBuddy   Provider = "codebuddy"
 	ProviderCursor      Provider = "cursor"
+	ProviderCopilot     Provider = "copilot"
+	ProviderQwen        Provider = "qwen"
+	ProviderKiro        Provider = "kiro"
+	ProviderCline       Provider = "cline"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -437,6 +441,10 @@ func BinaryName(p Provider) string {
 		return "codebuddy"
 	case ProviderCursor:
 		return "cursor-agent"
+	case ProviderKiro:
+		return "kiro-cli"
+	case ProviderCopilot, ProviderQwen, ProviderCline:
+		return string(p)
 	default:
 		return "claude"
 	}
@@ -508,7 +516,12 @@ func DetectCLIs() map[Provider]CLIStatus {
 	})
 }
 
-var cliProviders = [...]Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor}
+var cliProviders = [...]Provider{
+	ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes,
+	ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi,
+	ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor,
+	ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline,
+}
 
 func detectCLIs(resolve func(string) (string, error), probeWSL func() map[Provider]CLIStatus) map[Provider]CLIStatus {
 	out := make(map[Provider]CLIStatus, len(cliProviders))
@@ -610,6 +623,9 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 		pool = r.acpPool
 	}
 
+	if supportsACPCLISessions(req.Provider) {
+		return startACPWithPool(ctx, pool, binPath, acpCLIConfig(req), req, onEvent)
+	}
 	switch req.Provider {
 	case ProviderAntigravity:
 		return startAntigravityACPWithPool(ctx, pool, binPath, req, onEvent)
@@ -631,8 +647,6 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 		return startDSHACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderDroid:
 		return startDroidACPWithPool(ctx, pool, binPath, req, onEvent)
-	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor:
-		return startACPWithPool(ctx, pool, binPath, acpCLIConfig(req), req, onEvent)
 	case ProviderCodex:
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:

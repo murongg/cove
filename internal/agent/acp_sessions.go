@@ -17,7 +17,11 @@ type acpInitialization struct {
 }
 
 func supportsACPCLISessions(provider Provider) bool {
-	return provider == ProviderOhMyPi || provider == ProviderCodeBuddy || provider == ProviderCursor
+	switch provider {
+	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor, ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline:
+		return true
+	}
+	return false
 }
 
 func (w *acpPersistentWorker) initialize(ctx context.Context, provider Provider) (acpInitialization, error) {

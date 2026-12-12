@@ -10,6 +10,9 @@ import (
 )
 
 const (
+	copilotPackage   = "@github/copilot"
+	qwenPackage      = "@qwen-code/qwen-code"
+	clinePackage     = "cline"
 	ohMyPiPackage    = "@oh-my-pi/pi-coding-agent"
 	codeBuddyPackage = "@tencent-ai/codebuddy-code"
 )
@@ -17,6 +20,18 @@ const (
 func acpCLIConfig(req RunRequest) acpConfig {
 	var cfg acpConfig
 	switch req.Provider {
+	case ProviderCopilot:
+		return acpConfig{Label: "copilot --acp", ProviderName: "GitHub Copilot CLI", Args: []string{"--acp"}}
+	case ProviderQwen:
+		return acpConfig{Label: "qwen --acp", ProviderName: "Qwen Code", Args: []string{"--acp"}}
+	case ProviderKiro:
+		return acpConfig{Label: "kiro-cli acp", ProviderName: "Kiro", Args: []string{"acp"}}
+	case ProviderCline:
+		// Keep ACP and the terminal on the same local session store.
+		return acpConfig{
+			Label: "cline --acp", ProviderName: "Cline", Args: []string{"--acp"},
+			ExtraEnv: []string{"CLINE_SESSION_BACKEND_MODE=local"}, ModePerTurn: true,
+		}
 	case ProviderCursor:
 		// Cursor's "ask" is a read-only mode, not the CLI default.
 		return acpConfig{
@@ -46,6 +61,12 @@ func acpCLICommand(provider Provider, binPath string, args []string) (string, []
 	}
 	var runtimeName, pkg, entry string
 	switch provider {
+	case ProviderCopilot:
+		runtimeName, pkg, entry = "node", copilotPackage, "npm-loader.js"
+	case ProviderQwen:
+		runtimeName, pkg, entry = "node", qwenPackage, "cli-entry.js"
+	case ProviderCline:
+		runtimeName, pkg, entry = "node", clinePackage, "bin/cline"
 	case ProviderOhMyPi:
 		runtimeName, pkg, entry = "bun", ohMyPiPackage, "dist/cli.js"
 	case ProviderCodeBuddy:

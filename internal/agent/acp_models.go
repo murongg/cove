@@ -76,6 +76,9 @@ func probeACPModelsInDir(ctx context.Context, binPath string, args []string, pro
 	}
 	cmd := newAgentProcess(exec.Command(binPath, args...))
 	cmd.Dir = cwd
+	if extra := acpCLIConfig(RunRequest{Provider: provider}).ExtraEnv; len(extra) > 0 {
+		cmd.Env = append(cmd.Environ(), extra...)
+	}
 	return withModelProbe(ctx, cmd, func(rpc modelProbeRPC) ([]ModelChoice, error) {
 		capabilities := map[string]any{}
 		if provider == ProviderCursor {

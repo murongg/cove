@@ -449,7 +449,7 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			DisplayCommand: bin + " upgrade",
 		}, nil
 
-	case ProviderHermes, ProviderGrok, ProviderCursor:
+	case ProviderHermes, ProviderGrok, ProviderCursor, ProviderKiro:
 		bin := BinaryName(provider)
 		if strings.TrimSpace(binPath) == "" {
 			return UpdatePlan{}, fmt.Errorf("%s binary not found", bin)
@@ -517,7 +517,7 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 		}
 		return UpdatePlan{Provider: provider, Method: method, Command: bin, Args: args, DisplayCommand: "pi update --self"}, nil
 
-	case ProviderOhMyPi, ProviderCodeBuddy:
+	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCopilot, ProviderQwen, ProviderCline:
 		name := BinaryName(provider)
 		if strings.TrimSpace(binPath) == "" {
 			return UpdatePlan{}, fmt.Errorf("%s binary not found", name)
@@ -658,7 +658,7 @@ func (u *CLIUpdater) ProbeInstalledVersion(ctx context.Context, provider Provide
 		execBin, execArgs, err = resolveZCodeExec(binPath, execArgs)
 	case ProviderPi:
 		execBin, execArgs, err = piCommand(binPath, execArgs)
-	case ProviderOhMyPi, ProviderCodeBuddy:
+	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCopilot, ProviderQwen, ProviderCline:
 		execBin, execArgs, err = acpCLICommand(provider, binPath, execArgs)
 	}
 	if err != nil {
@@ -753,9 +753,13 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 		ver, err := u.fetchNPMLatest(ctx, strings.ReplaceAll(ohMyPiPackage, "/", "%2F"))
 		return ver, "https://github.com/can1357/oh-my-pi/releases", err
 
-	case ProviderCodeBuddy:
-		ver, err := u.fetchNPMLatest(ctx, strings.ReplaceAll(codeBuddyPackage, "/", "%2F"))
-		return ver, "https://www.npmjs.com/package/" + codeBuddyPackage, err
+	case ProviderCodeBuddy, ProviderCopilot, ProviderQwen, ProviderCline:
+		pkg := map[Provider]string{ProviderCodeBuddy: codeBuddyPackage, ProviderCopilot: copilotPackage, ProviderQwen: qwenPackage, ProviderCline: clinePackage}[provider]
+		ver, err := u.fetchNPMLatest(ctx, strings.ReplaceAll(pkg, "/", "%2F"))
+		return ver, "https://www.npmjs.com/package/" + pkg, err
+	case ProviderKiro:
+		ver, err := u.fetchJSONVersion(ctx, "https://desktop-release.q.us-east-1.amazonaws.com/latest/manifest.json", "Kiro")
+		return ver, "https://kiro.dev/docs/cli/", err
 
 	case ProviderKimi:
 		ver, err := u.fetchNPMLatest(ctx, "@moonshot-ai%2Fkimi-code")
@@ -783,7 +787,10 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 }
 
 func (u *CLIUpdater) fetchNPMLatest(ctx context.Context, escapedPkg string) (string, error) {
-	url := fmt.Sprintf("%s/%s/latest", u.npmBase(), escapedPkg)
+	return u.fetchJSONVersion(ctx, fmt.Sprintf("%s/%s/latest", u.npmBase(), escapedPkg), "npm registry")
+}
+
+func (u *CLIUpdater) fetchJSONVersion(ctx context.Context, url, source string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
@@ -797,7 +804,7 @@ func (u *CLIUpdater) fetchNPMLatest(ctx context.Context, escapedPkg string) (str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("npm registry returned HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("%s returned HTTP %d", source, resp.StatusCode)
 	}
 	var payload struct {
 		Version string `json:"version"`
@@ -807,7 +814,7 @@ func (u *CLIUpdater) fetchNPMLatest(ctx context.Context, escapedPkg string) (str
 	}
 	ver := ExtractVersion(payload.Version)
 	if ver == "" {
-		return "", fmt.Errorf("invalid npm version %q", payload.Version)
+		return "", fmt.Errorf("invalid %s version %q", source, payload.Version)
 	}
 	return ver, nil
 }

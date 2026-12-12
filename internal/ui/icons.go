@@ -180,6 +180,10 @@ var providerIcons = map[Provider]*ui.SVG{
 	ProviderOhMyPi:      loadBrandSVG("ohmypi"),
 	ProviderCodeBuddy:   loadBrandSVG("codebuddy-color"),
 	ProviderCursor:      loadBrandSVG("cursor"),
+	ProviderCopilot:     loadBrandSVG("githubcopilot"),
+	ProviderQwen:        loadBrandSVG("qwen"),
+	ProviderKiro:        loadBrandSVG("kiro"),
+	ProviderCline:       loadBrandSVG("cline"),
 }
 
 func loadBrandSVG(name string) *ui.SVG {

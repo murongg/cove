@@ -57,10 +57,18 @@ Cove wraps your existing local agent CLIs — bring your own accounts, keys, and
 | **Oh My Pi** | `omp` | Extensible coding agent with configurable models and tool permissions over ACP |
 | **CodeBuddy** | `codebuddy` | Tencent coding CLI with session resume and tool approvals over ACP |
 | **Cursor Agent** | `cursor-agent` | Legacy Cursor CLI with Agent, Ask and Plan modes over ACP |
+| **GitHub Copilot CLI** | `copilot` | [Copilot ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) with session commands and skills |
+| **Qwen Code** | `qwen` | [Qwen Code](https://github.com/QwenLM/qwen-code) with workspace models and commands over ACP |
+| **Kiro** | `kiro-cli` | [Kiro ACP](https://kiro.dev/docs/cli/acp/) with session loading and command discovery |
+| **Cline** | `cline` | [Cline CLI](https://github.com/cline/cline/blob/main/docs/cli/cli-reference.mdx) with local sessions and Plan and Act modes |
 
 For the [unified Grok Build CLI](https://docs.grok.com/build/whats-new) (`grok` 2.x), choose **Grok Build**. If both names point to the same executable, Cove detects it as Grok Build.
 
 For the standalone legacy CLI, run `cursor-agent login`, then re-detect agents in **Settings → Agents** and select **Cursor Agent**. After a session starts or resumes, type `/` to see commands advertised by that session. Cove forwards the command and arguments together. Use the CLI terminal for interactive commands that ACP does not list. The legacy CLI supports session resume but does not advertise session forking.
+
+For Copilot, Qwen Code, Kiro and Cline, install and sign in to the CLI first, then re-detect it in **Settings → Agents**. Cove starts `copilot --acp`, `qwen --acp`, `kiro-cli acp` or `cline --acp` in the worktree. Each CLI controls its own permissions. Session resume depends on the installed CLI. Cove does not offer session forks for these four agents.
+
+After starting or loading a chat, type `/` to see the session’s commands. Cove forwards standard ACP commands with their arguments. Kiro’s extension also accepts commands with a single value, such as `/effort high`. Use the terminal for interactive pickers, sign-in, Kiro commands requiring structured arguments, and CLI-only commands. Cline uses the local session backend. When it advertises the corresponding modes, `/plan` and `/act` switch modes and send any following text as the prompt.
 
 ## Download & Installation
 

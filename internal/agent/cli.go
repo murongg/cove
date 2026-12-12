@@ -21,7 +21,7 @@ func resolveCLICommand(req RunRequest, bin string, args []string, inWSL bool) (s
 		return resolveZCodeExecWithLookup(bin, args, req.resolveCLI)
 	case ProviderPi:
 		return piCommand(bin, args)
-	case ProviderOhMyPi, ProviderCodeBuddy:
+	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCopilot, ProviderQwen, ProviderCline:
 		return acpCLICommand(req.Provider, bin, args)
 	default:
 		return bin, args, nil

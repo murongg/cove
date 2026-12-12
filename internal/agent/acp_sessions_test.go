@@ -24,7 +24,7 @@ func startACPSessionFixture(t *testing.T, provider Provider, scenario string) st
 
 func runACPSessionFixture() {
 	scenario := os.Getenv("COVE_TEST_ACP_SCENARIO")
-	const sid = "mock-acp-session"
+	sid := "mock-acp-session"
 	enc := json.NewEncoder(os.Stdout)
 	reply := func(id json.RawMessage, result any) {
 		_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
@@ -38,6 +38,9 @@ func runACPSessionFixture() {
 	sc := bufio.NewScanner(os.Stdin)
 	var promptID json.RawMessage
 	cursor := scenario == "session_features_cursor"
+	commands := scenario == "session_features_commands"
+	kiro := scenario == "session_features_kiro"
+	cline := scenario == "session_features_cline"
 	var effort string
 	isConfig := scenario == "session_features_config"
 	mode, model, window := "default", "mock/short", ""
@@ -73,13 +76,47 @@ func runACPSessionFixture() {
 		case "session/resume":
 			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "Unsupported"}})
 		case "session/new", "session/load":
-			if cursor {
+			if kiro && strings.Contains(string(req.Params), "mock-replacement") {
+				sid = "mock-replacement"
+				// The replacement session has no commands and sends no notification.
+			} else if kiro {
+				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": "_kiro.dev/commands/available", "params": map[string]any{"sessionId": sid, "commands": []any{
+					map[string]any{"name": "/effort", "meta": map[string]any{"hint": "level"}},
+					map[string]any{"name": "/quit", "meta": map[string]any{"local": true}},
+				}}})
+			}
+			if cline {
+				update(sid, map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []map[string]string{{"name": "mock-remote"}}})
+				if os.Getenv("CLINE_SESSION_BACKEND_MODE") != "local" {
+					return
+				}
+				reply(req.ID, json.RawMessage(`{"sessionId":"mock-acp-session","modes":{"currentModeId":"act","availableModes":[{"id":"act","name":"Act"},{"id":"plan","name":"Plan"}]}}`))
+				continue
+			}
+			if cursor || commands {
 				if req.Method == "session/load" {
 					text(sid, "agent_message_chunk", "mock replay")
 				}
 				update(sid, map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{map[string]any{"name": "Mock:Check", "input": map[string]string{"hint": "target"}}}})
 			}
-			reply(req.ID, map[string]any{"sessionId": sid, "configOptions": configOptions()})
+			reply(req.ID, map[string]any{"sessionId": sid, "configOptions": configOptions(), "models": map[string]any{"availableModels": []map[string]string{{"modelId": "mock/short", "name": "Short"}}}})
+		case "session/set_mode":
+			var params struct{ ModeID string }
+			_ = json.Unmarshal(req.Params, &params)
+			mode = params.ModeID
+			reply(req.ID, map[string]any{})
+		case "_kiro.dev/commands/execute":
+			var params struct {
+				SessionID string
+				Command   struct {
+					Command string
+					Args    struct{ Value string }
+				}
+			}
+			if !kiro || json.Unmarshal(req.Params, &params) != nil || params.SessionID != sid {
+				return
+			}
+			reply(req.ID, map[string]string{"message": params.Command.Command + "=" + params.Command.Args.Value})
 		case "session/set_config_option":
 			var params struct {
 				ConfigID string `json:"configId"`
@@ -110,7 +147,7 @@ func runACPSessionFixture() {
 			reply(req.ID, map[string]any{"configOptions": options})
 		case "session/prompt":
 			promptID = req.ID
-			if cursor {
+			if cursor || commands || kiro || cline {
 				var params struct{ Prompt []struct{ Text string } }
 				if json.Unmarshal(req.Params, &params) != nil || len(params.Prompt) != 1 {
 					return
@@ -322,5 +359,103 @@ func TestACPPromptPublishesSteeringBeforeAgentCanRespond(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestACPProviderCommands(t *testing.T) {
+	const args = "sample  --flag\nextra line"
+	for _, tc := range []struct {
+		provider                   Provider
+		scenario, name, hint, want string
+	}{
+		{"copilot", "commands", "Mock:Check", "target", "default mock/short  /Mock:Check " + args},
+		{"qwen", "commands", "Mock:Check", "target", "default mock/short  /Mock:Check " + args},
+		{"kiro", "commands", "Mock:Check", "target", "default mock/short  /Mock:Check " + args},
+		{"cline", "commands", "Mock:Check", "target", "default mock/short  /Mock:Check " + args},
+		{"kiro", "kiro", "effort", "level", "effort=" + args},
+		{"cline", "cline", "plan", "", "plan mock/short  " + args},
+	} {
+		t.Run(string(tc.provider)+"/"+tc.scenario, func(t *testing.T) {
+			if BinaryName(tc.provider) == "claude" {
+				t.Fatal("unregistered provider")
+			}
+			cwd := startACPSessionFixture(t, tc.provider, tc.scenario)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if tc.scenario == "commands" {
+				models, err := FetchWorkspaceModels(ctx, tc.provider, DetectCLIs()[tc.provider].Path, cwd)
+				if !UsesWorkspaceModels(tc.provider) || err != nil || len(models) != 2 || models[0].ID != "" || models[1].ID != "mock/short" {
+					t.Fatalf("workspace models %v: %v", models, err)
+				}
+			}
+			runner := NewExecRunner()
+			defer runner.Close()
+			req := RunRequest{Provider: tc.provider, ThreadID: "mock-thread", WorktreePath: cwd, Prompt: "mock start"}
+			turns := 3
+			if tc.scenario == "kiro" {
+				turns++
+			}
+			for i := 0; i < turns; i++ {
+				if i == 3 {
+					req.SessionID = "mock-replacement"
+				}
+				if i == 2 {
+					runner.CloseThread(req.ThreadID)
+				}
+				var text string
+				var commands []SlashCommand
+				events := make(chan Event, 32)
+				h, err := runner.Start(ctx, req, func(e Event) { events <- e })
+				if err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-ctx.Done():
+					h.Cancel()
+					t.Fatal(ctx.Err())
+				case <-h.Done():
+				}
+				close(events)
+				for e := range events {
+					switch e.Kind {
+					case EventSession:
+						req.SessionID = e.SessionID
+					case EventCommands:
+						commands = e.Commands
+					case EventText:
+						text += e.Text
+					case EventError:
+						t.Fatal(e.Err)
+					}
+				}
+				if i == 3 {
+					if len(commands) != 0 || commands == nil || !strings.HasSuffix(text, req.Prompt) {
+						t.Fatalf("reused commands from previous session: %+v, %q", commands, text)
+					}
+					continue
+				}
+				if i != 1 || commands != nil {
+					if tc.scenario == "cline" && len(commands) != 3 {
+						t.Fatalf("want both modes and remote command, got %+v", commands)
+					}
+					found := false
+					for _, cmd := range commands {
+						if cmd.Name == "unrelated" || cmd.Name == "quit" {
+							t.Fatalf("unexpected commands %+v", commands)
+						}
+						if cmd.Name == tc.name && cmd.InputHint == tc.hint {
+							found = true
+						}
+					}
+					if !found {
+						t.Fatalf("turn %d missing %q in %+v", i, tc.name, commands)
+					}
+				}
+				if req.SessionID != "mock-acp-session" || i > 0 && text != tc.want {
+					t.Fatalf("turn %d: %s %q", i, req.SessionID, text)
+				}
+				req.Prompt = "/" + tc.name + " " + args
+			}
+		})
 	}
 }

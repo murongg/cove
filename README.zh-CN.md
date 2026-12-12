@@ -57,10 +57,18 @@ Cove 直接调度你本机已安装的 Agent CLI，继续使用你自己的账�
 | **Oh My Pi** | `omp` | 可扩展编程 Agent，通过 ACP 提供模型选择和工具权限控制 |
 | **CodeBuddy** | `codebuddy` | 腾讯编程 CLI，通过 ACP 提供会话恢复和工具审批 |
 | **Cursor Agent** | `cursor-agent` | 旧版 Cursor CLI，通过 ACP 支持 Agent、问答和规划模式 |
+| **GitHub Copilot CLI** | `copilot` | 通过 [Copilot ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) 使用会话命令和技能 |
+| **Qwen Code** | `qwen` | 通过 ACP 使用 [Qwen Code](https://github.com/QwenLM/qwen-code) 的工作区模型和命令 |
+| **Kiro** | `kiro-cli` | 通过 [Kiro ACP](https://kiro.dev/docs/cli/acp/) 恢复会话和获取命令 |
+| **Cline** | `cline` | 使用 [Cline CLI](https://github.com/cline/cline/blob/main/docs/cli/cli-reference.mdx) 的本地会话、规划和执行模式 |
 
 使用[统一版 Grok Build CLI](https://docs.grok.com/build/whats-new)（`grok` 2.x）时，请选择 **Grok Build**。如果两个命令指向同一可执行文件，Cove 会将其识别为 Grok Build。
 
 使用独立的旧版 Cursor CLI 时，请先运行 `cursor-agent login`，再到「设置 → Agent」重新检测并选择 **Cursor Agent**。新建或恢复会话后，输入 `/` 可以查看当前会话提供的命令。Cove 会将命令和参数一起发送。未通过 ACP 提供的交互命令请在终端中使用。旧版 CLI 支持恢复会话，未通过 ACP 提供会话分叉。
+
+使用 Copilot、Qwen Code、Kiro 或 Cline 时，请先安装并登录对应的 CLI，再到「设置 → Agent」重新检测。Cove 会在工作树中启动 `copilot --acp`、`qwen --acp`、`kiro-cli acp` 或 `cline --acp`。工具权限沿用各自的 CLI 配置。会话恢复取决于本机 CLI 的版本，Cove 暂未开放这四个 Agent 的会话分叉。
+
+启动或恢复聊天后，输入 `/` 查看当前会话的命令。Cove 将标准 ACP 命令和参数一起发送。Kiro 的扩展命令支持单值参数，例如 `/effort high`。需要交互选择、登录、结构化参数的 Kiro 命令，以及其他仅限终端的命令，请在终端运行。Cline 使用本地会话后端。会话提供相应模式时，`/plan` 和 `/act` 会切换模式，并将命令后的文字作为提示词发送。
 
 ## 下载与安装
 

@@ -24,7 +24,11 @@ enum class AgentProvider(
     DROID("droid", "Droid", "Factory Droid", true),
     OH_MY_PI("ohmypi", "Oh My Pi", "Oh My Pi", true),
     CODEBUDDY("codebuddy", "CodeBuddy", "CodeBuddy", true),
-    CURSOR("cursor", "Cursor Agent", "Cursor Agent", true);
+    CURSOR("cursor", "Cursor Agent", "Cursor Agent", true),
+    COPILOT("copilot", "GitHub Copilot CLI", "GitHub Copilot CLI", true),
+    QWEN("qwen", "Qwen Code", "Qwen Code", true),
+    KIRO("kiro", "Kiro", "Kiro", true),
+    CLINE("cline", "Cline", "Cline", true);
 
     companion object {
         fun fromApiId(raw: String): AgentProvider = when (raw.lowercase().trim()) {
@@ -43,6 +47,10 @@ enum class AgentProvider(
             "ohmypi", "oh-my-pi", "oh my pi", "omp" -> OH_MY_PI
             "codebuddy", "codebuddy-code", "cbc" -> CODEBUDDY
             "cursor", "cursor-agent", "cursor agent" -> CURSOR
+            "copilot", "github copilot", "github copilot cli", "github-copilot" -> COPILOT
+            "qwen", "qwen code", "qwen-code", "qwencode" -> QWEN
+            "kiro", "kiro-cli", "kiro cli" -> KIRO
+            "cline" -> CLINE
             else -> CLAUDE
         }
     }

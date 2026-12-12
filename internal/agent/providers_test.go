@@ -17,7 +17,10 @@ import (
 
 func TestMain(m *testing.M) {
 	if bin := os.Getenv("COVE_TEST_ACP_BINARY"); bin != "" && strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == bin {
-		want := map[string][]string{"omp": {"acp"}, "codebuddy": {"--acp"}, "cursor-agent": {"--disable-auto-update", "acp"}}[bin]
+		want := map[string][]string{
+			"copilot": {"--acp"}, "qwen": {"--acp"}, "kiro-cli": {"acp"}, "cline": {"--acp"},
+			"omp": {"acp"}, "codebuddy": {"--acp"}, "cursor-agent": {"--disable-auto-update", "acp"},
+		}[bin]
 		if want == nil || !slices.Equal(os.Args[1:], want) {
 			fmt.Fprintln(os.Stderr, "unexpected fixture arguments", os.Args[1:])
 			os.Exit(2)
@@ -45,6 +48,10 @@ func TestACPCLIProviders(t *testing.T) {
 		{"ohmypi", "omp"},
 		{"codebuddy", "codebuddy"},
 		{"cursor", "cursor-agent"},
+		{"copilot", "copilot"},
+		{"qwen", "qwen"},
+		{"kiro", "kiro-cli"},
+		{"cline", "cline"},
 	} {
 		t.Run(string(tc.provider), func(t *testing.T) {
 			binDir, worktree := t.TempDir(), t.TempDir()
@@ -68,7 +75,7 @@ func TestACPCLIProviders(t *testing.T) {
 				{session: "mock-resumed-session", want: "mock-resumed-session"},
 				{session: "mock-resumed-session", fork: true, want: "mock-fork"},
 			} {
-				if turn.fork && tc.provider == "cursor" {
+				if turn.fork && tc.provider != "ohmypi" && tc.provider != "codebuddy" {
 					continue
 				}
 				// A cold resume must open the saved session in a fresh subprocess.
@@ -89,7 +96,7 @@ func TestACPCLIProviders(t *testing.T) {
 }
 
 func TestACPCLIForkFailureKeepsSourceSessionUntouched(t *testing.T) {
-	for _, provider := range []Provider{ProviderOhMyPi, ProviderCodeBuddy, "cursor"} {
+	for _, provider := range []Provider{ProviderOhMyPi, ProviderCodeBuddy, "cursor", "copilot", "qwen", "kiro", "cline"} {
 		t.Run(string(provider), func(t *testing.T) {
 			var methods []string
 			call := func(_ context.Context, method string, _ any) (acpMessage, error) {
@@ -265,7 +272,7 @@ func TestACPCLIHonorsSelectedModes(t *testing.T) {
 	}
 }
 
-func TestOhMyPiAndCodeBuddyWindowsLaunchers(t *testing.T) {
+func TestACPCLIWindowsLaunchers(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows package-manager launchers")
 	}
@@ -276,6 +283,9 @@ func TestOhMyPiAndCodeBuddyWindowsLaunchers(t *testing.T) {
 		script   string
 	}{
 		{"ohmypi", "omp", "bun.exe", "node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"},
+		{"copilot", "copilot", "node.exe", "node_modules/@github/copilot/npm-loader.js"},
+		{"qwen", "qwen", "node.exe", "node_modules/@qwen-code/qwen-code/cli-entry.js"},
+		{"cline", "cline", "node.exe", "node_modules/cline/bin/cline"},
 		{"codebuddy", "codebuddy", "node.exe", "node_modules/@tencent-ai/codebuddy-code/bin/codebuddy"},
 	} {
 		t.Run(string(tc.provider), func(t *testing.T) {
@@ -295,6 +305,9 @@ func TestOhMyPiAndCodeBuddyWindowsLaunchers(t *testing.T) {
 			t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
 			spec, err := BuildInteractiveCommand(RunRequest{Provider: tc.provider, SessionID: "mock session"}, true)
 			want := []string{runtimePath, script, "--resume", "mock session"}
+			if tc.provider == ProviderCline {
+				want = []string{runtimePath, script, "--tui", "--id", "mock session"}
+			}
 			if err != nil || !slices.Equal(spec.Command, want) {
 				t.Fatalf("command = %v, want %v, err = %v", spec.Command, want, err)
 			}
@@ -319,5 +332,22 @@ func TestACPProbeModelsWithGroupedChoicesAndBooleanOptions(t *testing.T) {
 	models := extractACPProbeModels(res, "ohmypi")
 	if len(models) != 1 || models[0].ID != "example/mock" || models[0].Label != "Mock Model" || models[0].DefaultEffort != "low" || len(models[0].Efforts) != 2 {
 		t.Fatalf("probe models = %+v", models)
+	}
+}
+
+func TestACPProviderTerminals(t *testing.T) {
+	for _, tc := range []struct {
+		provider Provider
+		want     []string
+	}{
+		{"copilot", []string{"copilot", "--resume", "mock-id", "--model", "mock-model"}},
+		{"qwen", []string{"qwen", "--resume", "mock-id", "--model", "mock-model"}},
+		{"kiro", []string{"kiro-cli", "chat", "--resume-id", "mock-id", "--model", "mock-model"}},
+		{"cline", []string{"cline", "--tui", "--id", "mock-id", "--model", "mock-model"}},
+	} {
+		spec, err := BuildInteractiveCommand(RunRequest{Provider: tc.provider, SessionID: "mock-id", Model: "mock-model"}, false)
+		if err != nil || !slices.Equal(spec.Command, tc.want) || DefaultPermissionMode(tc.provider) != ModeAsk {
+			t.Errorf("%s: %q, %v, mode %s", tc.provider, spec.Command, err, DefaultPermissionMode(tc.provider))
+		}
 	}
 }
