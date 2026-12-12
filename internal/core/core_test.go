@@ -1227,3 +1227,49 @@ func TestAsyncQuestionExpiresOnNextTurn(t *testing.T) {
 		t.Fatal("stale actions or mutated prior snapshot")
 	}
 }
+
+func TestAsyncQuestionTimeline(t *testing.T) {
+	for _, withTool := range []bool{false, true} {
+		m := Message{ID: "mock-turn", Role: "assistant", Text: "Mock intro."}
+		add := func(id, prompt string) {
+			echo := prompt + "\n- Mock choice"
+			m.Text += "\n\n" + echo
+			m.AddAsyncQuestion(id, []agent.QuestionItem{{Prompt: prompt}}, echo, len(m.Text))
+		}
+		add("first", "Mock one?")
+		if withTool {
+			m.Tools = []ToolCall{{ID: "mock-tool", Kind: "command", TextOffset: len(m.Text)}}
+			m.timelineRecorded = true
+		}
+		m.Text += "\n\nMock middle."
+		add("second", "Mock two?")
+		m.Text += "\n\nMock end."
+		presentMessage(&m)
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire Message
+		if err = json.Unmarshal(data, &wire); err != nil {
+			t.Fatal(err)
+		}
+		var parts []string
+		for _, entry := range wire.Timeline {
+			switch entry.Kind {
+			case "text":
+				parts = append(parts, entry.Text)
+			case "question":
+				parts = append(parts, entry.QuestionID)
+			case "activity":
+				parts = append(parts, entry.Tools[0].ID)
+			}
+		}
+		want := "Mock intro.|first|Mock middle.|second|Mock end."
+		if withTool {
+			want = "Mock intro.|first|mock-tool|Mock middle.|second|Mock end."
+		}
+		if wire.Text != m.Text || len(wire.Questions) != 2 || strings.Join(parts, "|") != want {
+			t.Errorf("unexpected timeline with tool=%t: %q", withTool, parts)
+		}
+	}
+}

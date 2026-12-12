@@ -1543,6 +1543,11 @@ func (m *Message) finishStream() {
 
 func (m *Message) clearAgentRequests() {
 	for _, card := range m.LiveQuestions {
+		// Only a successful reply may keep its optional questions actionable.
+		if m.outcome != "" && card.ReplyAsMessage && !card.Submitted {
+			card.Skipped = true
+			clear(card.Answers)
+		}
 		card.Responder = nil
 		card.backgroundPending = false
 	}

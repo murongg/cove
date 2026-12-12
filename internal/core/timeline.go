@@ -38,15 +38,20 @@ func (m *Message) buildTimeline() {
 	}
 	prose := TurnProse{Before: m.Text}
 	var questionID string
+	var async []Questionnaire
 	for _, card := range m.Questions {
-		if card.BeforeText != nil && card.sourceEnd > 0 {
+		if card.BeforeText != nil && card.sourceEnd > 0 && card.sourceEnd <= len(m.Text) {
+			if card.Async {
+				async = append(async, card)
+				continue
+			}
 			prose = TurnProse{Before: *card.BeforeText, After: card.AfterText, QuestionEnd: card.sourceEnd}
 			questionID = card.ID
 			break
 		}
 	}
-	groups := GroupActivities(m.Text, prose, m.activities, m.timelineRecorded, func(tool ToolCall) int { return tool.TextOffset })
-	if len(groups) == 0 {
+	groups := GroupActivities(m.Text, prose, m.activities, m.timelineRecorded || len(async) > 0, func(tool ToolCall) int { return tool.TextOffset })
+	if len(groups) == 0 && len(async) == 0 {
 		return
 	}
 
@@ -56,17 +61,45 @@ func (m *Message) buildTimeline() {
 			entries = append(entries, TimelineEntry{ID: id, Kind: "text", Text: text})
 		}
 	}
-	addQuestion := func() {
-		entries = append(entries, TimelineEntry{ID: "question-" + questionID, Kind: "question", QuestionID: questionID})
+	addQuestion := func(id string) {
+		entries = append(entries, TimelineEntry{ID: "question-" + id, Kind: "question", QuestionID: id})
+	}
+	// Async echoes and tool offsets both refer to the original reply. Consume
+	// those ranges once so later cards never repeat earlier prose or tools.
+	cursor := 0
+	addProse := func(id, text string, end int) {
+		if len(async) == 0 {
+			addText(id, text)
+			return
+		}
+		for len(async) > 0 {
+			card := async[0]
+			start := len(*card.BeforeText)
+			if start >= end {
+				break
+			}
+			if cursor < start {
+				addText("before-question-"+card.ID, strings.Trim(m.Text[cursor:start], "\r\n"))
+			}
+			cursor = end
+			if card.sourceEnd > end {
+				return
+			}
+			addQuestion(card.ID)
+			cursor = card.sourceEnd
+			async = async[1:]
+		}
+		addText(id, strings.Trim(m.Text[cursor:end], "\r\n"))
+		cursor = end
 	}
 	for _, group := range groups {
 		if group.Question {
 			addText("before-question", group.Prose)
-			addQuestion()
+			addQuestion(questionID)
 			continue
 		}
 		id := group.Items[0].ID
-		addText("before-"+id, group.Prose)
+		addProse("before-"+id, group.Prose, group.End)
 		for i := range group.Items {
 			tool := &group.Items[i]
 			if tool.Kind != "reasoning" && tool.Kind != "status" && tool.Action != "" {
@@ -75,13 +108,16 @@ func (m *Message) buildTimeline() {
 		}
 		entries = append(entries, TimelineEntry{ID: "activity-" + id, Kind: "activity", Tools: group.Items})
 	}
-	last := groups[len(groups)-1]
+	var last ActivityGroup[ToolCall]
+	if len(groups) > 0 {
+		last = groups[len(groups)-1]
+	}
 	if last.AfterQuestion {
 		addText("tail", prose.After[last.End:])
 	} else {
-		addText("tail", prose.Before[last.End:])
+		addProse("tail", prose.Before[last.End:], len(prose.Before))
 		if questionID != "" {
-			addQuestion()
+			addQuestion(questionID)
 			addText("after-question", prose.After)
 		}
 	}

@@ -201,3 +201,34 @@ func TestAsyncQuestionSkipSaved(t *testing.T) {
 		t.Fatal("skipped question reopened on restart")
 	}
 }
+
+func TestAsyncQuestionAbnormalExit(t *testing.T) {
+	for _, outcome := range []agent.TurnOutcome{agent.TurnCancelled, agent.TurnFailed, agent.TurnInterrupted} {
+		t.Run(string(outcome), func(t *testing.T) {
+			a := NewApp()
+			a.DisableLiveTerminal()
+			m := &Message{ID: "mock-output", ThinkingLive: true}
+			th := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{m}, runningMessage: m, IsDemo: true}
+			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
+			a.Threads = []*Thread{th}
+			a.applyAgentEvent(th, m, mockAsyncQuestion(), nil, false)
+			if th.pendingAsyncQuestions() != 1 {
+				t.Fatal("missing question")
+			}
+			if outcome == agent.TurnCancelled {
+				th.cancelTurn()
+			} else {
+				a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone, Outcome: outcome}, nil, false)
+			}
+			snap := (&desktopRemoteAdapter{app: a}).convertThreadLocked(th, nil, true).Messages[0]
+			if th.pendingAsyncQuestions() != 0 || len(snap.Questions) != 0 {
+				t.Fatal("question still pending after abnormal exit")
+			}
+			var restored Message
+			restored.restoreQuestions(m.savedQuestions())
+			if len(restored.LiveQuestions) != 1 || !restored.LiveQuestions[0].Skipped {
+				t.Fatal("cancelled question should remain read-only in history")
+			}
+		})
+	}
+}
