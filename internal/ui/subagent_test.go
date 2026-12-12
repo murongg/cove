@@ -38,3 +38,21 @@ func TestFeedWorkerActivity(t *testing.T) {
 		t.Error("child command missing when worker is expanded")
 	}
 }
+
+func TestWorkerFinalErrorAfterLongStream(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	m := &Message{ID: "mock-turn", ThinkingLive: true}
+	th.Messages = []*Message{m}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventToolStart, ToolID: "mock-worker", ToolKind: "subagent"},
+		{Kind: agent.EventToolUpdate, ToolID: "mock-worker", ToolDetail: strings.Repeat("界", 6000)},
+		{Kind: agent.EventToolEnd, ToolID: "mock-worker", ToolDetail: "mock final error", ToolError: true},
+	} {
+		a.applyAgentEvent(th, m, ev, nil, false)
+	}
+	item := m.Tools.Items[0]
+	if !item.Failed || !strings.HasSuffix(item.Detail, "mock final error") || len([]rune(item.Detail)) > 6000 {
+		t.Fatalf("worker failure missing from bounded preview, length %d", len([]rune(item.Detail)))
+	}
+}

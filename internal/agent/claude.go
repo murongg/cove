@@ -190,10 +190,7 @@ func newClaudeParser() func(string, func(Event)) {
 			emit = func(e Event) {
 				switch e.Kind {
 				case EventText, EventThinking:
-					state.transcript += e.Text
-					if len(state.transcript) > 6000 {
-						state.transcript = truncateBlock(state.transcript, 6000)
-					}
+					state.transcript = WorkerPreview(state.transcript + e.Text)
 					publish(Event{Kind: EventToolUpdate, ToolID: parent, ToolKind: "subagent", ToolAction: ToolActionSubagent, ToolDetail: state.transcript})
 				case EventToolStart, EventToolUpdate, EventToolEnd:
 					e.ToolParentID = parent

@@ -39,3 +39,18 @@ func TestCodexWorkerSummary(t *testing.T) {
 		t.Fatalf("worker details %q", ev.ToolDetail)
 	}
 }
+
+func TestClaudeChildStreamKeepsLatestDelta(t *testing.T) {
+	parse := newClaudeParser()
+	var detail string
+	for _, text := range []string{strings.Repeat("x", 6000), "mock latest"} {
+		parse(`{"type":"stream_event","parent_tool_use_id":"mock-worker","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"`+text+`"}}}`, func(e Event) {
+			if e.Kind == EventToolUpdate {
+				detail = e.ToolDetail
+			}
+		})
+	}
+	if !strings.HasSuffix(detail, "mock latest") || len([]rune(detail)) > 6000 {
+		t.Fatal("long worker output stopped updating")
+	}
+}

@@ -1218,7 +1218,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				target.workerText = ev.ToolDetail
 			}
 			if ev.Kind == agent.EventToolEnd && target.workerText != "" && !strings.Contains(ev.ToolDetail, target.workerText) {
-				target.Detail = agent.OutputPreview(target.workerText + "\n\n" + ev.ToolDetail)
+				target.Detail = agent.WorkerPreview(target.workerText + "\n\n" + ev.ToolDetail)
 			}
 		}
 		if ev.Kind == agent.EventToolUpdate && ev.ToolMeta != "" && target.Running {

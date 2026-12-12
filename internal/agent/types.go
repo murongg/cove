@@ -866,8 +866,19 @@ func summarizeStderr(lines []string) string {
 	return strings.Join(lines[:n], " | ")
 }
 
-// OutputPreview applies the same size limit as a streamed tool result.
-func OutputPreview(output string) string { return truncateBlock(output, 6000) }
+// WorkerPreview keeps the latest deltas and the final result within the
+// display budget, even after the worker has filled the entire preview.
+func WorkerPreview(text string) string {
+	const limit = 6000
+	if len(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	return "…\n" + string(runes[len(runes)-(limit-2):])
+}
 
 func truncateLine(s string, maxLen int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
