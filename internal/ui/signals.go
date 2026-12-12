@@ -37,6 +37,7 @@ type appSignals struct {
 	showSettings   *ui.Signal[bool]
 	sidebarHidden  *ui.Signal[bool]
 	showDiff       *ui.Signal[bool]
+	showPR         *ui.Signal[bool]
 	sidebarWidth   *ui.Signal[float32]
 	diffChatPct    *ui.Signal[float32]
 	chatLayout     *ui.Signal[*paneLayout]
@@ -117,6 +118,7 @@ func (a *App) ensureSignals() {
 	a.sig.showSettings = ui.NewSignal(a.ShowSettings)
 	a.sig.sidebarHidden = ui.NewSignal(a.SidebarHidden)
 	a.sig.showDiff = ui.NewSignal(a.shouldShowDiffPanel())
+	a.sig.showPR = ui.NewSignal(a.prs.panel != nil)
 	a.sig.sidebarWidth = ui.NewSignal(a.SidebarWidth)
 	a.sig.diffChatPct = ui.NewSignal(a.diffPctFromWidth())
 	a.sig.chatLayout = ui.NewSignal(a.chatLayout)
@@ -195,6 +197,7 @@ func (a *App) activePreviewFile() *DiffFile {
 }
 
 func (a *App) setPreviewFile(threadID string, df *DiffFile) {
+	a.closePRPanel()
 	a.previewRequestSeq++
 	a.PreviewFile = df
 	a.PreviewThreadID = threadID
@@ -202,9 +205,21 @@ func (a *App) setPreviewFile(threadID string, df *DiffFile) {
 }
 
 func (a *App) clearPreviewFile() {
+	a.closePRPanel()
 	a.previewRequestSeq++
 	a.PreviewFile = nil
 	a.PreviewThreadID = ""
+}
+
+func (a *App) toggleDiffPanel() {
+	if a.prs.panel != nil {
+		a.closePRPanel()
+		return
+	}
+	a.ShowDiff = !a.ShowDiff
+	if !a.ShowDiff {
+		a.clearPreviewFile()
+	}
 }
 
 func (a *App) shouldShowDiffPanel() bool {
@@ -215,7 +230,7 @@ func (a *App) shouldShowDiffPanel() bool {
 	if th == nil {
 		return false
 	}
-	return a.threadHasGitDiffs(th) || a.activePreviewFile() != nil
+	return a.prs.panel != nil || a.threadHasGitDiffs(th) || a.activePreviewFile() != nil
 }
 
 func (a *App) activeDiffPanelFile() *DiffFile {
@@ -345,6 +360,16 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.showOnboarding, a.ShowOnboarding)
 	setIfDiff(a.sig.showSettings, a.ShowSettings)
 	setIfDiff(a.sig.sidebarHidden, a.SidebarHidden)
+	if p := a.prs.panel; p != nil {
+		tab := a.activeTab()
+		// A blank tab keeps the last ActiveThreadID for ordinary diffs.
+		// PR actions must always belong to the actual focused conversation.
+		if !a.ShowDiff || tab == nil || tab.ThreadID != p.threadID || a.ActiveThreadID != p.threadID || !a.matchesPRPanel(p, a.activeThread()) {
+			a.closePRPanel()
+			a.ShowDiff = false
+		}
+	}
+	setIfDiff(a.sig.showPR, a.prs.panel != nil)
 	setIfDiff(a.sig.showDiff, a.shouldShowDiffPanel())
 	setIfDiff(a.sig.sidebarWidth, a.SidebarWidth)
 	setIfDiff(a.sig.diffChatPct, a.diffPctFromWidth())

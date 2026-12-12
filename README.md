@@ -31,6 +31,7 @@ Instead of juggling terminal tabs or risking branch conflicts when delegating ta
 ## Highlights
 
 - **Parallel Git Worktree Isolation** — Spin up a fresh Git worktree and branch per task without stashing. Inspect changes, commit, push, and create pull requests (via `git` and `gh`) directly from the workspace.
+- **GitHub PRs and CI** — Sign in with `gh` to discover open GitHub.com PRs by worktree branch, including PRs created outside Cove. Click the PR number to open GitHub or its status icon for checks, failed Actions logs, unresolved reviews, agent fixes, reruns and post-merge cleanup. After a recognized push or PR creation, the initiating chat shows the CI result and commit SHA. Older linked pushes are checked for up to 24 hours.
 - **Local CLI Coding Agents** — Auto-detects installed CLIs on your `PATH`, streams thinking/tool/plan/usage updates, supports session resume, model & thinking-effort pickers, image/file attachments, inline tool approval cards, and built-in CLI update checks.
 - **Multi-Tab & Split-Pane Workflow** — Organize active worktrees across tabs (pin, color-tag, rename, drag-reorder), open side-by-side split panes (`Cmd/Ctrl+\`), and jump anywhere with the `Cmd/Ctrl+K` Command Palette.
 - **Built-in Diff Inspector & Embedded Terminal** — Review changes in a collapsible Unified/Split diff inspector (`Cmd/Ctrl+D`) and pop up a worktree-scoped native `libghostty-vt` terminal tray (`Ctrl+\``) whenever you need a shell.

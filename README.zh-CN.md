@@ -31,6 +31,7 @@ Cove 是基于 [MyGo](https://github.com/egoist/mygo) 构建的 GPU 渲染原生
 ## 核心特性
 
 - **并行 Git Worktree 隔离** — 为每个任务创建独立的 Git worktree 与分支，无需 `git stash`。可在工作区内直接查看变更、提交、推送并创建 Pull Request（基于系统 `git` 与 `gh` CLI）。
+- **GitHub PR 与 CI** — 登录 `gh` 后，Cove 按 Worktree 当前分支自动查找 GitHub.com 上的开放 PR，包括在外部创建的 PR。点击编号打开 GitHub，点击状态图标查看检查、失败日志和审查意见，也可让 Agent 修复、确认重跑或在合并后清理 Worktree。识别到推送或创建 PR 后，CI 结果和提交短 SHA 会显示在发起操作的会话中。已关联的旧提交最多继续跟踪 24 小时。
 - **支持本地 CLI 编程 Agent** — 自动探测 `PATH` 中已安装的 CLI，提供流式输出、会话恢复、模型与思考深度切换、图片/文件附件、内联权限审批卡片，以及内置 CLI 版本更新检查。
 - **多标签页与分屏工作流** — 支持多标签管理（固定、颜色标记、重命名、拖拽排序）、左右分屏并行对话（`Cmd/Ctrl+\`）以及全局 `Cmd/Ctrl+K` 命令面板。
 - **内置 Diff 审查与嵌入式终端** — 右侧可折叠的 Unified / Split 视图变更面板（`Cmd/Ctrl+D`），配合按 Worktree 隔离的上滑式原生 `libghostty-vt` 终端托盘（`Ctrl+\``）。

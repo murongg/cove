@@ -1017,43 +1017,58 @@ func sanitizeBytesContent(b []byte) string {
 // Commit stages all working-tree changes, commits if needed, and optionally
 // pushes to origin/<branch> when push is true and an origin remote exists.
 func Commit(ctx context.Context, worktreePath, branch, message string, push bool) (string, error) {
+	summary, _, err := CommitWithPushStatus(ctx, worktreePath, branch, message, push)
+	return summary, err
+}
+
+// CommitWithPushStatus also reports whether the push actually updated the
+// remote branch. Git succeeds even when the remote was already up to date.
+func CommitWithPushStatus(ctx context.Context, worktreePath, branch, message string, push bool) (string, bool, error) {
 	wt := expandHome(worktreePath)
 	message = strings.TrimSpace(message)
 	if message == "" {
 		message = "chore: update " + branch
 	}
 	if _, err := runGit(ctx, wt, "add", "-A"); err != nil {
-		return "", fmt.Errorf("git add: %w", err)
+		return "", false, fmt.Errorf("git add: %w", err)
 	}
 	status, err := runGit(ctx, wt, "status", "--porcelain")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	committed := false
 	if strings.TrimSpace(status) != "" {
 		if out, err := runGit(ctx, wt, "commit", "-m", message); err != nil {
-			return "", fmt.Errorf("git commit: %w (%s)", err, strings.TrimSpace(out))
+			return "", false, fmt.Errorf("git commit: %w (%s)", err, strings.TrimSpace(out))
 		}
 		committed = true
 	}
 
 	if !push {
 		if committed {
-			return "Committed to " + branch, nil
+			return "Committed to " + branch, false, nil
 		}
-		return "Working tree clean", nil
+		return "Working tree clean", false, nil
 	}
 
 	if _, err := runGit(ctx, wt, "remote", "get-url", "origin"); err != nil {
 		if committed {
-			return "Committed locally (no origin remote configured)", nil
+			return "Committed locally (no origin remote configured)", false, nil
 		}
-		return "Working tree clean (no origin remote configured)", nil
+		return "Working tree clean (no origin remote configured)", false, nil
 	}
-	if out, err := runGit(ctx, wt, "push", "-u", "origin", branch); err != nil {
-		return "", fmt.Errorf("git push: %w (%s)", err, strings.TrimSpace(out))
+	out, err := runGit(ctx, wt, "push", "--porcelain", "-u", "origin", branch)
+	if err != nil {
+		return "", false, fmt.Errorf("git push: %w (%s)", err, strings.TrimSpace(out))
 	}
-	return "Pushed to origin/" + branch, nil
+	updated := false
+	for line := range strings.SplitSeq(out, "\n") {
+		flag, refs, _ := strings.Cut(line, "\t")
+		if (flag == " " || flag == "+" || flag == "*") && strings.HasPrefix(refs, "refs/heads/"+branch+":refs/heads/"+branch+"\t") {
+			updated = true
+		}
+	}
+	return "Pushed to origin/" + branch, updated, nil
 }
 
 // CommitAndPush stages all working-tree changes, commits if needed, and pushes
