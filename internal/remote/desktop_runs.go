@@ -28,6 +28,7 @@ type DesktopEvent struct {
 	ApprovalID         string                 `json:"approval_id,omitempty"`
 	Decision           agent.ApprovalDecision `json:"decision,omitempty"`
 	QuestionID         string                 `json:"question_id,omitempty"`
+	Answers            []agent.QuestionAnswer `json:"answers,omitempty"`
 	QuestionReply      bool                   `json:"question_reply,omitempty"`
 	StructuredQuestion bool                   `json:"structured_question,omitempty"`
 	Steered            *DesktopSteer          `json:"steered,omitempty"`
@@ -81,6 +82,11 @@ type desktopRuns struct {
 	wg          sync.WaitGroup
 }
 
+type desktopQuestionRequest struct {
+	agent.QuestionResponder
+	items []agent.QuestionItem
+}
+
 type desktopRun struct {
 	file   *os.File
 	cancel context.CancelFunc
@@ -94,7 +100,7 @@ type desktopRun struct {
 	finished    bool
 	writeErr    error
 	handle      *agent.RunHandle
-	questions   map[string]agent.QuestionResponder
+	questions   map[string]desktopQuestionRequest
 	approvals   map[string]bool // true for blocking HTTP hooks, false for provider approvals
 }
 
@@ -212,7 +218,7 @@ func (s *desktopRuns) start(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &desktopRun{
 		file: file, cancel: cancel, ready: make(chan struct{}), changed: make(chan struct{}),
-		questions: make(map[string]agent.QuestionResponder), approvals: make(map[string]bool),
+		questions: make(map[string]desktopQuestionRequest), approvals: make(map[string]bool),
 	}
 	req.RunRequest.Environment = req.Environment
 	if req.Baseline != nil {
@@ -248,12 +254,26 @@ func (s *desktopRuns) execute(ctx context.Context, id string, req agent.RunReque
 		}
 		run.mu.Lock()
 		defer run.mu.Unlock()
+		// A provider withdrawal carries no payload. Resolve it here while we
+		// still have the live responders, before serializing the event.
+		if ev.Kind == agent.EventQuestions && len(ev.Questions) == 0 {
+			for id, q := range run.questions {
+				if !q.Pending() {
+					delete(run.questions, id)
+					run.emit(DesktopEvent{QuestionID: id})
+				}
+			}
+			return
+		}
+		if len(ev.Questions) > 0 {
+			ev.Questions = agent.PublicQuestions(ev.Questions)
+		}
 		structured := ev.QuestionRequest != nil
 		if structured {
 			if ev.QuestionID == "" {
 				ev.QuestionID = NewDesktopRunID()
 			}
-			run.questions[ev.QuestionID] = ev.QuestionRequest
+			run.questions[ev.QuestionID] = desktopQuestionRequest{ev.QuestionRequest, ev.Questions}
 			ev.QuestionRequest = nil
 		}
 		if ev.Kind == agent.EventApproval && ev.ApprovalID != "" {
@@ -471,15 +491,17 @@ func (s *desktopRuns) applyAction(run *desktopRun, action DesktopAction) bool {
 		run.emit(DesktopEvent{ApprovalID: action.ApprovalID, Decision: action.Decision})
 		return true
 	case action.QuestionID != "":
-		if question := run.questions[action.QuestionID]; question != nil {
+		var answers []agent.QuestionAnswer
+		if question, ok := run.questions[action.QuestionID]; ok {
 			if !question.Reply(action.Answers) {
 				return false
 			}
+			answers = agent.PublicAnswers(question.items, action.Answers)
 			delete(run.questions, action.QuestionID)
 		} else if !run.handle.ResolveUserInput(action.QuestionID, action.Answer) {
 			return false
 		}
-		run.emit(DesktopEvent{QuestionID: action.QuestionID, QuestionReply: action.Answers != nil || action.Answer != ""})
+		run.emit(DesktopEvent{QuestionID: action.QuestionID, Answers: answers, QuestionReply: action.Answers != nil || action.Answer != ""})
 		return true
 	default:
 		return false

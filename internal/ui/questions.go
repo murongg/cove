@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"cove/internal/agent"
@@ -39,6 +40,7 @@ type QuestionCardState struct {
 	QuestionID        string
 	backgroundPending bool
 	toolID            string
+	offset, toolIndex int
 	SourceText        string
 	SourceEnd         int
 	Parsed            bool
@@ -247,19 +249,7 @@ func (s *QuestionCardState) questionAnswers() []agent.QuestionAnswer {
 
 func (s *QuestionCardState) formatReply(otherLabel string) string {
 	if s.ReplyAsMessage {
-		var blocks []string
-		for i, answer := range s.questionAnswers() {
-			q := s.Questions[i]
-			text := answer.Other
-			if len(answer.Selected) > 0 {
-				text = q.Options[answer.Selected[0]].Label
-			}
-			if text != "" {
-				title := strings.Join(strings.Fields(q.Prompt), " ")
-				blocks = append(blocks, "> "+title+"\n\n"+text)
-			}
-		}
-		return strings.Join(blocks, "\n\n")
+		return agent.FormatAsyncReply(s.Questions, s.questionAnswers())
 	}
 	if strings.TrimSpace(otherLabel) == "" {
 		otherLabel = "Other"
@@ -372,7 +362,20 @@ func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard 
 		return
 	}
 	a.focusPane(pane)
+	a.sendQuestionReply(tab, t, qCard, reply)
+}
+
+func (a *App) skipAsyncQuestion(t *Thread, card *QuestionCardState) {
+	card.Skipped = true
+	clear(card.Answers)
+	a.publishRemoteEvent("question.resolved", map[string]string{"thread_id": t.ID})
+	// A completed reply no longer has a turn-finished event to save this choice.
+	a.savePreferences()
+}
+
+func (a *App) sendQuestionReply(tab *ChatTab, t *Thread, qCard *QuestionCardState, reply string) {
 	qCard.Submitted = true
+	a.publishRemoteEvent("question.resolved", map[string]string{"thread_id": t.ID})
 
 	if qCard.ReplyAsMessage && t.Status == StatusRunning && !t.runningMessage.hasPendingQuestionRPC() {
 		prompt := QueuedMessage{Text: reply, asyncAnswer: qCard}
@@ -396,8 +399,8 @@ func (m *Message) hasPendingQuestionRPC() bool {
 	if m == nil {
 		return false
 	}
-	for _, card := range m.LiveQuestions {
-		if card.Responder != nil && card.Responder.Pending() {
+	for _, card := range m.questionCards() {
+		if card.blocking(m) {
 			return true
 		}
 	}
@@ -453,13 +456,27 @@ func (a *App) resolveLiveQuestion(thread *Thread, card *QuestionCardState, answe
 }
 
 func (a *App) applyQuestionDecision(thread *Thread, card *QuestionCardState, answers []agent.QuestionAnswer, cancel bool) {
+	card.setAnswers(answers, cancel)
+	card.backgroundPending = false
+	card.Responder = nil
+	thread.refreshRequestStatus()
+	card.bump()
+	a.publishRemoteEvent("question.resolved", map[string]string{"thread_id": thread.ID})
+}
+
+func (card *QuestionCardState) setAnswers(answers []agent.QuestionAnswer, cancel bool) {
 	if !cancel {
 		card.ensureAnswerSlices()
 		for i, answer := range answers {
+			if i >= len(card.Answers) {
+				break
+			}
 			state := &card.Answers[i]
 			clear(state.Selected)
 			for _, index := range answer.Selected {
-				state.Selected[index] = true
+				if index >= 0 && index < len(state.Selected) {
+					state.Selected[index] = true
+				}
 			}
 			state.OtherText = answer.Other
 			state.OtherSelected = card.Questions[i].TextInput != nil || strings.TrimSpace(state.OtherText) != ""
@@ -476,12 +493,7 @@ func (a *App) applyQuestionDecision(thread *Thread, card *QuestionCardState, ans
 		}
 	}
 	card.Submitted = !cancel
-	card.backgroundPending = false
-	if thread.Status == StatusWaiting && card.QuestionID != "" {
-		thread.Status = StatusRunning
-	}
-	card.bump()
-	a.publishRemoteEvent("question.resolved", map[string]string{"thread_id": thread.ID})
+	card.Skipped = cancel
 }
 
 func (a *App) renderQuestionCard(
@@ -521,18 +533,35 @@ func (a *App) renderQuestionCard(
 	if total > 1 {
 		title = a.t("chat.questionsTitle")
 	}
+	if interactive && qCard.ReplyAsMessage {
+		title = a.t("chat.optionalQuestion")
+	}
 
 	cardAttrs := []style.Attr{style.Padding(16), style.Gap(14)}
 	if !interactive {
 		cardAttrs = append(cardAttrs, style.BorderColor(pal.BorderSubtle))
 	}
-	components.Card(pal).Key("qcard-" + pane.ID + "-" + cardID).Style(cardAttrs...).Children(func() {
+	box := components.Card(pal).Key("qcard-" + pane.ID + "-" + cardID).Style(cardAttrs...)
+	if interactive && tab != nil {
+		if tab.questionTargets == nil {
+			tab.questionTargets = map[*QuestionCardState]ui.Element{}
+		}
+		tab.questionTargets[qCard] = box
+		ui.OnCleanup(func() { delete(tab.questionTargets, qCard) })
+		if tab.jumpQuestion == qCard {
+			tab.jumpQuestion = nil
+			box.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Start})
+		}
+	}
+	box.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
 				ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 			})
 			switch {
+			case qCard.Skipped:
+				ui.Text(a.t("chat.questionClosed")).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 			case qCard.Submitted:
 				ui.Text(a.t("chat.questionAnswered")).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Success), style.SingleLine(true))
 			case interactive:
@@ -825,9 +854,8 @@ func (a *App) renderQuestionCard(
 							components.GhostButton(pal, a.t("chat.questionSkip"), nil, pal.TextSecondary, false).
 								Key("qskip-" + pane.ID + "-" + cardID).
 								OnClick(func() {
-									qCard.Skipped = true
-									clear(qCard.Answers)
-									a.markChat()
+									a.skipAsyncQuestion(t, qCard)
+									a.Sync()
 								})
 						} else if qCard.Responder != nil {
 							components.GhostButton(pal, a.t("rename.cancel"), nil, pal.TextSecondary, false).
@@ -898,4 +926,101 @@ func (a *App) questionInput(pal components.Palette, key string, q agent.Question
 			}
 		}
 	})
+}
+
+func (m *Message) questionCards() []*QuestionCardState {
+	if m.Questions == nil {
+		return m.LiveQuestions
+	}
+	return append(slices.Clone(m.LiveQuestions), m.Questions)
+}
+
+func (card *QuestionCardState) blocking(m *Message) bool {
+	if card.Submitted || card.Skipped || card.ReplyAsMessage {
+		return false
+	}
+	if card.backgroundPending {
+		return true
+	}
+	if card.Responder != nil {
+		return card.Responder.Pending()
+	}
+	return m.ThinkingLive && card.ID == "" && card.QuestionID != ""
+}
+
+func (t *Thread) pendingQuestionCards(m *Message) []*QuestionCardState {
+	var cards []*QuestionCardState
+	last := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
+	for _, c := range m.questionCards() {
+		if c.ReplyAsMessage {
+			if last && !c.Submitted && !c.Skipped {
+				cards = append(cards, c)
+			}
+		} else if c.blocking(m) && (c.backgroundPending || m.ThinkingLive && (c.Responder != nil || t.RunHandle != nil)) {
+			cards = append(cards, c)
+		}
+	}
+	return cards
+}
+
+func (t *Thread) refreshRequestStatus() {
+	for _, m := range t.Messages {
+		if m.pendingApproval() != nil || m.hasPendingQuestionRPC() {
+			t.Status = StatusWaiting
+			return
+		}
+	}
+	if busy, _ := threadActiveRun(t); busy {
+		t.Status = StatusRunning
+	} else {
+		t.Status = StatusReady
+	}
+}
+
+func (t *Thread) pendingAsyncQuestions() int {
+	if len(t.Messages) == 0 {
+		return 0
+	}
+	count := 0
+	for _, card := range t.Messages[len(t.Messages)-1].LiveQuestions {
+		if card.ReplyAsMessage && !card.Submitted && !card.Skipped {
+			count++
+		}
+	}
+	return count
+}
+
+func (t *Thread) nextQuestion() (*QuestionCardState, int) {
+	var optional *QuestionCardState
+	for i := len(t.Messages) - 1; i >= 0; i-- {
+		m := t.Messages[i]
+		if i != len(t.Messages)-1 && t.background == nil {
+			break
+		}
+		for _, card := range t.pendingQuestionCards(m) {
+			if !card.ReplyAsMessage {
+				return card, i
+			}
+			if optional == nil {
+				optional = card
+			}
+		}
+	}
+	return optional, len(t.Messages) - 1
+}
+
+func (tab *ChatTab) revealQuestion(pane *ChatPane, th *Thread) {
+	c, index := th.nextQuestion()
+	if c == nil {
+		return
+	}
+	if box, ok := tab.questionTargets[c]; ok {
+		box.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Start})
+		return
+	}
+	// A virtualized message may not be mounted until the list scrolls there.
+	tab.jumpQuestion = c
+	if pane.chatList != nil {
+		pane.chatList.ScrollTo(index, style.Start)
+	}
 }

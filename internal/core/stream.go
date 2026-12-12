@@ -148,6 +148,14 @@ func (r *activeRun) applyTool(m *Message, ev agent.Event) (ToolCall, bool) {
 }
 
 func presentMessage(m *Message) {
+	if len(m.Questions) > 0 {
+		m.Questions = slices.Clone(m.Questions)
+		for i, q := range m.Questions {
+			if q.Async && q.sourceEnd > 0 && q.sourceEnd <= len(m.Text) {
+				m.Questions[i].AfterText = strings.TrimLeft(m.Text[q.sourceEnd:], "\r\n")
+			}
+		}
+	}
 	m.SetTimelineActivities(slices.Clone(m.Tools), m.timelineRecorded)
 	m.Tools = slices.DeleteFunc(slices.Clone(m.Tools), func(tool ToolCall) bool { return tool.Kind == "reasoning" })
 }

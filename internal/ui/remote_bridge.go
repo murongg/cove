@@ -988,8 +988,12 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 			message := convertDesktopMessage(m)
 			last := m == th.Messages[len(th.Messages)-1]
 			if last || th.background != nil {
-				for _, card := range remoteQuestionCards(m, th) {
-					message.Questions = append(message.Questions, core.Questionnaire{ID: remoteQuestionID(m, card), Items: card.Questions, CanCancel: card.Responder != nil})
+				for _, card := range th.pendingQuestionCards(m) {
+					if card.ReplyAsMessage {
+						message.AddAsyncQuestion(remoteQuestionID(m, card), card.Questions, card.SourceText, card.SourceEnd)
+					} else {
+						message.Questions = append(message.Questions, core.Questionnaire{ID: remoteQuestionID(m, card), Items: card.Questions, CanCancel: card.Responder != nil})
+					}
 				}
 			}
 			if last {
@@ -1638,7 +1642,7 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 			result = core.ErrWorktreeBusy
 			return
 		}
-		if n := len(th.Messages); n > 0 && th.Messages[n-1] != nil && len(remoteQuestionCards(th.Messages[n-1], th)) != 0 {
+		if n := len(th.Messages); n > 0 && th.Messages[n-1] != nil && th.Messages[n-1].hasPendingQuestionRPC() {
 			result = core.ErrQuestionPending
 			return
 		}
@@ -1696,7 +1700,7 @@ func (d *desktopRemoteAdapter) UpdateQueue(ctx context.Context, threadID, messag
 				result = core.ErrWorktreeBusy
 				return
 			}
-			if n := len(th.Messages); n > 0 && th.Messages[n-1] != nil && len(remoteQuestionCards(th.Messages[n-1], th)) != 0 {
+			if n := len(th.Messages); n > 0 && th.Messages[n-1] != nil && th.Messages[n-1].hasPendingQuestionRPC() {
 				result = core.ErrQuestionPending
 				return
 			}
@@ -1724,31 +1728,6 @@ func remoteQuestionID(message *Message, card *QuestionCardState) string {
 		return message.ID + "-" + card.ID
 	}
 	return message.ID + "-" + card.QuestionID
-}
-
-func remoteQuestionCards(message *Message, thread *Thread) []*QuestionCardState {
-	if !message.ThinkingLive {
-		var pending []*QuestionCardState
-		if thread.background != nil {
-			for _, card := range backgroundQuestionCards(message) {
-				if card.backgroundPending {
-					pending = append(pending, card)
-				}
-			}
-		}
-		return pending
-	}
-	var cards []*QuestionCardState
-	for _, card := range message.LiveQuestions {
-		if card.Responder != nil && card.Responder.Pending() {
-			cards = append(cards, card)
-		}
-	}
-	card := message.Questions
-	if card != nil && card.QuestionID != "" && !card.Submitted && thread.RunHandle != nil && thread.Status == StatusWaiting {
-		cards = append(cards, card)
-	}
-	return cards
 }
 
 func remoteTextQuestion(message *Message, thread *Thread) (*agent.QuestionPrompt, *QuestionCardState) {
@@ -1798,12 +1777,27 @@ func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, que
 			messages = thread.Messages
 		}
 		for _, candidate := range messages {
-			for _, card := range remoteQuestionCards(candidate, thread) {
+			for _, card := range thread.pendingQuestionCards(candidate) {
 				if remoteQuestionID(candidate, card) != questionID {
 					continue
 				}
-				if !in.Validate(card.Questions, card.Responder != nil) {
+				if !in.Validate(card.Questions, card.Responder != nil || card.ReplyAsMessage) {
 					result = core.ErrQuestionAnswer
+					return
+				}
+				if card.ReplyAsMessage {
+					if in.Cancel {
+						d.app.skipAsyncQuestion(thread, card)
+					} else {
+						reply := agent.FormatAsyncReply(card.Questions, in.Answers)
+						if strings.TrimSpace(reply) == "" {
+							result = core.ErrQuestionAnswer
+							return
+						}
+						card.setAnswers(in.Answers, false)
+						d.app.sendQuestionReply(nil, thread, card, reply)
+					}
+					result = nil
 					return
 				}
 				if d.app.resolveLiveQuestion(thread, card, in.Answers, in.Cancel) {

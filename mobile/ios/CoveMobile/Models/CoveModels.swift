@@ -347,6 +347,7 @@ public struct AgentQuestionnaire: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let items: [AgentQuestion]
     public let can_cancel: Bool
+    public let async: Bool?
     public let before_text: String?
     public let after_text: String?
 
@@ -474,7 +475,7 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var unread: Bool? = nil
 
     var hasPendingQuestion: Bool {
-        messages.last.map { $0.isStreaming && $0.questions?.isEmpty == false } ?? false
+        messages.last.map { $0.isStreaming && $0.questions?.contains { $0.async != true } == true } ?? false
     }
 }
 

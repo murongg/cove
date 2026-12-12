@@ -1267,6 +1267,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			card := newQuestionCardState(ev.Questions, true)
 			card.QuestionID = ev.QuestionID
 			card.toolID = ev.ToolID
+			card.offset = len(msg.Text)
+			if msg.Tools != nil {
+				card.toolIndex = len(msg.Tools.Items)
+			}
 			if ev.AsyncQuestionID != "" {
 				card.ID = "async-" + ev.AsyncQuestionID
 				card.ReplyAsMessage = true
@@ -1278,15 +1282,22 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			} else if ev.QuestionRequest != nil {
 				card.ID = a.nextID("q")
 				card.Responder = ev.QuestionRequest
+				card.backgroundPending = th.background != nil
 				msg.LiveQuestions = append(msg.LiveQuestions, card)
 			} else {
 				msg.Questions = card
-				if ev.QuestionID != "" {
-					th.Status = StatusWaiting
-				}
+				card.backgroundPending = th.background != nil && ev.QuestionID != ""
 			}
 			a.markThreadUnreadAuto(th, true, false)
+		} else {
+			for _, card := range msg.LiveQuestions {
+				if card.Responder != nil && !card.Responder.Pending() && !card.Submitted {
+					a.applyQuestionDecision(th, card, nil, true)
+				}
+			}
 		}
+		// Set the state before syncAgentEvent publishes the sidebar signal.
+		th.refreshRequestStatus()
 
 	case agent.EventUsage:
 		if ev.Usage != nil {

@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1257,6 +1258,13 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 	wrap := ui.Row().Key(keyPrefix + th.ID).Group().Label(rowLabel).Focusable().Style(wrapAttrs...).OnClick(func() {
 		a.selectThread(th.ID)
 		a.Sync()
+		if tab := a.activeTab(); tab != nil && tab.ThreadID == th.ID {
+			ui.Current().Post(func() {
+				if pane := a.focusedPane(); pane.currentTab() == tab {
+					tab.revealQuestion(pane, th)
+				}
+			})
+		}
 	})
 	wrap.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Button == 1 {
@@ -1318,12 +1326,25 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 			ui.DynamicOn(latestPR.Get, func(pr *PRBadge) {
 				a.renderSidebarPR(pal, keyPrefix, th, pr)
 			})
+			ui.Dynamic(func() {
+				trackRev(&th.turnRev)
+				_ = a.sig.chatRev.Get()
+				if n := th.pendingAsyncQuestions(); n > 0 && th.watchStatus() != StatusWaiting {
+					hint := a.tf("chat.pendingQuestions", map[string]any{"count": n})
+					ui.Row().Label(hint).Tooltip(hint).Style(s.Gap(3), s.Align(s.Center), s.Padding(2, 6), s.Radius(components.RadiusPill), s.Background(pal.WarningBg)).Children(func() {
+						ui.Icon(icons.listChecks).Style(s.FontSize(11), s.TextColor(pal.Warning))
+						ui.Text(fmt.Sprint(n)).Style(s.FontSize(11), s.TextColor(pal.Warning))
+					})
+				}
+			})
 			ui.Show(func() bool { return th.watchStatus() == StatusWaiting }, func() {
 				components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.badgeWaiting"))
 			}, func() {
 				// Give the title and PR link priority in a narrow sidebar.
 				ui.Show(func() bool {
-					return label.Get().tag != "" && (latestPR.Get() == nil || a.sig.sidebarWidth.Get() >= defaultSidebarWidth)
+					trackRev(&th.turnRev)
+					_ = a.sig.chatRev.Get()
+					return th.pendingAsyncQuestions() == 0 && label.Get().tag != "" && (latestPR.Get() == nil || a.sig.sidebarWidth.Get() >= defaultSidebarWidth)
 				}, func() {
 					ui.Text(func() string { return label.Get().tag }).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})

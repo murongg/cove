@@ -307,6 +307,14 @@ class CoveMobileUnitTests {
     }
 
     @Test
+    fun asyncQuestionAllowsFollowUps() = runTest {
+        val raw = """{"id":"mock-async","async":true,"can_cancel":true,"items":[]}"""
+        val question = kotlinx.serialization.json.Json.decodeFromString(AgentQuestionnaire.serializer(), raw)
+        val thread = SyntheticBackend(question).fetchSnapshot(false).threads.first { it.id == "t1" }
+        assertFalse(thread.hasPendingQuestion)
+    }
+
+    @Test
     fun liveQuestionKeepsComposerDraft() = runTest {
         val question = AgentQuestionnaire(
             "mock-q", listOf(AgentQuestion("Which color?", multiSelect = false, hasOther = false, required = true)),

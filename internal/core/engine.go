@@ -659,7 +659,19 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		e.mu.Unlock()
 		return Message{}, ErrWorktreeBusy
 	}
-	if questionID != "" {
+	if strings.HasSuffix(questionID, "-async") && len(th.Messages) > 0 {
+		text, err = th.Messages[len(th.Messages)-1].takeAsyncAnswer(questionID, answer)
+		if err != nil {
+			e.mu.Unlock()
+			return Message{}, err
+		}
+		if answer.Cancel {
+			e.mu.Unlock()
+			e.bus.Publish("question.resolved", map[string]string{"thread_id": threadID})
+			return Message{}, nil
+		}
+		in.Text = text
+	} else if questionID != "" {
 		message, ok := textQuestionMessage(th)
 		if !ok || e.activeRuns[threadID] != nil || message.Questions[0].ID != questionID {
 			e.mu.Unlock()
@@ -712,6 +724,10 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		ID:          assistantID,
 		Role:        "assistant",
 		IsStreaming: true,
+	}
+	// Optional questions stay actionable only on the latest reply.
+	if n := len(th.Messages); n > 0 {
+		th.Messages[n-1].Questions = nil
 	}
 	th.Messages = append(th.Messages, userMsg, assistantMsg)
 	th.Status = "running"
@@ -1393,7 +1409,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 		th.Status = "ready"
 	}
 	message.IsStreaming = false
-	message.Questions = nil
+	message.Questions = slices.DeleteFunc(slices.Clone(message.Questions), func(q Questionnaire) bool { return !q.Async || run.outcome != "" || advance })
 	th.UpdatedAt = time.Now().UTC()
 	if advance {
 		next := th.queue[0]
@@ -1502,6 +1518,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				Role:              role,
 				Text:              sm.Text,
 				ChangedFiles:      changedFiles,
+				savedQuestions:    sm.Questions,
 				ReasoningDuration: sm.ReasoningDuration,
 				ReasoningSteps:    slices.Clone(sm.ReasoningSteps),
 				PlanSteps:         plan,
@@ -1661,6 +1678,7 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 			IsUser:            m.Role == "user",
 			Text:              m.Text,
 			ChangedFiles:      changedFiles,
+			Questions:         m.savedQuestions,
 			ReasoningDuration: m.ReasoningDuration,
 			ReasoningSteps:    slices.Clone(m.ReasoningSteps),
 			Plan:              plan,

@@ -221,14 +221,7 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 				}}
 			}
 			a.applyAgentEventWithBaseline(th, target, event, baseline)
-			if event.Kind == agent.EventQuestions && event.QuestionID != "" {
-				for _, card := range backgroundQuestionCards(target) {
-					if card.QuestionID == event.QuestionID {
-						card.backgroundPending = true
-						th.Status = StatusWaiting
-					}
-				}
-			}
+
 		})
 	}
 	err := startErr
@@ -385,7 +378,7 @@ func (a *App) applyBackgroundSteer(th *Thread, run *backgroundRun, steer remote.
 	reply := &Message{ID: "msg-a-" + steer.ID, ThinkingLive: true}
 	th.Messages = append(th.Messages, user, reply)
 	th.runningMessage = reply
-	a.updateBackgroundStatus(th)
+	th.refreshRequestStatus()
 	a.savePreferences()
 	a.publishRemoteEvent("message.created", map[string]string{"thread_id": th.ID})
 }
@@ -397,14 +390,6 @@ func backgroundReplies(th *Thread, first *Message) []*Message {
 	return nil
 }
 
-func backgroundQuestionCards(msg *Message) []*QuestionCardState {
-	cards := msg.LiveQuestions
-	if msg.Questions != nil {
-		cards = append(slices.Clone(cards), msg.Questions)
-	}
-	return cards
-}
-
 func (a *App) applyBackgroundDecision(th *Thread, first *Message, run *backgroundRun, ev remote.DesktopEvent) {
 	delete(run.actions, ev.ApprovalID+ev.QuestionID)
 	for _, reply := range backgroundReplies(th, first) {
@@ -412,34 +397,15 @@ func (a *App) applyBackgroundDecision(th *Thread, first *Message, run *backgroun
 			for _, ap := range reply.Approvals {
 				if ap.HookApprovalID == ev.ApprovalID && ap.State == ApprovalPending {
 					a.applyApprovalDecision(th, reply, ap, ev.Decision)
-					a.updateBackgroundStatus(th)
 					return
 				}
 			}
 		} else {
-			for _, card := range backgroundQuestionCards(reply) {
+			for _, card := range reply.questionCards() {
 				if card.QuestionID == ev.QuestionID && card.backgroundPending {
-					a.applyQuestionDecision(th, card, nil, !ev.QuestionReply)
-					card.Responder = nil
-					a.updateBackgroundStatus(th)
+					a.applyQuestionDecision(th, card, ev.Answers, !ev.QuestionReply)
 					return
 				}
-			}
-		}
-	}
-}
-
-func (a *App) updateBackgroundStatus(th *Thread) {
-	th.Status = StatusRunning
-	if th.pendingApproval() != nil {
-		th.Status = StatusWaiting
-		return
-	}
-	for _, msg := range th.Messages {
-		for _, card := range backgroundQuestionCards(msg) {
-			if card.backgroundPending {
-				th.Status = StatusWaiting
-				return
 			}
 		}
 	}
