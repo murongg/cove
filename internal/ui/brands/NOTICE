@@ -1,6 +1,14 @@
 LobeHub Icons
 https://github.com/lobehub/lobe-icons
 SVG assets from @lobehub/icons-static-svg 1.107.0
+Codex, Kiro and Qwen use the upstream -color variants.
+Codex is cropped to its gradient mark with the white background removed.
+Cline uses the LobeHub primary color #323B43 on light backgrounds and
+inherits the theme foreground on dark backgrounds for contrast.
+GitHub Copilot uses Copilot Purple (#8534F3) from the GitHub Brand Guidelines.
+https://brand.github.com/GitHub-BrandGuidelines-2026.pdf#page=30
+Qwen and GitHub Copilot use lighter blue and purple tints in dark mode
+to keep their transparent marks legible at small sizes.
 The Xiaomi MiMo SVG uses the MiMo lettering alone to fit small icon slots.
 
 MIT License
@@ -27,6 +35,7 @@ SOFTWARE.
 
 DeepSeek Harness
 https://github.com/deepseek-ai/deepseek-harness
+The Harness mark uses DeepSeek blue (#4D6BFE) from LobeHub Icons.
 
 MIT License
 
