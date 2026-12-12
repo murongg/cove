@@ -1629,6 +1629,54 @@ func TestBrandIconsUseSupportedSVG(t *testing.T) {
 	}
 }
 
+func TestProviderBrandColors(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		pal := components.NewPalette(dark)
+		colors := map[Provider]style.Color{
+			ProviderCodex:   style.Hex("#7A9DFF"), // Center stop of the gradient.
+			ProviderDSH:     style.Hex("#4D6BFE"),
+			ProviderCopilot: style.Hex("#8534F3"),
+			ProviderQwen:    style.Hex("#082DFF"),
+			ProviderKiro:    style.Hex("#9046FF"),
+			ProviderCline:   style.Hex("#323B43"),
+		}
+		if dark {
+			colors[ProviderCline] = pal.Text
+			colors[ProviderCopilot] = style.Hex("#A467F6")
+			colors[ProviderQwen] = style.Hex("#4662FF")
+		}
+		for p, want := range colors {
+			t.Run(fmt.Sprintf("%s/dark=%t", p, dark), func(t *testing.T) {
+				bg := style.Hex("#163B2B")
+				tester := ui.NewTester(func() {
+					ui.Current().SetTheme(components.UITheme(pal))
+					ui.Box().Style(style.Background(bg), style.Width(22), style.Height(22)).Children(func() {
+						renderProviderIcon(p, 22, pal)
+					})
+				}, 22, 22)
+				img := tester.Image()
+				switch p {
+				case ProviderCodex, ProviderQwen, ProviderCopilot:
+					if c := img.RGBAAt(2, 2); c.R != bg.R || c.G != bg.G || c.B != bg.B {
+						t.Error("expected the row background to show through around the mark")
+					}
+				}
+				// A gradient stop may lie between adjacent pixels at UI sizes.
+				near := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 10 }
+				for y := range img.Bounds().Dy() {
+					for x := range img.Bounds().Dx() {
+						c := img.RGBAAt(x, y)
+						if c.A == 255 && near(c.R, want.R) && near(c.G, want.G) && near(c.B, want.B) {
+							return
+						}
+					}
+				}
+				t.Errorf("missing brand color #%02x%02x%02x", want.R, want.G, want.B)
+			})
+		}
+	}
+}
+
 func TestAgentsUseDistinctBrandIcons(t *testing.T) {
 	seen := make(map[*ui.SVG]Provider)
 	pal := components.NewPalette(false)

@@ -155,7 +155,7 @@ Surfaces step smoothly through four luminance tiers so containment is legible wi
 | `Warning` / `WarningBg` | `oklch(55% 0.12 68)` / `12%` | `oklch(83% 0.12 78)` / `14%` | `Waiting` / `Needs input` badges, permission banners, modified file indicators |
 | `Danger` / `DangerBg` | `oklch(53% 0.18 10)` / `11%` | `oklch(71% 0.155 8)` / `14%` | High-risk approval labels, diff `-` deletions, destructive actions (`Delete Worktree`) |
 
-- **Agent Provider Marks:** `Claude` uses warm coral (`ClaudeBrand`), `Codex` uses neutral ink (`TextMuted`), and `Antigravity` uses cool blue (`GeminiBrand`).
+- **Agent Provider Marks:** Preserve native SVG brand colors and gradients, including Claude coral and the Codex blue gradient. Monochrome marks inherit the theme foreground (`Text`) via `currentColor`. Use the same foreground for dark marks that lose contrast in dark mode.
 - **Tab Color Swatches:** 10 circular options (`None` + Blue, Purple, Pink, Red, Orange, Yellow, Green, Teal, Gray), rendered strictly as a `2–2.5px` top edge accent and `7px` leading dot on the tagged tab.
 
 ## 3. Typography Rules
