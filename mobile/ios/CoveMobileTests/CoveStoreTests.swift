@@ -219,6 +219,15 @@ private struct PassBiometricAuth: CoveBiometricAuthenticator {
 
 @MainActor
 struct CoveStoreTests {
+    @Test func pairingIdentitySurvivesVendorChanges() {
+        let original = CoveKeychainStore.pairingID(stored: nil, vendor: "vendor-a")
+        #expect(original == "vendor-a")
+        #expect(CoveKeychainStore.pairingID(stored: original, vendor: "vendor-b") == original)
+        let fallback = CoveKeychainStore.pairingID(stored: nil, vendor: nil)
+        #expect(!fallback.isEmpty)
+        #expect(CoveKeychainStore.pairingID(stored: fallback, vendor: "vendor-a") == fallback)
+    }
+
     private func makeLoadedStore() async -> CoveStore {
         let suite = UserDefaults(suiteName: "cove.test.\(UUID().uuidString)")!
         let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: suite)

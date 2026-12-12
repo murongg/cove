@@ -172,6 +172,17 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
+    @Test fun pairingIdentitySurvivesPreferenceReset() {
+        val first = pairingClientId(null, "synthetic-a")
+        assertEquals(first, pairingClientId(null, "synthetic-a"))
+        assertNotEquals(first, pairingClientId(null, "synthetic-b"))
+        assertFalse(first.contains("synthetic-a"))
+        assertEquals("legacy", pairingClientId("legacy", "synthetic-a"))
+        val fallback = pairingClientId(null, null)
+        assertTrue(fallback.isNotBlank())
+        assertEquals(fallback, pairingClientId(fallback, "synthetic-a"))
+    }
+
     @Test
     fun mapsMiMoCodeProvider() {
         assertEquals("mimocode", AgentProvider.fromApiId("mimocode").apiId)

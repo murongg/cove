@@ -1056,12 +1056,10 @@ public final class CoveStore {
 
         do {
             let deviceName = Self.readableDeviceName()
-            let clientID = UIDevice.current.identifierForVendor?.uuidString ?? ""
             let (creds, pairedHost) = try await LiveCoveServeClient.pair(
                 rawHost: rawHost,
                 code: code,
-                deviceName: deviceName,
-                clientID: clientID
+                deviceName: deviceName
             )
             let live = try LiveCoveServeClient(credentials: creds)
             CoveKeychainStore.save(creds)

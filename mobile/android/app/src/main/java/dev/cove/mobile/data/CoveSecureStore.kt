@@ -1,6 +1,7 @@
 package dev.cove.mobile.data
 
 import android.content.Context
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -12,11 +13,21 @@ import dev.cove.mobile.model.PermissionMode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+internal fun pairingClientId(stored: String?, androidId: String?): String {
+    // Keep existing installations paired under their original UUID.
+    if (!stored.isNullOrBlank()) return stored
+    if (androidId.isNullOrBlank()) return UUID.randomUUID().toString()
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("dev.cove.mobile:pairing:$androidId".toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
 
 interface CovePrefsStore {
     fun loadCredentials(): PairedHostCredentials?
@@ -71,6 +82,7 @@ private data class StoredCredsDTO(
  * alongside user preferences in private SharedPreferences.
  */
 class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
+    private val resolver = context.applicationContext.contentResolver
     private val prefs = context.applicationContext.getSharedPreferences("cove_mobile_prefs", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -138,10 +150,10 @@ class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
     }
 
     override fun getOrCreateClientId(): String {
-        prefs.getString(PREF_CLIENT_ID, null)?.takeIf { it.isNotBlank() }?.let { return it }
-        val fresh = UUID.randomUUID().toString()
-        prefs.edit().putString(PREF_CLIENT_ID, fresh).apply()
-        return fresh
+        val stored = prefs.getString(PREF_CLIENT_ID, null)
+        val id = pairingClientId(stored, Settings.Secure.getString(resolver, Settings.Secure.ANDROID_ID))
+        if (id != stored) prefs.edit().putString(PREF_CLIENT_ID, id).apply()
+        return id
     }
 
     override var themeMode: AppThemeMode

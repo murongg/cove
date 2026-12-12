@@ -161,13 +161,12 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var payload: [String: Any] = [
+        let id = clientID.isEmpty ? await CoveKeychainStore.clientID() : clientID
+        let payload = [
             "code": cleanCode,
-            "device_name": deviceName
+            "device_name": deviceName,
+            "client_id": id
         ]
-        if !clientID.isEmpty {
-            payload["client_id"] = clientID
-        }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let start = Date()
