@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -203,7 +204,19 @@ func codexRichTool(item *codexItem, kind EventKind) (Event, bool) {
 		ev.ToolAction = ToolActionSubagent
 		ev.ToolTarget = truncateLine(firstNonEmpty(item.Prompt, item.Tool), 64)
 		ev.ToolLabel = buildSemanticFallbackLabel(ToolActionSubagent, ev.ToolTarget, "", item.Tool)
-		detail = append(detail, nonNullJSON(item.AgentsStates), item.Prompt)
+		var states map[string]struct {
+			Status  string
+			Message string
+		}
+		if json.Unmarshal(item.AgentsStates, &states) == nil {
+			for _, id := range slices.Sorted(maps.Keys(states)) {
+				state := states[id]
+				detail = append(detail, strings.TrimSpace(id+" · "+state.Status+"\n"+state.Message))
+			}
+		} else {
+			detail = append(detail, nonNullJSON(item.AgentsStates))
+		}
+		detail = append(detail, item.Prompt)
 	default:
 		return Event{}, false
 	}

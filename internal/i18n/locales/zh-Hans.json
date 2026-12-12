@@ -168,6 +168,7 @@
   "chat.usedToolOne": "使用了 1 个工具",
   "chat.usingTools": "正在调用 {count} 个工具",
   "chat.usingToolOne": "正在调用 1 个工具",
+  "chat.workerCount": "子 Agent {count} 个",
   "chat.summaryUsedTools": "已使用 {count} 个工具",
   "chat.summaryUsedToolOne": "已使用 1 个工具",
   "chat.summaryReadFiles": "已读取 {count} 个文件",

@@ -866,6 +866,9 @@ func summarizeStderr(lines []string) string {
 	return strings.Join(lines[:n], " | ")
 }
 
+// OutputPreview applies the same size limit as a streamed tool result.
+func OutputPreview(output string) string { return truncateBlock(output, 6000) }
+
 func truncateLine(s string, maxLen int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
 	r := []rune(s)
