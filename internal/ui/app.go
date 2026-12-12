@@ -1668,6 +1668,8 @@ func (a *App) View() {
 		} else if a.LangPicker.Open {
 			a.LangPicker.Open = false
 			a.markOverlays()
+		} else if tab := a.activeTab(); tab != nil && tab.edit != nil && !a.CommandPalette.Open {
+			a.finishMessageEdit(tab)
 		}
 	})
 
@@ -2126,6 +2128,10 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.setThreadUnread(t, false)
+	if tab.edit != nil {
+		a.sendMessageEdit(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
+		return
+	}
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
@@ -2158,7 +2164,7 @@ func (a *App) publishQueue(t *Thread) {
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
 // immediately sends the composer draft as the next turn.
 func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
-	if tab.pendingSwitch != nil {
+	if tab.pendingSwitch != nil || tab.edit != nil {
 		a.sendMessageInTab(pane, tab)
 		return
 	}
@@ -2244,7 +2250,7 @@ func (a *App) promoteQueuedMessage(t *Thread, idx int) {
 }
 
 func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
-	if tab == nil || t == nil || idx < 0 || idx >= len(t.Queue) {
+	if tab == nil || tab.edit != nil || t == nil || idx < 0 || idx >= len(t.Queue) {
 		return
 	}
 	qm := t.Queue[idx]
