@@ -23,6 +23,73 @@ type fakeRunner struct {
 	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error)
 }
 
+func TestHeadlessSessionTitle(t *testing.T) {
+	th := &Thread{
+		ID: "mock-thread", Title: "Sample prompt", SessionID: "session-a", Provider: "pi", Workspace: "quick",
+		Messages: []Message{{ID: "mock-answer", Role: "assistant"}},
+	}
+	e := &Engine{
+		prefsPath:  filepath.Join(t.TempDir(), "preferences.json"),
+		threads:    []*Thread{th},
+		activeRuns: map[string]*activeRun{th.ID: {messageID: "mock-answer"}},
+		bus:        NewEventBus(8),
+	}
+	_, _, events, unsub := e.bus.Subscribe(0)
+	defer unsub()
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventSessionInfo, SessionID: "session-a", SessionTitle: " Sample\n parser "},
+		{Kind: agent.EventSessionInfo, SessionID: "session-b", SessionTitle: "Different task"},
+		{Kind: agent.EventSessionInfo, SessionTitle: "Sample parser"},
+		{Kind: agent.EventSessionInfo, SessionTitle: " "},
+	} {
+		e.applyAgentEvent(th.ID, "mock-answer", ev)
+	}
+	if th.Title != "Sample parser" || len(events) != 1 || (<-events).Kind != "thread.updated" {
+		t.Fatalf("title = %q, published %d events", th.Title, e.bus.Seq())
+	}
+	prefs, err := config.Load(e.prefsPath)
+	if err != nil || len(prefs.Threads) != 1 || prefs.Threads[0].Title != "Sample parser" {
+		t.Fatalf("persisted threads = %+v, err = %v", prefs.Threads, err)
+	}
+}
+
+func TestHeadlessSessionTitleFromLegacyTab(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	prefs := config.Preferences{
+		Threads: []config.SavedThread{{ID: "mock-thread", Title: "Sample prompt", Provider: "pi", Workspace: "quick"}},
+		ChatLayout: &config.SavedPane{
+			First:  &config.SavedPane{Tabs: []config.SavedTab{{Title: "Blank tab"}}},
+			Second: &config.SavedPane{Tabs: []config.SavedTab{{ThreadID: "mock-thread", Title: "Chosen task"}}},
+		},
+	}
+	if err := config.SaveIndex(path, prefs); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{prefsPath: path, prefs: loaded, bus: NewEventBus(8)}
+	e.hydrateFromPreferences(loaded)
+	th := e.threads[0]
+	th.Messages = []Message{{ID: "answer", Role: "assistant"}}
+	e.activeRuns = map[string]*activeRun{th.ID: {messageID: "answer"}}
+	e.applyAgentEvent(th.ID, "answer", agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "New task"})
+	snap, err := e.ThreadByID(th.ID)
+	if err != nil || snap.Title != "Chosen task" || e.bus.Seq() != 0 {
+		t.Fatalf("title = %q, events = %d, err = %v", snap.Title, e.bus.Seq(), err)
+	}
+	reloaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := &Engine{prefsPath: path}
+	restored.hydrateFromPreferences(reloaded)
+	if snap, err := restored.ThreadByID(th.ID); err != nil || snap.Title != "Chosen task" {
+		t.Fatalf("restored title = %q, err = %v", snap.Title, err)
+	}
+}
+
 func TestHeadlessTimelineSurvivesPiSnapshotsAndRestore(t *testing.T) {
 	th := &Thread{
 		ID: "mock-thread", Provider: "pi", Workspace: "quick", Status: "running",

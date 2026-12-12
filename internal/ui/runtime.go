@@ -1307,12 +1307,17 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		th.AvailableCommands = append([]agent.SlashCommand(nil), ev.Commands...)
 
 	case agent.EventSessionInfo:
-		if title := strings.TrimSpace(ev.SessionTitle); title != "" {
-			cur := strings.TrimSpace(th.Title)
-			if cur == "" || strings.EqualFold(cur, th.Branch) || strings.EqualFold(cur, th.shortBranch()) {
-				th.Title = truncateRunes(title, 48)
+		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
+			th.Title = title
+			if !th.IsDemo {
+				a.savePreferences()
+			}
+			if th.CustomTitle == "" {
 				a.markTabs()
-				a.markSidebar()
+				if a.CommandPalette.Open {
+					a.markOverlays()
+				}
+				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 			}
 		}
 
@@ -1345,7 +1350,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			Options:        ev.ApprovalOptions,
 			State:          ApprovalPending,
 		})
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.Title})
+		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.displayTitle()})
 		if a.NotifyApproval {
 			a.notifyThreadApproval(th, ev.ApprovalID, ev.ApprovalHeadline, ev.ApprovalNote, params)
 		}
@@ -1436,7 +1441,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.appendAgentStatus(msg, status)
 		default:
 			th.TerminalLogs = append(th.TerminalLogs, "✓ "+i18n.Tf(locale, "toast.agentFinished", map[string]any{
-				"model": th.ModelLabel, "title": th.Title,
+				"model": th.ModelLabel, "title": th.displayTitle(),
 			}))
 		}
 		// A queued follow-up keeps the session running until its final turn settles.
@@ -2083,7 +2088,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 					State: ApprovalPending,
 				}},
 			})
-			a.pendingToast = i18n.Tf(locale, "toast.hookWaiting", map[string]any{"title": th.Title})
+			a.pendingToast = i18n.Tf(locale, "toast.hookWaiting", map[string]any{"title": th.displayTitle()})
 			if a.NotifyApproval {
 				a.notifyThreadApproval(th, ev.ApprovalID, headline, ev.Message, nil)
 			}

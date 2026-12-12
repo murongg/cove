@@ -99,15 +99,17 @@ func TestDesktopNotificationUntitledAndRenamedTab(t *testing.T) {
 		t.Fatalf("expected branch-duplicate title omitted from Subtitle, got %q", (*got)[0].Subtitle)
 	}
 
-	// Custom tab title should take priority over Thread.Title.
-	a.Panes = []*ChatPane{{
-		ID: "pane-1",
-		Tabs: []*ChatTab{{
-			ID:          "tab-1",
-			ThreadID:    th.ID,
-			CustomTitle: "分页修复",
-		}},
-	}}
+	// An explicitly chosen name still wins when it matches the branch.
+	a.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1", ThreadID: th.ID}}}}
+	a.startRenameTab("zh-Hans", a.Panes[0], a.Panes[0].Tabs[0])
+	a.RenameTab.Draft = "amber-wave"
+	a.commitRenameTab()
+	if got := a.threadNotificationTaskTitle(th, th.ModelLabel); got != "amber-wave" {
+		t.Fatalf("explicit task title = %q", got)
+	}
+	a.startRenameTab("zh-Hans", a.Panes[0], a.Panes[0].Tabs[0])
+	a.RenameTab.Draft = "分页修复"
+	a.commitRenameTab()
 	msg2 := &Message{ID: "m-2", Text: "补充了单元测试。", WorkDuration: "6s"}
 	a.applyAgentEvent(th, msg2, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(*got) != 2 {

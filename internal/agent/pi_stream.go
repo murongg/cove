@@ -367,10 +367,11 @@ func (p *piStream) status(e piEvent, emit func(Event)) {
 		detail := strings.Join(append(slices.Clone(e.Steering), e.FollowUp...), "\n\n")
 		status("pi.status.queue", detail, map[string]any{"steering": len(e.Steering), "followUp": len(e.FollowUp)})
 	case "session_info_changed":
-		if e.Name == "" {
+		if name := strings.TrimSpace(e.Name); name == "" {
 			status("pi.status.nameCleared", "", nil)
 		} else {
-			status("pi.status.name", "", map[string]any{"name": e.Name})
+			status("pi.status.name", "", map[string]any{"name": name})
+			emit(Event{Kind: EventSessionInfo, SessionTitle: name})
 		}
 	case "thinking_level_changed":
 		status("pi.status.thinking", "", map[string]any{"level": e.Level})

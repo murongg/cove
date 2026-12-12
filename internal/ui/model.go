@@ -401,6 +401,7 @@ type Thread struct {
 	ID                string
 	RepoID            string
 	Title             string
+	CustomTitle       string
 	Branch            string
 	BaseBranch        string
 	WorktreePath      string
@@ -483,6 +484,14 @@ func (t *Thread) diffStats() (added, deleted int) {
 		deleted += f.Deleted
 	}
 	return added, deleted
+}
+
+// Keep the latest agent title underneath the user's name so clearing it restores automatic updates.
+func (t *Thread) displayTitle() string {
+	if t.CustomTitle != "" {
+		return t.CustomTitle
+	}
+	return t.Title
 }
 
 func shortBranchName(branch string) string {
