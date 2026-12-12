@@ -310,7 +310,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						}
 						ui.Column().Key("sec-pinned-list").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 4), s.Gap(2)).Children(func() {
 							for _, th := range pinnedThreads {
-								a.renderSessionRow(pal, "pin-", th, th.shortBranch(), th.ID == activeThreadID, th.isQuickChat())
+								a.renderSessionRow(pal, "pin-", th, nil, th.shortBranch(), th.ID == activeThreadID, th.isQuickChat())
 							}
 						})
 					})
@@ -614,7 +614,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						}
 						ui.Column().Key("sec-chats-list").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 4), s.Gap(2)).Children(func() {
 							for _, th := range quickThreads {
-								a.renderSessionRow(pal, "chat-", th, "", th.ID == activeThreadID, true)
+								a.renderSessionRow(pal, "chat-", th, nil, "", th.ID == activeThreadID, true)
 							}
 						})
 					})
@@ -793,6 +793,14 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 		a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
 		a.markSidebar()
 	}
+	target := g.threads[0]
+	if g.containsActive {
+		target = a.threadByID(activeThreadID)
+	}
+	shared := ui.NewMemo(func() bool {
+		a.sig.prRev.Get()
+		return a.prs.worktrees[threadWorktreeKey(target)] != nil
+	})
 
 	box := ui.Column().Key("wt-"+g.key).Group().Style(s.Width(s.Fill), s.Gap(2))
 	box.Children(func() {
@@ -886,6 +894,15 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 			})
 
 			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.DynamicOn(func() *PRBadge {
+					a.sig.prRev.Get()
+					if shared.Get() {
+						return a.currentPR(target)
+					}
+					return nil
+				}, func(pr *PRBadge) {
+					a.renderSidebarPR(pal, "wt-", target, pr)
+				})
 				if cardCollapsed && len(g.threads) > 1 {
 					ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Padding(1, 5), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
 						ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, g.threads) })
@@ -999,7 +1016,7 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 			).Children(func() {
 				showQuickRemove := g.isMainRepo || len(g.threads) > 1
 				for _, th := range g.threads {
-					a.renderSessionRow(pal, "sess-", th, g.shortBranch, th.ID == activeThreadID, showQuickRemove)
+					a.renderSessionRow(pal, "sess-", th, shared.Get, g.shortBranch, th.ID == activeThreadID, showQuickRemove)
 				}
 			})
 		})
@@ -1106,7 +1123,37 @@ func latestSessionPR(th *Thread) *PRBadge {
 	return nil
 }
 
-func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thread, worktreeShortBranch string, active, showQuickRemove bool) {
+func (a *App) renderSidebarPR(pal components.Palette, keyPrefix string, th *Thread, pr *PRBadge) {
+	if pr == nil {
+		return
+	}
+	ref := "#" + pr.Number
+	ui.ButtonBase().Key(keyPrefix+"pr-"+th.ID).
+		Label(a.tf("sidebar.openPullRequest", map[string]any{"pr": ref})).
+		Style(
+			s.Height(18),
+			s.Padding(0, 4),
+			s.Radius(5),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+			s.Hover(s.Background(pal.SurfaceHover)),
+			components.HoverTransition,
+		).
+		OnClick(func() { a.openExternalURL(pr.URL) }).
+		Children(func() {
+			ui.Text(ref).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Link), s.SingleLine(true))
+		})
+	ui.DynamicOn(func() string {
+		a.sig.prRev.Get()
+		return prStatusKey(a.prs.entries[pr.URL])
+	}, func(key string) {
+		a.renderPRStatus(pal, keyPrefix, th, pr, key)
+	})
+}
+
+func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thread, shared func() bool, worktreeShortBranch string, active, showQuickRemove bool) {
 	padV := float32(5)
 	if a.CompactDensity {
 		padV = 3
@@ -1187,31 +1234,15 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 
 		ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			latestPR := ui.NewMemo(func() *PRBadge {
+				a.sig.prRev.Get()
 				trackRev(&th.sessionRev)
-				return latestSessionPR(th)
+				if shared != nil && shared() {
+					return nil
+				}
+				return a.currentPR(th)
 			})
 			ui.DynamicOn(latestPR.Get, func(pr *PRBadge) {
-				if pr == nil {
-					return
-				}
-				ref := "#" + pr.Number
-				ui.ButtonBase().Key(keyPrefix+"pr-"+th.ID).
-					Label(a.tf("sidebar.openPullRequest", map[string]any{"pr": ref})).
-					Style(
-						s.Height(18),
-						s.Padding(0, 4),
-						s.Radius(5),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.NoShrink(true),
-						s.Hover(s.Background(pal.SurfaceHover)),
-						components.HoverTransition,
-					).
-					OnClick(func() { a.openExternalURL(pr.URL) }).
-					Children(func() {
-						ui.Text(ref).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Link), s.SingleLine(true))
-					})
+				a.renderSidebarPR(pal, keyPrefix, th, pr)
 			})
 			ui.Show(func() bool { return th.watchStatus() == StatusWaiting }, func() {
 				components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.badgeWaiting"))

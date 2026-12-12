@@ -229,6 +229,42 @@ func TestClicksDuringSessionMetadataUpdates(t *testing.T) {
 	}
 }
 
+func TestSidebarClickDuringPRRefresh(t *testing.T) {
+	app, tester := setupPRApp(t, "en", 1)
+	th := app.activeThread()
+	reply := th.Messages[0]
+	reply.CI = []config.SavedCI{{Branch: th.Branch, Head: mockPullRequest().HeadRefOID, URL: mockPRURL}}
+	other := app.Threads[1]
+	tester.Advance(300 * time.Millisecond)
+	clickDuringOutput(t, tester, other.Title, func() {
+		app.refreshPR(mockPRURL)
+		frameUntil(t, tester, "PR status", func() bool { return tester.HasText(app.t("pr.failed")) })
+		if !tester.HasText(app.t("pr.ciFailed")) {
+			t.Error("the reply did not show the new CI result")
+		}
+	})
+	if app.activeThread() != other {
+		t.Fatal("PR status refresh interrupted session selection")
+	}
+}
+
+func TestSidebarClickDuringCheckoutPoll(t *testing.T) {
+	app, tester, _ := setupSharedPR(t)
+	app.prs.find = func(context.Context, string, string) (string, error) { return mockPRURL, nil }
+	app.pollPRs()
+	frameUntil(t, tester, "shared PR", func() bool { return tester.HasText(app.t("pr.failed")) })
+	tester.Advance(300 * time.Millisecond)
+	other := app.Threads[1]
+	clickDuringOutput(t, tester, other.Title, func() {
+		app.pollPRs()
+		link := app.prs.worktrees[threadWorktreeKey(other)]
+		frameUntil(t, tester, "unchanged checkout", func() bool { return link.cancel == nil })
+	})
+	if app.activeThread() != other {
+		t.Fatal("background checkout poll interrupted session selection")
+	}
+}
+
 func TestSidebarClickDuringHookNotification(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	th := app.activeThread()

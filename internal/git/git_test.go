@@ -18,18 +18,15 @@ func initSyntheticRepo(t *testing.T) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Cove Test",
-			"GIT_AUTHOR_EMAIL=test@cove.local",
-			"GIT_COMMITTER_NAME=Cove Test",
-			"GIT_COMMITTER_EMAIL=test@cove.local",
-		)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 		}
 	}
 
 	run("init", "-b", "main")
+	// Commits made by the code under test also need the synthetic identity.
+	run("config", "user.name", "Cove Test")
+	run("config", "user.email", "test@cove.local")
 	if err := os.WriteFile(filepath.Join(dir, "hello.go"), []byte("package demo\n\nfunc Hello() string { return \"old\" }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

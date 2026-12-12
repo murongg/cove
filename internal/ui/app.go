@@ -97,6 +97,7 @@ type App struct {
 	SidebarWidth  float32
 	SidebarHidden bool
 	DiffWidth     float32
+	prs           prState
 	ShowDiff      bool
 	DiffLayout    int // 0 Unified, 1 Split
 
@@ -484,6 +485,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					backgroundRun:    sm.BackgroundRun,
 					Usage:            (*MessageUsage)(sm.Usage),
 					CreatedPR:        (*PRBadge)(sm.CreatedPR),
+					CI:               slices.Clone(sm.CI),
 					timelineRecorded: sm.TimelineRecorded,
 				}
 				if len(sm.ChangedFiles) > 0 {
@@ -714,6 +716,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			BackgroundRun:    m.backgroundRun,
 			Usage:            (*config.SavedUsage)(m.Usage),
 			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
+			CI:               slices.Clone(m.CI),
 			TimelineRecorded: m.timelineRecorded,
 		}
 		if m.InlineDiff != nil {
@@ -805,6 +808,13 @@ func threadMessagesFingerprint(th *Thread) string {
 		if m.Usage != nil {
 			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",
 				m.Usage.InputTokens, m.Usage.OutputTokens, m.Usage.CachedTokens, m.Usage.ThinkingTokens, m.Usage.TotalTokens, m.Usage.CostUSD))
+		}
+		for _, check := range m.CI {
+			writeSep(strconv.FormatInt(check.Started, 10))
+			writeSep(check.Branch)
+			writeSep(check.Head)
+			writeSep(check.URL)
+			writeSep(check.Result)
 		}
 		if m.CreatedPR != nil {
 			writeSep(m.CreatedPR.Repo + "#" + m.CreatedPR.Number + ":" + m.CreatedPR.Title + ":" + m.CreatedPR.URL)
@@ -1356,6 +1366,7 @@ func (a *App) Close() {
 	}
 	a.closeAgentUpdates()
 	a.closeQuotaPolling()
+	a.stopPRPolling()
 	for _, t := range a.Threads {
 		if t.background == nil {
 			t.cancelTurn()
@@ -1655,10 +1666,7 @@ func (a *App) View() {
 		if a.ShowOnboarding || a.ShowSettings {
 			return
 		}
-		a.ShowDiff = !a.ShowDiff
-		if !a.ShowDiff {
-			a.clearPreviewFile()
-		}
+		a.toggleDiffPanel()
 		a.markScreen()
 		a.markDiff()
 	})
@@ -1897,7 +1905,9 @@ func (a *App) renderMainArea(pal components.Palette) {
 		func() {
 			ui.SplitPercent(a.sig.diffChatPct,
 				func() { a.renderChatPanes(pal) },
-				func() { a.renderDiffPanel(pal) },
+				func() {
+					ui.Show(a.sig.showPR.Get, func() { a.renderPRPanel(pal) }, func() { a.renderDiffPanel(pal) })
+				},
 			).Reset(62).Style(style.Width(style.Fill), style.Height(style.Fill))
 		},
 		func() {
