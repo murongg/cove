@@ -603,3 +603,127 @@ func TestACPQuestionToolEcho(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveQuestionStaysInTimelineAndAutoCollapses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+		title  string
+		submit string
+		done   string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans", title: "需要确认的问题", submit: "提交回答", done: "✓ 已回答"},
+		{name: "dark-en", dark: true, locale: "en", title: "Questions", submit: "Submit answers", done: "✓ Answered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.ShowDiff = false
+			th := app.activeThread()
+			th.IsDemo = false
+			th.Provider = ProviderAntigravity
+			th.Status = StatusRunning
+			msg := &Message{ID: "timeline-live-q", ThinkingLive: true}
+			th.Messages = []*Message{msg}
+
+			app.applyAgentEvent(th, msg, agent.Event{
+				Kind:       agent.EventToolEnd,
+				ToolID:     "tool-before",
+				ToolAction: agent.ToolActionRead,
+				ToolTarget: "AGENTS.md",
+			}, nil, false)
+
+			reply := &captureQuestionReply{pending: true}
+			app.applyAgentEvent(th, msg, agent.Event{
+				Kind:            agent.EventQuestions,
+				QuestionRequest: reply,
+				Questions: []agent.QuestionItem{
+					{
+						Prompt: "Which release format?",
+						Options: []agent.QuestionOption{
+							{Number: 1, Label: "Empty commit", Recommended: true},
+							{Number: 2, Label: "Update changelog"},
+						},
+					},
+					{
+						Prompt: "Which targets?",
+						Options: []agent.QuestionOption{
+							{Number: 1, Label: "Docs", Recommended: true},
+							{Number: 2, Label: "Local script"},
+						},
+					},
+				},
+			}, nil, false)
+			app.Sync()
+			tester.Frame()
+			tester.Advance(220 * time.Millisecond)
+
+			if err := tester.Click("2. Update changelog"); err != nil {
+				t.Fatalf("click q1 choice: %v", err)
+			}
+			if err := tester.Click("2. Local script"); err != nil {
+				t.Fatalf("click q2 choice: %v", err)
+			}
+			if err := tester.Click(tc.submit); err != nil {
+				t.Fatalf("click submit: %v", err)
+			}
+
+			card := msg.LiveQuestions[0]
+			if !card.Submitted {
+				t.Fatal("expected live question card to be marked submitted")
+			}
+			if !card.Collapsed {
+				t.Fatal("expected submitted live question card to auto-collapse")
+			}
+
+			app.applyAgentEvent(th, msg, agent.Event{
+				Kind:        agent.EventToolStart,
+				ToolID:      "tool-after",
+				ToolAction:  agent.ToolActionCommand,
+				ToolTarget:  "go test ./...",
+				ToolSummary: "Run verification suite",
+			}, nil, false)
+			app.applyAgentEvent(th, msg, agent.Event{
+				Kind: agent.EventText,
+				Text: "Waiting for the verification suite to finish.",
+			}, nil, false)
+			app.Sync()
+			tester.Frame()
+			tester.Advance(220 * time.Millisecond)
+
+			if tester.HasText("Empty commit") {
+				t.Fatal("expected collapsed answered question card to hide unselected options")
+			}
+			if !tester.HasText(tc.done) {
+				t.Fatalf("expected answered status %q in collapsed header", tc.done)
+			}
+			qRect, okQ := tester.Find(tc.done)
+			afterTextRect, okText := tester.Find("Waiting for the verification suite to finish.")
+			if !okQ || !okText {
+				t.Fatalf("expected both collapsed question (%v) and follow-up text (%v) in frame", okQ, okText)
+			}
+			if qRect.Y >= afterTextRect.Y {
+				t.Fatalf("expected answered question card (y=%g) to stay above follow-up text (y=%g)", qRect.Y, afterTextRect.Y)
+			}
+
+			if err := tester.Click(tc.title); err != nil {
+				t.Fatalf("click collapsed question header %q: %v", tc.title, err)
+			}
+			tester.Advance(220 * time.Millisecond)
+			if card.Collapsed {
+				t.Fatal("expected clicking collapsed header to expand the answered card")
+			}
+			if !tester.HasText("Update changelog") || !tester.HasText("Local script") {
+				t.Fatal("expected expanded answered card to show selected answers")
+			}
+
+			if err := tester.Click(tc.title); err != nil {
+				t.Fatalf("click expanded question header %q: %v", tc.title, err)
+			}
+			tester.Advance(220 * time.Millisecond)
+			if !card.Collapsed {
+				t.Fatal("expected clicking expanded header to collapse the answered card again")
+			}
+		})
+	}
+}
