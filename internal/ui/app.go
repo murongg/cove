@@ -2180,6 +2180,11 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
+	goalCommand := codexGoalCommand(t, text)
+	if goalCommand && (len(atts) > 0 || len(refs) > 0) {
+		a.toast(a.t("goal.textOnly"))
+		return
+	}
 	a.setThreadUnread(t, false)
 	if tab.edit != nil {
 		a.sendMessageEdit(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
@@ -2188,6 +2193,10 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
+	if goalCommand {
+		a.sendGoalCommand(tab, t, text)
+		return
+	}
 	a.sendOrQueuePrompt(tab, t, text, refs, atts)
 }
 
@@ -2220,7 +2229,8 @@ func (a *App) publishQueue(t *Thread) {
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
 // immediately sends the composer draft as the next turn.
 func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
-	if tab.pendingSwitch != nil || tab.edit != nil {
+	t := a.threadByID(tab.ThreadID)
+	if tab.pendingSwitch != nil || tab.edit != nil || t != nil && codexGoalCommand(t, tab.ComposerInput) {
 		a.sendMessageInTab(pane, tab)
 		return
 	}
@@ -2232,7 +2242,6 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.focusPane(pane)
-	t := a.threadByID(tab.ThreadID)
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
@@ -2648,6 +2657,10 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	model := a.syncBlankAgent(tab)
+	if name, _ := agent.SplitSlashCommand(prompt); name == "goal" && model.Provider == ProviderCodex && len(atts) > 0 {
+		a.toast(a.t("goal.textOnly"))
+		return
+	}
 	if model.Provider == "" {
 		a.toast(a.agentUnavailableLabel(""))
 		return

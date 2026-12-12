@@ -70,6 +70,13 @@ For Copilot, Qwen Code, Kiro and Cline, install and sign in to the CLI first, th
 
 After starting or loading a chat, type `/` to see the session’s commands. Cove forwards standard ACP commands with their arguments. Kiro’s extension also accepts commands with a single value, such as `/effort high`. Use the terminal for interactive pickers, sign-in, Kiro commands requiring structured arguments, and CLI-only commands. Cline uses the local session backend. When it advertises the corresponding modes, `/plan` and `/act` switch modes and send any following text as the prompt.
 
+### Goal mode
+
+Click the target icon next to the attachment button to turn a draft into a goal, or type `/goal Fix the failing tests and verify the full suite passes`. Click the icon again to remove the prefix. The agent decides when to continue and when to stop.
+
+- **Codex** supports text-only goals from the first message. The bar above the composer shows the goal and its status. Use `/goal` to check a saved goal, `/goal pause` to pause, `/goal resume` to continue, or `/goal clear` to remove it. Pausing or clearing a goal can let the current turn finish. Use Stop to interrupt the turn.
+- **Other agents** show the icon after the session advertises `/goal`. Cove forwards the command with its arguments. Available controls and replies depend on the installed CLI and plugins. Use the TUI for terminal-only commands.
+
 ## Download & Installation
 
 ### Desktop ([Latest Release](https://github.com/murongg/cove/releases/latest))

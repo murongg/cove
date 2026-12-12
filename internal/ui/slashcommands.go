@@ -33,7 +33,13 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 	}
 
 	if t != nil {
+		if t.supportsGoal() && (tab == nil || tab.pendingSwitch == nil) {
+			add(slashCommandOption{Name: "goal", Description: a.t("goal.description")})
+		}
 		for _, c := range t.AvailableCommands {
+			if c.Name == "goal" && tab != nil && tab.pendingSwitch != nil {
+				continue
+			}
 			add(slashCommandOption{
 				Name:        c.Name,
 				Description: c.Description,

@@ -1378,6 +1378,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 
+	case agent.EventGoal:
+		if ev.SessionID != "" && ev.SessionID == th.SessionID {
+			th.goal = ev.Goal
+			th.goalUnsupported = ev.Err != ""
+			if th.goalUnsupported && a.canSyncSignals() {
+				bumpSig(th.sessionRev)
+			}
+		}
 	case agent.EventCommands:
 		th.AvailableCommands = append([]agent.SlashCommand(nil), ev.Commands...)
 
@@ -2160,7 +2168,12 @@ func (a *App) openThreadInIDE(th *Thread) {
 
 func (a *App) setThreadSession(th *Thread, sessionID string) {
 	if sessionID != "" && sessionID != th.SessionID {
+		// Pi and ZCode discover worktree commands before the new session ID.
+		if th.SessionID != "" && th.Provider != ProviderPi && th.Provider != ProviderZCode {
+			th.AvailableCommands = nil
+		}
 		th.SessionID = sessionID
+		th.goal, th.goalUnsupported = nil, false
 		th.SessionMode = ""
 		// A replacement session must report its own capabilities. The explicit
 		// choice stays pending until the agent validates it against that list.

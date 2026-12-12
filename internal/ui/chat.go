@@ -1443,6 +1443,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 									a.focusPane(pane)
 									a.openAttachmentPickerForTab(tab)
 								})
+							if model.Provider == ProviderCodex {
+								a.renderGoalToggle(pal, pane, tab, promptSig, area)
+							}
 							switch effectiveMode {
 							case NewSessionQuick:
 								ui.Row().
@@ -3972,6 +3975,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					a.trackChat(&t.turnRev)
 					_ = a.sig.locale.Get()
 					isRunning, _ := threadActiveRun(t)
+					a.renderGoal(pal, pane, tab, t)
 					if len(t.tasks) > 0 {
 						a.renderAgentTasks(pal, pane, tab, t)
 					}
@@ -4151,6 +4155,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										a.focusPane(pane)
 										a.openAttachmentPickerForTab(tab)
 									})
+								trackRev(&t.sessionRev)
+								if cliInstalled && tab.pendingSwitch == nil && t.supportsGoal() {
+									a.renderGoalToggle(pal, pane, tab, composerSig, area)
+								}
 								components.GhostButton(pal, a.t("chat.terminal"), icons.terminal, pal.TextMuted, tab.ShowTray).
 									Key("comp-term-" + tab.ID).
 									OnClick(func() {
@@ -4207,13 +4215,17 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 								busy := isRunning && !(hasDraft && t.monitoringTasks())
 								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 									if busy && hasDraft && cliInstalled {
-										components.GhostButton(pal, a.t("chat.steer"), icons.arrowUp, pal.Warning, false).
-											Key("comp-steer-" + tab.ID).
-											OnClick(func() {
-												a.steerMessageInTab(pane, tab)
-												a.Sync()
-											})
-										components.PrimaryButton(pal, a.t("chat.queue"), icons.send).
+										submitLabel := a.t("chat.send")
+										if !codexGoalCommand(t, composerSig.Peek()) {
+											submitLabel = a.t("chat.queue")
+											components.GhostButton(pal, a.t("chat.steer"), icons.arrowUp, pal.Warning, false).
+												Key("comp-steer-" + tab.ID).
+												OnClick(func() {
+													a.steerMessageInTab(pane, tab)
+													a.Sync()
+												})
+										}
+										components.PrimaryButton(pal, submitLabel, icons.send).
 											Key("comp-queue-" + tab.ID).
 											OnClick(func() {
 												a.sendMessageInTab(pane, tab)
