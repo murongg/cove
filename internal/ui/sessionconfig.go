@@ -11,6 +11,13 @@ import (
 )
 
 func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.SessionConfig) {
+	if th.Provider == ProviderHermes {
+		th.ServiceTiers = config.ServiceTiers
+		th.CurrentTier = config.CurrentTier
+		if !agent.HasServiceTier(th.ServiceTiers, th.ServiceTier) {
+			th.ServiceTier = ""
+		}
+	}
 	if config.Mode != "" {
 		th.SessionMode = config.Mode
 	}

@@ -155,6 +155,17 @@ func TestHeadlessTimelineSurvivesPiSnapshotsAndRestore(t *testing.T) {
 	assertTimeline(restored)
 }
 
+func TestHeadlessPreservesSpeed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	e := &Engine{prefsPath: path}
+	e.hydrateFromPreferences(config.Preferences{Threads: []config.SavedThread{{ID: "mock", Workspace: "quick", Provider: "codex", ServiceTier: "priority"}}})
+	e.persistLocked()
+	saved, err := config.Load(path)
+	if err != nil || len(saved.Threads) != 1 || saved.Threads[0].ServiceTier != "priority" {
+		t.Fatalf("speed lost: %v %+v", err, saved.Threads)
+	}
+}
+
 func TestHeadlessPreservesSavedChangedFiles(t *testing.T) {
 	const threadID = "mock-thread"
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")

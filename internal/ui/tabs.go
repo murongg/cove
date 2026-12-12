@@ -106,6 +106,7 @@ type ChatTab struct {
 	NewProvider    Provider
 	NewModelID     string
 	NewEffort      string
+	NewServiceTier string
 	NewMode        agent.PermissionMode
 
 	// Optional existing worktree binding when user selects an existing worktree
@@ -285,6 +286,7 @@ type NewWorktreeModalState struct {
 	Provider       Provider
 	ModelID        string
 	Effort         string
+	ServiceTier    string
 	ModelSearch    string
 }
 

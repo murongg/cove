@@ -753,6 +753,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		SessionID:    th.SessionID,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
+		ServiceTier:  th.serviceTier,
 		Mode:         agent.NormalizePermissionMode(provider, th.PermissionMode),
 		ThreadID:     th.ID,
 	}
@@ -862,6 +863,9 @@ func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThr
 		e.mu.Unlock()
 		e.bus.Publish("thread.updated", map[string]string{"thread_id": threadID})
 		return updated, nil
+	}
+	if th.ModelID != strings.TrimSpace(in.ModelID) {
+		th.serviceTier = ""
 	}
 	th.ModelID = strings.TrimSpace(in.ModelID)
 	if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
@@ -1560,6 +1564,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			Model:          modelName,
 			ModelID:        st.ModelID,
 			Effort:         st.Effort,
+			serviceTier:    st.ServiceTier,
 			PermissionMode: savedThreadMode(st),
 			SessionID:      st.SessionID,
 			Unread:         st.Unread,
@@ -1633,6 +1638,7 @@ func (e *Engine) persistLocked() {
 			Provider:     t.Provider,
 			ModelID:      t.ModelID,
 			Effort:       t.Effort,
+			ServiceTier:  t.serviceTier,
 			ModeKey:      string(t.PermissionMode),
 			ModelLabel:   t.Model,
 			SessionID:    t.SessionID,

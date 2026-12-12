@@ -1017,6 +1017,9 @@ func startACP(
 			}
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
+			if req.Provider == ProviderHermes {
+				emit(sessRes.configEvent(req.Provider))
+			}
 
 			var preTurnState any
 			if cfg.PreTurnHook != nil {
@@ -1281,7 +1284,7 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		if resp.Error != nil {
 			return fmt.Errorf("%s %q: %s: %s", configID, value, method, resp.Error.Message)
 		}
-		if supportsACPCLISessions(req.Provider) || req.Provider == ProviderGrok {
+		if supportsACPCLISessions(req.Provider) || req.Provider == ProviderGrok || req.Provider == ProviderHermes {
 			var changed acpSessionResult
 			if json.Unmarshal(resp.Result, &changed) == nil && changed.ConfigOptions != nil {
 				sessRes.setConfigOptions(changed.ConfigOptions)
@@ -1340,6 +1343,14 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		} else if err := setConfig("thought_level", effort); err != nil {
 			if fallbackErr := setConfig("reasoning_effort", effort); fallbackErr != nil {
 				return fmt.Errorf("%s could not apply reasoning effort: %w", label, errors.Join(err, fallbackErr))
+			}
+		}
+	}
+	// Hermes recomputes the offered tiers when the model changes.
+	if tier := req.ServiceTier; req.Provider == ProviderHermes && tier != "" {
+		if tier != sessRes.configOption("service_tier").value() && HasServiceTier(sessRes.hermesTiers(), tier) {
+			if err := setConfig("service_tier", tier); err != nil {
+				return err
 			}
 		}
 	}

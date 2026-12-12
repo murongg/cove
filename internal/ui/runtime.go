@@ -850,6 +850,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		ForkSession:  th.ForkPending && strings.TrimSpace(th.SessionID) != "",
 		Model:        th.ModelID,
 		Effort:       th.Effort,
+		ServiceTier:  th.ServiceTier,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 
@@ -2136,6 +2137,10 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 	if sessionID != "" && sessionID != th.SessionID {
 		th.SessionID = sessionID
 		th.SessionMode = ""
+		// A replacement session must report its own capabilities. The explicit
+		// choice stays pending until the agent validates it against that list.
+		th.ServiceTiers = nil
+		th.CurrentTier = ""
 		th.ContextOptions = nil
 		if th.Provider == ProviderCodeBuddy {
 			th.ContextWindow = 0
@@ -2328,6 +2333,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		SessionID:    th.SessionID,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
+		ServiceTier:  th.ServiceTier,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 	}

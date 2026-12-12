@@ -135,6 +135,7 @@ type Thread struct {
 	Diffs          []DiffFile           `json:"diffs,omitempty"`
 	PermissionMode agent.PermissionMode `json:"permission_mode,omitempty"`
 	customTitle    string
+	serviceTier    string
 	queue          []queuedMessage
 	reviewNotes    []config.SavedReviewNote
 }

@@ -1543,7 +1543,7 @@ func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in c
 			updated = d.convertThreadLocked(th, nil, false)
 			return
 		}
-		th.ModelID = strings.TrimSpace(in.ModelID)
+		th.setModelID(strings.TrimSpace(in.ModelID))
 		if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
 			th.ModelLabel = lbl
 		} else if th.ModelID != "" {

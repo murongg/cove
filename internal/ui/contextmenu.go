@@ -604,6 +604,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			if !a.canSelectAgent(a.NewWorktree.Provider) {
 				prov := a.preferredAgent(agents).Provider
 				a.NewWorktree.Provider = prov
+				a.NewWorktree.ServiceTier = ""
 				a.NewWorktree.ModelID = a.defaultModelIDFor(prov)
 				a.NewWorktree.Effort = a.defaultEffortFor(prov)
 				a.NewWorktree.ModelSearch = ""
@@ -680,7 +681,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 					return
 				}
 
-				summaryModel := a.composerModelLabel(prov, a.NewWorktree.ModelID, a.NewWorktree.Effort, false)
+				summaryModel := a.composerModelLabel(prov, a.NewWorktree.ModelID, a.NewWorktree.Effort, false) + a.speedSuffix(a.NewWorktree.ServiceTier)
 				agAttrs := []s.Attr{
 					s.Width(s.Fill),
 					s.Padding(8, 11),
@@ -916,7 +917,8 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 				// Floating Orca-style Agent & Model selector card.
 				anchor := a.NewWorktree.AgentAnchor
 				cardW := max(anchor.W, float32(432))
-				const estH float32 = 300
+				// The speed and effort controls can appear after model discovery.
+				const estH float32 = 360
 				px, py := components.ClampPosition(anchor.X, anchor.Y+anchor.H+6, cardW, estH, 12, winBounds)
 				ui.Column().Key("nw-agent-card").Style(
 					s.Position(s.Absolute),
@@ -963,6 +965,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 								tab := ui.ButtonBase().Key("nw-prov-" + string(opt.Provider)).Label(opt.Name).Style(tabAttrs...).OnClick(func() {
 									if !active {
 										a.NewWorktree.Provider = opt.Provider
+										a.NewWorktree.ServiceTier = ""
 										a.NewWorktree.ModelID = a.defaultModelIDFor(opt.Provider)
 										a.NewWorktree.Effort = a.defaultEffortFor(opt.Provider)
 										a.NewWorktree.ModelSearch = ""
@@ -1065,6 +1068,9 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 										rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
 									}
 									row := ui.ButtonBase().Key("nw-mdl-" + string(prov) + "-" + choice.ID).Label(lbl).Style(rowAttrs...).OnClick(func() {
+										if a.NewWorktree.ModelID != choice.ID {
+											a.NewWorktree.ServiceTier = ""
+										}
 										a.NewWorktree.ModelID = choice.ID
 										a.NewWorktree.Effort = choice.DefaultEffort
 										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
@@ -1083,6 +1089,12 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 							})
 						})
 
+						if activeChoice != nil {
+							a.renderSpeedChoices(pal, "nw-speed", activeChoice.ServiceTiers, activeChoice.ConfiguredTier, a.NewWorktree.ServiceTier, func(value string) {
+								a.NewWorktree.ServiceTier = value
+								a.markOverlays()
+							})
+						}
 						// Inline Thinking Effort bar (默认 | Low | Med | High | XHigh).
 						if activeChoice != nil && len(activeChoice.Efforts) > 0 {
 							ui.Row().Style(
