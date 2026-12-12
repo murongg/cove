@@ -165,10 +165,15 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 									a.ActiveFileIdx = idx
 									a.markDiff()
 								})
+								warning := a.watchOverlap(t, file.Path)
+								row.Tooltip(warning.Get)
 								row.Children(func() {
 									ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 										ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(kindColor), s.SingleLine(true))
-										ui.Text(file.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
+										ui.Show(func() bool { return warning.Get() != "" }, func() {
+											ui.Icon(icons.alertCircle).Style(s.FontSize(12), s.TextColor(pal.Warning), s.NoShrink(true))
+										})
+										ui.Text(file.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 									})
 									ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
 										ui.Textf("+%d", file.Added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.SingleLine(true))

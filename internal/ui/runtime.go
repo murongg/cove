@@ -1777,6 +1777,7 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 				liveByPath[ch.Path] = df
 			}
 			th.Files = files
+			a.overlaps.nextIdle = time.Time{}
 			if attachToMsg != nil && len(turnChanges) > 0 && attachToMsg.InlineDiff == nil {
 				turnPaths := make([]string, 0, len(turnChanges))
 				turnFiles := make([]*DiffFile, 0, len(turnChanges))

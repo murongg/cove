@@ -877,7 +877,13 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 				if g.isMainRepo {
 					rowIcon = icons.folder
 				}
-				ui.Icon(rowIcon).Style(s.FontSize(12), s.TextColor(branchCol))
+				ui.DynamicOn(a.watchOverlap(target, "").Get, func(warning string) {
+					if warning != "" {
+						ui.Icon(icons.alertCircle).Tooltip(warning).Style(s.FontSize(12), s.TextColor(pal.Warning))
+					} else {
+						ui.Icon(rowIcon).Style(s.FontSize(12), s.TextColor(branchCol))
+					}
+				})
 				ui.Show(unread, func() {
 					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 				})

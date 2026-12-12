@@ -741,6 +741,7 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	c := ui.Current()
 	compact := len(a.Panes) > 1 || a.ShowDiff
+	warning := a.watchOverlap(t, "")
 	ui.Row().
 		Style(
 			style.Height(44),
@@ -799,6 +800,9 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					branchPill := ui.ButtonBase().Key("copy-branch-" + t.ID).
 						Style(pillAttrs...).
 						Label(ariaLbl)
+					if compact {
+						branchPill.Tooltip(warning.Get)
+					}
 					branchPill.Children(func() {
 						ic := icons.branch
 						if t.isMainRepo() || isNonGit {
@@ -820,8 +824,14 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 							fg = pal.Success
 							lbl = a.t("common.copied")
 						}
-						ui.Icon(ic).Style(style.FontSize(11), style.TextColor(fg)).ContentTransition(ui.ContentTransition{})
-						ui.Text(lbl).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(fg), style.SingleLine(true))
+						ui.DynamicOn(func() bool { return compact && !branchCopied && warning.Get() != "" }, func(warn bool) {
+							icon, color := ic, fg
+							if warn {
+								icon, color = icons.alertCircle, pal.Warning
+							}
+							ui.Icon(icon).Style(style.FontSize(11), style.TextColor(color)).ContentTransition(ui.ContentTransition{})
+							ui.Text(lbl).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(color), style.SingleLine(true))
+						})
 					})
 					branchPill.OnClick(func() {
 						c.WriteClipboard(copyText)
@@ -845,6 +855,22 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 						components.StatusPill(pal.SuccessBg, pal.Success, icons.check, false, a.t("status.ready"))
 					}
 				})
+				if !compact {
+					ui.DynamicOn(warning.Get, func(warning string) {
+						if warning == "" {
+							return
+						}
+						first, _, more := strings.Cut(warning, "\n")
+						if more {
+							first += " …"
+						}
+						ui.Row().Key("overlap-"+pane.ID+"-"+tab.ID).Label(warning).Tooltip(warning).
+							Style(style.Align(style.Center), style.Gap(5), style.MinWidth(16), style.Shrink(1)).Children(func() {
+							ui.Icon(icons.alertCircle).Style(style.FontSize(13), style.TextColor(pal.Warning), style.NoShrink(true))
+							ui.Text(first).Style(style.FontSize(12), style.TextColor(pal.Warning), style.SingleLine(true), style.MinWidth(0))
+						})
+					})
+				}
 			})
 
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {

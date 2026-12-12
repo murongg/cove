@@ -289,6 +289,7 @@ func main() {
 		app.StartAutoAgentUpdateCheck()
 		app.StartQuotaPolling()
 		app.StartPRPolling()
+		app.StartOverlapPolling()
 	})
 
 	if err := mygo.App.Run(); err != nil {
