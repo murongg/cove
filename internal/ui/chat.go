@@ -1387,7 +1387,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					if selectedEffort == "" {
 						selectedEffort = a.defaultEffortFor(model.Provider)
 					}
-					modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, len(a.Panes) > 1)
+					modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, len(a.Panes) > 1) + a.speedSuffix(tab.NewServiceTier)
 					startLabel := a.t("blank.startWorktree")
 					switch effectiveMode {
 					case NewSessionExistingWorktree:
@@ -4159,7 +4159,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										a.toggleTerminalTrayForTab(tab)
 										a.markChat()
 									})
-								modelLbl := a.composerModelLabel(prov, model, effort, compact)
+								modelLbl := a.composerModelLabel(prov, model, effort, compact) + a.speedSuffix(*tab.composerTier(t))
 								modelWrap := ui.Box().Key("comp-mdl-" + tab.ID)
 								modelWrap.Children(func() {
 									active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID

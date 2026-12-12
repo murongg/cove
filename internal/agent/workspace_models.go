@@ -20,7 +20,14 @@ func UsesWorkspaceModels(p Provider) bool {
 // An empty workDir is used for the provider-wide catalog and quick chats.
 func FetchWorkspaceModels(ctx context.Context, p Provider, bin, workDir string) ([]ModelChoice, error) {
 	if p == ProviderClaude {
-		return fetchClaudeModels(workDir)
+		models, err := fetchClaudeModels(workDir)
+		if len(models) == 0 {
+			models = DefaultModels(p)
+		}
+		if probeClaudeSpeed(ctx, bin, workDir, models) {
+			return models, nil
+		}
+		return models, err
 	}
 	if workDir == "" {
 		workDir, _ = os.UserHomeDir()

@@ -49,6 +49,10 @@ func fetchCodexAppServerModels(ctx context.Context, bin, workDir string) ([]Mode
 					}
 				}
 				slices.SortStableFunc(model.Efforts, func(a, b EffortOption) int { return effortRank(a.Level) - effortRank(b.Level) })
+				model.ServiceTiers = codexServiceTiers(row.ServiceTiers, row.AdditionalSpeedTiers)
+				if row.IsDefault {
+					models[0].ServiceTiers = model.ServiceTiers
+				}
 				models = append(models, model)
 			}
 			if cursors[page.NextCursor] {
@@ -60,6 +64,29 @@ func fetchCodexAppServerModels(ctx context.Context, bin, workDir string) ([]Mode
 		if len(models) == 1 {
 			return nil, nil
 		}
+		// The provider's recommended model may differ from the workspace default.
+		var result struct {
+			Config struct {
+				Model string `json:"model"`
+				Tier  string `json:"service_tier"`
+			} `json:"config"`
+		}
+		if raw, err := rpc.call("config/read", map[string]string{"cwd": workDir}); err == nil && json.Unmarshal(raw, &result) == nil {
+			if result.Config.Model != "" {
+				models[0].ServiceTiers = nil
+				for _, m := range models[1:] {
+					if m.ID == result.Config.Model {
+						models[0].ServiceTiers = m.ServiceTiers
+						break
+					}
+				}
+			}
+			for i, m := range models {
+				if HasServiceTier(m.ServiceTiers, result.Config.Tier) {
+					models[i].ConfiguredTier = result.Config.Tier
+				}
+			}
+		}
 		return models, nil
 	})
 }
@@ -67,11 +94,14 @@ func fetchCodexAppServerModels(ctx context.Context, bin, workDir string) ([]Mode
 type codexModelPage struct {
 	NextCursor string `json:"nextCursor"`
 	Data       []struct {
-		ID                        string `json:"id"`
-		Model                     string `json:"model"`
-		DisplayName               string `json:"displayName"`
-		Hidden                    bool   `json:"hidden"`
-		DefaultReasoningEffort    string `json:"defaultReasoningEffort"`
+		IsDefault                 bool          `json:"isDefault"`
+		ServiceTiers              []ServiceTier `json:"serviceTiers"`
+		AdditionalSpeedTiers      []string      `json:"additionalSpeedTiers"`
+		ID                        string        `json:"id"`
+		Model                     string        `json:"model"`
+		DisplayName               string        `json:"displayName"`
+		Hidden                    bool          `json:"hidden"`
+		DefaultReasoningEffort    string        `json:"defaultReasoningEffort"`
 		SupportedReasoningEfforts []struct {
 			ReasoningEffort string `json:"reasoningEffort"`
 		} `json:"supportedReasoningEfforts"`

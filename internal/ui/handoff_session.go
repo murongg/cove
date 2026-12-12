@@ -60,6 +60,9 @@ func (a *App) stageSwitch(tab *ChatTab, src *Thread, prov Provider, model, effor
 		return
 	}
 	h.model, h.effort = model, effort
+	if prev := tab.pendingSwitch; prev != nil && prev.target == prov && prev.model == model {
+		h.serviceTier = prev.serviceTier
+	}
 	tab.pendingSwitch = h
 	a.closeModelPicker()
 	a.markChat()
@@ -72,6 +75,7 @@ func (a *App) switchAgent(t *Thread, h *handoffInput) {
 	t.Provider, t.ModelID, t.Effort = h.target, h.model, h.effort
 	t.ModelLabel = a.composerModelLabel(h.target, h.model, h.effort, false)
 	t.Mode = h.mode
+	t.ServiceTier, t.ServiceTiers, t.CurrentTier = h.serviceTier, nil, ""
 	t.ContextWindowID, t.ContextOptions = "", nil
 }
 

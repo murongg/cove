@@ -423,6 +423,9 @@ type Thread struct {
 	Provider          Provider
 	ModelID           string
 	Effort            string
+	ServiceTier       string
+	ServiceTiers      []agent.ServiceTier
+	CurrentTier       string
 	ModelLabel        string
 	SessionID         string
 	ForkPending       bool // Next turn forks SessionID into a new child session

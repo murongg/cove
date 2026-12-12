@@ -62,5 +62,8 @@ func codexSlashTurn(req RunRequest, sessionID string, skills map[string]codexSki
 		input := buildCodexAppServerInput(text, req.Images)
 		params["input"] = append(input, map[string]any{"type": "skill", "name": skill.Name, "path": skill.Path})
 	}
+	if req.ServiceTier != "" {
+		params["serviceTier"] = req.ServiceTier
+	}
 	return "turn/start", params
 }

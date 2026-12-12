@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
@@ -82,6 +81,9 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		}
 		if effort != "" {
 			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", effort))
+		}
+		if req.ServiceTier != "" {
+			args = append(args, "-c", fmt.Sprintf("service_tier=%q", req.ServiceTier))
 		}
 		if req.WebSearch {
 			args = append(args, "--search")
@@ -227,17 +229,8 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 	if len(args) > 0 {
 		display += " " + strings.Join(args, " ")
 	}
-	if req.Provider == ProviderClaude && req.HookURL != "" {
-		// Stop runs after the turn, when the transcript can be resumed on disk.
-		settings, err := json.Marshal(map[string]any{"hooks": map[string]any{
-			"Stop": []any{map[string]any{
-				"hooks": []any{map[string]any{"type": "http", "url": req.HookURL, "timeout": 3}},
-			}},
-		}})
-		if err != nil {
-			return InteractiveSpec{}, err
-		}
-		cmd = append(cmd, "--settings", string(settings))
+	if req.Provider == ProviderClaude {
+		cmd = appendClaudeSettings(cmd, req.ServiceTier, req.HookURL)
 	}
 	if cli.InWSL() {
 		dir, err := cli.wsl.workDir(req.WorktreePath)

@@ -36,6 +36,7 @@ func buildClaudeArgs(req RunRequest) []string {
 			args = append(args, "--add-dir", d)
 		}
 	}
+	args = appendClaudeSettings(args, req.ServiceTier, "")
 	mode := NormalizePermissionMode(ProviderClaude, req.Mode)
 	args = append(args, "--permission-mode", string(mode))
 	args = append(args, "--", req.Prompt)
@@ -71,6 +72,7 @@ func buildClaudeStreamArgs(req RunRequest) []string {
 			args = append(args, "--add-dir", d)
 		}
 	}
+	args = appendClaudeSettings(args, req.ServiceTier, "")
 	mode := NormalizePermissionMode(ProviderClaude, req.Mode)
 	args = append(args, "--permission-mode", string(mode))
 	return args

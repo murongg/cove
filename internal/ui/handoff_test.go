@@ -118,6 +118,7 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 	src.Mode = agent.ModeClaudeBypass
 	src.ForkPending = true
 	src.ContextWindowID = "old"
+	src.ServiceTier = "fast"
 	src.AvailableCommands = []agent.SlashCommand{{Name: "old"}}
 	tab := a.activeTab()
 	tab.ComposerInput = "continue now"
@@ -141,7 +142,7 @@ func TestHandoffSwitchAndResume(t *testing.T) {
 		t.Fatal("expected exactly one request")
 	}
 	req := runner.reqs[0]
-	if req.SessionCacheGeneration == "" || req.SessionID != "" || req.ForkSession || req.Provider != agent.ProviderCodex || req.ThreadID != id || req.Model != "example-model" || req.Effort != "high" || req.Mode != agent.ModeCodexWorkspaceWrite || req.ContextWindow != "" {
+	if req.SessionCacheGeneration == "" || req.SessionID != "" || req.ForkSession || req.Provider != agent.ProviderCodex || req.ThreadID != id || req.Model != "example-model" || req.Effort != "high" || req.Mode != agent.ModeCodexWorkspaceWrite || req.ContextWindow != "" || req.ServiceTier != "" {
 		t.Fatalf("wrong new session %+v", req)
 	}
 	if !strings.Contains(req.Prompt, "initial goal") || !strings.HasSuffix(req.Prompt, "continue now") {
@@ -458,5 +459,30 @@ func TestHandoffMenuAndDialogCompact(t *testing.T) {
 	selectLabel(a.t("handoff.submit"))
 	if a.activeThread() == th || a.activeThread().HandoffSource != th.ID {
 		t.Fatal("missing new conversation")
+	}
+}
+
+func TestPendingSwitchSpeed(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
+	th, tab := a.activeThread(), a.activeTab()
+	th.Status = StatusReady
+	th.ServiceTier = "fast"
+	a.ProviderModels[ProviderCodex] = []agent.ModelChoice{{Label: "mock", ServiceTiers: []agent.ServiceTier{{ID: "default"}, {ID: "priority"}}}}
+	a.stageSwitch(tab, th, ProviderCodex, "", "")
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("Codex ▾"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Fast"); err != nil {
+		t.Fatal(err)
+	}
+	if th.ServiceTier != "fast" {
+		t.Fatal("pending choice modified the original thread")
+	}
+	a.switchAgent(th, tab.pendingSwitch)
+	if th.ServiceTier != "priority" {
+		t.Fatal("did not apply the receiving agent's speed")
 	}
 }

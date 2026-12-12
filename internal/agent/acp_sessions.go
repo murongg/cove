@@ -89,9 +89,21 @@ func (r acpSessionResult) contextWindow() ContextWindowConfig {
 	return window
 }
 
+func (r acpSessionResult) hermesTiers() []ServiceTier {
+	var tiers []ServiceTier
+	for _, item := range r.configOption("service_tier").allOptions() {
+		tiers = appendTier(tiers, ServiceTier{ID: item.Value, Name: firstNonEmpty(item.Name, item.Label)})
+	}
+	return tiers
+}
+
 func (r acpSessionResult) configEvent(provider Provider) Event {
 	mode := firstNonEmpty(string(r.reportedMode), r.configOption("mode").value(), string(r.Modes.CurrentModeID))
 	config := &SessionConfig{Mode: PermissionMode(mode)}
+	if provider == ProviderHermes {
+		config.ServiceTiers = r.hermesTiers()
+		config.CurrentTier = r.configOption("service_tier").value()
+	}
 	if provider == ProviderCodeBuddy {
 		window := r.contextWindow()
 		config.ContextWindow = &window

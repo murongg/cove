@@ -109,7 +109,15 @@ type ContextWindowConfig struct {
 	Choices []ContextWindowChoice
 }
 
+// ServiceTier keeps provider-specific wire IDs separate from display names.
+type ServiceTier struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type SessionConfig struct {
+	ServiceTiers  []ServiceTier
+	CurrentTier   string
 	Mode          PermissionMode
 	ContextWindow *ContextWindowConfig
 }
@@ -232,6 +240,7 @@ type RunRequest struct {
 	SessionID    string
 	ForkSession  bool // Fork SessionID into a new session when supported
 	Model        string
+	ServiceTier  string // Empty leaves speed to the CLI.
 	Effort       string // "", "low", "medium", "high", "xhigh", "max"
 	Mode         PermissionMode
 	AddDirs      []string // Additional workspace directories the agent may access

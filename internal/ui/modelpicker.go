@@ -111,6 +111,7 @@ func (a *App) syncBlankAgent(tab *ChatTab) modelOption {
 	opt := a.preferredAgent(agents)
 	if opt.Provider != tab.NewProvider {
 		// Model IDs and permission modes belong to the selected provider.
+		tab.NewServiceTier = ""
 		tab.NewProvider = opt.Provider
 		tab.NewModelID = a.defaultModelIDFor(opt.Provider)
 		tab.NewEffort = a.defaultEffortFor(opt.Provider)
@@ -673,6 +674,9 @@ func (a *App) setDefaultModelForProvider(prov Provider, modelID, effort string) 
 				continue
 			}
 			if (tab.NewModelID == prevModel && tab.NewEffort == prevEffort) || (tab.NewModelID == "" && tab.NewEffort == "") {
+				if tab.NewModelID != modelID {
+					tab.NewServiceTier = ""
+				}
 				tab.NewModelID = modelID
 				tab.NewEffort = effort
 			}
@@ -721,6 +725,9 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 	if tab != nil {
 		if a.ModelPicker.IsBlankTab || tab.ThreadID == "" {
 			prevProv := tab.NewProvider
+			if prov != prevProv || tab.NewModelID != modelID {
+				tab.NewServiceTier = ""
+			}
 			tab.NewProvider = prov
 			tab.NewModelID = modelID
 			tab.NewEffort = effort
@@ -744,7 +751,7 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 				th.ContextWindow = 0
 				th.ContextUsed = 0
 			}
-			th.ModelID = modelID
+			th.setModelID(modelID)
 			th.Effort = effort
 			th.ModelLabel = a.composerModelLabel(prov, modelID, effort, false)
 			a.rememberModelSelection(prov, modelID, effort, false)
@@ -846,6 +853,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		Provider:          src.Provider,
 		ModelID:           src.ModelID,
 		Effort:            src.Effort,
+		ServiceTier:       src.ServiceTier,
 		ModelLabel:        src.ModelLabel,
 		SessionID:         src.SessionID,
 		ForkPending:       src.SessionID != "",
@@ -1050,6 +1058,22 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 					a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
 						a.applyPickedModel(viewingProv, modelID, effort)
 					})
+					if installed && viewingProv == activeProv {
+						model := speedModel(choices, activeModelID)
+						tiers, current := model.ServiceTiers, model.ConfiguredTier
+						selected := tab.composerTier(boundThread)
+						if viewingProv == ProviderHermes && boundThread != nil && tab.pendingSwitch == nil {
+							tiers, current = boundThread.ServiceTiers, boundThread.CurrentTier
+						}
+						a.renderSpeedChoices(pal, "speed-"+pane.ID+"-"+tab.ID, tiers, current, *selected, func(value string) {
+							*selected = value
+							if boundThread != nil && tab.pendingSwitch == nil {
+								a.savePreferences()
+							}
+							a.closeModelPicker()
+							a.markChat()
+						})
+					}
 					if installed && boundThread != nil && viewingProv == ProviderCodeBuddy && boundThread.Provider == ProviderCodeBuddy {
 						a.renderContextWindowChoices(pal, boundThread)
 					}

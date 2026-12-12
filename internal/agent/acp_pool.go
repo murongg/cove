@@ -590,7 +590,7 @@ func startACPWithPool(
 
 			switch upd.SessionUpdate {
 			case "current_mode_update", "config_option_update":
-				if supportsACPCLISessions(req.Provider) {
+				if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes {
 					if snapshot := worker.updateSessionConfig(env.SessionID, upd); snapshot != nil {
 						emit(snapshot.configEvent(req.Provider))
 					}
@@ -788,7 +788,7 @@ func startACPWithPool(
 			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
-			if supportsACPCLISessions(req.Provider) {
+			if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes {
 				emit(worker.session.Load().configEvent(req.Provider))
 			}
 

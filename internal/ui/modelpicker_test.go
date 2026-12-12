@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 )
 
 func TestModelPickerStaysInPlaceWhenSwitchingAgents(t *testing.T) {
@@ -390,7 +391,10 @@ IFS= read -r request || exit 1
 case "$request" in *'"method":"initialized"'*) ;; *) exit 1 ;; esac
 IFS= read -r request || exit 1
 case "$request" in *'"method":"model/list"'*) ;; *) exit 1 ;; esac
-printf '%s\n' '{"id":2,"result":{"data":[{"id":"synthetic-row","model":"sample-model","displayName":"Custom Catalog Model","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}],"nextCursor":null}}'
+printf '%s\n' '{"id":2,"result":{"data":[{"id":"synthetic-row","model":"sample-model","displayName":"Custom Catalog Model","serviceTiers":[{"id":"priority","name":"Fast"},{"id":"priority","name":"Fast"}],"additionalSpeedTiers":["fast"],"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}],"nextCursor":null}}'
+IFS= read -r request || exit 1
+case "$request" in *'"method":"config/read"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":3,"result":{"config":{"model":"sample-model","service_tier":"priority"}}}'
 IFS= read -r request
 `
 	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "codex"), []byte(script), 0o700); err != nil {
@@ -406,6 +410,169 @@ IFS= read -r request
 		t.Fatal(err)
 	}
 	frameUntil(t, tester, "Codex custom catalog", func() bool { return tester.HasText("Custom Catalog Model") })
+	if !tester.HasText("Speed · CLI · Fast") || !tester.HasText("Standard") || !tester.HasText("Follow CLI") {
+		t.Fatal("missing speed controls for CLI default model")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-speed-en.png"), tester.Image())
+	}
+	if err := tester.Click("Fast"); err != nil {
+		t.Fatal(err)
+	}
+	if thread.ServiceTier != "priority" {
+		t.Fatalf("speed = %q", thread.ServiceTier)
+	}
+	if err := tester.Click("Codex · Fast ▾"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Follow CLI"); err != nil || thread.ServiceTier != "" {
+		t.Fatalf("reset: %v %q", err, thread.ServiceTier)
+	}
+}
+
+func TestSessionSpeed(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	defer app.Close()
+	th := app.activeThread()
+	th.Provider = ProviderHermes
+	th.ModelID = ""
+	th.Workspace = WorkspaceQuick
+	th.WorktreePath = ""
+	th.RepoID = ""
+	th.IsDemo = false
+	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
+	app.applySessionConfig(th, &Message{}, &agent.SessionConfig{CurrentTier: "normal", ServiceTiers: []agent.ServiceTier{{ID: "normal"}, {ID: "fast"}, {ID: "ultrafast"}, {ID: "auto"}, {ID: "cold"}}})
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Hermes ▾"); err != nil {
+		t.Fatal(err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-speed-zh.png"), tester.Image())
+	}
+	if err := tester.Click("极速"); err != nil {
+		t.Fatal(err)
+	}
+	app.persistWG.Wait()
+	prefs, err := config.Load(app.PrefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := NewApp()
+	restored.DisableLiveTerminal()
+	defer restored.Close()
+	restored.ApplyPreferences(app.PrefsPath, prefs)
+	if got := restored.threadByID(th.ID); got == nil || got.ServiceTier != "ultrafast" {
+		t.Fatal("missing restored speed")
+	}
+	runner := &featureCaptureRunner{}
+	app.Runner = runner
+	app.dispatchPromptToThread(app.activeTab(), th, "sample", nil, nil)
+	if th.RunHandle != nil {
+		<-th.RunHandle.Done()
+	}
+	tester.Frame()
+	requests := runner.reqs
+	if len(requests) != 1 || requests[0].ServiceTier != "ultrafast" {
+		t.Fatalf("requests: %+v", requests)
+	}
+	app.ModelPicker.TabID = app.activeTab().ID
+	app.ModelPicker.PaneID = app.focusedPane().ID
+	app.applyPickedModel(ProviderHermes, "sample-other", "")
+	if th.ServiceTier != "" || len(th.ServiceTiers) != 0 {
+		t.Fatal("new model retained old speed")
+	}
+}
+
+func TestHermesSpeedStaysWithLiveSession(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	th := app.activeThread()
+	th.Provider = ProviderHermes
+	th.SessionID = "session-old"
+	th.ServiceTier = "fast"
+	msg := &Message{}
+	old := agent.Event{Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{CurrentTier: "fast", ServiceTiers: []agent.ServiceTier{{ID: "normal"}, {ID: "fast"}}}}
+	app.applyAgentEvent(th, msg, old, nil, false)
+	app.setThreadSession(th, "session-new")
+	app.applyAgentEvent(th, msg, old, nil, false)
+	if len(th.ServiceTiers) != 0 || th.CurrentTier != "" || th.ServiceTier != "fast" {
+		t.Fatalf("stale speed %q %+v", th.CurrentTier, th.ServiceTiers)
+	}
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{CurrentTier: "normal", ServiceTiers: []agent.ServiceTier{{ID: "normal"}}}}, nil, false)
+	if th.ServiceTier != "" {
+		t.Fatalf("obsolete speed %q", th.ServiceTier)
+	}
+}
+
+func TestWorktreeSpeed(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	defer app.Close()
+	app.ProviderModels[ProviderClaude][1].ServiceTiers = []agent.ServiceTier{{ID: "default"}, {ID: "fast"}}
+	for _, label := range []string{"在 acme/web-console 新建 Worktree", "Agent Claude", "Claude Opus", "快速"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-speed-worktree.png"), tester.Image())
+	}
+	if rect, ok := tester.Find("XHigh"); !ok || rect.Y+rect.H > 828 {
+		t.Fatalf("effort off screen: %+v", rect)
+	}
+	for _, label := range []string{"Dismiss picker", "以对话方式打开"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if app.activeThread().ServiceTier != "fast" {
+		t.Fatal("worktree speed lost")
+	}
+}
+
+func TestSmallSpeedPicker(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	tester.Resize(880, 580)
+	app.ProviderModels[ProviderClaude][0].ServiceTiers = []agent.ServiceTier{{ID: "default"}, {ID: "fast"}}
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-speed-small.png"), tester.Image())
+	}
+	if r, ok := tester.Find("Fast"); !ok || r.Y < 0 || r.Y+r.H > 580 {
+		t.Fatalf("fast bounds: %+v", r)
+	}
+	if err := tester.Click("Fast"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBlankSpeed(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.ProviderModels[ProviderClaude] = []agent.ModelChoice{{Label: "mock", ServiceTiers: []agent.ServiceTier{{ID: "default"}, {ID: "fast"}}}}
+	for _, label := range []string{"New", "Claude ▾", "Fast"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tab := app.activeTab()
+	tab.NewSessionMode = NewSessionQuick
+	tab.NewPrompt = "mock"
+	app.createThreadInTab(app.focusedPane(), tab)
+	if app.activeThread().ServiceTier != "fast" {
+		t.Fatal("speed lost on first prompt")
+	}
+	if err := tester.Click("New"); err != nil || app.activeTab().NewServiceTier != "" {
+		t.Fatal("speed leaked to next tab")
+	}
 }
 
 func TestModelPickersShowDetectedAgents(t *testing.T) {

@@ -135,6 +135,7 @@ type SavedThread struct {
 	Workspace    string            `json:"workspace,omitempty"` // "", "worktree", "main", "quick"
 	Provider     string            `json:"provider"`
 	ModelID      string            `json:"model_id,omitempty"`
+	ServiceTier  string            `json:"service_tier,omitempty"`
 	Effort       string            `json:"effort,omitempty"`
 	ModelLabel   string            `json:"model_label"`
 	SessionID    string            `json:"session_id,omitempty"`

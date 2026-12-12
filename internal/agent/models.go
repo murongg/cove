@@ -28,11 +28,13 @@ type EffortOption struct {
 // ModelChoice describes one grouped LLM model family for a local CLI provider.
 // An empty ID means "use the CLI's configured default model".
 type ModelChoice struct {
-	ID            string         // Base or default CLI model ID
-	Label         string         // Clean display name (e.g. "Gemini 4 Neon", "Claude Opus 5.5")
-	IconKind      string         // "gemini", "claude", "codex", "antigravity"
-	DefaultEffort string         // Default effort level shown inline (e.g. "high", "medium")
-	Efforts       []EffortOption // Optional thinking-effort submenu choices
+	ServiceTiers   []ServiceTier
+	ConfiguredTier string
+	ID             string         // Base or default CLI model ID
+	Label          string         // Clean display name (e.g. "Gemini 4 Neon", "Claude Opus 5.5")
+	IconKind       string         // "gemini", "claude", "codex", "antigravity"
+	DefaultEffort  string         // Default effort level shown inline (e.g. "high", "medium")
+	Efforts        []EffortOption // Optional thinking-effort submenu choices
 }
 
 // Standard effort tiers shared across Claude, Codex, OpenCode, and Hermes models.
@@ -350,11 +352,13 @@ type codexModelsCacheFile struct {
 }
 
 type codexCacheModel struct {
-	Slug                    string `json:"slug"`
-	DisplayName             string `json:"display_name"`
-	Visibility              string `json:"visibility"`
-	Priority                int    `json:"priority"`
-	DefaultReasoningLevel   string `json:"default_reasoning_level"`
+	ServiceTiers            []ServiceTier `json:"service_tiers"`
+	AdditionalSpeedTiers    []string      `json:"additional_speed_tiers"`
+	Slug                    string        `json:"slug"`
+	DisplayName             string        `json:"display_name"`
+	Visibility              string        `json:"visibility"`
+	Priority                int           `json:"priority"`
+	DefaultReasoningLevel   string        `json:"default_reasoning_level"`
 	SupportedReasoningLevel []struct {
 		Effort string `json:"effort"`
 	} `json:"supported_reasoning_levels"`
@@ -405,6 +409,7 @@ func ParseCodexModelsCache(raw []byte) ([]ModelChoice, error) {
 		}
 		out = append(out, ModelChoice{
 			ID:            m.Slug,
+			ServiceTiers:  codexServiceTiers(m.ServiceTiers, m.AdditionalSpeedTiers),
 			Label:         lbl,
 			IconKind:      "codex",
 			DefaultEffort: m.DefaultReasoningLevel,

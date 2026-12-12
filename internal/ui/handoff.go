@@ -213,6 +213,7 @@ type handoffInput struct {
 	messages          int
 	from, target      Provider
 	model, effort     string
+	serviceTier       string
 	mode              agent.PermissionMode
 	context, snapshot string
 }
