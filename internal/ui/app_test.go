@@ -2551,6 +2551,9 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	tester.Frame()
 
 	// Outer work-log and tool rail start expanded during live execution; nested Reasoning defaults collapsed.
+	if !tester.HasExactText(shortModelTag(th)) {
+		t.Error("the session row should restore its model tag when the waiting badge clears")
+	}
 	if tester.HasText("Reasoning body while running") {
 		t.Fatalf("expected live reasoning body collapsed by default")
 	}
@@ -2615,9 +2618,9 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	}
 
 	// 3. Collapse and re-expand outer Level-0 "工作中…" header while still running.
-	if err := tester.Click("工作中…"); err != nil {
-		t.Fatalf("click 工作中… to collapse outer live work-log: %v", err)
-	}
+	clickDuringOutput(t, tester, "工作中…", func() {
+		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-live-3", ToolDetail: "Sample output"}, nil, false)
+	})
 	if tester.HasText(updatedSummary) {
 		t.Fatalf("expected outer live work-log collapsed after clicking 工作中…")
 	}
@@ -3146,6 +3149,7 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 		ToolLabel:   "Run gh pr create",
 		ToolCommand: `/bin/zsh -lc 'gh pr create --title "Synthetic update"'`,
 	}, nil, false)
+	tester.Frame()
 	zero := 0
 	app.applyAgentEvent(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
@@ -3153,6 +3157,10 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 		ToolExitCode: &zero,
 		ToolDetail:   "https://github.com/example-owner/example-project/pull/42\nCommand exited with code 0.",
 	}, nil, false)
+	tester.Frame()
+	if !tester.HasText("已创建 example-project#42 · Synthetic update") {
+		t.Error("expected the PR link in the reply as soon as the tool finishes")
+	}
 	app.applyAgentEvent(th, msg, agent.Event{
 		Kind: agent.EventStatus,
 		Text: "Context compacted",
@@ -3164,8 +3172,16 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	}, nil, false)
 	app.applyAgentEvent(th, msg, agent.Event{
 		Kind: agent.EventText,
-		Text: "All changes pushed and PR opened.",
+		Text: "All changes pushed",
 	}, nil, false)
+	tester.Advance(300 * time.Millisecond)
+	clickDuringOutput(t, tester, "已创建 example-project#42 · Synthetic update", func() {
+		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: " and PR opened."}, nil, false)
+	})
+	if openedURL != "https://github.com/example-owner/example-project/pull/42" {
+		t.Error("expected the PR link to work while the reply streams")
+	}
+	openedURL = ""
 	app.applyAgentEvent(th, msg, agent.Event{
 		Kind: agent.EventUsage,
 		Usage: &agent.UsageStats{
@@ -4921,8 +4937,15 @@ func TestThreadUnreadMenuAndBackgroundCompletion(t *testing.T) {
 			result := &Message{ID: "synthetic-result"}
 			thread.Messages = []*Message{result}
 			thread.Status = StatusRunning
+			if err := tester.RightClick(tabLabel); err != nil {
+				t.Fatal(err)
+			}
 			tester.SetWindowActive(false)
 			app.applyAgentEvent(thread, result, agent.Event{Kind: agent.EventDone}, nil, false)
+			tester.Frame()
+			if _, ok := tester.Find(app.t("menu.markRead")); !ok {
+				t.Fatal("open menu did not reflect the newly unread response")
+			}
 			if !thread.Unread || thread.Status != StatusReady {
 				t.Fatalf("background completion = unread %v, status %v", thread.Unread, thread.Status)
 			}

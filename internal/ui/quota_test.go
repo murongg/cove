@@ -256,6 +256,26 @@ func TestAgentQuotaHidesUnsupportedProviders(t *testing.T) {
 	}
 }
 
+func TestSidebarClickDuringQuotaUpdate(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	t.Cleanup(app.Close)
+	app.CLIStatus = agentQuotaTestCLIs()
+	app.quota.tracked = map[Provider]bool{ProviderCodex: true}
+	app.quota.read = func(context.Context, agent.CLIStatus) (agent.Quota, error) {
+		return agent.Quota{Plan: "Sample plan"}, nil
+	}
+	clickDuringOutput(t, tester, app.t("sidebar.toggleProjectsSection"), func() {
+		app.StartQuotaPolling()
+		frameUntil(t, tester, "quota reading", func() bool {
+			entry := app.quota.entries[ProviderCodex]
+			return entry != nil && entry.reading.Plan == "Sample plan"
+		})
+	})
+	if !app.ProjectsSectionCollapsed {
+		t.Fatal("quota update interrupted sidebar collapse")
+	}
+}
+
 func TestAgentQuotaPollsOnlyTrackedAgentsOnTheirOwnSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		app := NewApp()

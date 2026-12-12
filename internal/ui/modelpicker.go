@@ -479,6 +479,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 		boundThread = a.threadByID(tab.ThreadID)
 	}
 	if boundThread != nil {
+		trackRev(&boundThread.sessionRev)
 		prov = boundThread.Provider
 		curMode = agent.NormalizePermissionMode(agent.Provider(prov), boundThread.Mode)
 	} else {

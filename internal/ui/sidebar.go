@@ -21,8 +21,6 @@ type worktreeGroup struct {
 	isMainRepo     bool
 	isDemo         bool
 	threads        []*Thread
-	added          int
-	deleted        int
 	containsActive bool
 }
 
@@ -49,7 +47,6 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 		key := worktreeGroupKey(th)
 		g, ok := byKey[key]
 		if !ok {
-			add, del := th.diffStats()
 			shortBr := th.shortBranch()
 			if th.isMainRepo() && repo.NonGit && shortBr == "" {
 				shortBr = repo.Name
@@ -63,8 +60,6 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 				worktreePath: th.WorktreePath,
 				isMainRepo:   th.isMainRepo(),
 				isDemo:       th.IsDemo,
-				added:        add,
-				deleted:      del,
 			}
 			byKey[key] = g
 			if g.isMainRepo {
@@ -74,9 +69,6 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 			}
 		}
 		g.threads = append(g.threads, th)
-		if g.added == 0 && g.deleted == 0 {
-			g.added, g.deleted = th.diffStats()
-		}
 		if th.ID == activeThreadID {
 			g.containsActive = true
 		}
@@ -682,13 +674,14 @@ func threadMatchesSidebarFilter(th *Thread, statusFilter int, q string) bool {
 	if th == nil {
 		return false
 	}
-	if statusFilter == 1 && th.Status != StatusWaiting {
+	if statusFilter == 1 && th.watchStatus() != StatusWaiting {
 		return false
 	}
-	if statusFilter == 2 && th.Status != StatusRunning {
+	if statusFilter == 2 && th.watchStatus() != StatusRunning {
 		return false
 	}
 	if q != "" {
+		trackRev(&th.sessionRev)
 		return strings.Contains(strings.ToLower(th.Title), q) ||
 			strings.Contains(strings.ToLower(th.Branch), q) ||
 			strings.Contains(strings.ToLower(th.ModelLabel), q) ||
@@ -807,10 +800,14 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 		// Attach OnClick to the full row (without RoleButton) so clicking padding or
 		// trailing diff stats selects the worktree while fold/delete/add buttons still
 		// capture their own clicks cleanly.
-		unread := cardCollapsed && slices.ContainsFunc(g.threads, func(th *Thread) bool { return th.Unread })
-		label := g.shortBranch
-		if unread {
-			label = a.tf("sidebar.unreadSession", map[string]any{"title": label})
+		unread := ui.NewMemo(func() bool {
+			return cardCollapsed && slices.ContainsFunc(g.threads, (*Thread).watchUnread)
+		})
+		label := func() string {
+			if unread.Get() {
+				return a.tf("sidebar.unreadSession", map[string]any{"title": g.shortBranch})
+			}
+			return g.shortBranch
 		}
 		hdrRow := ui.Row().Key("wt-row-"+g.key).Label(label).Focusable().Style(
 			s.Width(s.Fill),
@@ -873,9 +870,9 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 					rowIcon = icons.folder
 				}
 				ui.Icon(rowIcon).Style(s.FontSize(12), s.TextColor(branchCol))
-				if unread {
+				ui.Show(unread, func() {
 					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
-				}
+				})
 				ui.Text(g.shortBranch).Style(s.FontSize(12), s.FontWeight(nameWeight), s.TextColor(nameCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				if g.isMainRepo {
 					badgeLbl := a.t("sidebar.mainRepoBadge")
@@ -891,16 +888,25 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				if cardCollapsed && len(g.threads) > 1 {
 					ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Padding(1, 5), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
-						a.renderAggregateStatusIcon(pal, g.threads)
+						ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, g.threads) })
 						ui.Textf("%d", len(g.threads)).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 					})
 				}
-				if g.added > 0 || g.deleted > 0 {
-					ui.Textf("+%d", g.added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.SingleLine(true))
-					if g.deleted > 0 {
-						ui.Textf("-%d", g.deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Danger), s.SingleLine(true))
+				ui.Dynamic(func() {
+					// Sessions in one worktree share the same changes.
+					for _, th := range g.threads {
+						trackRev(&th.filesRev)
+						added, deleted := th.diffStats()
+						if added == 0 && deleted == 0 {
+							continue
+						}
+						ui.Textf("+%d", added).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.SingleLine(true))
+						if deleted > 0 {
+							ui.Textf("-%d", deleted).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Danger), s.SingleLine(true))
+						}
+						break
 					}
-				}
+				})
 				// Main repository checkouts must never show a destructive Delete Worktree button.
 				if !g.isMainRepo {
 					delBtn := ui.ButtonBase().Key("wt-del-"+g.key).
@@ -1004,9 +1010,10 @@ func (a *App) renderAggregateStatusIcon(pal components.Palette, threads []*Threa
 	hasWaiting := false
 	hasRunning := false
 	for _, th := range threads {
-		if th.Status == StatusWaiting {
+		switch th.watchStatus() {
+		case StatusWaiting:
 			hasWaiting = true
-		} else if th.Status == StatusRunning {
+		case StatusRunning:
 			hasRunning = true
 		}
 	}
@@ -1104,7 +1111,12 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 	if a.CompactDensity {
 		padV = 3
 	}
-	displayTitle, modelTag := sessionDisplayLabel(th, worktreeShortBranch)
+	type sessionLabel struct{ title, tag string }
+	label := ui.NewMemo(func() sessionLabel {
+		trackRev(&th.sessionRev)
+		title, tag := sessionDisplayLabel(th, worktreeShortBranch)
+		return sessionLabel{title, tag}
+	})
 	wrapAttrs := []s.Attr{
 		s.Width(s.Fill),
 		s.Padding(padV, 6),
@@ -1128,9 +1140,12 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 			s.Hover(s.Background(pal.SurfaceHover)),
 		)
 	}
-	rowLabel := displayTitle
-	if th.Unread {
-		rowLabel = a.tf("sidebar.unreadSession", map[string]any{"title": displayTitle})
+	rowLabel := func() string {
+		displayTitle := label.Get().title
+		if th.watchUnread() {
+			return a.tf("sidebar.unreadSession", map[string]any{"title": displayTitle})
+		}
+		return displayTitle
 	}
 	// Keep OnClick on the outer ui.Row (without RoleButton) so the full pill card—
 	// including vertical/horizontal padding and the trailing model tag—selects the
@@ -1147,17 +1162,19 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 			s.Align(s.Center),
 			s.Justify(s.Start),
 		).Children(func() {
-			switch th.Status {
-			case StatusWaiting:
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Warning), s.NoShrink(true))
-			case StatusRunning:
-				ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextMuted))
-			default:
-				ui.Icon(icons.check).Style(s.FontSize(10), s.TextColor(pal.Success))
-			}
-			if th.Unread {
+			ui.DynamicOn(th.watchStatus, func(status ThreadStatus) {
+				switch status {
+				case StatusWaiting:
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Warning), s.NoShrink(true))
+				case StatusRunning:
+					ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextMuted))
+				default:
+					ui.Icon(icons.check).Style(s.FontSize(10), s.TextColor(pal.Success))
+				}
+			})
+			ui.Show(th.watchUnread, func() {
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
-			}
+			})
 			renderProviderIcon(th.Provider, 13, pal)
 			titleColor := pal.TextSecondary
 			weight := components.WeightRegular
@@ -1165,12 +1182,18 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 				titleColor = pal.Text
 				weight = components.WeightMedium
 			}
-			ui.Text(displayTitle).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(titleColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			ui.Text(func() string { return label.Get().title }).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(titleColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
 
 		ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			pr := latestSessionPR(th)
-			if pr != nil {
+			latestPR := ui.NewMemo(func() *PRBadge {
+				trackRev(&th.sessionRev)
+				return latestSessionPR(th)
+			})
+			ui.DynamicOn(latestPR.Get, func(pr *PRBadge) {
+				if pr == nil {
+					return
+				}
 				ref := "#" + pr.Number
 				ui.ButtonBase().Key(keyPrefix+"pr-"+th.ID).
 					Label(a.tf("sidebar.openPullRequest", map[string]any{"pr": ref})).
@@ -1189,15 +1212,17 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 					Children(func() {
 						ui.Text(ref).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Link), s.SingleLine(true))
 					})
-			}
-			if th.Status == StatusWaiting {
+			})
+			ui.Show(func() bool { return th.watchStatus() == StatusWaiting }, func() {
 				components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.badgeWaiting"))
-			} else if modelTag != "" {
+			}, func() {
 				// Give the title and PR link priority in a narrow sidebar.
-				ui.Show(func() bool { return pr == nil || a.sig.sidebarWidth.Get() >= defaultSidebarWidth }, func() {
-					ui.Text(modelTag).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				ui.Show(func() bool {
+					return label.Get().tag != "" && (latestPR.Get() == nil || a.sig.sidebarWidth.Get() >= defaultSidebarWidth)
+				}, func() {
+					ui.Text(func() string { return label.Get().tag }).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
-			}
+			})
 
 			pinLabelKey := "sidebar.pinSession"
 			pinCol := pal.TextMuted
@@ -1219,7 +1244,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 				pinAttrs = append(pinAttrs, s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1), s.Background(pal.SurfaceHover)))
 			}
 			pinBtn := ui.ButtonBase().Key(keyPrefix + "pin-" + th.ID).
-				Label(a.tf(pinLabelKey, map[string]any{"title": displayTitle})).
+				Label(func() string { return a.tf(pinLabelKey, map[string]any{"title": label.Get().title}) }).
 				Style(pinAttrs...).
 				OnClick(func() {
 					a.togglePinThread(th.ID)
@@ -1245,7 +1270,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 					rmAttrs = append(rmAttrs, s.Width(18), s.Height(18), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1), s.Background(pal.SurfaceHover)))
 				}
 				rmBtn := ui.ButtonBase().Key(rmKey).
-					Label(a.tf("sidebar.removeSession", map[string]any{"title": displayTitle})).
+					Label(func() string { return a.tf("sidebar.removeSession", map[string]any{"title": label.Get().title}) }).
 					Style(rmAttrs...).
 					OnClick(func() {
 						if rmArmed {

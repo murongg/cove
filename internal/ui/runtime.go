@@ -327,14 +327,19 @@ func (a *App) hookPortLabel() string {
 	return a.HookPort
 }
 
-// runOnUI posts state mutations to the live window or the headless tester.
+// runOnUI refreshes the workspace after a general state mutation.
 func (a *App) runOnUI(fn func()) {
-	apply := func() {
+	a.postOnUI(func() {
 		fn()
 		a.Sync()
-	}
+	})
+}
+
+// postOnUI lets streaming callbacks update only the signals they own. A full
+// Sync remounts unrelated controls and loses clicks between press and release.
+func (a *App) postOnUI(fn func()) {
 	if a.Win != nil {
-		a.Win.Update(apply)
+		a.Win.Update(fn)
 		return
 	}
 	a.testMu.Lock()
@@ -342,7 +347,7 @@ func (a *App) runOnUI(fn func()) {
 	if a.uiCtx != nil {
 		// Even callbacks that only change Go fields can read MyGo signals.
 		// Run the whole callback during a tester frame to avoid racing the graph.
-		a.uiCtx.Post(apply)
+		a.uiCtx.Post(fn)
 		return
 	}
 	// Tests without a mounted view have no frame to drain posted callbacks.
@@ -957,7 +962,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		}
 
 		handle, err := runner.Start(turnCtx, req, func(ev agent.Event) {
-			a.runOnUI(func() {
+			a.postOnUI(func() {
 				targetMsg := th.runningMessage
 				if targetMsg == nil {
 					targetMsg = msg
@@ -977,7 +982,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			}
 		})
 		if err != nil {
-			a.runOnUI(func() {
+			a.postOnUI(func() {
 				if th.RunHandle != wrapperHandle {
 					return
 				}
@@ -995,6 +1000,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				if a.NotifyComplete {
 					a.notifyThreadFailed(th, msg, err.Error())
 				}
+				a.syncThreadTurn(th)
 			})
 			finishTurn()
 			return
@@ -1026,6 +1032,11 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 }
 
 func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
+	// Claude repeats the session ID on each chunk. A pending fork still
+	// needs the acknowledgement even when the ID happens to be unchanged.
+	if ev.Kind == agent.EventSession && ev.SessionID == th.SessionID && !th.ForkPending {
+		return
+	}
 	defer func() {
 		if th != nil {
 			switch ev.Kind {
@@ -1041,18 +1052,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 			}
 		}
-		if a.deferSignalSync.Load() {
-			return
-		}
-		if msg != nil {
-			msg.syncSignals()
-		}
-		a.markChat()
-		switch ev.Kind {
-		case agent.EventDone, agent.EventError, agent.EventApproval, agent.EventQuestions, agent.EventToolStart, agent.EventToolEnd:
-			a.markTabs()
-			a.markSidebar()
-		}
+		a.syncAgentEvent(th, msg, ev.Kind)
 	}()
 	if !th.StartedAt.IsZero() {
 		d := time.Since(th.StartedAt).Round(time.Second)
@@ -1223,6 +1223,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				if pr := extractCreatedPR(target.command, ev.ToolDetail); pr != nil {
 					// A reply can create several PRs. Keep its most recent creation.
 					msg.CreatedPR = pr
+					if a.canSyncSignals() {
+						bumpSig(th.sessionRev)
+					}
 				}
 			}
 		}
@@ -1303,8 +1306,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			cur := strings.TrimSpace(th.Title)
 			if cur == "" || strings.EqualFold(cur, th.Branch) || strings.EqualFold(cur, th.shortBranch()) {
 				th.Title = truncateRunes(title, 48)
-				a.markTabs()
-				a.markSidebar()
 			}
 		}
 
@@ -1734,9 +1735,9 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 			changes, err = git.StatusAndDiffs(ctx, wtPath, baseBranch)
 		}
 		if err != nil {
-			a.runOnUI(func() {
+			a.postOnUI(func() {
 				if notify {
-					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
+					a.toast(i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()}))
 				}
 				if a.onDiffRefreshDone != nil {
 					a.onDiffRefreshDone()
@@ -1754,7 +1755,7 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 			}
 		}
 
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			files := make([]*DiffFile, 0, len(changes))
 			liveByPath := make(map[string]*DiffFile, len(changes))
 			for _, ch := range changes {
@@ -1779,6 +1780,12 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 					Files: turnFiles,
 				}
 				a.savePreferences()
+			}
+			if a.canSyncSignals() {
+				bumpSig(th.filesRev)
+				if th == a.activeThread() && a.shouldShowDiffPanel() {
+					a.markDiff()
+				}
 			}
 			if a.onDiffRefreshDone != nil {
 				a.onDiffRefreshDone()
@@ -2030,7 +2037,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 }
 
 func (a *App) handleHookEvent(ev agent.HookEvent) {
-	a.runOnUI(func() {
+	a.postOnUI(func() {
 		th := a.threadByID(ev.ThreadID)
 		if ev.SessionToken != "" {
 			// A closing terminal can report Stop after a new launch in the same tab.
@@ -2078,6 +2085,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 				a.notifyThreadApproval(th, ev.ApprovalID, headline, ev.Message, nil)
 			}
 			a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID, "id": ev.ApprovalID})
+			a.syncThreadTurn(th)
 
 		case "stop":
 			// The stream runner owns completion while it still has a live turn.
@@ -2095,6 +2103,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 				a.notifyThreadCompleted(th, latestAssistantMessage(th))
 			}
 			a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
+			a.syncThreadTurn(th)
 
 		default:
 			msg := ev.Message
@@ -2103,10 +2112,13 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			}
 			if msg != "" {
 				th.TerminalLogs = append(th.TerminalLogs, "[hook] "+msg)
-				a.pendingToast = i18n.Tf(locale, "reply.hookNotification", map[string]any{
+				a.toast(i18n.Tf(locale, "reply.hookNotification", map[string]any{
 					"event": ev.EventName,
 					"msg":   msg,
-				})
+				}))
+				if a.canSyncSignals() {
+					bumpSig(th.terminalRev)
+				}
 			}
 		}
 	})

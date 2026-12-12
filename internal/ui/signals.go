@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"cove/internal/agent"
 	"cove/internal/components"
 
 	"github.com/egoist/mygo/ui"
@@ -327,6 +328,81 @@ func bumpSig(sig *ui.Signal[int]) {
 	}
 }
 
+func trackRev(rev **ui.Signal[int]) {
+	if *rev == nil {
+		*rev = ui.NewSignal(0)
+	}
+	(*rev).Get()
+}
+
+// Chat actions refresh all of their bindings. Output, activity and terminal
+// logs can also change independently while those controls stay mounted.
+func (a *App) trackChat(rev **ui.Signal[int]) {
+	a.sig.chatRev.Get()
+	trackRev(rev)
+}
+
+func (t *Thread) watchStatus() ThreadStatus {
+	// A second request in an already waiting session leaves the filtered
+	// sidebar unchanged. Only the status value affects membership.
+	if t.statusSig == nil {
+		t.statusSig = ui.NewSignal(t.Status)
+	}
+	return t.statusSig.Get()
+}
+
+func (t *Thread) watchUnread() bool {
+	trackRev(&t.turnRev)
+	return t.Unread
+}
+
+func (a *App) syncAgentEvent(th *Thread, msg *Message, kind agent.EventKind) {
+	if !a.canSyncSignals() {
+		return
+	}
+	setIfDiff(th.statusSig, th.Status)
+	switch kind {
+	case agent.EventThinking, agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd,
+		agent.EventToolDiscard, agent.EventStatus, agent.EventPlan, agent.EventTurnCompleted:
+		bumpSig(msg.activityRev)
+	case agent.EventText:
+		msg.syncSignals()
+	case agent.EventLog:
+		bumpSig(th.terminalRev)
+	case agent.EventSession:
+		bumpSig(th.terminalRev)
+		bumpSig(th.sessionRev)
+	case agent.EventSessionConfig:
+		bumpSig(th.sessionRev)
+		fallthrough
+	case agent.EventUsage, agent.EventSuggestions:
+		// Usage and suggestions only appear in the footer after the reply finishes.
+		if msg != nil && !msg.ThinkingLive {
+			bumpSig(th.turnRev)
+		}
+	case agent.EventCommands, agent.EventSessionInfo:
+		bumpSig(th.sessionRev)
+		return
+	default:
+		bumpSig(msg.activityRev)
+		a.syncThreadTurn(th)
+		return
+	}
+	bumpSig(th.outputRev)
+}
+
+// Rebuilding a whole section between pointer down and up cancels its click.
+// Update the affected turn and its status indicators in place.
+func (a *App) syncThreadTurn(th *Thread) {
+	if !a.canSyncSignals() {
+		return
+	}
+	a.syncScalarSignals()
+	bumpSig(th.turnRev)
+	bumpSig(th.outputRev)
+	bumpSig(th.terminalRev)
+}
+
 func setIfDiff[T comparable](sig *ui.Signal[T], v T) {
 	if sig != nil && sig.Peek() != v {
 		sig.Set(v)
@@ -404,6 +480,7 @@ func (a *App) syncScalarSignals() {
 		}
 	}
 	for _, th := range a.Threads {
+		setIfDiff(th.statusSig, th.Status)
 		for _, msg := range th.Messages {
 			msg.syncSignals()
 		}

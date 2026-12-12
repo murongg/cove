@@ -23,10 +23,10 @@ func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.Session
 			}
 		}
 	}
-	a.markOverlays()
 }
 
 func (a *App) renderContextWindowChoices(pal components.Palette, th *Thread) {
+	trackRev(&th.sessionRev)
 	window := th.ContextOptions
 	if window == nil || len(window.Choices) < 2 {
 		return

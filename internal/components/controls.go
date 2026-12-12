@@ -103,7 +103,7 @@ func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...st
 
 // StatusPill renders a compact rounded pill badge that smoothly morphs its
 // size, tint, icon, and label across live agent state transitions.
-func StatusPill(bg, fg s.Color, icon *ui.SVG, spinning bool, label string) {
+func StatusPill[T ui.StringValue](bg, fg s.Color, icon *ui.SVG, spinning bool, label T) {
 	ui.Row().Style(
 		s.Padding(4, 9),
 		s.Gap(5),
