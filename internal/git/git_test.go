@@ -353,6 +353,82 @@ func TestStatusAndDiffsIgnoresCommittedBranchHistoryFromOtherBase(t *testing.T) 
 	}
 }
 
+func TestDiffSinceRefBoundsLargeFileReads(t *testing.T) {
+	ctx := context.Background()
+	repo := initSyntheticRepo(t)
+	path := filepath.Join(repo, "large data.bin")
+	write := func(prefix string, size int64) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(prefix), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("old", 8<<20)
+	if _, err := runGit(ctx, repo, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "-c", "user.name=Synthetic", "-c", "user.email=test@example.test", "commit", "-m", "large blob"); err != nil {
+		t.Fatal(err)
+	}
+	write("new", 9<<20)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	changes, err := DiffSinceRef(ctx, repo, "HEAD")
+	runtime.ReadMemStats(&after)
+	if err != nil || len(changes) != 1 {
+		t.Fatalf("got %d changes, err %v", len(changes), err)
+	}
+	padding := strings.Repeat("\x00", 4096-3)
+	if changes[0].OldContent != "[file truncated: 8388608 bytes]\nold"+padding ||
+		changes[0].NewContent != "[file truncated: 9437184 bytes]\nnew"+padding {
+		t.Fatal("oversized binary content should preserve each size and raw prefix")
+	}
+	// Allow ample room for command setup, but not a full copy of either file.
+	t.Logf("allocated %d bytes for two truncated previews", after.TotalAlloc-before.TotalAlloc)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= 8<<20 {
+		t.Fatalf("allocated %d bytes for two truncated previews", allocated)
+	}
+}
+
+func TestReadDiffContentBoundaries(t *testing.T) {
+	text := strings.Repeat("x", 512*1024)
+	for _, tc := range []struct{ input, want string }{
+		{"", ""},
+		{"\n plain text\n", "\n plain text\n"},
+		{"x\x00y", "[binary file]"},
+		{text, text},
+		{text + "y", "[file truncated: 524289 bytes]\n" + text[:4096]},
+	} {
+		r := strings.NewReader(tc.input)
+		got, err := readDiffContent(r, int64(len(tc.input)))
+		if err != nil || got != tc.want {
+			t.Fatalf("unexpected preview for %d bytes, err %v", len(tc.input), err)
+		}
+		if len(tc.input) > 512*1024 && len(tc.input)-r.Len() != 4096 {
+			t.Fatalf("read %d bytes for a truncated preview", len(tc.input)-r.Len())
+		}
+	}
+	if got, err := readDiffContent(strings.NewReader("short"), 20); got != "" || err == nil {
+		t.Fatal("short read returned a partial preview")
+	}
+}
+
+func TestReadDiffBlobErrors(t *testing.T) {
+	repo := initSyntheticRepo(t)
+	if got, err := readDiffBlob(t.Context(), repo, "HEAD:missing"); got != "" || err == nil {
+		t.Fatal("missing blob accepted")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := readDiffBlob(ctx, repo, "HEAD:hello.go"); got != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read returned %q, %v", got, err)
+	}
+}
+
 func TestDiffSinceRefCapturesCommittedTurnEdits(t *testing.T) {
 	ctx := context.Background()
 	repo := initSyntheticRepo(t)

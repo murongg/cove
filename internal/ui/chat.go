@@ -3410,101 +3410,93 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 		// TrackScroll preserves the user's scroll position when clicking a row
 		// opens the right Diff drawer (which reparents the chat tree into ui.SplitPercent).
 		scrollSt := block.scrollState(pane.ID)
-		ui.ScrollView().Key("cf-list-"+pane.ID+"-"+m.ID).
-			TrackScroll(scrollSt).
-			Style(style.MaxHeight(changedFilesListMaxHeight), style.Width(style.Fill)).
-			Children(func() {
-				ui.Column().Style(
-					style.Width(style.Fill),
-					style.Gap(2),
-					style.Dynamic(func() style.Attr {
-						if scrollSt.MaxY() > 0.5 || len(files) > 6 {
-							return style.Padding(0, 12, 0, 0)
-						}
-						return style.Padding(0, 0, 0, 0)
-					}),
-				).Children(func() {
-					for i, f := range files {
-						idx := i
-						file := f
-						dir, ext, isCode := changedFileDirAndExt(file.Path)
-						fileIcon := icons.file
-						if isCode {
-							fileIcon = icons.fileCode
-						}
+		list := ui.List(files, diffPath, func(file *DiffFile, r ui.ListRow) {
+			idx := ui.Untrack(r.Index)
+			dir, ext, isCode := changedFileDirAndExt(file.Path)
+			fileIcon := icons.file
+			if isCode {
+				fileIcon = icons.fileCode
+			}
 
-						threadIdx := -1
-						for ti, tf := range t.Files {
-							if tf.Path == file.Path {
-								threadIdx = ti
-								break
-							}
-						}
-						preview := a.activePreviewFile()
-						isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID &&
-							((preview == nil && threadIdx >= 0 && a.ActiveFileIdx == threadIdx) ||
-								(preview != nil && cleanRelPath(preview.Path) == cleanRelPath(file.Path)))
+			threadIdx := -1
+			for ti, tf := range t.Files {
+				if tf.Path == file.Path {
+					threadIdx = ti
+					break
+				}
+			}
+			preview := a.activePreviewFile()
+			isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID &&
+				((preview == nil && threadIdx >= 0 && a.ActiveFileIdx == threadIdx) ||
+					(preview != nil && cleanRelPath(preview.Path) == cleanRelPath(file.Path)))
 
-						rowAttrs := []style.Attr{
-							style.Width(style.Fill),
-							style.Padding(7, 8),
-							style.Radius(8),
-							style.Justify(style.SpaceBetween),
-							style.Align(style.Center),
-							style.Gap(12),
-							style.Cursor(style.CursorPointer),
-							components.HoverTransition,
-							components.PressScale(0.992),
-						}
-						if isFocusedInDiff {
-							rowAttrs = append(rowAttrs, style.Background(pal.SurfaceMuted))
-						} else {
-							rowAttrs = append(rowAttrs, style.Hover(style.Background(pal.SurfaceHover)))
-						}
-						row := ui.ButtonBase().Key("cf-" + file.Path).
-							Style(rowAttrs...).
-							Label(file.Name)
-						row.Children(func() {
-							ui.Row().Style(style.Gap(9), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-								ui.Icon(fileIcon).Style(style.FontSize(14), style.TextColor(pal.TextMuted), style.NoShrink(true))
-								ui.Text(file.Name).Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-							})
-							ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-								if dir != "" {
-									ui.Text(dir).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
-								}
-								if file.Added > 0 || file.Deleted > 0 {
-									ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-										if file.Added > 0 {
-											ui.Textf("+%d", file.Added).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Success), style.SingleLine(true))
-										}
-										if file.Deleted > 0 {
-											ui.Textf("-%d", file.Deleted).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Danger), style.SingleLine(true))
-										}
-									})
-								}
-								if ext != "" {
-									ui.Text("· "+ext).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
-								}
-								ui.Icon(icons.chevronR).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-							})
-						})
-						row.OnClick(func() {
-							a.focusPane(pane)
-							block.Active = idx
-							a.ActiveThreadID = t.ID
-							a.ShowDiff = true
-							if threadIdx >= 0 {
-								a.clearPreviewFile()
-								a.ActiveFileIdx = threadIdx
-							} else if file.PanelDiff != nil {
-								a.setPreviewFile(t.ID, file)
+			rowAttrs := []style.Attr{
+				style.Width(style.Fill),
+				style.Padding(7, 8),
+				style.Radius(8),
+				style.Justify(style.SpaceBetween),
+				style.Align(style.Center),
+				style.Gap(12),
+				style.Cursor(style.CursorPointer),
+				components.HoverTransition,
+				components.PressScale(0.992),
+			}
+			if isFocusedInDiff {
+				rowAttrs = append(rowAttrs, style.Background(pal.SurfaceMuted))
+			} else {
+				rowAttrs = append(rowAttrs, style.Hover(style.Background(pal.SurfaceHover)))
+			}
+			row := ui.ButtonBase().Key("cf-" + file.Path).
+				Style(rowAttrs...).
+				Label(file.Name)
+			row.Children(func() {
+				ui.Row().Style(style.Gap(9), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+					ui.Icon(fileIcon).Style(style.FontSize(14), style.TextColor(pal.TextMuted), style.NoShrink(true))
+					ui.Text(file.Name).Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				})
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					if dir != "" {
+						ui.Text(dir).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+					}
+					if file.Added > 0 || file.Deleted > 0 {
+						ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+							if file.Added > 0 {
+								ui.Textf("+%d", file.Added).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Success), style.SingleLine(true))
 							}
-							a.Sync()
+							if file.Deleted > 0 {
+								ui.Textf("-%d", file.Deleted).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11.5), style.TextColor(pal.Danger), style.SingleLine(true))
+							}
 						})
 					}
+					if ext != "" {
+						ui.Text("· "+ext).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+					}
+					ui.Icon(icons.chevronR).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 				})
 			})
+			row.OnClick(func() {
+				a.focusPane(pane)
+				block.Active = idx
+				a.ActiveThreadID = t.ID
+				a.ShowDiff = true
+				if threadIdx >= 0 {
+					a.clearPreviewFile()
+					a.ActiveFileIdx = threadIdx
+				} else if file.PanelDiff != nil {
+					a.setPreviewFile(t.ID, file)
+				}
+				a.Sync()
+			})
+		}).EstimatedRowHeight(32)
+		list.Key("cf-list-"+pane.ID+"-"+m.ID).TrackScroll(scrollSt).Style(
+			style.MaxHeight(changedFilesListMaxHeight), style.Width(style.Fill), style.Gap(2),
+			style.Dynamic(func() style.Attr {
+				if scrollSt.MaxY() > 0.5 || len(files) > 6 {
+					return style.Padding(0, 12, 0, 0)
+				}
+				return style.Padding(0, 0, 0, 0)
+			}),
+		)
 	})
 }
 

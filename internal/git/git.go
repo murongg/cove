@@ -4,10 +4,12 @@
 package git
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -815,15 +817,12 @@ func FileDiffAgainstBase(ctx context.Context, worktreePath, baseBranch, relPath 
 
 	var oldText, newText string
 	if matched.kind != "A" {
-		if out, showErr := runGit(ctx, wt, "show", mergeBase+":"+matched.path); showErr == nil {
-			oldText = sanitizeTextContent(out)
-		}
+		oldText, _ = readDiffBlob(ctx, wt, mergeBase+":"+matched.path)
 	}
 	if matched.kind != "D" {
-		if raw, readErr := os.ReadFile(filepath.Join(wt, matched.path)); readErr == nil {
-			newText = sanitizeBytesContent(raw)
-		} else if out, showErr := runGit(ctx, wt, "show", "HEAD:"+matched.path); showErr == nil {
-			newText = sanitizeTextContent(out)
+		newText, err = readDiffFile(filepath.Join(wt, matched.path))
+		if err != nil {
+			newText, _ = readDiffBlob(ctx, wt, "HEAD:"+matched.path)
 		}
 	}
 	return &FileChange{
@@ -883,14 +882,10 @@ func DiffBetweenRefs(ctx context.Context, worktreePath, fromRef, toRef string) (
 		}
 		var oldText, newText string
 		if kind != "A" {
-			if out, showErr := runGit(ctx, wt, "show", fromRef+":"+rel); showErr == nil {
-				oldText = sanitizeTextContent(out)
-			}
+			oldText, _ = readDiffBlob(ctx, wt, fromRef+":"+rel)
 		}
 		if kind != "D" {
-			if out, showErr := runGit(ctx, wt, "show", toRef+":"+rel); showErr == nil {
-				newText = sanitizeTextContent(out)
-			}
+			newText, _ = readDiffBlob(ctx, wt, toRef+":"+rel)
 		}
 		changes = append(changes, FileChange{
 			Name:       filepath.Base(rel),
@@ -978,15 +973,10 @@ func diffAgainstRef(ctx context.Context, worktreePath, compareRef string) ([]Fil
 		var oldText, newText string
 
 		if kind != "A" {
-			if out, err := runGit(ctx, wt, "show", compareRef+":"+rel); err == nil {
-				oldText = sanitizeTextContent(out)
-			}
+			oldText, _ = readDiffBlob(ctx, wt, compareRef+":"+rel)
 		}
 		if kind != "D" {
-			full := filepath.Join(wt, rel)
-			if raw, err := os.ReadFile(full); err == nil {
-				newText = sanitizeBytesContent(raw)
-			}
+			newText, _ = readDiffFile(filepath.Join(wt, rel))
 		}
 
 		changes = append(changes, FileChange{
@@ -1000,18 +990,83 @@ func diffAgainstRef(ctx context.Context, worktreePath, compareRef string) ([]Fil
 	return changes, nil
 }
 
-func sanitizeTextContent(s string) string {
-	return sanitizeBytesContent([]byte(s))
+func readDiffFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("not a regular file: %s", path)
+	}
+	return readDiffContent(f, info.Size())
 }
 
-func sanitizeBytesContent(b []byte) string {
-	if len(b) > maxDiffFileBytes {
-		return fmt.Sprintf("[file truncated: %d bytes]\n", len(b)) + string(b[:4096])
+func readDiffBlob(ctx context.Context, dir, spec string) (string, error) {
+	if strings.ContainsAny(spec, "\r\n") {
+		return "", errors.New("invalid multiline git object")
+	}
+	return withGitBinary(func(bin string) (string, string, error) {
+		// Batch mode reports the blob size before its contents in the same process.
+		cmd := backgroundCommand(ctx, bin, "cat-file", "--batch=%(objecttype) %(objectsize)")
+		cmd.Dir = dir
+		cmd.Env = gitCommandEnv()
+		cmd.Stdin = strings.NewReader(spec + "\n")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return "", "", err
+		}
+		if err := cmd.Start(); err != nil {
+			return "", "", err
+		}
+		reader := bufio.NewReader(stdout)
+		var size int64
+		var text string
+		if _, err = fmt.Fscanf(reader, "blob %d\n", &size); err == nil {
+			text, err = readDiffContent(reader, size)
+		}
+		// Stop Git before waiting so a truncated blob cannot fill the stdout pipe.
+		stopped := false
+		if err != nil || size > maxDiffFileBytes {
+			stopped = cmd.Process.Kill() == nil
+			stdout.Close()
+		}
+		waitErr := cmd.Wait()
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		if waitErr != nil && !stopped {
+			return "", strings.TrimSpace(stderr.String()), waitErr
+		}
+		return text, strings.TrimSpace(stderr.String()), err
+	})
+}
+
+func readDiffContent(r io.Reader, size int64) (string, error) {
+	if size < 0 {
+		return "", errors.New("negative file size")
+	}
+	n := size
+	if size > maxDiffFileBytes {
+		n = 4096
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return "", err
+	}
+	if size > maxDiffFileBytes {
+		return fmt.Sprintf("[file truncated: %d bytes]\n", size) + string(b), nil
 	}
 	if bytes.IndexByte(b, 0) >= 0 {
-		return "[binary file]"
+		return "[binary file]", nil
 	}
-	return string(b)
+	return string(b), nil
 }
 
 // Commit stages all working-tree changes, commits if needed, and optionally
@@ -1260,6 +1315,12 @@ func formatGitExecError(err error, msg string) error {
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	return withGitBinary(func(bin string) (string, string, error) {
+		return runGitBinary(ctx, bin, dir, args...)
+	})
+}
+
+func withGitBinary(run func(bin string) (string, string, error)) (string, error) {
 	bin := cachedGitBinary()
 	if bin == "" {
 		if looked, err := exec.LookPath("git"); err == nil {
@@ -1278,7 +1339,7 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 		}
 	}
 
-	out, msg, err := runGitBinary(ctx, bin, dir, args...)
+	out, msg, err := run(bin)
 	if err == nil {
 		return out, nil
 	}
@@ -1292,7 +1353,7 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 			if sameBinaryPath(cand, bin) || !isExecutableFile(cand) {
 				continue
 			}
-			fbOut, fbMsg, fbErr := runGitBinary(ctx, cand, dir, args...)
+			fbOut, fbMsg, fbErr := run(cand)
 			if fbErr == nil {
 				setCachedGitBinary(cand)
 				return fbOut, nil

@@ -2094,3 +2094,35 @@ func TestDiffPanelMarkdownPreviewModesAndToggle(t *testing.T) {
 		t.Fatalf("expected deleted .md to always stay in Diff view")
 	}
 }
+
+func TestStreamBurstUpdatesChatOncePerFrame(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		a, tester := newHeadlessApp(dark, "en")
+		runner := make(streamRunner, 1)
+		a.Runner = runner
+		th := a.activeThread()
+		msg := &Message{ID: "stream"}
+		th.Messages = []*Message{msg}
+		a.launchAgentTurn(th, msg, "sample")
+		a.Sync()
+		tester.Frame()
+		emit := <-runner
+		output, sidebar, diff := th.outputRev.Peek(), a.sig.sidebarRev.Peek(), a.sig.diffRev.Peek()
+		for _, text := range []string{"first", " and ", "second"} {
+			emit(agent.Event{Kind: agent.EventText, Text: text})
+		}
+		tester.Frame()
+		if msg.Text != "first and second" || msg.textSig == nil || msg.textSig.Peek() != "first and second" {
+			t.Fatalf("stream not displayed in order: %q", msg.Text)
+		}
+		if th.outputRev.Peek() != output+1 || a.sig.sidebarRev.Peek() != sidebar || a.sig.diffRev.Peek() != diff {
+			t.Fatalf("burst invalidations: chat %d, sidebar %d, diff %d", th.outputRev.Peek()-output, a.sig.sidebarRev.Peek()-sidebar, a.sig.diffRev.Peek()-diff)
+		}
+		emit(agent.Event{Kind: agent.EventText, Text: " end"})
+		emit(agent.Event{Kind: agent.EventDone})
+		tester.Frame()
+		if th.Status != StatusReady || msg.ThinkingLive || msg.textSig.Peek() != "first and second end" {
+			t.Fatal("turn completion lost the last chunk or status")
+		}
+	}
+}

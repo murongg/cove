@@ -2938,16 +2938,12 @@ func TestChangedFilesCardBoundsHeightAndScrollsOverflow(t *testing.T) {
 	}
 	scrollX := firstRect.X + firstRect.W/2
 	scrollY := firstRect.Y + firstRect.H/2
-	beforeLastRect, _ := tester.Find("file-21.go")
-	tester.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, -900)
-	afterLastRect, _ := tester.Find("file-21.go")
-	if afterLastRect.Y >= beforeLastRect.Y {
-		// MyGo touchpad scroll sign check: try positive delta if negative did not scroll down.
-		tester.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, 900)
-		afterLastRect, _ = tester.Find("file-21.go")
+	tester.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, 900)
+	if _, mounted := tester.Find("file-21.go"); !mounted {
+		t.Fatal("expected the last row to mount after scrolling")
 	}
-	if afterLastRect.Y >= beforeLastRect.Y {
-		t.Fatalf("expected scrolling changed-files list to move file-21.go upward (before=%.1f, after=%.1f)", beforeLastRect.Y, afterLastRect.Y)
+	if _, mounted := tester.Find("file-00.go"); mounted {
+		t.Fatal("expected the first row to leave the virtualized viewport")
 	}
 
 	hdrAfterScroll, ok := tester.Find("22 个已更改的文件")
@@ -2971,10 +2967,12 @@ func TestChangedFilesCardBoundsHeightAndScrollsOverflow(t *testing.T) {
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		app.ShowDiff = false
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-changed-files-scroll-light-zh.png"), tester.Image())
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-changed-files-scroll-dark-zh.png"), tester.Image())

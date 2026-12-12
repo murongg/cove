@@ -453,6 +453,7 @@ type Thread struct {
 	IsDemo            bool
 	WorktreeCreating  bool // True while git worktree add is still running on disk
 	Files             []*DiffFile
+	diffScroll        *ui.ScrollState
 	ReviewNotes       []config.SavedReviewNote
 	Messages          []*Message
 	Queue             []QueuedMessage
