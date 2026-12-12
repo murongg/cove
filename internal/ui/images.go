@@ -667,7 +667,9 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 		return false
 	}
 
-	worktree := a.currentRenderWorktreePath()
+	// Keep the message's thread, but read its path on each refresh because
+	// repository discovery can repair a restored worktree after the first frame.
+	thread := a.currentRenderThread()
 
 	phBg := style.RGBA(0, 0, 0, 0.06)
 	phFg := style.RGBA(128, 128, 128, 1)
@@ -680,6 +682,10 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 	row.Children(func() {
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
+			var worktree string
+			if thread != nil {
+				worktree = thread.WorktreePath
+			}
 			for k := 0; k < len(in); k = in[k].Next {
 				n := &in[k]
 				if n.Kind != parser.Image {
@@ -748,7 +754,7 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 				if lightboxTarget != "" {
 					target := lightboxTarget
 					img.OnClick(func() {
-						a.openImageLightbox(target)
+						a.openImageLightboxWithList(collectThreadImages(thread), target)
 						a.markOverlays()
 					})
 				}

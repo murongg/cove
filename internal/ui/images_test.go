@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -382,6 +383,73 @@ func TestRelativeMarkdownImagesDoNotCollideAcrossWorktrees(t *testing.T) {
 	}
 	if pxB.G < 150 || pxB.R > 90 {
 		t.Fatalf("expected Worktree B relative preview.png to be green (not poisoned by Worktree A), got %+v", pxB)
+	}
+}
+
+func TestStreamedMarkdownImagesKeepTheirWorktree(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	first, second := app.Threads[0], app.Threads[1]
+	first.WorktreePath, second.WorktreePath = t.TempDir(), t.TempDir()
+	one := filepath.Join(first.WorktreePath, "docs", "shots", "one.png")
+	two := filepath.Join(first.WorktreePath, "docs", "shots", "two.png")
+	blue := color.RGBA{R: 40, G: 90, B: 220, A: 255}
+	writeSolidPNG(t, one, 160, 80, blue, time.Time{})
+	writeSolidPNG(t, two, 160, 80, blue, time.Time{})
+	writeSolidPNG(t, filepath.Join(second.WorktreePath, "docs", "shots", "two.png"), 160, 80, color.RGBA{R: 220, A: 255}, time.Time{})
+
+	msg := &Message{ID: "stream", ThinkingLive: true, Text: "### Samples\n\n"}
+	first.Messages = []*Message{msg}
+	second.Messages = nil
+	left := app.focusedPane()
+	app.openThreadInPane(left, first.ID)
+	app.openThreadInPane(left, second.ID)
+	app.moveTabToSplit(left, left.ActiveTab, SplitRight)
+	tester.Frame()
+	if app.activeThread() != second {
+		t.Fatal("expected the second pane to have focus")
+	}
+
+	msg.Text += "**A**\n\n![Sample A](docs/shots/one.png)\n\n**B**\n\n![Sample B](docs/shots/two.png)"
+	app.markChat()
+	tester.Advance(time.Second)
+	msg.ThinkingLive = false
+	app.markChat()
+	tester.Advance(time.Second)
+
+	frame := tester.Image()
+	for _, label := range []string{"Sample A", "Sample B"} {
+		rect, ok := tester.Find(label)
+		if got := sampleCenterRGBA(frame, rect); !ok || got != blue {
+			t.Errorf("%s should show the first worktree's blue image, got %v at %+v", label, got, rect)
+		}
+	}
+	if err := tester.Click("Sample A"); err != nil {
+		t.Fatal(err)
+	}
+	if app.LightboxImagePath != one || !slices.Equal(app.LightboxImages, []string{one, two}) {
+		t.Fatalf("expected the first pane's gallery, got %q at %q", app.LightboxImages, app.LightboxImagePath)
+	}
+}
+
+func TestMarkdownImageFollowsRestoredWorktreePath(t *testing.T) {
+	app, tester := newHeadlessApp(true, "en")
+	th := app.activeThread()
+	th.WorktreePath = filepath.Join(t.TempDir(), "missing")
+	th.Messages = []*Message{{ID: "restored", Text: "![Restored](docs/sample.png)"}}
+	app.Sync()
+	tester.Frame()
+
+	// A repository scan can repair a saved path after the message has mounted.
+	th.WorktreePath = t.TempDir()
+	path := filepath.Join(th.WorktreePath, "docs", "sample.png")
+	writeSolidPNG(t, path, 160, 80, color.RGBA{G: 180, A: 255}, time.Time{})
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Restored"); err != nil {
+		t.Fatal(err)
+	}
+	if app.LightboxImagePath != path {
+		t.Fatalf("opened %q, want image from restored worktree %q", app.LightboxImagePath, path)
 	}
 }
 
