@@ -263,27 +263,3 @@ func brandGhostButton(pal components.Palette, label string, p Provider, active b
 	})
 	return btn
 }
-
-// brandSecondaryButton mirrors components.SecondaryButton for agent handoff
-// pills while keeping each vendor's official brand logo in full color.
-func brandSecondaryButton(pal components.Palette, label string, p Provider) ui.Element {
-	btn := ui.ButtonBase().Label(label).Style(
-		style.Padding(6, 11),
-		style.Radius(components.RadiusControl),
-		style.Background(pal.Surface),
-		style.BorderWidth(1),
-		style.BorderColor(pal.Border),
-		style.TextColor(pal.Text),
-		style.Gap(6),
-		style.Align(style.Center),
-		style.Cursor(style.CursorPointer),
-		style.Hover(style.Background(pal.SurfaceMuted), style.BorderColor(pal.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft})),
-		components.PressScale(0.975),
-		components.HoverTransition,
-	)
-	btn.Children(func() {
-		renderProviderIcon(p, 13, pal)
-		ui.Text(label).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
-	})
-	return btn
-}
