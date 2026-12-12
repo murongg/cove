@@ -1337,9 +1337,12 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 				})
 
 				var area *ui.TextAreaElement
-				area = ui.TextAreaBase(promptSig).
+				area = ui.TextAreaBase(a.goalEditorText(tab, nil, promptSig)).
 					Placeholder(func() string {
 						_ = a.sig.locale.Get()
+						if agent.IsGoalCommand(agent.Provider(tab.NewProvider), promptSig.Get()) {
+							return a.t("goal.placeholder")
+						}
 						_ = a.sig.chatRev.Get()
 						_ = a.sig.sidebarRev.Get()
 						_, effectiveMode, repo, _ := resolveMode()
@@ -1378,11 +1381,8 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						if k.Mods != 0 {
 							return false
 						}
-						tab.NewPrompt = k.Text()
+						tab.NewPrompt = promptSig.Peek()
 						a.createThreadInTab(pane, tab)
-						if tab.NewPrompt == "" {
-							k.SetText("")
-						}
 						a.Sync()
 						return true
 					})
@@ -4072,10 +4072,13 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					})
 
 					var area *ui.TextAreaElement
-					area = ui.TextAreaBase(composerSig).
+					area = ui.TextAreaBase(a.goalEditorText(tab, t, composerSig)).
 						Placeholder(func() string {
 							a.trackChat(&t.turnRev)
 							_ = a.sig.locale.Get()
+							if agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) {
+								return a.t("goal.placeholder")
+							}
 							switch {
 							case func() bool { r, _ := threadActiveRun(t); return r && !t.monitoringTasks() }():
 								return a.t("chat.composerPlaceholderRunning")
@@ -4099,7 +4102,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							return ok
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyUp && k.Mods == 0 && k.Text() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 {
+							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 {
 								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))
 							}
 							if k.Key != ui.KeyEnter {
@@ -4111,12 +4114,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 								return true
 							}
 							if k.Mods == ui.Cmd|ui.Shift {
-								tab.ComposerInput = k.Text()
+								tab.ComposerInput = composerSig.Peek()
 								if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 									a.steerMessageInTab(pane, tab)
-									if tab.ComposerInput == "" {
-										k.SetText("")
-									}
 									a.Sync()
 								}
 								return true
@@ -4124,12 +4124,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							if k.Mods != 0 {
 								return false
 							}
-							tab.ComposerInput = k.Text()
+							tab.ComposerInput = composerSig.Peek()
 							if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 								a.sendMessageInTab(pane, tab)
-								if tab.ComposerInput == "" {
-									k.SetText("")
-								}
 								a.Sync()
 							}
 							return true
@@ -4139,9 +4136,15 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						return tab.edit
 					}, func(edit, prev *messageEdit) {
 						if edit != nil && edit != prev {
-							area.Focus()
-							end := len([]rune(edit.target.Text))
-							area.SetTextSelection(end, end)
+							// The editor applies the replacement draft before it can place the caret.
+							c.Post(func() {
+								if tab.edit != edit || !area.Valid() {
+									return
+								}
+								area.Focus()
+								end := len([]rune(edit.target.Text))
+								area.SetTextSelection(end, end)
+							})
 						}
 					})
 					area.Key("comp-"+tab.ID).
@@ -4170,7 +4173,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										a.openAttachmentPickerForTab(tab)
 									})
 								trackRev(&t.sessionRev)
-								if cliInstalled && tab.pendingSwitch == nil && tab.edit == nil && !(t.Provider == ProviderCodex && t.goalUnsupported) {
+								if a.canShowGoalToggle(tab, t) {
 									a.renderGoalToggle(pal, pane, tab, t, t.Provider, composerSig, area, surface)
 								}
 								ui.Dynamic(func() {

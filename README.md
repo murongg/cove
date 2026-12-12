@@ -72,7 +72,7 @@ After starting or loading a chat, type `/` to see the session’s commands. Cove
 
 ### Goal mode
 
-Click the target beside the attachment button to turn a text draft into a goal. Click × beside **Goal mode** to remove the prefix and keep the draft. This leaves any saved goal unchanged. You can also type `/goal Fix the failing tests and verify the full suite passes`. The agent decides when to continue and when to stop.
+Click the target beside the attachment button or type `/goal`. The **Goal mode** chip appears below the text, and the editor shows only the objective. Click × to keep the draft as a regular message without changing a saved goal. The agent decides when to continue and when to stop.
 
 **Codex** reports the objective and status above the composer. Use `/goal` to check a saved goal, `/goal pause` to pause, `/goal resume` to continue or `/goal clear` to remove it. Use Stop to interrupt the current turn immediately.
 

@@ -38,7 +38,7 @@ func TestGoalComposer(t *testing.T) {
 	if !tester.HasText("Goal mode") {
 		t.Fatal("missing active goal label")
 	}
-	if err := tester.Click("Remove goal prefix"); err != nil {
+	if err := tester.Click("Exit goal mode"); err != nil {
 		t.Fatal(err)
 	}
 	if got := tab.ensureComposerSig().Peek(); got != "Check mock data" {
@@ -349,7 +349,7 @@ func TestFirstMessageGoal(t *testing.T) {
 		t.Fatalf("new prompt %q", tab.NewPrompt)
 	}
 	tester.Frame()
-	if err := tester.Click("Remove goal prefix"); err != nil {
+	if err := tester.Click("Exit goal mode"); err != nil {
 		t.Fatal(err)
 	}
 	if tab.NewPrompt != "" {
@@ -483,14 +483,14 @@ func TestRemoveDraftGoalPrefix(t *testing.T) {
 		if !tester.HasText("Goal mode") || tester.HasText(a.t("chat.slashCommands")) {
 			t.Fatalf("expected only the chip for %q", tc.draft)
 		}
-		if err := tester.Click("Remove goal prefix"); err != nil {
+		if err := tester.Click("Exit goal mode"); err != nil {
 			t.Fatal(err)
 		}
 		tester.Frame()
 		if tab.ComposerInput != tc.want || tab.ensureComposerSig().Peek() != tc.want {
 			t.Fatalf("after cancel %q, got %q", tc.draft, tab.ComposerInput)
 		}
-		if _, ok := tester.Find("Remove goal prefix"); ok {
+		if _, ok := tester.Find("Exit goal mode"); ok {
 			t.Fatal("dismissed chip still visible")
 		}
 	}
@@ -517,14 +517,14 @@ func TestCompactGoalComposer(t *testing.T) {
 	tab := a.activeTab()
 	tab.ensureComposerSig().Set("/goal Check mock data")
 	tester.Frame()
-	if _, ok := tester.Find("移除目标前缀"); !ok || !tester.HasText("目标模式") {
+	if _, ok := tester.Find("退出目标模式"); !ok || !tester.HasText("目标模式") {
 		t.Fatal("missing goal label or close button")
 	}
 	terminal, ok := tester.Find("终端")
 	if !ok || terminal.W > 36 {
 		t.Fatalf("expected compact terminal button next to the goal chip, got %v", terminal)
 	}
-	if err := tester.Click("移除目标前缀"); err != nil {
+	if err := tester.Click("退出目标模式"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
@@ -533,5 +533,107 @@ func TestCompactGoalComposer(t *testing.T) {
 	}
 	if button, ok := tester.Find("终端"); !ok || button.W <= terminal.W {
 		t.Fatal("terminal label not restored")
+	}
+}
+
+func TestGoalEditorOnlyShowsObjective(t *testing.T) {
+	for _, tc := range []struct {
+		path     string
+		provider Provider
+		command  string
+	}{
+		{"typed", ProviderCodex, "goal"},
+		{"pasted", ProviderOpenCode, "goal"},
+		{"target", ProviderCopilot, "autopilot"},
+		{"new", ProviderClaude, "goal"},
+		{"menu", ProviderCodex, "goal"},
+		{"cancel", ProviderCodex, "goal"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			a := NewApp()
+			a.DisableLiveTerminal()
+			defer a.Close()
+			a.ShowOnboarding = false
+			a.LocaleOverride = "en"
+			th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: tc.provider, SessionID: "mock-session", Status: StatusReady, AvailableCommands: []agent.SlashCommand{{Name: tc.command}}}
+			a.Threads = []*Thread{th}
+			a.ActiveThreadID = th.ID
+			a.resetChatPanes()
+			a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.Provider(tc.provider): {Installed: true}}
+			runner := &featureCaptureRunner{}
+			a.Runner = runner
+			placeholder := a.t("chat.composerPlaceholder")
+			if tc.path == "new" {
+				a.NewTab()
+				tab := a.activeTab()
+				tab.NewProvider = tc.provider
+				tab.NewSessionMode = NewSessionQuick
+				placeholder = a.t("blank.placeholder")
+			}
+			tester := ui.NewTester(a.View, 1100, 760)
+			a.Sync()
+			tester.Frame()
+			const body = "Verify 示例"
+			if err := tester.Focus(placeholder); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.path {
+			case "typed":
+				for _, r := range "/goal " + body {
+					tester.Type(string(r))
+				}
+			case "pasted":
+				tester.Type("/goal " + body)
+			case "menu":
+				tester.Type("/go")
+				if err := tester.Click("/goal"); err != nil {
+					t.Fatal(err)
+				}
+				if err := tester.Focus(placeholder); err != nil {
+					t.Fatal(err)
+				}
+				tester.Type(body)
+			default:
+				tester.Type(body)
+				if err := tester.Click("Goal mode"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tester.Frame()
+			if !tester.HasText("Goal mode") {
+				t.Fatal("missing goal label")
+			}
+			tester.Key(ui.Cmd, ui.KeyA)
+			tester.Key(ui.Cmd, ui.KeyC)
+			if got := tester.Clipboard(); got != body {
+				t.Fatalf("editor text %q, want %q", got, body)
+			}
+			tester.Type("Mock task")
+			want := "/" + tc.command + " Mock task"
+			if tc.path == "cancel" {
+				if err := tester.Click("Exit goal mode"); err != nil {
+					t.Fatal(err)
+				}
+				want = "Mock task"
+			}
+			if tc.path == "target" {
+				if err := tester.Click("Send"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tester.Key(0, ui.KeyEnter)
+			}
+			tester.Frame()
+			if run := a.activeThread().RunHandle; run != nil {
+				<-run.Done()
+			}
+			tester.Frame()
+			if len(runner.reqs) != 1 || runner.reqs[0].Prompt != want {
+				t.Fatalf("got requests %+v, want %q", runner.reqs, want)
+			}
+			if _, ok := tester.Find("Exit goal mode"); ok || a.activeTab().ComposerInput != "" {
+				t.Fatalf("goal leaked after send: %q", a.activeTab().ComposerInput)
+			}
+		})
 	}
 }

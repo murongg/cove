@@ -33,6 +33,73 @@ func goalPrefix(p Provider, t *Thread) string {
 	return "/goal"
 }
 
+func (a *App) canShowGoalToggle(tab *ChatTab, t *Thread) bool {
+	_, installed := a.isCLIInstalled(t.Provider)
+	return installed && tab.pendingSwitch == nil && tab.edit == nil && !(t.Provider == ProviderCodex && t.goalUnsupported)
+}
+
+// Keep the full command on the tab for queues, session changes and terminal
+// handoff. Only the objective belongs in the editor's selection and clipboard.
+func (a *App) goalEditorText(tab *ChatTab, t *Thread, draft *ui.Signal[string]) *ui.Signal[string] {
+	editor := ui.NewSignal("")
+	type parts struct{ prefix, body string }
+	var current parts
+	ui.Watch(func() parts {
+		text := draft.Get()
+		provider := tab.NewProvider
+		if t != nil {
+			provider = t.Provider
+		}
+		plain := parts{body: text}
+		if !strings.HasPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), "/") {
+			return plain
+		}
+		a.sig.chatRev.Get()
+		if t != nil {
+			trackRev(&t.sessionRev)
+			if !a.canShowGoalToggle(tab, t) {
+				return plain
+			}
+		}
+		if !agent.IsGoalCommand(agent.Provider(provider), text) {
+			return plain
+		}
+		body := goalBody(text)
+		return parts{prefix: text[:len(text)-len(body)], body: body}
+	}, func(v, _ parts) {
+		current = v
+		editor.Set(v.body)
+	})
+	ui.Watch(editor.Get, func(body, _ string) {
+		if body == current.body {
+			return
+		}
+		prefix := current.prefix
+		if prefix != "" {
+			// A typed /goal has no separator yet. Consume the next space or
+			// supply one if the user starts entering the objective immediately.
+			last, _ := utf8.DecodeLastRuneInString(prefix)
+			first, _ := utf8.DecodeRuneInString(body)
+			if !unicode.IsSpace(last) && !unicode.IsSpace(first) {
+				prefix += " "
+			}
+		}
+		draft.Set(prefix + body)
+	})
+	return editor
+}
+
+func goalBody(text string) string {
+	name, _ := agent.SplitSlashCommand(text)
+	text = strings.TrimPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), "/"+name)
+	// Drop one separator, retaining indentation, line breaks and trailing spaces.
+	if rest, ok := strings.CutPrefix(text, "\r\n"); ok {
+		return rest
+	}
+	_, n := utf8.DecodeRuneInString(text)
+	return text[n:]
+}
+
 func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, provider Provider, draft *ui.Signal[string], area *ui.TextAreaElement, surface ui.Element) {
 	ui.Dynamic(func() {
 		active := agent.IsGoalCommand(agent.Provider(provider), draft.Get())
@@ -47,19 +114,11 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 			a.focusPane(pane)
 			text := draft.Peek()
 			if active {
-				name, _ := agent.SplitSlashCommand(text)
-				text = strings.TrimPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), "/"+name)
-				// Remove just the command separator so indentation and trailing spaces survive.
-				if rest, ok := strings.CutPrefix(text, "\r\n"); ok {
-					text = rest
-				} else {
-					_, n := utf8.DecodeRuneInString(text)
-					text = text[n:]
-				}
+				text = goalBody(text)
+				draft.Set(text)
 			} else {
-				text = goalPrefix(provider, t) + " " + text
+				draft.Set(goalPrefix(provider, t) + " " + text)
 			}
-			draft.Set(text)
 			area.Focus()
 			end := len([]rune(text))
 			area.SetTextSelection(end, end)
@@ -87,7 +146,7 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 					a.openSimplePicker("goal", pane, tab, anchor)
 				})
 			}
-			remove := a.t("goal.removePrefix")
+			remove := a.t("goal.exit")
 			components.IconButton(pal, remove, icons.closeX, false).Key(key+"-remove").Tooltip(remove).
 				Style(style.Width(24), style.Height(24), style.Radius(components.RadiusPill), style.TextColor(pal.TextSecondary)).OnClick(toggle)
 		})
