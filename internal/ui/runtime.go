@@ -825,6 +825,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 
 	th.Status = StatusRunning
 	th.StartedAt = time.Now()
+	th.resumeOnQuota = false
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
 	msg.activityComplete = false
@@ -856,6 +857,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 
 		ContextWindow:          th.ContextWindowID,
 		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
+	}
+	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && req.Prompt == "/goal resume") {
+		req.SessionGoal = th.goal
 	}
 	// Decorate only the outgoing request. The visible message, retry text
 	// and terminal log must never acquire another copy of the transcript.
@@ -1006,6 +1010,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				if th.RunHandle != wrapperHandle {
 					return
 				}
+				th.freezeGoalClock()
 				th.RunHandle = nil
 				th.runningMessage = nil
 				msg.outcome = agent.TurnFailed
@@ -1380,7 +1385,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventGoal:
 		if ev.SessionID != "" && ev.SessionID == th.SessionID {
-			th.goal = ev.Goal
+			a.applyGoalReport(th, msg, ev.Goal, ev.Err != "")
 			th.goalUnsupported = ev.Err != ""
 			if th.goalUnsupported && a.canSyncSignals() {
 				bumpSig(th.sessionRev)
@@ -1421,6 +1426,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		msg.syncSignals()
 	case agent.EventStatus:
 		if ev.StatusKey != "" {
+			// An explicit Codex action can echo the transition already recorded
+			// from the goal notification. Keep the objective-bearing entry.
+			if strings.HasPrefix(ev.StatusKey, "goal.") && msg.Tools != nil && len(msg.Tools.Items) > 0 {
+				last := msg.Tools.Items[len(msg.Tools.Items)-1]
+				if last.Kind == "status" && last.Label == a.t(ev.StatusKey) {
+					return
+				}
+			}
 			a.updateStatus(msg, ev)
 			return
 		}
@@ -1512,6 +1525,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				msg.WorkDuration = fmt.Sprintf("%ds", sec)
 			}
 		}
+		th.freezeGoalClock()
 		th.RunHandle = nil
 		th.runningMessage = nil
 		th.Status = StatusReady
@@ -1731,6 +1745,7 @@ func (th *Thread) cancelTurn() {
 	th.sessionRelease = th.RunHandle.Done()
 	th.RunHandle.Cancel()
 	th.tasks = nil
+	th.freezeGoalClock()
 	th.RunHandle = nil
 	if msg := th.runningMessage; msg != nil {
 		msg.outcome = agent.TurnCancelled
@@ -2183,7 +2198,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 			th.AvailableCommands = nil
 		}
 		th.SessionID = sessionID
-		th.goal, th.goalUnsupported = nil, false
+		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
 		th.goalFallback = ""
 		th.SessionMode = ""
 		// A replacement session must report its own capabilities. The explicit

@@ -458,6 +458,8 @@ type Thread struct {
 	ContextOptions    *agent.ContextWindowConfig
 	AvailableCommands []agent.SlashCommand
 	goal              *agent.Goal
+	goalAt            time.Time
+	resumeOnQuota     bool
 	goalUnsupported   bool
 	goalFallback      string
 	ContextUsed       int

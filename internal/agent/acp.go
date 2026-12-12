@@ -306,6 +306,7 @@ func startACP(
 		sessionID       string
 		suppressUpdates atomic.Bool
 		titles          sessionTitles
+		goals           acpGoals
 		commands        acpCommandSet
 		emittedThought  atomic.Bool
 		stdoutEOF       = make(chan struct{})
@@ -492,6 +493,7 @@ func startACP(
 			if err := json.Unmarshal(env.Update, &upd); err != nil {
 				return
 			}
+			goals.update(req.Provider, env, upd.SessionUpdate, emit)
 			// Resume can replay both old chat messages and the only available title.
 			if suppressUpdates.Load() && upd.SessionUpdate != "session_info_update" && upd.SessionUpdate != "available_commands_update" {
 				return
@@ -1017,6 +1019,7 @@ func startACP(
 			}
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
+			goals.bind(sid, emit)
 			commands.bind(sid, nil, emit)
 			if !commands.prepareGoal(initCtx, &req, emit) {
 				return runCtx.Err()

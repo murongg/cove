@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"cove/internal/config"
 )
 
-// Goal is a provider-reported snapshot, never inferred from assistant text.
-type Goal struct {
-	Objective string `json:"objective"`
-	Status    string `json:"status"`
-}
+// Goal is an immutable session snapshot. Claude completion is inferred from turn outcomes.
+type Goal config.SavedGoal
 
 func codexGoalRequest(args, sid string) (string, map[string]any) {
 	p := map[string]any{"threadId": sid, "origin": "user"}

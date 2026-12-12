@@ -99,7 +99,11 @@ func TestHelperCodexGoal(t *testing.T) {
 		case "thread/resume":
 			reply(json.RawMessage(`{"thread":{"id":"mock-thread"}}`))
 		case "thread/goal/get":
-			reply(goal("paused"))
+			if os.Getenv("COVE_GOAL_LIMITED") == "1" {
+				reply(goal("usageLimited"))
+			} else {
+				reply(goal("paused"))
+			}
 		case "thread/goal/clear":
 			if p["threadId"] != "mock-thread" || p["origin"] != "user" {
 				os.Exit(1)
@@ -138,5 +142,89 @@ func TestHelperCodexGoal(t *testing.T) {
 		default:
 			os.Exit(1)
 		}
+	}
+}
+
+func TestClaudeGoalReports(t *testing.T) {
+	parse := newClaudeParser()
+	var got []string
+	line := func(raw string) {
+		parse(raw, func(e Event) {
+			if e.Kind == EventGoal {
+				if e.Goal != nil && e.Goal.Checks != 0 && e.Goal.LastCheck != "still pending" {
+					t.Fatal("incorrect check")
+				}
+				if e.SessionID != "mock" {
+					t.Fatal(e.SessionID)
+				}
+				if e.Goal == nil {
+					got = append(got, "clear")
+				} else {
+					got = append(got, e.Goal.Status+" "+e.Goal.Objective)
+				}
+			}
+		})
+	}
+	line(`{"type":"assistant","session_id":"mock","message":{"model":"example","content":[{"type":"text","text":"Goal set: fake"}]}}`)
+	line(`{"type":"assistant","parent_tool_use_id":"child","session_id":"mock","message":{"model":"<synthetic>","content":[{"type":"text","text":"Goal set: child"}]}}`)
+	line(`{"type":"assistant","session_id":"mock","message":{"model":"<synthetic>","content":[{"type":"text","text":"Goal active: mock task (2 turns)"}]}}`)
+	done := `{"type":"result","session_id":"mock","subtype":"success","num_turns":1}`
+	line(done)
+	line(`{"type":"assistant","session_id":"mock","message":{"model":"<synthetic>","content":[{"type":"text","text":"Goal set: mock work"}]}}`)
+	work := `{"type":"assistant","session_id":"mock","message":{"model":"mock-model","content":[{"type":"text","text":"Goal cleared"}]}}`
+	line(work)
+	line(`{"type":"result","session_id":"mock","subtype":"success","terminal_reason":"cancelled"}`)
+	line(work)
+	line(done)
+	line(`{"type":"user","session_id":"mock","isSynthetic":true,"message":{"content":[{"type":"text","text":"Stop hook feedback:\n[mock work]: still pending"}]}}`)
+	line(`{"type":"assistant","session_id":"mock","message":{"model":"<synthetic>","content":[{"type":"text","text":"Goal cleared."}]}}`)
+	if !slices.Equal(got, []string{"active mock task", "active mock work", "complete mock work", "active mock work", "clear"}) {
+		t.Fatalf("reports %v", got)
+	}
+}
+
+func TestLimitedGoalResumeChecksServer(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COVE_GOAL_HELPER", "1")
+	for _, tc := range []struct {
+		limited, objective string
+		want               []string
+	}{
+		{"0", "changed task", []string{"paused"}},
+		{"1", "different task", []string{"usageLimited"}},
+		{"1", "Check mock data\nand verify", []string{"usageLimited", "active", "complete"}},
+	} {
+		t.Setenv("COVE_GOAL_LIMITED", tc.limited)
+		req := RunRequest{Provider: ProviderCodex, SessionID: "mock-thread", Prompt: "/goal resume", WorktreePath: t.TempDir(), SessionGoal: &Goal{Objective: tc.objective, Status: "usageLimited"}}
+		var statuses []string
+		h, err := startCodexAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperCodexGoal$"}, req, func(e Event) {
+			if e.Kind == EventGoal && e.Goal != nil {
+				statuses = append(statuses, e.Goal.Status)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-h.Done()
+		if !slices.Equal(statuses, tc.want) {
+			t.Fatalf("resume transitions %v, want %v", statuses, tc.want)
+		}
+	}
+}
+
+func TestClaudeGoalResumeCheck(t *testing.T) {
+	req := RunRequest{Provider: ProviderClaude, SessionID: "mock", SessionGoal: &Goal{Objective: "mock task", Checks: 2, Status: "complete"}}
+	parse := claudeParserForSession(req)
+	var found *Goal
+	parse(`{"type":"user","session_id":"mock","isSynthetic":true,"message":{"content":[{"type":"text","text":"Stop hook feedback:\n[mock task]: mock feedback"}]}}`, func(e Event) {
+		if e.Kind == EventGoal {
+			found = e.Goal
+		}
+	})
+	if found == nil || found.Status != "active" || found.Checks != 3 || found.LastCheck != "mock feedback" || req.SessionGoal.Checks != 2 {
+		t.Fatal(found)
 	}
 }

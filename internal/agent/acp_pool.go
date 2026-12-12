@@ -504,6 +504,7 @@ func startACPWithPool(
 		pendingPerms    = map[string]*acpPendingPerm{}
 		suppressUpdates atomic.Bool
 		titles          sessionTitles
+		goals           acpGoals
 		emittedThought  atomic.Bool
 		done            = make(chan struct{})
 		faultCh         = make(chan error, 1)
@@ -588,6 +589,7 @@ func startACPWithPool(
 			if err := json.Unmarshal(env.Update, &upd); err != nil {
 				return
 			}
+			goals.update(req.Provider, env, upd.SessionUpdate, emit)
 			// Resume can replay both old chat messages and the only available
 			// title. Current commands may also arrive only during session/load.
 			replaying := suppressUpdates.Load()
@@ -813,6 +815,7 @@ func startACPWithPool(
 			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
+			goals.bind(sid, emit)
 			worker.commands.bind(sid, modes, emit)
 			if !worker.commands.prepareGoal(initCtx, &req, emit) {
 				return runCtx.Err()

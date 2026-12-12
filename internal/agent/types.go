@@ -240,7 +240,8 @@ func (t *sessionTitles) bind(id, initial string, emit func(Event)) {
 
 // RunRequest describes one prompt turn to execute inside a worktree.
 type RunRequest struct {
-	MonitorTasks bool // Desktop can keep the provider attached and stop individual tasks.
+	SessionGoal  *Goal `json:",omitempty"` // Last snapshot for this session, never prompt text.
+	MonitorTasks bool  // Desktop can keep the provider attached and stop individual tasks.
 	Provider     Provider
 	WorktreePath string
 	Prompt       string

@@ -80,10 +80,22 @@ func TestACPGoalRouting(t *testing.T) {
 				<-h.Done()
 				close(ch)
 				var text string
-				var commands []string
+				var commands, goals []string
 				fallback := false
 				for e := range ch {
 					switch e.Kind {
+					case EventGoal:
+						if e.SessionID != "mock-session" {
+							t.Fatal("foreign goal")
+						}
+						if e.Goal == nil {
+							goals = append(goals, "clear")
+						} else {
+							if tc.provider == ProviderGrok && (e.Goal.TimeUsedSeconds != 4 || e.Goal.TokensUsed != 12 || e.Goal.TokenBudget != 200) {
+								t.Fatalf("missing counters: %+v", e.Goal)
+							}
+							goals = append(goals, e.Goal.Status+" "+e.Goal.Objective)
+						}
 					case EventCommands:
 						for _, c := range e.Commands {
 							commands = append(commands, c.Name)
@@ -97,6 +109,9 @@ func TestACPGoalRouting(t *testing.T) {
 					case EventError:
 						t.Fatal(e.Err)
 					}
+				}
+				if tc.advertised == "goal" && !slices.Equal(goals, []string{"active mock", "paused mock", "clear"}) {
+					t.Errorf("goal transitions %v", goals)
 				}
 				if text != tc.want || fallback != (tc.want == "") || slices.Contains(commands, "child-command") {
 					t.Fatalf("got text %q commands %v fallback %t", text, commands, fallback)
@@ -122,6 +137,17 @@ func TestHelperGoalACP(t *testing.T) {
 		}
 		update(id, map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": entries})
 	}
+	notifyGoal := func(id, status string) {
+		val := any(map[string]string{"id": "mock-id", "objective": "mock", "status": status})
+		if status == "cleared" {
+			val = nil
+		}
+		update(id, map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"opencode/goal": val}})
+		if status == "paused" {
+			status = "no_progress_paused"
+		}
+		update(id, map[string]any{"sessionUpdate": "goal_updated", "status": status, "objective": "mock", "goal_id": "test-id", "elapsed_ms": 4500, "tokens_used": 12, "token_budget": 200})
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
 		var m acpMessage
@@ -132,6 +158,10 @@ func TestHelperGoalACP(t *testing.T) {
 			reply(map[string]int{"protocolVersion": 1})
 		case "session/resume", "session/new", "session/load":
 			advertise("child", "goal", "child-command")
+			if cmd == "goal" {
+				notifyGoal(sid, "active")
+				notifyGoal("child", "cleared")
+			}
 			if m.Method == "session/new" {
 				reply(map[string]string{"sessionId": sid})
 			}
@@ -156,6 +186,13 @@ func TestHelperGoalACP(t *testing.T) {
 			_ = json.Unmarshal(m.Params, &p)
 			reply(map[string]string{"message": p.Command.Command + "=" + p.Command.Args.Value})
 		case "session/prompt":
+			if cmd == "goal" {
+				notifyGoal("child", "complete")
+				notifyGoal(sid, "paused")
+				notifyGoal(sid, "unknown")
+				update(sid, map[string]any{"sessionUpdate": "session_info_update", "title": "mock"})
+				notifyGoal(sid, "cleared")
+			}
 			var p struct{ Prompt []struct{ Text string } }
 			_ = json.Unmarshal(m.Params, &p)
 			update(sid, map[string]any{"sessionUpdate": "agent_message_chunk", "text": p.Prompt[0].Text})

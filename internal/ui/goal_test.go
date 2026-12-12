@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -60,7 +61,7 @@ func TestGoalComposer(t *testing.T) {
 	th.Status = StatusRunning
 	update(th.SessionID, "active")
 	update("another-session", "paused")
-	if !tester.HasText("Check mock data") || !tester.HasText("Pause") {
+	if _, ok := tester.Find("Pause"); !tester.HasText("Check mock data") || !ok {
 		t.Fatal("missing active goal")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -82,14 +83,14 @@ func TestGoalComposer(t *testing.T) {
 	th.cancelTurn()
 	a.Sync()
 	tester.Frame()
-	if tester.HasText("Goal active") || !tester.HasText("Resume") {
+	if _, ok := tester.Find("Resume"); tester.HasText("Goal active") || !ok {
 		t.Error("stopped CLI still appears to be working")
 	}
 	a.ThemeMode = 2
 	a.LocaleOverride = "zh-Hans"
 	a.Sync()
 	update(th.SessionID, "paused")
-	if !tester.HasText("继续") {
+	if _, ok := tester.Find("继续"); !ok {
 		t.Fatal("missing resume")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -635,5 +636,196 @@ func TestGoalEditorOnlyShowsObjective(t *testing.T) {
 				t.Fatalf("goal leaked after send: %q", a.activeTab().ComposerInput)
 			}
 		})
+	}
+}
+
+func TestReportedGoalBanner(t *testing.T) {
+	for _, p := range []Provider{ProviderClaude, ProviderGrok, ProviderOpenCode} {
+		t.Run(string(p), func(t *testing.T) {
+			a := NewApp()
+			a.DisableLiveTerminal()
+			defer a.Close()
+			a.ShowOnboarding = false
+			a.LocaleOverride = "en"
+			th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: p, SessionID: "mock-session", Status: StatusReady, AvailableCommands: []agent.SlashCommand{{Name: "goal"}}}
+			a.Threads = []*Thread{th}
+			a.ActiveThreadID = th.ID
+			a.resetChatPanes()
+			a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.Provider(p): {Installed: true}}
+			tester := ui.NewTester(a.View, 880, 580)
+			msg := &Message{ID: "mock-msg"}
+			g := agent.Goal{ID: "mock-id", Objective: "Verify synthetic example", Status: "paused", TimeUsedSeconds: 65, TokensUsed: 20, TokenBudget: 200}
+			if p == ProviderClaude {
+				g.Status = "complete"
+				g.LastCheck = "Mock check pending"
+				g.Checks = 2
+			}
+			report := func(goal *agent.Goal) {
+				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: goal}, nil, false)
+				tester.Frame()
+			}
+			report(&g)
+			if !tester.HasText(g.Objective) || !tester.HasText("1m5s") {
+				t.Fatal("missing goal or elapsed time")
+			}
+			if _, ok := tester.Find("Resume"); ok != (p != ProviderClaude) {
+				t.Fatal("wrong resume capability")
+			}
+			if p == ProviderClaude && !tester.HasText("Likely complete") {
+				t.Fatal("unmarked inference")
+			}
+			if err := tester.Click("Show goal details"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			if !tester.HasText("20 / 200 tokens") || p == ProviderClaude && !tester.HasText(g.LastCheck) {
+				t.Fatal("missing counters or check")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "goal-details-"+string(p)+".png"), tester.Image())
+			}
+			if err := tester.Click("Hide goal details"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			if tester.HasText("20 / 200 tokens") {
+				t.Fatal("details still expanded")
+			}
+			if p == ProviderClaude {
+				th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
+				if err := tester.Click("Clear"); err != nil {
+					t.Fatal(err)
+				}
+				if len(th.Queue) != 1 || th.Queue[0].Text != "/goal clear" {
+					t.Fatal("busy agent should queue clear")
+				}
+				th.cancelTurn()
+			}
+			next := g
+			next.Status = "active"
+			report(&next)
+			counted := next
+			counted.TokensUsed++
+			report(&counted)
+			if msg.Tools == nil || len(msg.Tools.Items) != 1 {
+				t.Fatal("expected a single state transition")
+			}
+			report(nil)
+			if th.goal != nil || tester.HasText(g.Objective) {
+				t.Fatal("stale goal")
+			}
+		})
+	}
+}
+
+func TestGoalRestore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	prefs := config.DefaultPreferences()
+	prefs.Onboarded = true
+	prefs.Threads = []config.SavedThread{{ID: "mock", Title: "Mock thread", SessionID: "mock-session", Workspace: "quick", Provider: "grok"}}
+	a := NewApp()
+	a.DisableLiveTerminal()
+	a.ApplyPreferences(path, prefs)
+	th := a.activeThread()
+	g := &agent.Goal{Objective: "Mock objective", Status: "paused", ID: "mock-id", TimeUsedSeconds: 19, TokenBudget: 99}
+	a.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: g}, nil, false)
+	a.Close()
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ApplyPreferences(path, loaded)
+	th = a.activeThread()
+	if th.goal == nil || *th.goal != *g {
+		t.Fatalf("lost saved goal %+v", th.goal)
+	}
+	a.setThreadSession(th, "mock-replacement")
+	if th.goal != nil {
+		t.Fatal("leaked goal across sessions")
+	}
+}
+
+func TestGoalQuotaResume(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderCodex, SessionID: "mock-session", Status: StatusReady, goal: &agent.Goal{Objective: "mock task", Status: "usageLimited"}}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}}
+	a.quota.tracked = map[Provider]bool{ProviderCodex: true}
+	runner := &featureCaptureRunner{}
+	a.Runner = runner
+	tester := ui.NewTester(a.View, 1100, 720)
+	if err := tester.Click("Resume once when quota resets"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Cancel automatic resume"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Resume once when quota resets"); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.reqs) > 0 {
+		t.Fatal("resumed before quota update")
+	}
+}
+
+func TestGoalElapsedAndQuotaGuards(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderCodex, SessionID: "mock-session", Status: StatusReady, goal: &agent.Goal{Objective: "mock task", Status: "active", TimeUsedSeconds: 15}}
+	start := time.Unix(100, 0)
+	th.StartedAt = start
+	th.goalAt = start.Add(5 * time.Second)
+	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
+	if n := th.goalSeconds(start.Add(8 * time.Second)); n != 18 {
+		t.Fatal(n)
+	}
+	th.RunHandle = nil
+	if n := th.goalSeconds(start.Add(9 * time.Second)); n != 15 {
+		t.Fatal(n)
+	}
+	th.goal.Status = "usageLimited"
+	a.Threads = []*Thread{th}
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}}
+	a.quota.tracked = map[Provider]bool{ProviderCodex: true}
+	runner := &featureCaptureRunner{}
+	a.Runner = runner
+	available := agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 15}}}
+	a.resumeLimitedGoals(available)
+	th.resumeOnQuota = true
+	a.resumeLimitedGoals(agent.Quota{})
+	a.resumeLimitedGoals(agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 25}, {Minutes: 10080, UsedPercent: 100}}})
+	if len(runner.reqs) > 0 {
+		t.Fatal("unsafe resume")
+	}
+	a.resumeLimitedGoals(available)
+	if th.RunHandle != nil {
+		<-th.RunHandle.Done()
+	}
+	a.resumeLimitedGoals(available)
+	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal resume" || th.resumeOnQuota {
+		t.Fatal("expected one explicit resume")
+	}
+}
+
+func TestCodexGoalStatusEcho(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	th := &Thread{ID: "mock", SessionID: "mock-session", Provider: ProviderCodex, goal: &agent.Goal{Status: "active", Objective: "Example"}}
+	msg := &Message{ID: "mock-reply"}
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: &agent.Goal{Status: "paused", Objective: "Example"}}, nil, false)
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventStatus, StatusKey: "goal.paused"}, nil, false)
+	if msg.Tools == nil || len(msg.Tools.Items) != 1 {
+		t.Fatal("duplicate pause in the timeline")
 	}
 }

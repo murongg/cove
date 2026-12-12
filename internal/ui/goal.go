@@ -153,43 +153,8 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 	})
 }
 
-func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
-	g := t.goal
-	if g == nil || t.Provider != ProviderCodex || tab.pendingSwitch != nil {
-		return
-	}
-	// A stopped or failed process cannot keep working. The stored goal can
-	// still be resumed explicitly, even if Codex last reported it as active.
-	status := g.Status
-	if status == "active" && t.RunHandle == nil {
-		status = "idle"
-	}
-	key := "goal-" + pane.ID + "-" + tab.ID + "-"
-	action := func(cmd string) {
-		components.GhostButton(pal, a.t("goal."+cmd), nil, pal.TextSecondary, false).Key(key + cmd).OnClick(func() {
-			a.focusPane(pane)
-			if t.goal == g && !a.isRemovingWorktree(t) && a.checkAgentCLI(t.Provider) {
-				a.sendGoalCommand(tab, t, "/goal "+cmd)
-				a.markChat()
-			}
-		})
-	}
-	ui.Row().Key(key+"status").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
-		ui.Icon(icons.goal).Style(style.FontSize(13), style.TextColor(pal.TextSecondary))
-		ui.Text(a.t("goal."+status)).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.NoShrink(true))
-		ui.Text(g.Objective).Tooltip(g.Objective).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true))
-		switch status {
-		case "active":
-			action("pause")
-		case "idle", "paused", "blocked", "usageLimited", "budgetLimited":
-			action("resume")
-		}
-		action("clear")
-	})
-}
-
 func (a *App) sendGoalCommand(tab *ChatTab, t *Thread, text string) {
-	if t.RunHandle == nil {
+	if t.Provider != ProviderCodex || t.RunHandle == nil {
 		a.sendOrQueuePrompt(tab, t, text, nil, nil)
 		return
 	}

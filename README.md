@@ -76,6 +76,10 @@ Click the target beside the attachment button or type `/goal`. The **Goal mode**
 
 **Codex** reports the objective and status above the composer. Use `/goal` to check a saved goal, `/goal pause` to pause, `/goal resume` to continue or `/goal clear` to remove it. Use Stop to interrupt the current turn immediately.
 
+Grok Build and OpenCode (2.4.6+ with goal metadata) can also report live goal state. Claude Code reports goal changes through CLI acknowledgments. Cove labels completion as an estimate after a successful model turn with no pending background tasks. A later goal check can reopen it. Expand the status bar for the full objective, reported token usage and latest check when available. Cove restores the last snapshot on reopen. An idle goal is not running.
+
+For Codex, enable usage tracking and click the refresh icon on a usage-limited goal to request one automatic resume. Cove waits for a successful quota poll with capacity in every reported window, then checks the goal again with Codex. A new turn, session switch or app restart cancels this request. Budget limits require manual action.
+
 For other agents, click the **Goal mode** label to see this session’s goal commands. Press Esc to close the menu and keep your draft. Commands queue while the agent is busy. The CLI version, configuration and installed plugins determine what works.
 
 | Agent | Goal shortcuts |
@@ -83,7 +87,7 @@ For other agents, click the **Goal mode** label to see this session’s goal com
 | Claude Code, CodeBuddy | Check status and clear |
 | OpenCode, Hermes, Qwen Code, DeepSeek Harness, Oh My Pi, Pi (with goal extension) | Check status, pause, resume and clear |
 | Kimi | Check status, pause, resume and cancel with `/goal cancel` |
-| Grok Build | Check status, pause and resume |
+| Grok Build | Check status, pause and resume. The live goal bar also offers clear. |
 | Kiro, MiMo Code | Clear |
 | ZCode | Resume |
 | GitHub Copilot CLI | Use `/goal` or the advertised `/autopilot` alias and turn it off with `off` |

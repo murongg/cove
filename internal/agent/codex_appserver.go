@@ -1335,6 +1335,23 @@ func startCodexAppServerWithArgs(
 				}
 			}
 
+			// A quota reset may come much later. The CLI can have replaced,
+			// paused or cleared the target while Cove was waiting.
+			if expected := req.SessionGoal; expected != nil && expected.Status == "usageLimited" && req.Prompt == "/goal resume" {
+				method, params := codexGoalRequest("", sid)
+				reply, err := callRPC(initCtx, method, params)
+				if err != nil {
+					return err
+				}
+				var current struct {
+					Goal *Goal `json:"goal"`
+				}
+				if sid != req.SessionID || reply.Error != nil || json.Unmarshal(reply.Result, &current) != nil || current.Goal == nil || current.Goal.Status != expected.Status || current.Goal.Objective != expected.Objective || current.Goal.ID != expected.ID {
+					emit(Event{Kind: EventStatus, StatusKey: "goal.failed"})
+					emit(Event{Kind: EventTurnCompleted})
+					return nil
+				}
+			}
 			method, params := codexTurnRequest(req, sid, skills)
 			turnActive.Store(true)
 			turnResp, err := callRPC(initCtx, method, params)
