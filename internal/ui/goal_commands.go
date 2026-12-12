@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
@@ -74,13 +75,13 @@ func (a *App) renderGoalMenu(pal components.Palette, pane *ChatPane, tab *ChatTa
 	card, _, _ := anchoredPopoverCard(pal, key, a.SimplePicker.Anchor, 260, 200, 81, bounds)
 	card.Children(func() {
 		if t.supportsGoal() {
-			controls := agent.GoalControls(agent.Provider(t.Provider))
+			controls := t.goalControls()
 			for _, control := range controls {
 				prompt := strings.Replace(control.Prompt, "/goal", goalPrefix(t.Provider, t), 1)
 				components.MenuItem(pal, key+control.LabelKey, goalControlIcon(control.LabelKey), a.t(control.LabelKey), prompt, nil).OnClick(func() {
 					dismiss()
 					if a.checkAgentCLI(t.Provider) && !a.isRemovingWorktree(t) {
-						a.sendOrQueuePrompt(tab, t, prompt, nil, nil)
+						a.sendGoalCommand(tab, t, prompt)
 						a.Sync()
 					}
 				})
@@ -149,4 +150,50 @@ func (a *App) renderTerminalGoals(pal components.Palette, pane *ChatPane, tab *C
 			}
 		}
 	})
+}
+
+// Grok versions reporting structured goals also accept clear. Keep the
+// command-only fallback limited to the older command set.
+func (t *Thread) goalControls() []agent.GoalControl {
+	controls := agent.GoalControls(agent.Provider(t.Provider))
+	if t.Provider == ProviderGrok && t.goal != nil {
+		controls = append(controls, agent.GoalControl{LabelKey: "goal.clear", Prompt: "/goal clear"})
+	}
+	return controls
+}
+
+// Only exact control arguments are actions. An objective like "pause the
+// mock job" must remain a regular draft, even when the old goal is cleared.
+func (t *Thread) goalControlKey(text string) string {
+	if !agent.IsGoalCommand(agent.Provider(t.Provider), text) {
+		return ""
+	}
+	_, args := agent.SplitSlashCommand(text)
+	for _, c := range t.goalControls() {
+		_, arg := agent.SplitSlashCommand(c.Prompt)
+		if args == arg {
+			return c.LabelKey
+		}
+	}
+	return ""
+}
+
+func (t *Thread) goalActionPending(key string) bool {
+	return key != "" && (t.pendingGoal == key || slices.ContainsFunc(t.Queue, func(m QueuedMessage) bool {
+		return t.goalControlKey(m.Text) == key
+	}))
+}
+
+func (a *App) discardGoalControls(t *Thread, all bool) {
+	before := len(t.Queue)
+	t.Queue = slices.DeleteFunc(t.Queue, func(m QueuedMessage) bool {
+		key := t.goalControlKey(m.Text)
+		return key != "" && (all || key == "goal.pause" || key == "goal.resume")
+	})
+	if len(t.Queue) != before {
+		if a.canSyncSignals() {
+			bumpSig(t.turnRev)
+		}
+		a.publishQueue(t)
+	}
 }

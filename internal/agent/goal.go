@@ -11,6 +11,17 @@ import (
 // Goal is an immutable session snapshot. Claude completion is inferred from turn outcomes.
 type Goal config.SavedGoal
 
+func (goal *Goal) matchesCodexSnapshot(raw json.RawMessage) bool {
+	var result struct {
+		Goal *Goal `json:"goal"`
+	}
+	if json.Unmarshal(raw, &result) != nil || result.Goal == nil {
+		return false
+	}
+	current := result.Goal
+	return current.ID == goal.ID && current.Objective == goal.Objective && current.Status == goal.Status
+}
+
 func codexGoalRequest(args, sid string) (string, map[string]any) {
 	p := map[string]any{"threadId": sid, "origin": "user"}
 	switch args {

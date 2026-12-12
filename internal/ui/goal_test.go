@@ -105,7 +105,7 @@ func TestGoalComposer(t *testing.T) {
 		<-th.RunHandle.Done()
 	}
 	tester.Frame()
-	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal resume" || tab.ensureComposerSig().Peek() != "Keep draft" {
+	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal resume" || runner.reqs[0].SessionGoal == nil || tab.ensureComposerSig().Peek() != "Keep draft" {
 		t.Fatalf("resume overwrote draft or misrouted: %v", runner.reqs)
 	}
 }
@@ -827,5 +827,128 @@ func TestCodexGoalStatusEcho(t *testing.T) {
 	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventStatus, StatusKey: "goal.paused"}, nil, false)
 	if msg.Tools == nil || len(msg.Tools.Items) != 1 {
 		t.Fatal("duplicate pause in the timeline")
+	}
+}
+
+func TestGoalQueueIsolation(t *testing.T) {
+	for _, change := range []string{"replace", "clear", "session", "commands", "complete"} {
+		t.Run(change, func(t *testing.T) {
+			a := NewApp()
+			a.DisableLiveTerminal()
+			defer a.Close()
+			th := &Thread{ID: "mock", Provider: ProviderOpenCode, SessionID: "mock-session", AvailableCommands: []agent.SlashCommand{{Name: "goal"}}, goal: &agent.Goal{ID: "a", Objective: "Example", Status: "active"}, Status: StatusRunning}
+			a.Threads = []*Thread{th}
+			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
+			msg := &Message{ID: "mock-msg"}
+			report := func(goal *agent.Goal) {
+				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: goal}, nil, false)
+			}
+			a.sendGoalCommand(nil, th, "/goal pause")
+			a.sendOrQueuePrompt(nil, th, "/goal  pause", nil, nil)
+			if len(th.Queue) != 1 {
+				t.Errorf("repeated pause queued %d times", len(th.Queue))
+			}
+			a.sendOrQueuePrompt(nil, th, "ordinary", nil, nil)
+			a.sendOrQueuePrompt(nil, th, "/goal pause the mock job", nil, nil)
+			report(&agent.Goal{ID: "a", Objective: "Example", Status: "active", TokensUsed: 32})
+			if len(th.Queue) != 3 {
+				t.Errorf("counter update disturbed queue: %v", th.Queue)
+			}
+			switch change {
+			case "replace":
+				report(&agent.Goal{ID: "b", Objective: "Example", Status: "active"})
+			case "clear":
+				report(nil)
+			case "session":
+				a.setThreadSession(th, "new-session")
+			case "commands":
+				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{}}, nil, false)
+			case "complete":
+				report(&agent.Goal{ID: "a", Objective: "Example", Status: "complete"})
+			}
+			if len(th.Queue) != 2 || th.Queue[0].Text != "ordinary" || th.Queue[1].Text != "/goal pause the mock job" {
+				t.Fatalf("stale control or lost draft: %v", th.Queue)
+			}
+			th.cancelTurn()
+		})
+	}
+}
+
+func TestGoalLiveControlSingleFlight(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	th := &Thread{ID: "mock", Provider: ProviderCodex, Workspace: WorkspaceQuick, SessionID: "mock-session", Status: StatusRunning, goal: &agent.Goal{Objective: "Example", Status: "active"}}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: true}}
+	entered := make(chan string, 2)
+	release := make(chan struct{})
+
+	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithSteer(func(s string, _ []string) bool { entered <- s; <-release; return true })
+	tester := ui.NewTester(a.View, 1080, 720)
+	if err := tester.Click("Pause"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-entered; got != "/goal pause" {
+		t.Fatal(got)
+	}
+	tester.Frame()
+	r, visible := tester.Find("Pause")
+	if !visible {
+		close(release)
+		t.Fatal("action moved during request")
+	}
+	tester.ClickAt(r.Center())
+	close(release)
+	frameUntil(t, tester, "goal control reply", func() bool { return th.pendingGoal == "" })
+	if len(entered) > 0 {
+		t.Fatal("sent another pause while request was pending")
+	}
+}
+
+func TestGoalBannerLifecycle(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderOpenCode, SessionID: "mock-session", Status: StatusReady, AvailableCommands: []agent.SlashCommand{}}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderOpenCode: {Installed: true}}
+	tester := ui.NewTester(a.View, 880, 580)
+	if _, ok := tester.Find("Check goal support"); ok {
+		t.Error("unavailable toggle after command discovery")
+	}
+	msg := &Message{ID: "m"}
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "goal"}}}, nil, false)
+	report := func(status string, n int64) {
+		a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventGoal, SessionID: th.SessionID, Goal: &agent.Goal{ID: "mock-id", Status: status, Objective: "Verify a long synthetic example and the dependent mock modules across several configurations without truncating the original goal", TokensUsed: n}}, nil, false)
+		tester.Frame()
+	}
+	report("paused", 2)
+	if err := tester.Click("Show goal details"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	rev := th.turnRev.Peek()
+	report("paused", 3)
+	if th.turnRev.Peek() != rev || !tester.HasText("3 tokens") {
+		t.Error("counter refresh invalidated the whole chat or missed the detail")
+	}
+	report("complete", 3)
+	if tester.HasText("3 tokens") {
+		t.Fatal("completed goal remained expanded")
+	}
+	if _, ok := tester.Find("Show goal details"); !ok {
+		t.Fatal("cannot inspect completed goal")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "goal-complete.png"), tester.Image())
 	}
 }

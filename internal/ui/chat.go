@@ -3982,7 +3982,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					a.trackChat(&t.turnRev)
 					_ = a.sig.locale.Get()
 					isRunning, _ := threadActiveRun(t)
-					a.renderGoal(pal, pane, tab, t)
+					ui.Dynamic(func() {
+						trackRev(&t.goalRev)
+						a.renderGoal(pal, pane, tab, t)
+					})
 					if len(t.tasks) > 0 {
 						a.renderAgentTasks(pal, pane, tab, t)
 					}

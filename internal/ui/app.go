@@ -2211,7 +2211,10 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 
 func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
 	if busy, _ := threadActiveRun(t); busy {
-		if t.monitoringTasks() && !agent.IsGoalCommand(agent.Provider(t.Provider), text) && a.continueWithTasks(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
+		if t.monitoringTasks() && a.continueWithTasks(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
+			return
+		}
+		if t.goalActionPending(t.goalControlKey(text)) {
 			return
 		}
 		a.enqueueMessage(t, QueuedMessage{

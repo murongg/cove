@@ -124,6 +124,10 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 			area.SetTextSelection(end, end)
 		}
 		if !active {
+			// Keep an existing draft removable if a capability disappears mid-edit.
+			if t != nil && t.AvailableCommands != nil && !t.supportsGoal() {
+				return
+			}
 			components.IconButton(pal, label, icons.goal, false).Key(key).Tooltip(label).OnClick(toggle)
 			return
 		}
@@ -160,20 +164,40 @@ func (a *App) sendGoalCommand(tab *ChatTab, t *Thread, text string) {
 	}
 	// Goal controls must reach the live server even while a turn is running.
 	// Never cancel the turn or resubmit the command if a live request fails.
+	key := t.goalControlKey(text)
+	if key != "" {
+		if t.pendingGoal != "" {
+			return
+		}
+		t.pendingGoal = key
+		bumpSig(t.goalRev)
+	}
 	if t.background != nil {
 		a.steerBackgroundRun(t, QueuedMessage{Text: text})
 		return
 	}
 	h := t.RunHandle
 	go func() {
-		if !h.Steer(text, nil) {
-			a.postOnUI(func() {
-				if a.threadByID(t.ID) == t {
-					a.toast(a.t("goal.failed"))
-				}
-			})
-		}
+		ok := h.Steer(text, nil)
+		a.postOnUI(func() {
+			if t.RunHandle != h || a.threadByID(t.ID) != t {
+				return
+			}
+			t.finishGoalControl(key)
+			if !ok {
+				a.toast(a.t("goal.failed"))
+			}
+		})
 	}()
+}
+
+// A state change can arrive before the RPC reply. An older pause reply
+// must not unlock a resume that the user has already requested.
+func (t *Thread) finishGoalControl(key string) {
+	if key != "" && key == t.pendingGoal {
+		t.pendingGoal = ""
+		bumpSig(t.goalRev)
+	}
 }
 
 func codexGoalCommand(t *Thread, text string) bool {

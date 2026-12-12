@@ -459,6 +459,8 @@ type Thread struct {
 	AvailableCommands []agent.SlashCommand
 	goal              *agent.Goal
 	goalAt            time.Time
+	pendingGoal       string
+	goalRev           *ui.Signal[int]
 	resumeOnQuota     bool
 	goalUnsupported   bool
 	goalFallback      string

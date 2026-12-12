@@ -183,22 +183,30 @@ func TestClaudeGoalReports(t *testing.T) {
 	}
 }
 
-func TestLimitedGoalResumeChecksServer(t *testing.T) {
+func TestGoalControlChecksServer(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("COVE_GOAL_HELPER", "1")
 	for _, tc := range []struct {
-		limited, objective string
-		want               []string
+		command, status, objective string
+		want                       []string
 	}{
-		{"0", "changed task", []string{"paused"}},
-		{"1", "different task", []string{"usageLimited"}},
-		{"1", "Check mock data\nand verify", []string{"usageLimited", "active", "complete"}},
+		{"clear", "paused", "different task", []string{"paused"}},
+		{"pause", "active", "Check mock data\nand verify", []string{"paused"}},
+		{"resume", "paused", "different task", []string{"paused"}},
+		{"resume", "paused", "Check mock data\nand verify", []string{"paused", "active", "complete"}},
+		{"resume", "usageLimited", "changed task", []string{"paused"}},
+		{"resume", "usageLimited", "different task", []string{"usageLimited"}},
+		{"resume", "usageLimited", "Check mock data\nand verify", []string{"usageLimited", "active", "complete"}},
 	} {
-		t.Setenv("COVE_GOAL_LIMITED", tc.limited)
-		req := RunRequest{Provider: ProviderCodex, SessionID: "mock-thread", Prompt: "/goal resume", WorktreePath: t.TempDir(), SessionGoal: &Goal{Objective: tc.objective, Status: "usageLimited"}}
+		if tc.want[0] == "usageLimited" {
+			t.Setenv("COVE_GOAL_LIMITED", "1")
+		} else {
+			t.Setenv("COVE_GOAL_LIMITED", "0")
+		}
+		req := RunRequest{Provider: ProviderCodex, SessionID: "mock-thread", Prompt: "/goal " + tc.command, WorktreePath: t.TempDir(), SessionGoal: &Goal{Objective: tc.objective, Status: tc.status}}
 		var statuses []string
 		h, err := startCodexAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperCodexGoal$"}, req, func(e Event) {
 			if e.Kind == EventGoal && e.Goal != nil {
@@ -210,7 +218,7 @@ func TestLimitedGoalResumeChecksServer(t *testing.T) {
 		}
 		<-h.Done()
 		if !slices.Equal(statuses, tc.want) {
-			t.Fatalf("resume transitions %v, want %v", statuses, tc.want)
+			t.Errorf("%s transitions %v, want %v", tc.command, statuses, tc.want)
 		}
 	}
 }
@@ -226,5 +234,24 @@ func TestClaudeGoalResumeCheck(t *testing.T) {
 	})
 	if found == nil || found.Status != "active" || found.Checks != 3 || found.LastCheck != "mock feedback" || req.SessionGoal.Checks != 2 {
 		t.Fatal(found)
+	}
+}
+
+func TestClaudeGoalRequiresFinalAnswer(t *testing.T) {
+	for _, reason := range []string{"tool_use", "max_tokens", "refusal", "pause_turn", "end_turn"} {
+		t.Run(reason, func(t *testing.T) {
+			parse := claudeParserForSession(RunRequest{Provider: ProviderClaude, SessionID: "mock", SessionGoal: &Goal{Objective: "Example", Status: "active"}})
+			completed := false
+			emit := func(e Event) {
+				if e.Kind == EventGoal && e.Goal != nil && e.Goal.Status == "complete" {
+					completed = true
+				}
+			}
+			parse(`{"type":"assistant","session_id":"mock","message":{"model":"mock","stop_reason":"`+reason+`","content":[{"type":"text","text":"Synthetic example"}]}}`, emit)
+			parse(`{"type":"result","session_id":"mock","subtype":"success"}`, emit)
+			if completed != (reason == "end_turn") {
+				t.Errorf("inferred completion %t", completed)
+			}
+		})
 	}
 }

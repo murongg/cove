@@ -1274,7 +1274,7 @@ func startCodexAppServerWithArgs(
 				threadParams["config"] = cfg
 			}
 
-			command, _ := SplitSlashCommand(req.Prompt)
+			command, args := SplitSlashCommand(req.Prompt)
 			if command == "goal" && (len(req.Images) > 0 || len(req.Files) > 0) {
 				return fmt.Errorf("codex thread/goal/set: unsupported attachments")
 			}
@@ -1335,18 +1335,15 @@ func startCodexAppServerWithArgs(
 				}
 			}
 
-			// A quota reset may come much later. The CLI can have replaced,
-			// paused or cleared the target while Cove was waiting.
-			if expected := req.SessionGoal; expected != nil && expected.Status == "usageLimited" && req.Prompt == "/goal resume" {
+			// Another client can change a goal while Cove is disconnected.
+			// The reader publishes the current snapshot before we decide to mutate it.
+			if expected := req.SessionGoal; expected != nil && command == "goal" && (args == "resume" || args == "pause" || args == "clear") {
 				method, params := codexGoalRequest("", sid)
 				reply, err := callRPC(initCtx, method, params)
 				if err != nil {
 					return err
 				}
-				var current struct {
-					Goal *Goal `json:"goal"`
-				}
-				if sid != req.SessionID || reply.Error != nil || json.Unmarshal(reply.Result, &current) != nil || current.Goal == nil || current.Goal.Status != expected.Status || current.Goal.Objective != expected.Objective || current.Goal.ID != expected.ID {
+				if sid != req.SessionID || reply.Error != nil || !expected.matchesCodexSnapshot(reply.Result) {
 					emit(Event{Kind: EventStatus, StatusKey: "goal.failed"})
 					emit(Event{Kind: EventTurnCompleted})
 					return nil

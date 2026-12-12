@@ -139,8 +139,9 @@ type claudeEnvelope struct {
 }
 
 type claudeMessage struct {
-	Model   string        `json:"model"`
-	Content []claudeBlock `json:"content"`
+	StopReason string        `json:"stop_reason"`
+	Model      string        `json:"model"`
+	Content    []claudeBlock `json:"content"`
 }
 
 type claudeBlock struct {

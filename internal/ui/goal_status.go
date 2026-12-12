@@ -18,7 +18,8 @@ func (t *Thread) goalSeconds(now time.Time) int64 {
 	return sec
 }
 
-func (t *Thread) freezeGoalClock() {
+func (t *Thread) finishGoalTurn() {
+	t.pendingGoal = ""
 	if t.goal == nil || t.goal.Status != "active" || t.RunHandle == nil {
 		return
 	}
@@ -34,13 +35,27 @@ func goalStatusKey(provider Provider, status string) string {
 	return "goal." + status
 }
 
-func (a *App) applyGoalReport(t *Thread, msg *Message, next *agent.Goal, failed bool) {
-	prev := t.goal
+func sameGoal(prev, next *agent.Goal) bool {
+	return prev != nil && next != nil && prev.ID == next.ID && prev.Objective == next.Objective
+}
+
+func (a *App) applyGoalReport(t *Thread, msg *Message, ev agent.Event) {
+	if ev.SessionID == "" || ev.SessionID != t.SessionID {
+		return
+	}
+	failed := ev.Err != ""
+	if failed != t.goalUnsupported {
+		t.goalUnsupported = failed
+		if a.canSyncSignals() {
+			bumpSig(t.sessionRev)
+		}
+	}
+	prev, next := t.goal, ev.Goal
 	if next == nil && prev == nil || next != nil && prev != nil && *prev == *next {
 		return
 	}
 	now := time.Now()
-	same := prev != nil && next != nil && prev.ID == next.ID && prev.Objective == next.Objective
+	same := sameGoal(prev, next)
 	// Claude and OpenCode don't report elapsed time. Count only active turns.
 	if same && next.TimeUsedSeconds == 0 && (t.Provider == ProviderClaude || t.Provider == ProviderOpenCode) {
 		snapshot := *next
@@ -50,9 +65,30 @@ func (a *App) applyGoalReport(t *Thread, msg *Message, next *agent.Goal, failed 
 	if !same || next.Status != "usageLimited" {
 		t.resumeOnQuota = false
 	}
-	t.goal, t.goalAt = next, now
 	transition := !same || prev.Status != next.Status
+	if transition {
+		t.pendingGoal = ""
+		// Ignore accounting revisions. A new objective invalidates all old
+		// controls, a status change only invalidates pending pause/resume.
+		a.discardGoalControls(t, !same)
+		if !same || next.Status == "complete" {
+			for _, pane := range a.Panes {
+				if i := pane.threadTabIndex(t.ID); i >= 0 {
+					pane.Tabs[i].goalExpanded = false
+				}
+			}
+		}
+	}
+	t.goal, t.goalAt = next, now
 	check := same && next.LastCheck != "" && next.Checks > prev.Checks
+	// Accounting revisions don't affect the timeline. Rebuilding a whole
+	// turn for each counter update can cancel unrelated pointer clicks.
+	if !transition && !check {
+		if a.canSyncSignals() {
+			bumpSig(t.goalRev)
+		}
+		return
+	}
 	// A session restore is a snapshot, not work performed in the current reply.
 	if msg != nil && !failed {
 		if prev != nil && transition {
@@ -66,7 +102,8 @@ func (a *App) applyGoalReport(t *Thread, msg *Message, next *agent.Goal, failed 
 			a.addStatusItem(msg, a.tf("goal.checkNumber", map[string]any{"count": next.Checks}), next.LastCheck)
 		}
 	}
-	if !t.IsDemo && (transition || check) {
+	a.syncAgentEvent(t, msg, agent.EventGoal)
+	if !t.IsDemo {
 		a.savePreferences()
 	}
 }

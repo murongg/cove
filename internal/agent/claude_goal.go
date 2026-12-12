@@ -8,9 +8,9 @@ import (
 var claudeActiveGoal = regexp.MustCompile(`(?s)^Goal active: (.+) \((?:not yet evaluated|[0-9]+ turns?)\)$`)
 
 type claudeGoal struct {
-	session string
-	current Goal
-	worked  bool
+	session  string
+	current  Goal
+	answered bool
 }
 
 func (g *claudeGoal) observe(e claudeEnvelope, busy bool, emit func(Event)) {
@@ -26,9 +26,7 @@ func (g *claudeGoal) observe(e claudeEnvelope, busy bool, emit func(Event)) {
 			return
 		}
 		if e.Message.Model != "<synthetic>" {
-			if e.Message.Model != "" && g.current.Status == "active" {
-				g.worked = true
-			}
+			g.answered = g.current.Status == "active" && e.Message.finalAnswer()
 			return
 		}
 		// Only CLI-generated acknowledgements are authoritative, never model prose.
@@ -57,7 +55,7 @@ func (g *claudeGoal) observe(e claudeEnvelope, busy bool, emit func(Event)) {
 			g.current = Goal{Objective: objective}
 		}
 		g.current.Status = "active"
-		g.worked = false
+		g.answered = false
 	case "user":
 		if !e.IsSynthetic || e.Message == nil || len(e.Message.Content) != 1 || g.current.Objective == "" {
 			return
@@ -69,13 +67,13 @@ func (g *claudeGoal) observe(e claudeEnvelope, busy bool, emit func(Event)) {
 		g.current.Status = "active"
 		g.current.LastCheck = strings.TrimSpace(reason)
 		g.current.Checks++
-		g.worked = false
+		g.answered = false
 	case "result":
 		// Claude has no completion event. A clean model turn without pending
 		// tasks suggests the Stop hook passed. Later hook feedback can reopen it.
-		worked := g.worked
-		g.worked = false
-		if !worked || busy || e.IsError || e.Subtype != "success" || e.TerminalReason != "" && e.TerminalReason != "completed" {
+		answered := g.answered
+		g.answered = false
+		if !answered || busy || e.IsError || e.Subtype != "success" || e.TerminalReason != "" && e.TerminalReason != "completed" {
 			return
 		}
 		g.current.Status = "complete"
@@ -84,4 +82,22 @@ func (g *claudeGoal) observe(e claudeEnvelope, busy bool, emit func(Event)) {
 	}
 	snapshot := g.current
 	emit(Event{Kind: EventGoal, SessionID: e.SessionID, Goal: &snapshot})
+}
+
+// A successful process exit can follow a tool call or a truncated response.
+// Older CLIs omit stop_reason, so require a final text block as well.
+func (m *claudeMessage) finalAnswer() bool {
+	if m.Model == "" || m.StopReason != "" && m.StopReason != "end_turn" {
+		return false
+	}
+	hasText := false
+	for _, block := range m.Content {
+		switch block.Type {
+		case "tool_use":
+			return false
+		case "text":
+			hasText = hasText || strings.TrimSpace(block.Text) != ""
+		}
+	}
+	return hasText
 }

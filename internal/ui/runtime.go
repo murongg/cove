@@ -826,6 +826,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.Status = StatusRunning
 	th.StartedAt = time.Now()
 	th.resumeOnQuota = false
+	th.pendingGoal = th.goalControlKey(prompt)
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
 	msg.activityComplete = false
@@ -858,7 +859,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		ContextWindow:          th.ContextWindowID,
 		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
 	}
-	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && req.Prompt == "/goal resume") {
+	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
 		req.SessionGoal = th.goal
 	}
 	// Decorate only the outgoing request. The visible message, retry text
@@ -1010,7 +1011,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				if th.RunHandle != wrapperHandle {
 					return
 				}
-				th.freezeGoalClock()
+				th.finishGoalTurn()
 				th.RunHandle = nil
 				th.runningMessage = nil
 				msg.outcome = agent.TurnFailed
@@ -1066,6 +1067,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				break
 			}
 		}
+	}
+	if ev.Kind == agent.EventGoal {
+		a.applyGoalReport(th, msg, ev)
+		return
 	}
 	// Claude repeats the session ID on each chunk. A pending fork still
 	// needs the acknowledgement even when the ID happens to be unchanged.
@@ -1383,19 +1388,13 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 
-	case agent.EventGoal:
-		if ev.SessionID != "" && ev.SessionID == th.SessionID {
-			a.applyGoalReport(th, msg, ev.Goal, ev.Err != "")
-			th.goalUnsupported = ev.Err != ""
-			if th.goalUnsupported && a.canSyncSignals() {
-				bumpSig(th.sessionRev)
-			}
-		}
 	case agent.EventCommands:
 		// A reported empty list differs from a session that has not reported yet.
 		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
 		if th.supportsGoal() {
 			th.goalFallback = ""
+		} else {
+			a.discardGoalControls(th, true)
 		}
 
 	case agent.EventSessionInfo:
@@ -1525,7 +1524,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				msg.WorkDuration = fmt.Sprintf("%ds", sec)
 			}
 		}
-		th.freezeGoalClock()
+		th.finishGoalTurn()
 		th.RunHandle = nil
 		th.runningMessage = nil
 		th.Status = StatusReady
@@ -1745,7 +1744,7 @@ func (th *Thread) cancelTurn() {
 	th.sessionRelease = th.RunHandle.Done()
 	th.RunHandle.Cancel()
 	th.tasks = nil
-	th.freezeGoalClock()
+	th.finishGoalTurn()
 	th.RunHandle = nil
 	if msg := th.runningMessage; msg != nil {
 		msg.outcome = agent.TurnCancelled
@@ -2196,6 +2195,10 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		// Pi and ZCode discover worktree commands before the new session ID.
 		if th.SessionID != "" && th.Provider != ProviderPi && th.Provider != ProviderZCode {
 			th.AvailableCommands = nil
+		}
+		if th.SessionID != "" {
+			a.discardGoalControls(th, true)
+			th.pendingGoal = ""
 		}
 		th.SessionID = sessionID
 		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
