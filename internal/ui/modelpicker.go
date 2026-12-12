@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"slices"
 	"strings"
 
 	"cove/internal/agent"
@@ -902,13 +903,19 @@ func (a *App) renderCustomModelRow(pal components.Palette, keyPrefix string, onA
 
 func (a *App) renderModelPickerPopover(pal components.Palette) {
 	ui.Show(func() bool { return a.sig.modelPickerOpen.Get() }, func() {
-		ui.Dynamic(func() {
+		// Rebuilding the card replays its entrance. Track changes to the available
+		// agents here, but refresh the selected provider and its catalog inside it.
+		available := ui.NewMemoFunc(func() []modelOption {
 			a.sig.overlayRev.Get()
+			return a.selectableAgents()
+		}, slices.Equal[[]modelOption])
+		ui.Dynamic(func() {
 			if !a.ModelPicker.Open {
 				return
 			}
 			winBounds := a.currentWinBounds()
 			if a.ModelPicker.ForSettings {
+				a.sig.overlayRev.Get()
 				a.renderSettingsModelPickerPopoverContent(pal, winBounds)
 				return
 			}
@@ -940,7 +947,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				activeProv, activeModelID, activeEffort, _ = tab.composerAgent(boundThread)
 			}
 
-			agents := a.selectableAgents()
+			agents := available.Get()
 			cardW := float32(318)
 			var alternatives []modelOption
 			if boundThread != nil {
@@ -972,28 +979,27 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 
 			card, px, py := anchoredPopoverCard(pal, "model-picker-card", a.ModelPicker.Anchor, cardW, 240, 81, winBounds)
 			card.Style(s.Padding(10), s.Gap(8))
-			if len(alternatives) > 0 && a.ModelPicker.handoffSearch != nil {
-				card.Children(func() {
+			agentScroll := ui.NewScrollState()
+			currentModels := func() (Provider, bool, []agent.ModelChoice) {
+				a.sig.overlayRev.Get()
+				prov := activeProv
+				if a.canSelectAgent(a.ModelPicker.Provider) {
+					prov = a.ModelPicker.Provider
+				}
+				if _, installed := a.isCLIInstalled(prov); !installed {
+					return prov, false, nil
+				}
+				return prov, true, a.modelsForWorkspace(prov, a.ModelPicker.workDir)
+			}
+			renderContent := func() {
+				viewingProv, installed, choices := currentModels()
+				if len(alternatives) > 0 && a.ModelPicker.handoffSearch != nil {
 					a.renderHandoffPicker(pal, pane, boundThread, alternatives)
-				})
-				return
-			}
-
-			viewingProv := activeProv
-			if a.canSelectAgent(a.ModelPicker.Provider) {
-				viewingProv = a.ModelPicker.Provider
-			}
-
-			_, installed := a.isCLIInstalled(viewingProv)
-			var choices []agent.ModelChoice
-			if installed {
-				choices = a.modelsForWorkspace(viewingProv, a.ModelPicker.workDir)
-			}
-			if a.ModelPicker.SubmenuIdx >= len(choices) {
-				a.ModelPicker.SubmenuIdx = -1
-			}
-
-			card.Children(func() {
+					return
+				}
+				if a.ModelPicker.SubmenuIdx >= len(choices) {
+					a.ModelPicker.SubmenuIdx = -1
+				}
 				if viewingProv == "" {
 					a.renderAgentUnavailable(pal, "")
 					return
@@ -1037,7 +1043,11 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 							a.applyPickedModel(viewingProv, customID, "")
 						})
 					}
-					a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, 210, func(modelID, effort string) {
+					listHeight := s.MaxHeight(210)
+					if len(alternatives) > 0 {
+						listHeight = s.Grow(1)
+					}
+					a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
 						a.applyPickedModel(viewingProv, modelID, effort)
 					})
 					if installed && boundThread != nil && viewingProv == ProviderCodeBuddy && boundThread.Provider == ProviderCodeBuddy {
@@ -1045,10 +1055,12 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 					}
 				}
 				if len(alternatives) > 0 {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Stretch)).Children(func() {
+					// The card is anchored at the bottom. Keep the agent buttons under the
+					// pointer even when the new catalog has only one row.
+					ui.Row().Style(s.Width(s.Fill), s.Height(298), s.Gap(10), s.Align(s.Stretch)).Children(func() {
 						ui.Column().Style(s.Width(150), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
 							ui.Text(a.t("handoff.switch")).Style(s.Padding(0, 5), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-							ui.ScrollView().Key("switch-agents-"+tab.ID).Style(s.Width(s.Fill), s.MaxHeight(246)).Children(func() {
+							ui.ScrollView().Key("switch-agents-"+tab.ID).TrackScroll(agentScroll).Style(s.Width(s.Fill), s.MaxHeight(246)).Children(func() {
 								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 									for _, o := range agents {
 										brandGhostButton(pal, o.Name+" ›", o.Provider, o.Provider == viewingProv).Key("switch-"+tab.ID+"-"+string(o.Provider)).Style(s.Width(s.Fill), s.Justify(s.Start)).OnClick(func() {
@@ -1072,12 +1084,14 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				} else {
 					renderModels()
 				}
-			})
+			}
+			card.Children(func() { ui.Dynamic(renderContent) })
 
 			// Floating Thinking-effort cascading side submenu card (isolated reactive region
 			// so hovering model rows never remounts the primary list buttons mid-click).
 			ui.Dynamic(func() {
 				_ = a.ModelPicker.ensureSubmenuRev().Get()
+				viewingProv, _, choices := currentModels()
 				a.renderThinkingEffortSubmenu(pal, "eff-", viewingProv, choices, activeProv, activeModelID, activeEffort, px, py, cardW, 82, winBounds, func(modelID, effort string) {
 					a.applyPickedModel(viewingProv, modelID, effort)
 				})
@@ -1195,7 +1209,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 				}
 			})
 
-			a.renderModelChoiceList(pal, "set-mdl-", prov, choices, prov, activeModelID, activeEffort, py, 230, onSelect)
+			a.renderModelChoiceList(pal, "set-mdl-", prov, choices, prov, activeModelID, activeEffort, py, s.MaxHeight(230), onSelect)
 			a.renderCustomModelRow(pal, "set-mdl-", func(customID string) {
 				onSelect(customID, "")
 			})
@@ -1215,10 +1229,11 @@ func (a *App) renderModelChoiceList(
 	choices []agent.ModelChoice,
 	activeProv Provider,
 	activeModelID, activeEffort string,
-	fallbackY, maxH float32,
+	fallbackY float32,
+	listHeight s.Attr,
 	onSelect func(modelID, effort string),
 ) {
-	ui.ScrollView().Key(keyPrefix+"scroll").Style(s.MaxHeight(maxH), s.Width(s.Fill)).Children(func() {
+	ui.ScrollView().Key(keyPrefix+"scroll").Style(listHeight, s.Width(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 			for i, ch := range choices {
 				idx := i

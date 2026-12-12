@@ -10,6 +10,84 @@ import (
 	"cove/internal/agent"
 )
 
+func TestModelPickerStaysInPlaceWhenSwitchingAgents(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true, ProviderOpenCode: true}
+	app.ProviderModels = map[Provider][]agent.ModelChoice{
+		ProviderCodex: {{ID: "small", Label: "Small"}},
+		ProviderOpenCode: {
+			{ID: "a", Label: "Model A"}, {ID: "b", Label: "Model B"},
+			{ID: "c", Label: "Model C"}, {ID: "d", Label: "Model D"},
+			{ID: "e", Label: "Model E"}, {ID: "f", Label: "Model F"},
+			{ID: "g", Label: "Model G"},
+		},
+	}
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(500 * time.Millisecond)
+	title := app.t("handoff.switch")
+	start, ok := tester.Find(title)
+	if !ok {
+		t.Fatal("missing agent switcher")
+	}
+	check := func(model string) {
+		t.Helper()
+		if !tester.HasExactText(model) {
+			t.Fatalf("missing model %q", model)
+		}
+		if got, ok := tester.Find(title); !ok || got != start {
+			t.Errorf("switcher moved while showing %s: got %+v, want %+v", model, got, start)
+		}
+	}
+	for _, tc := range []struct{ button, model string }{{"Codex ›", "Small"}, {"OpenCode ›", "Model A"}} {
+		if err := tester.Click(tc.button); err != nil {
+			t.Fatal(err)
+		}
+		check(tc.model)
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, "agent-switch-"+tc.model+".png"), tester.Image())
+		}
+		tester.Advance(500 * time.Millisecond)
+		check(tc.model)
+	}
+	first, _ := tester.Find("Model A")
+	last, ok := tester.Find("Model G")
+	if !ok {
+		t.Fatal("missing final model")
+	}
+	tester.Scroll(first.Center(), 0, 1000)
+	if got, ok := tester.Find("Model G"); !ok || got.Y >= last.Y {
+		t.Fatal("long model list did not scroll")
+	}
+	app.ProviderModels[ProviderOpenCode] = []agent.ModelChoice{{ID: "updated", Label: "Updated"}}
+	app.markOverlays()
+	tester.Frame()
+	check("Updated")
+}
+
+func TestModelPickerKeepsAgentScrollPosition(t *testing.T) {
+	_, tester := newHeadlessApp(true, "en")
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(500 * time.Millisecond)
+	first, _ := tester.Find("Claude ›")
+	tester.Scroll(first.Center(), 0, 1000)
+	last, ok := tester.Find("CodeBuddy ›")
+	if !ok {
+		t.Fatal("missing last agent")
+	}
+	if err := tester.Click("CodeBuddy ›"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := tester.Find("CodeBuddy ›"); !ok || got != last {
+		t.Fatalf("selected agent moved from %+v to %+v", last, got)
+	}
+}
+
 func TestModelPickerAgentSearch(t *testing.T) {
 	for _, locale := range []string{"zh-Hans", "en"} {
 		t.Run(locale, func(t *testing.T) {
