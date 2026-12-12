@@ -58,9 +58,10 @@ type ToolCall struct {
 
 // MessageImage describes a preview in a mobile chat turn.
 type MessageImage struct {
-	ID  string `json:"id"`
-	Alt string `json:"alt"`
-	URL string `json:"url,omitempty"`
+	ID       string `json:"id"`
+	Alt      string `json:"alt"`
+	URL      string `json:"url,omitempty"`
+	Markdown string `json:"markdown,omitempty"`
 }
 
 // Message represents one user or assistant turn in a thread transcript.

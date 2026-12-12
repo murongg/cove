@@ -407,6 +407,17 @@ func (b imageThreadBackend) ThreadByID(id string) (core.Thread, error) {
 	return b.thread, nil
 }
 
+func TestMarkdownImageReferences(t *testing.T) {
+	root := t.TempDir()
+	images := messageImages(core.Thread{WorktreePath: root}, core.Message{
+		Role: "assistant", ImageFiles: []string{filepath.Join(root, "mock.png")},
+		Text: "示例\n\n![same](mock.png) and ![same](https://example.test/mock.png)",
+	})
+	if len(images) != 2 || images[0].Markdown != "![same](mock.png)" || images[1].Markdown != "![same](https://example.test/mock.png)" {
+		t.Fatalf("unexpected references: %+v", images)
+	}
+}
+
 func TestThreadMessageImages(t *testing.T) {
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.png")
@@ -469,6 +480,9 @@ func TestThreadMessageImages(t *testing.T) {
 		if got.Code != http.StatusOK || got.Header().Get("Content-Type") != "image/png" || !bytes.Equal(got.Body.Bytes(), png) {
 			t.Fatalf("image response: status=%d, content type=%q", got.Code, got.Header().Get("Content-Type"))
 		}
+	}
+	if thread.Messages[0].Images[0].Markdown != "![Synthetic](fixture.png)" {
+		t.Error("missing original Markdown for inline placement")
 	}
 	if len(thread.Messages[2].Images) != 0 {
 		t.Fatal("absolute reference outside the workspace must not be shared")

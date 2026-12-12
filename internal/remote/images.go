@@ -28,15 +28,20 @@ type messageImage struct {
 
 func messageImages(thread core.Thread, message core.Message) []messageImage {
 	var images []messageImage
-	seen := make(map[string]bool)
-	appendImage := func(key, alt, remoteURL, root, path string) {
-		if seen[key] {
+	positions := make(map[string]int)
+	appendImage := func(key, alt, remoteURL, root, path, markup string) {
+		if index, ok := positions[key]; ok {
+			// Tool output may already have registered this file before the prose.
+			if images[index].Markdown == "" && markup != "" {
+				images[index].Markdown = markup
+				images[index].Alt = alt
+			}
 			return
 		}
-		seen[key] = true
+		positions[key] = len(images)
 		hash := sha256.Sum256([]byte(key))
 		images = append(images, messageImage{
-			MessageImage: core.MessageImage{ID: hex.EncodeToString(hash[:16]), Alt: alt, URL: remoteURL},
+			MessageImage: core.MessageImage{ID: hex.EncodeToString(hash[:16]), Alt: alt, URL: remoteURL, Markdown: markup},
 			root:         root, path: path,
 		})
 	}
@@ -48,7 +53,7 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 	if home, err := os.UserHomeDir(); err == nil {
 		roots = append(roots, filepath.Join(home, ".codex", "generated_images"))
 	}
-	appendLocal := func(path, alt string, attached bool) {
+	appendLocal := func(path, alt, markup string, attached bool) {
 		if !filepath.IsAbs(path) {
 			if !filepath.IsAbs(thread.WorktreePath) {
 				return
@@ -60,7 +65,7 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 			alt = filepath.Base(path)
 		}
 		if attached {
-			appendImage(path, alt, "", filepath.Dir(path), filepath.Base(path))
+			appendImage(path, alt, "", filepath.Dir(path), filepath.Base(path), markup)
 			return
 		}
 		// An Agent can write arbitrary Markdown. Resolve its images through a
@@ -71,13 +76,13 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 			}
 			rel, err := filepath.Rel(root, path)
 			if err == nil && filepath.IsLocal(rel) && rel != "." {
-				appendImage(path, alt, "", root, rel)
+				appendImage(path, alt, "", root, rel, markup)
 				return
 			}
 		}
 	}
 	for _, path := range message.ImageFiles {
-		appendLocal(path, "", message.Role == "user")
+		appendLocal(path, "", "", message.Role == "user")
 	}
 	if !strings.Contains(message.Text, "[") {
 		return images
@@ -88,6 +93,10 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 		for j, node := range inlines {
 			if (node.Kind != parser.Image && node.Kind != parser.Link) || node.Pending {
 				continue
+			}
+			markup := ""
+			if node.Kind == parser.Image {
+				markup = message.Text[node.Start:node.End]
 			}
 			alt := parser.PlainText(inlines[j+1 : node.Next])
 			dest, err := url.Parse(node.Dest)
@@ -107,7 +116,7 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 			switch dest.Scheme {
 			case "https":
 				if dest.Hostname() != "" && dest.User == nil {
-					appendImage(dest.String(), alt, dest.String(), "", "")
+					appendImage(dest.String(), alt, dest.String(), "", "", markup)
 				}
 			case "file":
 				if dest.Host == "" || strings.EqualFold(dest.Host, "localhost") {
@@ -115,11 +124,11 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 					if runtime.GOOS == "windows" && len(path) > 2 && path[0] == '/' && path[2] == ':' {
 						path = path[1:]
 					}
-					appendLocal(filepath.FromSlash(path), alt, false)
+					appendLocal(filepath.FromSlash(path), alt, markup, false)
 				}
 			case "":
 				if dest.Host == "" && dest.Path != "" {
-					appendLocal(filepath.FromSlash(dest.Path), alt, false)
+					appendLocal(filepath.FromSlash(dest.Path), alt, markup, false)
 				}
 			}
 		}

@@ -368,9 +368,9 @@ private fun ChatBody(
 }
 
 @Composable
-private fun MessageImages(turn: ChatTurn, threadID: String, store: CoveStore) {
+private fun MessageImage(image: ChatImage, turn: ChatTurn, threadID: String, store: CoveStore) {
     val pal = LocalCovePalette.current
-    for (image in turn.images) key(image.id) {
+    key(image.id) {
         val preview by produceState<ImageBitmap?>(null, threadID, turn.id, image) {
             value = null
             try {
@@ -405,6 +405,12 @@ private fun MessageImages(turn: ChatTurn, threadID: String, store: CoveStore) {
 }
 
 @Composable
+private fun RemainingImages(turn: ChatTurn, threadID: String, store: CoveStore, blocks: List<CoveMarkdownBlock>) {
+    val placed = blocks.filterIsInstance<CoveMarkdownBlock.Image>().map { it.image.id }.toSet()
+    turn.images.filterNot { it.id in placed }.forEach { MessageImage(it, turn, threadID, store) }
+}
+
+@Composable
 private fun UserBubble(turn: ChatTurn, threadID: String, store: CoveStore) {
     val pal = LocalCovePalette.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -419,10 +425,13 @@ private fun UserBubble(turn: ChatTurn, threadID: String, store: CoveStore) {
             if (!turn.attachedSummary.isNullOrBlank()) {
                 Text(turn.attachedSummary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted)
             }
-            if (turn.text.isNotEmpty()) {
-                CoveMarkdownView(turn.text, baseFontSize = 14.sp, compact = true)
+            val blocks = remember(turn.text, turn.images) { CoveMarkdownParser.parse(turn.text, turn.images) }
+            if (blocks.isNotEmpty()) {
+                CoveMarkdownView(blocks, baseFontSize = 14.sp, compact = true) {
+                    MessageImage(it, turn, threadID, store)
+                }
             }
-            MessageImages(turn, threadID, store)
+            RemainingImages(turn, threadID, store, blocks)
         }
     }
 }
@@ -545,6 +554,11 @@ private fun AssistantTurnCard(
             }
         }
 
+        val sections = remember(turn.timeline, turn.images) {
+            turn.timeline.filterIsInstance<ChatTimelineEntry.Text>().associate {
+                it.id to CoveMarkdownParser.parse(it.text, turn.images)
+            }
+        }
         if (turn.timeline.isEmpty()) {
             if (turn.tools.isNotEmpty()) {
                 ChatActivity(turn.id, turn.tools, expandedTools)
@@ -555,7 +569,9 @@ private fun AssistantTurnCard(
                 key(entry.id) {
                     when (entry) {
                         is ChatTimelineEntry.Text -> if (entry.text.isNotBlank()) {
-                            CoveMarkdownView(entry.text, baseFontSize = 14.5.sp)
+                            CoveMarkdownView(sections.getValue(entry.id)) {
+                                MessageImage(it, turn, thread.id, store)
+                            }
                         }
                         is ChatTimelineEntry.Activity -> if (entry.tools.isNotEmpty()) {
                             ChatActivity(
@@ -579,11 +595,14 @@ private fun AssistantTurnCard(
         }
 
         // Full Block + Inline Markdown Prose
-        if (turn.assistantProse.isNotBlank()) {
-            CoveMarkdownView(turn.assistantProse, baseFontSize = 14.5.sp)
+        val blocks = remember(turn.assistantProse, turn.images) {
+            CoveMarkdownParser.parse(turn.assistantProse, turn.images)
+        }
+        if (blocks.isNotEmpty()) {
+            CoveMarkdownView(blocks) { MessageImage(it, turn, thread.id, store) }
         }
 
-        MessageImages(turn, thread.id, store)
+        RemainingImages(turn, thread.id, store, blocks + sections.values.flatten())
 
         if (turn.changedFiles.isNotEmpty()) {
             Column(

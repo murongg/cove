@@ -263,7 +263,12 @@ data class AgentQuestion(
 data class AgentQuestionAnswer(val selected: List<Int> = emptyList(), val other: String = "")
 
 @Serializable
-data class ChatImage(val id: String, val alt: String, val url: String? = null)
+data class ChatImage(
+    val id: String,
+    val alt: String,
+    val url: String? = null,
+    val markdown: String? = null
+)
 
 data class ChatTurn(
     val id: String = UUID.randomUUID().toString(),
