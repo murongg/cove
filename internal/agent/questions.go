@@ -663,3 +663,48 @@ func FormatQuestionReply(items []QuestionItem, answers []QuestionAnswer, otherLa
 	}
 	return strings.Join(blocks, "\n\n")
 }
+
+// PublicQuestions removes secret defaults from persisted question cards.
+func PublicQuestions(items []QuestionItem) []QuestionItem {
+	out := slices.Clone(items)
+	for i, q := range out {
+		if q.IsSecret && q.TextInput != nil {
+			input := *q.TextInput
+			input.Prefill = ""
+			out[i].TextInput = &input
+		}
+	}
+	return out
+}
+
+// PublicAnswers strips secret values before a decision enters a replay journal or saved chat.
+func PublicAnswers(items []QuestionItem, answers []QuestionAnswer) []QuestionAnswer {
+	if len(items) != len(answers) {
+		return nil
+	}
+	clean := append([]QuestionAnswer(nil), answers...)
+	for i, q := range items {
+		if q.IsSecret {
+			clean[i] = QuestionAnswer{}
+		}
+	}
+	return clean
+}
+
+func FormatAsyncReply(items []QuestionItem, answers []QuestionAnswer) string {
+	var blocks []string
+	for i, answer := range answers {
+		if i >= len(items) || items[i].IsSecret {
+			continue
+		}
+		q := items[i]
+		text := answer.Other
+		if len(answer.Selected) > 0 && answer.Selected[0] >= 0 && answer.Selected[0] < len(q.Options) {
+			text = q.Options[answer.Selected[0]].Label
+		}
+		if text != "" {
+			blocks = append(blocks, "> "+strings.Join(strings.Fields(q.Prompt), " ")+"\n\n"+text)
+		}
+	}
+	return strings.Join(blocks, "\n\n")
+}

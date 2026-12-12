@@ -112,6 +112,7 @@ type SavedMessage struct {
 	TimelineRecorded  bool               `json:"timeline_recorded,omitempty"`
 	Plan              []SavedPlanStep    `json:"plan,omitempty"`
 	Usage             *SavedUsage        `json:"usage,omitempty"`
+	Questions         json.RawMessage    `json:"questions,omitempty"`
 	Approvals         []SavedApproval    `json:"approvals,omitempty"`
 	ChangedFiles      []SavedChangedFile `json:"changed_files,omitempty"`
 	CI                []SavedCI          `json:"ci,omitempty"`

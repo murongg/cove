@@ -163,6 +163,7 @@ func TestHeadlessPreservesSavedChangedFiles(t *testing.T) {
 	}
 	if err := config.SaveThreadMessages(prefsPath, threadID, []config.SavedMessage{{
 		ID: "mock-answer", Text: "Updated the sample.", ChangedFiles: []config.SavedChangedFile{want},
+		Questions: json.RawMessage(`[{"id":"mock-history","submitted":true}]`),
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +183,10 @@ func TestHeadlessPreservesSavedChangedFiles(t *testing.T) {
 	}
 	engine := restore()
 	engine.persistThreadMessagesLocked(engine.findThreadLocked(threadID))
+	history, err := config.LoadThreadMessages(prefsPath, threadID)
+	if err != nil || len(history) != 1 || !strings.Contains(string(history[0].Questions), "mock-history") {
+		t.Errorf("lost desktop question history: %v, %v", history, err)
+	}
 
 	thread, err := restore().ThreadByID(threadID)
 	if err != nil {
@@ -1154,4 +1159,117 @@ func TestEngineUnreadLifecycle(t *testing.T) {
 		t.Fatal("question event should mark thread unread")
 	}
 	r3.finish()
+}
+
+func TestAsyncQuestionQueuesWithoutBlocking(t *testing.T) {
+	done := make(chan struct{})
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		emit(agent.Event{Kind: agent.EventQuestions, AsyncQuestionID: "mock-async", Questions: []agent.QuestionItem{{Prompt: "Mock color?", Options: []agent.QuestionOption{{Label: "Blue"}}}}})
+		return agent.NewRunHandle(func() {}, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	defer close(done)
+	th, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "Mock prompt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := engine.ThreadByID(th.ID)
+	m := snap.Messages[len(snap.Messages)-1]
+	if len(m.Questions) != 1 || m.hasPendingQuestion() || snap.Status != "running" {
+		t.Fatal("async question missing or blocking")
+	}
+	in := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{0}}}}
+	if err := engine.AnswerQuestion(t.Context(), th.ID, m.Questions[0].ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.AnswerQuestion(t.Context(), th.ID, m.Questions[0].ID, in); !errors.Is(err, ErrQuestionClosed) {
+		t.Fatal("accepted duplicate")
+	}
+	snap, _ = engine.ThreadByID(th.ID)
+	if len(snap.QueuedMessages) != 1 || snap.QueuedMessages[0].Text != "> Mock color?\n\nBlue" {
+		t.Fatalf("queue: %+v", snap.QueuedMessages)
+	}
+}
+
+func TestAsyncQuestionExpiresOnNextTurn(t *testing.T) {
+	runner := &fakeRunner{onStart: func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		if req.Prompt == "mock-first" {
+			emit(agent.Event{Kind: agent.EventQuestions, AsyncQuestionID: "mock", Questions: []agent.QuestionItem{{Prompt: "Mock choice?"}}})
+		}
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(nil, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	th, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "mock-first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.bgWG.Wait()
+	first, _ := engine.ThreadByID(th.ID)
+	if len(first.Messages[1].Questions) != 1 {
+		t.Fatal("lost optional question at completion")
+	}
+	if _, err := engine.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "mock-next"}); err != nil {
+		t.Fatal(err)
+	}
+	engine.bgWG.Wait()
+	second, _ := engine.ThreadByID(th.ID)
+	if len(second.Messages[1].Questions) != 0 || len(first.Messages[1].Questions) != 1 {
+		t.Fatal("stale actions or mutated prior snapshot")
+	}
+}
+
+func TestAsyncQuestionTimeline(t *testing.T) {
+	for _, withTool := range []bool{false, true} {
+		m := Message{ID: "mock-turn", Role: "assistant", Text: "Mock intro."}
+		add := func(id, prompt string) {
+			echo := prompt + "\n- Mock choice"
+			m.Text += "\n\n" + echo
+			m.AddAsyncQuestion(id, []agent.QuestionItem{{Prompt: prompt}}, echo, len(m.Text))
+		}
+		add("first", "Mock one?")
+		if withTool {
+			m.Tools = []ToolCall{{ID: "mock-tool", Kind: "command", TextOffset: len(m.Text)}}
+			m.timelineRecorded = true
+		}
+		m.Text += "\n\nMock middle."
+		add("second", "Mock two?")
+		m.Text += "\n\nMock end."
+		presentMessage(&m)
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire Message
+		if err = json.Unmarshal(data, &wire); err != nil {
+			t.Fatal(err)
+		}
+		var parts []string
+		for _, entry := range wire.Timeline {
+			switch entry.Kind {
+			case "text":
+				parts = append(parts, entry.Text)
+			case "question":
+				parts = append(parts, entry.QuestionID)
+			case "activity":
+				parts = append(parts, entry.Tools[0].ID)
+			}
+		}
+		want := "Mock intro.|first|Mock middle.|second|Mock end."
+		if withTool {
+			want = "Mock intro.|first|mock-tool|Mock middle.|second|Mock end."
+		}
+		if wire.Text != m.Text || len(wire.Questions) != 2 || strings.Join(parts, "|") != want {
+			t.Errorf("unexpected timeline with tool=%t: %q", withTool, parts)
+		}
+	}
 }

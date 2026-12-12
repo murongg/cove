@@ -1793,7 +1793,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			return m.activityGroups(prose.Get())
 		}, func(a, b []activityGroup) bool {
 			return slices.EqualFunc(a, b, func(a, b activityGroup) bool {
-				return a.prose == b.prose && a.end == b.end && a.question == b.question &&
+				return a.prose == b.prose && a.end == b.end && a.card == b.card && a.question == b.question &&
 					a.afterQuestion == b.afterQuestion && slices.Equal(a.items, b.items)
 			})
 		})
@@ -1837,6 +1837,9 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 		// Keep disclosure controls mounted as more tools join the same group.
 		ui.ForStore(groups, func(g activityGroup) string {
+			if g.card != nil {
+				return "live-question-" + g.card.ID
+			}
 			if g.question {
 				return "timeline-question"
 			}
@@ -1850,6 +1853,15 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 						Style(style.FontWeight(components.WeightRegular))
 				}
 			})
+			if g.Peek().card != nil {
+				ui.Dynamic(func() {
+					a.trackChat(&t.turnRev)
+					_ = a.sig.locale.Get()
+					isLast := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
+					a.renderQuestionCard(pal, pane, tab, t, m, g.Get().card, isLast)
+				})
+				return
+			}
 			if g.Peek().question {
 				ui.Dynamic(func() {
 					a.trackChat(&t.turnRev)
@@ -1912,9 +1924,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			if qCard != nil && !questionInline {
 				a.renderQuestionCard(pal, pane, tab, t, m, qCard, isLast)
 			}
-			for _, card := range m.LiveQuestions {
-				a.renderQuestionCard(pal, pane, tab, t, m, card, isLast)
-			}
+
 			if afterText != "" && !questionInline {
 				wt := ""
 				if t != nil {
@@ -3652,14 +3662,7 @@ func (a *App) applyApprovalDecision(t *Thread, m *Message, ap *ApprovalCard, dec
 		tool.Approval = outcome
 	}
 
-	switch {
-	case t.pendingApproval() != nil:
-		t.Status = StatusWaiting
-	case t.RunHandle != nil:
-		t.Status = StatusRunning
-	default:
-		t.Status = StatusReady
-	}
+	t.refreshRequestStatus()
 	a.publishRemoteEvent("approval.resolved", map[string]string{"thread_id": t.ID, "id": ap.ID})
 }
 
@@ -3980,6 +3983,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							components.GhostButton(pal, a.t("handoff.preview"), nil, pal.TextSecondary, false).Key("peek-" + pane.ID + "-" + tab.ID).OnClick(func() { a.peekSwitch(h) })
 							components.GhostButton(pal, a.t("handoff.cancelSwitch"), icons.closeX, pal.TextMuted, false).Key("cancel-" + pane.ID + "-" + tab.ID).OnClick(func() { tab.pendingSwitch = nil; a.markChat() })
 						})
+					}
+					if card, _ := t.nextQuestion(); card != nil {
+						components.GhostButton(pal, a.t("chat.goToQuestion"), icons.listChecks, pal.Warning, false).
+							Key("jump-question-" + pane.ID + "-" + tab.ID).OnClick(func() { tab.revealQuestion(pane, t) })
 					}
 					if len(t.Queue) > 0 {
 						a.renderQueueStrip(pal, pane, tab, t, isRunning)

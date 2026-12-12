@@ -91,6 +91,8 @@ type ChatTab struct {
 	TrayScroll        *ui.ScrollState
 	LastTrayLines     int
 	ForceScrollBottom bool
+	questionTargets   map[*QuestionCardState]ui.Element
+	jumpQuestion      *QuestionCardState
 
 	// Per-tab draft state when ThreadID == "" (New Chat canvas).
 	NewSessionMode NewSessionMode

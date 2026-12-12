@@ -236,7 +236,8 @@ data class AgentQuestionnaire(
     val items: List<AgentQuestion>,
     @SerialName("can_cancel") val canCancel: Boolean,
     @SerialName("before_text") val beforeText: String? = null,
-    @SerialName("after_text") val afterText: String? = null
+    @SerialName("after_text") val afterText: String? = null,
+    @SerialName("async") val isAsync: Boolean = false
 ) {
     fun canSubmit(answers: List<AgentQuestionAnswer>): Boolean {
         val answered = answers.map { it.selected.isNotEmpty() || it.other.isNotBlank() }
@@ -362,7 +363,7 @@ data class AgentThread(
     val unread: Boolean = false
 ) {
     val hasPendingQuestion: Boolean
-        get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.isNotEmpty() } == true
+        get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.any { question -> !question.isAsync } } == true
 }
 
 data class ApprovalGate(

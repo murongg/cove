@@ -11,6 +11,7 @@ import (
 )
 
 type activityGroup struct {
+	card          *QuestionCardState
 	prose         string
 	end           int
 	items         []*ToolCallItem
@@ -24,11 +25,24 @@ type replyProse struct {
 }
 
 func (m *Message) activityGroups(reply replyProse) []activityGroup {
-	if m.Tools == nil {
-		return nil
+	var items []*ToolCallItem
+	if m.Tools != nil {
+		items = m.Tools.Items
+	}
+	// A question and the next tool can have identical byte offsets. Preserve
+	// their arrival order even when no prose separates them.
+	var cards map[*ToolCallItem]*QuestionCardState
+	if len(m.LiveQuestions) > 0 {
+		items = slices.Clone(items)
+		cards = make(map[*ToolCallItem]*QuestionCardState)
+		for i, c := range m.LiveQuestions {
+			anchor := &ToolCallItem{textOffset: c.offset}
+			cards[anchor] = c
+			items = slices.Insert(items, min(len(items), c.toolIndex+i), anchor)
+		}
 	}
 	prose := core.TurnProse{Before: reply.before, After: reply.after, QuestionEnd: reply.questionEnd}
-	groups := core.GroupActivities(m.Text, prose, m.Tools.Items, false, func(item *ToolCallItem) int { return item.textOffset })
+	groups := core.GroupActivities(m.Text, prose, items, len(cards) > 0, func(item *ToolCallItem) int { return item.textOffset })
 	if len(groups) == 0 {
 		return nil
 	}
@@ -38,9 +52,20 @@ func (m *Message) activityGroups(reply replyProse) []activityGroup {
 			end := len(strings.TrimRight(m.Text[:g.End], "\r\n"))
 			g.Prose = m.withoutQuestionEcho(g.Prose, end)
 		}
-		out = append(out, activityGroup{
-			prose: g.Prose, end: g.End, items: g.Items, question: g.Question, afterQuestion: g.AfterQuestion,
-		})
+		group := activityGroup{prose: g.Prose, end: g.End, question: g.Question, afterQuestion: g.AfterQuestion}
+		for _, item := range g.Items {
+			card := cards[item]
+			if group.card != nil || card != nil && len(group.items) > 0 {
+				out = append(out, group)
+				group = activityGroup{end: g.End, afterQuestion: g.AfterQuestion}
+			}
+			if card != nil {
+				group.card = card
+			} else {
+				group.items = append(group.items, item)
+			}
+		}
+		out = append(out, group)
 	}
 	return out
 }
@@ -57,7 +82,7 @@ func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thr
 			return false
 		}
 		entries := groups.Get()
-		return len(entries) > 0 && entries[len(entries)-1].items[0] == first
+		return len(entries) > 0 && len(entries[len(entries)-1].items) > 0 && entries[len(entries)-1].items[0] == first
 	})
 	toggle := func() {
 		expanded := !open.Peek()

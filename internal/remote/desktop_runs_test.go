@@ -187,3 +187,41 @@ func (w *notifyingResponse) Write(data []byte) (int, error) {
 	w.onWrite()
 	return n, err
 }
+
+type withdrawnQuestion struct{}
+
+func (withdrawnQuestion) Pending() bool                     { return false }
+func (withdrawnQuestion) Reply([]agent.QuestionAnswer) bool { return false }
+
+type withdrawingRunner struct{}
+
+func (withdrawingRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	emit(agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-id", Questions: []agent.QuestionItem{{Prompt: "Mock choice?", IsSecret: true, TextInput: &agent.QuestionTextInput{Prefill: "mock-secret"}}}, QuestionRequest: withdrawnQuestion{}})
+	emit(agent.Event{Kind: agent.EventQuestions})
+	done := make(chan struct{})
+	close(done)
+	return agent.NewRunHandle(nil, done), nil
+}
+
+func TestDesktopRunWithdrawsCancelledQuestion(t *testing.T) {
+	server := newDesktopRuns(t.TempDir(), withdrawingRunner{})
+	t.Cleanup(server.close)
+	path := "/runs/" + NewDesktopRunID()
+	server.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, path, bytes.NewBufferString(`{"ThreadID":"mock-thread","Prompt":"mock task"}`)))
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path+"/events", nil))
+	if bytes.Contains(res.Body.Bytes(), []byte("mock-secret")) {
+		t.Error("secret prefill stored in replay")
+	}
+	dec := json.NewDecoder(res.Body)
+	for dec.More() {
+		var ev DesktopEvent
+		if err := dec.Decode(&ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.QuestionID == "mock-id" && !ev.QuestionReply {
+			return
+		}
+	}
+	t.Fatal("missing withdrawal ID in background replay")
+}

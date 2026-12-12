@@ -494,6 +494,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					CI:               slices.Clone(sm.CI),
 					timelineRecorded: sm.TimelineRecorded,
 				}
+				msg.restoreQuestions(sm.Questions)
 				if len(sm.ChangedFiles) > 0 {
 					paths := make([]string, 0, len(sm.ChangedFiles))
 					files := make([]*DiffFile, 0, len(sm.ChangedFiles))
@@ -724,6 +725,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			Text:             m.Text,
 			WorkDuration:     m.WorkDuration,
 			BackgroundRun:    m.backgroundRun,
+			Questions:        m.savedQuestions(),
 			Usage:            (*config.SavedUsage)(m.Usage),
 			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
 			CI:               slices.Clone(m.CI),
@@ -810,6 +812,9 @@ func threadMessagesFingerprint(th *Thread) string {
 		writeSep(m.Text)
 		writeSep(string(m.HandoffFrom))
 		writeSep(string(m.HandoffTo))
+		if data := m.savedQuestions(); len(data) > 0 {
+			writeSep(string(data))
+		}
 		if m.timelineRecorded {
 			writeSep("timeline")
 		}

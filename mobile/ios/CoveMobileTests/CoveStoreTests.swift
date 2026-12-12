@@ -315,6 +315,14 @@ struct CoveStoreTests {
         #expect(store.composerChips.isEmpty)
     }
 
+    @Test func asyncQuestionAllowsFollowUps() throws {
+        let raw = #"{"id":"mock-async","async":true,"can_cancel":true,"items":[]}"#
+        let question = try JSONDecoder().decode(AgentQuestionnaire.self, from: Data(raw.utf8))
+        var thread = try #require(SyntheticBackendClient().snapshot.threads.first)
+        thread.messages.append(ChatTurn(role: .assistant, text: "", isStreaming: true, questions: [question]))
+        #expect(!thread.hasPendingQuestion)
+    }
+
     @Test func liveQuestionKeepsComposerDraft() async throws {
         var backend = SyntheticBackendClient()
         let raw = #"{"id":"mock-q","can_cancel":true,"items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true}]}"#

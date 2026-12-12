@@ -81,6 +81,7 @@ type Message struct {
 	Images            []MessageImage  `json:"images,omitempty"`
 	ImageFiles        []string        `json:"-"` // Host-only attachment paths.
 
+	savedQuestions   []byte // Preserve desktop history without reviving its RPC actions.
 	activities       []ToolCall
 	timelineRecorded bool
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"cove/internal/agent"
@@ -16,6 +17,7 @@ var (
 )
 
 type Questionnaire struct {
+	Async      bool                 `json:"async,omitempty"`
 	ID         string               `json:"id"`
 	Items      []agent.QuestionItem `json:"items"`
 	CanCancel  bool                 `json:"can_cancel"`
@@ -93,7 +95,7 @@ func (in AnswerQuestionInput) Validate(items []agent.QuestionItem, canCancel boo
 }
 
 func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string, in AnswerQuestionInput) error {
-	if strings.HasSuffix(questionID, "-text") {
+	if strings.HasSuffix(questionID, "-text") || strings.HasSuffix(questionID, "-async") {
 		_, err := e.sendMessage(ctx, threadID, SendMessageInput{}, questionID, in)
 		return err
 	}
@@ -111,7 +113,7 @@ func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string
 		return ErrQuestionClosed
 	}
 	for i, question := range message.Questions {
-		if question.ID != questionID || !question.pending() {
+		if question.ID != questionID || question.Async || !question.pending() {
 			continue
 		}
 		if !in.Validate(question.Items, question.CanCancel) {
@@ -126,7 +128,7 @@ func (e *Engine) AnswerQuestion(ctx context.Context, threadID, questionID string
 		}
 		// Copy before mutation: thread detail can be encoding a previous snapshot.
 		message.Questions = append(append([]Questionnaire(nil), message.Questions[:i]...), message.Questions[i+1:]...)
-		if len(message.Questions) == 0 && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
+		if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
 			thread.Status = "running"
 		}
 		e.bus.Publish("question.resolved", map[string]string{"thread_id": threadID})
@@ -144,7 +146,7 @@ func (m Message) hasPendingQuestion() bool {
 		return false
 	}
 	for _, question := range m.Questions {
-		if question.pending() {
+		if !question.Async && question.pending() {
 			return true
 		}
 	}
@@ -171,6 +173,10 @@ func (q Questionnaire) reply(handle *agent.RunHandle, in AnswerQuestionInput) bo
 }
 
 func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.Event) {
+	if len(ev.Questions) > 0 && message.IsStreaming && ev.AsyncQuestionID != "" {
+		message.AddAsyncQuestion(fmt.Sprintf("%s-%s-async", message.ID, randomHex(8)), ev.Questions, ev.Text, len(message.Text))
+		return
+	}
 	if len(ev.Questions) != 0 && message.IsStreaming && (ev.QuestionRequest != nil && ev.QuestionRequest.Pending() ||
 		ev.QuestionRequest == nil && ev.QuestionID != "") {
 		question := Questionnaire{
@@ -188,7 +194,38 @@ func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.
 		}
 	}
 	message.Questions = pending
-	if len(pending) == 0 && thread.Status == "waiting" && !e.hasPendingApprovalLocked(thread.ID) {
+	if !message.hasPendingQuestion() && thread.Status == "waiting" && !e.hasPendingApprovalLocked(thread.ID) {
 		thread.Status = "running"
 	}
+}
+
+func (m *Message) takeAsyncAnswer(id string, in AnswerQuestionInput) (string, error) {
+	for i, q := range m.Questions {
+		if !q.Async || q.ID != id {
+			continue
+		}
+		if !in.Validate(q.Items, true) {
+			return "", ErrQuestionAnswer
+		}
+		text := agent.FormatAsyncReply(q.Items, in.Answers)
+		if !in.Cancel && strings.TrimSpace(text) == "" {
+			return "", ErrQuestionAnswer
+		}
+		m.Questions = slices.Delete(slices.Clone(m.Questions), i, i+1)
+		return text, nil
+	}
+	return "", ErrQuestionClosed
+}
+
+// AddAsyncQuestion leaves the original text intact for older clients. The
+// optional split only hides an exact provider echo at the recorded offset.
+func (m *Message) AddAsyncQuestion(id string, items []agent.QuestionItem, echo string, end int) {
+	q := Questionnaire{ID: id, Items: items, Async: true, CanCancel: true}
+	if echo != "" && end >= len(echo) && end <= len(m.Text) && strings.HasSuffix(m.Text[:end], echo) {
+		before := strings.TrimRight(m.Text[:end-len(echo)], "\r\n")
+		q.BeforeText = &before
+		q.sourceEnd = end
+		q.AfterText = strings.TrimLeft(m.Text[end:], "\r\n")
+	}
+	m.Questions = append(m.Questions, q)
 }
