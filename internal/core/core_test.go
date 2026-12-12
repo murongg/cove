@@ -1047,3 +1047,111 @@ func TestRemoteTypedQuestionValidation(t *testing.T) {
 		t.Fatal("fractional integer")
 	}
 }
+
+func TestEngineUnreadLifecycle(t *testing.T) {
+	type runControl struct {
+		emit   func(agent.Event)
+		finish func()
+	}
+	started := make(chan runControl, 4)
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		done := make(chan struct{})
+		finish := sync.OnceFunc(func() { close(done) })
+		started <- runControl{emit: emit, finish: finish}
+		return agent.NewRunHandle(finish, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nextRun := func() runControl {
+		t.Helper()
+		select {
+		case rc := <-started:
+			return rc
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for synthetic run")
+			return runControl{}
+		}
+	}
+	waitReady := func() Thread {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			cur, err := engine.ThreadByID(thread.ID)
+			if err == nil && cur.Status == "ready" {
+				return cur
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for thread ready")
+		return Thread{}
+	}
+
+	// 1. Cancelled turn must not mark thread unread.
+	if _, err := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Run 1"}); err != nil {
+		t.Fatal(err)
+	}
+	r1 := nextRun()
+	r1.emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled})
+	r1.finish()
+	if got := waitReady(); got.Unread {
+		t.Fatal("cancelled turn should not mark thread unread")
+	}
+
+	// 2. Approval request marks thread unread, and sending a follow-up message clears unread.
+	if _, err := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Run 2"}); err != nil {
+		t.Fatal(err)
+	}
+	r2 := nextRun()
+	r2.emit(agent.Event{
+		Kind:             agent.EventApproval,
+		ApprovalID:       "ap-synthetic",
+		ToolLabel:        "Bash",
+		ApprovalHeadline: "Run synthetic check",
+	})
+	cur, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cur.Unread || cur.Status != "waiting" {
+		t.Fatalf("approval event = unread %v, status %q; want true, waiting", cur.Unread, cur.Status)
+	}
+	if _, err := engine.ResolveApproval("ap-synthetic", "approved"); err != nil {
+		t.Fatal(err)
+	}
+	r2.finish()
+	_ = waitReady()
+
+	if _, err := engine.SendMessage(t.Context(), thread.ID, SendMessageInput{Text: "Run 3"}); err != nil {
+		t.Fatal(err)
+	}
+	cur, err = engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.Unread {
+		t.Fatal("sending a message should clear unread")
+	}
+	r3 := nextRun()
+	r3.emit(agent.Event{
+		Kind:       agent.EventQuestions,
+		QuestionID: "q-synthetic",
+		Questions:  []agent.QuestionItem{{Prompt: "Choose a synthetic option"}},
+	})
+	cur, err = engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cur.Unread {
+		t.Fatal("question event should mark thread unread")
+	}
+	r3.finish()
+}

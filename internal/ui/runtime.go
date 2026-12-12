@@ -1001,9 +1001,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				msg.finishStream()
 				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": err.Error()})
 				th.Status = StatusReady
-				if !a.threadIsVisible(th.ID) {
-					a.setThreadUnread(th, true)
-				}
+				a.markThreadUnreadAuto(th, true, true)
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
 				if a.NotifyComplete {
@@ -1287,6 +1285,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 					th.Status = StatusWaiting
 				}
 			}
+			a.markThreadUnreadAuto(th, true, false)
 		}
 
 	case agent.EventUsage:
@@ -1373,6 +1372,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if a.NotifyApproval {
 			a.notifyThreadApproval(th, ev.ApprovalID, ev.ApprovalHeadline, ev.ApprovalNote, params)
 		}
+		a.markThreadUnreadAuto(th, true, false)
 
 	case agent.EventLog:
 		if ev.Text != "" {
@@ -1467,8 +1467,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}))
 		}
 		// A queued follow-up keeps the session running until its final turn settles.
-		if (len(th.Queue) == 0 || msg.outcome != "" || th.pendingApproval() != nil) && !a.threadIsVisible(th.ID) {
-			th.Unread = true
+		// Explicitly cancelled turns should not trigger a new unread indicator.
+		if msg.outcome != agent.TurnCancelled &&
+			(len(th.Queue) == 0 || msg.outcome != "" || th.pendingApproval() != nil) {
+			a.markThreadUnreadAuto(th, false, false)
 		}
 		if !th.IsDemo {
 			a.savePreferences()
@@ -2121,6 +2123,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if a.NotifyApproval {
 				a.notifyThreadApproval(th, ev.ApprovalID, headline, ev.Message, nil)
 			}
+			a.markThreadUnreadAuto(th, true, false)
 			a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID, "id": ev.ApprovalID})
 			a.syncThreadTurn(th)
 
@@ -2132,9 +2135,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if th.Status == StatusRunning {
 				th.Status = StatusReady
 			}
-			if !a.threadIsVisible(th.ID) {
-				a.setThreadUnread(th, true)
-			}
+			a.markThreadUnreadAuto(th, true, true)
 			a.refreshThreadDiffsAsync(th, nil, false)
 			if a.NotifyComplete {
 				a.notifyThreadCompleted(th, latestAssistantMessage(th))

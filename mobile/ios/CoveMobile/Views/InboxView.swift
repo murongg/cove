@@ -307,7 +307,10 @@ public struct InboxView: View {
                 Button {
                     Task { await store.setThreadUnread(id: thread.id, unread: thread.unread != true) }
                 } label: {
-                    Label(l10n.t(thread.unread == true ? "inbox.markRead" : "inbox.markUnread"), systemImage: "circle")
+                    Label(
+                        l10n.t(thread.unread == true ? "inbox.markRead" : "inbox.markUnread"),
+                        systemImage: thread.unread == true ? "checkmark.circle" : "circle.fill"
+                    )
                 }
                 Button {
                     UIPasteboard.general.string = thread.branch

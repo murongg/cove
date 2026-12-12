@@ -153,6 +153,9 @@ func TestClicksDuringAgentStateChanges(t *testing.T) {
 		if !app.ProjectsSectionCollapsed {
 			t.Error("a second approval interrupted a click in the waiting filter")
 		}
+		if err := tester.Click("Tab " + th.Title); err != nil {
+			t.Fatal(err)
+		}
 		if err := tester.RightClick("Tab " + th.Title); err != nil {
 			t.Fatal(err)
 		}

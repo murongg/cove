@@ -638,11 +638,19 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 					renderProviderIcon(th.Provider, 13, pal)
 				})
 			}
-			fg := pal.TextMuted
-			if active {
-				fg = pal.Text
-			}
-			ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			ui.Text(title).Style(
+				style.FontSize(12),
+				style.FontWeight(components.WeightMedium),
+				style.Dynamic(func() style.Attr {
+					if active || (th != nil && th.watchUnread()) {
+						return style.TextColor(pal.Text)
+					}
+					return style.TextColor(pal.TextMuted)
+				}),
+				style.SingleLine(true),
+				style.Grow(1),
+				style.MinWidth(0),
+			)
 			if th != nil {
 				ui.Show(th.watchUnread, func() {
 					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(components.RadiusPill), style.Background(pal.Unread), style.NoShrink(true))
@@ -662,8 +670,9 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 				return
 			}
 			if ev.Button == 1 {
-				pane.ActiveTab = tabIdx
-				a.focusPane(pane)
+				// Keep the currently active tab intact so right-clicking a
+				// background tab (e.g. to mark read/unread or close) does not
+				// hijack focus or implicitly mark it read.
 				a.openTabContextMenu(pane, tab, tabBox.Bounds())
 				return
 			}

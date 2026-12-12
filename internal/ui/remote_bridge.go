@@ -1659,6 +1659,7 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 			msg.PermissionMode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
 		}
 		out = remoteQueuedMessage(msg)
+		d.app.setThreadUnread(th, false)
 		if busy, _ := threadActiveRun(th); busy {
 			d.app.enqueueMessage(th, msg)
 			d.app.markChat()

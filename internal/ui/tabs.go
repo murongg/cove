@@ -373,11 +373,16 @@ func (a *App) findPaneAndTab(paneID, tabID string) (*ChatPane, int, *ChatTab) {
 }
 
 func (a *App) focusPane(p *ChatPane) {
-	a.FocusedPane = a.paneIndex(p)
+	prevFocused := a.FocusedPane
+	nextFocused := a.paneIndex(p)
+	a.FocusedPane = nextFocused
 	if tab := p.currentTab(); tab != nil && tab.ThreadID != "" {
 		a.ActiveThreadID = tab.ThreadID
 		a.ActiveFileIdx = 0
 		a.recordNav(tab.ThreadID)
+		if nextFocused != prevFocused {
+			a.setThreadUnread(a.threadByID(tab.ThreadID), false)
+		}
 	}
 	a.markTabs()
 	a.markSidebar()
@@ -471,6 +476,7 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 	if tabIdx < 0 || tabIdx >= len(p.Tabs) {
 		return
 	}
+	prevThreadID := a.ActiveThreadID
 	p.removeTab(tabIdx)
 	if len(p.Tabs) == 0 {
 		if len(a.Panes) > 1 {
@@ -481,6 +487,9 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 	}
 	if a.paneIndex(p) == a.FocusedPane {
 		a.syncActiveThreadFromFocus()
+	}
+	if a.ActiveThreadID != "" && a.ActiveThreadID != prevThreadID {
+		a.setThreadUnread(a.threadByID(a.ActiveThreadID), false)
 	}
 	a.Sync()
 }
@@ -570,6 +579,8 @@ func (a *App) splitTabBeside(src *ChatPane, tabIdx int, dst *ChatPane, dir Split
 }
 
 func (a *App) openTabContextMenu(p *ChatPane, tab *ChatTab, anchor ui.Rect) {
+	a.closeRepoMenu()
+	a.closeSessionMenu()
 	a.TabMenu = TabContextMenuState{
 		Open:             true,
 		PaneID:           p.ID,
@@ -629,14 +640,64 @@ func (a *App) syncActiveThreadFromFocus() {
 }
 
 func (a *App) setThreadUnread(th *Thread, unread bool) {
-	if th == nil || th.Unread == unread {
+	if th == nil {
+		return
+	}
+	if th.Unread == unread {
+		if unread {
+			th.manualUnread = true
+		} else {
+			th.manualUnread = false
+		}
 		return
 	}
 	th.Unread = unread
-	a.markSidebar()
-	a.markTabs()
-	a.savePreferences()
+	th.manualUnread = unread
+	// Bump only the thread's turn signal so fine-grained unread watchers update
+	// without rebuilding the sidebar or tab strip mid-click.
+	bumpSig(th.turnRev)
+	if !th.IsDemo {
+		a.savePreferences()
+	}
 	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+}
+
+// markThreadUnreadAuto flags a background thread as unread when it is not
+// currently visible, preserving any explicit manual unread flag.
+func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
+	if th == nil || a.threadIsVisible(th.ID) {
+		return
+	}
+	if th.Unread {
+		return
+	}
+	th.Unread = true
+	th.manualUnread = false
+	bumpSig(th.turnRev)
+	if persist && !th.IsDemo {
+		a.savePreferences()
+	}
+	if publish {
+		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+	}
+}
+
+// clearAutoUnreadVisibleThreads clears background-generated unread badges on
+// tabs currently visible in the foreground while preserving explicit manual
+// "Mark as unread" flags.
+func (a *App) clearAutoUnreadVisibleThreads() {
+	if a.windowActive == nil || !a.windowActive.Get() || a.ShowSettings || a.ShowOnboarding {
+		return
+	}
+	for _, pane := range a.Panes {
+		tab := pane.currentTab()
+		if tab == nil || tab.ThreadID == "" {
+			continue
+		}
+		if th := a.threadByID(tab.ThreadID); th != nil && th.Unread && !th.manualUnread {
+			a.setThreadUnread(th, false)
+		}
+	}
 }
 
 func (a *App) threadIsVisible(id string) bool {

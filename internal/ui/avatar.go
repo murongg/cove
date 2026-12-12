@@ -88,6 +88,8 @@ func (a *App) renderRepoMenuButton(pal components.Palette, repo Repo, header ui.
 }
 
 func (a *App) openRepoMenu(id string, anchor ui.Rect) {
+	a.closeTabContextMenu()
+	a.closeSessionMenu()
 	a.repoMenu = repoMenuState{id: id, anchor: anchor}
 	a.markOverlays()
 }

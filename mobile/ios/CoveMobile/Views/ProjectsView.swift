@@ -177,13 +177,21 @@ public struct ProjectsView: View {
                                             HStack(spacing: 11) {
                                                 ProviderAvatarBadge(provider: thread.provider, status: thread.status, size: 30)
                                                 VStack(alignment: .leading, spacing: 2) {
-                                                    Text(thread.branch)
-                                                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                                        .foregroundStyle(pal.text)
-                                                        .lineLimit(1)
+                                                    HStack(spacing: 6) {
+                                                        if thread.unread == true {
+                                                            Circle()
+                                                                .fill(pal.unread)
+                                                                .frame(width: 8, height: 8)
+                                                                .accessibilityLabel(l10n.t("inbox.unread"))
+                                                        }
+                                                        Text(thread.branch)
+                                                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                                            .foregroundStyle(pal.text)
+                                                            .lineLimit(1)
+                                                    }
                                                     Text(thread.title)
                                                         .font(.system(size: 12))
-                                                        .foregroundStyle(pal.textSecondary)
+                                                        .foregroundStyle(thread.unread == true ? pal.text : pal.textSecondary)
                                                         .lineLimit(1)
                                                 }
                                                 Spacer(minLength: 6)
@@ -200,6 +208,16 @@ public struct ProjectsView: View {
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button {
+                                                Task { await store.setThreadUnread(id: thread.id, unread: thread.unread != true) }
+                                            } label: {
+                                                Label(
+                                                    l10n.t(thread.unread == true ? "inbox.markRead" : "inbox.markUnread"),
+                                                    systemImage: thread.unread == true ? "checkmark.circle" : "circle.fill"
+                                                )
+                                            }
+                                        }
 
                                         if index < group.threads.count - 1 {
                                             Rectangle()

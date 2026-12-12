@@ -32,6 +32,8 @@ type paletteItem struct {
 // OpenCommandPalette opens the global Cmd+K command palette with fresh selection.
 func (a *App) OpenCommandPalette() {
 	a.closeTabContextMenu()
+	a.closeRepoMenu()
+	a.closeSessionMenu()
 	a.closeModelPicker()
 	a.LangPicker.Open = false
 	a.closeFontPicker()
