@@ -271,6 +271,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		},
 	}
 	for _, act := range actions {
+		if act.id == "act-fork-chat" && !a.activeThread().canFork() {
+			continue
+		}
 		lbl := a.t(act.labelKey)
 		if !match(lbl, act.shortcut) {
 			continue

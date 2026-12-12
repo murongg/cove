@@ -31,6 +31,7 @@ const (
 	ProviderDroid       Provider = Provider(agent.ProviderDroid)
 	ProviderOhMyPi      Provider = Provider(agent.ProviderOhMyPi)
 	ProviderCodeBuddy   Provider = Provider(agent.ProviderCodeBuddy)
+	ProviderCursor      Provider = Provider(agent.ProviderCursor)
 )
 
 type modelOption struct {
@@ -56,6 +57,7 @@ var availableModels = []modelOption{
 	{Provider: ProviderDroid, Name: "Droid", Label: "Factory Droid", CLI: "droid", DescKey: "onboarding.agentDroidDesc"},
 	{Provider: ProviderOhMyPi, Name: "Oh My Pi", Label: "Oh My Pi", CLI: "omp", DescKey: "onboarding.agentOhMyPiDesc"},
 	{Provider: ProviderCodeBuddy, Name: "CodeBuddy", Label: "CodeBuddy", CLI: "codebuddy", DescKey: "onboarding.agentCodeBuddyDesc"},
+	{Provider: ProviderCursor, Name: "Cursor Agent", Label: "Cursor Agent", CLI: "cursor-agent", DescKey: "onboarding.agentCursorDesc"},
 }
 
 // ThreadStatus summarizes the live state of an agent running in a worktree.

@@ -31,6 +31,7 @@ const wslProbe = `PATH="$PATH:$HOME/.local/bin:$HOME/.codex/packages/standalone/
 printf "cove-wsl\000%s\000%s\000%s\000" "$WSL_DISTRO_NAME" "$PATH" "$HOME"
 for bin do
   candidate=$(command -v "$bin")
+  if [ "$bin" = cursor-agent ] && [ "$candidate" -ef "$(command -v grok)" ]; then continue; fi
   if [ "$bin" = zcode ] && [ -z "$candidate" ] && command -v node >/dev/null; then
     IFS=:
     set -f

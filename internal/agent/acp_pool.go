@@ -580,9 +580,21 @@ func startACPWithPool(
 			if err := json.Unmarshal(env.Update, &upd); err != nil {
 				return
 			}
-			// Resume can replay both old chat messages and the only available title.
-			if suppressUpdates.Load() && upd.SessionUpdate != "session_info_update" {
+			// Resume can replay both old chat messages and the only available
+			// title. Cursor also advertises current commands during session/load.
+			replaying := suppressUpdates.Load()
+			if replaying && upd.SessionUpdate != "session_info_update" &&
+				!(req.Provider == ProviderCursor && upd.SessionUpdate == "available_commands_update") {
 				return
+			}
+			if req.Provider == ProviderCursor {
+				sid := req.SessionID
+				if active := worker.session.Load(); active != nil && !replaying {
+					sid = active.SessionID
+				}
+				if sid != "" && env.SessionID != sid {
+					return
+				}
 			}
 			if mimoDrain != nil {
 				defer mimoDrain.received()
@@ -740,7 +752,7 @@ func startACPWithPool(
 			defer cancelInit()
 
 			if !reused {
-				init, err := worker.initialize(initCtx)
+				init, err := worker.initialize(initCtx, req.Provider)
 				if err != nil {
 					return err
 				}

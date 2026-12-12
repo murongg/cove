@@ -273,6 +273,7 @@ func NewApp() *App {
 			ProviderDroid:       true,
 			ProviderOhMyPi:      true,
 			ProviderCodeBuddy:   true,
+			ProviderCursor:      true,
 		},
 		ProviderModels: map[Provider][]agent.ModelChoice{
 			ProviderClaude:      agent.DefaultModels(agent.ProviderClaude),
@@ -289,6 +290,7 @@ func NewApp() *App {
 			ProviderDroid:       agent.DefaultModels(agent.ProviderDroid),
 			ProviderOhMyPi:      agent.DefaultModels(agent.ProviderOhMyPi),
 			ProviderCodeBuddy:   agent.DefaultModels(agent.ProviderCodeBuddy),
+			ProviderCursor:      agent.DefaultModels(agent.ProviderCursor),
 		},
 		DefaultModels:         map[Provider]string{},
 		DefaultEfforts:        map[Provider]string{},

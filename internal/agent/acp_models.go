@@ -63,11 +63,11 @@ type acpSessionProbeResult struct {
 }
 
 // probeACPModels requests the inventory advertised by a session in cwd without sending a prompt.
-func probeACPModels(ctx context.Context, binPath string, args []string, fallbackIcon string) ([]ModelChoice, error) {
-	return probeACPModelsInDir(ctx, binPath, args, fallbackIcon, "", nil)
+func probeACPModels(ctx context.Context, binPath string, args []string, provider Provider) ([]ModelChoice, error) {
+	return probeACPModelsInDir(ctx, binPath, args, provider, "", nil)
 }
 
-func probeACPModelsInDir(ctx context.Context, binPath string, args []string, icon, cwd string, authMethod func(json.RawMessage) (string, error)) ([]ModelChoice, error) {
+func probeACPModelsInDir(ctx context.Context, binPath string, args []string, provider Provider, cwd string, authMethod func(json.RawMessage) (string, error)) ([]ModelChoice, error) {
 	if strings.TrimSpace(binPath) == "" {
 		return nil, errors.New("empty ACP binary path")
 	}
@@ -77,13 +77,20 @@ func probeACPModelsInDir(ctx context.Context, binPath string, args []string, ico
 	cmd := newAgentProcess(exec.Command(binPath, args...))
 	cmd.Dir = cwd
 	return withModelProbe(ctx, cmd, func(rpc modelProbeRPC) ([]ModelChoice, error) {
+		capabilities := map[string]any{}
+		if provider == ProviderCursor {
+			capabilities["_meta"] = cursorModelCapabilities()
+		}
 		init, err := rpc.call("initialize", map[string]any{
 			"protocolVersion":    1,
-			"clientCapabilities": map[string]any{},
+			"clientCapabilities": capabilities,
 			"clientInfo":         map[string]any{"name": "cove", "version": "1.0.0"},
 		})
 		if err != nil {
 			return nil, err
+		}
+		if provider == ProviderCursor {
+			return cursorModels(rpc)
 		}
 		if authMethod != nil {
 			method, err := authMethod(init)
@@ -107,7 +114,7 @@ func probeACPModelsInDir(ctx context.Context, binPath string, args []string, ico
 		if err := json.Unmarshal(session, &parsed); err != nil {
 			return nil, err
 		}
-		return extractACPProbeModels(parsed, icon), nil
+		return extractACPProbeModels(parsed, string(provider)), nil
 	})
 }
 

@@ -367,6 +367,7 @@ func TestACPCLIPermissionPicker(t *testing.T) {
 	}{
 		{ProviderOhMyPi, "Plan", agent.ModePlan, 1},
 		{ProviderCodeBuddy, "Accept Edits", "acceptEdits", 2},
+		{"cursor", "Plan", agent.ModePlan, 2},
 	} {
 		t.Run(string(tc.provider), func(t *testing.T) {
 			app := NewApp()
@@ -385,7 +386,11 @@ func TestACPCLIPermissionPicker(t *testing.T) {
 			tester := ui.NewTester(app.View, 880, 580)
 			tester.SetLocale("en")
 
-			if err := tester.Click("Default (CLI) ▾"); err != nil {
+			trigger := "Default (CLI) ▾"
+			if tc.provider == "cursor" {
+				trigger = "Ask ▾"
+			}
+			if err := tester.Click(trigger); err != nil {
 				t.Fatal(err)
 			}
 			tester.Advance(260 * time.Millisecond)
@@ -402,5 +407,27 @@ func TestACPCLIPermissionPicker(t *testing.T) {
 				t.Fatalf("selected mode = %q, want %q", thread.Mode, tc.mode)
 			}
 		})
+	}
+}
+
+func TestCursorSessionActions(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	th.Provider = ProviderCursor
+	th.SessionID = "mock-session"
+	th.AvailableCommands = []agent.SlashCommand{{Name: "mock-check"}}
+	app.Sync()
+	tester.Frame()
+	commands := app.slashCommandsForThread(app.focusedPane(), app.activeTab(), th)
+	if len(filterSlashCommands(commands, "/mock-check")) != 1 || len(filterSlashCommands(commands, "/fork")) != 0 {
+		t.Fatalf("unexpected Cursor actions: %+v", commands)
+	}
+	for _, item := range app.buildCommandPaletteItems() {
+		if item.id == "act-fork-chat" {
+			t.Fatal("Cursor session cannot be forked")
+		}
+	}
+	if fork := app.forkThreadToNewTab(app.focusedPane(), th); fork != nil || app.activeThread() != th {
+		t.Fatal("unsupported fork changed active session")
 	}
 }

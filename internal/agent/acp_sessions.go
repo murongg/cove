@@ -17,14 +17,18 @@ type acpInitialization struct {
 }
 
 func supportsACPCLISessions(provider Provider) bool {
-	return provider == ProviderOhMyPi || provider == ProviderCodeBuddy
+	return provider == ProviderOhMyPi || provider == ProviderCodeBuddy || provider == ProviderCursor
 }
 
-func (w *acpPersistentWorker) initialize(ctx context.Context) (acpInitialization, error) {
+func (w *acpPersistentWorker) initialize(ctx context.Context, provider Provider) (acpInitialization, error) {
 	var init acpInitialization
+	capabilities := acpClientCapabilities()
+	if provider == ProviderCursor {
+		capabilities["_meta"] = cursorModelCapabilities()
+	}
 	resp, err := w.callRPC(ctx, "initialize", map[string]any{
 		"protocolVersion":    1,
-		"clientCapabilities": acpClientCapabilities(),
+		"clientCapabilities": capabilities,
 		"clientInfo":         map[string]string{"name": "cove", "version": "1.0.0"},
 	})
 	if err != nil {

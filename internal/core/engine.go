@@ -421,6 +421,7 @@ func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) [
 		{agent.ProviderDroid, "Droid", "Factory Droid"},
 		{agent.ProviderOhMyPi, "Oh My Pi", "Oh My Pi"},
 		{agent.ProviderCodeBuddy, "CodeBuddy", "CodeBuddy"},
+		{agent.ProviderCursor, "Cursor Agent", "Cursor Agent"},
 	}
 	out := make([]AgentInfo, 0, len(defs))
 	for _, d := range defs {
@@ -1809,6 +1810,8 @@ func NormalizeProvider(raw string) agent.Provider {
 		return agent.ProviderOhMyPi
 	case "codebuddy", "codebuddy-code", "cbc":
 		return agent.ProviderCodeBuddy
+	case "cursor", "cursor-agent", "cursor agent":
+		return agent.ProviderCursor
 	default:
 		return agent.ProviderClaude
 	}

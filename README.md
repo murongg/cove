@@ -56,6 +56,11 @@ Cove wraps your existing local agent CLIs — bring your own accounts, keys, and
 | **Grok Build** | `grok` | Grok Build coding agent CLI |
 | **Oh My Pi** | `omp` | Extensible coding agent with configurable models and tool permissions over ACP |
 | **CodeBuddy** | `codebuddy` | Tencent coding CLI with session resume and tool approvals over ACP |
+| **Cursor Agent** | `cursor-agent` | Legacy Cursor CLI with Agent, Ask and Plan modes over ACP |
+
+For the [unified Grok Build CLI](https://docs.grok.com/build/whats-new) (`grok` 2.x), choose **Grok Build**. If both names point to the same executable, Cove detects it as Grok Build.
+
+For the standalone legacy CLI, run `cursor-agent login`, then re-detect agents in **Settings → Agents** and select **Cursor Agent**. After a session starts or resumes, type `/` to see commands advertised by that session. Cove forwards the command and arguments together. Use the CLI terminal for interactive commands that ACP does not list. The legacy CLI supports session resume but does not advertise session forking.
 
 ## Download & Installation
 

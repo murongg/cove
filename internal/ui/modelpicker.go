@@ -806,11 +806,16 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 	return th
 }
 
+func (t *Thread) canFork() bool {
+	// Cursor ACP can load a session but cannot create a child session.
+	return t != nil && t.Provider != ProviderCursor
+}
+
 // forkThreadToNewTab creates a new sibling conversation tab in the same worktree
 // with src's SessionID and ForkPending=true so the next turn forks the session
 // (via Claude --fork-session, Codex thread/fork, or ACP session/fork).
 func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
-	if src == nil {
+	if !src.canFork() {
 		return nil
 	}
 	var clonedMsgs []*Message

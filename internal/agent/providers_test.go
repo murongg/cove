@@ -17,8 +17,8 @@ import (
 
 func TestMain(m *testing.M) {
 	if bin := os.Getenv("COVE_TEST_ACP_BINARY"); bin != "" && strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == bin {
-		want := map[string]string{"omp": "acp", "codebuddy": "--acp"}[bin]
-		if want == "" || !slices.Equal(os.Args[1:], []string{want}) {
+		want := map[string][]string{"omp": {"acp"}, "codebuddy": {"--acp"}, "cursor-agent": {"--disable-auto-update", "acp"}}[bin]
+		if want == nil || !slices.Equal(os.Args[1:], want) {
 			fmt.Fprintln(os.Stderr, "unexpected fixture arguments", os.Args[1:])
 			os.Exit(2)
 		}
@@ -37,13 +37,14 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestOhMyPiAndCodeBuddyACP(t *testing.T) {
+func TestACPCLIProviders(t *testing.T) {
 	for _, tc := range []struct {
 		provider Provider
 		bin      string
 	}{
 		{"ohmypi", "omp"},
 		{"codebuddy", "codebuddy"},
+		{"cursor", "cursor-agent"},
 	} {
 		t.Run(string(tc.provider), func(t *testing.T) {
 			binDir, worktree := t.TempDir(), t.TempDir()
@@ -67,6 +68,9 @@ func TestOhMyPiAndCodeBuddyACP(t *testing.T) {
 				{session: "mock-resumed-session", want: "mock-resumed-session"},
 				{session: "mock-resumed-session", fork: true, want: "mock-fork"},
 			} {
+				if turn.fork && tc.provider == "cursor" {
+					continue
+				}
 				// A cold resume must open the saved session in a fresh subprocess.
 				runner.CloseThread("mock-thread")
 				events := make(chan Event, 32)
@@ -85,7 +89,7 @@ func TestOhMyPiAndCodeBuddyACP(t *testing.T) {
 }
 
 func TestACPCLIForkFailureKeepsSourceSessionUntouched(t *testing.T) {
-	for _, provider := range []Provider{ProviderOhMyPi, ProviderCodeBuddy} {
+	for _, provider := range []Provider{ProviderOhMyPi, ProviderCodeBuddy, "cursor"} {
 		t.Run(string(provider), func(t *testing.T) {
 			var methods []string
 			call := func(_ context.Context, method string, _ any) (acpMessage, error) {

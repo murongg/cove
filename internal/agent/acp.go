@@ -1235,7 +1235,7 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 		if err == nil && session.SessionID != "" && session.SessionID != sid {
 			return session, nil
 		}
-		if req.Provider == ProviderOhMyPi || req.Provider == ProviderCodeBuddy {
+		if supportsACPCLISessions(req.Provider) {
 			// A forked turn requires its own session before it can send a prompt.
 			if err == nil {
 				err = errors.New("fork returned no new session ID")
@@ -1336,7 +1336,11 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 	}
 	if effort != "" && !strings.HasSuffix(model, "-"+effort) && !strings.HasSuffix(model, "#"+effort) {
 		// Antigravity and Hermes use different configuration IDs for reasoning.
-		if id := sessRes.configID("thought_level"); id != "" {
+		id := sessRes.configID("thought_level")
+		if req.Provider == ProviderCursor {
+			id = cursorEffortOption(sessRes.ConfigOptions).ID
+		}
+		if id != "" {
 			if err := setConfig(id, effort); err != nil {
 				return fmt.Errorf("%s could not apply reasoning effort: %w", label, err)
 			}

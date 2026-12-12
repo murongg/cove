@@ -36,6 +36,7 @@ const (
 	ProviderDroid       Provider = "droid"
 	ProviderOhMyPi      Provider = "ohmypi"
 	ProviderCodeBuddy   Provider = "codebuddy"
+	ProviderCursor      Provider = "cursor"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -433,6 +434,8 @@ func BinaryName(p Provider) string {
 		return "omp"
 	case ProviderCodeBuddy:
 		return "codebuddy"
+	case ProviderCursor:
+		return "cursor-agent"
 	default:
 		return "claude"
 	}
@@ -445,6 +448,24 @@ func ResolveCLI(bin string) (string, error) {
 }
 
 func resolveCLI(bin string, lookPath func(string) (string, error), path string) (string, error) {
+	resolved, err := lookupCLI(bin, lookPath, path)
+	if err != nil || bin != "cursor-agent" {
+		return resolved, err
+	}
+	// After migration the two names can point to one Grok Build binary.
+	// Only Grok's ACP command works in that case.
+	grok, err := lookupCLI("grok", lookPath, path)
+	if err == nil {
+		cursorFile, cursorErr := os.Stat(resolved)
+		grokFile, grokErr := os.Stat(grok)
+		if cursorErr == nil && grokErr == nil && os.SameFile(cursorFile, grokFile) {
+			return "", fmt.Errorf("cursor-agent is a Grok Build alias, use grok")
+		}
+	}
+	return resolved, nil
+}
+
+func lookupCLI(bin string, lookPath func(string) (string, error), path string) (string, error) {
 	if p, err := lookPath(bin); err == nil && p != "" {
 		return p, nil
 	}
@@ -486,7 +507,7 @@ func DetectCLIs() map[Provider]CLIStatus {
 	})
 }
 
-var cliProviders = [...]Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy}
+var cliProviders = [...]Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor}
 
 func detectCLIs(resolve func(string) (string, error), probeWSL func() map[Provider]CLIStatus) map[Provider]CLIStatus {
 	out := make(map[Provider]CLIStatus, len(cliProviders))
@@ -609,7 +630,7 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 		return startDSHACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderDroid:
 		return startDroidACPWithPool(ctx, pool, binPath, req, onEvent)
-	case ProviderOhMyPi, ProviderCodeBuddy:
+	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor:
 		return startACPWithPool(ctx, pool, binPath, acpCLIConfig(req), req, onEvent)
 	case ProviderCodex:
 		return startCodexAppServer(ctx, binPath, req, onEvent)

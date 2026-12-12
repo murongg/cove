@@ -471,6 +471,14 @@ func (q *acpQuestions) permission(provider Provider, id json.RawMessage, p acpPe
 	prompt := p.ToolCall.Title
 	var prefix string
 	switch {
+	case provider == ProviderCursor && p.ToolCall.Kind == "other":
+		// Cursor marks its fallback question with a dedicated skip option.
+		if !slices.ContainsFunc(p.Options, func(o acpPermissionOption) bool {
+			return o.Kind == "reject_once" && o.OptionID == "__ask_question_skip__"
+		}) {
+			return false
+		}
+		prompt = firstNonEmpty(extractACPToolOutput(p.ToolCall.Content, nil), prompt)
 	case provider == ProviderHermes && strings.HasPrefix(p.ToolCall.ToolCallID, "clarify-"):
 		prefix = "choice-"
 	case provider == ProviderKimi && p.ToolCall.Title == "AskUserQuestion":
@@ -484,7 +492,7 @@ func (q *acpQuestions) permission(provider Provider, id json.RawMessage, p acpPe
 	question := QuestionItem{Prompt: prompt, Required: true, HasOther: true}
 	var ids []string
 	for _, opt := range p.Options {
-		if prefix != "" && opt.Kind == "reject_once" {
+		if (prefix != "" || provider == ProviderCursor) && opt.Kind == "reject_once" {
 			continue
 		}
 		if opt.Name == "" || opt.OptionID == "" || !strings.HasPrefix(opt.OptionID, prefix) ||
@@ -557,6 +565,9 @@ func (q *acpQuestions) handle(provider Provider, msg acpMessage) bool {
 		ToolID string `json:"toolCallId"`
 	}
 	_ = json.Unmarshal(msg.Params, &meta)
+	if provider == ProviderCursor && strings.HasPrefix(msg.Method, "cursor/") {
+		return q.handleCursorRequest(msg, meta.ToolID)
+	}
 	if provider == ProviderGrok && (msg.Method == "_x.ai/ask_user_question" || msg.Method == "x.ai/ask_user_question") {
 		items, prepare := parseGrokQuestions(msg.Params)
 		if len(items) == 0 {

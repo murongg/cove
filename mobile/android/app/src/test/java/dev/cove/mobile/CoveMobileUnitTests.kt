@@ -217,6 +217,7 @@ class CoveMobileUnitTests {
     fun mapsOhMyPiAndCodeBuddyProviders() {
         assertEquals("ohmypi", AgentProvider.fromApiId("omp").apiId)
         assertEquals("ohmypi", AgentProvider.fromApiId("ohmypi").apiId)
+        assertEquals("cursor", AgentProvider.fromApiId("cursor-agent").apiId)
         assertEquals("codebuddy", AgentProvider.fromApiId("codebuddy").apiId)
     }
 
