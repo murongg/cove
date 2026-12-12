@@ -402,24 +402,25 @@ func newCodexParser() func(string, func(Event)) {
 			case "todo_list":
 				emitTodoPlan(ev.Item.Items, emit)
 			case "command_execution":
-				detail := firstNonEmpty(truncateBlock(ev.Item.AggregatedOutput, 6000), toolError)
+				detail, full := commandOutput(firstNonEmpty(ev.Item.AggregatedOutput, toolError))
 				meta := ""
 				if ev.Item.Status == "declined" {
 					meta = "denied"
 				}
 				cleanCmd := truncateLine(UnwrapShellCommand(ev.Item.Command), 80)
 				emit(Event{
-					Kind:         EventToolEnd,
-					ToolID:       ev.Item.ID,
-					ToolKind:     "command",
-					ToolAction:   ToolActionCommand,
-					ToolTarget:   cleanCmd,
-					ToolLabel:    cleanCmd,
-					ToolMeta:     meta,
-					ToolDetail:   detail,
-					ToolCommand:  ev.Item.Command,
-					ToolExitCode: ev.Item.ExitCode,
-					ToolError:    failed,
+					Kind:           EventToolEnd,
+					ToolID:         ev.Item.ID,
+					ToolKind:       "command",
+					ToolAction:     ToolActionCommand,
+					ToolTarget:     cleanCmd,
+					ToolLabel:      cleanCmd,
+					ToolMeta:       meta,
+					ToolDetail:     detail,
+					ToolCommand:    ev.Item.Command,
+					ToolFullOutput: full,
+					ToolExitCode:   ev.Item.ExitCode,
+					ToolError:      failed,
 				})
 			case "file_change":
 				var paths []string

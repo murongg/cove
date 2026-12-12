@@ -81,3 +81,33 @@ func (a *App) addStatusItem(msg *Message, label, detail string) {
 	msg.appendActivity(&ToolCallItem{ID: a.nextID("st"), Kind: "status", Label: label, Detail: detail})
 	updateToolGroupLabel(msg.Tools)
 }
+
+func (a *App) updateStatus(m *Message, ev agent.Event) {
+	label := a.tf(ev.StatusKey, ev.StatusArgs)
+	switch ev.StatusKey {
+	case "pi.status.retry", "chat.retrying", "chat.rateRetry", "chat.retryDelay":
+		if m.retry == nil {
+			a.addStatusItem(m, label, ev.ToolDetail)
+			m.retry = m.Tools.Items[len(m.Tools.Items)-1]
+		}
+		m.retry.Label, m.retry.Detail, m.retry.Running = label, ev.ToolDetail, true
+		m.retryNeedsResult = ev.StatusKey == "pi.status.retry"
+		updateToolGroupLabel(m.Tools)
+	case "pi.status.retryRecovered", "pi.status.retryFailed":
+		if m.retry != nil {
+			m.retry.Detail = ev.ToolDetail
+			a.settleRetry(m, label, ev.StatusKey == "pi.status.retryFailed")
+			return
+		}
+		a.addStatusItem(m, label, ev.ToolDetail)
+	default:
+		a.addStatusItem(m, label, ev.ToolDetail)
+	}
+}
+
+func (a *App) settleRetry(m *Message, label string, failed bool) {
+	m.retry.Label, m.retry.Failed, m.retry.Running, m.retry.Open = label, failed, false, false
+	m.retry = nil
+	m.retryNeedsResult = false
+	updateToolGroupLabel(m.Tools)
+}

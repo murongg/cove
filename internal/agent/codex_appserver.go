@@ -348,7 +348,7 @@ func startCodexAppServerWithArgs(
 			msgBufs        = map[string]string{}
 			msgFilters     = map[string]*codexTextFilter{}
 			asyncQuestions = make(map[string]bool)
-			cmdOutBufs     = map[string]*strings.Builder{}
+			cmdOutBufs     = map[string]*commandBuffer{}
 			cmdCommands    = map[string]string{}
 			emittedImages  = map[string]bool{}
 			openHooks      = map[string][]string{}
@@ -749,13 +749,11 @@ func startCodexAppServerWithArgs(
 					msgMu.Lock()
 					buf := cmdOutBufs[p.ItemID]
 					if buf == nil {
-						buf = &strings.Builder{}
+						buf = &commandBuffer{}
 						cmdOutBufs[p.ItemID] = buf
 					}
-					if buf.Len() < 16*1024 {
-						buf.WriteString(p.Delta)
-					}
-					detail := truncateBlock(buf.String(), 6000)
+					buf.append(p.Delta)
+					detail := buf.preview
 					cmdStr := cmdCommands[p.ItemID]
 					msgMu.Unlock()
 					cleanCmd := truncateLine(UnwrapShellCommand(cmdStr), 80)
@@ -856,24 +854,33 @@ func startCodexAppServerWithArgs(
 						emit(Event{Kind: EventLog, Text: "$ " + it.Command})
 					} else {
 						toolErr := it.Error.message()
-						detail := firstNonEmpty(truncateBlock(it.AggregatedOutput, 6000), toolErr)
+						msgMu.Lock()
+						output := it.AggregatedOutput
+						if buf := cmdOutBufs[it.ID]; buf != nil && output == "" {
+							output = buf.output()
+						}
+						delete(cmdOutBufs, it.ID)
+						delete(cmdCommands, it.ID)
+						msgMu.Unlock()
+						detail, full := commandOutput(firstNonEmpty(output, toolErr))
 						failed := strings.EqualFold(it.Status, "failed") || strings.EqualFold(it.Status, "error") || toolErr != "" || (it.ExitCode != nil && *it.ExitCode != 0)
 						meta := ""
 						if it.Status == "declined" {
 							meta = "denied"
 						}
 						emit(Event{
-							Kind:         EventToolEnd,
-							ToolID:       it.ID,
-							ToolKind:     "command",
-							ToolAction:   ToolActionCommand,
-							ToolTarget:   cleanCmd,
-							ToolLabel:    cleanCmd,
-							ToolMeta:     meta,
-							ToolDetail:   detail,
-							ToolCommand:  it.Command,
-							ToolExitCode: it.ExitCode,
-							ToolError:    failed,
+							Kind:           EventToolEnd,
+							ToolID:         it.ID,
+							ToolKind:       "command",
+							ToolAction:     ToolActionCommand,
+							ToolTarget:     cleanCmd,
+							ToolLabel:      cleanCmd,
+							ToolMeta:       meta,
+							ToolDetail:     detail,
+							ToolCommand:    it.Command,
+							ToolFullOutput: full,
+							ToolExitCode:   it.ExitCode,
+							ToolError:      failed,
 						})
 					}
 				case "fileChange":
@@ -1066,7 +1073,7 @@ func startCodexAppServerWithArgs(
 				_ = json.Unmarshal(rawParams, &p)
 				if msg := firstNonEmpty(p.Message, p.Error.message()); msg != "" {
 					if p.WillRetry {
-						emit(Event{Kind: EventStatus, Text: msg})
+						emit(Event{Kind: EventStatus, StatusKey: "chat.retrying", Text: msg, ToolDetail: msg})
 					} else {
 						emit(Event{Kind: EventError, Err: msg})
 					}

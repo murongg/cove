@@ -1066,6 +1066,21 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		th.Elapsed = fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
 	}
 
+	if msg.retry != nil {
+		switch ev.Kind {
+		case agent.EventText, agent.EventThinking, agent.EventToolStart, agent.EventTurnCompleted:
+			// Pi may stream a partial response before auto_retry_end reports failure.
+			if msg.retryNeedsResult {
+				break
+			}
+			a.settleRetry(msg, a.t("chat.retryRecovered"), false)
+			if a.canSyncSignals() {
+				bumpSig(msg.activityRev)
+			}
+		case agent.EventError:
+			a.settleRetry(msg, ev.Err, true)
+		}
+	}
 	switch ev.Kind {
 	case agent.EventSession:
 		// Keep a failed fork pending for the next attempt.
@@ -1209,6 +1224,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		if ev.ToolDetail != "" || ev.ToolImages != nil {
 			target.Detail = ev.ToolDetail
+			target.fullOutput = ev.ToolFullOutput
 		}
 		if ev.ToolImages != nil {
 			target.Images = ev.ToolImages
@@ -1346,7 +1362,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventStatus:
 		if ev.StatusKey != "" {
-			a.addStatusItem(msg, a.tf(ev.StatusKey, ev.StatusArgs), ev.ToolDetail)
+			a.updateStatus(msg, ev)
 			return
 		}
 		a.appendAgentStatus(msg, ev.Text)
