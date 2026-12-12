@@ -245,6 +245,7 @@
   "chat.questionOther": "Otro",
   "chat.questionOtherPlaceholder": "Escribe una respuesta personalizada…",
   "chat.questionUseRecommended": "Usar recomendados",
+  "chat.questionSkip": "Omitir",
   "chat.questionSubmit": "Enviar respuestas",
   "chat.questionAnswered": "✓ Respondido",
   "chat.questionProgress": "{answered} / {total} respondidas",

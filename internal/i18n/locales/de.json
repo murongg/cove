@@ -245,6 +245,7 @@
   "chat.questionOther": "Sonstiges",
   "chat.questionOtherPlaceholder": "Eigene Antwort eingeben…",
   "chat.questionUseRecommended": "Empfehlungen wählen",
+  "chat.questionSkip": "Überspringen",
   "chat.questionSubmit": "Antworten senden",
   "chat.questionAnswered": "✓ Beantwortet",
   "chat.questionProgress": "{answered} / {total} beantwortet",

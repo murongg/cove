@@ -245,6 +245,7 @@
   "chat.questionOther": "其他",
   "chat.questionOtherPlaceholder": "输入自定义回答…",
   "chat.questionUseRecommended": "选用推荐项",
+  "chat.questionSkip": "跳过",
   "chat.questionSubmit": "提交回答",
   "chat.questionAnswered": "✓ 已回答",
   "chat.questionProgress": "已选 {answered} / {total}",

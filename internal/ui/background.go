@@ -350,6 +350,10 @@ func (a *App) steerBackgroundRun(th *Thread, prompt QueuedMessage) {
 			}
 			delete(run.steering, id)
 			if errors.Is(err, remote.ErrDesktopActionUnavailable) || errors.Is(err, remote.ErrDesktopRunMissing) {
+				if prompt.asyncAnswer != nil {
+					a.sendOrQueuePrompt(nil, th, prompt.Text, prompt.QuotedRefs, prompt.Attachments)
+					return
+				}
 				switch {
 				case th.background == run && !run.stop.Load():
 					run.restart = &prompt
@@ -360,6 +364,11 @@ func (a *App) steerBackgroundRun(th *Thread, prompt QueuedMessage) {
 					a.enqueueMessage(th, prompt)
 				}
 				return
+			}
+			// A transport failure can leave delivery unconfirmed. Keep the
+			// selection editable without automatically sending a second copy.
+			if prompt.asyncAnswer != nil {
+				prompt.asyncAnswer.Submitted = false
 			}
 			a.pendingToast = a.tf("toast.agentError", map[string]any{"err": err.Error()})
 		})

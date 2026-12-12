@@ -245,6 +245,7 @@
   "chat.questionOther": "기타",
   "chat.questionOtherPlaceholder": "직접 입력…",
   "chat.questionUseRecommended": "추천 항목 선택",
+  "chat.questionSkip": "건너뛰기",
   "chat.questionSubmit": "답변 제출",
   "chat.questionAnswered": "✓ 답변 완료",
   "chat.questionProgress": "{answered} / {total} 선택됨",

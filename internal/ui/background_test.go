@@ -86,6 +86,52 @@ func TestSidebarClickDuringBackgroundOutput(t *testing.T) {
 	}
 }
 
+type questionBackgroundClient struct {
+	backgroundFixture
+	err error
+}
+
+func (b *questionBackgroundClient) Action(_ context.Context, _ string, action remote.DesktopAction) error {
+	if action.Steer == nil || action.Steer.Text != "> Which shape?\n\nSquare" || action.Prompt != action.Steer.Text {
+		return context.Canceled
+	}
+	return b.err
+}
+
+func TestCodexAsyncQuestionBackgroundFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		queued bool
+	}{
+		{"unavailable", remote.ErrDesktopActionUnavailable, true},
+		{"unconfirmed", context.DeadlineExceeded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(false, "en")
+			app.EnableBackgroundRuns(&questionBackgroundClient{err: tc.err})
+			defer app.Close()
+			th := app.activeThread()
+			th.IsDemo, th.Provider = false, ProviderCodex
+			msg := &Message{ID: "mock-reply", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
+			th.Messages = []*Message{msg}
+			run := app.attachBackgroundRun(th, msg)
+			close(run.ready)
+			app.applyAgentEvent(th, msg, mockAsyncQuestion(), nil, false)
+			app.Sync()
+			tester.Frame()
+			card := msg.LiveQuestions[0]
+			card.toggleOption(0, 1)
+			app.submitQuestionCard(app.focusedPane(), app.activeTab(), th, card)
+			frameUntil(t, tester, "steer failure", func() bool { return len(run.steering) == 0 })
+			if run.stop.Load() || !msg.ThinkingLive || card.Submitted != tc.queued ||
+				(len(th.Queue) == 1) != tc.queued || !card.Answers[0].Selected[1] {
+				t.Fatalf("unexpected background outcome: submitted=%t queue=%+v", card.Submitted, th.Queue)
+			}
+		})
+	}
+}
+
 func TestBackgroundChatRestoresStartedTurn(t *testing.T) {
 	next := func(ch <-chan struct{}) {
 		t.Helper()
