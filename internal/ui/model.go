@@ -199,6 +199,7 @@ type ToolCallItem struct {
 	Open     bool
 	command  string
 
+	fullOutput string
 	textOffset int    // Byte offset in the turn's text where the activity first appeared.
 	afterBlock string // Text position anchor, including for activities without a provider block.
 	blockID    string // Provider content order, when supplied.
@@ -311,6 +312,7 @@ type Message struct {
 	WorkDuration       string // Elapsed duration displayed in the work-log header
 	Reasoning          *ReasoningBlock
 	Tools              *ToolCallGroup
+	retry              *ToolCallItem
 	PlanSteps          []PlanStep
 	PlanOpen           bool
 	Questions          *QuestionCardState

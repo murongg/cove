@@ -2151,17 +2151,27 @@ func countRealTools(g *ToolCallGroup) int {
 
 func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 	n := countRealTools(g)
+	for _, item := range g.Items {
+		if item.Kind == "status" && item.Running && hookName(item) == "" {
+			return item.Label
+		}
+	}
 	if n == 0 {
 		return a.t("chat.workActivity")
 	}
-	running := false
+	var running, failed, interrupted int
 	var otherCount, readCount, searchCount, editCount, cmdCount int
 	for _, it := range g.Items {
 		if it.Kind == "reasoning" || it.Kind == "status" {
 			continue
 		}
-		if it.Running {
-			running = true
+		switch {
+		case it.Running:
+			running++
+		case it.Meta == "stopped":
+			interrupted++
+		case it.Failed:
+			failed++
 		}
 		sem := resolveToolSemantic(it)
 		switch {
@@ -2176,12 +2186,6 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 		default:
 			otherCount++
 		}
-	}
-	if running {
-		if n == 1 {
-			return a.t("chat.usingToolOne")
-		}
-		return a.tf("chat.usingTools", map[string]any{"count": n})
 	}
 	var parts []string
 	if otherCount == 1 {
@@ -2208,6 +2212,19 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 		parts = append(parts, a.t("chat.summaryRanCmdOne"))
 	} else if cmdCount > 1 {
 		parts = append(parts, a.tf("chat.summaryRanCmds", map[string]any{"count": cmdCount}))
+	}
+	if running > 0 {
+		if running == 1 {
+			parts = []string{a.t("chat.usingToolOne")}
+		} else {
+			parts = []string{a.tf("chat.usingTools", map[string]any{"count": running})}
+		}
+	}
+	if failed > 0 {
+		parts = append(parts, a.tf("chat.failedCount", map[string]any{"count": failed}))
+	}
+	if interrupted > 0 {
+		parts = append(parts, a.tf("chat.interruptedCount", map[string]any{"count": interrupted}))
 	}
 	if len(parts) > 0 {
 		return capitalizeLeadingASCII(strings.Join(parts, a.t("chat.summarySep")))
@@ -2685,7 +2702,14 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 		}
 		return disp
 	})
-	detail := ui.NewMemo(func() string { return display.Get().ExpandedDetail })
+	showFull := ui.NewSignal(false)
+	detail := ui.NewMemo(func() string {
+		a.trackChat(&m.activityRev)
+		if showFull.Get() && item.fullOutput != "" {
+			return item.fullOutput
+		}
+		return display.Get().ExpandedDetail
+	})
 	// A command can stream many chunks between press and release. Only
 	// rebuild the button when its visible header or available actions change.
 	type toolHeader struct {
@@ -2727,6 +2751,18 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 				ui.Box().
 					Style(style.Width(style.Fill), style.Radius(10), style.Background(pal.Stage), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Overflow(style.Clip)).
 					Children(func() {
+						ui.Dynamic(func() {
+							a.trackChat(&m.activityRev)
+							if item.fullOutput == "" {
+								return
+							}
+							label := a.t("chat.fullOutput")
+							if showFull.Get() {
+								label = a.t("chat.previewOutput")
+							}
+							components.GhostButton(pal, label, nil, pal.TextSecondary, false).Key("output-" + pane.ID + "-" + item.ID).
+								OnClick(func() { showFull.Set(!showFull.Peek()) })
+						})
 						ui.ScrollView().Key("tool-out-"+item.ID).
 							Style(style.MaxHeight(220), style.Width(style.Fill), style.Padding(10, 12)).
 							Children(func() {

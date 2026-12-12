@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 func buildClaudeArgs(req RunRequest) []string {
@@ -90,6 +91,11 @@ type claudeModelUsage struct {
 }
 
 type claudeEnvelope struct {
+	Attempt     int `json:"attempt"`
+	MaxRetries  int `json:"max_retries"`
+	RetryDelay  int `json:"retry_delay_ms"`
+	ErrorStatus int `json:"error_status"`
+
 	Type            string                      `json:"type"`
 	Subtype         string                      `json:"subtype"`
 	SessionID       string                      `json:"session_id"`
@@ -150,6 +156,7 @@ func newClaudeParser() func(string, func(Event)) {
 		claudeTasks        []PlanStep
 		emittedImages      = map[string]bool{}
 	)
+	commands := make(map[string]bool)
 
 	return func(line string, emit func(Event)) {
 		line = strings.TrimSpace(line)
@@ -189,6 +196,15 @@ func newClaudeParser() func(string, func(Event)) {
 					}
 					emit(Event{Kind: EventCommands, Commands: commands})
 				}
+			case "api_retry":
+				key := "chat.retryDelay"
+				if env.ErrorStatus == 429 {
+					key = "chat.rateRetry"
+				}
+				if env.MaxRetries <= 0 {
+					key = "chat.retrying"
+				}
+				emit(Event{Kind: EventStatus, StatusKey: key, StatusArgs: map[string]any{"attempt": env.Attempt, "max": env.MaxRetries, "delay": (time.Duration(env.RetryDelay) * time.Millisecond).String()}})
 			case "compact_boundary", "compaction":
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
 			case "hook_started", "hook_progress", "hook_response":
@@ -270,6 +286,9 @@ func newClaudeParser() func(string, func(Event)) {
 					var command string
 					if sem.Action == ToolActionCommand {
 						command = toolCommand(blk.Input)
+						if blk.ID != "" {
+							commands[blk.ID] = true
+						}
 					}
 					emit(Event{
 						Kind:         EventToolStart,
@@ -298,14 +317,22 @@ func newClaudeParser() func(string, func(Event)) {
 			}
 			for _, blk := range env.Message.Content {
 				if blk.Type == "tool_result" {
-					detail := extractToolResultText(blk.Content)
+					raw := rawToolResultText(blk.Content)
+					var detail, full string
+					if commands[blk.ToolUseID] {
+						detail, full = commandOutput(raw)
+						delete(commands, blk.ToolUseID)
+					} else {
+						detail = truncateBlock(raw, 6000)
+					}
 					emit(Event{
-						Kind:         EventToolEnd,
-						ToolID:       blk.ToolUseID,
-						ToolParentID: env.ParentToolUseID,
-						ToolDetail:   detail,
-						ToolExitCode: extractExitCode(detail),
-						ToolError:    blk.IsError,
+						Kind:           EventToolEnd,
+						ToolID:         blk.ToolUseID,
+						ToolParentID:   env.ParentToolUseID,
+						ToolDetail:     detail,
+						ToolFullOutput: full,
+						ToolExitCode:   extractExitCode(detail),
+						ToolError:      blk.IsError,
 					})
 					for _, imgPath := range extractContentImages(blk.Content) {
 						if !emittedImages[imgPath] {
@@ -605,12 +632,16 @@ func toolCommand(raw json.RawMessage) string {
 }
 
 func extractToolResultText(raw json.RawMessage) string {
+	return truncateBlock(rawToolResultText(raw), 6000)
+}
+
+func rawToolResultText(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return truncateBlock(s, 6000)
+		return s
 	}
 	var arr []struct {
 		Text string `json:"text"`
@@ -622,7 +653,7 @@ func extractToolResultText(raw json.RawMessage) string {
 				parts = append(parts, a.Text)
 			}
 		}
-		return truncateBlock(strings.Join(parts, "\n"), 6000)
+		return strings.Join(parts, "\n")
 	}
-	return truncateBlock(string(raw), 6000)
+	return string(raw)
 }

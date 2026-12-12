@@ -148,6 +148,7 @@ type Event struct {
 	ToolHookName     string // Hook name used to group adjacent invocations in the work log.
 	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
 	ToolDetail       string
+	ToolFullOutput   string   `json:",omitempty"`
 	ToolImages       []string // Local paths to a snapshot of the tool's image results.
 	ToolCommand      string   // Command input from an execution tool, separate from its output.
 	ToolExitCode     *int
@@ -879,17 +880,29 @@ func truncateLine(s string, maxLen int) string {
 // (file reads, command stdout/stderr) while capping total rune count so huge
 // outputs never bloat UI layout or persisted preferences.
 func truncateBlock(s string, maxRunes int) string {
+	return clipBlock(normalizeBlock(s), maxRunes)
+}
+
+func normalizeBlock(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.TrimRight(s, " \t\n")
-	s = strings.TrimLeft(s, "\n")
-	if s == "" {
-		return ""
+	return strings.TrimLeft(s, "\n")
+}
+
+func clipBlock(s string, maxRunes int) string {
+	if len(s) <= maxRunes {
+		return s
 	}
 	r := []rune(s)
 	if len(r) <= maxRunes {
 		return s
 	}
-	return string(r[:maxRunes]) + "\n…"
+	// A compiler or test runner usually writes the diagnosis last.
+	if maxRunes < 5 {
+		return string(r[:maxRunes])
+	}
+	head := (maxRunes - 3) / 2
+	return string(r[:head]) + "\n…\n" + string(r[len(r)-(maxRunes-3-head):])
 }
 
 // extractExitCode scans tool output text for common shell exit-code footers
