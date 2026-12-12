@@ -63,6 +63,17 @@ func TestClicksDuringAgentOutput(t *testing.T) {
 		app.Sync()
 		tester.Advance(300 * time.Millisecond)
 
+		// Mount the reasoning row before pressing so the plan stays under the pointer.
+		emit(agent.Event{Kind: agent.EventThinking, Text: "Sample reasoning"})
+		emit(agent.Event{Kind: agent.EventPlan, PlanSteps: []agent.PlanStep{{Title: "Sample step", Status: "in_progress"}}})
+		tester.Advance(300 * time.Millisecond)
+		clickDuringOutput(t, tester, app.t("chat.planTitle")+" 0/1", func() {
+			emit(agent.Event{Kind: agent.EventThinking, Text: "Sample plan progress"})
+		})
+		if msg.PlanOpen {
+			t.Error("streaming interrupted plan collapse")
+		}
+
 		unpin := app.tf("sidebar.unpinSession", map[string]any{"title": other.Title})
 		clickDuringOutput(t, tester, unpin, func() {
 			emit(agent.Event{Kind: agent.EventText, Text: "Sample output"})
@@ -241,12 +252,17 @@ func TestClicksDuringPostTurnDiffRefresh(t *testing.T) {
 	}
 	th := app.activeThread()
 	th.WorktreePath, th.BaseBranch, th.IsDemo = dir, "main", false
-	msg := &Message{ID: "mock-turn", Text: "Sample reply"}
+	msg := &Message{ID: "mock-turn", Text: strings.Repeat("Sample reply.\n\n", 40)}
 	th.Messages, th.Status = []*Message{msg}, StatusReady
 	th.Files = nil
 	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
 	app.Sync()
-	tester.Advance(300 * time.Millisecond)
+	tester.Advance(time.Second)
+	scroll := app.activeTab().chatScroll()
+	before := scroll.MaxY()
+	if before <= 0 || scroll.Y() < before-1 {
+		t.Fatal("expected a scrollable reply at the bottom before the Git update")
+	}
 	refresh := func() {
 		done := false
 		app.onDiffRefreshDone = func() { done = true }
@@ -255,8 +271,8 @@ func TestClicksDuringPostTurnDiffRefresh(t *testing.T) {
 		if len(th.Files) != 1 || !tester.HasExactText("+1") || !tester.HasText("sample.txt") {
 			t.Fatal("expected the changes and inline file list to reflect the new file")
 		}
-		if app.activeTab().LastContentSig != threadContentSignature(th) {
-			t.Fatal("chat scroll tracking missed the appended file list")
+		if scroll.MaxY() <= before || scroll.Y() < scroll.MaxY()-1 {
+			t.Fatalf("did not follow the appended file list, y=%v max=%v before=%v", scroll.Y(), scroll.MaxY(), before)
 		}
 	}
 	clickDuringOutput(t, tester, app.t("sidebar.toggleProjectsSection"), refresh)
@@ -475,6 +491,80 @@ func TestClaudeHookRowsCollapseAdjacentRuns(t *testing.T) {
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-claude-hook-group-expanded.png"), tester.Image())
+	}
+}
+
+func TestChatFollowsStreamOnlyAtBottom(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		dark      bool
+		jump      bool
+		sameFrame bool
+		delta     float32
+	}{
+		{name: "small scroll", delta: 12},
+		{name: "scroll after jump", dark: true, jump: true, delta: 160},
+		{name: "scroll and output in one frame", sameFrame: true, delta: 160},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.dark, "en")
+			th := a.activeThread()
+			msg := &Message{ID: "synthetic-reply", ThinkingLive: true, Text: strings.Repeat("Sample paragraph.\n\n", 40)}
+			th.Status = StatusRunning
+			th.Messages = []*Message{msg}
+			a.Sync()
+			tester.Advance(time.Second)
+			scroll := a.activeTab().chatScroll()
+			point := ui.Point{X: 600, Y: 360}
+			bottom := func() {
+				t.Helper()
+				if !tc.jump {
+					tester.Scroll(point, 0, 10000)
+					return
+				}
+				tester.Frame()
+				if err := tester.Click("Scroll to bottom"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stream := func() {
+				t.Helper()
+				before := scroll.MaxY()
+				a.runOnUI(func() {
+					a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "More output.\n\n"}, nil, false)
+				})
+				// Another UI update can arrive before the frame displaying this chunk.
+				a.runOnUI(func() { a.markChat() })
+				tester.Advance(time.Second)
+				if scroll.MaxY() <= before {
+					t.Fatal("streamed paragraph did not grow the reply")
+				}
+			}
+			tester.Scroll(point, 0, -tc.delta)
+			bottom()
+			if scroll.MaxY() <= tc.delta || scroll.Y() < scroll.MaxY()-1 {
+				t.Fatalf("expected to start at the bottom, y=%v max=%v", scroll.Y(), scroll.MaxY())
+			}
+			if tc.sameFrame {
+				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Concurrent output.\n\n"}, nil, false)
+			}
+			tester.Scroll(point, 0, -tc.delta)
+			y := scroll.Y()
+			if y >= scroll.MaxY() {
+				t.Fatal("scroll did not move away from the bottom")
+			}
+			for range 2 {
+				stream()
+				if scroll.Y() != y {
+					t.Fatalf("stream moved the reading position from %v to %v (max %v)", y, scroll.Y(), scroll.MaxY())
+				}
+			}
+			bottom()
+			stream()
+			if scroll.Y() < scroll.MaxY()-1 {
+				t.Fatalf("did not resume following at the bottom, y=%v max=%v", scroll.Y(), scroll.MaxY())
+			}
+		})
 	}
 }
 

@@ -10,6 +10,71 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestSidebarReusesSessionTabsAcrossPanes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			click := func(label string) {
+				t.Helper()
+				if err := tester.Click(label); err != nil {
+					t.Fatalf("click %q: %v", label, err)
+				}
+			}
+			left := app.focusedPane()
+			leftTab := left.Tabs[1]
+			leftThread := app.threadByID(leftTab.ThreadID)
+			rightThread := app.Threads[2]
+			click(app.t("tab.splitChatLabel"))
+			right := app.focusedPane()
+			rightTab := right.currentTab()
+			click(rightThread.Title)
+			if right == left || rightTab.ThreadID != rightThread.ID {
+				t.Fatal("an unopened session should use the focused pane's blank tab")
+			}
+
+			checkFocus := func(pane *ChatPane, tab *ChatTab) {
+				t.Helper()
+				if app.focusedPane() != pane || app.activeTab() != tab {
+					t.Fatalf("got %s/%s, want original tab %s/%s", app.focusedPane().ID, app.activeTab().ID, pane.ID, tab.ID)
+				}
+				if app.ActiveThreadID != tab.ThreadID || leftTab.ThreadID != leftThread.ID || rightTab.ThreadID != rightThread.ID {
+					t.Fatal("the active session should follow focus and both tabs should retain their sessions")
+				}
+				if len(left.Tabs) != 2 || len(right.Tabs) != 1 || left.currentTab() != leftTab || right.currentTab() != rightTab {
+					t.Fatal("navigation should preserve the open tabs in both panes")
+				}
+			}
+			click(leftThread.Title)
+			checkFocus(left, leftTab)
+			click(app.t("sidebar.navBack"))
+			checkFocus(right, rightTab)
+			click(app.t("sidebar.navForward"))
+			checkFocus(left, leftTab)
+			click(rightThread.Title)
+			checkFocus(right, rightTab)
+		})
+	}
+}
+
+func TestSelectThreadPrefersFocusedPaneForExistingDuplicates(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	threadID := app.activeTab().ThreadID
+	app.splitFocusedPane()
+	right := app.focusedPane()
+	right.currentTab().ThreadID = threadID
+	app.selectThread(threadID)
+	if app.focusedPane() != right {
+		t.Fatal("selecting a session already open in both panes should keep focus")
+	}
+}
+
 func TestNestedChatPanes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -1921,7 +1921,17 @@ func (a *App) renderChatPanes(pal components.Palette) {
 }
 
 func (a *App) selectThread(id string) {
-	a.openThreadInPane(a.focusedPane(), id)
+	target := a.focusedPane()
+	// Saved layouts can already contain duplicates. Prefer the focused pane.
+	if len(a.Panes) > 1 && target.threadTabIndex(id) < 0 {
+		for _, pane := range a.Panes {
+			if pane != target && pane.threadTabIndex(id) >= 0 {
+				target = pane
+				break
+			}
+		}
+	}
+	a.openThreadInPane(target, id)
 }
 
 func (a *App) recordNav(threadID string) {
@@ -1965,7 +1975,7 @@ func (a *App) navBack() {
 		if a.threadByID(id) != nil {
 			a.NavIdx = i
 			a.navigatingHistory = true
-			a.openThreadInPane(a.focusedPane(), id)
+			a.selectThread(id)
 			a.navigatingHistory = false
 			return
 		}
@@ -1978,7 +1988,7 @@ func (a *App) navForward() {
 		if a.threadByID(id) != nil {
 			a.NavIdx = i
 			a.navigatingHistory = true
-			a.openThreadInPane(a.focusedPane(), id)
+			a.selectThread(id)
 			a.navigatingHistory = false
 			return
 		}

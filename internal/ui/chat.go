@@ -115,6 +115,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						return len(t.Messages) > 0
 					})
 					scrollWrap.Children(func() {
+						st := tab.chatScroll()
 						ui.DynamicOn(hasMessages.Get, func(nonEmpty bool) {
 							if !nonEmpty {
 								ui.Dynamic(func() {
@@ -137,25 +138,27 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 									})
 								})
 							}).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22, 32, 22), style.Gap(20)).EstimatedRowHeight(120)
-							st := tab.chatScroll()
-							list.Key("scroll-" + tab.ID).TrackScroll(st)
+							list.FollowEnd().Key("scroll-" + tab.ID).TrackScroll(st)
+							pane.chatList = list
+							ui.OnCleanup(func() {
+								if pane.chatList == list {
+									pane.chatList = nil
+								}
+							})
+							// A remounted tab may be reading history, even at offset zero.
+							if ui.Untrack(func() bool { return st.Y() < st.MaxY() }) {
+								list.HoldPlace()
+							}
 							ui.Effect(func() {
 								a.trackChat(&t.outputRev)
-								// Git can append the changed-files card after the final token.
-								trackRev(&t.filesRev)
-								sig := threadContentSignature(t)
-								nearBottom := ui.Untrack(func() bool { return st.Y() >= st.MaxY()-24 })
-								if tab.ForceScrollBottom || tab.LastContentSig == 0 || (sig != tab.LastContentSig && nearBottom) {
-									// Override any saved row position when opening with new content at the end.
+								if tab.ForceScrollBottom {
 									st.ScrollTo(0, math.MaxFloat32)
 									list.ScrollToEnd()
 									tab.ForceScrollBottom = false
 								}
-								tab.LastContentSig = sig
 							})
 						})
 
-						st := tab.chatScroll()
 						ui.Show(func() bool {
 							return st.MaxY() > 40 && st.Y() < st.MaxY()-48
 						}, func() {
@@ -193,8 +196,9 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 								}).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
 							})
 							jump.OnClick(func() {
-								tab.chatScroll().ScrollTo(0, math.MaxFloat32)
-								tab.ForceScrollBottom = true
+								if pane.chatList != nil {
+									pane.chatList.ScrollToEnd()
+								}
 							})
 						})
 					})
@@ -1772,7 +1776,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			_ = doneSig.Get()
 			_ = a.sig.locale.Get()
 			if len(steps.Get()) > 0 {
-				a.renderPlanCard(pal, m)
+				a.renderPlanCard(pal, pane, m)
 			}
 		})
 
@@ -2193,6 +2197,15 @@ func (a *App) workDurationFor(m *Message) string {
 	return "1s"
 }
 
+// Keep the clicked header under the pointer when details expand. Only a user
+// disclosure should interrupt following, even if several updates share a frame.
+func (a *App) markChatDisclosure(pane *ChatPane) {
+	if pane.chatList != nil {
+		pane.chatList.HoldPlace()
+	}
+	a.markChat()
+}
+
 // renderWorkLog renders the Orca-style collapsible turn work-log:
 // Level 0: "Worked for Xs ⌄" + full-width subtle hairline.
 // Level 1: "🔧 Used X tools, edited Y files, ran Z commands ⌄"
@@ -2255,7 +2268,7 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 							}
 						}
 					}
-					a.markChat()
+					a.markChatDisclosure(pane)
 				}
 			}
 			a.renderWorkStatus(pal, m, expanded.Get(), toggle)
@@ -2363,7 +2376,7 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 		})
 		hdr.OnClick(func() {
 			toggle()
-			a.markChat()
+			a.markChatDisclosure(pane)
 		})
 
 		// Mount the animated rail only on disclosure changes. Output and membership
@@ -2488,7 +2501,7 @@ func (a *App) renderReasoningTextRow(pal components.Palette, pane *ChatPane, t *
 		row.OnClick(func() {
 			if hasBody.Peek() {
 				toggle()
-				a.markChat()
+				a.markChatDisclosure(pane)
 			}
 		})
 
@@ -2560,7 +2573,7 @@ func (a *App) renderHookGroup(pal components.Palette, pane *ChatPane, t *Thread,
 			})
 			row.OnClick(func() {
 				first.hookGroupOpen = !first.hookGroupOpen
-				a.markChat()
+				a.markChatDisclosure(pane)
 			})
 		})
 		ui.Show(open, func() {
@@ -2813,6 +2826,12 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 		})
 	}
 
+	toggleDetail := func() {
+		if hasDetail {
+			item.Open = !item.Open
+			a.markChatDisclosure(pane)
+		}
+	}
 	hasSplitActions := canOpenDiffOnRow || canOpenFileDirect || showExternalBtn
 
 	if hasSplitActions {
@@ -2856,26 +2875,19 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 			case canOpenDiffOnRow:
 				refCopy := *disp.FileRef
 				mainBtn.OnClick(func() {
-					if !a.openToolFileDiff(pane, t, m, &refCopy) && hasDetail {
-						item.Open = !item.Open
-						a.markChat()
+					if !a.openToolFileDiff(pane, t, m, &refCopy) {
+						toggleDetail()
 					}
 				})
 			case canOpenFileDirect:
 				refCopy := *disp.FileRef
 				mainBtn.OnClick(func() {
-					if !a.openToolFile(t, &refCopy) && hasDetail {
-						item.Open = !item.Open
-						a.markChat()
+					if !a.openToolFile(t, &refCopy) {
+						toggleDetail()
 					}
 				})
 			default:
-				mainBtn.OnClick(func() {
-					if hasDetail {
-						item.Open = !item.Open
-						a.markChat()
-					}
-				})
+				mainBtn.OnClick(toggleDetail)
 			}
 
 			if showExternalBtn {
@@ -2924,10 +2936,7 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 				expBtn.Children(func() {
 					components.AnimatedChevron(icons.chevronR, open, 11, pal.TextMuted)
 				})
-				expBtn.OnClick(func() {
-					item.Open = !item.Open
-					a.markChat()
-				})
+				expBtn.OnClick(toggleDetail)
 			}
 		})
 	} else {
@@ -2948,12 +2957,7 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 			renderMainContent()
 			renderTrailingMeta(true)
 		})
-		row.OnClick(func() {
-			if hasDetail {
-				item.Open = !item.Open
-				a.markChat()
-			}
-		})
+		row.OnClick(toggleDetail)
 	}
 }
 
@@ -2997,7 +3001,7 @@ func (a *App) formatUsageSummary(u *MessageUsage) string {
 	return strings.Join(parts, " · ")
 }
 
-func (a *App) renderPlanCard(pal components.Palette, m *Message) {
+func (a *App) renderPlanCard(pal components.Palette, pane *ChatPane, m *Message) {
 	if len(m.PlanSteps) == 0 {
 		return
 	}
@@ -3034,7 +3038,7 @@ func (a *App) renderPlanCard(pal components.Palette, m *Message) {
 		})
 		hdr.OnClick(func() {
 			m.PlanOpen = !m.PlanOpen
-			a.markChat()
+			a.markChatDisclosure(pane)
 		})
 
 		if !m.PlanOpen {
@@ -3222,7 +3226,7 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 		})
 		hdr.OnClick(func() {
 			block.Collapsed = !block.Collapsed
-			a.markChat()
+			a.markChatDisclosure(pane)
 		})
 
 		if block.Collapsed {
@@ -4070,41 +4074,6 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 				})
 			})
 		})
-}
-
-// threadContentSignature computes a cheap monotonic-style fingerprint of a
-// thread's visible conversation content so the scroll container knows whenever
-// streamed text, thinking steps, tool calls, diffs, or approvals grew.
-func threadContentSignature(t *Thread) int {
-	sig := len(t.Messages) * 31
-	for _, m := range t.Messages {
-		sig += len(m.Text)
-		if m.ThinkingLive {
-			sig += 7
-		}
-		if m.Reasoning != nil {
-			sig += len(m.Reasoning.Steps) * 13
-			for _, s := range m.Reasoning.Steps {
-				sig += len(s)
-			}
-		}
-		if m.Tools != nil {
-			sig += len(m.Tools.Items) * 19
-			for _, it := range m.Tools.Items {
-				sig += len(it.Label) + len(it.Detail)
-				if !it.Running {
-					sig += 3
-				}
-			}
-		}
-		if m.InlineDiff != nil {
-			sig += 23
-		}
-		for _, ap := range m.Approvals {
-			sig += 29 + int(ap.State)
-		}
-	}
-	return sig
 }
 
 // insertNewlineAtCaret splices "\n" at the last known selection when the text

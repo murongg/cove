@@ -87,7 +87,6 @@ type ChatTab struct {
 	ViewMode          int // 0 = Chat, 1 = Interactive TUI
 	ChatScroll        *ui.ScrollState
 	TrayScroll        *ui.ScrollState
-	LastContentSig    int
 	LastTrayLines     int
 	ForceScrollBottom bool
 
@@ -200,6 +199,7 @@ type ChatPane struct {
 	TabScroll    *ui.ScrollState
 	LastTabCount int
 	tabEls       []ui.Element
+	chatList     *ui.ListElement[*Message, string]
 }
 
 func (p *ChatPane) tabScroll() *ui.ScrollState {
@@ -376,6 +376,10 @@ func (a *App) focusPane(p *ChatPane) {
 	a.markDiff()
 }
 
+func (p *ChatPane) threadTabIndex(threadID string) int {
+	return slices.IndexFunc(p.Tabs, func(tab *ChatTab) bool { return tab.ThreadID == threadID })
+}
+
 // openThreadInPane focuses an existing tab for threadID in pane, or replaces
 // an untouched blank tab, or appends a new tab.
 func (a *App) openThreadInPane(p *ChatPane, threadID string) {
@@ -385,12 +389,10 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 	a.recordNav(threadID)
 	a.setThreadUnread(a.threadByID(threadID), false)
 
-	for i, tab := range p.Tabs {
-		if tab.ThreadID == threadID {
-			p.ActiveTab = i
-			a.Sync()
-			return
-		}
+	if i := p.threadTabIndex(threadID); i >= 0 {
+		p.ActiveTab = i
+		a.Sync()
+		return
 	}
 	if cur := p.currentTab(); cur != nil && cur.ThreadID == "" && cur.NewPrompt == "" && cur.CustomTitle == "" {
 		cur.ThreadID = threadID
