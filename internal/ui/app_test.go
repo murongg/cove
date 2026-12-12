@@ -1067,6 +1067,9 @@ func TestModelPickerPopoverAndPropagation(t *testing.T) {
 	if err := tester.Click("Claude Opus · 超高 ▾"); err != nil {
 		t.Fatalf("reopen model pill: %v", err)
 	}
+	if err := tester.Click(app.t("model.newAgentChat")); err != nil {
+		t.Fatal(err)
+	}
 	if err := tester.Click("Antigravity"); err != nil {
 		t.Fatalf("click Antigravity handoff button: %v", err)
 	}
@@ -3966,6 +3969,9 @@ func TestOpenCodeModelPickerModeAndHandoff(t *testing.T) {
 	if err := tester2.Click("Claude ▾"); err != nil {
 		t.Fatalf("open bound model picker: %v", err)
 	}
+	if err := tester2.Click(app2.t("model.newAgentChat")); err != nil {
+		t.Fatal(err)
+	}
 	if err := tester2.Click("OpenCode"); err != nil {
 		t.Fatalf("click OpenCode handoff button: %v", err)
 	}
@@ -4036,6 +4042,9 @@ func TestHermesModelPickerModeAndHandoff(t *testing.T) {
 	if err := tester2.Click("Claude ▾"); err != nil {
 		t.Fatalf("open bound model picker: %v", err)
 	}
+	if err := tester2.Click(app2.t("model.newAgentChat")); err != nil {
+		t.Fatal(err)
+	}
 	if err := tester2.Click("Hermes"); err != nil {
 		t.Fatalf("click Hermes handoff button: %v", err)
 	}
@@ -4105,6 +4114,9 @@ func TestZCodeModelPickerModeAndHandoff(t *testing.T) {
 	orig := app2.activeThread()
 	if err := tester2.Click("Claude ▾"); err != nil {
 		t.Fatalf("open bound model picker: %v", err)
+	}
+	if err := tester2.Click(app2.t("model.newAgentChat")); err != nil {
+		t.Fatal(err)
 	}
 	if err := tester2.Click("ZCode"); err != nil {
 		t.Fatalf("click ZCode handoff button: %v", err)
