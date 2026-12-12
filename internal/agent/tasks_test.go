@@ -21,7 +21,16 @@ func TestHelperTaskServer(t *testing.T) {
 		_ = json.Unmarshal(input.Bytes(), &req)
 		reply := func(result any) { write(map[string]any{"id": req.ID, "result": result}) }
 		switch req.Method {
-		case "initialize", "skills/list":
+		case "initialize":
+			var init struct {
+				Capabilities struct{ ExperimentalAPI bool }
+			}
+			if json.Unmarshal(req.Params, &init) != nil || !init.Capabilities.ExperimentalAPI {
+				write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32600, "message": "background terminals require experimentalApi"}})
+				continue
+			}
+			reply(map[string]any{})
+		case "skills/list":
 			reply(map[string]any{})
 		case "thread/start":
 			reply(map[string]any{"thread": map[string]string{"id": "mock-thread"}})
@@ -70,6 +79,8 @@ func TestAgentTaskControls(t *testing.T) {
 		select {
 		case e := <-events:
 			switch e.Kind {
+			case EventError:
+				t.Fatal(e.Err)
 			case EventTurnCompleted:
 				completed++
 				if completed == 2 {

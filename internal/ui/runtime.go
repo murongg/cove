@@ -1045,6 +1045,18 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 }
 
 func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
+	// A follow-up moves runningMessage, but live task events still belong
+	// to the original reply. Route before syncing that reply's signals.
+	if th != nil && (ev.Kind == agent.EventToolUpdate || ev.Kind == agent.EventToolEnd) {
+		for _, task := range th.tasks {
+			if matchesTask(ev.ToolID, task) {
+				if owner, _ := th.taskTool(task, ev.ToolID); owner != nil {
+					msg = owner
+				}
+				break
+			}
+		}
+	}
 	// Claude repeats the session ID on each chunk. A pending fork still
 	// needs the acknowledgement even when the ID happens to be unchanged.
 	if ev.Kind == agent.EventSession && ev.SessionID == th.SessionID && !th.ForkPending {

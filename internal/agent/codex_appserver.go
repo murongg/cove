@@ -1187,12 +1187,14 @@ func startCodexAppServerWithArgs(
 			initCtx, cancelInit := context.WithTimeout(runCtx, 30*time.Second)
 			defer cancelInit()
 
-			initResp, err := callRPC(initCtx, "initialize", map[string]any{
-				"clientInfo": map[string]any{
-					"name":    "cove",
-					"version": "1.0.0",
-				},
-			})
+			initParams := map[string]any{
+				"clientInfo": map[string]any{"name": "cove", "version": "1.0.0"},
+			}
+			if req.MonitorTasks {
+				// Codex gates both background terminal RPCs at initialization.
+				initParams["capabilities"] = map[string]bool{"experimentalApi": true}
+			}
+			initResp, err := callRPC(initCtx, "initialize", initParams)
 			if err != nil {
 				return fmt.Errorf("codex app-server initialize failed: %w", err)
 			}

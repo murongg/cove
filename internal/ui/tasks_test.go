@@ -64,11 +64,21 @@ func TestAgentTaskFollowUp(t *testing.T) {
 	th.Messages, th.runningMessage = []*Message{m}, m
 	sent := ""
 	th.RunHandle = agent.NewRunHandle(func() { t.Fatal("cancelled terminal") }, make(chan struct{})).WithSteer(func(s string, _ []string) bool { sent = s; return true })
+	task := agent.BackgroundTask{ID: "mock-process", ToolID: "mock-item"}
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventToolStart, ToolKind: "command", ToolID: task.ToolID, ToolDetail: "mock first"}, nil, false)
 	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
-	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "mock-process"}}}, nil, false)
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task}}, nil, false)
 	a.sendOrQueuePrompt(nil, th, "mock follow-up", nil, nil)
 	if sent != "mock follow-up" || len(th.Queue) != 0 || len(th.Messages) != 3 {
 		t.Fatalf("delivery %q, queue %v", sent, th.Queue)
+	}
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventToolUpdate, ToolID: task.ToolID, ToolDetail: "mock latest"}, nil, false)
+	if got := th.taskOutput(task); got != "mock latest" {
+		t.Errorf("stale output after follow-up: %q", got)
+	}
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventToolEnd, ToolID: task.ToolID, ToolDetail: "mock exit", ToolError: true}, nil, false)
+	if item := m.Tools.Items[0]; !item.Failed || item.Detail != "mock exit" || th.runningMessage.Tools != nil {
+		t.Fatal("task completion should update the original tool without adding it to the follow-up")
 	}
 }
 

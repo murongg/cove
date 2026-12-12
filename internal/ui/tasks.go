@@ -36,8 +36,8 @@ func (a *App) renderAgentTasks(pal components.Palette, pane *ChatPane, tab *Chat
 	})
 }
 
-func matchesTask(item *ToolCallItem, task agent.BackgroundTask) bool {
-	return task.ToolID != "" && item.ID == task.ToolID || item.ID == "task-"+task.ID
+func matchesTask(id string, task agent.BackgroundTask) bool {
+	return id != "" && (id == task.ToolID || id == "task-"+task.ID)
 }
 
 func (t *Thread) updateTasks(m *Message, tasks []agent.BackgroundTask) {
@@ -52,7 +52,7 @@ func (t *Thread) updateTasks(m *Message, tasks []agent.BackgroundTask) {
 			continue
 		}
 		for _, task := range tasks {
-			if matchesTask(item, task) {
+			if matchesTask(item.ID, task) {
 				item.Running, item.Meta = false, ""
 				break
 			}
@@ -61,15 +61,22 @@ func (t *Thread) updateTasks(m *Message, tasks []agent.BackgroundTask) {
 	updateToolGroupLabel(m.Tools)
 }
 
-func (t *Thread) taskOutput(task agent.BackgroundTask) string {
+func (t *Thread) taskTool(task agent.BackgroundTask, id string) (*Message, *ToolCallItem) {
 	for i := len(t.Messages) - 1; i >= 0; i-- {
 		if tools := t.Messages[i].Tools; tools != nil {
 			for _, item := range tools.Items {
-				if matchesTask(item, task) {
-					return item.Detail
+				if matchesTask(item.ID, task) && (id == "" || item.ID == id) {
+					return t.Messages[i], item
 				}
 			}
 		}
+	}
+	return nil, nil
+}
+
+func (t *Thread) taskOutput(task agent.BackgroundTask) string {
+	if _, item := t.taskTool(task, ""); item != nil {
+		return item.Detail
 	}
 	return ""
 }
