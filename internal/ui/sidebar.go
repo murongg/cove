@@ -1258,13 +1258,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 	wrap := ui.Row().Key(keyPrefix + th.ID).Group().Label(rowLabel).Focusable().Style(wrapAttrs...).OnClick(func() {
 		a.selectThread(th.ID)
 		a.Sync()
-		if tab := a.activeTab(); tab != nil && tab.ThreadID == th.ID {
-			ui.Current().Post(func() {
-				if pane := a.focusedPane(); pane.currentTab() == tab {
-					tab.revealQuestion(pane, th)
-				}
-			})
-		}
+		a.revealThreadQuestion(th, "")
 	})
 	wrap.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Button == 1 {

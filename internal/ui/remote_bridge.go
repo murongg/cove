@@ -990,14 +990,14 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 			if last || th.background != nil {
 				for _, card := range th.pendingQuestionCards(m) {
 					if card.ReplyAsMessage {
-						message.AddAsyncQuestion(remoteQuestionID(m, card), card.Questions, card.SourceText, card.SourceEnd)
+						message.AddAsyncQuestion(questionCardID(m, card), card.Questions, card.SourceText, card.SourceEnd)
 					} else {
-						message.Questions = append(message.Questions, core.Questionnaire{ID: remoteQuestionID(m, card), Items: card.Questions, CanCancel: card.Responder != nil})
+						message.Questions = append(message.Questions, core.Questionnaire{ID: questionCardID(m, card), Items: card.Questions, CanCancel: card.Responder != nil})
 					}
 				}
 			}
 			if last {
-				if prompt, _ := remoteTextQuestion(m, th); prompt != nil {
+				if prompt, _ := pendingTextQuestion(m, th); prompt != nil {
 					message.PresentTextQuestion(*prompt)
 				}
 			}
@@ -1725,25 +1725,6 @@ func remoteQueuedMessage(msg QueuedMessage) core.Message {
 	return convertDesktopMessage(&Message{ID: msg.ID, IsUser: true, Text: formatPromptDisplay(msg.Text, msg.QuotedRefs), Attachments: msg.Attachments})
 }
 
-// IDs include the message because some runners restart their question sequence each turn.
-func remoteQuestionID(message *Message, card *QuestionCardState) string {
-	if card.ID != "" {
-		return message.ID + "-" + card.ID
-	}
-	return message.ID + "-" + card.QuestionID
-}
-
-func remoteTextQuestion(message *Message, thread *Thread) (*agent.QuestionPrompt, *QuestionCardState) {
-	if message.IsUser || message.ThinkingLive || thread.RunHandle != nil || thread.Status != StatusReady {
-		return nil, nil
-	}
-	before, card, after := resolveMessageQuestions(thread, message, displayMessageText(thread, message))
-	if card == nil || card.Submitted || card.QuestionID != "" {
-		return nil, nil
-	}
-	return &agent.QuestionPrompt{BeforeText: before, Questions: card.Questions, AfterText: after, EndOffset: card.SourceEnd}, card
-}
-
 func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, questionID string, in core.AnswerQuestionInput) error {
 	var result error = core.ErrQuestionClosed
 	err := d.app.runOnUISync(ctx, true, func() {
@@ -1760,7 +1741,7 @@ func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, que
 			return
 		}
 		if questionID == message.ID+"-text" {
-			prompt, card := remoteTextQuestion(message, thread)
+			prompt, card := pendingTextQuestion(message, thread)
 			if prompt == nil {
 				return
 			}
@@ -1781,7 +1762,7 @@ func (d *desktopRemoteAdapter) AnswerQuestion(ctx context.Context, threadID, que
 		}
 		for _, candidate := range messages {
 			for _, card := range thread.pendingQuestionCards(candidate) {
-				if remoteQuestionID(candidate, card) != questionID {
+				if questionCardID(candidate, card) != questionID {
 					continue
 				}
 				if !in.Validate(card.Questions, card.Responder != nil || card.ReplyAsMessage) {

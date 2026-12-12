@@ -22,6 +22,75 @@ func newNotificationTestApp(locale string) (*App, *[]mygo.NotificationOptions) {
 	return a, &got
 }
 
+func TestDesktopNotificationQuestions(t *testing.T) {
+	a, got := newNotificationTestApp("zh-Hans")
+	a.NotifyComplete = false
+	m := &Message{ID: "mock-reply", ThinkingLive: true}
+	th := &Thread{ID: "mock:thread", Title: "示例任务", IsDemo: true, Messages: []*Message{m}, runningMessage: m}
+	a.Threads = []*Thread{th}
+	request := &captureQuestionReply{pending: true}
+	ev := agent.Event{Kind: agent.EventQuestions, QuestionRequest: request, Questions: []agent.QuestionItem{
+		{Prompt: "**选择颜色**？", Options: []agent.QuestionOption{{Label: "红"}, {Label: "蓝"}}},
+		{Prompt: "选择形状？"},
+	}}
+	a.applyAgentEvent(th, m, ev, nil, false)
+	if len(*got) != 1 || a.pendingToast != "Agent 有问题等你回答 · 示例任务" || th.Status != StatusWaiting {
+		t.Fatalf("expected one alert for the entire card, got %+v, toast %q, status %v", *got, a.pendingToast, th.Status)
+	}
+	n := (*got)[0]
+	if n.Title != "Agent 有问题等你回答" || n.Body != "选择颜色？" || parseNotificationThreadID(n.ID) != th.ID {
+		t.Fatalf("unexpected question notification: %+v", n)
+	}
+	request.pending = false
+	a.pendingToast = ""
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventQuestions}, nil, false)
+	if len(*got) != 1 || a.pendingToast != "" {
+		t.Fatal("withdrawal triggered another alert")
+	}
+	a.applyAgentEvent(th, m, mockAsyncQuestion(), nil, false)
+	if len(*got) != 2 || !strings.Contains((*got)[1].Title, "可稍后回答") || (*got)[1].ID == n.ID || th.Status != StatusRunning {
+		t.Fatalf("expected a separate optional question alert, got %+v, status %v", *got, th.Status)
+	}
+	a.NotifyApproval = false
+	ev.QuestionRequest = &captureQuestionReply{pending: true}
+	a.applyAgentEvent(th, m, ev, nil, false)
+	if len(*got) != 2 {
+		t.Fatal("disabled question notifications still delivered")
+	}
+}
+
+func TestDesktopNotificationSecretQuestion(t *testing.T) {
+	a, got := newNotificationTestApp("en")
+	m := &Message{ID: "mock-reply", ThinkingLive: true}
+	th := &Thread{ID: "mock-thread", IsDemo: true, Messages: []*Message{m}}
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventQuestions, QuestionID: "mock-id", Questions: []agent.QuestionItem{
+		{Prompt: "mock-private-prompt", IsSecret: true, TextInput: &agent.QuestionTextInput{Prefill: "mock-prefill"}},
+	}}, nil, false)
+	if len(*got) != 1 || (*got)[0].Body != "Go to question" {
+		t.Fatalf("expected a generic secret question alert, got %+v", *got)
+	}
+}
+
+func TestDesktopNotificationQuestionAfterTurn(t *testing.T) {
+	for _, structured := range []bool{true, false} {
+		a, got := newNotificationTestApp("en")
+		m := &Message{ID: "mock-reply", ThinkingLive: true}
+		th := &Thread{ID: "mock-thread", Provider: ProviderAntigravity, IsDemo: true, Messages: []*Message{m}}
+		if structured {
+			a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventQuestions, Questions: mockAsyncQuestion().Questions}, nil, false)
+		} else {
+			m.Text = "Which shape?\n\n- [1] Circle\n- [2] Square"
+		}
+		if len(*got) != 0 {
+			t.Fatal("question alerted before the card became interactive")
+		}
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+		if len(*got) != 1 || (*got)[0].Title != "Agent has a question" || (*got)[0].Body != "Which shape?" {
+			t.Fatalf("expected a question alert instead of task completion (structured %v), got %+v", structured, *got)
+		}
+	}
+}
+
 func TestDesktopNotificationCompletedTurnPrecision(t *testing.T) {
 	a, got := newNotificationTestApp("en")
 	a.Repos = []Repo{{ID: "repo-1", Name: "example/service", Path: "/tmp/example-service"}}

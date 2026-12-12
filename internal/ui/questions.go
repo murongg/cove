@@ -994,6 +994,31 @@ func (card *QuestionCardState) blocking(m *Message) bool {
 	return m.ThinkingLive && card.ID == "" && card.QuestionID != ""
 }
 
+// IDs include the message because some runners restart their question sequence each turn.
+func questionCardID(message *Message, card *QuestionCardState) string {
+	if card.ID != "" {
+		return message.ID + "-" + card.ID
+	}
+	if card.QuestionID != "" {
+		return message.ID + "-" + card.QuestionID
+	}
+	return message.ID + "-text"
+}
+
+func pendingTextQuestion(message *Message, thread *Thread) (*agent.QuestionPrompt, *QuestionCardState) {
+	if n := len(thread.Messages); n == 0 || thread.Messages[n-1] != message {
+		return nil, nil
+	}
+	if message.IsUser || message.ThinkingLive || thread.RunHandle != nil || thread.Status != StatusReady {
+		return nil, nil
+	}
+	before, card, after := resolveMessageQuestions(thread, message, displayMessageText(thread, message))
+	if card == nil || card.Submitted || card.QuestionID != "" {
+		return nil, nil
+	}
+	return &agent.QuestionPrompt{BeforeText: before, Questions: card.Questions, AfterText: after, EndOffset: card.SourceEnd}, card
+}
+
 func (t *Thread) pendingQuestionCards(m *Message) []*QuestionCardState {
 	var cards []*QuestionCardState
 	last := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
@@ -1036,7 +1061,8 @@ func (t *Thread) pendingAsyncQuestions() int {
 	return count
 }
 
-func (t *Thread) nextQuestion() (*QuestionCardState, int) {
+// An empty ID selects the next pending request, prioritizing blocking questions.
+func (t *Thread) findQuestion(id string) (*QuestionCardState, int) {
 	var optional *QuestionCardState
 	for i := len(t.Messages) - 1; i >= 0; i-- {
 		m := t.Messages[i]
@@ -1044,6 +1070,9 @@ func (t *Thread) nextQuestion() (*QuestionCardState, int) {
 			break
 		}
 		for _, card := range t.pendingQuestionCards(m) {
+			if id != "" && questionCardID(m, card) != id {
+				continue
+			}
 			if !card.ReplyAsMessage {
 				return card, i
 			}
@@ -1052,11 +1081,30 @@ func (t *Thread) nextQuestion() (*QuestionCardState, int) {
 			}
 		}
 	}
+	if id != "" && optional == nil && len(t.Messages) > 0 {
+		m := t.Messages[len(t.Messages)-1]
+		if _, card := pendingTextQuestion(m, t); card != nil && questionCardID(m, card) == id {
+			return card, len(t.Messages) - 1
+		}
+	}
 	return optional, len(t.Messages) - 1
 }
 
-func (tab *ChatTab) revealQuestion(pane *ChatPane, th *Thread) {
-	c, index := th.nextQuestion()
+// Wait for the selected tab to mount before scrolling to the question.
+func (a *App) revealThreadQuestion(th *Thread, id string) {
+	tab := a.activeTab()
+	if a.uiCtx == nil || tab == nil || tab.ThreadID != th.ID {
+		return
+	}
+	a.uiCtx.Post(func() {
+		if pane := a.focusedPane(); pane.currentTab() == tab && tab.ThreadID == th.ID {
+			tab.revealQuestion(pane, th, id)
+		}
+	})
+}
+
+func (tab *ChatTab) revealQuestion(pane *ChatPane, th *Thread, id string) {
+	c, index := th.findQuestion(id)
 	if c == nil {
 		return
 	}

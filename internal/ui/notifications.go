@@ -55,10 +55,13 @@ func (a *App) HandleNotificationClick(id string) {
 		return
 	}
 	a.runOnUI(func() {
-		if a.threadByID(threadID) != nil {
+		if th := a.threadByID(threadID); th != nil {
 			a.ShowSettings = false
 			a.ShowOnboarding = false
 			a.selectThread(threadID)
+			if _, questionID, ok := strings.Cut(id, "|question:"); ok {
+				a.revealThreadQuestion(th, questionID)
+			}
 		}
 		if a.Win != nil {
 			a.Win.Focus()
@@ -153,6 +156,27 @@ func (a *App) notifyThreadInterrupted(th *Thread, msg *Message, reason string) {
 		duration,
 		body,
 	))
+}
+
+func (a *App) notifyThreadQuestion(th *Thread, msg *Message, card *QuestionCardState) {
+	locale := a.currentLocaleTag()
+	title := i18n.T(locale, "notify.questionTitle")
+	if card.ReplyAsMessage {
+		title = joinNotificationParts(title, i18n.T(locale, "chat.optionalQuestion"))
+	}
+	a.pendingToast = joinNotificationParts(title, th.displayTitle())
+	if !a.NotifyApproval {
+		return
+	}
+	var body string
+	if first := card.Questions[0]; !first.IsSecret {
+		body = notificationTextPreview(first.Prompt, notificationBodyMaxLen)
+	}
+	if body == "" {
+		body = i18n.T(locale, "chat.goToQuestion")
+	}
+	kind := "question:" + questionCardID(msg, card)
+	a.notifyDesktop(a.buildThreadNotification(th, kind, title, "", body))
 }
 
 func (a *App) notifyThreadApproval(th *Thread, approvalID, headline, note string, params []ApprovalParam) {

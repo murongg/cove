@@ -4012,9 +4012,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							components.GhostButton(pal, a.t("handoff.cancelSwitch"), icons.closeX, pal.TextMuted, false).Key("cancel-" + pane.ID + "-" + tab.ID).OnClick(func() { tab.pendingSwitch = nil; a.markChat() })
 						})
 					}
-					if card, _ := t.nextQuestion(); card != nil {
+					if card, _ := t.findQuestion(""); card != nil {
 						components.GhostButton(pal, a.t("chat.goToQuestion"), icons.listChecks, pal.Warning, false).
-							Key("jump-question-" + pane.ID + "-" + tab.ID).OnClick(func() { tab.revealQuestion(pane, t) })
+							Key("jump-question-" + pane.ID + "-" + tab.ID).OnClick(func() { tab.revealQuestion(pane, t, "") })
 					}
 					if len(t.Queue) > 0 {
 						a.renderQueueStrip(pal, pane, tab, t, isRunning)
