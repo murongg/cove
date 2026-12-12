@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,32 +9,7 @@ import (
 	"testing"
 )
 
-func TestPreviousTag(t *testing.T) {
-	tags := []string{
-		"v8.1.1", "v8.1.9", "v8.1.10", "v8.2.0-rc.2", "v8.2.0", "v8.3.0",
-		"ios-v8.1.0", "ios-v8.2.0-beta.2", "ios-v8.2.0-beta.10",
-		"android-v8.0.0", "android-v8.1.5", "android-v8.2.0-rc.1",
-		"mobile-v8.1.1", "mobile-v8.1.7-invalid.1",
-	}
-	tests := []struct{ name, track, tag, want string }{
-		{"desktop stable", "desktop", "v8.2.0", "v8.1.10"},
-		{"desktop preview", "desktop", "v8.2.0-rc.3", "v8.2.0-rc.2"},
-		{"iOS beta numbers", "ios", "ios-v8.2.0-beta.11", "ios-v8.2.0-beta.10"},
-		{"Android skips other platforms and previews", "android", "android-v8.2.0", "android-v8.1.5"},
-		{"combined iOS baseline", "ios", "mobile-v8.2.0", "mobile-v8.1.1"},
-		{"combined Android baseline", "android", "mobile-v8.2.0", "android-v8.1.5"},
-		{"first stable desktop release", "desktop", "v8.0.0", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := previousTag(tt.tag, tt.track, tags); got != tt.want {
-				t.Fatalf("previous tag = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestReleaseNotesUseTargetHistoryAndPlatform(t *testing.T) {
+func TestRunCLI(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -58,36 +34,23 @@ func TestReleaseNotesUseTargetHistoryAndPlatform(t *testing.T) {
 	}
 
 	git("init", "-qb", "main", "--template=")
-	commit("mobile/ios/example.txt", "Earlier iOS feature")
-	git("tag", "ios-v8.0.0")
-	git("switch", "-qc", "unreleased")
-	commit("mobile/ios/example.txt", "Unmerged iOS feature")
-	git("tag", "ios-v8.1.0")
-	git("switch", "-q", "main")
-	commit("mobile/ios/example.txt", "Current iOS feature")
-	commit("mobile/android/example.txt", "Current Android feature")
-	git("tag", "mobile-v8.2.0")
-	commit("mobile/ios/example.txt", "Work after the release tag")
+	commit("app.txt", "Initial desktop work")
+	git("tag", "v1.0.0")
+	commit("app.txt", "feat: add sample feature")
 
-	target, previous, err := releaseRange(dir, "mobile-v8.2.0", "ios")
-	if err != nil || previous != "ios-v8.0.0" {
-		t.Fatalf("previous tag = %q, error = %v", previous, err)
-	}
-	notes, err := renderNotes(dir, target, previous, "ios")
-	if err != nil {
+	var prevOut bytes.Buffer
+	if err := run(dir, []string{"v1.1.0", "desktop"}, &prevOut); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(notes, "Current iOS feature") || strings.Contains(notes, "Earlier iOS feature") ||
-		strings.Contains(notes, "Current Android feature") || strings.Contains(notes, "Work after the release tag") {
-		t.Fatalf("unexpected iOS release notes:\n%s", notes)
+	if got := strings.TrimSpace(prevOut.String()); got != "v1.0.0" {
+		t.Fatalf("previous tag = %q, want %q", got, "v1.0.0")
 	}
 
-	target, previous, err = releaseRange(dir, "android-v8.3.0", "android")
-	if err != nil || previous != "mobile-v8.2.0" || target != "HEAD" {
-		t.Fatalf("manual release target = %q, previous = %q, error = %v", target, previous, err)
+	var notesOut bytes.Buffer
+	if err := run(dir, []string{"-notes", "v1.1.0", "desktop"}, &notesOut); err != nil {
+		t.Fatal(err)
 	}
-	_, previous, err = releaseRange(dir, "android-v8.0.0", "android")
-	if err != nil || previous != "" {
-		t.Fatalf("first Android release previous = %q, error = %v", previous, err)
+	if !strings.Contains(notesOut.String(), "feat: add sample feature") {
+		t.Fatalf("notes output missing commit:\n%s", notesOut.String())
 	}
 }

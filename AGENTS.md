@@ -94,7 +94,7 @@ Cove uses **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`) with Git tags as 
     - **Release signing:** Configure `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` secrets so every CI APK shares one signing certificate (required for in-place Android upgrades without uninstalling).
   - **Combined mobile tag (optional):** `mobile-vMAJOR.MINOR.PATCH` builds both Android and iOS together in `.github/workflows/release-mobile.yml`.
   - **Version independence:** Do not try to keep iOS or Android version numbers aligned with frequent desktop `v*.*.*` releases; compatibility is negotiated via runtime API metadata (`host.version`).
-- **Local development builds:** Leave `main.version = "dev"`. Never hardcode a release version into Go files, `Info.plist`, or a separate `VERSION` file. Background auto-update checks are disabled automatically on `dev` builds.
+- **Local development builds:** Leave `main.version = "dev"`. Never hardcode a release version into Go files, `Info.plist`, or a separate `VERSION` file (updating `CHANGELOG.md` in release commits records human-readable release history and does not change build version injection). Background auto-update checks are disabled automatically on `dev` builds.
 
 ### Increment Rules
 
@@ -128,25 +128,33 @@ Before every release, compare the candidate with the previous published version 
 
 If a regression is found, pause the release immediately and try to fix it in a new pull request. Resume the release only after the fix is merged and the regression checks pass on the updated candidate.
 
+Every release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) **must** have its own dedicated release commit (`chore(release): <tag>`) that prepends the release notes to `CHANGELOG.md` before tagging. Never attach a release tag directly to a feature, fix, or docs commit.
+
+Use `./scripts/release.sh <tag>` to run verification checks (`gofmt`, `go vet`, `go test`), prepend the release section to `CHANGELOG.md`, create the `chore(release): <tag>` commit, and create the annotated release tag:
+
 ```sh
-# 1. Verify main is clean and all checks pass
-gofmt -l .
-CGO_ENABLED=0 go vet ./...
-CGO_ENABLED=0 go test -count=1 ./...
+# Preview the CHANGELOG.md entry and release plan without modifying files or git state
+./scripts/release.sh --dry-run v0.25.0
 
-# 2. Desktop release: create and push an annotated SemVer tag (.github/workflows/release.yml)
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin v0.1.0
+# 1. Desktop release (.github/workflows/release.yml)
+./scripts/release.sh v0.25.0
+git push origin HEAD v0.25.0
 
-# 3. iOS TestFlight beta or App Store release (.github/workflows/release-mobile.yml)
+# 2. iOS TestFlight beta or App Store release (.github/workflows/release-mobile.yml)
 #    Multiple -beta.N tags share one marketing version with auto-incremented ASC build numbers.
-git tag -a ios-v0.2.0-beta.1 -m "iOS v0.2.0-beta.1"
-git push origin ios-v0.2.0-beta.1
+./scripts/release.sh ios-v0.6.0-beta.1
+git push origin HEAD ios-v0.6.0-beta.1
 
-# 4. Android APK release (.github/workflows/release-mobile.yml)
-git tag -a android-v0.2.0 -m "Android v0.2.0"
-git push origin android-v0.2.0
+# 3. Android APK release (.github/workflows/release-mobile.yml)
+./scripts/release.sh android-v0.6.0
+git push origin HEAD android-v0.6.0
+
+# 4. Combined mobile release (.github/workflows/release-mobile.yml)
+./scripts/release.sh mobile-v0.6.0
+git push origin HEAD mobile-v0.6.0
 ```
+
+When `main` requires pull requests, run `./scripts/release.sh --no-tag <tag>` on a release branch, merge the `chore(release): <tag>` PR into `main`, and then create and push the annotated tag on the merged release commit.
 
 ## Workspace Shortcuts
 
