@@ -278,7 +278,9 @@ func TestHelperCodexAppServer(t *testing.T) {
 			if msg.Method == "thread/fork" {
 				tid = "codex-th-fork-2"
 			}
-			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": tid}}})
+			write(map[string]any{"method": "thread/name/updated", "params": json.RawMessage(`{"threadId":"codex-th-1","threadName":"Early title"}`)})
+			write(map[string]any{"method": "thread/name/updated", "params": json.RawMessage(`{"threadId":"child","threadName":"Early child title"}`)})
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": tid, "name": "Initial task"}}})
 		case "turn/start":
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
 			// Notify the client on the same stream before sending requests that need an active turn.
@@ -310,6 +312,8 @@ func TestHelperCodexAppServer(t *testing.T) {
 				"method":  "thread/name/updated",
 				"params":  map[string]any{"threadId": "codex-th-1", "threadName": "Refactor auth flow"},
 			})
+			write(map[string]any{"method": "thread/started", "params": json.RawMessage(`{"thread":{"id":"child","name":"Child task"}}`)})
+			write(map[string]any{"method": "thread/name/updated", "params": json.RawMessage(`{"threadId":"child","threadName":"Child task"}`)})
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "turn/plan/updated",
@@ -434,11 +438,11 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 	workDir := t.TempDir()
 
 	var (
-		mu       sync.Mutex
-		events   []Event
-		handle   *RunHandle
-		steered  bool
-		gotTitle string
+		mu      sync.Mutex
+		events  []Event
+		handle  *RunHandle
+		steered bool
+		titles  []string
 	)
 	handleReady := make(chan struct{})
 	h, err := startCodexAppServerWithArgs(
@@ -456,7 +460,7 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 			mu.Lock()
 			events = append(events, ev)
 			if ev.Kind == EventSessionInfo {
-				gotTitle = ev.SessionTitle
+				titles = append(titles, ev.SessionTitle)
 			}
 			mu.Unlock()
 
@@ -504,8 +508,8 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 	if !steered {
 		t.Fatal("expected Codex app-server mid-flight Steer to succeed")
 	}
-	if gotTitle != "Refactor auth flow" {
-		t.Fatalf("expected EventSessionInfo title, got %q", gotTitle)
+	if len(titles) != 2 || titles[0] != "Early title" || titles[1] != "Refactor auth flow" {
+		t.Fatalf("expected titles for the primary thread only, got %q", titles)
 	}
 	var gotText string
 	var gotUsage *UsageStats
@@ -513,6 +517,9 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 	var hooks []Event
 	var rerouted, warning, retry bool
 	for _, ev := range events {
+		if ev.Kind == EventSession && ev.SessionID != "codex-th-1" {
+			t.Fatalf("unexpected session switch to %q", ev.SessionID)
+		}
 		if ev.Kind == EventText {
 			gotText += ev.Text
 		}
@@ -603,6 +610,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 
 	initCount := 0
 	promptCount := 0
+	resumed := false
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -617,6 +625,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 			initCount++
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
 		case "session/new":
+			write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"child","update":{"sessionUpdate":"session_info_update","title":"Early child title"}}`)})
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "pool-sess-1"}})
 			write(map[string]any{
 				"jsonrpc": "2.0",
@@ -633,6 +642,8 @@ func TestHelperACPPoolServer(t *testing.T) {
 				},
 			})
 		case "session/resume", "session/load":
+			resumed = true
+			write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"pool-sess-1","update":{"sessionUpdate":"session_info_update","title":"Resumed task"}}`)})
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "pool-sess-1"}})
 		case "session/set_mode", "session/set_model", "session/set_config_option":
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
@@ -651,17 +662,10 @@ func TestHelperACPPoolServer(t *testing.T) {
 					write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"pool-sess-1","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}`)})
 				}
 			}
-			write(map[string]any{
-				"jsonrpc": "2.0",
-				"method":  "session/update",
-				"params": map[string]any{
-					"sessionId": "pool-sess-1",
-					"update": map[string]any{
-						"sessionUpdate": "session_info_update",
-						"title":         "Pooled ACP Title",
-					},
-				},
-			})
+			if !resumed {
+				write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"pool-sess-1","update":{"sessionUpdate":"session_info_update","title":"Pooled ACP Title"}}`)})
+			}
+			write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"child","update":{"sessionUpdate":"session_info_update","title":"Child task"}}`)})
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "session/update",
@@ -709,7 +713,7 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 	pool := newACPSessionPool()
 	defer pool.CloseAll()
 
-	runTurn := func(prompt string, files []string, sessionID, generation string) (text string, cmds []SlashCommand, title string, usage *UsageStats) {
+	runTurn := func(pool *acpSessionPool, prompt string, files []string, sessionID, generation string) (text string, cmds []SlashCommand, title string, usage *UsageStats) {
 		var mu sync.Mutex
 		h, err := startACPWithPool(
 			context.Background(),
@@ -739,6 +743,9 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 				case EventCommands:
 					cmds = ev.Commands
 				case EventSessionInfo:
+					if ev.SessionID != "pool-sess-1" {
+						t.Errorf("unexpected ACP session title: %q for %q", ev.SessionTitle, ev.SessionID)
+					}
 					title = ev.SessionTitle
 				case EventUsage:
 					if ev.Usage != nil {
@@ -760,7 +767,7 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 		return text, cmds, title, usage
 	}
 
-	txt1, cmds1, title1, usage1 := runTurn("first", []string{docFile}, "", "mock-generation-1")
+	txt1, cmds1, title1, usage1 := runTurn(pool, "first", []string{docFile}, "", "mock-generation-1")
 	if txt1 != "inits=1 prompts=1 res=true" {
 		t.Fatalf("turn 1 text = %q, want inits=1 prompts=1 res=true", txt1)
 	}
@@ -775,15 +782,21 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 	}
 
 	// Second turn on the same ThreadID must reuse the warm process without re-initializing.
-	txt2, cmds2, _, _ := runTurn("/compact example", nil, "pool-sess-1", "mock-generation-1")
+	txt2, cmds2, _, _ := runTurn(pool, "/compact example", nil, "pool-sess-1", "mock-generation-1")
 	if txt2 != "inits=1 prompts=2 res=false" || cmds2 == nil || len(cmds2) != 0 {
 		t.Fatalf("turn 2 = %q, commands = %+v, want warm worker reuse and an empty command replacement", txt2, cmds2)
 	}
 
 	// A turn in another runtime can update this same session ID on disk.
-	txt3, _, _, _ := runTurn("third", nil, "pool-sess-1", "mock-generation-2")
+	txt3, _, title3, _ := runTurn(pool, "third", nil, "pool-sess-1", "mock-generation-2")
+	if title3 != "Resumed task" {
+		t.Fatalf("title on resume = %q", title3)
+	}
 	if txt3 != "inits=1 prompts=1 res=false" {
 		t.Fatalf("turn 3 text = %q, want a fresh worker for the reloaded session", txt3)
+	}
+	if _, _, title, _ := runTurn(nil, "cold resume", nil, "pool-sess-1", ""); title != "Resumed task" {
+		t.Fatalf("unpooled resume title = %q", title)
 	}
 }
 

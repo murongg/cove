@@ -535,7 +535,7 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 	}
 
 	prompt := strings.TrimSpace(in.Prompt)
-	title := prompt
+	title := strings.Join(strings.Fields(prompt), " ")
 	if title == "" {
 		title = "新会话"
 	}
@@ -1279,6 +1279,15 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 			th.SessionID = ev.SessionID
 			e.persistLocked()
 		}
+	case agent.EventSessionInfo:
+		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
+			th.Title = title
+			e.persistLocked()
+			if th.customTitle == "" {
+				pubKind = "thread.updated"
+				pubPayload = map[string]string{"thread_id": threadID}
+			}
+		}
 	case agent.EventThinking:
 		if txt := strings.TrimSpace(ev.Text); txt != "" || ev.ReplaceBlock {
 			run.applyReasoning(msg, ev)
@@ -1511,6 +1520,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			RepoID:         st.RepoID,
 			RepoName:       repoName,
 			Title:          st.Title,
+			customTitle:    st.CustomTitle,
 			Snippet:        snippet,
 			Branch:         branchName,
 			BaseBranch:     firstNonEmptyStr(st.BaseBranch, "main"),
@@ -1585,6 +1595,7 @@ func (e *Engine) persistLocked() {
 			ID:           t.ID,
 			RepoID:       t.RepoID,
 			Title:        t.Title,
+			CustomTitle:  t.customTitle,
 			Branch:       t.Branch,
 			BaseBranch:   t.BaseBranch,
 			WorktreePath: t.WorktreePath,
@@ -1681,6 +1692,9 @@ func (e *Engine) countsLocked() (running int, pending int) {
 
 func cloneThread(t *Thread, includeFull bool) Thread {
 	cp := *t
+	if t.customTitle != "" {
+		cp.Title = t.customTitle
+	}
 	cp.queue = nil
 	// An empty array lets clients clear cached queues and distinguish older hosts.
 	cp.QueuedMessages = make([]Message, 0, len(t.queue))

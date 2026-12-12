@@ -178,6 +178,7 @@ func startCodexAppServerWithArgs(
 		pendingQuestions = map[string]*codexPendingQuestion{}
 		stateMu          sync.Mutex
 		threadID         string
+		titles           sessionTitles
 		activeTurnID     string
 		turnDoneOnce     sync.Once
 		turnDone         = make(chan error, 1)
@@ -628,26 +629,11 @@ func startCodexAppServerWithArgs(
 
 		handleNotification := func(method string, rawParams json.RawMessage) {
 			switch method {
-			case "thread/started":
-				var p struct {
-					Thread struct {
-						ID string `json:"id"`
-					} `json:"thread"`
-				}
-				if json.Unmarshal(rawParams, &p) == nil && p.Thread.ID != "" {
-					emit(Event{Kind: EventSession, SessionID: p.Thread.ID})
-				}
-
-			case "thread/name/updated":
-				var p struct {
-					ThreadName string `json:"threadName"`
-					Name       string `json:"name"`
-				}
-				if json.Unmarshal(rawParams, &p) == nil {
-					if title := strings.TrimSpace(firstNonEmpty(p.ThreadName, p.Name)); title != "" {
-						emit(Event{Kind: EventSessionInfo, SessionTitle: title})
-					}
-				}
+			case "thread/started", "thread/name/updated":
+				// The server also announces child threads. Only the RPC response
+				// binds the primary session, never a broadcast notification.
+				id, name := extractCodexThread(rawParams)
+				titles.update(id, name, emit)
 
 			case "thread/compacted":
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
@@ -1187,7 +1173,7 @@ func startCodexAppServerWithArgs(
 				threadParams["config"] = cfg
 			}
 
-			var sid string
+			var sid, title string
 			if strings.TrimSpace(req.SessionID) != "" {
 				method := "thread/resume"
 				if req.ForkSession {
@@ -1201,7 +1187,7 @@ func startCodexAppServerWithArgs(
 					resumeParams[k] = v
 				}
 				if resp, rErr := callRPC(initCtx, method, resumeParams); rErr == nil && resp.Error == nil {
-					sid = extractCodexThreadID(resp.Result)
+					sid, title = extractCodexThread(resp.Result)
 					if sid == "" && !req.ForkSession {
 						sid = req.SessionID
 					}
@@ -1215,7 +1201,7 @@ func startCodexAppServerWithArgs(
 				if resp.Error != nil {
 					return fmt.Errorf("codex app-server thread/start: %s", resp.Error.Message)
 				}
-				sid = extractCodexThreadID(resp.Result)
+				sid, title = extractCodexThread(resp.Result)
 				if sid == "" {
 					return fmt.Errorf("codex app-server thread/start returned empty thread id")
 				}
@@ -1225,6 +1211,7 @@ func startCodexAppServerWithArgs(
 			threadID = sid
 			stateMu.Unlock()
 			emit(Event{Kind: EventSession, SessionID: sid})
+			titles.bind(sid, title, emit)
 
 			var skills map[string]codexSkill
 			listCtx, cancelList := context.WithTimeout(initCtx, slashCommandListTimeout)
@@ -1323,17 +1310,20 @@ func startCodexAppServerWithArgs(
 		WithSteerCheck(func() bool { return turnActive.Load() && runCtx.Err() == nil }), nil
 }
 
-func extractCodexThreadID(raw json.RawMessage) string {
+func extractCodexThread(raw json.RawMessage) (id, name string) {
 	var res struct {
 		Thread struct {
-			ID string `json:"id"`
+			ID   string `json:"id"`
+			Name string `json:"name"`
 		} `json:"thread"`
-		ThreadID string `json:"threadId"`
+		ThreadID   string `json:"threadId"`
+		ThreadName string `json:"threadName"`
+		Name       string `json:"name"`
 	}
 	if json.Unmarshal(raw, &res) != nil {
-		return ""
+		return "", ""
 	}
-	return firstNonEmpty(res.Thread.ID, res.ThreadID)
+	return firstNonEmpty(res.Thread.ID, res.ThreadID), strings.TrimSpace(firstNonEmpty(res.Thread.Name, res.ThreadName, res.Name))
 }
 
 func buildCodexAppServerInput(prompt string, images []string) []map[string]any {

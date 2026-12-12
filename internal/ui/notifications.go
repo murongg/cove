@@ -224,16 +224,8 @@ func (a *App) threadNotificationSubtitle(th *Thread, duration string) string {
 }
 
 func (a *App) threadNotificationTaskTitle(th *Thread, agentLabel string) string {
-	// Prefer a user-renamed tab title over Thread.Title so notifications match
-	// what the user actually labeled the workspace tab.
-	for _, p := range a.Panes {
-		for _, tab := range p.Tabs {
-			if tab.ThreadID == th.ID {
-				if custom := strings.TrimSpace(tab.CustomTitle); custom != "" {
-					return truncateRunes(custom, notificationTitleMax)
-				}
-			}
-		}
+	if th.CustomTitle != "" {
+		return truncateRunes(th.CustomTitle, notificationTitleMax)
 	}
 	raw := strings.TrimSpace(th.Title)
 	if raw == "" {

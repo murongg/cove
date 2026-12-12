@@ -761,7 +761,7 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 	th := &Thread{
 		ID:           a.nextID("th"),
 		RepoID:       src.RepoID,
-		Title:        src.Title,
+		Title:        src.displayTitle(),
 		Branch:       src.Branch,
 		BaseBranch:   src.BaseBranch,
 		WorktreePath: src.WorktreePath,
@@ -817,7 +817,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		}
 		clonedMsgs = append(clonedMsgs, cp)
 	}
-	title := strings.TrimSpace(src.Title)
+	title := strings.TrimSpace(src.displayTitle())
 	if title == "" {
 		title = src.shortBranch()
 	}

@@ -605,6 +605,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				ID:           thID,
 				RepoID:       st.RepoID,
 				Title:        st.Title,
+				CustomTitle:  st.CustomTitle,
 				Branch:       st.Branch,
 				BaseBranch:   st.BaseBranch,
 				WorktreePath: st.WorktreePath,
@@ -907,6 +908,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			ID:           th.ID,
 			RepoID:       th.RepoID,
 			Title:        th.Title,
+			CustomTitle:  th.CustomTitle,
 			Branch:       th.Branch,
 			BaseBranch:   th.BaseBranch,
 			WorktreePath: th.WorktreePath,
@@ -2361,7 +2363,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			if titleSrc == "" && len(atts) > 0 {
 				titleSrc = atts[0].Name
 			}
-			t.Title = truncateRunes(titleSrc, 44)
+			t.Title = promptTitle(titleSrc)
 		}
 	}
 
@@ -2533,6 +2535,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	if titleSrc == "" && len(atts) > 0 {
 		titleSrc = atts[0].Name
 	}
+	title := promptTitle(titleSrc)
 	agentPrompt, imagePaths := buildAgentPromptWithAttachments(prompt, atts)
 
 	id := a.nextID("th")
@@ -2558,7 +2561,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		th := &Thread{
 			ID:         id,
-			Title:      truncateRunes(titleSrc, 44),
+			Title:      title,
 			Workspace:  WorkspaceQuick,
 			Provider:   model.Provider,
 			ModelID:    modelID,
@@ -2580,7 +2583,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			th.Status = StatusReady
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
-		tab.ThreadID = th.ID
+		tab.bindThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -2634,7 +2637,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		th := &Thread{
 			ID:           id,
 			RepoID:       repo.ID,
-			Title:        truncateRunes(titleSrc, 44),
+			Title:        title,
 			Branch:       mainBranch,
 			BaseBranch:   mainBranch,
 			WorktreePath: repo.Path,
@@ -2668,7 +2671,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			th.Status = StatusReady
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
-		tab.ThreadID = th.ID
+		tab.bindThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -2715,7 +2718,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		th := &Thread{
 			ID:           id,
 			RepoID:       targetRepoID,
-			Title:        truncateRunes(titleSrc, 44),
+			Title:        title,
 			Branch:       targetBranch,
 			BaseBranch:   targetBase,
 			WorktreePath: tab.TargetWorktreePath,
@@ -2741,7 +2744,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			th.Status = StatusReady
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
-		tab.ThreadID = th.ID
+		tab.bindThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.clearWorktreeTarget()
@@ -2768,7 +2771,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		th := &Thread{
 			ID:           id,
 			RepoID:       repo.ID,
-			Title:        truncateRunes(titleSrc, 44),
+			Title:        title,
 			Branch:       branch,
 			BaseBranch:   base,
 			WorktreePath: wt,
@@ -2787,7 +2790,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			},
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
-		tab.ThreadID = th.ID
+		tab.bindThread(th)
 		tab.NewPrompt = ""
 		tab.Attachments = nil
 		tab.ForceScrollBottom = true
@@ -2802,7 +2805,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	th := &Thread{
 		ID:           id,
 		RepoID:       repo.ID,
-		Title:        truncateRunes(titleSrc, 44),
+		Title:        title,
 		Branch:       branch,
 		BaseBranch:   base,
 		WorktreePath: wt,
@@ -2852,7 +2855,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	}
 
 	a.Threads = append([]*Thread{th}, a.Threads...)
-	tab.ThreadID = th.ID
+	tab.bindThread(th)
 	tab.NewPrompt = ""
 	tab.Attachments = nil
 	tab.ForceScrollBottom = true
@@ -3237,7 +3240,7 @@ func (a *App) deleteSessionOnly(id string) {
 		t.Term = nil
 	}
 	t.closeAgentTUI()
-	title := t.Title
+	title := t.displayTitle()
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.ID == id })
 	a.removeThreadFromTabs(id)
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
@@ -3430,6 +3433,10 @@ func sanitizePkg(slug string) string {
 		return "task"
 	}
 	return b.String()
+}
+
+func promptTitle(text string) string {
+	return truncateRunes(strings.Join(strings.Fields(text), " "), 44)
 }
 
 func truncateRunes(s string, maxLen int) string {

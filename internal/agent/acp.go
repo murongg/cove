@@ -305,6 +305,7 @@ func startACP(
 		sessionMu       sync.Mutex
 		sessionID       string
 		suppressUpdates atomic.Bool
+		titles          sessionTitles
 		emittedThought  atomic.Bool
 		stdoutEOF       = make(chan struct{})
 		stdoutFault     = make(chan error, 1)
@@ -482,15 +483,16 @@ func startACP(
 		}
 
 		handleSessionUpdate := func(raw json.RawMessage) {
-			if suppressUpdates.Load() {
-				return
-			}
 			var env acpUpdateEnvelope
 			if err := json.Unmarshal(raw, &env); err != nil || len(env.Update) == 0 {
 				return
 			}
 			var upd acpUpdate
 			if err := json.Unmarshal(env.Update, &upd); err != nil {
+				return
+			}
+			// Resume can replay both old chat messages and the only available title.
+			if suppressUpdates.Load() && upd.SessionUpdate != "session_info_update" {
 				return
 			}
 			if mimoDrain != nil {
@@ -538,9 +540,7 @@ func startACP(
 				emitACPCommands(upd.AvailableCommands, emit)
 
 			case "session_info_update":
-				if title := strings.TrimSpace(firstNonEmpty(upd.Title, upd.Name)); title != "" {
-					emit(Event{Kind: EventSessionInfo, SessionTitle: title})
-				}
+				titles.update(env.SessionID, firstNonEmpty(upd.Title, upd.Name), emit)
 
 			case "usage_update":
 				var costUSD float64
@@ -1022,6 +1022,7 @@ func startACP(
 				return err
 			}
 			emit(Event{Kind: EventSession, SessionID: sid})
+			titles.bind(sid, "", emit)
 
 			var preTurnState any
 			if cfg.PreTurnHook != nil {

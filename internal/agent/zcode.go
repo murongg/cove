@@ -383,11 +383,25 @@ func startZCodeAppServerWithArgs(
 	)
 
 	handleSessionEvent := func(params json.RawMessage) {
-		evType, payload := unwrapZCodeSessionEvent(params)
+		eventSID, evType, payload := unwrapZCodeSessionEvent(params)
 		if evType == "" {
 			return
 		}
 		switch evType {
+		case "session.titleUpdated":
+			sessionMu.Lock()
+			sid := sessionID
+			sessionMu.Unlock()
+			if sid == "" || eventSID != sid {
+				return
+			}
+			var update struct {
+				Title  string `json:"title"`
+				Source string `json:"source"`
+			}
+			if json.Unmarshal(payload, &update) == nil {
+				emitZCodeTitle(sid, update.Title, update.Source, emit)
+			}
 		case "session.updated":
 			if turnSubmitted.Load() && !turnFinished.Load() {
 				if ev, ok := zcodeHookEvent(payload, activeHooks); ok {
@@ -925,7 +939,7 @@ func startZCodeAppServerWithArgs(
 		}
 
 		runProtocol := func() error {
-			var sid string
+			var sid, title, titleSource string
 			if req.SessionID != "" {
 				resumeParams := map[string]any{
 					"sessionId": req.SessionID,
@@ -940,7 +954,8 @@ func startZCodeAppServerWithArgs(
 					})
 				}
 				if err == nil && resp.Error == nil {
-					sid = firstNonEmpty(extractZCodeSessionID(resp.Result), req.SessionID)
+					sid, title, titleSource = extractZCodeSession(resp.Result)
+					sid = firstNonEmpty(sid, req.SessionID)
 				}
 			}
 			if sid == "" {
@@ -984,7 +999,7 @@ func startZCodeAppServerWithArgs(
 				if resp.Error != nil {
 					return fmt.Errorf("zcode session/create: %s", resp.Error.Message)
 				}
-				sid = extractZCodeSessionID(resp.Result)
+				sid, title, titleSource = extractZCodeSession(resp.Result)
 				if sid == "" {
 					return fmt.Errorf("zcode session/create returned empty sessionId")
 				}
@@ -994,6 +1009,7 @@ func startZCodeAppServerWithArgs(
 			sessionID = sid
 			sessionMu.Unlock()
 			emit(Event{Kind: EventSession, SessionID: sid})
+			emitZCodeTitle(sid, title, titleSource, emit)
 
 			// Subscribe before sending so no early streaming events are missed.
 			subResp, err := callRPC(runCtx, "session/subscribe", map[string]any{
@@ -1346,48 +1362,48 @@ func zcodeHookEvent(payload json.RawMessage, active map[string]struct{}) (Event,
 	return ev, true
 }
 
-func unwrapZCodeSessionEvent(params json.RawMessage) (string, json.RawMessage) {
-	if len(params) == 0 {
-		return "", nil
-	}
+func unwrapZCodeSessionEvent(params json.RawMessage) (string, string, json.RawMessage) {
 	var env struct {
-		Type    string          `json:"type"`
-		Payload json.RawMessage `json:"payload"`
-		Event   *struct {
-			Type    string          `json:"type"`
-			Payload json.RawMessage `json:"payload"`
+		SessionID string          `json:"sessionId"`
+		Type      string          `json:"type"`
+		Payload   json.RawMessage `json:"payload"`
+		Event     *struct {
+			SessionID string          `json:"sessionId"`
+			Type      string          `json:"type"`
+			Payload   json.RawMessage `json:"payload"`
 		} `json:"event"`
 	}
 	if json.Unmarshal(params, &env) != nil {
-		return "", nil
+		return "", "", nil
 	}
 	if env.Event != nil && env.Event.Type != "" {
-		return env.Event.Type, env.Event.Payload
+		return firstNonEmpty(env.Event.SessionID, env.SessionID), env.Event.Type, env.Event.Payload
 	}
-	return env.Type, env.Payload
+	return env.SessionID, env.Type, env.Payload
 }
 
-func extractZCodeSessionID(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
+func extractZCodeSession(raw json.RawMessage) (id, title, source string) {
 	var obj struct {
 		SessionID string `json:"sessionId"`
 		ID        string `json:"id"`
-		Session   *struct {
-			ID        string `json:"id"`
-			SessionID string `json:"sessionId"`
+		Session   struct {
+			ID          string `json:"id"`
+			SessionID   string `json:"sessionId"`
+			Title       string `json:"title"`
+			TitleSource string `json:"titleSource"`
 		} `json:"session"`
 	}
 	if json.Unmarshal(raw, &obj) != nil {
-		return ""
+		return "", "", ""
 	}
-	if obj.Session != nil {
-		if id := firstNonEmpty(obj.Session.SessionID, obj.Session.ID); id != "" {
-			return id
-		}
+	return firstNonEmpty(obj.Session.SessionID, obj.Session.ID, obj.SessionID, obj.ID), obj.Session.Title, obj.Session.TitleSource
+}
+
+func emitZCodeTitle(sid, title, source string, emit func(Event)) {
+	// A default or first_input title is a placeholder, including during replay.
+	if title = strings.TrimSpace(title); title != "" && (source == "generated" || source == "custom") {
+		emit(Event{Kind: EventSessionInfo, SessionID: sid, SessionTitle: title})
 	}
-	return firstNonEmpty(obj.SessionID, obj.ID)
 }
 
 func extractZCodeTurnError(payload json.RawMessage) string {
