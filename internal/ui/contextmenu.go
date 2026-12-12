@@ -18,6 +18,63 @@ type LangPickerState struct {
 	Anchor ui.Rect
 }
 
+type sessionMenuState struct {
+	threadID string
+	anchor   ui.Rect
+}
+
+func (a *App) openSessionMenu(threadID string, anchor ui.Rect) {
+	a.closeTabContextMenu()
+	a.closeRepoMenu()
+	a.sessionMenu = sessionMenuState{threadID: threadID, anchor: anchor}
+	a.markOverlays()
+}
+
+func (a *App) closeSessionMenu() {
+	if a.sessionMenu.threadID != "" {
+		a.sessionMenu = sessionMenuState{}
+		a.markOverlays()
+	}
+}
+
+func (a *App) renderSessionMenu(pal components.Palette) {
+	ui.Dynamic(func() {
+		a.sig.overlayRev.Get()
+		menu := a.sessionMenu
+		if menu.threadID == "" {
+			return
+		}
+		th := a.threadByID(menu.threadID)
+		if th == nil {
+			return
+		}
+		const (
+			width  float32 = 220
+			height float32 = 84
+		)
+		x, y := components.ClampPosition(menu.anchor.X+12, menu.anchor.Y+menu.anchor.H+4, width, height, 12, a.currentWinBounds())
+		components.MenuBackdrop("session-menu-backdrop", 90, a.closeSessionMenu)
+		components.MenuCard(pal, "session-menu-card", x, y, width, 100).Children(func() {
+			ui.DynamicOn(th.watchUnread, func(unread bool) {
+				readKey := "menu.markUnread"
+				readIcon := icons.unreadDot
+				if unread {
+					readKey = "menu.markRead"
+					readIcon = icons.check
+				}
+				components.MenuItem(pal, "session-menu-read-"+th.ID, readIcon, a.t(readKey), "", nil).OnClick(func() {
+					a.setThreadUnread(th, !unread)
+					a.closeSessionMenu()
+				})
+			})
+			components.MenuItem(pal, "session-menu-fork-"+th.ID, icons.branch, a.t("menu.fork"), "", nil).OnClick(func() {
+				a.closeSessionMenu()
+				a.forkThreadToNewTab(a.focusedPane(), th)
+			})
+		})
+	})
+}
+
 const (
 	tabMenuWidth    float32 = 268
 	tabSubmenuWidth float32 = 148
@@ -115,10 +172,12 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 					if th := a.threadByID(tab.ThreadID); th != nil {
 						ui.DynamicOn(th.watchUnread, func(unread bool) {
 							key := "menu.markUnread"
+							readIcon := icons.unreadDot
 							if unread {
 								key = "menu.markRead"
+								readIcon = icons.check
 							}
-							components.MenuItem(pal, "menu-read-state", icons.check, a.t(key), "", hideSub).OnClick(func() {
+							components.MenuItem(pal, "menu-read-state", readIcon, a.t(key), "", hideSub).OnClick(func() {
 								a.setThreadUnread(th, !unread)
 								a.closeTabContextMenu()
 								a.markOverlays()

@@ -722,4 +722,23 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 			a.closeImageLightbox()
 		}
 	})
+	prevWindowActive := true
+	if a.windowActive != nil {
+		prevWindowActive = ui.Untrack(a.windowActive.Get)
+	}
+	// Clear background-generated unread markers on visible tabs when the window
+	// returns to the foreground; Post keeps signal writes outside the effect.
+	ui.Effect(func() {
+		if a.windowActive == nil {
+			return
+		}
+		active := a.windowActive.Get()
+		wasActive := prevWindowActive
+		prevWindowActive = active
+		if active && !wasActive {
+			c.Post(func() {
+				a.clearAutoUnreadVisibleThreads()
+			})
+		}
+	})
 }

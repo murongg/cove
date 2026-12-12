@@ -29,6 +29,7 @@ func (a *App) closeSettings() {
 	a.MobileQRModalOpen = false
 	a.closeFontPicker()
 	a.closeModelPicker()
+	a.clearAutoUnreadVisibleThreads()
 	if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
 		a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
 	}

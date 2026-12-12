@@ -292,8 +292,11 @@ func (a *App) renderSidebar(pal components.Palette) {
 
 					// Group 1: Pinned (置顶)
 					pinnedCollapsed := q == "" && a.PinnedSectionCollapsed
+					pinnedHasUnread := ui.NewMemo(func() bool {
+						return pinnedCollapsed && slices.ContainsFunc(pinnedThreads, (*Thread).watchUnread)
+					})
 					ui.Column().Key("sec-pinned").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						a.renderSidebarSectionHeader(pal, "pinned", a.t("sidebar.sectionPinned"), a.t("sidebar.togglePinnedSection"), len(pinnedThreads), pinnedCollapsed, "", nil, func() {
+						a.renderSidebarSectionHeader(pal, "pinned", a.t("sidebar.sectionPinned"), a.t("sidebar.togglePinnedSection"), len(pinnedThreads), pinnedCollapsed, pinnedHasUnread, "", nil, func() {
 							a.PinnedSectionCollapsed = !a.PinnedSectionCollapsed
 							a.markSidebar()
 						}, nil)
@@ -317,6 +320,21 @@ func (a *App) renderSidebar(pal components.Palette) {
 
 					// Group 2: Projects (项目)
 					projectsCollapsed := q == "" && a.ProjectsSectionCollapsed
+					var projectThreads []*Thread
+					if projectsCollapsed {
+						repoSet := make(map[string]bool, len(a.Repos))
+						for _, repo := range a.Repos {
+							repoSet[repo.ID] = true
+						}
+						for _, th := range a.Threads {
+							if th != nil && repoSet[th.RepoID] && threadMatchesSidebarFilter(th, statusFilter, q) {
+								projectThreads = append(projectThreads, th)
+							}
+						}
+					}
+					projectsHasUnread := ui.NewMemo(func() bool {
+						return projectsCollapsed && slices.ContainsFunc(projectThreads, (*Thread).watchUnread)
+					})
 					ui.Column().Key("sec-projects").Style(
 						s.Width(s.Fill),
 						s.Padding(12, 0, 0, 0),
@@ -324,7 +342,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						s.BorderWidth(1, 0, 0, 0),
 						s.Gap(6),
 					).Children(func() {
-						a.renderSidebarSectionHeader(pal, "projects", a.t("sidebar.sectionProjects"), a.t("sidebar.toggleProjectsSection"), len(a.Repos), projectsCollapsed, a.t("sidebar.addRepoTitle"), func() {
+						a.renderSidebarSectionHeader(pal, "projects", a.t("sidebar.sectionProjects"), a.t("sidebar.toggleProjectsSection"), len(a.Repos), projectsCollapsed, projectsHasUnread, a.t("sidebar.addRepoTitle"), func() {
 							a.addLocalRepoDialog()
 							a.Sync()
 						}, func() {
@@ -385,12 +403,21 @@ func (a *App) renderSidebar(pal components.Palette) {
 									a.RepoCollapsed = map[string]bool{}
 								}
 								repoCollapsed := q == "" && a.RepoCollapsed[repo.ID]
+								repoUnread := ui.NewMemo(func() bool {
+									return repoCollapsed && slices.ContainsFunc(matched, (*Thread).watchUnread)
+								})
+								repoLabel := func() string {
+									if repoUnread.Get() {
+										return a.tf("sidebar.unreadSession", map[string]any{"title": repo.Name})
+									}
+									return repo.Name
+								}
 
 								ui.Column().Key(repo.ID).Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 									// Keep click/pointer handlers on the outer ui.Row (without RoleButton) so the
 									// entire hovered row is clickable while nested action buttons stay independent
 									// in hit-testing and remain visible in the accessibility tree.
-									repoHdr := ui.Row().Key("repo-hdr-"+repo.ID).Group().Label(repo.Name).Focusable().Style(
+									repoHdr := ui.Row().Key("repo-hdr-"+repo.ID).Group().Label(repoLabel).Focusable().Style(
 										s.Width(s.Fill),
 										s.Padding(2, 4, 2, 2),
 										s.Radius(7),
@@ -424,6 +451,9 @@ func (a *App) renderSidebar(pal components.Palette) {
 												folderCol = pal.Text
 											}
 											a.renderRepoAvatar(repo, folderCol)
+											ui.Show(repoUnread, func() {
+												ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
+											})
 											ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 										})
 										ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
@@ -587,6 +617,9 @@ func (a *App) renderSidebar(pal components.Palette) {
 
 					// Group 3: Chats (对话 — unbound quick/general chats)
 					chatsCollapsed := q == "" && a.ChatsSectionCollapsed
+					chatsHasUnread := ui.NewMemo(func() bool {
+						return chatsCollapsed && slices.ContainsFunc(quickThreads, (*Thread).watchUnread)
+					})
 					ui.Column().Key("sec-chats").Style(
 						s.Width(s.Fill),
 						s.Padding(12, 0, 0, 0),
@@ -594,7 +627,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						s.BorderWidth(1, 0, 0, 0),
 						s.Gap(5),
 					).Children(func() {
-						a.renderSidebarSectionHeader(pal, "chats", a.t("sidebar.sectionChats"), a.t("sidebar.toggleChatsSection"), len(quickThreads), chatsCollapsed, a.t("sidebar.newQuickChat"), func() {
+						a.renderSidebarSectionHeader(pal, "chats", a.t("sidebar.sectionChats"), a.t("sidebar.toggleChatsSection"), len(quickThreads), chatsCollapsed, chatsHasUnread, a.t("sidebar.newQuickChat"), func() {
 							a.openBlankTabInMode(a.focusedPane(), NewSessionQuick)
 							a.Sync()
 						}, func() {
@@ -700,6 +733,7 @@ func (a *App) renderSidebarSectionHeader(
 	title, toggleLabel string,
 	count int,
 	collapsed bool,
+	hasUnread *ui.Memo[bool],
 	addLabel string,
 	onAdd func(),
 	onToggle func(),
@@ -739,6 +773,11 @@ func (a *App) renderSidebarSectionHeader(
 				s.TextColor(pal.TextMuted),
 				s.SingleLine(true),
 			)
+			if hasUnread != nil {
+				ui.Show(hasUnread, func() {
+					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
+				})
+			}
 			ui.Box().Style(
 				s.Padding(0, 5),
 				s.Radius(components.RadiusPill),
@@ -829,7 +868,14 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 			components.HoverTransition,
 		).OnClick(func() {
 			if len(g.threads) > 0 {
-				a.selectThread(g.threads[0].ID)
+				target := g.threads[0]
+				for _, th := range g.threads {
+					if th.Unread {
+						target = th
+						break
+					}
+				}
+				a.selectThread(target.ID)
 				a.Sync()
 			}
 		})
@@ -866,12 +912,8 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 				s.Justify(s.Start),
 			).Children(func() {
 				branchCol := pal.TextMuted
-				nameCol := pal.TextSecondary
-				nameWeight := components.WeightRegular
 				if g.containsActive {
 					branchCol = pal.Text
-					nameCol = pal.Text
-					nameWeight = components.WeightMedium
 				}
 				rowIcon := icons.branch
 				if g.isMainRepo {
@@ -887,7 +929,16 @@ func (a *App) renderWorktreeGroup(pal components.Palette, g *worktreeGroup, acti
 				ui.Show(unread, func() {
 					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 				})
-				ui.Text(g.shortBranch).Style(s.FontSize(12), s.FontWeight(nameWeight), s.TextColor(nameCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				ui.Text(g.shortBranch).Style(
+					s.FontSize(12),
+					s.Dynamic(func() s.Attr {
+						if g.containsActive || unread.Get() {
+							return s.Of(s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+						}
+						return s.Of(s.FontWeight(components.WeightRegular), s.TextColor(pal.TextSecondary))
+					}),
+					s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+				)
 				if g.isMainRepo {
 					badgeLbl := a.t("sidebar.mainRepoBadge")
 					if g.repo.isMultiRepo() {
@@ -1207,6 +1258,11 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 		a.selectThread(th.ID)
 		a.Sync()
 	})
+	wrap.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 1 {
+			a.openSessionMenu(th.ID, wrap.Bounds())
+		}
+	})
 	wrap.Children(func() {
 		ui.Row().Key(keyPrefix+"sel-"+th.ID).Style(
 			s.Grow(1),
@@ -1215,27 +1271,39 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 			s.Align(s.Center),
 			s.Justify(s.Start),
 		).Children(func() {
-			ui.DynamicOn(th.watchStatus, func(status ThreadStatus) {
+			ui.Dynamic(func() {
+				status := th.watchStatus()
+				unread := th.watchUnread()
 				switch status {
 				case StatusWaiting:
 					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Warning), s.NoShrink(true))
+					if unread {
+						ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
+					}
 				case StatusRunning:
 					ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextMuted))
+					if unread {
+						ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
+					}
 				default:
-					ui.Icon(icons.check).Style(s.FontSize(10), s.TextColor(pal.Success))
+					if unread {
+						ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
+					} else {
+						ui.Icon(icons.check).Style(s.FontSize(10), s.TextColor(pal.Success))
+					}
 				}
 			})
-			ui.Show(th.watchUnread, func() {
-				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
-			})
 			renderProviderIcon(th.Provider, 13, pal)
-			titleColor := pal.TextSecondary
-			weight := components.WeightRegular
-			if active {
-				titleColor = pal.Text
-				weight = components.WeightMedium
-			}
-			ui.Text(func() string { return label.Get().title }).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(titleColor), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			ui.Text(func() string { return label.Get().title }).Style(
+				s.FontSize(12),
+				s.Dynamic(func() s.Attr {
+					if active || th.watchUnread() {
+						return s.Of(s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+					}
+					return s.Of(s.FontWeight(components.WeightRegular), s.TextColor(pal.TextSecondary))
+				}),
+				s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+			)
 		})
 
 		ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {

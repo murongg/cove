@@ -690,6 +690,10 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	// Keep only staged paths in the queue so accepted uploads survive the request.
 	accepted = true
 	in.Attachments = nil
+	if th.Unread {
+		th.Unread = false
+		e.persistLocked()
+	}
 	if e.activeRuns[threadID] != nil {
 		in.QuotedFiles = slices.Clone(in.QuotedFiles)
 		th.queue = append(th.queue, queuedMessage{message: userMsg, input: in, attachments: attachments})
@@ -1224,8 +1228,10 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 			relPath = filepath.Base(th.WorktreePath)
 		}
 		th.Status = "waiting"
+		th.Unread = true
 		th.Snippet = "等待批准 " + truncate(command, 36)
 		th.UpdatedAt = time.Now().UTC()
+		e.persistLocked()
 	}
 
 	ap := &Approval{
@@ -1301,6 +1307,10 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": ev.Text}
 	case agent.EventQuestions:
 		e.applyQuestionLocked(th, msg, ev)
+		if len(ev.Questions) > 0 {
+			th.Unread = true
+			e.persistLocked()
+		}
 		pubKind = "question.updated"
 		pubPayload = map[string]string{"thread_id": threadID}
 	case agent.EventPlan:
@@ -1391,7 +1401,9 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 		_ = e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments)
 		return
 	}
-	th.Unread = true
+	if run.outcome != agent.TurnCancelled {
+		th.Unread = true
+	}
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	thSnap := cloneThread(th, false)

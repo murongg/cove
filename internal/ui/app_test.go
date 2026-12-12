@@ -4952,3 +4952,201 @@ func TestThreadUnreadMenuAndBackgroundCompletion(t *testing.T) {
 		})
 	}
 }
+
+func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
+	for _, theme := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		t.Run(theme.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(theme.dark, "en")
+			defer app.Close()
+
+			th1 := app.threadByID("th-1")
+			th2 := app.threadByID("th-2")
+			if th1 == nil || th2 == nil {
+				t.Fatal("expected seeded th-1 and th-2")
+			}
+
+			// 1. Auto-unread clears when window returns to foreground; manual unread stays.
+			res1 := &Message{ID: "syn-1"}
+			th1.Messages = []*Message{res1}
+			th1.Status = StatusRunning
+			tester.SetWindowActive(false)
+			app.applyAgentEvent(th1, res1, agent.Event{Kind: agent.EventDone}, nil, false)
+			if !th1.Unread {
+				t.Fatal("background completion should set unread")
+			}
+			tester.SetWindowActive(true)
+			tester.Frame()
+			if th1.Unread {
+				t.Fatal("returning window to foreground should clear auto-unread on visible tab")
+			}
+
+			// Manual unread survives a background/foreground round-trip.
+			const tab1Label = "Tab Add rate limiting to the public API"
+			const tab2Label = "Tab Fix concurrent JWT refresh race condition"
+			if err := tester.RightClick(tab1Label); err != nil {
+				t.Fatal(err)
+			}
+			if err := tester.Click("Mark as unread"); err != nil {
+				t.Fatal(err)
+			}
+			if !th1.Unread {
+				t.Fatal("manual unread should be set")
+			}
+			tester.SetWindowActive(false)
+			tester.Frame()
+			tester.SetWindowActive(true)
+			tester.Frame()
+			if !th1.Unread {
+				t.Fatal("manual unread should survive window focus round-trip")
+			}
+
+			// Sending a message clears even manual unread.
+			app.Panes[0].currentTab().ComposerInput = "Follow-up synthetic message"
+			app.sendMessageInTab(app.Panes[0], app.Panes[0].currentTab())
+			tester.Frame()
+			if th1.Unread {
+				t.Fatal("sending a message should clear unread")
+			}
+
+			// 2. Cancelled turn must not mark unread, while approval and question do.
+			tester.SetWindowActive(false)
+			resCancel := &Message{ID: "syn-cancel"}
+			th1.Messages = append(th1.Messages, resCancel)
+			th1.Status = StatusRunning
+			app.applyAgentEvent(th1, resCancel, agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled}, nil, false)
+			if th1.Unread {
+				t.Fatal("cancelled turn should not mark thread unread")
+			}
+
+			resWait := &Message{ID: "syn-wait"}
+			th1.Messages = append(th1.Messages, resWait)
+			th1.Status = StatusRunning
+			app.applyAgentEvent(th1, resWait, agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-syn", ApprovalHeadline: "Run synthetic tool"}, nil, false)
+			if !th1.Unread {
+				t.Fatal("background approval should mark thread unread")
+			}
+			tester.SetWindowActive(true)
+			tester.Frame()
+			if th1.Unread {
+				t.Fatal("returning to foreground should clear approval auto-unread")
+			}
+
+			// 3. Settings overlay completion clears when closing Settings.
+			app.OpenSettings()
+			tester.Frame()
+			resSettings := &Message{ID: "syn-settings"}
+			th1.Messages = append(th1.Messages, resSettings)
+			th1.Status = StatusRunning
+			app.applyAgentEvent(th1, resSettings, agent.Event{Kind: agent.EventDone}, nil, false)
+			if !th1.Unread {
+				t.Fatal("completion while Settings is open should mark thread unread")
+			}
+			app.closeSettings()
+			tester.Frame()
+			if th1.Unread {
+				t.Fatal("closing Settings should clear auto-unread on visible tab")
+			}
+
+			// 4. Right-clicking an inactive tab keeps the active tab intact and marks the inactive tab unread.
+			if app.Panes[0].ActiveTab != 0 {
+				t.Fatalf("expected ActiveTab 0, got %d", app.Panes[0].ActiveTab)
+			}
+			if err := tester.RightClick(tab2Label); err != nil {
+				t.Fatal(err)
+			}
+			if app.Panes[0].ActiveTab != 0 {
+				t.Fatalf("right-clicking inactive tab switched ActiveTab to %d", app.Panes[0].ActiveTab)
+			}
+			if err := tester.Click("Mark as unread"); err != nil {
+				t.Fatal(err)
+			}
+			if !th2.Unread || app.Panes[0].ActiveTab != 0 {
+				t.Fatalf("after marking inactive tab unread: th2.Unread=%v ActiveTab=%d", th2.Unread, app.Panes[0].ActiveTab)
+			}
+
+			// 5. Sidebar session right-click marks read/unread without switching tabs.
+			if err := tester.RightClick("Fix concurrent JWT refresh race condition · Unread"); err != nil {
+				t.Fatalf("right-click sidebar unread session: %v", err)
+			}
+			if err := tester.Click("Mark as read"); err != nil {
+				t.Fatalf("click Mark as read in sidebar menu: %v", err)
+			}
+			if th2.Unread || app.ActiveThreadID != "th-1" {
+				t.Fatalf("sidebar Mark as read: th2.Unread=%v ActiveThreadID=%q", th2.Unread, app.ActiveThreadID)
+			}
+			if err := tester.RightClick("Fix concurrent JWT refresh race condition"); err != nil {
+				t.Fatalf("right-click sidebar read session: %v", err)
+			}
+			if err := tester.Click("Mark as unread"); err != nil {
+				t.Fatalf("click Mark as unread in sidebar menu: %v", err)
+			}
+			if !th2.Unread || app.ActiveThreadID != "th-1" {
+				t.Fatalf("sidebar Mark as unread: th2.Unread=%v ActiveThreadID=%q", th2.Unread, app.ActiveThreadID)
+			}
+
+			// 6. Collapsed repo header propagates unread state.
+			app.RepoCollapsed[th2.RepoID] = true
+			app.markSidebar()
+			tester.Frame()
+			if _, ok := tester.Find("acme/api-server · Unread"); !ok {
+				t.Fatal("collapsed repo header should expose unread state")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(260 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "cove-unread-ux-"+theme.name+".png"), tester.Image())
+			}
+			app.RepoCollapsed[th2.RepoID] = false
+			app.markSidebar()
+			tester.Frame()
+
+			// 7. Clicking a collapsed worktree with multiple sessions jumps to the unread one.
+			th2Sib := &Thread{
+				ID:           "th-2-sib",
+				RepoID:       th2.RepoID,
+				Title:        "Sibling unread check",
+				Branch:       th2.Branch,
+				BaseBranch:   th2.BaseBranch,
+				WorktreePath: th2.WorktreePath,
+				Provider:     ProviderCodex,
+				Status:       StatusReady,
+				Unread:       true,
+				IsDemo:       true,
+			}
+			th2.Unread = false
+			app.Threads = append(app.Threads, th2Sib)
+			wtKey := normalizeWorktreeKey(th2.RepoID, th2.WorktreePath, th2.Branch)
+			app.WorktreeCardCollapsed[wtKey] = true
+			app.markSidebar()
+			tester.Frame()
+			if err := tester.Click(th2.shortBranch() + " · Unread"); err != nil {
+				t.Fatalf("click collapsed unread worktree: %v", err)
+			}
+			if app.ActiveThreadID != th2Sib.ID || th2Sib.Unread {
+				t.Fatalf("clicking collapsed worktree selected %q (unread=%v), want %q (unread=false)", app.ActiveThreadID, th2Sib.Unread, th2Sib.ID)
+			}
+
+			// 8. Closing active tab reveals unread tab and clears its unread.
+			app.setThreadUnread(th1, true)
+			app.selectThread(th2.ID)
+			tester.Frame()
+			// Close tab for th2Sib if open, then close th2 to reveal th1.
+			p := app.Panes[0]
+			for i := len(p.Tabs) - 1; i >= 0; i-- {
+				if p.Tabs[i].ThreadID == th2Sib.ID {
+					app.closeTab(p, i)
+				}
+			}
+			app.selectThread(th2.ID)
+			app.setThreadUnread(th1, true)
+			tester.Frame()
+			app.closeTab(p, p.ActiveTab)
+			tester.Frame()
+			if app.ActiveThreadID != th1.ID || th1.Unread {
+				t.Fatalf("closing active tab landed on %q (unread=%v), want %q (unread=false)", app.ActiveThreadID, th1.Unread, th1.ID)
+			}
+		})
+	}
+}

@@ -48,6 +48,7 @@ type App struct {
 	CommandPalette    CommandPaletteState
 	TabMenu           TabContextMenuState
 	repoMenu          repoMenuState
+	sessionMenu       sessionMenuState
 	RenameTab         RenameTabState
 	ConfirmDelete     ConfirmDeleteState
 	removingWorktrees map[string]bool
@@ -1654,6 +1655,8 @@ func (a *App) View() {
 		} else if a.TabMenu.Open {
 			a.closeTabContextMenu()
 			a.markOverlays()
+		} else if a.sessionMenu.threadID != "" {
+			a.closeSessionMenu()
 		} else if a.repoMenu.id != "" {
 			a.closeRepoMenu()
 		} else if a.ModelPicker.Open {
@@ -1674,6 +1677,7 @@ func (a *App) View() {
 		}
 		a.SidebarHidden = !a.SidebarHidden
 		a.closeRepoMenu()
+		a.closeSessionMenu()
 		a.markScreen()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
@@ -1818,6 +1822,7 @@ func (a *App) View() {
 			// layout tree and mount/unmount independently via their own signals.
 			a.renderTabContextMenu(activePal)
 			a.renderRepoMenu(activePal)
+			a.renderSessionMenu(activePal)
 			a.renderModelPickerPopover(activePal)
 			a.renderSimplePickerPopover(activePal)
 			a.renderLangPickerPopover(activePal)
@@ -2120,6 +2125,7 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
+	a.setThreadUnread(t, false)
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
@@ -2168,6 +2174,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
+	a.setThreadUnread(t, false)
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
@@ -2197,6 +2204,7 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	if pane != nil {
 		a.focusPane(pane)
 	}
+	a.setThreadUnread(t, false)
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)

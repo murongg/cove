@@ -149,6 +149,7 @@ class CoveStore(
     @Volatile private var pendingThreadSync = false
     @Volatile private var pendingSnapshotSync = false
     @Volatile private var pendingDiffSync = false
+    private val pendingAckThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val notifiedApprovalIds = mutableSetOf<String>()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -260,7 +261,8 @@ class CoveStore(
     suspend fun onForegroundResume() {
         if (!_state.value.isLiveMode) return
         refreshSnapshot(silent = true)
-        _state.value.activeThreadId?.let { loadThreadDetailIfLive(it) }
+        // Returning to an already-open thread clears background-generated unread markers.
+        _state.value.activeThreadId?.let { loadThreadDetailIfLive(it, opened = true) }
     }
 
     private fun startSSELoop(live: LiveCoveServeClient) {
@@ -304,6 +306,14 @@ class CoveStore(
         }
         val finishedTid = if (frame.event == "thread.finished") extractSSEThreadId(frame.data) else null
         val isApprovalRequested = frame.event == "approval.requested"
+        if (frame.event == "thread.finished" || frame.event == "approval.requested" || frame.event == "question.updated") {
+            val eventTid = extractSSEThreadId(frame.data)
+            if (eventTid != null && inForeground && _state.value.activeThreadId == eventTid) {
+                // Track foreground completion/input events explicitly so a coalesced
+                // refreshSnapshot updating thread.status first cannot suppress unread clearing.
+                pendingAckThreadIds.add(eventTid)
+            }
+        }
 
         if (sseSyncJob?.isActive == true) return
         sseSyncJob = scope.launch {
@@ -317,8 +327,9 @@ class CoveStore(
 
                 val openId = _state.value.activeThreadId
                 if (needThread && openId != null) {
-                    if (needDiffs) loadThreadDetailIfLive(openId)
-                    else loadThreadMessagesOnlyIfLive(openId)
+                    val ack = pendingAckThreadIds.remove(openId)
+                    if (needDiffs) loadThreadDetailIfLive(openId, opened = ack)
+                    else loadThreadMessagesOnlyIfLive(openId, opened = ack)
                 }
                 if (needSnap) {
                     refreshSnapshot(silent = true)
@@ -362,7 +373,7 @@ class CoveStore(
         obj["thread_id"]?.jsonPrimitive?.content ?: obj["id"]?.jsonPrimitive?.content
     }.getOrNull()
 
-    private suspend fun loadThreadMessagesOnlyIfLive(id: String) {
+    private suspend fun loadThreadMessagesOnlyIfLive(id: String, opened: Boolean = false) {
         val activeClient = client ?: return
         val full = runCatching { activeClient.fetchThread(id) }.getOrNull() ?: return
         val previousStatus = _state.value.thread(id)?.status
@@ -375,7 +386,7 @@ class CoveStore(
             }
             cur.copy(threads = updated)
         }
-        acknowledgeUnread(full, previousStatus)
+        acknowledgeUnread(full, previousStatus, opened)
     }
 
     suspend fun loadThreadDetailIfLive(id: String, opened: Boolean = false) {
@@ -417,23 +428,47 @@ class CoveStore(
     }
 
     suspend fun setThreadUnread(id: String, unread: Boolean) {
+        val previous = _state.value.thread(id)?.unread ?: false
+        setThreadUnread(id, unread, rollbackTo = previous)
+    }
+
+    private suspend fun setThreadUnread(id: String, unread: Boolean, rollbackTo: Boolean) {
         val live = client as? LiveCoveServeClient ?: return
+        _state.update { cur ->
+            cur.copy(threads = cur.threads.map { if (it.id == id) it.copy(unread = unread) else it })
+        }
         try {
             live.setThreadUnread(id, unread)
-            _state.update { cur ->
-                cur.copy(threads = cur.threads.map { if (it.id == id) it.copy(unread = unread) else it })
-            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            _state.update { cur ->
+                cur.copy(threads = cur.threads.map { if (it.id == id) it.copy(unread = rollbackTo) else it })
+            }
             showToast(l10n.t("inbox.readStateFailed"), e.message.orEmpty())
         }
     }
 
     fun openThread(id: String, tab: DetailTab = DetailTab.CHAT) {
-        _state.update { it.copy(activeThreadId = id, detailTab = tab) }
+        val wasUnread = _state.value.isLiveMode && _state.value.thread(id)?.unread == true
+        _state.update { cur ->
+            cur.copy(
+                activeThreadId = id,
+                detailTab = tab,
+                threads = if (wasUnread) {
+                    cur.threads.map { if (it.id == id) it.copy(unread = false) else it }
+                } else cur.threads
+            )
+        }
         if (_state.value.isLiveMode) {
-            scope.launch { loadThreadDetailIfLive(id, opened = true) }
+            scope.launch {
+                // Clear unread before fetching detail so quickly peeking and backing out
+                // still marks the thread read and the subsequent fetch sees unread=false.
+                if (wasUnread) {
+                    setThreadUnread(id, false, rollbackTo = true)
+                }
+                loadThreadDetailIfLive(id, opened = true)
+            }
         }
     }
 
@@ -888,6 +923,7 @@ class CoveStore(
         liveClient = null
         client = null
         lastEventSeq = 0L
+        pendingAckThreadIds.clear()
         notifiedApprovalIds.clear()
         prefs.clearCredentials()
         _state.update {

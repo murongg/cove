@@ -149,6 +149,7 @@ public final class CoveStore {
     private var pendingSSENeedsThread = false
     private var pendingSSENeedsSnapshot = false
     private var pendingSSENeedsDiffs = false
+    private var pendingSSEAckThreadIDs: Set<String> = []
     private var lastEventSeq: UInt64 = 0
     private var notifiedApprovalIDs: Set<String> = []
 
@@ -336,7 +337,8 @@ public final class CoveStore {
         guard isLiveMode else { return }
         await refreshSnapshot(silent: true)
         if let openID = navigationPath.last {
-            await loadThreadDetailIfLive(id: openID)
+            // Returning to an already-open thread clears background-generated unread markers.
+            await loadThreadDetailIfLive(id: openID, opened: true)
         }
     }
 
@@ -383,6 +385,14 @@ public final class CoveStore {
             ? extractSSEThreadID(from: frame.data)
             : nil
         let isApprovalRequested = (frame.event == "approval.requested")
+        if frame.event == "thread.finished" || frame.event == "approval.requested" || frame.event == "question.updated",
+           let eventTID = extractSSEThreadID(from: frame.data),
+           navigationPath.last == eventTID,
+           UIApplication.shared.applicationState == .active {
+            // Track foreground completion/input events explicitly so a coalesced
+            // refreshSnapshot updating thread.status first cannot suppress unread clearing.
+            pendingSSEAckThreadIDs.insert(eventTID)
+        }
 
         if sseSyncTask != nil {
             return
@@ -399,10 +409,11 @@ public final class CoveStore {
                 self.pendingSSENeedsDiffs = false
 
                 if needThread, let openID = self.navigationPath.last {
+                    let ack = self.pendingSSEAckThreadIDs.remove(openID) != nil
                     if needDiffs {
-                        await self.loadThreadDetailIfLive(id: openID)
+                        await self.loadThreadDetailIfLive(id: openID, opened: ack)
                     } else {
-                        await self.loadThreadMessagesOnlyIfLive(id: openID)
+                        await self.loadThreadMessagesOnlyIfLive(id: openID, opened: ack)
                     }
                 }
                 if needSnap {
@@ -443,7 +454,7 @@ public final class CoveStore {
         return (obj["thread_id"] as? String) ?? (obj["id"] as? String)
     }
 
-    private func loadThreadMessagesOnlyIfLive(id: String) async {
+    private func loadThreadMessagesOnlyIfLive(id: String, opened: Bool = false) async {
         guard let live = liveClient else { return }
         if let full = try? await live.fetchThread(id: id),
            let idx = threads.firstIndex(where: { $0.id == id }) {
@@ -451,7 +462,7 @@ public final class CoveStore {
             if updated.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
                 updated.diffs = threads[idx].diffs
             }
-            await applyThreadDetail(updated, at: idx)
+            await applyThreadDetail(updated, at: idx, opened: opened)
         }
     }
 
@@ -570,13 +581,21 @@ public final class CoveStore {
     // MARK: - Navigation & Deep Linking
 
     public func setThreadUnread(id: String, unread: Bool) async {
+        let previous = threads.first(where: { $0.id == id })?.unread
+        await setThreadUnread(id: id, unread: unread, rollbackTo: previous)
+    }
+
+    private func setThreadUnread(id: String, unread: Bool, rollbackTo previous: Bool?) async {
         guard let live = liveClient else { return }
+        if let idx = threads.firstIndex(where: { $0.id == id }) {
+            threads[idx].unread = unread
+        }
         do {
             try await live.setThreadUnread(threadID: id, unread: unread)
-            if let idx = threads.firstIndex(where: { $0.id == id }) {
-                threads[idx].unread = unread
-            }
         } catch {
+            if let idx = threads.firstIndex(where: { $0.id == id }) {
+                threads[idx].unread = previous
+            }
             showToast(title: l10n.t("inbox.readStateFailed"), subtitle: error.localizedDescription)
         }
     }
@@ -587,7 +606,16 @@ public final class CoveStore {
             navigationPath = [id]
         }
         if isLiveMode {
+            let wasUnread = thread(id: id)?.unread == true
+            if wasUnread, let idx = threads.firstIndex(where: { $0.id == id }) {
+                threads[idx].unread = false
+            }
             Task {
+                // Clear unread before fetching detail so quickly peeking and backing out
+                // still marks the thread read and the subsequent fetch sees unread=false.
+                if wasUnread {
+                    await setThreadUnread(id: id, unread: false, rollbackTo: true)
+                }
                 await loadThreadDetailIfLive(id: id, opened: true)
             }
         }
@@ -1072,6 +1100,7 @@ public final class CoveStore {
         pendingSSENeedsThread = false
         pendingSSENeedsSnapshot = false
         pendingSSENeedsDiffs = false
+        pendingSSEAckThreadIDs.removeAll()
         liveClient = nil
         client = nil
         isLiveMode = false

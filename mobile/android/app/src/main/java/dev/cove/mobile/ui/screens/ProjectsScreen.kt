@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -18,6 +19,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -207,19 +210,33 @@ fun ProjectsScreen(
                                             ) {
                                                 ProviderAvatarBadge(thread.provider, thread.status, size = 30.dp)
                                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(
-                                                        text = thread.branch,
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontFamily = FontFamily.Monospace,
-                                                        color = pal.text,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        if (thread.unread) {
+                                                            val label = l10n.t("inbox.unread")
+                                                            Box(
+                                                                Modifier
+                                                                    .size(8.dp)
+                                                                    .background(pal.unread, CircleShape)
+                                                                    .semantics { contentDescription = label }
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = thread.branch,
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = pal.text,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                     Text(
                                                         text = thread.title,
                                                         fontSize = 12.sp,
-                                                        color = pal.textSecondary,
+                                                        color = if (thread.unread) pal.text else pal.textSecondary,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
