@@ -15,7 +15,11 @@ import (
 type claudeControlRequest struct {
 	Type      string `json:"type"`
 	RequestID string `json:"request_id"`
-	Request   struct {
+	Response  struct {
+		Subtype   string `json:"subtype"`
+		RequestID string `json:"request_id"`
+	} `json:"response"`
+	Request struct {
 		Subtype               string          `json:"subtype"`
 		ToolName              string          `json:"tool_name"`
 		ToolUseID             string          `json:"tool_use_id"`
@@ -94,6 +98,7 @@ func startClaudeStreamWithArgs(
 		questionMu       sync.Mutex
 		questionSeq      int
 		pendingQuestions = map[string]*claudePendingQuestion{}
+		tasks            taskList
 		pendingTurns     atomic.Int32
 		turnActive       atomic.Bool
 		done             = make(chan struct{})
@@ -346,6 +351,13 @@ func startClaudeStreamWithArgs(
 				var cr claudeControlRequest
 				if json.Unmarshal([]byte(trimmed), &cr) == nil {
 					switch cr.Type {
+					case "control_response":
+						// A successful write only means the stop was requested. Keep
+						// tracking the task until Claude reports its actual exit.
+						if cr.Response.Subtype == "error" && strings.HasPrefix(cr.Response.RequestID, "cove-stop-") {
+							emit(Event{Kind: EventStatus, StatusKey: "chat.stopTaskFailed"})
+						}
+						return
 					case "control_request":
 						handleControlRequest(cr)
 						return
@@ -365,16 +377,23 @@ func startClaudeStreamWithArgs(
 				parseLine(trimmed, func(ev Event) {
 					// AskUserQuestion uses the live control request. The tool-use
 					// notification alone cannot answer an active request.
+					if ev.Kind == EventBackgroundTasks {
+						if !req.MonitorTasks {
+							return
+						}
+						tasks.replace(ev.Tasks)
+					}
 					if ev.Kind != EventQuestions {
 						emit(ev)
 					}
-					if ev.Kind == EventTurnCompleted || (ev.Kind == EventError && ev.Outcome == "") {
-						if pendingTurns.Add(-1) <= 0 {
-							turnActive.Store(false)
-							// Signal EOF so `claude --input-format stream-json` exits cleanly
-							// after completing the final turn.
-							closeStdin()
-						}
+					failed := ev.Kind == EventError && ev.Outcome == ""
+					if ev.Kind == EventTurnCompleted || failed {
+						pendingTurns.Add(-1)
+					}
+					// The CLI still owns the tasks reported by its latest snapshot.
+					if pendingTurns.Load() <= 0 && (failed || !tasks.active()) {
+						turnActive.Store(false)
+						closeStdin()
 					}
 				})
 			}, func(err error) {
@@ -432,6 +451,12 @@ func startClaudeStreamWithArgs(
 	}()
 
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithTaskStop(func(id string) bool {
+			if !tasks.contains(id) || runCtx.Err() != nil {
+				return false
+			}
+			return writeJSON(map[string]any{"type": "control_request", "request_id": "cove-stop-" + id, "request": map[string]any{"subtype": "stop_task", "task_id": id}}) == nil
+		}).
 		WithUserInputResolver(resolveUserInput).
 		WithSteer(steerTurn).
 		WithSteerCheck(func() bool { return turnActive.Load() && runCtx.Err() == nil }), nil

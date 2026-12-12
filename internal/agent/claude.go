@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -116,6 +117,7 @@ type claudeEnvelope struct {
 	Outcome         string                      `json:"outcome"`
 	ToolUseID       string                      `json:"tool_use_id"`
 	ElapsedSeconds  float64                     `json:"elapsed_time_seconds"`
+	Tasks           []BackgroundTask            `json:"tasks"`
 	TaskID          string                      `json:"task_id"`
 	TaskType        string                      `json:"task_type"`
 	Status          string                      `json:"status"`
@@ -161,6 +163,7 @@ func newClaudeParser() func(string, func(Event)) {
 	)
 	commands := make(map[string]bool)
 
+	var background []BackgroundTask
 	return func(line string, emit func(Event)) {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -254,6 +257,11 @@ func newClaudeParser() func(string, func(Event)) {
 				}
 				ev.ToolDetail = truncateBlock(firstNonEmpty(env.Output, strings.TrimSpace(env.Stdout+"\n"+env.Stderr)), 6000)
 				emit(ev)
+			case "background_tasks_changed":
+				if env.ParentToolUseID == "" && env.Tasks != nil {
+					background = uniqueTasks(env.Tasks)
+					emit(Event{Kind: EventBackgroundTasks, Tasks: background})
+				}
 			case "task_started", "task_progress", "task_notification":
 				if env.TaskID == "" {
 					return
@@ -274,6 +282,16 @@ func newClaudeParser() func(string, func(Event)) {
 					}
 				}
 				emit(ev)
+				if env.ParentToolUseID == "" && ev.Kind == EventToolEnd {
+					// A final notification can arrive without another task snapshot.
+					for i, task := range background {
+						if task.ID == env.TaskID {
+							background = slices.Delete(slices.Clone(background), i, i+1)
+							emit(Event{Kind: EventBackgroundTasks, Tasks: background})
+							break
+						}
+					}
+				}
 			}
 
 		case "tool_progress":
@@ -415,6 +433,9 @@ func newClaudeParser() func(string, func(Event)) {
 			}
 
 		case "result":
+			// A task monitor may keep this parser alive across multiple turns.
+			hadText := streamedTextAny
+			streamedTextAny = false
 			if env.Usage != nil || env.TotalCostUSD > 0 || len(env.ModelUsage) > 0 {
 				var u UsageStats
 				if env.Usage != nil {
@@ -440,7 +461,7 @@ func newClaudeParser() func(string, func(Event)) {
 				emit(Event{Kind: EventError, Err: msg})
 				return
 			}
-			if env.Result != "" && !streamedTextAny {
+			if env.Result != "" && !hadText {
 				emit(Event{Kind: EventText, Text: env.Result})
 			}
 			emit(Event{Kind: EventTurnCompleted})

@@ -56,6 +56,7 @@ type DesktopSteer struct {
 
 // DesktopAction controls a run owned by the desktop's local serve process.
 type DesktopAction struct {
+	StopTask   string                 `json:"stop_task,omitempty"`
 	ApprovalID string                 `json:"approval_id,omitempty"`
 	Decision   agent.ApprovalDecision `json:"decision,omitempty"`
 	QuestionID string                 `json:"question_id,omitempty"`
@@ -452,6 +453,18 @@ func (s *desktopRuns) action(w http.ResponseWriter, r *http.Request) {
 	select {
 	case <-run.ready:
 	case <-r.Context().Done():
+		return
+	}
+	if action.StopTask != "" {
+		// StopTask can wait for an RPC on the same stream that needs run.mu.
+		run.mu.Lock()
+		handle, finished := run.handle, run.finished
+		run.mu.Unlock()
+		if finished || !handle.StopTask(action.StopTask) {
+			http.Error(w, "task unavailable", http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if action.Steer != nil {

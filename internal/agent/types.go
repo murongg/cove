@@ -56,12 +56,13 @@ const (
 	EventLog
 	EventDone
 	EventError
-	EventTurnCompleted // Provider reported success while subprocess cleanup may still be pending.
-	EventCommands      // Current slash command list for an agent session, including an empty replacement.
-	EventSessionInfo   // Session metadata updates (e.g. auto-generated title from ACP / Codex app-server).
-	EventSuggestions   // Predicted next user prompts (e.g. Claude prompt_suggestion).
-	EventToolDiscard   // Discard a proposed tool call that never executed.
-	EventSessionConfig // Current session settings reported by the CLI.
+	EventTurnCompleted   // Provider reported success while subprocess cleanup may still be pending.
+	EventCommands        // Current slash command list for an agent session, including an empty replacement.
+	EventSessionInfo     // Session metadata updates (e.g. auto-generated title from ACP / Codex app-server).
+	EventSuggestions     // Predicted next user prompts (e.g. Claude prompt_suggestion).
+	EventToolDiscard     // Discard a proposed tool call that never executed.
+	EventSessionConfig   // Current session settings reported by the CLI.
+	EventBackgroundTasks // Replacement snapshot scoped to a live provider run.
 )
 
 // SlashCommand describes a slash command available through a CLI agent.
@@ -132,6 +133,7 @@ const (
 // Event is a normalized streaming message delivered from an agent runner or hook.
 type Event struct {
 	Kind             EventKind
+	Tasks            []BackgroundTask `json:",omitempty"`
 	SessionID        string
 	Text             string
 	BlockID          string // Ordered content position for streamed text, reasoning, or a tool preview.
@@ -221,6 +223,7 @@ func (t *sessionTitles) bind(id, initial string, emit func(Event)) {
 
 // RunRequest describes one prompt turn to execute inside a worktree.
 type RunRequest struct {
+	MonitorTasks bool // Desktop can keep the provider attached and stop individual tasks.
 	Provider     Provider
 	WorktreePath string
 	Prompt       string
@@ -258,6 +261,7 @@ type RunHandle struct {
 	resolveUserInput func(questionID string, answer string) bool
 	steer            func(prompt string, images []string) bool
 	canSteer         func() bool
+	stopTask         func(string) bool
 }
 
 // NewRunHandle constructs a RunHandle with custom cancellation and completion
@@ -342,6 +346,19 @@ func (h *RunHandle) Steer(prompt string, images []string) bool {
 		return false
 	}
 	return h.steer(prompt, images)
+}
+
+// WithTaskStop binds a provider-specific stop operation for this run.
+func (h *RunHandle) WithTaskStop(fn func(string) bool) *RunHandle {
+	if h != nil {
+		h.stopTask = fn
+	}
+	return h
+}
+
+// StopTask requests termination of one confirmed background task.
+func (h *RunHandle) StopTask(id string) bool {
+	return id != "" && h != nil && h.stopTask != nil && h.stopTask(id)
 }
 
 // Cancel terminates the running agent process group immediately.

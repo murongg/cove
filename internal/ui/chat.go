@@ -2413,6 +2413,10 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 		style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
 		label := a.t("chat.working")
+		trackRev(&t.turnRev)
+		if m.activityComplete && m.ThinkingLive && len(t.tasks) > 0 {
+			label = a.t("chat.replyComplete")
+		}
 		if !m.ThinkingLive {
 			label = a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
 		}
@@ -3969,6 +3973,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					a.trackChat(&t.turnRev)
 					_ = a.sig.locale.Get()
 					isRunning, _ := threadActiveRun(t)
+					if len(t.tasks) > 0 {
+						a.renderAgentTasks(pal, pane, tab, t)
+					}
 					if tab.edit != nil {
 						ui.Row().Key("editing-"+pane.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Icon(icons.edit).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
@@ -4053,7 +4060,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							a.trackChat(&t.turnRev)
 							_ = a.sig.locale.Get()
 							switch {
-							case func() bool { r, _ := threadActiveRun(t); return r }():
+							case func() bool { r, _ := threadActiveRun(t); return r && !t.monitoringTasks() }():
 								return a.t("chat.composerPlaceholderRunning")
 							case t.isQuickChat():
 								return a.t("chat.composerPlaceholderQuick")
@@ -4198,8 +4205,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 
 							ui.Dynamic(func() {
 								hasDraft := strings.TrimSpace(composerSig.Get()) != "" || len(tab.Attachments) > 0
+								busy := isRunning && !(hasDraft && t.monitoringTasks())
 								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-									if isRunning && hasDraft && cliInstalled {
+									if busy && hasDraft && cliInstalled {
 										components.GhostButton(pal, a.t("chat.steer"), icons.arrowUp, pal.Warning, false).
 											Key("comp-steer-" + tab.ID).
 											OnClick(func() {
@@ -4221,7 +4229,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 											})
 										return
 									}
-									if isRunning {
+									if busy {
 										components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).
 											Key("comp-stop-" + tab.ID).
 											OnClick(func() {
