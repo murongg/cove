@@ -710,6 +710,7 @@
   "settings.agents.subtitle": "Lokale CLI-Coding-Agents aktivieren und für jeden Agent das Standardmodell festlegen.",
   "settings.agents.defaultModel": "Standardmodell",
   "settings.agents.redetect": "Neu erkennen",
+  "settings.agents.toggle": "{agent} ein- oder ausschalten",
   "settings.agents.keepOne": "Mindestens ein Agent muss aktiviert bleiben",
   "settings.worktrees.subtitle": "Git-Worktree-Pfade und Setup-Skripte.",
   "settings.worktrees.root": "Worktree-Verzeichnis",

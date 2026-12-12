@@ -710,6 +710,7 @@
   "settings.agents.subtitle": "Choose which local CLI coding agents are enabled and set each agent's default model.",
   "settings.agents.defaultModel": "Default model",
   "settings.agents.redetect": "Re-detect",
+  "settings.agents.toggle": "Toggle {agent}",
   "settings.agents.keepOne": "At least one agent must remain enabled",
   "settings.worktrees.subtitle": "Git worktree paths and setup hooks.",
   "settings.worktrees.root": "Worktree directory",

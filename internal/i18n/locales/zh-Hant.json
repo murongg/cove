@@ -710,6 +710,7 @@
   "settings.agents.subtitle": "啟用要在 Cove 中使用的本機 CLI Agent，並為每個 Agent 設定預設模型。",
   "settings.agents.defaultModel": "預設模型",
   "settings.agents.redetect": "重新偵測",
+  "settings.agents.toggle": "切換 {agent} 啟用狀態",
   "settings.agents.keepOne": "至少必須保留一個啟用的 Agent",
   "settings.worktrees.subtitle": "Git Worktree 存放目錄與初始化腳本。",
   "settings.worktrees.root": "Worktree 根目錄",

@@ -710,6 +710,7 @@
   "settings.agents.subtitle": "Cove で有効化するローカル CLI Agent と、各 Agent のデフォルトモデルを設定します。",
   "settings.agents.defaultModel": "デフォルトモデル",
   "settings.agents.redetect": "再検出",
+  "settings.agents.toggle": "{agent} の有効・無効を切り替える",
   "settings.agents.keepOne": "少なくとも 1 つの Agent を有効にしておく必要があります",
   "settings.worktrees.subtitle": "Git Worktree の作成先と初期化スクリプト。",
   "settings.worktrees.root": "Worktree ディレクトリ",

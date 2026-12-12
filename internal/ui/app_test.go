@@ -673,7 +673,8 @@ func TestSettingsAgentAvailability(t *testing.T) {
 	if err := tester.Click("Re-detect"); err != nil {
 		t.Fatalf("re-detect Agent CLIs: %v", err)
 	}
-	if err := tester.Click("Toggle Claude"); err != nil {
+	tester.SetLocale("zh-Hans")
+	if err := tester.Click("切换 Claude 启用状态"); err != nil {
 		t.Fatalf("toggle Claude after detection: %v", err)
 	}
 	if !app.EnabledAgents[ProviderClaude] {
