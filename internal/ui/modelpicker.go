@@ -834,6 +834,8 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 			ID:           a.nextID("msg-fk"),
 			HandoffFrom:  m.HandoffFrom,
 			HandoffTo:    m.HandoffTo,
+			autoHandoff:  m.autoHandoff,
+			outcome:      m.outcome,
 			IsUser:       m.IsUser,
 			Text:         m.Text,
 			WorkDuration: m.WorkDuration,

@@ -103,6 +103,8 @@ type SavedCI struct {
 type SavedMessage struct {
 	HandoffFrom       string             `json:"handoff_from,omitempty"`
 	HandoffTo         string             `json:"handoff_to,omitempty"`
+	AutoHandoff       bool               `json:"auto_handoff,omitempty"`
+	Outcome           string             `json:"outcome,omitempty"`
 	ID                string             `json:"id"`
 	IsUser            bool               `json:"is_user,omitempty"`
 	Text              string             `json:"text,omitempty"`

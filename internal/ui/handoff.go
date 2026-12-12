@@ -8,6 +8,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/git"
+	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -25,12 +26,18 @@ const omitted = "\n[… omitted …]\n"
 
 // Preserve both the request and its closing constraints, including for CJK text.
 func handoffClip(text string, limit int) string {
+	kept, _ := handoffSplit(text, limit)
+	return kept
+}
+
+// Return the exact missing span so extended history never repeats either end.
+func handoffSplit(text string, limit int) (kept, missing string) {
 	if len(text) <= limit || utf8.RuneCountInString(text) <= limit {
-		return text
+		return text, ""
 	}
 	keep := limit - utf8.RuneCountInString(omitted)
 	if keep < 2 {
-		return ""
+		return "", text
 	}
 	head, tail := 0, len(text)
 	for range keep / 2 {
@@ -41,7 +48,7 @@ func handoffClip(text string, limit int) string {
 		_, size := utf8.DecodeLastRuneInString(text[:tail])
 		tail -= size
 	}
-	return text[:head] + omitted + text[tail:]
+	return text[:head] + omitted + text[tail:], text[head:tail]
 }
 
 func handoffFiles(th *Thread) string {
@@ -65,7 +72,7 @@ func handoffFiles(th *Thread) string {
 func handoffUserBounds(th *Thread) (first, last int) {
 	first, last = -1, -1
 	for i, m := range th.Messages {
-		if m != nil && m.IsUser && strings.TrimSpace(m.Text) != "" {
+		if m != nil && m.IsUser && !m.autoHandoff && strings.TrimSpace(m.Text) != "" {
 			if first < 0 {
 				first = i
 			}
@@ -78,13 +85,16 @@ func handoffUserBounds(th *Thread) (first, last int) {
 func handoffGoal(th *Thread) string {
 	first, last := handoffUserBounds(th)
 	if first < 0 {
+		if th.HandoffGoal != "" {
+			return th.HandoffGoal
+		}
 		return strings.TrimSpace(th.displayTitle())
 	}
 	goal := handoffClip(strings.TrimSpace(th.Messages[first].Text), 4000)
 	if th.HandoffGoal != "" {
 		goal = th.HandoffGoal
 	}
-	if last != first {
+	if last != first || th.HandoffGoal != "" {
 		latest := strings.TrimSpace(th.Messages[last].Text)
 		if latest != goal {
 			goal += "\n" + handoffClip(latest, 4000)
@@ -93,19 +103,109 @@ func handoffGoal(th *Thread) string {
 	return goal
 }
 
-// A bounded, deterministic excerpt. Keep evidence separate so noisy tools
-// cannot displace the original request or the latest exchange.
+var handoffToolPlaceholders = func() map[string]bool {
+	labels := make(map[string]bool)
+	for _, locale := range i18n.Supported {
+		labels[i18n.T(locale, "chat.toolCall")] = true
+	}
+	return labels
+}()
+
+func handoffTool(it *ToolCallItem) string {
+	if it == nil || it.Running || it.Kind == "reasoning" || it.Kind == "status" || it.HookName != "" {
+		return ""
+	}
+	// Raw output and command arguments may contain secrets or entire files.
+	label := strings.TrimSpace(it.Summary)
+	if label == "" && it.command == "" && it.Target == "" {
+		label = strings.TrimSpace(it.Label)
+	}
+	if label == "" || label == strings.TrimSpace(it.command) || label == strings.TrimSpace(it.Target) ||
+		handoffToolPlaceholders[label] || agent.IsGenericToolLabel(label, it.Kind) {
+		return ""
+	}
+	state := ""
+	if it.ExitCode != nil {
+		state = fmt.Sprintf(" exit=%d", *it.ExitCode)
+	} else if it.Failed {
+		state = " failed"
+	}
+	return fmt.Sprintf("[tool%s] %s\n", state, label)
+}
+
+// Tool positions are byte offsets. Only separate progress at a paragraph
+// boundary with a subsequent answer. Old histories can lack offsets entirely.
+func handoffReply(m *Message) (answer, progress string) {
+	text := m.Text
+	if m.IsUser || m.outcome != "" || m.Tools == nil || strings.Contains(text, "```") || strings.Contains(text, "~~~") {
+		return strings.TrimSpace(text), ""
+	}
+	var kept, updates strings.Builder
+	start := 0
+	for _, it := range m.Tools.Items {
+		if it == nil || it.Kind == "status" || it.Kind == "reasoning" || it.HookName != "" {
+			continue
+		}
+		end := it.textOffset
+		if end <= start || end >= len(text) || !strings.HasPrefix(text[end:], "\n\n") || strings.TrimSpace(text[end:]) == "" {
+			continue
+		}
+		// A decision and a progress update may precede the same tool.
+		// Only move short announcements immediately adjacent to the activity.
+		paragraph := start
+		if p := strings.LastIndex(text[start:end], "\n\n"); p >= 0 {
+			paragraph += p + 2
+		}
+		line := strings.TrimSpace(text[paragraph:end])
+		if !handoffAnnouncement(line) {
+			continue
+		}
+		kept.WriteString(text[start:paragraph])
+		updates.WriteString(line + "\n")
+		start = end + 2
+	}
+	if start == 0 {
+		return strings.TrimSpace(text), ""
+	}
+	kept.WriteString(text[start:])
+	return strings.TrimSpace(kept.String()), strings.TrimSpace(updates.String())
+}
+
+func handoffAnnouncement(line string) bool {
+	// Keep compound statements, code and results even if they start like an update.
+	line = strings.ToLower(strings.TrimRight(line, ".。…"))
+	if utf8.RuneCountInString(line) > 100 || strings.ContainsAny(line, "\n`.,:;!?，。；：！？了") {
+		return false
+	}
+	for _, result := range []string{"fail", "error", "pass", "found", "revealed", "showed", "失败", "错误", "发现", "通过"} {
+		if strings.Contains(line, result) {
+			return false
+		}
+	}
+	for _, prefix := range []string{"checking ", "running ", "i'll check ", "i’ll check ", "i'll run ", "i’ll run ",
+		"我先检查", "我先看", "接下来运行", "我先运行", "我会先检查", "我先檢查", "接下來執行"} {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func handoffExcerpt(th *Thread, limit int) string {
+	body, _ := handoffHistory(th, limit, false)
+	return body
+}
+
+// Select by importance but render in conversation order. The optional file
+// gets only prose left out of the prompt, with a separate character limit.
+func handoffHistory(th *Thread, limit int, extended bool) (string, string) {
 	first, last := handoffUserBounds(th)
-	latest, plan := -1, -1
+	latest := -1
 	for i, m := range th.Messages {
 		if m == nil || m.IsUser || m.ThinkingLive {
 			continue
 		}
-		if len(m.PlanSteps) > 0 {
-			plan = i
-		}
-		if strings.TrimSpace(m.Text) != "" && m.outcome != agent.TurnFailed {
+		if m.outcome == "" && strings.TrimSpace(m.Text) != "" {
 			latest = i
 		}
 	}
@@ -115,99 +215,140 @@ func handoffExcerpt(th *Thread, limit int) string {
 	}
 	remaining := limit - utf8.RuneCountInString(prefix+omitted) - 2
 	entries := make([]string, len(th.Messages))
-	shortened := false
-	add := func(i int, text string, cap int) int {
-		clipped := handoffClip(text, min(remaining, cap))
-		if clipped != text {
-			shortened = true
-		}
-		entries[i] += clipped
-		used := utf8.RuneCountInString(clipped)
-		remaining -= used
-		return used
+	var extra []string
+	extraRemaining := 180000
+	if extended {
+		extra = make([]string, len(entries))
 	}
-	message := func(i int) {
-		m := th.Messages[i]
-		if m == nil || m.ThinkingLive || m.outcome == agent.TurnFailed || strings.TrimSpace(m.Text) == "" {
+	supplement := func(i int, role, text string) {
+		if !extended || text == "" || extraRemaining < 80 {
 			return
 		}
-		role := "[assistant] "
+		label := "[" + role + "] "
+		line := label + handoffClip(text, extraRemaining-len(label)-2) + "\n\n"
+		extra[i] = line + extra[i]
+		extraRemaining -= utf8.RuneCountInString(line)
+	}
+	shortened := false
+	message := func(i int) {
+		m := th.Messages[i]
+		if m == nil || m.autoHandoff || m.ThinkingLive || m.outcome == agent.TurnFailed {
+			return
+		}
+		if remaining <= 0 && (!extended || extraRemaining < 80) {
+			shortened = true
+			return
+		}
+		text, progress := handoffReply(m)
+		if text == "" {
+			return
+		}
+		role := "assistant"
 		if m.IsUser {
-			role = "[user] "
+			role = "user"
+		} else if m.outcome == agent.TurnInterrupted || m.outcome == agent.TurnCancelled {
+			role += " " + string(m.outcome)
 		}
-		add(i, role+strings.TrimSpace(m.Text)+"\n\n", 8000)
-	}
-	for _, i := range []int{last, latest, first} {
-		if i >= 0 && entries[i] == "" {
-			message(i)
+		label := "[" + role + "] "
+		body, missing := handoffSplit(text, min(remaining, 8000)-len(label)-2)
+		if body != "" {
+			line := label + body + "\n\n"
+			entries[i] = line + entries[i]
+			remaining -= utf8.RuneCountInString(line)
 		}
+		if missing != "" {
+			shortened = true
+			if body != "" {
+				role += " omitted middle"
+			}
+			supplement(i, role, missing)
+		}
+		supplement(i, "assistant progress", progress)
 	}
-	reserve := min(8000, remaining)
+	// Reserve the original request and latest complete exchange before evidence.
+	if last >= 0 {
+		message(last)
+	}
+	if latest >= 0 {
+		message(latest)
+	}
+	if first >= 0 && first != last {
+		message(first)
+	}
+	used, truncated := handoffEvidence(th.Messages, entries, min(8000, remaining))
+	remaining -= used
+
+	// Interrupted prose gets only the space left after completed messages.
+	var partial []int
 	for i := len(th.Messages) - 1; i >= 0; i-- {
 		m := th.Messages[i]
-		if m == nil || m.ThinkingLive {
+		if m == nil || i == first || i == last || i == latest {
 			continue
 		}
-		if i == plan {
-			for _, step := range m.PlanSteps {
-				if reserve < 80 {
-					shortened = true
-					break
-				}
-				reserve -= add(i, fmt.Sprintf("[plan %s] %s\n", step.Status, step.Title), min(512, reserve))
-			}
-		}
-		if m.Tools == nil {
+		if m.outcome == agent.TurnCancelled || m.outcome == agent.TurnInterrupted {
+			partial = append(partial, i)
 			continue
 		}
-		for _, it := range m.Tools.Items {
-			if it == nil || it.Running || it.Kind == "reasoning" || it.Kind == "status" || it.HookName != "" {
-				continue
-			}
-			if reserve < 80 {
-				shortened = true
-				break
-			}
-			// Raw output and command arguments may contain secrets or entire files.
-			label := it.Summary
-			if label == "" && it.command == "" && it.Target == "" {
-				label = it.Label
-			}
-			if label == "" || label == it.command || label == it.Target {
-				label = it.Kind
-			}
-			state := ""
-			if it.ExitCode != nil {
-				state = fmt.Sprintf(" exit=%d", *it.ExitCode)
-			} else if it.Failed {
-				state = " failed"
-			}
-			reserve -= add(i, fmt.Sprintf("[tool%s] %s\n", state, label), min(512, reserve))
-		}
-	}
-	// Use the remaining space for recent turns, then restore chronological
-	// order. Unused evidence capacity is available to conversation text.
-	for i := len(th.Messages) - 1; i >= 0; i-- {
-		if i == first || i == last || i == latest {
-			continue
-		}
-		if remaining < 256 {
-			shortened = true
-			break
-		}
-		evidence := entries[i]
-		entries[i] = ""
 		message(i)
-		entries[i] += evidence
 	}
-	if shortened {
+	for _, i := range partial {
+		message(i)
+	}
+	if shortened || truncated {
 		prefix += omitted
 	}
-	return strings.TrimSpace(prefix + "\n\n" + strings.Join(entries, ""))
+	body := strings.TrimSpace(prefix + "\n\n" + strings.Join(entries, ""))
+	return body, strings.TrimSpace(strings.Join(extra, ""))
+}
+
+func handoffEvidence(messages []*Message, entries []string, budget int) (used int, truncated bool) {
+	add := func(i int, line string) {
+		clipped := handoffClip(line, min(512, budget-used))
+		truncated = truncated || clipped != line
+		entries[i] += clipped
+		used += utf8.RuneCountInString(clipped)
+	}
+	// Only the latest plan is current, even when all of its steps are done.
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m == nil || m.IsUser || m.ThinkingLive || len(m.PlanSteps) == 0 {
+			continue
+		}
+		for _, step := range m.PlanSteps {
+			if step.Status == "done" || step.Status == "completed" || strings.TrimSpace(step.Title) == "" {
+				continue
+			}
+			if budget-used < 80 {
+				return used, true
+			}
+			add(i, fmt.Sprintf("[plan %s] %s\n", step.Status, step.Title))
+		}
+		break
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m == nil || m.ThinkingLive || m.Tools == nil {
+			continue
+		}
+		previous, offset := "", -1
+		for _, it := range m.Tools.Items {
+			line := handoffTool(it)
+			if line == "" || line == previous && it.textOffset == offset {
+				continue
+			}
+			if budget-used < 80 {
+				return used, true
+			}
+			add(i, line)
+			previous, offset = line, it.textOffset
+		}
+	}
+	return used, truncated
 }
 
 type handoffInput struct {
 	kind              handoffKind
+	autoNote          bool
 	goal              string
 	sourceID          string
 	messages          int
@@ -245,16 +386,18 @@ func (a *App) makeHandoff(th *Thread, kind handoffKind, target Provider, goal, p
 		background = handoffFiles(th) + "\n" + a.t("handoff.goal") + "\n" + goal
 	default:
 		task = a.t("handoff.continuePrompt")
-		background = handoffExcerpt(th, handoffBudget)
-		if extended {
-			h.snapshot = handoffExcerpt(th, 180000)
-		}
+		background, h.snapshot = handoffHistory(th, handoffBudget, extended)
 	}
 	h.context = fmt.Sprintf("%s\n\n[Cove · %s] %s\n%s\n[/Cove]\n\n", task, providerDisplayName(th.Provider), a.t("handoff.reference"), background)
 	return h
 }
 
-func (h *handoffInput) prompt(text string) string { return h.context + text }
+func (h *handoffInput) prompt(text string) string {
+	if h.autoNote {
+		return strings.TrimSpace(h.context)
+	}
+	return h.context + text
+}
 
 // The preview and the outgoing request must use the same patch. Exclude
 // binary/truncated placeholders and common secret files. An omitted file

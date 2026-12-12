@@ -71,6 +71,8 @@ func (a *App) handoffRequest(f *handoffForm) (*handoffInput, string) {
 	h := a.makeHandoff(f.src, f.kind, f.target, strings.TrimSpace(f.goal.Peek()), f.patch, f.extended.Peek())
 	note := strings.TrimSpace(f.note.Peek())
 	if note == "" {
+		// Keep the button caption in the chat, without turning it into a user instruction.
+		h.autoNote = true
 		note = a.t(f.submitKey())
 	}
 	return h, note
