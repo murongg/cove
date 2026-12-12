@@ -208,6 +208,16 @@ type SavedPane struct {
 	Focused   bool       `json:"focused,omitempty"`
 }
 
+// SavedSidebar records the user's folds independently of temporary search results.
+type SavedSidebar struct {
+	Hidden             bool            `json:"hidden,omitempty"`
+	PinnedCollapsed    bool            `json:"pinned_collapsed,omitempty"`
+	ProjectsCollapsed  bool            `json:"projects_collapsed,omitempty"`
+	ChatsCollapsed     bool            `json:"chats_collapsed,omitempty"`
+	CollapsedRepos     map[string]bool `json:"collapsed_repos,omitempty"`
+	CollapsedWorktrees map[string]bool `json:"collapsed_worktrees,omitempty"`
+}
+
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
 	Onboarded         bool              `json:"onboarded"`
@@ -222,6 +232,7 @@ type Preferences struct {
 	Repos             []SavedRepo       `json:"repos,omitempty"`
 	Threads           []SavedThread     `json:"threads,omitempty"`
 	ChatLayout        *SavedPane        `json:"chat_layout,omitempty"`
+	Sidebar           SavedSidebar      `json:"sidebar,omitzero"`
 	WorkspaceName     string            `json:"workspace_name,omitempty"`
 	ExternalEditor    int               `json:"external_editor,omitempty"` // 0 VS Code, 1 Cursor, 2 Zed
 	ThemeMode         int               `json:"theme_mode,omitempty"`      // 0 System, 1 Light, 2 Dark
