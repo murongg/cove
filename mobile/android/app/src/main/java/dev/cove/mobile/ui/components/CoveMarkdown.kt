@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cove.mobile.model.ChatImage
 import dev.cove.mobile.ui.theme.CovePalette
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
@@ -44,6 +45,7 @@ import kotlinx.coroutines.launch
 
 sealed class CoveMarkdownBlock {
     data class Heading(val level: Int, val text: String) : CoveMarkdownBlock()
+    data class Image(val image: ChatImage) : CoveMarkdownBlock()
     data class Paragraph(val text: String) : CoveMarkdownBlock()
     data class CodeBlock(val language: String, val code: String, val isClosed: Boolean) : CoveMarkdownBlock()
     data class Blockquote(val lines: List<String>) : CoveMarkdownBlock()
@@ -65,7 +67,7 @@ sealed class CoveMarkdownBlock {
 // MARK: - Streaming-Safe Single-Pass Markdown Parser (Pure Kotlin, JVM-testable)
 
 object CoveMarkdownParser {
-    fun parse(raw: String): List<CoveMarkdownBlock> {
+    fun parse(raw: String, images: List<ChatImage> = emptyList()): List<CoveMarkdownBlock> {
         val lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         val blocks = mutableListOf<CoveMarkdownBlock>()
         var i = 0
@@ -198,9 +200,35 @@ object CoveMarkdownParser {
                 para.add(next)
                 i++
             }
-            blocks.add(CoveMarkdownBlock.Paragraph(para.joinToString("\n")))
+            blocks.addAll(splitImages(para.joinToString("\n"), images))
         }
         return blocks
+    }
+
+    // Match only host-provided image references, skipping literal examples in code spans.
+    private val imageStart = Regex("""(`+).*?\1|\\.|!\[""", RegexOption.DOT_MATCHES_ALL)
+
+    private fun splitImages(text: String, images: List<ChatImage>): List<CoveMarkdownBlock> {
+        if (images.isEmpty() || "![" !in text) return listOf(CoveMarkdownBlock.Paragraph(text))
+        val result = mutableListOf<CoveMarkdownBlock>()
+        var cursor = 0
+        fun appendText(end: Int) {
+            val part = text.substring(cursor, end).trim('\n')
+            if (part.isNotEmpty()) result.add(CoveMarkdownBlock.Paragraph(part))
+        }
+        for (match in imageStart.findAll(text)) {
+            val start = match.range.first
+            if (start < cursor || match.value != "![") continue
+            val image = images.firstOrNull {
+                val token = it.markdown
+                token != null && token.startsWith("![") && text.startsWith(token, start)
+            } ?: continue
+            appendText(start)
+            result.add(CoveMarkdownBlock.Image(image))
+            cursor = start + image.markdown.orEmpty().length
+        }
+        appendText(text.length)
+        return result
     }
 
     private fun isBlockStarter(trimmed: String): Boolean =
@@ -501,8 +529,19 @@ fun CoveMarkdownView(
     baseFontSize: TextUnit = 14.5.sp,
     compact: Boolean = false
 ) {
-    val pal = LocalCovePalette.current
     val blocks = remember(markdown) { CoveMarkdownParser.parse(markdown) }
+    CoveMarkdownView(blocks, modifier, baseFontSize, compact) {}
+}
+
+@Composable
+internal fun CoveMarkdownView(
+    blocks: List<CoveMarkdownBlock>,
+    modifier: Modifier = Modifier,
+    baseFontSize: TextUnit = 14.5.sp,
+    compact: Boolean = false,
+    preview: @Composable (ChatImage) -> Unit
+) {
+    val pal = LocalCovePalette.current
 
     SelectionContainer {
         Column(
@@ -532,6 +571,8 @@ fun CoveMarkdownView(
                             }
                         }
                     }
+
+                    is CoveMarkdownBlock.Image -> preview(block.image)
 
                     is CoveMarkdownBlock.Paragraph -> {
                         Text(

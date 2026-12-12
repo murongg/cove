@@ -27,6 +27,8 @@ type ModelPickerState struct {
 	workDir     string
 	customSig   *ui.Signal[string]
 	submenuRev  *ui.Signal[int]
+
+	handoffSearch *ui.Signal[string] // Non-nil while browsing agents for a new chat.
 }
 
 func (m *ModelPickerState) ensureSubmenuRev() *ui.Signal[int] {
@@ -940,8 +942,15 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 
 			agents := a.selectableAgents()
 			cardW := float32(318)
-			showRail := !isBlank && (len(agents) > 1 || len(agents) == 1 && agents[0].Provider != boundThread.Provider)
-			if showRail {
+			var alternatives []modelOption
+			if boundThread != nil {
+				for _, option := range agents {
+					if option.Provider != boundThread.Provider {
+						alternatives = append(alternatives, option)
+					}
+				}
+			}
+			if len(alternatives) > 0 {
 				cardW = 486
 			}
 			if isBlank {
@@ -961,6 +970,15 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				a.closeModelPicker()
 			})
 
+			card, px, py := anchoredPopoverCard(pal, "model-picker-card", a.ModelPicker.Anchor, cardW, 240, 81, winBounds)
+			card.Style(s.Padding(10), s.Gap(8))
+			if len(alternatives) > 0 && a.ModelPicker.handoffSearch != nil {
+				card.Children(func() {
+					a.renderHandoffPicker(pal, pane, boundThread, alternatives)
+				})
+				return
+			}
+
 			viewingProv := activeProv
 			if a.canSelectAgent(a.ModelPicker.Provider) {
 				viewingProv = a.ModelPicker.Provider
@@ -975,8 +993,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				a.ModelPicker.SubmenuIdx = -1
 			}
 
-			card, px, py := anchoredPopoverCard(pal, "model-picker-card", a.ModelPicker.Anchor, cardW, 240, 81, winBounds)
-			card.Style(s.Padding(10), s.Gap(8)).Children(func() {
+			card.Children(func() {
 				if viewingProv == "" {
 					a.renderAgentUnavailable(pal, "")
 					return
@@ -1027,7 +1044,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						a.renderContextWindowChoices(pal, boundThread)
 					}
 				}
-				if showRail {
+				if len(alternatives) > 0 {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Stretch)).Children(func() {
 						ui.Column().Style(s.Width(150), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
 							ui.Text(a.t("handoff.switch")).Style(s.Padding(0, 5), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -1046,37 +1063,14 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						})
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(renderModels)
 					})
+					components.MenuDivider(pal)
+					components.MenuItem(pal, "new-agent-chat-"+tab.ID, icons.plus, a.t("model.newAgentChat"), "›", nil).OnClick(func() {
+						a.ModelPicker.SubmenuIdx = -1
+						a.ModelPicker.handoffSearch = ui.NewSignal("")
+						a.markOverlays()
+					})
 				} else {
 					renderModels()
-				}
-
-				if !isBlank && boundThread != nil {
-					var others []modelOption
-					for _, m := range agents {
-						if m.Provider != boundThread.Provider {
-							others = append(others, m)
-						}
-					}
-					if len(others) > 0 {
-						components.MenuDivider(pal)
-						ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 2, 0, 2)).Children(func() {
-							ui.Text(a.t("model.handoffTitle")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-							blankHeight := float32(148)
-							if a.ModelPicker.Anchor.Y < 480 {
-								blankHeight = 66
-							}
-							ui.ScrollView().Key("blank-agents-"+tab.ID).Style(s.Width(s.Fill), s.MaxHeight(blankHeight)).Children(func() {
-								ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
-									for _, other := range others {
-										o := other
-										brandSecondaryButton(pal, o.Name, o.Provider).Key("blank-" + tab.ID + "-" + string(o.Provider)).OnClick(func() {
-											a.handoffWorktreeToAgent(pane, boundThread, o.Provider)
-										})
-									}
-								})
-							})
-						})
-					}
 				}
 			})
 
@@ -1087,6 +1081,44 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				a.renderThinkingEffortSubmenu(pal, "eff-", viewingProv, choices, activeProv, activeModelID, activeEffort, px, py, cardW, 82, winBounds, func(modelID, effort string) {
 					a.applyPickedModel(viewingProv, modelID, effort)
 				})
+			})
+		})
+	})
+}
+
+func (a *App) renderHandoffPicker(pal components.Palette, pane *ChatPane, thread *Thread, agents []modelOption) {
+	key := "handoff-" + a.ModelPicker.TabID + "-"
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+		components.IconButton(pal, a.t("settings.back"), icons.arrowLeft, false).Key(key + "back").OnClick(func() {
+			a.ModelPicker.handoffSearch = nil
+			a.markOverlays()
+		})
+		ui.Text(a.t("model.handoffTitle")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+	})
+	search := a.ModelPicker.handoffSearch
+	components.SearchInput(pal, search, a.t("model.searchAgents"), icons.search).Key(key + "search").AutoFocus()
+
+	// Reserve the unfiltered grid height so typing can't move the bottom-anchored search field.
+	const rowHeight, gap = 30, 4
+	rows := min(7, (len(agents)+1)/2)
+	ui.ScrollView().Key(key+"list").Style(s.Width(s.Fill), s.Height(float32(rows*(rowHeight+gap)-gap))).Children(func() {
+		ui.Dynamic(func() {
+			query := strings.ToLower(strings.TrimSpace(search.Get()))
+			ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(2, s.Fr(1))), s.Gap(gap)).Children(func() {
+				found := false
+				for _, option := range agents {
+					if !strings.Contains(strings.ToLower(option.Name), query) {
+						continue
+					}
+					found = true
+					brandGhostButton(pal, option.Name, option.Provider, false).
+						Key(key+string(option.Provider)).
+						Style(s.Width(s.Fill), s.Height(rowHeight), s.Justify(s.Start), s.Gap(8), s.TextColor(pal.Text)).
+						OnClick(func() { a.handoffWorktreeToAgent(pane, thread, option.Provider) })
+				}
+				if !found {
+					ui.Text(a.t("model.noAgentsFound")).Style(s.ColumnSpan(2), s.Padding(8), s.FontSize(12), s.TextColor(pal.TextMuted))
+				}
 			})
 		})
 	})

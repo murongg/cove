@@ -381,6 +381,7 @@ public struct ChatImage: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let alt: String
     public let url: URL?
+    public let markdown: String?
 }
 
 public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {

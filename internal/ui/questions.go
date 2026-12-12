@@ -50,6 +50,7 @@ type QuestionCardState struct {
 	Questions         []agent.QuestionItem
 	Answers           []QuestionAnswerState
 	Submitted         bool
+	Collapsed         bool
 	ReplyAsMessage    bool
 	Skipped           bool
 
@@ -375,6 +376,7 @@ func (a *App) skipAsyncQuestion(t *Thread, card *QuestionCardState) {
 
 func (a *App) sendQuestionReply(tab *ChatTab, t *Thread, qCard *QuestionCardState, reply string) {
 	qCard.Submitted = true
+	qCard.Collapsed = true
 	a.publishRemoteEvent("question.resolved", map[string]string{"thread_id": t.ID})
 
 	if qCard.ReplyAsMessage && t.Status == StatusRunning && !t.runningMessage.hasPendingQuestionRPC() {
@@ -494,6 +496,7 @@ func (card *QuestionCardState) setAnswers(answers []agent.QuestionAnswer, cancel
 	}
 	card.Submitted = !cancel
 	card.Skipped = cancel
+	card.Collapsed = !cancel
 }
 
 func (a *App) renderQuestionCard(
@@ -537,9 +540,12 @@ func (a *App) renderQuestionCard(
 		title = a.t("chat.optionalQuestion")
 	}
 
+	collapsed := !interactive && qCard.Collapsed
 	cardAttrs := []style.Attr{style.Padding(16), style.Gap(14)}
-	if !interactive {
-		cardAttrs = append(cardAttrs, style.BorderColor(pal.BorderSubtle))
+	if collapsed {
+		cardAttrs = []style.Attr{style.Padding(8, 12), style.Gap(6), style.BorderColor(pal.BorderSubtle)}
+	} else if !interactive {
+		cardAttrs = []style.Attr{style.Padding(12, 14), style.Gap(12), style.BorderColor(pal.BorderSubtle)}
 	}
 	box := components.Card(pal).Key("qcard-" + pane.ID + "-" + cardID).Style(cardAttrs...)
 	if interactive && tab != nil {
@@ -554,17 +560,12 @@ func (a *App) renderQuestionCard(
 		}
 	}
 	box.Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
-				ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
-			})
-			switch {
-			case qCard.Skipped:
-				ui.Text(a.t("chat.questionClosed")).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
-			case qCard.Submitted:
-				ui.Text(a.t("chat.questionAnswered")).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Success), style.SingleLine(true))
-			case interactive:
+		if interactive {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
+					ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
+				})
 				ui.Dynamic(func() {
 					_ = revSig.Get()
 					for i := range qCard.Answers {
@@ -580,8 +581,53 @@ func (a *App) renderQuestionCard(
 					progText := a.tf("chat.questionProgress", map[string]any{"answered": answered, "total": total})
 					ui.Text(progText).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(progColor), style.SingleLine(true))
 				})
+			})
+		} else {
+			hdr := ui.ButtonBase().Key("qhdr-"+pane.ID+"-"+cardID).
+				Style(
+					style.Width(style.Fill),
+					style.Padding(2, 4),
+					style.Radius(6),
+					style.Justify(style.SpaceBetween),
+					style.Align(style.Center),
+					style.Gap(8),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(pal.SurfaceHover)),
+					components.HoverTransition,
+				).
+				Label(title)
+			hdr.Children(func() {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+					ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
+					ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+					if total > 1 {
+						countText := fmt.Sprintf("%d", total)
+						if qCard.Submitted {
+							countText = fmt.Sprintf("%d/%d", qCard.answeredCount(), total)
+						}
+						ui.Text(countText).Style(style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					}
+				})
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					switch {
+					case qCard.Skipped:
+						ui.Text(a.t("chat.questionClosed")).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+					case qCard.Submitted:
+						ui.Text(a.t("chat.questionAnswered")).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Success), style.SingleLine(true))
+					}
+					components.AnimatedChevron(icons.chevronR, !collapsed, 11, pal.TextMuted)
+				})
+			})
+			hdr.OnClick(func() {
+				a.focusPane(pane)
+				qCard.Collapsed = !qCard.Collapsed
+				qCard.bump()
+				a.markChat()
+			})
+			if collapsed {
+				return
 			}
-		})
+		}
 
 		for qi, q := range qCard.Questions {
 			qIdx := qi

@@ -1,8 +1,21 @@
 import Foundation
+import SwiftUI
 import Testing
+import XCTest
 @testable import CoveMobile
 
 struct ChatTimelineTests {
+    @Test func markdownImageKeepsItsPosition() throws {
+        let image = try JSONDecoder().decode(ChatImage.self, from: Data(#"{"id":"img","alt":"mock","markdown":"![mock](a.png)"}"#.utf8))
+        let raw = "Before `![mock](a.png)`\n![mock](a.png)\nAfter"
+        let blocks = CoveMarkdownParser.parse(raw, images: [image])
+        #expect(blocks == [.paragraph("Before `![mock](a.png)`"), .image(image), .paragraph("After")])
+        let escaped = #"\![mock](a.png)"#
+        #expect(CoveMarkdownParser.parse(escaped, images: [image]) == [.paragraph(escaped)])
+        let emptyAlt = ChatImage(id: "web", alt: "", url: URL(string: "https://example.test/sample"), markdown: "![](https://example.test/sample)")
+        #expect(CoveMarkdownParser.parse("![](https://example.test/sample)", images: [emptyAlt]) == [.image(emptyAlt)])
+    }
+
     @Test func remoteThreadKeepsItsOrderedChatTimeline() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [TimelineThreadStub.self]
@@ -134,4 +147,26 @@ private final class TimelineThreadStub: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+@MainActor
+final class MarkdownPreviewTests: XCTestCase {
+    func testVisibleImageWithoutAltRequestsPreview() async throws {
+        let loaded = expectation(description: "Preview requested")
+        let image = ChatImage(id: "mock", alt: "", url: nil, markdown: "![](mock.png)")
+        let blocks = CoveMarkdownParser.parse("Before\n![](mock.png)\nAfter", images: [image])
+        let view = ScrollView {
+            CoveMarkdownView(blocks: blocks, compact: false) { _ in
+                loaded.fulfill()
+                return nil
+            }
+        }
+        let controller = UIHostingController(rootView: view)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        await fulfillment(of: [loaded], timeout: 4)
+    }
 }

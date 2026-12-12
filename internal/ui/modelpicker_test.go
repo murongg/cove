@@ -10,6 +10,96 @@ import (
 	"cove/internal/agent"
 )
 
+func TestModelPickerAgentSearch(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			app, tester := newHeadlessApp(locale == "en", locale)
+			if locale == "en" {
+				tester.Resize(880, 580)
+			}
+			thread := app.activeThread()
+			thread.Provider = ProviderCodex
+			app.EnabledAgents[ProviderGrok] = true
+			app.Sync()
+			tester.Frame()
+			click := func(label string) {
+				t.Helper()
+				if err := tester.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tester.Advance(250 * time.Millisecond)
+			}
+			shot := func(name string) {
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "agent-picker-"+name+"-"+locale+".png"), tester.Image())
+				}
+			}
+			click("Codex ▾")
+			shot("models")
+			click("Claude ›")
+			click("Claude Opus")
+			click(app.t("model.newAgentChat"))
+			shot("agents")
+			left, okLeft := tester.Find("Claude")
+			right, okRight := tester.Find("Antigravity")
+			if !okLeft || !okRight || left.Y != right.Y || left.X+left.W >= right.X {
+				t.Fatalf("expected two columns, got %+v and %+v", left, right)
+			}
+			if _, found := tester.Find("Codex"); found || tester.HasText("Claude Opus") || app.ModelPicker.SubmenuIdx != -1 {
+				t.Fatal("expected only alternative agents and no model submenu")
+			}
+			tester.Type("oPeN")
+			if !tester.HasText("OpenCode") || tester.HasText("Antigravity") {
+				t.Fatal("typing should filter the focused agent list case-insensitively")
+			}
+			tester.Type("xyz")
+			if !tester.HasText(app.t("model.noAgentsFound")) {
+				t.Fatal("missing empty search feedback")
+			}
+			click("Clear search")
+			if !tester.HasText("Antigravity") {
+				t.Fatal("clear should restore all eligible agents")
+			}
+			click(app.t("model.searchAgents"))
+			tester.Type("Claude")
+			click(app.t("settings.back"))
+			if !tester.HasText("Claude Opus") || app.activeThread() != thread || app.activeTab().pendingSwitch != nil {
+				t.Fatal("back should restore the browsed models without changing the session")
+			}
+			click(app.t("model.newAgentChat"))
+			click("CodeBuddy")
+			if next := app.activeThread(); next == thread || next.Provider != ProviderCodeBuddy || next.WorktreePath != thread.WorktreePath {
+				t.Fatal("expected a new chat in the same workspace after clearing the search")
+			}
+		})
+	}
+}
+
+func TestModelPickerHandoffAvailability(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true}
+	app.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderCodex: {Installed: false}}
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatal(err)
+	}
+	if tester.HasText(app.t("model.newAgentChat")) {
+		t.Fatal("unavailable agents should not expose a new chat action")
+	}
+	app.closeModelPicker()
+	app.CLIStatus = nil
+	tester.Frame()
+	for _, label := range []string{"Claude ▾", app.t("model.newAgentChat"), "Codex"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if app.activeThread().Provider != ProviderCodex {
+		t.Fatal("the only alternative agent should be selectable")
+	}
+}
+
 func TestModelCatalogsWaitForWindow(t *testing.T) {
 	mockCLIPath(t, ProviderGrok)
 	app := NewApp()

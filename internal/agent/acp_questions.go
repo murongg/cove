@@ -1,9 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"maps"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ type acpFormField struct {
 	Title       string        `json:"title"`
 	Description string        `json:"description"`
 	Enum        []string      `json:"enum"`
+	EnumNames   []string      `json:"enumNames"`
 	OneOf       []acpChoice   `json:"oneOf"`
 	AnyOf       []acpChoice   `json:"anyOf"`
 	Items       *acpFormField `json:"items"`
@@ -29,14 +31,61 @@ type acpFormField struct {
 	Maximum     *float64      `json:"maximum"`
 }
 
+type acpFormProperty struct {
+	Key  string
+	Spec acpFormField
+}
+
+// acpFormProperties preserves the JSON object key order emitted by the ACP
+// agent instead of sorting property keys alphabetically.
+type acpFormProperties []acpFormProperty
+
+func (p *acpFormProperties) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return fmt.Errorf("expected properties object")
+	}
+	var props []acpFormProperty
+	indexByKey := make(map[string]int)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return fmt.Errorf("expected property key string")
+		}
+		var spec acpFormField
+		if err := dec.Decode(&spec); err != nil {
+			return err
+		}
+		if idx, exists := indexByKey[key]; exists {
+			props[idx].Spec = spec
+		} else {
+			indexByKey[key] = len(props)
+			props = append(props, acpFormProperty{Key: key, Spec: spec})
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	*p = props
+	return nil
+}
+
 type acpForm struct {
 	Mode       string `json:"mode"`
 	Message    string `json:"message"`
 	ServerName string `json:"serverName"`
 	Schema     struct {
-		Type       string                  `json:"type"`
-		Properties map[string]acpFormField `json:"properties"`
-		Required   []string                `json:"required"`
+		Type       string            `json:"type"`
+		Properties acpFormProperties `json:"properties"`
+		Required   []string          `json:"required"`
 	} `json:"requestedSchema"`
 }
 
@@ -49,6 +98,205 @@ type acpQuestionField struct {
 	maxItems *int
 }
 
+var acpCompanionKeySuffixes = []string{
+	"_custom_answer",
+	"_other_answer",
+	"_freeform_answer",
+	"_free_form_answer",
+	"_custom",
+	"__other",
+	"_other",
+	"_freeform",
+	"_free_form",
+	"_freetext",
+	"_free_text",
+}
+
+var acpCompanionKeyCamelSuffixes = []string{
+	"Custom",
+	"Other",
+	"Freeform",
+	"FreeForm",
+	"FreeText",
+}
+
+var acpCompanionKeyPrefixes = []string{
+	"custom_",
+	"other_",
+	"freeform_",
+	"free_form_",
+}
+
+var acpCompanionPromptPrefixes = []string{
+	"optional free-form answer to",
+	"optional free-form answer for",
+	"optional freeform answer to",
+	"optional freeform answer for",
+	"optional custom answer to",
+	"optional custom answer for",
+	"optional other answer to",
+	"optional other answer for",
+	"free-form answer to",
+	"free-form answer for",
+	"freeform answer to",
+	"freeform answer for",
+	"custom answer to",
+	"custom answer for",
+	"other answer to",
+	"other answer for",
+}
+
+// resolveACPFormCompanions pairs optional free-text properties with their
+// parent choice question so write-in siblings from OpenCode/Oh My Pi (*_custom,
+// *__other, *_other) and Antigravity ("Optional free-form answer to: <prompt>")
+// fold into the parent's native "Other" option instead of splitting into extra questions.
+func resolveACPFormCompanions(props []acpFormProperty, formMessage string, required map[string]bool) (map[string]string, map[string]string) {
+	customFor := make(map[string]string)
+	companionOf := make(map[string]string)
+
+	choiceIndex := make(map[string]int, len(props))
+	for i, prop := range props {
+		if len(acpFormChoices(prop.Spec)) > 0 {
+			choiceIndex[prop.Key] = i
+		}
+	}
+
+	isCandidate := func(prop acpFormProperty) bool {
+		return prop.Spec.Type == "string" &&
+			len(acpFormChoices(prop.Spec)) == 0 &&
+			!required[prop.Key]
+	}
+
+	bind := func(parentKey, companionKey string) bool {
+		if _, isChoice := choiceIndex[parentKey]; !isChoice {
+			return false
+		}
+		if _, taken := customFor[parentKey]; taken {
+			return false
+		}
+		customFor[parentKey] = companionKey
+		companionOf[companionKey] = parentKey
+		return true
+	}
+
+	// Pass 1: exact key-derived companion naming (e.g. q0_custom, q0_other, modeOther, other_channel).
+	for _, prop := range props {
+		if !isCandidate(prop) {
+			continue
+		}
+		if parentKey, ok := matchACPCompanionKey(prop.Key, choiceIndex); ok {
+			bind(parentKey, prop.Key)
+		}
+	}
+
+	// Pass 2: explicit prompt reference (e.g. "Optional free-form answer to: <question>").
+	for i, prop := range props {
+		if _, alreadyBound := companionOf[prop.Key]; alreadyBound || !isCandidate(prop) {
+			continue
+		}
+		target := firstNonEmpty(
+			extractACPCompanionTargetPrompt(prop.Spec.Description),
+			extractACPCompanionTargetPrompt(prop.Spec.Title),
+		)
+		if target == "" {
+			continue
+		}
+		if parentKey := matchACPCompanionPrompt(props, i, target, formMessage, choiceIndex, customFor); parentKey != "" {
+			bind(parentKey, prop.Key)
+		}
+	}
+
+	return customFor, companionOf
+}
+
+func matchACPCompanionKey(key string, choiceIndex map[string]int) (string, bool) {
+	low := strings.ToLower(key)
+	for _, suf := range acpCompanionKeySuffixes {
+		if strings.HasSuffix(low, suf) && len(key) > len(suf) {
+			parent := key[:len(key)-len(suf)]
+			if _, ok := choiceIndex[parent]; ok {
+				return parent, true
+			}
+		}
+	}
+	for _, suf := range acpCompanionKeyCamelSuffixes {
+		if parent, ok := strings.CutSuffix(key, suf); ok && parent != "" {
+			if _, exists := choiceIndex[parent]; exists {
+				return parent, true
+			}
+		}
+	}
+	for _, pre := range acpCompanionKeyPrefixes {
+		if strings.HasPrefix(low, pre) && len(key) > len(pre) {
+			parent := key[len(pre):]
+			if _, ok := choiceIndex[parent]; ok {
+				return parent, true
+			}
+		}
+	}
+	return "", false
+}
+
+func extractACPCompanionTargetPrompt(text string) string {
+	trimmed := strings.TrimSpace(text)
+	low := strings.ToLower(trimmed)
+	for _, prefix := range acpCompanionPromptPrefixes {
+		if !strings.HasPrefix(low, prefix) {
+			continue
+		}
+		rest := strings.TrimSpace(trimmed[len(prefix):])
+		if after, ok := strings.CutPrefix(rest, ":"); ok {
+			return strings.TrimSpace(after)
+		}
+		if after, ok := strings.CutPrefix(rest, "："); ok {
+			return strings.TrimSpace(after)
+		}
+	}
+	return ""
+}
+
+func matchACPCompanionPrompt(
+	props []acpFormProperty,
+	companionIdx int,
+	target string,
+	formMessage string,
+	choiceIndex map[string]int,
+	customFor map[string]string,
+) string {
+	matches := func(prop acpFormProperty) bool {
+		if _, isChoice := choiceIndex[prop.Key]; !isChoice {
+			return false
+		}
+		if _, taken := customFor[prop.Key]; taken {
+			return false
+		}
+		for _, candidate := range []string{
+			strings.TrimSpace(prop.Spec.Description),
+			strings.TrimSpace(prop.Spec.Title),
+			strings.TrimSpace(questionPrompt(prop.Spec.Title, prop.Spec.Description)),
+			strings.TrimSpace(firstNonEmpty(prop.Spec.Description, prop.Spec.Title, formMessage, prop.Key)),
+		} {
+			if candidate != "" && candidate == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Prefer the closest preceding unmatched choice question when prompts collide.
+	for i := companionIdx - 1; i >= 0; i-- {
+		if matches(props[i]) {
+			return props[i].Key
+		}
+	}
+	for i := companionIdx + 1; i < len(props); i++ {
+		if matches(props[i]) {
+			return props[i].Key
+		}
+	}
+	return ""
+}
+
 func parseACPForm(raw json.RawMessage) ([]QuestionItem, func([]QuestionAnswer) (any, bool)) {
 	return parseACPFormForMethod(raw, "action")
 }
@@ -58,39 +306,32 @@ func parseACPFormForMethod(raw json.RawMessage, actionKey string) ([]QuestionIte
 	if json.Unmarshal(raw, &form) != nil || (form.Mode != "" && form.Mode != "form") || form.Schema.Type != "object" {
 		return nil, nil
 	}
-	properties := form.Schema.Properties
-	keys := slices.Sorted(maps.Keys(properties))
-	// OpenCode and Oh My Pi put a write-in answer in a sibling property.
-	custom := make(map[string]string)
-	skip := make(map[string]bool)
-	for _, key := range keys {
-		if len(acpFormChoices(properties[key])) == 0 {
-			continue
-		}
-		for _, suffix := range []string{"_custom", "__other", "_other"} {
-			other := key + suffix
-			if spec := properties[other]; spec.Type == "string" && len(acpFormChoices(spec)) == 0 && !slices.Contains(form.Schema.Required, other) {
-				custom[key] = other
-				skip[other] = true
-				break
-			}
-		}
+	required := make(map[string]bool, len(form.Schema.Required))
+	for _, key := range form.Schema.Required {
+		required[key] = true
 	}
+	custom, skip := resolveACPFormCompanions(form.Schema.Properties, form.Message, required)
+	properties := make(map[string]acpFormField, len(form.Schema.Properties))
+	for _, prop := range form.Schema.Properties {
+		properties[prop.Key] = prop.Spec
+	}
+
 	// Kimi joins the q0, q1, ... question texts with newlines in message.
 	prompts := strings.Split(form.Message, "\n")
-	for index, key := range keys {
-		if key != "q"+strconv.Itoa(index) || len(prompts) != len(keys) {
+	for index, prop := range form.Schema.Properties {
+		if prop.Key != "q"+strconv.Itoa(index) || len(prompts) != len(form.Schema.Properties) {
 			prompts = nil
 			break
 		}
 	}
 	var questions []QuestionItem
 	var fields []acpQuestionField
-	for _, key := range keys {
-		if skip[key] {
+	for _, prop := range form.Schema.Properties {
+		key := prop.Key
+		if _, skipped := skip[key]; skipped {
 			continue
 		}
-		spec := properties[key]
+		spec := prop.Spec
 		options := acpFormChoices(spec)
 		multi := spec.Type == "array" && spec.Items != nil && (spec.Items.Type == "" || spec.Items.Type == "string")
 		field := acpQuestionField{key: key, custom: custom[key], multi: multi, minItems: spec.MinItems, maxItems: spec.MaxItems}
@@ -102,7 +343,7 @@ func parseACPFormForMethod(raw json.RawMessage, actionKey string) ([]QuestionIte
 		}
 		question := QuestionItem{
 			Prompt:      firstNonEmpty(prompt, key),
-			Required:    slices.Contains(form.Schema.Required, key),
+			Required:    required[key],
 			MultiSelect: multi,
 			HasOther:    len(options) > 0 && field.custom == "",
 		}
@@ -142,17 +383,18 @@ func parseACPFormForMethod(raw json.RawMessage, actionKey string) ([]QuestionIte
 		content := map[string]any{}
 		for i, field := range fields {
 			answer := answers[i]
-			if len(answer.Selected) == 0 && answer.Other == "" {
+			other := strings.TrimSpace(answer.Other)
+			if len(answer.Selected) == 0 && other == "" {
 				if questions[i].Required {
 					return nil, false
 				}
 				continue
 			}
-			if !field.multi && (len(answer.Selected) > 1 || (len(answer.Selected) == 1 && answer.Other != "")) {
+			if !field.multi && (len(answer.Selected) > 1 || (len(answer.Selected) == 1 && other != "")) {
 				return nil, false
 			}
 			if questions[i].Number != nil {
-				value, ok := questions[i].Number.Parse(answer.Other)
+				value, ok := questions[i].Number.Parse(other)
 				if !ok || len(answer.Selected) != 0 {
 					return nil, false
 				}
@@ -166,12 +408,12 @@ func parseACPFormForMethod(raw json.RawMessage, actionKey string) ([]QuestionIte
 				content[field.key] = answer.Selected[0] == 0
 				continue
 			}
-			if answer.Other != "" {
+			if other != "" {
 				switch {
 				case field.custom != "":
-					content[field.custom] = answer.Other
+					content[field.custom] = other
 				case len(field.values) == 0:
-					content[field.key] = answer.Other
+					content[field.key] = other
 				default:
 					return nil, false
 				}
@@ -185,7 +427,7 @@ func parseACPFormForMethod(raw json.RawMessage, actionKey string) ([]QuestionIte
 			}
 			if field.multi {
 				count := len(selected)
-				if answer.Other != "" {
+				if other != "" {
 					count++
 				}
 				if count < field.minItems || (field.maxItems != nil && count > *field.maxItems) {
@@ -214,7 +456,11 @@ func acpFormChoices(field acpFormField) []acpChoice {
 	}
 	choices := make([]acpChoice, len(field.Enum))
 	for i, value := range field.Enum {
-		choices[i] = acpChoice{Value: value}
+		title := ""
+		if len(field.EnumNames) == len(field.Enum) {
+			title = field.EnumNames[i]
+		}
+		choices[i] = acpChoice{Value: value, Title: title}
 	}
 	return choices
 }
