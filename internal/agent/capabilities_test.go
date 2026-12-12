@@ -536,6 +536,9 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 			t.Fatalf("unexpected session switch to %q", ev.SessionID)
 		}
 		if ev.Kind == EventText {
+			if ev.TextID != "m-1" {
+				t.Fatalf("unexpected Codex message ID: %q", ev.TextID)
+			}
 			gotText += ev.Text
 		}
 		if ev.Kind == EventUsage && ev.Usage != nil {

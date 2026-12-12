@@ -1168,18 +1168,13 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.applyTextBlock(ev)
 			return
 		}
-		if ev.Text == "" {
-			return
+		var items []*ToolCallItem
+		if msg.Tools != nil {
+			items = msg.Tools.Items
 		}
-		// Never split contiguous streaming chunks with length heuristics (which
-		// breaks inline Markdown like **bold** and `code`); insert a paragraph
-		// break only when a tool/reasoning phase separated two distinct text blocks.
-		if msg.textNeedsBreak && msg.Text != "" && !strings.HasSuffix(msg.Text, "\n") && !strings.HasPrefix(ev.Text, "\n") {
-			msg.Text += "\n\n" + ev.Text
-		} else {
-			msg.Text += ev.Text
-		}
-		msg.textNeedsBreak = false
+		msg.Text = msg.textStream.Append(msg.Text, ev, len(items), func(i int) (string, *int) {
+			return items[i].Kind, &items[i].textOffset
+		})
 
 	case agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd:
 		var target *ToolCallItem

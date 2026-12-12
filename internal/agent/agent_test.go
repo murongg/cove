@@ -938,6 +938,26 @@ func TestExtractCodexDirectives(t *testing.T) {
 	}
 }
 
+func TestCodexStreamKeepsMessageIdentityAcrossTools(t *testing.T) {
+	parse := newCodexParser()
+	var ids []string
+	for _, line := range []string{
+		`{"type":"item.started","item":{"id":"m-1","type":"agent_message","text":"Sample "}}`,
+		`{"type":"item.started","item":{"id":"cmd","type":"command_execution","command":"mock-check"}}`,
+		`{"type":"item.completed","item":{"id":"m-1","type":"agent_message","text":"Sample result."}}`,
+		`{"type":"item.completed","item":{"id":"m-2","type":"agent_message","text":"Next sample."}}`,
+	} {
+		parse(line, func(ev Event) {
+			if ev.Kind == EventText {
+				ids = append(ids, ev.TextID)
+			}
+		})
+	}
+	if strings.Join(ids, ",") != "m-1,m-1,m-2" {
+		t.Fatalf("unexpected message IDs: %q", ids)
+	}
+}
+
 func TestCodexStreamExtractsBrowserCompleteWithoutFlicker(t *testing.T) {
 	// Stream an agent_message incrementally across a directive boundary to verify
 	// partial ::browser-... prefixes never leak to EventText before line completion.

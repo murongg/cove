@@ -56,13 +56,13 @@ type queuedMessage struct {
 }
 
 type activeRun struct {
-	messageID      string
-	cancel         context.CancelFunc
-	handle         *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
-	outcome        agent.TurnOutcome
-	startedAt      time.Time
-	textBlocks     agent.TextBlocks
-	textNeedsBreak bool
+	messageID  string
+	cancel     context.CancelFunc
+	handle     *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+	outcome    agent.TurnOutcome
+	startedAt  time.Time
+	textBlocks agent.TextBlocks
+	textStream agent.TextStream
 }
 
 func (r *activeRun) stop() {
