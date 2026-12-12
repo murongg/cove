@@ -183,12 +183,12 @@ func (a *App) diffPctFromWidth() float32 {
 	return 62
 }
 
-func (p *ChatPane) tabKey() string {
+func (a *App) tabKey(p *ChatPane) string {
 	tab := p.currentTab()
 	if tab == nil {
 		return p.ID + ":empty"
 	}
-	return fmt.Sprintf("%s:%s:%s:%d", p.ID, tab.ID, tab.ThreadID, tab.ViewMode)
+	return fmt.Sprintf("%s:%s:%s:%t", p.ID, tab.ID, tab.ThreadID, tab.showTUI(a.threadByID(tab.ThreadID)))
 }
 
 func (a *App) activePreviewFile() *DiffFile {
@@ -503,7 +503,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.lightboxOpen, a.LightboxImagePath != "")
 
 	for _, p := range a.Panes {
-		setIfDiff(p.activeTabKey, p.tabKey())
+		setIfDiff(p.activeTabKey, a.tabKey(p))
 		for _, tab := range p.Tabs {
 			tab.syncSignals()
 		}

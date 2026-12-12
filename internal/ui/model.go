@@ -453,6 +453,7 @@ type Thread struct {
 	TermErr           string
 	AgentTerm         *terminal.Terminal
 	cancelTUIStart    context.CancelFunc
+	sessionRelease    <-chan struct{} // A stopped chat or closing PTY may still be writing the session.
 	agentTermToken    string
 	AgentTermCmd      string
 	AgentTermErr      string

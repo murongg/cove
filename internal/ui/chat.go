@@ -21,7 +21,7 @@ import (
 
 func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, topRight bool) {
 	if pane.activeTabKey == nil {
-		pane.activeTabKey = ui.NewSignal(pane.tabKey())
+		pane.activeTabKey = ui.NewSignal(a.tabKey(pane))
 	}
 	// Keep drag-indicator signals scoped to the pane so updating hover feedback
 	// during a drag never remounts the tab bar or interrupts the dragged tab.
@@ -98,7 +98,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						a.renderThreadSubheader(pal, p, tab, t)
 					})
 
-					if tab.ViewMode == 1 {
+					if tab.showTUI(t) {
 						ui.Dynamic(func() {
 							a.trackChat(&t.terminalRev)
 							_ = a.sig.locale.Get()
@@ -106,6 +106,12 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						})
 						return
 					}
+					ui.Dynamic(func() {
+						if tab.ensureViewModeSig().Get() == 1 {
+							_ = a.sig.locale.Get()
+							ui.Text(a.t("chat.tuiWaiting")).Style(style.Width(style.Fill), style.Padding(6, 14), style.Background(pal.SurfaceMuted), style.FontSize(12), style.TextColor(pal.TextSecondary))
+						}
+					})
 					a.bindApprovalShortcuts(p, t)
 
 					scrollWrap := ui.Box().Style(style.Grow(1), style.Width(style.Fill))
@@ -925,16 +931,39 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 }
 
 func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
-	if t.AgentTermCmd == "" {
-		a.ensureAgentTUI(t, false)
-	}
 	if tab.sessionLinkOpen == nil {
 		tab.sessionLinkOpen = ui.NewSignal(false)
 		tab.sessionLinkDraft = ui.NewSignal("")
 	}
+	linkSession := func() {
+		a.focusPane(pane)
+		tab.sessionLinkDraft.Set("")
+		tab.sessionLinkOpen.Set(true)
+	}
+	restart := func() {
+		a.focusPane(pane)
+		a.ensureAgentTUI(t, true)
+		a.markChat()
+	}
 
 	ui.Column().Key("tui-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Background(pal.Background)).Children(func() {
 		a.renderTerminalSessionLink(pal, tab, t)
+		if t.ForkPending || (t.AgentTermCmd == "" && t.needsTUISession()) {
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20), style.Gap(14)).Children(func() {
+				if t.ForkPending {
+					ui.Text(a.t("chat.tuiPendingFork")).Style(style.MaxWidth(420), style.FontSize(13), style.TextColor(pal.TextSecondary))
+					return
+				}
+				ui.Text(a.t("chat.tuiMissingSession")).Style(style.MaxWidth(420), style.FontSize(13), style.TextColor(pal.TextSecondary))
+				components.PrimaryButton(pal, a.t("chat.tuiLinkSession"), nil).Key("tui-link-" + tab.ID).OnClick(linkSession)
+				components.GhostButton(pal, a.t("chat.tuiNewSession"), nil, pal.TextSecondary, false).
+					Key("tui-new-" + tab.ID).OnClick(restart)
+			})
+			return
+		}
+		if t.AgentTermCmd == "" {
+			a.ensureAgentTUI(t, false)
+		}
 		// Slim TUI toolbar: CLI command preview + PTY status badge + Restart + Diff refresh.
 		ui.Row().
 			Style(
@@ -964,19 +993,11 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 					if t.SessionID == "" {
 						components.GhostButton(pal, a.t("chat.tuiLinkSession"), nil, pal.TextMuted, false).
 							Key("tui-link-" + tab.ID).
-							OnClick(func() {
-								a.focusPane(pane)
-								tab.sessionLinkDraft.Set("")
-								tab.sessionLinkOpen.Set(true)
-							})
+							OnClick(linkSession)
 					}
 					components.GhostButton(pal, a.t("chat.tuiRestart"), icons.refresh, pal.TextMuted, false).
 						Key("tui-restart-" + tab.ID).
-						OnClick(func() {
-							a.focusPane(pane)
-							a.ensureAgentTUI(t, true)
-							a.markChat()
-						})
+						OnClick(restart)
 				})
 			})
 

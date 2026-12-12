@@ -35,7 +35,6 @@ type backgroundRun struct {
 	ready    chan struct{}
 	stop     atomic.Bool
 	started  atomic.Bool
-	openTUI  bool
 	restart  *QueuedMessage
 	steering map[string]QueuedMessage
 	actions  map[string]bool
@@ -280,9 +279,6 @@ func (a *App) finishBackgroundRun(th *Thread, msg *Message, run *backgroundRun, 
 	})
 	if run.restart != nil && th.RunHandle == nil {
 		a.dispatchQueuedMessage(nil, th, *run.restart)
-	}
-	if run.openTUI && th.RunHandle == nil {
-		a.ensureAgentTUI(th, false)
 	}
 }
 
