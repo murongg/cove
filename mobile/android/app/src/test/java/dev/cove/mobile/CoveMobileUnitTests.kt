@@ -172,6 +172,28 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
+    @Test fun replaceOnlyPreviousPairingOnSameHost() = runTest {
+        val backend = SyntheticBackend()
+        val current = PairedHostCredentials("https://host.test", "new", "dev-self", "test")
+        val old = current.copy(deviceID = "dev-old")
+        assertEquals(2, backend.devicesAfterPairing(current, old.copy(baseURL = "https://other.test")).size)
+        assertEquals(2, backend.devicesAfterPairing(current, current).size)
+        assertTrue(backend.revokedIds.isEmpty())
+        assertEquals(listOf("dev-self"), backend.devicesAfterPairing(current, old).map { it.id })
+        assertEquals(listOf("dev-old"), backend.revokedIds)
+    }
+
+    @Test fun pairingIdentitySurvivesPreferenceReset() {
+        val first = pairingClientId(null, "synthetic-a")
+        assertEquals(first, pairingClientId(null, "synthetic-a"))
+        assertNotEquals(first, pairingClientId(null, "synthetic-b"))
+        assertFalse(first.contains("synthetic-a"))
+        assertEquals("legacy", pairingClientId("legacy", "synthetic-a"))
+        val fallback = pairingClientId(null, null)
+        assertTrue(fallback.isNotBlank())
+        assertEquals(fallback, pairingClientId(fallback, "synthetic-a"))
+    }
+
     @Test fun markdownImageKeepsItsPosition() {
         val image = ChatImage("img", "mock", markdown = "![mock](a.png)")
         val raw = "Before `![mock](a.png)`\n![mock](a.png)\nAfter"

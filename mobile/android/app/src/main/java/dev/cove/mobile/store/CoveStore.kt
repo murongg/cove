@@ -883,6 +883,7 @@ class CoveStore(
     suspend fun pairWithLANHost(rawHost: String, code: String) {
         _state.update { it.copy(pairingErrorMessage = null, isPairingInProgress = true) }
         try {
+            val previous = prefs.loadCredentials()
             val deviceName = readableAndroidDeviceName()
             val clientId = prefs.getOrCreateClientId()
             val (creds, pairedHost) = LiveCoveServeClient.pair(
@@ -897,7 +898,9 @@ class CoveStore(
             _state.update { it.copy(host = pairedHost) }
             attachLiveClient(live)
             refreshSnapshot(silent = true, forceDiffs = true)
-            refreshDevices()
+            runCatching { live.devicesAfterPairing(creds, previous) }.getOrNull()?.let { devices ->
+                if (liveClient === live) _state.update { it.copy(pairedDevices = devices) }
+            }
             _state.update { it.copy(showQRPairingSheet = false, isPairingInProgress = false) }
             showToast(
                 l10n.t("toast.pairedTitle"),

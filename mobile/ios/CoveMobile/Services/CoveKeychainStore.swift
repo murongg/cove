@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import UIKit
 
 /// Credentials stored securely in the iOS Keychain after pairing with `cove serve`.
 public struct PairedHostCredentials: Codable, Equatable, Sendable {
@@ -21,7 +22,32 @@ public enum CoveKeychainStore {
     private static let service = "dev.cove.mobile.host"
     private static let account = "primary-host"
 
-    public static func load() -> PairedHostCredentials? {
+    static func pairingID(stored: String?, vendor: String?) -> String {
+        if let stored, !stored.isEmpty { return stored }
+        if let vendor, !vendor.isEmpty { return vendor }
+        return UUID().uuidString
+    }
+
+    @MainActor
+    static func clientID() -> String {
+        // Keep the identity separate so disconnecting only clears host credentials.
+        let key = "pairing-client-id"
+        let stored = read(account: key).flatMap { String(data: $0, encoding: .utf8) }
+        let id = pairingID(stored: stored, vendor: UIDevice.current.identifierForVendor?.uuidString)
+        if stored == nil {
+            // An unavailable Keychain must never overwrite an existing identity.
+            SecItemAdd([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: key,
+                kSecValueData as String: Data(id.utf8),
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            ] as CFDictionary, nil)
+        }
+        return id
+    }
+
+    private static func read(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -34,6 +60,11 @@ public enum CoveKeychainStore {
         guard status == errSecSuccess, let data = result as? Data else {
             return nil
         }
+        return data
+    }
+
+    public static func load() -> PairedHostCredentials? {
+        guard let data = read(account: account) else { return nil }
         return try? JSONDecoder().decode(PairedHostCredentials.self, from: data)
     }
 

@@ -45,3 +45,21 @@ public extension CoveBackendClient {
     func fetchDevices() async throws -> [PairedDeviceInfo] { [] }
     func revokeDevice(id: String) async throws {}
 }
+
+extension CoveBackendClient {
+    func devicesAfterPairing(_ current: PairedHostCredentials, previous: PairedHostCredentials?) async throws -> [PairedDeviceInfo] {
+        let devices = try await fetchDevices()
+        // Older pairings may have no client ID. Only retire the exact local credential on this host.
+        guard let previous, previous.baseURL == current.baseURL,
+              previous.deviceID != current.deviceID,
+              devices.contains(where: { $0.id == previous.deviceID && !$0.isCurrentDevice }) else {
+            return devices
+        }
+        do {
+            try await revokeDevice(id: previous.deviceID)
+            return devices.filter { $0.id != previous.deviceID }
+        } catch {
+            return devices
+        }
+    }
+}

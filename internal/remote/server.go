@@ -112,8 +112,12 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev, token, err := s.auth.ExchangePairingCodeForClient(body.Code, body.DeviceName, body.ClientID)
-	if err != nil {
+	if err == ErrInvalidPairCode {
 		writeJSONError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "could not save pairing")
 		return
 	}
 	snap := s.engine.Snapshot()
@@ -451,7 +455,12 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request, _ Pai
 
 func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	id := r.PathValue("id")
-	if !s.auth.RevokeDevice(id) {
+	revoked, err := s.auth.revokeDevice(id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "could not save revocation")
+		return
+	}
+	if !revoked {
 		writeJSONError(w, http.StatusNotFound, "device not found")
 		return
 	}

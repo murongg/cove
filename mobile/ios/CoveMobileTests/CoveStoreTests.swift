@@ -219,6 +219,30 @@ private struct PassBiometricAuth: CoveBiometricAuthenticator {
 
 @MainActor
 struct CoveStoreTests {
+    @Test func replaceOnlyPreviousPairingOnSameHost() async throws {
+        let backend = SyntheticBackendClient()
+        let current = PairedHostCredentials(baseURL: "https://host.test", token: "new", deviceID: "dev-self", hostName: "test")
+        var old = current
+        old.deviceID = "dev-old"
+        old.baseURL = "https://other.test"
+        let unrelated = try await backend.devicesAfterPairing(current, previous: old)
+        #expect(unrelated.count == 2)
+        old.baseURL = current.baseURL
+        let devices = try await backend.devicesAfterPairing(current, previous: old)
+        #expect(devices.map(\.id) == ["dev-self"])
+        let unchanged = try await backend.devicesAfterPairing(current, previous: current)
+        #expect(unchanged.count == 2)
+    }
+
+    @Test func pairingIdentitySurvivesVendorChanges() {
+        let original = CoveKeychainStore.pairingID(stored: nil, vendor: "vendor-a")
+        #expect(original == "vendor-a")
+        #expect(CoveKeychainStore.pairingID(stored: original, vendor: "vendor-b") == original)
+        let fallback = CoveKeychainStore.pairingID(stored: nil, vendor: nil)
+        #expect(!fallback.isEmpty)
+        #expect(CoveKeychainStore.pairingID(stored: fallback, vendor: "vendor-a") == fallback)
+    }
+
     private func makeLoadedStore() async -> CoveStore {
         let suite = UserDefaults(suiteName: "cove.test.\(UUID().uuidString)")!
         let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: suite)

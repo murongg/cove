@@ -38,3 +38,22 @@ interface CoveBackendClient {
     suspend fun fetchDevices(): List<PairedDeviceInfo> = emptyList()
     suspend fun revokeDevice(id: String) {}
 }
+
+internal suspend fun CoveBackendClient.devicesAfterPairing(
+    current: PairedHostCredentials,
+    previous: PairedHostCredentials?
+): List<PairedDeviceInfo> {
+    val devices = fetchDevices()
+    // Older pairings may have no client ID. Only retire the exact local credential on this host.
+    if (previous == null || previous.baseURL != current.baseURL || previous.deviceID == current.deviceID ||
+        devices.none { it.id == previous.deviceID && !it.isCurrentDevice }
+    ) return devices
+    return try {
+        revokeDevice(previous.deviceID)
+        devices.filterNot { it.id == previous.deviceID }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        devices
+    }
+}
