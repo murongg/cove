@@ -237,10 +237,10 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 }
 
 // SimplePickerState tracks the lightweight floating dropdown for selecting a
-// repository, base branch, or permission mode on the composer bar.
+// repository, branch, permission mode, or goal action on the composer bar.
 type SimplePickerState struct {
 	Open   bool
-	Kind   string // "repo", "branch", "worktree", or "mode"
+	Kind   string // "repo", "branch", "worktree", "goal", or "mode"
 	PaneID string
 	TabID  string
 	Anchor ui.Rect
@@ -288,11 +288,15 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 			if !a.SimplePicker.Open {
 				return
 			}
-			_, _, tab := a.findPaneAndTab(a.SimplePicker.PaneID, a.SimplePicker.TabID)
+			pane, _, tab := a.findPaneAndTab(a.SimplePicker.PaneID, a.SimplePicker.TabID)
 			if tab == nil {
 				return
 			}
 			winBounds := a.currentWinBounds()
+			if a.SimplePicker.Kind == "goal" {
+				a.renderGoalMenu(pal, pane, tab, winBounds)
+				return
+			}
 			if a.SimplePicker.Kind == "mode" {
 				a.renderModePickerPopover(pal, tab, winBounds)
 				return

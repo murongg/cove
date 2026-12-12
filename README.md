@@ -70,6 +70,29 @@ For Copilot, Qwen Code, Kiro and Cline, install and sign in to the CLI first, th
 
 After starting or loading a chat, type `/` to see the session’s commands. Cove forwards standard ACP commands with their arguments. Kiro’s extension also accepts commands with a single value, such as `/effort high`. Use the terminal for interactive pickers, sign-in, Kiro commands requiring structured arguments, and CLI-only commands. Cline uses the local session backend. When it advertises the corresponding modes, `/plan` and `/act` switch modes and send any following text as the prompt.
 
+### Goal mode
+
+Click the target beside the attachment button to turn a text draft into a goal. Click again to remove the prefix. You can also type `/goal Fix the failing tests and verify the full suite passes`. The agent decides when to continue and when to stop.
+
+**Codex** reports the objective and status above the composer. Use `/goal` to check a saved goal, `/goal pause` to pause, `/goal resume` to continue or `/goal clear` to remove it. Use Stop to interrupt the current turn immediately.
+
+For other agents, click the target, then the arrow beside it to see this session’s goal commands. Press Esc to close the menu and keep your draft. Commands queue while the agent is busy. The CLI version, configuration and installed plugins determine what works.
+
+| Agent | Goal shortcuts |
+| --- | --- |
+| Claude Code, CodeBuddy | Check status and clear |
+| OpenCode, Hermes, Qwen Code, DeepSeek Harness, Oh My Pi, Pi (with goal extension) | Check status, pause, resume and clear |
+| Kimi | Check status, pause, resume and cancel with `/goal cancel` |
+| Grok Build | Check status, pause and resume |
+| Kiro, MiMo Code | Clear |
+| ZCode | Resume |
+| GitHub Copilot CLI | Use `/goal` or the advertised `/autopilot` alias and turn it off with `off` |
+| Cline (with goal plugin) | Check status with `/goal status` and turn off with `/goal off` |
+| Antigravity, Cursor Agent | Send a goal when the session offers `/goal` |
+| Factory Droid | Start Missions with `/missions`, then provide the objective separately |
+
+When a command is unavailable in chat, choose **Open in TUI**. The target in the terminal toolbar lets you insert a command for review. Press Enter to submit it yourself. Multiline goals are copied instead. Check the CLI’s command list first, especially for plugins and older versions.
+
 ## Download & Installation
 
 ### Desktop ([Latest Release](https://github.com/murongg/cove/releases/latest))

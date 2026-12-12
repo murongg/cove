@@ -592,7 +592,7 @@ func startACPWithPool(
 			// title. Current commands may also arrive only during session/load.
 			replaying := suppressUpdates.Load()
 			if replaying && upd.SessionUpdate != "session_info_update" &&
-				!(supportsACPCLISessions(req.Provider) && upd.SessionUpdate == "available_commands_update") {
+				upd.SessionUpdate != "available_commands_update" {
 				return
 			}
 			if supportsACPCLISessions(req.Provider) {
@@ -643,11 +643,7 @@ func startACPWithPool(
 					}
 				}
 			case "available_commands_update":
-				if supportsACPCLISessions(req.Provider) {
-					worker.commands.update(env.SessionID, acpCommandList{commands: upd.AvailableCommands}, emit)
-				} else {
-					emitACPCommands(upd.AvailableCommands, emit)
-				}
+				worker.commands.update(env.SessionID, acpCommandList{commands: upd.AvailableCommands}, emit)
 			case "session_info_update":
 				titles.update(env.SessionID, firstNonEmpty(upd.Title, upd.Name), emit)
 
@@ -817,8 +813,9 @@ func startACPWithPool(
 			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
-			if supportsACPCLISessions(req.Provider) {
-				worker.commands.bind(sid, modes, emit)
+			worker.commands.bind(sid, modes, emit)
+			if !worker.commands.prepareGoal(initCtx, &req, emit) {
+				return runCtx.Err()
 			}
 			if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes {
 				emit(worker.session.Load().configEvent(req.Provider))

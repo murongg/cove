@@ -70,6 +70,29 @@ Cove 直接调度你本机已安装的 Agent CLI，继续使用你自己的账�
 
 启动或恢复聊天后，输入 `/` 查看当前会话的命令。Cove 将标准 ACP 命令和参数一起发送。Kiro 的扩展命令支持单值参数，例如 `/effort high`。需要交互选择、登录、结构化参数的 Kiro 命令，以及其他仅限终端的命令，请在终端运行。Cline 使用本地会话后端。会话提供相应模式时，`/plan` 和 `/act` 会切换模式，并将命令后的文字作为提示词发送。
 
+### 目标模式
+
+点击附件按钮旁的靶心图标，把纯文本草稿设为目标。再次点击可移除前缀。也可以直接输入 `/goal 修复失败的测试，并验证全套测试通过`。由 Agent 判断是否需要继续执行。
+
+**Codex** 在输入框上方显示目标和状态。用 `/goal` 查询已保存的目标，`/goal pause` 暂停，`/goal resume` 继续，`/goal clear` 清除。需要立即中断当前轮次时，点击停止按钮。
+
+使用其他 Agent 时，先点靶心，再点旁边的箭头，查看当前会话的目标操作。按 Esc 收起菜单，草稿会保留。Agent 忙碌时，目标命令会排队等待。实际可用的命令取决于 CLI 版本、配置和已安装的插件。
+
+| Agent | 目标快捷操作 |
+| --- | --- |
+| Claude Code、CodeBuddy | 查询状态、清除 |
+| OpenCode、Hermes、Qwen Code、DeepSeek Harness、Oh My Pi、Pi（需目标扩展） | 查询状态、暂停、继续、清除 |
+| Kimi | 查询状态、暂停、继续，用 `/goal cancel` 取消 |
+| Grok Build | 查询状态、暂停、继续 |
+| Kiro、MiMo Code | 清除 |
+| ZCode | 继续 |
+| GitHub Copilot CLI | 使用 `/goal` 或会话提供的 `/autopilot`，加 `off` 关闭 |
+| Cline（需目标插件） | 用 `/goal status` 查询状态，用 `/goal off` 关闭 |
+| Antigravity、Cursor Agent | 会话提供 `/goal` 时可发送目标 |
+| Factory Droid | 先用 `/missions` 进入任务规划，再单独输入目标 |
+
+对话中无法执行命令时，可选择**在 TUI 中打开**。点击终端工具栏的靶心可插入命令，检查后自行按回车提交。多行目标可复制后手动粘贴。使用插件或旧版 CLI 时，请先确认终端命令列表中有对应命令。
+
 ## 下载与安装
 
 ### 桌面端（[最新正式版](https://github.com/murongg/cove/releases/latest)）

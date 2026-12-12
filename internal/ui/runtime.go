@@ -1378,8 +1378,20 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 
+	case agent.EventGoal:
+		if ev.SessionID != "" && ev.SessionID == th.SessionID {
+			th.goal = ev.Goal
+			th.goalUnsupported = ev.Err != ""
+			if th.goalUnsupported && a.canSyncSignals() {
+				bumpSig(th.sessionRev)
+			}
+		}
 	case agent.EventCommands:
-		th.AvailableCommands = append([]agent.SlashCommand(nil), ev.Commands...)
+		// A reported empty list differs from a session that has not reported yet.
+		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
+		if th.supportsGoal() {
+			th.goalFallback = ""
+		}
 
 	case agent.EventSessionInfo:
 		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
@@ -1401,6 +1413,12 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.Suggestions = append([]string(nil), ev.Suggestions...)
 		}
 
+	case agent.EventGoalFallback:
+		th.goalFallback = ev.Text
+		msg.outcome = agent.TurnFailed
+		msg.lastError = a.t("goal.tuiOnly")
+		msg.Text = msg.lastError
+		msg.syncSignals()
 	case agent.EventStatus:
 		if ev.StatusKey != "" {
 			a.updateStatus(msg, ev)
@@ -2160,7 +2178,13 @@ func (a *App) openThreadInIDE(th *Thread) {
 
 func (a *App) setThreadSession(th *Thread, sessionID string) {
 	if sessionID != "" && sessionID != th.SessionID {
+		// Pi and ZCode discover worktree commands before the new session ID.
+		if th.SessionID != "" && th.Provider != ProviderPi && th.Provider != ProviderZCode {
+			th.AvailableCommands = nil
+		}
 		th.SessionID = sessionID
+		th.goal, th.goalUnsupported = nil, false
+		th.goalFallback = ""
 		th.SessionMode = ""
 		// A replacement session must report its own capabilities. The explicit
 		// choice stays pending until the agent validates it against that list.

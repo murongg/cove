@@ -68,6 +68,8 @@ const (
 	EventToolDiscard     // Discard a proposed tool call that never executed.
 	EventSessionConfig   // Current session settings reported by the CLI.
 	EventBackgroundTasks // Replacement snapshot scoped to a live provider run.
+	EventGoal            // Session goal changed or cleared.
+	EventGoalFallback    // Text holds a goal command not sent to the model.
 )
 
 // SlashCommand describes a slash command available through a CLI agent.
@@ -146,6 +148,7 @@ const (
 // Event is a normalized streaming message delivered from an agent runner or hook.
 type Event struct {
 	Kind             EventKind
+	Goal             *Goal            `json:",omitempty"`
 	Tasks            []BackgroundTask `json:",omitempty"`
 	SessionID        string
 	Text             string
