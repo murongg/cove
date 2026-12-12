@@ -140,7 +140,8 @@ func (a *App) renderReviewPanel(pal components.Palette) {
 			return
 		}
 		canSelect := f != nil && f.PanelDiff != nil && !a.isShowingMarkdownPreview(t, f)
-		if !canSelect && len(t.ReviewNotes) == 0 {
+		collaborate := a.threadHasGitDiffs(t) && a.activeTab() != nil && a.activeTab().ViewMode == 0
+		if !canSelect && len(t.ReviewNotes) == 0 && !collaborate {
 			return
 		}
 		unresolved := 0
@@ -163,6 +164,10 @@ func (a *App) renderReviewPanel(pal components.Palette) {
 				components.GhostButton(pal, a.tf("review.notes", map[string]any{"count": len(t.ReviewNotes)}), nil, pal.Text, a.review.expanded).
 					Key("review-toggle").OnClick(func() { a.review.expanded = !a.review.expanded; a.markDiff() })
 			}
+			if collaborate && len(t.ReviewNotes) == 0 {
+				ui.Spacer()
+				a.renderHandoffActions(pal, t)
+			}
 			if unresolved > 0 {
 				ui.Box().Style(s.Grow(1))
 				tab := a.activeTab()
@@ -175,6 +180,14 @@ func (a *App) renderReviewPanel(pal components.Palette) {
 				components.GhostButton(pal, label, icon, pal.Text, false).Key("review-send").OnClick(func() { a.sendReviewNotes(t, tab, copyOnly) })
 			}
 		})
+		if collaborate {
+			if len(t.ReviewNotes) > 0 {
+				ui.Row().Style(s.Gap(4), s.Padding(4, 8), s.Align(s.Center)).Children(func() { a.renderHandoffActions(pal, t) })
+			}
+			if f := a.handoff; f != nil && f.kind != handoffContinue && f.src == t {
+				a.renderHandoffPanel(pal, f)
+			}
+		}
 		if a.review.expanded && len(t.ReviewNotes) > 0 {
 			a.renderReviewNotes(pal, t, f)
 		}

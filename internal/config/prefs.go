@@ -101,6 +101,8 @@ type SavedCI struct {
 // SavedMessage persists a chat turn (user prompt or assistant reply with
 // reasoning and tool summary) so real worktree conversations survive restarts.
 type SavedMessage struct {
+	HandoffFrom       string             `json:"handoff_from,omitempty"`
+	HandoffTo         string             `json:"handoff_to,omitempty"`
 	ID                string             `json:"id"`
 	IsUser            bool               `json:"is_user,omitempty"`
 	Text              string             `json:"text,omitempty"`
@@ -141,6 +143,8 @@ type SavedThread struct {
 	ReviewNotes  []SavedReviewNote `json:"review_notes,omitempty"`
 	Messages     []SavedMessage    `json:"messages,omitempty"`
 
+	HandoffGoal     string `json:"handoff_goal,omitempty"`
+	HandoffSource   string `json:"handoff_source,omitempty"`
 	ContextWindowID string `json:"context_window_id,omitempty"`
 }
 

@@ -70,6 +70,7 @@ const (
 // ChatTab represents a single open tab inside a ChatPane. When ThreadID is
 // empty, the tab renders the "New Chat / Worktree" composer canvas.
 type ChatTab struct {
+	pendingSwitch     *handoffInput
 	ID                string
 	ThreadID          string
 	CustomTitle       string

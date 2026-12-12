@@ -874,6 +874,10 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 			})
 
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				if tab.ViewMode == 0 && len(t.Messages) > 0 {
+					btn := components.GhostButton(pal, a.t("handoff.open"), icons.arrowRight, pal.TextSecondary, false)
+					btn.Key("handoff-" + pane.ID + "-" + tab.ID).OnClick(func() { a.focusPane(pane); a.openHandoff(t, handoffContinue) })
+				}
 				modeSig := tab.ensureViewModeSig()
 				components.Segmented(pal, modeSig, false, a.t("chat.modeChat"), a.t("chat.modeTUI"))
 				ui.Watch(modeSig.Get, func(next, prev int) {
@@ -1715,7 +1719,17 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
 	c := ui.Current()
 	defer a.bindRenderThread(t)()
-
+	if m.HandoffFrom != "" && m.HandoffTo != "" {
+		ui.Row().Key("switch-divider-"+pane.ID+"-"+tab.ID+"-"+m.ID).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(8, 0, 14, 0)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.Height(1), style.Background(pal.Border))
+			renderProviderIcon(m.HandoffFrom, 13, pal)
+			ui.Text(providerDisplayName(m.HandoffFrom)).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+			ui.Icon(icons.arrowRight).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+			renderProviderIcon(m.HandoffTo, 13, pal)
+			ui.Text(providerDisplayName(m.HandoffTo)).Style(style.FontSize(12), style.TextColor(pal.Text))
+			ui.Box().Style(style.Grow(1), style.Height(1), style.Background(pal.Border))
+		})
+	}
 	if m.IsUser {
 		ui.Row().Key(m.ID).Style(style.Width(style.Fill)).Children(func() {
 			ui.Spacer()
@@ -1983,6 +1997,9 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 						})
 					}
 
+					if src := a.threadByID(t.HandoffSource); src != nil && !m.ThinkingLive {
+						components.GhostButton(pal, a.tf("handoff.back", map[string]any{"agent": providerDisplayName(src.Provider)}), icons.arrowRight, pal.TextSecondary, false).Key("carry-" + pane.ID + "-" + tab.ID + "-" + m.ID).OnClick(func() { a.returnHandoff(pane, t, displayText) })
+					}
 					a.renderUsage(pal, m.Usage)
 				})
 			}
@@ -2082,6 +2099,19 @@ func (a *App) retryLastPrompt(pane *ChatPane, tab *ChatTab, t *Thread) {
 		return
 	}
 	a.focusPane(pane)
+	if last := t.Messages[len(t.Messages)-1]; last.handoff != nil && t.SessionID == "" && last.outcome == agent.TurnFailed && tab.pendingSwitch == nil {
+		if busy, _ := threadActiveRun(t); !busy && a.checkAgentCLI(t.Provider) {
+			for i := len(t.Messages) - 2; i >= 0; i-- {
+				user := t.Messages[i]
+				if user.IsUser {
+					a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: user.Text, Attachments: user.Attachments, handoff: last.handoff})
+					break
+				}
+			}
+			a.Sync()
+		}
+		return
+	}
 	tab.ComposerInput = prompt
 	a.sendMessageInTab(pane, tab)
 	a.Sync()
@@ -3868,6 +3898,14 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					a.trackChat(&t.turnRev)
 					_ = a.sig.locale.Get()
 					isRunning, _ := threadActiveRun(t)
+					if h := tab.pendingSwitch; h != nil {
+						ui.Row().Key("pending-switch-"+pane.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+							renderProviderIcon(h.target, 13, pal)
+							ui.Text(a.tf("handoff.pending", map[string]any{"agent": providerDisplayName(h.target)})).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.SingleLine(true), style.TextColor(pal.TextSecondary))
+							components.GhostButton(pal, a.t("handoff.preview"), nil, pal.TextSecondary, false).Key("peek-" + pane.ID + "-" + tab.ID).OnClick(func() { a.peekSwitch(h) })
+							components.GhostButton(pal, a.t("handoff.cancelSwitch"), icons.closeX, pal.TextMuted, false).Key("cancel-" + pane.ID + "-" + tab.ID).OnClick(func() { tab.pendingSwitch = nil; a.markChat() })
+						})
+					}
 					if len(t.Queue) > 0 {
 						a.renderQueueStrip(pal, pane, tab, t, isRunning)
 					}
@@ -3997,10 +4035,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						_ = a.sig.overlayRev.Get()
 						_ = a.sig.locale.Get()
 						isRunning, liveMsg := threadActiveRun(t)
-						_, cliInstalled := a.isCLIInstalled(t.Provider)
-
+						prov, model, effort, mode := tab.composerAgent(t)
+						_, cliInstalled := a.isCLIInstalled(prov)
 						if !cliInstalled {
-							a.renderAgentUnavailable(pal, t.Provider)
+							a.renderAgentUnavailable(pal, prov)
 						}
 
 						compact := len(a.Panes) > 1
@@ -4019,19 +4057,23 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										a.toggleTerminalTrayForTab(tab)
 										a.markChat()
 									})
-								modelLbl := a.composerModelLabel(t.Provider, t.ModelID, t.Effort, compact)
+								modelLbl := a.composerModelLabel(prov, model, effort, compact)
 								modelWrap := ui.Box().Key("comp-mdl-" + tab.ID)
 								modelWrap.Children(func() {
 									active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
-									brandGhostButton(pal, modelLbl+" ▾", t.Provider, active).
+									brandGhostButton(pal, modelLbl+" ▾", prov, active).
 										Key("comp-mdl-btn-" + tab.ID).
 										OnClick(func() {
 											a.focusPane(pane)
-											a.openModelPicker(pane, tab, false, t.Provider, expandHome(t.WorktreePath), modelWrap.Bounds())
+											anchor := modelWrap.Bounds()
+											if top := surface.Bounds().Y; top >= 240 {
+												anchor.Y = top
+											}
+											a.openModelPicker(pane, tab, false, prov, expandHome(t.WorktreePath), anchor)
 										})
 								})
 								if !compact {
-									modeOpt := a.permissionModeOption(t.Provider, t.Mode)
+									modeOpt := a.permissionModeOption(prov, mode)
 									modeLbl := a.t(modeOpt.LabelKey)
 									modeCol := pal.TextMuted
 									if modeOpt.Danger {

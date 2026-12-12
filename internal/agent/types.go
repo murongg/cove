@@ -239,6 +239,9 @@ type RunRequest struct {
 
 	Environment []string `json:"-"` // Optional inherited environment supplied by the desktop over its private socket.
 
+	// Optional history is materialized only on the host running the CLI.
+	HandoffSnapshot string `json:"handoff_snapshot,omitempty"`
+
 	SessionCacheGeneration string `json:"session_cache_generation,omitempty"` // A new generation reloads the same provider session in a fresh process.
 
 	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
@@ -528,6 +531,23 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 }
 
 func (r *ExecRunner) startCLI(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	if req.HandoffSnapshot != "" {
+		cleanup, err := req.attachHandoffSnapshot()
+		if err != nil {
+			return nil, err
+		}
+		handle, err := r.startProvider(ctx, cli, req, onEvent)
+		if err != nil || handle == nil {
+			cleanup()
+		} else {
+			go func() { <-handle.Done(); cleanup() }()
+		}
+		return handle, err
+	}
+	return r.startProvider(ctx, cli, req, onEvent)
+}
+
+func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 	if cli.InWSL() {
 		var err error
 		req, err = cli.wsl.linuxRequest(ctx, req)
