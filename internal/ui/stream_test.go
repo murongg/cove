@@ -237,6 +237,80 @@ func TestClaudeHookRowsCollapseAdjacentRuns(t *testing.T) {
 	}
 }
 
+func TestChatFollowsStreamOnlyAtBottom(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		dark      bool
+		jump      bool
+		sameFrame bool
+		delta     float32
+	}{
+		{name: "small scroll", delta: 12},
+		{name: "scroll after jump", dark: true, jump: true, delta: 160},
+		{name: "scroll and output in one frame", sameFrame: true, delta: 160},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.dark, "en")
+			th := a.activeThread()
+			msg := &Message{ID: "synthetic-reply", ThinkingLive: true, Text: strings.Repeat("Sample paragraph.\n\n", 40)}
+			th.Status = StatusRunning
+			th.Messages = []*Message{msg}
+			a.Sync()
+			tester.Advance(time.Second)
+			scroll := a.activeTab().chatScroll()
+			point := ui.Point{X: 600, Y: 360}
+			bottom := func() {
+				t.Helper()
+				if !tc.jump {
+					tester.Scroll(point, 0, 10000)
+					return
+				}
+				tester.Frame()
+				if err := tester.Click("Scroll to bottom"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stream := func() {
+				t.Helper()
+				before := scroll.MaxY()
+				a.runOnUI(func() {
+					a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "More output.\n\n"}, nil, false)
+				})
+				// Another UI update can arrive before the frame displaying this chunk.
+				a.runOnUI(func() { a.markChat() })
+				tester.Advance(time.Second)
+				if scroll.MaxY() <= before {
+					t.Fatal("streamed paragraph did not grow the reply")
+				}
+			}
+			tester.Scroll(point, 0, -tc.delta)
+			bottom()
+			if scroll.MaxY() <= tc.delta || scroll.Y() < scroll.MaxY()-1 {
+				t.Fatalf("expected to start at the bottom, y=%v max=%v", scroll.Y(), scroll.MaxY())
+			}
+			if tc.sameFrame {
+				a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Concurrent output.\n\n"}, nil, false)
+			}
+			tester.Scroll(point, 0, -tc.delta)
+			y := scroll.Y()
+			if y >= scroll.MaxY() {
+				t.Fatal("scroll did not move away from the bottom")
+			}
+			for range 2 {
+				stream()
+				if scroll.Y() != y {
+					t.Fatalf("stream moved the reading position from %v to %v (max %v)", y, scroll.Y(), scroll.MaxY())
+				}
+			}
+			bottom()
+			stream()
+			if scroll.Y() < scroll.MaxY()-1 {
+				t.Fatalf("did not resume following at the bottom, y=%v max=%v", scroll.Y(), scroll.MaxY())
+			}
+		})
+	}
+}
+
 func TestChatInterleavesProseAndActivity(t *testing.T) {
 	for _, tc := range []struct {
 		locale, read, command string

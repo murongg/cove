@@ -87,7 +87,6 @@ type ChatTab struct {
 	ViewMode          int // 0 = Chat, 1 = Interactive TUI
 	ChatScroll        *ui.ScrollState
 	TrayScroll        *ui.ScrollState
-	LastContentSig    int
 	LastTrayLines     int
 	ForceScrollBottom bool
 
@@ -200,6 +199,7 @@ type ChatPane struct {
 	TabScroll    *ui.ScrollState
 	LastTabCount int
 	tabEls       []ui.Element
+	chatList     *ui.ListElement[*Message, string]
 }
 
 func (p *ChatPane) tabScroll() *ui.ScrollState {
