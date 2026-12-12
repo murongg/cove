@@ -168,6 +168,7 @@
   "chat.usedToolOne": "1 Werkzeug verwendet",
   "chat.usingTools": "Verwendet {count} Werkzeuge",
   "chat.usingToolOne": "Verwendet 1 Werkzeug",
+  "chat.workerCount": "Unteragenten · {count}",
   "chat.summaryUsedTools": "{count} Werkzeuge verwendet",
   "chat.summaryUsedToolOne": "1 Werkzeug verwendet",
   "chat.summaryReadFiles": "{count} Dateien gelesen",

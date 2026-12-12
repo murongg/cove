@@ -205,6 +205,7 @@ type ToolCallItem struct {
 	blockID    string // Provider content order, when supplied.
 	groupOpen  *bool  // Nil uses the group's default for the current turn state.
 
+	workerText    string
 	hookGroupOpen bool
 }
 

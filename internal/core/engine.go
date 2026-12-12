@@ -1472,6 +1472,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				lbl := firstNonEmptyStr(tl.Label, tl.Summary, tl.Target, tl.Command, tl.Kind)
 				tools = append(tools, ToolCall{
 					ID:           tl.ID,
+					parentID:     tl.ParentID,
 					Kind:         tl.Kind,
 					Label:        lbl,
 					DurationText: tl.Meta,
@@ -1639,6 +1640,7 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 		for _, tl := range m.Tools {
 			tools = append(tools, config.SavedToolItem{
 				ID:         tl.ID,
+				ParentID:   tl.parentID,
 				Kind:       tl.Kind,
 				Label:      tl.Label,
 				Meta:       tl.DurationText,

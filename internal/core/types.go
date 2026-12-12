@@ -52,6 +52,7 @@ type ToolCall struct {
 
 	TextOffset int              `json:"-"`
 	Action     agent.ToolAction `json:"-"`
+	parentID   string
 	blockID    string
 	afterBlock string
 }

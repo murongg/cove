@@ -168,6 +168,7 @@
   "chat.usedToolOne": "도구 1개 사용",
   "chat.usingTools": "도구 {count}개 사용 중",
   "chat.usingToolOne": "도구 1개 사용 중",
+  "chat.workerCount": "하위 에이전트 {count}개",
   "chat.summaryUsedTools": "도구 {count}개 사용",
   "chat.summaryUsedToolOne": "도구 1개 사용",
   "chat.summaryReadFiles": "파일 {count}개 읽기",

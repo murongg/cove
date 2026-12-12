@@ -149,12 +149,15 @@ type claudeBlock struct {
 }
 
 func newClaudeParser() func(string, func(Event)) {
+	type stream struct {
+		text, thought bool
+		transcript    string
+		tasks         []PlanStep
+	}
+	streams := map[string]*stream{}
 	var (
-		streamedTextAny    bool
-		streamedTextInMsg  bool
-		streamedThinkInMsg bool
-		claudeTasks        []PlanStep
-		emittedImages      = map[string]bool{}
+		streamedTextAny bool
+		emittedImages   = map[string]bool{}
 	)
 	commands := make(map[string]bool)
 
@@ -175,10 +178,33 @@ func newClaudeParser() func(string, func(Event)) {
 			}
 			return
 		}
-		if env.SessionID != "" {
+		// Forwarded subagents interleave message_start, deltas and snapshots.
+		// Dedupe independently so a child never consumes the parent snapshot.
+		parent := env.ParentToolUseID
+		state := streams[parent]
+		if state == nil {
+			state = &stream{}
+			streams[parent] = state
+		}
+		if parent == "" && env.SessionID != "" {
 			emit(Event{Kind: EventSession, SessionID: env.SessionID})
 		}
-
+		if parent != "" {
+			if env.Type == "result" {
+				return
+			}
+			publish := emit
+			emit = func(e Event) {
+				switch e.Kind {
+				case EventText, EventThinking:
+					state.transcript = WorkerPreview(state.transcript + e.Text)
+					publish(Event{Kind: EventToolUpdate, ToolID: parent, ToolKind: "subagent", ToolAction: ToolActionSubagent, ToolDetail: state.transcript})
+				case EventToolStart, EventToolUpdate, EventToolEnd:
+					e.ToolParentID = parent
+					publish(e)
+				}
+			}
+		}
 		switch env.Type {
 		case "system":
 			switch env.Subtype {
@@ -262,18 +288,20 @@ func newClaudeParser() func(string, func(Event)) {
 			for _, blk := range env.Message.Content {
 				switch blk.Type {
 				case "thinking":
-					if !streamedThinkInMsg {
+					if !state.thought {
 						if s := strings.TrimSpace(blk.Thinking); s != "" {
 							emit(Event{Kind: EventThinking, Text: s})
 						}
 					}
 				case "text":
-					if !streamedTextInMsg && blk.Text != "" {
-						streamedTextAny = true
+					if !state.text && blk.Text != "" {
+						if parent == "" {
+							streamedTextAny = true
+						}
 						emit(Event{Kind: EventText, Text: blk.Text})
 					}
 				case "tool_use":
-					if steps := parseClaudePlanTool(blk.Name, blk.Input, &claudeTasks); len(steps) > 0 {
+					if steps := parseClaudePlanTool(blk.Name, blk.Input, &state.tasks); len(steps) > 0 {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
 					}
 					if strings.EqualFold(blk.Name, "AskUserQuestion") {
@@ -306,12 +334,12 @@ func newClaudeParser() func(string, func(Event)) {
 				}
 			}
 			// Reset per-message dedupe guards after consuming the complete assistant snapshot.
-			streamedTextInMsg = false
-			streamedThinkInMsg = false
+			state.text = false
+			state.thought = false
 
 		case "user":
-			streamedTextInMsg = false
-			streamedThinkInMsg = false
+			state.text = false
+			state.thought = false
 			if env.Message == nil {
 				return
 			}
@@ -357,15 +385,17 @@ func newClaudeParser() func(string, func(Event)) {
 			}
 			switch se.Type {
 			case "message_start":
-				streamedTextInMsg = false
-				streamedThinkInMsg = false
+				state.text = false
+				state.thought = false
 			case "content_block_delta":
 				if se.Delta.Type == "text_delta" && se.Delta.Text != "" {
-					streamedTextAny = true
-					streamedTextInMsg = true
+					if parent == "" {
+						streamedTextAny = true
+					}
+					state.text = true
 					emit(Event{Kind: EventText, Text: se.Delta.Text})
 				} else if se.Delta.Type == "thinking_delta" && se.Delta.Thinking != "" {
-					streamedThinkInMsg = true
+					state.thought = true
 					emit(Event{Kind: EventThinking, Text: se.Delta.Thinking})
 				}
 			}

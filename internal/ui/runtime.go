@@ -1174,7 +1174,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 		if target == nil {
-			if ev.Kind == agent.EventToolUpdate {
+			if ev.Kind == agent.EventToolUpdate && ev.ToolKind != "subagent" {
 				return
 			}
 			// Some providers emit a file change only when it completes.
@@ -1228,6 +1228,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		if ev.ToolImages != nil {
 			target.Images = ev.ToolImages
+		}
+		if target.Kind == "subagent" && ev.ToolDetail != "" {
+			if ev.Kind == agent.EventToolUpdate {
+				target.workerText = ev.ToolDetail
+			}
+			if ev.Kind == agent.EventToolEnd && target.workerText != "" && !strings.Contains(ev.ToolDetail, target.workerText) {
+				target.Detail = agent.WorkerPreview(target.workerText + "\n\n" + ev.ToolDetail)
+			}
 		}
 		if ev.Kind == agent.EventToolUpdate && ev.ToolMeta != "" && target.Running {
 			target.Meta = ev.ToolMeta

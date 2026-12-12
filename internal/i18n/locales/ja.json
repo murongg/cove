@@ -168,6 +168,7 @@
   "chat.usedToolOne": "1 個のツールを使用",
   "chat.usingTools": "{count} 個のツールを実行中",
   "chat.usingToolOne": "1 個のツールを実行中",
+  "chat.workerCount": "サブエージェント {count} 件",
   "chat.summaryUsedTools": "{count} 個のツールを使用",
   "chat.summaryUsedToolOne": "1 個のツールを使用",
   "chat.summaryReadFiles": "{count} ファイルを読み取り",

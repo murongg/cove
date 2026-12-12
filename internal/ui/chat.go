@@ -1863,7 +1863,12 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				})
 				return
 			}
-			a.renderActivityGroup(pal, pane, t, m, g, groups)
+			ui.Show(func() bool {
+				a.trackChat(&m.activityRev)
+				return len(m.topLevelTools(g.Get().items)) != 0
+			}, func() {
+				a.renderActivityGroup(pal, pane, t, m, g, groups)
+			})
 		})
 
 		// Keep the last Markdown stream mounted as tokens arrive. Once activity
@@ -2162,6 +2167,7 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 	}
 	var running, failed, interrupted int
 	var otherCount, readCount, searchCount, editCount, cmdCount int
+	var workers int
 	for _, it := range g.Items {
 		if it.Kind == "reasoning" || it.Kind == "status" {
 			continue
@@ -2176,6 +2182,8 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 		}
 		sem := resolveToolSemantic(it)
 		switch {
+		case it.Kind == "subagent" || sem.Action == agent.ToolActionSubagent:
+			workers++
 		case sem.Action == agent.ToolActionCommand || isCommandTool(it):
 			cmdCount++
 		case sem.Action == agent.ToolActionEdit || sem.Action == agent.ToolActionWrite || sem.Action == agent.ToolActionDelete || it.Kind == "edit":
@@ -2189,6 +2197,9 @@ func (a *App) localizedToolGroupLabel(g *ToolCallGroup) string {
 		}
 	}
 	var parts []string
+	if workers > 0 {
+		parts = append(parts, a.tf("chat.workerCount", map[string]any{"count": workers}))
+	}
 	if otherCount == 1 {
 		parts = append(parts, a.t("chat.summaryUsedToolOne"))
 	} else if otherCount > 1 {
@@ -2430,6 +2441,7 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 		a.trackChat(&m.activityRev)
 		_ = a.sig.locale.Get()
 		g := group()
+		g.Items = m.topLevelTools(g.Items)
 		return a.localizedToolGroupLabel(&g)
 	})
 	preview := ui.NewMemo(func() string {
@@ -2440,6 +2452,7 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 		}
 		defer a.bindRenderThread(t)()
 		g := group()
+		g.Items = m.topLevelTools(g.Items)
 		return a.activeWorkPreview(&g)
 	})
 	open := ui.NewMemo(func() bool {
@@ -2513,7 +2526,7 @@ func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, 
 	list := ui.NewMemoFunc(func() [][]*ToolCallItem {
 		a.trackChat(&m.activityRev)
 		// Group at render time so streamed completions can still address each invocation by ID.
-		all := slices.Clone(items())
+		all := m.topLevelTools(items())
 		rows := make([][]*ToolCallItem, 0, len(all))
 		for i := 0; i < len(all); {
 			name := hookName(all[i])
@@ -2733,7 +2746,7 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 	})
 	hasDetail := ui.NewMemo(func() bool {
 		a.trackChat(&m.activityRev)
-		return detail.Get() != "" || len(item.Images) > 0
+		return detail.Get() != "" || len(item.Images) > 0 || len(m.workerTools(item)) > 0
 	})
 	open := ui.NewMemo(func() bool {
 		a.trackChat(&m.activityRev)
@@ -2748,6 +2761,15 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 			a.renderToolRailHeader(pal, pane, t, m, item, header.Get().display, hasDetail.Get(), open)
 		})
 		ui.Show(func() bool { return open.Get() && hasDetail.Get() }, func() {
+			if item.ParentID == "" {
+				children := ui.NewMemoFunc(func() []*ToolCallItem {
+					a.trackChat(&m.activityRev)
+					return m.workerTools(item)
+				}, slices.Equal[[]*ToolCallItem])
+				ui.ForStore(children, func(child *ToolCallItem) string { return child.ID }, func(child *ui.Store[*ToolCallItem]) {
+					a.renderToolRailItem(pal, pane, t, m, child.Peek(), false)
+				})
+			}
 			ui.Box().Key("tool-card-"+item.ID).Style(style.Padding(4, 0, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
 				ui.Box().
 					Style(style.Width(style.Fill), style.Radius(10), style.Background(pal.Stage), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Overflow(style.Clip)).
