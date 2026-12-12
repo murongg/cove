@@ -95,6 +95,7 @@ func (a *App) attachBackgroundRun(th *Thread, msg *Message) *backgroundRun {
 	th.runningMessage = msg
 	th.Status = StatusRunning
 	msg.ThinkingLive = true
+	th.tasks = nil
 	th.RunHandle = agent.NewRunHandle(func() {
 		if run.stop.Swap(true) {
 			return
@@ -113,7 +114,9 @@ func (a *App) attachBackgroundRun(th *Thread, msg *Message) *backgroundRun {
 				}
 			}
 		}()
-	}, run.done)
+	}, run.done).WithTaskStop(func(id string) bool {
+		return client.Action(run.ctx, run.id, remote.DesktopAction{StopTask: id}) == nil
+	})
 	return run
 }
 
@@ -324,6 +327,7 @@ func (a *App) steerBackgroundRun(th *Thread, prompt QueuedMessage) {
 		a.enqueueMessage(th, prompt)
 		return
 	}
+	monitoring := th.monitoringTasks()
 	if prompt.PermissionMode != "" && prompt.PermissionMode != th.Mode {
 		run.restart = &prompt
 		th.RunHandle.Cancel()
@@ -350,6 +354,13 @@ func (a *App) steerBackgroundRun(th *Thread, prompt QueuedMessage) {
 			}
 			delete(run.steering, id)
 			if errors.Is(err, remote.ErrDesktopActionUnavailable) || errors.Is(err, remote.ErrDesktopRunMissing) {
+				if monitoring && th.background == run {
+					if prompt.ID == "" {
+						prompt.ID = a.nextID("qm")
+					}
+					a.enqueueMessage(th, prompt)
+					return
+				}
 				if prompt.asyncAnswer != nil {
 					a.sendOrQueuePrompt(nil, th, prompt.Text, prompt.QuotedRefs, prompt.Attachments)
 					return

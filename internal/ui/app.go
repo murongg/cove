@@ -2134,6 +2134,9 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 
 func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
 	if busy, _ := threadActiveRun(t); busy {
+		if t.monitoringTasks() && a.continueWithTasks(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
+			return
+		}
 		a.enqueueMessage(t, QueuedMessage{
 			ID:          a.nextID("qm"),
 			Text:        text,
@@ -2276,6 +2279,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 	displayText := formatPromptDisplay(text, prompt.QuotedRefs)
 	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
 	expectedHandle := t.RunHandle
+	monitoring := t.monitoringTasks()
 
 	applySteered := func() {
 		if a.threadByID(t.ID) != t {
@@ -2335,6 +2339,13 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 				}
 				// An async answer may race the end of a turn. Never interrupt
 				// ongoing work just to deliver it.
+				if monitoring && t.RunHandle == expectedHandle {
+					if prompt.ID == "" {
+						prompt.ID = a.nextID("qm")
+					}
+					a.enqueueMessage(t, prompt)
+					return
+				}
 				if prompt.asyncAnswer != nil {
 					a.sendOrQueuePrompt(tab, t, text, prompt.QuotedRefs, atts)
 					return

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,27 @@ import (
 
 func buildCodexAppServerArgs(_ RunRequest) []string {
 	return []string{"app-server", "--stdio"}
+}
+
+func codexTurnRequest(req RunRequest, sid string, skills map[string]codexSkill) (string, map[string]any) {
+	_, approvalPolicy, reviewer := codexAppServerPolicy(req.Mode)
+	turnParams := map[string]any{
+		"threadId":          sid,
+		"input":             buildCodexAppServerInput(req.Prompt, req.Images),
+		"approvalPolicy":    approvalPolicy,
+		"approvalsReviewer": reviewer,
+	}
+	if req.WorktreePath != "" {
+		turnParams["cwd"] = req.WorktreePath
+	}
+	if m := strings.TrimSpace(req.Model); m != "" {
+		turnParams["model"] = m
+	}
+	if eff := strings.TrimSpace(req.Effort); eff != "" {
+		turnParams["effort"] = eff
+	}
+
+	return codexSlashTurn(req, sid, skills, turnParams)
 }
 
 func codexAppServerPolicy(mode PermissionMode) (sandbox, approvalPolicy, reviewer string) {
@@ -180,7 +202,9 @@ func startCodexAppServerWithArgs(
 		threadID         string
 		titles           sessionTitles
 		activeTurnID     string
-		turnDoneOnce     sync.Once
+		skills           map[string]codexSkill
+		terminals        = codexTerminals{refresh: make(chan struct{}, 1)}
+		processes        = map[string]string{}
 		turnDone         = make(chan error, 1)
 		turnActive       atomic.Bool
 		stdoutEOF        = make(chan struct{})
@@ -189,10 +213,10 @@ func startCodexAppServerWithArgs(
 	)
 
 	finishTurn := func(err error) {
-		turnActive.Store(false)
-		turnDoneOnce.Do(func() {
-			turnDone <- err
-		})
+		select {
+		case turnDone <- err:
+		default:
+		}
 	}
 
 	writeJSON := func(v any) error {
@@ -259,6 +283,7 @@ func startCodexAppServerWithArgs(
 		}
 	}
 
+	terminals.rpc = callRPC
 	var cancelOnce sync.Once
 	cancelAll := func() {
 		cancelOnce.Do(func() {
@@ -306,7 +331,7 @@ func startCodexAppServerWithArgs(
 	}
 
 	steerTurn := func(prompt string, images []string) bool {
-		if runCtx.Err() != nil || !turnActive.Load() {
+		if runCtx.Err() != nil || !turnActive.Load() && !terminals.active() {
 			return false
 		}
 		stateMu.Lock()
@@ -324,6 +349,22 @@ func startCodexAppServerWithArgs(
 				return false
 			}
 			prompt, images = linux.Prompt, linux.Images
+		}
+		if !turnActive.Load() && terminals.active() {
+			if !turnActive.CompareAndSwap(false, true) {
+				return false
+			}
+			// Follow-ups on a monitored thread are new turns. Keep the same
+			// approval settings, model and slash-command routing as the first.
+			next := req
+			next.Prompt, next.Images = prompt, images
+			method, params := codexTurnRequest(next, tid, skills)
+			resp, err := callRPC(steerCtx, method, params)
+			if err != nil || resp.Error != nil {
+				turnActive.Store(false)
+				return false
+			}
+			return true
 		}
 		resp, err := callRPC(steerCtx, "turn/steer", map[string]any{
 			"threadId":       tid,
@@ -781,6 +822,7 @@ func startCodexAppServerWithArgs(
 						Text             string          `json:"text"`
 						Review           string          `json:"review"`
 						Command          string          `json:"command"`
+						ProcessID        string          `json:"processId"`
 						AggregatedOutput string          `json:"aggregatedOutput"`
 						ExitCode         *int            `json:"exitCode"`
 						Status           string          `json:"status"`
@@ -838,6 +880,11 @@ func startCodexAppServerWithArgs(
 						reviewText = strings.TrimSpace(it.Review)
 					}
 				case "commandExecution":
+					if req.MonitorTasks && it.ProcessID != "" && it.ID != "" {
+						stateMu.Lock()
+						processes[it.ID] = it.ProcessID
+						stateMu.Unlock()
+					}
 					cleanCmd := truncateLine(UnwrapShellCommand(it.Command), 80)
 					if !completed {
 						msgMu.Lock()
@@ -1053,7 +1100,6 @@ func startCodexAppServerWithArgs(
 							feedAgentText("review-result", reviewText, true)
 						}
 					}
-					emit(Event{Kind: EventTurnCompleted})
 					finishTurn(nil)
 				}
 
@@ -1222,7 +1268,6 @@ func startCodexAppServerWithArgs(
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, title, emit)
 
-			var skills map[string]codexSkill
 			listCtx, cancelList := context.WithTimeout(initCtx, slashCommandListTimeout)
 			listParams := map[string]any{}
 			if req.WorktreePath != "" {
@@ -1237,23 +1282,8 @@ func startCodexAppServerWithArgs(
 				}
 			}
 
-			turnParams := map[string]any{
-				"threadId":          sid,
-				"input":             buildCodexAppServerInput(req.Prompt, req.Images),
-				"approvalPolicy":    approvalPolicy,
-				"approvalsReviewer": reviewer,
-			}
-			if req.WorktreePath != "" {
-				turnParams["cwd"] = req.WorktreePath
-			}
-			if m := strings.TrimSpace(req.Model); m != "" {
-				turnParams["model"] = m
-			}
-			if eff := strings.TrimSpace(req.Effort); eff != "" {
-				turnParams["effort"] = eff
-			}
-
-			method, params := codexSlashTurn(req, sid, skills, turnParams)
+			method, params := codexTurnRequest(req, sid, skills)
+			turnActive.Store(true)
 			turnResp, err := callRPC(initCtx, method, params)
 			if err != nil {
 				return fmt.Errorf("codex app-server %s failed: %w", method, err)
@@ -1268,20 +1298,63 @@ func startCodexAppServerWithArgs(
 			}
 			if json.Unmarshal(turnResp.Result, &tRes) == nil && tRes.Turn.ID != "" {
 				stateMu.Lock()
-				activeTurnID = tRes.Turn.ID
+				if activeTurnID == "" {
+					activeTurnID = tRes.Turn.ID
+				}
 				stateMu.Unlock()
-				turnActive.Store(true)
 			}
 
-			select {
-			case err := <-turnDone:
-				return err
-			case <-runCtx.Done():
-				return runCtx.Err()
-			case err := <-stdoutFault:
-				return err
-			case <-stdoutEOF:
-				return fmt.Errorf("codex app-server exited before turn completed")
+			var poll <-chan time.Time
+			for {
+				select {
+				case err := <-turnDone:
+					if err != nil || doneEvent.Outcome != "" {
+						return err
+					}
+					// Queue delivery can start a new turn as soon as this is published.
+					turnActive.Store(false)
+					emit(Event{Kind: EventTurnCompleted})
+				case <-poll:
+				case <-terminals.refresh:
+				case <-runCtx.Done():
+					return runCtx.Err()
+				case err := <-stdoutFault:
+					return err
+				case <-stdoutEOF:
+					// The final notification and EOF may both be ready.
+					select {
+					case err := <-turnDone:
+						if err == nil && doneEvent.Outcome == "" {
+							emit(Event{Kind: EventTurnCompleted})
+						}
+						return err
+					default:
+					}
+					if !turnActive.Load() {
+						return nil
+					}
+					return fmt.Errorf("codex app-server exited before turn completed")
+				}
+				stateMu.Lock()
+				known := maps.Clone(processes)
+				stateMu.Unlock()
+				if len(known) == 0 {
+					return nil
+				}
+				// Never wait for an RPC from the stdout callback that resolves it.
+				list, ok := terminals.list(runCtx, sid, known)
+				if ok && terminals.replace(list) {
+					emit(Event{Kind: EventBackgroundTasks, Tasks: list})
+				}
+				// A failed refresh is not evidence that an observed terminal exited.
+				if !terminals.active() {
+					if !turnActive.Load() {
+						return nil
+					}
+					poll = nil
+					continue
+				}
+				poll = time.After(2 * time.Second)
 			}
 		}()
 
@@ -1314,9 +1387,15 @@ func startCodexAppServerWithArgs(
 	}()
 
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithTaskStop(func(id string) bool {
+			stateMu.Lock()
+			tid := threadID
+			stateMu.Unlock()
+			return terminals.stop(runCtx, tid, id)
+		}).
 		WithUserInputResolver(resolveUserInput).
 		WithSteer(steerTurn).
-		WithSteerCheck(func() bool { return turnActive.Load() && runCtx.Err() == nil }), nil
+		WithSteerCheck(func() bool { return (turnActive.Load() || terminals.active()) && runCtx.Err() == nil }), nil
 }
 
 func extractCodexThread(raw json.RawMessage) (id, name string) {

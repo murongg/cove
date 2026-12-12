@@ -840,6 +840,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	baseBranch := th.BaseBranch
 	isDemo := th.IsDemo
 	req := agent.RunRequest{
+		MonitorTasks: true,
 		Provider:     agent.Provider(th.Provider),
 		WorktreePath: wtPath,
 		Prompt:       slashCommandPrompt(th, prompt),
@@ -925,6 +926,11 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			return ch.ResolveApproval(approvalID, decision)
 		}
 		return false
+	}).WithTaskStop(func(id string) bool {
+		handleMu.Lock()
+		ch := childHandle
+		handleMu.Unlock()
+		return ch.StopTask(id)
 	}).WithUserInputResolver(func(questionID string, answer string) bool {
 		handleMu.Lock()
 		ch := childHandle
@@ -1061,6 +1067,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 		a.syncAgentEvent(th, msg, ev.Kind)
 	}()
+	wasMonitoring := th.monitoringTasks()
 	if !th.StartedAt.IsZero() {
 		d := time.Since(th.StartedAt).Round(time.Second)
 		th.Elapsed = fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
@@ -1400,11 +1407,15 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": ev.Err})
 		}
 
+	case agent.EventBackgroundTasks:
+		th.updateTasks(msg, ev.Tasks)
+		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 	case agent.EventTurnCompleted:
 		msg.completeActivity()
 		a.invalidateLocalImageChecks()
 
 	case agent.EventDone:
+		th.tasks = nil
 		a.invalidateLocalImageChecks()
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
@@ -1493,6 +1504,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			case agent.TurnInterrupted:
 				a.notifyThreadInterrupted(th, msg, interruptedReason)
 			}
+		}
+	}
+	// Claude may announce tasks before turn completion, Codex after it.
+	// Drain exactly one queued prompt when both signals have arrived.
+	if !wasMonitoring && th.monitoringTasks() && len(th.Queue) > 0 && msg.outcome == "" {
+		if a.continueWithTasks(nil, th, th.Queue[0]) {
+			th.Queue = th.Queue[1:]
+			a.publishQueue(th)
 		}
 	}
 }
@@ -1628,6 +1647,7 @@ func (th *Thread) cancelTurn() {
 		return
 	}
 	th.RunHandle.Cancel()
+	th.tasks = nil
 	th.RunHandle = nil
 	if msg := th.runningMessage; msg != nil {
 		msg.outcome = agent.TurnCancelled

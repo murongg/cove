@@ -1661,6 +1661,9 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 		out = remoteQueuedMessage(msg)
 		d.app.setThreadUnread(th, false)
 		if busy, _ := threadActiveRun(th); busy {
+			if th.monitoringTasks() && d.app.continueWithTasks(nil, th, msg) {
+				return
+			}
 			d.app.enqueueMessage(th, msg)
 			d.app.markChat()
 			return

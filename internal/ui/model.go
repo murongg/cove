@@ -449,6 +449,7 @@ type Thread struct {
 	AgentTermErr      string
 	RunHandle         *agent.RunHandle
 	runningMessage    *Message
+	tasks             []agent.BackgroundTask
 	statusSig         *ui.Signal[ThreadStatus]
 	turnRev           *ui.Signal[int]
 	filesRev          *ui.Signal[int]
