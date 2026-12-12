@@ -38,6 +38,7 @@ type QuestionCardState struct {
 	Responder         agent.QuestionResponder
 	QuestionID        string
 	backgroundPending bool
+	toolID            string
 	SourceText        string
 	SourceEnd         int
 	Parsed            bool
@@ -73,6 +74,9 @@ func newQuestionCardState(questions []agent.QuestionItem, structured bool) *Ques
 		answers[i] = QuestionAnswerState{
 			Selected:      make([]bool, len(q.Options)),
 			OtherSelected: len(q.Options) == 0 && !q.HasOther,
+		}
+		if q.TextInput != nil {
+			answers[i].OtherText = q.TextInput.Prefill
 		}
 	}
 	return &QuestionCardState{
@@ -208,7 +212,7 @@ func (s *QuestionCardState) questionAnswered(qIdx int) bool {
 			return true
 		}
 	}
-	return ans.OtherSelected && strings.TrimSpace(ans.OtherText) != ""
+	return ans.OtherSelected && (s.Questions[qIdx].TextInput != nil || strings.TrimSpace(ans.OtherText) != "")
 }
 
 func (s *QuestionCardState) answeredCount() int {
@@ -231,7 +235,11 @@ func (s *QuestionCardState) questionAnswers() []agent.QuestionAnswer {
 			}
 		}
 		if state.OtherSelected {
-			answers[i].Other = strings.TrimSpace(state.OtherText)
+			// Pi distinguishes an empty text reply from cancellation and preserves indentation.
+			answers[i].Other = state.OtherText
+			if s.Questions[i].TextInput == nil {
+				answers[i].Other = strings.TrimSpace(state.OtherText)
+			}
 		}
 	}
 	return answers
@@ -298,6 +306,15 @@ func resolveMessageQuestions(t *Thread, m *Message, displayText string) (string,
 		return displayText, nil, ""
 	}
 	if m.Questions != nil && m.Questions.Structured {
+		// A tool update can arrive before or after its live ACP request. Only
+		// the live card can send the answer back to this tool call.
+		if id := m.Questions.toolID; id != "" {
+			for _, live := range m.LiveQuestions {
+				if live.toolID == id {
+					return displayText, nil, ""
+				}
+			}
+		}
 		if m.Questions.SourceText != displayText {
 			m.Questions.SourceText = displayText
 			if parsed, ok := agent.ExtractQuestionPrompt(displayText); ok {
@@ -392,6 +409,11 @@ func (s *QuestionCardState) canSubmit() bool {
 		if question.Required && !s.questionAnswered(i) {
 			return false
 		}
+		if question.Number != nil && s.questionAnswered(i) {
+			if _, ok := question.Number.Parse(s.Answers[i].OtherText); !ok {
+				return false
+			}
+		}
 	}
 	return s.answeredCount() > 0
 }
@@ -439,8 +461,8 @@ func (a *App) applyQuestionDecision(thread *Thread, card *QuestionCardState, ans
 			for _, index := range answer.Selected {
 				state.Selected[index] = true
 			}
-			state.OtherText = strings.TrimSpace(answer.Other)
-			state.OtherSelected = state.OtherText != ""
+			state.OtherText = answer.Other
+			state.OtherSelected = card.Questions[i].TextInput != nil || strings.TrimSpace(state.OtherText) != ""
 		}
 	}
 	for i, question := range card.Questions {
@@ -575,6 +597,9 @@ func (a *App) renderQuestionCard(
 						for oi, opt := range question.Options {
 							optIdx := oi
 							option := opt
+							if option.LabelKey != "" {
+								option.Label = a.t(option.LabelKey)
+							}
 							selected := optIdx < len(ans.Selected) && ans.Selected[optIdx]
 							rowKey := fmt.Sprintf("qopt-%s-%s-%d-%d", pane.ID, cardID, qIdx, optIdx)
 
@@ -693,6 +718,10 @@ func (a *App) renderQuestionCard(
 								qCard.toggleOther(qIdx)
 							}
 						})
+						if question.Number != nil || question.TextInput != nil {
+							a.questionInput(pal, otherKey+"-input", question, otherSig)
+							return
+						}
 
 						ui.Column().Key(otherKey).Style(
 							style.Width(style.Fill),
@@ -837,6 +866,36 @@ func (a *App) renderQuestionCard(
 					}
 				})
 			})
+		}
+	})
+}
+
+func (a *App) questionInput(pal components.Palette, key string, q agent.QuestionItem, value *ui.Signal[string]) {
+	if input := q.TextInput; input != nil {
+		if input.Multiline {
+			components.TextArea(pal, key, value, input.Placeholder)
+		} else {
+			components.TextField(pal, key, value, input.Placeholder)
+		}
+		return
+	}
+	number := q.Number
+	hint := a.t("chat.questionNumber")
+	if number.Integer {
+		hint = a.t("chat.questionInteger")
+	}
+	if number.Minimum != nil {
+		hint += fmt.Sprintf(" ≥ %g", *number.Minimum)
+	}
+	if number.Maximum != nil {
+		hint += fmt.Sprintf(" ≤ %g", *number.Maximum)
+	}
+	components.TextField(pal, key, value, hint)
+	ui.Dynamic(func() {
+		if v := strings.TrimSpace(value.Get()); v != "" {
+			if _, ok := number.Parse(v); !ok {
+				ui.Text(hint).Style(style.FontSize(12), style.TextColor(pal.Danger))
+			}
 		}
 	})
 }

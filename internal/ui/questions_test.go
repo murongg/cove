@@ -487,3 +487,119 @@ func TestQuestionCardSplitPaneUniqueKeys(t *testing.T) {
 	}, SplitRight)
 	tester.Frame()
 }
+
+func TestTypedQuestionCard(t *testing.T) {
+	for _, tc := range []struct {
+		dark       bool
+		locale, no string
+	}{{false, "en", "No"}, {true, "zh-Hans", "否"}} {
+		t.Run(tc.locale, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.DisableLiveTerminal()
+			app.ShowDiff = false
+			th := app.activeThread()
+			th.Provider = ProviderOpenCode
+			th.Status = StatusRunning
+			msg := &Message{ID: "mock-form", ThinkingLive: true}
+			th.Messages = []*Message{msg}
+			reply := &captureQuestionReply{pending: true}
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+				{Prompt: "Show labels?", Required: true, HasOther: true, Options: []agent.QuestionOption{{Number: 1, Label: "Yes", LabelKey: "chat.questionYes"}, {Number: 2, Label: "No", LabelKey: "chat.questionNo"}}},
+				{Prompt: "Copies", Number: &agent.QuestionNumber{Integer: true}},
+			}}, nil, false)
+			card := msg.LiveQuestions[0]
+			card.Answers[1].OtherText = "1.5"
+			app.Sync()
+			tester.Frame()
+			tester.Advance(220 * time.Millisecond)
+			if err := tester.Click("2. " + tc.no); err != nil {
+				t.Fatal(err)
+			}
+			if card.canSubmit() {
+				t.Fatal("invalid optional integer should prevent sending the form")
+			}
+			card.Answers[1].ensureOtherSig().Set("2")
+			tester.Frame()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-typed-question-"+tc.locale+".png"), tester.Image())
+			}
+			if err := tester.Click(app.t("chat.questionSubmit")); err != nil {
+				t.Fatal(err)
+			}
+			if len(reply.answers) != 2 || reply.answers[1].Other != "2" || len(reply.answers[0].Selected) != 1 || reply.answers[0].Selected[0] != 1 {
+				t.Fatalf("wrong answers: %+v", reply.answers)
+			}
+		})
+	}
+}
+
+func TestPiEditorQuestion(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		app.DisableLiveTerminal()
+		app.ShowDiff = false
+		th := app.activeThread()
+		th.Provider = ProviderPi
+		th.Status = StatusRunning
+		msg := &Message{ID: "mock-editor", ThinkingLive: true}
+		th.Messages = []*Message{msg}
+		reply := &captureQuestionReply{pending: true}
+		const initial = "  First line\nSecond line\n"
+		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: reply, Questions: []agent.QuestionItem{
+			{Prompt: "Edit note", Required: true, TextInput: &agent.QuestionTextInput{Multiline: true, Prefill: initial}},
+		}}, nil, false)
+		app.Sync()
+		tester.Frame()
+		tester.Advance(220 * time.Millisecond)
+		card := msg.LiveQuestions[0]
+		if card.Answers[0].OtherText != initial || !card.canSubmit() {
+			t.Fatal("missing editor prefill")
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			name := "cove-question-editor-light.png"
+			if dark {
+				name = "cove-question-editor-dark.png"
+			}
+			savePNG(t, filepath.Join(dir, name), tester.Image())
+		}
+		if err := tester.Click(app.t("chat.questionSubmit")); err != nil {
+			t.Fatal(err)
+		}
+		if len(reply.answers) != 1 || reply.answers[0].Other != initial {
+			t.Fatalf("editor content changed: %+v", reply.answers)
+		}
+		blank := newQuestionCardState([]agent.QuestionItem{{Required: true, TextInput: &agent.QuestionTextInput{}}}, true)
+		if !blank.canSubmit() {
+			t.Fatal("an explicit empty Pi text reply must differ from cancelling")
+		}
+	}
+}
+
+func TestACPQuestionToolEcho(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	app.DisableLiveTerminal()
+	thread := app.activeThread()
+	thread.Provider = ProviderKimi
+	for _, reverse := range []bool{true, false} {
+		msg := &Message{ID: "mock-question", ThinkingLive: true}
+		thread.Messages = []*Message{msg}
+		tool := agent.Event{Kind: agent.EventQuestions, ToolID: "mock-tool", Questions: []agent.QuestionItem{{Prompt: "Color?"}}}
+		live := tool
+		live.QuestionRequest = &captureQuestionReply{pending: true}
+		first, second := tool, live
+		if reverse {
+			first, second = second, first
+		}
+		app.applyAgentEvent(thread, msg, first, nil, false)
+		app.applyAgentEvent(thread, msg, second, nil, false)
+		msg.ThinkingLive = false
+		if _, card, _ := resolveMessageQuestions(thread, msg, ""); card != nil || len(msg.LiveQuestions) != 1 {
+			t.Fatal("duplicate fallback after the live question")
+		}
+		tool.ToolID = "different"
+		app.applyAgentEvent(thread, msg, tool, nil, false)
+		if _, card, _ := resolveMessageQuestions(thread, msg, ""); card == nil {
+			t.Fatal("lost unrelated fallback")
+		}
+	}
+}

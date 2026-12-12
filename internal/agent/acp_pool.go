@@ -677,11 +677,8 @@ func startACPWithPool(
 				})
 				return
 			}
-			if req.Provider == ProviderHermes {
-				if items, prepare := hermesPermissionQuestion(p); len(items) > 0 {
-					questions.ask(rawID, items, prepare)
-					return
-				}
+			if questions.permission(req.Provider, rawID, p) {
+				return
 			}
 			permMu.Lock()
 			permSeq++
@@ -722,17 +719,11 @@ func startACPWithPool(
 		}
 
 		worker.sink.reset(handleUpdate, func(msg acpMessage) bool {
-			switch msg.Method {
-			case "session/request_permission":
+			if msg.Method == "session/request_permission" {
 				handlePerm(msg.ID, msg.Params)
-			case "elicitation/create":
-				questions.elicit(msg.ID, msg.Params)
-			case "$/cancel_request":
-				questions.cancel(msg.Params)
-			default:
-				return false
+				return true
 			}
-			return true
+			return questions.handle(req.Provider, msg)
 		}, func(line string) {
 			emit(Event{Kind: EventLog, Text: line})
 		}, func(err error) {
@@ -1043,7 +1034,7 @@ func processACPToolUpdate(
 	}
 	if strings.EqualFold(resolvedName, "ask_question") || strings.EqualFold(resolvedName, "AskUserQuestion") {
 		if qs := ParseStructuredQuestions(mergedRawIn); len(qs) > 0 {
-			emit(Event{Kind: EventQuestions, Questions: qs})
+			emit(Event{Kind: EventQuestions, ToolID: id, Questions: qs})
 		}
 	}
 

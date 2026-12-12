@@ -227,9 +227,9 @@ func (w *wslCLI) linuxRequest(ctx context.Context, req RunRequest) (RunRequest, 
 	for i, path := range req.Files {
 		req.Prompt = strings.ReplaceAll(req.Prompt, "[Attached file: "+path+"]", "[Attached file: "+converted[startFiles+i]+"]")
 	}
-	// Codex and Pi open image paths themselves. Other runners encode images
+	// Codex opens image paths itself. Other runners encode images
 	// from the original Windows path on the Cove side of the protocol.
-	if req.Provider == ProviderCodex || req.Provider == ProviderPi {
+	if req.Provider == ProviderCodex {
 		req.Images = req.wsl.images
 	}
 	return req, nil

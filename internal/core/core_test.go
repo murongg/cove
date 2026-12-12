@@ -1033,3 +1033,17 @@ func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 		t.Fatalf("expected aggregated api/README.md diff, got %+v", diffs)
 	}
 }
+
+func TestRemoteTypedQuestionValidation(t *testing.T) {
+	blank := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{}}}
+	if !blank.Validate([]agent.QuestionItem{{Required: true, TextInput: &agent.QuestionTextInput{}}}, true) {
+		t.Fatal("empty text should be allowed for Pi")
+	}
+	if blank.Validate([]agent.QuestionItem{{Required: true}}, true) {
+		t.Fatal("required answers still need input")
+	}
+	invalid := AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Other: "1.5"}}}
+	if invalid.Validate([]agent.QuestionItem{{Number: &agent.QuestionNumber{Integer: true}}}, true) {
+		t.Fatal("fractional integer")
+	}
+}
