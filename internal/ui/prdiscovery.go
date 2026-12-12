@@ -81,6 +81,7 @@ func (a *App) discoverPRs(refreshRepoID string) {
 		link := a.prs.worktrees[key]
 		if link == nil || link.slug != repo.RemoteSlug {
 			link = a.linkWorktreePR(th, repo.RemoteSlug, latestSessionPR(th))
+			a.markPR("")
 		}
 		if refreshRepoID != "" {
 			link.next = time.Time{}
@@ -95,6 +96,7 @@ func (a *App) discoverPRs(refreshRepoID string) {
 				link.cancel()
 			}
 			delete(a.prs.worktrees, key)
+			a.markPR("")
 		}
 	}
 }
@@ -131,7 +133,7 @@ func (a *App) inspectPRBranch(th *Thread, link *prWorktree) {
 		local, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
 		branch, head, err := git.CheckoutHead(local, dir)
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			if a.prs.closed || a.prs.worktrees[key] != link {
 				return
 			}
@@ -142,6 +144,7 @@ func (a *App) inspectPRBranch(th *Thread, link *prWorktree) {
 			if branch != link.branch {
 				link.badge = nil
 				link.next = time.Time{}
+				a.markPR("")
 			}
 			if head != link.head {
 				link.next = time.Time{}
@@ -150,6 +153,7 @@ func (a *App) inspectPRBranch(th *Thread, link *prWorktree) {
 			found, changed := a.setCheckoutBranch(key, branch)
 			if changed {
 				a.savePreferences()
+				a.Sync()
 			}
 			if !found || branch == "" {
 				return
@@ -157,7 +161,9 @@ func (a *App) inspectPRBranch(th *Thread, link *prWorktree) {
 			if link.badge != nil {
 				if entry := a.prs.entries[link.badge.URL]; entry != nil {
 					link.validate(entry.pr)
-					if link.badge != nil && entry.pr.State == "OPEN" {
+					if link.badge == nil {
+						a.markPR("")
+					} else if entry.pr.State == "OPEN" {
 						return
 					}
 				}
@@ -189,7 +195,7 @@ func (a *App) findBranchPR(key string, link *prWorktree) {
 		request, stop := context.WithTimeout(ctx, 20*time.Second)
 		defer stop()
 		raw, err := find(request, slug, branch)
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			if a.prs.closed || a.prs.worktrees[key] != link {
 				return
 			}
@@ -204,6 +210,7 @@ func (a *App) findBranchPR(key string, link *prWorktree) {
 			if _, number, ok := git.ParseGitHubPR(raw); ok {
 				link.badge = &PRBadge{Number: number, URL: raw}
 				a.refreshPR(raw)
+				a.markPR(raw)
 			}
 		})
 	}()

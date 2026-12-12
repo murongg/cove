@@ -167,16 +167,33 @@ func (a *App) launchBackgroundRun(th *Thread, msg *Message, req agent.RunRequest
 func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, baseline turnDiffBaseline, replay bool, startErr error) {
 	defer close(run.done)
 	emit := func(ev remote.DesktopEvent) {
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			if th.background != run || run.ctx.Err() != nil || a.threadByID(th.ID) != th {
 				return
+			}
+			// Journal operations can change the message list and waiting state
+			// independently of the agent event carried by this entry.
+			if a.canSyncSignals() && (replay || ev.Steered != nil || ev.ApprovalID != "" || ev.QuestionID != "") {
+				defer func() {
+					// A decision can refer to an earlier reply after steering.
+					for _, reply := range backgroundReplies(th, msg) {
+						bumpSig(reply.activityRev)
+					}
+					a.syncThreadTurn(th)
+				}()
 			}
 			if replay {
 				// The stored transcript may contain a prefix of the journal,
 				// including messages added by mid-turn steering.
-				*msg = Message{ID: msg.ID, ThinkingLive: true, backgroundRun: msg.backgroundRun}
+				*msg = Message{
+					ID: msg.ID, ThinkingLive: true, backgroundRun: msg.backgroundRun,
+					textSig: msg.textSig, doneSig: msg.doneSig, activityRev: msg.activityRev,
+				}
 				if index := slices.Index(th.Messages, msg); index >= 0 {
 					th.Messages = slices.Delete(th.Messages, index+1, len(th.Messages))
+				}
+				if a.canSyncSignals() {
+					bumpSig(th.sessionRev)
 				}
 				replay = false
 			}
@@ -362,7 +379,6 @@ func (a *App) applyBackgroundSteer(th *Thread, run *backgroundRun, steer remote.
 	a.updateBackgroundStatus(th)
 	a.savePreferences()
 	a.publishRemoteEvent("message.created", map[string]string{"thread_id": th.ID})
-	a.markChat()
 }
 
 func backgroundReplies(th *Thread, first *Message) []*Message {

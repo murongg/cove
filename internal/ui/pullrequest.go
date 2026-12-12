@@ -139,10 +139,11 @@ func (a *App) refreshPR(raw string) {
 	go func() {
 		defer cancel()
 		pr, err := read(ctx, raw)
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			if a.prs.closed || a.prs.entries[raw] != entry {
 				return
 			}
+			defer a.markPR(raw)
 			entry.cancel = nil
 			entry.err = err
 			entry.next = time.Now().Add(5 * time.Minute)
@@ -235,11 +236,12 @@ func (a *App) prWorkflow(p *prPanel, id string, rerun bool) {
 	a.markDiff()
 	go func() {
 		log, err := run(ctx, raw, id, rerun)
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			defer cancel()
 			if a.prs.panel != p || p.runID != id || ctx.Err() == context.Canceled {
 				return
 			}
+			defer a.markDiff()
 			p.cancel = nil
 			switch {
 			case err != nil:

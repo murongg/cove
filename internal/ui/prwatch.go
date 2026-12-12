@@ -67,7 +67,7 @@ func (a *App) watchCI(th *Thread, msg *Message, created *PRBadge, pushed, oid st
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		branch, head, err := git.CheckoutHead(ctx, dir)
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			if a.prs.closed || a.threadByID(th.ID) != th || th.WorktreePath != dir || err != nil || branch == "" || (pushed != "" && pushed != branch) || !strings.HasPrefix(head, oid) {
 				return
 			}
@@ -82,7 +82,11 @@ func (a *App) watchCI(th *Thread, msg *Message, created *PRBadge, pushed, oid st
 			}
 			link := a.linkWorktreePR(th, slug, badge)
 			link.branch, link.head = branch, head
-			a.setCheckoutBranch(threadWorktreeKey(th), branch)
+			if _, changed := a.setCheckoutBranch(threadWorktreeKey(th), branch); changed {
+				a.Sync()
+			} else {
+				a.markPR("")
+			}
 			watch := config.SavedCI{Branch: branch, Head: head, Started: time.Now().Unix()}
 			// Until GitHub confirms the source branch, a newly created PR may
 			// target a different checkout (for example gh pr create --head).
@@ -151,6 +155,9 @@ func (a *App) applyCI(raw, head string, result git.CheckState, current *git.Pull
 					if !a.threadIsVisible(th.ID) {
 						th.Unread = true
 					}
+					if a.canSyncSignals() {
+						bumpSig(th.turnRev)
+					}
 					changed = true
 				}
 			}
@@ -201,7 +208,7 @@ func (a *App) pollPriorCI(active map[string]bool) {
 	go func() {
 		defer cancel()
 		result, err := read(ctx, key.url, key.head)
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			a.prs.priorCancel = nil
 			if a.prs.closed || err != nil || (result != git.CheckFailed && result != git.CheckPassed) {
 				return

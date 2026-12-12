@@ -112,14 +112,16 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 
 				if tab.ThreadID != "" {
 					if th := a.threadByID(tab.ThreadID); th != nil {
-						key := "menu.markUnread"
-						if th.Unread {
-							key = "menu.markRead"
-						}
-						components.MenuItem(pal, "menu-read-state", icons.check, a.t(key), "", hideSub).OnClick(func() {
-							a.setThreadUnread(th, !th.Unread)
-							a.closeTabContextMenu()
-							a.markOverlays()
+						ui.DynamicOn(th.watchUnread, func(unread bool) {
+							key := "menu.markUnread"
+							if unread {
+								key = "menu.markRead"
+							}
+							components.MenuItem(pal, "menu-read-state", icons.check, a.t(key), "", hideSub).OnClick(func() {
+								a.setThreadUnread(th, !unread)
+								a.closeTabContextMenu()
+								a.markOverlays()
+							})
 						})
 						components.MenuItem(pal, "menu-fork", icons.branch, a.t("menu.fork"), "", hideSub).OnClick(func() {
 							a.closeTabContextMenu()

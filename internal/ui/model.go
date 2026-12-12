@@ -330,8 +330,9 @@ type Message struct {
 	mdDisplayStreaming bool
 	mdDisplayOut       string
 
-	textSig *ui.Signal[string]
-	doneSig *ui.Signal[bool]
+	textSig     *ui.Signal[string]
+	doneSig     *ui.Signal[bool]
+	activityRev *ui.Signal[int]
 }
 
 func (m *Message) ensureTextSig() *ui.Signal[string] {
@@ -439,6 +440,12 @@ type Thread struct {
 	AgentTermErr      string
 	RunHandle         *agent.RunHandle
 	runningMessage    *Message
+	statusSig         *ui.Signal[ThreadStatus]
+	turnRev           *ui.Signal[int]
+	filesRev          *ui.Signal[int]
+	sessionRev        *ui.Signal[int]
+	outputRev         *ui.Signal[int]
+	terminalRev       *ui.Signal[int]
 	background        *backgroundRun
 	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
 }

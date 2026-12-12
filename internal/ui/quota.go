@@ -125,7 +125,7 @@ func (a *App) probeAgentQuota(status agent.CLIStatus, previous *quotaEntry, read
 	go func() {
 		reading, err := read(ctx, status)
 		cancel()
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			// A disabled agent may be re-enabled before its canceled request returns.
 			if a.quota.entries[p] != entry {
 				return
@@ -160,7 +160,7 @@ func (a *App) scheduleQuotaPoll(next time.Time) {
 	// A timer that already posted to the UI can outlive Stop.
 	revision := a.quota.timerRevision
 	a.quota.timer = time.AfterFunc(time.Until(next), func() {
-		a.runOnUI(func() {
+		a.postOnUI(func() {
 			if a.quota.timerRevision == revision {
 				a.refreshAgentQuotas(false)
 			}

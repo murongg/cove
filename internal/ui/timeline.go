@@ -43,7 +43,7 @@ func (m *Message) activityGroups(reply replyProse) []activityGroup {
 func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, group *ui.Store[activityGroup], groups *ui.Memo[[]activityGroup]) {
 	id := group.Peek().items[0].ID
 	open := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		first := group.Get().items[0]
 		if first.groupOpen != nil {
 			return *first.groupOpen
@@ -59,11 +59,11 @@ func (a *App) renderActivityGroup(pal components.Palette, pane *ChatPane, t *Thr
 		group.Peek().items[0].groupOpen = &expanded
 	}
 	ui.Show(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		items := group.Get().items
 		return len(items) == 1 && items[0].Kind == "reasoning"
 	}, func() {
-		a.renderReasoningTextRow(pal, pane, t, id, func() string { return group.Get().items[0].Detail }, open.Get, toggle)
+		a.renderReasoningTextRow(pal, pane, t, m, id, func() string { return group.Get().items[0].Detail }, open.Get, toggle)
 	}, func() {
 		a.renderToolGroup(pal, pane, t, m, "group-"+id, func() ToolCallGroup {
 			return ToolCallGroup{Open: open.Get(), Items: group.Get().items}

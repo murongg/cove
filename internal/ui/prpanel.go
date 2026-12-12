@@ -70,11 +70,10 @@ func prStyle(pal components.Palette, key string) (*ui.SVG, s.Color) {
 	}
 }
 
-func (a *App) renderPRStatus(pal components.Palette, prefix string, t *Thread, pr *PRBadge) {
+func (a *App) renderPRStatus(pal components.Palette, prefix string, t *Thread, pr *PRBadge, key string) {
 	if _, _, ok := git.ParseGitHubPR(pr.URL); !ok {
 		return
 	}
-	key := prStatusKey(a.prs.entries[pr.URL])
 	icon, fg := prStyle(pal, key)
 	label := a.t(key)
 	ui.ButtonBase().Key(prefix+"pr-status-"+t.ID).Label(label).Tooltip("#"+pr.Number+" · "+label).

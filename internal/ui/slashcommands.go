@@ -110,6 +110,9 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 		return
 	}
 	_ = a.sig.chatRev.Get()
+	if t != nil {
+		trackRev(&t.sessionRev)
+	}
 	matches := filterSlashCommands(a.slashCommandsForThread(pane, tab, t), cur)
 	if len(matches) == 0 {
 		return

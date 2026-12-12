@@ -23,6 +23,308 @@ func (r streamRunner) Start(_ context.Context, _ agent.RunRequest, emit func(age
 	return agent.NewRunHandle(func() {}, make(chan struct{})), nil
 }
 
+func (r streamRunner) awaitStart(t *testing.T) func(agent.Event) {
+	t.Helper()
+	select {
+	case emit := <-r:
+		return emit
+	case <-time.After(3 * time.Second):
+		t.Fatal("runner did not start")
+		return nil
+	}
+}
+
+func clickDuringOutput(t *testing.T, tester *ui.Tester, label string, output func()) {
+	t.Helper()
+	rect, ok := tester.Find(label)
+	if !ok {
+		t.Fatalf("missing %q", label)
+	}
+	tester.Press(rect.Center(), 0)
+	output()
+	tester.Advance(150 * time.Millisecond)
+	tester.Release(rect.Center())
+}
+
+func TestClicksDuringAgentOutput(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		runner := make(streamRunner, 1)
+		app.Runner = runner
+		th := app.activeThread()
+		msg := &Message{ID: "mock-response"}
+		th.Messages = []*Message{msg}
+		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, IsDemo: true, Status: StatusReady}
+		app.Threads = append(app.Threads, other)
+		app.launchAgentTurn(th, msg, "Sample prompt")
+		emit := runner.awaitStart(t)
+		session := agent.Event{Kind: agent.EventSession, SessionID: "mock-session"}
+		emit(session)
+		app.Sync()
+		tester.Advance(300 * time.Millisecond)
+
+		// Mount the reasoning row before pressing so the plan stays under the pointer.
+		emit(agent.Event{Kind: agent.EventThinking, Text: "Sample reasoning"})
+		emit(agent.Event{Kind: agent.EventPlan, PlanSteps: []agent.PlanStep{{Title: "Sample step", Status: "in_progress"}}})
+		tester.Advance(300 * time.Millisecond)
+		clickDuringOutput(t, tester, app.t("chat.planTitle")+" 0/1", func() {
+			emit(agent.Event{Kind: agent.EventThinking, Text: "Sample plan progress"})
+		})
+		if msg.PlanOpen {
+			t.Error("streaming interrupted plan collapse")
+		}
+
+		unpin := app.tf("sidebar.unpinSession", map[string]any{"title": other.Title})
+		clickDuringOutput(t, tester, unpin, func() {
+			emit(agent.Event{Kind: agent.EventText, Text: "Sample output"})
+		})
+		if !tester.HasText("Sample output") {
+			t.Error("streamed text did not render while pressed")
+		}
+		if other.Pinned || app.activeTab().ThreadID != th.ID {
+			t.Error("click did not unpin the other session independently")
+		}
+
+		clickDuringOutput(t, tester, other.Title, func() {
+			emit(agent.Event{Kind: agent.EventToolStart, ToolID: "mock", ToolLabel: "Sample tool"})
+			tester.Frame()
+			emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "mock", ToolDetail: "Sample progress"})
+			tester.Frame()
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "mock"})
+		})
+		if app.activeTab().ThreadID != other.ID {
+			t.Error("click did not select the other session")
+		}
+
+		clickDuringOutput(t, tester, "Tab "+th.Title, func() {
+			emit(agent.Event{Kind: agent.EventLog, Text: "Sample log"})
+			emit(agent.Event{Kind: agent.EventText, Text: "Additional output"})
+		})
+		if app.activeTab().ThreadID != th.ID {
+			t.Fatal("click did not switch back to the streaming tab")
+		}
+		tester.Advance(300 * time.Millisecond)
+		if !tester.HasText("Additional output") {
+			t.Error("output received while viewing another tab was lost")
+		}
+		clickDuringOutput(t, tester, app.t("chat.stop"), func() {
+			// Claude repeats the session ID alongside streamed content.
+			emit(session)
+			emit(agent.Event{Kind: agent.EventThinking, Text: "Sample reasoning"})
+		})
+		if th.RunHandle != nil || msg.ThinkingLive {
+			t.Error("click did not stop the active run")
+		}
+	}
+}
+
+func TestClicksDuringAgentStateChanges(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		app.NotifyComplete, app.NotifyApproval = false, false
+		tab := app.activeTab()
+		th := app.activeThread()
+		msg := &Message{ID: "mock-turn", ThinkingLive: true}
+		th.Messages, th.Status = []*Message{msg}, StatusRunning
+		other := &Thread{ID: "mock-other", Title: "Other session", Pinned: true, IsDemo: true, Status: StatusReady}
+		app.Threads = append(app.Threads, other)
+		app.Sync()
+		tester.Advance(300 * time.Millisecond)
+		emit := func(ev agent.Event) {
+			app.postOnUI(func() { app.applyAgentEvent(th, msg, ev, nil, false) })
+		}
+
+		clickDuringOutput(t, tester, other.Title, func() {
+			emit(agent.Event{Kind: agent.EventApproval, ApprovalHeadline: "Sample request"})
+			tester.Frame()
+			if !tester.HasText("Sample request") || !tester.HasText(app.t("sidebar.badgeWaiting")) {
+				t.Error("approval and sidebar waiting badge should appear together")
+			}
+		})
+		if app.activeThread() != other {
+			t.Error("approval interrupted sidebar selection")
+		}
+		app.StatusFilter = 1
+		app.Sync()
+		tester.Advance(300 * time.Millisecond)
+		clickDuringOutput(t, tester, app.t("sidebar.toggleProjectsSection"), func() {
+			emit(agent.Event{Kind: agent.EventApproval, ApprovalHeadline: "Second sample request"})
+		})
+		if !app.ProjectsSectionCollapsed {
+			t.Error("a second approval interrupted a click in the waiting filter")
+		}
+		if err := tester.RightClick("Tab " + th.Title); err != nil {
+			t.Fatal(err)
+		}
+		clickDuringOutput(t, tester, app.t("menu.pin"), func() {
+			emit(agent.Event{Kind: agent.EventSessionConfig, SessionID: th.SessionID, SessionConfig: &agent.SessionConfig{Mode: agent.ModePlan}})
+			tester.Frame()
+			emit(agent.Event{Kind: agent.EventDone})
+			tester.Frame()
+			if _, ok := tester.Find(app.t("menu.markUnread")); !ok || th.Unread {
+				t.Error("the focused response should stay read")
+			}
+		})
+		if !tab.Pinned || app.TabMenu.Open || th.SessionMode != agent.ModePlan {
+			t.Error("session update or completion interrupted the tab menu action")
+		}
+	}
+}
+
+func TestApprovalClickDuringSplitPaneOutput(t *testing.T) {
+	for _, event := range []agent.Event{
+		{Kind: agent.EventCommands, Commands: []agent.SlashCommand{{Name: "sample"}}},
+		{Kind: agent.EventDone},
+	} {
+		app, tester := newHeadlessApp(false, "en")
+		app.NotifyComplete = false
+		approval := app.activeThread().pendingApproval()
+		app.moveTabToSplit(app.focusedPane(), 1, SplitRight)
+		th := app.activeThread()
+		msg := &Message{ID: "mock-turn", ThinkingLive: true}
+		th.Messages, th.Status = []*Message{msg}, StatusRunning
+		app.Sync()
+		tester.Advance(300 * time.Millisecond)
+		clickDuringOutput(t, tester, app.t("chat.approveToolLabel"), func() {
+			app.postOnUI(func() { app.applyAgentEvent(th, msg, event, nil, false) })
+		})
+		if approval.State != ApprovalApproved {
+			t.Errorf("%v in the second pane interrupted approval in the first", event.Kind)
+		}
+	}
+}
+
+func TestClicksDuringSessionMetadataUpdates(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	th.Title = th.Branch
+	msg := &Message{ID: "mock-response", ThinkingLive: true}
+	th.Messages, th.Status = []*Message{msg}, StatusRunning
+	app.Sync()
+	tester.Advance(300 * time.Millisecond)
+	other := app.threadByID(app.focusedPane().Tabs[1].ThreadID)
+	clickDuringOutput(t, tester, "Tab "+other.Title, func() {
+		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventSessionInfo, SessionTitle: "Sample title"}, nil, false)
+		tester.Frame()
+		if _, ok := tester.Find("Tab Sample title"); !ok {
+			t.Error("tab did not display the new session title")
+		}
+	})
+	if app.activeThread() != other {
+		t.Error("automatic session title interrupted tab selection")
+	}
+	clickDuringOutput(t, tester, "Sample title", func() {
+		zero := 0
+		app.applyAgentEvent(th, msg, agent.Event{
+			Kind: agent.EventToolEnd, ToolID: "sample-pr", ToolCommand: "gh pr create --fill",
+			ToolExitCode: &zero, ToolDetail: "https://github.com/example-owner/example-project/pull/17",
+		}, nil, false)
+		tester.Frame()
+		if !tester.HasExactText("#17") {
+			t.Error("sidebar PR badge did not appear")
+		}
+	})
+	if app.activeThread() != th {
+		t.Error("PR creation interrupted sidebar selection")
+	}
+}
+
+func TestSidebarClickDuringPRRefresh(t *testing.T) {
+	app, tester := setupPRApp(t, "en", 1)
+	th := app.activeThread()
+	reply := th.Messages[0]
+	reply.CI = []config.SavedCI{{Branch: th.Branch, Head: mockPullRequest().HeadRefOID, URL: mockPRURL}}
+	other := app.Threads[1]
+	tester.Advance(300 * time.Millisecond)
+	clickDuringOutput(t, tester, other.Title, func() {
+		app.refreshPR(mockPRURL)
+		frameUntil(t, tester, "PR status", func() bool { return tester.HasText(app.t("pr.failed")) })
+		if !tester.HasText(app.t("pr.ciFailed")) {
+			t.Error("the reply did not show the new CI result")
+		}
+	})
+	if app.activeThread() != other {
+		t.Fatal("PR status refresh interrupted session selection")
+	}
+}
+
+func TestSidebarClickDuringCheckoutPoll(t *testing.T) {
+	app, tester, _ := setupSharedPR(t)
+	app.prs.find = func(context.Context, string, string) (string, error) { return mockPRURL, nil }
+	app.pollPRs()
+	frameUntil(t, tester, "shared PR", func() bool { return tester.HasText(app.t("pr.failed")) })
+	tester.Advance(300 * time.Millisecond)
+	other := app.Threads[1]
+	clickDuringOutput(t, tester, other.Title, func() {
+		app.pollPRs()
+		link := app.prs.worktrees[threadWorktreeKey(other)]
+		frameUntil(t, tester, "unchanged checkout", func() bool { return link.cancel == nil })
+	})
+	if app.activeThread() != other {
+		t.Fatal("background checkout poll interrupted session selection")
+	}
+}
+
+func TestSidebarClickDuringHookNotification(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	clickDuringOutput(t, tester, app.t("sidebar.toggleProjectsSection"), func() {
+		app.handleHookEvent(agent.HookEvent{ThreadID: th.ID, EventName: "Notification", Message: "Sample update"})
+	})
+	if !app.ProjectsSectionCollapsed || len(th.TerminalLogs) == 0 || !strings.Contains(th.TerminalLogs[len(th.TerminalLogs)-1], "Sample update") {
+		t.Fatal("hook notification should update the terminal without interrupting sidebar actions")
+	}
+}
+
+func TestClicksDuringPostTurnDiffRefresh(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	t.Cleanup(app.Close)
+	dir := t.TempDir()
+	runSyntheticGit(t, dir, "init", "-b", "main")
+	runSyntheticGit(t, dir, "commit", "--allow-empty", "-m", "baseline")
+	baseline := turnDiffBaseline{Valid: true, Head: runSyntheticGit(t, dir, "rev-parse", "HEAD")}
+	if err := os.WriteFile(filepath.Join(dir, "sample.txt"), []byte("sample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	th := app.activeThread()
+	th.WorktreePath, th.BaseBranch, th.IsDemo = dir, "main", false
+	msg := &Message{ID: "mock-turn", Text: strings.Repeat("Sample reply.\n\n", 40)}
+	th.Messages, th.Status = []*Message{msg}, StatusReady
+	th.Files = nil
+	app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
+	app.Sync()
+	tester.Advance(time.Second)
+	scroll := app.activeTab().chatScroll()
+	before := scroll.MaxY()
+	if before <= 0 || scroll.Y() < before-1 {
+		t.Fatal("expected a scrollable reply at the bottom before the Git update")
+	}
+	refresh := func() {
+		done := false
+		app.onDiffRefreshDone = func() { done = true }
+		app.refreshThreadDiffsWithBaselineAsync(th, msg, baseline, false)
+		frameUntil(t, tester, "git changes", func() bool { return done })
+		if len(th.Files) != 1 || !tester.HasExactText("+1") || !tester.HasText("sample.txt") {
+			t.Fatal("expected the changes and inline file list to reflect the new file")
+		}
+		if scroll.MaxY() <= before || scroll.Y() < scroll.MaxY()-1 {
+			t.Fatalf("did not follow the appended file list, y=%v max=%v before=%v", scroll.Y(), scroll.MaxY(), before)
+		}
+	}
+	clickDuringOutput(t, tester, app.t("sidebar.toggleProjectsSection"), refresh)
+	if !app.ProjectsSectionCollapsed {
+		t.Error("git refresh interrupted sidebar collapse")
+	}
+	app.ProjectsSectionCollapsed = false
+	app.markSidebar()
+	tester.Advance(300 * time.Millisecond)
+	other := app.threadByID(app.focusedPane().Tabs[1].ThreadID)
+	clickDuringOutput(t, tester, "Tab "+other.Title, refresh)
+	if app.activeThread() != other {
+		t.Error("git refresh interrupted tab selection")
+	}
+}
+
 func TestSupersededTurnEvents(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
@@ -30,20 +332,10 @@ func TestSupersededTurnEvents(t *testing.T) {
 	a.Runner = runner
 	th := &Thread{IsDemo: true}
 	old, current := &Message{}, &Message{}
-	awaitStart := func() func(agent.Event) {
-		t.Helper()
-		select {
-		case emit := <-runner:
-			return emit
-		case <-time.After(3 * time.Second):
-			t.Fatal("runner did not start")
-			return nil
-		}
-	}
 	a.launchAgentTurn(th, old, "one")
-	emitOld := awaitStart()
+	emitOld := runner.awaitStart(t)
 	a.launchAgentTurn(th, current, "two")
-	emitCurrent := awaitStart()
+	emitCurrent := runner.awaitStart(t)
 	active := th.RunHandle
 	emitOld(agent.Event{Kind: agent.EventSession, SessionID: "stale-session"})
 	emitOld(agent.Event{Kind: agent.EventDone})
@@ -120,6 +412,7 @@ func TestCodexHookRowsCollapseAdjacentRuns(t *testing.T) {
 			msg := &Message{ID: "synthetic-turn", WorkOpen: true}
 			th.Messages = []*Message{msg}
 			th.Status = StatusReady
+			a.Sync()
 			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
 			const pre = "PreToolUse · hooks.json"
 			const post = "PostToolUse · hooks.json"
@@ -165,9 +458,9 @@ func TestCodexHookRowsCollapseAdjacentRuns(t *testing.T) {
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "cove-codex-hook-group-"+tc.locale+".png"), tester.Image())
 			}
-			if err := tester.Click(grouped); err != nil {
-				t.Fatal(err)
-			}
+			clickDuringOutput(t, tester, grouped, func() {
+				emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "command", ToolDetail: "Sample progress"})
+			})
 			tester.Advance(260 * time.Millisecond)
 			if !tester.HasExactText(project) || !tester.HasExactText(plugin) || !tester.HasExactText(tc.failed) || tester.HasText("Synthetic plugin error") {
 				t.Fatal("expanding the group should show both sources and the failed run before opening its output")
@@ -517,6 +810,8 @@ func TestActivityGroupsStayStillOnToolUpdate(t *testing.T) {
 	msg := &Message{ID: "mock-tool-update", ThinkingLive: true}
 	th.Messages = []*Message{msg}
 	th.Status = StatusRunning
+	th.Elapsed = "0m 00s"
+	a.Sync()
 	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
 	emit(agent.Event{Kind: agent.EventText, Text: "Inspecting a sample."})
 	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"})
@@ -524,12 +819,12 @@ func TestActivityGroupsStayStillOnToolUpdate(t *testing.T) {
 	emit(agent.Event{Kind: agent.EventToolStart, ToolID: "check", ToolAction: agent.ToolActionCommand, ToolTarget: "mock-check", ToolDetail: "Initial output."})
 	tester.Advance(300 * time.Millisecond)
 	command := a.resolveToolDisplay(msg.Tools.Items[1]).AccessibleLabel
-	if err := tester.Click(command); err != nil {
-		t.Fatal(err)
-	}
+	clickDuringOutput(t, tester, command, func() {
+		emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "check", ToolDetail: "First result."})
+	})
 	tester.Advance(300 * time.Millisecond)
 
-	labels := []string{"Read 1 file", a.t("chat.usingToolOne"), command, "Initial output."}
+	labels := []string{"Read 1 file", a.t("chat.usingToolOne"), command, "First result."}
 	bounds := make([]ui.Rect, len(labels))
 	for i, label := range labels {
 		var found bool

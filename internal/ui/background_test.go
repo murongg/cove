@@ -52,6 +52,40 @@ func (b *backgroundFixture) Action(_ context.Context, _ string, action remote.De
 func (b *backgroundFixture) Acknowledge(string) { b.saved <- struct{}{} }
 func (b *backgroundFixture) CloseThread(string) {}
 
+type streamingBackgroundFixture struct{ backgroundFixture }
+
+func (*streamingBackgroundFixture) Watch(_ context.Context, _ string, emit func(remote.DesktopEvent)) error {
+	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Background output"}})
+	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventApproval, ApprovalID: "sample-action"}})
+	emit(remote.DesktopEvent{Steered: &remote.DesktopSteer{ID: "sample-steer", Text: "Sample follow-up"}})
+	emit(remote.DesktopEvent{ApprovalID: "sample-action", Decision: agent.ApprovalAllowOnce})
+	emit(remote.DesktopEvent{Agent: &agent.Event{Kind: agent.EventText, Text: "Follow-up output"}})
+	return nil
+}
+
+func TestSidebarClickDuringBackgroundOutput(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	app.NotifyApproval = false
+	app.EnableBackgroundRuns(&streamingBackgroundFixture{})
+	defer app.background.disconnect()
+	th := app.activeThread()
+	msg := &Message{ID: "mock-response", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
+	th.Messages = []*Message{msg}
+	run := app.attachBackgroundRun(th, msg)
+	app.Sync()
+	tester.Advance(300 * time.Millisecond)
+
+	clickDuringOutput(t, tester, app.t("sidebar.toggleProjectsSection"), func() {
+		app.watchBackgroundRun(th, msg, run, turnDiffBaseline{}, false, nil)
+	})
+	if !app.ProjectsSectionCollapsed || !tester.HasText("Background output") {
+		t.Fatal("the projects section should collapse while the background reply renders")
+	}
+	if !tester.HasText("Follow-up output") || th.Status != StatusRunning || len(msg.Approvals) != 1 || msg.Approvals[0].State != ApprovalApproved {
+		t.Fatal("the follow-up and the earlier approval should both update")
+	}
+}
+
 func TestBackgroundChatRestoresStartedTurn(t *testing.T) {
 	next := func(ch <-chan struct{}) {
 		t.Helper()

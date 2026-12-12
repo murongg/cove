@@ -34,7 +34,6 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 			_ = a.sig.panesRev.Get()
 			_ = a.sig.sidebarHidden.Get()
 			_ = a.sig.showDiff.Get()
-			_ = a.sig.diffRev.Get()
 			_ = a.sig.overlayRev.Get()
 			_ = a.sig.locale.Get()
 			a.renderTabBar(pal, pane, pane == a.focusedPane(), topLeft, topRight, dropIndicatorSig)
@@ -101,7 +100,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 
 					if tab.ViewMode == 1 {
 						ui.Dynamic(func() {
-							_ = a.sig.chatRev.Get()
+							a.trackChat(&t.terminalRev)
 							_ = a.sig.locale.Get()
 							a.renderAgentTUIView(pal, p, tab, t)
 						})
@@ -112,7 +111,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 					scrollWrap := ui.Box().Style(style.Grow(1), style.Width(style.Fill))
 					wrapSize := scrollWrap.Size()
 					hasMessages := ui.NewMemo(func() bool {
-						_ = a.sig.chatRev.Get()
+						a.trackChat(&t.outputRev)
 						return len(t.Messages) > 0
 					})
 					scrollWrap.Children(func() {
@@ -128,7 +127,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 							}
 							// The list owns scrolling so it only builds messages near the viewport.
 							list := ui.List(func() []*Message {
-								_ = a.sig.chatRev.Get()
+								a.trackChat(&t.outputRev)
 								return t.Messages
 							}, func(m *Message) string {
 								return m.ID
@@ -151,7 +150,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 								list.HoldPlace()
 							}
 							ui.Effect(func() {
-								_ = a.sig.chatRev.Get()
+								a.trackChat(&t.outputRev)
 								if tab.ForceScrollBottom {
 									st.ScrollTo(0, math.MaxFloat32)
 									list.ScrollToEnd()
@@ -502,14 +501,20 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, isFocused, to
 						})
 
 					if active := a.activeThread(); active != nil && a.threadHasGitDiffs(active) {
-						diffLbl := a.tf("tab.diffCount", map[string]any{"count": len(active.Files)})
-						components.SecondaryButton(pal, diffLbl, nil).
-							Key("toggle-diff-btn").
-							OnClick(func() {
-								a.toggleDiffPanel()
-								a.markDiff()
-								a.markTabs()
-							})
+						ui.DynamicOn(func() int {
+							_ = a.sig.diffRev.Get()
+							trackRev(&active.filesRev)
+							return len(active.Files)
+						}, func(count int) {
+							diffLbl := a.tf("tab.diffCount", map[string]any{"count": count})
+							components.SecondaryButton(pal, diffLbl, nil).
+								Key("toggle-diff-btn").
+								OnClick(func() {
+									a.toggleDiffPanel()
+									a.markDiff()
+									a.markTabs()
+								})
+						})
 					}
 				})
 			}
@@ -521,23 +526,13 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 	if tab == nil {
 		return
 	}
-	title := a.tabTitle(a.lang(), tab)
-	var leadBrand Provider
-	var hasLeadBrand bool
-	var statusDot style.Color
-	var spinning bool
-
-	if tab.ThreadID != "" {
-		if th := a.threadByID(tab.ThreadID); th != nil {
-			leadBrand = th.Provider
-			hasLeadBrand = true
-			if th.Status == StatusWaiting {
-				statusDot = pal.Warning
-			} else if th.Status == StatusRunning {
-				spinning = true
-			}
+	th := a.threadByID(tab.ThreadID)
+	title := ui.NewMemo(func() string {
+		if th != nil {
+			trackRev(&th.sessionRev)
 		}
-	}
+		return a.tabTitle(a.lang(), tab)
+	})
 
 	accentColor := tabColorAt(tab.ColorIdx)
 	draggingSig := ui.NewSignal(false)
@@ -618,7 +613,7 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 				style.Justify(style.Start),
 				style.Cursor(style.CursorPointer),
 			).
-			Label("Tab " + title).
+			Label(func() string { return "Tab " + title.Get() }).
 			// Attach Drag on sel as well as tabBox: MyGo 1.0's dragger stops
 			// walking ancestors at any child with OnPointer, so having Drag on
 			// sel ensures pressing and dragging the tab label initiates drag
@@ -634,23 +629,27 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 			if accentColor != style.Transparent {
 				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(components.RadiusPill), style.Background(accentColor), style.NoShrink(true))
 			}
-			if spinning {
-				ui.Spinner().Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-			} else if hasLeadBrand {
-				renderProviderIcon(leadBrand, 13, pal)
-			} else {
+			if th == nil {
 				ui.Icon(icons.chatIcon).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+			} else {
+				ui.Show(func() bool { return th.watchStatus() == StatusRunning }, func() {
+					ui.Spinner().Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+				}, func() {
+					renderProviderIcon(th.Provider, 13, pal)
+				})
 			}
 			fg := pal.TextMuted
 			if active {
 				fg = pal.Text
 			}
 			ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-			if th := a.threadByID(tab.ThreadID); th != nil && th.Unread {
-				ui.Box().Style(style.Width(8), style.Height(8), style.Radius(components.RadiusPill), style.Background(pal.Unread), style.NoShrink(true))
-			}
-			if statusDot != style.Transparent {
-				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(components.RadiusPill), style.Background(statusDot), style.NoShrink(true))
+			if th != nil {
+				ui.Show(th.watchUnread, func() {
+					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(components.RadiusPill), style.Background(pal.Unread), style.NoShrink(true))
+				})
+				ui.Show(func() bool { return th.watchStatus() == StatusWaiting }, func() {
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(components.RadiusPill), style.Background(pal.Warning), style.NoShrink(true))
+				})
 			}
 		})
 		sel.OnClick(func() {
@@ -697,7 +696,7 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 			}
 			closeBtn := ui.ButtonBase().Key("close-" + tab.ID).
 				Style(closeAttrs...).
-				Label("Close " + title)
+				Label(func() string { return "Close " + title.Get() })
 			closeBtn.Children(func() {
 				ui.Icon(icons.closeX).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 			})
@@ -830,18 +829,22 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					})
 				}
 
-				switch t.Status {
-				case StatusWaiting:
-					components.StatusPill(pal.WarningBg, pal.Warning, icons.hand, false, a.t("status.waiting"))
-				case StatusRunning:
-					lbl := a.t("status.running")
-					if !compact {
-						lbl = a.tf("status.runningElapsed", map[string]any{"elapsed": t.Elapsed})
+				ui.DynamicOn(t.watchStatus, func(status ThreadStatus) {
+					switch status {
+					case StatusWaiting:
+						components.StatusPill(pal.WarningBg, pal.Warning, icons.hand, false, a.t("status.waiting"))
+					case StatusRunning:
+						components.StatusPill(pal.SurfaceMuted, pal.TextMuted, nil, true, func() string {
+							if compact {
+								return a.t("status.running")
+							}
+							a.trackChat(&t.outputRev)
+							return a.tf("status.runningElapsed", map[string]any{"elapsed": t.Elapsed})
+						})
+					default:
+						components.StatusPill(pal.SuccessBg, pal.Success, icons.check, false, a.t("status.ready"))
 					}
-					components.StatusPill(pal.SurfaceMuted, pal.TextMuted, nil, true, lbl)
-				default:
-					components.StatusPill(pal.SuccessBg, pal.Success, icons.check, false, a.t("status.ready"))
-				}
+				})
 			})
 
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -1725,6 +1728,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		textSig := m.ensureTextSig()
 		doneSig := m.ensureDoneSig()
 		prose := ui.NewMemo(func() replyProse {
+			trackRev(&t.turnRev)
 			_ = textSig.Get()
 			_ = doneSig.Get()
 			before, question, after := resolveMessageQuestions(t, m, displayMessageText(t, m))
@@ -1735,7 +1739,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			return reply
 		})
 		groups := ui.NewMemoFunc(func() []activityGroup {
-			_ = a.sig.chatRev.Get()
+			a.trackChat(&m.activityRev)
 			return m.activityGroups(prose.Get())
 		}, func(a, b []activityGroup) bool {
 			return slices.EqualFunc(a, b, func(a, b activityGroup) bool {
@@ -1747,12 +1751,13 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		ui.Show(func() bool { return len(groups.Get()) > 0 }, func() {
 			ui.Dynamic(func() {
 				_ = a.sig.chatRev.Get()
+				_ = doneSig.Get()
 				_ = a.sig.locale.Get()
 				a.renderWorkStatus(pal, pane, t, m, false, nil)
 			})
 		}, func() {
 			ui.Show(func() bool {
-				_ = a.sig.chatRev.Get()
+				a.trackChat(&m.activityRev)
 				return m.ThinkingLive || m.Reasoning != nil || m.Tools != nil
 			}, func() {
 				a.renderWorkLog(pal, pane, t, m)
@@ -1761,15 +1766,21 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				ui.Dynamic(func() {
 					_ = a.sig.chatRev.Get()
 					_ = a.sig.locale.Get()
+					trackRev(&t.turnRev)
 					a.renderCIResults(pal, pane, t, m)
 				})
 			})
 		})
 
+		steps := ui.NewMemoFunc(func() []PlanStep {
+			a.trackChat(&m.activityRev)
+			return m.PlanSteps
+		}, slices.Equal[[]PlanStep])
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
+			_ = doneSig.Get()
 			_ = a.sig.locale.Get()
-			if len(m.PlanSteps) > 0 {
+			if len(steps.Get()) > 0 {
 				a.renderPlanCard(pal, pane, m)
 			}
 		})
@@ -1791,8 +1802,8 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			})
 			if g.Peek().question {
 				ui.Dynamic(func() {
-					_ = a.sig.chatRev.Get()
-					_ = a.sig.diffRev.Get()
+					a.trackChat(&t.turnRev)
+					_ = textSig.Get()
 					_ = a.sig.locale.Get()
 					defer a.bindRenderThread(t)()
 					if _, card, _ := resolveMessageQuestions(t, m, displayMessageText(t, m)); card != nil {
@@ -1823,18 +1834,24 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		}, doneSig, a.markdownLinkOptions(&a.MarkdownOpts, pane, t))
 		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return strings.TrimSpace(tail()) == "" })
 
+		inlineQuestion := ui.NewMemo(func() bool {
+			entries := groups.Get()
+			return len(entries) > 0 && entries[len(entries)-1].afterQuestion
+		})
 		ui.Dynamic(func() {
-			_ = a.sig.chatRev.Get()
-			_ = a.sig.diffRev.Get()
+			a.trackChat(&t.turnRev)
 			_ = a.sig.locale.Get()
-			_ = doneSig.Get()
+			// During streaming, keep approvals and PR links mounted while the
+			// prose and any linked images continue to grow.
+			if doneSig.Get() || m.Questions != nil {
+				_ = textSig.Get()
+			}
 			defer a.bindRenderThread(t)()
 
 			displayText := displayMessageText(t, m)
 			_, qCard, afterText := resolveMessageQuestions(t, m, displayText)
 			isLast := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
-			entries := groups.Get()
-			questionInline := len(entries) > 0 && entries[len(entries)-1].afterQuestion
+			questionInline := inlineQuestion.Get()
 			if qCard != nil && !questionInline {
 				a.renderQuestionCard(pal, pane, tab, t, m, qCard, isLast)
 			}
@@ -1848,9 +1865,10 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				}
 				markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular))
 			}
-			if displayText != "" {
-				a.renderMessageImageGallery(pal, t, m, displayText)
-			}
+			ui.Dynamic(func() {
+				_ = textSig.Get()
+				a.renderMessageImageGallery(pal, t, m, displayMessageText(t, m))
+			})
 
 			pending := m.pendingApproval()
 			for _, ap := range m.Approvals {
@@ -1944,15 +1962,23 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderUsage(pal, m.Usage)
 			}
 
-			if m.InlineDiff != nil {
+			ui.Dynamic(func() {
+				trackRev(&t.filesRev)
+				if m.InlineDiff == nil {
+					return
+				}
+				_ = a.sig.diffRev.Get()
 				if files := inlineDiffFiles(t, m.InlineDiff); len(files) > 0 {
 					a.renderChangedFilesCard(pal, pane, t, m, m.InlineDiff, files)
 				}
-			}
+			})
 
-			if m.CreatedPR != nil {
-				a.renderCreatedPRRow(pal, m.CreatedPR)
-			}
+			ui.DynamicOn(func() *PRBadge {
+				a.trackChat(&m.activityRev)
+				return m.CreatedPR
+			}, func(pr *PRBadge) {
+				a.renderCreatedPRRow(pal, pr)
+			})
 
 			if isLast && !m.ThinkingLive && len(m.Suggestions) > 0 && t != nil && t.Status != StatusRunning {
 				a.renderPromptSuggestions(pal, pane, tab, t, m)
@@ -2198,11 +2224,11 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 		return m.Tools.Items
 	}
 	hasTools := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return slices.ContainsFunc(items(), func(item *ToolCallItem) bool { return item.Kind != "reasoning" })
 	})
 	hasInterleavedReasoning := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return slices.ContainsFunc(items(), func(item *ToolCallItem) bool { return item.Kind == "reasoning" })
 	})
 	legacyReasoning := func() *ReasoningBlock {
@@ -2212,16 +2238,21 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 		return m.Reasoning
 	}
 	expanded := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return (m.ThinkingLive && !m.WorkLiveCollapsed) || (!m.ThinkingLive && m.WorkOpen)
+	})
+	canToggle := ui.NewMemo(func() bool {
+		a.trackChat(&m.activityRev)
+		return len(items()) > 0 || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0)
 	})
 
 	ui.Column().Key("work-"+m.ID).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
+			_ = m.ensureDoneSig().Get()
 			_ = a.sig.locale.Get()
 			var toggle func()
-			if hasTools.Get() || hasInterleavedReasoning.Get() || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0) {
+			if canToggle.Get() {
 				toggle = func() {
 					if m.ThinkingLive {
 						m.WorkLiveCollapsed = !m.WorkLiveCollapsed
@@ -2255,13 +2286,13 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 				}, func() { m.Tools.Open = !m.Tools.Open }, legacyReasoning, func() bool { return m.ThinkingLive })
 			}, func() {
 				ui.Show(func() bool {
-					_ = a.sig.chatRev.Get()
+					a.trackChat(&m.activityRev)
 					return hasInterleavedReasoning.Get() || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0)
 				}, func() {
 					ui.Column().
 						Style(style.Width(style.Fill), style.Margin(0, 0, 2, 6), style.Padding(1, 0, 1, 12), style.BorderColor(pal.BorderSubtle), style.Gap(4), style.BorderWidth(0, 0, 0, 1)).
 						Children(func() {
-							a.renderLegacyReasoning(pal, pane, t, legacyReasoning)
+							a.renderLegacyReasoning(pal, pane, t, m, legacyReasoning)
 							a.renderToolRail(pal, pane, t, m, items)
 						})
 				})
@@ -2301,20 +2332,23 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 			button.OnClick(toggle)
 		}
 		if !m.ThinkingLive {
-			a.renderCIResults(pal, pane, t, m)
+			ui.Dynamic(func() {
+				trackRev(&t.turnRev)
+				a.renderCIResults(pal, pane, t, m)
+			})
 		}
 	})
 }
 
 func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, id string, group func() ToolCallGroup, toggle func(), legacyReasoning func() *ReasoningBlock, livePreview func() bool) {
 	groupLabel := ui.NewMemo(func() string {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		_ = a.sig.locale.Get()
 		g := group()
 		return a.localizedToolGroupLabel(&g)
 	})
 	preview := ui.NewMemo(func() string {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		_ = a.sig.locale.Get()
 		if !livePreview() {
 			return ""
@@ -2324,7 +2358,7 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 		return a.activeWorkPreview(&g)
 	})
 	open := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return group().Open
 	})
 	ui.Column().Key(id).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
@@ -2367,7 +2401,7 @@ func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread,
 				).
 				Children(func() {
 					if legacyReasoning != nil {
-						a.renderLegacyReasoning(pal, pane, t, legacyReasoning)
+						a.renderLegacyReasoning(pal, pane, t, m, legacyReasoning)
 					}
 					a.renderToolRail(pal, pane, t, m, func() []*ToolCallItem { return group().Items })
 				})
@@ -2392,7 +2426,7 @@ func hookName(item *ToolCallItem) string {
 
 func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, m *Message, items func() []*ToolCallItem) {
 	list := ui.NewMemoFunc(func() [][]*ToolCallItem {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		// Group at render time so streamed completions can still address each invocation by ID.
 		all := slices.Clone(items())
 		rows := make([][]*ToolCallItem, 0, len(all))
@@ -2415,10 +2449,10 @@ func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, 
 			a.renderHookGroup(pal, pane, t, m, row)
 		}, func() {
 			ui.Show(func() bool {
-				_ = a.sig.chatRev.Get()
+				a.trackChat(&m.activityRev)
 				return item.Kind == "reasoning"
 			}, func() {
-				a.renderReasoningTextRow(pal, pane, t, item.ID, func() string { return item.Detail }, func() bool { return item.Open }, func() { item.Open = !item.Open })
+				a.renderReasoningTextRow(pal, pane, t, m, item.ID, func() string { return item.Detail }, func() bool { return item.Open }, func() { item.Open = !item.Open })
 			}, func() {
 				a.renderToolRailItem(pal, pane, t, m, item, false)
 			})
@@ -2426,30 +2460,30 @@ func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, 
 	})
 }
 
-func (a *App) renderLegacyReasoning(pal components.Palette, pane *ChatPane, t *Thread, reasoning func() *ReasoningBlock) {
+func (a *App) renderLegacyReasoning(pal components.Palette, pane *ChatPane, t *Thread, m *Message, reasoning func() *ReasoningBlock) {
 	ui.DynamicOn(func() *ReasoningBlock {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return reasoning()
 	}, func(r *ReasoningBlock) {
 		if r != nil {
-			a.renderReasoningTextRow(pal, pane, t, r.ID, func() string { return strings.Join(r.Steps, "\n\n") }, func() bool { return r.Open }, func() { r.Open = !r.Open })
+			a.renderReasoningTextRow(pal, pane, t, m, r.ID, func() string { return strings.Join(r.Steps, "\n\n") }, func() bool { return r.Open }, func() { r.Open = !r.Open })
 		}
 	})
 }
 
 // renderReasoningTextRow renders an expandable heading and its Markdown.
-func (a *App) renderReasoningTextRow(pal components.Palette, pane *ChatPane, t *Thread, key string, text func() string, open func() bool, toggle func()) {
+func (a *App) renderReasoningTextRow(pal components.Palette, pane *ChatPane, t *Thread, m *Message, key string, text func() string, open func() bool, toggle func()) {
 	label := ui.NewMemo(func() string {
 		_ = a.sig.locale.Get()
 		return a.t("chat.reasoning")
 	})
 	body := ui.NewMemo(func() string {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return strings.TrimSpace(text())
 	})
 	hasBody := ui.NewMemo(func() bool { return body.Get() != "" })
 	expanded := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return hasBody.Get() && open()
 	})
 
@@ -2496,50 +2530,54 @@ func (a *App) renderReasoningTextRow(pal components.Palette, pane *ChatPane, t *
 func (a *App) renderHookGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, runs *ui.Store[[]*ToolCallItem]) {
 	first := runs.Peek()[0]
 	open := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return first.hookGroupOpen
 	})
+	type hookSummary struct {
+		name, count, failureText string
+		running, denied, stopped bool
+	}
+	summary := ui.NewMemo(func() hookSummary {
+		a.trackChat(&m.activityRev)
+		_ = a.sig.locale.Get()
+		items := runs.Get()
+		info := hookSummary{name: hookName(first), count: a.tf("chat.hookRunCount", map[string]any{"count": len(items)})}
+		var failures int
+		for _, run := range items {
+			if run.Failed {
+				failures++
+			}
+			info.running = info.running || run.Running
+			info.denied = info.denied || run.Meta == "denied"
+			info.stopped = info.stopped || run.Meta == "stopped"
+		}
+		if failures > 0 {
+			info.failureText = a.tf("chat.hookFailures", map[string]any{"count": failures})
+		}
+		return info
+	})
 	ui.Column().Key("hook-group-"+first.ID).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-		ui.Dynamic(func() {
-			_ = a.sig.chatRev.Get()
-			_ = a.sig.locale.Get()
-			items := runs.Get()
-			name := hookName(first)
-			count := a.tf("chat.hookRunCount", map[string]any{"count": len(items)})
-			var failures int
-			var running, denied, stopped bool
-			for _, run := range items {
-				if run.Failed {
-					failures++
-				}
-				running = running || run.Running
-				denied = denied || run.Meta == "denied"
-				stopped = stopped || run.Meta == "stopped"
-			}
-			var failureText string
-			if failures > 0 {
-				failureText = a.tf("chat.hookFailures", map[string]any{"count": failures})
-			}
+		ui.DynamicOn(summary.Get, func(info hookSummary) {
 			row := ui.ButtonBase().
 				Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(7), style.Gap(7), style.Align(style.Center),
 					style.Cursor(style.CursorPointer), style.Hover(style.Background(pal.SurfaceHover)), components.HoverTransition).
-				Label(name + " " + count).Description(failureText).Expanded(open).Busy(running)
+				Label(info.name + " " + info.count).Description(info.failureText).Expanded(open).Busy(info.running)
 			row.Children(func() {
 				ui.Icon(toolIconFor("status", "")).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.NoShrink(true))
 				ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.Text(name).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.MinWidth(0))
-					ui.Text(count).Style(style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					ui.Text(info.name).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.MinWidth(0))
+					ui.Text(info.count).Style(style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
 				})
-				if failureText != "" {
-					ui.Text(failureText).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Danger), style.SingleLine(true), style.NoShrink(true))
+				if info.failureText != "" {
+					ui.Text(info.failureText).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Danger), style.SingleLine(true), style.NoShrink(true))
 				}
-				if denied {
+				if info.denied {
 					ui.Text(a.t("chat.denyStatus")).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
 				}
-				if stopped {
+				if info.stopped {
 					ui.Text(a.t("chat.toolStopped")).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.NoShrink(true))
 				}
-				if running {
+				if info.running {
 					ui.Spinner().Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.NoShrink(true))
 				}
 				components.AnimatedChevron(icons.chevronR, open, 11, pal.TextMuted)
@@ -2563,7 +2601,7 @@ func (a *App) renderHookGroup(pal components.Palette, pane *ChatPane, t *Thread,
 
 func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thread, m *Message, item *ToolCallItem, hookSource bool) {
 	display := ui.NewMemo(func() resolvedToolDisplay {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		_ = a.sig.locale.Get()
 		defer a.bindRenderThread(t)()
 		disp := a.resolveToolDisplay(item)
@@ -2581,22 +2619,41 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 		return disp
 	})
 	detail := ui.NewMemo(func() string { return display.Get().ExpandedDetail })
+	// A command can stream many chunks between press and release. Only
+	// rebuild the button when its visible header or available actions change.
+	type toolHeader struct {
+		display         resolvedToolDisplay
+		parentID, meta  string
+		running, failed bool
+		exitCode        *int
+	}
+	header := ui.NewMemoFunc(func() toolHeader {
+		a.trackChat(&m.activityRev)
+		disp := display.Get()
+		disp.ExpandedDetail = ""
+		return toolHeader{disp, item.ParentID, item.Meta, item.Running, item.Failed, item.ExitCode}
+	}, func(x, y toolHeader) bool {
+		// Resolving a file path allocates a new reference even for the same file.
+		if a, b := x.display.FileRef, y.display.FileRef; a != nil && b != nil && *a == *b {
+			x.display.FileRef = b
+		}
+		return x == y
+	})
 	hasDetail := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return detail.Get() != "" || len(item.Images) > 0
 	})
 	open := ui.NewMemo(func() bool {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&m.activityRev)
 		return item.Open
 	})
 
 	ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
-			_ = a.sig.diffRev.Get()
 			_ = a.sig.locale.Get()
 			defer a.bindRenderThread(t)()
-			a.renderToolRailHeader(pal, pane, t, m, item, display.Get(), hasDetail.Get(), open)
+			a.renderToolRailHeader(pal, pane, t, m, item, header.Get().display, hasDetail.Get(), open)
 		})
 		ui.Show(func() bool { return open.Get() && hasDetail.Get() }, func() {
 			ui.Box().Key("tool-card-"+item.ID).Style(style.Padding(4, 0, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
@@ -2612,11 +2669,11 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 										Selectable()
 								})
 								ui.Show(func() bool {
-									_ = a.sig.chatRev.Get()
+									a.trackChat(&m.activityRev)
 									return len(item.Images) > 0
 								}, func() {
 									ui.Dynamic(func() {
-										_ = a.sig.chatRev.Get()
+										a.trackChat(&m.activityRev)
 										a.renderToolImages(pal, item.Images)
 									})
 								})
@@ -2641,6 +2698,10 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 	var diffIdx = -1
 	var diffFile *DiffFile
 	if disp.FileRef != nil {
+		_ = a.sig.diffRev.Get()
+		if t != nil {
+			trackRev(&t.filesRev)
+		}
 		diffIdx, diffFile = findToolDiffFile(t, m, disp.FileRef.RelPath)
 	}
 	isImageFile := disp.FileRef != nil && !item.Running && !item.Failed && isSupportedImageExt(disp.FileRef.Name)
@@ -3290,7 +3351,7 @@ func (a *App) bindApprovalShortcuts(pane *ChatPane, t *Thread) {
 	c := ui.Current()
 	// The shortcut must stay mounted when its message scrolls out of the list.
 	ui.Dynamic(func() {
-		_ = a.sig.chatRev.Get()
+		a.trackChat(&t.turnRev)
 		m, ap := t.pendingApprovalMessage()
 		if ap == nil || m.IsUser || (ap.Options != nil && !slices.Contains(ap.Options, agent.ApprovalAllowOnce)) {
 			return
@@ -3555,7 +3616,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 			}
 
 			ui.Effect(func() {
-				_ = a.sig.chatRev.Get()
+				a.trackChat(&t.terminalRev)
 				st := tab.trayScroll()
 				nearTrayBottom := ui.Untrack(func() bool {
 					return st.MaxY() <= 0 || st.Y() >= st.MaxY()-24
@@ -3568,7 +3629,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 
 			ui.ScrollView().Key("tray-scroll-"+tab.ID).TrackScroll(tab.trayScroll()).Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 14), style.Background(pal.Background)).Children(func() {
 				ui.Dynamic(func() {
-					_ = a.sig.chatRev.Get()
+					a.trackChat(&t.terminalRev)
 					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
 						for _, line := range t.TerminalLogs {
 							col := pal.TextMuted
@@ -3776,7 +3837,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 		Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(740), style.Gap(8)).Children(func() {
 				ui.Dynamic(func() {
-					_ = a.sig.chatRev.Get()
+					a.trackChat(&t.turnRev)
 					_ = a.sig.locale.Get()
 					isRunning, _ := threadActiveRun(t)
 					if len(t.Queue) > 0 {
@@ -3841,7 +3902,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					var area *ui.TextAreaElement
 					area = ui.TextAreaBase(composerSig).
 						Placeholder(func() string {
-							_ = a.sig.chatRev.Get()
+							a.trackChat(&t.turnRev)
 							_ = a.sig.locale.Get()
 							switch {
 							case func() bool { r, _ := threadActiveRun(t); return r }():
@@ -3903,7 +3964,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
 
 					ui.Dynamic(func() {
-						_ = a.sig.chatRev.Get()
+						a.trackChat(&t.turnRev)
 						_ = a.sig.panesRev.Get()
 						_ = a.sig.overlayRev.Get()
 						_ = a.sig.locale.Get()
