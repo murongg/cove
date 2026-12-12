@@ -15,7 +15,7 @@ func piCommands(ctx context.Context, bin string, req RunRequest) ([]SlashCommand
 	var result struct {
 		Commands []SlashCommand `json:"commands"`
 	}
-	if err := callPiCommand(ctx, bin, req, "get_commands", nil, &result); err != nil {
+	if err := callPiCommand(ctx, bin, req, "get_commands", nil, &result, nil); err != nil {
 		return nil, err
 	}
 	var commands []SlashCommand
@@ -34,7 +34,7 @@ func startPiCompact(ctx context.Context, bin string, req RunRequest, instruction
 		defer close(done)
 		defer cancel()
 		params := map[string]string{"customInstructions": instructions}
-		err := callPiCommand(ctx, bin, req, "compact", params, nil)
+		err := callPiCommand(ctx, bin, req, "compact", params, nil, emit)
 		if emit == nil {
 			return
 		}
@@ -53,11 +53,11 @@ func startPiCompact(ctx context.Context, bin string, req RunRequest, instruction
 	return NewRunHandle(cancel, done)
 }
 
-func callPiCommand(ctx context.Context, bin string, req RunRequest, method string, params map[string]string, result any) error {
+func callPiCommand(ctx context.Context, bin string, req RunRequest, method string, params map[string]string, result any, emit func(Event)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	args := append([]string{"--mode", "rpc"}, buildPiArgs(req, false)...)
+	args := buildPiArgs(req, true)
 	if req.SessionID == "" {
 		args = append(args, "--no-session")
 	}
@@ -105,7 +105,14 @@ func callPiCommand(ctx context.Context, bin string, req RunRequest, method strin
 			Error   string          `json:"error"`
 			Data    json.RawMessage `json:"data"`
 		}
-		if json.Unmarshal(scan.Bytes(), &reply) != nil || reply.Type != "response" || reply.Command != method {
+		if json.Unmarshal(scan.Bytes(), &reply) != nil {
+			continue
+		}
+		if reply.Type == "extension_ui_request" {
+			handlePiDialog(ctx, stdin, scan.Bytes(), emit)
+			continue
+		}
+		if reply.Type != "response" || reply.Command != method {
 			continue
 		}
 		if !reply.Success {

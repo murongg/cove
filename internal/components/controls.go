@@ -242,7 +242,18 @@ func SearchInput(pal Palette, value *ui.Signal[string], placeholder string, sear
 // dialogs and settings forms with smooth focus ring elevation.
 func TextField(pal Palette, key string, value *ui.Signal[string], placeholder string) *ui.TextInputElement {
 	in := ui.TextInputBase(value).Placeholder(placeholder)
-	in.Key(key).Style(
+	in.Key(key).Style(textFieldStyle(pal))
+	return in
+}
+
+func TextArea(pal Palette, key string, value *ui.Signal[string], placeholder string) *ui.TextAreaElement {
+	in := ui.TextAreaBase(value).Placeholder(placeholder).Lines(3, 7)
+	in.Key(key).Style(textFieldStyle(pal))
+	return in
+}
+
+func textFieldStyle(pal Palette) s.Attr {
+	return s.Of(
 		s.PlaceholderColor(pal.TextMuted),
 		s.Padding(8, 11),
 		s.Radius(RadiusControl),
@@ -256,7 +267,6 @@ func TextField(pal Palette, key string, value *ui.Signal[string], placeholder st
 		s.Focused(s.BorderColor(pal.BorderStrong)),
 		HoverTransition,
 	)
-	return in
 }
 
 // Switch renders a calm monochrome pill toggle switch with a spring-animated

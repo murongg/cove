@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -14,6 +16,7 @@ import (
 type QuestionOption struct {
 	Number      int    `json:"number"`
 	Label       string `json:"label"`
+	LabelKey    string `json:"label_key,omitempty"`
 	Description string `json:"description"`
 	Recommended bool   `json:"recommended"`
 	Value       string `json:"-"` // Original label when the protocol expects it verbatim.
@@ -21,12 +24,60 @@ type QuestionOption struct {
 
 // QuestionItem represents a single clarifying question with selectable choices.
 type QuestionItem struct {
-	Prompt      string           `json:"prompt"`
-	MultiSelect bool             `json:"multi_select"`
-	Options     []QuestionOption `json:"options"`
-	HasOther    bool             `json:"has_other"` // Suppresses the card's additional free-text option.
-	Required    bool             `json:"required"`
-	IsSecret    bool             `json:"is_secret,omitempty"`
+	Prompt      string             `json:"prompt"`
+	MultiSelect bool               `json:"multi_select"`
+	Options     []QuestionOption   `json:"options"`
+	HasOther    bool               `json:"has_other"` // Suppresses the card's additional free-text option.
+	Required    bool               `json:"required"`
+	IsSecret    bool               `json:"is_secret,omitempty"`
+	Number      *QuestionNumber    `json:"number,omitempty"`
+	TextInput   *QuestionTextInput `json:"text_input,omitempty"`
+}
+
+type QuestionTextInput struct {
+	Placeholder string `json:"placeholder,omitempty"`
+	Prefill     string `json:"prefill,omitempty"`
+	Multiline   bool   `json:"multiline,omitempty"`
+}
+
+type QuestionNumber struct {
+	Integer bool     `json:"integer,omitempty"`
+	Minimum *float64 `json:"minimum,omitempty"`
+	Maximum *float64 `json:"maximum,omitempty"`
+}
+
+func (n QuestionNumber) Parse(text string) (any, bool) {
+	text = strings.TrimSpace(text)
+	if !json.Valid([]byte(text)) {
+		return nil, false
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) ||
+		(n.Minimum != nil && value < *n.Minimum) || (n.Maximum != nil && value > *n.Maximum) {
+		return nil, false
+	}
+	if n.Integer {
+		i, err := strconv.ParseInt(text, 10, 64)
+		return i, err == nil
+	}
+	return value, true
+}
+
+func yesNoOptions() []QuestionOption {
+	return []QuestionOption{
+		{Number: 1, Label: "Yes", LabelKey: "chat.questionYes"},
+		{Number: 2, Label: "No", LabelKey: "chat.questionNo"},
+	}
+}
+
+func questionPrompt(parts ...string) string {
+	var lines []string
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" && !slices.Contains(lines, part) {
+			lines = append(lines, part)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 type QuestionAnswer struct {

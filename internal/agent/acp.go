@@ -207,6 +207,7 @@ type acpPermissionParams struct {
 }
 
 type acpPermissionToolCall struct {
+	Content    json.RawMessage `json:"content"`
 	ToolCallID string          `json:"toolCallId"`
 	Name       string          `json:"name"`
 	Title      string          `json:"title"`
@@ -585,7 +586,7 @@ func startACP(
 				partial := extractACPToolOutput(upd.Content, upd.RawOutput)
 				if strings.EqualFold(name, "ask_question") || strings.EqualFold(name, "AskUserQuestion") {
 					if qs := ParseStructuredQuestions(rawIn); len(qs) > 0 {
-						emit(Event{Kind: EventQuestions, Questions: qs})
+						emit(Event{Kind: EventQuestions, ToolID: id, Questions: qs})
 					}
 				}
 				toolsMu.Lock()
@@ -739,7 +740,7 @@ func startACP(
 				}
 				if strings.EqualFold(resolvedName, "ask_question") || strings.EqualFold(resolvedName, "AskUserQuestion") {
 					if qs := ParseStructuredQuestions(mergedRawIn); len(qs) > 0 {
-						emit(Event{Kind: EventQuestions, Questions: qs})
+						emit(Event{Kind: EventQuestions, ToolID: id, Questions: qs})
 					}
 				}
 
@@ -817,13 +818,9 @@ func startACP(
 				})
 				return
 			}
-			if req.Provider == ProviderHermes {
-				if questions, prepare := hermesPermissionQuestion(p); len(questions) > 0 {
-					questionsHandler.ask(rawID, questions, prepare)
-					return
-				}
+			if questionsHandler.permission(req.Provider, rawID, p) {
+				return
 			}
-
 			permMu.Lock()
 			permSeq++
 			apID := fmt.Sprintf("acp-ap-%d", permSeq)
@@ -884,12 +881,9 @@ func startACP(
 
 				hasID := len(msg.ID) > 0 && string(msg.ID) != "null"
 				if msg.Method != "" && hasID {
-					switch msg.Method {
-					case "session/request_permission":
+					if msg.Method == "session/request_permission" {
 						handlePermissionRequest(msg.ID, msg.Params)
-					case "elicitation/create":
-						questionsHandler.elicit(msg.ID, msg.Params)
-					default:
+					} else if !questionsHandler.handle(req.Provider, msg) {
 						_ = writeJSON(map[string]any{
 							"jsonrpc": "2.0",
 							"id":      msg.ID,

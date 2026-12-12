@@ -1261,6 +1261,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if len(ev.Questions) > 0 {
 			card := newQuestionCardState(ev.Questions, true)
 			card.QuestionID = ev.QuestionID
+			card.toolID = ev.ToolID
 			if ev.AsyncQuestionID != "" {
 				card.ID = "async-" + ev.AsyncQuestionID
 				card.ReplyAsMessage = true

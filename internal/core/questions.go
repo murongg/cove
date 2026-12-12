@@ -67,7 +67,12 @@ func (in AnswerQuestionInput) Validate(items []agent.QuestionItem, canCancel boo
 	answered := false
 	for i, item := range items {
 		answer := in.Answers[i]
-		other := strings.TrimSpace(answer.Other) != ""
+		other := item.TextInput != nil || strings.TrimSpace(answer.Other) != ""
+		if item.Number != nil && other {
+			if _, ok := item.Number.Parse(answer.Other); !ok {
+				return false
+			}
+		}
 		count := len(answer.Selected)
 		if other {
 			count++

@@ -13,10 +13,10 @@ import (
 	"cove/internal/process"
 )
 
-func buildPiArgs(req RunRequest, jsonMode bool) []string {
+func buildPiArgs(req RunRequest, rpc bool) []string {
 	var args []string
-	if jsonMode {
-		args = append(args, "--mode", "json")
+	if rpc {
+		args = append(args, "--mode", "rpc")
 	}
 	if req.SessionID != "" {
 		args = append(args, "--session", req.SessionID)
@@ -26,11 +26,6 @@ func buildPiArgs(req RunRequest, jsonMode bool) []string {
 	}
 	if effort := strings.TrimSpace(req.Effort); effort != "" {
 		args = append(args, "--thinking", effort)
-	}
-	if jsonMode {
-		for _, image := range req.Images {
-			args = append(args, "@"+image)
-		}
 	}
 	return args
 }
@@ -47,18 +42,7 @@ func startPi(ctx context.Context, bin string, req RunRequest, emit func(Event)) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	stream := &piStream{}
-	// Send the prompt on stdin so Pi never treats a leading '-' or '@' as a CLI option or local file.
-	return startSubprocess(ctx, bin, buildPiArgs(req, true), req, strings.NewReader(req.Prompt), stream.parse, func(event Event) {
-		if emit == nil {
-			return
-		}
-		if event.Kind == EventDone {
-			stream.finish(event, emit)
-			return
-		}
-		emit(event)
-	})
+	return startPiRPC(ctx, bin, req, emit)
 }
 
 func piCommand(bin string, args []string) (string, []string, error) {

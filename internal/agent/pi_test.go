@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,21 +20,39 @@ func TestPiRunner(t *testing.T) {
 	script := `#!/bin/sh
 set -eu
 [ "$PWD" = "$TEST_PI_WORKTREE" ]
-if [ "$1 $2" = "--mode rpc" ]; then
-  IFS= read -r request
-  case "$request" in
-    *get_commands*) printf '%s\n' '{"type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"check-example","description":"Check example"}]}}' ;;
-    *notes*compact*) printf '%s\n' '{"type":"response","command":"compact","success":true,"data":{}}' ;;
-    *) exit 1 ;;
-  esac
-  exit 0
-fi
-[ "$*" = "--mode json --session test-session" ]
+[ "$*" = "--mode rpc --session test-session" ]
+IFS= read -r request
+case "$request" in
+  *get_commands*) printf '%s\n' '{"type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"check-example","description":"Check example"}]}}'; exit 0 ;;
+  *notes*compact*) printf '%s\n' '{"type":"response","command":"compact","success":true,"data":{}}'; exit 0 ;;
+  *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"test-session"}}' ;;
+  *) exit 1 ;;
+esac
 IFS= read -r prompt
-[ "$prompt" = '@test-prompt' ]
-printf '%s\n' '{"type":"session","id":"test-session"}'
+case "$prompt" in *'"message":"@test-prompt\n"'*) ;; *) exit 2 ;; esac
+case "$prompt" in *'"data":"bW9jaw=="'*'"mimeType":"image/png"'*) ;; *) exit 3 ;; esac
+printf '%s\n' '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"agent_end","willRetry":true}'
+printf '%s\n' '{"type":"extension_ui_request","id":"ignored","method":"notify","message":"Mock"}'
+printf '%s\n' '{"type":"extension_ui_request","id":"choice","method":"select","title":"Color?","options":["Amber","Blue (Recommended)"]}'
+IFS= read -r response
+case "$response" in *'"id":"choice"'*'"type":"extension_ui_response"'*'"value":"Blue (Recommended)"'*) ;; *) exit 4 ;; esac
+printf '%s\n' '{"type":"extension_ui_request","id":42,"method":"confirm","title":"Include labels?","message":"Mock detail"}'
+IFS= read -r response
+case "$response" in *'"confirmed":false'*'"id":42'*) ;; *) exit 5 ;; esac
+printf '%s\n' '{"type":"extension_ui_request","id":"note","method":"input","title":"Note?"}'
+IFS= read -r response
+case "$response" in *'"id":"note"'*'"value":"example"'*) ;; *) exit 6 ;; esac
+printf '%s\n' '{"type":"extension_ui_request","id":"edit","method":"editor","title":"Edit","prefill":"old"}'
+IFS= read -r response
+case "$response" in *'"id":"edit"'*'"value":"  new\nline\n"'*) ;; *) exit 7 ;; esac
+printf '%s\n' '{"type":"extension_ui_request","id":"skip","method":"input","title":"Skip?"}'
+IFS= read -r response
+case "$response" in *'"cancelled":true'*'"id":"skip"'*) ;; *) exit 8 ;; esac
 printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Mock reply"}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+printf '%s\n' '{"type":"agent_end"}' '{"type":"agent_settled","aborted":false}'
+if IFS= read -r extra; then exit 9; fi
 `
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -47,28 +66,70 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
 	t.Setenv("TEST_PI_WORKTREE", worktree)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	image := filepath.Join(root, "mock.png")
+	if err := os.WriteFile(image, []byte("mock"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	events := make(chan Event, 16)
-	h, err := NewExecRunner().Start(ctx, RunRequest{Provider: ProviderPi, WorktreePath: worktree, SessionID: "test-session", Prompt: "@test-prompt\n"}, func(e Event) {
+	h, err := NewExecRunner().Start(ctx, RunRequest{Provider: ProviderPi, WorktreePath: worktree, SessionID: "test-session", Prompt: "@test-prompt\n", Images: []string{image}}, func(e Event) {
 		events <- e
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-h.Done():
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	close(events)
+	defer h.Cancel()
 	var kinds []EventKind
-	for e := range events {
+	var replies int
+	for {
+		var e Event
+		select {
+		case e = <-events:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if e.Kind == EventQuestions {
+			if len(e.Questions) != 1 || e.QuestionRequest == nil {
+				t.Fatalf("bad question %+v", e)
+			}
+			q := e.Questions[0]
+			var answer []QuestionAnswer
+			switch q.Prompt {
+			case "Color?", "Include labels?\nMock detail":
+				if !q.HasOther || len(q.Options) != 2 || e.QuestionRequest.Reply([]QuestionAnswer{{Other: "invalid"}}) {
+					t.Fatalf("invalid choice handling: %+v", q)
+				}
+				answer = []QuestionAnswer{{Selected: []int{1}}}
+			case "Note?":
+				answer = []QuestionAnswer{{Other: "example"}}
+			case "Edit":
+				answer = []QuestionAnswer{{Other: "  new\nline\n"}}
+			case "Skip?":
+			default:
+				t.Fatalf("unexpected question %+v", q)
+			}
+			if !e.QuestionRequest.Reply(answer) || e.QuestionRequest.Reply(answer) {
+				t.Fatal("expected exactly one reply")
+			}
+			replies++
+			continue
+		}
 		kinds = append(kinds, e.Kind)
+		if e.Kind == EventDone {
+			break
+		}
+		if e.Kind == EventSession && e.SessionID != "test-session" {
+			t.Fatalf("session: %q", e.SessionID)
+		}
 		if e.Kind == EventCommands && (len(e.Commands) != 1 || e.Commands[0].Name != "check-example") {
 			t.Fatalf("Pi command list = %+v", e.Commands)
 		}
 		if e.Kind == EventError {
 			t.Fatalf("Pi runner failed: %s", e.Err)
 		}
+	}
+	<-h.Done()
+	if replies != 5 {
+		t.Fatalf("got %d dialogs", replies)
 	}
 	if !slices.Equal(kinds, []EventKind{EventCommands, EventText, EventSession, EventDone}) {
 		t.Fatalf("Pi runner event kinds = %v", kinds)
@@ -99,9 +160,9 @@ func TestPiCommands(t *testing.T) {
 	if err != nil || !slices.Equal(spec.Command, append([]string{"pi"}, want...)) {
 		t.Fatalf("interactive command = %+v, %v", spec, err)
 	}
-	wantJSON := append(append([]string{"--mode", "json"}, want...), "@/test/example.png")
-	if got := buildPiArgs(req, true); !slices.Equal(got, wantJSON) {
-		t.Fatalf("JSON args = %q, want %q", got, wantJSON)
+	wantRPC := append([]string{"--mode", "rpc"}, want...)
+	if got := buildPiArgs(req, true); !slices.Equal(got, wantRPC) {
+		t.Fatalf("RPC args = %q, want %q", got, wantRPC)
 	}
 }
 
@@ -279,5 +340,86 @@ func TestPiPreparingToolAndRetriedReply(t *testing.T) {
 	}
 	if events[4].ToolDetail != `{"path":` || events[5].ToolTarget != "example.txt" || events[6].Kind != EventToolStart {
 		t.Fatalf("missing tool call progress: %+v", events[3:7])
+	}
+}
+
+func TestPiRPCCompletion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix shell fixture")
+	}
+	for _, tc := range []struct{ name, reply, fail string }{
+		{"handled", `{"type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}`, ""},
+		{"failed", `{"type":"response","command":"prompt","success":false,"error":"mock rejection"}`, "mock rejection"},
+		{"premature-exit", `{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}`, "before"},
+		{"legacy", `{"type":"response","command":"prompt","success":true}
+{"type":"agent_end"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin := filepath.Join(root, "pi")
+			script := `#!/bin/sh
+set -eu
+IFS= read -r req
+case "$req" in *get_commands*) exit 0 ;; esac
+echo '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"new-session"}}'
+IFS= read -r req
+printf '%s\n' '` + tc.reply + `'
+`
+			if tc.name != "premature-exit" {
+				script += "IFS= read -r extra || :\n"
+			}
+			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var failure string
+			h, err := startPi(ctx, bin, RunRequest{Provider: ProviderPi, WorktreePath: root, Prompt: "mock"}, func(e Event) {
+				if e.Kind == EventError {
+					failure = e.Err
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-h.Done()
+			if ctx.Err() != nil || (tc.fail == "" && failure != "") || !strings.Contains(failure, tc.fail) {
+				t.Fatalf("failure=%q ctx=%v", failure, ctx.Err())
+			}
+		})
+	}
+}
+
+func TestPiCompactQuestion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix shell fixture")
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "pi")
+	script := `#!/bin/sh
+set -eu
+IFS= read -r command
+printf '%s\n' '{"type":"extension_ui_request","method":"confirm","id":"mock-compact","title":"Keep labels?"}'
+IFS= read -r reply
+case "$reply" in *'"confirmed":true'*'"id":"mock-compact"'*) ;; *) exit 2 ;; esac
+printf '%s\n' '{"type":"response","command":"compact","success":true,"data":{}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var asked, completed bool
+	h := startPiCompact(ctx, bin, RunRequest{Provider: ProviderPi, WorktreePath: root}, "", func(e Event) {
+		if e.Kind == EventQuestions {
+			asked = e.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}})
+		}
+		if e.Kind == EventStatus && e.StatusKey == "chat.statusContextCompacted" {
+			completed = true
+		}
+	})
+	<-h.Done()
+	if !asked || !completed {
+		t.Fatalf("asked %t completed %t", asked, completed)
 	}
 }

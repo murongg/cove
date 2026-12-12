@@ -176,7 +176,7 @@ esac`)
 		t.Fatalf("paths = %q, %v, want %q", got, err, want)
 	}
 	pi, err := wsl.linuxRequest(t.Context(), RunRequest{Provider: ProviderPi, WorktreePath: `C:\mock repo`, Images: []string{`D:\image.png`}})
-	if err != nil || !slices.Contains(buildPiArgs(pi, true), "@/vol/d/image.png") {
+	if err != nil || !slices.Equal(pi.Images, []string{`D:\image.png`}) {
 		t.Fatalf("Pi request = %+v, %v", pi, err)
 	}
 }
@@ -317,7 +317,7 @@ IFS= read -r unused || :`)
 		{ProviderOpenCode, []string{"acp"}},
 		{ProviderHermes, []string{"acp", "--accept-hooks"}},
 		{ProviderZCode, []string{"app-server", "--stdio"}},
-		{ProviderPi, []string{"--mode", "json"}},
+		{ProviderPi, []string{"--mode", "rpc"}},
 		{ProviderGrok, []string{"--no-auto-update", "agent", "stdio"}},
 		{ProviderMiMoCode, []string{"acp"}},
 		{ProviderKimi, []string{"acp"}},
