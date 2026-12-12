@@ -55,7 +55,7 @@ func (a *App) canStartHandoff(t *Thread, h *handoffInput) bool {
 
 func (a *App) stageSwitch(tab *ChatTab, src *Thread, prov Provider, model, effort string) {
 	h := a.makeHandoff(src, handoffContinue, prov, "", "", false)
-	if !a.canStartHandoff(src, h) {
+	if tab.edit != nil || !a.canStartHandoff(src, h) {
 		a.toast(a.t("handoff.busy"))
 		return
 	}
@@ -68,14 +68,18 @@ func (a *App) stageSwitch(tab *ChatTab, src *Thread, prov Provider, model, effor
 // The thread is Cove's timeline. The CLI session and its capabilities belong
 // only to the previous provider and cannot be resumed by the receiving one.
 func (a *App) switchAgent(t *Thread, h *handoffInput) {
-	// Returning to an ACP provider via a non-ACP agent must not check
-	// out that provider's old worker for this same Cove thread ID.
-	t.cacheGeneration = rand.Text()
+	t.resetAgentSession()
 	t.Provider, t.ModelID, t.Effort = h.target, h.model, h.effort
 	t.ModelLabel = a.composerModelLabel(h.target, h.model, h.effort, false)
 	t.Mode = h.mode
+	t.ContextWindowID, t.ContextOptions = "", nil
+}
+
+func (t *Thread) resetAgentSession() {
+	// A persistent ACP worker can retain the previous conversation even without a session ID.
+	t.cacheGeneration = rand.Text()
 	t.SessionID, t.SessionMode, t.ForkPending = "", "", false
-	t.ContextWindowID, t.ContextOptions, t.ContextUsed, t.ContextWindow = "", nil, 0, 0
+	t.ContextUsed, t.ContextWindow = 0, 0
 	t.AvailableCommands = nil
 	t.AgentTermCmd, t.AgentTermErr = "", ""
 }
