@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -323,6 +324,15 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.ExternalEditor = p.ExternalEditor
 	a.ThemeMode = p.ThemeMode
 	a.CompactDensity = p.CompactDensity
+	a.SidebarHidden = p.Sidebar.Hidden
+	a.PinnedSectionCollapsed = p.Sidebar.PinnedCollapsed
+	a.ProjectsSectionCollapsed = p.Sidebar.ProjectsCollapsed
+	a.ChatsSectionCollapsed = p.Sidebar.ChatsCollapsed
+	// Bulk actions can update these maps before any worktree row has rendered.
+	a.RepoCollapsed = make(map[string]bool, len(p.Sidebar.CollapsedRepos))
+	maps.Copy(a.RepoCollapsed, p.Sidebar.CollapsedRepos)
+	a.WorktreeCardCollapsed = make(map[string]bool, len(p.Sidebar.CollapsedWorktrees))
+	maps.Copy(a.WorktreeCardCollapsed, p.Sidebar.CollapsedWorktrees)
 	a.DiffLayout = p.DiffLayout
 	a.FontSize = config.ClampFontSize(p.FontSize)
 	a.UIFont = strings.TrimSpace(p.UIFont)
@@ -892,10 +902,23 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			quotaAgents = append(quotaAgents, string(m.Provider))
 		}
 	}
+	sidebar := config.SavedSidebar{
+		Hidden:            a.SidebarHidden,
+		PinnedCollapsed:   a.PinnedSectionCollapsed,
+		ProjectsCollapsed: a.ProjectsSectionCollapsed,
+		ChatsCollapsed:    a.ChatsSectionCollapsed,
+	}
+	// Snapshot only live groups. The background writer must not share mutable UI maps.
 	var savedRepos []config.SavedRepo
 	for _, r := range a.Repos {
 		if r.IsDemo {
 			continue
+		}
+		if a.RepoCollapsed[r.ID] {
+			if sidebar.CollapsedRepos == nil {
+				sidebar.CollapsedRepos = make(map[string]bool)
+			}
+			sidebar.CollapsedRepos[r.ID] = true
 		}
 		savedRepos = append(savedRepos, config.SavedRepo{
 			ID:         r.ID,
@@ -924,6 +947,15 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			continue
 		}
 		activeIDs[th.ID] = true
+		if len(a.WorktreeCardCollapsed) > 0 && !th.isQuickChat() {
+			key := worktreeGroupKey(th)
+			if a.WorktreeCardCollapsed[key] {
+				if sidebar.CollapsedWorktrees == nil {
+					sidebar.CollapsedWorktrees = make(map[string]bool)
+				}
+				sidebar.CollapsedWorktrees[key] = true
+			}
+		}
 		fp := threadMessagesFingerprint(th)
 		if fp != th.savedMsgFP {
 			th.savedMsgFP = fp
@@ -1009,6 +1041,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		Repos:             savedRepos,
 		Threads:           savedThreads,
 		ChatLayout:        a.savePaneLayout(a.chatLayout, activeIDs),
+		Sidebar:           sidebar,
 		WorkspaceName:     a.WorkspaceName,
 		ExternalEditor:    a.ExternalEditor,
 		ThemeMode:         a.ThemeMode,

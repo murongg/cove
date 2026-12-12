@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -106,6 +107,95 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			if got := app.activeTab().ThreadID; got != "" {
 				t.Errorf("sidebar actions changed the active tab to thread %q", got)
 			}
+		})
+	}
+}
+
+func TestSidebarRestoresCollapseStateAcrossRestarts(t *testing.T) {
+	for _, tc := range []struct {
+		locale string
+		theme  int
+	}{{"en", 1}, {"zh-Hans", 2}} {
+		t.Run(tc.locale, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preferences.json")
+			prefs := config.DefaultPreferences()
+			prefs.Onboarded = true
+			prefs.Locale = tc.locale
+			prefs.ThemeMode = tc.theme
+			prefs.Repos = []config.SavedRepo{{ID: "repo-1", Name: "mock-project", Path: t.TempDir()}}
+			prefs.Threads = []config.SavedThread{
+				{ID: "th-1", Title: "Active chat", Workspace: "quick"},
+				{ID: "th-2", RepoID: "repo-1", Title: "Nested session", Branch: "feat/alpha", WorktreePath: t.TempDir()},
+				{ID: "th-3", RepoID: "repo-1", Title: "Main session", Workspace: "main", Branch: "main", WorktreePath: prefs.Repos[0].Path},
+			}
+			open := func() (*App, *ui.Tester) {
+				app := NewApp()
+				app.DisableLiveTerminal()
+				app.ApplyPreferences(path, prefs)
+				return app, ui.NewTester(app.View, 1320, 840)
+			}
+			app, tester := open()
+			restart := func() {
+				t.Helper()
+				app.Close()
+				var err error
+				prefs, err = config.Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				app, tester = open()
+			}
+			click := func(label string) {
+				t.Helper()
+				if err := tester.Click(label); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fold := app.tf("sidebar.toggleWorktree", map[string]any{"branch": "alpha"})
+			toggle := app.t("tab.toggleSidebarLabel")
+			click(fold)
+			click(app.tf("sidebar.toggleMainRepo", map[string]any{"name": "mock-project"}))
+			click("mock-project")
+			click(app.t("sidebar.togglePinnedSection"))
+			click(app.t("sidebar.toggleProjectsSection"))
+			click(app.t("sidebar.toggleChatsSection"))
+			// Search temporarily reveals matching sessions even inside folded groups.
+			app.SearchQuery = "session"
+			app.Sync()
+			tester.Frame()
+			if !tester.HasText("Nested session") || !tester.HasText("Main session") {
+				t.Fatal("search should reveal both matching sessions")
+			}
+			click(toggle)
+			restart()
+			if !app.SidebarHidden || !app.PinnedSectionCollapsed || !app.ProjectsSectionCollapsed || !app.ChatsSectionCollapsed {
+				t.Fatalf("lost sidebar state: hidden=%v pinned=%v projects=%v chats=%v",
+					app.SidebarHidden, app.PinnedSectionCollapsed, app.ProjectsSectionCollapsed, app.ChatsSectionCollapsed)
+			}
+			click(toggle)
+			click(app.t("sidebar.toggleProjectsSection"))
+			if _, visible := tester.Find(fold); visible {
+				t.Fatal("repository reopened after restart")
+			}
+			click("mock-project")
+			if tester.HasText("Nested session") || tester.HasText("Main session") {
+				t.Fatal("worktree reopened after restart")
+			}
+			click(fold)
+			restart()
+			if !tester.HasText("Nested session") || tester.HasText("Main session") || !app.PinnedSectionCollapsed || !app.ChatsSectionCollapsed {
+				t.Fatal("reopening the worktree should preserve the other collapsed sections")
+			}
+
+			// A folded repository can be expanded in bulk before any worktree is rendered.
+			click(app.tf("sidebar.toggleMainRepo", map[string]any{"name": "mock-project"}))
+			click("mock-project")
+			restart()
+			click(app.tf("sidebar.expandRepoSessions", map[string]any{"name": "mock-project"}))
+			if !tester.HasText("Nested session") || !tester.HasText("Main session") {
+				t.Fatal("expanding the restored repository should reveal both sessions")
+			}
+			app.Close()
 		})
 	}
 }
