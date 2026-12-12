@@ -1015,14 +1015,15 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				th.RunHandle = nil
 				th.runningMessage = nil
 				msg.outcome = agent.TurnFailed
+				msg.lastError = err.Error()
 				msg.finishStream()
-				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": err.Error()})
+				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": msg.lastError})
 				th.Status = StatusReady
 				a.markThreadUnreadAuto(th, true, true)
-				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
-				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+				th.TerminalLogs = append(th.TerminalLogs, "✕ "+msg.lastError)
+				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": msg.lastError})
 				if a.NotifyComplete {
-					a.notifyThreadFailed(th, msg, err.Error())
+					a.notifyThreadFailed(th, msg, msg.lastError)
 				}
 				a.syncThreadTurn(th)
 			})
