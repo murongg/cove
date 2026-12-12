@@ -1818,21 +1818,23 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 		// Keep the last Markdown stream mounted as tokens arrive. Once activity
 		// follows a paragraph, the corresponding group renders it as finished prose.
-		tail := func() string {
+		tail := ui.NewMemo(func() string {
+			_ = a.sig.chatRev.Get()
 			reply := prose.Get()
+			text := reply.before
 			if entries := groups.Get(); len(entries) > 0 {
 				last := entries[len(entries)-1]
 				if last.afterQuestion {
 					return reply.after[min(len(reply.after), last.end):]
 				}
-				return reply.before[min(len(reply.before), last.end):]
+				text = text[min(len(text), last.end):]
 			}
-			return reply.before
-		}
+			return m.withoutQuestionEcho(text, len(m.Text))
+		})
 		body := markdown.Stream(func() string {
-			return m.formatDisplayMarkdown(tail(), t.WorktreePath, !doneSig.Get())
+			return m.formatDisplayMarkdown(tail.Get(), t.WorktreePath, !doneSig.Get())
 		}, doneSig, a.markdownLinkOptions(&a.MarkdownOpts, pane, t))
-		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return strings.TrimSpace(tail()) == "" })
+		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return strings.TrimSpace(tail.Get()) == "" })
 
 		inlineQuestion := ui.NewMemo(func() bool {
 			entries := groups.Get()

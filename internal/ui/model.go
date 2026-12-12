@@ -381,6 +381,7 @@ type QueuedMessage struct {
 	QuotedRefs     []string
 	Attachments    []Attachment
 	PermissionMode agent.PermissionMode
+	asyncAnswer    *QuestionCardState
 }
 
 // WorkspaceMode identifies where a Thread runs on disk.

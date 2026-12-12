@@ -154,6 +154,7 @@ type Event struct {
 	ToolError        bool
 	PlanSteps        []PlanStep
 	QuestionID       string
+	AsyncQuestionID  string // Non-blocking message item, answered with a follow-up instead of an RPC response.
 	Questions        []QuestionItem
 	QuestionRequest  QuestionResponder
 	Usage            *UsageStats

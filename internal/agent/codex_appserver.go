@@ -341,19 +341,20 @@ func startCodexAppServerWithArgs(
 		defer stopWatch()
 
 		var (
-			stderrLines   []string
-			stderrMu      sync.Mutex
-			ioWG          sync.WaitGroup
-			msgMu         sync.Mutex
-			msgBufs       = map[string]string{}
-			msgFilters    = map[string]*codexTextFilter{}
-			cmdOutBufs    = map[string]*strings.Builder{}
-			cmdCommands   = map[string]string{}
-			emittedImages = map[string]bool{}
-			openHooks     = map[string][]string{}
-			hookSequence  int
-			reviewText    string
-			doneEvent     = Event{Kind: EventDone}
+			stderrLines    []string
+			stderrMu       sync.Mutex
+			ioWG           sync.WaitGroup
+			msgMu          sync.Mutex
+			msgBufs        = map[string]string{}
+			msgFilters     = map[string]*codexTextFilter{}
+			asyncQuestions = make(map[string]bool)
+			cmdOutBufs     = map[string]*strings.Builder{}
+			cmdCommands    = map[string]string{}
+			emittedImages  = map[string]bool{}
+			openHooks      = map[string][]string{}
+			hookSequence   int
+			reviewText     string
+			doneEvent      = Event{Kind: EventDone}
 		)
 
 		emit := func(ev Event) {
@@ -775,6 +776,8 @@ func startCodexAppServerWithArgs(
 					Item struct {
 						ID               string          `json:"id"`
 						Type             string          `json:"type"`
+						Delivery         string          `json:"delivery"`
+						Questions        json.RawMessage `json:"questions"`
 						Text             string          `json:"text"`
 						Review           string          `json:"review"`
 						Command          string          `json:"command"`
@@ -819,6 +822,12 @@ func startCodexAppServerWithArgs(
 						}
 						msgMu.Unlock()
 						feedAgentText(id, full, true)
+						if it.Delivery == "async" && it.ID != "" && !asyncQuestions[id] {
+							if questions := codexAsyncQuestions(it.Questions); len(questions) > 0 {
+								asyncQuestions[id] = true
+								emit(Event{Kind: EventQuestions, AsyncQuestionID: id, Questions: questions, Text: codexQuestionEcho(full, questions)})
+							}
+						}
 					}
 				case "contextCompaction":
 					if completed {
@@ -1341,6 +1350,47 @@ func buildCodexAppServerInput(prompt string, images []string) []map[string]any {
 		})
 	}
 	return items
+}
+
+func codexAsyncQuestions(raw json.RawMessage) []QuestionItem {
+	var questions []struct {
+		Title   string   `json:"title"`
+		Options []string `json:"options"`
+	}
+	if json.Unmarshal(raw, &questions) != nil {
+		return nil
+	}
+	var items []QuestionItem
+	for _, q := range questions {
+		item := QuestionItem{Prompt: strings.TrimSpace(q.Title)}
+		if item.Prompt == "" {
+			continue
+		}
+		for _, label := range q.Options {
+			if label = strings.TrimSpace(label); label != "" {
+				item.Options = append(item.Options, QuestionOption{Number: len(item.Options) + 1, Label: label})
+			}
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// Codex also sends a Markdown copy for text-only clients. Only mark the
+// exact generated list as redundant so extra instructions remain visible.
+func codexQuestionEcho(text string, questions []QuestionItem) string {
+	var blocks []string
+	for _, q := range questions {
+		lines := []string{q.Prompt}
+		for _, option := range q.Options {
+			lines = append(lines, "- "+option.Label)
+		}
+		blocks = append(blocks, strings.Join(lines, "\n"))
+	}
+	if strings.TrimSpace(text) == strings.Join(blocks, "\n\n") {
+		return text
+	}
+	return ""
 }
 
 func codexQuestionAnswers(ids []string, items []QuestionItem, answers []QuestionAnswer) (map[string]any, bool) {

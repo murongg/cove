@@ -240,6 +240,159 @@ func (r *captureQuestionReply) Reply(answers []agent.QuestionAnswer) bool {
 	return true
 }
 
+func mockAsyncQuestion() agent.Event {
+	return agent.Event{
+		Kind: agent.EventQuestions, AsyncQuestionID: "mock-ask", Text: "Which shape?\n- Circle\n- Square",
+		Questions: []agent.QuestionItem{{
+			Prompt: "Which shape?", Options: []agent.QuestionOption{{Number: 1, Label: "Circle"}, {Number: 2, Label: "Square"}},
+		}},
+	}
+}
+
+func TestCodexAsyncQuestionDuringTurn(t *testing.T) {
+	for _, tc := range []struct {
+		locale, submit string
+		dark, accepted bool
+	}{
+		{"en", "Submit answers", false, true},
+		{"zh-Hans", "提交回答", true, false},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.ShowDiff = false
+			th := app.activeThread()
+			th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
+			msg := &Message{ID: "mock-reply", ThinkingLive: true}
+			th.Messages, th.runningMessage = []*Message{msg}, msg
+			var steered []string
+			handle := agent.NewRunHandle(func() { t.Error("cancelled current turn") }, make(chan struct{})).
+				WithSteer(func(text string, _ []string) bool {
+					steered = append(steered, text)
+					return tc.accepted
+				})
+			th.RunHandle = handle
+			ev := mockAsyncQuestion()
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + ev.Text}, nil, false)
+			app.Sync()
+			tester.Frame()
+			app.applyAgentEvent(th, msg, ev, nil, false)
+			tester.Frame()
+			if strings.Count(strings.Join(tester.Texts(), "\n"), "Which shape?") != 1 || !tester.HasText(app.t("chat.questionSubmit")) {
+				t.Fatal("the card should replace the streamed list before the next event")
+			}
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "mock-tool", ToolLabel: "Check preview"}, nil, false)
+			app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Still working."}, nil, false)
+			tester.Frame()
+			tester.Advance(time.Second)
+			if len(msg.LiveQuestions) != 1 || th.Status != StatusRunning || !msg.ThinkingLive {
+				t.Fatalf("expected an interactive question while running, cards=%d status=%v", len(msg.LiveQuestions), th.Status)
+			}
+			if !tester.HasText("Preview ready.") || !tester.HasText("Still working.") || strings.Count(strings.Join(tester.Texts(), "\n"), "Which shape?") != 1 {
+				t.Fatalf("question echoed or unrelated prose lost: %q", tester.Texts())
+			}
+			if err := tester.Click("2. Square"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(220 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-async-question-"+tc.locale+".png"), tester.Image())
+			}
+			if err := tester.Click(tc.submit); err != nil {
+				t.Fatal(err)
+			}
+			const want = "> Which shape?\n\nSquare"
+			if len(steered) != 1 || steered[0] != want || th.RunHandle != handle || !msg.LiveQuestions[0].Submitted {
+				t.Fatalf("expected one non-interrupting answer, got %q", steered)
+			}
+			if tc.accepted {
+				if len(th.Queue) != 0 || len(th.Messages) != 3 || th.Messages[1].Text != want || !th.runningMessage.ThinkingLive {
+					t.Fatal("accepted answer was not recorded on the existing run")
+				}
+			} else if len(th.Queue) != 1 || th.Queue[0].Text != want || len(th.Messages) != 1 || !msg.ThinkingLive {
+				t.Fatal("rejected steer should queue the answer and leave the turn running")
+			}
+		})
+	}
+}
+
+func TestCodexAsyncQuestionAfterTurn(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	app.ShowDiff = false
+	th := app.activeThread()
+	th.Provider, th.Status = ProviderCodex, StatusRunning
+	msg := &Message{ID: "mock-reply", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	ev := mockAsyncQuestion()
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
+	app.applyAgentEvent(th, msg, ev, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	app.Sync()
+	tester.Frame()
+	tester.Advance(time.Second)
+	if err := tester.Click("Other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Type a custom answer…"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("Triangle")
+	if err := tester.Click("Submit answers"); err != nil {
+		t.Fatal(err)
+	}
+	if len(th.Messages) < 2 || th.Messages[1].Text != "> Which shape?\n\nTriangle" {
+		t.Fatalf("expected custom answer as a follow-up, got %+v", th.Messages)
+	}
+}
+
+func TestCodexAsyncQuestionSkip(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	th.Provider, th.Status = ProviderCodex, StatusRunning
+	msg := &Message{ID: "mock-reply", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	ev := mockAsyncQuestion()
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: ev.Text}, nil, false)
+	app.applyAgentEvent(th, msg, ev, nil, false)
+	app.Sync()
+	tester.Frame()
+	tester.Advance(time.Second)
+	if err := tester.Click("Skip"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.HasText("Submit answers") || !tester.HasText("Which shape?") || len(th.Messages) != 1 || len(th.Queue) != 0 || th.Status != StatusRunning {
+		t.Fatalf("skip should keep the transcript without sending an answer: %q", tester.Texts())
+	}
+}
+
+func TestCodexAsyncAnswerPreservesPendingRPC(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
+	msg := &Message{ID: "mock-reply", ThinkingLive: true}
+	th.Messages, th.runningMessage = []*Message{msg}, msg
+	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithSteer(func(string, []string) bool {
+		t.Error("must not steer past a pending question")
+		return true
+	})
+	ev := mockAsyncQuestion()
+	ev.Questions = append(ev.Questions, agent.QuestionItem{Prompt: "Which shade?"})
+	app.applyAgentEvent(th, msg, ev, nil, false)
+	reply := &captureQuestionReply{pending: true}
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind: agent.EventQuestions, QuestionID: "rpc", QuestionRequest: reply,
+		Questions: []agent.QuestionItem{{Prompt: "Choose a size"}},
+	}, nil, false)
+	card := msg.LiveQuestions[0]
+	card.toggleOption(0, 0)
+	card.Answers[1].OtherText = "Blue"
+	app.submitQuestionCard(app.focusedPane(), app.activeTab(), th, card)
+	if len(th.Queue) != 1 || th.Queue[0].Text != "> Which shape?\n\nCircle\n\n> Which shade?\n\nBlue" ||
+		!msg.ThinkingLive || msg.LiveQuestions[1].Responder != reply || !reply.pending {
+		t.Fatal("queued answer lost context or closed the pending RPC")
+	}
+}
+
 func TestLiveQuestionCardRepliesDuringRunningTurn(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	app.ShowDiff = false

@@ -285,6 +285,21 @@ func TestHelperCodexAppServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
 			// Notify the client on the same stream before sending requests that need an active turn.
 			write(map[string]any{"method": "turn/started", "params": json.RawMessage(`{"threadId":"codex-th-1","turn":{"id":"turn-1","status":"inProgress"}}`)})
+			if os.Getenv("COVE_TEST_CODEX_ASYNC") == "1" {
+				const item = `{"item":{"type":"agentMessage","id":"ask-shape","delivery":"async","text":"Shape?\n- Circle\n- Square\n\nColor?","questions":[{"title":"Shape?","options":["Circle","Square"]},{"title":"Color?"}]}}`
+				write(map[string]any{"method": "item/started", "params": json.RawMessage(item)})
+				write(map[string]any{"method": "item/agentMessage/delta", "params": json.RawMessage(`{"itemId":"ask-shape","delta":"Shape?\n- Circle"}`)})
+				for _, params := range []string{
+					item, item,
+					`{"item":{"type":"agentMessage","id":"invalid","delivery":"async","text":"Keep this text","questions":[{"title":" ","options":["A"]}]}}`,
+					`{"item":{"type":"agentMessage","id":"plain","text":"Size?\n- Small\n- Large","questions":[{"title":"Size?","options":["Small","Large"]}]}}`,
+					`{"item":{"type":"agentMessage","id":"next","delivery":"async","text":"More context","questions":[{"title":"Label?","options":null}]}}`,
+				} {
+					write(map[string]any{"method": "item/completed", "params": json.RawMessage(params)})
+				}
+				write(map[string]any{"method": "turn/completed", "params": json.RawMessage(`{"turn":{"id":"turn-1","status":"completed"}}`)})
+				continue
+			}
 			if os.Getenv("COVE_TEST_CODEX_TURN_FAILURE") == "1" {
 				write(map[string]any{
 					"method": "turn/completed",
@@ -562,6 +577,54 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 	last := hooks[3]
 	if last.Kind != EventToolEnd || !last.ToolError || last.ToolLabel != "UserPromptSubmit · sample-plugin" || !strings.Contains(last.ToolDetail, "/mock/.codex/plugins/cache/sample-market/sample-plugin/1/hooks/hooks.json") || !strings.Contains(last.ToolDetail, "hook-fixture") || !strings.Contains(last.ToolDetail, "synthetic hook diagnostic") || strings.Contains(last.ToolDetail, "synthetic injected context") {
 		t.Fatalf("Hook details should identify the source and retain only user-visible output: %+v", last)
+	}
+}
+
+func TestCodexAppServerAsyncQuestions(t *testing.T) {
+	t.Setenv("COVE_TEST_CODEX_APPSERVER", "1")
+	t.Setenv("COVE_TEST_CODEX_ASYNC", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var questions []Event
+	var text strings.Builder
+	h, err := startCodexAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperCodexAppServer$"}, RunRequest{
+		Provider: ProviderCodex, WorktreePath: t.TempDir(),
+	}, func(ev Event) {
+		switch ev.Kind {
+		case EventQuestions:
+			questions = append(questions, ev)
+		case EventText:
+			text.WriteString(ev.Text)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Cancel()
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("async questions must not pause the turn")
+	}
+	if len(questions) != 2 {
+		t.Fatalf("want two distinct async prompts, got %+v", questions)
+	}
+	first := questions[0]
+	if first.AsyncQuestionID != "ask-shape" || first.Text != "Shape?\n- Circle\n- Square\n\nColor?" ||
+		questions[1].AsyncQuestionID != "next" || questions[1].Text != "" {
+		t.Fatalf("only exact question copies should be hidden: %+v", questions)
+	}
+	if first.QuestionID != "" || first.QuestionRequest != nil || len(first.Questions) != 2 ||
+		first.Questions[0].Prompt != "Shape?" || len(first.Questions[0].Options) != 2 ||
+		first.Questions[0].Options[1].Label != "Square" || first.Questions[0].Options[1].Number != 2 ||
+		first.Questions[0].HasOther || len(first.Questions[1].Options) != 0 || first.Questions[1].Prompt != "Color?" {
+		t.Fatalf("unexpected async questions: %+v", first)
+	}
+	if got := text.String(); strings.Count(got, "Shape?") != 1 || !strings.Contains(got, "Keep this text") ||
+		!strings.Contains(got, "Size?") || !strings.Contains(got, "More context") {
+		t.Fatalf("lost transcript text or repeated a delta: %q", got)
 	}
 }
 

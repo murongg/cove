@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"slices"
+	"strings"
 
 	"cove/internal/components"
 	"cove/internal/core"
@@ -33,6 +34,10 @@ func (m *Message) activityGroups(reply replyProse) []activityGroup {
 	}
 	out := make([]activityGroup, 0, len(groups))
 	for _, g := range groups {
+		if len(m.LiveQuestions) != 0 && g.Prose != "" && g.End <= len(m.Text) {
+			end := len(strings.TrimRight(m.Text[:g.End], "\r\n"))
+			g.Prose = m.withoutQuestionEcho(g.Prose, end)
+		}
 		out = append(out, activityGroup{
 			prose: g.Prose, end: g.End, items: g.Items, question: g.Question, afterQuestion: g.AfterQuestion,
 		})

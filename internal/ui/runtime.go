@@ -1261,7 +1261,15 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if len(ev.Questions) > 0 {
 			card := newQuestionCardState(ev.Questions, true)
 			card.QuestionID = ev.QuestionID
-			if ev.QuestionRequest != nil {
+			if ev.AsyncQuestionID != "" {
+				card.ID = "async-" + ev.AsyncQuestionID
+				card.ReplyAsMessage = true
+				if ev.Text != "" && strings.HasSuffix(msg.Text, ev.Text) {
+					card.SourceText = ev.Text
+					card.SourceEnd = len(msg.Text)
+				}
+				msg.LiveQuestions = append(msg.LiveQuestions, card)
+			} else if ev.QuestionRequest != nil {
 				card.ID = a.nextID("q")
 				card.Responder = ev.QuestionRequest
 				msg.LiveQuestions = append(msg.LiveQuestions, card)

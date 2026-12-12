@@ -2275,7 +2275,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 		}
 		a.savePreferences()
 		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
-		if a.uiCtx != nil {
+		if a.uiCtx != nil && prompt.asyncAnswer == nil {
 			a.uiCtx.Toast(a.t("toast.steeredMessage"))
 		}
 		a.Sync()
@@ -2293,6 +2293,12 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 				}
 				if ok {
 					applySteered()
+					return
+				}
+				// An async answer may race the end of a turn. Never interrupt
+				// ongoing work just to deliver it.
+				if prompt.asyncAnswer != nil {
+					a.sendOrQueuePrompt(tab, t, text, prompt.QuotedRefs, atts)
 					return
 				}
 				if busy, curLive := threadActiveRun(t); busy {

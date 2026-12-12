@@ -47,6 +47,8 @@ type QuestionCardState struct {
 	Questions         []agent.QuestionItem
 	Answers           []QuestionAnswerState
 	Submitted         bool
+	ReplyAsMessage    bool
+	Skipped           bool
 
 	// rev notifies reactive regions inside this card (header progress, option
 	// highlights, and footer controls) without remounting focused Other inputs.
@@ -236,10 +238,43 @@ func (s *QuestionCardState) questionAnswers() []agent.QuestionAnswer {
 }
 
 func (s *QuestionCardState) formatReply(otherLabel string) string {
+	if s.ReplyAsMessage {
+		var blocks []string
+		for i, answer := range s.questionAnswers() {
+			q := s.Questions[i]
+			text := answer.Other
+			if len(answer.Selected) > 0 {
+				text = q.Options[answer.Selected[0]].Label
+			}
+			if text != "" {
+				title := strings.Join(strings.Fields(q.Prompt), " ")
+				blocks = append(blocks, "> "+title+"\n\n"+text)
+			}
+		}
+		return strings.Join(blocks, "\n\n")
+	}
 	if strings.TrimSpace(otherLabel) == "" {
 		otherLabel = "Other"
 	}
 	return agent.FormatQuestionReply(s.Questions, s.questionAnswers(), otherLabel)
+}
+
+// Activity offsets, saved history and remote transcripts all use the original
+// text. Hide the mirrored list only in the Markdown segment that contains it.
+func (m *Message) withoutQuestionEcho(text string, end int) string {
+	base := end - len(text)
+	for i := len(m.LiveQuestions) - 1; i >= 0; i-- {
+		card := m.LiveQuestions[i]
+		if !card.ReplyAsMessage || card.SourceText == "" {
+			continue
+		}
+		to := card.SourceEnd - base
+		from := to - len(card.SourceText)
+		if from >= 0 && to <= len(text) && text[from:to] == card.SourceText {
+			text = text[:from] + text[to:]
+		}
+	}
+	return text
 }
 
 // resolveMessageQuestions returns the prose before the questionnaire, an
@@ -305,38 +340,51 @@ func resolveMessageQuestions(t *Thread, m *Message, displayText string) (string,
 }
 
 func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard *QuestionCardState) {
-	if qCard == nil || t == nil {
+	if qCard == nil || t == nil || qCard.Submitted || qCard.Skipped || !qCard.canSubmit() {
 		return
 	}
-	if qCard.ID != "" || qCard.QuestionID != "" {
-		if qCard.canSubmit() {
-			a.replyToQuestion(pane, t, qCard, qCard.questionAnswers())
-		}
+	if !qCard.ReplyAsMessage && (qCard.ID != "" || qCard.QuestionID != "") {
+		a.replyToQuestion(pane, t, qCard, qCard.questionAnswers())
 		return
 	}
 	reply := strings.TrimSpace(qCard.formatReply(a.t("chat.questionOther")))
 	if reply == "" {
 		return
 	}
-	if !a.checkAgentCLI(t.Provider) {
+	if a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	a.focusPane(pane)
 	qCard.Submitted = true
 
-	if busy, _ := threadActiveRun(t); busy {
-		a.enqueueMessage(t, QueuedMessage{
-			ID:   a.nextID("qm"),
-			Text: reply,
-		})
-		if a.uiCtx != nil {
-			a.uiCtx.Toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
+	if qCard.ReplyAsMessage && t.Status == StatusRunning && !t.runningMessage.hasPendingQuestionRPC() {
+		prompt := QueuedMessage{Text: reply, asyncAnswer: qCard}
+		if t.background != nil {
+			a.steerBackgroundRun(t, prompt)
+			a.Sync()
+			return
 		}
-		a.Sync()
-		return
+		if a.trySteerActiveRun(tab, t, t.runningMessage, prompt) {
+			a.Sync()
+			return
+		}
 	}
-	a.dispatchPromptToThread(tab, t, reply, nil, nil)
+	a.sendOrQueuePrompt(tab, t, reply, nil, nil)
 	a.Sync()
+}
+
+// A successful steer closes the current local reply. Keep it alive until
+// any blocking question on the same turn has received its own RPC response.
+func (m *Message) hasPendingQuestionRPC() bool {
+	if m == nil {
+		return false
+	}
+	for _, card := range m.LiveQuestions {
+		if card.Responder != nil && card.Responder.Pending() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *QuestionCardState) canSubmit() bool {
@@ -438,6 +486,9 @@ func (a *App) renderQuestionCard(
 	if qCard.ID != "" {
 		cardID += "-" + qCard.ID
 		interactive = isLast && m.ThinkingLive && qCard.Responder != nil && qCard.Responder.Pending()
+	}
+	if qCard.ReplyAsMessage {
+		interactive = isLast && !qCard.Submitted && !qCard.Skipped
 	}
 	if t != nil && t.background != nil && qCard.backgroundPending && !qCard.Submitted {
 		interactive = true
@@ -741,7 +792,15 @@ func (a *App) renderQuestionCard(
 				}
 				ui.Row().Key("qfoot-"+pane.ID+"-"+cardID).Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-						if qCard.Responder != nil {
+						if qCard.ReplyAsMessage {
+							components.GhostButton(pal, a.t("chat.questionSkip"), nil, pal.TextSecondary, false).
+								Key("qskip-" + pane.ID + "-" + cardID).
+								OnClick(func() {
+									qCard.Skipped = true
+									clear(qCard.Answers)
+									a.markChat()
+								})
+						} else if qCard.Responder != nil {
 							components.GhostButton(pal, a.t("rename.cancel"), nil, pal.TextSecondary, false).
 								Key("qskip-" + pane.ID + "-" + cardID).
 								OnClick(func() { a.replyToQuestion(pane, t, qCard, nil) })

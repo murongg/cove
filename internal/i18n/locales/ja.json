@@ -245,6 +245,7 @@
   "chat.questionOther": "その他",
   "chat.questionOtherPlaceholder": "自由に入力…",
   "chat.questionUseRecommended": "推奨を選択",
+  "chat.questionSkip": "スキップ",
   "chat.questionSubmit": "回答を送信",
   "chat.questionAnswered": "✓ 回答済み",
   "chat.questionProgress": "{answered} / {total} 選択済み",
