@@ -155,10 +155,7 @@ type acpAvailableCommand struct {
 	Input       *acpCommandInput `json:"input"`
 }
 
-func emitACPCommands(list []acpAvailableCommand, emit func(Event)) {
-	if list == nil {
-		return
-	}
+func acpSlashCommands(list []acpAvailableCommand) []SlashCommand {
 	commands := make([]SlashCommand, 0, len(list))
 	for _, command := range list {
 		name := slashCommandName(command.Name)
@@ -171,7 +168,7 @@ func emitACPCommands(list []acpAvailableCommand, emit func(Event)) {
 		}
 		commands = append(commands, SlashCommand{Name: name, Description: strings.TrimSpace(command.Description), InputHint: hint})
 	}
-	emit(Event{Kind: EventCommands, Commands: commands})
+	return commands
 }
 
 type acpUpdate struct {
@@ -309,6 +306,7 @@ func startACP(
 		sessionID       string
 		suppressUpdates atomic.Bool
 		titles          sessionTitles
+		commands        acpCommandSet
 		emittedThought  atomic.Bool
 		stdoutEOF       = make(chan struct{})
 		stdoutFault     = make(chan error, 1)
@@ -495,7 +493,7 @@ func startACP(
 				return
 			}
 			// Resume can replay both old chat messages and the only available title.
-			if suppressUpdates.Load() && upd.SessionUpdate != "session_info_update" {
+			if suppressUpdates.Load() && upd.SessionUpdate != "session_info_update" && upd.SessionUpdate != "available_commands_update" {
 				return
 			}
 			if mimoDrain != nil {
@@ -540,7 +538,7 @@ func startACP(
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
 
 			case "available_commands_update":
-				emitACPCommands(upd.AvailableCommands, emit)
+				commands.update(env.SessionID, acpCommandList{commands: upd.AvailableCommands}, emit)
 
 			case "session_info_update":
 				titles.update(env.SessionID, firstNonEmpty(upd.Title, upd.Name), emit)
@@ -1019,6 +1017,10 @@ func startACP(
 			}
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
+			commands.bind(sid, nil, emit)
+			if !commands.prepareGoal(initCtx, &req, emit) {
+				return runCtx.Err()
+			}
 			if req.Provider == ProviderHermes {
 				emit(sessRes.configEvent(req.Provider))
 			}

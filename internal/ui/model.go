@@ -459,6 +459,7 @@ type Thread struct {
 	AvailableCommands []agent.SlashCommand
 	goal              *agent.Goal
 	goalUnsupported   bool
+	goalFallback      string
 	ContextUsed       int
 	ContextWindow     int
 	Status            ThreadStatus

@@ -72,10 +72,26 @@ After starting or loading a chat, type `/` to see the session’s commands. Cove
 
 ### Goal mode
 
-Click the target icon next to the attachment button to turn a draft into a goal, or type `/goal Fix the failing tests and verify the full suite passes`. Click the icon again to remove the prefix. The agent decides when to continue and when to stop.
+Click the target beside the attachment button to turn a text draft into a goal. Click again to remove the prefix. You can also type `/goal Fix the failing tests and verify the full suite passes`. The agent decides when to continue and when to stop.
 
-- **Codex** supports text-only goals from the first message. The bar above the composer shows the goal and its status. Use `/goal` to check a saved goal, `/goal pause` to pause, `/goal resume` to continue, or `/goal clear` to remove it. Pausing or clearing a goal can let the current turn finish. Use Stop to interrupt the turn.
-- **Other agents** show the icon after the session advertises `/goal`. Cove forwards the command with its arguments. Available controls and replies depend on the installed CLI and plugins. Use the TUI for terminal-only commands.
+**Codex** reports the objective and status above the composer. Use `/goal` to check a saved goal, `/goal pause` to pause, `/goal resume` to continue or `/goal clear` to remove it. Use Stop to interrupt the current turn immediately.
+
+For other agents, click the target to see shortcuts for the commands available in that session. Commands queue while the agent is busy. The CLI version, configuration and installed plugins determine what works.
+
+| Agent | Goal shortcuts |
+| --- | --- |
+| Claude Code, CodeBuddy | Check status and clear |
+| OpenCode, Hermes, Qwen Code, DeepSeek Harness, Oh My Pi, Pi (with goal extension) | Check status, pause, resume and clear |
+| Kimi | Check status, pause, resume and cancel with `/goal cancel` |
+| Grok Build | Check status, pause and resume |
+| Kiro, MiMo Code | Clear |
+| ZCode | Resume |
+| GitHub Copilot CLI | Use `/goal` or the advertised `/autopilot` alias and turn it off with `off` |
+| Cline (with goal plugin) | Check status with `/goal status` and turn off with `/goal off` |
+| Antigravity, Cursor Agent | Send a goal when the session offers `/goal` |
+| Factory Droid | Start Missions with `/missions`, then provide the objective separately |
+
+When a command is unavailable in chat, choose **Open in TUI**. The target in the terminal toolbar lets you insert a command for review. Press Enter to submit it yourself. Multiline goals are copied instead. Check the CLI’s command list first, especially for plugins and older versions.
 
 ## Download & Installation
 

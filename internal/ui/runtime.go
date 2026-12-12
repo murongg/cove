@@ -1387,7 +1387,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 	case agent.EventCommands:
-		th.AvailableCommands = append([]agent.SlashCommand(nil), ev.Commands...)
+		// A reported empty list differs from a session that has not reported yet.
+		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
+		if th.supportsGoal() {
+			th.goalFallback = ""
+		}
 
 	case agent.EventSessionInfo:
 		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
@@ -1409,6 +1413,12 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.Suggestions = append([]string(nil), ev.Suggestions...)
 		}
 
+	case agent.EventGoalFallback:
+		th.goalFallback = ev.Text
+		msg.outcome = agent.TurnFailed
+		msg.lastError = a.t("goal.tuiOnly")
+		msg.Text = msg.lastError
+		msg.syncSignals()
 	case agent.EventStatus:
 		if ev.StatusKey != "" {
 			a.updateStatus(msg, ev)
@@ -2174,6 +2184,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		}
 		th.SessionID = sessionID
 		th.goal, th.goalUnsupported = nil, false
+		th.goalFallback = ""
 		th.SessionMode = ""
 		// A replacement session must report its own capabilities. The explicit
 		// choice stays pending until the agent validates it against that list.

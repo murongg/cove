@@ -2180,10 +2180,17 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
-	goalCommand := codexGoalCommand(t, text)
-	if goalCommand && (len(atts) > 0 || len(refs) > 0) {
-		a.toast(a.t("goal.textOnly"))
-		return
+	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
+	if goalCommand {
+		if len(atts) > 0 || len(refs) > 0 {
+			a.toast(a.t("goal.textOnly"))
+			return
+		}
+		// Claude reports terminal-only commands after reading its first prompt.
+		if t.Provider == ProviderClaude && t.AvailableCommands != nil && !t.supportsGoal() {
+			a.toast(a.t("goal.tuiOnly"))
+			return
+		}
 	}
 	a.setThreadUnread(t, false)
 	if tab.edit != nil {
@@ -2193,7 +2200,7 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
-	if goalCommand {
+	if goalCommand && t.Provider == ProviderCodex {
 		a.sendGoalCommand(tab, t, text)
 		return
 	}
@@ -2202,7 +2209,7 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 
 func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
 	if busy, _ := threadActiveRun(t); busy {
-		if t.monitoringTasks() && a.continueWithTasks(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
+		if t.monitoringTasks() && !agent.IsGoalCommand(agent.Provider(t.Provider), text) && a.continueWithTasks(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
 			return
 		}
 		a.enqueueMessage(t, QueuedMessage{
@@ -2230,7 +2237,7 @@ func (a *App) publishQueue(t *Thread) {
 // immediately sends the composer draft as the next turn.
 func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 	t := a.threadByID(tab.ThreadID)
-	if tab.pendingSwitch != nil || tab.edit != nil || t != nil && codexGoalCommand(t, tab.ComposerInput) {
+	if tab.pendingSwitch != nil || tab.edit != nil || t != nil && agent.IsGoalCommand(agent.Provider(t.Provider), tab.ComposerInput) {
 		a.sendMessageInTab(pane, tab)
 		return
 	}
@@ -2277,9 +2284,13 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	}
 	a.setThreadUnread(t, false)
 	qm := t.Queue[idx]
+	busy, liveMsg := threadActiveRun(t)
+	if busy && agent.IsGoalCommand(agent.Provider(t.Provider), qm.Text) {
+		return false
+	}
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)
-	if busy, liveMsg := threadActiveRun(t); busy {
+	if busy {
 		if t.background != nil {
 			a.steerBackgroundRun(t, qm)
 			return true
@@ -2657,7 +2668,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	model := a.syncBlankAgent(tab)
-	if name, _ := agent.SplitSlashCommand(prompt); name == "goal" && model.Provider == ProviderCodex && len(atts) > 0 {
+	if agent.IsGoalCommand(agent.Provider(model.Provider), prompt) && len(atts) > 0 {
 		a.toast(a.t("goal.textOnly"))
 		return
 	}

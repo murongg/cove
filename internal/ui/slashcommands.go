@@ -34,10 +34,14 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 
 	if t != nil {
 		if t.supportsGoal() && (tab == nil || tab.pendingSwitch == nil) {
-			add(slashCommandOption{Name: "goal", Description: a.t("goal.description")})
+			description := a.t("goal.description")
+			if t.Provider == ProviderDroid {
+				description = a.t("goal.missions")
+			}
+			add(slashCommandOption{Name: goalPrefix(t.Provider, t), Description: description})
 		}
 		for _, c := range t.AvailableCommands {
-			if c.Name == "goal" && tab != nil && tab.pendingSwitch != nil {
+			if tab != nil && tab.pendingSwitch != nil && agent.IsGoalCommand(agent.Provider(t.Provider), "/"+c.Name) {
 				continue
 			}
 			add(slashCommandOption{

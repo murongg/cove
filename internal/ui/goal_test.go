@@ -201,3 +201,210 @@ func TestGoalSnapshotDoesNotAddWorkToOrdinaryReply(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeGoalShortcuts(t *testing.T) {
+	for _, tc := range []struct {
+		provider             Provider
+		name, action, prompt string
+	}{
+		{ProviderClaude, "goal", "Clear", "/goal clear"},
+		{ProviderKimi, "goal", "Clear", "/goal cancel"},
+		{ProviderCopilot, "autopilot", "Turn off", "/autopilot off"},
+		{ProviderCline, "goal", "Goal status", "/goal status"},
+		{ProviderGrok, "goal", "Pause", "/goal pause"},
+		{ProviderOpenCode, "goal", "Resume", "/goal resume"},
+	} {
+		t.Run(string(tc.provider), func(t *testing.T) {
+			a := NewApp()
+			a.DisableLiveTerminal()
+			defer a.Close()
+			a.ShowOnboarding = false
+			a.LocaleOverride = "en"
+			th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: tc.provider, SessionID: "mock-session", Status: StatusReady, AvailableCommands: []agent.SlashCommand{{Name: tc.name}}}
+			a.Threads = []*Thread{th}
+			a.ActiveThreadID = th.ID
+			a.resetChatPanes()
+			a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.Provider(tc.provider): {Installed: true}}
+			runner := &featureCaptureRunner{}
+			a.Runner = runner
+			tester := ui.NewTester(a.View, 1100, 740)
+			a.Sync()
+			tester.Frame()
+			tab := a.activeTab()
+			tab.ensureComposerSig().Set("Verify mock data")
+			tester.Frame()
+			if err := tester.Click("Goal mode"); err != nil {
+				t.Fatal(err)
+			}
+			if tab.ComposerInput != "/"+tc.name+" Verify mock data" {
+				t.Fatalf("draft %q", tab.ComposerInput)
+			}
+			if tc.provider == ProviderGrok && tester.HasText("Clear") {
+				t.Error("Grok cannot clear goals")
+			}
+			if tc.provider == ProviderOpenCode {
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "goal-controls.png"), tester.Image())
+				}
+			}
+			if err := tester.Click(tc.action); err != nil {
+				t.Fatal(err)
+			}
+			if th.RunHandle != nil {
+				<-th.RunHandle.Done()
+			}
+			tester.Frame()
+			if len(runner.reqs) != 1 || runner.reqs[0].Prompt != tc.prompt || tab.ComposerInput != "/"+tc.name+" Verify mock data" {
+				t.Fatalf("control or draft mismatch: %v %q", runner.reqs, tab.ComposerInput)
+			}
+		})
+	}
+}
+
+func TestGoalTerminalFallback(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	a.ThemeMode = 2
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderHermes, SessionID: "mock-session", Status: StatusReady}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	tester := ui.NewTester(a.View, 1100, 740)
+	a.Sync()
+	tester.Frame()
+	tab := a.activeTab()
+	tab.ensureComposerSig().Set("Unrelated draft")
+	a.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventGoalFallback, Text: "/goal Verify mock data"}, nil, false)
+	tester.Frame()
+	if err := tester.Click("Open in TUI"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tab.ViewMode != 1 || tab.ComposerInput != "Unrelated draft" {
+		t.Fatalf("view %d draft %q", tab.ViewMode, tab.ComposerInput)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "goal-tui.png"), tester.Image())
+	}
+	if err := tester.Click("Copy goal"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tester.Clipboard(); got != "/goal Verify mock data" {
+		t.Fatalf("goal copy %q", got)
+	}
+}
+
+func TestFirstMessageGoal(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderClaude: {Installed: true}}
+	a.NewTab()
+	tab := a.activeTab()
+	tab.NewProvider = ProviderClaude
+	tab.NewSessionMode = NewSessionQuick
+	tester := ui.NewTester(a.View, 1200, 820)
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("Goal mode"); err != nil {
+		t.Fatal(err)
+	}
+	if tab.NewPrompt != "/goal " {
+		t.Fatalf("new prompt %q", tab.NewPrompt)
+	}
+}
+
+func TestDroidMissionDraft(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderDroid, SessionID: "mock-session", Status: StatusReady}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	tester := ui.NewTester(a.View, 1100, 740)
+	a.Sync()
+	tester.Frame()
+	tab := a.activeTab()
+	tab.ensureComposerSig().Set("/missions Verify mock data")
+	tester.Frame()
+	if err := tester.Click("Open in TUI"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	for _, tc := range []struct{ button, want string }{{"Copy goal", "/missions"}, {"Mission objective", "Verify mock data"}} {
+		if err := tester.Click(tc.button); err != nil {
+			t.Fatal(err)
+		}
+		if got := tester.Clipboard(); got != tc.want {
+			t.Fatalf("%s copied %q", tc.button, got)
+		}
+	}
+}
+
+func TestBusyAgentGoalQueuesWithoutSteering(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderKimi, SessionID: "mock-session", Status: StatusRunning, AvailableCommands: []agent.SlashCommand{{Name: "goal"}}}
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderKimi: {Installed: true}}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	h := agent.NewRunHandle(func() {}, make(chan struct{}))
+	th.RunHandle = h
+	tester := ui.NewTester(a.View, 1100, 740)
+	tab := a.activeTab()
+	tab.ensureComposerSig().Set("/goal pause")
+	a.Sync()
+	tester.Frame()
+	if _, ok := tester.Find("Steer"); ok {
+		t.Fatal("Steer would bypass command routing")
+	}
+	a.steerMessageInTab(a.Panes[0], tab)
+	if th.RunHandle != h || len(th.Queue) != 1 || th.Queue[0].Text != "/goal pause" {
+		t.Fatal("goal should queue without interrupting the running turn")
+	}
+}
+
+func TestClaudeTerminalOnlyGoalPreservesDraft(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderClaude, SessionID: "mock-session", Status: StatusReady}
+	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderClaude: {Installed: true}}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	runner := &featureCaptureRunner{}
+	a.Runner = runner
+	tester := ui.NewTester(a.View, 1100, 740)
+	a.Sync()
+	tester.Frame()
+	a.applyAgentEvent(th, &Message{}, agent.Event{Kind: agent.EventCommands, Commands: []agent.SlashCommand{}}, nil, false)
+	tab := a.activeTab()
+	tab.ensureComposerSig().Set("/goal Check mock data")
+	tester.Frame()
+	a.sendMessageInTab(a.Panes[0], tab)
+	if th.RunHandle != nil {
+		<-th.RunHandle.Done()
+	}
+	tester.Frame()
+	if len(runner.reqs) != 0 || tab.ComposerInput != "/goal Check mock data" {
+		t.Fatal("an unavailable goal was submitted")
+	}
+	if _, ok := tester.Find("Open in TUI"); !ok {
+		t.Fatal("missing terminal option")
+	}
+}

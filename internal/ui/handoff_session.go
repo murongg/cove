@@ -86,6 +86,7 @@ func (t *Thread) resetAgentSession() {
 	t.ContextUsed, t.ContextWindow = 0, 0
 	t.AvailableCommands = nil
 	t.goal, t.goalUnsupported = nil, false
+	t.goalFallback = ""
 	t.AgentTermCmd, t.AgentTermErr = "", ""
 }
 

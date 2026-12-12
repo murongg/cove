@@ -16,26 +16,39 @@ func (t *Thread) supportsGoal() bool {
 	if t.Provider == ProviderCodex {
 		return !t.goalUnsupported
 	}
-	for _, command := range t.AvailableCommands {
-		if command.Name == "goal" {
-			return true
-		}
-	}
-	return false
+	return agent.GoalCommand(agent.Provider(t.Provider), t.AvailableCommands) != ""
 }
 
-func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *ChatTab, draft *ui.Signal[string], area *ui.TextAreaElement) {
+func goalPrefix(p Provider, t *Thread) string {
+	if t != nil {
+		if cmd := agent.GoalCommand(agent.Provider(p), t.AvailableCommands); cmd != "" {
+			return "/" + cmd
+		}
+	}
+	if p == ProviderDroid {
+		return "/missions"
+	}
+	return "/goal"
+}
+
+func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, provider Provider, draft *ui.Signal[string], area *ui.TextAreaElement) {
 	ui.Dynamic(func() {
-		name, _ := agent.SplitSlashCommand(draft.Get())
+		active := agent.IsGoalCommand(agent.Provider(provider), draft.Get())
 		label := a.t("goal.mode")
-		components.IconButton(pal, label, icons.goal, name == "goal").Key("goal-" + pane.ID + "-" + tab.ID).Tooltip(label).OnClick(func() {
+		if provider == ProviderDroid {
+			label = a.t("goal.missions")
+		} else if t != nil && !t.supportsGoal() {
+			label = a.t("goal.check")
+		}
+		components.IconButton(pal, label, icons.goal, active).Key("goal-" + pane.ID + "-" + tab.ID).Tooltip(label).OnClick(func() {
 			a.focusPane(pane)
 			text := draft.Peek()
-			if name == "goal" {
-				text = strings.TrimPrefix(strings.TrimLeft(text, " \t\r\n"), "/goal")
+			if active {
+				name, _ := agent.SplitSlashCommand(text)
+				text = strings.TrimPrefix(strings.TrimLeft(text, " \t\r\n"), "/"+name)
 				text = strings.TrimPrefix(text, " ")
 			} else {
-				text = "/goal " + text
+				text = goalPrefix(provider, t) + " " + text
 			}
 			draft.Set(text)
 			area.Focus()
