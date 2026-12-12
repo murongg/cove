@@ -122,6 +122,9 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 	_ = a.sig.chatRev.Get()
 	if t != nil {
 		trackRev(&t.sessionRev)
+		if tab.pendingSwitch == nil && tab.edit == nil && agent.IsGoalCommand(agent.Provider(t.Provider), cur) {
+			return
+		}
 	}
 	matches := filterSlashCommands(a.slashCommandsForThread(pane, tab, t), cur)
 	if len(matches) == 0 {

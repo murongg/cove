@@ -35,7 +35,10 @@ func TestGoalComposer(t *testing.T) {
 	if got := tab.ensureComposerSig().Peek(); got != "/goal Check mock data" {
 		t.Fatal(got)
 	}
-	if err := tester.Click("Goal mode"); err != nil {
+	if !tester.HasText("Goal mode") {
+		t.Fatal("missing active goal label")
+	}
+	if err := tester.Click("Remove goal prefix"); err != nil {
 		t.Fatal(err)
 	}
 	if got := tab.ensureComposerSig().Peek(); got != "Check mock data" {
@@ -345,6 +348,13 @@ func TestFirstMessageGoal(t *testing.T) {
 	if tab.NewPrompt != "/goal " {
 		t.Fatalf("new prompt %q", tab.NewPrompt)
 	}
+	tester.Frame()
+	if err := tester.Click("Remove goal prefix"); err != nil {
+		t.Fatal(err)
+	}
+	if tab.NewPrompt != "" {
+		t.Fatalf("new draft %q", tab.NewPrompt)
+	}
 }
 
 func TestDroidMissionDraft(t *testing.T) {
@@ -442,5 +452,86 @@ func TestClaudeTerminalOnlyGoalPreservesDraft(t *testing.T) {
 	tester.Frame()
 	if _, ok := tester.Find("Open in TUI"); !ok {
 		t.Fatal("missing terminal option")
+	}
+}
+
+func TestRemoveDraftGoalPrefix(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "en"
+	saved := &agent.Goal{Status: "paused", Objective: "Original mock objective"}
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderCodex, Status: StatusReady, goal: saved}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	runner := &featureCaptureRunner{}
+	a.Runner = runner
+	tester := ui.NewTester(a.View, 880, 620)
+	a.Sync()
+	tester.Frame()
+	tab := a.activeTab()
+	for _, tc := range []struct{ draft, want string }{
+		{"/goal", ""},
+		{"/goal Verify mock input\n第二行  ", "Verify mock input\n第二行  "},
+		{"/goal\nVerify mock input", "Verify mock input"},
+		{"/goal   indented", "  indented"},
+	} {
+		tab.ensureComposerSig().Set(tc.draft)
+		tester.Frame()
+		if !tester.HasText("Goal mode") || tester.HasText(a.t("chat.slashCommands")) {
+			t.Fatalf("expected only the chip for %q", tc.draft)
+		}
+		if err := tester.Click("Remove goal prefix"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+		if tab.ComposerInput != tc.want || tab.ensureComposerSig().Peek() != tc.want {
+			t.Fatalf("after cancel %q, got %q", tc.draft, tab.ComposerInput)
+		}
+		if _, ok := tester.Find("Remove goal prefix"); ok {
+			t.Fatal("dismissed chip still visible")
+		}
+	}
+	if len(runner.reqs) != 0 || th.goal != saved || len(th.Queue) != 0 {
+		t.Fatal("removing a draft prefix affected a saved goal")
+	}
+}
+
+func TestCompactGoalComposer(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ShowOnboarding = false
+	a.LocaleOverride = "zh-Hans"
+	a.SidebarHidden = false
+	th := &Thread{ID: "mock", Workspace: WorkspaceQuick, Provider: ProviderOpenCode, Status: StatusReady, AvailableCommands: []agent.SlashCommand{{Name: "goal"}}}
+	th.Messages = []*Message{{ID: "mock-message", IsUser: true, Text: "Example"}}
+	a.Threads = []*Thread{th}
+	a.ActiveThreadID = th.ID
+	a.resetChatPanes()
+	tester := ui.NewTester(a.View, 880, 610)
+	a.Sync()
+	tester.Frame()
+	tab := a.activeTab()
+	tab.ensureComposerSig().Set("/goal Check mock data")
+	tester.Frame()
+	if _, ok := tester.Find("移除目标前缀"); !ok || !tester.HasText("目标模式") {
+		t.Fatal("missing goal label or close button")
+	}
+	terminal, ok := tester.Find("终端")
+	if !ok || terminal.W > 36 {
+		t.Fatalf("expected compact terminal button next to the goal chip, got %v", terminal)
+	}
+	if err := tester.Click("移除目标前缀"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if got := tab.ComposerInput; got != "Check mock data" {
+		t.Fatalf("draft %q", got)
+	}
+	if button, ok := tester.Find("终端"); !ok || button.W <= terminal.W {
+		t.Fatal("terminal label not restored")
 	}
 }

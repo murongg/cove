@@ -1449,7 +1449,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 									a.openAttachmentPickerForTab(tab)
 								})
 							if model.Provider != "" {
-								a.renderGoalToggle(pal, pane, tab, nil, model.Provider, promptSig, area, surface, nil)
+								a.renderGoalToggle(pal, pane, tab, nil, model.Provider, promptSig, area, surface)
 							}
 							switch effectiveMode {
 							case NewSessionQuick:
@@ -4047,6 +4047,11 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					})
 
 				surfaceSize := surface.Size()
+				// Read the width in the affected controls only. Rebuilding the entire toolbar
+				// after layout can interrupt clicks on unrelated buttons.
+				compactGoal := func() bool {
+					return agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) && surfaceSize.Get().Width < 560
+				}
 				surface.Children(func() {
 					ui.Show(dragOverSig, func() {
 						ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -4166,15 +4171,22 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									})
 								trackRev(&t.sessionRev)
 								if cliInstalled && tab.pendingSwitch == nil && tab.edit == nil && !(t.Provider == ProviderCodex && t.goalUnsupported) {
-									a.renderGoalToggle(pal, pane, tab, t, t.Provider, composerSig, area, surface, surfaceSize)
+									a.renderGoalToggle(pal, pane, tab, t, t.Provider, composerSig, area, surface)
 								}
-								components.GhostButton(pal, a.t("chat.terminal"), icons.terminal, pal.TextMuted, tab.ShowTray).
-									Key("comp-term-" + tab.ID).
-									OnClick(func() {
+								ui.Dynamic(func() {
+									label := a.t("chat.terminal")
+									var button ui.Element
+									if compactGoal() {
+										button = components.IconButton(pal, label, icons.terminal, tab.ShowTray).Tooltip(label)
+									} else {
+										button = components.GhostButton(pal, label, icons.terminal, pal.TextMuted, tab.ShowTray)
+									}
+									button.Key("comp-term-" + tab.ID).OnClick(func() {
 										a.focusPane(pane)
 										a.toggleTerminalTrayForTab(tab)
 										a.markChat()
 									})
+								})
 								modelLbl := a.composerModelLabel(prov, model, effort, compact) + a.speedSuffix(*tab.composerTier(t))
 								modelWrap := ui.Box().Key("comp-mdl-" + tab.ID)
 								modelWrap.Children(func() {
@@ -4265,7 +4277,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									if !cliInstalled {
 										return
 									}
-									if !compact {
+									if !compact && !compactGoal() {
 										components.Keycap(pal, "↵", false)
 									}
 									components.PrimaryButton(pal, a.t("chat.send"), icons.send).

@@ -906,6 +906,7 @@
   "goal.plugin": "Goal plugin required",
   "goal.missions": "Start a mission",
   "goal.objective": "Mission objective",
+  "goal.removePrefix": "Remove goal prefix",
   "goal.actions": "Goal actions",
   "goal.mode": "Goal mode",
   "goal.description": "Keep working until the goal is met",

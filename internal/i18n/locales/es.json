@@ -906,6 +906,7 @@
   "goal.plugin": "Se requiere un complemento de objetivos",
   "goal.missions": "Iniciar misión",
   "goal.objective": "Objetivo de la misión",
+  "goal.removePrefix": "Quitar prefijo de objetivo",
   "goal.actions": "Acciones del objetivo",
   "goal.mode": "Modo objetivo",
   "goal.description": "Seguir trabajando hasta cumplir el objetivo",

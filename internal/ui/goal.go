@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"cove/internal/agent"
 	"cove/internal/components"
@@ -31,13 +33,13 @@ func goalPrefix(p Provider, t *Thread) string {
 	return "/goal"
 }
 
-func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, provider Provider, draft *ui.Signal[string], area *ui.TextAreaElement, surface ui.Element, surfaceSize ui.Reader[ui.Size]) {
+func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, provider Provider, draft *ui.Signal[string], area *ui.TextAreaElement, surface ui.Element) {
 	ui.Dynamic(func() {
 		active := agent.IsGoalCommand(agent.Provider(provider), draft.Get())
 		label := a.t("goal.mode")
 		if provider == ProviderDroid {
 			label = a.t("goal.missions")
-		} else if t != nil && !t.supportsGoal() {
+		} else if !active && t != nil && !t.supportsGoal() {
 			label = a.t("goal.check")
 		}
 		key := "goal-" + pane.ID + "-" + tab.ID
@@ -46,8 +48,14 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 			text := draft.Peek()
 			if active {
 				name, _ := agent.SplitSlashCommand(text)
-				text = strings.TrimPrefix(strings.TrimLeft(text, " \t\r\n"), "/"+name)
-				text = strings.TrimPrefix(text, " ")
+				text = strings.TrimPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), "/"+name)
+				// Remove just the command separator so indentation and trailing spaces survive.
+				if rest, ok := strings.CutPrefix(text, "\r\n"); ok {
+					text = rest
+				} else {
+					_, n := utf8.DecodeRuneInString(text)
+					text = text[n:]
+				}
 			} else {
 				text = goalPrefix(provider, t) + " " + text
 			}
@@ -56,29 +64,32 @@ func (a *App) renderGoalToggle(pal components.Palette, pane *ChatPane, tab *Chat
 			end := len([]rune(text))
 			area.SetTextSelection(end, end)
 		}
-		if !active || t == nil || provider == ProviderCodex {
-			components.IconButton(pal, label, icons.goal, active).Key(key).Tooltip(label).OnClick(toggle)
+		if !active {
+			components.IconButton(pal, label, icons.goal, false).Key(key).Tooltip(label).OnClick(toggle)
 			return
 		}
-		// Keep the target a one-click toggle even when the action menu is available.
-		group := ui.Row().Key(key+"-group").Style(style.Align(style.Center), style.Background(pal.SurfaceActive), style.Radius(8), style.NoShrink(true))
-		group.Children(func() {
-			// Subscribe here so resizing the goal label cannot rebuild sibling buttons mid-click.
-			if len(a.Panes) > 1 || surfaceSize.Get().Width < 560 || !t.supportsGoal() || provider == ProviderDroid {
-				components.IconButton(pal, label, icons.goal, false).Key(key).Style(style.TextColor(pal.Text)).Tooltip(label).OnClick(toggle)
+		chip := ui.Row().Key(key+"-chip").Style(style.Align(style.Center), style.Height(28), style.Radius(components.RadiusPill), style.Background(pal.SurfaceActive), style.NoShrink(true), style.Padding(0, 2, 0, 0))
+		chip.Children(func() {
+			if t == nil || provider == ProviderCodex {
+				ui.Row().Style(style.Padding(0, 4, 0, 9), style.Align(style.Center), style.Gap(5)).Children(func() {
+					ui.Icon(icons.goal).Style(style.FontSize(13), style.TextColor(pal.Text))
+					ui.Text(label).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.SingleLine(true), style.TextColor(pal.Text))
+				})
 			} else {
-				components.GhostButton(pal, label, icons.goal, pal.Text, false).Key(key).Style(style.Height(28), style.Padding(0, 8), style.Radius(8)).OnClick(toggle)
+				actions := a.t("goal.actions")
+				components.GhostButton(pal, label, icons.goal, pal.Text, false).Key(key+"-actions").Label(actions).Tooltip(actions).
+					Style(style.Height(28), style.Padding(0, 4, 0, 9), style.Radius(components.RadiusPill)).OnClick(func() {
+					a.focusPane(pane)
+					anchor := chip.Bounds()
+					if top := surface.Bounds().Y; top >= 220 {
+						anchor.Y = top
+					}
+					a.openSimplePicker("goal", pane, tab, anchor)
+				})
 			}
-			ui.Box().Style(style.Width(1), style.Height(14), style.Background(pal.BorderStrong))
-			actions := a.t("goal.actions")
-			components.IconButton(pal, actions, icons.chevronD, false).Key(key+"-actions").Style(style.Width(24), style.TextColor(pal.TextSecondary)).Tooltip(actions).OnClick(func() {
-				a.focusPane(pane)
-				anchor := group.Bounds()
-				if top := surface.Bounds().Y; top >= 220 {
-					anchor.Y = top
-				}
-				a.openSimplePicker("goal", pane, tab, anchor)
-			})
+			remove := a.t("goal.removePrefix")
+			components.IconButton(pal, remove, icons.closeX, false).Key(key+"-remove").Tooltip(remove).
+				Style(style.Width(24), style.Height(24), style.Radius(components.RadiusPill), style.TextColor(pal.TextSecondary)).OnClick(toggle)
 		})
 	})
 }
