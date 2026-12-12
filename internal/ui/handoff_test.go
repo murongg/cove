@@ -63,6 +63,39 @@ func TestHandoffExcerpt(t *testing.T) {
 	}
 }
 
+func TestHandoffToolSummaries(t *testing.T) {
+	th := sampleHandoff()
+	group := th.Messages[3].Tools
+	group.Items = append(group.Items, &ToolCallItem{
+		Kind: "command", Summary: "Check retry limits", command: "mock-test --private", Failed: true,
+	})
+	a := &App{}
+	want := a.makeHandoff(th, handoffContinue, ProviderCodex, "", "", true)
+	ok, failed := 0, 1
+	noise := []*ToolCallItem{
+		{Kind: "web", Target: "https://example.test", Label: "Open page"},
+		{Kind: "web", Label: " Web "},
+		{Kind: "command", Summary: "command", ExitCode: &ok},
+		{Kind: "command", command: "mock-run", Label: "mock-run", ExitCode: &failed},
+		{Kind: "command", command: "mock-run", Summary: " mock-run "},
+		{Kind: "web", Target: "private query", Summary: "private query"},
+	}
+	// Even a long run of empty calls must leave room for the next useful summary.
+	for range 800 {
+		noise = append(noise, &ToolCallItem{Kind: "web"})
+	}
+	group.Items = append(noise, group.Items...)
+	got := a.makeHandoff(th, handoffContinue, ProviderCodex, "", "", true)
+	if got.context != want.context || got.snapshot != want.snapshot {
+		t.Error("generic tools changed the handoff prompt or extended history")
+	}
+	for _, text := range []string{got.context, got.snapshot} {
+		if !strings.Contains(text, "[tool failed] Check retry limits") || !strings.Contains(text, "[tool exit=3] go test") {
+			t.Error("missing tool summary or failure status")
+		}
+	}
+}
+
 func TestHandoffReviewAndVerify(t *testing.T) {
 	th := sampleHandoff()
 	changes := []git.FileChange{{Path: "fixture.go", ChangeKind: "M", OldContent: "before\n", NewContent: "after\n"}, {Path: ".env", ChangeKind: "A", NewContent: "not-for-export"}}

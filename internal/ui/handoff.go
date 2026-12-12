@@ -164,17 +164,18 @@ func handoffExcerpt(th *Thread, limit int) string {
 			if it == nil || it.Running || it.Kind == "reasoning" || it.Kind == "status" || it.HookName != "" {
 				continue
 			}
+			// Raw output and command arguments may contain secrets or entire files.
+			label := strings.TrimSpace(it.Summary)
+			if label == "" && it.command == "" && it.Target == "" {
+				label = strings.TrimSpace(it.Label)
+			}
+			if label == "" || strings.EqualFold(label, it.Kind) ||
+				label == strings.TrimSpace(it.command) || label == strings.TrimSpace(it.Target) {
+				continue
+			}
 			if reserve < 80 {
 				shortened = true
 				break
-			}
-			// Raw output and command arguments may contain secrets or entire files.
-			label := it.Summary
-			if label == "" && it.command == "" && it.Target == "" {
-				label = it.Label
-			}
-			if label == "" || label == it.command || label == it.Target {
-				label = it.Kind
 			}
 			state := ""
 			if it.ExitCode != nil {
