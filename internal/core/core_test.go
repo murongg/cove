@@ -485,7 +485,7 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 
 	// 1. Desktop agents are exposed in Snapshot.Agents.
 	snap := eng.Snapshot()
-	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "grok", "mimocode", "kimi", "dsh", "droid", "ohmypi", "codebuddy"}
+	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "grok", "mimocode", "kimi", "dsh", "droid", "ohmypi", "codebuddy", "cursor"}
 	if len(snap.Agents) != len(wantIDs) {
 		t.Fatalf("expected %d agents in catalog, got %d", len(wantIDs), len(snap.Agents))
 	}
@@ -502,6 +502,7 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 		" OMP ":           "ohmypi",
 		"ohmypi":          "ohmypi",
 		" CodeBuddy ":     "codebuddy",
+		" Cursor-Agent ":  "cursor",
 	} {
 		if got := string(NormalizeProvider(raw)); got != want {
 			t.Errorf("NormalizeProvider(%q) = %q, want %q", raw, got, want)

@@ -37,6 +37,8 @@ func runACPSessionFixture() {
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	var promptID json.RawMessage
+	cursor := scenario == "session_features_cursor"
+	var effort string
 	isConfig := scenario == "session_features_config"
 	mode, model, window := "default", "mock/short", ""
 	configOptions := func() []map[string]any {
@@ -59,11 +61,24 @@ func runACPSessionFixture() {
 		}
 		switch req.Method {
 		case "initialize":
+			if cursor && !strings.Contains(string(req.Params), `"parameterizedModelPicker":true`) {
+				return
+			}
 			reply(req.ID, map[string]any{
 				"protocolVersion": 1,
 				"_meta":           map[string]any{"steering": map[string]bool{"supported": scenario != "session_features_no_steering"}},
 			})
-		case "session/new":
+		case "cursor/list_available_models":
+			reply(req.ID, json.RawMessage(`{"models":[{"value":"mock-model","name":"Mock Model","configOptions":[{"id":"effort","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]},{"value":"mock-basic","name":"Basic"}]}`))
+		case "session/resume":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "Unsupported"}})
+		case "session/new", "session/load":
+			if cursor {
+				if req.Method == "session/load" {
+					text(sid, "agent_message_chunk", "mock replay")
+				}
+				update(sid, map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{map[string]any{"name": "Mock:Check", "input": map[string]string{"hint": "target"}}}})
+			}
 			reply(req.ID, map[string]any{"sessionId": sid, "configOptions": configOptions()})
 		case "session/set_config_option":
 			var params struct {
@@ -80,15 +95,31 @@ func runACPSessionFixture() {
 				if model == "mock/long" {
 					window = "200000"
 				}
+			case "effort":
+				effort = params.Value
 			case "context_window":
 				if model != "mock/long" {
 					return
 				}
 				window = params.Value
 			}
-			reply(req.ID, map[string]any{"configOptions": configOptions()})
+			options := configOptions()
+			if cursor && model == "mock-model" {
+				options = append(options, map[string]any{"id": "effort", "category": "thought_level"})
+			}
+			reply(req.ID, map[string]any{"configOptions": options})
 		case "session/prompt":
 			promptID = req.ID
+			if cursor {
+				var params struct{ Prompt []struct{ Text string } }
+				if json.Unmarshal(req.Params, &params) != nil || len(params.Prompt) != 1 {
+					return
+				}
+				update("mock-other", map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{map[string]string{"name": "unrelated"}}})
+				text(sid, "agent_message_chunk", mode+" "+model+" "+effort+" "+params.Prompt[0].Text)
+				reply(promptID, map[string]string{"stopReason": "end_turn"})
+				continue
+			}
 			if isConfig {
 				text(sid, "agent_message_chunk", "budget="+window)
 				update(sid, map[string]any{"sessionUpdate": "config_option_update", "configOptions": configOptions()})

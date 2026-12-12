@@ -23,7 +23,8 @@ enum class AgentProvider(
     DSH("dsh", "DSH", "DeepSeek Harness", true),
     DROID("droid", "Droid", "Factory Droid", true),
     OH_MY_PI("ohmypi", "Oh My Pi", "Oh My Pi", true),
-    CODEBUDDY("codebuddy", "CodeBuddy", "CodeBuddy", true);
+    CODEBUDDY("codebuddy", "CodeBuddy", "CodeBuddy", true),
+    CURSOR("cursor", "Cursor Agent", "Cursor Agent", true);
 
     companion object {
         fun fromApiId(raw: String): AgentProvider = when (raw.lowercase().trim()) {
@@ -41,6 +42,7 @@ enum class AgentProvider(
             "droid", "factory", "factory-droid", "factorydroid" -> DROID
             "ohmypi", "oh-my-pi", "oh my pi", "omp" -> OH_MY_PI
             "codebuddy", "codebuddy-code", "cbc" -> CODEBUDDY
+            "cursor", "cursor-agent", "cursor agent" -> CURSOR
             else -> CLAUDE
         }
     }

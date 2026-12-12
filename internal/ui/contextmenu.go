@@ -183,11 +183,13 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 								a.markOverlays()
 							})
 						})
-						components.MenuItem(pal, "menu-fork", icons.branch, a.t("menu.fork"), "", hideSub).OnClick(func() {
-							a.closeTabContextMenu()
-							a.forkThreadToNewTab(pane, th)
-							a.markOverlays()
-						})
+						if th.canFork() {
+							components.MenuItem(pal, "menu-fork", icons.branch, a.t("menu.fork"), "", hideSub).OnClick(func() {
+								a.closeTabContextMenu()
+								a.forkThreadToNewTab(pane, th)
+								a.markOverlays()
+							})
+						}
 					}
 				}
 

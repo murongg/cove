@@ -16,6 +16,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
     case droid
     case ohmypi
     case codebuddy
+    case cursor
 
     public var id: String { rawValue }
 
@@ -35,6 +36,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .droid: "Droid"
         case .ohmypi: "Oh My Pi"
         case .codebuddy: "CodeBuddy"
+        case .cursor: "Cursor Agent"
         }
     }
 
@@ -52,7 +54,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .kimi: "Kimi Code"
         case .dsh: "DeepSeek Harness"
         case .droid: "Factory Droid"
-        case .ohmypi, .codebuddy: displayName
+        case .ohmypi, .codebuddy, .cursor: displayName
         }
     }
 
@@ -63,14 +65,14 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .antigravity: "agent-antigravity"
         case .opencode: "agent-opencode"
         case .hermes: "agent-hermes"
-        case .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy: nil
+        case .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy, .cursor: nil
         }
     }
 
     /// Monochrome brand marks inherit the active theme foreground color.
     public var isTemplateIcon: Bool {
         switch self {
-        case .codex, .opencode, .hermes, .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy: true
+        case .codex, .opencode, .hermes, .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy, .cursor: true
         case .claude, .antigravity: false
         }
     }
@@ -91,6 +93,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case "droid", "factory", "factory-droid", "factorydroid": return .droid
         case "ohmypi", "oh-my-pi", "oh my pi", "omp": return .ohmypi
         case "codebuddy", "codebuddy-code", "cbc": return .codebuddy
+        case "cursor", "cursor-agent", "cursor agent": return .cursor
         default: return .claude
         }
     }

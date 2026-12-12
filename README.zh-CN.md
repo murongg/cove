@@ -56,6 +56,11 @@ Cove 直接调度你本机已安装的 Agent CLI，继续使用你自己的账�
 | **Grok Build** | `grok` | Grok Build 编程代理 CLI |
 | **Oh My Pi** | `omp` | 可扩展编程 Agent，通过 ACP 提供模型选择和工具权限控制 |
 | **CodeBuddy** | `codebuddy` | 腾讯编程 CLI，通过 ACP 提供会话恢复和工具审批 |
+| **Cursor Agent** | `cursor-agent` | 旧版 Cursor CLI，通过 ACP 支持 Agent、问答和规划模式 |
+
+使用[统一版 Grok Build CLI](https://docs.grok.com/build/whats-new)（`grok` 2.x）时，请选择 **Grok Build**。如果两个命令指向同一可执行文件，Cove 会将其识别为 Grok Build。
+
+使用独立的旧版 Cursor CLI 时，请先运行 `cursor-agent login`，再到「设置 → Agent」重新检测并选择 **Cursor Agent**。新建或恢复会话后，输入 `/` 可以查看当前会话提供的命令。Cove 会将命令和参数一起发送。未通过 ACP 提供的交互命令请在终端中使用。旧版 CLI 支持恢复会话，未通过 ACP 提供会话分叉。
 
 ## 下载与安装
 

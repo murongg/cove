@@ -50,7 +50,7 @@ func (a *App) slashCommandsForThread(pane *ChatPane, tab *ChatTab, t *Thread) []
 		Name:        "review",
 		Description: a.t("chat.slashReviewDesc"),
 	})
-	if t != nil {
+	if t.canFork() {
 		add(slashCommandOption{
 			Name:        "fork",
 			Description: a.t("chat.slashForkDesc"),

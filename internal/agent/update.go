@@ -24,6 +24,7 @@ const (
 	defaultNPMRegistryBase = "https://registry.npmjs.org"
 	defaultGitHubAPIBase   = "https://api.github.com"
 	claudeGCSLatestURL     = "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest"
+	cursorInstallerURL     = "https://cursor.com/install"
 	grokLatestURL          = "https://x.ai/cli/unified/latest"
 )
 
@@ -448,7 +449,7 @@ func ResolveUpdatePlan(provider Provider, binPath string, method InstallMethod, 
 			DisplayCommand: bin + " upgrade",
 		}, nil
 
-	case ProviderHermes, ProviderGrok:
+	case ProviderHermes, ProviderGrok, ProviderCursor:
 		bin := BinaryName(provider)
 		if strings.TrimSpace(binPath) == "" {
 			return UpdatePlan{}, fmt.Errorf("%s binary not found", bin)
@@ -722,6 +723,11 @@ func (u *CLIUpdater) CheckLatestVersion(ctx context.Context, provider Provider, 
 		return u.fetchGitHubLatest(ctx, "NousResearch/hermes-agent")
 	case ProviderMiMoCode:
 		return u.fetchGitHubLatest(ctx, "XiaomiMiMo/MiMo-Code")
+	case ProviderCursor:
+		// The legacy installer pins its build in the download URL. Read it as
+		// text only. Updates run through the installed CLI on its own channel.
+		ver, err := u.fetchPlainVersion(ctx, cursorInstallerURL)
+		return ver, "https://docs.grok.com/build/whats-new", err
 	case ProviderGrok:
 		ver, err := u.fetchPlainVersion(ctx, grokLatestURL)
 		if err != nil {
@@ -858,6 +864,14 @@ func (u *CLIUpdater) fetchPlainVersion(ctx context.Context, url string) (string,
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
 		return "", err
+	}
+	if url == cursorInstallerURL {
+		_, suffix, ok := strings.Cut(string(raw), "https://downloads.cursor.com/lab/")
+		if !ok {
+			return "", errors.New("missing Cursor CLI release URL")
+		}
+		version, _, _ := strings.Cut(suffix, "/")
+		raw = []byte(version)
 	}
 	ver := ExtractVersion(string(raw))
 	if ver == "" {

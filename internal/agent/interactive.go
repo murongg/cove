@@ -50,7 +50,7 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 	switch req.Provider {
 	case ProviderPi:
 		args = buildPiArgs(req, false)
-	case ProviderOhMyPi, ProviderCodeBuddy:
+	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor:
 		if req.SessionID != "" {
 			args = append(args, "--resume", req.SessionID)
 		}
@@ -59,6 +59,11 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 				model += ":" + effort
 			}
 			args = append(args, "--model", model)
+		}
+		if req.Provider == ProviderCursor {
+			if mode := NormalizePermissionMode(req.Provider, req.Mode); mode != ModeCursorAgent {
+				args = append(args, "--mode", string(mode))
+			}
 		}
 		if req.Provider == ProviderCodeBuddy {
 			if effort != "" {

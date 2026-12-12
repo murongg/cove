@@ -56,6 +56,8 @@ func TestACPQuestionWire(t *testing.T) {
 }
 
 func TestACPQuestionsReplyOnTheSameTurn(t *testing.T) {
+	const cursor = `{"toolCallId":"mock-call","questions":[{"id":"mock","prompt":"Choose","allowMultiple":true,"options":[{"id":"a","label":"One"},{"id":"b","label":"Two"}]}]}`
+	const cursorFallback = `{"sessionId":"mock","toolCall":{"toolCallId":"mock-call","title":"Choose","kind":"other","content":[{"type":"content","content":{"type":"text","text":"Which color?"}}]},"options":[{"optionId":"mock-first","name":"Amber","kind":"allow_once"},{"optionId":"mock-second","name":"Blue","kind":"allow_once"},{"optionId":"__ask_question_skip__","name":"Skip","kind":"reject_once"}]}`
 	const hermes = `{"sessionId":"mock","toolCall":{"toolCallId":"clarify-mock","title":"Which color?","kind":"other"},"options":[{"optionId":"choice-0","kind":"allow_once","name":"Amber"},{"optionId":"choice-1","kind":"allow_once","name":"Blue"},{"optionId":"skip","kind":"reject_once","name":"Skip"}]}`
 	const agy = `{"sessionId":"mock","toolCall":{"toolCallId":"interaction_mock","title":"Which color?"},"options":[{"optionId":"amber","kind":"allow_once","name":"Amber"},{"optionId":"blue","kind":"allow_once","name":"Blue"}]}`
 	const kimi = `{"sessionId":"mock","toolCall":{"toolCallId":"mock-call","title":"AskUserQuestion","content":[{"type":"content","content":{"type":"text","text":"Which color?"}}]},"options":[{"optionId":"q0_opt_0","kind":"allow_once","name":"Amber"},{"optionId":"q0_opt_1","kind":"allow_once","name":"Blue"},{"optionId":"q0_skip","kind":"reject_once","name":"Skip"}]}`
@@ -77,6 +79,9 @@ func TestACPQuestionsReplyOnTheSameTurn(t *testing.T) {
 		{"grok-cancel", ProviderGrok, "x.ai/ask_user_question", grok, nil, `{"outcome":"cancelled"}`},
 		{"grok-mcp", ProviderGrok, "x.ai/mcp/elicit", form, second, `{"content":{"value":false},"outcome":"accept"}`},
 		{"grok-mcp-decline", ProviderGrok, "_x.ai/mcp/elicit", form, nil, `{"outcome":"decline"}`},
+		{"cursor", ProviderCursor, "cursor/ask_question", cursor, []QuestionAnswer{{Selected: []int{1, 0}}}, `{"outcome":{"answers":[{"questionId":"mock","selectedOptionIds":["b","a"]}],"outcome":"answered"}}`},
+		{"cursor-fallback", ProviderCursor, "session/request_permission", cursorFallback, second, `{"outcome":{"optionId":"mock-second","outcome":"selected"}}`},
+		{"cursor-plan", ProviderCursor, "cursor/create_plan", `{"plan":"Mock plan"}`, nil, `Mock plan{"outcome":{"outcome":"accepted"}}`},
 		{"permission-fallback", ProviderHermes, "session/request_permission", hermes, second, `{"outcome":{"optionId":"choice-1","outcome":"selected"}}`},
 	} {
 		for _, runner := range []struct {
@@ -112,7 +117,7 @@ func TestACPQuestionsReplyOnTheSameTurn(t *testing.T) {
 							if ev.QuestionRequest == nil || len(ev.Questions) == 0 || (tc.answers != nil && len(ev.Questions) != len(tc.answers)) || !ev.QuestionRequest.Pending() {
 								t.Fatalf("unexpected questionnaire: %+v", ev.Questions)
 							}
-							if (tc.name == "form" || tc.name == "kimi" || tc.name == "grok") && ev.ToolID != "mock-call" {
+							if (tc.name == "form" || tc.name == "kimi" || tc.name == "grok" || tc.provider == ProviderCursor) && ev.ToolID != "mock-call" {
 								t.Errorf("missing tool call ID: %q", ev.ToolID)
 							}
 							if tc.method == "session/request_permission" && (ev.Questions[0].Prompt != "Which color?" || len(ev.Questions[0].Options) != 2 || !ev.Questions[0].HasOther) {

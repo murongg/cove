@@ -17,6 +17,14 @@ const (
 func acpCLIConfig(req RunRequest) acpConfig {
 	var cfg acpConfig
 	switch req.Provider {
+	case ProviderCursor:
+		// Cursor's "ask" is a read-only mode, not the CLI default.
+		return acpConfig{
+			Label: "cursor-agent acp", ProviderName: "Cursor Agent",
+			Args:        []string{"--disable-auto-update", "acp"},
+			ModeID:      string(NormalizePermissionMode(req.Provider, req.Mode)),
+			ModePerTurn: true,
+		}
 	case ProviderOhMyPi:
 		cfg = acpConfig{Label: "omp acp", ProviderName: "Oh My Pi", Args: []string{"acp"}, FormatToolCall: formatToolCall}
 	case ProviderCodeBuddy:
@@ -81,7 +89,7 @@ func fetchACPCLIModels(ctx context.Context, provider Provider, binPath, workDir 
 	if err != nil {
 		return nil, err
 	}
-	models, err := probeACPModelsInDir(ctx, bin, args, string(provider), workDir, cfg.AuthMethod)
+	models, err := probeACPModelsInDir(ctx, bin, args, provider, workDir, cfg.AuthMethod)
 	if err != nil {
 		return nil, err
 	}

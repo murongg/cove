@@ -9,7 +9,7 @@ import (
 // UsesWorkspaceModels reports whether model discovery depends on the session directory.
 func UsesWorkspaceModels(p Provider) bool {
 	switch p {
-	case ProviderClaude, ProviderCodex, ProviderOpenCode, ProviderMiMoCode, ProviderCodeBuddy, ProviderOhMyPi, ProviderGrok,
+	case ProviderClaude, ProviderCodex, ProviderOpenCode, ProviderMiMoCode, ProviderCodeBuddy, ProviderOhMyPi, ProviderCursor, ProviderGrok,
 		ProviderKimi, ProviderDSH, ProviderDroid:
 		return true
 	}
@@ -43,7 +43,7 @@ func FetchWorkspaceModels(ctx context.Context, p Provider, bin, workDir string) 
 		return fetchCLIModels(ctx, p, bin, workDir, standardEfforts(false))
 	case ProviderMiMoCode:
 		return fetchCLIModels(ctx, p, bin, workDir, nil)
-	case ProviderCodeBuddy, ProviderOhMyPi, ProviderGrok:
+	case ProviderCodeBuddy, ProviderOhMyPi, ProviderCursor, ProviderGrok:
 		return fetchACPCLIModels(ctx, p, bin, workDir)
 	case ProviderKimi:
 		return fetchKimiModels(ctx, bin, workDir)

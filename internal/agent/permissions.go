@@ -18,6 +18,8 @@ const ModePiDefault PermissionMode = "pi-default"
 
 const ModeMiMoCodeBuild PermissionMode = "build"
 
+const ModeCursorAgent PermissionMode = "agent"
+
 const ModeOhMyPiStandard PermissionMode = "default"
 
 const (
@@ -261,6 +263,12 @@ func PermissionChoices(p Provider) []PermissionOption {
 				Danger:   true,
 			},
 		}
+	case ProviderCursor:
+		return []PermissionOption{
+			{ID: ModeCursorAgent, LabelKey: "perm.cursor.agent", DescKey: "perm.cli.defaultDesc"},
+			{ID: ModeAsk, FlagHint: "--mode ask", LabelKey: "perm.cursor.ask", DescKey: "perm.cursor.askDesc"},
+			{ID: ModePlan, FlagHint: "--mode plan", LabelKey: "perm.cli.plan", DescKey: "perm.cursor.planDesc"},
+		}
 	case ProviderGrok:
 		return []PermissionOption{{ID: ModeAsk, LabelKey: "perm.grok.default", DescKey: "perm.grok.defaultDesc"}}
 	case ProviderKimi:
@@ -470,6 +478,11 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		default:
 			return ModeZCodeBuild
 		}
+	case ProviderCursor:
+		if low == "read-only" || low == "readonly" {
+			return ModeAsk
+		}
+		return ModeCursorAgent
 	case ProviderGrok, ProviderDSH:
 		return ModeAsk
 	case ProviderOhMyPi:
