@@ -298,6 +298,9 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
+	HandoffFrom        Provider
+	HandoffTo          Provider
+	handoff            *handoffInput
 	ID                 string
 	IsUser             bool
 	Text               string
@@ -376,6 +379,7 @@ func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool
 // QueuedMessage is a pending user prompt waiting to execute once the active
 // agent turn finishes, or ready to interrupt/steer immediately.
 type QueuedMessage struct {
+	handoff        *handoffInput
 	ID             string
 	Text           string
 	QuotedRefs     []string
@@ -399,6 +403,9 @@ const (
 // Thread maps an agent conversation (and optional native terminal) to either an
 // isolated Git worktree, a repository's main directory, or a lightweight quick chat.
 type Thread struct {
+	HandoffSource     string
+	HandoffGoal       string
+	cacheGeneration   string
 	Unread            bool
 	ID                string
 	RepoID            string

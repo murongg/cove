@@ -853,7 +853,13 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		ThreadID:     th.ID,
 
 		ContextWindow:          th.ContextWindowID,
-		SessionCacheGeneration: a.background.sessionCacheGeneration,
+		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
+	}
+	// Decorate only the outgoing request. The visible message, retry text
+	// and terminal log must never acquire another copy of the transcript.
+	if h := msg.handoff; h != nil {
+		req.Prompt = h.prompt(req.Prompt)
+		req.HandoffSnapshot = h.snapshot
 	}
 	if a.HookServer != nil {
 		req.HookURL = a.HookServer.ThreadURL(th.ID)
@@ -1067,6 +1073,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		// Keep a failed fork pending for the next attempt.
 		if ev.SessionID != "" {
 			th.ForkPending = false
+			msg.handoff = nil
 		}
 		a.setThreadSession(th, ev.SessionID)
 
@@ -1401,6 +1408,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		a.invalidateLocalImageChecks()
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
+		}
+		if msg.outcome != agent.TurnFailed {
+			msg.handoff = nil
 		}
 		msg.finishStream()
 		if len(msg.PlanSteps) > 0 {

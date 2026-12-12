@@ -31,6 +31,7 @@ func (a *App) renderTabContextMenu(pal components.Palette) {
 	a.renderRenameModal(pal)
 	a.renderConfirmDeleteModal(pal)
 	a.renderReviewModal(pal)
+	a.renderHandoffDialog(pal)
 	a.renderCommitModal(pal)
 	a.renderNewWorktreeModal(pal)
 	a.renderFolderImportModal(pal)

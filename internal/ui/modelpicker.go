@@ -11,9 +11,8 @@ import (
 )
 
 // ModelPickerState tracks the floating Agent/Model selector popover and its
-// cascading Thinking-effort side submenu. Blank tabs pick both vendor agent and
-// model; active sessions stay bound to their vendor agent (matching Orca) and
-// offer a one-click handoff to open another agent in the same worktree.
+// cascading Thinking-effort submenu. In an active chat a provider change
+// remains local to the composer until the next message is sent.
 type ModelPickerState struct {
 	Open        bool
 	ForSettings bool
@@ -480,8 +479,8 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 	}
 	if boundThread != nil {
 		trackRev(&boundThread.sessionRev)
-		prov = boundThread.Provider
-		curMode = agent.NormalizePermissionMode(agent.Provider(prov), boundThread.Mode)
+		prov, _, _, curMode = tab.composerAgent(boundThread)
+		curMode = agent.NormalizePermissionMode(agent.Provider(prov), curMode)
 	} else {
 		prov = a.syncBlankAgent(tab).Provider
 		if prov == "" {
@@ -505,7 +504,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 			ui.Text(a.tf("picker.selectModeFor", map[string]any{"agent": providerDisplayName(prov)})).
 				Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 		})
-		if boundThread != nil && boundThread.SessionMode != "" {
+		if boundThread != nil && tab.pendingSwitch == nil && boundThread.SessionMode != "" {
 			label := string(boundThread.SessionMode)
 			for _, choice := range choices {
 				if choice.ID == boundThread.SessionMode {
@@ -540,12 +539,16 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 						rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
 					}
 					row := ui.ButtonBase().Key("perm-" + string(prov) + "-" + string(opt.ID)).Label(lbl).Style(rowAttrs...).OnClick(func() {
-						if boundThread != nil {
+						if tab.pendingSwitch != nil {
+							tab.pendingSwitch.mode = opt.ID
+						} else if boundThread != nil {
 							boundThread.Mode = opt.ID
 						} else {
 							tab.NewMode = opt.ID
 						}
-						a.rememberModeSelection(prov, opt.ID, false)
+						if tab.pendingSwitch == nil {
+							a.rememberModeSelection(prov, opt.ID, false)
+						}
 						a.savePreferences()
 						a.SimplePicker.Open = false
 						a.markChat()
@@ -727,9 +730,11 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 			}
 			a.rememberModelSelection(prov, modelID, effort, false)
 		} else if th := a.threadByID(tab.ThreadID); th != nil {
-			// Active sessions remain bound to their original vendor so CLI session
-			// resumption IDs never cross incompatible backends.
-			prov = th.Provider
+			if prov != th.Provider {
+				a.stageSwitch(tab, th, prov, modelID, effort)
+				return
+			}
+			tab.pendingSwitch = nil
 			if prov == ProviderCodeBuddy && th.ModelID != modelID {
 				th.ContextWindowID = ""
 				th.ContextOptions = nil
@@ -750,9 +755,9 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 
 // handoffWorktreeToAgent opens a fresh agent session bound to targetProv in a
 // new tab sharing src's exact Git worktree and branch (Orca-style handoff).
-func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Provider) {
+func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Provider) *Thread {
 	if src == nil {
-		return
+		return nil
 	}
 	modelID := a.defaultModelIDFor(targetProv)
 	effort := a.defaultEffortFor(targetProv)
@@ -770,10 +775,10 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 		ModelID:      modelID,
 		Effort:       effort,
 		ModelLabel:   displayLabel,
-		Mode:         agent.NormalizePermissionMode(agent.Provider(targetProv), src.Mode),
+		Mode:         agent.NormalizePermissionMode(agent.Provider(targetProv), agent.ModeAsk),
 		Status:       StatusReady,
 		IsDemo:       src.IsDemo,
-		Files:        src.Files,
+		Files:        cloneHandoffFiles(src),
 	}
 	a.Threads = append([]*Thread{th}, a.Threads...)
 	if pane == nil {
@@ -788,6 +793,7 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 	}
 	a.closeModelPicker()
 	a.Sync()
+	return th
 }
 
 // forkThreadToNewTab creates a new sibling conversation tab in the same worktree
@@ -804,6 +810,8 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		}
 		cp := &Message{
 			ID:           a.nextID("msg-fk"),
+			HandoffFrom:  m.HandoffFrom,
+			HandoffTo:    m.HandoffTo,
 			IsUser:       m.IsUser,
 			Text:         m.Text,
 			WorkDuration: m.WorkDuration,
@@ -927,13 +935,15 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				if boundThread == nil {
 					return
 				}
-				activeProv = boundThread.Provider
-				activeModelID = boundThread.ModelID
-				activeEffort = boundThread.Effort
+				activeProv, activeModelID, activeEffort, _ = tab.composerAgent(boundThread)
 			}
 
 			agents := a.selectableAgents()
 			cardW := float32(318)
+			showRail := !isBlank && (len(agents) > 1 || len(agents) == 1 && agents[0].Provider != boundThread.Provider)
+			if showRail {
+				cardW = 486
+			}
 			if isBlank {
 				switch {
 				case len(agents) >= 7:
@@ -952,7 +962,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 			})
 
 			viewingProv := activeProv
-			if isBlank && a.canSelectAgent(a.ModelPicker.Provider) {
+			if a.canSelectAgent(a.ModelPicker.Provider) {
 				viewingProv = a.ModelPicker.Provider
 			}
 
@@ -971,55 +981,79 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 					a.renderAgentUnavailable(pal, "")
 					return
 				}
-				if isBlank && len(agents) > 1 {
-					ui.Text(a.t("model.pickerTitle")).
-						Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(0, 4))
+				renderModels := func() {
+					if isBlank && len(agents) > 1 {
+						ui.Text(a.t("model.pickerTitle")).
+							Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(0, 4))
 
-					provIdx := 0
-					provLabels := make([]string, len(agents))
-					for i, m := range agents {
-						provLabels[i] = m.Name
-						if m.Provider == viewingProv {
-							provIdx = i
+						provIdx := 0
+						provLabels := make([]string, len(agents))
+						for i, m := range agents {
+							provLabels[i] = m.Name
+							if m.Provider == viewingProv {
+								provIdx = i
+							}
 						}
+						provSig := ui.NewSignal(provIdx)
+						ui.Watch(provSig.Get, func(idx, _ int) {
+							if idx >= 0 && idx < len(agents) && agents[idx].Provider != a.ModelPicker.Provider {
+								a.ModelPicker.Provider = agents[idx].Provider
+								a.ModelPicker.SubmenuIdx = -1
+								a.refreshWorkspaceModelsAsync(a.ModelPicker.Provider, a.ModelPicker.workDir)
+								a.markOverlays()
+							}
+						})
+						components.Segmented(pal, provSig, true, provLabels...)
+					} else {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
+							renderProviderIcon(viewingProv, 14, pal)
+							ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
+								Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+						})
 					}
-					provSig := ui.NewSignal(provIdx)
-					ui.Watch(provSig.Get, func(idx, _ int) {
-						if idx >= 0 && idx < len(agents) && agents[idx].Provider != a.ModelPicker.Provider {
-							a.ModelPicker.Provider = agents[idx].Provider
-							a.ModelPicker.SubmenuIdx = -1
-							a.refreshWorkspaceModelsAsync(a.ModelPicker.Provider, a.ModelPicker.workDir)
-							a.markOverlays()
-						}
-					})
-					components.Segmented(pal, provSig, true, provLabels...)
-				} else {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
-						renderProviderIcon(viewingProv, 14, pal)
-						ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
-							Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					})
-				}
 
-				if !installed {
-					a.renderAgentUnavailable(pal, viewingProv)
-				}
-				if installed {
-					a.renderCustomModelRow(pal, "mdl-", func(customID string) {
-						a.applyPickedModel(viewingProv, customID, "")
+					if !installed {
+						a.renderAgentUnavailable(pal, viewingProv)
+					}
+					if installed {
+						a.renderCustomModelRow(pal, "mdl-", func(customID string) {
+							a.applyPickedModel(viewingProv, customID, "")
+						})
+					}
+					a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, 210, func(modelID, effort string) {
+						a.applyPickedModel(viewingProv, modelID, effort)
 					})
+					if installed && boundThread != nil && viewingProv == ProviderCodeBuddy && boundThread.Provider == ProviderCodeBuddy {
+						a.renderContextWindowChoices(pal, boundThread)
+					}
 				}
-				a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, 210, func(modelID, effort string) {
-					a.applyPickedModel(viewingProv, modelID, effort)
-				})
-				if installed && boundThread != nil && boundThread.Provider == ProviderCodeBuddy {
-					a.renderContextWindowChoices(pal, boundThread)
+				if showRail {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Stretch)).Children(func() {
+						ui.Column().Style(s.Width(150), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
+							ui.Text(a.t("handoff.switch")).Style(s.Padding(0, 5), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							ui.ScrollView().Key("switch-agents-"+tab.ID).Style(s.Width(s.Fill), s.MaxHeight(246)).Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+									for _, o := range agents {
+										brandGhostButton(pal, o.Name+" ›", o.Provider, o.Provider == viewingProv).Key("switch-"+tab.ID+"-"+string(o.Provider)).Style(s.Width(s.Fill), s.Justify(s.Start)).OnClick(func() {
+											a.ModelPicker.Provider = o.Provider
+											a.ModelPicker.SubmenuIdx = -1
+											a.refreshWorkspaceModelsAsync(o.Provider, a.ModelPicker.workDir)
+											a.markOverlays()
+										})
+									}
+								})
+							})
+						})
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(renderModels)
+					})
+				} else {
+					renderModels()
 				}
 
 				if !isBlank && boundThread != nil {
 					var others []modelOption
 					for _, m := range agents {
-						if m.Provider != viewingProv {
+						if m.Provider != boundThread.Provider {
 							others = append(others, m)
 						}
 					}
@@ -1027,13 +1061,19 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						components.MenuDivider(pal)
 						ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 2, 0, 2)).Children(func() {
 							ui.Text(a.t("model.handoffTitle")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-							ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
-								for _, other := range others {
-									o := other
-									brandSecondaryButton(pal, o.Name, o.Provider).OnClick(func() {
-										a.handoffWorktreeToAgent(pane, boundThread, o.Provider)
-									})
-								}
+							blankHeight := float32(148)
+							if a.ModelPicker.Anchor.Y < 480 {
+								blankHeight = 66
+							}
+							ui.ScrollView().Key("blank-agents-"+tab.ID).Style(s.Width(s.Fill), s.MaxHeight(blankHeight)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+									for _, other := range others {
+										o := other
+										brandSecondaryButton(pal, o.Name, o.Provider).Key("blank-" + tab.ID + "-" + string(o.Provider)).OnClick(func() {
+											a.handoffWorktreeToAgent(pane, boundThread, o.Provider)
+										})
+									}
+								})
 							})
 						})
 					}

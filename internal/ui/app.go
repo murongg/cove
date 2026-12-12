@@ -169,6 +169,8 @@ type App struct {
 	previewRequestSeq     uint64
 	mdPreviewOverride     map[string]bool
 	review                reviewPanelState
+	handoff               *handoffForm
+	handoffOpen           *ui.Signal[bool]
 	LightboxImagePath     string
 	LightboxImages        []string
 	LightboxIndex         int
@@ -480,6 +482,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				seenMsgIDs[msgID] = true
 				msg := &Message{
 					ID:               msgID,
+					HandoffFrom:      Provider(sm.HandoffFrom),
+					HandoffTo:        Provider(sm.HandoffTo),
 					IsUser:           sm.IsUser,
 					Text:             sm.Text,
 					WorkDuration:     sm.WorkDuration,
@@ -626,6 +630,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				IsDemo:       false,
 				Messages:     restoredMsgs,
 
+				HandoffSource:   st.HandoffSource,
+				HandoffGoal:     st.HandoffGoal,
 				ContextWindowID: st.ContextWindowID,
 			}
 			if len(restoredMsgs) > 0 {
@@ -711,6 +717,8 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 	for _, m := range th.Messages[start:] {
 		sm := config.SavedMessage{
 			ID:               m.ID,
+			HandoffFrom:      string(m.HandoffFrom),
+			HandoffTo:        string(m.HandoffTo),
 			IsUser:           m.IsUser,
 			Text:             m.Text,
 			WorkDuration:     m.WorkDuration,
@@ -799,6 +807,8 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep("a")
 		}
 		writeSep(m.Text)
+		writeSep(string(m.HandoffFrom))
+		writeSep(string(m.HandoffTo))
 		if m.timelineRecorded {
 			writeSep("timeline")
 		}
@@ -934,6 +944,8 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			Pinned:       th.Pinned,
 			ReviewNotes:  slices.Clone(th.ReviewNotes),
 
+			HandoffSource:   th.HandoffSource,
+			HandoffGoal:     th.HandoffGoal,
 			ContextWindowID: th.ContextWindowID,
 		})
 	}
@@ -2093,6 +2105,18 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
+	if h := tab.pendingSwitch; h != nil {
+		if !a.canStartHandoff(t, h) {
+			a.toast(a.t("handoff.busy"))
+			return
+		}
+		tab.pendingSwitch = nil
+		tab.ComposerInput, tab.QuotedRefs, tab.Attachments = "", nil, nil
+		a.switchAgent(t, h)
+		a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts, handoff: h})
+		a.Sync()
+		return
+	}
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
@@ -2128,6 +2152,10 @@ func (a *App) publishQueue(t *Thread) {
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
 // immediately sends the composer draft as the next turn.
 func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
+	if tab.pendingSwitch != nil {
+		a.sendMessageInTab(pane, tab)
+		return
+	}
 	c := a.uiCtx
 	text := strings.TrimSpace(tab.ComposerInput)
 	atts := cloneAttachments(tab.Attachments)
@@ -2388,12 +2416,17 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	if msg.ID == "" {
 		msg.ID = a.nextID("msg-u")
 	}
-	t.Messages = append(t.Messages, &Message{
+	user := &Message{
 		ID:          msg.ID,
 		IsUser:      true,
 		Text:        displayText,
 		Attachments: atts,
-	})
+	}
+	if h := msg.handoff; h != nil && (len(t.Messages) == 0 || h.sourceID == t.ID && h.messages == len(t.Messages)) {
+		user.HandoffFrom = h.from
+		user.HandoffTo = h.target
+	}
+	t.Messages = append(t.Messages, user)
 	if tab != nil {
 		tab.ForceScrollBottom = true
 	} else {
@@ -2408,6 +2441,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 
 	if a.Runner != nil && !t.IsDemo {
 		reply := &Message{
+			handoff:      msg.handoff,
 			ID:           a.nextID("msg-a"),
 			ThinkingLive: true,
 		}
