@@ -1740,8 +1740,9 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		})
 	}
 	if m.IsUser {
-		ui.Row().Key(m.ID).Style(style.Width(style.Fill)).Children(func() {
+		ui.Row().Key(m.ID).Group().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 			ui.Spacer()
+			a.renderUserActions(pal, pane, tab, t, m)
 			ui.Column().
 				Style(
 					style.MaxWidth(540),
@@ -1936,7 +1937,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 			hasText := strings.TrimSpace(displayText) != "" || qCard != nil || len(m.LiveQuestions) > 0
 			if !m.ThinkingLive && hasText {
-				canRetry := isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
+				canRetry := tab.edit == nil && isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
 				actions := ui.Row().Key("msg-act-"+m.ID).Style(
 					style.Gap(4),
 					style.Align(style.Center),
@@ -2034,7 +2035,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderCreatedPRRow(pal, pr)
 			})
 
-			if isLast && !m.ThinkingLive && len(m.Suggestions) > 0 && t != nil && t.Status != StatusRunning {
+			if tab.edit == nil && isLast && !m.ThinkingLive && len(m.Suggestions) > 0 && t != nil && t.Status != StatusRunning {
 				a.renderPromptSuggestions(pal, pane, tab, t, m)
 			}
 		})
@@ -3914,6 +3915,13 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					if len(t.tasks) > 0 {
 						a.renderAgentTasks(pal, pane, tab, t)
 					}
+					if tab.edit != nil {
+						ui.Row().Key("editing-"+pane.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Icon(icons.edit).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
+							ui.Text(a.t("chat.editing")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(pal.TextSecondary))
+							components.GhostButton(pal, a.t("rename.cancel"), icons.closeX, pal.TextMuted, false).Key("cancel-edit-" + pane.ID + "-" + tab.ID).OnClick(func() { a.finishMessageEdit(tab) })
+						})
+					}
 					if h := tab.pendingSwitch; h != nil {
 						ui.Row().Key("pending-switch-"+pane.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 							renderProviderIcon(h.target, 13, pal)
@@ -4009,6 +4017,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							return ok
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyUp && k.Mods == 0 && k.Text() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 {
+								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))
+							}
 							if k.Key != ui.KeyEnter {
 								return false
 							}
@@ -4041,6 +4052,16 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							}
 							return true
 						})
+					ui.Watch(func() *messageEdit {
+						_ = a.sig.chatRev.Get()
+						return tab.edit
+					}, func(edit, prev *messageEdit) {
+						if edit != nil && edit != prev {
+							area.Focus()
+							end := len([]rune(edit.target.Text))
+							area.SetTextSelection(end, end)
+						}
+					})
 					area.Key("comp-"+tab.ID).
 						Label(a.t("chat.composerPlaceholder")).
 						Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
