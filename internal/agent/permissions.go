@@ -263,6 +263,8 @@ func PermissionChoices(p Provider) []PermissionOption {
 				Danger:   true,
 			},
 		}
+	case ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline:
+		return []PermissionOption{{ID: ModeAsk, LabelKey: "model.default", DescKey: "perm.cli.defaultDesc"}}
 	case ProviderCursor:
 		return []PermissionOption{
 			{ID: ModeCursorAgent, LabelKey: "perm.cursor.agent", DescKey: "perm.cli.defaultDesc"},
@@ -483,7 +485,7 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeAsk
 		}
 		return ModeCursorAgent
-	case ProviderGrok, ProviderDSH:
+	case ProviderGrok, ProviderDSH, ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline:
 		return ModeAsk
 	case ProviderOhMyPi:
 		if low == "read-only" || low == "readonly" {

@@ -502,7 +502,7 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 
 	// 1. Desktop agents are exposed in Snapshot.Agents.
 	snap := eng.Snapshot()
-	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "grok", "mimocode", "kimi", "dsh", "droid", "ohmypi", "codebuddy", "cursor"}
+	wantIDs := []string{"claude", "codex", "antigravity", "opencode", "hermes", "zcode", "pi", "grok", "mimocode", "kimi", "dsh", "droid", "ohmypi", "codebuddy", "cursor", "copilot", "qwen", "kiro", "cline"}
 	if len(snap.Agents) != len(wantIDs) {
 		t.Fatalf("expected %d agents in catalog, got %d", len(wantIDs), len(snap.Agents))
 	}
@@ -515,11 +515,15 @@ func TestEngineAgentsCatalogDirectoryListingAndQuickThread(t *testing.T) {
 		t.Fatalf("NormalizeProvider(MiMoCode) = %q", got)
 	}
 	for raw, want := range map[string]string{
-		" factory-droid ": "droid",
-		" OMP ":           "ohmypi",
-		"ohmypi":          "ohmypi",
-		" CodeBuddy ":     "codebuddy",
-		" Cursor-Agent ":  "cursor",
+		" factory-droid ":    "droid",
+		" OMP ":              "ohmypi",
+		"ohmypi":             "ohmypi",
+		" CodeBuddy ":        "codebuddy",
+		"GitHub Copilot CLI": "copilot",
+		"Qwen Code":          "qwen",
+		"kiro-cli":           "kiro",
+		"Cline":              "cline",
+		" Cursor-Agent ":     "cursor",
 	} {
 		if got := string(NormalizeProvider(raw)); got != want {
 			t.Errorf("NormalizeProvider(%q) = %q, want %q", raw, got, want)

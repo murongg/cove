@@ -807,8 +807,15 @@ func (a *App) handoffWorktreeToAgent(pane *ChatPane, src *Thread, targetProv Pro
 }
 
 func (t *Thread) canFork() bool {
-	// Cursor ACP can load a session but cannot create a child session.
-	return t != nil && t.Provider != ProviderCursor
+	if t == nil {
+		return false
+	}
+	// Only offer a fork when the integration can create an independent child session.
+	switch t.Provider {
+	case ProviderCursor, ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline:
+		return false
+	}
+	return true
 }
 
 // forkThreadToNewTab creates a new sibling conversation tab in the same worktree

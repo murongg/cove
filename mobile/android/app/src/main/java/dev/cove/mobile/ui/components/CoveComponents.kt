@@ -240,7 +240,8 @@ fun ProviderBrandIcon(provider: AgentProvider, size: Dp = 18.dp, tint: Color? = 
                 drawCircle(fg, radius = w * 0.055f, center = Offset(w * 0.60f, w * 0.545f))
             }
             AgentProvider.ZCODE, AgentProvider.PI, AgentProvider.GROK, AgentProvider.MIMOCODE,
-            AgentProvider.OH_MY_PI, AgentProvider.CODEBUDDY, AgentProvider.CURSOR -> {
+            AgentProvider.OH_MY_PI, AgentProvider.CODEBUDDY, AgentProvider.CURSOR,
+            AgentProvider.COPILOT, AgentProvider.QWEN, AgentProvider.KIRO, AgentProvider.CLINE -> {
                 val prompt = Path().apply {
                     moveTo(w * 0.20f, w * 0.25f)
                     lineTo(w * 0.48f, w * 0.50f)

@@ -123,7 +123,7 @@ func acpWorkerSignature(provider Provider, binPath, worktreePath string, args, e
 
 type acpTurnSink struct {
 	mu          sync.RWMutex
-	onUpdate    func(json.RawMessage)
+	onUpdate    func(acpMessage)
 	onReverse   func(acpMessage) bool
 	onLog       func(string)
 	onFault     func(error)
@@ -131,7 +131,7 @@ type acpTurnSink struct {
 }
 
 func (s *acpTurnSink) reset(
-	onUpdate func(json.RawMessage),
+	onUpdate func(acpMessage),
 	onReverse func(acpMessage) bool,
 	onLog func(string),
 	onFault func(error),
@@ -184,6 +184,7 @@ type acpPersistentWorker struct {
 	nextRPCID  int64
 	pendingRPC map[int64]chan acpMessage
 
+	commands acpCommandSet
 	session  atomic.Pointer[acpSessionResult]
 	lastMode string
 	canSteer bool
@@ -262,12 +263,12 @@ func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*ac
 				return
 			}
 			if msg.Method != "" {
-				if msg.Method == "session/update" {
+				if msg.Method == "session/update" || msg.Method == "_kiro.dev/commands/available" {
 					w.sink.mu.RLock()
 					fn := w.sink.onUpdate
 					w.sink.mu.RUnlock()
 					if fn != nil {
-						fn(msg.Params)
+						fn(msg)
 					}
 				}
 				return
@@ -571,7 +572,14 @@ func startACPWithPool(
 			}
 		}
 
-		handleUpdate := func(raw json.RawMessage) {
+		handleUpdate := func(msg acpMessage) {
+			if msg.Method == "_kiro.dev/commands/available" {
+				if req.Provider == ProviderKiro {
+					worker.commands.kiroAvailable(msg.Params, emit)
+				}
+				return
+			}
+			raw := msg.Params
 			var env acpUpdateEnvelope
 			if err := json.Unmarshal(raw, &env); err != nil || len(env.Update) == 0 {
 				return
@@ -581,13 +589,13 @@ func startACPWithPool(
 				return
 			}
 			// Resume can replay both old chat messages and the only available
-			// title. Cursor also advertises current commands during session/load.
+			// title. Current commands may also arrive only during session/load.
 			replaying := suppressUpdates.Load()
 			if replaying && upd.SessionUpdate != "session_info_update" &&
-				!(req.Provider == ProviderCursor && upd.SessionUpdate == "available_commands_update") {
+				!(supportsACPCLISessions(req.Provider) && upd.SessionUpdate == "available_commands_update") {
 				return
 			}
-			if req.Provider == ProviderCursor {
+			if supportsACPCLISessions(req.Provider) {
 				sid := req.SessionID
 				if active := worker.session.Load(); active != nil && !replaying {
 					sid = active.SessionID
@@ -635,7 +643,11 @@ func startACPWithPool(
 					}
 				}
 			case "available_commands_update":
-				emitACPCommands(upd.AvailableCommands, emit)
+				if supportsACPCLISessions(req.Provider) {
+					worker.commands.update(env.SessionID, acpCommandList{commands: upd.AvailableCommands}, emit)
+				} else {
+					emitACPCommands(upd.AvailableCommands, emit)
+				}
 			case "session_info_update":
 				titles.update(env.SessionID, firstNonEmpty(upd.Title, upd.Name), emit)
 
@@ -774,6 +786,7 @@ func startACPWithPool(
 			wantSID := strings.TrimSpace(req.SessionID)
 			session := worker.session.Load()
 			if session == nil || (wantSID != "" && wantSID != session.SessionID) {
+				worker.commands.reset()
 				session, err := startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
 				if err != nil {
 					return err
@@ -784,6 +797,10 @@ func startACPWithPool(
 			session = worker.session.Load()
 			sid := session.SessionID
 			targetMode := cfg.ModeID
+			var modes []acpAvailableCommand
+			if req.Provider == ProviderCline {
+				modes, targetMode, req.Prompt = clineModeCommands(*session, req.Prompt)
+			}
 			if cfg.ResolveMode != nil {
 				targetMode = cfg.ResolveMode(*session, targetMode)
 			}
@@ -800,6 +817,9 @@ func startACPWithPool(
 			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
+			if supportsACPCLISessions(req.Provider) {
+				worker.commands.bind(sid, modes, emit)
+			}
 			if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes {
 				emit(worker.session.Load().configEvent(req.Provider))
 			}
@@ -809,6 +829,20 @@ func startACPWithPool(
 				preTurnState = cfg.PreTurnHook(sid)
 			}
 
+			if req.Provider == ProviderKiro {
+				name, args := SplitSlashCommand(req.Prompt)
+				if worker.commands.kiroCommand(name) {
+					if err := worker.executeKiroCommand(runCtx, sid, name, args, emit); err != nil {
+						return err
+					}
+					emit(Event{Kind: EventTurnCompleted})
+					return nil
+				}
+			}
+			if req.Provider == ProviderCline && targetMode != "" && req.Prompt == "" {
+				emit(Event{Kind: EventTurnCompleted})
+				return nil
+			}
 			promptBlocks := acpPromptBlocks(req)
 			promptResp, err := worker.callRPCWithSend(runCtx, "session/prompt", map[string]any{
 				"sessionId": sid,

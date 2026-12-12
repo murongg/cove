@@ -422,6 +422,10 @@ func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) [
 		{agent.ProviderOhMyPi, "Oh My Pi", "Oh My Pi"},
 		{agent.ProviderCodeBuddy, "CodeBuddy", "CodeBuddy"},
 		{agent.ProviderCursor, "Cursor Agent", "Cursor Agent"},
+		{agent.ProviderCopilot, "GitHub Copilot CLI", "GitHub Copilot CLI"},
+		{agent.ProviderQwen, "Qwen Code", "Qwen Code"},
+		{agent.ProviderKiro, "Kiro", "Kiro"},
+		{agent.ProviderCline, "Cline", "Cline"},
 	}
 	out := make([]AgentInfo, 0, len(defs))
 	for _, d := range defs {
@@ -1812,6 +1816,14 @@ func NormalizeProvider(raw string) agent.Provider {
 		return agent.ProviderCodeBuddy
 	case "cursor", "cursor-agent", "cursor agent":
 		return agent.ProviderCursor
+	case "copilot", "github copilot", "github copilot cli", "github-copilot":
+		return agent.ProviderCopilot
+	case "qwen", "qwen code", "qwen-code", "qwencode":
+		return agent.ProviderQwen
+	case "kiro", "kiro-cli", "kiro cli":
+		return agent.ProviderKiro
+	case "cline":
+		return agent.ProviderCline
 	default:
 		return agent.ProviderClaude
 	}

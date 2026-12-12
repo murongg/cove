@@ -50,9 +50,19 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 	switch req.Provider {
 	case ProviderPi:
 		args = buildPiArgs(req, false)
-	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor:
+	case ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor, ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline:
+		resumeFlag := "--resume"
+		switch req.Provider {
+		case ProviderKiro:
+			args = append(args, "chat")
+			resumeFlag = "--resume-id"
+		case ProviderCline:
+			args = append(args, "--tui")
+			resumeFlag = "--id"
+			env = acpCLIConfig(req).ExtraEnv
+		}
 		if req.SessionID != "" {
-			args = append(args, "--resume", req.SessionID)
+			args = append(args, resumeFlag, req.SessionID)
 		}
 		if model != "" {
 			if req.Provider == ProviderOhMyPi && effort != "" {

@@ -145,12 +145,14 @@ type acpUsageCost struct {
 	Currency string  `json:"currency"`
 }
 
+type acpCommandInput struct {
+	Hint string `json:"hint"`
+}
+
 type acpAvailableCommand struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Input       *struct {
-		Hint string `json:"hint"`
-	} `json:"input"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Input       *acpCommandInput `json:"input"`
 }
 
 func emitACPCommands(list []acpAvailableCommand, emit func(Event)) {

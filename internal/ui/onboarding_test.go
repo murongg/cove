@@ -287,7 +287,7 @@ func TestOnboardingMiMoCode(t *testing.T) {
 
 func TestOnboardingACPAgents(t *testing.T) {
 	const omp, codebuddy, cursor Provider = "ohmypi", "codebuddy", "cursor"
-	mockCLIPath(t, omp, codebuddy, cursor)
+	mockCLIPath(t, omp, codebuddy, cursor, "copilot", "qwen", "kiro", "cline")
 	app := NewApp()
 	app.DisableLiveTerminal()
 	app.ApplyPreferences("", config.DefaultPreferences())
@@ -298,12 +298,21 @@ func TestOnboardingACPAgents(t *testing.T) {
 	if err := tester.Click("Continue"); err != nil {
 		t.Fatal(err)
 	}
-	if !app.canSelectAgent(omp) || !app.canSelectAgent(codebuddy) || !app.canSelectAgent(cursor) || app.enabledAgentCount() != 3 {
+	if !app.canSelectAgent(omp) || !app.canSelectAgent(codebuddy) || !app.canSelectAgent(cursor) || app.enabledAgentCount() != 7 {
 		t.Fatalf("expected detected Agents to be available and selected, got %v", app.EnabledAgents)
+	}
+	if card, ok := tester.Find("CodeBuddy"); ok {
+		tester.Scroll(ui.Point{X: 440, Y: 315}, 0, card.Y+card.H/2-315)
+		tester.Advance(260 * time.Millisecond)
+	}
+	for _, label := range []string{"Oh My Pi", "CodeBuddy", "Cursor Agent"} {
+		if bounds, ok := tester.Find(label); !ok || bounds.Y < 0 || bounds.Y+bounds.H > 540 {
+			t.Fatalf("%s card outside window: %+v", label, bounds)
+		}
 	}
 	tester.Scroll(ui.Point{X: 440, Y: 315}, 0, 1500)
 	tester.Advance(260 * time.Millisecond)
-	for _, label := range []string{"Oh My Pi", "CodeBuddy", "Cursor Agent"} {
+	for _, label := range []string{"GitHub Copilot CLI", "Qwen Code", "Kiro", "Cline"} {
 		if bounds, ok := tester.Find(label); !ok || bounds.Y < 0 || bounds.Y+bounds.H > 540 {
 			t.Fatalf("%s card is outside the minimum window after scrolling: %+v", label, bounds)
 		}
@@ -311,10 +320,10 @@ func TestOnboardingACPAgents(t *testing.T) {
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-onboarding-new-agents-light.png"), tester.Image())
 	}
-	if err := tester.Click("Get started (3)"); err != nil {
+	if err := tester.Click("Get started (7)"); err != nil {
 		t.Fatal(err)
 	}
-	for p, bin := range map[Provider]string{omp: "omp", codebuddy: "codebuddy", cursor: "cursor-agent"} {
+	for p, bin := range map[Provider]string{omp: "omp", codebuddy: "codebuddy", cursor: "cursor-agent", "copilot": "copilot", "qwen": "qwen", "kiro": "kiro-cli", "cline": "cline"} {
 		if opt := app.syncBlankAgent(&ChatTab{NewProvider: p}); opt.Provider != p || opt.CLI != bin {
 			t.Fatalf("new session picked %+v, want %s", opt, p)
 		}
@@ -333,5 +342,9 @@ func TestOnboardingACPAgents(t *testing.T) {
 		app.Sync()
 		tester.Frame()
 		savePNG(t, filepath.Join(dir, "cove-settings-cursor-zh-dark.png"), tester.Image())
+		app.SettingsSearch = "copilot"
+		app.Sync()
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-settings-copilot-zh-dark.png"), tester.Image())
 	}
 }

@@ -82,9 +82,10 @@ func EffortDisplayLabel(level string) string {
 // DefaultModels returns grouped built-in model families with thinking-effort
 // tiers for each supported local CLI provider.
 func DefaultModels(p Provider) []ModelChoice {
-	switch p {
-	case ProviderPi, ProviderOhMyPi, ProviderCodeBuddy, ProviderCursor:
+	if p == ProviderPi || supportsACPCLISessions(p) {
 		return []ModelChoice{{Label: "Default (CLI)", IconKind: string(p)}}
+	}
+	switch p {
 	case ProviderCodex:
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "codex"},

@@ -17,6 +17,10 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
     case ohmypi
     case codebuddy
     case cursor
+    case copilot
+    case qwen
+    case kiro
+    case cline
 
     public var id: String { rawValue }
 
@@ -37,6 +41,10 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .ohmypi: "Oh My Pi"
         case .codebuddy: "CodeBuddy"
         case .cursor: "Cursor Agent"
+        case .copilot: "GitHub Copilot CLI"
+        case .qwen: "Qwen Code"
+        case .kiro: "Kiro"
+        case .cline: "Cline"
         }
     }
 
@@ -54,7 +62,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .kimi: "Kimi Code"
         case .dsh: "DeepSeek Harness"
         case .droid: "Factory Droid"
-        case .ohmypi, .codebuddy, .cursor: displayName
+        case .ohmypi, .codebuddy, .cursor, .copilot, .qwen, .kiro, .cline: displayName
         }
     }
 
@@ -65,14 +73,14 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case .antigravity: "agent-antigravity"
         case .opencode: "agent-opencode"
         case .hermes: "agent-hermes"
-        case .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy, .cursor: nil
+        case .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy, .cursor, .copilot, .qwen, .kiro, .cline: nil
         }
     }
 
     /// Monochrome brand marks inherit the active theme foreground color.
     public var isTemplateIcon: Bool {
         switch self {
-        case .codex, .opencode, .hermes, .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy, .cursor: true
+        case .codex, .opencode, .hermes, .zcode, .pi, .grok, .mimocode, .kimi, .dsh, .droid, .ohmypi, .codebuddy, .cursor, .copilot, .qwen, .kiro, .cline: true
         case .claude, .antigravity: false
         }
     }
@@ -94,6 +102,10 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Codable, Sendable
         case "ohmypi", "oh-my-pi", "oh my pi", "omp": return .ohmypi
         case "codebuddy", "codebuddy-code", "cbc": return .codebuddy
         case "cursor", "cursor-agent", "cursor agent": return .cursor
+        case "copilot", "github copilot", "github copilot cli", "github-copilot": return .copilot
+        case "qwen", "qwen code", "qwen-code", "qwencode": return .qwen
+        case "kiro", "kiro-cli", "kiro cli": return .kiro
+        case "cline": return .cline
         default: return .claude
         }
     }

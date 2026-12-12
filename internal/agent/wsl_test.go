@@ -59,7 +59,12 @@ func TestParseWSLCLIsIgnoresShellAliasesAndIncompleteOutput(t *testing.T) {
 }
 
 func TestWSLDiscoveryIncludesEveryProvider(t *testing.T) {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi, ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy, "cursor"}
+	providers := []Provider{
+		ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes,
+		ProviderZCode, ProviderPi, ProviderGrok, ProviderMiMoCode, ProviderKimi,
+		ProviderDSH, ProviderDroid, ProviderOhMyPi, ProviderCodeBuddy, "cursor",
+		"copilot", "qwen", "kiro", "cline",
+	}
 	output := "cove-wsl\x00Mock Linux\x00/usr/bin\x00/home/mock\x00"
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -325,6 +330,10 @@ IFS= read -r unused || :`)
 		{ProviderDroid, []string{"exec", "--output-format", "acp"}},
 		{ProviderOhMyPi, []string{"acp"}},
 		{ProviderCodeBuddy, []string{"--acp"}},
+		{"copilot", []string{"--acp"}},
+		{"qwen", []string{"--acp"}},
+		{"kiro", []string{"acp"}},
+		{"cline", []string{"--acp"}},
 		{"cursor", []string{"--disable-auto-update", "acp"}},
 	} {
 		t.Run(string(tc.provider), func(t *testing.T) {

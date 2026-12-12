@@ -218,6 +218,10 @@ class CoveMobileUnitTests {
         assertEquals("ohmypi", AgentProvider.fromApiId("omp").apiId)
         assertEquals("ohmypi", AgentProvider.fromApiId("ohmypi").apiId)
         assertEquals("cursor", AgentProvider.fromApiId("cursor-agent").apiId)
+        assertEquals("copilot", AgentProvider.fromApiId("GitHub Copilot CLI").apiId)
+        assertEquals("qwen", AgentProvider.fromApiId("Qwen Code").apiId)
+        assertEquals("kiro", AgentProvider.fromApiId("kiro-cli").apiId)
+        assertEquals("cline", AgentProvider.fromApiId("Cline").apiId)
         assertEquals("codebuddy", AgentProvider.fromApiId("codebuddy").apiId)
     }
 

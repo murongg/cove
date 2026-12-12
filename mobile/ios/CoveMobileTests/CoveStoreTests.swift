@@ -448,6 +448,10 @@ struct CoveStoreTests {
         #expect(AgentProvider.from(apiID: "omp").id == "ohmypi")
         #expect(AgentProvider.from(apiID: "ohmypi").id == "ohmypi")
         #expect(AgentProvider.from(apiID: "cursor-agent").id == "cursor")
+        #expect(AgentProvider.from(apiID: "GitHub Copilot CLI").id == "copilot")
+        #expect(AgentProvider.from(apiID: "Qwen Code").id == "qwen")
+        #expect(AgentProvider.from(apiID: "kiro-cli").id == "kiro")
+        #expect(AgentProvider.from(apiID: "Cline").id == "cline")
         #expect(AgentProvider.from(apiID: "codebuddy").id == "codebuddy")
     }
 
