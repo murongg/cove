@@ -1332,6 +1332,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				msg.Questions = card
 				card.backgroundPending = th.background != nil && ev.QuestionID != ""
 			}
+			if card.ReplyAsMessage || card.blocking(msg) {
+				a.notifyThreadQuestion(th, msg, card)
+			}
 			a.markThreadUnreadAuto(th, true, false)
 		} else {
 			for _, card := range msg.LiveQuestions {
@@ -1543,7 +1546,16 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.dispatchQueuedMessage(nil, th, next)
 			return
 		}
-		if a.NotifyComplete {
+		// Tool updates and Markdown choices only become interactive after streaming.
+		// The transcript resolver also filters out echoes of live questions.
+		var question *QuestionCardState
+		if msg.outcome == "" {
+			_, question = pendingTextQuestion(msg, th)
+			if question != nil {
+				a.notifyThreadQuestion(th, msg, question)
+			}
+		}
+		if a.NotifyComplete && (question == nil || !a.NotifyApproval) {
 			switch msg.outcome {
 			case "":
 				a.notifyThreadCompleted(th, msg)

@@ -13,6 +13,8 @@ import (
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
+
+	"github.com/egoist/mygo"
 )
 
 func TestQuestionStatusAndHistory(t *testing.T) {
@@ -132,7 +134,7 @@ func TestAsyncQuestionRemote(t *testing.T) {
 		t.Fatal("missing async question")
 	}
 	d := &desktopRemoteAdapter{app: a}
-	err := d.AnswerQuestion(t.Context(), th.ID, remoteQuestionID(m, cards[0]), core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}})
+	err := d.AnswerQuestion(t.Context(), th.ID, questionCardID(m, cards[0]), core.AnswerQuestionInput{Answers: []agent.QuestionAnswer{{Selected: []int{1}}}})
 	if err != nil || len(th.Queue) != 1 || th.Queue[0].Text != "> Which shape?\n\nSquare" || len(th.pendingQuestionCards(m)) != 0 || !m.ThinkingLive {
 		t.Fatalf("reply %v queue %+v", err, th.Queue)
 	}
@@ -140,6 +142,8 @@ func TestAsyncQuestionRemote(t *testing.T) {
 
 func TestFeedQuestionJump(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
+	var notificationID string
+	a.notifyFunc = func(n mygo.NotificationOptions) { notificationID = n.ID }
 	th := a.activeThread()
 	th.Status, th.Provider = StatusRunning, ProviderCodex
 	m := &Message{ID: "mock-turn", ThinkingLive: true}
@@ -157,6 +161,13 @@ func TestFeedQuestionJump(t *testing.T) {
 	tester.Advance(time.Second)
 	if tab.chatScroll().Y() >= tab.chatScroll().MaxY() {
 		t.Fatal("did not jump to earlier question")
+	}
+	tab.chatScroll().ScrollTo(0, tab.chatScroll().MaxY())
+	tester.Advance(time.Second)
+	a.HandleNotificationClick(notificationID)
+	tester.Advance(time.Second)
+	if tab.chatScroll().Y() >= tab.chatScroll().MaxY() {
+		t.Fatal("notification did not jump to earlier question")
 	}
 }
 
