@@ -198,7 +198,7 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 		})
 
 		ui.Row().Style(
-			s.Padding(10, 12),
+			s.Padding(6, 12),
 			s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),

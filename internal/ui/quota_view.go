@@ -16,7 +16,7 @@ import (
 func (a *App) renderQuotaPopover(pal components.Palette) {
 	open := a.ensureQuotaPopoverOpen()
 	trigger := components.IconButton(pal, a.t("quota.shortcut"), icons.gauge, false).
-		Key("agent-usage").Tooltip(a.t("quota.shortcut")).Style(s.Background(func() s.Color {
+		Key("agent-usage").Tooltip(a.t("quota.shortcut")).Style(s.Width(34), s.Height(34), s.Background(func() s.Color {
 		if open.Get() {
 			return pal.SurfaceActive
 		}

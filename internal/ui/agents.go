@@ -40,7 +40,7 @@ func (a *App) renderAgents(p components.Palette) {
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return !collapsed.Get() }, func() {
 			ui.Column().Key("agents-sidebar").Style(
-				s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
+				s.Width(func() s.Length { return s.Px(a.sig.sidebarWidth.Get()) }), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
 				components.SidePanelLeftTransition,
 			).Children(func() {
 				a.renderSidebarTitleBar(p, "agents-toggle", func() { collapsed.Set(!collapsed.Peek()) })
@@ -64,17 +64,13 @@ func (a *App) renderAgents(p components.Palette) {
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			ui.Row().DragWindow().Style(contentHeader).Children(func() {
-				ui.Show(collapsed.Get, toggle)
-				ui.Dynamic(func() {
-					if collapsed.Get() {
-						ui.Icon(icons.brain).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
-						ui.Text(a.t("agents.title")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-					} else {
-						opt := a.selectedAgentProvider()
-						renderProviderIcon(opt.Provider, 15, p)
-						ui.Text(opt.Label).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-					}
+				ui.Show(collapsed.Get, func() {
+					toggle()
+					a.renderNavHistoryButtons(p)
+					ui.Icon(icons.brain).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
+					ui.Text(a.t("agents.title")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true))
 				})
+				ui.Box().Style(s.Grow(1))
 				ui.Dynamic(func() {
 					a.sig.settingsRev.Get()
 					if avail := a.availableAgentUpdates(); len(avail) >= 2 {
@@ -82,12 +78,22 @@ func (a *App) renderAgents(p components.Palette) {
 							Key("agents-update-all").
 							OnClick(func() { a.UpdateAllAgents() })
 					}
+					checkingAny := a.isAnyAgentChecking()
+					if checkingAny {
+						ui.Row().Key("agents-checking").Style(s.Padding(4, 8), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							ui.Spinner().Style(s.FontSize(12), s.TextColor(p.TextMuted))
+							ui.Text(a.t("settings.agents.checking")).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true))
+						})
+					} else {
+						components.GhostButton(p, a.t("settings.agents.checkUpdates"), icons.refresh, p.TextSecondary, false).Key("agents-check-updates").OnClick(func() {
+							a.CheckAgentUpdates(true)
+						})
+					}
 				})
-				components.GhostButton(p, a.t("settings.agents.redetect"), icons.refresh, p.TextSecondary, false).Key("agents-redetect").OnClick(func() {
+				components.GhostButton(p, a.t("settings.agents.redetect"), nil, p.TextSecondary, false).Key("agents-redetect").OnClick(func() {
 					a.RefreshCLIStatus()
 					a.markSettings()
 				})
-				components.GhostButton(p, a.t("inbox.workspace"), icons.arrowLeft, p.TextSecondary, false).Key("agents-workspace").OnClick(func() { a.setActivePage("") })
 			})
 			ui.ScrollView().Key("agents-profile-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(32, 24), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Gap(16)).Children(func() {

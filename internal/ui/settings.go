@@ -42,18 +42,10 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 	c := ui.Current()
 	bar := c.TitleBar()
 
-	topH := func() s.Length { return s.Px(max(float32(40), bar.Get().Height)) }
-	topPad := func() s.Edges {
-		padL := float32(12)
-		if l := bar.Get().Left; l > 0 {
-			padL = l + 8
-		}
-		return s.Pad(0, 10, 0, padL)
-	}
+	topH := func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }
 
-	// Full-height split layout matching native macOS System Settings & Cove's
-	// main workspace: the left navigation rail extends seamlessly behind the
-	// traffic lights while the right content pane stays open and borderless.
+	// Unified shell inside the left navigation rail: matches Workspace, Agents,
+	// and Inbox with a 40px Stage title strip and 14px top-left rounded sidebar.
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -63,20 +55,17 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 		s.LetterSpacing(components.TrackingBody),
 		s.Align(s.Stretch),
 	).Children(func() {
-		// Left navigation sidebar (full window height, seamless under traffic lights).
-		ui.Column().Style(
-			s.Width(240),
+		ui.Column().Key("settings-sidebar").Style(
+			s.Width(func() s.Length { return s.Px(a.sig.sidebarWidth.Get()) }),
 			s.Height(s.Fill),
-			s.BorderColor(pal.BorderSubtle),
 			s.Background(pal.Stage),
 			s.NoShrink(true),
-			s.BorderWidth(0, 1, 0, 0),
 		).Children(func() {
 			// Top 40px draggable chrome bar aligned with macOS traffic lights.
 			ui.Row().DragWindow().Style(
 				s.Height(topH),
 				s.Width(s.Fill),
-				s.Padding(topPad),
+				s.Padding(func() s.Edges { return s.Pad(0, 8, 0, workspaceTitleInset(bar.Get())) }),
 				s.Align(s.Center),
 				s.Gap(6),
 				s.NoShrink(true),
@@ -98,88 +87,97 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 				})
 			})
 
-			// Compact sidebar search input with ⌘K hint (retained while Settings stays open).
-			ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12, 8, 12), s.NoShrink(true)).Children(func() {
-				ui.Row().Group().Style(
-					s.Width(s.Fill),
-					s.Padding(6, 9),
-					s.Gap(6),
-					s.Radius(components.RadiusControl),
-					s.Background(pal.Surface),
-					s.BorderWidth(1),
-					s.BorderColor(pal.Border),
-					s.Align(s.Center),
-					s.Hover(s.BorderColor(pal.BorderStrong)),
-					s.FocusWithin(s.BorderColor(pal.BorderStrong)),
-					components.HoverTransition,
-				).Children(func() {
-					ui.Icon(icons.search).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.GroupFocusWithin(s.TextColor(pal.TextSecondary)))
-					ui.TextInputBase(a.sig.settingsSearch).
-						Placeholder(a.t("settings.searchPlaceholder")).
-						Key("settings-search").
-						Style(s.PlaceholderColor(pal.TextMuted), s.FontSize(12), s.TextColor(pal.Text), s.Grow(1))
-					ui.Show(func() bool { return a.sig.settingsSearch.Get() != "" }, func() {
-						clearBtn := ui.ButtonBase().Key("settings-search-clear").Label("Clear search").Style(
-							s.Width(16),
-							s.Height(16),
-							s.Radius(components.RadiusPill),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(pal.SurfaceMuted),
-							s.Cursor(s.CursorPointer),
-							s.NoShrink(true),
-							s.Hover(s.Background(pal.SurfaceActive)),
-							components.PressScale(0.9),
-							components.HoverTransition,
-						).OnClick(func() {
-							a.sig.settingsSearch.Set("")
+			ui.Column().Key("settings-sidebar-content").Style(
+				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+				s.Background(pal.Background), s.Radius(14, 0, 0, 0),
+				s.BorderWidth(1, 1, 0, 1), s.BorderColor(pal.BorderSubtle),
+			).Children(func() {
+				// Compact sidebar search input with ⌘K hint (retained while Settings stays open).
+				ui.Box().Style(s.Width(s.Fill), s.Padding(12, 12, 8, 12), s.NoShrink(true)).Children(func() {
+					ui.Row().Group().Style(
+						s.Width(s.Fill),
+						s.Padding(6, 9),
+						s.Gap(6),
+						s.Radius(components.RadiusControl),
+						s.Background(pal.Surface),
+						s.BorderWidth(1),
+						s.BorderColor(pal.Border),
+						s.Align(s.Center),
+						s.Hover(s.BorderColor(pal.BorderStrong)),
+						s.FocusWithin(s.BorderColor(pal.BorderStrong)),
+						components.HoverTransition,
+					).Children(func() {
+						ui.Icon(icons.search).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.GroupFocusWithin(s.TextColor(pal.TextSecondary)))
+						ui.TextInputBase(a.sig.settingsSearch).
+							Placeholder(a.t("settings.searchPlaceholder")).
+							Key("settings-search").
+							Style(s.PlaceholderColor(pal.TextMuted), s.FontSize(12), s.TextColor(pal.Text), s.Grow(1))
+						ui.Show(func() bool { return a.sig.settingsSearch.Get() != "" }, func() {
+							clearBtn := ui.ButtonBase().Key("settings-search-clear").Label("Clear search").Style(
+								s.Width(16),
+								s.Height(16),
+								s.Radius(components.RadiusPill),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Background(pal.SurfaceMuted),
+								s.Cursor(s.CursorPointer),
+								s.NoShrink(true),
+								s.Hover(s.Background(pal.SurfaceActive)),
+								components.PressScale(0.9),
+								components.HoverTransition,
+							).OnClick(func() {
+								a.sig.settingsSearch.Set("")
+							})
+							clearBtn.Children(func() {
+								ui.Text("×").Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							})
+						}, func() {
+							components.Keycap(pal, "⌘K", false)
 						})
-						clearBtn.Children(func() {
-							ui.Text("×").Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
-						})
-					}, func() {
-						components.Keycap(pal, "⌘K", false)
 					})
 				})
-			})
 
-			// Section navigation items.
-			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 10, 12, 10), s.Gap(2)).Children(func() {
-				type navDef struct {
-					id   int
-					key  string
-					icon *ui.SVG
-				}
-				items := []navDef{
-					{settingsSecGeneral, "settings.nav.general", icons.sliders},
-					{settingsSecAppearance, "settings.nav.appearance", icons.paletteIcon},
-					{settingsSecAgents, "settings.nav.agents", icons.terminal},
-					{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
-					{settingsSecRemote, "settings.nav.remote", icons.globe},
-					{settingsSecChat, "settings.nav.chat", icons.chatIcon},
-					{settingsSecNotifications, "settings.nav.notifications", icons.bell},
-				}
-				for _, item := range items {
-					it := item
-					components.NavItem(pal, it.key, it.icon, a.t(it.key), func() bool {
-						return a.sig.settingsSearch.Get() == "" && a.sig.settingsSection.Get() == it.id
-					}).OnClick(func() {
-						a.SettingsSection = it.id
-						a.SettingsSearch = ""
-						a.LangPicker.Open = false
-						a.closeFontPicker()
-						a.closeModelPicker()
-						a.markSettings()
-					})
-				}
+				// Section navigation items.
+				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 10, 12, 10), s.Gap(2)).Children(func() {
+					type navDef struct {
+						id   int
+						key  string
+						icon *ui.SVG
+					}
+					items := []navDef{
+						{settingsSecGeneral, "settings.nav.general", icons.sliders},
+						{settingsSecAppearance, "settings.nav.appearance", icons.paletteIcon},
+						{settingsSecAgents, "settings.nav.agents", icons.terminal},
+						{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
+						{settingsSecRemote, "settings.nav.remote", icons.globe},
+						{settingsSecChat, "settings.nav.chat", icons.chatIcon},
+						{settingsSecNotifications, "settings.nav.notifications", icons.bell},
+					}
+					for _, item := range items {
+						it := item
+						components.NavItem(pal, it.key, it.icon, a.t(it.key), func() bool {
+							return a.sig.settingsSearch.Get() == "" && a.sig.settingsSection.Get() == it.id
+						}).OnClick(func() {
+							a.SettingsSection = it.id
+							a.SettingsSearch = ""
+							a.LangPicker.Open = false
+							a.closeFontPicker()
+							a.closeModelPicker()
+							a.markSettings()
+						})
+					}
+				})
 			})
 		})
 
-		// Right scrollable settings content with a clean borderless top drag region.
-		ui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Background(pal.Background)).Children(func() {
-			ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(topH), s.NoShrink(true))
+		// Right scrollable settings content with a matching 40px top drag strip.
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(pal.Background)).Children(func() {
+			ui.Box().DragWindow().Style(
+				s.Width(s.Fill), s.Height(topH), s.NoShrink(true),
+				s.Background(pal.Stage), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+			)
 
-			ui.ScrollView().Key("settings-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(6, 44, 32, 44)).Children(func() {
+			ui.ScrollView().Key("settings-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(24, 44, 32, 44)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Gap(32), s.Padding(0, 0, 32, 0)).Children(func() {
 						ui.Dynamic(func() {

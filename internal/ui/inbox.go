@@ -200,7 +200,7 @@ func (a *App) renderInbox(p components.Palette) {
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return !collapsed.Get() }, func() {
 			ui.Column().Key("inbox-sidebar").Style(
-				s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
+				s.Width(func() s.Length { return s.Px(a.sig.sidebarWidth.Get()) }), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
 				components.SidePanelLeftTransition,
 			).Children(func() {
 				a.renderSidebarTitleBar(p, "inbox-toggle", func() { collapsed.Set(!collapsed.Peek()) })
@@ -219,19 +219,13 @@ func (a *App) renderInbox(p components.Palette) {
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			ui.Row().DragWindow().Style(contentHeader).Children(func() {
-				ui.Show(collapsed.Get, toggle)
-				ui.Dynamic(func() {
-					// Avoid repeating "Inbox" beside the expanded sidebar header; show the active category instead.
-					if collapsed.Get() {
-						ui.Icon(icons.inbox).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
-						ui.Text(a.t("inbox.title")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-					} else {
-						cat := inboxCategories[selected.Get()]
-						ui.Icon(cat.icon).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
-						ui.Text(a.t(cat.label)).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-					}
+				ui.Show(collapsed.Get, func() {
+					toggle()
+					a.renderNavHistoryButtons(p)
+					ui.Icon(icons.inbox).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
+					ui.Text(a.t("inbox.title")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true))
 				})
-				components.GhostButton(p, a.t("inbox.workspace"), icons.arrowLeft, p.TextSecondary, false).Key("inbox-workspace").OnClick(func() { a.setActivePage("") })
+				ui.Box().Style(s.Grow(1))
 			})
 			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Padding(34, 28, 20, 28)).Children(func() {
 				a.renderInboxHeading(p, counts, query)

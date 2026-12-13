@@ -542,6 +542,18 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 	}
 }
 
+// clickSettingsAgentsNav clicks the Agents item inside the Settings sidebar
+// (distinct from the top-level Agents icon in the left navigation rail).
+func clickSettingsAgentsNav(t *testing.T, tester *ui.Tester, app *App) {
+	t.Helper()
+	above, ok1 := tester.Find(app.t("settings.nav.appearance"))
+	below, ok2 := tester.Find(app.t("settings.nav.worktrees"))
+	if !ok1 || !ok2 {
+		t.Fatalf("settings nav anchors missing: appearance=%v worktrees=%v", ok1, ok2)
+	}
+	tester.ClickAt(ui.Point{X: above.Center().X, Y: (above.Center().Y + below.Center().Y) / 2})
+}
+
 func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
 	app, tester := newHeadlessApp(false, "en")
@@ -572,9 +584,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	}
 
 	// Switch to Agents section and toggle Codex off.
-	if err := tester.Click("Agents"); err != nil {
-		t.Fatalf("click Agents nav item: %v", err)
-	}
+	clickSettingsAgentsNav(t, tester, app)
 	if app.SettingsSection != settingsSecAgents {
 		t.Fatalf("expected SettingsSection Agents, got %d", app.SettingsSection)
 	}
@@ -831,7 +841,7 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 		tester.SetLocale("en")
 		savePNG(t, filepath.Join(dir, "cove-live-agent-en.png"), tester.Image())
 		_ = tester.Click("Settings")
-		_ = tester.Click("Agents")
+		clickSettingsAgentsNav(t, tester, app)
 		savePNG(t, filepath.Join(dir, "cove-settings-agents-cli.png"), tester.Image())
 	}
 }
@@ -2030,12 +2040,17 @@ func TestDesktopTitleBarInsets(t *testing.T) {
 				app.setActivePage(page)
 				tester.Frame()
 				capture(page)
-				check("inbox.workspace")
+				if page == "agents" {
+					check("settings.agents.redetect")
+				}
 				if err := tester.Click(app.t("tab.toggleSidebarLabel")); err != nil {
 					t.Fatal(err)
 				}
 				check("tab.toggleSidebarLabel")
-				check("inbox.workspace")
+				check("sidebar.navBack")
+				if page == "agents" {
+					check("settings.agents.redetect")
+				}
 			}
 		})
 	}
@@ -4788,9 +4803,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	if err := tester.Click("Settings"); err != nil {
 		t.Fatalf("click Settings: %v", err)
 	}
-	if err := tester.Click("Agents"); err != nil {
-		t.Fatalf("click Agents nav: %v", err)
-	}
+	clickSettingsAgentsNav(t, tester, app)
 
 	// 1. Configure Claude default model -> Claude Opus · Extra High.
 	if err := tester.Click("Claude Default model"); err != nil {

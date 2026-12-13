@@ -78,6 +78,23 @@ func (a *App) closeTransientMenus() {
 	a.LangPicker.Open = false
 }
 
+func (a *App) renderNavHistoryButtons(pal components.Palette) {
+	ui.Dynamic(func() {
+		a.sig.sidebarRev.Get()
+		a.sig.tabsRev.Get()
+		a.sig.activePage.Get()
+		ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			disabled := s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault))
+			components.IconButton(pal, a.t("sidebar.navBack"), icons.arrowLeft, false).
+				Key("nav-back").Disabled(!a.canNavBack()).Style(disabled).
+				OnClick(func() { a.navBack(); a.Sync() })
+			components.IconButton(pal, a.t("sidebar.navForward"), icons.arrowRight, false).
+				Key("nav-forward").Disabled(!a.canNavForward()).Style(disabled).
+				OnClick(func() { a.navForward(); a.Sync() })
+		})
+	})
+}
+
 func (a *App) renderSidebarTitleBar(pal components.Palette, toggleKey string, onToggle func()) {
 	bar := ui.Current().TitleBar()
 	ui.Row().DragWindow().Style(
@@ -89,20 +106,7 @@ func (a *App) renderSidebarTitleBar(pal components.Palette, toggleKey string, on
 			ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
 			ui.Text("Cove").Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.SingleLine(true))
 		})
-		ui.Dynamic(func() {
-			a.sig.sidebarRev.Get()
-			a.sig.tabsRev.Get()
-			a.sig.activePage.Get()
-			ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				disabled := s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault))
-				components.IconButton(pal, a.t("sidebar.navBack"), icons.arrowLeft, false).
-					Key("nav-back").Disabled(!a.canNavBack()).Style(disabled).
-					OnClick(func() { a.navBack(); a.Sync() })
-				components.IconButton(pal, a.t("sidebar.navForward"), icons.arrowRight, false).
-					Key("nav-forward").Disabled(!a.canNavForward()).Style(disabled).
-					OnClick(func() { a.navForward(); a.Sync() })
-			})
-		})
+		a.renderNavHistoryButtons(pal)
 		ui.Box().Style(s.Grow(1))
 		label := a.t("tab.toggleSidebarLabel")
 		components.IconButton(pal, label, icons.panelLeft, false).Key(toggleKey).Tooltip(label).OnClick(onToggle)
@@ -148,6 +152,9 @@ func (a *App) renderNavRail(p components.Palette) {
 		// When a page's rounded sidebar card is visible, its own left border separates
 		// it from the rail; draw the rail edge only when the sidebar is collapsed.
 		ui.Show(func() bool {
+			if a.sig.showSettings.Get() {
+				return false
+			}
 			switch a.sig.activePage.Get() {
 			case "agents":
 				return agentsCollapsed.Get()
@@ -178,13 +185,18 @@ func (a *App) renderNavRail(p components.Palette) {
 				components.IconButton(p, label, item.icon, false).Key("nav-"+itemPage).Tooltip(label).Style(
 					s.Width(34), s.Height(34),
 					s.Dynamic(func() s.Attr {
-						if a.sig.activePage.Get() == itemPage {
+						if !a.sig.showSettings.Get() && a.sig.activePage.Get() == itemPage {
 							// Keep active fill steady on hover instead of dimming back to SurfaceHover.
 							return s.Of(s.Background(p.SurfaceActive), s.TextColor(p.Text), s.Hover(s.Background(p.SurfaceActive), s.TextColor(p.Text)))
 						}
 						return s.Of(s.Background(s.Transparent), s.TextColor(p.TextMuted), s.Hover(s.Background(p.SurfaceHover), s.TextColor(p.Text)))
 					}),
-				).OnClick(func() { a.setActivePage(itemPage) })
+				).OnClick(func() {
+					if a.ShowSettings {
+						a.closeSettings()
+					}
+					a.setActivePage(itemPage)
+				})
 				if itemPage == "inbox" {
 					ui.Show(a.hasInboxItems, func() {
 						ui.Box().PassThrough(true).Style(
@@ -204,6 +216,21 @@ func (a *App) renderNavRail(p components.Palette) {
 		}
 		ui.Box().DragWindow().Style(s.Grow(1), s.Width(s.Fill))
 		a.renderQuotaPopover(p)
-		components.IconButton(p, a.t("settings.title"), icons.settings, false).Tooltip(a.t("settings.title")).Key("nav-settings").OnClick(a.OpenSettings)
+		settingsLabel := a.t("settings.title")
+		components.IconButton(p, settingsLabel, icons.settings, false).Tooltip(settingsLabel).Key("nav-settings").Style(
+			s.Width(34), s.Height(34),
+			s.Dynamic(func() s.Attr {
+				if a.sig.showSettings.Get() {
+					return s.Of(s.Background(p.SurfaceActive), s.TextColor(p.Text), s.Hover(s.Background(p.SurfaceActive), s.TextColor(p.Text)))
+				}
+				return s.Of(s.Background(s.Transparent), s.TextColor(p.TextMuted), s.Hover(s.Background(p.SurfaceHover), s.TextColor(p.Text)))
+			}),
+		).OnClick(func() {
+			if a.ShowSettings {
+				a.closeSettings()
+			} else {
+				a.OpenSettings()
+			}
+		})
 	})
 }

@@ -1905,10 +1905,14 @@ func (a *App) View() {
 		if a.sig.showOnboarding.Get() {
 			return "onboarding:" + loc + ":" + winLoc
 		}
-		if a.sig.showSettings.Get() {
-			return "settings:" + loc + ":" + winLoc
-		}
 		return "workspace:" + loc + ":" + winLoc
+	}
+
+	pageKey := func() string {
+		if a.sig.showSettings.Get() {
+			return "settings"
+		}
+		return a.sig.activePage.Get()
 	}
 
 	fontKey := func() string {
@@ -1922,14 +1926,15 @@ func (a *App) View() {
 				switch {
 				case strings.HasPrefix(mode, "onboarding:"):
 					a.renderOnboarding(activePal)
-				case strings.HasPrefix(mode, "settings:"):
-					a.renderSettingsPage(activePal)
 				default:
 					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 						a.renderNavRail(activePal)
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-							ui.DynamicOn(a.sig.activePage.Get, func(page string) {
+							ui.DynamicOn(pageKey, func(page string) {
 								switch page {
+								case "settings":
+									a.renderSettingsPage(activePal)
+									return
 								case "agents":
 									a.renderAgents(activePal)
 									return
@@ -2000,7 +2005,7 @@ func (a *App) renderToastViewport(pal components.Palette) {
 						topPad = 18
 					case a.sig.showSettings.Get():
 						topPad = 18
-						leftPad = 240
+						leftPad = navRailWidth + a.sig.sidebarWidth.Get()
 					case a.sig.activePage.Get() != "":
 						topPad = 18
 						leftPad = navRailWidth

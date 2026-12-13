@@ -381,9 +381,9 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneSize ui.R
 
 		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(2), style.Align(style.End)).Children(func() {
 			if topLeft && a.SidebarHidden {
-				// Keep the 28px toggle vertically centered inside the 40px bar (center y=20)
-				// so toggling Cmd+B never shifts the button vertically relative to traffic lights.
-				ui.Box().Style(style.Margin(0, 2, 6, 0), style.NoShrink(true)).Children(func() {
+				// Keep the 28px controls vertically centered inside the 40px bar (center y=20)
+				// so toggling Cmd+B never shifts buttons vertically relative to traffic lights.
+				ui.Row().Style(style.Margin(0, 4, 6, 0), style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					components.IconButton(pal, a.t("tab.toggleSidebarLabel"), icons.panelLeft, false).
 						Key("show-sidebar-" + pane.ID).
 						OnClick(func() {
@@ -391,6 +391,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneSize ui.R
 							a.markTabs()
 							a.markSidebar()
 						})
+					a.renderNavHistoryButtons(pal)
 				})
 			}
 
