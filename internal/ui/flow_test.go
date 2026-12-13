@@ -30,6 +30,49 @@ func (r flowRunner) Start(ctx context.Context, req agent.RunRequest, emit func(a
 	return agent.NewRunHandle(func() {}, done), nil
 }
 
+func TestFlowSnapshotIsolation(t *testing.T) {
+	for _, path := range []string{"savedFlows", "editFlow"} {
+		t.Run(path, func(t *testing.T) {
+			a, _ := newHeadlessApp(false, "en")
+			defer a.Close()
+			count := 2
+			f := &config.Flow{
+				State:         "draft",
+				Tasks:         []config.FlowTask{{ID: "build", DependsOn: []string{"prepare"}}},
+				Workers:       []config.TeamWorker{{ID: "worker"}},
+				Tester:        &config.AgentRole{ID: "tester"},
+				PastThreads:   []string{"thread"},
+				History:       []config.FlowEvent{{State: "pending"}},
+				ReviewedFiles: &count,
+			}
+			a.flow.runs = []*config.Flow{f}
+			var snapshot config.Flow
+			if path == "savedFlows" {
+				snapshot = a.savedFlows()[0]
+			} else {
+				a.editFlow(f, nil)
+				snapshot = a.flow.draft
+			}
+			snapshot.Tasks[0].ID = "changed"
+			snapshot.Tasks[0].DependsOn[0] = "changed"
+			snapshot.Workers[0].ID = "changed"
+			snapshot.Tester.ID = "changed"
+			snapshot.PastThreads[0] = "changed"
+			snapshot.History[0].State = "changed"
+			*snapshot.ReviewedFiles = 3
+			if f.Tasks[0].ID != "build" || f.Tasks[0].DependsOn[0] != "prepare" {
+				t.Errorf("snapshot changed original task: %+v", f.Tasks[0])
+			}
+			if f.Workers[0].ID != "worker" || f.Tester.ID != "tester" {
+				t.Errorf("snapshot changed assignments: %+v, %+v", f.Workers, f.Tester)
+			}
+			if f.PastThreads[0] != "thread" || f.History[0].State != "pending" || *f.ReviewedFiles != 2 {
+				t.Errorf("snapshot changed progress: %v, %v, %d", f.PastThreads, f.History, *f.ReviewedFiles)
+			}
+		})
+	}
+}
+
 func TestFlowExecution(t *testing.T) {
 	root := t.TempDir()
 	runSyntheticGit(t, root, "init", "-b", "main")

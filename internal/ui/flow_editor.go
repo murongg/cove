@@ -223,18 +223,12 @@ func (a *App) editFlow(original *config.Flow, source *Thread) {
 	w := &a.flow
 	d := config.Flow{RepoID: w.project}
 	if original != nil {
-		d = *original
-		d.Tasks = slices.Clone(original.Tasks)
-		d.Workers = slices.Clone(original.Workers)
-		if original.Tester != nil {
-			tester := *original.Tester
-			d.Tester = &tester
-		}
+		d = cloneFlow(original)
 		if d.State != "draft" && d.State != "pending" {
 			// Copy the plan and its assignments, never progress, branch or PR identity.
-			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, CheckCommand: d.CheckCommand, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
-			for _, task := range original.Tasks {
-				d.Tasks = append(d.Tasks, config.FlowTask{ID: task.ID, Title: task.Title, Role: task.Role, DependsOn: slices.Clone(task.DependsOn)})
+			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, Tasks: d.Tasks, CheckCommand: d.CheckCommand, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
+			for i, task := range d.Tasks {
+				d.Tasks[i] = config.FlowTask{ID: task.ID, Title: task.Title, Role: task.Role, DependsOn: task.DependsOn}
 			}
 		}
 	} else {
