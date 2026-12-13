@@ -1374,3 +1374,173 @@ func TestHelperAgyOrchestratorACPServer(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+func TestConfigureACPSessionRetriesAntigravityTransientUnknownModel(t *testing.T) {
+	t.Run("recovers when empty catalog fails initially then succeeds", func(t *testing.T) {
+		origDelays := acpAntigravityModelRetryDelays
+		acpAntigravityModelRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+		t.Cleanup(func() { acpAntigravityModelRetryDelays = origDelays })
+
+		var setModelCalls, setConfigCalls int
+		sess := acpSessionResult{
+			SessionID: "mock-sess-1",
+			ConfigOptions: []acpConfigOptionEntry{
+				{ID: "mode", Category: "mode"},
+			},
+		}
+		err := configureACPSession(context.Background(), func(_ context.Context, method string, params any) (acpMessage, error) {
+			switch method {
+			case "session/set_model":
+				setModelCalls++
+				if setModelCalls == 1 {
+					return acpMessage{Error: &acpRPCError{Code: -32602, Message: "Unknown model ID: gemini-4-neon-high"}}, nil
+				}
+				return acpMessage{Result: json.RawMessage(`{}`)}, nil
+			case "session/set_config_option":
+				setConfigCalls++
+				return acpMessage{Error: &acpRPCError{Code: -32602, Message: "Unknown model ID: gemini-4-neon-high"}}, nil
+			default:
+				t.Fatalf("unexpected RPC method %q", method)
+				return acpMessage{}, nil
+			}
+		}, &sess, "agy acp", "", RunRequest{
+			Provider: ProviderAntigravity,
+			Model:    "gemini-4-neon-high",
+			Effort:   "high",
+		})
+		if err != nil {
+			t.Fatalf("expected retry to recover, got error: %v", err)
+		}
+		if setModelCalls != 2 || setConfigCalls != 1 {
+			t.Fatalf("expected 2 set_model calls and 1 fallback set_config_option call, got set_model=%d set_config=%d", setModelCalls, setConfigCalls)
+		}
+	})
+
+	t.Run("recovers when advertised model fails transiently on warm session", func(t *testing.T) {
+		origDelays := acpAntigravityModelRetryDelays
+		acpAntigravityModelRetryDelays = []time.Duration{time.Millisecond}
+		t.Cleanup(func() { acpAntigravityModelRetryDelays = origDelays })
+
+		var setConfigCalls int
+		sess := acpSessionResult{
+			SessionID: "mock-sess-2",
+			ConfigOptions: []acpConfigOptionEntry{
+				{
+					ID:       "model",
+					Category: "model",
+					Options: []acpConfigSelectOption{
+						{Value: "gemini-4-neon", Name: "Gemini 4 Neon"},
+					},
+				},
+			},
+		}
+		err := configureACPSession(context.Background(), func(_ context.Context, method string, _ any) (acpMessage, error) {
+			if method != "session/set_config_option" {
+				t.Fatalf("unexpected RPC method %q", method)
+			}
+			setConfigCalls++
+			if setConfigCalls == 1 {
+				return acpMessage{Error: &acpRPCError{Code: -32602, Message: "Unknown model ID: gemini-4-neon-high"}}, nil
+			}
+			return acpMessage{Result: json.RawMessage(`{"configOptions":[{"id":"model","category":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"}]}]}`)}, nil
+		}, &sess, "agy acp", "", RunRequest{
+			Provider: ProviderAntigravity,
+			Model:    "gemini-4-neon-high",
+		})
+		if err != nil {
+			t.Fatalf("expected warm session retry to recover, got error: %v", err)
+		}
+		if setConfigCalls != 2 {
+			t.Fatalf("expected 2 set_config_option calls, got %d", setConfigCalls)
+		}
+	})
+
+	t.Run("reports clear catalog error after exhausting retries", func(t *testing.T) {
+		origDelays := acpAntigravityModelRetryDelays
+		acpAntigravityModelRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+		t.Cleanup(func() { acpAntigravityModelRetryDelays = origDelays })
+
+		var setModelCalls int
+		sess := acpSessionResult{SessionID: "mock-sess-3"}
+		err := configureACPSession(context.Background(), func(_ context.Context, method string, _ any) (acpMessage, error) {
+			if method == "session/set_model" {
+				setModelCalls++
+			}
+			return acpMessage{Error: &acpRPCError{Code: -32602, Message: "Unknown model ID: gemini-4-neon-high"}}, nil
+		}, &sess, "agy acp", "", RunRequest{
+			Provider: ProviderAntigravity,
+			Model:    "gemini-4-neon-high",
+		})
+		if err == nil {
+			t.Fatal("expected error after exhausting retries")
+		}
+		if setModelCalls != 3 {
+			t.Fatalf("expected 1 initial + 2 retries = 3 set_model calls, got %d", setModelCalls)
+		}
+		if !strings.Contains(err.Error(), "model catalog") || !strings.Contains(err.Error(), "Unknown model ID: gemini-4-neon-high") {
+			t.Fatalf("unexpected error message: %v", err)
+		}
+	})
+
+	t.Run("does not retry genuinely unknown model when catalog is populated", func(t *testing.T) {
+		origDelays := acpAntigravityModelRetryDelays
+		acpAntigravityModelRetryDelays = []time.Duration{time.Hour}
+		t.Cleanup(func() { acpAntigravityModelRetryDelays = origDelays })
+
+		var calls int
+		sess := acpSessionResult{
+			SessionID: "mock-sess-4",
+			ConfigOptions: []acpConfigOptionEntry{
+				{
+					ID:       "model",
+					Category: "model",
+					Options: []acpConfigSelectOption{
+						{Value: "gemini-4-neon", Name: "Gemini 4 Neon"},
+					},
+				},
+			},
+		}
+		err := configureACPSession(context.Background(), func(_ context.Context, _ string, _ any) (acpMessage, error) {
+			calls++
+			return acpMessage{Error: &acpRPCError{Code: -32602, Message: "Unknown model ID: nonexistent-model"}}, nil
+		}, &sess, "agy acp", "", RunRequest{
+			Provider: ProviderAntigravity,
+			Model:    "nonexistent-model",
+		})
+		if err == nil {
+			t.Fatal("expected error for genuinely unknown model")
+		}
+		if calls != 1 {
+			t.Fatalf("expected immediate failure without retries, got %d calls", calls)
+		}
+		if strings.Contains(err.Error(), "model catalog") {
+			t.Fatalf("should not report missing catalog when catalog was populated: %v", err)
+		}
+	})
+
+	t.Run("stops waiting when context is cancelled during retry backoff", func(t *testing.T) {
+		origDelays := acpAntigravityModelRetryDelays
+		acpAntigravityModelRetryDelays = []time.Duration{5 * time.Second}
+		t.Cleanup(func() { acpAntigravityModelRetryDelays = origDelays })
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls int
+		sess := acpSessionResult{SessionID: "mock-sess-5"}
+		err := configureACPSession(ctx, func(_ context.Context, method string, _ any) (acpMessage, error) {
+			calls++
+			if method == "session/set_config_option" {
+				cancel()
+			}
+			return acpMessage{Error: &acpRPCError{Code: -32602, Message: "Unknown model ID: gemini-4-neon-high"}}, nil
+		}, &sess, "agy acp", "", RunRequest{
+			Provider: ProviderAntigravity,
+			Model:    "gemini-4-neon-high",
+		})
+		if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+			t.Fatalf("expected context cancellation error, got %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("expected only initial set_model + set_config_option before cancel, got %d calls", calls)
+		}
+	})
+}

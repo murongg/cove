@@ -1185,6 +1185,12 @@ func startACP(
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval), nil
 }
 
+var acpAntigravityModelRetryDelays = []time.Duration{
+	500 * time.Millisecond,
+	1 * time.Second,
+	2 * time.Second,
+}
+
 func acpHasModel(res acpSessionResult, modelID string) bool {
 	if res.Models != nil {
 		for _, m := range res.Models.AvailableModels {
@@ -1204,6 +1210,57 @@ func acpHasModel(res acpSessionResult, modelID string) bool {
 		}
 	}
 	return false
+}
+
+func acpHasAnyModels(res acpSessionResult) bool {
+	if res.Models != nil && len(res.Models.AvailableModels) > 0 {
+		return true
+	}
+	for _, opt := range res.ConfigOptions {
+		cat := strings.ToLower(strings.TrimSpace(opt.Category))
+		id := strings.ToLower(strings.TrimSpace(opt.ID))
+		if (cat == "model" || id == "model") && len(opt.allOptions()) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func acpAdvertisesModel(res acpSessionResult, modelID string) bool {
+	if acpHasModel(res, modelID) {
+		return true
+	}
+	base, _ := splitEffortSuffix(modelID)
+	return base != "" && base != modelID && acpHasModel(res, base)
+}
+
+func isACPUnknownModelError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unknown model id")
+}
+
+func shouldRetryAntigravityModelError(provider Provider, sessRes acpSessionResult, model string, err error) bool {
+	if provider != ProviderAntigravity || !isACPUnknownModelError(err) {
+		return false
+	}
+	// agy acp fetches its remote model catalog during session startup and maps
+	// any catalog-refresh failure to "Unknown model ID". Retry only when the
+	// session advertised no models at all or already advertised this model, so
+	// genuinely unsupported model IDs against a loaded catalog fail fast.
+	return !acpHasAnyModels(sessRes) || acpAdvertisesModel(sessRes, model)
+}
+
+func waitForACPRetry(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func acpMCPServers(explicit []map[string]any) []any {
@@ -1389,17 +1446,39 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 				model += "#" + effort
 			}
 		}
-		if id := sessRes.configID("model"); id != "" {
-			if err := setConfig(id, model); err != nil {
-				return fmt.Errorf("%s could not apply model %q: %w", label, model, err)
+		applyModelOnce := func() error {
+			if id := sessRes.configID("model"); id != "" {
+				return setConfig(id, model)
 			}
-		} else if err := callSetup("session/set_model", map[string]any{
-			"sessionId": sid, "modelId": model,
-		}); err != nil {
+			err := callSetup("session/set_model", map[string]any{
+				"sessionId": sid, "modelId": model,
+			})
+			if err == nil {
+				return nil
+			}
 			// ACP servers can expose model selection as a session config option.
 			if configErr := setConfig("model", model); configErr != nil {
-				return fmt.Errorf("%s could not apply model %q: %w", label, model, errors.Join(err, configErr))
+				return errors.Join(err, configErr)
 			}
+			return nil
+		}
+		err := applyModelOnce()
+		if err != nil && shouldRetryAntigravityModelError(req.Provider, *sessRes, model, err) {
+			for _, delay := range acpAntigravityModelRetryDelays {
+				if waitErr := waitForACPRetry(ctx, delay); waitErr != nil {
+					return fmt.Errorf("%s could not apply model %q: %w", label, model, errors.Join(err, waitErr))
+				}
+				err = applyModelOnce()
+				if err == nil || !shouldRetryAntigravityModelError(req.Provider, *sessRes, model, err) {
+					break
+				}
+			}
+		}
+		if err != nil {
+			if req.Provider == ProviderAntigravity && !acpHasAnyModels(*sessRes) && isACPUnknownModelError(err) {
+				return fmt.Errorf("%s could not apply model %q (Antigravity did not load its available model catalog): %w", label, model, err)
+			}
+			return fmt.Errorf("%s could not apply model %q: %w", label, model, err)
 		}
 	}
 	// OpenCode refreshes the allowed efforts when switching models. Keep its
