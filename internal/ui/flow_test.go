@@ -703,3 +703,65 @@ func TestFlowRoleProviderPicker(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteFlowCancelsCheck(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	f := &config.Flow{ID: "flow-1", State: "checking"}
+	a.flow.runs = []*config.Flow{f}
+	calls := 0
+	a.flow.checks = map[*config.Flow]context.CancelFunc{f: func() { calls++ }}
+	a.flow.verifyErrors = map[*config.Flow]string{f: "previous error"}
+	a.flow.autoFix = map[*config.Flow]repairGrant{f: {}}
+	a.flowPRTitle(f)
+	a.flowDiffSelected("detail-flow-1")
+	a.flowDiffSelected("detail-flow-1-conflict")
+	a.flowDiffSelected("inspector-flow-1-review")
+	other := a.flowDiffSelected("inspector-flow-10-review")
+
+	a.deleteFlow(f)
+	if calls != 1 || len(a.flow.checks) != 0 || len(a.flow.verifyErrors) != 0 {
+		t.Errorf("cancel calls = %d, checks = %d, errors = %v", calls, len(a.flow.checks), a.flow.verifyErrors)
+	}
+	if len(a.flow.autoFix) != 0 || len(a.flow.prTitles) != 0 {
+		t.Error("deleted flow retained repair or PR state")
+	}
+	if len(a.flow.diffSelected) != 1 || a.flow.diffSelected["inspector-flow-10-review"] != other {
+		t.Errorf("remaining diff selections = %v", a.flow.diffSelected)
+	}
+}
+
+func TestRemoveFlowsForRepoCancelsChecks(t *testing.T) {
+	a, _ := newHeadlessApp(true, "en")
+	defer a.Close()
+	first := &config.Flow{ID: "flow-1", RepoID: "repo-a", State: "checking"}
+	second := &config.Flow{ID: "flow-2", RepoID: "repo-a", State: "checking"}
+	other := &config.Flow{ID: "flow-3", RepoID: "repo-b", State: "checking"}
+	a.flow.runs = []*config.Flow{first, other, second}
+	calls := map[*config.Flow]int{}
+	a.flow.checks = map[*config.Flow]context.CancelFunc{}
+	for _, f := range a.flow.runs {
+		a.flow.checks[f] = func() { calls[f]++ }
+	}
+	a.removeFlowsForRepo("repo-a")
+	if calls[first] != 1 || calls[second] != 1 || calls[other] != 0 || len(a.flow.checks) != 1 || a.flow.checks[other] == nil {
+		t.Fatalf("cancel calls = %v, remaining checks = %d", calls, len(a.flow.checks))
+	}
+}
+
+func TestFinishFlowCheckIgnoresDeletedFlow(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	f := &config.Flow{ID: "flow-1", State: "checking"}
+	a.flow.runs = []*config.Flow{f}
+	a.deleteFlow(f)
+	// A replacement with the same ID must not accept the old run's result.
+	a.flow.runs = []*config.Flow{{ID: f.ID}}
+	rev := a.sig.flowRev.Peek()
+	for _, err := range []error{context.Canceled, nil} {
+		a.finishFlowCheck(f, "check", "sample-sha", "sample output", err)
+		if f.State != "checking" || f.Error != "" || f.CheckedSHA != "" || len(a.flow.verifyErrors) != 0 || a.sig.flowRev.Peek() != rev {
+			t.Fatalf("late result %v changed deleted flow: state=%q error=%q sha=%q errors=%v", err, f.State, f.Error, f.CheckedSHA, a.flow.verifyErrors)
+		}
+	}
+}

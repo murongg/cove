@@ -864,6 +864,11 @@ func (a *App) clearFlowThreadRefs(threadID string) {
 	}
 }
 
+// UI callbacks can arrive after deletion. Only the original run may accept its result.
+func (a *App) flowInRuns(f *config.Flow) bool {
+	return !a.flow.closed && slices.Contains(a.flow.runs, f)
+}
+
 func (a *App) deleteFlow(f *config.Flow) {
 	if f == nil {
 		return
@@ -876,7 +881,15 @@ func (a *App) deleteFlow(f *config.Flow) {
 		}
 	}
 	delete(a.flow.autoFix, f)
+	a.cancelFlowCheck(f)
 	delete(a.flow.prTitles, f.ID)
+	for _, prefix := range []string{"detail-" + f.ID, "inspector-" + f.ID} {
+		for scope := range a.flow.diffSelected {
+			if scope == prefix || strings.HasPrefix(scope, prefix+"-") {
+				delete(a.flow.diffSelected, scope)
+			}
+		}
+	}
 	a.flow.runs = slices.DeleteFunc(a.flow.runs, func(x *config.Flow) bool { return x == f })
 	if a.flow.selected == f {
 		a.flow.selected = nil
@@ -988,7 +1001,7 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 		err := target.Validate(ctx, root)
 		if err == nil && approvedHead != "" && git.HeadSHA(ctx, target.Path) != approvedHead {
 			a.runOnUI(func() {
-				if !a.flow.closed {
+				if a.flowInRuns(f) {
 					f.State, f.Error = "checkpoint", a.t("flow.changed")
 					a.flowTransition(f)
 				}
@@ -1011,7 +1024,7 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 			}
 		}
 		a.runOnUI(func() {
-			if a.flow.closed {
+			if !a.flowInRuns(f) {
 				return
 			}
 			if resolutionFailed {
@@ -1069,7 +1082,7 @@ func (a *App) mergeFlow(f *config.Flow) {
 	go func() {
 		err := git.FastForwardBranch(ctx, root, base, target, rev)
 		a.runOnUI(func() {
-			if a.flow.closed {
+			if !a.flowInRuns(f) {
 				return
 			}
 			if err != nil {
