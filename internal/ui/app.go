@@ -1757,6 +1757,10 @@ func (a *App) View() {
 		if a.closeQuotaPopover() {
 			return
 		}
+		if a.ModelPicker.Open {
+			a.closeModelPicker()
+			return
+		}
 		if a.activePage != "" {
 			if a.activePage == "inbox" && a.inboxQuery != nil && strings.TrimSpace(a.inboxQuery.Peek()) != "" {
 				a.inboxQuery.Set("")

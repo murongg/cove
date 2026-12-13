@@ -88,6 +88,9 @@ func (a *App) setActivePage(page string) {
 		}
 	}
 	a.activePage = page
+	if page == "agents" && a.Win != nil && !a.agentUpdateChecked {
+		a.CheckAgentUpdates(false)
+	}
 	a.Sync()
 }
 

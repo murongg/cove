@@ -132,15 +132,19 @@ func (a *App) canRefreshQuota() bool {
 }
 
 func (a *App) renderAgentQuota(pal components.Palette, model modelOption, installed bool) {
+	a.renderAgentQuotaSection(pal, model, installed, 44, false)
+}
+
+func (a *App) renderAgentQuotaSection(pal components.Palette, model modelOption, installed bool, padLeft float32, showRefresh bool) {
 	provider := model.Provider
 	tracked := a.quota.tracked[provider]
 	if !agent.SupportsQuota(agent.Provider(provider)) || (!installed && !tracked) {
 		return
 	}
 	entry := a.quota.entries[provider]
-	ui.Column().Key("agent-quota").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44), s.Gap(5)).Children(func() {
+	ui.Column().Key("agent-quota").Style(s.Width(s.Fill), s.Padding(0, 0, 0, padLeft), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(a.t("quota.tracking")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+			ui.Text(a.t("quota.tracking")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.NoShrink(true))
 			label := a.tf("quota.toggle", map[string]any{"agent": model.Name})
 			components.Switch(pal, "quota-switch-"+string(provider), ui.NewSignal(tracked), label, func(enabled bool) {
 				a.setAgentQuotaTracking(provider, enabled)
@@ -148,6 +152,12 @@ func (a *App) renderAgentQuota(pal components.Palette, model modelOption, instal
 			if tracked && installed {
 				ui.Text(a.quotaStatus(provider, entry)).
 					Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+				if showRefresh {
+					components.GhostButton(pal, a.t("quota.refresh"), icons.refresh, pal.TextSecondary, false).
+						Key("agent-quota-refresh-" + string(provider)).
+						Disabled(!a.canRefreshQuota()).
+						OnClick(func() { a.refreshAgentQuotas(true) })
+				}
 			}
 		})
 		if tracked && installed && entry != nil {

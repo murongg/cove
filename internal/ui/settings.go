@@ -883,6 +883,47 @@ func (a *App) renderAgentToggle(pal components.Palette, m modelOption) {
 	})
 }
 
+func (a *App) renderAgentModelPickerButton(pal components.Palette, m modelOption) {
+	prov := m.Provider
+	defaultModelLabel := a.t("settings.agents.defaultModel")
+	modelText, modelIcon, modelIconColor := a.settingsDefaultModelDisplay(pal, prov)
+	pickerOpen := a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov
+	ui.Box().Key("agent-model-wrap-" + string(prov)).Style(s.NoShrink(true)).Children(func() {
+		trigAttrs := []s.Attr{
+			s.MinWidth(204),
+			s.MaxWidth(268),
+			s.Padding(5, 10),
+			s.Radius(components.RadiusControl),
+			s.Background(pal.Surface),
+			s.BorderWidth(1),
+			s.Justify(s.SpaceBetween),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Cursor(s.CursorPointer),
+			components.HoverTransition,
+		}
+		if pickerOpen {
+			trigAttrs = append(trigAttrs, s.BorderColor(pal.BorderStrong))
+		} else {
+			trigAttrs = append(trigAttrs, s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
+		}
+		var modelTrig ui.Element
+		modelTrig = ui.ButtonBase().Key("set-agent-model-" + string(prov)).
+			Label(m.Name + " " + defaultModelLabel).
+			Style(trigAttrs...).
+			OnClick(func() {
+				a.openSettingsModelPicker(prov, modelTrig.Bounds())
+			})
+		modelTrig.Children(func() {
+			ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+				renderBrandIcon(modelIcon, 13, modelIconColor)
+				ui.Text(modelText).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			})
+			ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+		})
+	})
+}
+
 func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 	if a.Win != nil && !a.agentUpdateChecked {
 		a.CheckAgentUpdates(false)
@@ -962,12 +1003,11 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			m := item
 			desc := a.t(m.DescKey)
 			prov := m.Provider
-			modelText, modelIcon, modelIconColor := a.settingsDefaultModelDisplay(pal, prov)
+			modelText, _, _ := a.settingsDefaultModelDisplay(pal, prov)
 			if !quotaMatch && !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
 				continue
 			}
 			known, installed := a.isCLIInstalled(prov)
-			pickerOpen := installed && a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov
 			updEntry := a.AgentUpdates[prov]
 			inWSL := a.CLIStatus[agent.Provider(prov)].InWSL()
 
@@ -1033,41 +1073,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 				if installed {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(16)).Children(func() {
 						ui.Text(defaultModelLabel).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
-
-						ui.Box().Key("agent-model-wrap-" + string(prov)).Style(s.NoShrink(true)).Children(func() {
-							trigAttrs := []s.Attr{
-								s.MinWidth(204),
-								s.MaxWidth(268),
-								s.Padding(5, 10),
-								s.Radius(components.RadiusControl),
-								s.Background(pal.Surface),
-								s.BorderWidth(1),
-								s.Justify(s.SpaceBetween),
-								s.Align(s.Center),
-								s.Gap(8),
-								s.Cursor(s.CursorPointer),
-								components.HoverTransition,
-							}
-							if pickerOpen {
-								trigAttrs = append(trigAttrs, s.BorderColor(pal.BorderStrong))
-							} else {
-								trigAttrs = append(trigAttrs, s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
-							}
-							var modelTrig ui.Element
-							modelTrig = ui.ButtonBase().Key("set-agent-model-" + string(prov)).
-								Label(m.Name + " " + defaultModelLabel).
-								Style(trigAttrs...).
-								OnClick(func() {
-									a.openSettingsModelPicker(prov, modelTrig.Bounds())
-								})
-							modelTrig.Children(func() {
-								ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-									renderBrandIcon(modelIcon, 13, modelIconColor)
-									ui.Text(modelText).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-								})
-								ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-							})
-						})
+						a.renderAgentModelPickerButton(pal, m)
 					})
 				}
 				a.renderAgentQuota(pal, m, installed)

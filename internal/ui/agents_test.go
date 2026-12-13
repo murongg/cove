@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestAgentsPage(t *testing.T) {
@@ -28,9 +29,18 @@ func TestAgentsPage(t *testing.T) {
 			a.CLIStatus = map[agent.Provider]agent.CLIStatus{
 				agent.ProviderClaude: {Installed: true, Path: "/usr/local/bin/claude"},
 				agent.ProviderCodex:  {Installed: true, Path: "/usr/local/bin/codex"},
+				agent.ProviderPi:     {Installed: false},
 			}
 			a.EnabledAgents[ProviderClaude] = true
 			a.EnabledAgents[ProviderCodex] = true
+			a.AgentUpdates = map[Provider]*AgentUpdateEntry{
+				ProviderClaude: {
+					Phase:          AgentUpdateAvailable,
+					CurrentVersion: "1.0.0",
+					LatestVersion:  "1.1.0",
+					InstallMethod:  agent.InstallMethodNpm,
+				},
+			}
 			a.Sync()
 
 			click := func(label string) {
@@ -44,16 +54,45 @@ func TestAgentsPage(t *testing.T) {
 			if a.activePage != "agents" {
 				t.Fatalf("expected activePage=agents, got %q", a.activePage)
 			}
+			if !tt.HasText(a.t("settings.agents.updateNow")) {
+				t.Fatal("expected inline Update button when AgentUpdateAvailable")
+			}
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "agents-"+tc.name+".png"), tt.Image())
 			}
 
+			// Switch to Codex and exercise the live default model picker + Escape close.
 			click("Codex CLI")
 			if got := a.selectedAgentProvider().Provider; got != ProviderCodex {
 				t.Fatalf("expected selected provider Codex, got %q", got)
 			}
 			if !tt.HasText("codex") || !tt.HasText(a.t("settings.agents.defaultModel")) {
 				t.Fatal("expected Codex CLI details in agent profile")
+			}
+			click("Codex " + a.t("settings.agents.defaultModel"))
+			if !a.ModelPicker.Open || !a.ModelPicker.ForSettings || a.ModelPicker.Provider != ProviderCodex {
+				t.Fatalf("expected settings model picker to open for Codex, got %+v", a.ModelPicker)
+			}
+			tt.Key(0, ui.KeyEscape)
+			if a.ModelPicker.Open {
+				t.Fatal("expected Escape to close model picker while on Agents page")
+			}
+
+			// Toggle per-agent quota tracking directly from the Agents page.
+			quotaLabel := a.tf("quota.toggle", map[string]any{"agent": "Codex"})
+			click(quotaLabel)
+			if !a.quota.tracked[ProviderCodex] {
+				t.Fatal("expected Codex quota tracking to enable")
+			}
+			click(quotaLabel)
+			if a.quota.tracked[ProviderCodex] {
+				t.Fatal("expected Codex quota tracking to disable")
+			}
+
+			// Missing CLI exposes one-click install controls.
+			click("Pi")
+			if !tt.HasText(a.t("settings.agents.installNow")) {
+				t.Fatal("expected inline Install button for missing CLI")
 			}
 
 			// Collapse and reopen the Agents sidebar.
@@ -68,7 +107,8 @@ func TestAgentsPage(t *testing.T) {
 				t.Fatal("expected agents sidebar to reopen")
 			}
 
-			// Start a new quick chat session for the selected agent.
+			// Start a new quick chat session for an installed agent.
+			click("Codex CLI")
 			click(a.t("chat.tuiNewSession"))
 			if a.activePage != "" {
 				t.Fatalf("expected new session to return to workspace, got %q", a.activePage)
