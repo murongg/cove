@@ -831,7 +831,6 @@ func parseCLIModels(raw, icon string, defaultEfforts []EffortOption) []ModelChoi
 				ID:       id,
 				Label:    id,
 				IconKind: inferIconKindWithFallback(id, id, icon),
-				Efforts:  slices.Clone(defaultEfforts),
 			}
 			order = append(order, id)
 		}
@@ -840,6 +839,10 @@ func parseCLIModels(raw, icon string, defaultEfforts []EffortOption) []ModelChoi
 	out := make([]ModelChoice, 0, len(order))
 	for _, key := range order {
 		g := groups[key]
+		// A bare model may precede its #variants in the CLI output.
+		if len(g.Efforts) == 0 {
+			g.Efforts = slices.Clone(defaultEfforts)
+		}
 		if len(g.Efforts) > 1 {
 			sort.SliceStable(g.Efforts, func(i, j int) bool {
 				return effortRank(g.Efforts[i].Level) < effortRank(g.Efforts[j].Level)
