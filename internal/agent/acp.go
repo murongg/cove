@@ -72,13 +72,35 @@ type acpSessionResult struct {
 	reportedMode PermissionMode
 }
 
-func (r acpSessionResult) configID(category string) string {
+func (r acpSessionResult) configOptionByCategory(category string) acpConfigOptionEntry {
 	for _, option := range r.ConfigOptions {
 		if option.Category == category && option.ID != "" {
-			return option.ID
+			return option
 		}
 	}
-	return ""
+	for _, option := range r.ConfigOptions {
+		if option.ID == category {
+			return option
+		}
+	}
+	return acpConfigOptionEntry{}
+}
+
+func (r acpSessionResult) configID(category string) string {
+	return r.configOptionByCategory(category).ID
+}
+
+func (o acpConfigOptionEntry) acceptsValue(val string) bool {
+	opts := o.allOptions()
+	if len(opts) == 0 {
+		return true
+	}
+	for _, choice := range opts {
+		if choice.Value == val || (choice.Value == "" && choice.ID == val) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r acpSessionResult) availableModeIDs() []string {
@@ -1302,8 +1324,14 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 
 	if mode != "" {
 		var err error
-		if id := sessRes.configID("mode"); id != "" {
-			err = setConfig(id, mode)
+		// Some ACP servers (e.g. Hermes gateway mode) expose a category="mode" config
+		// option whose allowed values differ from session/set_mode mode IDs
+		// (edit_approval_policy uses ask/workspace_session/session while set_mode uses
+		// default/accept_edits/dont_ask). Only use set_config_option when the option
+		// accepts mode; otherwise call session/set_mode directly.
+		modeOpt := sessRes.configOptionByCategory("mode")
+		if modeOpt.ID != "" && modeOpt.acceptsValue(mode) {
+			err = setConfig(modeOpt.ID, mode)
 		} else {
 			err = callSetup("session/set_mode", map[string]any{
 				"sessionId": sid, "modeId": mode,
