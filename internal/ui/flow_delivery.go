@@ -79,6 +79,10 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 	}()
 }
 
+// flowPRBody intentionally keeps the section headings ("## Goal", "## Tasks",
+// "## Verification", "## Review") in English rather than following the local UI
+// locale: a PR description is a shared GitHub collaboration artifact read by
+// reviewers across locales, while the body content itself may be in any language.
 func (a *App) flowPRBody(f *config.Flow) string {
 	var parts []string
 	if goal := strings.TrimSpace(f.Goal); goal != "" {
