@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -173,6 +174,54 @@ func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 	}
 	if hooks[5].ToolError || hooks[5].ToolMeta != "denied" || !strings.Contains(hooks[5].ToolDetail, "Synthetic denial") {
 		t.Errorf("blocked hook lost its denial: %+v", hooks[5])
+	}
+}
+
+func TestZCodeAppServerReasoningLevel(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZCODE_HOME", t.TempDir())
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	t.Setenv("COVE_TEST_ZCODE_SCENARIO", "reasoning")
+	for _, tc := range []struct {
+		name, sessionID, model, effort, want string
+	}{
+		{"provider default", "", "demo::alpha", "", "demo/alpha=high"},
+		{"resume current", "sess_existing", "ALPHA", "", "demo/alpha=low"},
+		{"explicit effort", "sess_existing", "demo/alpha", "high", "demo/alpha=high"},
+		{"other provider", "sess_existing", "other::alpha", "low", "other/alpha=enabled"},
+		{"levels without default", "sess_existing", "demo::beta", "", "demo/beta=max"},
+		{"no metadata", "", "demo::plain", "", "demo/plain="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reply strings.Builder
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			h, err := startZCodeAppServerWithArgs(ctx, exe, []string{"-test.run=^TestHelperZCodeServer$"}, RunRequest{
+				Provider:     ProviderZCode,
+				WorktreePath: t.TempDir(),
+				Prompt:       "Check settings",
+				SessionID:    tc.sessionID,
+				Model:        tc.model,
+				Effort:       tc.effort,
+			}, func(ev Event) {
+				switch ev.Kind {
+				case EventText:
+					reply.WriteString(ev.Text)
+				case EventError:
+					t.Errorf("turn failed: %s", ev.Err)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-h.Done()
+			if got := reply.String(); got != tc.want {
+				t.Fatalf("model selection = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1117,6 +1166,7 @@ func TestHelperZCodeServer(t *testing.T) {
 		sessionID        = "sess_zcode_001"
 		selectedProvider string
 		selectedModel    string
+		setModel         map[string]any
 		selectedMode     string
 		legacySub        bool
 		createdMCPNames  []string
@@ -1146,6 +1196,49 @@ func TestHelperZCodeServer(t *testing.T) {
 		method, _ := raw["method"].(string)
 		id := raw["id"]
 		params, _ := raw["params"].(map[string]any)
+
+		if scenario == "reasoning" {
+			switch method {
+			case "session/create", "session/resume":
+				current := `{"providerId":"demo","modelId":"plain"}`
+				if method == "session/resume" {
+					current = `{"providerId":"demo","modelId":"alpha","options":{"reasoningLevel":"low"}}`
+				}
+				writeObj(map[string]any{"id": id, "result": json.RawMessage(`{
+					"session":{"sessionId":"sess_existing"},
+					"settings":{"model":{"current":` + current + `,"available":[
+						{"ref":{"providerId":"other","modelId":"alpha"},"reasoning":{"levels":[{"value":"enabled"}],"defaultLevel":"enabled"}},
+						{"ref":{"providerId":"demo","modelId":"alpha"},"reasoning":{"levels":[{"value":"low"},{"value":"high"},{"value":"max"}],"defaultLevel":"high"}},
+						{"ref":{"providerId":"demo","modelId":"beta"},"reasoning":{"levels":[{"value":"low"},{"value":"max"}]}},
+						{"ref":{"providerId":"demo","modelId":"plain"}}
+					]}}
+				}`)})
+				continue
+			case "session/setModel":
+				setModel, _ = params["model"].(map[string]any)
+			case "session/send":
+				sel, _ := params["modelSelection"].(map[string]any)
+				if sel == nil || !reflect.DeepEqual(setModel, sel) {
+					writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "missing or inconsistent model selection"}})
+					continue
+				}
+				options, _ := sel["options"].(map[string]any)
+				level, _ := options["reasoningLevel"].(string)
+				if sel["modelId"] == "alpha" && level == "" {
+					writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32603, "message": "Reasoning level is required"}})
+					continue
+				}
+				writeObj(map[string]any{"id": id, "result": map[string]any{"accepted": true}})
+				writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+					"sessionId": "sess_existing", "type": "model.streaming",
+					"payload": map[string]any{"kind": "text_delta", "delta": fmt.Sprintf("%s/%s=%s", sel["providerId"], sel["modelId"], level)},
+				}})
+				writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+					"sessionId": "sess_existing", "type": "turn.completed", "payload": map[string]any{"outcome": "done"},
+				}})
+				continue
+			}
+		}
 
 		switch method {
 		case "session/create":

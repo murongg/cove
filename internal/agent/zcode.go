@@ -1061,6 +1061,9 @@ func startZCodeAppServerWithArgs(
 				// ZCode's strict schemas require both providerId and modelId; resolve bare
 				// model IDs against the session snapshot/config and omit if unresolvable.
 				if sel, ok := resolveZCodeModelSelection(modelID, sessionInfo.AvailableModels, defaultProvider); ok {
+					if level := sessionInfo.reasoningLevel(sel, req.Effort); level != "" {
+						sel["options"] = map[string]string{"reasoningLevel": level}
+					}
 					extraSend["modelSelection"] = sel
 					_, _ = callRPC(runCtx, "session/setModel", map[string]any{
 						"sessionId": sid,
@@ -1404,9 +1407,25 @@ func unwrapZCodeSessionEvent(params json.RawMessage) (string, string, json.RawMe
 	return env.SessionID, env.Type, env.Payload
 }
 
+type zcodeReasoning struct {
+	DefaultLevel string `json:"defaultLevel"`
+	Levels       []struct {
+		Value string `json:"value"`
+	} `json:"levels"`
+}
+
 type zcodeModelRef struct {
 	ProviderID string
 	ModelID    string
+	Reasoning  zcodeReasoning
+}
+
+type zcodeCurrentModel struct {
+	ProviderID string `json:"providerId"`
+	ModelID    string `json:"modelId"`
+	Options    struct {
+		ReasoningLevel string `json:"reasoningLevel"`
+	} `json:"options"`
 }
 
 type zcodeSessionInfo struct {
@@ -1415,6 +1434,7 @@ type zcodeSessionInfo struct {
 	TitleSource     string
 	DefaultProvider string
 	AvailableModels []zcodeModelRef
+	Current         zcodeCurrentModel
 }
 
 func extractZCodeSessionInfo(raw json.RawMessage) zcodeSessionInfo {
@@ -1434,17 +1454,15 @@ func extractZCodeSessionInfo(raw json.RawMessage) zcodeSessionInfo {
 		Settings *struct {
 			Model *struct {
 				Available []struct {
-					ProviderID string `json:"providerId"`
-					ModelID    string `json:"modelId"`
+					ProviderID string         `json:"providerId"`
+					ModelID    string         `json:"modelId"`
+					Reasoning  zcodeReasoning `json:"reasoning"`
 					Ref        *struct {
 						ProviderID string `json:"providerId"`
 						ModelID    string `json:"modelId"`
 					} `json:"ref"`
 				} `json:"available"`
-				Current *struct {
-					ProviderID string `json:"providerId"`
-					ModelID    string `json:"modelId"`
-				} `json:"current"`
+				Current  zcodeCurrentModel `json:"current"`
 				LastUsed *struct {
 					ProviderID string `json:"providerId"`
 					ModelID    string `json:"modelId"`
@@ -1461,9 +1479,8 @@ func extractZCodeSessionInfo(raw json.RawMessage) zcodeSessionInfo {
 		TitleSource: obj.Session.TitleSource,
 	}
 	if obj.Settings != nil && obj.Settings.Model != nil {
-		if obj.Settings.Model.Current != nil {
-			info.DefaultProvider = strings.TrimSpace(obj.Settings.Model.Current.ProviderID)
-		}
+		info.Current = obj.Settings.Model.Current
+		info.DefaultProvider = strings.TrimSpace(info.Current.ProviderID)
 		if info.DefaultProvider == "" && obj.Settings.Model.LastUsed != nil {
 			info.DefaultProvider = strings.TrimSpace(obj.Settings.Model.LastUsed.ProviderID)
 		}
@@ -1477,6 +1494,7 @@ func extractZCodeSessionInfo(raw json.RawMessage) zcodeSessionInfo {
 				info.AvailableModels = append(info.AvailableModels, zcodeModelRef{
 					ProviderID: prov,
 					ModelID:    mid,
+					Reasoning:  item.Reasoning,
 				})
 			}
 		}
@@ -1485,6 +1503,34 @@ func extractZCodeSessionInfo(raw json.RawMessage) zcodeSessionInfo {
 		info.DefaultProvider = strings.TrimSpace(obj.Session.Model.ProviderID)
 	}
 	return info
+}
+
+// Explicit selections replace the CLI's options. Restore the level only for
+// the resolved provider/model pair, since providers can expose different tiers.
+func (info zcodeSessionInfo) reasoningLevel(sel map[string]any, effort string) string {
+	var current string
+	if info.Current.ProviderID == sel["providerId"] && info.Current.ModelID == sel["modelId"] {
+		current = strings.TrimSpace(info.Current.Options.ReasoningLevel)
+	}
+	for _, model := range info.AvailableModels {
+		if model.ProviderID != sel["providerId"] || model.ModelID != sel["modelId"] {
+			continue
+		}
+		spec := model.Reasoning
+		if len(spec.Levels) == 0 {
+			return firstNonEmpty(current, spec.DefaultLevel)
+		}
+		for _, candidate := range []string{strings.TrimSpace(effort), current, spec.DefaultLevel} {
+			for _, level := range spec.Levels {
+				if candidate != "" && strings.EqualFold(candidate, level.Value) {
+					return level.Value
+				}
+			}
+		}
+		// ZCode uses the last advertised level when no default is supplied.
+		return spec.Levels[len(spec.Levels)-1].Value
+	}
+	return current
 }
 
 func resolveZCodeDefaultProvider(req RunRequest) string {
