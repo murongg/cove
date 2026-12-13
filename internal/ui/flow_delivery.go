@@ -14,6 +14,15 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func deliveryTimeout(action string) time.Duration {
+	if action == "publish" {
+		// Allow extra time for the push. Updating the same ref to the same SHA
+		// is idempotent, so retrying the push after a timeout is safe.
+		return 5 * time.Minute
+	}
+	return 2 * time.Minute
+}
+
 func (a *App) deliverFlow(f *config.Flow, action string) {
 	if a.flowBusy(f) || f.Archived || f.Reviewed == "" {
 		return
@@ -45,7 +54,7 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 	}
 	f.State, f.Phase, f.Error = "delivering", "merge", ""
 	a.flowTransition(f)
-	ctx, cancel := context.WithTimeout(a.flowCtx(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(a.flowCtx(), deliveryTimeout(action))
 	go func() {
 		defer cancel()
 		number, state, err := d.Run(ctx, action)
