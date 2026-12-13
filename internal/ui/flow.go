@@ -139,20 +139,31 @@ func (a *App) pauseUnattachedFlowRuns() {
 	}
 }
 
+// cloneFlow isolates editor drafts and asynchronous preference writes from live state.
+func cloneFlow(f *config.Flow) config.Flow {
+	snapshot := *f
+	snapshot.Tasks = slices.Clone(f.Tasks)
+	for i, task := range f.Tasks {
+		snapshot.Tasks[i].DependsOn = slices.Clone(task.DependsOn)
+	}
+	snapshot.Workers = slices.Clone(f.Workers)
+	if f.Tester != nil {
+		tester := *f.Tester
+		snapshot.Tester = &tester
+	}
+	if f.ReviewedFiles != nil {
+		count := *f.ReviewedFiles
+		snapshot.ReviewedFiles = &count
+	}
+	snapshot.PastThreads = slices.Clone(f.PastThreads)
+	snapshot.History = slices.Clone(f.History)
+	return snapshot
+}
+
 func (a *App) savedFlows() []config.Flow {
 	out := make([]config.Flow, 0, len(a.flow.runs))
-	// Snapshot mutable slices and pointer fields before async preference writes.
 	for _, f := range a.flow.runs {
-		snapshot := *f
-		snapshot.Tasks = slices.Clone(f.Tasks)
-		snapshot.Workers = slices.Clone(f.Workers)
-		if f.Tester != nil {
-			tester := *f.Tester
-			snapshot.Tester = &tester
-		}
-		snapshot.PastThreads = slices.Clone(f.PastThreads)
-		snapshot.History = slices.Clone(f.History)
-		out = append(out, snapshot)
+		out = append(out, cloneFlow(f))
 	}
 	return out
 }
