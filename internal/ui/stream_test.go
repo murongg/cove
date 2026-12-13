@@ -2202,8 +2202,8 @@ func TestHideHookOutputSettingSwitchPersists(t *testing.T) {
 
 	a.OpenSettings()
 	tester.Frame()
-	if err := tester.Click("Notifications"); err != nil {
-		t.Fatalf("open Notifications settings section: %v", err)
+	if err := tester.Click("Chat"); err != nil {
+		t.Fatalf("open Chat settings section: %v", err)
 	}
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)

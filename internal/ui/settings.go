@@ -21,6 +21,7 @@ const (
 	settingsSecWorktrees     = 3
 	settingsSecNotifications = 4
 	settingsSecRemote        = 5
+	settingsSecChat          = 6
 )
 
 func (a *App) closeSettings() {
@@ -155,6 +156,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 					{settingsSecAgents, "settings.nav.agents", icons.terminal},
 					{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
 					{settingsSecRemote, "settings.nav.remote", icons.globe},
+					{settingsSecChat, "settings.nav.chat", icons.chatIcon},
 					{settingsSecNotifications, "settings.nav.notifications", icons.bell},
 				}
 				for _, item := range items {
@@ -221,6 +223,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							}
 							if showSec(settingsSecRemote) {
 								if a.renderSettingsRemote(pal, q) {
+									matchedAny = true
+								}
+							}
+							if showSec(settingsSecChat) {
+								if a.renderSettingsChat(pal, q) {
 									matchedAny = true
 								}
 							}
@@ -1558,20 +1565,46 @@ func (a *App) claudeHookSnippet() string {
 }`
 }
 
+func (a *App) renderSettingsChat(pal components.Palette, q string) bool {
+	shT, shD := a.t("settings.chat.showHookOutput"), a.t("settings.chat.showHookOutputDesc")
+
+	sSh := matchesQuery(q, shT, shD, "hook", "output", "runs", "chat", "reply")
+	if !sSh {
+		return false
+	}
+
+	ui.Column().Key("sec-chat").Style(s.Width(s.Fill)).Children(func() {
+		renderSettingsSectionHeader(pal, a.t("settings.nav.chat"), a.t("settings.chat.subtitle"))
+
+		if sSh {
+			components.SettingRow(pal, shT, shD, func() {
+				showSig := ui.NewSignal(!a.HideHookOutput)
+				components.Switch(pal, "sw-show-hook-output", showSig, "Toggle "+shT, func(on bool) {
+					if a.HideHookOutput == !on {
+						return
+					}
+					a.HideHookOutput = !on
+					a.savePreferences()
+					a.markChat()
+				})
+			})
+		}
+	})
+	return true
+}
+
 func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool {
 	c := ui.Current()
 	apT, apD := a.t("settings.notifications.approval"), a.t("settings.notifications.approvalDesc")
 	cpT, cpD := a.t("settings.notifications.complete"), a.t("settings.notifications.completeDesc")
-	shT, shD := a.t("settings.notifications.showHookOutput"), a.t("settings.notifications.showHookOutputDesc")
 	ptT, ptD := a.t("settings.notifications.hookPort"), a.t("settings.notifications.hookPortDesc")
 	hkT, hkD := a.t("settings.notifications.hookSetup"), a.t("settings.notifications.hookSetupDesc")
 
 	sAp := matchesQuery(q, apT, apD, "approval", "hook")
 	sCp := matchesQuery(q, cpT, cpD, "complete")
-	sSh := matchesQuery(q, shT, shD, "hook", "output", "runs", "chat")
 	sPt := matchesQuery(q, ptT, ptD, "port", "hook")
 	sHk := matchesQuery(q, hkT, hkD, "hook", "claude", "json")
-	if !sAp && !sCp && !sSh && !sPt && !sHk {
+	if !sAp && !sCp && !sPt && !sHk {
 		return false
 	}
 
@@ -1591,19 +1624,6 @@ func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool
 				components.Switch(pal, "sw-notify-cp", a.sig.notifyComplete, cpT, func(next bool) {
 					a.NotifyComplete = next
 					a.savePreferences()
-				})
-			})
-		}
-		if sSh {
-			components.SettingRow(pal, shT, shD, func() {
-				showSig := ui.NewSignal(!a.HideHookOutput)
-				components.Switch(pal, "sw-show-hook-output", showSig, "Toggle "+shT, func(on bool) {
-					if a.HideHookOutput == !on {
-						return
-					}
-					a.HideHookOutput = !on
-					a.savePreferences()
-					a.markChat()
 				})
 			})
 		}
