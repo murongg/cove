@@ -31,9 +31,6 @@ func (a *App) renderAgents(p components.Palette) {
 	selected := a.ensureSelectedAgent()
 	collapsed := a.ensureAgentsCollapsed()
 	bar := ui.Current().TitleBar()
-	if a.Win != nil && !a.agentUpdateChecked {
-		a.CheckAgentUpdates(false)
-	}
 	toggle := func() {
 		label := a.t("tab.toggleSidebarLabel")
 		components.IconButton(p, label, icons.panelLeft, false).Key("agents-toggle").Tooltip(label).OnClick(func() { collapsed.Set(!collapsed.Peek()) })

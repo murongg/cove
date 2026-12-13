@@ -77,6 +77,9 @@ func TestAgentsPage(t *testing.T) {
 			if tab == nil || tab.ThreadID != "" || tab.NewProvider != ProviderCodex {
 				t.Fatalf("expected blank tab pre-selected with Codex, got %+v", tab)
 			}
+			if ow := tt.OwnedWrites(); len(ow) > 0 {
+				t.Fatalf("unexpected signal writes during render: %v", ow)
+			}
 		})
 	}
 }
