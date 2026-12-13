@@ -185,9 +185,10 @@ func DefaultModels(p Provider) []ModelChoice {
 	case ProviderMiMoCode:
 		return []ModelChoice{{Label: "Default (CLI)", IconKind: "mimocode"}}
 	case ProviderKimi:
+		// Only the ACP probe advertises effort tiers for Kimi models.
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "kimi"},
-			{ID: "kimi-for-coding", Label: "Kimi for Coding", IconKind: "kimi", Efforts: standardEfforts(false)},
+			{ID: "kimi-for-coding", Label: "Kimi for Coding", IconKind: "kimi"},
 		}
 	case ProviderDSH:
 		return []ModelChoice{
@@ -1157,7 +1158,6 @@ func ParseKimiConfigModels(raw []byte) []ModelChoice {
 			ID:       id,
 			Label:    lbl,
 			IconKind: inferIconKindWithFallback(id, lbl, "kimi"),
-			Efforts:  standardEfforts(false),
 		})
 	}
 	return out
