@@ -1147,6 +1147,59 @@ func TestZCodeAppServerStrictV018Schema(t *testing.T) {
 	}
 }
 
+func TestZCodeSubagentTurns(t *testing.T) {
+	t.Setenv("ZCODE_HOME", t.TempDir())
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	for _, scenario := range []string{"parallel", "merged", "child_failure", "cancel_wait", "server_cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("COVE_TEST_ZCODE_SCENARIO", scenario)
+			events := make(chan Event, 32)
+			req := RunRequest{Provider: ProviderZCode, WorktreePath: t.TempDir(), Prompt: "Mock request"}
+			h, err := startZCodeAppServerWithArgs(t.Context(), os.Args[0], []string{"-test.run=^TestHelperZCodeServer$"}, req, func(e Event) { events <- e })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Cancel()
+			timeout := time.After(5 * time.Second)
+			var reply string
+			completed := 0
+			for {
+				select {
+				case e := <-events:
+					switch e.Kind {
+					case EventText:
+						reply += e.Text
+						if scenario == "cancel_wait" {
+							h.Cancel()
+						}
+					case EventTurnCompleted:
+						completed++
+						if !strings.HasSuffix(reply, "final") {
+							t.Fatalf("completed before parent summary, reply %q", reply)
+						}
+					case EventError:
+						t.Fatal(e.Err)
+					case EventDone:
+						if scenario == "cancel_wait" || scenario == "server_cancel" {
+							if e.Outcome != TurnCancelled || completed != 0 {
+								t.Fatalf("cancel outcome %q, completions %d", e.Outcome, completed)
+							}
+						} else if completed != 1 || e.Outcome != "" {
+							t.Fatalf("outcome %q, completions %d", e.Outcome, completed)
+						}
+						if scenario == "parallel" && reply != "waiting\n\nfirst result\n\nfinal" {
+							t.Fatalf("unexpected combined reply %q", reply)
+						}
+						return
+					}
+				case <-timeout:
+					t.Fatal("parent did not settle")
+				}
+			}
+		})
+	}
+}
+
 // TestHelperZCodeServer is a synthetic subprocess implementing ZCode's
 // `app-server --stdio` NDJSON protocol for hermetic tests.
 func TestHelperZCodeServer(t *testing.T) {
@@ -1479,6 +1532,53 @@ func TestHelperZCodeServer(t *testing.T) {
 			writeObj(map[string]any{"id": id, "result": map[string]any{"accepted": true}})
 
 			switch scenario {
+			case "parallel", "merged", "child_failure", "cancel_wait", "server_cancel":
+				event := func(kind string, payload any) {
+					writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+						"sessionId": sessionID, "event": map[string]any{"type": kind, "payload": payload},
+					}})
+				}
+				task := func(id, status string) {
+					event("session.updated", map[string]string{"taskId": id, "taskKind": "subagent", "status": status})
+				}
+				resume := func(id string) {
+					event("turn.started", map[string]any{"originMeta": map[string]any{
+						"backgroundSource": "subagent", "workId": id, "subagentResult": map[string]string{"status": "completed"},
+					}})
+				}
+				event("turn.started", nil)
+				event("session.updated", map[string]string{"taskId": "server", "taskKind": "bash", "status": "running"})
+				switch scenario {
+				case "parallel", "cancel_wait":
+					task("a", "running")
+					task("a", "running")
+					task("b", "running")
+					if scenario == "parallel" {
+						event("model.streaming", map[string]string{"kind": "text_delta", "delta": "waiting"})
+					}
+					event("turn.completed", nil)
+					if scenario == "cancel_wait" {
+						event("model.streaming", map[string]string{"kind": "text_delta", "delta": "waiting"})
+						continue
+					}
+					resume("a")
+					task("a", "completed")
+					task("b", "completed")
+					event("model.streaming", map[string]string{"kind": "text_delta", "delta": "first result"})
+					event("turn.completed", map[string]bool{"backgroundSubagentResultConsumed": true})
+					resume("b")
+				case "server_cancel":
+					task("a", "running")
+					event("turn.completed", map[string]string{"resultType": "cancelled"})
+					continue
+				case "merged":
+					task("a", "running")
+					task("a", "completed")
+				case "child_failure":
+					writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"child","type":"turn.failed","payload":{"message":"mock child failure"}}}`))
+				}
+				event("model.streaming", map[string]string{"kind": "text_delta", "delta": "final"})
+				event("turn.completed", map[string]bool{"backgroundSubagentResultConsumed": true})
 			case "full_turn":
 				for _, update := range []struct{ sid, source, title string }{
 					{sessionID, "first_input", "Inspect workspace and run go test"},

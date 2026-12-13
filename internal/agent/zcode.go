@@ -378,17 +378,48 @@ func startZCodeAppServerWithArgs(
 		readerWG    sync.WaitGroup
 	)
 
+	// Only the stdout reader mutates the roster. A result can be consumed in
+	// the current turn or trigger a separate automatic turn, in either order
+	// relative to the task's terminal update.
+	workers := make(zcodeSubagents)
+	parentIdle := false
+	var hasText, separateReply bool
+	drain := time.NewTimer(0)
+	drain.Stop()
+	checkIdle := func() {
+		drain.Stop()
+		if !parentIdle {
+			return
+		}
+		if len(workers) == 0 {
+			finishTurn(nil)
+			return
+		}
+		for _, running := range workers {
+			if running {
+				return
+			}
+		}
+		// Batched or inline results can lack an individual turn.started.
+		// Allow queued notifications to arrive, never time out a running task.
+		drain.Reset(2 * time.Second)
+	}
+
 	handleSessionEvent := func(params json.RawMessage) {
 		eventSID, evType, payload := unwrapZCodeSessionEvent(params)
-		if evType == "" {
+		sessionMu.Lock()
+		sid := sessionID
+		sessionMu.Unlock()
+		if evType == "" || sid == "" || (eventSID != "" && eventSID != sid) {
+			return
+		}
+		// Subscription replay may include terminal events from a previous turn.
+		if evType != "session.titleUpdated" && (!turnSubmitted.Load() || turnFinished.Load()) {
 			return
 		}
 		switch evType {
 		case "session.titleUpdated":
-			sessionMu.Lock()
-			sid := sessionID
-			sessionMu.Unlock()
-			if sid == "" || eventSID != sid {
+			if eventSID == "" {
 				return
 			}
 			var update struct {
@@ -398,11 +429,16 @@ func startZCodeAppServerWithArgs(
 			if json.Unmarshal(payload, &update) == nil {
 				emitZCodeTitle(sid, update.Title, update.Source, emit)
 			}
+		case "turn.started":
+			parentIdle = false
+			drain.Stop()
+			workers.consume(payload)
 		case "session.updated":
-			if turnSubmitted.Load() && !turnFinished.Load() {
-				if ev, ok := zcodeHookEvent(payload, activeHooks); ok {
-					emit(ev)
-				}
+			if workers.update(payload) {
+				checkIdle()
+			}
+			if ev, ok := zcodeHookEvent(payload, activeHooks); ok {
+				emit(ev)
 			}
 		case "model.streaming":
 			var p struct {
@@ -426,6 +462,11 @@ func startZCodeAppServerWithArgs(
 			switch kind {
 			case "text_delta", "text":
 				if chunk := firstNonEmpty(p.Delta, p.Text); chunk != "" {
+					if separateReply && !strings.HasPrefix(chunk, "\n") {
+						chunk = "\n\n" + chunk
+					}
+					separateReply = false
+					hasText = true
 					emit(Event{Kind: EventText, Text: chunk})
 				}
 			case "reasoning_delta", "thinking_delta", "reasoning", "thinking":
@@ -671,7 +712,8 @@ func startZCodeAppServerWithArgs(
 
 		case "turn.completed":
 			var p struct {
-				Usage *struct {
+				ResultType string `json:"resultType"`
+				Usage      *struct {
 					InputTokens    int     `json:"inputTokens"`
 					OutputTokens   int     `json:"outputTokens"`
 					CachedTokens   int     `json:"cachedTokens"`
@@ -699,8 +741,13 @@ func startZCodeAppServerWithArgs(
 					})
 				}
 			}
-			emit(Event{Kind: EventTurnCompleted})
-			finishTurn(nil)
+			if p.ResultType == "cancelled" {
+				finishTurn(context.Canceled)
+				return
+			}
+			parentIdle = true
+			separateReply = hasText
+			checkIdle()
 
 		case "turn.failed":
 			msg := extractZCodeTurnError(payload)
@@ -1084,6 +1131,8 @@ func startZCodeAppServerWithArgs(
 			select {
 			case err := <-turnDone:
 				return err
+			case <-drain.C:
+				return nil
 			case err := <-stdoutFault:
 				return err
 			case <-stdoutEOF:
@@ -1099,6 +1148,11 @@ func startZCodeAppServerWithArgs(
 		}
 
 		turnErr = runProtocol()
+		turnFinished.Store(true)
+		drain.Stop()
+		if turnErr == nil && runCtx.Err() == nil {
+			emit(Event{Kind: EventTurnCompleted})
+		}
 
 		// Terminate the persistent app-server cleanly once this turn finishes.
 		closeStdin()
@@ -1115,9 +1169,9 @@ func startZCodeAppServerWithArgs(
 		}
 
 		doneEvent := Event{Kind: EventDone}
-		if runCtx.Err() != nil {
+		if runCtx.Err() != nil || turnErr == context.Canceled {
 			doneEvent.Outcome = TurnCancelled
-		} else if turnErr != nil && turnErr != context.Canceled {
+		} else if turnErr != nil {
 			msg := turnErr.Error()
 			if turnErr == io.EOF {
 				stderrMu.Lock()
@@ -1313,6 +1367,43 @@ func ParseZCodeMCPServers(raw []byte) []map[string]any {
 		return out
 	}
 	return nil
+}
+
+// Keys are tasks awaiting delivery to the parent. A false value means the
+// child has exited but its result may still be queued.
+type zcodeSubagents map[string]bool
+
+func (workers zcodeSubagents) update(payload json.RawMessage) bool {
+	var task struct {
+		TaskID, TaskKind, Status string
+	}
+	if json.Unmarshal(payload, &task) != nil || task.TaskKind != "subagent" || task.TaskID == "" {
+		return false
+	}
+	switch task.Status {
+	case "running":
+		workers[task.TaskID] = true
+	case "completed", "failed", "killed", "stopped", "cancelled", "lost":
+		if !workers[task.TaskID] {
+			return false
+		}
+		workers[task.TaskID] = false
+	default:
+		return false
+	}
+	return true
+}
+
+func (workers zcodeSubagents) consume(payload json.RawMessage) {
+	var turn struct {
+		OriginMeta struct {
+			BackgroundSource, WorkID string
+			SubagentResult           *struct{ Status string }
+		}
+	}
+	if json.Unmarshal(payload, &turn) == nil && turn.OriginMeta.BackgroundSource == "subagent" && turn.OriginMeta.SubagentResult != nil {
+		delete(workers, turn.OriginMeta.WorkID)
+	}
 }
 
 // ZCode's legacy session/event stream maps hook lifecycle events to session.updated.
