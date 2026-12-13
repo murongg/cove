@@ -1319,6 +1319,9 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 
 	model := strings.TrimSpace(req.Model)
 	effort := strings.TrimSpace(req.Effort)
+	if req.Provider == ProviderAntigravity {
+		effort = antigravityReasoningEffort(model, effort)
+	}
 	if model != "" {
 		if effort != "" && !strings.HasSuffix(model, "-"+effort) && !strings.HasSuffix(model, "#"+effort) {
 			switch {
