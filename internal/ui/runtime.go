@@ -868,8 +868,13 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 
+		Coordinator:            a.coordinatorFlow(th.ID) != nil,
 		ContextWindow:          th.ContextWindowID,
 		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
+	}
+	_, _, req.FlowTools = a.flowToolOwner(th)
+	if req.Coordinator {
+		req.Mode = agent.CoordinatorMode(req.Provider)
 	}
 	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
 		req.SessionGoal = th.goal
@@ -1082,6 +1087,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				break
 			}
 		}
+	}
+	if ev.Kind == agent.EventFlowTool {
+		a.applyFlowTool(th, msg, ev)
+		return
 	}
 	if ev.Kind == agent.EventGoal {
 		a.applyGoalReport(th, msg, ev)
@@ -1528,6 +1537,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
 		}
+		if msg.outcome == "" {
+			a.checkFlowCompletion(th, msg)
+		}
 		if msg.outcome != agent.TurnFailed {
 			msg.handoff = nil
 		}
@@ -1579,6 +1591,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				key = "reply.turnRefused"
 			}
 			status := i18n.T(locale, key)
+			if msg.lastError == "" {
+				msg.lastError = status
+			}
 			interruptedReason = status
 			th.TerminalLogs = append(th.TerminalLogs, "■ "+status)
 			a.appendAgentStatus(msg, status)
@@ -1600,6 +1615,8 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
+			// A queued follow-up bypasses flowTurnEnded for the current reply.
+			a.finishDeliveryDraft(th, msg)
 			next := th.Queue[0]
 			th.Queue = th.Queue[1:]
 			a.dispatchQueuedMessage(nil, th, next)
@@ -2452,6 +2469,8 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 	}
+
+	req.Coordinator = a.coordinatorFlow(th.ID) != nil
 
 	// Show the command preview while the background launch resolves any
 	// installation-dependent arguments.

@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"errors"
+	"strings"
 
 	"cove/internal/config"
 	"cove/internal/git"
@@ -55,6 +56,17 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 		}
 		f.Phase = "integrate"
 	}
+	messages := map[git.Checkout]string{}
+	if d := a.flow.deliveryDrafts[f]; d != nil && (d.matches(f) || resolution != nil && d.state == "integrate") {
+		for _, entry := range d.commits {
+			message := strings.TrimSpace(entry.text.Peek())
+			if message == "" {
+				a.toast(a.t("flow.commitMessage"))
+				return
+			}
+			messages[entry.tree] = message
+		}
+	}
 	f.State = "merging"
 	f.Error = ""
 	a.flowTransition(f)
@@ -76,13 +88,17 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 		resolutionFailed := resolution != nil && err != nil
 		if err == nil {
 			if workers == nil {
-				_, err = git.Commit(ctx, target.Path, target.Branch, "fix: address review feedback", false)
+				message := messages[target]
+				if message == "" {
+					message = repairSubject
+				}
+				_, err = git.Commit(ctx, target.Path, target.Branch, message, false)
 			} else {
 				remaining := workers
 				if resolution != nil {
 					remaining = workers[resolution.Worker+1:]
 				}
-				err = git.Integrate(ctx, target, remaining)
+				err = git.IntegrateWithMessages(ctx, target, remaining, messages)
 			}
 		}
 		a.runOnUI(func() {
@@ -101,6 +117,7 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 				a.flowFailure(f, err)
 				return
 			}
+			delete(a.flow.deliveryDrafts, f)
 			if len(workers) > 0 && f.Steps[flowFix].ThreadID != "" {
 				rememberFlowThread(f, f.Steps[flowFix].ThreadID)
 				f.Steps[flowFix] = config.FlowStep{}

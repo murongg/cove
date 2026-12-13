@@ -74,6 +74,65 @@ func TestFlowSnapshotIsolation(t *testing.T) {
 	}
 }
 
+func TestFlowCoordinatorDispatch(t *testing.T) {
+	for _, provider := range []string{"claude", "codex", "antigravity"} {
+		t.Run(provider, func(t *testing.T) { checkCoordinatorDispatch(t, provider) })
+	}
+}
+
+func checkCoordinatorDispatch(t *testing.T, provider string) {
+	root := t.TempDir()
+	runSyntheticGit(t, root, "init", "-b", "main")
+	runSyntheticGit(t, root, "-c", "user.name=Example", "-c", "user.email=dev@example.test", "commit", "--allow-empty", "-m", "seed")
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.WorktreeRoot = t.TempDir()
+	a.Repos = []Repo{{ID: "repo-example", Path: root, Name: "sample", BaseBranch: "main"}}
+	runner := make(flowRunner, 5)
+	a.Runner = runner
+	a.EnabledAgents[Provider(provider)] = true
+	role := config.AgentRole{Provider: provider, Prompt: "Implement sample"}
+	f := a.newFlow(a.Repos[0], "Sample goal", [4]config.AgentRole{role, role, role, role})
+	a.startFlow(f, "plan")
+	turn := func(analysis bool, reply string) {
+		t.Helper()
+		frameUntil(t, tt, "coordinator turn", func() bool { return len(runner) > 0 || f.Error != "" })
+		if f.Error != "" {
+			t.Fatal(f.Error)
+		}
+		step := <-runner
+		if step.req.Coordinator != analysis || analysis && step.req.Mode != agent.NormalizePermissionMode(step.req.Provider, agent.ModePlan) {
+			t.Errorf("incorrect coordinator policy in %s", f.Phase)
+		}
+		if f.Phase == "split" {
+			th := a.threadByID(step.req.ThreadID)
+			step.emit(agent.Event{Kind: agent.EventText, Text: reply[:10]})
+			tt.Frame()
+			if th.runningMessage.Text == "" || displayMessageText(th, th.runningMessage) != "" {
+				t.Error("streamed partial task JSON into chat")
+			}
+			reply = reply[10:]
+		}
+		step.emit(agent.Event{Kind: agent.EventText, Text: reply})
+		step.emit(agent.Event{Kind: agent.EventDone})
+		tt.Frame()
+	}
+	turn(true, "Analysis only\nCOVE_TASK_DONE")
+	// A restored thread may carry the provider's previous writable preference.
+	a.threadByID(f.Steps[flowPlan].ThreadID).Mode = agent.PermissionMode("bypass")
+	turn(true, `{"tasks":[{"id":"ui","role":"front","title":"Sample UI"},{"id":"api","role":"back","title":"Sample API"}]}`)
+	if f.State != "confirm" || len(f.Tasks) != 2 || len(runner) != 0 {
+		t.Fatal("expected both assignments to wait for confirmation", f.State)
+	}
+	a.showFlow(f)
+	tt.Frame()
+	if err := tt.Click(a.t("flow.approve")); err != nil {
+		t.Fatal(err)
+	}
+	turn(false, "First result\nCOVE_TASK_DONE")
+	turn(false, "Second result\nCOVE_TASK_DONE")
+}
+
 func TestFlowExecution(t *testing.T) {
 	root := t.TempDir()
 	runSyntheticGit(t, root, "init", "-b", "main")
@@ -110,7 +169,7 @@ func TestFlowExecution(t *testing.T) {
 		uiTest.Frame()
 	}
 	plan := next()
-	finish(plan, "sample constraints")
+	finish(plan, "sample constraints\nCOVE_TASK_DONE")
 	if f.Phase != "split" {
 		t.Fatalf("missing breakdown: %s", f.Phase)
 	}
@@ -140,7 +199,7 @@ func TestFlowExecution(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(turn.req.WorktreePath, []string{"one", "two"}[i]), []byte("sample"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		finish(turn, "worker output")
+		finish(turn, "worker output\nCOVE_TASK_DONE")
 		if i == 0 && f.State != "build" {
 			t.Fatal("advanced before both workers finished")
 		}
@@ -168,7 +227,7 @@ func TestFlowExecution(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	finish(dependent, "worker output")
+	finish(dependent, "worker output\nCOVE_TASK_DONE")
 	a.integrateFlow(f)
 	test := next()
 	if f.CheckedSHA == "" || f.CheckedSHA != f.Reviewed {
@@ -187,7 +246,7 @@ func TestFlowExecution(t *testing.T) {
 	if fix.req.WorktreePath != plan.req.WorktreePath || !strings.Contains(fix.req.Prompt, "broken test") {
 		t.Fatal("lost repair context")
 	}
-	finish(fix, "correction")
+	finish(fix, "correction\nCOVE_TASK_DONE")
 	if f.State != "checkpoint" {
 		t.Fatal("missing repair checkpoint", f.State)
 	}
@@ -216,13 +275,35 @@ func TestFlowExecution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(secondFix.req.WorktreePath, "check"), []byte("example"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	finish(secondFix, "Added check")
+	finish(secondFix, "Added check\nCOVE_TASK_DONE")
 	finish(next(), "tests passed\nCOVE_PASS")
 	review = next()
 	if !strings.Contains(runSyntheticGit(t, review.req.WorktreePath, "ls-tree", "--name-only", "HEAD"), "check") {
 		t.Fatal("uncommitted review")
 	}
-	finish(review, "Review notes\nCOVE_PASS")
+	report, head := f.Steps[flowTest].ReportID, f.Reviewed
+	review.emit(agent.Event{Kind: agent.EventError, Err: "Sample connection lost", Outcome: agent.TurnFailed})
+	review.emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed})
+	uiTest.Frame()
+	if f.State != "failed" || f.Phase != "review" || !uiTest.HasText("Sample connection lost") {
+		t.Fatal("lost review failure")
+	}
+	for _, key := range []string{"flow.requestFix", "rename.cancel"} {
+		if err := uiTest.Click(a.t(key)); err != nil {
+			t.Fatal(err)
+		}
+		if len(runner) > 0 || f.State != "failed" || f.Reviewed != head {
+			t.Fatal("opening repair options dispatched a task or changed the reviewed revision")
+		}
+	}
+	if err := uiTest.Click(a.t("flow.retry")); err != nil {
+		t.Fatal(err)
+	}
+	retried := next()
+	if retried.req.ThreadID != review.req.ThreadID || f.Steps[flowTest].ReportID != report || f.Reviewed != head || len(runner) > 0 {
+		t.Fatal("review retry repeated prior steps")
+	}
+	finish(retried, "Review notes\nCOVE_PASS")
 	if f.State != "accept" {
 		t.Fatal("did not await human acceptance", f.State)
 	}
@@ -598,6 +679,10 @@ func TestFlowRepairBoundaries(t *testing.T) {
 	defer a.Close()
 	f := a.newFlow(a.Repos[0], "fixture", [4]config.AgentRole{})
 	a.flow.roles = []config.AgentRole{{ID: "role-20", Name: "fixture", Provider: "codex", Model: "model-1"}}
+	if _, err := a.parseTasks(f, `{"tasks":[{"id":"unit","title":"sample","role":"role-20"}]}`); err == nil {
+		t.Error("empty slots exposed the whole role library")
+	}
+	f.Workers = []config.TeamWorker{{ID: "role-20", Role: a.flow.roles[0]}}
 	tasks, err := a.parseTasks(f, `{"tasks":[{"id":"unit","title":"sample","role":"role-20"}]}`)
 	if err != nil {
 		t.Fatal(err)
@@ -983,5 +1068,70 @@ func TestDeleteFlowDropsDiffs(t *testing.T) {
 	a.deleteFlow(f)
 	if len(a.flow.diffCache) != 1 || len(a.flow.diffOrder) != 1 || a.flow.diffOrder[0] != keep || a.flow.diffCache[keep] == nil {
 		t.Fatalf("remaining cache = %v, order = %v", a.flow.diffCache, a.flow.diffOrder)
+	}
+}
+
+func TestFlowCoordinatorRoster(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	lead := config.AgentRole{Name: "Planner", Provider: "codex", Prompt: "Implement immediately"}
+	one := config.AgentRole{Name: "Queue specialist", Provider: "antigravity", Prompt: "Own queue scheduling"}
+	two := config.AgentRole{Name: "Cache specialist", Provider: "claude", Prompt: "Own cache eviction"}
+	f := a.newFlow(a.Repos[0], "Sample goal", [4]config.AgentRole{lead, one, two, lead})
+	a.flow.roles = []config.AgentRole{{ID: "outside", Name: "Not selected", Provider: "claude", Prompt: "Unrelated instructions"}}
+	for _, phase := range []string{"plan", "split"} {
+		f.Phase = phase
+		p := a.flowPrompt(f, flowPlan)
+		for _, v := range []string{one.Name, two.Name, one.Prompt, two.Prompt, one.Provider, two.Provider, "front", "back", lead.Prompt} {
+			if !strings.Contains(p, v) {
+				t.Errorf("%s: missing %s", phase, v)
+			}
+		}
+		if strings.Contains(p, "Not selected") {
+			t.Errorf("%s: unselected worker in roster", phase)
+		}
+	}
+	if _, err := a.parseTasks(f, `{"tasks":[{"id":"sample","role":"outside","title":"Example"}]}`); err == nil {
+		t.Error("unselected role accepted")
+	}
+	f.Workers = []config.TeamWorker{{ID: "custom", Role: one}}
+	if p := a.flowPrompt(f, flowPlan); strings.Contains(p, two.Prompt) || !strings.Contains(p, "custom") || !strings.Contains(p, one.Prompt) {
+		t.Error("wrong custom roster")
+	}
+}
+
+func TestFlowCoordinatorPreflight(t *testing.T) {
+	root := t.TempDir()
+	runSyntheticGit(t, root, "init", "-b", "main")
+	commit := func() {
+		runSyntheticGit(t, root, "-c", "user.name=Example", "-c", "user.email=dev@example.test", "commit", "--allow-empty", "-m", "seed")
+	}
+	commit()
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.WorktreeRoot = t.TempDir()
+	a.Repos = []Repo{{ID: "sample", Path: root, Name: "sample", BaseBranch: "main"}}
+	r := make(flowRunner, 3)
+	a.Runner = r
+	role := config.AgentRole{Provider: "codex"}
+	f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{role, role, role, role})
+	f.BaseSHA = runSyntheticGit(t, root, "rev-parse", "HEAD")
+	a.Threads = append(a.Threads, &Thread{ID: "example", RepoID: f.RepoID, Branch: "main", WorktreePath: root, Provider: ProviderCodex, Workspace: WorkspaceWorktree})
+	f.Steps[flowPlan].ThreadID = "example"
+	commit()
+	a.startFlow(f, "split")
+	frameUntil(t, tt, "check plan", func() bool { return f.Error != "" || len(r) > 0 })
+	if len(r) != 0 || f.State != "failed" {
+		t.Fatalf("accepted coordinator commit: %s", f.State)
+	}
+	// Retry after preparing one worker is still part of the first wave.
+	f.Tasks = []config.FlowTask{
+		{ID: "done", Role: role, Step: config.FlowStep{ThreadID: "previous", Done: true}},
+		{ID: "next", Role: role},
+	}
+	a.startFlow(f, "build")
+	frameUntil(t, tt, "check remaining worker", func() bool { return f.State == "failed" || len(r) > 0 })
+	if len(r) != 0 || f.Error != a.t("flow.planChanged") {
+		t.Fatalf("first wave retried from changed checkout: %s %s", f.State, f.Error)
 	}
 }

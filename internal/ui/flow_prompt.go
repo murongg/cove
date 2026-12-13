@@ -22,6 +22,18 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	if i >= firstTask {
 		parts[2] = a.t("flow.reference") + "\n" + f.Goal
 	}
+	if i == flowPlan && f.Phase == "assist" {
+		parts[0] = assistanceBrief(f)
+	}
+	if f.Phase == "build" && (i == flowFront || i == flowBack || i >= firstTask) {
+		parts = append(parts, "If available, use report_progress for significant milestones. If blocked, use request_help with a specific question and stop. Never claim completion while blocked.")
+		if guidance := stepAt(f, i).Guidance; guidance != "" {
+			parts = append(parts, a.t("flow.advice")+"\n"+guidance)
+		}
+	}
+	if f.TeamInstructions != "" {
+		parts = append(parts, a.t("team.instructions")+"\n"+f.TeamInstructions)
+	}
 	if f.PreviousRound != "" {
 		parts[1] += "\n" + a.t("team.previous") + "\n" + f.PreviousRound + "\n"
 	}
@@ -93,7 +105,7 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		}
 		if th := a.threadByID(stepAt(f, j).ThreadID); th != nil {
 			for k := len(th.Messages) - 1; k >= 0; k-- {
-				if m := th.Messages[k]; !m.IsUser && m.Text != "" && (stepAt(f, j).ReportID == "" || stepAt(f, j).ReportID == m.ID) {
+				if m := th.Messages[k]; !m.IsUser && !m.flowSplit && m.Text != "" && (stepAt(f, j).ReportID == "" || stepAt(f, j).ReportID == m.ID) {
 					reports = append(reports, depReport{
 						title: stepTitle(a, f, j),
 						text:  m.Text,
@@ -130,6 +142,12 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	// Keep the approved assignment last and untruncated. A sibling's instructions are not this worker's scope.
 	if scope != "" {
 		parts = append(parts, scope)
+	}
+	if i == flowPlan {
+		parts = append(parts, a.coordinatorBrief(f))
+	}
+	if needsTaskReceipt(f.Phase) {
+		parts = append(parts, "If blocked or unfinished, explain why and omit the marker. Only when this step is complete, give a short report and end it with this exact standalone line:\n"+taskReceipt)
 	}
 	return strings.Join(parts, "\n\n")
 }

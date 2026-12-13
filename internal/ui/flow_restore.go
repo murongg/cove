@@ -44,6 +44,16 @@ func (a *App) pauseUnattachedFlowRuns() {
 
 func (a *App) restoreFlows(p config.Preferences) {
 	a.flow = flowWorkspace{roles: slices.Clone(p.AgentRoles), workerCap: max(0, p.FlowWorkers)}
+	for _, team := range cloneTeams(p.Teams) {
+		if !validSavedTeam(team) || a.savedTeam(team.ID) != nil {
+			continue
+		}
+		a.bumpSeqFromID(team.ID)
+		for _, role := range teamMembers([4]config.AgentRole{0: team.Coordinator, 3: team.Reviewer}, team.Workers, team.Tester) {
+			a.bumpSeqFromID(role.ID)
+		}
+		a.flow.teams = append(a.flow.teams, team)
+	}
 	for _, r := range a.flow.roles {
 		a.bumpSeqFromID(r.ID)
 	}
@@ -54,6 +64,9 @@ func (a *App) restoreFlows(p config.Preferences) {
 		}
 		seen[f.ID] = true
 		a.bumpSeqFromID(f.ID)
+		if th := a.threadByID(f.Steps[flowPlan].ThreadID); th != nil {
+			restoreSplitMessages(th)
+		}
 		// Only journaled background turns can be reattached after a restart.
 		if f.State == "delivering" {
 			f.State = "merge"
@@ -113,7 +126,7 @@ func recoverIdlePhase(f *config.Flow) {
 		return
 	}
 	switch f.State {
-	case "plan", "split", "test", "review", "fix":
+	case "plan", "split", "assist", "test", "review", "fix":
 		f.Phase = f.State
 		if f.State == "test" && f.Steps[flowTest].Done {
 			f.Phase = "review"

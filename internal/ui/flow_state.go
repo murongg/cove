@@ -62,6 +62,7 @@ func (a *App) deleteFlow(f *config.Flow) {
 	a.cancelFlowCheck(f)
 	a.dropFlowDiffs(f)
 	delete(a.flow.prTitles, f.ID)
+	delete(a.flow.deliveryDrafts, f)
 	for _, prefix := range []string{"detail-" + f.ID, "inspector-" + f.ID} {
 		for scope := range a.flow.diffSelected {
 			if scope == prefix || strings.HasPrefix(scope, prefix+"-") {

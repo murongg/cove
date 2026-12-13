@@ -59,6 +59,9 @@ func flowRunning(f *config.Flow) bool {
 }
 
 func (a *App) flowBusy(f *config.Flow) bool {
+	if d := a.flow.deliveryDrafts[f]; d != nil && d.loading {
+		return true
+	}
 	for i := range firstTask + len(f.Tasks) {
 		s := stepAt(f, i)
 		if th := a.threadByID(s.ThreadID); th != nil && (th.RunHandle != nil || th.pendingApproval() != nil || a.isRemovingWorktree(th)) {
@@ -96,6 +99,10 @@ func (a *App) startFlow(f *config.Flow, phase string) {
 }
 
 func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
+	a.prepareFlowTurn(f, phase, approvedHead, nil)
+}
+
+func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, selected []int) {
 	if f.Archived || f.State == "cancelled" || flowRunning(f) {
 		return
 	}
@@ -113,13 +120,34 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 		a.flowTransition(f)
 		return
 	}
+	if f.Advice != "" {
+		return
+	}
+	if phase == "build" && pendingHelp(f) {
+		phase = "assist"
+	}
+	if phase == "assist" {
+		if !pendingHelp(f) {
+			return
+		}
+		f.Phase = phase
+	}
 	var jobs []int
 	switch phase {
-	case "plan", "split":
+	case "plan", "split", "assist":
+		if agent.CoordinatorMode(agent.Provider(stepRole(f, flowPlan).Provider)) == "" {
+			f.Phase = phase
+			a.flowFailure(f, errors.New(a.t("flow.unsupportedCoordinator")))
+			return
+		}
 		jobs = []int{flowPlan}
 	case "build":
+		// Direct launch from a chat or a saved board draft uses only its roster.
+		if len(f.Tasks) == 0 && len(f.Workers) > 0 {
+			f.Tasks = a.teamTasks(f.Workers)
+		}
 		for _, i := range readyWorkers(f) {
-			if !workerFinished(stepAt(f, i)) {
+			if (selected == nil || slices.Contains(selected, i)) && !workerFinished(stepAt(f, i)) {
 				jobs = append(jobs, i)
 			}
 		}
@@ -176,6 +204,11 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 	root, base, setup := repo.Path, f.Base, a.RunSetupScript
 	continuation, diverged := f.ContinueSHA, a.t("team.diverged")
 	baseSHA := f.BaseSHA
+	// Check the integration tree only before initial delegation. Later waves
+	// intentionally descend from the integrated commits of earlier workers.
+	firstWave := phase == "build" && len(f.Tasks) > 0 && !slices.ContainsFunc(f.Tasks, func(t config.FlowTask) bool { return t.Integrated })
+	checkPlan := baseSHA != "" && (phase == "plan" || phase == "split" || firstWave)
+	planChanged := a.t("flow.planChanged")
 	trees := make([]git.Checkout, firstTask+len(f.Tasks))
 	create := make([]bool, len(trees))
 	for i := range trees {
@@ -220,6 +253,9 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 						}
 					}
 					origin = start
+				} else if checkPlan {
+					// Every first-wave checkout must use the same validated commit.
+					start = baseSHA
 				} else {
 					start, err = trees[flowPlan].CleanHead(ctx)
 				}
@@ -233,6 +269,15 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 			}
 			if err = trees[i].Validate(ctx, root); err != nil {
 				break
+			}
+			if i == flowPlan && checkPlan {
+				rev, err = trees[i].CleanHead(ctx)
+				if err == nil && rev != baseSHA {
+					err = errors.New(planChanged)
+				}
+				if err != nil {
+					break
+				}
 			}
 			ready[i] = true
 		}
@@ -314,12 +359,24 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 			i := jobs[0]
 			th := a.flowThread(f, i, trees[0])
 			stepAt(f, i).Running = true
-			stepAt(f, i).Done = false
-			if !(i == flowPlan && phase == "split") {
+			if i == flowPlan {
+				f.ToolPlan = ""
+			}
+			if phase != "assist" {
+				stepAt(f, i).Done = false
+			}
+			if phase != "assist" && !(i == flowPlan && phase == "split") {
 				stepAt(f, i).ReportID = ""
 			}
 			recordFlow(f, phase, stepTitle(a, f, i), string(th.Provider))
-			a.dispatchPromptToThread(nil, th, a.flowPrompt(f, i), nil, nil)
+			msg := QueuedMessage{Text: a.flowPrompt(f, i), flowSplit: i == flowPlan && phase == "split"}
+			if phase == "assist" {
+				msg.displayGoal = a.t("flow.helpRequest") + "\n" + helpSummary(f)
+			}
+			if i == flowPlan && phase == "plan" {
+				msg.displayGoal = f.Goal
+			}
+			a.dispatchQueuedMessage(nil, th, msg)
 			if approvedHead != "" && th.runningMessage != nil && stepAt(f, i).Running {
 				if a.flow.autoFix == nil {
 					a.flow.autoFix = make(map[*config.Flow]repairGrant)
@@ -360,6 +417,9 @@ func (a *App) flowThread(f *config.Flow, i int, tree git.Checkout) *Thread {
 }
 
 func (a *App) flowTurnEnded(th *Thread, m *Message) {
+	if a.finishDeliveryDraft(th, m) {
+		return
+	}
 	for _, f := range a.flow.runs {
 		for i := range firstTask + len(f.Tasks) {
 			step := stepAt(f, i)
@@ -390,6 +450,15 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 				a.handleTurnFailure(f, i, m)
 				return
 			}
+			if i == flowPlan && f.Phase == "assist" {
+				a.finishAssistance(f, m)
+				return
+			}
+			if f.Phase == "build" && step.Help != "" {
+				step.Hold = "paused"
+				a.scheduleWorkers(f)
+				return
+			}
 			if i == flowTest || i == flowReview {
 				// Later manual replies must not replace the report used for acceptance.
 				step.ReportID = m.ID
@@ -397,7 +466,12 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 				return
 			}
 			if i == flowPlan && f.Phase == "split" {
-				tasks, err := a.parseTasks(f, m.Text)
+				text := m.Text
+				if f.ToolPlan != "" {
+					text = f.ToolPlan
+					f.ToolPlan = ""
+				}
+				tasks, err := a.parseTasks(f, text)
 				if err != nil {
 					a.flowFailure(f, err)
 					return
@@ -407,6 +481,7 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 			recordFlow(f, "done", stepTitle(a, f, i), string(th.Provider))
 			stepAt(f, i).Done = true
 			step.Previous = ""
+			step.Guidance = ""
 			switch i {
 			case flowPlan:
 				if f.Phase == "plan" {

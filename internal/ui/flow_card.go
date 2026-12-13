@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"cove/internal/components"
@@ -22,8 +23,8 @@ func findingStep(f *config.Flow) int {
 // Only strip it from the report selected by the recorded turn ID.
 func reportText(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
-	if parseVerdictLine(lines[len(lines)-1]) != nil {
-		lines = lines[:len(lines)-1]
+	if last := parseVerdictLine(lines[len(lines)-1]); last != nil {
+		lines = slices.DeleteFunc(lines, func(line string) bool { return slices.Equal(parseVerdictLine(line), last) })
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
@@ -33,7 +34,7 @@ func (a *App) flowReport(f *config.Flow, i int) string {
 	if th := a.threadByID(step.ThreadID); th != nil {
 		for j := len(th.Messages) - 1; j >= 0; j-- {
 			m := th.Messages[j]
-			if !m.IsUser && m.Text != "" && (step.ReportID == "" || step.ReportID == m.ID) {
+			if !m.IsUser && !m.flowSplit && m.Text != "" && (step.ReportID == "" || step.ReportID == m.ID) {
 				if text := reportText(m.Text); text != "" {
 					return text
 				}
@@ -51,7 +52,34 @@ func (a *App) flowOwnerName(f *config.Flow) string {
 	return providerDisplayName(Provider(stepRole(f, flowFix).Provider))
 }
 
+func (a *App) planSummary(f *config.Flow) string {
+	summary := a.tf("flow.planReady", map[string]any{"count": len(f.Tasks)})
+	var unused []string
+	for _, w := range planWorkers(f) {
+		// A role can fill several slots. Saved tasks carry the role snapshot.
+		if w.Role.Provider == "" || slices.ContainsFunc(f.Tasks, func(t config.FlowTask) bool { return t.Role == w.Role }) {
+			continue
+		}
+		name := w.Role.Name
+		if name == "" {
+			name = a.workerName(w)
+		}
+		if !slices.Contains(unused, name) {
+			unused = append(unused, name)
+		}
+	}
+	if len(unused) > 0 {
+		summary += "\n" + a.tf("flow.unassigned", map[string]any{"members": strings.Join(unused, ", ")})
+	}
+	return summary
+}
+
+func (a *App) canToggleRunOptions(f *config.Flow, state string) bool {
+	return state == "confirm" || state == "pending" || state == "paused" && !a.budgetReached(f)
+}
+
 func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowConsole) {
+	preview := a.rosterPreview(f)
 	state := a.flowStatus(f)
 	lead := stepRole(f, flowPlan)
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -65,65 +93,90 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 		ui.Box().Style(s.Grow(1))
 		a.renderFlowUsage(p, f)
 	})
-	summary := a.t("flow." + state)
-	if state == "revise" && repairable(f, f.RepairOwner) && f.Phase == "review" {
+	summary := ""
+	if c.inline {
+		summary = a.t("flow." + state)
+	}
+	if state == "confirm" && len(f.Tasks) > 0 {
+		summary = a.planSummary(f)
+	} else if state == "revise" && repairable(f, f.RepairOwner) && f.Phase == "review" {
 		summary = a.tf("flow.reviewHint", map[string]any{"owner": a.flowOwnerName(f), "reviewer": providerDisplayName(Provider(stepRole(f, flowReview).Provider))})
 	} else if _, ok := a.flow.autoFix[f]; ok {
 		summary = a.t("flow.autoHint")
 	}
-	ui.Text(truncateRunes(summary, 220)).Style(s.Width(s.Fill), s.FontSize(14), s.TextColor(p.Text))
+	if summary != "" {
+		ui.Text(truncateRunes(summary, 220)).Tooltip(summary).Style(s.Width(s.Fill), s.FontSize(14), s.TextColor(p.Text))
+	}
 	scope := c.scope
 	if scope == "" {
 		scope = f.ID
 	}
+	// Keep the decision above tall graphs so it is reachable on small windows.
+	hasAdvice := state == "paused" && f.Advice != ""
+	topGate := hasAdvice || len(heldWorkers(f)) > 0 || state == "failed" || state == "quota" || state == "paused" || state == "integrate" || state == "checkpoint" || state == "merge"
+	if topGate {
+		components.Card(p).Key(scope+"-decision").Style(s.Padding(12, 16), s.Gap(8)).Children(func() {
+			if hasAdvice {
+				a.renderFlowAdvice(p, f, scope)
+				return
+			}
+			ui.Dynamic(func() { a.renderFlowGate(p, f, c, state) })
+		})
+	}
 	components.Card(p).Key(scope + "-task-card").Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(10, 14), s.Gap(8), s.Wrap(true)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(10, 8), s.Gap(4), s.Wrap(true)).Children(func() {
 			ui.Icon(graphIcon).Style(s.FontSize(17), s.TextColor(p.Text), s.NoShrink(true))
-			flowLabel(p, a.t("flow.cardTitle"))
-			ui.Text(nodeProgress(f)).Style(s.TextColor(p.TextMuted), s.FontSize(12), s.FontFeatures(components.TabularNums), s.NoShrink(true))
+			ui.Text(a.t("flow.cardTitle")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.MinWidth(0), s.SingleLine(true))
+			ui.Text(nodeProgress(preview)).Style(s.TextColor(p.TextMuted), s.FontSize(12), s.FontFeatures(components.TabularNums), s.NoShrink(true))
 			ui.Box().Style(s.Grow(1))
-			components.SegmentedOptions(p, c.view, false, nil,
-				components.SegmentedOption{Key: scope + "-mode-graph", Label: a.t("flow.graph"), Icon: graphIcon, IconOnly: true},
-				components.SegmentedOption{Key: scope + "-mode-tasksView", Label: a.t("flow.tasksView"), Icon: icons.listChecks, IconOnly: true},
-				components.SegmentedOption{Key: scope + "-mode-results", Label: a.t("flow.results"), Icon: icons.fileCode, IconOnly: true},
-			)
-			if !f.Archived && (flowRunning(f) || f.State == "build" || f.State == "checking" || f.State == "revise") {
-				label := a.t("flow.pause")
-				components.IconButton(p, label, pauseIcon, false).Key(scope + "-pause-flow").Tooltip(label).OnClick(func() {
-					if f.State == "checking" {
-						if stop := a.flow.checks[f]; stop != nil {
-							stop()
+			ui.Show(func() bool { return c.view.Get() == 0 }, func() { a.renderGraphZoom(p, c) })
+			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+				components.SegmentedOptions(p, c.view, false, nil,
+					components.SegmentedOption{Key: scope + "-mode-graph", Label: a.t("flow.graph"), Icon: graphIcon, IconOnly: true},
+					components.SegmentedOption{Key: scope + "-mode-tasksView", Label: a.t("flow.tasksView"), Icon: icons.listChecks, IconOnly: true},
+					components.SegmentedOption{Key: scope + "-mode-results", Label: a.t("flow.results"), Icon: icons.fileCode, IconOnly: true},
+				)
+				if !f.Archived && (flowRunning(f) || f.State == "build" || f.State == "checking" || f.State == "revise") {
+					label := a.t("flow.pause")
+					components.IconButton(p, label, pauseIcon, false).Key(scope + "-pause-flow").Tooltip(label).OnClick(func() {
+						if f.State == "checking" {
+							if stop := a.flow.checks[f]; stop != nil {
+								stop()
+							}
+							return
 						}
-						return
-					}
-					c.autoFix.Set(false)
-					a.pauseFlow(f, "paused")
-				})
-			}
-			if !f.Archived && f.State != "cancelled" && f.State != "done" && f.State != "merged" && f.State != "queued" && f.State != "merging" && f.State != "delivering" && f.State != "checking" {
-				key := scope + "-cancel"
-				ui.Dynamic(func() {
-					a.sig.sidebarRev.Get()
-					label := a.t("flow.cancelRun")
-					if a.isConfirmArmed(key) {
-						a.flowConfirmDanger(p, key, label, func() { a.pauseFlow(f, "cancelled") })
-						return
-					}
-					components.IconButton(p, label, icons.closeX, false).Key(key).Tooltip(label).OnClick(func() { a.armConfirm(key) })
-				})
-			}
+						c.autoFix.Set(false)
+						a.pauseFlow(f, "paused")
+					})
+				}
+				if !f.Archived && f.State != "cancelled" && f.State != "done" && f.State != "merged" && f.State != "queued" && f.State != "merging" && f.State != "delivering" && f.State != "checking" {
+					key := scope + "-cancel"
+					ui.Dynamic(func() {
+						a.sig.sidebarRev.Get()
+						label := a.t("flow.cancelRun")
+						if a.isConfirmArmed(key) {
+							a.flowConfirmDanger(p, key, label, func() { a.pauseFlow(f, "cancelled") })
+							return
+						}
+						components.IconButton(p, label, icons.closeX, false).Key(key).Tooltip(label).OnClick(func() { a.armConfirm(key) })
+					})
+				}
+			})
 		})
 		components.Divider(p)
 		ui.Dynamic(func() {
 			switch c.view.Get() {
 			case 0:
-				a.renderFlowGraph(p, f, c)
+				a.renderFlowGraph(p, preview, c)
 			case 1:
-				a.renderFlowList(p, f, c)
+				a.renderFlowList(p, preview, c)
 			case 2:
 				ui.ScrollView().Key(scope+"-results-scroll").Style(s.Width(s.Fill), s.MaxHeight(320), s.Padding(16), s.Gap(12)).Children(func() { a.renderFlowResults(p, f, c, state) })
 			}
 		})
+		if topGate {
+			return
+		}
 		components.Divider(p)
 		ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(8)).Children(func() {
 			ui.Dynamic(func() { a.renderFlowGate(p, f, c, state) })
@@ -148,6 +201,11 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 			ui.Text(label).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.TextSecondary), s.SingleLine(true))
 		})
 		ui.Box().Style(s.Grow(1))
+		if !c.inline && a.canToggleRunOptions(f, state) {
+			ui.Dynamic(func() {
+				components.GhostButton(p, a.t("flow.runOptions"), icons.sliders, p.TextSecondary, c.options.Get()).Key(scope + "-options").OnClick(func() { c.options.Set(!c.options.Peek()) })
+			})
+		}
 		if c.inline {
 			components.GhostButton(p, a.t("flow.detail"), icons.external, p.TextSecondary, false).Key(scope + "-open-run").OnClick(func() { a.showFlow(f) })
 		}
@@ -249,6 +307,9 @@ func (a *App) renderInlineFlow(p components.Palette, pane *ChatPane, th *Thread,
 }
 
 func (a *App) coordinatorFlow(id string) *config.Flow {
+	if id == "" {
+		return nil
+	}
 	for _, f := range a.flow.runs {
 		if f.Steps[flowPlan].ThreadID == id {
 			return f

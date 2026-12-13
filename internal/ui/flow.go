@@ -43,12 +43,14 @@ type flowWorkspace struct {
 	plan            []planRow
 	launches        map[*config.FlowStep]*int
 	prTitles        map[string]*ui.Signal[string]
+	deliveryDrafts  map[*config.Flow]*deliveryDraft
 	diffCache       map[flowDiffKey][]*DiffFile
 	diffOrder       []flowDiffKey // Least recently used first.
 	diffSelected    map[string]*ui.Signal[string]
 	check           *ui.Signal[string]
 	checks          map[*config.Flow]context.CancelFunc
 	verifyErrors    map[*config.Flow]string
+	teams           []config.SavedTeam
 	roles           []config.AgentRole
 	runs            []*config.Flow
 	page            string

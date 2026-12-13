@@ -13,8 +13,12 @@ import (
 	"time"
 )
 
-func buildCodexAppServerArgs(_ RunRequest) []string {
-	return []string{"app-server", "--stdio"}
+func buildCodexAppServerArgs(req RunRequest) []string {
+	args := []string{"app-server", "--stdio"}
+	if req.flowURL != "" {
+		args = append(args, "-c", fmt.Sprintf("mcp_servers.cove_flow.url=%q", req.flowURL))
+	}
+	return args
 }
 
 func codexTurnRequest(req RunRequest, sid string, skills map[string]codexSkill) (string, map[string]any) {
@@ -35,6 +39,13 @@ func codexTurnRequest(req RunRequest, sid string, skills map[string]codexSkill) 
 		turnParams["effort"] = eff
 	}
 
+	if req.Coordinator {
+		// A resumed thread may have used a different sandbox. Pin each turn as well.
+		turnParams["sandboxPolicy"] = map[string]any{"type": "readOnly", "networkAccess": false}
+		turnParams["approvalPolicy"] = "never"
+		turnParams["approvalsReviewer"] = "user"
+		return "turn/start", turnParams
+	}
 	return codexSlashTurn(req, sid, skills, turnParams)
 }
 
@@ -441,6 +452,16 @@ func startCodexAppServerWithArgs(
 
 		handleServerRequest := func(rawID json.RawMessage, method string, rawParams json.RawMessage) {
 			idCopy := append(json.RawMessage(nil), rawID...)
+			if req.Coordinator {
+				switch method {
+				case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+					_ = writeJSON(map[string]any{"jsonrpc": "2.0", "id": idCopy, "result": map[string]any{"decision": "decline"}})
+					return
+				case "item/permissions/requestApproval":
+					_ = writeJSON(map[string]any{"jsonrpc": "2.0", "id": idCopy, "result": map[string]any{"permissions": map[string]any{}}})
+					return
+				}
+			}
 			switch method {
 			case "item/commandExecution/requestApproval":
 				var p struct {
@@ -699,6 +720,17 @@ func startCodexAppServerWithArgs(
 			}
 		}
 		handleNotification := func(method string, rawParams json.RawMessage) {
+			// The transport also broadcasts child turns. Their output and
+			// completion belong to the worker, never to the active parent turn.
+			var scope struct{ ThreadID string }
+			if json.Unmarshal(rawParams, &scope) == nil && scope.ThreadID != "" {
+				stateMu.Lock()
+				sid := threadID
+				stateMu.Unlock()
+				if sid != "" && scope.ThreadID != sid {
+					return
+				}
+			}
 			switch method {
 			case "thread/goal/updated", "thread/goal/cleared":
 				updateGoal(method, rawParams, nil)
@@ -1253,6 +1285,9 @@ func startCodexAppServerWithArgs(
 			emit(Event{Kind: EventLog, Text: "codex app-server session initialized"})
 
 			sandbox, approvalPolicy, reviewer := codexAppServerPolicy(req.Mode)
+			if req.Coordinator {
+				sandbox, approvalPolicy, reviewer = "read-only", "never", "user"
+			}
 			threadParams := map[string]any{
 				"sandbox":           sandbox,
 				"approvalPolicy":    approvalPolicy,
