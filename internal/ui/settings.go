@@ -177,7 +177,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 				s.Background(pal.Stage), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
 			)
 
-			ui.ScrollView().Key("settings-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(24, 44, 32, 44)).Children(func() {
+			ui.ScrollView().Key("settings-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(10, 40, 32, 40)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Gap(32), s.Padding(0, 0, 32, 0)).Children(func() {
 						ui.Dynamic(func() {
