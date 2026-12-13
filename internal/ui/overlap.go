@@ -22,6 +22,9 @@ func (a *App) StartOverlapPolling() {
 	if a.Win == nil || a.overlaps.closed {
 		return
 	}
+	if a.overlaps.timer != nil {
+		a.overlaps.timer.Stop()
+	}
 	a.pollOverlaps()
 	a.overlaps.timer = time.AfterFunc(5*time.Second, func() { a.Win.Update(a.StartOverlapPolling) })
 }

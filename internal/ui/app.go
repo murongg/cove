@@ -214,10 +214,12 @@ type App struct {
 	// tailscaleDetect probes the system tailscale CLI for the given listen
 	// port. Nil in headless tests (EnableLiveRuntime installs the real probe)
 	// so unit tests never exec external binaries.
-	tailscaleDetect    func(port string) remote.TailscaleStatus
-	AgentUpdates       map[Provider]*AgentUpdateEntry
-	agentUpdateChecked bool
-	quota              quotaState
+	tailscaleDetect     func(port string) remote.TailscaleStatus
+	AgentUpdates        map[Provider]*AgentUpdateEntry
+	agentUpdateChecked  bool
+	cliStatusRev        uint64
+	installPreviewCache agentInstallPreviewCache
+	quota               quotaState
 
 	// ID generator counter (starts above seeded fixture IDs).
 	seq int
@@ -235,10 +237,14 @@ type App struct {
 	sig             appSignals
 	testMu          sync.Mutex
 	deferSignalSync atomic.Bool
+	closeMu         sync.Mutex
+	closeCtx        context.Context
+	closeCancel     context.CancelFunc
 	persistMu       sync.Mutex
 	persistWG       sync.WaitGroup
 	diffRefreshWG   sync.WaitGroup
-	persistJobs     []func()
+	persistJobs     []persistJob
+	threadsPrune    bool
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
@@ -677,6 +683,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			if len(restoredMsgs) > 0 {
 				if config.HasThreadMessagesFile(path, thID) {
 					th.savedMsgFP = threadMessagesFingerprint(th)
+					th.savedMsgQuickSig = threadMessagesQuickSig(th)
 				} else {
 					// Legacy monolithic preferences.json still held inline messages;
 					// trigger a one-time split migration into threads/<id>.json.
@@ -707,15 +714,54 @@ func modelLabelFor(p Provider) string {
 	return "Claude Code"
 }
 
+type persistJob struct {
+	indexOnly bool
+	fn        func()
+}
+
+func (a *App) lifecycleContext() context.Context {
+	a.closeMu.Lock()
+	defer a.closeMu.Unlock()
+	if a.closeCtx == nil {
+		a.closeCtx, a.closeCancel = context.WithCancel(context.Background())
+	}
+	return a.closeCtx
+}
+
+func (a *App) cancelLifecycle() {
+	a.closeMu.Lock()
+	cancel := a.closeCancel
+	if a.closeCtx == nil {
+		a.closeCtx, a.closeCancel = context.WithCancel(context.Background())
+		cancel = a.closeCancel
+	}
+	a.closeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (a *App) enqueuePersist(fn func()) {
+	a.enqueuePersistJob(persistJob{fn: fn})
+}
+
+func (a *App) enqueuePersistJob(job persistJob) {
 	if a.Win == nil {
-		fn()
+		job.fn()
+		return
+	}
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	// Coalesce consecutive index-only writes waiting behind an active write so
+	// rapid UI mutations (pinning, zoom, settings) do not trigger N full disk
+	// saves back-to-back. Jobs with dirty thread writes or onSaved callbacks
+	// are never dropped.
+	if job.indexOnly && len(a.persistJobs) > 1 && a.persistJobs[len(a.persistJobs)-1].indexOnly {
+		a.persistJobs[len(a.persistJobs)-1] = job
 		return
 	}
 	a.persistWG.Add(1)
-	a.persistMu.Lock()
-	defer a.persistMu.Unlock()
-	a.persistJobs = append(a.persistJobs, fn)
+	a.persistJobs = append(a.persistJobs, job)
 	if len(a.persistJobs) == 1 {
 		go a.drainPersistence()
 	}
@@ -727,9 +773,9 @@ func (a *App) drainPersistence() {
 	for len(a.persistJobs) > 0 {
 		job := a.persistJobs[0]
 		a.persistMu.Unlock()
-		job()
+		job.fn()
 		a.persistMu.Lock()
-		a.persistJobs[0] = nil
+		a.persistJobs[0] = persistJob{}
 		a.persistJobs = a.persistJobs[1:]
 		a.persistWG.Done()
 	}
@@ -830,6 +876,134 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 		savedMsgs = append(savedMsgs, sm)
 	}
 	return savedMsgs
+}
+
+func fnvMix64(h, v uint64) uint64 {
+	return (h ^ v) * 1099511628211
+}
+
+func fnvMixStr(h uint64, s string) uint64 {
+	h = fnvMix64(h, uint64(len(s)))
+	for i := 0; i < len(s); i++ {
+		h = fnvMix64(h, uint64(s[i]))
+	}
+	return h
+}
+
+func mixQuestionCardSig(h uint64, q *QuestionCardState) uint64 {
+	if q == nil {
+		return fnvMix64(h, 0)
+	}
+	h = fnvMixStr(h, q.ID)
+	h = fnvMix64(h, uint64(len(q.Questions))<<8|uint64(len(q.Answers)))
+	var flags uint64
+	if q.Submitted {
+		flags |= 1
+	}
+	if q.Skipped {
+		flags |= 2
+	}
+	if q.Collapsed {
+		flags |= 4
+	}
+	if q.ReplyAsMessage {
+		flags |= 8
+	}
+	h = fnvMix64(h, flags)
+	if q.rev != nil {
+		h = fnvMix64(h, uint64(q.rev.Peek()))
+	}
+	return h
+}
+
+// threadMessagesQuickSig computes a fast, allocation-free structural summary
+// of th.Messages so savePreferences() skips full SHA-256 + json.Marshal + rune
+// truncation on untouched threads.
+func threadMessagesQuickSig(th *Thread) uint64 {
+	if th == nil || len(th.Messages) == 0 {
+		return 0
+	}
+	var h uint64 = 14695981039346656037
+	start := savedMessagesStart(th)
+	h = fnvMix64(h, uint64(len(th.Messages)))
+	h = fnvMix64(h, uint64(start))
+	for _, m := range th.Messages[start:] {
+		if m == nil {
+			h = fnvMix64(h, 0xff)
+			continue
+		}
+		h = fnvMixStr(h, m.ID)
+		h = fnvMix64(h, uint64(len(m.Text)))
+		if len(m.Text) > 0 {
+			h = fnvMix64(h, uint64(m.Text[0])<<8|uint64(m.Text[len(m.Text)-1]))
+		}
+		h = fnvMixStr(h, string(m.HandoffFrom))
+		h = fnvMixStr(h, string(m.HandoffTo))
+		if m.autoHandoff {
+			h = fnvMix64(h, 1)
+		}
+		if m.timelineRecorded {
+			h = fnvMix64(h, 2)
+		}
+		h = fnvMixStr(h, string(m.outcome))
+		h = fnvMixStr(h, m.WorkDuration)
+		if m.backgroundRun != nil {
+			h = fnvMixStr(h, m.backgroundRun.ID)
+		}
+		if m.Usage != nil {
+			h = fnvMix64(h, uint64(m.Usage.TotalTokens))
+			h = fnvMix64(h, uint64(m.Usage.OutputTokens))
+		}
+		h = fnvMix64(h, uint64(len(m.CI)))
+		for _, check := range m.CI {
+			h = fnvMixStr(h, check.Result)
+		}
+		h = fnvMix64(h, uint64(len(m.PlanSteps)))
+		for _, step := range m.PlanSteps {
+			h = fnvMixStr(h, step.Status)
+		}
+		h = mixQuestionCardSig(h, m.Questions)
+		h = fnvMix64(h, uint64(len(m.LiveQuestions)))
+		for _, q := range m.LiveQuestions {
+			h = mixQuestionCardSig(h, q)
+		}
+		h = fnvMix64(h, uint64(len(m.Approvals)))
+		for _, ap := range m.Approvals {
+			if ap != nil {
+				h = fnvMix64(h, uint64(ap.State))
+			}
+		}
+		if m.Tools != nil {
+			h = fnvMix64(h, uint64(len(m.Tools.Items)))
+			for _, it := range m.Tools.Items {
+				if it != nil {
+					h = fnvMix64(h, uint64(len(it.Detail))<<16|uint64(len(it.Images))<<8|uint64(it.textOffset))
+					if it.Failed {
+						h = fnvMix64(h, 1)
+					}
+					h = fnvMixStr(h, it.Approval)
+				}
+			}
+		}
+		if m.Reasoning != nil {
+			h = fnvMix64(h, uint64(len(m.Reasoning.Steps)))
+			h = fnvMixStr(h, m.Reasoning.Duration)
+		}
+		if m.InlineDiff != nil {
+			h = fnvMix64(h, uint64(len(m.InlineDiff.Files))<<16|uint64(len(m.InlineDiff.Paths)))
+		}
+		if m.CreatedPR != nil {
+			h = fnvMixStr(h, m.CreatedPR.Number)
+		}
+	}
+	return h
+}
+
+func (th *Thread) turnRevValue() int {
+	if th == nil || th.turnRev == nil {
+		return 0
+	}
+	return th.turnRev.Peek()
 }
 
 func threadMessagesFingerprint(th *Thread) string {
@@ -989,13 +1163,20 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 				sidebar.CollapsedWorktrees[key] = true
 			}
 		}
-		fp := threadMessagesFingerprint(th)
-		if fp != th.savedMsgFP {
-			th.savedMsgFP = fp
-			dirtyWrites = append(dirtyWrites, dirtyThreadWrite{
-				id:   th.ID,
-				msgs: buildSavedMessages(th),
-			})
+		quickSig := threadMessagesQuickSig(th)
+		turnRev := th.turnRevValue()
+		if th.savedMsgFP == "" || quickSig != th.savedMsgQuickSig || turnRev != th.savedMsgTurnRev {
+			fp := threadMessagesFingerprint(th)
+			th.savedMsgQuickSig = quickSig
+			th.savedMsgTurnRev = turnRev
+			if fp != th.savedMsgFP {
+				th.savedMsgFP = fp
+				th.updatedAt = time.Now().UTC()
+				dirtyWrites = append(dirtyWrites, dirtyThreadWrite{
+					id:   th.ID,
+					msgs: buildSavedMessages(th),
+				})
+			}
 		}
 		savedThreads = append(savedThreads, config.SavedThread{
 			ID:           th.ID,
@@ -1103,19 +1284,28 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		RelayHostID:       strings.TrimSpace(a.RelayHostID),
 	}
 
-	a.enqueuePersist(func() {
-		// Crash-safe ordering: write dirty thread files first so legacy migration
-		// never strips inline messages from preferences.json before threads/<id>.json
-		// exists, then update the lightweight index, and prune orphans last.
-		var err error
-		for _, dw := range dirtyWrites {
-			err = errors.Join(err, config.SaveThreadMessages(prefsPath, dw.id, dw.msgs))
-		}
-		err = errors.Join(err, config.SaveIndex(prefsPath, indexPrefs))
-		_ = config.PruneOrphanThreadFiles(prefsPath, activeIDs)
-		if onSaved != nil {
-			onSaved(err)
-		}
+	pruneOrphans := a.threadsPrune
+	a.threadsPrune = false
+	indexOnly := len(dirtyWrites) == 0 && !pruneOrphans && onSaved == nil
+	a.enqueuePersistJob(persistJob{
+		indexOnly: indexOnly,
+		fn: func() {
+			// Crash-safe ordering: write dirty thread files first so legacy migration
+			// never strips inline messages from preferences.json before threads/<id>.json
+			// exists, then update the lightweight index, and prune orphans only when
+			// threads were removed.
+			var err error
+			for _, dw := range dirtyWrites {
+				err = errors.Join(err, config.SaveThreadMessages(prefsPath, dw.id, dw.msgs))
+			}
+			err = errors.Join(err, config.SaveIndex(prefsPath, indexPrefs))
+			if pruneOrphans {
+				_ = config.PruneOrphanThreadFiles(prefsPath, activeIDs)
+			}
+			if onSaved != nil {
+				onSaved(err)
+			}
+		},
 	})
 }
 
@@ -1462,8 +1652,8 @@ func expandHome(p string) string {
 	if !strings.HasPrefix(p, "~/") {
 		return p
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
+	home := userHomeDir()
+	if home == "" {
 		return p
 	}
 	return home + p[1:]
@@ -1472,6 +1662,7 @@ func expandHome(p string) string {
 // Close shuts down active agent processes, Ghostty terminals, the embedded
 // remote sync server, and the Hook server.
 func (a *App) Close() {
+	a.cancelLifecycle()
 	if a.background.disconnect != nil {
 		a.background.disconnect()
 	}
@@ -2192,7 +2383,7 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 		return
 	}
 	t := a.threadByID(tab.ThreadID)
-	if t == nil || a.isRemovingWorktree(t) || t.Term != nil || a.openTerminal == nil {
+	if t == nil || a.isRemovingWorktree(t) || t.Term != nil || t.termOpening || a.openTerminal == nil {
 		return
 	}
 	var termEnv []string
@@ -2202,7 +2393,40 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 			"COVE_THREAD_ID="+t.ID,
 		)
 	}
-	term, err := a.openTerminal(a.effectiveWorkDir(t), termEnv)
+	workDir := a.effectiveWorkDir(t)
+	openFn := a.openTerminal
+	if a.Win != nil {
+		t.termOpening = true
+		threadID := t.ID
+		go func() {
+			term, err := openFn(workDir, termEnv)
+			a.postOnUI(func() {
+				cur := a.threadByID(threadID)
+				if cur == nil {
+					if term != nil {
+						term.Close()
+					}
+					return
+				}
+				cur.termOpening = false
+				if err != nil {
+					cur.TermErr = err.Error()
+					a.toast(a.tf("toast.termFallback", map[string]any{"err": err.Error()}))
+					a.markChat()
+					return
+				}
+				if cur.Term != nil {
+					term.Close()
+					return
+				}
+				cur.Term = term
+				cur.TermErr = ""
+				a.markChat()
+			})
+		}()
+		return
+	}
+	term, err := openFn(workDir, termEnv)
 	if err != nil {
 		t.TermErr = err.Error()
 		a.toast(a.tf("toast.termFallback", map[string]any{"err": err.Error()}))
@@ -3499,6 +3723,34 @@ func (a *App) togglePinThread(id string) {
 	a.markSidebar()
 }
 
+func (a *App) cleanupThreadState(threadID, worktreePath string) {
+	if a.PreviewThreadID == threadID {
+		a.clearPreviewFile()
+	}
+	prefix := threadID + ":"
+	for k := range a.mdPreviewOverride {
+		if strings.HasPrefix(k, prefix) {
+			delete(a.mdPreviewOverride, k)
+		}
+	}
+	a.remote.lastDeltaMu.Lock()
+	delete(a.remote.lastDeltaAt, threadID)
+	a.remote.lastDeltaMu.Unlock()
+	if worktreePath != "" {
+		for k := range a.modelCatalogs {
+			if k.workDir == worktreePath {
+				delete(a.modelCatalogs, k)
+			}
+		}
+	}
+}
+
+func (a *App) cleanupRepoState(repoID string) {
+	delete(a.RepoCollapsed, repoID)
+	delete(a.LastBaseBranches, repoID)
+	delete(a.overlaps.byRepo, repoID)
+}
+
 func (a *App) deleteSessionOnly(id string) {
 	t := a.threadByID(id)
 	if t == nil {
@@ -3509,6 +3761,10 @@ func (a *App) deleteSessionOnly(id string) {
 	}
 	a.closeBackgroundThread(t)
 	t.cancelTurn()
+	if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
+		// Terminate any pooled persistent ACP worker for this session off the UI thread.
+		go closer.CloseThread(t.ID)
+	}
 	if t.Term != nil {
 		t.Term.Close()
 		t.Term = nil
@@ -3516,6 +3772,7 @@ func (a *App) deleteSessionOnly(id string) {
 	t.closeAgentTUI()
 	title := t.displayTitle()
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.ID == id })
+	a.cleanupThreadState(id, t.WorktreePath)
 	a.removeThreadFromTabs(id)
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID
@@ -3524,6 +3781,7 @@ func (a *App) deleteSessionOnly(id string) {
 	}
 	a.ActiveFileIdx = 0
 	if !t.IsDemo {
+		a.threadsPrune = true
 		a.savePreferences()
 		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
@@ -3563,15 +3821,17 @@ func (a *App) forgetWorktree(id string) {
 		a.closeBackgroundThread(th)
 		th.cancelTurn()
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
-			closer.CloseThread(th.ID)
+			go closer.CloseThread(th.ID)
 		}
 		if th.Term != nil {
 			th.Term.Close()
 			th.Term = nil
 		}
 		th.closeAgentTUI()
+		a.cleanupThreadState(th.ID, th.WorktreePath)
 		removedIDs = append(removedIDs, th.ID)
 	}
+	delete(a.WorktreeCardCollapsed, targetKey)
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
 		return x.isWorktree() && threadWorktreeKey(x) == targetKey
 	})
@@ -3585,6 +3845,7 @@ func (a *App) forgetWorktree(id string) {
 	}
 	a.ActiveFileIdx = 0
 	if !isDemo {
+		a.threadsPrune = true
 		a.savePreferences()
 		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
@@ -3617,13 +3878,14 @@ func (a *App) removeRepo(repoID string) {
 		a.closeBackgroundThread(th)
 		th.cancelTurn()
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
-			closer.CloseThread(th.ID)
+			go closer.CloseThread(th.ID)
 		}
 		if th.Term != nil {
 			th.Term.Close()
 			th.Term = nil
 		}
 		th.closeAgentTUI()
+		a.cleanupThreadState(th.ID, th.WorktreePath)
 		removedIDs = append(removedIDs, th.ID)
 	}
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.RepoID == repoID })
@@ -3631,6 +3893,10 @@ func (a *App) removeRepo(repoID string) {
 		a.removeThreadFromTabs(tid)
 	}
 	a.Repos = removeRepoByID(a.Repos, repoID)
+	a.cleanupRepoState(repoID)
+	if !isDemo {
+		a.threadsPrune = true
+	}
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID
 	} else if len(a.Threads) == 0 {

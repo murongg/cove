@@ -26,14 +26,15 @@ import (
 // remoteSyncState holds the embedded LAN HTTP + SSE server so mobile clients
 // share live in-process state and real-time streaming updates with Desktop Cove.
 type remoteSyncState struct {
-	mu         sync.RWMutex
-	bus        *core.EventBus
-	auth       *remote.AuthStore
-	handler    http.Handler
-	server     *http.Server
-	listener   net.Listener
-	listenAddr string
-	lanURL     string
+	mu             sync.RWMutex
+	bus            *core.EventBus
+	auth           *remote.AuthStore
+	handler        http.Handler
+	server         *http.Server
+	shutdownCancel context.CancelFunc
+	listener       net.Listener
+	listenAddr     string
+	lanURL         string
 	// tailscaleURL is the detected tailnet base URL ("" when Tailscale is
 	// unavailable); relayURL is the active self-hosted relay base URL;
 	// pairingURL is whichever URL the pairing QR currently advertises.
@@ -93,15 +94,20 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	bus := a.ensureRemoteBus()
 	_ = bus
 	handler := remote.NewServer(&desktopRemoteAdapter{app: a}, auth)
+	serverCtx, serverCancel := context.WithCancel(context.Background())
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return serverCtx
+		},
 	}
 
 	a.remote.mu.Lock()
 	a.remote.auth = auth
 	a.remote.handler = handler
 	a.remote.server = srv
+	a.remote.shutdownCancel = serverCancel
 	a.remote.listener = ln
 	a.remote.listenAddr = actualAddr
 	a.remote.lanURL = lanURL
@@ -134,13 +140,16 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 }
 
 // StopRemoteServer shuts down the embedded LAN HTTP + SSE server and any active
-// outbound relay tunnel cleanly.
+// outbound relay tunnel cleanly without blocking the UI thread or deadlocking
+// against in-flight runOnUISync mobile handlers.
 func (a *App) StopRemoteServer() {
 	a.remote.mu.Lock()
 	srv := a.remote.server
+	cancelBase := a.remote.shutdownCancel
 	ln := a.remote.listener
 	tunnel := a.remote.relayTunnel
 	a.remote.server = nil
+	a.remote.shutdownCancel = nil
 	a.remote.listener = nil
 	a.remote.handler = nil
 	a.remote.relayTunnel = nil
@@ -150,15 +159,30 @@ func (a *App) StopRemoteServer() {
 	a.remote.qrSVG = nil
 	a.remote.mu.Unlock()
 
-	if tunnel != nil {
-		tunnel.Stop()
+	// Cancel BaseContext immediately so active SSE /api/events streams exit
+	// right away instead of stalling http.Server.Shutdown for the full timeout.
+	if cancelBase != nil {
+		cancelBase()
 	}
-	if srv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-	} else if ln != nil {
-		_ = ln.Close()
+
+	teardown := func() {
+		if tunnel != nil {
+			tunnel.Stop()
+		}
+		if srv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := srv.Shutdown(ctx); err != nil {
+				_ = srv.Close()
+			}
+		} else if ln != nil {
+			_ = ln.Close()
+		}
+	}
+	if a.Win != nil {
+		go teardown()
+	} else {
+		teardown()
 	}
 	a.markSettings()
 }
@@ -522,7 +546,11 @@ func (a *App) stopRelayTunnel() {
 	a.remote.relayStatus = remote.RelayStatus{State: remote.RelayDisconnected}
 	a.remote.mu.Unlock()
 	if tunnel != nil {
-		tunnel.Stop()
+		if a.Win != nil {
+			go tunnel.Stop()
+		} else {
+			tunnel.Stop()
+		}
 	}
 }
 
@@ -876,6 +904,10 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 }
 
 func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[string]string, includeDetail bool) core.Thread {
+	return d.convertThreadWithDiffsLocked(th, repoNameByID, includeDetail, includeDetail)
+}
+
+func (d *desktopRemoteAdapter) convertThreadWithDiffsLocked(th *Thread, repoNameByID map[string]string, includeDetail, includeDiffs bool) core.Thread {
 	repoName := repoNameByID[th.RepoID]
 	if repoName == "" {
 		if r := d.app.repoByID(th.RepoID); r != nil {
@@ -930,9 +962,15 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 	}
 
 	updatedAt := th.StartedAt
+	if updatedAt.IsZero() && !th.updatedAt.IsZero() {
+		updatedAt = th.updatedAt
+	}
 	if updatedAt.IsZero() && d.app.PrefsPath != "" {
+		// Stat once and cache on the thread so subsequent mobile snapshots
+		// never hit the filesystem on the UI thread.
 		if st, err := os.Stat(filepath.Join(filepath.Dir(d.app.PrefsPath), "threads", th.ID+".json")); err == nil {
-			updatedAt = st.ModTime().UTC()
+			th.updatedAt = st.ModTime().UTC()
+			updatedAt = th.updatedAt
 		}
 	}
 	if updatedAt.IsZero() {
@@ -1013,7 +1051,9 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 			}
 			out.Messages = append(out.Messages, message)
 		}
-		out.Diffs = convertDesktopDiffs(th.Files)
+		if includeDiffs {
+			out.Diffs = convertDesktopDiffs(th.Files)
+		}
 	} else {
 		// Provide lightweight diff file count/meta without heavy unified line payloads.
 		out.Diffs = make([]core.DiffFile, 0, len(th.Files))
@@ -1145,8 +1185,19 @@ func convertDesktopTool(item *ToolCallItem) core.ToolCall {
 	}
 }
 
-func convertDesktopDiffs(files []*DiffFile) []core.DiffFile {
-	out := make([]core.DiffFile, 0, len(files))
+type rawDesktopDiff struct {
+	id         string
+	name       string
+	path       string
+	changeKind string
+	added      int
+	deleted    int
+	oldText    string
+	newText    string
+}
+
+func snapshotRawDesktopDiffs(files []*DiffFile) []rawDesktopDiff {
+	out := make([]rawDesktopDiff, 0, len(files))
 	for i, f := range files {
 		if f == nil {
 			continue
@@ -1159,32 +1210,47 @@ func convertDesktopDiffs(files []*DiffFile) []core.DiffFile {
 			if f.PanelDiff.New != nil {
 				newText = f.PanelDiff.New.String()
 			}
-		} else if f.InlineDiff != nil {
-			if f.InlineDiff.Old != nil {
-				oldText = f.InlineDiff.Old.String()
-			}
-			if f.InlineDiff.New != nil {
-				newText = f.InlineDiff.New.String()
-			}
 		}
-		df := core.BuildDiffFile(fmt.Sprintf("df-%d", i+1), git.FileChange{
-			Name:       f.Name,
-			Path:       f.Path,
-			ChangeKind: f.ChangeKind,
-			OldContent: oldText,
-			NewContent: newText,
+		out = append(out, rawDesktopDiff{
+			id:         fmt.Sprintf("df-%d", i+1),
+			name:       f.Name,
+			path:       f.Path,
+			changeKind: f.ChangeKind,
+			added:      f.Added,
+			deleted:    f.Deleted,
+			oldText:    oldText,
+			newText:    newText,
+		})
+	}
+	return out
+}
+
+func buildRemoteDiffs(raws []rawDesktopDiff) []core.DiffFile {
+	out := make([]core.DiffFile, 0, len(raws))
+	for _, r := range raws {
+		df := core.BuildDiffFile(r.id, git.FileChange{
+			Name:       r.name,
+			Path:       r.path,
+			ChangeKind: r.changeKind,
+			OldContent: r.oldText,
+			NewContent: r.newText,
 		})
 		if df.Added == 0 && df.Deleted == 0 {
-			df.Added = f.Added
-			df.Deleted = f.Deleted
+			df.Added = r.added
+			df.Deleted = r.deleted
 		}
 		out = append(out, df)
 	}
 	return out
 }
 
+func convertDesktopDiffs(files []*DiffFile) []core.DiffFile {
+	return buildRemoteDiffs(snapshotRawDesktopDiffs(files))
+}
+
 func (d *desktopRemoteAdapter) ThreadByID(id string) (core.Thread, error) {
 	var out core.Thread
+	var rawDiffs []rawDesktopDiff
 	var found bool
 	if err := d.app.runOnUISync(context.Background(), false, func() {
 		th := d.app.threadByID(id)
@@ -1192,13 +1258,17 @@ func (d *desktopRemoteAdapter) ThreadByID(id string) (core.Thread, error) {
 			return
 		}
 		found = true
-		out = d.convertThreadLocked(th, nil, true)
+		out = d.convertThreadWithDiffsLocked(th, nil, true, false)
+		rawDiffs = snapshotRawDesktopDiffs(th.Files)
 	}); err != nil {
 		return core.Thread{}, err
 	}
 	if !found {
 		return core.Thread{}, core.ErrThreadNotFound
 	}
+	// Run full line-by-line diff generation off the UI thread after copying
+	// immutable buffer snapshots.
+	out.Diffs = buildRemoteDiffs(rawDiffs)
 	return out, nil
 }
 
@@ -1449,13 +1519,25 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 			branch = baseBranch
 		} else {
 			wsMode = WorkspaceWorktree
-			slug := d.app.branchSlugForPrompt(prompt)
-			if slug == "" {
-				slug = fmt.Sprintf("mobile-%d", time.Now().Unix()%10000)
+			var (
+				slug      string
+				desiredWT string
+				runSetup  bool
+			)
+			// Read UI-owned App state (Threads, seq, WorktreeRoot, RunSetupScript)
+			// on the UI thread to avoid racing with concurrent desktop mutations.
+			if err := d.app.runOnUISync(ctx, false, func() {
+				slug = d.app.branchSlugForPrompt(prompt)
+				if slug == "" {
+					slug = fmt.Sprintf("mobile-%d", time.Now().Unix()%10000)
+				}
+				desiredWT = d.app.computeWorktreePath(*targetRepo, slug)
+				runSetup = d.app.RunSetupScript
+			}); err != nil {
+				return core.Thread{}, err
 			}
 			desiredBranch := "feat/" + slug
-			desiredWT := d.app.computeWorktreePath(*targetRepo, slug)
-			realBranch, realWT, _, err := git.CreateWorktree(ctx, targetRepo.Path, desiredWT, desiredBranch, baseBranch, d.app.RunSetupScript)
+			realBranch, realWT, _, err := git.CreateWorktree(ctx, targetRepo.Path, desiredWT, desiredBranch, baseBranch, runSetup)
 			if err != nil {
 				return core.Thread{}, err
 			}

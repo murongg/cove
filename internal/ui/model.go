@@ -102,8 +102,8 @@ func (r Repo) isMultiRepo() bool {
 }
 
 // DiffFile holds both a fit-content DiffState for inline chat review and a
-// full-height DiffState for the right-hand inspector so scrolling and layout
-// modes stay independent.
+// DiffFile holds a changed file's diff stats and its PanelDiff editor state for
+// the right-hand inspector.
 type DiffFile struct {
 	snapshot    *diffSnapshot
 	Name        string
@@ -111,7 +111,6 @@ type DiffFile struct {
 	ChangeKind  string // "A", "M", "D"
 	Added       int
 	Deleted     int
-	InlineDiff  *editor.DiffState
 	PanelDiff   *editor.DiffState
 	previewLine int // 1-based source line referenced by a file link
 }
@@ -125,14 +124,6 @@ func newDiffFile(name, path, kind, oldText, newText string) *DiffFile {
 		newBuf.SetLanguage(lang)
 	}
 
-	inline := &editor.DiffState{
-		Old:        oldBuf,
-		New:        newBuf,
-		Layout:     editor.DiffUnified,
-		Inline:     editor.DiffInlineWordAlt,
-		Indicators: editor.DiffClassic,
-		Wrap:       true,
-	}
 	panel := &editor.DiffState{
 		Old:           oldBuf,
 		New:           newBuf,
@@ -161,7 +152,6 @@ func newDiffFile(name, path, kind, oldText, newText string) *DiffFile {
 		ChangeKind: kind,
 		Added:      added,
 		Deleted:    deleted,
-		InlineDiff: inline,
 		PanelDiff:  panel,
 	}
 }
@@ -482,6 +472,7 @@ type Thread struct {
 	TerminalLogs      []string
 	Term              *terminal.Terminal
 	TermErr           string
+	termOpening       bool
 	AgentTerm         *terminal.Terminal
 	cancelTUIStart    context.CancelFunc
 	sessionRelease    <-chan struct{} // A stopped chat or closing PTY may still be writing the session.
@@ -499,6 +490,21 @@ type Thread struct {
 	terminalRev       *ui.Signal[int]
 	background        *backgroundRun
 	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
+	savedMsgQuickSig  uint64 // O(1) structural summary paired with savedMsgFP to skip full SHA-256 on idle threads
+	savedMsgTurnRev   int
+	updatedAt         time.Time // Cached last-modified timestamp for mobile snapshots (avoids UI-thread os.Stat)
+}
+
+const maxTerminalLogLines = 300
+
+func (t *Thread) appendTerminalLog(lines ...string) {
+	if t == nil || len(lines) == 0 {
+		return
+	}
+	t.TerminalLogs = append(t.TerminalLogs, lines...)
+	if len(t.TerminalLogs) > maxTerminalLogLines {
+		t.TerminalLogs = append([]string(nil), t.TerminalLogs[len(t.TerminalLogs)-maxTerminalLogLines:]...)
+	}
 }
 
 func (t *Thread) touchActivity() {

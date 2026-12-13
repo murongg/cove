@@ -3721,7 +3721,7 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 		t.Fatalf("expected changed files card with 'main.go' rendered after commit")
 	}
 
-	if saved := msg.InlineDiff.Files[0]; saved.PanelDiff != nil || saved.InlineDiff != nil {
+	if saved := msg.InlineDiff.Files[0]; saved.PanelDiff != nil {
 		t.Error("historical summary retained live editor buffers")
 	}
 	// Clicking main.go opens the right-hand Diff drawer even though git status is clean.

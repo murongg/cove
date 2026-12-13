@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"container/list"
 	"encoding/base64"
 	"fmt"
 	"image/color"
@@ -36,15 +37,23 @@ type diagramCacheEntry struct {
 	failed  bool
 }
 
+type diagramCacheNode struct {
+	key   diagramCacheKey
+	entry *diagramCacheEntry
+}
+
 type diagramCacheStore struct {
 	mu      sync.Mutex
-	entries map[diagramCacheKey]*diagramCacheEntry
+	entries map[diagramCacheKey]*list.Element
+	order   *list.List // front = most recently used
 }
 
 func (c *diagramCacheStore) getOrBuild(key diagramCacheKey, build func() *diagramCacheEntry) *diagramCacheEntry {
 	c.mu.Lock()
 	if c.entries != nil {
-		if e, ok := c.entries[key]; ok {
+		if elem, ok := c.entries[key]; ok {
+			c.order.MoveToFront(elem)
+			e := elem.Value.(*diagramCacheNode).entry
 			c.mu.Unlock()
 			return e
 		}
@@ -55,12 +64,25 @@ func (c *diagramCacheStore) getOrBuild(key diagramCacheKey, build func() *diagra
 
 	c.mu.Lock()
 	if c.entries == nil {
-		c.entries = make(map[diagramCacheKey]*diagramCacheEntry, 32)
+		c.entries = make(map[diagramCacheKey]*list.Element, 32)
+		c.order = list.New()
 	}
-	if len(c.entries) >= maxDiagramCacheEntries {
-		clear(c.entries)
+	if elem, ok := c.entries[key]; ok {
+		elem.Value.(*diagramCacheNode).entry = entry
+		c.order.MoveToFront(elem)
+		c.mu.Unlock()
+		return entry
 	}
-	c.entries[key] = entry
+	for len(c.entries) >= maxDiagramCacheEntries {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		node := back.Value.(*diagramCacheNode)
+		delete(c.entries, node.key)
+		c.order.Remove(back)
+	}
+	c.entries[key] = c.order.PushFront(&diagramCacheNode{key: key, entry: entry})
 	c.mu.Unlock()
 	return entry
 }

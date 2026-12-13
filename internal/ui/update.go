@@ -68,10 +68,17 @@ func (a *App) StartAutoUpdateCheck() {
 	if a.DisableAutoUpdate || updater.IsDevVersion(a.currentAppVersion()) {
 		return
 	}
+	ctx := a.lifecycleContext()
 	go func() {
-		time.Sleep(3 * time.Second)
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
 		a.runOnUI(func() {
-			if a.DisableAutoUpdate || a.Update.Phase != UpdateIdle {
+			if a.DisableAutoUpdate || ctx.Err() != nil || a.Update.Phase != UpdateIdle {
 				return
 			}
 			a.CheckForUpdates(false)
@@ -169,12 +176,16 @@ func (a *App) StartUpdateDownload() {
 		destDir := filepath.Join(cacheRoot, "cove", "updates")
 
 		archivePath, err := client.DownloadAndVerify(ctx, rel, destDir, func(downloaded, total int64) {
-			a.runOnUI(func() {
+			// Avoid 20Hz full workspace a.Sync() during download; only refresh
+			// the update modal and sidebar pill.
+			a.postOnUI(func() {
 				if a.Update.Phase == UpdateDownloading {
 					a.Update.Downloaded = downloaded
 					if total > 0 {
 						a.Update.Total = total
 					}
+					a.markOverlays()
+					a.markSidebar()
 				}
 			})
 		})
@@ -265,7 +276,9 @@ func (a *App) openExternalURL(url string) {
 		default:
 			cmd = exec.Command("xdg-open", url)
 		}
-		_ = cmd.Start()
+		if err := cmd.Start(); err == nil {
+			_ = cmd.Wait()
+		}
 	}()
 }
 

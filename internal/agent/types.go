@@ -822,7 +822,13 @@ func scanLinesWithLimit(r io.Reader, maxLine int, handle func(string), report fu
 		if !skipping && len(line) > 0 {
 			handle(strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r"))
 		}
-		line = line[:0]
+		if cap(line) > 256*1024 {
+			// Release backing arrays after oversized JSON frames so persistent
+			// workers do not pin multi-MB buffers indefinitely.
+			line = nil
+		} else {
+			line = line[:0]
+		}
 		skipping = false
 		if err != nil {
 			if err != io.EOF {

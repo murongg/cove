@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 // GoalControl keeps the UI action separate from the provider's command grammar.
@@ -114,19 +116,74 @@ func (c *acpCommandSet) prepareGoal(ctx context.Context, req *RunRequest, emit f
 	return true
 }
 
+type goalCommandCacheKey struct {
+	provider   Provider
+	bin        string
+	workDir    string
+	generation string
+}
+
+type goalCommandCacheEntry struct {
+	commands  []SlashCommand
+	expiresAt time.Time
+}
+
+const goalCommandCacheTTL = 2 * time.Minute
+
+var (
+	goalCommandCacheMu sync.Mutex
+	goalCommandCache   = map[goalCommandCacheKey]goalCommandCacheEntry{}
+)
+
 // Pi and ZCode discover commands in a separate process before submitting input.
+// Cache successful discoveries per (provider, bin, workDir) so follow-up turns
+// in the same workspace avoid paying an extra CLI cold-start on every prompt.
 func discoverGoalCommands(ctx context.Context, bin string, req RunRequest, emit func(Event), discover func(context.Context, string, RunRequest) ([]SlashCommand, error)) *RunHandle {
 	if emit == nil && !IsGoalCommand(req.Provider, req.Prompt) {
 		return nil
 	}
-	commands, err := discover(ctx, bin, req)
+	key := goalCommandCacheKey{
+		provider:   req.Provider,
+		bin:        bin,
+		workDir:    req.WorktreePath,
+		generation: req.SessionCacheGeneration,
+	}
+	now := time.Now()
+	goalCommandCacheMu.Lock()
+	cached, ok := goalCommandCache[key]
+	if ok && now.After(cached.expiresAt) {
+		delete(goalCommandCache, key)
+		ok = false
+	}
+	goalCommandCacheMu.Unlock()
+
+	var commands []SlashCommand
+	if ok {
+		commands = slices.Clone(cached.commands)
+		if emit != nil {
+			emit(Event{Kind: EventCommands, Commands: commands})
+		}
+		return unsupportedGoal(req, commands, emit)
+	}
+
+	discovered, err := discover(ctx, bin, req)
 	if ctx.Err() != nil {
 		return nil
 	}
-	if err != nil {
-		commands = nil
-	} else if emit != nil {
-		emit(Event{Kind: EventCommands, Commands: commands})
+	if err == nil {
+		commands = discovered
+		goalCommandCacheMu.Lock()
+		if len(goalCommandCache) >= 64 {
+			clear(goalCommandCache)
+		}
+		goalCommandCache[key] = goalCommandCacheEntry{
+			commands:  slices.Clone(commands),
+			expiresAt: time.Now().Add(goalCommandCacheTTL),
+		}
+		goalCommandCacheMu.Unlock()
+		if emit != nil {
+			emit(Event{Kind: EventCommands, Commands: commands})
+		}
 	}
 	return unsupportedGoal(req, commands, emit)
 }

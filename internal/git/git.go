@@ -853,7 +853,14 @@ func DiffBetweenRefs(ctx context.Context, worktreePath, fromRef, toRef string) (
 	if err != nil {
 		return nil, err
 	}
-	var changes []FileChange
+	type pendingChange struct {
+		rel  string
+		kind string
+	}
+	var (
+		pending []pendingChange
+		specs   []string
+	)
 	seen := map[string]struct{}{}
 	for _, line := range strings.Split(diffOut, "\n") {
 		line = strings.TrimSpace(line)
@@ -880,17 +887,28 @@ func DiffBetweenRefs(ctx context.Context, worktreePath, fromRef, toRef string) (
 		case strings.HasPrefix(status, "D"):
 			kind = "D"
 		}
-		var oldText, newText string
+		pending = append(pending, pendingChange{rel: rel, kind: kind})
 		if kind != "A" {
-			oldText, _ = readDiffBlob(ctx, wt, fromRef+":"+rel)
+			specs = append(specs, fromRef+":"+rel)
 		}
 		if kind != "D" {
-			newText, _ = readDiffBlob(ctx, wt, toRef+":"+rel)
+			specs = append(specs, toRef+":"+rel)
+		}
+	}
+	blobs := readDiffBlobs(ctx, wt, specs)
+	changes := make([]FileChange, 0, len(pending))
+	for _, item := range pending {
+		var oldText, newText string
+		if item.kind != "A" {
+			oldText = blobs[fromRef+":"+item.rel]
+		}
+		if item.kind != "D" {
+			newText = blobs[toRef+":"+item.rel]
 		}
 		changes = append(changes, FileChange{
-			Name:       filepath.Base(rel),
-			Path:       rel,
-			ChangeKind: kind,
+			Name:       filepath.Base(item.rel),
+			Path:       item.rel,
+			ChangeKind: item.kind,
 			OldContent: oldText,
 			NewContent: newText,
 		})
@@ -967,13 +985,21 @@ func diffAgainstRef(ctx context.Context, worktreePath, compareRef string) ([]Fil
 		}
 	}
 
-	var changes []FileChange
+	var specs []string
+	for _, rel := range order {
+		if kindByPath[rel] != "A" {
+			specs = append(specs, compareRef+":"+rel)
+		}
+	}
+	blobs := readDiffBlobs(ctx, wt, specs)
+
+	changes := make([]FileChange, 0, len(order))
 	for _, rel := range order {
 		kind := kindByPath[rel]
 		var oldText, newText string
 
 		if kind != "A" {
-			oldText, _ = readDiffBlob(ctx, wt, compareRef+":"+rel)
+			oldText = blobs[compareRef+":"+rel]
 		}
 		if kind != "D" {
 			newText, _ = readDiffFile(filepath.Join(wt, rel))
@@ -1013,6 +1039,142 @@ func readDiffFile(path string) (string, error) {
 		return "", fmt.Errorf("not a regular file: %s", path)
 	}
 	return readDiffContent(f, info.Size())
+}
+
+// readDiffBlobs reads multiple git object specs in a single `git cat-file --batch`
+// process instead of spawning one git subprocess per changed file.
+func readDiffBlobs(ctx context.Context, dir string, specs []string) map[string]string {
+	if len(specs) == 0 {
+		return nil
+	}
+	unique := make([]string, 0, len(specs))
+	seen := make(map[string]struct{}, len(specs))
+	for _, spec := range specs {
+		if spec == "" || strings.ContainsAny(spec, "\r\n") {
+			continue
+		}
+		if _, ok := seen[spec]; ok {
+			continue
+		}
+		seen[spec] = struct{}{}
+		unique = append(unique, spec)
+	}
+	if len(unique) == 0 {
+		return nil
+	}
+	if len(unique) == 1 {
+		if text, err := readDiffBlob(ctx, dir, unique[0]); err == nil {
+			return map[string]string{unique[0]: text}
+		}
+		return nil
+	}
+
+	const maxBatchDrainBytes = 8 << 20 // fall back to single-blob kill for multi-MB blobs
+	out := make(map[string]string, len(unique))
+	var input strings.Builder
+	for _, spec := range unique {
+		input.WriteString(spec)
+		input.WriteByte('\n')
+	}
+
+	fallbackFrom := len(unique)
+	_, _ = withGitBinary(func(bin string) (string, string, error) {
+		cmd := backgroundCommand(ctx, bin, "cat-file", "--batch=%(objecttype) %(objectsize)")
+		cmd.Dir = dir
+		cmd.Env = gitCommandEnv()
+		cmd.Stdin = strings.NewReader(input.String())
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return "", "", err
+		}
+		if err := cmd.Start(); err != nil {
+			return "", "", err
+		}
+
+		reader := bufio.NewReader(stdout)
+		stopped := false
+		for i, spec := range unique {
+			header, err := reader.ReadString('\n')
+			if err != nil {
+				fallbackFrom = i
+				break
+			}
+			header = strings.TrimRight(header, "\r\n")
+			if strings.HasSuffix(header, " missing") || strings.HasSuffix(header, " ambiguous") {
+				continue
+			}
+			objType, sizeStr, ok := strings.Cut(header, " ")
+			if !ok {
+				fallbackFrom = i
+				break
+			}
+			size, err := strconv.ParseInt(sizeStr, 10, 64)
+			if err != nil || size < 0 {
+				fallbackFrom = i
+				break
+			}
+			if objType != "blob" {
+				if size > maxBatchDrainBytes {
+					fallbackFrom = i + 1
+					stopped = cmd.Process.Kill() == nil
+					_ = stdout.Close()
+					break
+				}
+				if _, err := io.CopyN(io.Discard, reader, size+1); err != nil {
+					fallbackFrom = i + 1
+					break
+				}
+				continue
+			}
+			text, readErr := readDiffContent(reader, size)
+			if readErr != nil {
+				fallbackFrom = i
+				stopped = cmd.Process.Kill() == nil
+				_ = stdout.Close()
+				break
+			}
+			out[spec] = text
+			remaining := int64(0)
+			if size > maxDiffFileBytes {
+				remaining = size - maxDiffFileBytes
+			}
+			// If a single blob is huge, kill this batch process instead of
+			// draining megabytes through stdout, then continue remaining specs.
+			if remaining > maxBatchDrainBytes {
+				fallbackFrom = i + 1
+				stopped = cmd.Process.Kill() == nil
+				_ = stdout.Close()
+				break
+			}
+			if _, err := io.CopyN(io.Discard, reader, remaining+1); err != nil {
+				fallbackFrom = i + 1
+				break
+			}
+		}
+
+		waitErr := cmd.Wait()
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		if waitErr != nil && !stopped {
+			return "", strings.TrimSpace(stderr.String()), waitErr
+		}
+		return "", strings.TrimSpace(stderr.String()), nil
+	})
+
+	if fallbackFrom < len(unique) && ctx.Err() == nil {
+		for _, spec := range unique[fallbackFrom:] {
+			if _, ok := out[spec]; ok {
+				continue
+			}
+			if text, err := readDiffBlob(ctx, dir, spec); err == nil {
+				out[spec] = text
+			}
+		}
+	}
+	return out
 }
 
 func readDiffBlob(ctx context.Context, dir, spec string) (string, error) {
@@ -1176,21 +1338,29 @@ func OpenFileInEditor(editorIdx int, path string, line, col int) error {
 	if bin, err := exec.LookPath(cli); err == nil {
 		cmd := exec.Command(bin, args...)
 		process.HideConsoleWindow(cmd)
-		return cmd.Start()
+		return startDetached(cmd)
 	}
 	if runtime.GOOS == "windows" {
 		for _, ext := range []string{".cmd", ".exe"} {
 			if bin, err := exec.LookPath(cli + ext); err == nil {
 				cmd := exec.Command(bin, args...)
 				process.HideConsoleWindow(cmd)
-				return cmd.Start()
+				return startDetached(cmd)
 			}
 		}
 	}
 	if runtime.GOOS == "darwin" {
-		return exec.Command("open", "-a", appName, target).Start()
+		return startDetached(exec.Command("open", "-a", appName, target))
 	}
 	return fmt.Errorf("editor CLI %q not found in PATH", cli)
+}
+
+func startDetached(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 var (
@@ -1331,9 +1501,11 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 
 func withGitBinary(run func(bin string) (string, string, error)) (string, error) {
 	bin := cachedGitBinary()
+	lookedUp := false
 	if bin == "" {
 		if looked, err := exec.LookPath("git"); err == nil {
 			bin = looked
+			lookedUp = true
 		} else {
 			for _, cand := range gitFallbackCandidates {
 				if isExecutableFile(cand) {
@@ -1350,6 +1522,11 @@ func withGitBinary(run func(bin string) (string, string, error)) (string, error)
 
 	out, msg, err := run(bin)
 	if err == nil {
+		// Cache the PATH-resolved binary once confirmed working so subsequent
+		// git calls avoid scanning every PATH directory again.
+		if lookedUp {
+			setCachedGitBinary(bin)
+		}
 		return out, nil
 	}
 
@@ -1379,6 +1556,9 @@ func withGitBinary(run func(bin string) (string, string, error)) (string, error)
 	if errors.Is(err, exec.ErrNotFound) {
 		setCachedGitBinary("")
 		return out, fmt.Errorf("%w: %v", ErrGitUnavailable, err)
+	}
+	if lookedUp {
+		setCachedGitBinary(bin)
 	}
 	return out, formatGitExecError(err, msg)
 }

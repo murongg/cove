@@ -51,25 +51,28 @@ func (a *App) attachmentsCacheDir() string {
 	return filepath.Join(root, "cove", "attachments")
 }
 
-func (a *App) addAttachmentPathsToTab(tab *ChatTab, paths []string) int {
-	if tab == nil || len(paths) == 0 {
-		return 0
+// prepareAttachmentsFromPaths runs stat, file reads, and thumbnail image
+// decoding off the UI thread so attaching large files never stalls a frame.
+func prepareAttachmentsFromPaths(paths []string) []Attachment {
+	if len(paths) == 0 {
+		return nil
 	}
-	added := 0
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]Attachment, 0, len(paths))
 	for _, raw := range paths {
 		p := normalizeLocalFilePath(raw)
 		if p == "" {
 			continue
 		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
 		info, err := os.Stat(p)
 		if err != nil {
 			continue
 		}
-		if slices.ContainsFunc(tab.Attachments, func(att Attachment) bool { return att.Path == p }) {
-			continue
-		}
 		att := Attachment{
-			ID:    a.nextID("att"),
 			Name:  filepath.Base(p),
 			Path:  p,
 			IsDir: info.IsDir(),
@@ -85,25 +88,48 @@ func (a *App) addAttachmentPathsToTab(tab *ChatTab, paths []string) int {
 				}
 			}
 		}
+		out = append(out, att)
+	}
+	return out
+}
+
+func (a *App) commitPreparedAttachments(tab *ChatTab, prepared []Attachment) int {
+	if tab == nil || len(prepared) == 0 {
+		return 0
+	}
+	added := 0
+	for _, att := range prepared {
+		if slices.ContainsFunc(tab.Attachments, func(existing Attachment) bool { return existing.Path == att.Path }) {
+			continue
+		}
+		if att.ID == "" {
+			att.ID = a.nextID("att")
+		}
 		tab.Attachments = append(tab.Attachments, att)
 		added++
 	}
 	return added
 }
 
-func (a *App) addPastedPNGToTab(tab *ChatTab, pngBytes []byte) bool {
-	if tab == nil || len(pngBytes) == 0 {
-		return false
+func (a *App) addAttachmentPathsToTab(tab *ChatTab, paths []string) int {
+	if tab == nil || len(paths) == 0 {
+		return 0
 	}
-	dir := a.attachmentsCacheDir()
+	return a.commitPreparedAttachments(tab, prepareAttachmentsFromPaths(paths))
+}
+
+// preparePastedPNG persists and decodes a pasted PNG off the UI thread.
+func preparePastedPNG(dir, id string, pngBytes []byte) (Attachment, bool) {
+	if len(pngBytes) == 0 {
+		return Attachment{}, false
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return false
+		return Attachment{}, false
 	}
-	id := a.nextID("img")
 	name := fmt.Sprintf("pasted-%s-%s.png", time.Now().Format("150405"), id)
 	fullPath := filepath.Join(dir, name)
 	if err := os.WriteFile(fullPath, pngBytes, 0o600); err != nil {
-		return false
+		return Attachment{}, false
 	}
 	att := Attachment{
 		ID:      id,
@@ -116,6 +142,17 @@ func (a *App) addPastedPNGToTab(tab *ChatTab, pngBytes []byte) bool {
 		if img, err := ui.DecodeImage(pngBytes); err == nil {
 			att.Thumb = img
 		}
+	}
+	return att, true
+}
+
+func (a *App) addPastedPNGToTab(tab *ChatTab, pngBytes []byte) bool {
+	if tab == nil || len(pngBytes) == 0 {
+		return false
+	}
+	att, ok := preparePastedPNG(a.attachmentsCacheDir(), a.nextID("img"), pngBytes)
+	if !ok {
+		return false
 	}
 	tab.Attachments = append(tab.Attachments, att)
 	return true
@@ -137,6 +174,21 @@ func (a *App) handleComposerPaste(c *ui.Context, tab *ChatTab, text string) bool
 	}
 	data := c.Clipboard().Data(transfer.FileList, transfer.URIList, transfer.PNG)
 	if files, err := data.Files(); err == nil && len(files) > 0 {
+		if a.Win != nil {
+			copied := slices.Clone(files)
+			go func() {
+				prepared := prepareAttachmentsFromPaths(copied)
+				if len(prepared) == 0 {
+					return
+				}
+				a.postOnUI(func() {
+					if a.commitPreparedAttachments(tab, prepared) > 0 {
+						a.markChat()
+					}
+				})
+			}()
+			return true
+		}
 		if a.addAttachmentPathsToTab(tab, files) > 0 {
 			a.markChat()
 			return true
@@ -147,6 +199,22 @@ func (a *App) handleComposerPaste(c *ui.Context, tab *ChatTab, text string) bool
 		// so copying styled text from documents/spreadsheets still pastes text as expected.
 		trimmed := strings.TrimSpace(text)
 		if trimmed == "" || isLikelyImageURL(trimmed) {
+			if a.Win != nil {
+				dir := a.attachmentsCacheDir()
+				id := a.nextID("img")
+				payload := slices.Clone(pngBytes)
+				go func() {
+					att, ok := preparePastedPNG(dir, id, payload)
+					if !ok {
+						return
+					}
+					a.postOnUI(func() {
+						tab.Attachments = append(tab.Attachments, att)
+						a.markChat()
+					})
+				}()
+				return true
+			}
 			if a.addPastedPNGToTab(tab, pngBytes) {
 				a.markChat()
 				return true
@@ -178,8 +246,14 @@ func (a *App) openAttachmentPickerForTab(tab *ChatTab) {
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		a.runOnUI(func() {
-			a.addAttachmentPathsToTab(tab, paths)
+		prepared := prepareAttachmentsFromPaths(paths)
+		if len(prepared) == 0 {
+			return
+		}
+		a.postOnUI(func() {
+			if a.commitPreparedAttachments(tab, prepared) > 0 {
+				a.markChat()
+			}
 		})
 	}()
 }

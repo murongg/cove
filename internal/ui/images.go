@@ -517,7 +517,9 @@ func (a *App) revealLocalFile(path string) {
 		default:
 			cmd = exec.Command("xdg-open", filepath.Dir(path))
 		}
-		_ = cmd.Start()
+		if err := cmd.Start(); err == nil {
+			_ = cmd.Wait()
+		}
 	}()
 }
 

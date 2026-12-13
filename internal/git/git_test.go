@@ -979,3 +979,62 @@ func TestInspectRepoClassifiesXCRunAndDubiousOwnershipAccurately(t *testing.T) {
 		}
 	})
 }
+
+func TestWithGitBinaryCachesLookPathSuccess(t *testing.T) {
+	resetGitBinaryCacheForTest()
+	t.Cleanup(resetGitBinaryCacheForTest)
+
+	repoDir := initSyntheticRepo(t)
+	if _, err := InspectRepo(context.Background(), repoDir); err != nil {
+		t.Fatalf("InspectRepo: %v", err)
+	}
+	if cached := cachedGitBinary(); cached == "" {
+		t.Fatal("expected PATH-resolved git binary to be cached after successful run")
+	}
+}
+
+func TestReadDiffBlobsBatchesNormalMissingAndOversizedFiles(t *testing.T) {
+	repoDir := initSyntheticRepo(t)
+	oversized := strings.Repeat("a", maxDiffFileBytes+2048)
+	files := map[string]string{
+		"one.txt":   "alpha\nbeta\n",
+		"empty.txt": "",
+		"big.txt":   oversized,
+		"two.txt":   "gamma\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(repoDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runGit(context.Background(), repoDir, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(context.Background(), repoDir, "commit", "-m", "add batch fixture"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := readDiffBlobs(context.Background(), repoDir, []string{
+		"HEAD:one.txt",
+		"HEAD:missing.txt",
+		"HEAD:empty.txt",
+		"HEAD:big.txt",
+		"HEAD:two.txt",
+		"HEAD:one.txt", // duplicate
+	})
+	if got["HEAD:one.txt"] != "alpha\nbeta\n" {
+		t.Fatalf("unexpected one.txt: %q", got["HEAD:one.txt"])
+	}
+	if _, ok := got["HEAD:missing.txt"]; ok {
+		t.Fatalf("did not expect missing.txt in batch output")
+	}
+	if got["HEAD:empty.txt"] != "" {
+		t.Fatalf("unexpected empty.txt: %q", got["HEAD:empty.txt"])
+	}
+	if !strings.Contains(got["HEAD:big.txt"], "truncated") {
+		t.Fatalf("expected oversized blob to be truncated, got len=%d", len(got["HEAD:big.txt"]))
+	}
+	if got["HEAD:two.txt"] != "gamma\n" {
+		t.Fatalf("stream out of sync after oversized blob: two.txt=%q", got["HEAD:two.txt"])
+	}
+}

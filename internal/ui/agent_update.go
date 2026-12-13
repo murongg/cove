@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"cove/internal/agent"
@@ -47,10 +48,89 @@ type AgentUpdateEntry struct {
 const maxAgentUpdateLogLines = 80
 
 func (a *App) agentUpdater() *agent.CLIUpdater {
-	if a.AgentUpdater != nil {
-		return a.AgentUpdater
+	if a.AgentUpdater == nil {
+		a.AgentUpdater = agent.NewCLIUpdater()
 	}
-	return agent.NewCLIUpdater()
+	return a.AgentUpdater
+}
+
+type agentInstallPreviewCache struct {
+	updater  *agent.CLIUpdater
+	rev      uint64
+	previews map[Provider]string
+}
+
+func (a *App) invalidateInstallPreviewCache() {
+	a.cliStatusRev++
+	a.installPreviewCache.previews = nil
+}
+
+// appendAgentUpdateLogs appends a batch of output lines to entry.Logs, bounded
+// to maxAgentUpdateLogLines.
+func appendAgentUpdateLogs(entry *AgentUpdateEntry, lines []string) {
+	if entry == nil || len(lines) == 0 {
+		return
+	}
+	entry.Logs = append(entry.Logs, lines...)
+	if len(entry.Logs) > maxAgentUpdateLogLines {
+		entry.Logs = append([]string(nil), entry.Logs[len(entry.Logs)-maxAgentUpdateLogLines:]...)
+	}
+}
+
+// agentLogBatcher coalesces high-frequency stdout/stderr lines from CLI
+// updaters/installers into 50ms UI batches calling markSettings() rather than
+// triggering a full workspace a.Sync() per line.
+type agentLogBatcher struct {
+	app   *App
+	prov  Provider
+	mu    sync.Mutex
+	buf   []string
+	timer *time.Timer
+}
+
+func newAgentLogBatcher(app *App, prov Provider) *agentLogBatcher {
+	return &agentLogBatcher{app: app, prov: prov}
+}
+
+func (b *agentLogBatcher) Push(line string) {
+	b.mu.Lock()
+	b.buf = append(b.buf, line)
+	if len(b.buf) > maxAgentUpdateLogLines {
+		b.buf = b.buf[len(b.buf)-maxAgentUpdateLogLines:]
+	}
+	if b.app.Win == nil {
+		// Headless tests stay synchronous/deterministic without a wall-clock wait.
+		lines := b.buf
+		b.buf = nil
+		b.mu.Unlock()
+		b.app.postOnUI(func() {
+			appendAgentUpdateLogs(b.app.agentUpdateEntry(b.prov), lines)
+			b.app.markSettings()
+		})
+		return
+	}
+	if b.timer == nil {
+		b.timer = time.AfterFunc(50*time.Millisecond, b.Flush)
+	}
+	b.mu.Unlock()
+}
+
+func (b *agentLogBatcher) Flush() {
+	b.mu.Lock()
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	lines := b.buf
+	b.buf = nil
+	b.mu.Unlock()
+	if len(lines) == 0 {
+		return
+	}
+	b.app.postOnUI(func() {
+		appendAgentUpdateLogs(b.app.agentUpdateEntry(b.prov), lines)
+		b.app.markSettings()
+	})
 }
 
 func (a *App) agentUpdateEntry(prov Provider) *AgentUpdateEntry {
@@ -110,10 +190,17 @@ func (a *App) StartAutoAgentUpdateCheck() {
 	if a.DisableAutoUpdate {
 		return
 	}
+	ctx := a.lifecycleContext()
 	go func() {
-		time.Sleep(4 * time.Second)
+		timer := time.NewTimer(4 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
 		a.runOnUI(func() {
-			if a.DisableAutoUpdate {
+			if a.DisableAutoUpdate || ctx.Err() != nil {
 				return
 			}
 			a.CheckAgentUpdates(false)
@@ -243,8 +330,8 @@ func (a *App) UpdateAgent(prov Provider) {
 
 	u := a.agentUpdater()
 	plan := entry.UpdatePlan
-	if strings.TrimSpace(plan.Command) == "" {
-		method := entry.InstallMethod
+	method := entry.InstallMethod
+	if a.Win == nil && strings.TrimSpace(plan.Command) == "" {
 		if method == "" {
 			method = agent.DetectInstallMethod(st.Path)
 		}
@@ -266,7 +353,7 @@ func (a *App) UpdateAgent(prov Provider) {
 	if entry.cancel != nil {
 		entry.cancel()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(a.lifecycleContext())
 	entry.cancel = cancel
 	entry.Phase = AgentUpdateUpdating
 	entry.ErrorMsg = ""
@@ -279,17 +366,43 @@ func (a *App) UpdateAgent(prov Provider) {
 	a.markSidebar()
 
 	agentName := modelLabelFor(prov)
+	binPathInit := st.Path
 	go func() {
-		runErr := u.RunUpdate(ctx, plan, func(line string) {
-			a.runOnUI(func() {
+		if strings.TrimSpace(plan.Command) == "" {
+			if method == "" {
+				method = agent.DetectInstallMethod(binPathInit)
+			}
+			var err error
+			plan, err = agent.ResolveUpdatePlan(agent.Provider(prov), binPathInit, method, u.LookPath)
+			if err != nil {
+				a.postOnUI(func() {
+					cur := a.agentUpdateEntry(prov)
+					cur.cancel = nil
+					cur.Phase = AgentUpdateError
+					cur.ErrorMsg = err.Error()
+					cur.PlanError = err.Error()
+					a.markSettings()
+					a.markSidebar()
+				})
+				return
+			}
+			resolvedPlan := plan
+			resolvedMethod := method
+			a.postOnUI(func() {
 				cur := a.agentUpdateEntry(prov)
-				if len(cur.Logs) >= maxAgentUpdateLogLines {
-					cur.Logs = append(cur.Logs[1:], line)
-				} else {
-					cur.Logs = append(cur.Logs, line)
+				cur.UpdatePlan = resolvedPlan
+				cur.InstallMethod = resolvedMethod
+				cur.PlanError = ""
+				if resolvedPlan.DisplayCommand != "" && len(cur.Logs) == 0 {
+					cur.Logs = append(cur.Logs, "$ "+resolvedPlan.DisplayCommand)
 				}
+				a.markSettings()
 			})
-		})
+		}
+
+		batcher := newAgentLogBatcher(a, prov)
+		runErr := u.RunUpdate(ctx, plan, batcher.Push)
+		batcher.Flush()
 
 		if runErr != nil {
 			a.runOnUI(func() {
@@ -383,9 +496,25 @@ func (a *App) CancelAgentInstall(prov Provider) {
 }
 
 // AgentInstallCommandPreview returns the shell command Cove will run (or
-// recommend copying) to install prov locally.
+// recommend copying) to install prov locally, cached per (AgentUpdater, CLI
+// detection revision) so rendering Agents/Settings does not run LookPath on
+// every frame.
 func (a *App) AgentInstallCommandPreview(prov Provider) string {
-	return agent.InstallCommandPreview(agent.Provider(prov), a.agentUpdater().LookPath)
+	u := a.agentUpdater()
+	if a.installPreviewCache.updater == u && a.installPreviewCache.rev == a.cliStatusRev && a.installPreviewCache.previews != nil {
+		if cmd, ok := a.installPreviewCache.previews[prov]; ok {
+			return cmd
+		}
+	} else {
+		a.installPreviewCache = agentInstallPreviewCache{
+			updater:  u,
+			rev:      a.cliStatusRev,
+			previews: make(map[Provider]string, len(availableModels)),
+		}
+	}
+	cmd := agent.InstallCommandPreview(agent.Provider(prov), u.LookPath)
+	a.installPreviewCache.previews[prov] = cmd
+	return cmd
 }
 
 // InstallAgent runs the resolved vendor install script or package manager
@@ -401,22 +530,26 @@ func (a *App) InstallAgent(prov Provider) {
 	}
 
 	u := a.agentUpdater()
-	plan, err := agent.ResolveInstallPlan(agent.Provider(prov), u.LookPath)
-	if err != nil {
-		entry.Phase = AgentUpdateError
-		entry.ErrorMsg = err.Error()
-		entry.PlanError = err.Error()
-		entry.Logs = nil
-		entry.LogsOpen = false
-		a.markSettings()
-		a.markSidebar()
-		return
+	var plan agent.UpdatePlan
+	if a.Win == nil {
+		var err error
+		plan, err = agent.ResolveInstallPlan(agent.Provider(prov), u.LookPath)
+		if err != nil {
+			entry.Phase = AgentUpdateError
+			entry.ErrorMsg = err.Error()
+			entry.PlanError = err.Error()
+			entry.Logs = nil
+			entry.LogsOpen = false
+			a.markSettings()
+			a.markSidebar()
+			return
+		}
 	}
 
 	if entry.cancel != nil {
 		entry.cancel()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(a.lifecycleContext())
 	entry.cancel = cancel
 	entry.Phase = AgentUpdateInstalling
 	entry.ErrorMsg = ""
@@ -431,16 +564,36 @@ func (a *App) InstallAgent(prov Provider) {
 
 	agentName := modelLabelFor(prov)
 	go func() {
-		runErr := u.RunUpdate(ctx, plan, func(line string) {
-			a.runOnUI(func() {
+		if strings.TrimSpace(plan.Command) == "" {
+			var err error
+			plan, err = agent.ResolveInstallPlan(agent.Provider(prov), u.LookPath)
+			if err != nil {
+				a.postOnUI(func() {
+					cur := a.agentUpdateEntry(prov)
+					cur.cancel = nil
+					cur.Phase = AgentUpdateError
+					cur.ErrorMsg = err.Error()
+					cur.PlanError = err.Error()
+					cur.Logs = nil
+					cur.LogsOpen = false
+					a.markSettings()
+					a.markSidebar()
+				})
+				return
+			}
+			resolvedPlan := plan
+			a.postOnUI(func() {
 				cur := a.agentUpdateEntry(prov)
-				if len(cur.Logs) >= maxAgentUpdateLogLines {
-					cur.Logs = append(cur.Logs[1:], line)
-				} else {
-					cur.Logs = append(cur.Logs, line)
+				if resolvedPlan.DisplayCommand != "" && len(cur.Logs) == 0 {
+					cur.Logs = append(cur.Logs, "$ "+resolvedPlan.DisplayCommand)
 				}
+				a.markSettings()
 			})
-		})
+		}
+
+		batcher := newAgentLogBatcher(a, prov)
+		runErr := u.RunUpdate(ctx, plan, batcher.Push)
+		batcher.Flush()
 
 		if runErr != nil {
 			a.runOnUI(func() {

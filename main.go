@@ -7,7 +7,6 @@ import (
 	"os"
 	"runtime"
 
-	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/i18n"
 	"cove/internal/remote"
@@ -214,15 +213,6 @@ func main() {
 		}
 	}
 
-	if err := cacheBundledTerminal(); err != nil {
-		log.Printf("prepare bundled terminal library: %v", err)
-	}
-
-	// Hydrate PATH from the user's login shell before probing CLIs or running
-	// git/gh, because macOS GUI apps launched from Finder only receive launchd's
-	// minimal /usr/bin:/bin:/usr/sbin:/sbin.
-	agent.HydrateShellPATH()
-
 	app := coveui.NewApp()
 	app.AppVersion = version
 	app.Updater = updater.NewClient()
@@ -236,14 +226,10 @@ func main() {
 			}
 		}
 	}
-	app.EnableLiveRuntime()
-	if app.MobileSyncEnabled {
-		if err := app.StartRemoteServer("0.0.0.0:8420", ""); err != nil {
-			log.Printf("mobile LAN sync disabled: %v", err)
-		} else {
-			log.Printf("mobile LAN sync listening on %s (pairing code: %s)", app.RemoteLANURL(), app.RemotePairingCode())
-		}
-	}
+	// Strip seeded demo fixtures before window creation so frame 1 never
+	// flashes mock repos, while deferring shell PATH hydration, DLL hashing,
+	// and CLI detection until after the window is visible.
+	app.PrepareLiveWorkspace()
 
 	// Register before mygo.App.Run so clicking a notification (including one
 	// that launches or reactivates Cove on macOS) routes directly to its thread.
@@ -277,7 +263,21 @@ func main() {
 		app.Win.OnClosed(func() {
 			app.Close()
 		})
-		app.RefreshModelCatalogs()
+		// Run heavy startup I/O (embedded terminal extraction, login-shell PATH
+		// hydration, CLI detection, model catalogs) off the pre-window critical path.
+		go func() {
+			if err := cacheBundledTerminal(); err != nil {
+				log.Printf("prepare bundled terminal library: %v", err)
+			}
+		}()
+		app.EnableLiveRuntime()
+		if app.MobileSyncEnabled {
+			if err := app.StartRemoteServer("0.0.0.0:8420", ""); err != nil {
+				log.Printf("mobile LAN sync disabled: %v", err)
+			} else {
+				log.Printf("mobile LAN sync listening on %s (pairing code: %s)", app.RemoteLANURL(), app.RemotePairingCode())
+			}
+		}
 		app.ResumeBackgroundRuns()
 		app.StartAutoUpdateCheck()
 		app.StartAutoAgentUpdateCheck()

@@ -197,6 +197,9 @@ func startClaudeStreamWithArgs(
 	if err := writeJSON(buildClaudeUserMessage(req.Prompt, req.Images)); err != nil {
 		cancelAll()
 		stopWatch()
+		// Reap the killed child asynchronously so early prompt write failures
+		// never leave zombie processes behind.
+		go func() { _ = cmd.Wait() }()
 		close(done)
 		return nil, fmt.Errorf("claude stream write prompt: %w", err)
 	}

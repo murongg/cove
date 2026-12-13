@@ -42,6 +42,9 @@ func (a *App) StartPRPolling() {
 	if a.prs.closed || a.Win == nil {
 		return
 	}
+	if a.prs.timer != nil {
+		a.prs.timer.Stop()
+	}
 	a.pollPRs()
 	a.prs.timer = time.AfterFunc(30*time.Second, func() { a.Win.Update(a.StartPRPolling) })
 }

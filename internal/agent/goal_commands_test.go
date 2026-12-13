@@ -226,3 +226,31 @@ func TestExplicitGoalAlias(t *testing.T) {
 		t.Fatalf("explicit command changed to %q", req.Prompt)
 	}
 }
+
+func TestDiscoverGoalCommandsCachesPerWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	calls := 0
+	discover := func(context.Context, string, RunRequest) ([]SlashCommand, error) {
+		calls++
+		return []SlashCommand{{Name: "goal"}}, nil
+	}
+	req := RunRequest{Provider: ProviderPi, WorktreePath: dir, Prompt: "hello"}
+	var emitted int
+	emit := func(ev Event) {
+		if ev.Kind == EventCommands {
+			emitted++
+		}
+	}
+	if h := discoverGoalCommands(t.Context(), "/mock/pi", req, emit, discover); h != nil {
+		t.Fatalf("expected nil handle for normal prompt")
+	}
+	if h := discoverGoalCommands(t.Context(), "/mock/pi", req, emit, discover); h != nil {
+		t.Fatalf("expected nil handle on cached follow-up prompt")
+	}
+	if calls != 1 {
+		t.Fatalf("expected discover to run once and cache, got %d calls", calls)
+	}
+	if emitted != 2 {
+		t.Fatalf("expected EventCommands emitted on both turns, got %d", emitted)
+	}
+}

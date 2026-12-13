@@ -26,6 +26,13 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 )
 
+// PrepareLiveWorkspace strips sample demo fixtures before window creation so
+// the first desktop frame never flashes mock repos, while letting
+// EnableLiveRuntime defer CLI/PATH probing until after the window is visible.
+func (a *App) PrepareLiveWorkspace() {
+	a.clearDemoData()
+}
+
 // EnableLiveRuntime attaches the production local CLI runner (claude, codex,
 // agy), probes CLI availability on PATH, strips sample demo fixtures so the
 // desktop app never shows mock data, discovers real Git worktrees, and starts
@@ -305,6 +312,37 @@ func (a *App) RefreshCLIStatus() {
 func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
 	firstSetup := a.ShowOnboarding && a.CLIStatus == nil
 	a.CLIStatus = status
+	a.invalidateInstallPreviewCache()
+	if a.Win != nil {
+		// Precompute install command previews off the UI thread so opening
+		// Settings -> Agents or the Agents view never runs LookPath during render.
+		u := a.agentUpdater()
+		rev := a.cliStatusRev
+		missing := make([]Provider, 0, len(availableModels))
+		for _, m := range availableModels {
+			if st, ok := status[agent.Provider(m.Provider)]; !ok || !st.Installed {
+				missing = append(missing, m.Provider)
+			}
+		}
+		if len(missing) > 0 {
+			go func() {
+				previews := make(map[Provider]string, len(missing))
+				for _, prov := range missing {
+					previews[prov] = agent.InstallCommandPreview(agent.Provider(prov), u.LookPath)
+				}
+				a.postOnUI(func() {
+					if a.AgentUpdater == u && a.cliStatusRev == rev {
+						a.installPreviewCache = agentInstallPreviewCache{
+							updater:  u,
+							rev:      rev,
+							previews: previews,
+						}
+						a.markSettings()
+					}
+				})
+			}()
+		}
+	}
 	// Clear stale install errors once a CLI is detected (e.g. after manual install + Re-detect).
 	for provider, cli := range status {
 		if cli.Installed {
@@ -1787,7 +1825,7 @@ func (a *App) stopThreadRun(th *Thread, m *Message) {
 	}
 	th.Status = StatusReady
 	th.touchActivity()
-	th.TerminalLogs = append(th.TerminalLogs, "■ "+a.t("reply.agentStopped"))
+	th.appendTerminalLog("■ " + a.t("reply.agentStopped"))
 	if !th.IsDemo {
 		a.savePreferences()
 	}
@@ -1821,7 +1859,7 @@ func (a *App) openToolFileInRightPanelAsync(th *Thread, ref toolFileRef) {
 	a.diffRefreshWG.Add(1)
 	go func() {
 		defer a.diffRefreshWG.Done()
-		ctx := context.Background()
+		ctx := a.lifecycleContext()
 		if acquireDiffWorker(ctx) != nil {
 			return
 		}
@@ -1920,7 +1958,7 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 	a.diffRefreshWG.Add(1)
 	go func() {
 		defer a.diffRefreshWG.Done()
-		ctx := context.Background()
+		ctx := a.lifecycleContext()
 		if acquireDiffWorker(ctx) != nil {
 			return
 		}
@@ -2313,7 +2351,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 				msg = ev.Command
 			}
 			if msg != "" {
-				th.TerminalLogs = append(th.TerminalLogs, "[hook] "+msg)
+				th.appendTerminalLog("[hook] " + msg)
 				a.toast(i18n.Tf(locale, "reply.hookNotification", map[string]any{
 					"event": ev.EventName,
 					"msg":   msg,

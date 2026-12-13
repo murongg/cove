@@ -53,10 +53,16 @@ func (p *acpSessionPool) CloseAll() {
 		delete(p.workers, id)
 	}
 	p.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, w := range all {
 		w.stopIdleTimer()
-		w.close()
+		wg.Add(1)
+		go func(worker *acpPersistentWorker) {
+			defer wg.Done()
+			worker.close()
+		}(w)
 	}
+	wg.Wait()
 }
 
 func (p *acpSessionPool) checkout(threadID, sig string) *acpPersistentWorker {
@@ -512,8 +518,15 @@ func startACPWithPool(
 	mimoDrain := newMiMoCodeDrain(req.Provider)
 
 	var cancelOnce sync.Once
+	var checkedIn atomic.Bool
 	cancelAll := func() {
 		cancelOnce.Do(func() {
+			cancelCtx()
+			// Never terminate a worker that was already cleanly returned to
+			// the pool (and may already be serving the next turn).
+			if checkedIn.Load() {
+				return
+			}
 			if session := worker.session.Load(); session != nil {
 				_ = worker.writeJSON(map[string]any{
 					"jsonrpc": "2.0",
@@ -521,8 +534,9 @@ func startACPWithPool(
 					"params":  map[string]any{"sessionId": session.SessionID},
 				})
 			}
-			cancelCtx()
-			worker.close()
+			// Close the worker off the caller goroutine so clicking Stop on the
+			// UI thread never blocks waiting up to 1.5s for stdout EOF.
+			go worker.close()
 		})
 	}
 
@@ -939,9 +953,11 @@ func startACPWithPool(
 			}
 		default:
 		}
-		if pooled && runCtx.Err() == nil && turnErr == nil && doneEvent.Outcome == "" && worker.alive() {
+		if pooled && runCtx.Err() == nil && turnErr == nil && doneEvent.Outcome == "" && worker.alive() && stopWatch() {
+			checkedIn.Store(true)
 			pool.checkin(req.ThreadID, worker)
 		} else {
+			stopWatch()
 			worker.close()
 		}
 
