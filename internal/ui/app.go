@@ -35,8 +35,13 @@ const defaultSidebarWidth = 260
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
-	Win          *mygo.Window
-	windowActive ui.Reader[bool]
+	activePage       string
+	inboxCategory    *ui.Signal[int]
+	inboxCollapsed   *ui.Signal[bool]
+	inboxQuery       *ui.Signal[string]
+	quotaPopoverOpen *ui.Signal[bool]
+	Win              *mygo.Window
+	windowActive     ui.Reader[bool]
 
 	Repos   []Repo
 	Threads []*Thread
@@ -1120,20 +1125,16 @@ func (a *App) SavePreferences() {
 // OpenSettings toggles or opens the Arc-styled Settings page.
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
-	a.LangPicker.Open = false
-	a.closeRepoMenu()
-	a.closeFontPicker()
-	a.closeModelPicker()
+	a.closeTransientMenus()
+	a.CommandPalette.Open = false
 	a.ShowSettings = true
 	a.Sync()
 }
 
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
-	a.LangPicker.Open = false
-	a.closeRepoMenu()
-	a.closeFontPicker()
-	a.closeModelPicker()
+	a.closeTransientMenus()
+	a.CommandPalette.Open = false
 	a.OnboardingStep = 0
 	a.ShowOnboarding = true
 	a.Sync()
@@ -1309,6 +1310,7 @@ func (a *App) ToggleSidebar() {
 	if a.ShowSettings {
 		a.closeSettings()
 	}
+	a.activePage = ""
 	a.SidebarHidden = !a.SidebarHidden
 	a.closeRepoMenu()
 	a.closeSessionMenu()
@@ -1323,6 +1325,7 @@ func (a *App) ToggleDiffPanel() {
 	if a.ShowSettings {
 		a.closeSettings()
 	}
+	a.activePage = ""
 	a.toggleDiffPanel()
 	a.markScreen()
 	a.markDiff()
@@ -1330,6 +1333,8 @@ func (a *App) ToggleDiffPanel() {
 
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
+	a.ShowSettings = false
+	a.activePage = ""
 	a.toggleSplitPane()
 }
 
@@ -1744,6 +1749,18 @@ func (a *App) View() {
 			}
 			return
 		}
+		if a.CommandPalette.Open {
+			return
+		}
+		if a.closeQuotaPopover() {
+			return
+		}
+		if a.activePage != "" {
+			if a.activePage == "inbox" && a.inboxQuery != nil && strings.TrimSpace(a.inboxQuery.Peek()) != "" {
+				a.inboxQuery.Set("")
+			}
+			return
+		}
 		if a.LightboxImagePath != "" {
 			a.closeImageLightbox()
 			a.markOverlays()
@@ -1763,15 +1780,29 @@ func (a *App) View() {
 		} else if a.LangPicker.Open {
 			a.LangPicker.Open = false
 			a.markOverlays()
-		} else if tab := a.activeTab(); tab != nil && tab.edit != nil && !a.CommandPalette.Open {
+		} else if a.handoff != nil && a.handoff.kind != handoffContinue {
+			a.handoff = nil
+			a.markDiff()
+			a.markOverlays()
+		} else if tab := a.activeTab(); tab != nil && tab.edit != nil {
 			a.finishMessageEdit(tab)
 		}
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyB, a.ToggleSidebar)
-	ui.Shortcut(ui.Cmd, ui.KeyD, a.ToggleDiffPanel)
+	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+			return
+		}
+		a.ToggleSidebar()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+			return
+		}
+		a.ToggleDiffPanel()
+	})
 	openNewTab := func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
 		a.openBlankTab(a.focusedPane())
@@ -1780,7 +1811,7 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd, ui.KeyT, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyN, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
 		p := a.focusedPane()
@@ -1788,7 +1819,7 @@ func (a *App) View() {
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
 		p := a.focusedPane()
@@ -1798,21 +1829,21 @@ func (a *App) View() {
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
 		a.toggleSplitPane()
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
-		if a.ShowOnboarding || a.ShowSettings || !a.canNavBack() {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" || !a.canNavBack() {
 			return
 		}
 		a.navBack()
 		a.markTabs()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketRight, func() {
-		if a.ShowOnboarding || a.ShowSettings || !a.canNavForward() {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" || !a.canNavForward() {
 			return
 		}
 		a.navForward()
@@ -1822,7 +1853,7 @@ func (a *App) View() {
 	for i, key := range tabNumKeys {
 		idx := i
 		ui.Shortcut(ui.Cmd, key, func() {
-			if a.ShowOnboarding || a.ShowSettings {
+			if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 				return
 			}
 			p := a.focusedPane()
@@ -1839,7 +1870,7 @@ func (a *App) View() {
 		})
 	}
 	ui.Shortcut(ui.Ctrl, ui.KeyBackquote, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
 		if tab := a.activeTab(); tab != nil {
@@ -1888,15 +1919,26 @@ func (a *App) View() {
 				case strings.HasPrefix(mode, "settings:"):
 					a.renderSettingsPage(activePal)
 				default:
-					ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
-						func() { a.renderMainArea(activePal) },
-						func() {
-							ui.Split(a.sig.sidebarWidth,
-								func() { a.renderSidebar(activePal) },
-								func() { a.renderMainArea(activePal) },
-							).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
-						},
-					)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						a.renderNavRail(activePal)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+							ui.DynamicOn(a.sig.activePage.Get, func(page string) {
+								if page == "inbox" {
+									a.renderInbox(activePal)
+									return
+								}
+								ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
+									func() { a.renderMainArea(activePal) },
+									func() {
+										ui.Split(a.sig.sidebarWidth,
+											func() { a.renderSidebar(activePal) },
+											func() { a.renderMainArea(activePal) },
+										).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
+									},
+								)
+							})
+						})
+					})
 				}
 			})
 
@@ -1949,6 +1991,9 @@ func (a *App) renderToastViewport(pal components.Palette) {
 					case a.sig.showSettings.Get():
 						topPad = 18
 						leftPad = 240
+					case a.sig.activePage.Get() != "":
+						topPad = 18
+						leftPad = navRailWidth
 					default:
 						topPad = 96
 						winBounds := a.currentWinBounds()
@@ -1962,7 +2007,9 @@ func (a *App) renderToastViewport(pal components.Palette) {
 							leftPad = max(0, chatBounds.X)
 							rightPad = max(0, winBounds.W-(chatBounds.X+chatBounds.W))
 						} else if !a.sig.sidebarHidden.Get() {
-							leftPad = a.sig.sidebarWidth.Get()
+							leftPad = navRailWidth + a.sig.sidebarWidth.Get()
+						} else {
+							leftPad = navRailWidth
 						}
 					}
 					return style.Of(style.Top(topPad), style.Left(leftPad), style.Right(rightPad))
@@ -3073,6 +3120,7 @@ func (a *App) simulateBackgroundHook() {
 	}
 	headline := "Run git push -u origin " + target.Branch
 	target.Status = StatusWaiting
+	target.touchActivity()
 	target.Messages = append(target.Messages, &Message{
 		ID:   a.nextID("msg-hook"),
 		Text: a.t("reply.hookPushPrompt"),
@@ -3640,4 +3688,35 @@ func truncateRunes(s string, maxLen int) string {
 		return s
 	}
 	return string(r[:maxLen]) + "…"
+}
+
+// tooltipText keeps hover tooltips compact and legible when backing fields
+// span multiple paragraphs.
+func tooltipText(s string) string {
+	return truncateTooltip(s, 200, 6)
+}
+
+func truncateTooltip(text string, maxRunes, maxLines int) string {
+	text = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+	if text == "" {
+		return ""
+	}
+	truncated := false
+	if maxLines > 0 {
+		lines := strings.Split(text, "\n")
+		if len(lines) > maxLines {
+			text = strings.TrimRight(strings.Join(lines[:maxLines], "\n"), " \t\n")
+			truncated = true
+		}
+	}
+	if maxRunes > 0 {
+		if r := []rune(text); len(r) > maxRunes {
+			text = strings.TrimRight(string(r[:maxRunes]), " \t\n")
+			truncated = true
+		}
+	}
+	if truncated {
+		return strings.TrimSuffix(text, "…") + "…"
+	}
+	return text
 }

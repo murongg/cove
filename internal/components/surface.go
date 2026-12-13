@@ -50,6 +50,13 @@ func ComposerSurface(pal Palette) ui.Element {
 	)
 }
 
+// TooltipStyle clips overflowing tooltip content inside MyGo's inverse tooltip
+// container. MyGo clamps tall tooltips to the available viewport room without
+// setting Overflow(Clip), which would otherwise let text bleed past the box.
+func TooltipStyle() s.Attr {
+	return s.Of(s.Overflow(s.Clip))
+}
+
 // TooltipSurface supplies the chrome that MyGo leaves to custom tooltip builders.
 func TooltipSurface(pal Palette) s.Attr {
 	return s.Of(
@@ -57,10 +64,66 @@ func TooltipSurface(pal Palette) s.Attr {
 		s.Background(pal.SurfaceMuted),
 		s.BorderWidth(1),
 		s.BorderColor(pal.Border),
+		s.Overflow(s.Clip),
 	)
 }
 
 // Divider renders a subtle 1px horizontal hairline separator.
 func Divider(pal Palette) ui.Element {
 	return ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(pal.BorderSubtle))
+}
+
+// EmptyState renders a calm monochrome centered empty state with an elevated
+// icon tile, medium heading, optional secondary copy, and an optional CTA slot.
+func EmptyState(pal Palette, key string, icon *ui.SVG, title, subtitle string, actions func()) ui.Element {
+	col := ui.Column().Style(
+		s.Width(s.Fill),
+		s.Grow(1),
+		s.MinHeight(0),
+		s.Justify(s.Center),
+		s.Align(s.Center),
+		s.Padding(32, 24, 64, 24),
+		s.Gap(12),
+	)
+	if key != "" {
+		col.Key(key)
+	}
+	col.Children(func() {
+		if icon != nil {
+			ui.Box().Style(
+				s.Width(52),
+				s.Height(52),
+				s.Radius(14),
+				s.Background(pal.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(pal.Border),
+				s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: pal.ShadowSoft}),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Icon(icon).Style(s.FontSize(22), s.TextColor(pal.TextSecondary))
+			})
+		}
+		ui.Column().Style(s.Align(s.Center), s.Gap(6), s.MaxWidth(380)).Children(func() {
+			ui.Text(title).Style(
+				s.FontSize(16),
+				s.FontWeight(WeightMedium),
+				s.LetterSpacing(TrackingHeading),
+				s.TextColor(pal.Text),
+				s.TextAlign(s.Center),
+			)
+			if subtitle != "" {
+				ui.Text(subtitle).Style(
+					s.FontSize(13),
+					s.TextColor(pal.TextSecondary),
+					s.TextAlign(s.Center),
+				)
+			}
+		})
+		if actions != nil {
+			ui.Row().Style(s.Padding(6, 0, 0, 0), s.Gap(8), s.Align(s.Center)).Children(actions)
+		}
+	})
+	return col
 }

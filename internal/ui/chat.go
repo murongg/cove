@@ -28,7 +28,11 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 	dropIndicatorSig := ui.NewSignal(-1)
 	activeZoneSig := ui.NewSignal(dropZoneNone)
 
-	ui.Column().Key(pane.ID).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background)).Children(func() {
+	// Focus changes rebuild the tab bar. Measure the retained pane so the
+	// caption buttons keep their space during that frame.
+	column := ui.Column().Key(pane.ID).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background))
+	paneSize := column.Size()
+	column.Children(func() {
 		ui.Dynamic(func() {
 			_ = a.sig.tabsRev.Get()
 			_ = a.sig.panesRev.Get()
@@ -36,7 +40,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 			_ = a.sig.showDiff.Get()
 			_ = a.sig.overlayRev.Get()
 			_ = a.sig.locale.Get()
-			a.renderTabBar(pal, pane, pane == a.focusedPane(), topLeft, topRight, dropIndicatorSig)
+			a.renderTabBar(pal, pane, paneSize, pane == a.focusedPane(), topLeft, topRight, dropIndicatorSig)
 		})
 
 		bodyWrap := ui.Box().Key("pane-body-"+pane.ID).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
@@ -312,32 +316,35 @@ func tabInsertIndexAt(pane *ChatPane, wx float32) int {
 	return len(pane.Tabs)
 }
 
-func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, isFocused, topLeft, topRight bool, dropIndicatorSig *ui.Signal[int]) {
+func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneSize ui.Reader[ui.Size], isFocused, topLeft, topRight bool, dropIndicatorSig *ui.Signal[int]) {
 	c := ui.Current()
 	bar := c.TitleBar().Get()
 	barH := max(float32(40), bar.Height)
 	padL := float32(8)
-	if topLeft && a.SidebarHidden && bar.Left > 0 {
-		padL = bar.Left + 8
+	if topLeft && a.SidebarHidden {
+		padL = workspaceTitleInset(bar)
 	}
-	padR := float32(8)
-	if topRight && bar.Right > 0 && !(a.ShowDiff && a.activeThread() != nil) {
-		padR = bar.Right + 8
+	right := float32(0)
+	if topRight && !a.sig.showDiff.Get() {
+		right = bar.Right
 	}
 
-	tabBar := ui.Row().Key("tab-bar-"+pane.ID).
-		Style(
-			style.Height(barH),
-			style.Padding(4, padR, 0, padL),
-			style.Background(pal.Stage),
-			style.BorderColor(pal.BorderSubtle),
-			style.Align(style.End),
-			style.Justify(style.SpaceBetween),
-			style.Gap(6),
-			style.NoShrink(true),
-			style.BorderWidth(0, 0, 1, 0),
-		).
-		DragWindow()
+	tabBar := ui.Row().Key("tab-bar-"+pane.ID).DragWindow().Style(
+		style.Dynamic(func() style.Attr {
+			// Keep a clickable tab beside the add, close and split buttons.
+			if width := paneSize.Get().Width; right > 0 && width > 0 && width-right < 220 {
+				return style.Of(style.Height(barH+bar.Height), style.Padding(4+bar.Height, 8, 0, padL))
+			}
+			return style.Of(style.Height(barH), style.Padding(4, right+8, 0, padL))
+		}),
+		style.Background(pal.Stage),
+		style.BorderColor(pal.BorderSubtle),
+		style.Align(style.End),
+		style.Justify(style.SpaceBetween),
+		style.Gap(6),
+		style.NoShrink(true),
+		style.BorderWidth(0, 0, 1, 0),
+	)
 
 	// Single drop target on the whole tab bar avoids flicker across the 3px gaps
 	// between tabs and lets trailing empty space append cleanly to the strip.
@@ -440,7 +447,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, isFocused, to
 					})
 
 				// Keep a reachable tab strip when the top-right pane is narrow.
-				ui.Show(func() bool { return len(a.Panes) == 1 || tabBar.Size().Get().Width >= 320 }, func() {
+				ui.Show(func() bool { return len(a.Panes) == 1 || paneSize.Get().Width-right >= 320 }, func() {
 					// Compact live language switcher popover ("EN", "中文", "日本語", …).
 					langAttrs := []style.Attr{
 						style.Height(28),

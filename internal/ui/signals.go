@@ -18,6 +18,7 @@ type appSignals struct {
 	inited         bool
 	streamFrame    *ui.FrameLoop
 	streamMessages map[*Message]streamUpdate
+	activePage     *ui.Signal[string]
 
 	// Section revision signals for scoped ui.Dynamic regions.
 	screenRev     *ui.Signal[int]
@@ -104,6 +105,7 @@ func (a *App) ensureSignals() {
 	}
 	a.sig.inited = true
 
+	a.sig.activePage = ui.NewSignal(a.activePage)
 	a.sig.screenRev = ui.NewSignal(0)
 	a.sig.sidebarRev = ui.NewSignal(0)
 	a.sig.prRev = ui.NewSignal(0)
@@ -477,6 +479,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.locale, a.LocaleOverride)
 	setIfDiff(a.sig.showOnboarding, a.ShowOnboarding)
 	setIfDiff(a.sig.showSettings, a.ShowSettings)
+	setIfDiff(a.sig.activePage, a.activePage)
 	setIfDiff(a.sig.sidebarHidden, a.SidebarHidden)
 	if p := a.prs.panel; p != nil {
 		tab := a.activeTab()
@@ -697,6 +700,7 @@ func (a *App) applyWindowTheme(c *ui.Context, mode int) {
 	default:
 		c.SetThemes(lightUI, darkUI)
 	}
+	c.SetTooltipStyle(components.TooltipStyle())
 }
 
 // bindFieldEffects registers one-time effects that keep plain struct fields

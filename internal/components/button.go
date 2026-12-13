@@ -16,6 +16,7 @@ func PrimaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(pal.PrimaryBg.Alpha(0.88)), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.97),
 		HoverTransition,
 	)
@@ -44,6 +45,7 @@ func PrimaryKeycapButton(pal Palette, label, keycap, accessibleLabel string) ui.
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(pal.PrimaryBg.Alpha(0.88)), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.97),
 		HoverTransition,
 	)
@@ -67,6 +69,7 @@ func SecondaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.975),
 		HoverTransition,
 	)
@@ -100,6 +103,7 @@ func GhostButton(pal Palette, label string, icon *ui.SVG, textColor s.Color, act
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.TextColor(fg),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.97),
 		HoverTransition,
 	}
@@ -136,6 +140,7 @@ func IconButton(pal Palette, label string, icon *ui.SVG, active bool) ui.Element
 		s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.94),
 		HoverTransition,
 	}

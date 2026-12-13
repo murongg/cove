@@ -140,6 +140,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.branch,
 			run: func() {
 				a.ShowSettings = false
+				a.activePage = ""
 				if th := a.activeThread(); th != nil {
 					a.forkThreadToNewTab(a.focusedPane(), th)
 				}
@@ -166,6 +167,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.split,
 			run: func() {
 				a.ShowSettings = false
+				a.activePage = ""
 				a.toggleSplitPane()
 				a.Sync()
 			},
@@ -177,10 +179,20 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.terminal,
 			run: func() {
 				a.ShowSettings = false
+				a.activePage = ""
 				if tab := a.activeTab(); tab != nil {
 					a.toggleTerminalTrayForTab(tab)
 				}
 				a.Sync()
+			},
+		},
+		{
+			id:       "act-open-inbox",
+			labelKey: "inbox.title",
+			icon:     icons.inbox,
+			run: func() {
+				a.ShowSettings = false
+				a.setActivePage("inbox")
 			},
 		},
 		{

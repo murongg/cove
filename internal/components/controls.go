@@ -287,7 +287,7 @@ func Switch(pal Palette, key string, value *ui.Signal[bool], label string, onTog
 		s.Justify(s.Start),
 		s.NoShrink(true),
 		s.Cursor(s.CursorPointer),
-		s.Disabled(s.Cursor(s.CursorDefault)),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.95),
 		HoverTransition,
 	).OnClick(func() {
