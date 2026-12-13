@@ -1842,18 +1842,18 @@ func (a *App) View() {
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" || !a.canNavBack() {
+		if a.ShowOnboarding || a.ShowSettings || !a.canNavBack() {
 			return
 		}
 		a.navBack()
-		a.markTabs()
+		a.Sync()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketRight, func() {
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" || !a.canNavForward() {
+		if a.ShowOnboarding || a.ShowSettings || !a.canNavForward() {
 			return
 		}
 		a.navForward()
-		a.markTabs()
+		a.Sync()
 	})
 	tabNumKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
 	for i, key := range tabNumKeys {
@@ -2104,26 +2104,46 @@ func (a *App) selectThread(id string) {
 	a.openThreadInPane(target, id)
 }
 
-func (a *App) recordNav(threadID string) {
-	if a.navigatingHistory || threadID == "" {
+const navPagePrefix = "page:"
+
+func (a *App) recordNav(entry string) {
+	if a.navigatingHistory || entry == "" {
 		return
 	}
 	if len(a.NavHistory) > 0 && a.NavIdx >= 0 && a.NavIdx < len(a.NavHistory) {
-		if a.NavHistory[a.NavIdx] == threadID {
+		if a.NavHistory[a.NavIdx] == entry {
 			return
 		}
 		a.NavHistory = a.NavHistory[:a.NavIdx+1]
 	}
-	a.NavHistory = append(a.NavHistory, threadID)
+	a.NavHistory = append(a.NavHistory, entry)
 	if len(a.NavHistory) > 50 {
 		a.NavHistory = a.NavHistory[len(a.NavHistory)-50:]
 	}
 	a.NavIdx = len(a.NavHistory) - 1
 }
 
+func (a *App) navEntryValid(entry string) bool {
+	if strings.HasPrefix(entry, navPagePrefix) {
+		page := strings.TrimPrefix(entry, navPagePrefix)
+		return page == "" || page == "agents" || page == "inbox"
+	}
+	return a.threadByID(entry) != nil
+}
+
+func (a *App) applyNavEntry(entry string) {
+	a.navigatingHistory = true
+	defer func() { a.navigatingHistory = false }()
+	if strings.HasPrefix(entry, navPagePrefix) {
+		a.setActivePage(strings.TrimPrefix(entry, navPagePrefix))
+		return
+	}
+	a.selectThread(entry)
+}
+
 func (a *App) canNavBack() bool {
 	for i := a.NavIdx - 1; i >= 0; i-- {
-		if a.threadByID(a.NavHistory[i]) != nil {
+		if a.navEntryValid(a.NavHistory[i]) {
 			return true
 		}
 	}
@@ -2132,7 +2152,7 @@ func (a *App) canNavBack() bool {
 
 func (a *App) canNavForward() bool {
 	for i := a.NavIdx + 1; i < len(a.NavHistory); i++ {
-		if a.threadByID(a.NavHistory[i]) != nil {
+		if a.navEntryValid(a.NavHistory[i]) {
 			return true
 		}
 	}
@@ -2141,12 +2161,10 @@ func (a *App) canNavForward() bool {
 
 func (a *App) navBack() {
 	for i := a.NavIdx - 1; i >= 0; i-- {
-		id := a.NavHistory[i]
-		if a.threadByID(id) != nil {
+		entry := a.NavHistory[i]
+		if a.navEntryValid(entry) {
 			a.NavIdx = i
-			a.navigatingHistory = true
-			a.selectThread(id)
-			a.navigatingHistory = false
+			a.applyNavEntry(entry)
 			return
 		}
 	}
@@ -2154,12 +2172,10 @@ func (a *App) navBack() {
 
 func (a *App) navForward() {
 	for i := a.NavIdx + 1; i < len(a.NavHistory); i++ {
-		id := a.NavHistory[i]
-		if a.threadByID(id) != nil {
+		entry := a.NavHistory[i]
+		if a.navEntryValid(entry) {
 			a.NavIdx = i
-			a.navigatingHistory = true
-			a.selectThread(id)
-			a.navigatingHistory = false
+			a.applyNavEntry(entry)
 			return
 		}
 	}

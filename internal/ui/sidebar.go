@@ -141,40 +141,15 @@ func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
 }
 
 func (a *App) renderSidebar(pal components.Palette) {
-	bar := ui.Current().TitleBar()
 	ui.Column().Key("sidebar-drawer").Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Background(pal.Stage),
 		components.SidePanelLeftTransition,
 	).Children(func() {
-		ui.Row().DragWindow().Style(
-			s.Height(func() s.Length { return s.Px(max(float32(40), bar.Get().Height)) }),
-			s.Padding(func() s.Edges { return s.Pad(0, 8, 0, workspaceTitleInset(bar.Get())) }),
-			s.Align(s.Center), s.Gap(6), s.NoShrink(true),
-		).Children(func() {
-			ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
-				ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
-				ui.Text("Cove").Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.SingleLine(true))
-			})
-			ui.Dynamic(func() {
-				a.sig.sidebarRev.Get()
-				a.sig.tabsRev.Get()
-				ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					disabled := s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault))
-					components.IconButton(pal, a.t("sidebar.navBack"), icons.arrowLeft, false).
-						Key("nav-back").Disabled(!a.canNavBack()).Style(disabled).
-						OnClick(func() { a.navBack(); a.Sync() })
-					components.IconButton(pal, a.t("sidebar.navForward"), icons.arrowRight, false).
-						Key("nav-forward").Disabled(!a.canNavForward()).Style(disabled).
-						OnClick(func() { a.navForward(); a.Sync() })
-				})
-			})
-			ui.Box().Style(s.Grow(1))
-			components.IconButton(pal, a.t("tab.toggleSidebarLabel"), icons.panelLeft, false).Key("hide-sidebar").OnClick(func() {
-				a.SidebarHidden = true
-				a.markScreen()
-			})
+		a.renderSidebarTitleBar(pal, "hide-sidebar", func() {
+			a.SidebarHidden = true
+			a.markScreen()
 		})
 		a.renderSidebarContent(pal)
 	})

@@ -32,7 +32,6 @@ func (a *App) ensureSelectedAgent() *ui.Signal[Provider] {
 func (a *App) renderAgents(p components.Palette) {
 	selected := a.ensureSelectedAgent()
 	collapsed := a.ensureAgentsCollapsed()
-	bar := ui.Current().TitleBar()
 	toggle := func() {
 		label := a.t("tab.toggleSidebarLabel")
 		components.IconButton(p, label, icons.panelLeft, false).Key("agents-toggle").Tooltip(label).OnClick(func() { collapsed.Set(!collapsed.Peek()) })
@@ -44,20 +43,7 @@ func (a *App) renderAgents(p components.Palette) {
 				s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
 				components.SidePanelLeftTransition,
 			).Children(func() {
-				// Match the workspace sidebar's 40px top strip so macOS traffic lights
-				// stay vertically centered with breathing room and no cramped title text.
-				ui.Row().DragWindow().Style(
-					s.Height(func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }),
-					s.Padding(func() s.Edges { return s.Pad(0, 8, 0, workspaceTitleInset(bar.Get())) }),
-					s.Align(s.Center), s.Gap(6), s.NoShrink(true),
-				).Children(func() {
-					ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
-						ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
-						ui.Text("Cove").Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.SingleLine(true))
-					})
-					ui.Box().Style(s.Grow(1))
-					toggle()
-				})
+				a.renderSidebarTitleBar(p, "agents-toggle", func() { collapsed.Set(!collapsed.Peek()) })
 				ui.Column().Key("agents-sidebar-content").Style(
 					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 					s.Background(p.Background), s.Radius(14, 0, 0, 0),

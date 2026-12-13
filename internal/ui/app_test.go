@@ -1928,8 +1928,11 @@ func TestWorkspaceTitleBar(t *testing.T) {
 				app.setActivePage(page)
 				tester.Frame()
 				checkStrip(page + "-expanded")
-				if toggle, ok := tester.Find(label); !ok || toggle.X < bar.Left {
-					t.Errorf("%s: expected sidebar toggle clear of traffic lights, got %v", page, toggle)
+				pBack, pb := tester.Find(app.t("sidebar.navBack"))
+				pFwd, pf := tester.Find(app.t("sidebar.navForward"))
+				pToggle, pok := tester.Find(label)
+				if !pb || !pf || !pok || pBack.X < bar.Left || pBack.X > bar.Left+12 || pFwd.X < pBack.X+pBack.W || pToggle.X < pFwd.X+pFwd.W {
+					t.Errorf("%s: expected history next to window controls, then sidebar toggle: back=%v forward=%v toggle=%v", page, pBack, pFwd, pToggle)
 				}
 				if err := tester.Click(label); err != nil {
 					t.Fatal(err)
@@ -1939,6 +1942,20 @@ func TestWorkspaceTitleBar(t *testing.T) {
 				if show, ok := tester.Find(label); !ok || show.X < bar.Left || show.X > bar.Left+12 {
 					t.Errorf("%s: expected collapsed sidebar toggle next to window controls, got %v", page, show)
 				}
+				if err := tester.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tester.Advance(400 * time.Millisecond)
+			}
+			// Navigate back from inbox -> agents -> workspace, then forward to agents.
+			if err := tester.Click(app.t("sidebar.navBack")); err != nil || app.activePage != "agents" {
+				t.Fatalf("expected back from inbox to agents, got page=%q err=%v", app.activePage, err)
+			}
+			if err := tester.Click(app.t("sidebar.navBack")); err != nil || app.activePage != "" {
+				t.Fatalf("expected back from agents to workspace, got page=%q err=%v", app.activePage, err)
+			}
+			if err := tester.Click(app.t("sidebar.navForward")); err != nil || app.activePage != "agents" {
+				t.Fatalf("expected forward from workspace to agents, got page=%q err=%v", app.activePage, err)
 			}
 		})
 	}

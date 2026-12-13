@@ -78,6 +78,37 @@ func (a *App) closeTransientMenus() {
 	a.LangPicker.Open = false
 }
 
+func (a *App) renderSidebarTitleBar(pal components.Palette, toggleKey string, onToggle func()) {
+	bar := ui.Current().TitleBar()
+	ui.Row().DragWindow().Style(
+		s.Height(func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }),
+		s.Padding(func() s.Edges { return s.Pad(0, 8, 0, workspaceTitleInset(bar.Get())) }),
+		s.Align(s.Center), s.Gap(6), s.NoShrink(true),
+	).Children(func() {
+		ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
+			ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
+			ui.Text("Cove").Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.SingleLine(true))
+		})
+		ui.Dynamic(func() {
+			a.sig.sidebarRev.Get()
+			a.sig.tabsRev.Get()
+			a.sig.activePage.Get()
+			ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				disabled := s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault))
+				components.IconButton(pal, a.t("sidebar.navBack"), icons.arrowLeft, false).
+					Key("nav-back").Disabled(!a.canNavBack()).Style(disabled).
+					OnClick(func() { a.navBack(); a.Sync() })
+				components.IconButton(pal, a.t("sidebar.navForward"), icons.arrowRight, false).
+					Key("nav-forward").Disabled(!a.canNavForward()).Style(disabled).
+					OnClick(func() { a.navForward(); a.Sync() })
+			})
+		})
+		ui.Box().Style(s.Grow(1))
+		label := a.t("tab.toggleSidebarLabel")
+		components.IconButton(pal, label, icons.panelLeft, false).Key(toggleKey).Tooltip(label).OnClick(onToggle)
+	})
+}
+
 func (a *App) setActivePage(page string) {
 	a.closeTransientMenus()
 	if page == "inbox" {
@@ -88,6 +119,15 @@ func (a *App) setActivePage(page string) {
 		}
 	}
 	a.activePage = page
+	if page == "" {
+		if a.ActiveThreadID != "" {
+			a.recordNav(a.ActiveThreadID)
+		} else {
+			a.recordNav(navPagePrefix)
+		}
+	} else {
+		a.recordNav(navPagePrefix + page)
+	}
 	if page == "agents" && a.Win != nil && !a.agentUpdateChecked {
 		a.CheckAgentUpdates(false)
 	}

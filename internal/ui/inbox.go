@@ -184,7 +184,6 @@ func (a *App) renderInbox(p components.Palette) {
 	selected := a.inboxCategory
 	collapsed := a.ensureInboxCollapsed()
 	query := a.inboxQuery
-	bar := ui.Current().TitleBar()
 	items := ui.NewMemoFunc(a.inboxItems, nil)
 	hasItems := func() bool { return len(items.Get()) > 0 }
 	counts := ui.NewMemo(func() inboxCounts { return countInboxItems(items.Get()) })
@@ -204,20 +203,7 @@ func (a *App) renderInbox(p components.Palette) {
 				s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
 				components.SidePanelLeftTransition,
 			).Children(func() {
-				// Match the workspace sidebar's 40px top strip so macOS traffic lights
-				// stay vertically centered with breathing room and no cramped title text.
-				ui.Row().DragWindow().Style(
-					s.Height(func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }),
-					s.Padding(func() s.Edges { return s.Pad(0, 8, 0, workspaceTitleInset(bar.Get())) }),
-					s.Align(s.Center), s.Gap(6), s.NoShrink(true),
-				).Children(func() {
-					ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
-						ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
-						ui.Text("Cove").Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.SingleLine(true))
-					})
-					ui.Box().Style(s.Grow(1))
-					toggle()
-				})
+				a.renderSidebarTitleBar(p, "inbox-toggle", func() { collapsed.Set(!collapsed.Peek()) })
 				ui.Column().Key("inbox-sidebar-content").Style(
 					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 					s.Background(p.Background), s.Radius(14, 0, 0, 0),
@@ -295,7 +281,6 @@ func countInboxItems(items []inboxItem) inboxCounts {
 func (a *App) renderInboxCategories(p components.Palette, counts *ui.Memo[inboxCounts], query *ui.Signal[string]) {
 	selected := a.inboxCategory
 	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(8, 10, 16, 10), s.Gap(3)).Children(func() {
-		ui.Text(a.t("inbox.attention")).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Padding(0, 12, 6, 12))
 		for i, category := range inboxCategories {
 			if i == inboxUnread {
 				ui.Box().Style(s.Padding(8, 10), s.Width(s.Fill)).Children(func() { components.Divider(p) })
