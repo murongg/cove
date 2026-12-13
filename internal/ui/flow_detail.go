@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"errors"
 	"strings"
 
 	"cove/internal/components"
@@ -118,7 +119,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 	}
 
 	if f.Error != "" && state != "revise" {
-		ui.Text(truncateRunes(f.Error, 600)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Danger))
+		a.renderFlowError(p, scope+"-gate-err", errors.New(f.Error))
 	}
 	if !panel.inline {
 		a.renderFlowDelivery(p, f, state)
