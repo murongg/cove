@@ -26,11 +26,12 @@ func TestAgentsPage(t *testing.T) {
 			if tc.locale == "en" {
 				tt.Resize(880, 580)
 			}
-			a.CLIStatus = map[agent.Provider]agent.CLIStatus{
-				agent.ProviderClaude: {Installed: true, Path: "/usr/local/bin/claude"},
-				agent.ProviderCodex:  {Installed: true, Path: "/usr/local/bin/codex"},
-				agent.ProviderPi:     {Installed: false},
+			a.CLIStatus = make(map[agent.Provider]agent.CLIStatus, len(availableModels))
+			for _, m := range availableModels {
+				a.CLIStatus[agent.Provider(m.Provider)] = agent.CLIStatus{Installed: false}
 			}
+			a.CLIStatus[agent.ProviderClaude] = agent.CLIStatus{Installed: true, Path: "/usr/local/bin/claude"}
+			a.CLIStatus[agent.ProviderCodex] = agent.CLIStatus{Installed: true, Path: "/usr/local/bin/codex"}
 			a.EnabledAgents[ProviderClaude] = true
 			a.EnabledAgents[ProviderCodex] = true
 			a.AgentUpdates = map[Provider]*AgentUpdateEntry{
@@ -89,10 +90,16 @@ func TestAgentsPage(t *testing.T) {
 				t.Fatal("expected Codex quota tracking to disable")
 			}
 
-			// Missing CLI exposes one-click install controls.
+			// Missing CLI is grouped separately and shows an install callout card.
 			click("Pi")
-			if !tt.HasText(a.t("settings.agents.installNow")) {
-				t.Fatal("expected inline Install button for missing CLI")
+			if !tt.HasText(a.t("settings.agents.installNow")) || !tt.HasText(a.tf("cli.agentNotDetected", map[string]any{"agent": "Pi"})) {
+				t.Fatal("expected install callout card for missing CLI")
+			}
+			if tt.HasText(a.t("chat.tuiNewSession")) {
+				t.Fatal("expected Start new session CTA to be hidden for uninstalled CLI")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "agents-missing-"+tc.name+".png"), tt.Image())
 			}
 
 			// Collapse and reopen the Agents sidebar.
