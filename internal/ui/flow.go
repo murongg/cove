@@ -34,6 +34,8 @@ const (
 var flowSteps = [6]string{"plan", "front", "back", "test", "review", "fix"}
 var flowRoles = [6]int{0, 1, 2, 0, 3, 2}
 
+const flowDiffCacheLimit = 6
+
 type flowDiffKey struct {
 	root, base, reviewed string
 }
@@ -47,6 +49,7 @@ type flowWorkspace struct {
 	launches        map[*config.FlowStep]*int
 	prTitles        map[string]*ui.Signal[string]
 	diffCache       map[flowDiffKey][]*DiffFile
+	diffOrder       []flowDiffKey // Least recently used first.
 	diffSelected    map[string]*ui.Signal[string]
 	check           *ui.Signal[string]
 	checks          map[*config.Flow]context.CancelFunc
@@ -971,6 +974,7 @@ func (a *App) deleteFlow(f *config.Flow) {
 	}
 	delete(a.flow.autoFix, f)
 	a.cancelFlowCheck(f)
+	a.dropFlowDiffs(f)
 	delete(a.flow.prTitles, f.ID)
 	for _, prefix := range []string{"detail-" + f.ID, "inspector-" + f.ID} {
 		for scope := range a.flow.diffSelected {
