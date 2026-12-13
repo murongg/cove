@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"cove/internal/agent"
 	"cove/internal/config"
@@ -20,6 +21,14 @@ const (
 	flowTest
 	flowReview
 	flowFix
+)
+
+const (
+	flowPromptBudget   = 28000
+	flowDepReportLimit = 10000
+	flowDepMinReport   = 64
+	flowDepTruncated   = "\n… [truncated] …\n"
+	flowDepOmitted     = "[report omitted: prompt budget exceeded]"
 )
 
 var flowSteps = [6]string{"plan", "front", "back", "test", "review", "fix"}
@@ -451,6 +460,17 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 			}
 		}
 	}
+	// Reserve the scope block upfront so fixed parts (including scope) are
+	// accounted for before dividing the remaining budget across dependency reports.
+	scope := ""
+	if i >= firstTask {
+		scope = a.t("flow.scope") + "\n" + stepTitle(a, f, i)
+	}
+	type depReport struct {
+		title string
+		text  string
+	}
+	var reports []depReport
 	for _, j := range deps {
 		if stepAt(f, j).Skipped {
 			continue
@@ -458,17 +478,75 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		if th := a.threadByID(stepAt(f, j).ThreadID); th != nil {
 			for k := len(th.Messages) - 1; k >= 0; k-- {
 				if m := th.Messages[k]; !m.IsUser && m.Text != "" && (stepAt(f, j).ReportID == "" || stepAt(f, j).ReportID == m.ID) {
-					parts = append(parts, stepTitle(a, f, j)+"\n"+truncateRunes(m.Text, 10000))
+					reports = append(reports, depReport{
+						title: stepTitle(a, f, j),
+						text:  m.Text,
+					})
 					break
 				}
 			}
 		}
 	}
-	// Keep the approved assignment last. A sibling's instructions are not this worker's scope.
-	if i >= firstTask {
-		parts = append(parts, a.t("flow.scope")+"\n"+stepTitle(a, f, i))
+	if len(reports) > 0 {
+		// Count every fixed part, scope, dependency title, and "\n\n" / "\n" join
+		// separator in runes so the combined prompt stays within flowPromptBudget.
+		used := 0
+		for idx, p := range parts {
+			if idx > 0 {
+				used += 2
+			}
+			used += utf8.RuneCountInString(p)
+		}
+		if scope != "" {
+			used += 2 + utf8.RuneCountInString(scope)
+		}
+		for _, rep := range reports {
+			used += 2 + utf8.RuneCountInString(rep.title) + 1
+		}
+		perDep := 0
+		if remaining := flowPromptBudget - used; remaining > 0 {
+			perDep = min(remaining/len(reports), flowDepReportLimit)
+		}
+		for _, rep := range reports {
+			parts = append(parts, rep.title+"\n"+formatDepReport(rep.text, perDep))
+		}
+	}
+	// Keep the approved assignment last and untruncated. A sibling's instructions are not this worker's scope.
+	if scope != "" {
+		parts = append(parts, scope)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func formatDepReport(text string, budget int) string {
+	if budget > 0 && utf8.RuneCountInString(text) <= budget {
+		return text
+	}
+	if budget < flowDepMinReport {
+		return flowDepOmitted
+	}
+	return truncateHeadTail(text, budget)
+}
+
+// Preserve both the opening context and the trailing verdict/task ID when trimming
+// long dependency reports, while keeping the output within maxLen runes.
+func truncateHeadTail(s string, maxLen int) string {
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	if maxLen <= 0 {
+		return ""
+	}
+	marker := []rune(flowDepTruncated)
+	if maxLen < len(marker)+2 {
+		// Too small for head + marker + tail; keep the tail so a trailing verdict survives.
+		return string(r[len(r)-maxLen:])
+	}
+	keep := maxLen - len(marker)
+	head := keep / 2
+	tail := keep - head
+	return string(r[:head]) + flowDepTruncated + string(r[len(r)-tail:])
 }
 
 type repairGrant struct {
