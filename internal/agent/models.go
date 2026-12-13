@@ -1356,6 +1356,7 @@ func fetchDroidModels(ctx context.Context, bin, workDir string) ([]ModelChoice, 
 
 // ParseDroidSettingsModels extracts the configured default `model` and any BYOK
 // `customModels` entries from Factory Droid's `settings.json` / `settings.local.json`.
+// Only the CLI catalog or ACP can confirm which reasoning efforts a model supports.
 func ParseDroidSettingsModels(raw []byte) []ModelChoice {
 	if len(raw) == 0 {
 		return nil
@@ -1390,7 +1391,6 @@ func ParseDroidSettingsModels(raw []byte) []ModelChoice {
 			ID:       id,
 			Label:    label,
 			IconKind: icon,
-			Efforts:  standardEfforts(false),
 		})
 	}
 	if m := strings.TrimSpace(doc.Model); m != "" {
