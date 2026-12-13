@@ -70,10 +70,14 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 	var items []paletteItem
 
 	// 1. Sessions & Worktrees
+	repoByID := make(map[string]*Repo, len(a.Repos))
+	for i := range a.Repos {
+		repoByID[a.Repos[i].ID] = &a.Repos[i]
+	}
 	grpSessions := a.t("cmdPalette.groupSessions")
 	for _, th := range a.Threads {
 		thread := th
-		repo := a.repoByID(thread.RepoID)
+		repo := repoByID[thread.RepoID]
 		repoName := ""
 		if repo != nil {
 			repoName = repo.Name
@@ -342,9 +346,25 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 func (a *App) renderCommandPalette(pal components.Palette) {
 	c := ui.Current()
 	ui.Show(func() bool { return a.sig.cmdPaletteOpen.Get() }, func() {
+		// Memoize filtered palette items across the results list, footer count,
+		// and keyboard shortcuts so each keystroke builds the list once.
+		paletteItems := ui.NewMemoFunc(func() []paletteItem {
+			a.CommandPalette.Query = a.sig.cmdPaletteQuery.Get()
+			a.sig.overlayRev.Get()
+			return a.buildCommandPaletteItems()
+		}, func(x, y []paletteItem) bool {
+			if len(x) != len(y) {
+				return false
+			}
+			for i := range x {
+				if x[i].id != y[i].id || x[i].label != y[i].label || x[i].subtitle != y[i].subtitle || x[i].shortcut != y[i].shortcut {
+					return false
+				}
+			}
+			return true
+		})
 		runSelected := func() {
-			a.CommandPalette.Query = a.sig.cmdPaletteQuery.Peek()
-			items := a.buildCommandPaletteItems()
+			items := paletteItems.Get()
 			if len(items) == 0 {
 				return
 			}
@@ -366,8 +386,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 			a.closeCommandPalette()
 		})
 		ui.Shortcut(0, ui.KeyDown, func() {
-			a.CommandPalette.Query = a.sig.cmdPaletteQuery.Peek()
-			items := a.buildCommandPaletteItems()
+			items := paletteItems.Get()
 			if len(items) > 0 {
 				next := (a.sig.cmdPaletteSelected.Peek() + 1) % len(items)
 				a.CommandPalette.Selected = next
@@ -375,8 +394,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 			}
 		})
 		ui.Shortcut(0, ui.KeyUp, func() {
-			a.CommandPalette.Query = a.sig.cmdPaletteQuery.Peek()
-			items := a.buildCommandPaletteItems()
+			items := paletteItems.Get()
 			if len(items) > 0 {
 				next := (a.sig.cmdPaletteSelected.Peek() - 1 + len(items)) % len(items)
 				a.CommandPalette.Selected = next
@@ -456,9 +474,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 				ui.ScrollView().Key("cmd-palette-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(6)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						ui.Dynamic(func() {
-							a.CommandPalette.Query = a.sig.cmdPaletteQuery.Get()
-							a.sig.overlayRev.Get()
-							items := a.buildCommandPaletteItems()
+							items := paletteItems.Get()
 							if len(items) == 0 {
 								ui.Box().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 									ui.Text(a.t("cmdPalette.empty")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -587,9 +603,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 						})
 					})
 					ui.Text(func() string {
-						a.CommandPalette.Query = a.sig.cmdPaletteQuery.Get()
-						a.sig.overlayRev.Get()
-						return itoa(len(a.buildCommandPaletteItems()))
+						return itoa(len(paletteItems.Get()))
 					}).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
 			})

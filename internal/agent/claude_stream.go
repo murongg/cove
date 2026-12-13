@@ -348,30 +348,35 @@ func startClaudeStreamWithArgs(
 				if trimmed == "" {
 					return
 				}
-				var cr claudeControlRequest
-				if json.Unmarshal([]byte(trimmed), &cr) == nil {
-					switch cr.Type {
-					case "control_response":
-						// A successful write only means the stop was requested. Keep
-						// tracking the task until Claude reports its actual exit.
-						if cr.Response.Subtype == "error" && strings.HasPrefix(cr.Response.RequestID, "cove-stop-") {
-							emit(Event{Kind: EventStatus, StatusKey: "chat.stopTaskFailed"})
-						}
-						return
-					case "control_request":
-						handleControlRequest(cr)
-						return
-					case "control_cancel_request":
-						questionMu.Lock()
-						for id, question := range pendingQuestions {
-							if question.requestID == cr.RequestID {
-								question.reply.cancel()
-								delete(pendingQuestions, id)
+				// Only decode claudeControlRequest when the JSON frame actually
+				// mentions a control_* type so normal streaming tokens are not
+				// unmarshaled twice.
+				if strings.Contains(trimmed, `"control_`) {
+					var cr claudeControlRequest
+					if json.Unmarshal([]byte(trimmed), &cr) == nil {
+						switch cr.Type {
+						case "control_response":
+							// A successful write only means the stop was requested. Keep
+							// tracking the task until Claude reports its actual exit.
+							if cr.Response.Subtype == "error" && strings.HasPrefix(cr.Response.RequestID, "cove-stop-") {
+								emit(Event{Kind: EventStatus, StatusKey: "chat.stopTaskFailed"})
 							}
+							return
+						case "control_request":
+							handleControlRequest(cr)
+							return
+						case "control_cancel_request":
+							questionMu.Lock()
+							for id, question := range pendingQuestions {
+								if question.requestID == cr.RequestID {
+									question.reply.cancel()
+									delete(pendingQuestions, id)
+								}
+							}
+							questionMu.Unlock()
+							emit(Event{Kind: EventQuestions})
+							return
 						}
-						questionMu.Unlock()
-						emit(Event{Kind: EventQuestions})
-						return
 					}
 				}
 				parseLine(trimmed, func(ev Event) {

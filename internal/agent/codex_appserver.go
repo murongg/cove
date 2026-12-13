@@ -402,7 +402,7 @@ func startCodexAppServerWithArgs(
 			stderrMu       sync.Mutex
 			ioWG           sync.WaitGroup
 			msgMu          sync.Mutex
-			msgBufs        = map[string]string{}
+			msgBufs        = map[string]*strings.Builder{}
 			msgFilters     = map[string]*codexTextFilter{}
 			asyncQuestions = make(map[string]bool)
 			cmdOutBufs     = map[string]*commandBuffer{}
@@ -810,8 +810,13 @@ func startCodexAppServerWithArgs(
 				if json.Unmarshal(rawParams, &p) == nil && p.Delta != "" {
 					id := firstNonEmpty(p.ItemID, "agent-msg")
 					msgMu.Lock()
-					msgBufs[id] += p.Delta
-					full := msgBufs[id]
+					sb := msgBufs[id]
+					if sb == nil {
+						sb = &strings.Builder{}
+						msgBufs[id] = sb
+					}
+					sb.WriteString(p.Delta)
+					full := sb.String()
 					msgMu.Unlock()
 					feedAgentText(id, full, false)
 				}
@@ -898,10 +903,15 @@ func startCodexAppServerWithArgs(
 					if completed {
 						id := firstNonEmpty(it.ID, "agent-msg")
 						msgMu.Lock()
-						full := msgBufs[id]
+						var full string
+						if sb := msgBufs[id]; sb != nil {
+							full = sb.String()
+						}
 						if len(it.Text) > len(full) {
 							full = it.Text
-							msgBufs[id] = full
+							sb := &strings.Builder{}
+							sb.WriteString(full)
+							msgBufs[id] = sb
 						}
 						msgMu.Unlock()
 						feedAgentText(id, full, true)
@@ -1139,8 +1149,8 @@ func startCodexAppServerWithArgs(
 					// Some Codex versions emit the same review as an assistant message before completing the turn.
 					if reviewText != "" {
 						msgMu.Lock()
-						for _, text := range msgBufs {
-							if strings.TrimSpace(text) == reviewText {
+						for _, sb := range msgBufs {
+							if sb != nil && strings.TrimSpace(sb.String()) == reviewText {
 								reviewText = ""
 								break
 							}

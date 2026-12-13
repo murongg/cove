@@ -230,6 +230,24 @@ type ToolCallItem struct {
 
 	workerText    string
 	hookGroupOpen bool
+
+	cachedDisplayKey toolDisplayCacheKey
+	cachedDisplay    resolvedToolDisplay
+	hasCachedDisplay bool
+}
+
+type toolDisplayCacheKey struct {
+	kind     string
+	action   agent.ToolAction
+	target   string
+	summary  string
+	label    string
+	hookName string
+	command  string
+	detail   string
+	running  bool
+	worktree string
+	locale   string
 }
 
 // PlanStep is one item in a turn's live task / plan checklist.

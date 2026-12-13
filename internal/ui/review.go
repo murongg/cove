@@ -5,10 +5,65 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"cove/internal/config"
 	"github.com/egoist/mygo/ui/editor"
 )
+
+type reviewBufferCacheKey struct {
+	buf       *editor.Buffer
+	lineCount int
+	firstLine string
+	lastLine  string
+}
+
+type reviewBufferCacheEntry struct {
+	digest string
+	lines  []string
+}
+
+var (
+	reviewBufCacheMu sync.Mutex
+	reviewBufCache   = map[reviewBufferCacheKey]reviewBufferCacheEntry{}
+)
+
+// cachedReviewBufferData avoids re-reading snapshot.String(), re-hashing
+// SHA-256, and re-splitting all lines for every review note on every diffRev
+// or tabsRev update when the underlying file buffer has not changed.
+func cachedReviewBufferData(buf *editor.Buffer, snapshot editor.Snapshot, needLines bool) (string, []string) {
+	lc := snapshot.LineCount()
+	var first, last string
+	if lc > 0 {
+		first = snapshot.Line(0)
+		last = snapshot.Line(lc - 1)
+	}
+	key := reviewBufferCacheKey{buf: buf, lineCount: lc, firstLine: first, lastLine: last}
+	reviewBufCacheMu.Lock()
+	entry, ok := reviewBufCache[key]
+	reviewBufCacheMu.Unlock()
+	if ok && (!needLines || entry.lines != nil) {
+		return entry.digest, entry.lines
+	}
+
+	text := snapshot.String()
+	digest := entry.digest
+	if digest == "" {
+		digest = fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	}
+	lines := entry.lines
+	if needLines && lines == nil {
+		lines = strings.Split(text, "\n")
+	}
+
+	reviewBufCacheMu.Lock()
+	if len(reviewBufCache) >= 64 {
+		clear(reviewBufCache)
+	}
+	reviewBufCache[key] = reviewBufferCacheEntry{digest: digest, lines: lines}
+	reviewBufCacheMu.Unlock()
+	return digest, lines
+}
 
 func reviewSide(file *DiffFile, old bool) *editor.Buffer {
 	if file == nil || file.PanelDiff == nil {
@@ -55,14 +110,14 @@ func reviewLocation(anchor config.SavedReviewAnchor, file *DiffFile) (editor.Dif
 	if anchor.Old {
 		location.Side = editor.DiffOld
 	}
-	text := snapshot.String()
-	if anchor.Digest == fmt.Sprintf("%x", sha256.Sum256([]byte(text))) && anchor.End < snapshot.LineCount() {
+	digest, _ := cachedReviewBufferData(buffer, snapshot, false)
+	if anchor.Digest == digest && anchor.End < snapshot.LineCount() {
 		return location, true
 	}
 	// Re-anchor only when the selected lines and their surrounding context
 	// match in exactly one place. Repeated snippets require manual selection.
 	match := -1
-	lines := strings.Split(text, "\n")
+	_, lines := cachedReviewBufferData(buffer, snapshot, true)
 	for i := 0; i <= len(lines)-len(anchor.Context); i++ {
 		if slices.Equal(lines[i:i+len(anchor.Context)], anchor.Context) {
 			if match >= 0 {

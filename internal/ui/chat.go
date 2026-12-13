@@ -1968,9 +1968,20 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				}
 				markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular))
 			}
-			ui.Dynamic(func() {
+			linkedImages := ui.NewMemoFunc(func() []string {
 				_ = textSig.Get()
-				a.renderMessageImageGallery(pal, t, m, displayMessageText(t, m))
+				wt := ""
+				if t != nil {
+					wt = t.WorktreePath
+				}
+				return extractLinkedLocalImages(displayMessageText(t, m), wt)
+			}, slices.Equal)
+			ui.Dynamic(func() {
+				paths := linkedImages.Get()
+				if len(paths) == 0 {
+					return
+				}
+				a.renderMessageImageGalleryPaths(pal, t, m, paths)
 			})
 
 			pending := m.pendingApproval()

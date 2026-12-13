@@ -170,6 +170,7 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 	var (
 		streamedTextAny bool
 		emittedImages   = map[string]bool{}
+		lastSessionID   string
 	)
 	commands := make(map[string]bool)
 
@@ -206,7 +207,12 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 			streams[parent] = state
 		}
 		if parent == "" && env.SessionID != "" {
-			emit(Event{Kind: EventSession, SessionID: env.SessionID})
+			// Emit EventSession only when the session ID changes so every
+			// streaming token does not trigger a duplicate UI-thread wakeup.
+			if env.SessionID != lastSessionID {
+				lastSessionID = env.SessionID
+				emit(Event{Kind: EventSession, SessionID: env.SessionID})
+			}
 			goal.observe(env, len(background) > 0, emit)
 		}
 		if parent != "" {

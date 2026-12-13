@@ -150,16 +150,36 @@ func (a *App) resolveToolDisplay(item *ToolCallItem) resolvedToolDisplay {
 	if item == nil {
 		return resolvedToolDisplay{Kind: "file"}
 	}
+	cacheKey := toolDisplayCacheKey{
+		kind:     item.Kind,
+		action:   item.Action,
+		target:   item.Target,
+		summary:  item.Summary,
+		label:    item.Label,
+		hookName: item.HookName,
+		command:  item.command,
+		detail:   item.Detail,
+		running:  item.Running,
+		worktree: a.renderingWorktreePath,
+		locale:   a.currentLocaleTag(),
+	}
+	if item.hasCachedDisplay && item.cachedDisplayKey == cacheKey {
+		return item.cachedDisplay
+	}
 	detail := strings.TrimSpace(item.Detail)
 
 	if item.Kind == "status" {
 		lbl := a.localizeAgentStatus(item.Label)
-		return resolvedToolDisplay{
+		disp := resolvedToolDisplay{
 			Kind:            "status",
 			Target:          lbl,
 			AccessibleLabel: lbl,
 			ExpandedDetail:  detail,
 		}
+		item.cachedDisplayKey = cacheKey
+		item.cachedDisplay = disp
+		item.hasCachedDisplay = true
+		return disp
 	}
 
 	sem := resolveToolSemantic(item)
@@ -245,6 +265,9 @@ func (a *App) resolveToolDisplay(item *ToolCallItem) resolvedToolDisplay {
 	default:
 		disp.AccessibleLabel = disp.Target
 	}
+	item.cachedDisplayKey = cacheKey
+	item.cachedDisplay = disp
+	item.hasCachedDisplay = true
 	return disp
 }
 

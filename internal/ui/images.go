@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cove/internal/agent"
@@ -156,13 +157,64 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 	// literal path does not exist, so filenames containing literal "%" or "?"
 	// keep working.
 	if rawNonFile != "" && (strings.Contains(rawNonFile, "%") || strings.Contains(rawNonFile, "?")) {
-		if _, err := os.Stat(cleaned); err != nil {
+		if st := cachedLocalStat(cleaned); !st.exists {
 			if alt := resolveEncodedOrQueryLocalPath(rawNonFile, resolveAgainstWorktree); alt != "" {
 				cleaned = alt
 			}
 		}
 	}
 	return cleaned, line, col
+}
+
+type localStatInfo struct {
+	exists    bool
+	isDir     bool
+	size      int64
+	expiresAt time.Time
+}
+
+const (
+	localStatCacheTTL   = 2 * time.Second
+	localStatCacheLimit = 1024
+)
+
+var (
+	localStatMu    sync.Mutex
+	localStatCache = map[string]localStatInfo{}
+)
+
+// cachedLocalStat caches os.Stat results briefly so 60Hz Markdown streaming
+// (CodeLink, LinkIcon, mixed-paragraph image lookup) avoids flooding the UI
+// thread with redundant filesystem syscalls for unchanged paths.
+func cachedLocalStat(path string) localStatInfo {
+	if path == "" {
+		return localStatInfo{}
+	}
+	now := time.Now()
+	localStatMu.Lock()
+	if entry, ok := localStatCache[path]; ok && now.Before(entry.expiresAt) {
+		localStatMu.Unlock()
+		return entry
+	}
+	localStatMu.Unlock()
+
+	var info localStatInfo
+	if st, err := os.Stat(path); err == nil {
+		info = localStatInfo{
+			exists: true,
+			isDir:  st.IsDir(),
+			size:   st.Size(),
+		}
+	}
+	info.expiresAt = now.Add(localStatCacheTTL)
+
+	localStatMu.Lock()
+	if len(localStatCache) >= localStatCacheLimit {
+		clear(localStatCache)
+	}
+	localStatCache[path] = info
+	localStatMu.Unlock()
+	return info
 }
 
 func resolveEncodedOrQueryLocalPath(raw string, resolve func(string) string) string {
@@ -184,7 +236,7 @@ func resolveEncodedOrQueryLocalPath(raw string, resolve func(string) string) str
 	}
 	for _, cand := range candidates {
 		full := resolve(expandHome(cand))
-		if _, err := os.Stat(full); err == nil {
+		if st := cachedLocalStat(full); st.exists {
 			return full
 		}
 	}
@@ -264,8 +316,8 @@ func resolveCodeLinkAt(code, worktree string) (string, bool) {
 	if !hasSep && !isEditableCodeExt(path) && !isSupportedImageExt(path) {
 		return "", false
 	}
-	st, err := os.Stat(path)
-	if err != nil || st.IsDir() {
+	st := cachedLocalStat(path)
+	if !st.exists || st.isDir {
 		return "", false
 	}
 	u := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
@@ -287,11 +339,37 @@ func existingLocalImagePath(rawURL, worktreePath string) string {
 	if p == "" || !isSupportedImageExt(p) {
 		return ""
 	}
-	st, err := os.Stat(p)
-	if err != nil || st.IsDir() || st.Size() <= 0 || st.Size() > maxLocalImageBytes {
+	st := cachedLocalStat(p)
+	if !st.exists || st.isDir || st.size <= 0 || st.size > maxLocalImageBytes {
 		return ""
 	}
 	return p
+}
+
+// hasImageCandidate performs a fast, allocation-free check for common image
+// extensions so messages without any image references skip full Markdown
+// parsing on every streaming frame.
+func hasImageCandidate(src string) bool {
+	for i := 0; i < len(src); i++ {
+		if src[i] != '.' {
+			continue
+		}
+		rest := src[i+1:]
+		if len(rest) >= 3 && (strings.EqualFold(rest[:3], "png") ||
+			strings.EqualFold(rest[:3], "jpg") ||
+			strings.EqualFold(rest[:3], "gif") ||
+			strings.EqualFold(rest[:3], "bmp") ||
+			strings.EqualFold(rest[:3], "tif")) {
+			return true
+		}
+		if len(rest) >= 4 && (strings.EqualFold(rest[:4], "jpeg") ||
+			strings.EqualFold(rest[:4], "webp") ||
+			strings.EqualFold(rest[:4], "tiff") ||
+			strings.EqualFold(rest[:4], "heic")) {
+			return true
+		}
+	}
+	return false
 }
 
 // extractLinkedLocalImages finds unique existing local image files referenced
@@ -300,12 +378,15 @@ func existingLocalImagePath(rawURL, worktreePath string) string {
 // that mygo cannot render as inline bitmaps) that are NOT already rendered
 // inline by renderMarkdownImageBlock.
 func extractLinkedLocalImages(mdText, worktreePath string) []string {
-	if strings.TrimSpace(mdText) == "" {
+	if strings.TrimSpace(mdText) == "" || !hasImageCandidate(mdText) {
 		return nil
 	}
 	doc := parser.New(parser.Default)
 	doc.Set(mdText)
+	return extractLinkedLocalImagesFromDoc(doc, worktreePath)
+}
 
+func extractLinkedLocalImagesFromDoc(doc *parser.Document, worktreePath string) []string {
 	inlineRendered := make(map[string]bool)
 	seen := make(map[string]bool)
 	var out []string
@@ -1025,9 +1106,14 @@ func (a *App) renderMessageImageGallery(pal components.Palette, t *Thread, m *Me
 		return
 	}
 	paths := extractLinkedLocalImages(displayText, t.WorktreePath)
-	if len(paths) == 0 {
+	a.renderMessageImageGalleryPaths(pal, t, m, paths)
+}
+
+func (a *App) renderMessageImageGalleryPaths(pal components.Palette, t *Thread, m *Message, paths []string) {
+	if t == nil || m == nil || len(paths) == 0 {
 		return
 	}
+	_ = a.sig.chatRev.Get()
 	ui.Row().Key("msg-imgs-"+m.ID).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.Start)).Children(func() {
 		for idx, p := range paths {
 			imgPath := p
@@ -1177,6 +1263,9 @@ func collectThreadImages(t *Thread) []string {
 		if strings.TrimSpace(displayText) == "" {
 			continue
 		}
+		if !hasImageCandidate(displayText) && !strings.Contains(displayText, "![") {
+			continue
+		}
 		doc := parser.New(parser.Default)
 		doc.Set(displayText)
 		for bi := 1; bi < doc.Len(); bi++ {
@@ -1198,7 +1287,8 @@ func collectThreadImages(t *Thread) []string {
 				}
 			}
 		}
-		for _, linked := range extractLinkedLocalImages(displayText, t.WorktreePath) {
+		// Reuse the already-parsed document instead of parsing displayText twice.
+		for _, linked := range extractLinkedLocalImagesFromDoc(doc, t.WorktreePath) {
 			appendUnique(linked)
 		}
 	}
@@ -1346,19 +1436,33 @@ func (a *App) applyLightboxZoomFactor(fitScale, factor float32) {
 		next = lightboxMaxZoom
 	}
 	a.LightboxZoom = next
+	if a.sig.inited && a.sig.lightboxZoom != nil {
+		a.sig.lightboxZoom.Set(next)
+	}
+}
+
+func (a *App) setLightboxZoom(next float32) {
+	a.LightboxZoom = next
+	if a.sig.inited && a.sig.lightboxZoom != nil {
+		a.sig.lightboxZoom.Set(next)
+	}
 }
 
 func (a *App) renderImageLightbox(pal components.Palette) {
 	ui.DialogBase(a.sig.lightboxOpen, func(backdrop, panel ui.Element) {
 		var curFitScale float32 = 1
-		var curEffectiveScale float32 = 1
 		var hasImage bool
+		effectiveZoom := func() float32 {
+			if z := a.LightboxZoom; z > 0 {
+				return z
+			}
+			return curFitScale
+		}
 		zoomIn := func() {
 			if !hasImage {
 				return
 			}
-			a.LightboxZoom = stepLightboxZoom(curEffectiveScale, +1)
-			a.markOverlays()
+			a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), +1))
 		}
 		backdrop.
 			// Register Lightbox keyboard controls as OverlayShortcuts on the modal
@@ -1381,15 +1485,13 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 				if !hasImage {
 					return
 				}
-				a.LightboxZoom = stepLightboxZoom(curEffectiveScale, -1)
-				a.markOverlays()
+				a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), -1))
 			}).
 			OverlayShortcut(0, ui.Key0, func() {
 				if !hasImage {
 					return
 				}
-				a.LightboxZoom = 0
-				a.markOverlays()
+				a.setLightboxZoom(0)
 			}).
 			Style(
 				style.Background(style.RGBA(0, 0, 0, 0.72)),
@@ -1401,7 +1503,6 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 				return
 			}
 			a.applyLightboxZoomFactor(curFitScale, p.Scale)
-			a.markOverlays()
 		}).OnScroll(func(ev ui.ScrollEvent) bool {
 			if !hasImage {
 				return false
@@ -1413,13 +1514,11 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 			case !ev.Precise:
 				if ev.DY != 0 {
 					a.applyLightboxZoomFactor(curFitScale, wheelZoomFactor(ev.DY, 0.004))
-					a.markOverlays()
 				}
 				return true
 			case ev.Precise && ev.Mods&(ui.Cmd|ui.Ctrl) != 0:
 				if !ev.Momentum && ev.DY != 0 {
 					a.applyLightboxZoomFactor(curFitScale, wheelZoomFactor(ev.DY, 0.006))
-					a.markOverlays()
 				}
 				return true
 			default:
@@ -1472,28 +1571,17 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 				if natW > 0 {
 					fitScale = fitW / natW
 				}
-				effectiveScale := fitScale
-				if a.LightboxZoom > 0 {
-					effectiveScale = a.LightboxZoom
-				}
-				dispW, dispH := fitW, fitH
-				if natW > 0 && natH > 0 {
-					dispW = max(1, natW*effectiveScale)
-					dispH = max(1, natH*effectiveScale)
-				}
 				toggleZoom := func() {
 					if a.LightboxZoom > 0 {
-						a.LightboxZoom = 0
+						a.setLightboxZoom(0)
 					} else if fitScale < 0.99 {
-						a.LightboxZoom = 1.0
+						a.setLightboxZoom(1.0)
 					} else {
-						a.LightboxZoom = 2.0
+						a.setLightboxZoom(2.0)
 					}
-					a.markOverlays()
 				}
 
 				curFitScale = fitScale
-				curEffectiveScale = effectiveScale
 				hasImage = src != nil
 
 				ui.Column().Key("img-lightbox-card").Children(func() {
@@ -1586,25 +1674,31 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									style.Hover(style.Background(pal.SurfaceHover)),
 									components.HoverTransition,
 								).OnClick(func() {
-									a.LightboxZoom = stepLightboxZoom(effectiveScale, -1)
-									a.markOverlays()
+									a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), -1))
 								})
 								zoomOutBtn.Children(func() {
 									ui.Text("−").Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 								})
 
-								pctLabel := fmt.Sprintf("%.0f%%", effectiveScale*100)
-								zoomResetBtn := ui.ButtonBase().Key("img-lightbox-zoom-reset").Label(pctLabel).Style(
-									style.Padding(3, 7),
-									style.Radius(7),
-									style.Align(style.Center),
-									style.Justify(style.Center),
-									style.Cursor(style.CursorPointer),
-									style.Hover(style.Background(pal.SurfaceHover)),
-									components.HoverTransition,
-								).OnClick(toggleZoom)
-								zoomResetBtn.Children(func() {
-									ui.Text(pctLabel).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+								ui.Dynamic(func() {
+									z := a.sig.lightboxZoom.Get()
+									eff := fitScale
+									if z > 0 {
+										eff = z
+									}
+									pctLabel := fmt.Sprintf("%.0f%%", eff*100)
+									zoomResetBtn := ui.ButtonBase().Key("img-lightbox-zoom-reset").Label(pctLabel).Style(
+										style.Padding(3, 7),
+										style.Radius(7),
+										style.Align(style.Center),
+										style.Justify(style.Center),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(pal.SurfaceHover)),
+										components.HoverTransition,
+									).OnClick(toggleZoom)
+									zoomResetBtn.Children(func() {
+										ui.Text(pctLabel).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+									})
 								})
 
 								zoomInBtn := ui.ButtonBase().Key("img-lightbox-zoom-in").Label("+").Style(
@@ -1617,8 +1711,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									style.Hover(style.Background(pal.SurfaceHover)),
 									components.HoverTransition,
 								).OnClick(func() {
-									a.LightboxZoom = stepLightboxZoom(effectiveScale, +1)
-									a.markOverlays()
+									a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), +1))
 								})
 								zoomInBtn.Children(func() {
 									ui.Text("+").Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
@@ -1684,28 +1777,43 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 					// 2D scrolling when zoomed larger than the available viewport.
 					if src != nil {
 						imgSrc := src
-						renderImg := func() {
-							ui.Image(func() ui.ImageSource { return imgSrc }).Key("img-lightbox-img").
-								Label(baseName).
-								Style(style.Width(dispW), style.Height(dispH), style.Radius(8), style.Cursor(style.CursorPointer)).
-								OnClick(toggleZoom)
-						}
-						if dispW > maxW+1 || dispH > maxH+1 {
-							ui.ScrollView().Key("img-lightbox-scroll").Style(
-								style.Overflow(style.ScrollBoth),
-								style.Width(maxW),
-								style.Height(maxH),
-								style.Background(pal.SurfaceMuted),
-								style.Padding(14),
-							).Children(renderImg)
-						} else {
-							ui.Box().Key("img-lightbox-body").Style(
-								style.Padding(14),
-								style.Background(pal.SurfaceMuted),
-								style.Align(style.Center),
-								style.Justify(style.Center),
-							).Children(renderImg)
-						}
+						// Subscribe only the image viewport to lightboxZoom so
+						// 120Hz trackpad pinch/scroll does not rebuild the
+						// header toolbar or trigger syncScalarSignals().
+						ui.Dynamic(func() {
+							z := a.sig.lightboxZoom.Get()
+							eff := fitScale
+							if z > 0 {
+								eff = z
+							}
+							dispW, dispH := fitW, fitH
+							if natW > 0 && natH > 0 {
+								dispW = max(1, natW*eff)
+								dispH = max(1, natH*eff)
+							}
+							renderImg := func() {
+								ui.Image(func() ui.ImageSource { return imgSrc }).Key("img-lightbox-img").
+									Label(baseName).
+									Style(style.Width(dispW), style.Height(dispH), style.Radius(8), style.Cursor(style.CursorPointer)).
+									OnClick(toggleZoom)
+							}
+							if dispW > maxW+1 || dispH > maxH+1 {
+								ui.ScrollView().Key("img-lightbox-scroll").Style(
+									style.Overflow(style.ScrollBoth),
+									style.Width(maxW),
+									style.Height(maxH),
+									style.Background(pal.SurfaceMuted),
+									style.Padding(14),
+								).Children(renderImg)
+							} else {
+								ui.Box().Key("img-lightbox-body").Style(
+									style.Padding(14),
+									style.Background(pal.SurfaceMuted),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+								).Children(renderImg)
+							}
+						})
 					} else {
 						ui.Box().Key("img-lightbox-loading").Style(
 							style.Width(320),

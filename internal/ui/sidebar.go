@@ -183,10 +183,13 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 			)
 		})
 
+		var snap sidebarSnapshot
 		ui.List(func() []sidebarRow {
-			return a.sidebarRows(pal)
+			rows, nextSnap := a.buildSidebarRows(pal)
+			snap = nextSnap
+			return rows
 		}, func(row sidebarRow) string { return row.key }, func(row sidebarRow, _ ui.ListRow) {
-			row.draw()
+			a.drawSidebarRow(pal, row, &snap)
 		}).EstimatedRowHeight(32).Style(s.Grow(1), s.Width(s.Fill), s.Padding(0, 8, 12, 8)).Key("sidebar-list")
 
 		ui.Dynamic(func() {
@@ -231,12 +234,64 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 	})
 }
 
-// Use one scroll window for all levels. Even a single worktree can have
-// hundreds of sessions. Fresh draw functions let MyGo refresh a visible row
-// when its thread changes in place while keeping the same scroll anchor.
+type sidebarRowKind uint8
+
+const (
+	sidebarRowSection sidebarRowKind = iota
+	sidebarRowSession
+	sidebarRowRepo
+	sidebarRowWorktree
+	sidebarRowNestedSession
+)
+
+// sidebarRow is a strictly comparable value struct (no func or slice fields) so
+// MyGo's ui.List compares oldRow == newRow and reuses unchanged visible rows
+// instead of destroying and remounting them on every sidebarRev bump.
 type sidebarRow struct {
-	key  string
-	draw func()
+	key            string
+	kind           sidebarRowKind
+	id             string
+	prefix         string
+	groupKey       string
+	repoID         string
+	branch         string
+	title          string
+	repoName       string
+	avatarPath     string
+	emptyKey       string
+	addLabel       string
+	provider       Provider
+	modelLabel     string
+	status         ThreadStatus
+	thread         *Thread
+	count          int
+	groupCount     int
+	added          int
+	deleted        int
+	subRepoCount   int
+	statusFilter   int
+	topPad         float32
+	collapsed      bool
+	projectsFolded bool
+	active         bool
+	repoActive     bool
+	groupActive    bool
+	first          bool
+	last           bool
+	groupLast      bool
+	searching      bool
+	hasSessions    bool
+	hasExpandedWT  bool
+	hasPR          bool
+	showQuickRm    bool
+	pinned         bool
+	unread         bool
+	creating       bool
+	removing       bool
+	nonGit         bool
+	isMainRepo     bool
+	rmArmed        bool
+	locale         string
 }
 
 type sidebarProject struct {
@@ -244,10 +299,19 @@ type sidebarProject struct {
 	hasSessions, hasExpandedWorktree bool
 }
 
-func (a *App) sidebarRows(pal components.Palette) []sidebarRow {
+type sidebarSnapshot struct {
+	activeID       string
+	sectionThreads map[string][]*Thread
+	projectsByRepo map[string]*sidebarProject
+	reposByID      map[string]Repo
+	groupsByKey    map[string]*worktreeGroup
+}
+
+func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSnapshot) {
 	a.sig.sidebarRev.Get()
 	q := strings.ToLower(strings.TrimSpace(a.sig.searchQuery.Get()))
 	statusFilter := a.sig.statusFilter.Get()
+	locale := a.currentLocaleTag()
 	activeID := ""
 	if tab := a.activeTab(); tab != nil {
 		activeID = tab.ThreadID
@@ -256,8 +320,10 @@ func (a *App) sidebarRows(pal components.Palette) []sidebarRow {
 	var pinned, quick, projectThreads []*Thread
 	projectsCollapsed := q == "" && a.ProjectsSectionCollapsed
 	byRepo := make(map[string]*sidebarProject, len(a.Repos))
+	reposByID := make(map[string]Repo, len(a.Repos))
 	for _, repo := range a.Repos {
 		byRepo[repo.ID] = &sidebarProject{}
+		reposByID[repo.ID] = repo
 	}
 	for _, th := range a.Threads {
 		if th == nil {
@@ -288,81 +354,80 @@ func (a *App) sidebarRows(pal components.Palette) []sidebarRow {
 		}
 	}
 
-	var rows []sidebarRow
-	add := func(key string, draw func()) {
-		rows = append(rows, sidebarRow{key, draw})
+	snap := sidebarSnapshot{
+		activeID: activeID,
+		sectionThreads: map[string][]*Thread{
+			"Pinned":   pinned,
+			"Projects": projectThreads,
+			"Chats":    quick,
+		},
+		projectsByRepo: byRepo,
+		reposByID:      reposByID,
+		groupsByKey:    make(map[string]*worktreeGroup),
 	}
-	section := func(id string, count int, threads []*Thread, collapsed *bool, emptyKey, addLabel string, onAdd func()) bool {
-		folded := q == "" && *collapsed
-		add("sec-"+id, func() {
-			hasUnread := ui.NewMemo(func() bool {
-				return folded && slices.ContainsFunc(threads, (*Thread).watchUnread)
+
+	var rows []sidebarRow
+	addSection := func(id string, count int, collapsed bool, emptyKey, addLabel string) bool {
+		folded := q == "" && collapsed
+		projFolded := false
+		if id == "Projects" && q == "" && count != 0 {
+			projFolded = folded || !slices.ContainsFunc(a.Repos, func(repo Repo) bool {
+				return !a.RepoCollapsed[repo.ID]
 			})
-			var beforeAdd func()
-			if id == "Projects" && q == "" && count != 0 {
-				beforeAdd = func() {
-					collapsed := folded || !slices.ContainsFunc(a.Repos, func(repo Repo) bool {
-						return !a.RepoCollapsed[repo.ID]
-					})
-					labelKey := "sidebar.collapseProjects"
-					if collapsed {
-						labelKey = "sidebar.expandProjects"
-					}
-					sidebarDisclosureButton(pal, "projects-disclosure", a.t(labelKey), collapsed, func() {
-						a.setProjectTreeCollapsed(!collapsed)
-					})
-				}
-			}
-			header := func() {
-				a.renderSidebarSectionHeader(pal, strings.ToLower(id), a.t("sidebar.section"+id), a.t("sidebar.toggle"+id+"Section"), count, folded, hasUnread, addLabel, onAdd, func() {
-					*collapsed = !*collapsed
-					a.markSidebar()
-				}, beforeAdd)
-				if !folded && count == 0 {
-					if id != "Projects" && (q != "" || statusFilter != 0) {
-						emptyKey = "sidebar.noMatches"
-					}
-					ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85), s.Padding(2, 6, 2, 10))
-				}
-			}
-			gap := float32(5)
-			if id == "Projects" {
-				gap = 6
-			}
-			if id == "Pinned" {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(header)
-			} else {
-				ui.Box().Style(s.Width(s.Fill), s.Padding(14, 0, 0, 0)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.BorderColor(pal.Border), s.BorderWidth(1, 0, 0, 0), s.Gap(gap)).Children(header)
-				})
-			}
+		}
+		rows = append(rows, sidebarRow{
+			key:            "sec-" + id,
+			kind:           sidebarRowSection,
+			id:             id,
+			count:          count,
+			collapsed:      folded,
+			projectsFolded: projFolded,
+			searching:      q != "",
+			statusFilter:   statusFilter,
+			emptyKey:       emptyKey,
+			addLabel:       addLabel,
+			locale:         locale,
 		})
 		return !folded && count > 0
 	}
-	sessions := func(prefix string, threads []*Thread) {
+	addSessions := func(prefix string, threads []*Thread) {
 		for i, th := range threads {
-			add(prefix+th.ID, func() {
-				top := float32(2)
-				if i == 0 {
-					top = 5
-				}
-				branch := ""
-				if prefix == "pin-" {
-					branch = th.shortBranch()
-				}
-				ui.Box().Style(s.Width(s.Fill), s.Padding(top, 0, 0, 4)).Children(func() {
-					a.renderSessionRow(pal, prefix, th, nil, branch, th.ID == activeID, th.isQuickChat())
-				})
+			top := float32(2)
+			if i == 0 {
+				top = 5
+			}
+			branch := ""
+			if prefix == "pin-" {
+				branch = th.shortBranch()
+			}
+			showQuickRm := th.isQuickChat()
+			rows = append(rows, sidebarRow{
+				key:         prefix + th.ID,
+				kind:        sidebarRowSession,
+				prefix:      prefix,
+				branch:      branch,
+				title:       th.displayTitle(),
+				provider:    th.Provider,
+				modelLabel:  th.ModelLabel,
+				status:      th.Status,
+				thread:      th,
+				topPad:      top,
+				active:      th.ID == activeID,
+				showQuickRm: showQuickRm,
+				pinned:      th.Pinned,
+				unread:      th.Unread,
+				creating:    th.WorktreeCreating,
+				removing:    a.isRemovingWorktree(th),
+				rmArmed:     showQuickRm && a.isConfirmArmed(prefix+"rm-"+th.ID),
+				locale:      locale,
 			})
 		}
 	}
-	if section("Pinned", len(pinned), pinned, &a.PinnedSectionCollapsed, "sidebar.emptyPinned", "", nil) {
-		sessions("pin-", pinned)
+
+	if addSection("Pinned", len(pinned), a.PinnedSectionCollapsed, "sidebar.emptyPinned", "") {
+		addSessions("pin-", pinned)
 	}
-	if section("Projects", len(a.Repos), projectThreads, &a.ProjectsSectionCollapsed, "sidebar.emptyReposTitle", a.t("sidebar.addRepoTitle"), func() {
-		a.addLocalRepoDialog()
-		a.Sync()
-	}) {
+	if addSection("Projects", len(a.Repos), a.ProjectsSectionCollapsed, "sidebar.emptyReposTitle", a.t("sidebar.addRepoTitle")) {
 		if a.RepoCollapsed == nil {
 			a.RepoCollapsed = map[string]bool{}
 		}
@@ -374,69 +439,233 @@ func (a *App) sidebarRows(pal components.Palette) []sidebarRow {
 			groups := a.groupThreadsByWorktree(repo, project.matched, activeID)
 			active := slices.ContainsFunc(groups, func(g *worktreeGroup) bool { return g.containsActive })
 			collapsed := q == "" && a.RepoCollapsed[repo.ID]
-			add("repo-"+repo.ID, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 4), s.Gap(2)).Children(func() {
-					a.renderRepoHeader(pal, repo, project, len(groups), active, collapsed, q != "")
-					if !collapsed && len(groups) == 0 {
-						emptyKey := "sidebar.noMatches"
-						if q == "" && statusFilter == 0 {
-							if repo.NonGit {
-								emptyKey = "sidebar.emptyFolderSessions"
-							} else {
-								emptyKey = "sidebar.emptyWorktrees"
-							}
-						}
-						ui.Box().Key("repo-empty-wrap-"+repo.ID).Style(
-							s.Width(s.Fill),
-							s.Padding(1, 0, 2, 11),
-							components.DisclosureTransition,
-						).Children(func() {
-							ui.Box().Key("repo-empty-"+repo.ID).Style(
-								s.Width(s.Fill),
-								s.Padding(3, 6, 3, 10),
-								s.BorderColor(pal.BorderSubtle),
-								s.BorderWidth(0, 0, 0, 1),
-							).Children(func() {
-								ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85))
-							})
-						})
-					}
-				})
+			rows = append(rows, sidebarRow{
+				key:           "repo-" + repo.ID,
+				kind:          sidebarRowRepo,
+				repoID:        repo.ID,
+				repoName:      repo.Name,
+				avatarPath:    repo.AvatarPath,
+				nonGit:        repo.NonGit,
+				subRepoCount:  len(repo.SubRepos),
+				groupCount:    len(groups),
+				active:        active,
+				collapsed:     collapsed,
+				searching:     q != "",
+				statusFilter:  statusFilter,
+				hasSessions:   project.hasSessions,
+				hasExpandedWT: project.hasExpandedWorktree,
+				rmArmed:       a.isConfirmArmed("rm-repo-" + repo.ID),
+				locale:        locale,
 			})
 			if collapsed {
 				continue
 			}
 			for i, g := range groups {
+				snap.groupsByKey[g.key] = g
 				folded := q == "" && a.WorktreeCardCollapsed[g.key]
 				last := i == len(groups)-1
-				add("wt-"+g.key, func() {
-					sidebarRail(pal, 15, 3, i == 0, last && folded, active, func() {
-						a.renderWorktreeHeader(pal, g, activeID, q != "", folded)
-					})
+				var firstThread *Thread
+				var wtAdded, wtDeleted int
+				if len(g.threads) > 0 {
+					firstThread = g.threads[0]
+					for _, f := range firstThread.Files {
+						wtAdded += f.Added
+						wtDeleted += f.Deleted
+					}
+				}
+				rows = append(rows, sidebarRow{
+					key:          "wt-" + g.key,
+					kind:         sidebarRowWorktree,
+					groupKey:     g.key,
+					repoID:       repo.ID,
+					branch:       g.shortBranch,
+					added:        wtAdded,
+					deleted:      wtDeleted,
+					count:        len(g.threads),
+					thread:       firstThread,
+					isMainRepo:   g.isMainRepo,
+					nonGit:       repo.NonGit,
+					subRepoCount: len(repo.SubRepos),
+					first:        i == 0,
+					last:         last && folded,
+					repoActive:   active,
+					groupActive:  g.containsActive,
+					active:       g.containsActive,
+					collapsed:    folded,
+					searching:    q != "",
+					locale:       locale,
 				})
 				if folded {
 					continue
 				}
 				for j, th := range g.threads {
-					add("sess-"+th.ID, func() {
-						end := j == len(g.threads)-1
-						sidebarRail(pal, 15, 0, false, last && end, active, func() {
-							sidebarRail(pal, 10, 2, j == 0, end, g.containsActive, func() {
-								a.renderSessionRow(pal, "sess-", th, func() bool { return a.prs.worktrees[threadWorktreeKey(th)] != nil }, g.shortBranch, th.ID == activeID, g.isMainRepo || len(g.threads) > 1)
-							})
-						})
+					end := j == len(g.threads)-1
+					showQuickRm := g.isMainRepo || len(g.threads) > 1
+					rows = append(rows, sidebarRow{
+						key:         "sess-" + th.ID,
+						kind:        sidebarRowNestedSession,
+						prefix:      "sess-",
+						groupKey:    g.key,
+						branch:      g.shortBranch,
+						title:       th.displayTitle(),
+						provider:    th.Provider,
+						modelLabel:  th.ModelLabel,
+						status:      th.Status,
+						thread:      th,
+						first:       j == 0,
+						last:        end,
+						groupLast:   last && end,
+						repoActive:  active,
+						groupActive: g.containsActive,
+						active:      th.ID == activeID,
+						showQuickRm: showQuickRm,
+						pinned:      th.Pinned,
+						unread:      th.Unread,
+						creating:    th.WorktreeCreating,
+						removing:    a.isRemovingWorktree(th),
+						hasPR:       a.prs.worktrees[threadWorktreeKey(th)] != nil,
+						rmArmed:     showQuickRm && a.isConfirmArmed("sess-rm-"+th.ID),
+						locale:      locale,
 					})
 				}
 			}
 		}
 	}
-	if section("Chats", len(quick), quick, &a.ChatsSectionCollapsed, "sidebar.emptyChats", a.t("sidebar.newQuickChat"), func() {
-		a.openBlankTabInMode(a.focusedPane(), NewSessionQuick)
-		a.Sync()
-	}) {
-		sessions("chat-", quick)
+	if addSection("Chats", len(quick), a.ChatsSectionCollapsed, "sidebar.emptyChats", a.t("sidebar.newQuickChat")) {
+		addSessions("chat-", quick)
 	}
-	return rows
+	return rows, snap
+}
+
+func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sidebarSnapshot) {
+	switch row.kind {
+	case sidebarRowSection:
+		id := row.id
+		folded := row.collapsed
+		threads := snap.sectionThreads[id]
+		var collapsedPtr *bool
+		var onAdd func()
+		switch id {
+		case "Pinned":
+			collapsedPtr = &a.PinnedSectionCollapsed
+		case "Projects":
+			collapsedPtr = &a.ProjectsSectionCollapsed
+			onAdd = func() {
+				a.addLocalRepoDialog()
+				a.Sync()
+			}
+		case "Chats":
+			collapsedPtr = &a.ChatsSectionCollapsed
+			onAdd = func() {
+				a.openBlankTabInMode(a.focusedPane(), NewSessionQuick)
+				a.Sync()
+			}
+		}
+		hasUnread := ui.NewMemo(func() bool {
+			return folded && slices.ContainsFunc(threads, (*Thread).watchUnread)
+		})
+		var beforeAdd func()
+		if id == "Projects" && !row.searching && row.count != 0 {
+			beforeAdd = func() {
+				collapsed := row.projectsFolded
+				labelKey := "sidebar.collapseProjects"
+				if collapsed {
+					labelKey = "sidebar.expandProjects"
+				}
+				sidebarDisclosureButton(pal, "projects-disclosure", a.t(labelKey), collapsed, func() {
+					a.setProjectTreeCollapsed(!collapsed)
+				})
+			}
+		}
+		header := func() {
+			a.renderSidebarSectionHeader(pal, strings.ToLower(id), a.t("sidebar.section"+id), a.t("sidebar.toggle"+id+"Section"), row.count, folded, hasUnread, row.addLabel, onAdd, func() {
+				if collapsedPtr != nil {
+					*collapsedPtr = !*collapsedPtr
+				}
+				a.markSidebar()
+			}, beforeAdd)
+			if !folded && row.count == 0 {
+				emptyKey := row.emptyKey
+				if id != "Projects" && (row.searching || row.statusFilter != 0) {
+					emptyKey = "sidebar.noMatches"
+				}
+				ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85), s.Padding(2, 6, 2, 10))
+			}
+		}
+		gap := float32(5)
+		if id == "Projects" {
+			gap = 6
+		}
+		if id == "Pinned" {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(header)
+		} else {
+			ui.Box().Style(s.Width(s.Fill), s.Padding(14, 0, 0, 0)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.BorderColor(pal.Border), s.BorderWidth(1, 0, 0, 0), s.Gap(gap)).Children(header)
+			})
+		}
+
+	case sidebarRowSession:
+		if row.thread == nil {
+			return
+		}
+		ui.Box().Style(s.Width(s.Fill), s.Padding(row.topPad, 0, 0, 4)).Children(func() {
+			a.renderSessionRow(pal, row.prefix, row.thread, nil, row.branch, row.active, row.showQuickRm)
+		})
+
+	case sidebarRowRepo:
+		repo, ok := snap.reposByID[row.repoID]
+		project := snap.projectsByRepo[row.repoID]
+		if !ok || project == nil {
+			return
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 4), s.Gap(2)).Children(func() {
+			a.renderRepoHeader(pal, repo, project, row.groupCount, row.active, row.collapsed, row.searching)
+			if !row.collapsed && row.groupCount == 0 {
+				emptyKey := "sidebar.noMatches"
+				if !row.searching && row.statusFilter == 0 {
+					if repo.NonGit {
+						emptyKey = "sidebar.emptyFolderSessions"
+					} else {
+						emptyKey = "sidebar.emptyWorktrees"
+					}
+				}
+				ui.Box().Key("repo-empty-wrap-"+repo.ID).Style(
+					s.Width(s.Fill),
+					s.Padding(1, 0, 2, 11),
+					components.DisclosureTransition,
+				).Children(func() {
+					ui.Box().Key("repo-empty-"+repo.ID).Style(
+						s.Width(s.Fill),
+						s.Padding(3, 6, 3, 10),
+						s.BorderColor(pal.BorderSubtle),
+						s.BorderWidth(0, 0, 0, 1),
+					).Children(func() {
+						ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85))
+					})
+				})
+			}
+		})
+
+	case sidebarRowWorktree:
+		g := snap.groupsByKey[row.groupKey]
+		if g == nil {
+			return
+		}
+		sidebarRail(pal, 15, 3, row.first, row.last, row.repoActive, func() {
+			a.renderWorktreeHeader(pal, g, snap.activeID, row.searching, row.collapsed)
+		})
+
+	case sidebarRowNestedSession:
+		if row.thread == nil {
+			return
+		}
+		th := row.thread
+		sidebarRail(pal, 15, 0, false, row.groupLast, row.repoActive, func() {
+			sidebarRail(pal, 10, 2, row.first, row.last, row.groupActive, func() {
+				a.renderSessionRow(pal, "sess-", th, func() bool { return a.prs.worktrees[threadWorktreeKey(th)] != nil }, row.branch, row.active, row.showQuickRm)
+			})
+		})
+	}
 }
 
 // Draw each guide rail through the inter-row gap. Only the endpoints

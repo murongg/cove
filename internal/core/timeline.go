@@ -166,7 +166,17 @@ func GroupActivities[T any](raw string, reply TurnProse, items []T, includePrefi
 	}
 	samePrefix := strings.HasPrefix(raw, prose)
 	var doc *parser.Document
-	if strings.Contains(raw, "```") || strings.Contains(raw, "~~~") || strings.Contains(raw, "|") {
+	// Only parse Markdown blocks when at least one activity splits inside raw
+	// (strictly between 0 and len(raw)); boundary offsets cannot fall mid-fence
+	// or mid-table.
+	hasInteriorSplit := false
+	for _, item := range items {
+		if pos := position(item); pos > 0 && pos < len(raw) {
+			hasInteriorSplit = true
+			break
+		}
+	}
+	if hasInteriorSplit && (strings.Contains(raw, "```") || strings.Contains(raw, "~~~") || strings.Contains(raw, "|")) {
 		doc = parser.New(parser.Default)
 		doc.Set(raw)
 	}

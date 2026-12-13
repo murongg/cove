@@ -97,6 +97,7 @@ type appSignals struct {
 	fontPickerOpen          *ui.Signal[bool]
 	fontPickerSearch        *ui.Signal[string]
 	lightboxOpen            *ui.Signal[bool]
+	lightboxZoom            *ui.Signal[float32]
 }
 
 func (a *App) ensureSignals() {
@@ -178,6 +179,7 @@ func (a *App) ensureSignals() {
 	a.sig.fontPickerOpen = ui.NewSignal(a.FontPicker.Open)
 	a.sig.fontPickerSearch = ui.NewSignal(a.FontPicker.Query)
 	a.sig.lightboxOpen = ui.NewSignal(a.LightboxImagePath != "")
+	a.sig.lightboxZoom = ui.NewSignal(a.LightboxZoom)
 }
 
 func (a *App) diffPctFromWidth() float32 {
@@ -469,6 +471,13 @@ func setIfDiff[T comparable](sig *ui.Signal[T], v T) {
 }
 
 func (a *App) syncScalarSignals() {
+	a.syncScalarSignalsScope(true)
+}
+
+// syncScalarSignalsScope pushes scalar App fields into the retained signal
+// graph. Passing syncAllMessages=false avoids an O(Threads × Messages) sweep
+// during targeted UI updates (overlays, sidebar, tabs, settings, diff).
+func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	if !a.sig.inited {
 		return
 	}
@@ -542,6 +551,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.fontPickerOpen, a.FontPicker.Open)
 	setIfDiff(a.sig.fontPickerSearch, a.FontPicker.Query)
 	setIfDiff(a.sig.lightboxOpen, a.LightboxImagePath != "")
+	setIfDiff(a.sig.lightboxZoom, a.LightboxZoom)
 
 	for _, p := range a.Panes {
 		setIfDiff(p.activeTabKey, a.tabKey(p))
@@ -551,8 +561,10 @@ func (a *App) syncScalarSignals() {
 	}
 	for _, th := range a.Threads {
 		setIfDiff(th.statusSig, th.Status)
-		for _, msg := range th.Messages {
-			msg.syncSignals()
+		if syncAllMessages {
+			for _, msg := range th.Messages {
+				msg.syncSignals()
+			}
 		}
 	}
 
@@ -588,7 +600,7 @@ func (a *App) markScreen() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.screenRev)
 }
 
@@ -596,7 +608,7 @@ func (a *App) markSidebar() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.sidebarRev)
 }
 
@@ -623,7 +635,7 @@ func (a *App) markPanes() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.panesRev)
 	bumpSig(a.sig.tabsRev)
 	bumpSig(a.sig.chatRev)
@@ -633,7 +645,7 @@ func (a *App) markTabs() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.tabsRev)
 	bumpSig(a.sig.sidebarRev)
 	bumpSig(a.sig.diffRev)
@@ -643,7 +655,22 @@ func (a *App) markChat() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
+	// Only sync message signals for threads currently visible in open panes.
+	for _, p := range a.Panes {
+		if p == nil || p.ActiveTab < 0 || p.ActiveTab >= len(p.Tabs) {
+			continue
+		}
+		tab := p.Tabs[p.ActiveTab]
+		if tab == nil || tab.ThreadID == "" {
+			continue
+		}
+		if th := a.threadByID(tab.ThreadID); th != nil {
+			for _, msg := range th.Messages {
+				msg.syncSignals()
+			}
+		}
+	}
 	bumpSig(a.sig.chatRev)
 }
 
@@ -651,7 +678,7 @@ func (a *App) markDiff() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.diffRev)
 }
 
@@ -659,7 +686,7 @@ func (a *App) markOverlays() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.overlayRev)
 }
 
@@ -667,7 +694,7 @@ func (a *App) markSettings() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.settingsRev)
 }
 
@@ -675,7 +702,7 @@ func (a *App) markOnboarding() {
 	if !a.canSyncSignals() {
 		return
 	}
-	a.syncScalarSignals()
+	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.onboardingRev)
 }
 

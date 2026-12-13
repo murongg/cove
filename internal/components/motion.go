@@ -218,6 +218,8 @@ func LivePulseOpacity() func() float32 {
 	}
 }
 
+var shimmerLightHighlight = NewPalette(false).Text
+
 // TextShimmer renders single-line text with an Arc UI metallic light-sweep
 // shimmer traveling continuously left-to-right across the glyphs. A muted base
 // text layer preserves full legibility while an overlaid highlight copy is
@@ -228,7 +230,7 @@ func TextShimmer[T ui.StringValue](pal Palette, text T, mono bool, fontSize floa
 	phase := ui.Loop(period, ui.Linear)
 
 	baseCol := pal.TextMuted
-	hiCol := s.LightDark(NewPalette(false).Text, s.Hex("#FFFFFF"))
+	hiCol := s.LightDark(shimmerLightHighlight, s.Hex("#FFFFFF"))
 	if !pal.Text.Themed() {
 		if pal.Dark {
 			hiCol = s.Hex("#FFFFFF")
@@ -264,10 +266,11 @@ func TextShimmer[T ui.StringValue](pal Palette, text T, mono bool, fontSize floa
 		shine.Children(func() {
 			ui.Text(text).Style(textStyle(hiCol))
 		})
+		var stopBuf [11]ui.GradientStop
 		ui.Effect(func() {
 			p := phase.Get()
 			center := -halfBand + p*(1+2*halfBand)
-			stops := make([]ui.GradientStop, 11)
+			stops := stopBuf[:]
 			for i := range stops {
 				pos := float32(i) / float32(len(stops)-1)
 				var alpha float32

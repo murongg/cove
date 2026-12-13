@@ -422,11 +422,24 @@ type mdReplacement struct {
 	text  string
 }
 
+// hasLinkCandidate checks for http://, https://, or file:// with zero heap
+// allocations (avoiding per-frame strings.ToLower on streaming transcripts).
 func hasLinkCandidate(src string) bool {
-	lower := strings.ToLower(src)
-	return strings.Contains(lower, "http://") ||
-		strings.Contains(lower, "https://") ||
-		strings.Contains(lower, "file://")
+	for i := 0; i < len(src); i++ {
+		if src[i] != ':' || i+2 >= len(src) || src[i+1] != '/' || src[i+2] != '/' {
+			continue
+		}
+		if i >= 4 && strings.EqualFold(src[i-4:i], "http") {
+			return true
+		}
+		if i >= 5 && strings.EqualFold(src[i-5:i], "https") {
+			return true
+		}
+		if i >= 4 && strings.EqualFold(src[i-4:i], "file") {
+			return true
+		}
+	}
+	return false
 }
 
 // trimURLTrailingPunct strips sentence-ending ASCII/CJK punctuation and
@@ -725,7 +738,7 @@ func (a *App) linkIconSVG(dest string) *ui.SVG {
 		return icons.file
 	}
 	if localPath, _, _ := parseLocalFileRef(s, a.currentRenderWorktreePath()); localPath != "" {
-		if st, err := os.Stat(localPath); err == nil && !st.IsDir() {
+		if st := cachedLocalStat(localPath); st.exists && !st.isDir {
 			if isEditableCodeExt(localPath) {
 				return icons.fileCode
 			}
@@ -907,7 +920,7 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 	if localPath != "" {
 		if strings.HasPrefix(lower, "file://") {
 			isLocal = true
-		} else if st, err := os.Stat(localPath); err == nil && !st.IsDir() {
+		} else if st := cachedLocalStat(localPath); st.exists && !st.isDir {
 			isLocal = true
 		}
 	}
@@ -933,7 +946,7 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 		}
 		label := displayPath + anchor
 		return func(tip ui.Element) {
-			pal := a.resolvePalette()
+			pal := a.tooltipPalette()
 			tip.Style(components.TooltipSurface(pal), style.Padding(6, 10))
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.NoShrink(true))
@@ -946,7 +959,7 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 		ic := a.linkIconSVG(dest)
 		title := pr.Title
 		return func(tip ui.Element) {
-			pal := a.resolvePalette()
+			pal := a.tooltipPalette()
 			tip.Style(components.TooltipSurface(pal), style.Padding(7, 10), style.MaxWidth(360))
 			ui.Column().Style(style.Gap(3)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -960,4 +973,13 @@ func (a *App) buildMarkdownLinkPreview(rawURL string) func(tip ui.Element) {
 		}
 	}
 	return nil
+}
+
+// tooltipPalette returns the adaptive palette with current user fonts without
+// re-applying window themes, zoom, or rebuilding Markdown theme structs.
+func (a *App) tooltipPalette() components.Palette {
+	pal := components.AdaptivePalette()
+	pal.UIFont = a.EffectiveUIFont()
+	pal.MonoFont = a.EffectiveMonoFont()
+	return pal
 }

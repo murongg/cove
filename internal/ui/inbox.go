@@ -305,11 +305,10 @@ func (a *App) renderInboxResults(p components.Palette, items []inboxItem, query 
 		visible = append(visible, item)
 	}
 	if len(visible) > 0 {
-		ui.ScrollView().Key("inbox-list-"+strconv.Itoa(category)).Style(s.Width(s.Fill), s.MaxWidth(720), s.Grow(1), s.MinHeight(0)).Children(func() {
-			for _, item := range visible {
-				a.renderInboxItem(p, item)
-			}
-		})
+		listItems := visible
+		ui.List(func() []inboxItem { return listItems }, func(it inboxItem) string { return it.key }, func(it inboxItem, _ ui.ListRow) {
+			a.renderInboxItem(p, it)
+		}).EstimatedRowHeight(66).Key("inbox-list-"+strconv.Itoa(category)).Style(s.Width(s.Fill), s.MaxWidth(720), s.Grow(1), s.MinHeight(0))
 		return
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Justify(s.Center), s.Align(s.Center), s.Padding(0, 0, 64, 0), s.Gap(10)).Children(func() {

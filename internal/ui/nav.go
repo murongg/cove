@@ -198,12 +198,15 @@ func (a *App) renderNavRail(p components.Palette) {
 					a.setActivePage(itemPage)
 				})
 				if itemPage == "inbox" {
-					ui.Show(a.hasInboxItems, func() {
+					// Compute inboxDotTone once in a Memo so showing the dot and
+					// coloring it do not scan all threads and messages twice.
+					dotTone := ui.NewMemo(a.inboxDotTone)
+					ui.Show(func() bool { return dotTone.Get() != "" }, func() {
 						ui.Box().PassThrough(true).Style(
 							s.Position(s.Absolute), s.Top(5), s.Right(5), s.Width(7), s.Height(7),
 							s.Radius(components.RadiusPill),
 							s.Background(func() s.Color {
-								if a.inboxDotTone() == "warning" {
+								if dotTone.Get() == "warning" {
 									return p.Warning
 								}
 								return p.Unread

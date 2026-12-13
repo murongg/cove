@@ -250,56 +250,67 @@ func (a *App) renderFontPickerPopover(pal components.Palette) {
 						return
 					}
 
-					ui.ScrollView().Key("font-picker-scroll").Style(s.Width(s.Fill), s.MaxHeight(248)).Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
-							for _, fam := range filtered {
-								name := fam.Name
-								selected := strings.EqualFold(strings.TrimSpace(current), name)
-								rowAttrs := []s.Attr{
-									s.Width(s.Fill),
-									s.Padding(7, 10),
-									s.Radius(8),
-									s.Justify(s.SpaceBetween),
-									s.Align(s.Center),
-									s.Gap(8),
-									s.Cursor(s.CursorPointer),
-									components.HoverTransition,
-								}
-								if selected {
-									rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
-								} else {
-									rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
-								}
-								row := ui.ButtonBase().Key("font-opt-" + name).Label(name).Style(rowAttrs...).OnClick(func() {
-									if monoOnly {
-										a.SetMonoFont(name)
-									} else {
-										a.SetUIFont(name)
-									}
-									a.closeFontPicker()
-								})
-								row.Children(func() {
-									weight := components.WeightRegular
-									if selected {
-										weight = components.WeightMedium
-									}
-									previewStack := components.ComposeFontStack(name, fallbackStack)
-									ui.Text(name).Style(
-										s.Font(previewStack),
-										s.FontSize(13),
-										s.FontWeight(weight),
-										s.TextColor(pal.Text),
-										s.SingleLine(true),
-										s.Grow(1),
-										s.MinWidth(0),
-									)
-									if selected {
-										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))
-									}
-								})
+					type fontRowItem struct {
+						name     string
+						selected bool
+					}
+					rows := make([]fontRowItem, 0, len(filtered))
+					for _, fam := range filtered {
+						rows = append(rows, fontRowItem{
+							name:     fam.Name,
+							selected: strings.EqualFold(strings.TrimSpace(current), fam.Name),
+						})
+					}
+					listHeight := min(float32(248), float32(len(rows))*32+4)
+					// Virtualize OS font rows so opening or filtering the picker
+					// only shapes the ~8 visible font faces instead of 300-600.
+					ui.List(func() []fontRowItem { return rows }, func(it fontRowItem) string { return it.name }, func(it fontRowItem, _ ui.ListRow) {
+						name := it.name
+						selected := it.selected
+						rowAttrs := []s.Attr{
+							s.Width(s.Fill),
+							s.Height(31),
+							s.Padding(0, 10),
+							s.Radius(8),
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Cursor(s.CursorPointer),
+							components.HoverTransition,
+						}
+						if selected {
+							rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
+						} else {
+							rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						row := ui.ButtonBase().Key("font-opt-" + name).Label(name).Style(rowAttrs...).OnClick(func() {
+							if monoOnly {
+								a.SetMonoFont(name)
+							} else {
+								a.SetUIFont(name)
+							}
+							a.closeFontPicker()
+						})
+						row.Children(func() {
+							weight := components.WeightRegular
+							if selected {
+								weight = components.WeightMedium
+							}
+							previewStack := components.ComposeFontStack(name, fallbackStack)
+							ui.Text(name).Style(
+								s.Font(previewStack),
+								s.FontSize(13),
+								s.FontWeight(weight),
+								s.TextColor(pal.Text),
+								s.SingleLine(true),
+								s.Grow(1),
+								s.MinWidth(0),
+							)
+							if selected {
+								ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))
 							}
 						})
-					})
+					}).RowHeight(32).Key("font-picker-scroll").Style(s.Width(s.Fill), s.Height(listHeight))
 				})
 			})
 		})
