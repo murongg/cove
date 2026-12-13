@@ -186,6 +186,10 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 			return
 		}
 	}
+	if phase == "fix" && f.Phase != "fix" && f.Steps[flowFix].RerunRole != nil {
+		rememberFlowThread(f, f.Steps[flowFix].ThreadID)
+		f.Steps[flowFix] = config.FlowStep{}
+	}
 	if phase == "fix" && f.Phase == "verify" && f.Error != "" {
 		if a.flow.verifyErrors == nil {
 			a.flow.verifyErrors = map[*config.Flow]string{}
@@ -318,7 +322,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 				}
 			}
 			if phase == "fix" {
-				if approvedHead != "" {
+				if approvedHead != "" || f.Steps[flowFix].RerunRole != nil {
 					for _, other := range a.Threads {
 						if other.WorktreePath == trees[0].Path && (other.RunHandle != nil || other.pendingApproval() != nil) {
 							a.flowFailure(f, errors.New(a.t("confirm.worktreeBusy")))

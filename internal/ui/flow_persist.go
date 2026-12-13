@@ -16,6 +16,7 @@ func cloneFlow(f *config.Flow) config.Flow {
 		snapshot.Tasks[i].DependsOn = slices.Clone(task.DependsOn)
 	}
 	snapshot.Workers = slices.Clone(f.Workers)
+	snapshot.Steps[flowFix].RerunRole = copyTester(f.Steps[flowFix].RerunRole)
 	if f.Tester != nil {
 		tester := *f.Tester
 		snapshot.Tester = &tester
