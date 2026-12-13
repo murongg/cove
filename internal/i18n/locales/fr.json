@@ -724,6 +724,8 @@
   "settings.notifications.approvalDesc": "Afficher une notification sur le bureau quand un agent demande une approbation ou pose une question.",
   "settings.notifications.complete": "Alertes de fin",
   "settings.notifications.completeDesc": "Notifier lorsqu'une tâche en arrière-plan se termine.",
+  "settings.notifications.showHookOutput": "Afficher la sortie des hooks",
+  "settings.notifications.showHookOutputDesc": "Affiche les exécutions de hooks de l'agent et leur sortie dans les réponses du chat.",
   "settings.notifications.hookPort": "Port Hook local",
   "settings.notifications.hookPortDesc": "Port loopback 127.0.0.1 recevant les hooks Claude / Codex / Antigravity.",
   "settings.notifications.hookSetup": "Extrait Hook Claude Code",

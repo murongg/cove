@@ -724,6 +724,8 @@
   "settings.notifications.approvalDesc": "Send a desktop notification when an agent requests approval or asks a question.",
   "settings.notifications.complete": "Completion alerts",
   "settings.notifications.completeDesc": "Notify when a background worktree task finishes.",
+  "settings.notifications.showHookOutput": "Show hook output",
+  "settings.notifications.showHookOutputDesc": "Show agent hook runs and their output inside chat replies.",
   "settings.notifications.hookPort": "Local Hook port",
   "settings.notifications.hookPortDesc": "Loopback port on 127.0.0.1 receiving Claude / Codex / Antigravity hooks.",
   "settings.notifications.hookSetup": "Claude Code Hook snippet",

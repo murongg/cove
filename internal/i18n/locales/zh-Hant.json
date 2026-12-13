@@ -724,6 +724,8 @@
   "settings.notifications.approvalDesc": "Agent 請求核准或請你回答問題時傳送桌面通知。",
   "settings.notifications.complete": "完成通知",
   "settings.notifications.completeDesc": "背景 Worktree 任務完成並收到 Stop Hook 時通知。",
+  "settings.notifications.showHookOutput": "顯示 Hook 輸出",
+  "settings.notifications.showHookOutputDesc": "在 Agent 回覆中顯示 Hook 執行記錄及其輸出。",
   "settings.notifications.hookPort": "本機 Hook 連接埠",
   "settings.notifications.hookPortDesc": "監聽 127.0.0.1 接收 Claude / Codex / Antigravity 回呼。",
   "settings.notifications.hookSetup": "Claude Code Hook 設定片段",
