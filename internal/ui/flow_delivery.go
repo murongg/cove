@@ -50,7 +50,7 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 		defer cancel()
 		number, state, err := d.Run(ctx, action)
 		a.runOnUI(func() {
-			if a.flow.closed {
+			if !a.flowInRuns(f) {
 				return
 			}
 			if number > 0 {
