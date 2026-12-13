@@ -1,0 +1,166 @@
+package coveui
+
+import (
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"cove/internal/config"
+)
+
+func (a *App) flowPrompt(f *config.Flow, i int) string {
+	role := stepRole(f, i)
+	instruction := "task"
+	if i < firstTask {
+		instruction = flowSteps[i]
+	}
+	feedback := ""
+	if i == flowFix {
+		feedback = f.Feedback
+	}
+	parts := []string{a.t("flow.instruction." + instruction), role.Prompt, f.Goal, feedback}
+	if i >= firstTask {
+		parts[2] = a.t("flow.reference") + "\n" + f.Goal
+	}
+	if f.PreviousRound != "" {
+		parts[1] += "\n" + a.t("team.previous") + "\n" + f.PreviousRound + "\n"
+	}
+	dependencies := [6][]int{
+		flowFront: {flowPlan}, flowBack: {flowPlan},
+		flowReview: {flowTest}, flowFix: {flowTest, flowReview},
+	}
+	if i == flowTest || i == flowReview || i == flowFix {
+		parts = append(parts, taskSummary(f))
+		if i == flowFix {
+			if verifyErr := a.flow.verifyErrors[f]; verifyErr != "" {
+				parts = append(parts, verifyErr)
+			}
+			parts = append(parts, f.RepairOwner)
+		} else {
+			parts = append(parts, a.t("flow.verdict"))
+		}
+	}
+	if i == flowReview && f.BaseSHA != "" {
+		parts = append(parts, "git diff "+f.BaseSHA+"..."+f.Reviewed)
+	}
+	if i == flowPlan && f.Phase == "split" {
+		parts[0] = a.taskContract(f)
+		dependencies[flowPlan] = []int{flowPlan}
+	}
+	var deps []int
+	if i >= firstTask {
+		// Include Phase 1 architecture/interface analysis (pinned via ReportID) without leaking split JSON.
+		if f.Steps[flowPlan].ReportID != "" {
+			deps = append(deps, flowPlan)
+		}
+		// The approved plan can differ from the original JSON in the planning session.
+		for _, id := range f.Tasks[i-firstTask].DependsOn {
+			if j := ownerIndex(f, id); j >= 0 && !slices.Contains(deps, j) {
+				deps = append(deps, j)
+			}
+		}
+	} else if i == flowTest {
+		deps = append(workerIndexes(f), flowFix)
+	} else {
+		deps = dependencies[i]
+	}
+	if previous := stepAt(f, i).Previous; previous != "" {
+		parts = append(parts, a.t("flow.handoff"))
+		if th := a.threadByID(previous); th != nil {
+			for k := len(th.Messages) - 1; k >= 0; k-- {
+				m := th.Messages[k]
+				if !m.IsUser && m.Text != "" {
+					parts = append(parts, truncateRunes(m.Text, 4000))
+					break
+				}
+			}
+		}
+	}
+	// Reserve the scope block upfront so fixed parts (including scope) are
+	// accounted for before dividing the remaining budget across dependency reports.
+	scope := ""
+	if i >= firstTask {
+		scope = a.t("flow.scope") + "\n" + stepTitle(a, f, i)
+	}
+	type depReport struct {
+		title string
+		text  string
+	}
+	var reports []depReport
+	for _, j := range deps {
+		if stepAt(f, j).Skipped {
+			continue
+		}
+		if th := a.threadByID(stepAt(f, j).ThreadID); th != nil {
+			for k := len(th.Messages) - 1; k >= 0; k-- {
+				if m := th.Messages[k]; !m.IsUser && m.Text != "" && (stepAt(f, j).ReportID == "" || stepAt(f, j).ReportID == m.ID) {
+					reports = append(reports, depReport{
+						title: stepTitle(a, f, j),
+						text:  m.Text,
+					})
+					break
+				}
+			}
+		}
+	}
+	if len(reports) > 0 {
+		// Count every fixed part, scope, dependency title, and "\n\n" / "\n" join
+		// separator in runes so the combined prompt stays within flowPromptBudget.
+		used := 0
+		for idx, p := range parts {
+			if idx > 0 {
+				used += 2
+			}
+			used += utf8.RuneCountInString(p)
+		}
+		if scope != "" {
+			used += 2 + utf8.RuneCountInString(scope)
+		}
+		for _, rep := range reports {
+			used += 2 + utf8.RuneCountInString(rep.title) + 1
+		}
+		perDep := 0
+		if remaining := flowPromptBudget - used; remaining > 0 {
+			perDep = min(remaining/len(reports), flowDepReportLimit)
+		}
+		for _, rep := range reports {
+			parts = append(parts, rep.title+"\n"+formatDepReport(rep.text, perDep))
+		}
+	}
+	// Keep the approved assignment last and untruncated. A sibling's instructions are not this worker's scope.
+	if scope != "" {
+		parts = append(parts, scope)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func formatDepReport(text string, budget int) string {
+	if budget > 0 && utf8.RuneCountInString(text) <= budget {
+		return text
+	}
+	if budget < flowDepMinReport {
+		return flowDepOmitted
+	}
+	return truncateHeadTail(text, budget)
+}
+
+// Preserve both the opening context and the trailing verdict/task ID when trimming
+// long dependency reports, while keeping the output within maxLen runes.
+func truncateHeadTail(s string, maxLen int) string {
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	if maxLen <= 0 {
+		return ""
+	}
+	marker := []rune(flowDepTruncated)
+	if maxLen < len(marker)+2 {
+		// Too small for head + marker + tail; keep the tail so a trailing verdict survives.
+		return string(r[len(r)-maxLen:])
+	}
+	keep := maxLen - len(marker)
+	head := keep / 2
+	tail := keep - head
+	return string(r[:head]) + flowDepTruncated + string(r[len(r)-tail:])
+}
