@@ -187,6 +187,15 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			},
 		},
 		{
+			id:       "act-open-agents",
+			labelKey: "agents.title",
+			icon:     icons.brain,
+			run: func() {
+				a.ShowSettings = false
+				a.setActivePage("agents")
+			},
+		},
+		{
 			id:       "act-open-inbox",
 			labelKey: "inbox.title",
 			icon:     icons.inbox,

@@ -1924,19 +1924,21 @@ func TestWorkspaceTitleBar(t *testing.T) {
 			if err := tester.Click(label); err != nil || app.SidebarHidden {
 				t.Fatalf("reopen sidebar: %v", err)
 			}
-			app.setActivePage("inbox")
-			tester.Frame()
-			checkStrip("inbox-expanded")
-			if toggle, ok := tester.Find(label); !ok || toggle.X < bar.Left {
-				t.Errorf("expected inbox sidebar toggle clear of traffic lights, got %v", toggle)
-			}
-			if err := tester.Click(label); err != nil {
-				t.Fatal(err)
-			}
-			tester.Advance(400 * time.Millisecond)
-			checkStrip("inbox-collapsed")
-			if show, ok := tester.Find(label); !ok || show.X < bar.Left || show.X > bar.Left+12 {
-				t.Errorf("expected collapsed inbox sidebar toggle next to window controls, got %v", show)
+			for _, page := range []string{"agents", "inbox"} {
+				app.setActivePage(page)
+				tester.Frame()
+				checkStrip(page + "-expanded")
+				if toggle, ok := tester.Find(label); !ok || toggle.X < bar.Left {
+					t.Errorf("%s: expected sidebar toggle clear of traffic lights, got %v", page, toggle)
+				}
+				if err := tester.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tester.Advance(400 * time.Millisecond)
+				checkStrip(page + "-collapsed")
+				if show, ok := tester.Find(label); !ok || show.X < bar.Left || show.X > bar.Left+12 {
+					t.Errorf("%s: expected collapsed sidebar toggle next to window controls, got %v", page, show)
+				}
 			}
 		})
 	}
@@ -2007,15 +2009,17 @@ func TestDesktopTitleBarInsets(t *testing.T) {
 			}
 			capture("split-small")
 			resize(1320)
-			app.setActivePage("inbox")
-			tester.Frame()
-			capture("inbox")
-			check("inbox.workspace")
-			if err := tester.Click(app.t("tab.toggleSidebarLabel")); err != nil {
-				t.Fatal(err)
+			for _, page := range []string{"agents", "inbox"} {
+				app.setActivePage(page)
+				tester.Frame()
+				capture(page)
+				check("inbox.workspace")
+				if err := tester.Click(app.t("tab.toggleSidebarLabel")); err != nil {
+					t.Fatal(err)
+				}
+				check("tab.toggleSidebarLabel")
+				check("inbox.workspace")
 			}
-			check("tab.toggleSidebarLabel")
-			check("inbox.workspace")
 		})
 	}
 }

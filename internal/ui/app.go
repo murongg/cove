@@ -36,6 +36,8 @@ const defaultSidebarWidth = 260
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
 	activePage       string
+	selectedAgent    *ui.Signal[Provider]
+	agentsCollapsed  *ui.Signal[bool]
 	inboxCategory    *ui.Signal[int]
 	inboxCollapsed   *ui.Signal[bool]
 	inboxQuery       *ui.Signal[string]
@@ -1923,7 +1925,11 @@ func (a *App) View() {
 						a.renderNavRail(activePal)
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
 							ui.DynamicOn(a.sig.activePage.Get, func(page string) {
-								if page == "inbox" {
+								switch page {
+								case "agents":
+									a.renderAgents(activePal)
+									return
+								case "inbox":
 									a.renderInbox(activePal)
 									return
 								}

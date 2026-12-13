@@ -45,6 +45,13 @@ func (a *App) ensureInboxCollapsed() *ui.Signal[bool] {
 	return a.inboxCollapsed
 }
 
+func (a *App) ensureAgentsCollapsed() *ui.Signal[bool] {
+	if a.agentsCollapsed == nil {
+		a.agentsCollapsed = ui.NewSignal(false)
+	}
+	return a.agentsCollapsed
+}
+
 func (a *App) ensureQuotaPopoverOpen() *ui.Signal[bool] {
 	if a.quotaPopoverOpen == nil {
 		a.quotaPopoverOpen = ui.NewSignal(false)
@@ -87,6 +94,7 @@ func (a *App) setActivePage(page string) {
 func (a *App) renderNavRail(p components.Palette) {
 	bar := ui.Current().TitleBar()
 	inboxCollapsed := a.ensureInboxCollapsed()
+	agentsCollapsed := a.ensureAgentsCollapsed()
 	ui.Column().Key("nav-rail").Style(
 		s.Width(navRailWidth), s.Height(s.Fill), s.NoShrink(true), s.Background(p.Stage),
 		s.Align(s.Center), s.Padding(0, 0, 12, 0), s.Gap(7),
@@ -97,10 +105,14 @@ func (a *App) renderNavRail(p components.Palette) {
 		// When a page's rounded sidebar card is visible, its own left border separates
 		// it from the rail; draw the rail edge only when the sidebar is collapsed.
 		ui.Show(func() bool {
-			if a.sig.activePage.Get() == "inbox" {
+			switch a.sig.activePage.Get() {
+			case "agents":
+				return agentsCollapsed.Get()
+			case "inbox":
 				return inboxCollapsed.Get()
+			default:
+				return a.sig.sidebarHidden.Get()
 			}
-			return a.sig.sidebarHidden.Get()
 		}, func() {
 			ui.Box().PassThrough(true).Style(
 				s.Position(s.Absolute), s.Right(0), s.Bottom(0), s.Width(1), s.Background(p.BorderSubtle),
@@ -114,6 +126,7 @@ func (a *App) renderNavRail(p components.Palette) {
 			icon        *ui.SVG
 		}{
 			{"", "app.menu.workspace", icons.chatIcon},
+			{"agents", "agents.title", icons.brain},
 			{"inbox", "inbox.title", icons.inbox},
 		} {
 			itemPage := item.page
