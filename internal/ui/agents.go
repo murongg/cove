@@ -97,7 +97,7 @@ func (a *App) renderAgents(p components.Palette) {
 								editing := ui.NewSignal(false)
 								ui.Dynamic(func() {
 									a.sig.flowRev.Get()
-									ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderTeam(p, f, editing) })
+									ui.DynamicOn(a.flowStatusKey, func(_ uint64) { a.renderTeam(p, f, editing) })
 								})
 							})
 						}

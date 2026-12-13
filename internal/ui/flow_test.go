@@ -703,3 +703,132 @@ func TestFlowRoleProviderPicker(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowStatusKeyHash(t *testing.T) {
+	t.Run("empty runs are stable without panic", func(t *testing.T) {
+		bare := &App{}
+		var k1 uint64 = bare.flowStatusKey()
+		k2 := bare.flowStatusKey()
+		if k1 != k2 {
+			t.Fatalf("expected stable empty hash on bare app, got %d vs %d", k1, k2)
+		}
+
+		a, _ := newHeadlessApp(false, "en")
+		defer a.Close()
+		a.flow.runs = nil
+		e1 := a.flowStatusKey()
+		a.flow.runs = []*config.Flow{}
+		e2 := a.flowStatusKey()
+		if e1 != e2 {
+			t.Fatalf("expected stable empty hash, got %d vs %d", e1, e2)
+		}
+	})
+
+	t.Run("tracks state, blocked, selected-busy, and running thread turnRev", func(t *testing.T) {
+		a, _ := newHeadlessApp(false, "en")
+		defer a.Close()
+		role := config.AgentRole{Provider: "codex"}
+		f1 := a.newFlow(a.Repos[0], "First flow", [4]config.AgentRole{role, role, role, role})
+		f2 := a.newFlow(a.Repos[0], "Second flow", [4]config.AgentRole{role, role, role, role})
+		f1.State = "build"
+		f2.State = "draft"
+
+		runningTh := &Thread{ID: "running-step-thread", RepoID: a.Repos[0].ID, Provider: ProviderCodex, Status: StatusRunning}
+		idleTh := &Thread{ID: "idle-step-thread", RepoID: a.Repos[0].ID, Provider: ProviderCodex, Status: StatusReady}
+		a.Threads = append(a.Threads, runningTh, idleTh)
+		f1.Steps[flowFront] = config.FlowStep{Running: true, ThreadID: runningTh.ID}
+		f2.Steps[flowBack] = config.FlowStep{Running: false, ThreadID: idleTh.ID}
+
+		// Identical state produces identical hash.
+		base := a.flowStatusKey()
+		if again := a.flowStatusKey(); again != base {
+			t.Fatalf("expected equal hash for unchanged state: %d vs %d", base, again)
+		}
+		// Bumping sidebarRev alone without changing flow state keeps the hash stable.
+		bumpSig(a.sig.sidebarRev)
+		if afterSidebar := a.flowStatusKey(); afterSidebar != base {
+			t.Fatalf("expected hash unchanged when only sidebarRev bumps: %d vs %d", base, afterSidebar)
+		}
+
+		// Flow state change alters hash.
+		f2.State = "review"
+		afterState := a.flowStatusKey()
+		if afterState == base {
+			t.Fatal("expected hash to change when a flow state changes")
+		}
+		f2.State = "draft"
+
+		// Blocked state change (missing running thread) alters hash.
+		f1.Steps[flowFront].ThreadID = "missing-thread"
+		afterBlocked := a.flowStatusKey()
+		if afterBlocked == base {
+			t.Fatal("expected hash to change when a running step becomes blocked")
+		}
+		f1.Steps[flowFront].ThreadID = runningTh.ID
+
+		// Action state change (pending approval -> authorize) alters hash.
+		ap := &ApprovalCard{ID: "ap-hash", Headline: "Approve tool", State: ApprovalPending}
+		runningTh.Messages = []*Message{{ID: "m-ap", Approvals: []*ApprovalCard{ap}}}
+		afterAuthorize := a.flowStatusKey()
+		if afterAuthorize == base {
+			t.Fatal("expected hash to change when a running thread enters authorize state")
+		}
+		runningTh.Messages = nil
+
+		// Selected + busy flag alters hash.
+		a.flow.selected = f1
+		afterSelectedBusy := a.flowStatusKey()
+		if afterSelectedBusy == base {
+			t.Fatal("expected hash to change when a busy flow becomes selected")
+		}
+		a.flow.selected = nil
+
+		// Running thread turnRev change alters hash.
+		beforeTurn := a.flowStatusKey()
+		if runningTh.turnRev == nil {
+			t.Fatal("expected flowStatusKey to initialize and track running thread turnRev")
+		}
+		bumpSig(runningTh.turnRev)
+		afterTurn := a.flowStatusKey()
+		if afterTurn == beforeTurn {
+			t.Fatal("expected hash to change when a running thread's turnRev changes")
+		}
+
+		// Non-running thread turnRev change does not alter hash.
+		if idleTh.turnRev == nil {
+			idleTh.turnRev = ui.NewSignal(0)
+		}
+		bumpSig(idleTh.turnRev)
+		if afterIdleTurn := a.flowStatusKey(); afterIdleTurn != afterTurn {
+			t.Fatalf("expected hash unchanged for non-running thread turnRev: %d vs %d", afterTurn, afterIdleTurn)
+		}
+
+		// Computing the status key allocates no intermediate strings.
+		if allocs := testing.AllocsPerRun(50, func() { _ = a.flowStatusKey() }); allocs != 0 {
+			t.Fatalf("expected 0 allocs per flowStatusKey call, got %.1f", allocs)
+		}
+	})
+
+	t.Run("updates mounted flow card when running thread turnRev bumps", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		role := config.AgentRole{Provider: "codex"}
+		f := a.newFlow(a.Repos[0], "Reactive status card", [4]config.AgentRole{role, role, role, role})
+		f.State, f.Phase = "build", "build"
+		th := &Thread{ID: "reactive-worker", RepoID: a.Repos[0].ID, Provider: ProviderCodex, Status: StatusRunning}
+		a.Threads = append(a.Threads, th)
+		f.Steps[flowFront] = config.FlowStep{Running: true, ThreadID: th.ID}
+		a.showFlow(f)
+		tt.Frame()
+		if tt.HasText("Approve reactive tool") {
+			t.Fatal("unexpected approval before turn update")
+		}
+		ap := &ApprovalCard{ID: "ap-reactive", Headline: "Approve reactive tool", State: ApprovalPending}
+		th.Messages = []*Message{{ID: "m-reactive", Approvals: []*ApprovalCard{ap}}}
+		a.syncThreadTurn(th)
+		tt.Frame()
+		if !tt.HasText("Approve reactive tool") {
+			t.Fatal("flow card did not re-render when running thread turnRev bumped")
+		}
+	})
+}
