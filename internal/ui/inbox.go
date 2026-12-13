@@ -178,15 +178,13 @@ func (a *App) renderInbox(p components.Palette) {
 	if a.inboxCategory == nil {
 		a.inboxCategory = ui.NewSignal(inboxAll)
 	}
-	if a.inboxCollapsed == nil {
-		a.inboxCollapsed = ui.NewSignal(false)
-	}
 	if a.inboxQuery == nil {
 		a.inboxQuery = ui.NewSignal("")
 	}
 	selected := a.inboxCategory
-	collapsed := a.inboxCollapsed
+	collapsed := a.ensureInboxCollapsed()
 	query := a.inboxQuery
+	bar := ui.Current().TitleBar()
 	items := ui.NewMemoFunc(a.inboxItems, nil)
 	hasItems := func() bool { return len(items.Get()) > 0 }
 	counts := ui.NewMemo(func() inboxCounts { return countInboxItems(items.Get()) })
@@ -199,19 +197,38 @@ func (a *App) renderInbox(p components.Palette) {
 		title := a.t("tab.toggleSidebarLabel")
 		components.IconButton(p, title, icons.panelLeft, false).Key("inbox-toggle").Tooltip(title).OnClick(func() { collapsed.Set(!collapsed.Peek()) })
 	}
-	sidebarHeader, contentHeader := panelHeaders(p, collapsed)
+	contentHeader := panelContentHeader(p, collapsed)
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return !collapsed.Get() }, func() {
 			ui.Column().Key("inbox-sidebar").Style(
 				s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
-				s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle),
 				components.SidePanelLeftTransition,
 			).Children(func() {
-				ui.Row().DragWindow().Style(sidebarHeader).Children(func() {
-					ui.Text(a.t("inbox.title")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				// Match the workspace sidebar's 40px top strip so macOS traffic lights
+				// stay vertically centered with breathing room and no cramped title text.
+				ui.Row().DragWindow().Style(
+					s.Height(func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }),
+					s.Padding(func() s.Edges { return s.Pad(0, 8, 0, workspaceTitleInset(bar.Get())) }),
+					s.Align(s.Center), s.Gap(6), s.NoShrink(true),
+				).Children(func() {
+					ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
+						ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
+						ui.Text("Cove").Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.SingleLine(true))
+					})
+					ui.Box().Style(s.Grow(1))
 					toggle()
 				})
-				a.renderInboxCategories(p, counts, query)
+				ui.Column().Key("inbox-sidebar-content").Style(
+					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+					s.Background(p.Background), s.Radius(14, 0, 0, 0),
+					s.BorderWidth(1, 1, 0, 1), s.BorderColor(p.BorderSubtle),
+				).Children(func() {
+					ui.Text(a.t("inbox.title")).Style(
+						s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
+						s.TextColor(p.Text), s.SingleLine(true), s.Padding(14, 14, 2, 22), s.NoShrink(true),
+					)
+					a.renderInboxCategories(p, counts, query)
+				})
 			})
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
@@ -220,12 +237,12 @@ func (a *App) renderInbox(p components.Palette) {
 				ui.Dynamic(func() {
 					// Avoid repeating "Inbox" beside the expanded sidebar header; show the active category instead.
 					if collapsed.Get() {
-						ui.Icon(icons.inbox).Style(s.FontSize(16), s.TextColor(p.TextSecondary), s.NoShrink(true))
-						ui.Text(a.t("inbox.title")).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+						ui.Icon(icons.inbox).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
+						ui.Text(a.t("inbox.title")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 					} else {
 						cat := inboxCategories[selected.Get()]
 						ui.Icon(cat.icon).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
-						ui.Text(a.t(cat.label)).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+						ui.Text(a.t(cat.label)).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 					}
 				})
 				components.GhostButton(p, a.t("inbox.workspace"), icons.arrowLeft, p.TextSecondary, false).Key("inbox-workspace").OnClick(func() { a.setActivePage("") })
@@ -277,7 +294,7 @@ func countInboxItems(items []inboxItem) inboxCounts {
 
 func (a *App) renderInboxCategories(p components.Palette, counts *ui.Memo[inboxCounts], query *ui.Signal[string]) {
 	selected := a.inboxCategory
-	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(16, 10), s.Gap(3)).Children(func() {
+	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(8, 10, 16, 10), s.Gap(3)).Children(func() {
 		ui.Text(a.t("inbox.attention")).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Padding(0, 12, 6, 12))
 		for i, category := range inboxCategories {
 			if i == inboxUnread {

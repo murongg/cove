@@ -1924,6 +1924,20 @@ func TestWorkspaceTitleBar(t *testing.T) {
 			if err := tester.Click(label); err != nil || app.SidebarHidden {
 				t.Fatalf("reopen sidebar: %v", err)
 			}
+			app.setActivePage("inbox")
+			tester.Frame()
+			checkStrip("inbox-expanded")
+			if toggle, ok := tester.Find(label); !ok || toggle.X < bar.Left {
+				t.Errorf("expected inbox sidebar toggle clear of traffic lights, got %v", toggle)
+			}
+			if err := tester.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(400 * time.Millisecond)
+			checkStrip("inbox-collapsed")
+			if show, ok := tester.Find(label); !ok || show.X < bar.Left || show.X > bar.Left+12 {
+				t.Errorf("expected collapsed inbox sidebar toggle next to window controls, got %v", show)
+			}
 		})
 	}
 }

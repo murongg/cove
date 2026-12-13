@@ -9,35 +9,40 @@ import (
 
 const (
 	navRailWidth              = 48
-	panelHeaderHeight float32 = 52
+	panelHeaderHeight float32 = 40
 )
 
 // TitleBar.Left is measured from the window edge. Both sidebar and tab strip
 // already start one navigation rail in from that edge.
 func workspaceTitleInset(bar ui.TitleBar) float32 {
-	return max(8, bar.Left-navRailWidth+4)
+	return max(8, bar.Left-navRailWidth+8)
 }
 
 // GTK can place window controls on either or both sides. Only the panel
 // touching each window edge should reserve the corresponding inset.
-func panelHeaders(p components.Palette, collapsed *ui.Signal[bool]) (sidebar, content s.Attr) {
+func panelContentHeader(p components.Palette, collapsed *ui.Signal[bool]) s.Attr {
 	bar := ui.Current().TitleBar()
-	common := s.Of(
+	return s.Of(
 		s.Height(func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }),
-		s.NoShrink(true), s.Align(s.Center), s.Gap(10),
+		s.NoShrink(true), s.Align(s.Center), s.Gap(8),
+		s.Background(p.Stage),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle),
+		s.Dynamic(func() s.Attr {
+			b := bar.Get()
+			left := float32(18)
+			if collapsed.Get() {
+				left = workspaceTitleInset(b)
+			}
+			return s.Padding(0, 14+b.Right, 0, left)
+		}),
 	)
-	sidebar = s.Of(common, s.Padding(func() s.Edges {
-		return s.Pad(0, 12, 0, max(18, workspaceTitleInset(bar.Get())))
-	}))
-	content = s.Of(common, s.Dynamic(func() s.Attr {
-		b := bar.Get()
-		if collapsed.Get() {
-			return s.Of(s.Background(p.Stage), s.Padding(0, 18+b.Right, 0, workspaceTitleInset(b)))
-		}
-		return s.Of(s.Background(p.Background), s.Padding(0, 18+b.Right, 0, 18))
-	}))
-	return sidebar, content
+}
+
+func (a *App) ensureInboxCollapsed() *ui.Signal[bool] {
+	if a.inboxCollapsed == nil {
+		a.inboxCollapsed = ui.NewSignal(false)
+	}
+	return a.inboxCollapsed
 }
 
 func (a *App) ensureQuotaPopoverOpen() *ui.Signal[bool] {
@@ -81,20 +86,25 @@ func (a *App) setActivePage(page string) {
 
 func (a *App) renderNavRail(p components.Palette) {
 	bar := ui.Current().TitleBar()
+	inboxCollapsed := a.ensureInboxCollapsed()
 	ui.Column().Key("nav-rail").Style(
 		s.Width(navRailWidth), s.Height(s.Fill), s.NoShrink(true), s.Background(p.Stage),
 		s.Align(s.Center), s.Padding(0, 0, 12, 0), s.Gap(7),
 	).Children(func() {
 		ui.Box().DragWindow().Style(s.Height(func() s.Length {
-			return s.Px(max(float32(40), bar.Get().Height))
+			return s.Px(max(panelHeaderHeight, bar.Get().Height))
 		}), s.Width(s.Fill), s.NoShrink(true))
-		ui.Show(func() bool { return a.sig.activePage.Get() != "" || a.sig.sidebarHidden.Get() }, func() {
+		// When a page's rounded sidebar card is visible, its own left border separates
+		// it from the rail; draw the rail edge only when the sidebar is collapsed.
+		ui.Show(func() bool {
+			if a.sig.activePage.Get() == "inbox" {
+				return inboxCollapsed.Get()
+			}
+			return a.sig.sidebarHidden.Get()
+		}, func() {
 			ui.Box().PassThrough(true).Style(
 				s.Position(s.Absolute), s.Right(0), s.Bottom(0), s.Width(1), s.Background(p.BorderSubtle),
 				s.Top(func() s.Length {
-					if a.sig.activePage.Get() == "" {
-						return s.Px(max(float32(40), bar.Get().Height))
-					}
 					return s.Px(max(panelHeaderHeight, bar.Get().Height))
 				}),
 			)
