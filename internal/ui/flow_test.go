@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -936,4 +937,51 @@ func TestFlowStatusKeyHash(t *testing.T) {
 			t.Fatal("flow card did not re-render when running thread turnRev bumped")
 		}
 	})
+}
+
+func TestFlowDiffCacheLRU(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	keys := make([]flowDiffKey, flowDiffCacheLimit+3)
+	for i := range keys {
+		keys[i] = flowDiffKey{root: "repo", base: "base", reviewed: fmt.Sprintf("review-%d", i)}
+		a.flowDiffStore(keys[i], []*DiffFile{{Path: keys[i].reviewed}})
+		want := min(i+1, flowDiffCacheLimit)
+		if len(a.flow.diffCache) != want || len(a.flow.diffOrder) != want {
+			t.Fatalf("write %d: cache/order sizes = %d/%d, want %d", i, len(a.flow.diffCache), len(a.flow.diffOrder), want)
+		}
+	}
+	if files, ok := a.flowDiffLookup(keys[3]); !ok || len(files) != 1 || files[0].Path != keys[3].reviewed {
+		t.Fatalf("oldest surviving diff = %v, hit = %v", files, ok)
+	}
+	a.flowDiffStore(keys[0], []*DiffFile{{Path: "reloaded"}})
+	if _, ok := a.flowDiffLookup(keys[4]); ok {
+		t.Error("least recently used diff survived")
+	}
+	if _, ok := a.flowDiffLookup(keys[3]); !ok {
+		t.Error("recently accessed diff was evicted")
+	}
+	a.flowDiffStore(keys[0], []*DiffFile{{Path: "replacement"}})
+	if files, ok := a.flowDiffLookup(keys[0]); !ok || len(files) != 1 || files[0].Path != "replacement" || len(a.flow.diffOrder) != flowDiffCacheLimit {
+		t.Error("replacing a diff must update the files without duplicating the key")
+	}
+}
+
+func TestDeleteFlowDropsDiffs(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	f := &config.Flow{ID: "flow-1", BaseSHA: "base", Reviewed: "review"}
+	a.flow.runs = []*config.Flow{f}
+	keep := flowDiffKey{root: "repo", base: "other", reviewed: "unrelated"}
+	for _, key := range []flowDiffKey{
+		{root: "repo", base: f.BaseSHA, reviewed: "previous"},
+		keep,
+		{root: "repo", base: "other", reviewed: f.Reviewed},
+	} {
+		a.flowDiffStore(key, []*DiffFile{{Path: "sample.go"}})
+	}
+	a.deleteFlow(f)
+	if len(a.flow.diffCache) != 1 || len(a.flow.diffOrder) != 1 || a.flow.diffOrder[0] != keep || a.flow.diffCache[keep] == nil {
+		t.Fatalf("remaining cache = %v, order = %v", a.flow.diffCache, a.flow.diffOrder)
+	}
 }
