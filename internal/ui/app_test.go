@@ -554,6 +554,50 @@ func clickSettingsAgentsNav(t *testing.T, tester *ui.Tester, app *App) {
 	tester.ClickAt(ui.Point{X: above.Center().X, Y: (above.Center().Y + below.Center().Y) / 2})
 }
 
+// clickInSettings clicks a labeled control inside the scrollable Settings body,
+// scrolling the viewport when lower rows sit outside the window on taller OS
+// font metrics (e.g. Linux/Windows CJK fallbacks).
+func clickInSettings(t *testing.T, tester *ui.Tester, label string) {
+	t.Helper()
+	if err := tester.Click(label); err == nil {
+		return
+	}
+	// Find the main settings-scroll container (rightmost large scroll viewport)
+	// and target its left padding margin so nested log scroll views never
+	// intercept the scroll event, regardless of UI zoom or sidebar width.
+	var scrollRect ui.Rect
+	for _, info := range tester.AccessAll() {
+		if info.Role == ui.RoleScroll && info.Bounds.W > 200 && info.Bounds.H > 200 && info.Bounds.X >= scrollRect.X {
+			scrollRect = info.Bounds
+		}
+	}
+	if scrollRect.W == 0 {
+		t.Fatalf("click %s: settings scroll viewport not found", label)
+	}
+	scrollPt := ui.Point{X: scrollRect.X + 12, Y: scrollRect.Y + scrollRect.H/2}
+	for range 12 {
+		tester.Scroll(scrollPt, 0, 200)
+		tester.Frame()
+		if err := tester.Click(label); err == nil {
+			return
+		}
+	}
+	tester.Scroll(scrollPt, 0, -4000)
+	tester.Frame()
+	if err := tester.Click(label); err == nil {
+		return
+	}
+	var lastErr error
+	for range 12 {
+		tester.Scroll(scrollPt, 0, 200)
+		tester.Frame()
+		if lastErr = tester.Click(label); lastErr == nil {
+			return
+		}
+	}
+	t.Fatalf("click %s: %v", label, lastErr)
+}
+
 func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
 	app, tester := newHeadlessApp(false, "en")
@@ -566,6 +610,20 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	}
 	if !app.ShowSettings {
 		t.Fatalf("expected ShowSettings true")
+	}
+	var generalHeading *ui.Rect
+	for _, info := range tester.AccessAll() {
+		if info.Name == "General" && info.Bounds.X > app.SidebarWidth {
+			r := info.Bounds
+			generalHeading = &r
+			break
+		}
+	}
+	if generalHeading == nil {
+		t.Fatalf("expected General section heading in settings content column")
+	}
+	if clearance := generalHeading.Y - panelHeaderHeight; clearance < 28 {
+		t.Fatalf("expected >= 28px top clearance below settings chrome bar, got %.1fpx (heading.Y=%.1f, bar=%.1f)", clearance, generalHeading.Y, panelHeaderHeight)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-settings-light-en.png"), tester.Image())
@@ -635,6 +693,21 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	}
 	if app.ShowSettings {
 		t.Fatalf("expected ShowSettings false after clicking Back")
+	}
+}
+
+func TestSettingsScrollReachesLowerControlsAtMinHeight(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	tester.Resize(880, 580)
+	app.OpenSettings()
+	tester.Frame()
+
+	if err := tester.Click("Dark"); err == nil {
+		t.Fatalf("expected Dark theme segment to start below the 580px viewport")
+	}
+	clickInSettings(t, tester, "Dark")
+	if app.ThemeMode != 2 {
+		t.Fatalf("expected scrolling settings to click Dark theme (ThemeMode=2), got %d", app.ThemeMode)
 	}
 }
 
@@ -4948,9 +5021,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 
 	// 4b. Configure Hermes default model -> Hermes 4 405B (nousresearch/hermes-4-405b).
-	if err := tester.Click("Hermes Default model"); err != nil {
-		t.Fatalf("open Hermes default model picker: %v", err)
-	}
+	clickInSettings(t, tester, "Hermes Default model")
 	tester.Advance(260 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-settings-hermes-picker-en.png"), tester.Image())
@@ -4974,9 +5045,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 
 	// 5. Verify Escape dismisses open Settings model picker without closing Settings.
-	if err := tester.Click("Claude Default model"); err != nil {
-		t.Fatalf("reopen Claude default model picker: %v", err)
-	}
+	clickInSettings(t, tester, "Claude Default model")
 	tester.Key(0, ui.KeyEscape)
 	if app.ModelPicker.Open || !app.ShowSettings {
 		t.Fatalf("expected Escape to close only Settings model picker, open=%v showSettings=%v", app.ModelPicker.Open, app.ShowSettings)
@@ -5017,9 +5086,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 
 	// 7. Verify resetting Codex back to Default (CLI) clears persisted entry.
-	if err := tester.Click("Codex Default model"); err != nil {
-		t.Fatalf("reopen Codex default model picker: %v", err)
-	}
+	clickInSettings(t, tester, "Codex Default model")
 	if err := tester.Click("Default (CLI)"); err != nil {
 		t.Fatalf("click Default (CLI): %v", err)
 	}

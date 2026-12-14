@@ -464,18 +464,14 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 	}
 
 	// Copy install command button shows toast without starting installation.
-	if err := tester.Click("复制 OpenCode 安装命令"); err != nil {
-		t.Fatalf("click copy OpenCode install command: %v", err)
-	}
+	clickInSettings(t, tester, "复制 OpenCode 安装命令")
 	tester.Frame()
 	if !tester.HasText("已复制安装命令") {
 		t.Fatalf("expected copied install command toast")
 	}
 
 	// Click Install OpenCode -> fails first time -> shows error + Retry button.
-	if err := tester.Click("安装 OpenCode"); err != nil {
-		t.Fatalf("click 安装 OpenCode: %v", err)
-	}
+	clickInSettings(t, tester, "安装 OpenCode")
 	waitForAgentPhase(t, app, tester, ProviderOpenCode, AgentUpdateError)
 	tester.Frame()
 	if !tester.HasText("安装失败") || !tester.HasText("network unreachable") {
@@ -483,9 +479,7 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 	}
 
 	// Retry OpenCode install -> succeeds, detects CLI, enables agent, shows version + auth badge.
-	if err := tester.Click("重试安装 OpenCode"); err != nil {
-		t.Fatalf("click 重试安装 OpenCode: %v", err)
-	}
+	clickInSettings(t, tester, "重试安装 OpenCode")
 	waitForAgentPhase(t, app, tester, ProviderOpenCode, AgentUpdateInstalled)
 	tester.Frame()
 	tester.Advance(260 * time.Millisecond)
@@ -507,9 +501,7 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 	}
 
 	// ZCode installer exits 0 without placing binary on PATH -> surfaces installNotDetected error.
-	if err := tester.Click("安装 ZCode"); err != nil {
-		t.Fatalf("click 安装 ZCode: %v", err)
-	}
+	clickInSettings(t, tester, "安装 ZCode")
 	waitForAgentPhase(t, app, tester, ProviderZCode, AgentUpdateError)
 	tester.Frame()
 	if !strings.Contains(app.AgentUpdates[ProviderZCode].ErrorMsg, "zcode") {
@@ -517,9 +509,7 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 	}
 
 	// Start Hermes install -> close Settings -> sidebar shows quiet installing pill -> return and cancel.
-	if err := tester.Click("安装 Hermes"); err != nil {
-		t.Fatalf("click 安装 Hermes: %v", err)
-	}
+	clickInSettings(t, tester, "安装 Hermes")
 	select {
 	case <-hermesStartedCh:
 	case <-time.After(2 * time.Second):
@@ -536,9 +526,7 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 		t.Fatalf("click sidebar installing pill: %v", err)
 	}
 	tester.Frame()
-	if err := tester.Click("取消安装 Hermes"); err != nil {
-		t.Fatalf("click 取消安装 Hermes: %v", err)
-	}
+	clickInSettings(t, tester, "取消安装 Hermes")
 	waitForAgentPhase(t, app, tester, ProviderHermes, AgentUpdateIdle)
 	close(hermesBlockCh)
 
