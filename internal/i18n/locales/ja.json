@@ -1060,6 +1060,7 @@
   "settings.general.relayStatusOff": "オフ",
   "settings.nav.remote": "リモートとモバイル",
   "settings.nav.chat": "チャット",
+  "settings.remote.localOnly": "同期設定を変更するには、このコンピュータに切り替えてください。",
   "settings.remote.subtitle": "別のパソコンに接続するか、Cove Mobile とペアリングします。",
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "{url} を検出しました。同じ Tailscale アカウントのスマートフォンからどのネットワークでも接続できます。",

@@ -1060,6 +1060,7 @@
   "settings.general.relayStatusOff": "Aus",
   "settings.nav.remote": "Remote & Mobil",
   "settings.nav.chat": "Chat",
+  "settings.remote.localOnly": "Wechsle zurück zu diesem Computer, um seine Synchronisierungseinstellungen zu ändern.",
   "settings.remote.subtitle": "Verbinde dich mit einem anderen Computer oder kopple Cove Mobile.",
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "Erkannt unter {url}. Telefone im selben Tailnet können sich aus jedem Netzwerk verbinden.",

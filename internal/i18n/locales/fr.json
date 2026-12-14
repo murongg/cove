@@ -1060,6 +1060,7 @@
   "settings.general.relayStatusOff": "Désactivé",
   "settings.nav.remote": "Accès distant & mobile",
   "settings.nav.chat": "Chat",
+  "settings.remote.localOnly": "Revenez sur cet ordinateur pour modifier ses réglages de synchronisation.",
   "settings.remote.subtitle": "Connectez un autre ordinateur ou associez Cove Mobile.",
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "Détecté sur {url}. Les téléphones du même tailnet peuvent se connecter depuis n’importe quel réseau.",

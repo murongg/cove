@@ -603,12 +603,18 @@ func (a *App) renderSettingsExternalSync(pal components.Palette, startupTitle, s
 
 func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 	c := ui.Current()
+	readOnly := a.remoteWorkspace() != nil
+	// Disabling a widget still renders its text, including in the accessibility tree.
+	pairingCode := "••••••"
+	if !readOnly {
+		pairingCode = a.RemotePairingCode()
+	}
 	mobileTitle := a.t("settings.general.mobileSync")
 	mobileDesc := a.t("settings.general.mobileSyncOffline")
 	if a.RemoteRunning() {
 		mobileDesc = a.tf("settings.general.mobileSyncDesc", map[string]any{
 			"url":     a.RemotePairingURL(),
-			"code":    a.RemotePairingCode(),
+			"code":    pairingCode,
 			"devices": fmt.Sprintf("%d", a.RemotePairedDeviceCount()),
 		})
 	} else if errMsg := a.RemoteError(); errMsg != "" {
@@ -637,19 +643,12 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 			}
 		}
 	}
-	if !showDevices && (a.remoteWorkspace() != nil || !showMobile && !showTailscale && !showCustom && !showRelay) {
+	showSync := showMobile || showTailscale || showCustom || showRelay
+	if !showDevices && !showSync {
 		return false
 	}
 
-	ui.Column().Key("sec-remote").Style(s.Width(s.Fill)).Children(func() {
-		renderSettingsSectionHeader(pal, a.t("settings.nav.remote"), a.t("settings.remote.subtitle"))
-		if showDevices {
-			a.renderHostSettings(pal)
-		}
-		if a.remoteWorkspace() != nil {
-			return
-		}
-
+	renderSync := func() {
 		if showMobile {
 			components.SettingRow(pal, mobileTitle, mobileDesc, func() {
 				components.Switch(pal, "set-mobile-sync", a.sig.mobileSyncOn, a.tf("settings.toggleOption", map[string]any{"label": mobileTitle}), func(on bool) {
@@ -694,7 +693,7 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 									s.BorderColor(pal.BorderSubtle),
 									s.NoShrink(true),
 								).Children(func() {
-									ui.Text(a.RemotePairingCode()).Style(
+									ui.Text(pairingCode).Style(
 										s.Font(pal.EffectiveMonoFont()),
 										s.FontSize(11),
 										s.FontWeight(components.WeightMedium),
@@ -746,8 +745,22 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 		}
 
 		if showRelay {
-			a.renderMobileSyncRelayRow(pal)
+			a.renderMobileSyncRelayRow(pal, readOnly)
 		}
+	}
+
+	ui.Column().Key("sec-remote").Style(s.Width(s.Fill)).Children(func() {
+		renderSettingsSectionHeader(pal, a.t("settings.nav.remote"), a.t("settings.remote.subtitle"))
+		if showDevices {
+			a.renderHostSettings(pal)
+		}
+		if !showSync {
+			return
+		}
+		if readOnly {
+			ui.Text(a.t("settings.remote.localOnly")).Style(s.Width(s.Fill), s.Margin(18, 0, 0, 0), s.FontSize(12), s.TextColor(pal.TextSecondary))
+		}
+		ui.Column().Key("local-sync").Disabled(readOnly).Style(s.Width(s.Fill), s.Disabled(s.Opacity(0.8))).Children(renderSync)
 	})
 	return true
 }
@@ -2057,7 +2070,7 @@ func (a *App) renderMobileSyncCustomRow(pal components.Palette) {
 	})
 }
 
-func (a *App) renderMobileSyncRelayRow(pal components.Palette) {
+func (a *App) renderMobileSyncRelayRow(pal components.Palette, readOnly bool) {
 	st := a.RemoteRelayStatus()
 	statusText := a.t("settings.general.relayStatusOff")
 	statusCol := pal.TextMuted
@@ -2127,7 +2140,11 @@ func (a *App) renderMobileSyncRelayRow(pal components.Palette) {
 							components.TextField(pal, "set-relay-url", a.sig.relayURL, a.t("settings.general.relayURLPlaceholder")).OnSubmit(applyRelay)
 						})
 						ui.Box().Style(s.Width(180), s.NoShrink(true)).Children(func() {
-							components.TextField(pal, "set-relay-secret", a.sig.relaySecret, a.t("settings.general.relaySecretPlaceholder")).OnSubmit(applyRelay)
+							secret := a.sig.relaySecret
+							if readOnly {
+								secret = ui.NewSignal("••••••")
+							}
+							components.TextField(pal, "set-relay-secret", secret, a.t("settings.general.relaySecretPlaceholder")).OnSubmit(applyRelay)
 						})
 						btnLabel := a.t("settings.general.relayConnect")
 						if st.State == remote.RelayConnected || st.State == remote.RelayReconnecting {

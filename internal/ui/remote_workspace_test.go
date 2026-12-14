@@ -216,11 +216,37 @@ func TestRemoteWorkspace(t *testing.T) {
 			tester.Key(ui.Cmd, ui.KeyT)
 			r.draft("").Set("unsent")
 			click(app.t("settings.title"))
+			shot("sync")
+			checkHostSettings := func(disabled bool) {
+				t.Helper()
+				for _, label := range []string{
+					app.tf("settings.toggleOption", map[string]any{"label": app.t("settings.general.mobileSync")}),
+					app.t("settings.general.mobileSyncDetect"),
+					app.t("settings.remote.customApply"),
+					app.t("settings.general.relayTitle"),
+				} {
+					button, ok := tester.AccessByRole(ui.RoleButton, label)
+					if !ok || button.Disabled != disabled {
+						t.Errorf("%q present=%v, disabled=%v, want visible with disabled=%v", label, ok, button.Disabled, disabled)
+					}
+				}
+			}
+			checkHostSettings(true)
+			if err := tester.Focus(app.t("settings.searchPlaceholder")); err != nil {
+				t.Fatal(err)
+			}
+			tester.Type("tailscale")
+			tester.Frame()
+			if button, ok := tester.AccessByRole(ui.RoleButton, app.t("settings.general.mobileSyncDetect")); !ok || !button.Disabled {
+				t.Error("remote search must retain disabled Tailscale settings")
+			}
+			click(app.t("settings.clearSearch"))
 			click(app.t("hosts.local"))
 			if remoteMode || app.remoteWorkspace() != nil || app.activeThread() != local || len(local.Messages) != before {
 				t.Fatal("local workspace changed")
 			}
 			click(app.t("settings.title"))
+			checkHostSettings(false)
 			click("Mock desktop")
 			if app.remoteWorkspace() != r || r.draft("").Peek() != "unsent" {
 				t.Fatal("lost remote draft")
@@ -440,10 +466,29 @@ func TestRemoteDevicesInSettings(t *testing.T) {
 		t.Fatal("not connected from settings")
 	}
 	first.draft("").Set("local draft for first")
+	a.remote.server = &http.Server{}
+	a.remote.pairingURL = "http://127.0.0.1:8420"
+	a.remote.pairingCode = "SAMPLE-CODE"
+	a.MobileSyncEnabled = true
+	a.RelayEnabled, a.RelaySecret = true, "sample-relay-secret"
 	tt.Key(ui.Cmd, ui.KeyComma)
 	tt.Frame()
 	if !a.ShowSettings || a.SettingsSection != settingsSecRemote {
 		t.Fatal("remote settings unreachable")
+	}
+	qr, ok := tt.AccessByRole(ui.RoleButton, a.t("settings.general.mobileSyncShowQR"))
+	if !ok || !qr.Disabled {
+		t.Fatal("local pairing actions must stay visible and disabled")
+	}
+	tt.ClickAt(qr.Bounds.Center())
+	tt.Frame()
+	if a.MobileQRModalOpen || !a.MobileSyncEnabled || !a.RelayEnabled {
+		t.Fatal("remote settings changed local hosting state")
+	}
+	for _, secret := range []string{a.remote.pairingCode, a.RelaySecret} {
+		if _, visible := tt.Find(secret); visible {
+			t.Fatal("local credential shown in the remote workspace")
+		}
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "remote-devices-paired.png"), tt.Image())

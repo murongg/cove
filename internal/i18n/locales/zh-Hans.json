@@ -1060,6 +1060,7 @@
   "settings.general.relayStatusOff": "未启用",
   "settings.nav.remote": "远程与手机",
   "settings.nav.chat": "对话",
+  "settings.remote.localOnly": "以下是本机的同步设置，切回本机后可修改。",
   "settings.remote.subtitle": "连接其他电脑，或配对手机端 Cove。",
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "已检测到 {url}，同一 Tailscale 账号下的手机可在任意网络直连。",

@@ -1060,6 +1060,7 @@
   "settings.general.relayStatusOff": "未啟用",
   "settings.nav.remote": "遠端與手機",
   "settings.nav.chat": "對話",
+  "settings.remote.localOnly": "以下是本機的同步設定，切回本機後即可修改。",
   "settings.remote.subtitle": "連接其他電腦，或配對手機版 Cove。",
   "settings.remote.tailscaleTitle": "Tailscale",
   "settings.remote.tailscaleDetected": "已偵測到 {url}，同一 Tailscale 帳號下的手機可在任何網路直連。",
