@@ -991,6 +991,10 @@ func TestWithGitBinaryCachesLookPathSuccess(t *testing.T) {
 	if cached := cachedGitBinary(); cached == "" {
 		t.Fatal("expected PATH-resolved git binary to be cached after successful run")
 	}
+	t.Setenv("PATH", t.TempDir())
+	if cached := cachedGitBinary(); cached != "" {
+		t.Fatalf("expected cached git binary to invalidate when PATH changes, got %q", cached)
+	}
 }
 
 func TestReadDiffBlobsBatchesNormalMissingAndOversizedFiles(t *testing.T) {

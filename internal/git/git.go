@@ -1366,6 +1366,7 @@ func startDetached(cmd *exec.Cmd) error {
 var (
 	gitBinMu              sync.RWMutex
 	gitBinCached          string
+	gitBinCachedEnvPath   string
 	gitFallbackCandidates = defaultGitFallbacks(runtime.GOOS)
 )
 
@@ -1392,14 +1393,20 @@ func defaultGitFallbacks(goos string) []string {
 }
 
 func cachedGitBinary() string {
+	envPath := os.Getenv("PATH")
 	gitBinMu.RLock()
 	defer gitBinMu.RUnlock()
+	if gitBinCached == "" || gitBinCachedEnvPath != envPath {
+		return ""
+	}
 	return gitBinCached
 }
 
 func setCachedGitBinary(path string) {
+	envPath := os.Getenv("PATH")
 	gitBinMu.Lock()
 	gitBinCached = path
+	gitBinCachedEnvPath = envPath
 	gitBinMu.Unlock()
 }
 
