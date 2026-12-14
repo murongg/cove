@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -219,7 +221,7 @@ func sameWorkspaceDir(a, b string) bool {
 		return false
 	}
 	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if ca == cb {
+	if sameCleanPath(ca, cb) {
 		return true
 	}
 	// Resolve symlinks (e.g. macOS /var -> /private/var) so worktree paths match CLI cwd metadata.
@@ -229,7 +231,14 @@ func sameWorkspaceDir(a, b string) bool {
 	if rb, err := filepath.EvalSymlinks(cb); err == nil {
 		cb = rb
 	}
-	return ca == cb
+	return sameCleanPath(ca, cb)
+}
+
+func sameCleanPath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func readJSONLLines(ctx context.Context, path string, maxLine int, fn func([]byte)) error {
@@ -258,9 +267,9 @@ func readJSONLLines(ctx context.Context, path string, maxLine int, fn func([]byt
 			continue
 		}
 		if !skipping && len(line) > 0 {
-			trimmed := strings.TrimSpace(string(line))
-			if trimmed != "" {
-				fn([]byte(trimmed))
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				fn(trimmed)
 			}
 		}
 		line = line[:0]
@@ -289,7 +298,10 @@ func claudeConfigRoot() string {
 	return filepath.Join(home, ".claude")
 }
 
-func findClaudeSessionFile(req SessionHistoryRequest) (string, string) {
+func findClaudeSessionFile(ctx context.Context, req SessionHistoryRequest) (string, string) {
+	if ctx.Err() != nil {
+		return "", req.SessionID
+	}
 	root := claudeConfigRoot()
 	if root == "" {
 		return "", req.SessionID
@@ -302,6 +314,9 @@ func findClaudeSessionFile(req SessionHistoryRequest) (string, string) {
 	if req.SessionID != "" && !strings.ContainsAny(req.SessionID, `/\`) {
 		fileName := req.SessionID + ".jsonl"
 		for _, pe := range projEntries {
+			if ctx.Err() != nil {
+				return "", req.SessionID
+			}
 			if !pe.IsDir() {
 				continue
 			}
@@ -323,6 +338,9 @@ func findClaudeSessionFile(req SessionHistoryRequest) (string, string) {
 	}
 	var cands []candidate
 	for _, pe := range projEntries {
+		if ctx.Err() != nil {
+			return "", ""
+		}
 		if !pe.IsDir() {
 			continue
 		}
@@ -348,16 +366,19 @@ func findClaudeSessionFile(req SessionHistoryRequest) (string, string) {
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].modTime.After(cands[j].modTime) })
 	for _, c := range cands {
-		if claudeSessionMatchesCWD(c.path, req.WorktreePath) {
+		if ctx.Err() != nil {
+			return "", ""
+		}
+		if claudeSessionMatchesCWD(ctx, c.path, req.WorktreePath) {
 			return c.path, c.id
 		}
 	}
 	return "", ""
 }
 
-func claudeSessionMatchesCWD(path, worktree string) bool {
+func claudeSessionMatchesCWD(parent context.Context, path, worktree string) bool {
 	matched := false
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	linesRead := 0
 	_ = readJSONLLines(ctx, path, defaultAgentLineLimit, func(raw []byte) {
@@ -381,7 +402,7 @@ func claudeSessionMatchesCWD(path, worktree string) bool {
 }
 
 func loadClaudeSessionTranscript(ctx context.Context, req SessionHistoryRequest) (SessionTranscript, error) {
-	path, sid := findClaudeSessionFile(req)
+	path, sid := findClaudeSessionFile(ctx, req)
 	if path == "" {
 		return SessionTranscript{SessionID: sid}, nil
 	}
@@ -590,7 +611,10 @@ func codexHomeRoot() string {
 	return filepath.Join(home, ".codex")
 }
 
-func findCodexSessionFile(req SessionHistoryRequest) (string, string) {
+func findCodexSessionFile(ctx context.Context, req SessionHistoryRequest) (string, string) {
+	if ctx.Err() != nil {
+		return "", req.SessionID
+	}
 	root := codexHomeRoot()
 	if root == "" {
 		return "", req.SessionID
@@ -601,26 +625,44 @@ func findCodexSessionFile(req SessionHistoryRequest) (string, string) {
 		modTime time.Time
 	}
 	var files []fileEntry
+	suffix := ""
+	if req.SessionID != "" {
+		suffix = req.SessionID + ".jsonl"
+	}
 	_ = filepath.WalkDir(sessRoot, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
+		}
+		if suffix != "" {
+			// Check filename before calling d.Info() to avoid stat'ing unrelated sessions.
+			if !strings.HasSuffix(d.Name(), "-"+suffix) && d.Name() != suffix {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			files = append(files, fileEntry{path: path, modTime: info.ModTime()})
+			return nil
+		}
+		if req.DiscoveredAfter.IsZero() {
 			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
 			return nil
 		}
-		if req.SessionID != "" {
-			suffix := req.SessionID + ".jsonl"
-			if strings.HasSuffix(d.Name(), "-"+suffix) || d.Name() == suffix {
-				files = append(files, fileEntry{path: path, modTime: info.ModTime()})
-			}
-			return nil
-		}
-		if !req.DiscoveredAfter.IsZero() && !info.ModTime().Before(req.DiscoveredAfter.Add(-2*time.Second)) {
+		if !info.ModTime().Before(req.DiscoveredAfter.Add(-2 * time.Second)) {
 			files = append(files, fileEntry{path: path, modTime: info.ModTime()})
 		}
 		return nil
 	})
+	if ctx.Err() != nil {
+		return "", req.SessionID
+	}
 	sort.Slice(files, func(i, j int) bool { return files[i].modTime.After(files[j].modTime) })
 	if req.SessionID != "" {
 		if len(files) > 0 {
@@ -632,7 +674,10 @@ func findCodexSessionFile(req SessionHistoryRequest) (string, string) {
 		return "", ""
 	}
 	for _, f := range files {
-		sid, cwd, parentID := readCodexSessionMeta(f.path)
+		if ctx.Err() != nil {
+			return "", ""
+		}
+		sid, cwd, parentID := readCodexSessionMeta(ctx, f.path)
 		if parentID != "" || sid == "" {
 			continue
 		}
@@ -643,8 +688,8 @@ func findCodexSessionFile(req SessionHistoryRequest) (string, string) {
 	return "", ""
 }
 
-func readCodexSessionMeta(path string) (sessionID, cwd, parentID string) {
-	ctx, cancel := context.WithCancel(context.Background())
+func readCodexSessionMeta(parent context.Context, path string) (sessionID, cwd, parentID string) {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	linesRead := 0
 	_ = readJSONLLines(ctx, path, defaultAgentLineLimit, func(raw []byte) {
@@ -673,15 +718,16 @@ func readCodexSessionMeta(path string) (sessionID, cwd, parentID string) {
 }
 
 func loadCodexSessionTranscript(ctx context.Context, req SessionHistoryRequest) (SessionTranscript, error) {
-	path, sid := findCodexSessionFile(req)
+	path, sid := findCodexSessionFile(ctx, req)
 	if path == "" {
 		return SessionTranscript{SessionID: sid}, nil
 	}
-	// Modern Codex rollout logs write both `event_msg.item_completed` and
-	// `response_item` rows in the same file. Build both streams in a single pass
-	// and prefer `item_completed` whenever it contains messages so we never
-	// duplicate turns or pick up injected developer/environment_context prompts.
-	var modern, classic transcriptBuilder
+	// Codex rollout logs can emit overlapping streams for the same turn:
+	// modern `event_msg.item_completed`, classic `response_item`, and legacy
+	// `event_msg` (`user_message`/`agent_message`/`agent_reasoning`). Build each
+	// independently in one pass and pick the richest non-empty stream so turns
+	// are never duplicated.
+	var modern, respItems, eventMsgs transcriptBuilder
 	hasModernMsg := false
 
 	err := readJSONLLines(ctx, path, defaultAgentLineLimit, func(raw []byte) {
@@ -718,19 +764,19 @@ func loadCodexSessionTranscript(ctx context.Context, req SessionHistoryRequest) 
 				}
 			case "user_message":
 				if txt := cleanCodexUserText(firstNonEmpty(ev.Message, ev.Text)); txt != "" {
-					classic.addUser(txt)
+					eventMsgs.addUser(txt)
 				}
 			case "agent_message":
 				if txt := strings.TrimSpace(firstNonEmpty(ev.Message, ev.Text)); txt != "" {
-					classic.appendAssistantText(txt, true)
+					eventMsgs.appendAssistantText(txt, true)
 				}
 			case "agent_reasoning":
 				if txt := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Message)); txt != "" {
-					classic.appendThinking(txt)
+					eventMsgs.appendThinking(txt)
 				}
 			}
 		case "response_item":
-			applyCodexResponseItem(&classic, env.Payload)
+			applyCodexResponseItem(&respItems, env.Payload)
 		}
 	})
 	if err != nil {
@@ -739,7 +785,10 @@ func loadCodexSessionTranscript(ctx context.Context, req SessionHistoryRequest) 
 	if hasModernMsg {
 		return SessionTranscript{SessionID: sid, Turns: modern.build()}, nil
 	}
-	return SessionTranscript{SessionID: sid, Turns: classic.build()}, nil
+	if turns := respItems.build(); len(turns) > 0 {
+		return SessionTranscript{SessionID: sid, Turns: turns}, nil
+	}
+	return SessionTranscript{SessionID: sid, Turns: eventMsgs.build()}, nil
 }
 
 func applyCodexCompletedItem(b *transcriptBuilder, raw json.RawMessage) bool {
@@ -967,20 +1016,40 @@ func loadAntigravitySessionTranscript(ctx context.Context, req SessionHistoryReq
 	compactPath := filepath.Join(logDir, "transcript.jsonl")
 	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
 
-	fullByStep := make(map[int]agyFullTranscriptRow)
-	_ = readJSONLLines(ctx, fullPath, 16*1024*1024, func(raw []byte) {
-		var row agyFullTranscriptRow
-		if json.Unmarshal(raw, &row) == nil {
-			fullByStep[row.StepIndex] = row
-		}
-	})
-
-	var b transcriptBuilder
+	// Parse compact transcript first and only scan transcript_full.jsonl for
+	// step indices whose conversation content or thinking was actually truncated.
+	var compactRows []agyFullTranscriptRow
+	needFullSteps := make(map[int]bool)
 	err := readJSONLLines(ctx, compactPath, defaultAgentLineLimit, func(raw []byte) {
 		var row agyFullTranscriptRow
 		if json.Unmarshal(raw, &row) != nil {
 			return
 		}
+		if row.Type != "USER_INPUT" && row.Type != "PLANNER_RESPONSE" {
+			return
+		}
+		if slices.Contains(row.TruncatedFields, "content") || slices.Contains(row.TruncatedFields, "thinking") {
+			needFullSteps[row.StepIndex] = true
+		}
+		compactRows = append(compactRows, row)
+	})
+	if err != nil {
+		return SessionTranscript{}, err
+	}
+
+	var fullByStep map[int]agyFullTranscriptRow
+	if len(needFullSteps) > 0 {
+		fullByStep = make(map[int]agyFullTranscriptRow, len(needFullSteps))
+		_ = readJSONLLines(ctx, fullPath, 16*1024*1024, func(raw []byte) {
+			var row agyFullTranscriptRow
+			if json.Unmarshal(raw, &row) == nil && needFullSteps[row.StepIndex] {
+				fullByStep[row.StepIndex] = row
+			}
+		})
+	}
+
+	var b transcriptBuilder
+	for _, row := range compactRows {
 		if full, ok := fullByStep[row.StepIndex]; ok {
 			if slices.Contains(row.TruncatedFields, "content") && strings.TrimSpace(full.Content) != "" {
 				row.Content = full.Content
@@ -1012,9 +1081,6 @@ func loadAntigravitySessionTranscript(ctx context.Context, req SessionHistoryReq
 			}
 			b.appendAssistantText(row.Content, true)
 		}
-	})
-	if err != nil {
-		return SessionTranscript{}, err
 	}
 	return SessionTranscript{SessionID: req.SessionID, Turns: b.build()}, nil
 }
@@ -1034,7 +1100,10 @@ func piSessionsRoot() string {
 	return filepath.Join(home, ".pi", "agent", "sessions")
 }
 
-func findPiSessionFile(req SessionHistoryRequest) (string, string) {
+func findPiSessionFile(ctx context.Context, req SessionHistoryRequest) (string, string) {
+	if ctx.Err() != nil {
+		return "", req.SessionID
+	}
 	if req.SessionID != "" {
 		if st, err := os.Stat(req.SessionID); err == nil && !st.IsDir() {
 			return req.SessionID, req.SessionID
@@ -1050,24 +1119,38 @@ func findPiSessionFile(req SessionHistoryRequest) (string, string) {
 	}
 	var files []fileEntry
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
+		}
+		if req.SessionID != "" {
+			if !strings.Contains(d.Name(), req.SessionID) {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			files = append(files, fileEntry{path: path, modTime: info.ModTime()})
+			return nil
+		}
+		if req.DiscoveredAfter.IsZero() {
 			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
 			return nil
 		}
-		if req.SessionID != "" {
-			if strings.Contains(d.Name(), req.SessionID) {
-				files = append(files, fileEntry{path: path, modTime: info.ModTime()})
-			}
-			return nil
-		}
-		if !req.DiscoveredAfter.IsZero() && !info.ModTime().Before(req.DiscoveredAfter.Add(-2*time.Second)) {
+		if !info.ModTime().Before(req.DiscoveredAfter.Add(-2 * time.Second)) {
 			files = append(files, fileEntry{path: path, modTime: info.ModTime()})
 		}
 		return nil
 	})
+	if ctx.Err() != nil {
+		return "", req.SessionID
+	}
 	sort.Slice(files, func(i, j int) bool { return files[i].modTime.After(files[j].modTime) })
 	if req.SessionID != "" {
 		if len(files) > 0 {
@@ -1079,7 +1162,10 @@ func findPiSessionFile(req SessionHistoryRequest) (string, string) {
 		return "", ""
 	}
 	for _, f := range files {
-		sid, cwd := readPiSessionHeader(f.path)
+		if ctx.Err() != nil {
+			return "", ""
+		}
+		sid, cwd := readPiSessionHeader(ctx, f.path)
 		if sid != "" && sameWorkspaceDir(cwd, req.WorktreePath) {
 			return f.path, sid
 		}
@@ -1087,8 +1173,8 @@ func findPiSessionFile(req SessionHistoryRequest) (string, string) {
 	return "", ""
 }
 
-func readPiSessionHeader(path string) (sessionID, cwd string) {
-	ctx, cancel := context.WithCancel(context.Background())
+func readPiSessionHeader(parent context.Context, path string) (sessionID, cwd string) {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	_ = readJSONLLines(ctx, path, defaultAgentLineLimit, func(raw []byte) {
 		var hdr struct {
@@ -1118,7 +1204,7 @@ type piSessionRow struct {
 }
 
 func loadPiSessionTranscript(ctx context.Context, req SessionHistoryRequest) (SessionTranscript, error) {
-	path, sid := findPiSessionFile(req)
+	path, sid := findPiSessionFile(ctx, req)
 	if path == "" {
 		return SessionTranscript{SessionID: sid}, nil
 	}

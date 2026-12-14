@@ -2285,7 +2285,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 				a.setThreadSession(th, strings.TrimSpace(ev.SessionID))
 				for _, p := range a.Panes {
 					if tab := p.currentTab(); tab != nil && tab.ThreadID == th.ID && tab.ViewMode == 0 {
-						a.syncThreadFromTUIAsync(th)
+						a.syncThreadFromTUIAsync(th, false)
 						break
 					}
 				}
@@ -2483,6 +2483,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	// Release any warm pooled ACP worker before the interactive TUI mutates
 	// the session on disk, and force subsequent Chat turns to reload fresh.
 	a.closeThreadAgentWorker(th.ID)
+	a.closeBackgroundThread(th)
 	th.cacheGeneration = rand.Text()
 
 	req := agent.RunRequest{

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,10 @@ import (
 	"time"
 )
 
-const acpHistoryTimeout = 15 * time.Second
+const (
+	acpHistoryTimeout      = 15 * time.Second
+	maxACPHistoryLineBytes = 16 * 1024 * 1024
+)
 
 func acpHistoryConfig(req RunRequest) (acpConfig, bool) {
 	if supportsACPCLISessions(req.Provider) {
@@ -182,13 +186,25 @@ func loadACPSessionTranscriptWithProcess(
 		_ = stdin.Close()
 		return SessionTranscript{}, err
 	}
+
+	var killOnce sync.Once
+	killProcess := func() {
+		killOnce.Do(func() {
+			_ = cmd.kill()
+		})
+	}
+	readDone := make(chan error, 1)
+	readFinished := make(chan struct{})
 	defer func() {
 		_ = stdin.Close()
-		_ = cmd.kill()
+		killProcess()
+		// Honor os/exec.Cmd.StdoutPipe contract: drain/exit the reader goroutine
+		// before cmd.Wait closes the pipe FD.
+		<-readFinished
 		_ = cmd.Wait()
 	}()
 
-	stopWatch := context.AfterFunc(ctx, func() { _ = cmd.kill() })
+	stopWatch := context.AfterFunc(ctx, killProcess)
 	defer stopWatch()
 
 	var (
@@ -216,16 +232,28 @@ func loadACPSessionTranscriptWithProcess(
 		return err
 	}
 
-	readDone := make(chan error, 1)
 	go func() {
+		defer close(readFinished)
 		reader := bufio.NewReaderSize(stdout, 64*1024)
+		var line []byte
+		skipping := false
 		for {
-			line, rErr := reader.ReadBytes('\n')
-			if len(line) > 0 {
-				trimmed := strings.TrimSpace(string(line))
-				if trimmed != "" {
+			part, rErr := reader.ReadSlice('\n')
+			if !skipping {
+				if len(line)+len(part) > maxACPHistoryLineBytes {
+					skipping = true
+				} else {
+					line = append(line, part...)
+				}
+			}
+			if rErr == bufio.ErrBufferFull {
+				continue
+			}
+			if !skipping && len(line) > 0 {
+				trimmed := bytes.TrimSpace(line)
+				if len(trimmed) > 0 {
 					var msg acpMessage
-					if json.Unmarshal([]byte(trimmed), &msg) == nil {
+					if json.Unmarshal(trimmed, &msg) == nil {
 						if msg.Method == "" && len(msg.ID) > 0 {
 							key := strings.Trim(strings.TrimSpace(string(msg.ID)), `"`)
 							waitMu.Lock()
@@ -252,6 +280,8 @@ func loadACPSessionTranscriptWithProcess(
 					}
 				}
 			}
+			line = line[:0]
+			skipping = false
 			if rErr != nil {
 				if errors.Is(rErr, io.EOF) {
 					readDone <- nil

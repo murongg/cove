@@ -917,7 +917,7 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 						a.ensureAgentTUI(t, false)
 					} else {
 						a.refreshThreadDiffsAsync(t, nil, false)
-						a.syncThreadFromTUIAsync(t)
+						a.syncThreadFromTUIAsync(t, true)
 					}
 					a.Sync()
 				})

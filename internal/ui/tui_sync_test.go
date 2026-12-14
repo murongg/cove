@@ -348,3 +348,88 @@ func TestTUIStopHookTriggersSyncWhenViewingChat(t *testing.T) {
 		return th.SessionID == "sess-from-stop-hook" && len(th.Messages) == 2
 	})
 }
+
+func TestUpdateSyncedAssistantMessageUpdatesLateToolDetailAndPreservesOpenState(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	msg := &Message{
+		ID:        "msg-tui-a-1",
+		Text:      "Checking status",
+		tuiSynced: true,
+		Reasoning: &ReasoningBlock{ID: "rs-1", Steps: []string{"Inspecting"}, Open: true},
+		Tools: &ToolCallGroup{
+			ID:   "tg-1",
+			Open: true,
+			Items: []*ToolCallItem{
+				{ID: "rs-item-1", Kind: "reasoning", Detail: "Inspecting"},
+				{ID: "tc-1", Kind: "command", Label: "Run tests", Detail: "", Open: true},
+			},
+		},
+	}
+
+	updated := app.updateSyncedAssistantMessage(msg, agent.SessionTurn{
+		Text:     "Checking status",
+		Thinking: []string{"Inspecting"},
+		Tools: []agent.SessionToolCall{
+			{ID: "tc-1", Kind: "command", Label: "Run tests", Detail: "FAIL: mock error", Failed: true},
+		},
+	})
+	if !updated {
+		t.Fatal("expected late tool Detail/Failed update to refresh synced assistant message")
+	}
+	if !msg.Tools.Open || !msg.Reasoning.Open {
+		t.Fatalf("expected expanded disclosure state preserved, got tools.Open=%v reasoning.Open=%v", msg.Tools.Open, msg.Reasoning.Open)
+	}
+	var found *ToolCallItem
+	for _, it := range msg.Tools.Items {
+		if it.ID == "tc-1" {
+			found = it
+		}
+	}
+	if found == nil || found.Detail != "FAIL: mock error" || !found.Failed || !found.Open {
+		t.Fatalf("expected tool tc-1 updated with detail/failed and Open=true, got %+v", found)
+	}
+}
+
+func TestTUIStopHookDoesNotForceScrollBottomOnExistingChat(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	tab := app.activeTab()
+	th.IsDemo = false
+	th.Provider = ProviderClaude
+	th.SessionID = "sess-existing"
+	th.Messages = []*Message{
+		{ID: "m-1", IsUser: true, Text: "Initial prompt"},
+		{ID: "m-2", IsUser: false, Text: "Initial reply"},
+	}
+	th.Status = StatusReady
+	th.tuiUsed = true
+	th.agentTermToken = "mock-tok-bg"
+	tab.ForceScrollBottom = false
+
+	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+		return agent.SessionTranscript{
+			SessionID: req.SessionID,
+			Turns: []agent.SessionTurn{
+				{IsUser: true, Text: "Initial prompt"},
+				{IsUser: false, Text: "Initial reply"},
+				{IsUser: true, Text: "Follow-up from TUI"},
+				{IsUser: false, Text: "Background reply."},
+			},
+		}, nil
+	}
+	app.Sync()
+	tester.Frame()
+
+	app.handleHookEvent(agent.HookEvent{
+		ThreadID:     th.ID,
+		EventName:    "Stop",
+		SessionID:    "sess-existing",
+		SessionToken: "mock-tok-bg",
+	})
+	frameUntil(t, tester, "background hook appends turns", func() bool {
+		return len(th.Messages) == 4
+	})
+	if tab.ForceScrollBottom {
+		t.Fatal("expected background Stop-hook sync not to force-scroll an existing Chat conversation to bottom")
+	}
+}

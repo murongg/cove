@@ -26,14 +26,16 @@ func (a *App) closeThreadAgentWorker(threadID string) {
 		CloseThread(string)
 	}
 	if closer, ok := a.Runner.(threadCloser); ok {
-		closer.CloseThread(threadID)
+		// Run off the UI thread because closing a warm ACP worker may wait up
+		// to 1.5s for stdout EOF before killing the subprocess.
+		go closer.CloseThread(threadID)
 	}
 }
 
 // syncThreadFromTUIAsync loads any turns created inside the interactive TUI
 // CLI session on a background goroutine and incrementally merges them into
 // th.Messages on the UI thread.
-func (a *App) syncThreadFromTUIAsync(th *Thread) {
+func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 	if th == nil || th.IsDemo || a.loadSessionTranscript == nil {
 		return
 	}
@@ -48,7 +50,7 @@ func (a *App) syncThreadFromTUIAsync(th *Thread) {
 	}
 
 	th.cancelPendingTUISync()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(a.lifecycleContext())
 	th.cancelTUISync = cancel
 	seq := th.tuiSyncSeq
 
@@ -64,11 +66,17 @@ func (a *App) syncThreadFromTUIAsync(th *Thread) {
 	}
 	loader := a.loadSessionTranscript
 
+	a.tuiSyncWG.Add(1)
 	go func() {
+		defer a.tuiSyncWG.Done()
 		tr, err := loader(ctx, req)
+		canceled := ctx.Err() != nil
+		cancel()
+		if canceled {
+			return
+		}
 		a.postOnUI(func() {
-			defer cancel()
-			if ctx.Err() != nil || th.tuiSyncSeq != seq || a.threadByID(th.ID) != th {
+			if th.tuiSyncSeq != seq || a.threadByID(th.ID) != th {
 				return
 			}
 			th.cancelTUISync = nil
@@ -78,36 +86,56 @@ func (a *App) syncThreadFromTUIAsync(th *Thread) {
 			if err != nil {
 				return
 			}
+			sessionBound := false
 			if tr.SessionID != "" && strings.TrimSpace(th.SessionID) == "" {
 				a.setThreadSession(th, tr.SessionID)
+				sessionBound = true
 			}
 			if len(tr.Turns) == 0 {
+				if sessionBound {
+					bumpSig(th.sessionRev)
+					a.markTabs()
+				}
 				return
 			}
 			hadMessages := len(th.Messages) > 0
 			if !a.mergeSessionTranscript(th, tr) {
+				if sessionBound {
+					bumpSig(th.sessionRev)
+					a.markTabs()
+				}
 				return
 			}
+			titleChanged := false
 			if !hadMessages {
 				for _, m := range th.Messages {
 					if m.IsUser && strings.TrimSpace(m.Text) != "" {
 						curTitle := strings.TrimSpace(th.Title)
 						if curTitle == "" || strings.EqualFold(curTitle, th.Branch) || strings.EqualFold(curTitle, th.shortBranch()) {
 							th.Title = promptTitle(m.Text)
+							titleChanged = true
 						}
 						break
 					}
 				}
 			}
-			for _, p := range a.Panes {
-				for _, pt := range p.Tabs {
-					if pt.ThreadID == th.ID && pt.ViewMode == 0 {
-						pt.ForceScrollBottom = true
+			if scrollToBottom || !hadMessages {
+				for _, p := range a.Panes {
+					for _, pt := range p.Tabs {
+						if pt.ThreadID == th.ID && pt.ViewMode == 0 {
+							pt.ForceScrollBottom = true
+						}
 					}
 				}
 			}
-			a.markChat()
+			if sessionBound {
+				bumpSig(th.sessionRev)
+			}
+			if sessionBound || titleChanged {
+				a.markTabs()
+			}
 			a.syncThreadTurn(th)
+			bumpSig(a.sig.chatRev)
 			if !th.IsDemo {
 				a.savePreferences()
 			}
@@ -280,28 +308,62 @@ func (a *App) messageFromSessionTurn(turn agent.SessionTurn) *Message {
 
 func (a *App) updateSyncedAssistantMessage(msg *Message, turn agent.SessionTurn) bool {
 	newText := strings.TrimSpace(turn.Text)
-	oldToolCount := 0
+	var oldTools []*ToolCallItem
 	if msg.Tools != nil {
 		for _, it := range msg.Tools.Items {
 			if it.Kind != "reasoning" {
-				oldToolCount++
+				oldTools = append(oldTools, it)
 			}
 		}
 	}
-	oldThinkingCount := 0
+	var oldThinking []string
 	if msg.Reasoning != nil {
-		oldThinkingCount = len(msg.Reasoning.Steps)
+		oldThinking = msg.Reasoning.Steps
 	}
-	if newText == msg.Text && len(turn.Tools) == oldToolCount && len(turn.Thinking) == oldThinkingCount {
+	toolsChanged := !syncedToolsEqual(oldTools, turn.Tools)
+	thinkingChanged := !syncedThinkingEqual(oldThinking, turn.Thinking)
+	if newText == msg.Text && !toolsChanged && !thinkingChanged {
 		return false
 	}
-	// Only enrich when the transcript has genuinely grown or changed text.
-	if len(newText) < len(msg.Text) && len(turn.Tools) <= oldToolCount && len(turn.Thinking) <= oldThinkingCount {
+	// Only enrich when the transcript has genuinely grown or changed text/tools.
+	if len(newText) < len(msg.Text) && len(turn.Tools) <= len(oldTools) && len(turn.Thinking) <= len(oldThinking) && !toolsChanged && !thinkingChanged {
 		return false
 	}
 	msg.Text = newText
 	msg.mdDisplayIn = ""
 	a.populateSyncedAssistantWork(msg, turn)
+	return true
+}
+
+func syncedToolsEqual(existing []*ToolCallItem, incoming []agent.SessionToolCall) bool {
+	if len(existing) != len(incoming) {
+		return false
+	}
+	for i, tc := range incoming {
+		it := existing[i]
+		if it.Label != tc.Label || it.Target != tc.Target || it.Summary != tc.Summary ||
+			it.Detail != tc.Detail || it.Failed != tc.Failed {
+			return false
+		}
+	}
+	return true
+}
+
+func syncedThinkingEqual(existing []string, incoming []string) bool {
+	var clean []string
+	for _, s := range incoming {
+		if s = strings.TrimSpace(s); s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(existing) != len(clean) {
+		return false
+	}
+	for i := range clean {
+		if existing[i] != clean[i] {
+			return false
+		}
+	}
 	return true
 }
 
@@ -312,10 +374,20 @@ func (a *App) populateSyncedAssistantWork(msg *Message, turn agent.SessionTurn) 
 		return
 	}
 	groupID := a.nextID("tg")
-	if msg.Tools != nil && msg.Tools.ID != "" {
-		groupID = msg.Tools.ID
+	groupOpen := false
+	prevToolOpen := map[string]bool{}
+	if msg.Tools != nil {
+		if msg.Tools.ID != "" {
+			groupID = msg.Tools.ID
+		}
+		groupOpen = msg.Tools.Open
+		for _, it := range msg.Tools.Items {
+			if it != nil && it.ID != "" && it.Open {
+				prevToolOpen[it.ID] = true
+			}
+		}
 	}
-	group := &ToolCallGroup{ID: groupID, Open: false}
+	group := &ToolCallGroup{ID: groupID, Open: groupOpen}
 	if len(turn.Thinking) > 0 {
 		steps := make([]string, 0, len(turn.Thinking))
 		for _, step := range turn.Thinking {
@@ -332,10 +404,14 @@ func (a *App) populateSyncedAssistantWork(msg *Message, turn agent.SessionTurn) 
 		}
 		if len(steps) > 0 {
 			rsID := a.nextID("rs")
-			if msg.Reasoning != nil && msg.Reasoning.ID != "" {
-				rsID = msg.Reasoning.ID
+			rsOpen := false
+			if msg.Reasoning != nil {
+				if msg.Reasoning.ID != "" {
+					rsID = msg.Reasoning.ID
+				}
+				rsOpen = msg.Reasoning.Open
 			}
-			msg.Reasoning = &ReasoningBlock{ID: rsID, Steps: steps, Open: false}
+			msg.Reasoning = &ReasoningBlock{ID: rsID, Steps: steps, Open: rsOpen}
 		}
 	} else {
 		msg.Reasoning = nil
@@ -358,6 +434,7 @@ func (a *App) populateSyncedAssistantWork(msg *Message, turn agent.SessionTurn) 
 			Label:   tc.Label,
 			Detail:  tc.Detail,
 			Failed:  tc.Failed,
+			Open:    prevToolOpen[id],
 		})
 	}
 	if len(group.Items) > 0 {

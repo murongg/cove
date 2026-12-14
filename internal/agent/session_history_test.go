@@ -374,6 +374,45 @@ func TestHelperACPReplayProcess(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestLoadCodexClassicRolloutDeduplicatesEventMsgAndResponseItem(t *testing.T) {
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	sessDir := filepath.Join(codexHome, "sessions", "2026", "04", "01")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := "019d8000-0000-7000-8000-000000000002"
+	path := filepath.Join(sessDir, "rollout-2026-04-01T10-00-00-"+sid+".jsonl")
+	lines := []string{
+		mustJSON(t, map[string]any{"type": "session_meta", "payload": map[string]any{"id": sid, "cwd": "/tmp/ws"}}),
+		// Classic Codex writes both event_msg and response_item for the same turn.
+		mustJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": "Check tests"}}),
+		mustJSON(t, map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": []map[string]any{{"type": "input_text", "text": "Check tests"}}}}),
+		mustJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "agent_message", "message": "All green."}}),
+		mustJSON(t, map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "assistant", "content": []map[string]any{{"type": "output_text", "text": "All green."}}}}),
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		Provider:  ProviderCodex,
+		SessionID: sid,
+	})
+	if err != nil {
+		t.Fatalf("LoadSessionTranscript: %v", err)
+	}
+	if len(tr.Turns) != 2 {
+		t.Fatalf("expected 2 deduplicated turns, got %d: %+v", len(tr.Turns), tr.Turns)
+	}
+	if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Check tests" {
+		t.Fatalf("unexpected user turn: %+v", tr.Turns[0])
+	}
+	if tr.Turns[1].IsUser || tr.Turns[1].Text != "All green." {
+		t.Fatalf("unexpected assistant turn: %+v", tr.Turns[1])
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)

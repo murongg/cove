@@ -243,6 +243,7 @@ type App struct {
 	persistMu       sync.Mutex
 	persistWG       sync.WaitGroup
 	diffRefreshWG   sync.WaitGroup
+	tuiSyncWG       sync.WaitGroup
 	persistJobs     []persistJob
 	threadsPrune    bool
 
@@ -1811,9 +1812,10 @@ func (a *App) Close() {
 		_ = a.HookServer.Close()
 		a.HookServer = nil
 	}
-	// Drain in-flight background diff refreshes before persistence (since a
-	// completed refresh may enqueue a preference save) and before exit/cleanup.
+	// Drain in-flight background diff refreshes and TUI history syncs before
+	// persistence (since completed work may enqueue a preference save) and exit.
 	a.diffRefreshWG.Wait()
+	a.tuiSyncWG.Wait()
 	a.persistWG.Wait()
 	a.savePreferences()
 	a.persistWG.Wait()
