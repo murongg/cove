@@ -17,7 +17,7 @@
 
   <br />
 
-  <img src="assets/banner.png" alt="Cove Desktop and Mobile Companion Workspace" width="100%" />
+  <img src="assets/banner-v2.png" alt="Cove shows a code diff on desktop and the same test approval request on desktop and mobile" width="100%" />
 </div>
 
 ---

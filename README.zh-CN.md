@@ -17,7 +17,7 @@
 
   <br />
 
-  <img src="assets/banner.png" alt="Cove 桌面端与移动端协同工作区" width="100%" />
+  <img src="assets/banner-v2.png" alt="Cove 桌面端展示代码变更，桌面端与手机端同步显示运行测试的审批请求" width="100%" />
 </div>
 
 ---
