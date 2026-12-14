@@ -16,9 +16,9 @@ func (r *remoteWorkspace) inspector(p components.Palette) {
 	a := r.app
 	selected, layout := ui.NewSignal(0), ui.NewSignal(0)
 	commit, pr := ui.NewSignal(false), ui.NewSignal(false)
-	ui.Column().Key("remote-changes").Style(s.Width(s.Percent(34)), s.MinWidth(300), s.Height(s.Fill), s.Gap(10), s.Padding(12), s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.BorderSubtle)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Text(a.t("diff.changes")).Style(s.Grow(1), s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+	ui.Column().Key("remote-changes").Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(10), s.Padding(0, 12, 12, 12), s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.BorderSubtle)).Children(func() {
+		inspectorTitleBar().Style(s.Width(s.Fill), s.Gap(1), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+			ui.Text(a.t("diff.changes")).Style(s.Grow(1), s.SingleLine(true), s.MinWidth(0), s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
 			r.unsupported(p, "review.add", icons.edit)
 			r.unsupported(p, "diff.deleteWorktree", icons.trash)
 			components.IconButton(p, a.t("diff.refresh"), icons.refresh, false).Disabled(func() bool { r.changes.Get(); return r.disabled() || r.loadingDiff }).OnClick(r.loadDiff)

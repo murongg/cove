@@ -17,6 +17,11 @@ type navItemMatch struct {
 // raised thumb (via MyGo's Match layoutId transition). Set stretch=true to fill
 // the available width evenly, or stretch=false to hug labels without truncating.
 func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...string) {
+	SegmentedWithDisabled(pal, selected, stretch, -1, "", labels...)
+}
+
+// SegmentedWithDisabled keeps an unavailable choice visible in its usual position.
+func SegmentedWithDisabled(pal Palette, selected *ui.Signal[int], stretch bool, disabled int, hint string, labels ...string) {
 	rowAttrs := []s.Attr{
 		s.Padding(3),
 		s.Gap(2),
@@ -65,6 +70,9 @@ func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...st
 			btn := ui.ButtonBase().Key(label).Label(label).Style(btnAttrs...).OnClick(func() {
 				selected.Set(i)
 			})
+			if i == disabled {
+				btn.Disabled(true).Tooltip(hint).Style(s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)))
+			}
 			btn.Children(func() {
 				ui.Show(isActive, func() {
 					// Sliding raised thumb matched across siblings via the selected signal.

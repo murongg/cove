@@ -79,7 +79,9 @@ func (a *App) pairHost() {
 			}
 			p.code.Set("")
 			p.address.Set("")
-			known = slices.DeleteFunc(known, func(item remote.Host) bool { return item.URL == h.URL })
+			// The dialog can close while pairing. Merge into the latest list so
+			// concurrent renames and removals survive this response.
+			known = slices.DeleteFunc(slices.Clone(p.saved), func(item remote.Host) bool { return item.URL == h.URL })
 			a.saveHosts(append(known, h))
 			if p.open.Peek() {
 				a.switchHost(h)
@@ -88,47 +90,113 @@ func (a *App) pairHost() {
 	}()
 }
 
-func (a *App) hostButton(pal components.Palette) ui.Element {
-	label := a.t("hosts.title")
-	return components.IconButton(pal, label, icons.globe, a.remoteWorkspace() != nil).Key("host-switcher").OnClick(func() {
-		a.closeTransientMenus()
-		a.hosts.open.Set(true)
+// Device settings belong to this client, including while viewing a remote host.
+func (a *App) renderHostSettings(pal components.Palette) {
+	p := &a.hosts
+	components.SettingRow(pal, a.t("hosts.title"), a.t("hosts.description"), func() {
+		components.SecondaryButton(pal, a.t("hosts.add"), icons.plus).Key("add-host").Disabled(p.pairing).OnClick(func() {
+			p.problem.Set("")
+			p.code.Set("")
+			p.open.Set(true)
+		})
+	})
+	ui.Dynamic(func() {
+		p.revision.Get()
+		current := p.current.Get()
+		if len(p.saved) == 0 && current == nil {
+			return
+		}
+		components.Inset(pal).Style(s.Width(s.Fill), s.Padding(4, 12), s.Gap(0)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Width(s.Fill), s.Padding(8, 0), s.Gap(9)).Children(func() {
+				ui.Icon(icons.logoMono).Style(s.FontSize(16), s.TextColor(pal.TextSecondary))
+				ui.Text(a.t("hosts.local")).Style(s.Grow(1), s.FontSize(13), s.TextColor(pal.Text))
+				if current == nil {
+					components.Badge(pal.SurfaceActive, pal.TextSecondary, a.t("hosts.active"))
+				} else {
+					components.SecondaryButton(pal, a.t("hosts.return"), icons.arrowLeft).Key("host-local").Label(a.t("hosts.local")).OnClick(func() { a.switchHost(remote.Host{}) })
+				}
+			})
+			for _, h := range p.saved {
+				components.Divider(pal)
+				a.renderHostRow(pal, h, current)
+			}
+		})
+	})
+}
+
+func (a *App) renderHostRow(pal components.Palette, h remote.Host, current *remoteWorkspace) {
+	p := &a.hosts
+	active := current != nil && current.host.URL == h.URL
+	rename, forget := ui.NewSignal(false), ui.NewSignal(false)
+	name := ui.NewSignal(h.Name)
+	ui.Row().Key("host-"+h.URL).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(8, 0)).Children(func() {
+		connect := func() { a.switchHost(h) }
+		ui.ButtonBase().Key("select").Label(h.Name).Tooltip(h.URL).Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(9), s.Radius(6), s.Hover(s.Background(pal.SurfaceHover))).OnClick(connect).Children(func() {
+			ui.Icon(icons.globe).Style(s.FontSize(16), s.TextColor(pal.TextSecondary))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(h.Name).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true))
+				ui.Text(h.URL).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			})
+		})
+		if active {
+			ui.Dynamic(func() {
+				current.status.Get()
+				if current.online {
+					components.Badge(pal.SuccessBg, pal.Success, a.t("hosts.active"))
+				} else {
+					components.SecondaryButton(pal, a.t("chat.retryResponse"), icons.refresh).OnClick(connect)
+				}
+			})
+		} else {
+			components.SecondaryButton(pal, a.t("hosts.connect"), nil).Key("connect").OnClick(connect)
+		}
+		components.IconButton(pal, a.t("hosts.rename")+" "+h.Name, icons.edit, false).Key("rename").Tooltip(a.t("hosts.rename")).OnClick(func() { name.Set(h.Name); rename.Set(true) })
+		components.IconButton(pal, a.t("hosts.forget")+" "+h.Name, icons.trash, false).Key("forget").Tooltip(a.t("hosts.forget")).OnClick(func() { forget.Set(true) })
+		components.Modal(pal, rename, 400, a.t("hosts.rename"), func() {
+			save := func() {
+				v := strings.TrimSpace(name.Peek())
+				if v == "" {
+					return
+				}
+				list := slices.Clone(p.saved)
+				for i := range list {
+					if list[i].URL == h.URL {
+						list[i].Name = v
+					}
+				}
+				if session := p.sessions[h.URL]; session != nil {
+					session.host.Name = v
+				}
+				rename.Set(false)
+				a.saveHosts(list)
+			}
+			components.TextField(pal, "host-name", name, a.t("hosts.name")).OnSubmit(save).Label(a.t("hosts.name"))
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				components.SecondaryButton(pal, a.t("rename.cancel"), nil).OnClick(func() { rename.Set(false) })
+				components.PrimaryButton(pal, a.t("rename.save"), nil).Disabled(func() bool { return strings.TrimSpace(name.Get()) == "" }).OnClick(save)
+			})
+		})
+		components.Modal(pal, forget, 400, a.t("hosts.forget")+" · "+h.Name, func() {
+			ui.Text(h.URL).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(pal.TextSecondary))
+			ui.Text(a.t("hosts.forgetHint")).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(pal.TextSecondary))
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				components.SecondaryButton(pal, a.t("rename.cancel"), nil).OnClick(func() { forget.Set(false) })
+				components.PrimaryButton(pal, a.t("hosts.forget"), icons.trash).OnClick(func() {
+					forget.Set(false)
+					if active {
+						a.switchHost(remote.Host{})
+					}
+					delete(p.sessions, h.URL)
+					a.saveHosts(slices.DeleteFunc(slices.Clone(p.saved), func(item remote.Host) bool { return item.URL == h.URL }))
+				})
+			})
+		})
 	})
 }
 
 func (a *App) renderHosts(pal components.Palette) {
 	p := &a.hosts
-	components.Modal(pal, p.open, 470, a.t("hosts.title"), func() {
-		ui.Dynamic(func() {
-			p.revision.Get()
-			current := p.current.Get()
-			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(210), s.Gap(4)).Children(func() {
-				components.GhostButton(pal, a.t("hosts.local"), icons.logoMono, pal.Text, current == nil).Key("host-local").Disabled(p.pairing).OnClick(func() { a.switchHost(remote.Host{}) })
-				for _, h := range p.saved {
-					active := current != nil && current.host.URL == h.URL
-					ui.Row().Key("host-"+h.URL).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.ButtonBase().Label(h.Name).Disabled(p.pairing).Style(s.Grow(1), s.MinWidth(0), s.Padding(7, 10), s.Radius(8), s.Hover(s.Background(pal.SurfaceHover))).OnClick(func() { a.switchHost(h) }).Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-								ui.Text(h.Name).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true))
-								ui.Text(h.URL).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-							})
-							if active {
-								ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(pal.Text))
-							}
-						})
-						label := a.t("hosts.forget")
-						components.IconButton(pal, label, icons.trash, false).Tooltip(label).Disabled(p.pairing).OnClick(func() {
-							if active {
-								a.switchHost(remote.Host{})
-							}
-							delete(p.sessions, h.URL)
-							a.saveHosts(slices.DeleteFunc(slices.Clone(p.saved), func(item remote.Host) bool { return item.URL == h.URL }))
-						})
-					})
-				}
-			})
-		})
-		components.Divider(pal)
+	components.Modal(pal, p.open, 470, a.t("hosts.add"), func() {
 		ui.Text(a.t("hosts.hint")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.Width(s.Fill))
 		components.TextField(pal, "host-address", p.address, a.t("settings.remote.customURLPlaceholder")).Disabled(p.pairing)
 		components.TextField(pal, "host-code", p.code, a.t("hosts.code")).OnSubmit(a.pairHost).Disabled(p.pairing)

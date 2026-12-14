@@ -147,10 +147,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 		s.Background(pal.Stage),
 		components.SidePanelLeftTransition,
 	).Children(func() {
-		a.renderSidebarTitleBar(pal, "hide-sidebar", func() {
-			a.SidebarHidden = true
-			a.markScreen()
-		})
+		a.renderSidebarTitleBar(pal, "hide-sidebar", a.ToggleSidebar)
 		a.renderSidebarContent(pal)
 	})
 }
@@ -162,26 +159,11 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 		s.BorderWidth(1, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
 
-		// Compact workspace actions (+ Repo / + New) + Search + Status Filter.
-		// Kept retained so typing in SearchInput never resets focus or caret.
-		ui.Column().Style(s.Padding(10, 12, 12, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-				components.GhostButton(pal, a.t("sidebar.addRepo"), nil, pal.TextMuted, false).OnClick(func() {
-					a.addLocalRepoDialog()
-					a.Sync()
-				})
-				components.SecondaryButton(pal, a.t("sidebar.new"), icons.plus).OnClick(func() {
-					a.openBlankTab(a.focusedPane())
-					a.Sync()
-				})
-			})
-			components.SearchInput(pal, a.sig.searchQuery, a.t("sidebar.searchPlaceholder"), icons.search)
-			components.Segmented(pal, a.sig.statusFilter, true,
-				a.t("sidebar.filterAll"),
-				a.t("sidebar.filterWaiting"),
-				a.t("sidebar.filterRunning"),
-			)
-		})
+		if r := a.remoteWorkspace(); r != nil {
+			r.sidebar(pal)
+			return
+		}
+		a.sidebarActions(pal, a.sig.searchQuery, a.sig.statusFilter, func() bool { return false }, func() { a.addLocalRepoDialog(); a.Sync() })
 
 		var snap sidebarSnapshot
 		ui.List(func() []sidebarRow {
@@ -231,6 +213,23 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 				})
 			})
 		})
+	})
+}
+
+func (a *App) sidebarActions(pal components.Palette, query *ui.Signal[string], filter *ui.Signal[int], disabled func() bool, onAdd func()) {
+	// Compact workspace actions (+ Repo / + New) + Search + Status Filter.
+	// Kept retained so typing in SearchInput never resets focus or caret.
+	ui.Column().Style(s.Padding(10, 12, 12, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+			components.GhostButton(pal, a.t("sidebar.addRepo"), nil, pal.TextMuted, false).Disabled(disabled).OnClick(onAdd)
+			components.SecondaryButton(pal, a.t("sidebar.new"), icons.plus).OnClick(a.NewTab)
+		})
+		components.SearchInput(pal, query, a.t("sidebar.searchPlaceholder"), icons.search)
+		components.Segmented(pal, filter, true,
+			a.t("sidebar.filterAll"),
+			a.t("sidebar.filterWaiting"),
+			a.t("sidebar.filterRunning"),
+		)
 	})
 }
 

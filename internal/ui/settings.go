@@ -153,7 +153,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							it := item
 							components.NavItem(pal, "settings", it.key, it.icon, a.t(it.key), func() bool {
 								return a.sig.settingsSearch.Get() == "" && a.sig.settingsSection.Get() == it.id
-							}).OnClick(func() {
+							}).Disabled(a.remoteWorkspace() != nil && it.id != settingsSecRemote).Style(s.Disabled(s.Opacity(0.45))).OnClick(func() {
 								a.SettingsSection = it.id
 								a.SettingsSearch = ""
 								a.LangPicker.Open = false
@@ -188,6 +188,9 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							matchedAny := false
 
 							showSec := func(target int) bool {
+								if a.remoteWorkspace() != nil {
+									return target == settingsSecRemote
+								}
 								if q != "" {
 									return true
 								}
@@ -625,12 +628,27 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 	showTailscale := matchesQuery(q, tsTitle, tsDesc, tsURL, "tailscale", "tailnet", "vpn", "remote", "远程", "跨网")
 	showCustom := matchesQuery(q, customTitle, customDesc, a.CustomSyncURL, "custom", "tcp", "frp", "ssh", "proxy", "forward", "port", "tunnel", "ddns", "自定义", "端口", "转发", "穿透", "反代")
 	showRelay := matchesQuery(q, relayTitle, relayDesc, a.RelayURL, "relay", "tunnel", "remote", "vps", "vpn", "中转", "穿透", "远程", "服务器")
-	if !showMobile && !showTailscale && !showCustom && !showRelay {
+	showDevices := matchesQuery(q, a.t("hosts.title"), a.t("hosts.add"), a.t("hosts.description"), "devices", "remote", "host", "pair", "配对", "远程", "主机", "设备")
+	if !showDevices {
+		for _, device := range a.hosts.saved {
+			if matchesQuery(q, device.Name, device.URL) {
+				showDevices = true
+				break
+			}
+		}
+	}
+	if !showDevices && (a.remoteWorkspace() != nil || !showMobile && !showTailscale && !showCustom && !showRelay) {
 		return false
 	}
 
 	ui.Column().Key("sec-remote").Style(s.Width(s.Fill)).Children(func() {
 		renderSettingsSectionHeader(pal, a.t("settings.nav.remote"), a.t("settings.remote.subtitle"))
+		if showDevices {
+			a.renderHostSettings(pal)
+		}
+		if a.remoteWorkspace() != nil {
+			return
+		}
 
 		if showMobile {
 			components.SettingRow(pal, mobileTitle, mobileDesc, func() {

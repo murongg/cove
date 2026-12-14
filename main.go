@@ -219,7 +219,6 @@ func buildMenu(app *coveui.App, locale string, remoteMode bool) *mygo.Menu {
 			},
 			{
 				ID:          "settings",
-				Disabled:    remoteMode,
 				Label:       t("app.menu.settings"),
 				Accelerator: "CmdOrCtrl+,",
 				Click: func(*mygo.MenuItem, *mygo.Window) {

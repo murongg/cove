@@ -319,6 +319,74 @@ func tabInsertIndexAt(pane *ChatPane, wx float32) int {
 	return len(pane.Tabs)
 }
 
+func (a *App) renderAppearanceButtons(pal components.Palette) {
+	c := ui.Current()
+	// Compact live language switcher popover ("EN", "中文", "日本語", …).
+	langAttrs := []style.Attr{
+		style.Height(28),
+		style.Padding(0, 8),
+		style.Radius(8),
+		style.Gap(4),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+		components.HoverTransition,
+	}
+	langFg := pal.TextMuted
+	if a.LangPicker.Open {
+		langAttrs = append(langAttrs, style.Background(pal.SurfaceActive))
+		langFg = pal.Text
+	} else {
+		langAttrs = append(langAttrs, style.Hover(style.Background(pal.SurfaceHover)))
+	}
+	langBtn := ui.ButtonBase().Key("toggle-lang").
+		Group().
+		Style(langAttrs...).
+		Label(a.t("tab.toggleLangLabel"))
+	langBtn.Children(func() {
+		ui.Text(i18n.ShortLabel(a.lang())).Style(
+			style.FontSize(11),
+			style.FontWeight(components.WeightMedium),
+			style.TextColor(langFg),
+			style.GroupHover(style.TextColor(pal.Text)),
+			style.SingleLine(true),
+		)
+		ui.Icon(icons.chevronD).Style(
+			style.FontSize(10),
+			style.TextColor(langFg),
+			style.GroupHover(style.TextColor(pal.Text)),
+		)
+	})
+	langBtn.OnClick(func() {
+		a.TabMenu.Open = false
+		a.ModelPicker.Open = false
+		a.SimplePicker.Open = false
+		a.LangPicker.Anchor = langBtn.Bounds()
+		a.LangPicker.Open = !a.LangPicker.Open
+		a.markOverlays()
+		a.markTabs()
+	})
+
+	isDark := c.Theme().Dark
+	themeIcon := icons.moon
+	if isDark {
+		themeIcon = icons.sun
+	}
+	components.IconButton(pal, a.t("tab.toggleThemeLabel"), themeIcon, false).
+		Key("toggle-theme-btn").
+		OnClick(func() {
+			if c.Theme().Dark {
+				a.ThemeMode = 1
+			} else {
+				a.ThemeMode = 2
+			}
+			a.applyWindowTheme(c, a.ThemeMode)
+			a.savePreferences()
+			a.markTabs()
+		})
+}
+
 func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneSize ui.Reader[ui.Size], isFocused, topLeft, topRight bool, dropIndicatorSig *ui.Signal[int]) {
 	c := ui.Current()
 	bar := c.TitleBar().Get()
@@ -452,71 +520,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneSize ui.R
 
 				// Keep a reachable tab strip when the top-right pane is narrow.
 				ui.Show(func() bool { return len(a.Panes) == 1 || paneSize.Get().Width-right >= 320 }, func() {
-					// Compact live language switcher popover ("EN", "中文", "日本語", …).
-					langAttrs := []style.Attr{
-						style.Height(28),
-						style.Padding(0, 8),
-						style.Radius(8),
-						style.Gap(4),
-						style.Align(style.Center),
-						style.Justify(style.Center),
-						style.Cursor(style.CursorPointer),
-						style.NoShrink(true),
-						components.HoverTransition,
-					}
-					langFg := pal.TextMuted
-					if a.LangPicker.Open {
-						langAttrs = append(langAttrs, style.Background(pal.SurfaceActive))
-						langFg = pal.Text
-					} else {
-						langAttrs = append(langAttrs, style.Hover(style.Background(pal.SurfaceHover)))
-					}
-					langBtn := ui.ButtonBase().Key("toggle-lang").
-						Group().
-						Style(langAttrs...).
-						Label(a.t("tab.toggleLangLabel"))
-					langBtn.Children(func() {
-						ui.Text(i18n.ShortLabel(a.lang())).Style(
-							style.FontSize(11),
-							style.FontWeight(components.WeightMedium),
-							style.TextColor(langFg),
-							style.GroupHover(style.TextColor(pal.Text)),
-							style.SingleLine(true),
-						)
-						ui.Icon(icons.chevronD).Style(
-							style.FontSize(10),
-							style.TextColor(langFg),
-							style.GroupHover(style.TextColor(pal.Text)),
-						)
-					})
-					langBtn.OnClick(func() {
-						a.TabMenu.Open = false
-						a.ModelPicker.Open = false
-						a.SimplePicker.Open = false
-						a.LangPicker.Anchor = langBtn.Bounds()
-						a.LangPicker.Open = !a.LangPicker.Open
-						a.markOverlays()
-						a.markTabs()
-					})
-
-					isDark := c.Theme().Dark
-					themeIcon := icons.moon
-					if isDark {
-						themeIcon = icons.sun
-					}
-					components.IconButton(pal, a.t("tab.toggleThemeLabel"), themeIcon, false).
-						Key("toggle-theme-btn").
-						OnClick(func() {
-							if c.Theme().Dark {
-								a.ThemeMode = 1
-							} else {
-								a.ThemeMode = 2
-							}
-							a.applyWindowTheme(c, a.ThemeMode)
-							a.savePreferences()
-							a.markTabs()
-						})
-
+					a.renderAppearanceButtons(pal)
 					if active := a.activeThread(); active != nil && a.threadHasGitDiffs(active) {
 						ui.DynamicOn(func() int {
 							_ = a.sig.diffRev.Get()
@@ -1110,6 +1114,19 @@ func (a *App) renderTerminalSessionLink(pal components.Palette, tab *ChatTab, th
 	})
 }
 
+func renderNewChatHeading(pal components.Palette, heroIcon *ui.SVG, titleText, subtitleText string) {
+	ui.Box().
+		Style(style.Width(42), style.Height(42), style.Radius(12), style.Background(pal.SurfaceMuted), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Justify(style.Center)).
+		Children(func() {
+			ui.Icon(heroIcon).Style(style.FontSize(18), style.TextColor(pal.TextMuted))
+		})
+
+	ui.Column().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
+		ui.Text(titleText).Style(style.FontSize(16), style.FontWeight(components.WeightMedium), style.LetterSpacing(components.TrackingHeading), style.TextColor(pal.Text))
+		ui.Text(subtitleText).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
+	})
+}
+
 func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab *ChatTab) {
 	c := ui.Current()
 	if tab == nil {
@@ -1205,17 +1222,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					}
 
 					ui.Column().Style(style.Width(style.Fill), style.MaxWidth(580), style.Gap(18), style.Padding(28, 0, 12, 0), style.Align(style.Center)).Children(func() {
-						ui.Box().
-							Style(style.Width(42), style.Height(42), style.Radius(12), style.Background(pal.SurfaceMuted), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Justify(style.Center)).
-							Children(func() {
-								ui.Icon(heroIcon).Style(style.FontSize(18), style.TextColor(pal.TextMuted))
-							})
-
-						ui.Column().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
-							ui.Text(titleText).Style(style.FontSize(16), style.FontWeight(components.WeightMedium), style.LetterSpacing(components.TrackingHeading), style.TextColor(pal.Text))
-							ui.Text(subtitleText).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.TextAlign(style.Center))
-						})
-
+						renderNewChatHeading(pal, heroIcon, titleText, subtitleText)
 						if repo.NonGit {
 							segIdx := 0
 							if effectiveMode == NewSessionQuick {

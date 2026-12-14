@@ -122,10 +122,10 @@ func (a *App) renderNavHistoryButtons(pal components.Palette) {
 		ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			disabled := s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault))
 			components.IconButton(pal, a.t("sidebar.navBack"), icons.arrowLeft, false).
-				Key("nav-back").Disabled(!a.canNavBack()).Style(disabled).
+				Key("nav-back").Disabled(a.remoteWorkspace() != nil || !a.canNavBack()).Style(disabled).
 				OnClick(func() { a.navBack(); a.Sync() })
 			components.IconButton(pal, a.t("sidebar.navForward"), icons.arrowRight, false).
-				Key("nav-forward").Disabled(!a.canNavForward()).Style(disabled).
+				Key("nav-forward").Disabled(a.remoteWorkspace() != nil || !a.canNavForward()).Style(disabled).
 				OnClick(func() { a.navForward(); a.Sync() })
 		})
 	})
@@ -196,6 +196,9 @@ func (a *App) renderNavRail(p components.Palette) {
 			if a.sig.showSettings.Get() {
 				return false
 			}
+			if r := a.remoteWorkspace(); r != nil {
+				return r.hidden.Get()
+			}
 			switch a.sig.activePage.Get() {
 			case "agents":
 				return agentsCollapsed.Get()
@@ -212,7 +215,7 @@ func (a *App) renderNavRail(p components.Palette) {
 				}),
 			)
 		})
-		railTips.Attach(a.hostButton(p).Style(s.Width(34), s.Height(34)), a.t("hosts.title"), navRailTooltipPlacement)
+		remote := a.remoteWorkspace() != nil
 		for _, item := range []struct {
 			page, label string
 			icon        *ui.SVG
@@ -227,7 +230,7 @@ func (a *App) renderNavRail(p components.Palette) {
 				btn := components.IconButton(p, label, item.icon, false).Key("nav-"+itemPage).Style(
 					s.Width(34), s.Height(34),
 					s.Dynamic(func() s.Attr {
-						if !a.sig.showSettings.Get() && a.sig.activePage.Get() == itemPage {
+						if !a.sig.showSettings.Get() && ((remote && itemPage == "") || (!remote && a.sig.activePage.Get() == itemPage)) {
 							// Keep active fill steady on hover instead of dimming back to SurfaceHover.
 							return s.Of(s.Background(p.SurfaceActive), s.TextColor(p.Text), s.Hover(s.Background(p.SurfaceActive), s.TextColor(p.Text)))
 						}
@@ -237,10 +240,16 @@ func (a *App) renderNavRail(p components.Palette) {
 					if a.ShowSettings {
 						a.closeSettings()
 					}
-					a.setActivePage(itemPage)
+					if !remote {
+						a.setActivePage(itemPage)
+					}
 				})
+				if remote && itemPage != "" {
+					btn.Disabled(true)
+					label = a.t("hosts.unsupported")
+				}
 				railTips.Attach(btn, label, navRailTooltipPlacement)
-				if itemPage == "inbox" {
+				if !remote && itemPage == "inbox" {
 					// Compute inboxDotTone once in a Memo so showing the dot and
 					// coloring it do not scan all threads and messages twice.
 					dotTone := ui.NewMemo(a.inboxDotTone)
@@ -261,7 +270,12 @@ func (a *App) renderNavRail(p components.Palette) {
 			})
 		}
 		ui.Box().DragWindow().Style(s.Grow(1), s.Width(s.Fill))
-		a.renderQuotaPopover(p, railTips)
+		if remote {
+			usage := components.IconButton(p, a.t("quota.shortcut"), icons.gauge, false).Key("agent-usage").Style(s.Width(34), s.Height(34)).Disabled(true)
+			railTips.Attach(usage, a.t("hosts.unsupported"), navRailTooltipPlacement)
+		} else {
+			a.renderQuotaPopover(p, railTips)
+		}
 		settingsLabel := a.t("settings.title")
 		settingsBtn := components.IconButton(p, settingsLabel, icons.settings, false).Key("nav-settings").Style(
 			s.Width(34), s.Height(34),

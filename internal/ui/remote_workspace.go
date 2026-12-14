@@ -36,7 +36,9 @@ type remoteWorkspace struct {
 	diffRequest                      int
 	layout, content, status, changes *ui.Signal[int]
 	query                            *ui.Signal[string]
-	mode                             *ui.Signal[int]
+	mode, filter                     *ui.Signal[int]
+	folded                           map[string]bool
+	sidebarRev                       *ui.Signal[int]
 	repo, provider, model, branch    *ui.Signal[string]
 	catalog                          *ui.Signal[int]
 
@@ -80,9 +82,9 @@ func (a *App) switchHost(h remote.Host) {
 	// its drafts, cached messages or callbacks across credentials.
 	if r == nil || r.host != h {
 		r = &remoteWorkspace{
-			app:       a,
-			host:      h,
-			hidden:    ui.NewSignal(false),
+			app:    a,
+			host:   h,
+			hidden: ui.NewSignal(false), filter: ui.NewSignal(0), sidebarRev: ui.NewSignal(0), folded: map[string]bool{},
 			details:   make(map[string]*core.Thread),
 			drafts:    make(map[string]*ui.Signal[string]),
 			questions: make(map[string]*QuestionCardState),
@@ -279,6 +281,7 @@ func (r *remoteWorkspace) applySnapshot(s core.Snapshot) {
 			}
 		}
 	}
+	bumpSig(r.sidebarRev)
 	bumpSig(r.content)
 }
 
@@ -492,7 +495,17 @@ func (r *remoteWorkspace) send(id string) {
 }
 
 func (r *remoteWorkspace) creation() (core.CreateThreadInput, bool) {
-	in := core.CreateThreadInput{Provider: r.provider.Peek(), WorkspaceMode: []string{"worktree", "main", "quick"}[r.mode.Peek()]}
+	in := core.CreateThreadInput{Provider: r.provider.Peek()}
+	switch NewSessionMode(r.mode.Peek()) {
+	case NewSessionWorktree:
+		in.WorkspaceMode = "worktree"
+	case NewSessionMainRepo:
+		in.WorkspaceMode = "main"
+	case NewSessionQuick:
+		in.WorkspaceMode = "quick"
+	default:
+		return in, false
+	}
 	if !slices.ContainsFunc(r.snapshot.Agents, func(ag core.AgentInfo) bool { return ag.ID == in.Provider && ag.Enabled && ag.Installed }) {
 		return in, false
 	}

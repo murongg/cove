@@ -1384,14 +1384,14 @@ func (a *App) SavePreferences() {
 // OpenSettings toggles or opens the Arc-styled Settings page.
 func (a *App) OpenSettings() {
 	if a.remoteWorkspace() != nil {
-		a.toast(a.t("hosts.unsupported"))
-		return
+		a.SettingsSection = settingsSecRemote
+		a.SettingsSearch = ""
 	}
 	a.ShowOnboarding = false
 	a.closeTransientMenus()
 	a.CommandPalette.Open = false
 	a.ShowSettings = true
-	if len(a.ExternalSync.Sources) == 0 && (a.Win != nil || a.externalSyncDetectFunc != nil) {
+	if a.remoteWorkspace() == nil && len(a.ExternalSync.Sources) == 0 && (a.Win != nil || a.externalSyncDetectFunc != nil) {
 		a.RefreshExternalSyncSources()
 	}
 	a.Sync()
@@ -1420,6 +1420,9 @@ func (a *App) DisableLiveTerminal() {
 
 // NewTab opens a blank "New Chat" tab in the currently focused chat pane.
 func (a *App) NewTab() {
+	if a.ShowSettings && a.remoteWorkspace() != nil {
+		return
+	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.selectTab("")
 		return
@@ -1613,6 +1616,9 @@ func (a *App) ToggleCommandPalette() {
 
 // CloseActiveTab closes the active tab in the focused pane when in Workspace mode.
 func (a *App) CloseActiveTab() {
+	if a.ShowSettings && a.remoteWorkspace() != nil {
+		return
+	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.closeTab(r.active)
 		return
@@ -1686,6 +1692,9 @@ func (a *App) hasBlockingOverlayOpen() bool {
 
 // ToggleSidebar toggles the sidebar on the current page (Workspace, Inbox, or Agents).
 func (a *App) ToggleSidebar() {
+	if a.ShowSettings && a.remoteWorkspace() != nil {
+		return
+	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.hidden.Set(!r.hidden.Peek())
 		return
@@ -1716,6 +1725,9 @@ func (a *App) ToggleSidebar() {
 
 // ToggleDiffPanel returns to the workspace and toggles the changes inspector.
 func (a *App) ToggleDiffPanel() {
+	if a.ShowSettings && a.remoteWorkspace() != nil {
+		return
+	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.toggleDiff()
 		return
@@ -1734,6 +1746,9 @@ func (a *App) ToggleDiffPanel() {
 
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
+	if a.ShowSettings && a.remoteWorkspace() != nil {
+		return
+	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.toggleSplit()
 		return
@@ -2137,8 +2152,11 @@ func (a *App) View() {
 		a.ResetFontSize()
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
-		if r := a.remoteWorkspace(); r != nil {
-			a.hosts.open.Set(false)
+		if a.remoteWorkspace() != nil && !a.ShowSettings {
+			if a.LangPicker.Open {
+				a.LangPicker.Open = false
+				a.markOverlays()
+			}
 			return
 		}
 		if a.ShowOnboarding {
@@ -2233,6 +2251,9 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd, ui.KeyW, a.CloseActiveTab)
 	ui.Shortcut(ui.Cmd, ui.KeyR, a.RenameActiveTab)
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
+		if a.ShowSettings {
+			return
+		}
 		if r := a.remoteWorkspace(); r != nil {
 			r.toggleSplit()
 			return
@@ -2267,6 +2288,9 @@ func (a *App) View() {
 	for i, key := range tabNumKeys {
 		idx := i
 		ui.Shortcut(ui.Cmd, key, func() {
+			if a.ShowSettings {
+				return
+			}
 			if r := a.remoteWorkspace(); r != nil {
 				if len(r.tabs) > 0 {
 					r.selectTab(r.tabs[min(idx, len(r.tabs)-1)])
@@ -2320,6 +2344,9 @@ func (a *App) View() {
 		if a.sig.showSettings.Get() {
 			return "settings"
 		}
+		if a.hosts.current.Get() != nil {
+			return "remote"
+		}
 		return a.sig.activePage.Get()
 	}
 
@@ -2332,8 +2359,6 @@ func (a *App) View() {
 			activePal := a.resolvePalette()
 			ui.DynamicOn(screenMode, func(mode screen) {
 				switch {
-				case mode.remote != nil:
-					mode.remote.render(activePal)
 				case mode.onboarding:
 					a.renderOnboarding(activePal)
 				default:
@@ -2342,6 +2367,11 @@ func (a *App) View() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
 							ui.DynamicOn(pageKey, func(page string) {
 								switch page {
+								case "remote":
+									if mode.remote != nil {
+										mode.remote.render(activePal)
+									}
+									return
 								case "settings":
 									a.renderSettingsPage(activePal)
 									return

@@ -3,7 +3,7 @@ package coveui
 import (
 	"context"
 	"fmt"
-	"slices"
+
 	"strings"
 
 	"cove/internal/components"
@@ -25,7 +25,7 @@ func (r *remoteWorkspace) unsupported(p components.Palette, key string, icon *ui
 
 func (r *remoteWorkspace) render(p components.Palette) {
 	a := r.app
-	bar := ui.Current().TitleBar()
+
 	// Dependent fields belong to the selected host repository and provider.
 	repo, provider := r.repo.Peek(), r.provider.Peek()
 	ui.Effect(func() {
@@ -38,30 +38,22 @@ func (r *remoteWorkspace) render(p components.Palette) {
 			r.model.Set("")
 		}
 	})
-	ui.Column().Key("remote-workspace").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Background)).Children(func() {
-		ui.Row().DragWindow().Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }),
-			s.Padding(func() s.Edges { return s.Pad(0, 10+bar.Get().Right, 0, 10+bar.Get().Left) }), s.Background(p.Stage), s.Align(s.Center), s.Gap(6)).Children(func() {
-			a.hostButton(p).Tooltip(a.t("hosts.title"))
-			components.GhostButton(p, r.host.Name, icons.chevronD, p.Text, false).Tooltip(r.host.URL).OnClick(func() { a.hosts.open.Set(true) })
-			ui.Dynamic(func() {
-				r.status.Get()
-				tone := p.Warning
-				if r.online {
-					tone = p.Success
-				}
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tone))
-				if !r.online && r.problem == "" {
-					ui.Text(a.t("hosts.connecting")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-				}
-			})
-			ui.Box().Style(s.Grow(1))
-			components.IconButton(p, a.t("tab.toggleSidebarLabel"), icons.panelLeft, false).OnClick(a.ToggleSidebar)
-			components.IconButton(p, a.t("tab.splitChatLabel"), icons.split, false).Disabled(func() bool { r.content.Get(); r.layout.Get(); return len(r.snapshot.Threads) < 2 && r.active != "" }).OnClick(a.ToggleSplit)
-			r.unsupported(p, "chat.terminal", icons.terminal)
-			r.unsupported(p, "link.openInEditor", icons.external)
-			r.unsupported(p, "app.menu.settings", icons.settings)
-			components.IconButton(p, a.t("diff.changes"), icons.fileCode, false).Disabled(func() bool { r.layout.Get(); return r.active == "" }).OnClick(a.ToggleDiffPanel)
+	a.renderResizableSidebarLayout(r.hidden, func() { a.renderSidebar(p) }, func() {
+		ui.Dynamic(func() {
+			r.layout.Get()
+			if r.diff {
+				ui.SplitPercent(a.sig.diffChatPct, func() { r.renderChats(p) }, func() { r.inspector(p) }).Reset(62).Style(s.Width(s.Fill), s.Height(s.Fill))
+			} else {
+				r.renderChats(p)
+			}
 		})
+	})
+}
+
+func (r *remoteWorkspace) renderChats(p components.Palette) {
+	a := r.app
+	ui.Column().Key("remote-workspace").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Background)).Children(func() {
+		r.tabBar(p)
 		ui.Dynamic(func() {
 			r.status.Get()
 			if r.problem != "" {
@@ -75,81 +67,50 @@ func (r *remoteWorkspace) render(p components.Palette) {
 				})
 			}
 		})
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			a.renderResizableSidebarLayout(r.hidden, func() { r.sidebar(p) }, func() {
-				ui.Dynamic(func() {
-					r.layout.Get()
-					ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-							r.tabBar(p)
-							if r.split {
-								ui.SplitPercent(ui.NewSignal(float32(50)), func() { r.chat(p, r.active) }, func() { r.chat(p, r.second) }).Reset(50).Style(s.Width(s.Fill), s.Grow(1))
-							} else {
-								r.chat(p, r.active)
-							}
-						})
-						if r.diff {
-							r.inspector(p)
-						}
-					})
-				})
-			})
-		})
-	})
-}
 
-func (r *remoteWorkspace) sidebar(p components.Palette) {
-	a := r.app
-	open := ui.NewSignal(false)
-	r.repoDialog(p, open)
-	ui.Column().Key("remote-sidebar").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10), s.Gap(10), s.Background(p.Stage)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			components.GhostButton(p, a.t("sidebar.addRepo"), nil, p.TextMuted, false).Disabled(r.disabled).OnClick(func() { open.Set(true) })
-			components.SecondaryButton(p, a.t("sidebar.new"), icons.plus).OnClick(a.NewTab)
-		})
-		components.SearchInput(p, r.query, a.t("sidebar.searchPlaceholder"), icons.search)
-		ui.List(func() []core.Thread {
-			r.content.Get()
-			query := strings.ToLower(strings.TrimSpace(r.query.Get()))
-			return slices.DeleteFunc(slices.Clone(r.snapshot.Threads), func(th core.Thread) bool {
-				return !strings.Contains(strings.ToLower(th.RepoName+" "+th.Branch+" "+th.Title), query)
-			})
-		}, func(th core.Thread) string { return th.ID }, func(th core.Thread, _ ui.ListRow) {
-			ui.ButtonBase().Key("remote-thread-"+th.ID).Label(th.Title).OnClick(func() { r.selectTab(th.ID) }).Style(s.Width(s.Fill), s.Padding(9, 10), s.Radius(10), s.Hover(s.Background(p.SurfaceHover)), s.Dynamic(func() s.Attr {
-				r.layout.Get()
-				if r.active == th.ID {
-					return s.Background(p.SurfaceActive)
-				}
-				return s.Background(s.Transparent)
-			})).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-					ui.Text(th.Title).Style(s.FontSize(13), s.TextColor(p.Text), s.SingleLine(true))
-					ui.Text(strings.Trim(th.RepoName+" · "+th.Branch, " ·")).Style(s.FontSize(11), s.TextColor(p.TextSecondary), s.SingleLine(true))
-				})
-				if th.Status == "waiting" || th.Status == "running" {
-					tone := p.Success
-					if th.Status == "waiting" {
-						tone = p.Warning
-					}
-					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(tone)).Tooltip(a.t("status." + th.Status))
-				}
-			})
-		}).EstimatedRowHeight(54).Key("remote-threads").Style(s.Width(s.Fill), s.Grow(1))
+		if r.split {
+			ui.SplitPercent(ui.NewSignal(float32(50)), func() { r.chat(p, r.active) }, func() { r.chat(p, r.second) }).Reset(50).Style(s.Width(s.Fill), s.Grow(1))
+		} else {
+			r.chat(p, r.active)
+		}
 	})
 }
 
 func (r *remoteWorkspace) tabBar(p components.Palette) {
-	ui.Row().Style(s.Width(s.Fill), s.Height(40), s.Align(s.Center), s.Background(p.Stage), s.Padding(4, 8), s.Gap(4)).Children(func() {
+	a := r.app
+	bar := ui.Current().TitleBar()
+	ui.Row().DragWindow().Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }), s.Align(s.End), s.Background(p.Stage), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle), s.Gap(4), s.Padding(func() s.Edges {
+		left, right := float32(8), float32(8)
+		if r.hidden.Get() {
+			left = workspaceTitleInset(bar.Get())
+		}
+		if !r.diff {
+			right += bar.Get().Right
+		}
+		return s.Pad(4, right, 0, left)
+	})).Children(func() {
+		if r.hidden.Peek() {
+			components.IconButton(p, a.t("tab.toggleSidebarLabel"), icons.panelLeft, false).Style(s.Margin(0, 0, 4, 0)).OnClick(a.ToggleSidebar)
+			ui.Text(r.host.Name).Tooltip(r.host.URL).Style(s.Margin(0, 2, 10, 0), s.MaxWidth(110), s.TextColor(p.TextMuted), s.FontSize(11), s.SingleLine(true))
+		}
 		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(3), s.Align(s.End), s.Height(s.Fill)).Children(func() {
 				for _, id := range r.tabs {
-					ui.Row().Key("remote-tab-"+id).Style(s.Gap(2), s.Align(s.Center), s.Padding(0, 3), s.Radius(8), s.Background(func() s.Color {
-						if id == r.active {
-							return p.Surface
-						}
-						return s.Transparent
-					})).Children(func() {
-						ui.ButtonBase().Key("open-"+id).Style(s.Padding(6), s.MaxWidth(190)).OnClick(func() { r.selectTab(id) }).Children(func() {
+					bg, border := s.Transparent, s.Transparent
+					if id == r.active {
+						bg, border = p.Background, p.Border
+					}
+					ui.Row().Key("remote-tab-"+id).Style(s.Height(32), s.Gap(4), s.Align(s.Center), s.Padding(0, 6, 0, 10), s.Radius(10, 10, 0, 0), s.Background(bg), s.BorderWidth(1, 1, 0, 1), s.BorderColor(border)).Children(func() {
+						ui.ButtonBase().Key("open-"+id).Style(s.Padding(4, 0), s.Align(s.Center), s.Gap(6), s.MaxWidth(190)).OnClick(func() { r.selectTab(id) }).Children(func() {
+							ui.Dynamic(func() {
+								r.content.Get()
+								for _, th := range r.snapshot.Threads {
+									if th.ID == id {
+										renderProviderIcon(Provider(th.Provider), 13, p)
+										break
+									}
+								}
+							})
 							ui.Text(func() string {
 								r.content.Get()
 								for _, th := range r.snapshot.Threads {
@@ -165,22 +126,58 @@ func (r *remoteWorkspace) tabBar(p components.Palette) {
 				}
 			})
 		})
-		components.IconButton(p, r.app.t("tab.newTabLabel"), icons.plus, false).OnClick(r.app.NewTab)
+		ui.Row().Style(s.Gap(4), s.Margin(0, 0, 4, 0), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			components.IconButton(p, a.t("tab.newTabLabel"), icons.plus, false).OnClick(a.NewTab)
+			components.IconButton(p, a.t("tab.splitChatLabel"), icons.split, r.split).Disabled(func() bool { r.content.Get(); return !r.split && len(r.snapshot.Threads) < 2 && r.active != "" }).OnClick(a.ToggleSplit)
+			a.renderAppearanceButtons(p)
+			ui.Dynamic(func() {
+				r.changes.Get()
+				label := a.t("diff.changes")
+				if r.diff || len(r.files) > 0 {
+					label = a.tf("tab.diffCount", map[string]any{"count": len(r.files)})
+				}
+				components.SecondaryButton(p, label, nil).Key("toggle-diff-btn").Disabled(r.active == "").OnClick(a.ToggleDiffPanel)
+			})
+		})
 	})
 }
 
 func (r *remoteWorkspace) chat(p components.Palette, id string) {
 	a := r.app
-	ui.Column().Key("remote-chat-"+id).Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Align(s.Center)).Children(func() {
+	pane := ui.Column().Key("remote-chat-"+id).Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Align(s.Center))
+	size := pane.Size()
+	compact := func() bool { return size.Get().Width < 480 }
+	pane.Children(func() {
 		if id == "" {
 			r.newChat(p)
 		} else {
 			ui.Dynamic(func() {
 				r.content.Get()
 				if th := r.details[id]; th != nil {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(10, 18), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
-						ui.Text(strings.Trim(th.RepoName+" · "+th.Branch, " ·")).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextSecondary)).Tooltip(th.WorktreePath)
-						ui.Text(th.Model).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.SingleLine(true))
+					ui.Row().Style(s.Width(s.Fill), s.Padding(5, 12), s.Gap(6), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+						branch := th.Branch
+						if branch == "" {
+							branch = th.RepoName
+						}
+						if branch == "" {
+							branch = a.t("blank.modeQuickChat")
+						}
+						ui.Row().Tooltip(th.WorktreePath).Style(s.Gap(5), s.Align(s.Center), s.Shrink(1), s.MinWidth(0), s.Padding(3, 8), s.Radius(components.RadiusPill), s.Background(p.SurfaceMuted)).Children(func() {
+							ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+							ui.Text(branch).Style(s.MinWidth(0), s.SingleLine(true), s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.TextColor(p.TextSecondary))
+						})
+						ui.Box().Style(s.Grow(1))
+						if !compact() {
+							components.GhostButton(p, a.t("handoff.open"), icons.arrowRight, p.TextSecondary, false).Disabled(true).Tooltip(a.t("hosts.unsupported"))
+						} else {
+							r.unsupported(p, "handoff.open", icons.arrowRight)
+						}
+						components.SegmentedWithDisabled(p, ui.NewSignal(0), false, 1, a.t("hosts.unsupported"), a.t("chat.modeChat"), a.t("chat.modeTUI"))
+						if compact() {
+							r.unsupported(p, "header.ide", icons.external)
+						} else {
+							components.GhostButton(p, a.t("header.ide"), icons.external, p.TextMuted, false).Disabled(true).Tooltip(a.t("hosts.unsupported"))
+						}
 						if th.Status == "running" || th.Status == "waiting" {
 							components.SecondaryButton(p, a.t("chat.stop"), icons.stopSquare).Disabled(r.disabled).OnClick(func() {
 								h := r.host
@@ -226,7 +223,7 @@ func (r *remoteWorkspace) chat(p components.Palette, id string) {
 				}
 			})
 		}
-		r.composer(p, id)
+		r.composer(p, id, compact)
 	})
 }
 
@@ -307,7 +304,7 @@ func (r *remoteWorkspace) pending(p components.Palette, th *core.Thread) {
 	})
 }
 
-func (r *remoteWorkspace) composer(p components.Palette, id string) {
+func (r *remoteWorkspace) composer(p components.Palette, id string, compact func() bool) {
 	a := r.app
 	draft := r.draft(id)
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Padding(8, 16, 18, 16), s.NoShrink(true)).Children(func() {
@@ -317,10 +314,10 @@ func (r *remoteWorkspace) composer(p components.Palette, id string) {
 				if id != "" {
 					return a.t("chat.composerPlaceholderQuick")
 				}
-				switch r.mode.Get() {
-				case 0:
+				switch NewSessionMode(r.mode.Get()) {
+				case NewSessionWorktree:
 					return a.t("blank.placeholder")
-				case 1:
+				case NewSessionMainRepo:
 					return a.t("chat.composerPlaceholderMainRepo")
 				default:
 					return a.t("blank.placeholderQuick")
@@ -341,9 +338,7 @@ func (r *remoteWorkspace) composer(p components.Palette, id string) {
 			})
 			area.Key("remote-composer-"+id).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(p.Text))
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-				r.unsupported(p, "chat.attachFiles", icons.paperclip)
-				r.unsupported(p, "chat.modeTUI", icons.terminal)
-				ui.Box().Style(s.Grow(1))
+				r.composerTools(p, id, compact)
 				ui.Dynamic(func() {
 					r.content.Get()
 					title := a.t("chat.send")
@@ -371,14 +366,62 @@ func (r *remoteWorkspace) composer(p components.Palette, id string) {
 	})
 }
 
+func (r *remoteWorkspace) composerTools(p components.Palette, id string, compact func() bool) {
+	a := r.app
+	hint := a.t("hosts.unsupported")
+	// Keep Send reachable as the inspector or a second pane narrows the composer.
+	ui.ScrollView().Scrollbars(false).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MinWidth(0), s.Grow(1), s.Height(30)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+			r.unsupported(p, "chat.attachFiles", icons.paperclip)
+			r.unsupported(p, "goal.mode", icons.gauge)
+			ui.Show(compact, func() {
+				r.unsupported(p, "chat.terminal", icons.terminal)
+			}, func() {
+				components.GhostButton(p, a.t("chat.terminal"), icons.terminal, p.TextMuted, false).Disabled(true).Tooltip(hint)
+			})
+			if id == "" {
+				return
+			}
+			ui.Dynamic(func() {
+				r.content.Get()
+				th := r.details[id]
+				if th == nil {
+					return
+				}
+				provider := Provider(th.Provider)
+				label := th.Model
+				if label == "" {
+					label = th.Provider
+				}
+				brandGhostButton(p, label+" ▾", provider, false).Disabled(true).Style(s.Disabled(s.Opacity(0.45))).Tooltip(hint)
+				components.GhostButton(p, a.permissionModeLabel(provider, th.PermissionMode)+" ▾", icons.shield, p.TextMuted, false).Disabled(true).Tooltip(hint)
+				components.GhostButton(p, "@git-diff", nil, p.TextMuted, false).Disabled(true).Tooltip(hint)
+			})
+		})
+	})
+}
+
 func (r *remoteWorkspace) newChat(p components.Palette) {
 	a := r.app
 	ui.ScrollView().Key("remote-new").Style(s.Grow(1), s.Width(s.Fill), s.MaxWidth(610), s.Padding(24), s.Gap(14)).Children(func() {
-		ui.Text(a.t("tab.newChat")).Style(s.FontSize(18), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
-		components.Segmented(p, r.mode, true, a.t("blank.modeNewWorktree"), a.t("blank.modeMainRepo"), a.t("blank.modeQuickChat"))
+		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(28, 0, 6, 0), s.Gap(16)).Children(func() {
+			ui.Dynamic(func() {
+				icon, title := icons.chatIcon, "blank.title"
+				switch NewSessionMode(r.mode.Get()) {
+				case NewSessionMainRepo:
+					icon, title = icons.folder, "blank.titleMainRepo"
+				case NewSessionQuick:
+					title = "blank.titleQuickChat"
+				}
+				renderNewChatHeading(p, icon, a.t(title), a.tf("hosts.runOn", map[string]any{"name": r.host.Name}))
+			})
+			ui.ScrollView().Scrollbars(false).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MaxWidth(s.Percent(100))).Children(func() {
+				components.SegmentedWithDisabled(p, r.mode, false, int(NewSessionExistingWorktree), a.t("hosts.unsupported"), a.t("blank.modeNewWorktree"), a.t("blank.modeExistingWorktree"), a.t("blank.modeMainRepo"), a.t("blank.modeQuickChat"))
+			})
+		})
 		ui.Dynamic(func() {
 			r.catalog.Get()
-			if r.mode.Get() != 2 {
+			if NewSessionMode(r.mode.Get()) != NewSessionQuick {
 				var names []string
 				for _, repo := range r.snapshot.Repos {
 					names = append(names, repoLabel(repo))
@@ -445,14 +488,8 @@ func (r *remoteWorkspace) repoDialog(p components.Palette, open *ui.Signal[bool]
 				repo, err = h.RegisterRepo(ctx, dir)
 				return err
 			}, func() {
-				r.repo.Set(repoLabel(repo))
-				if repo.NonGit {
-					r.mode.Set(1)
-				} else {
-					r.mode.Set(0)
-				}
 				open.Set(false)
-				r.selectTab("")
+				r.startInRepo(repo)
 			})
 		}
 		components.TextField(p, "remote-repo-path", path, a.t("hosts.path")).OnSubmit(submit)
@@ -467,4 +504,14 @@ func (r *remoteWorkspace) repoDialog(p components.Palette, open *ui.Signal[bool]
 			components.PrimaryButton(p, a.t("blank.addRepoCTA"), nil).Disabled(func() bool { return r.disabled() || strings.TrimSpace(path.Get()) == "" }).OnClick(submit)
 		})
 	})
+}
+
+func (r *remoteWorkspace) startInRepo(repo core.Repo) {
+	r.repo.Set(repoLabel(repo))
+	if repo.NonGit {
+		r.mode.Set(int(NewSessionMainRepo))
+	} else {
+		r.mode.Set(int(NewSessionWorktree))
+	}
+	r.selectTab("")
 }

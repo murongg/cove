@@ -107,7 +107,10 @@ func TestRemoteWorkspace(t *testing.T) {
 					savePNG(t, filepath.Join(dir, "remote-"+name+"-"+locale+".png"), tester.Image())
 				}
 			}
-			click(app.t("hosts.title"))
+			click(app.t("settings.title"))
+			click(app.t("settings.nav.remote"))
+			shot("devices")
+			click(app.t("hosts.add"))
 			shot("hosts")
 			app.hosts.address.Set(server.URL)
 			app.hosts.code.Set("TESTCODE")
@@ -130,6 +133,26 @@ func TestRemoteWorkspace(t *testing.T) {
 			tester.Key(ui.Cmd, ui.KeyD)
 			frameUntil(t, tester, "diff", func() bool { return len(r.files) == 1 })
 			shot("chat")
+			tester.Resize(880, 580)
+			shot("narrow")
+			send, sentOK := tester.Find(app.t("chat.send"))
+			diff, diffOK := tester.Find(app.t("diff.unified"))
+			if !sentOK || !diffOK || send.X+send.W > diff.X {
+				t.Errorf("composer overlaps inspector: send %v, diff %v", send, diff)
+			}
+			tester.Resize(1320, 840)
+			tester.Frame()
+			for _, key := range []string{"agents.title", "inbox.title", "quota.shortcut", "chat.attachFiles", "chat.modeTUI", "chat.terminal", "header.ide", "handoff.open", "review.add", "diff.deleteWorktree"} {
+				node, ok := tester.AccessNamed(app.t(key))
+				if !ok || !node.Disabled {
+					t.Errorf("expected disabled control %s", key)
+				}
+			}
+			for _, key := range []string{"settings.title", "sidebar.filterAll", "sidebar.filterRunning", "tab.toggleLangLabel", "tab.toggleThemeLabel"} {
+				if _, ok := tester.Find(app.t(key)); !ok {
+					t.Errorf("missing workspace control %s", key)
+				}
+			}
 			for _, action := range []struct {
 				button, field string
 				received      *atomic.Bool
@@ -155,6 +178,15 @@ func TestRemoteWorkspace(t *testing.T) {
 			tester.Key(ui.Cmd, ui.KeyT)
 			tester.Advance(6 * time.Second)
 			shot("new")
+			if node, ok := tester.AccessNamed(app.t("blank.modeExistingWorktree")); !ok || !node.Disabled {
+				t.Error("existing worktree must be disabled")
+			}
+			click(app.t("sidebar.filterRunning"))
+			if r.filter.Peek() != 2 {
+				t.Error("remote status filter not applied")
+			}
+			click(app.t("sidebar.filterAll"))
+			tester.Frame()
 			if r.active != "" || len(app.Panes[0].Tabs) != 2 {
 				t.Fatal("new tab routed locally")
 			}
@@ -174,14 +206,21 @@ func TestRemoteWorkspace(t *testing.T) {
 			tester.Frame()
 			click(app.t("blank.startShort"))
 			frameUntil(t, tester, "create worktree", func() bool { return created.Load() && r.active == "new" && len(r.snapshot.Threads) == 2 })
+			tester.Key(ui.Cmd, ui.KeyBackslash)
+			tester.Frame()
+			if !r.split || r.second != id {
+				t.Fatal("remote split did not open")
+			}
+			shot("split")
+			tester.Key(ui.Cmd, ui.KeyBackslash)
 			tester.Key(ui.Cmd, ui.KeyT)
 			r.draft("").Set("unsent")
-			click(app.t("hosts.title"))
+			click(app.t("settings.title"))
 			click(app.t("hosts.local"))
 			if remoteMode || app.remoteWorkspace() != nil || app.activeThread() != local || len(local.Messages) != before {
 				t.Fatal("local workspace changed")
 			}
-			click(app.t("hosts.title"))
+			click(app.t("settings.title"))
 			click("Mock desktop")
 			if app.remoteWorkspace() != r || r.draft("").Peek() != "unsent" {
 				t.Fatal("lost remote draft")
@@ -328,8 +367,10 @@ func TestRemoteCreationFocusDuringUpdates(t *testing.T) {
 func TestRemoteHostIsolation(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	defer a.Close()
-	if err := tester.Click(a.t("hosts.title")); err != nil {
-		t.Fatal(err)
+	for _, k := range []string{"settings.title", "settings.nav.remote", "hosts.add"} {
+		if err := tester.Click(a.t(k)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if !a.hasBlockingOverlayOpen() {
 		t.Error("local approval shortcuts are active behind the host picker")
@@ -375,5 +416,108 @@ func TestRemoteNativeMenuIsolation(t *testing.T) {
 	a.CloseActiveTab()
 	if len(r.tabs) != 1 || r.active != "one" || len(a.focusedPane().Tabs) != before || a.activeTab() != local {
 		t.Error("native close must only close the current remote tab")
+	}
+}
+
+func TestRemoteDevicesInSettings(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.hosts.path = filepath.Join(t.TempDir(), "remote-hosts.json")
+	devices := []remote.Host{{URL: "http://127.0.0.1:0/one", Name: "First", Token: "one"}, {URL: "http://127.0.0.1:0/two", Name: "Second", Token: "two"}}
+	a.saveHosts(devices)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(320 * time.Millisecond)
+	}
+	click(a.t("settings.title"))
+	click(a.t("settings.nav.remote"))
+	click("First")
+	first := a.remoteWorkspace()
+	if first == nil || a.ShowSettings {
+		t.Fatal("not connected from settings")
+	}
+	first.draft("").Set("local draft for first")
+	tt.Key(ui.Cmd, ui.KeyComma)
+	tt.Frame()
+	if !a.ShowSettings || a.SettingsSection != settingsSecRemote {
+		t.Fatal("remote settings unreachable")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "remote-devices-paired.png"), tt.Image())
+	}
+	if err := tt.Focus(a.t("settings.searchPlaceholder")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("second")
+	tt.Frame()
+	click("Second")
+	if a.remoteWorkspace() == first || a.remoteWorkspace().draft("").Peek() != "" {
+		t.Fatal("host isolation")
+	}
+	click(a.t("settings.title"))
+	click("First")
+	if a.remoteWorkspace() != first || first.draft("").Peek() != "local draft for first" {
+		t.Fatal("lost draft")
+	}
+	click(a.t("settings.title"))
+	click(a.t("hosts.rename") + " First")
+	if err := tt.Focus(a.t("hosts.name")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("Renamed")
+	click(a.t("rename.save"))
+	click(a.t("hosts.forget") + " Second")
+	click(a.t("hosts.forget"))
+	list, err := remote.LoadHosts(a.hosts.path)
+	if err != nil || len(list) != 1 || list[0].Name != "Renamed" || list[0].Token != "one" || first != a.remoteWorkspace() {
+		t.Fatal("unexpected saved devices", err)
+	}
+	click(a.t("hosts.local"))
+	click(a.t("settings.title"))
+	click("Renamed")
+	if a.remoteWorkspace() != first || first.draft("").Peek() != "local draft for first" {
+		t.Fatal("renaming a host lost draft")
+	}
+	click(a.t("settings.title"))
+	click(a.t("hosts.forget") + " Renamed")
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(350 * time.Millisecond)
+	if !a.ShowSettings || len(a.hosts.saved) != 1 {
+		t.Fatal("cancel removed device or closed settings")
+	}
+	click(a.t("hosts.forget") + " Renamed")
+	click(a.t("hosts.forget"))
+	if len(a.hosts.saved) != 0 || len(a.hosts.sessions) != 0 {
+		t.Fatal("active device not forgotten")
+	}
+	if a.remoteWorkspace() != nil || a.ShowSettings {
+		t.Fatal("could not return to local workspace")
+	}
+}
+
+func TestRemotePairAfterDeviceListChanges(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.hosts.path = filepath.Join(t.TempDir(), "remote-hosts.json")
+	a.saveHosts([]remote.Host{{URL: "https://example.test", Name: "First", Token: "one"}})
+	resume := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		<-resume
+		fmt.Fprint(w, `{"host":{"name":"Second"},"token":"two"}`)
+	}))
+	defer server.Close()
+	a.hosts.address.Set(server.URL)
+	a.hosts.code.Set("TESTCODE")
+	a.pairHost()
+	// A dismissed pairing dialog leaves the device list editable.
+	a.saveHosts(nil)
+	close(resume)
+	frameUntil(t, tt, "pairing", func() bool { return !a.hosts.pairing.Peek() })
+	if len(a.hosts.saved) != 1 || a.hosts.saved[0].URL != server.URL || a.remoteWorkspace() != nil {
+		t.Fatal("background pairing restored a forgotten device or switched workspaces")
 	}
 }
