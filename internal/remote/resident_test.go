@@ -69,10 +69,15 @@ func TestResidentRunHandoff(t *testing.T) {
 			}
 		}
 	}
-	if len(next.Snapshot().Approvals) == 0 {
+	approvals := next.Snapshot().Approvals
+	if len(approvals) == 0 {
 		wait("approval.requested")
+		approvals = next.Snapshot().Approvals
 	}
-	if _, err = next.ResolveApproval("synthetic-approval", "allow_once"); err != nil {
+	if len(approvals) != 1 {
+		t.Fatalf("expected one replayed approval, got %d", len(approvals))
+	}
+	if _, err = next.ResolveApproval(approvals[0].ID, "allow_once"); err != nil {
 		t.Fatal(err)
 	}
 	wait("thread.finished")
@@ -347,6 +352,99 @@ func TestResidentRejectsPublicControl(t *testing.T) {
 		h.ServeHTTP(w, req)
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("public control %s: %d", path, w.Code)
+		}
+	}
+}
+
+// Each provider process starts its own approval counter at the same value.
+type parallelApprovalRunner struct{}
+
+func (parallelApprovalRunner) Start(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	runner := &approvalRunner{ready: make(chan struct{})}
+	return runner.Start(ctx, req, emit)
+}
+
+func TestResidentParallelApprovalsAcrossHandoff(t *testing.T) {
+	path := shortPreferences(t)
+	p := config.DefaultPreferences()
+	p.Threads = []config.SavedThread{{ID: "alpha", Workspace: "quick", Provider: "codex"}, {ID: "beta", Workspace: "quick", Provider: "codex"}}
+	if err := config.Save(path, p); err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := NewAuthStore("")
+	h, err := newResident(core.Options{PrefsPath: path}, auth, parallelApprovalRunner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	_, _, events, unsub := h.engine.Bus().Subscribe(0)
+	defer unsub()
+	for _, th := range p.Threads {
+		if _, err := h.engine.SendMessage(ctx, th.ID, core.SendMessageInput{Text: "synthetic prompt"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := map[string]string{}
+	for len(ids) < 2 {
+		select {
+		case ev := <-events:
+			if ev.Kind == "approval.requested" {
+				ap := ev.Payload.(core.Approval)
+				ids[ap.ThreadID] = ap.ID
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if ids["alpha"] == ids["beta"] {
+		t.Fatalf("two pending approvals share the mobile ID %q", ids["alpha"])
+	}
+	lease, err := h.client.Attach(ctx, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	prefs, err := lease.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, th := range prefs.Threads {
+		run := th.Messages[len(th.Messages)-1].BackgroundRun
+		if run == nil {
+			t.Fatal("pending run missing")
+		}
+		reader, stop := context.WithCancel(ctx)
+		var key string
+		err := h.client.Watch(reader, run.ID, func(ev DesktopEvent) {
+			if ev.Agent != nil && ev.Agent.Kind == agent.EventApproval {
+				key = ev.Agent.ApprovalID
+				stop()
+			}
+		})
+		stop()
+		if key != ids[th.ID] {
+			t.Fatalf("approval changed on attach: %q -> %q (%v)", ids[th.ID], key, err)
+		}
+		if th.ID == "alpha" {
+			if err := h.client.Action(ctx, run.ID, DesktopAction{ApprovalID: ids["beta"], Decision: agent.ApprovalAllowOnce}); err != ErrDesktopActionUnavailable {
+				t.Fatalf("wrong-run approval: %v", err)
+			}
+		}
+		if err := h.client.Action(ctx, run.ID, DesktopAction{ApprovalID: key, Decision: agent.ApprovalAllowOnce}); err != nil {
+			t.Fatal(err)
+		}
+		var resolved string
+		if err := h.client.Watch(ctx, run.ID, func(ev DesktopEvent) {
+			if ev.ApprovalID != "" {
+				resolved = ev.ApprovalID
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if resolved != key {
+			t.Fatalf("journal replay resolved %q, want %q", resolved, key)
 		}
 	}
 }

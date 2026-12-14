@@ -97,7 +97,17 @@ func (c *DesktopClient) Start(ctx context.Context, id string, req DesktopRunRequ
 // Watch resumes the same stream at the next event after a broken connection.
 // Its cancellation only stops the reader. Action is the sole way to stop a run.
 func (c *DesktopClient) Watch(ctx context.Context, id string, emit func(DesktopEvent)) error {
-	return c.watch(ctx, id, emit, c.ensure)
+	// Provider approval IDs can restart at one in every process. Both
+	// workspace readers need the same unique key, including on replay.
+	return c.watch(ctx, id, func(ev DesktopEvent) {
+		if ev.Agent != nil && ev.Agent.ApprovalID != "" {
+			ev.Agent.ApprovalID = id + "-" + ev.Agent.ApprovalID
+		}
+		if ev.ApprovalID != "" {
+			ev.ApprovalID = id + "-" + ev.ApprovalID
+		}
+		emit(ev)
+	}, c.ensure)
 }
 
 func (c *DesktopClient) watch(ctx context.Context, id string, emit func(DesktopEvent), ensure func(context.Context) error) error {
@@ -140,6 +150,19 @@ func (c *DesktopClient) watch(ctx context.Context, id string, emit func(DesktopE
 }
 
 func (c *DesktopClient) Action(ctx context.Context, id string, action DesktopAction) error {
+	if action.ApprovalID != "" {
+		providerID, ok := strings.CutPrefix(action.ApprovalID, id+"-")
+		if !ok || providerID == "" {
+			return ErrDesktopActionUnavailable
+		}
+		action.ApprovalID = providerID
+	}
+	return c.sendAction(ctx, id, action)
+}
+
+// The private wire and journals retain the original provider ID so that
+// actions can also be forwarded unchanged to a v0.30 helper.
+func (c *DesktopClient) sendAction(ctx context.Context, id string, action DesktopAction) error {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	response, err := c.request(ctx, http.MethodPost, "/runs/"+id+"/action", action)

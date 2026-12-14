@@ -403,7 +403,7 @@ func (s *desktopRuns) action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run.legacy != nil {
-		err := run.legacy.Action(r.Context(), r.PathValue("id"), action)
+		err := run.legacy.sendAction(r.Context(), r.PathValue("id"), action)
 		switch {
 		case errors.Is(err, ErrDesktopActionUnavailable):
 			http.Error(w, err.Error(), http.StatusConflict)
