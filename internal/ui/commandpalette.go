@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"cove/internal/components"
+	"cove/internal/extsync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -213,6 +214,30 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 					a.closeSettings()
 				}
 				a.setActivePage("inbox")
+			},
+		},
+		{
+			id:       "act-extsync-all",
+			labelKey: "cmdPalette.extSyncAll",
+			icon:     icons.refresh,
+			run: func() {
+				a.TriggerExternalSync("")
+			},
+		},
+		{
+			id:       "act-extsync-orca",
+			labelKey: "cmdPalette.extSyncOrca",
+			icon:     icons.refresh,
+			run: func() {
+				a.TriggerExternalSync(extsync.SourceOrca)
+			},
+		},
+		{
+			id:       "act-extsync-t3code",
+			labelKey: "cmdPalette.extSyncT3Code",
+			icon:     icons.refresh,
+			run: func() {
+				a.TriggerExternalSync(extsync.SourceT3Code)
 			},
 		},
 		{

@@ -80,17 +80,19 @@ const (
 // Repo represents a registered local Git repository, multi-repo parent folder,
 // or plain non-Git directory.
 type Repo struct {
-	ID         string
-	Name       string
-	Path       string
-	BaseBranch string
-	Branches   []string
-	NonGit     bool     // True when Path is not itself a Git repository
-	SubRepos   []string // Slash-separated relative paths of child Git repos when NonGit is true
-	RemoteHost string
-	RemoteSlug string
-	AvatarPath string
-	IsDemo     bool
+	ID             string
+	Name           string
+	Path           string
+	BaseBranch     string
+	Branches       []string
+	NonGit         bool     // True when Path is not itself a Git repository
+	SubRepos       []string // Slash-separated relative paths of child Git repos when NonGit is true
+	RemoteHost     string
+	RemoteSlug     string
+	AvatarPath     string
+	ExternalSource string
+	ExternalID     string
+	IsDemo         bool
 }
 
 func (r Repo) isGitRepo() bool {
@@ -516,6 +518,10 @@ type Thread struct {
 	savedMsgQuickSig  uint64 // O(1) structural summary paired with savedMsgFP to skip full SHA-256 on idle threads
 	savedMsgTurnRev   int
 	updatedAt         time.Time // Cached last-modified timestamp for mobile snapshots (avoids UI-thread os.Stat)
+	ExternalSource    string
+	ExternalID        string
+	ExternalUpdatedAt string
+	ExternalMsgCount  int
 }
 
 const maxTerminalLogLines = 300

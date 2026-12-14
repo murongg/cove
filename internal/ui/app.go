@@ -22,6 +22,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/extsync"
 	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/remote"
@@ -164,6 +165,15 @@ type App struct {
 	RelayURL          string
 	RelaySecret       string
 	RelayHostID       string
+
+	// One-way external workspace sync (Orca / T3 Code -> Cove).
+	ExternalSyncOnStartup       bool
+	ExternalSyncIncludeArchived bool
+	ExternalSyncOrcaPath        string
+	ExternalSyncT3CodePath      string
+	ExternalSync                ExternalSyncState
+	externalSyncDetectFunc      func(extsync.Options) []extsync.SourceStatus
+	externalSyncPullFunc        func(context.Context, extsync.Source, extsync.Options) extsync.Snapshot
 
 	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
 	SearchQuery              string
@@ -394,6 +404,10 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.RelayEnabled = p.RelayEnabled
 	a.RelayURL = strings.TrimSpace(p.RelayURL)
 	a.RelayHostID = strings.TrimSpace(p.RelayHostID)
+	a.ExternalSyncOnStartup = p.ExternalSyncOnStartup
+	a.ExternalSyncIncludeArchived = p.ExternalSyncIncludeArchived
+	a.ExternalSyncOrcaPath = strings.TrimSpace(p.ExternalSyncOrcaPath)
+	a.ExternalSyncT3CodePath = strings.TrimSpace(p.ExternalSyncT3CodePath)
 	if secPath := a.relaySecretPath(); secPath != "" {
 		if sec, err := remote.LoadRelaySecret(secPath); err == nil {
 			a.RelaySecret = sec
@@ -483,17 +497,19 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 			seenRepoIDs[repoID] = true
 			a.Repos = append(a.Repos, Repo{
-				ID:         repoID,
-				Name:       sr.Name,
-				Path:       sr.Path,
-				BaseBranch: base,
-				Branches:   branches,
-				NonGit:     sr.NonGit,
-				SubRepos:   slices.Clone(sr.SubRepos),
-				RemoteHost: sr.RemoteHost,
-				RemoteSlug: sr.RemoteSlug,
-				AvatarPath: sr.AvatarPath,
-				IsDemo:     false,
+				ID:             repoID,
+				Name:           sr.Name,
+				Path:           sr.Path,
+				BaseBranch:     base,
+				Branches:       branches,
+				NonGit:         sr.NonGit,
+				SubRepos:       slices.Clone(sr.SubRepos),
+				RemoteHost:     sr.RemoteHost,
+				RemoteSlug:     sr.RemoteSlug,
+				AvatarPath:     sr.AvatarPath,
+				ExternalSource: sr.ExternalSource,
+				ExternalID:     sr.ExternalID,
+				IsDemo:         false,
 			})
 		}
 		a.Threads = nil
@@ -687,9 +703,13 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Messages:     restoredMsgs,
 				Queue:        restoreQueue(st.Queue),
 
-				HandoffSource:   st.HandoffSource,
-				HandoffGoal:     st.HandoffGoal,
-				ContextWindowID: st.ContextWindowID,
+				HandoffSource:     st.HandoffSource,
+				HandoffGoal:       st.HandoffGoal,
+				ContextWindowID:   st.ContextWindowID,
+				ExternalSource:    st.ExternalSource,
+				ExternalID:        st.ExternalID,
+				ExternalUpdatedAt: st.ExternalUpdatedAt,
+				ExternalMsgCount:  st.ExternalMsgCount,
 			}
 			if len(restoredMsgs) > 0 {
 				if config.HasThreadMessagesFile(path, thID) {
@@ -1159,15 +1179,17 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			sidebar.CollapsedRepos[r.ID] = true
 		}
 		savedRepos = append(savedRepos, config.SavedRepo{
-			ID:         r.ID,
-			Name:       r.Name,
-			Path:       r.Path,
-			BaseBranch: r.BaseBranch,
-			NonGit:     r.NonGit,
-			SubRepos:   slices.Clone(r.SubRepos),
-			RemoteHost: r.RemoteHost,
-			RemoteSlug: r.RemoteSlug,
-			AvatarPath: r.AvatarPath,
+			ID:             r.ID,
+			Name:           r.Name,
+			Path:           r.Path,
+			BaseBranch:     r.BaseBranch,
+			NonGit:         r.NonGit,
+			SubRepos:       slices.Clone(r.SubRepos),
+			RemoteHost:     r.RemoteHost,
+			RemoteSlug:     r.RemoteSlug,
+			AvatarPath:     r.AvatarPath,
+			ExternalSource: r.ExternalSource,
+			ExternalID:     r.ExternalID,
 		})
 	}
 
@@ -1224,9 +1246,13 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			Pinned:       th.Pinned,
 			ReviewNotes:  slices.Clone(th.ReviewNotes),
 
-			HandoffSource:   th.HandoffSource,
-			HandoffGoal:     th.HandoffGoal,
-			ContextWindowID: th.ContextWindowID,
+			HandoffSource:     th.HandoffSource,
+			HandoffGoal:       th.HandoffGoal,
+			ContextWindowID:   th.ContextWindowID,
+			ExternalSource:    th.ExternalSource,
+			ExternalID:        th.ExternalID,
+			ExternalUpdatedAt: th.ExternalUpdatedAt,
+			ExternalMsgCount:  th.ExternalMsgCount,
 		})
 	}
 	var defaultModels map[string]string
@@ -1269,44 +1295,48 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	backgroundRuns := a.BackgroundRuns
 	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
-		Onboarded:         !a.ShowOnboarding,
-		Locale:            a.LocaleOverride,
-		EnabledAgents:     enabled,
-		QuotaAgents:       quotaAgents,
-		LastProvider:      string(a.LastProvider),
-		DefaultModels:     defaultModels,
-		DefaultEfforts:    defaultEfforts,
-		DefaultModes:      defaultModes,
-		LastBaseBranches:  lastBaseBranches,
-		Repos:             savedRepos,
-		Threads:           savedThreads,
-		ChatLayout:        a.savePaneLayout(a.chatLayout, activeIDs),
-		Sidebar:           sidebar,
-		WorkspaceName:     a.WorkspaceName,
-		ExternalEditor:    a.ExternalEditor,
-		ThemeMode:         a.ThemeMode,
-		CompactDensity:    a.CompactDensity,
-		DiffLayout:        a.DiffLayout,
-		FontSize:          a.EffectiveFontSize(),
-		UIFont:            strings.TrimSpace(a.UIFont),
-		MonoFont:          strings.TrimSpace(a.MonoFont),
-		WorktreeRoot:      a.WorktreeRoot,
-		BaseBranch:        a.DefaultBaseBranch,
-		RunSetupScript:    a.RunSetupScript,
-		TmuxPersist:       a.TmuxPersist,
-		NotifyApproval:    a.NotifyApproval,
-		NotifyComplete:    a.NotifyComplete,
-		HookPort:          a.HookPort,
-		HideHookOutput:    a.HideHookOutput,
-		DisableAutoUpdate: a.DisableAutoUpdate,
-		SkippedVersion:    a.SkippedVersion,
-		BackgroundRuns:    &backgroundRuns,
-		MobileSyncEnabled: &mobileSyncOn,
-		MobileSyncNetwork: a.MobileSyncNetwork,
-		CustomSyncURL:     strings.TrimSpace(a.CustomSyncURL),
-		RelayEnabled:      a.RelayEnabled,
-		RelayURL:          strings.TrimSpace(a.RelayURL),
-		RelayHostID:       strings.TrimSpace(a.RelayHostID),
+		Onboarded:                   !a.ShowOnboarding,
+		Locale:                      a.LocaleOverride,
+		EnabledAgents:               enabled,
+		QuotaAgents:                 quotaAgents,
+		LastProvider:                string(a.LastProvider),
+		DefaultModels:               defaultModels,
+		DefaultEfforts:              defaultEfforts,
+		DefaultModes:                defaultModes,
+		LastBaseBranches:            lastBaseBranches,
+		Repos:                       savedRepos,
+		Threads:                     savedThreads,
+		ChatLayout:                  a.savePaneLayout(a.chatLayout, activeIDs),
+		Sidebar:                     sidebar,
+		WorkspaceName:               a.WorkspaceName,
+		ExternalEditor:              a.ExternalEditor,
+		ThemeMode:                   a.ThemeMode,
+		CompactDensity:              a.CompactDensity,
+		DiffLayout:                  a.DiffLayout,
+		FontSize:                    a.EffectiveFontSize(),
+		UIFont:                      strings.TrimSpace(a.UIFont),
+		MonoFont:                    strings.TrimSpace(a.MonoFont),
+		WorktreeRoot:                a.WorktreeRoot,
+		BaseBranch:                  a.DefaultBaseBranch,
+		RunSetupScript:              a.RunSetupScript,
+		TmuxPersist:                 a.TmuxPersist,
+		NotifyApproval:              a.NotifyApproval,
+		NotifyComplete:              a.NotifyComplete,
+		HookPort:                    a.HookPort,
+		HideHookOutput:              a.HideHookOutput,
+		DisableAutoUpdate:           a.DisableAutoUpdate,
+		SkippedVersion:              a.SkippedVersion,
+		BackgroundRuns:              &backgroundRuns,
+		MobileSyncEnabled:           &mobileSyncOn,
+		MobileSyncNetwork:           a.MobileSyncNetwork,
+		CustomSyncURL:               strings.TrimSpace(a.CustomSyncURL),
+		RelayEnabled:                a.RelayEnabled,
+		RelayURL:                    strings.TrimSpace(a.RelayURL),
+		RelayHostID:                 strings.TrimSpace(a.RelayHostID),
+		ExternalSyncOnStartup:       a.ExternalSyncOnStartup,
+		ExternalSyncIncludeArchived: a.ExternalSyncIncludeArchived,
+		ExternalSyncOrcaPath:        strings.TrimSpace(a.ExternalSyncOrcaPath),
+		ExternalSyncT3CodePath:      strings.TrimSpace(a.ExternalSyncT3CodePath),
 	}
 
 	pruneOrphans := a.threadsPrune
@@ -1342,6 +1372,9 @@ func (a *App) OpenSettings() {
 	a.closeTransientMenus()
 	a.CommandPalette.Open = false
 	a.ShowSettings = true
+	if len(a.ExternalSync.Sources) == 0 && (a.Win != nil || a.externalSyncDetectFunc != nil) {
+		a.RefreshExternalSyncSources()
+	}
 	a.Sync()
 }
 

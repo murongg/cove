@@ -61,6 +61,10 @@ func (a *App) EnableLiveRuntime() {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
+	a.RefreshExternalSyncSources()
+	if a.ExternalSyncOnStartup {
+		a.TriggerExternalSync("")
+	}
 }
 
 // clearDemoData strips any seeded mock repositories and threads so live

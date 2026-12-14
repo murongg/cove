@@ -1316,3 +1316,65 @@ func TestEventBusResyncAfterWorkspaceSwitch(t *testing.T) {
 		t.Fatal("accepted a cursor from the previous workspace")
 	}
 }
+
+func TestEnginePreservesExternalSyncMetadataOnPersist(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	initial := config.Preferences{
+		ExternalSyncOnStartup:       true,
+		ExternalSyncIncludeArchived: true,
+		ExternalSyncOrcaPath:        "/synthetic/orca",
+		ExternalSyncT3CodePath:      "/synthetic/t3",
+		Repos: []config.SavedRepo{{
+			ID:             "repo-1",
+			Name:           "Alpha",
+			Path:           "/synthetic/alpha",
+			BaseBranch:     "main",
+			ExternalSource: "orca",
+			ExternalID:     "orca-repo-1",
+		}},
+		Threads: []config.SavedThread{{
+			ID:                "th-1",
+			RepoID:            "repo-1",
+			Title:             "Synced task",
+			Provider:          "codex",
+			Workspace:         "main",
+			WorktreePath:      "/synthetic/alpha",
+			SessionID:         "native-sess-1",
+			ExternalSource:    "orca",
+			ExternalID:        "orca-sess-1",
+			ExternalUpdatedAt: "2026-12-10T10:00:00Z",
+			ExternalMsgCount:  4,
+		}},
+	}
+	if err := config.SaveIndex(prefsPath, initial); err != nil {
+		t.Fatalf("SaveIndex: %v", err)
+	}
+
+	eng, err := NewEngine(Options{PrefsPath: prefsPath})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+
+	eng.mu.Lock()
+	eng.persistLocked()
+	eng.mu.Unlock()
+
+	reloaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if !reloaded.ExternalSyncOnStartup || !reloaded.ExternalSyncIncludeArchived ||
+		reloaded.ExternalSyncOrcaPath != "/synthetic/orca" || reloaded.ExternalSyncT3CodePath != "/synthetic/t3" {
+		t.Fatalf("external sync preferences lost after Engine persist: %+v", reloaded)
+	}
+	if len(reloaded.Repos) != 1 || reloaded.Repos[0].ExternalSource != "orca" || reloaded.Repos[0].ExternalID != "orca-repo-1" {
+		t.Fatalf("repo external metadata lost: %+v", reloaded.Repos)
+	}
+	if len(reloaded.Threads) != 1 || reloaded.Threads[0].ExternalSource != "orca" ||
+		reloaded.Threads[0].ExternalID != "orca-sess-1" ||
+		reloaded.Threads[0].ExternalUpdatedAt != "2026-12-10T10:00:00Z" ||
+		reloaded.Threads[0].ExternalMsgCount != 4 {
+		t.Fatalf("thread external metadata lost: %+v", reloaded.Threads)
+	}
+}

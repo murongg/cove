@@ -78,6 +78,8 @@ type appSignals struct {
 	worktreeRoot      *ui.Signal[string]
 	defaultBaseBranch *ui.Signal[string]
 	hookPort          *ui.Signal[string]
+	extSyncOrcaPath   *ui.Signal[string]
+	extSyncT3CodePath *ui.Signal[string]
 
 	// Modals, command palette, and floating pickers.
 	cmdPaletteOpen          *ui.Signal[bool]
@@ -168,6 +170,8 @@ func (a *App) ensureSignals() {
 	a.sig.worktreeRoot = ui.NewSignal(a.WorktreeRoot)
 	a.sig.defaultBaseBranch = ui.NewSignal(a.DefaultBaseBranch)
 	a.sig.hookPort = ui.NewSignal(a.HookPort)
+	a.sig.extSyncOrcaPath = ui.NewSignal(a.ExternalSyncOrcaPath)
+	a.sig.extSyncT3CodePath = ui.NewSignal(a.ExternalSyncT3CodePath)
 
 	a.sig.cmdPaletteOpen = ui.NewSignal(a.CommandPalette.Open)
 	a.sig.cmdPaletteQuery = ui.NewSignal(a.CommandPalette.Query)
@@ -576,6 +580,8 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.worktreeRoot, a.WorktreeRoot)
 	setIfDiff(a.sig.defaultBaseBranch, a.DefaultBaseBranch)
 	setIfDiff(a.sig.hookPort, a.HookPort)
+	setIfDiff(a.sig.extSyncOrcaPath, a.ExternalSyncOrcaPath)
+	setIfDiff(a.sig.extSyncT3CodePath, a.ExternalSyncT3CodePath)
 
 	setIfDiff(a.sig.cmdPaletteOpen, a.CommandPalette.Open)
 	setIfDiff(a.sig.cmdPaletteQuery, a.CommandPalette.Query)
@@ -819,6 +825,8 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.WorktreeRoot = a.sig.worktreeRoot.Get() })
 	ui.Effect(func() { a.DefaultBaseBranch = a.sig.defaultBaseBranch.Get() })
 	ui.Effect(func() { a.HookPort = a.sig.hookPort.Get() })
+	ui.Effect(func() { a.ExternalSyncOrcaPath = a.sig.extSyncOrcaPath.Get() })
+	ui.Effect(func() { a.ExternalSyncT3CodePath = a.sig.extSyncT3CodePath.Get() })
 
 	ui.Effect(func() { a.CommandPalette.Open = a.sig.cmdPaletteOpen.Get() })
 	ui.Effect(func() { a.CommandPalette.Query = a.sig.cmdPaletteQuery.Get() })

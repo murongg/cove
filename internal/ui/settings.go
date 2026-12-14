@@ -7,6 +7,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/extsync"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 
@@ -22,6 +23,7 @@ const (
 	settingsSecNotifications = 4
 	settingsSecRemote        = 5
 	settingsSecChat          = 6
+	settingsSecExternalSync  = 7
 )
 
 func (a *App) closeSettings() {
@@ -152,6 +154,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							{settingsSecAgents, "settings.nav.agents", icons.brain},
 							{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
 							{settingsSecRemote, "settings.nav.remote", icons.globe},
+							{settingsSecExternalSync, "settings.nav.extsync", icons.refresh},
 							{settingsSecChat, "settings.nav.chat", icons.chatIcon},
 							{settingsSecNotifications, "settings.nav.notifications", icons.bell},
 						}
@@ -225,6 +228,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							}
 							if showSec(settingsSecRemote) {
 								if a.renderSettingsRemote(pal, q) {
+									matchedAny = true
+								}
+							}
+							if showSec(settingsSecExternalSync) {
+								if a.renderSettingsExternalSyncSection(pal, q) {
 									matchedAny = true
 								}
 							}
@@ -420,6 +428,174 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 		}
 	})
 	return true
+}
+
+func (a *App) renderSettingsExternalSyncSection(pal components.Palette, q string) bool {
+	title, desc := a.t("settings.extsync.title"), a.t("settings.extsync.desc")
+	startupTitle, startupDesc := a.t("settings.extsync.startup"), a.t("settings.extsync.startupDesc")
+	archTitle, archDesc := a.t("settings.extsync.includeArchived"), a.t("settings.extsync.includeArchivedDesc")
+	orcaPathTitle, orcaPathDesc := a.t("settings.extsync.orcaPath"), a.t("settings.extsync.orcaPathDesc")
+	t3PathTitle, t3PathDesc := a.t("settings.extsync.t3Path"), a.t("settings.extsync.t3PathDesc")
+	if !matchesQuery(q, a.t("settings.nav.extsync"), title, desc, startupTitle, startupDesc, archTitle, archDesc, orcaPathTitle, orcaPathDesc, t3PathTitle, t3PathDesc, "orca", "t3code", "t3 code", "sync", "import", "path", "同步", "导入", "路径") {
+		return false
+	}
+	ui.Column().Key("sec-extsync").Style(s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(16), s.Padding(0, 0, 8, 0)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+				ui.Text(a.t("settings.nav.extsync")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+				ui.Text(desc).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+			})
+			btnLabel := a.t("settings.extsync.syncAll")
+			if a.ExternalSync.Syncing && a.ExternalSync.ActiveSource == "" {
+				btnLabel = a.t("settings.extsync.syncing")
+			}
+			btn := components.SecondaryButton(pal, btnLabel, icons.refresh).Key("set-extsync-all")
+			if a.ExternalSync.Syncing {
+				btn.Disabled(true)
+			} else {
+				btn.OnClick(func() {
+					a.TriggerExternalSync("")
+				})
+			}
+		})
+		a.renderSettingsExternalSync(pal, startupTitle, startupDesc, archTitle, archDesc, orcaPathTitle, orcaPathDesc, t3PathTitle, t3PathDesc)
+	})
+	return true
+}
+
+func (a *App) renderSettingsExternalSync(pal components.Palette, startupTitle, startupDesc, archTitle, archDesc, orcaPathTitle, orcaPathDesc, t3PathTitle, t3PathDesc string) {
+
+	type sourceRowDef struct {
+		source extsync.Source
+		name   string
+		key    string
+	}
+	rows := []sourceRowDef{
+		{source: extsync.SourceOrca, name: "Orca", key: "set-extsync-orca"},
+		{source: extsync.SourceT3Code, name: "T3 Code", key: "set-extsync-t3code"},
+	}
+	components.Inset(pal).Key("set-extsync-card").Style(
+		s.Width(s.Fill),
+		s.Padding(10, 14),
+		s.Margin(4, 0, 8, 0),
+		s.Gap(10),
+	).Children(func() {
+		for idx, def := range rows {
+			d := def
+			st := a.externalSourceStatus(d.source)
+			if idx > 0 {
+				components.Divider(pal)
+			}
+			ui.Row().Key(d.key+"-row").Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(12),
+			).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(d.name).Style(
+							s.FontSize(13),
+							s.FontWeight(components.WeightMedium),
+							s.TextColor(pal.Text),
+							s.SingleLine(true),
+						)
+						if st.Detected {
+							components.Badge(pal.SuccessBg, pal.Success, a.t("settings.extsync.detected"))
+						} else {
+							components.Badge(pal.Surface, pal.TextMuted, a.t("settings.extsync.notFound"))
+						}
+					})
+					if st.Detected && st.Path != "" {
+						ui.Text(shortenHomeDisplay(st.Path)).Style(
+							s.FontSize(11),
+							s.TextColor(pal.TextMuted),
+							s.SingleLine(true),
+						)
+					}
+				})
+
+				syncLabel := a.t("settings.extsync.syncOne")
+				if a.ExternalSync.Syncing && a.ExternalSync.ActiveSource == d.source {
+					syncLabel = a.t("settings.extsync.syncing")
+				}
+				btn := components.SecondaryButton(pal, syncLabel, icons.refresh).Key(d.key)
+				if a.ExternalSync.Syncing || !st.Detected {
+					btn.Disabled(true)
+				} else {
+					btn.OnClick(func() {
+						a.TriggerExternalSync(d.source)
+					})
+				}
+			})
+		}
+
+		if a.ExternalSync.LastError != "" || a.ExternalSync.LastSummary != nil {
+			components.Divider(pal)
+			ui.Column().Key("set-extsync-status").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				if sum := a.ExternalSync.LastSummary; sum != nil {
+					var msg string
+					if sum.ReposAdded == 0 && sum.ThreadsAdded == 0 && sum.ThreadsUpdated == 0 {
+						msg = a.t("settings.extsync.upToDate")
+					} else {
+						msg = a.tf("settings.extsync.summary", map[string]any{
+							"repos":   fmt.Sprintf("%d", sum.ReposAdded),
+							"added":   fmt.Sprintf("%d", sum.ThreadsAdded),
+							"updated": fmt.Sprintf("%d", sum.ThreadsUpdated),
+						})
+					}
+					ui.Text(msg).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+				}
+				if a.ExternalSync.LastError != "" {
+					ui.Text(a.ExternalSync.LastError).Style(s.FontSize(12), s.TextColor(pal.Danger))
+				}
+			})
+		}
+	})
+
+	components.SettingRow(pal, startupTitle, startupDesc, func() {
+		sig := ui.NewSignal(a.ExternalSyncOnStartup)
+		components.Switch(pal, "set-extsync-startup", sig, startupTitle, func(on bool) {
+			a.ExternalSyncOnStartup = on
+			a.savePreferences()
+		})
+	})
+
+	components.SettingRow(pal, archTitle, archDesc, func() {
+		sig := ui.NewSignal(a.ExternalSyncIncludeArchived)
+		components.Switch(pal, "set-extsync-archived", sig, archTitle, func(on bool) {
+			a.ExternalSyncIncludeArchived = on
+			a.savePreferences()
+		})
+	})
+
+	orcaPlaceholder := shortenHomeDisplay(extsync.DefaultOrcaDataDir())
+	if orcaPlaceholder == "" {
+		orcaPlaceholder = "~/Library/Application Support/Orca"
+	}
+	components.SettingRow(pal, orcaPathTitle, orcaPathDesc, func() {
+		ui.Box().Style(s.Width(260)).Children(func() {
+			components.TextField(pal, "set-extsync-orca-path", a.sig.extSyncOrcaPath, orcaPlaceholder).OnSubmit(func() {
+				a.ExternalSyncOrcaPath = strings.TrimSpace(a.sig.extSyncOrcaPath.Peek())
+				a.savePreferences()
+				a.RefreshExternalSyncSources()
+			})
+		})
+	})
+
+	t3Placeholder := shortenHomeDisplay(extsync.DefaultT3CodeHome())
+	if t3Placeholder == "" {
+		t3Placeholder = "~/.t3"
+	}
+	components.SettingRow(pal, t3PathTitle, t3PathDesc, func() {
+		ui.Box().Style(s.Width(260)).Children(func() {
+			components.TextField(pal, "set-extsync-t3-path", a.sig.extSyncT3CodePath, t3Placeholder).OnSubmit(func() {
+				a.ExternalSyncT3CodePath = strings.TrimSpace(a.sig.extSyncT3CodePath.Peek())
+				a.savePreferences()
+				a.RefreshExternalSyncSources()
+			})
+		})
+	})
 }
 
 func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {

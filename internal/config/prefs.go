@@ -12,15 +12,17 @@ import (
 
 // SavedRepo persists a user-registered local repository or folder across launches.
 type SavedRepo struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Path       string   `json:"path"`
-	BaseBranch string   `json:"base_branch,omitempty"`
-	NonGit     bool     `json:"non_git,omitempty"`
-	SubRepos   []string `json:"sub_repos,omitempty"`
-	RemoteHost string   `json:"remote_host,omitempty"`
-	RemoteSlug string   `json:"remote_slug,omitempty"`
-	AvatarPath string   `json:"avatar_path,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Path           string   `json:"path"`
+	BaseBranch     string   `json:"base_branch,omitempty"`
+	NonGit         bool     `json:"non_git,omitempty"`
+	SubRepos       []string `json:"sub_repos,omitempty"`
+	RemoteHost     string   `json:"remote_host,omitempty"`
+	RemoteSlug     string   `json:"remote_slug,omitempty"`
+	AvatarPath     string   `json:"avatar_path,omitempty"`
+	ExternalSource string   `json:"external_source,omitempty"`
+	ExternalID     string   `json:"external_id,omitempty"`
 }
 
 // SavedToolItem persists one completed tool execution row in a chat turn.
@@ -161,9 +163,13 @@ type SavedThread struct {
 	ReviewNotes  []SavedReviewNote `json:"review_notes,omitempty"`
 	Messages     []SavedMessage    `json:"messages,omitempty"`
 
-	HandoffGoal     string `json:"handoff_goal,omitempty"`
-	HandoffSource   string `json:"handoff_source,omitempty"`
-	ContextWindowID string `json:"context_window_id,omitempty"`
+	HandoffGoal       string `json:"handoff_goal,omitempty"`
+	HandoffSource     string `json:"handoff_source,omitempty"`
+	ContextWindowID   string `json:"context_window_id,omitempty"`
+	ExternalSource    string `json:"external_source,omitempty"`
+	ExternalID        string `json:"external_id,omitempty"`
+	ExternalUpdatedAt string `json:"external_updated_at,omitempty"`
+	ExternalMsgCount  int    `json:"external_msg_count,omitempty"`
 }
 
 type SavedReviewNote struct {
@@ -272,11 +278,15 @@ type Preferences struct {
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
 	// "" auto-prefers Relay -> Custom -> Tailscale -> LAN,
 	// "relay", "custom", "tailscale", or "lan" pins the corresponding route.
-	MobileSyncNetwork string `json:"mobile_sync_network,omitempty"`
-	CustomSyncURL     string `json:"custom_sync_url,omitempty"`
-	RelayEnabled      bool   `json:"relay_enabled,omitempty"`
-	RelayURL          string `json:"relay_url,omitempty"`
-	RelayHostID       string `json:"relay_host_id,omitempty"`
+	MobileSyncNetwork           string `json:"mobile_sync_network,omitempty"`
+	CustomSyncURL               string `json:"custom_sync_url,omitempty"`
+	RelayEnabled                bool   `json:"relay_enabled,omitempty"`
+	RelayURL                    string `json:"relay_url,omitempty"`
+	RelayHostID                 string `json:"relay_host_id,omitempty"`
+	ExternalSyncOnStartup       bool   `json:"external_sync_on_startup,omitempty"`
+	ExternalSyncIncludeArchived bool   `json:"external_sync_include_archived,omitempty"`
+	ExternalSyncOrcaPath        string `json:"external_sync_orca_path,omitempty"`
+	ExternalSyncT3CodePath      string `json:"external_sync_t3code_path,omitempty"`
 }
 
 // MobileSyncOn reports whether embedded LAN mobile sync should auto-start (default true).
