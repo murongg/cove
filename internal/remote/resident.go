@@ -335,9 +335,11 @@ func (l *DesktopLease) Serve(backend WorkspaceBackend) {
 }
 
 func (l *DesktopLease) Close() {
+	// Closing an idle HTTP stream first sends a FIN that can block exit
+	// or race the peer's reply against the closing socket.
+	l.session.Close()
 	l.storage.CloseIdleConnections()
 	l.server.Close()
-	l.session.Close()
 }
 
 func (l *DesktopLease) Done() <-chan struct{} { return l.session.CloseChan() }
