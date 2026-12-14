@@ -1686,5 +1686,13 @@
   "bots.avatar.imageHint": "支援 PNG / JPG / WebP / GIF（自動複製至該 Bot 本機目錄）",
   "bots.avatar.toastUpdated": "Bot 頭像已更新",
   "common.apply": "套用",
-  "common.save": "儲存"
+  "common.save": "儲存",
+  "bots.remote.connecting": "正在連線遠端 Bots…",
+  "bots.remote.hostBadge": "遠端 · {host}",
+  "bots.remote.unsupportedTitle": "目前遠端主機暫不支援 Bots",
+  "bots.remote.unsupportedDesc": "請將 {host} 上的 cove-serve 升級至最新版本，即可在此遠端建立、對話並管理該主機上的 Bots。",
+  "bots.remote.retry": "重試連線",
+  "bots.remote.emptyTitle": "{host} 上還沒有 Bot",
+  "bots.remote.emptySubtitle": "在這裡建立的 Bot 會 24 小時常駐於遠端 cove-serve 主機運行，直接使用遠端本機 CLI、Git 倉庫與排程。",
+  "bots.remote.runningOn": "執行於 {host}"
 }

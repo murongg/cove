@@ -1686,5 +1686,13 @@
   "bots.avatar.imageHint": "PNG / JPG / WebP / GIF に対応（Bot のローカルフォルダにコピーされます）",
   "bots.avatar.toastUpdated": "Bot のアバターを更新しました",
   "common.apply": "適用",
-  "common.save": "保存"
+  "common.save": "保存",
+  "bots.remote.connecting": "リモート Bots に接続中…",
+  "bots.remote.hostBadge": "リモート · {host}",
+  "bots.remote.unsupportedTitle": "このリモートホストでは Bots が利用できません",
+  "bots.remote.unsupportedDesc": "{host} の cove-serve を最新版に更新すると、この画面からリモートで Bot を管理できます。",
+  "bots.remote.retry": "再試行",
+  "bots.remote.emptyTitle": "{host} にはまだ Bot がありません",
+  "bots.remote.emptySubtitle": "ここで作成した Bot はリモート cove-serve 上で常駐し、そのマシンの CLI・Git・スケジュールで動作します。",
+  "bots.remote.runningOn": "{host} で実行中"
 }

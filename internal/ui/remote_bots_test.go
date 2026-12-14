@@ -1,0 +1,239 @@
+package coveui
+
+import (
+	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/bots"
+	"cove/internal/core"
+	"cove/internal/remote"
+)
+
+type fakeRemoteBotRunner struct{}
+
+func (fakeRemoteBotRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		onEvent(agent.Event{Kind: agent.EventSession, SessionID: "remote-bot-sess-1"})
+		onEvent(agent.Event{Kind: agent.EventToolStart, ToolLabel: "git status", ToolDetail: "git status -s"})
+		onEvent(agent.Event{Kind: agent.EventToolEnd, ToolLabel: "git status"})
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Remote host checked: **all tests green**."})
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+
+			tmp := t.TempDir()
+			eng, err := core.NewEngine(core.Options{
+				PrefsPath: filepath.Join(tmp, "prefs.json"),
+				HostName:  "Lab Studio",
+				Version:   "v0.99.0",
+				HookPort:  "0",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer eng.Close()
+
+			mgr, err := bots.NewManager(filepath.Join(tmp, "remote-bots"), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			remoteBot, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:        "Remote PR Reviewer",
+				Avatar:      "whale",
+				Purpose:     "Monitor remote CI and review PRs",
+				Provider:    "claude",
+				WelcomeText: "Connected to Lab Studio. Ready to review.",
+				OwnerName:   "Owner",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = mgr.CreateItem(remoteBot.ID, bots.BotItem{
+				Kind:        bots.ItemKindDecision,
+				Status:      bots.ItemNeedsYou,
+				Title:       "Approve hotfix branch push?",
+				Detail:      "Unit tests and lint checks passed on Lab Studio.",
+				Suggestions: []string{"Approve push", "Hold"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = mgr.AddAutomation(remoteBot.ID, bots.Automation{
+				Title:    "Weekday PR Digest",
+				Trigger:  "Schedule",
+				CronExpr: "0 9 * * 1-5",
+				Schedule: "Weekdays 09:00",
+				Prompt:   "Summarize open PRs",
+				Enabled:  true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = mgr.AddMemory(remoteBot.ID, "Always run CGO_ENABLED=0 go test -count=1 ./...")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			auth, err := remote.NewAuthStore("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := auth.CreatePairingCode(5 * time.Minute)
+			srv := remote.NewServer(eng, auth)
+			srv.SetBots(mgr, fakeRemoteBotRunner{})
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+			defer app.Close()
+
+			host, err := remote.PairHost(context.Background(), ts.URL, code, "Desktop Test")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Switch desktop shell to remote host and open Bots from the left nav rail.
+			app.switchHost(host)
+			tester.Frame()
+			if err := tester.Click(app.t("bots.title")); err != nil {
+				t.Fatalf("click nav bots: %v", err)
+			}
+			if app.sig.activePage.Peek() != "bots" || app.remoteWorkspace() == nil {
+				t.Fatalf("expected remote bots page active, page=%q remote=%v", app.sig.activePage.Peek(), app.remoteWorkspace() != nil)
+			}
+
+			frameUntil(t, tester, "remote bots snapshot loaded", func() bool {
+				r := app.remoteWorkspace()
+				return r != nil && r.bots != nil && r.bots.loaded && len(r.bots.snap.Bots) == 1 && r.bots.activeBotID == remoteBot.ID
+			})
+
+			// Ensure local bots are strictly isolated from remote snapshot.
+			r := app.remoteWorkspace()
+			if r.bots.snap.Bots[0].Name != "Remote PR Reviewer" {
+				t.Fatalf("unexpected remote bot: %+v", r.bots.snap.Bots[0])
+			}
+
+			// Send a message through the remote composer and wait for streamed reply via SSE.
+			r.bots.composerDraft.Set("Check remote build status")
+			tester.Frame()
+			if err := tester.Click(app.t("chat.send")); err != nil {
+				t.Fatalf("click remote send: %v", err)
+			}
+			frameUntil(t, tester, "remote bot streamed reply arrived via SSE", func() bool {
+				b := r.bots.botByID(remoteBot.ID)
+				if b == nil || len(b.Chats) == 0 {
+					return false
+				}
+				for _, m := range b.Chats[0].Messages {
+					if m.Kind == "assistant" && strings.Contains(m.Text, "all tests green") && !m.Streaming {
+						return true
+					}
+				}
+				return false
+			})
+
+			tester.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "remote-bots-main-"+tc.name+".png"), tester.Image())
+			}
+
+			// Resolve the remote Needs-You decision card.
+			if err := tester.Click("Approve push"); err != nil {
+				t.Fatalf("click remote needs-you action: %v", err)
+			}
+			frameUntil(t, tester, "remote needs-you item resolved", func() bool {
+				b := mgr.BotByID(remoteBot.ID)
+				return b != nil && len(b.Items) == 1 && b.Items[0].Status == bots.ItemClosed
+			})
+
+			// Exercise Inspector tabs (Memory & Security) to verify unique keys & clean layout.
+			if err := tester.Click(app.t("bots.insp.memory")); err != nil {
+				t.Fatalf("click memory tab: %v", err)
+			}
+			tester.Frame()
+			if err := tester.Click(app.t("bots.insp.security")); err != nil {
+				t.Fatalf("click security tab: %v", err)
+			}
+			tester.Frame()
+
+			// Exercise Create Bot modal open & close.
+			if err := tester.Click(app.t("bots.new")); err != nil {
+				t.Fatalf("click new bot: %v", err)
+			}
+			tester.Frame()
+			if !r.bots.createOpen.Peek() {
+				t.Fatalf("expected remote create bot modal to open")
+			}
+			if err := tester.Click(app.t("common.cancel")); err != nil {
+				t.Fatalf("close create bot modal: %v", err)
+			}
+			tester.Frame()
+		})
+	}
+}
+
+func TestRemoteBotsUnsupportedHostFallback(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "prefs.json"),
+		HostName:  "Legacy Host",
+		Version:   "v0.20.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	auth, err := remote.NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	// Intentionally omit srv.SetBots to simulate an older cove-serve host.
+	srv := remote.NewServer(eng, auth)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	defer app.Close()
+
+	host, err := remote.PairHost(context.Background(), ts.URL, code, "Desktop Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app.switchHost(host)
+	tester.Frame()
+	if err := tester.Click(app.t("bots.title")); err != nil {
+		t.Fatalf("click nav bots: %v", err)
+	}
+	frameUntil(t, tester, "legacy host detected as unsupported", func() bool {
+		r := app.remoteWorkspace()
+		return r != nil && r.bots != nil && r.bots.unsupported
+	})
+	tester.Advance(250 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "remote-bots-unsupported-dark-zh.png"), tester.Image())
+	}
+}

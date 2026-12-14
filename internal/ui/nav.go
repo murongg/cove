@@ -230,11 +230,25 @@ func (a *App) renderNavRail(p components.Palette) {
 		} {
 			itemPage := item.page
 			label := a.t(item.label)
+			supportedOnRemote := itemPage == "" || itemPage == "bots"
 			ui.Box().Key("nav-slot-"+itemPage).Style(s.Width(34), s.Height(34)).Children(func() {
 				btn := components.IconButton(p, label, item.icon, false).Key("nav-"+itemPage).Style(
 					s.Width(34), s.Height(34),
 					s.Dynamic(func() s.Attr {
-						if !a.sig.showSettings.Get() && ((remote && itemPage == "") || (!remote && a.sig.activePage.Get() == itemPage)) {
+						curPage := a.sig.activePage.Get()
+						isActive := false
+						if !a.sig.showSettings.Get() {
+							if remote {
+								if itemPage == "bots" {
+									isActive = curPage == "bots"
+								} else if itemPage == "" {
+									isActive = curPage != "bots"
+								}
+							} else {
+								isActive = curPage == itemPage
+							}
+						}
+						if isActive {
 							// Keep active fill steady on hover instead of dimming back to SurfaceHover.
 							return s.Of(s.Background(p.SurfaceActive), s.TextColor(p.Text), s.Hover(s.Background(p.SurfaceActive), s.TextColor(p.Text)))
 						}
@@ -244,17 +258,22 @@ func (a *App) renderNavRail(p components.Palette) {
 					if a.ShowSettings {
 						a.closeSettings()
 					}
-					if !remote {
+					if !remote || supportedOnRemote {
 						a.setActivePage(itemPage)
 					}
 				})
-				if remote && itemPage != "" {
+				if remote && !supportedOnRemote {
 					btn.Disabled(true)
 					label = a.t("hosts.unsupported")
 				}
 				railTips.Attach(btn, label, navRailTooltipPlacement)
-				if !remote && itemPage == "bots" {
-					botDot := ui.NewMemo(a.botsDotTone)
+				if itemPage == "bots" {
+					botDot := ui.NewMemo(func() string {
+						if r := a.remoteWorkspace(); r != nil {
+							return r.botsDotTone()
+						}
+						return a.botsDotTone()
+					})
 					ui.Show(func() bool { return botDot.Get() != "" }, func() {
 						ui.Box().PassThrough(true).Style(
 							s.Position(s.Absolute), s.Top(5), s.Right(5), s.Width(7), s.Height(7),

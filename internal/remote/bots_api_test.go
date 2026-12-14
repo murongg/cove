@@ -1,0 +1,374 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"cove/internal/bots"
+)
+
+func TestRemoteBotsAuthAndUnsupported(t *testing.T) {
+	ctx := context.Background()
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	// Server without SetBots simulates an older cove-serve host.
+	srv := NewServer(nil, auth)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// Unauthenticated request must fail with ErrUnauthorized.
+	unauth := Host{URL: ts.URL}
+	if _, err := unauth.BotsSnapshot(ctx); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized without token, got %v", err)
+	}
+
+	h, err := PairHost(ctx, ts.URL, code, "Synthetic Desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.BotsSnapshot(ctx); !errors.Is(err, ErrBotsUnsupported) {
+		t.Fatalf("expected ErrBotsUnsupported on legacy server, got %v", err)
+	}
+	if err := h.WatchBots(ctx, func(string) {}); !errors.Is(err, ErrBotsUnsupported) {
+		t.Fatalf("expected WatchBots ErrBotsUnsupported on legacy server, got %v", err)
+	}
+}
+
+func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(nil, auth)
+	srv.SetBots(mgr, stubRunner{})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Synthetic Desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start SSE watcher and wait for ready event.
+	events := make(chan string, 64)
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		_ = h.WatchBots(watchCtx, func(kind string) {
+			select {
+			case events <- kind:
+			default:
+			}
+		})
+	}()
+	defer func() {
+		cancelWatch()
+		<-watchDone
+	}()
+
+	waitEvent := func(want string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case ev := <-events:
+				if ev == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE event %q", want)
+			}
+		}
+	}
+	waitEvent("bots.ready")
+
+	// Create a synthetic git repo so we can exercise remote Worker + Diff too.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repoDir := filepath.Join(tmp, "sample-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, out, err)
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "hello.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "hello.txt")
+	runGit("commit", "-m", "initial")
+
+	// 1. CreateBot & verify SSE invalidation + full wire snapshot (including Chats & Soul).
+	created, err := h.CreateBot(ctx, bots.CreateBotInput{
+		Name:         "PR Reviewer",
+		Avatar:       "whale",
+		Purpose:      "Review pull requests",
+		Provider:     "claude",
+		WelcomeText:  "Ready to review.",
+		OwnerName:    "Owner",
+		AllowedRepos: []string{repoDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	if len(created.Chats) == 0 {
+		t.Fatalf("expected CreateBot wire response to include Home chat")
+	}
+	waitEvent("bots.changed")
+
+	snap, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("BotsSnapshot: %v", err)
+	}
+	if len(snap.Bots) != 1 || snap.Bots[0].ID != created.ID || len(snap.Bots[0].Chats) == 0 {
+		t.Fatalf("unexpected bots snapshot: %+v", snap.Bots)
+	}
+
+	// 2. PatchBot (soul, avatar, permission, toggle upkeep).
+	soul := "# Custom Soul\nBe concise."
+	avatar := "owl"
+	perm := "acceptEdits"
+	toggle := "look_around"
+	patched, err := h.PatchBot(ctx, created.ID, BotPatchInput{
+		Soul:           &soul,
+		Avatar:         &avatar,
+		PermissionMode: &perm,
+		ToggleUpkeep:   &toggle,
+	})
+	if err != nil {
+		t.Fatalf("PatchBot: %v", err)
+	}
+	if patched.Avatar != "owl" || patched.PermissionMode != "acceptEdits" || !patched.LookAround || patched.Soul != soul {
+		t.Fatalf("PatchBot did not persist/return fields: avatar=%q perm=%q lookAround=%v soul=%q",
+			patched.Avatar, patched.PermissionMode, patched.LookAround, patched.Soul)
+	}
+
+	// 3. ToggleBotPause twice.
+	paused, err := h.ToggleBotPause(ctx, created.ID)
+	if err != nil || !paused {
+		t.Fatalf("ToggleBotPause(1): paused=%v err=%v", paused, err)
+	}
+	paused, err = h.ToggleBotPause(ctx, created.ID)
+	if err != nil || paused {
+		t.Fatalf("ToggleBotPause(2): paused=%v err=%v", paused, err)
+	}
+
+	// 4. CreateBotChat, SendBotChatMessage (streaming via stubRunner), ResetBotChat, DeleteBotChat.
+	ch, err := h.CreateBotChat(ctx, created.ID, "Release Check")
+	if err != nil {
+		t.Fatalf("CreateBotChat: %v", err)
+	}
+	if err := h.SendBotChatMessage(ctx, created.ID, ch.ID, "Check latest build"); err != nil {
+		t.Fatalf("SendBotChatMessage: %v", err)
+	}
+	var gotReply bool
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s, err := h.BotsSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range s.Bots {
+			if b.ID != created.ID {
+				continue
+			}
+			for _, c := range b.Chats {
+				if c.ID != ch.ID {
+					continue
+				}
+				for _, m := range c.Messages {
+					if m.Kind == "assistant" && strings.Contains(m.Text, "Synthetic remote reply") && !m.Streaming {
+						gotReply = true
+					}
+				}
+			}
+		}
+		if gotReply {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !gotReply {
+		t.Fatalf("timed out waiting for streamed remote bot assistant reply")
+	}
+	if err := h.ResetBotChat(ctx, created.ID, ch.ID); err != nil {
+		t.Fatalf("ResetBotChat: %v", err)
+	}
+	if err := h.DeleteBotChat(ctx, created.ID, ch.ID); err != nil {
+		t.Fatalf("DeleteBotChat: %v", err)
+	}
+
+	// 5. ResolveBotItem (Needs you).
+	item, err := mgr.CreateItem(created.ID, bots.BotItem{
+		Kind:        bots.ItemKindDecision,
+		Status:      bots.ItemNeedsYou,
+		Title:       "Approve release branch push?",
+		Detail:      "All checks green.",
+		Suggestions: []string{"Approve", "Decline"},
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+	if err := h.ResolveBotItem(ctx, created.ID, item.ID, "Approve"); err != nil {
+		t.Fatalf("ResolveBotItem: %v", err)
+	}
+	if b := mgr.BotByID(created.ID); b == nil || len(b.Items) == 0 || b.Items[0].Status != bots.ItemClosed {
+		t.Fatalf("expected item to be closed after resolve, got %+v", b.Items)
+	}
+
+	// 6. Automations CRUD + Toggle + Run.
+	au, err := h.AddBotAutomation(ctx, created.ID, bots.Automation{
+		Title:    "Morning Digest",
+		Trigger:  "Schedule",
+		CronExpr: "0 9 * * 1-5",
+		Schedule: "Weekdays 09:00",
+		Prompt:   "Summarize open PRs",
+		Enabled:  false,
+	})
+	if err != nil {
+		t.Fatalf("AddBotAutomation: %v", err)
+	}
+	en, err := h.ToggleBotAutomation(ctx, created.ID, au.ID)
+	if err != nil || !en {
+		t.Fatalf("ToggleBotAutomation: enabled=%v err=%v", en, err)
+	}
+	au.Title = "Updated Digest"
+	if updated, err := h.UpdateBotAutomation(ctx, created.ID, au.ID, au); err != nil || updated.Title != "Updated Digest" {
+		t.Fatalf("UpdateBotAutomation: %+v err=%v", updated, err)
+	}
+	if err := h.RunBotAutomation(ctx, created.ID, au.ID); err != nil {
+		t.Fatalf("RunBotAutomation: %v", err)
+	}
+	if err := h.DeleteBotAutomation(ctx, created.ID, au.ID); err != nil {
+		t.Fatalf("DeleteBotAutomation: %v", err)
+	}
+
+	// 7. Memory CRUD + TidyUp + Undo.
+	mem1, err := h.AddBotMemory(ctx, created.ID, "Always run go test -count=1 before PR")
+	if err != nil {
+		t.Fatalf("AddBotMemory(1): %v", err)
+	}
+	if _, err := h.AddBotMemory(ctx, created.ID, "Always run go test -count=1 before PR"); err != nil {
+		t.Fatalf("AddBotMemory(2): %v", err)
+	}
+	if _, err := h.TidyUpBotMemory(ctx, created.ID); err != nil {
+		t.Fatalf("TidyUpBotMemory: %v", err)
+	}
+	if err := h.UndoBotMemoryTidyUp(ctx, created.ID); err != nil {
+		t.Fatalf("UndoBotMemoryTidyUp: %v", err)
+	}
+	if err := h.ForgetBotMemory(ctx, created.ID, mem1.ID); err != nil {
+		t.Fatalf("ForgetBotMemory: %v", err)
+	}
+
+	// 8. Connectors Add & Remove.
+	if err := h.ConfigureBotConnector(ctx, created.ID, bots.ConnectorConfig{
+		Kind:     bots.ConnectorContext7,
+		Enabled:  true,
+		Settings: map[string]string{"mcp_url": "https://mcp.context7.com/mcp"},
+	}, ""); err != nil {
+		t.Fatalf("ConfigureBotConnector: %v", err)
+	}
+	snapWithConn, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapWithConn.Bots[0].Connectors) == 0 {
+		t.Fatalf("expected connector to round-trip in BotsSnapshot")
+	}
+	if err := h.RemoveBotConnector(ctx, created.ID, bots.ConnectorContext7); err != nil {
+		t.Fatalf("RemoveBotConnector: %v", err)
+	}
+
+	// 9. Multi-Bot Group create, message, delete.
+	second, err := h.CreateBot(ctx, bots.CreateBotInput{
+		Name:      "Bug Hunter",
+		Avatar:    "penguin",
+		Provider:  "codex",
+		OwnerName: "Owner",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot(second): %v", err)
+	}
+	grp, err := h.CreateBotGroup(ctx, BotGroupInput{
+		Name:         "Release Room",
+		MemberBotIDs: []string{created.ID, second.ID},
+		RoutingMode:  "mention",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotGroup: %v", err)
+	}
+	if err := h.SendBotGroupMessage(ctx, grp.ID, "@PR Reviewer status?"); err != nil {
+		t.Fatalf("SendBotGroupMessage: %v", err)
+	}
+	if err := h.DeleteBotGroup(ctx, grp.ID); err != nil {
+		t.Fatalf("DeleteBotGroup: %v", err)
+	}
+
+	// 10. Remote Worker dispatch + real Git Worktree Diff.
+	wk, err := h.DispatchBotWorker(ctx, created.ID, BotWorkerInput{
+		Prompt: "Update hello.txt",
+		Repo:   repoDir,
+	})
+	if err != nil {
+		t.Fatalf("DispatchBotWorker: %v", err)
+	}
+	if wk.WorktreePath == "" {
+		t.Fatalf("expected worker worktree path, got %+v", wk)
+	}
+	if err := os.WriteFile(filepath.Join(wk.WorktreePath, "hello.txt"), []byte("v1\nv2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diffFiles, err := h.BotWorkerDiff(ctx, created.ID, wk.ID)
+	if err != nil {
+		t.Fatalf("BotWorkerDiff: %v", err)
+	}
+	if len(diffFiles) == 0 || diffFiles[0].Path != "hello.txt" {
+		t.Fatalf("expected hello.txt in remote worker diff, got %+v", diffFiles)
+	}
+
+	// 11. DeleteBot cleans up.
+	if err := h.DeleteBot(ctx, second.ID); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+	snap, err = h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Bots) != 1 {
+		t.Fatalf("expected 1 remaining bot after delete, got %d", len(snap.Bots))
+	}
+}

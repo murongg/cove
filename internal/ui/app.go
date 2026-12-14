@@ -2284,11 +2284,19 @@ func (a *App) View() {
 		if a.ShowOnboarding || a.ShowSettings {
 			return
 		}
-		if a.activePage == "bots" && a.remoteWorkspace() == nil {
+		if r := a.remoteWorkspace(); r != nil {
+			if a.activePage == "bots" {
+				r.toggleBotsInspector()
+				return
+			}
+			a.ToggleDiffPanel()
+			return
+		}
+		if a.activePage == "bots" {
 			a.toggleBotsInspector()
 			return
 		}
-		if a.activePage != "" && a.remoteWorkspace() == nil {
+		if a.activePage != "" {
 			return
 		}
 		a.ToggleDiffPanel()
@@ -2398,6 +2406,9 @@ func (a *App) View() {
 			return "settings"
 		}
 		if a.hosts.current.Get() != nil {
+			if a.sig.activePage.Get() == "bots" {
+				return "remote-bots"
+			}
 			return "remote"
 		}
 		return a.sig.activePage.Get()
@@ -2423,6 +2434,11 @@ func (a *App) View() {
 								case "remote":
 									if mode.remote != nil {
 										mode.remote.render(activePal)
+									}
+									return
+								case "remote-bots":
+									if mode.remote != nil {
+										mode.remote.renderBots(activePal)
 									}
 									return
 								case "settings":

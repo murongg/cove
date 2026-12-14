@@ -1686,5 +1686,13 @@
   "bots.avatar.imageHint": "PNG, JPG, WebP oder GIF (wird sicher in den lokalen Bot-Ordner kopiert)",
   "bots.avatar.toastUpdated": "Bot-Avatar aktualisiert",
   "common.apply": "Anwenden",
-  "common.save": "Speichern"
+  "common.save": "Speichern",
+  "bots.remote.connecting": "Verbindung zu Remote-Bots…",
+  "bots.remote.hostBadge": "Remote · {host}",
+  "bots.remote.unsupportedTitle": "Remote-Bots auf diesem Host nicht verfügbar",
+  "bots.remote.unsupportedDesc": "Aktualisiere cove-serve auf {host}, um Bots aus der Ferne zu verwalten.",
+  "bots.remote.retry": "Erneut versuchen",
+  "bots.remote.emptyTitle": "Noch keine Bots auf {host}",
+  "bots.remote.emptySubtitle": "Hier erstellte Bots laufen rund um die Uhr auf dem entfernten cove-serve-Host mit lokalen CLIs und Zeitplänen.",
+  "bots.remote.runningOn": "Läuft auf {host}"
 }

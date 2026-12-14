@@ -1686,5 +1686,13 @@
   "bots.avatar.imageHint": "支持 PNG / JPG / WebP / GIF（自动复制到该 Bot 本地目录，原图移动不影响）",
   "bots.avatar.toastUpdated": "Bot 头像已更新",
   "common.apply": "应用",
-  "common.save": "保存"
+  "common.save": "保存",
+  "bots.remote.connecting": "正在连接远端 Bots…",
+  "bots.remote.hostBadge": "远端 · {host}",
+  "bots.remote.unsupportedTitle": "当前远端主机暂不支持 Bots",
+  "bots.remote.unsupportedDesc": "请将 {host} 上的 cove-serve 升级到最新版本，即可在此远程创建、对话并管理该主机上的 Bots。",
+  "bots.remote.retry": "重试连接",
+  "bots.remote.emptyTitle": "{host} 上还没有 Bot",
+  "bots.remote.emptySubtitle": "在这里创建的 Bot 会 24 小时常驻在远端 cove-serve 主机上运行，直接使用远端本机 CLI、Git 仓库和定时调度。",
+  "bots.remote.runningOn": "运行于 {host}"
 }

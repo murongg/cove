@@ -35,6 +35,7 @@ type resident struct {
 	lock    *os.File
 	runs    *desktopRuns
 	botsMgr *bots.Manager
+	botsHub *botsHub
 
 	stopRequested chan struct{}
 	transition    sync.Mutex
@@ -112,6 +113,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	runs.followLegacy(client.root, init.threads)
 	opts.Journal = runJournal{client}
 	var botsMgr *bots.Manager
+	var hub *botsHub
 	if bm, bmErr := bots.NewManager(filepath.Join(client.root, "bots"), nil); bmErr == nil {
 		botsMgr = bm
 		if runner != nil {
@@ -120,6 +122,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		_, _ = botsMgr.StartControlServer()
 		botsMgr.Scheduler().Start(context.Background())
 		botsMgr.Connectors().Start(context.Background())
+		hub = newBotsHub(botsMgr, runner)
 	} else {
 		log.Printf("bots runtime unavailable: %v", bmErr)
 	}
@@ -131,6 +134,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		lock:          lock,
 		runs:          runs,
 		botsMgr:       botsMgr,
+		botsHub:       hub,
 		client:        client,
 		released:      make(chan struct{}),
 	}
@@ -174,7 +178,9 @@ func (h *resident) load() error {
 		return err
 	}
 	h.engine = eng
-	h.install(NewServer(eng, h.auth))
+	srv := NewServer(eng, h.auth)
+	srv.setBotsHub(h.botsHub)
+	h.install(srv)
 	return nil
 }
 
@@ -263,6 +269,7 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 	// desktop adapter serves workspace operations over the private session.
 	public := NewServer(nil, h.auth)
 	public.host = h.engine.Host()
+	public.setBotsHub(h.botsHub)
 	h.drain()
 	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: cove-workspace\r\n%s: %s\r\n\r\n", desktopProtocolHeader, desktopProtocolVersion)
 	if err = rw.Flush(); err == nil {
@@ -400,6 +407,27 @@ func (c *DesktopClient) stop(ctx context.Context) error {
 	return checkDesktopResponse(resp, err)
 }
 
+func parseResidentBotProvider(raw string) agent.Provider {
+	prov := agent.Provider(strings.ToLower(strings.TrimSpace(raw)))
+	if prov == "" {
+		return agent.ProviderClaude
+	}
+	return prov
+}
+
+func parseResidentBotMode(prov agent.Provider, raw string) agent.PermissionMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "accept edits":
+		return agent.NormalizePermissionMode(prov, agent.ModeClaudeAcceptEdits)
+	case "approve for me":
+		return agent.NormalizePermissionMode(prov, agent.ModeAuto)
+	case "full access":
+		return agent.NormalizePermissionMode(prov, agent.ModeClaudeBypass)
+	default:
+		return agent.NormalizePermissionMode(prov, agent.ModeAsk)
+	}
+}
+
 // newResidentBotExecutor bridges bots.Manager automations, look-around checks,
 // and live inbound connectors (Webhook / Telegram / Feishu) to the local CLI runner.
 func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentExecutor {
@@ -407,19 +435,8 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 		if runner == nil || bot == nil {
 			return "", errors.New("agent runner unavailable")
 		}
-		prov := agent.Provider(strings.ToLower(strings.TrimSpace(bot.Provider)))
-		if prov == "" {
-			prov = agent.ProviderClaude
-		}
-		mode := agent.ModeAsk
-		switch strings.ToLower(strings.TrimSpace(bot.PermissionMode)) {
-		case "accept edits":
-			mode = agent.ModeClaudeAcceptEdits
-		case "approve for me":
-			mode = agent.ModeAuto
-		case "full access":
-			mode = agent.ModeClaudeBypass
-		}
+		prov := parseResidentBotProvider(bot.Provider)
+		mode := parseResidentBotMode(prov, bot.PermissionMode)
 		var sb strings.Builder
 		sb.WriteString("You are acting as a persistent Cove Bot.\n")
 		if strings.TrimSpace(bot.Soul) != "" {

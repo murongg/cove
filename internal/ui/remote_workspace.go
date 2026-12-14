@@ -45,6 +45,7 @@ type remoteWorkspace struct {
 	stream                  context.Context
 	refreshing, dirty, full bool
 	writeCount              int
+	bots                    *remoteBotsState
 }
 
 func (a *App) remoteWorkspace() *remoteWorkspace {
@@ -99,9 +100,13 @@ func (a *App) switchHost(h remote.Host) {
 	r.problem = ""
 	r.ctx, r.cancel = context.WithCancel(a.lifecycleContext())
 
+	if a.activePage != "" && a.activePage != "bots" {
+		a.setActivePage("")
+	}
 	a.hosts.current.Set(r)
 	bumpSig(r.status)
 	go r.connect(r.ctx, h)
+	go r.connectBots(r.ctx, h)
 }
 
 func (r *remoteWorkspace) post(ctx context.Context, fn func()) {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/git"
 )
@@ -21,7 +23,22 @@ type Server struct {
 	workspace http.Handler
 	engine    WorkspaceBackend
 	auth      *AuthStore
+	bots      *botsHub
 	handler   http.Handler
+}
+
+// SetBots attaches a Bots runtime manager and CLI runner so authenticated
+// remote desktop clients can view, chat with, and administer this host's Bots.
+func (s *Server) SetBots(mgr *bots.Manager, runner agent.Runner) {
+	if mgr == nil {
+		s.bots = nil
+		return
+	}
+	s.bots = newBotsHub(mgr, runner)
+}
+
+func (s *Server) setBotsHub(h *botsHub) {
+	s.bots = h
 }
 
 // NewServer constructs an HTTP handler wiring /api/v1/* to backend and auth.
@@ -46,6 +63,7 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	mux.HandleFunc("POST /api/v1/devices/push-tokens", s.requireAuth(s.handleRegisterPushTokens))
 	mux.HandleFunc("GET /api/v1/devices", s.requireAuth(s.handleListDevices))
 	mux.HandleFunc("DELETE /api/v1/devices/{id}", s.requireAuth(s.handleRevokeDevice))
+	s.registerBotsRoutes(mux)
 
 	s.handler = mux
 	return s
@@ -104,7 +122,7 @@ func extractBearerToken(r *http.Request) string {
 }
 
 func (s *Server) identity() (core.HostInfo, uint64) {
-	if s.workspace != nil {
+	if s.workspace != nil || s.engine == nil {
 		return s.host, 0
 	}
 	snap := s.engine.Snapshot()
