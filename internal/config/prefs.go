@@ -157,6 +157,7 @@ type SavedThread struct {
 	Effort       string            `json:"effort,omitempty"`
 	ModelLabel   string            `json:"model_label"`
 	SessionID    string            `json:"session_id,omitempty"`
+	TUIStartedAt string            `json:"tui_started_at,omitempty"`
 	Mode         int               `json:"mode,omitempty"`
 	ModeKey      string            `json:"mode_key,omitempty"`
 	Pinned       bool              `json:"pinned,omitempty"`

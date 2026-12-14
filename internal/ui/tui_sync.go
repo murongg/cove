@@ -3,6 +3,8 @@ package coveui
 import (
 	"context"
 	"strings"
+	"sync"
+	"time"
 
 	"cove/internal/agent"
 )
@@ -86,47 +88,13 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 			if err != nil {
 				return
 			}
-			sessionBound := false
-			if tr.SessionID != "" && strings.TrimSpace(th.SessionID) == "" {
-				a.setThreadSession(th, tr.SessionID)
-				sessionBound = true
-			}
-			if len(tr.Turns) == 0 {
+			changed, sessionBound, titleChanged := a.applySyncedTranscript(th, tr, scrollToBottom)
+			if !changed {
 				if sessionBound {
 					bumpSig(th.sessionRev)
 					a.markTabs()
 				}
 				return
-			}
-			hadMessages := len(th.Messages) > 0
-			if !a.mergeSessionTranscript(th, tr) {
-				if sessionBound {
-					bumpSig(th.sessionRev)
-					a.markTabs()
-				}
-				return
-			}
-			titleChanged := false
-			if !hadMessages {
-				for _, m := range th.Messages {
-					if m.IsUser && strings.TrimSpace(m.Text) != "" {
-						curTitle := strings.TrimSpace(th.Title)
-						if curTitle == "" || strings.EqualFold(curTitle, th.Branch) || strings.EqualFold(curTitle, th.shortBranch()) {
-							th.Title = promptTitle(m.Text)
-							titleChanged = true
-						}
-						break
-					}
-				}
-			}
-			if scrollToBottom || !hadMessages {
-				for _, p := range a.Panes {
-					for _, pt := range p.Tabs {
-						if pt.ThreadID == th.ID && pt.ViewMode == 0 {
-							pt.ForceScrollBottom = true
-						}
-					}
-				}
 			}
 			if sessionBound {
 				bumpSig(th.sessionRev)
@@ -142,6 +110,142 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 		})
 	}()
+}
+
+// applySyncedTranscript binds a newly discovered SessionID, merges turns into
+// th.Messages, upgrades placeholder branch titles, and clears persisted TUI
+// recovery state once the TUI is closed and its session has been captured.
+func (a *App) applySyncedTranscript(th *Thread, tr agent.SessionTranscript, scrollToBottom bool) (changed, sessionBound, titleChanged bool) {
+	if tr.SessionID != "" && strings.TrimSpace(th.SessionID) == "" {
+		a.setThreadSession(th, tr.SessionID)
+		sessionBound = true
+	}
+	tuiClosed := th.AgentTerm == nil && th.cancelTUIStart == nil
+	if len(tr.Turns) == 0 {
+		if tuiClosed && strings.TrimSpace(th.SessionID) != "" {
+			th.tuiUsed = false
+			th.tuiStartedAt = time.Time{}
+		}
+		return false, sessionBound, false
+	}
+	hadMessages := len(th.Messages) > 0
+	if !a.mergeSessionTranscript(th, tr) {
+		if tuiClosed && strings.TrimSpace(th.SessionID) != "" {
+			th.tuiUsed = false
+			th.tuiStartedAt = time.Time{}
+		}
+		return false, sessionBound, false
+	}
+	if !hadMessages {
+		for _, m := range th.Messages {
+			if m.IsUser && strings.TrimSpace(m.Text) != "" {
+				curTitle := strings.TrimSpace(th.Title)
+				if curTitle == "" || strings.EqualFold(curTitle, th.Branch) || strings.EqualFold(curTitle, th.shortBranch()) {
+					th.Title = promptTitle(m.Text)
+					titleChanged = true
+				}
+				break
+			}
+		}
+	}
+	if scrollToBottom || !hadMessages {
+		for _, p := range a.Panes {
+			for _, pt := range p.Tabs {
+				if pt.ThreadID == th.ID && pt.ViewMode == 0 {
+					pt.ForceScrollBottom = true
+				}
+			}
+		}
+	}
+	if tuiClosed && strings.TrimSpace(th.SessionID) != "" {
+		th.tuiUsed = false
+		th.tuiStartedAt = time.Time{}
+	}
+	return true, sessionBound, titleChanged
+}
+
+// syncPendingTUIThreadsOnStartup recovers any threads that were left in TUI
+// mode across an abrupt crash or update restart.
+func (a *App) syncPendingTUIThreadsOnStartup() {
+	if a.loadSessionTranscript == nil {
+		return
+	}
+	for _, th := range a.Threads {
+		if th == nil || th.IsDemo || !th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil {
+			continue
+		}
+		a.syncThreadFromTUIAsync(th, false)
+	}
+}
+
+const (
+	tuiCloseFlushTimeout = 400 * time.Millisecond
+	tuiCloseSyncTimeout  = 2 * time.Second
+)
+
+// syncTUIThreadsBeforeClose synchronously captures SessionIDs and merges turns
+// for threads with active or unsynced TUI sessions before App.Close persists
+// preferences (e.g. during in-app update & restart or normal quit).
+func (a *App) syncTUIThreadsBeforeClose(threads []*Thread, releases []<-chan struct{}) {
+	if len(threads) == 0 || a.loadSessionTranscript == nil {
+		return
+	}
+	if len(releases) > 0 {
+		flushTimer := time.NewTimer(tuiCloseFlushTimeout)
+		for _, done := range releases {
+			select {
+			case <-done:
+			case <-flushTimer.C:
+				goto syncNow
+			}
+		}
+		flushTimer.Stop()
+	}
+
+syncNow:
+	ctx, cancel := context.WithTimeout(context.Background(), tuiCloseSyncTimeout)
+	defer cancel()
+
+	type syncResult struct {
+		th  *Thread
+		tr  agent.SessionTranscript
+		err error
+	}
+	loader := a.loadSessionTranscript
+	results := make([]syncResult, len(threads))
+	var wg sync.WaitGroup
+	for i, th := range threads {
+		if th == nil || th.IsDemo {
+			continue
+		}
+		if strings.TrimSpace(th.SessionID) == "" && th.tuiStartedAt.IsZero() {
+			continue
+		}
+		provider := agent.Provider(th.Provider)
+		req := agent.SessionHistoryRequest{
+			Provider:     provider,
+			WorktreePath: a.effectiveWorkDir(th),
+			SessionID:    th.SessionID,
+			CLI:          a.CLIStatus[provider],
+		}
+		if req.SessionID == "" {
+			req.DiscoveredAfter = th.tuiStartedAt
+		}
+		wg.Add(1)
+		go func(idx int, thread *Thread, r agent.SessionHistoryRequest) {
+			defer wg.Done()
+			tr, err := loader(ctx, r)
+			results[idx] = syncResult{th: thread, tr: tr, err: err}
+		}(i, th, req)
+	}
+	wg.Wait()
+
+	for _, res := range results {
+		if res.th == nil || res.err != nil {
+			continue
+		}
+		a.applySyncedTranscript(res.th, res.tr, false)
+	}
 }
 
 // mergeSessionTranscript incrementally aligns th.Messages with the CLI's

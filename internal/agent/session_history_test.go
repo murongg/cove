@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	sqlite3 "github.com/ncruces/go-sqlite3"
 )
 
 func TestLoadSessionTranscriptClaude(t *testing.T) {
@@ -243,6 +246,104 @@ func TestLoadSessionTranscriptAntigravity(t *testing.T) {
 	}
 	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionRead {
 		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
+	}
+}
+
+func TestLoadSessionTranscriptAntigravityDiscovery(t *testing.T) {
+	baseRoot := t.TempDir()
+	brainRoot := filepath.Join(baseRoot, "brain")
+	prev := agyBrainRootsOverride
+	agyBrainRootsOverride = []string{brainRoot}
+	t.Cleanup(func() { agyBrainRootsOverride = prev })
+
+	worktree := filepath.Join(t.TempDir(), "sample-worktree")
+	otherWorktree := filepath.Join(t.TempDir(), "other-worktree")
+	for _, dir := range []string{worktree, otherWorktree} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	targetID := "conv-agy-discovered-1"
+	logDir := filepath.Join(brainRoot, targetID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Draft migration plan"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","content":"Migration plan ready."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(transcript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(baseRoot, "conversation_summaries.db")
+	conn, err := sqlite3.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open synthetic sqlite db: %v", err)
+	}
+	if err := conn.Exec(`
+		CREATE TABLE conversation_summaries (
+			conversation_id TEXT PRIMARY KEY,
+			workspace_uris TEXT NOT NULL,
+			last_modified_time TEXT NOT NULL,
+			parent_conversation_id TEXT NOT NULL DEFAULT '',
+			nesting_depth INTEGER NOT NULL DEFAULT 0
+		)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	toFileURI := func(p string) string {
+		u := url.URL{Scheme: "file", Path: filepath.ToSlash(p)}
+		if !strings.HasPrefix(u.Path, "/") {
+			u.Path = "/" + u.Path
+		}
+		return mustJSON(t, []string{u.String()})
+	}
+	now := time.Now().UTC()
+	rows := []struct {
+		id     string
+		uris   string
+		mod    time.Time
+		parent string
+		depth  int
+	}{
+		{"conv-too-old", toFileURI(worktree), now.Add(-10 * time.Minute), "", 0},
+		{targetID, toFileURI(worktree), now.Add(5 * time.Second), "", 0},
+		{"conv-subagent", toFileURI(worktree), now.Add(15 * time.Second), targetID, 1},
+		{"conv-other-ws", toFileURI(otherWorktree), now.Add(20 * time.Second), "", 0},
+	}
+	stmt, _, err := conn.Prepare(`INSERT INTO conversation_summaries (conversation_id, workspace_uris, last_modified_time, parent_conversation_id, nesting_depth) VALUES (?, ?, ?, ?, ?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		stmt.Reset()
+		stmt.BindText(1, r.id)
+		stmt.BindText(2, r.uris)
+		stmt.BindText(3, r.mod.Format("2006-01-02 15:04:05.999999+00:00"))
+		stmt.BindText(4, r.parent)
+		stmt.BindInt(5, r.depth)
+		if err := stmt.Exec(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = stmt.Close()
+	_ = conn.Close()
+
+	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		Provider:        ProviderAntigravity,
+		WorktreePath:    worktree,
+		DiscoveredAfter: now,
+	})
+	if err != nil {
+		t.Fatalf("LoadSessionTranscript agy discovery: %v", err)
+	}
+	if tr.SessionID != targetID {
+		t.Fatalf("discovered SessionID = %q, want %q", tr.SessionID, targetID)
+	}
+	if len(tr.Turns) != 2 || tr.Turns[0].Text != "Draft migration plan" || tr.Turns[1].Text != "Migration plan ready." {
+		t.Fatalf("discovered turns = %+v", tr.Turns)
 	}
 }
 

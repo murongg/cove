@@ -61,6 +61,7 @@ func (a *App) EnableLiveRuntime() {
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 	}
+	a.syncPendingTUIThreadsOnStartup()
 	a.RefreshExternalSyncSources()
 	if a.ExternalSyncOnStartup {
 		a.TriggerExternalSync("")
@@ -2483,6 +2484,9 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	th.tuiUsed = true
 	if restart || th.tuiStartedAt.IsZero() {
 		th.tuiStartedAt = time.Now()
+		if !th.IsDemo && a.PrefsPath != "" {
+			a.savePreferences()
+		}
 	}
 	// Release any warm pooled ACP worker before the interactive TUI mutates
 	// the session on disk, and force subsequent Chat turns to reload fresh.
@@ -2579,6 +2583,28 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			th.AgentTerm = term
 			th.agentTermToken = sessionToken
 			th.TerminalLogs = append(th.TerminalLogs, "$ "+spec.Display)
+			if term != nil {
+				doneCh := term.Done()
+				go func() {
+					select {
+					case <-doneCh:
+					case <-a.lifecycleContext().Done():
+						return
+					}
+					a.postOnUI(func() {
+						if a.threadByID(th.ID) != th {
+							return
+						}
+						if th.AgentTerm == term {
+							th.AgentTerm = nil
+							th.agentTermToken = ""
+							th.cacheGeneration = rand.Text()
+							a.markChat()
+						}
+						a.syncThreadFromTUIAsync(th, false)
+					})
+				}()
+			}
 		})
 	}()
 }

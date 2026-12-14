@@ -2,10 +2,13 @@ package coveui
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -432,4 +435,159 @@ func TestTUIStopHookDoesNotForceScrollBottomOnExistingChat(t *testing.T) {
 	if tab.ForceScrollBottom {
 		t.Fatal("expected background Stop-hook sync not to force-scroll an existing Chat conversation to bottom")
 	}
+}
+
+func TestAppCloseSyncsTUIAndPersistsAcrossRestart(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.PrefsPath = prefsPath
+	app.ShowOnboarding = false
+	for i := range app.Repos {
+		app.Repos[i].IsDemo = false
+	}
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = t.TempDir()
+	th.Provider = ProviderAntigravity
+	th.Branch = "feat/mock-update"
+	th.Title = th.shortBranch()
+	th.SessionID = ""
+	th.Messages = nil
+	th.Status = StatusReady
+
+	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+		if req.Provider != agent.ProviderAntigravity || req.DiscoveredAfter.IsZero() {
+			t.Errorf("unexpected close-time sync request: %+v", req)
+		}
+		return agent.SessionTranscript{
+			SessionID: "agy-discovered-on-close",
+			Turns: []agent.SessionTurn{
+				{IsUser: true, Text: "Investigate update restart loss"},
+				{IsUser: false, Text: "Recovered session before shutdown."},
+			},
+		}, nil
+	}
+
+	// Simulate starting a fresh TUI and immediately updating/restarting Cove
+	// without ever clicking back to the Chat tab.
+	app.ensureAgentTUI(th, false)
+	app.Close()
+
+	if th.SessionID != "agy-discovered-on-close" {
+		t.Fatalf("Close did not capture TUI session ID: got %q", th.SessionID)
+	}
+	if len(th.Messages) != 2 {
+		t.Fatalf("Close did not sync TUI turns: got %d", len(th.Messages))
+	}
+
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load persisted prefs: %v", err)
+	}
+	reopened := NewApp()
+	reopened.DisableLiveTerminal()
+	reopened.ApplyPreferences(prefsPath, loaded)
+	restored := reopened.threadByID(th.ID)
+	if restored == nil {
+		t.Fatalf("restored thread %q missing after restart", th.ID)
+	}
+	if restored.SessionID != "agy-discovered-on-close" {
+		t.Fatalf("restored SessionID = %q", restored.SessionID)
+	}
+	if restored.Title != "Investigate update restart loss" {
+		t.Fatalf("restored Title = %q", restored.Title)
+	}
+	if len(restored.Messages) != 2 || restored.Messages[1].Text != "Recovered session before shutdown." {
+		t.Fatalf("restored Messages = %+v", restored.Messages)
+	}
+	if !restored.tuiStartedAt.IsZero() || restored.tuiUsed {
+		t.Fatalf("expected clean TUI recovery flag cleared after close sync, got used=%v started=%v", restored.tuiUsed, restored.tuiStartedAt)
+	}
+}
+
+func TestStartupRecoversCrashedTUISessionFromPersistedTimestamp(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+	started := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	saved := config.Preferences{
+		Onboarded: true,
+		Threads: []config.SavedThread{{
+			ID:           "th-crashed-tui",
+			Title:        "mock-crash",
+			Branch:       "feat/mock-crash",
+			WorktreePath: t.TempDir(),
+			Workspace:    string(WorkspaceWorktree),
+			Provider:     string(ProviderAntigravity),
+			ModelLabel:   "Antigravity",
+			TUIStartedAt: started.Format(time.RFC3339Nano),
+		}},
+	}
+	if err := config.Save(prefsPath, saved); err != nil {
+		t.Fatal(err)
+	}
+
+	app, tester := newHeadlessApp(false, "en")
+	app.ApplyPreferences(prefsPath, saved)
+	th := app.threadByID("th-crashed-tui")
+	if th == nil || !th.tuiUsed || th.tuiStartedAt.IsZero() {
+		t.Fatalf("expected persisted TUIStartedAt restored on startup, got %+v", th)
+	}
+
+	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+		if req.DiscoveredAfter.IsZero() {
+			t.Errorf("expected persisted DiscoveredAfter passed on startup recovery")
+		}
+		return agent.SessionTranscript{
+			SessionID: "agy-crash-recovered",
+			Turns: []agent.SessionTurn{
+				{IsUser: true, Text: "Work before abrupt restart"},
+				{IsUser: false, Text: "Recovered automatically on startup."},
+			},
+		}, nil
+	}
+	app.syncPendingTUIThreadsOnStartup()
+	frameUntil(t, tester, "startup recovers crashed TUI", func() bool {
+		return th.SessionID == "agy-crash-recovered" && len(th.Messages) == 2
+	})
+	if th.Title != "Work before abrupt restart" {
+		t.Fatalf("Title = %q", th.Title)
+	}
+}
+
+func TestLinkSessionSyncsTranscriptIntoChat(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = t.TempDir()
+	th.Provider = ProviderAntigravity
+	th.SessionID = ""
+	th.Messages = nil
+	th.Status = StatusReady
+
+	app.loadSessionTranscript = func(_ context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error) {
+		if req.SessionID != "ses-linked-42" {
+			return agent.SessionTranscript{}, nil
+		}
+		return agent.SessionTranscript{
+			SessionID: req.SessionID,
+			Turns: []agent.SessionTurn{
+				{IsUser: true, Text: "Recovered linked prompt"},
+				{IsUser: false, Text: "Recovered linked answer."},
+			},
+		}, nil
+	}
+	app.Sync()
+	tester.Frame()
+
+	clickModeSegment(t, tester, "TUI")
+	if err := tester.Click("Link session"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	tester.Type("ses-linked-42")
+	tester.Key(0, ui.KeyEnter)
+	frameUntil(t, tester, "linked session syncs into Chat", func() bool {
+		return th.SessionID == "ses-linked-42" && len(th.Messages) == 2
+	})
 }

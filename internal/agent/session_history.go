@@ -76,8 +76,10 @@ func LoadSessionTranscript(ctx context.Context, req SessionHistoryRequest) (Sess
 		if err == nil && len(tr.Turns) > 0 {
 			return tr, nil
 		}
-		if req.SessionID != "" {
-			if acpTr, acpErr := loadACPSessionTranscript(ctx, req); acpErr == nil && len(acpTr.Turns) > 0 {
+		if sid := firstNonEmpty(req.SessionID, tr.SessionID); sid != "" {
+			acpReq := req
+			acpReq.SessionID = sid
+			if acpTr, acpErr := loadACPSessionTranscript(ctx, acpReq); acpErr == nil && len(acpTr.Turns) > 0 {
 				return acpTr, nil
 			}
 		}
@@ -1006,12 +1008,16 @@ type agyFullTranscriptRow struct {
 }
 
 func loadAntigravitySessionTranscript(ctx context.Context, req SessionHistoryRequest) (SessionTranscript, error) {
-	if req.SessionID == "" {
+	sid := req.SessionID
+	if sid == "" && !req.DiscoveredAfter.IsZero() && strings.TrimSpace(req.WorktreePath) != "" {
+		sid = discoverAntigravitySession(ctx, req.WorktreePath, req.DiscoveredAfter)
+	}
+	if sid == "" {
 		return SessionTranscript{}, nil
 	}
-	logDir := findAgyTranscriptDir(req.SessionID)
+	logDir := findAgyTranscriptDir(sid)
 	if logDir == "" {
-		return SessionTranscript{SessionID: req.SessionID}, nil
+		return SessionTranscript{SessionID: sid}, nil
 	}
 	compactPath := filepath.Join(logDir, "transcript.jsonl")
 	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
@@ -1082,7 +1088,7 @@ func loadAntigravitySessionTranscript(ctx context.Context, req SessionHistoryReq
 			b.appendAssistantText(row.Content, true)
 		}
 	}
-	return SessionTranscript{SessionID: req.SessionID, Turns: b.build()}, nil
+	return SessionTranscript{SessionID: sid, Turns: b.build()}, nil
 }
 
 // ---------------------------------------------------------------------------

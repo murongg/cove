@@ -711,6 +711,12 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				ExternalUpdatedAt: st.ExternalUpdatedAt,
 				ExternalMsgCount:  st.ExternalMsgCount,
 			}
+			if st.TUIStartedAt != "" {
+				if ts, err := time.Parse(time.RFC3339Nano, st.TUIStartedAt); err == nil {
+					th.tuiStartedAt = ts
+					th.tuiUsed = true
+				}
+			}
 			if len(restoredMsgs) > 0 {
 				if config.HasThreadMessagesFile(path, thID) {
 					th.savedMsgFP = threadMessagesFingerprint(th)
@@ -1224,6 +1230,10 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 				dirtyWrites[th.ID] = buildSavedMessages(th)
 			}
 		}
+		tuiStartedAt := ""
+		if !th.tuiStartedAt.IsZero() && (th.tuiUsed || th.AgentTerm != nil || th.cancelTUIStart != nil) {
+			tuiStartedAt = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
+		}
 		savedThreads = append(savedThreads, config.SavedThread{
 			ID:           th.ID,
 			RepoID:       th.RepoID,
@@ -1239,6 +1249,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			ServiceTier:  th.ServiceTier,
 			ModelLabel:   th.ModelLabel,
 			SessionID:    th.SessionID,
+			TUIStartedAt: tuiStartedAt,
 			Goal:         (*config.SavedGoal)(th.goal),
 			Queue:        saveQueue(th.Queue),
 			Unread:       th.Unread,
@@ -1837,6 +1848,13 @@ func expandHome(p string) string {
 // Close shuts down active agent processes, Ghostty terminals, the embedded
 // remote sync server, and the Hook server.
 func (a *App) Close() {
+	var tuiThreads []*Thread
+	var tuiReleases []<-chan struct{}
+	for _, t := range a.Threads {
+		if !t.IsDemo && (t.AgentTerm != nil || t.cancelTUIStart != nil || t.tuiUsed) {
+			tuiThreads = append(tuiThreads, t)
+		}
+	}
 	a.cancelLifecycle()
 	if a.background.disconnect != nil {
 		a.background.disconnect()
@@ -1863,7 +1881,9 @@ func (a *App) Close() {
 			t.Term.Close()
 			t.Term = nil
 		}
-		t.closeAgentTUI()
+		if rel := t.closeAgentTUI(); rel != nil {
+			tuiReleases = append(tuiReleases, rel)
+		}
 	}
 	if closer, ok := a.Runner.(interface{ Close() }); ok {
 		closer.Close()
@@ -1873,9 +1893,10 @@ func (a *App) Close() {
 		a.HookServer = nil
 	}
 	// Drain in-flight background diff refreshes and TUI history syncs before
-	// persistence (since completed work may enqueue a preference save) and exit.
+	// running the final close-time TUI sync and persistence.
 	a.diffRefreshWG.Wait()
 	a.tuiSyncWG.Wait()
+	a.syncTUIThreadsBeforeClose(tuiThreads, tuiReleases)
 	a.persistWG.Wait()
 	a.savePreferences()
 	a.persistWG.Wait()

@@ -1095,6 +1095,8 @@ func (a *App) renderTerminalSessionLink(pal components.Palette, tab *ChatTab, th
 			// An automatic callback can bind this thread while the dialog is open.
 			if th.SessionID == "" {
 				a.setThreadSession(th, id)
+				th.tuiUsed = true
+				a.syncThreadFromTUIAsync(th, false)
 			}
 			tab.sessionLinkOpen.Set(false)
 			a.markChat()
