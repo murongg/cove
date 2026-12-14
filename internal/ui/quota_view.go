@@ -13,10 +13,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *App) renderQuotaPopover(pal components.Palette) {
+func (a *App) renderQuotaPopover(pal components.Palette, tips *components.TooltipGroup) {
 	open := a.ensureQuotaPopoverOpen()
-	trigger := components.IconButton(pal, a.t("quota.shortcut"), icons.gauge, false).
-		Key("agent-usage").Tooltip(a.t("quota.shortcut")).Style(s.Width(34), s.Height(34), s.Background(func() s.Color {
+	label := a.t("quota.shortcut")
+	trigger := components.IconButton(pal, label, icons.gauge, false).
+		Key("agent-usage").Style(s.Width(34), s.Height(34), s.Background(func() s.Color {
 		if open.Get() {
 			return pal.SurfaceActive
 		}
@@ -28,6 +29,7 @@ func (a *App) renderQuotaPopover(pal components.Palette) {
 		}
 		open.Set(next)
 	})
+	tips.Attach(trigger, label, navRailTooltipPlacement, open)
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		panel.Key("quota-popover").Style(components.MenuSurface(pal), components.PopoverUpTransition,
 			s.Width(320), s.Padding(12), s.Gap(12)).Children(func() {

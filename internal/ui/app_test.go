@@ -1973,6 +1973,74 @@ func TestWorkspaceTitleBar(t *testing.T) {
 	}
 }
 
+func TestNavRailTooltipsAvoidTitleBar(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locale string
+		dark   bool
+	}{
+		{"zh-light", "zh-Hans", false},
+		{"en-dark", "en", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			t.Cleanup(app.Close)
+			bar := ui.TitleBar{Height: 40, Left: 78}
+			tester.SetTitleBar(bar)
+
+			railLabels := []string{
+				app.t("app.menu.workspace"),
+				app.t("agents.title"),
+				app.t("inbox.title"),
+				app.t("quota.shortcut"),
+				app.t("settings.title"),
+			}
+			for i, label := range railLabels {
+				btn, ok := tester.Find(label)
+				if !ok {
+					t.Fatalf("nav rail button %q not found", label)
+				}
+				tester.MoveTo(btn.Center())
+				if i == 0 {
+					tester.Advance(time.Second)
+				}
+				tester.Frame()
+
+				tip, ok := tester.AccessByRole(ui.RoleTooltip, "")
+				if !ok {
+					t.Fatalf("expected tooltip for nav rail button %q", label)
+				}
+				if tip.Bounds.X < btn.X+btn.W {
+					t.Fatalf("%q tooltip should open to the right of rail button: tip=%+v btn=%+v", label, tip.Bounds, btn)
+				}
+				if tip.Bounds.Y < bar.Height {
+					t.Fatalf("%q tooltip overlaps native title bar (bar.Height=%v): tip=%+v", label, bar.Height, tip.Bounds)
+				}
+				if i == 0 {
+					if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+						savePNG(t, filepath.Join(dir, "nav-rail-tooltip-"+tc.name+".png"), tester.Image().SubImage(image.Rect(0, 0, 360, 260)))
+					}
+				}
+			}
+
+			// Clicking the usage icon opens its popover and suppresses the tooltip.
+			usageBtn, ok := tester.Find(app.t("quota.shortcut"))
+			if !ok {
+				t.Fatal("usage button not found")
+			}
+			if err := tester.Click(app.t("quota.shortcut")); err != nil {
+				t.Fatalf("click usage button: %v", err)
+			}
+			tester.MoveTo(usageBtn.Center())
+			tester.Advance(time.Second)
+			tester.Frame()
+			if tip, ok := tester.AccessByRole(ui.RoleTooltip, ""); ok {
+				t.Fatalf("expected tooltip hidden while quota popover is open, got %+v", tip.Bounds)
+			}
+		})
+	}
+}
+
 func TestDesktopTitleBarInsets(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

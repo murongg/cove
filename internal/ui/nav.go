@@ -12,6 +12,11 @@ const (
 	panelHeaderHeight float32 = 40
 )
 
+// Place rail tooltips to the right of the 48px navigation rail so the top
+// Workspace button's tooltip never overlaps macOS's native traffic lights and
+// sibling icons are not covered when moving vertically down the rail.
+var navRailTooltipPlacement = ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8}
+
 // TitleBar.Left is measured from the window edge. Both sidebar and tab strip
 // already start one navigation rail in from that edge.
 func workspaceTitleInset(bar ui.TitleBar) float32 {
@@ -146,6 +151,7 @@ func (a *App) renderNavRail(p components.Palette) {
 	bar := ui.Current().TitleBar()
 	inboxCollapsed := a.ensureInboxCollapsed()
 	agentsCollapsed := a.ensureAgentsCollapsed()
+	railTips := &components.TooltipGroup{}
 	ui.Column().Key("nav-rail").Style(
 		s.Width(navRailWidth), s.Height(s.Fill), s.NoShrink(true), s.Background(p.Stage),
 		s.Align(s.Center), s.Padding(0, 0, 12, 0), s.Gap(7),
@@ -186,7 +192,7 @@ func (a *App) renderNavRail(p components.Palette) {
 			itemPage := item.page
 			label := a.t(item.label)
 			ui.Box().Key("nav-slot-"+itemPage).Style(s.Width(34), s.Height(34)).Children(func() {
-				components.IconButton(p, label, item.icon, false).Key("nav-"+itemPage).Tooltip(label).Style(
+				btn := components.IconButton(p, label, item.icon, false).Key("nav-"+itemPage).Style(
 					s.Width(34), s.Height(34),
 					s.Dynamic(func() s.Attr {
 						if !a.sig.showSettings.Get() && a.sig.activePage.Get() == itemPage {
@@ -201,6 +207,7 @@ func (a *App) renderNavRail(p components.Palette) {
 					}
 					a.setActivePage(itemPage)
 				})
+				railTips.Attach(btn, label, navRailTooltipPlacement)
 				if itemPage == "inbox" {
 					// Compute inboxDotTone once in a Memo so showing the dot and
 					// coloring it do not scan all threads and messages twice.
@@ -222,9 +229,9 @@ func (a *App) renderNavRail(p components.Palette) {
 			})
 		}
 		ui.Box().DragWindow().Style(s.Grow(1), s.Width(s.Fill))
-		a.renderQuotaPopover(p)
+		a.renderQuotaPopover(p, railTips)
 		settingsLabel := a.t("settings.title")
-		components.IconButton(p, settingsLabel, icons.settings, false).Tooltip(settingsLabel).Key("nav-settings").Style(
+		settingsBtn := components.IconButton(p, settingsLabel, icons.settings, false).Key("nav-settings").Style(
 			s.Width(34), s.Height(34),
 			s.Dynamic(func() s.Attr {
 				if a.sig.showSettings.Get() {
@@ -239,5 +246,6 @@ func (a *App) renderNavRail(p components.Palette) {
 				a.OpenSettings()
 			}
 		})
+		railTips.Attach(settingsBtn, settingsLabel, navRailTooltipPlacement)
 	})
 }

@@ -438,3 +438,99 @@ func TestTooltipStyleClipsOverflow(t *testing.T) {
 	}
 	checkCleanSignals(t, tester)
 }
+
+func TestTooltipGroupSidePlacementAndLifecycle(t *testing.T) {
+	pal := NewPalette(false)
+	suppressed := ui.NewSignal(false)
+	place := ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8}
+
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(UITheme(pal))
+		tips := &TooltipGroup{}
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Padding(20), s.Gap(8), s.Align(s.Start),
+		).Children(func() {
+			first := IconButton(pal, "First action", nil, false).Key("first").Style(s.Width(34), s.Height(34))
+			tips.Attach(first, "First action", place)
+
+			second := IconButton(pal, "Second action", nil, false).Key("second").Style(s.Width(34), s.Height(34))
+			tips.Attach(second, "Second action", place, suppressed)
+		})
+	}, 360, 220)
+
+	firstRect, ok := tester.Find("First action")
+	if !ok {
+		t.Fatal("first button not found")
+	}
+	secondRect, ok := tester.Find("Second action")
+	if !ok {
+		t.Fatal("second button not found")
+	}
+
+	// Tooltip waits for delay before appearing.
+	tester.MoveTo(firstRect.Center())
+	tester.Advance(200 * time.Millisecond)
+	tester.Frame()
+	if _, ok := tester.AccessByRole(ui.RoleTooltip, ""); ok {
+		t.Fatal("tooltip appeared before delay elapsed")
+	}
+
+	tester.Advance(500 * time.Millisecond)
+	tester.Frame()
+	tip, ok := tester.AccessByRole(ui.RoleTooltip, "")
+	if !ok {
+		t.Fatal("expected tooltip after delay")
+	}
+	if tip.Bounds.X < firstRect.X+firstRect.W {
+		t.Fatalf("expected SideRight tooltip to the right of anchor: tip=%+v anchor=%+v", tip.Bounds, firstRect)
+	}
+
+	// Moving to a sibling within the warm window shows its tooltip immediately.
+	tester.MoveTo(secondRect.Center())
+	tester.Frame()
+	tip2, ok := tester.AccessByRole(ui.RoleTooltip, "")
+	if !ok {
+		t.Fatal("expected sibling tooltip immediately within warm window")
+	}
+	if tip2.Bounds.X < secondRect.X+secondRect.W || tip2.Bounds.Y <= tip.Bounds.Y {
+		t.Fatalf("expected second tooltip beside second button: tip1=%+v tip2=%+v second=%+v", tip.Bounds, tip2.Bounds, secondRect)
+	}
+
+	// Escape hides the active tooltip until hover leaves and re-enters.
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if _, ok := tester.AccessByRole(ui.RoleTooltip, ""); ok {
+		t.Fatal("expected Escape to hide tooltip")
+	}
+
+	// Leaving and re-entering while suppressed keeps tooltip hidden.
+	suppressed.Set(true)
+	tester.MoveTo(ui.Point{X: 300, Y: 180})
+	tester.Frame()
+	tester.MoveTo(secondRect.Center())
+	tester.Advance(time.Second)
+	tester.Frame()
+	if _, ok := tester.AccessByRole(ui.RoleTooltip, ""); ok {
+		t.Fatal("expected suppressed signal to prevent tooltip")
+	}
+
+	// Press dismisses a shown tooltip.
+	suppressed.Set(false)
+	tester.MoveTo(firstRect.Center())
+	tester.Advance(time.Second)
+	tester.Frame()
+	if _, ok := tester.AccessByRole(ui.RoleTooltip, ""); !ok {
+		t.Fatal("expected first tooltip shown before click")
+	}
+	if err := tester.Click("First action"); err != nil {
+		t.Fatalf("click first action: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.AccessByRole(ui.RoleTooltip, ""); ok {
+		t.Fatal("expected click to dismiss tooltip")
+	}
+
+	checkCleanSignals(t, tester)
+}
