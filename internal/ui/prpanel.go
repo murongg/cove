@@ -100,7 +100,7 @@ func (a *App) renderPRPanel(pal components.Palette) {
 			entry := a.prs.entries[p.url]
 			inspectorTitleBar().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
-				ui.Icon(icons.github).Style(s.FontSize(15), s.TextColor(pal.Text))
+				ui.Icon(icons.github).Style(s.FontSize(15), s.TextColor(pal.Text), s.NoShrink(true))
 				ui.Text(slug).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				components.GhostButton(pal, "#"+num, icons.external, pal.Link, false).Key("pr-open").OnClick(func() { a.openExternalURL(p.url) })
 				if entry != nil && entry.cancel != nil {
@@ -210,9 +210,9 @@ func (a *App) renderPRChecks(pal components.Palette, p *prPanel, pr git.PullRequ
 				key := "pr." + string(c.State)
 				icon, fg := prStyle(pal, key)
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MinHeight(28)).Children(func() {
-					ui.Icon(icon).Style(s.FontSize(14), s.TextColor(fg))
+					ui.Icon(icon).Style(s.FontSize(14), s.TextColor(fg), s.NoShrink(true))
 					ui.Text(c.Name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(pal.Text)).Tooltip(c.Name)
-					ui.Text(a.t(key)).Style(s.FontSize(11), s.TextColor(fg), s.SingleLine(true))
+					ui.Text(a.t(key)).Style(s.FontSize(11), s.TextColor(fg), s.SingleLine(true), s.NoShrink(true))
 					if c.URL != "" {
 						components.IconButton(pal, a.t("pr.openLink"), icons.external, false).OnClick(func() { a.openExternalURL(c.URL) })
 					}

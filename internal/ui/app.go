@@ -9,6 +9,8 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -935,10 +937,7 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 			continue
 		}
 		h = fnvMixStr(h, m.ID)
-		h = fnvMix64(h, uint64(len(m.Text)))
-		if len(m.Text) > 0 {
-			h = fnvMix64(h, uint64(m.Text[0])<<8|uint64(m.Text[len(m.Text)-1]))
-		}
+		h = fnvMixStr(h, m.Text)
 		h = fnvMixStr(h, string(m.HandoffFrom))
 		h = fnvMixStr(h, string(m.HandoffTo))
 		if m.autoHandoff {
@@ -959,10 +958,14 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 		h = fnvMix64(h, uint64(len(m.CI)))
 		for _, check := range m.CI {
 			h = fnvMixStr(h, check.Result)
+			h = fnvMixStr(h, check.URL)
+			h = fnvMixStr(h, check.Head)
+			h = fnvMixStr(h, check.Branch)
 		}
 		h = fnvMix64(h, uint64(len(m.PlanSteps)))
 		for _, step := range m.PlanSteps {
 			h = fnvMixStr(h, step.Status)
+			h = fnvMixStr(h, step.Title)
 		}
 		h = mixQuestionCardSig(h, m.Questions)
 		h = fnvMix64(h, uint64(len(m.LiveQuestions)))
@@ -979,23 +982,42 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 			h = fnvMix64(h, uint64(len(m.Tools.Items)))
 			for _, it := range m.Tools.Items {
 				if it != nil {
-					h = fnvMix64(h, uint64(len(it.Detail))<<16|uint64(len(it.Images))<<8|uint64(it.textOffset))
+					h = fnvMix64(h, uint64(len(it.Images))<<8|uint64(it.textOffset))
+					if it.ExitCode != nil {
+						h = fnvMix64(h, uint64(*it.ExitCode)+1)
+					}
 					if it.Failed {
 						h = fnvMix64(h, 1)
 					}
+					h = fnvMixStr(h, it.Label)
+					h = fnvMixStr(h, it.Target)
+					h = fnvMixStr(h, it.Summary)
+					h = fnvMixStr(h, it.Meta)
+					h = fnvMixStr(h, it.command)
+					h = fnvMixStr(h, it.Detail)
 					h = fnvMixStr(h, it.Approval)
 				}
 			}
 		}
 		if m.Reasoning != nil {
 			h = fnvMix64(h, uint64(len(m.Reasoning.Steps)))
+			for _, step := range m.Reasoning.Steps {
+				h = fnvMixStr(h, step)
+			}
 			h = fnvMixStr(h, m.Reasoning.Duration)
 		}
 		if m.InlineDiff != nil {
 			h = fnvMix64(h, uint64(len(m.InlineDiff.Files))<<16|uint64(len(m.InlineDiff.Paths)))
+			for _, f := range m.InlineDiff.Files {
+				h = fnvMixStr(h, f.Path)
+				h = fnvMixStr(h, f.ChangeKind)
+				h = fnvMix64(h, uint64(f.Added)<<32|uint64(f.Deleted))
+			}
 		}
 		if m.CreatedPR != nil {
 			h = fnvMixStr(h, m.CreatedPR.Number)
+			h = fnvMixStr(h, m.CreatedPR.URL)
+			h = fnvMixStr(h, m.CreatedPR.Title)
 		}
 	}
 	return h
@@ -1593,6 +1615,9 @@ func (a *App) hasBlockingOverlayOpen() bool {
 	if a.handoffOpen != nil && a.handoffOpen.Peek() {
 		return true
 	}
+	if a.review.open != nil && a.review.open.Peek() {
+		return true
+	}
 	return false
 }
 
@@ -1768,14 +1793,14 @@ func (a *App) defaultOpenAgentTerminal(dir string, command []string, env []strin
 }
 
 func expandHome(p string) string {
-	if !strings.HasPrefix(p, "~/") {
+	if !strings.HasPrefix(p, "~/") && !(runtime.GOOS == "windows" && strings.HasPrefix(p, `~\`)) {
 		return p
 	}
 	home := userHomeDir()
 	if home == "" {
 		return p
 	}
-	return home + p[1:]
+	return filepath.Join(home, filepath.FromSlash(p[2:]))
 }
 
 // Close shuts down active agent processes, Ghostty terminals, the embedded

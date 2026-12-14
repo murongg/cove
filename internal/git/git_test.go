@@ -999,12 +999,15 @@ func TestWithGitBinaryCachesLookPathSuccess(t *testing.T) {
 
 func TestReadDiffBlobsBatchesNormalMissingAndOversizedFiles(t *testing.T) {
 	repoDir := initSyntheticRepo(t)
-	oversized := strings.Repeat("a", maxDiffFileBytes+2048)
+	// Exceed both maxDiffFileBytes (512 KiB) and the OS pipe buffer so any
+	// under-draining or missing Kill() on early break would desync or deadlock.
+	oversized := strings.Repeat("a", maxDiffFileBytes+256*1024)
 	files := map[string]string{
-		"one.txt":   "alpha\nbeta\n",
-		"empty.txt": "",
-		"big.txt":   oversized,
-		"two.txt":   "gamma\n",
+		"one.txt":      "alpha\nbeta\n",
+		"empty.txt":    "",
+		"big.txt":      oversized,
+		"two.txt":      "gamma\n",
+		"big-last.txt": oversized + "tail",
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(repoDir, name), []byte(content), 0o644); err != nil {
@@ -1018,13 +1021,16 @@ func TestReadDiffBlobsBatchesNormalMissingAndOversizedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := readDiffBlobs(context.Background(), repoDir, []string{
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	got := readDiffBlobs(ctx, repoDir, []string{
 		"HEAD:one.txt",
 		"HEAD:missing.txt",
 		"HEAD:empty.txt",
 		"HEAD:big.txt",
 		"HEAD:two.txt",
 		"HEAD:one.txt", // duplicate
+		"HEAD:big-last.txt",
 	})
 	if got["HEAD:one.txt"] != "alpha\nbeta\n" {
 		t.Fatalf("unexpected one.txt: %q", got["HEAD:one.txt"])
@@ -1040,5 +1046,8 @@ func TestReadDiffBlobsBatchesNormalMissingAndOversizedFiles(t *testing.T) {
 	}
 	if got["HEAD:two.txt"] != "gamma\n" {
 		t.Fatalf("stream out of sync after oversized blob: two.txt=%q", got["HEAD:two.txt"])
+	}
+	if !strings.Contains(got["HEAD:big-last.txt"], "truncated") {
+		t.Fatalf("expected trailing oversized blob to be truncated without deadlock, got len=%d", len(got["HEAD:big-last.txt"]))
 	}
 }

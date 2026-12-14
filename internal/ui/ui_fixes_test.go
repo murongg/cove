@@ -6,6 +6,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -216,5 +217,72 @@ func TestTasksDisclosurePersistsAcrossChatUpdates(t *testing.T) {
 	tester.Frame()
 	if !tab.tasksOpen.Peek() {
 		t.Fatalf("expected tasksOpen to remain true across turnRev/chatRev updates")
+	}
+}
+
+func TestHasImageCandidateIncludesSVG(t *testing.T) {
+	if !hasImageCandidate("See [diagram](file:///tmp/arch.svg) for details.") {
+		t.Fatalf("expected hasImageCandidate to match .svg links")
+	}
+	if !hasImageCandidate("Upper case `CHART.SVG`") {
+		t.Fatalf("expected hasImageCandidate to match uppercase .SVG")
+	}
+}
+
+func TestThreadMessagesQuickSigTracksAllPersistedFields(t *testing.T) {
+	th := &Thread{
+		ID: "t-sig",
+		Messages: []*Message{{
+			ID:        "m-1",
+			Text:      "abc",
+			CI:        []config.SavedCI{{Branch: "main", Head: "111", Result: ""}},
+			CreatedPR: &PRBadge{Number: "42", URL: "https://example.com/pr/42", Title: "Init"},
+			Tools: &ToolCallGroup{
+				Items: []*ToolCallItem{{ID: "tool-1", Label: "Bash", Detail: "hello"}},
+			},
+		}},
+	}
+	base := threadMessagesQuickSig(th)
+
+	// Same-length interior text edit must change quickSig.
+	th.Messages[0].Text = "axc"
+	if got := threadMessagesQuickSig(th); got == base {
+		t.Fatalf("expected same-length interior Text edit to change quickSig")
+	}
+	base = threadMessagesQuickSig(th)
+
+	// Binding CI check URL without changing Result must change quickSig.
+	th.Messages[0].CI[0].URL = "https://example.com/pr/42"
+	if got := threadMessagesQuickSig(th); got == base {
+		t.Fatalf("expected CI check URL mutation to change quickSig")
+	}
+	base = threadMessagesQuickSig(th)
+
+	// Same-length tool Detail mutation must change quickSig.
+	th.Messages[0].Tools.Items[0].Detail = "world"
+	if got := threadMessagesQuickSig(th); got == base {
+		t.Fatalf("expected same-length tool Detail mutation to change quickSig")
+	}
+	base = threadMessagesQuickSig(th)
+
+	// CreatedPR URL mutation must change quickSig.
+	th.Messages[0].CreatedPR.URL = "https://example.com/pr/43"
+	if got := threadMessagesQuickSig(th); got == base {
+		t.Fatalf("expected CreatedPR URL mutation to change quickSig")
+	}
+}
+
+func TestHasBlockingOverlayOpenIncludesReviewModal(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	if app.hasBlockingOverlayOpen() {
+		t.Fatalf("expected no blocking overlay initially")
+	}
+	app.review.open = ui.NewSignal(true)
+	if !app.hasBlockingOverlayOpen() {
+		t.Fatalf("expected hasBlockingOverlayOpen=true when review note modal is open")
+	}
+	app.review.open.Set(false)
+	if app.hasBlockingOverlayOpen() {
+		t.Fatalf("expected hasBlockingOverlayOpen=false after closing review note modal")
 	}
 }

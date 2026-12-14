@@ -359,7 +359,8 @@ func hasImageCandidate(src string) bool {
 			strings.EqualFold(rest[:3], "jpg") ||
 			strings.EqualFold(rest[:3], "gif") ||
 			strings.EqualFold(rest[:3], "bmp") ||
-			strings.EqualFold(rest[:3], "tif")) {
+			strings.EqualFold(rest[:3], "tif") ||
+			strings.EqualFold(rest[:3], "svg")) {
 			return true
 		}
 		if len(rest) >= 4 && (strings.EqualFold(rest[:4], "jpeg") ||

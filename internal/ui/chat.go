@@ -916,6 +916,9 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 						t.cancelPendingTUISync()
 						a.ensureAgentTUI(t, false)
 					} else {
+						if tab.sessionLinkOpen != nil {
+							tab.sessionLinkOpen.Set(false)
+						}
 						a.refreshThreadDiffsAsync(t, nil, false)
 						a.syncThreadFromTUIAsync(t)
 					}
@@ -4026,6 +4029,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 	composerSig := tab.ensureComposerSig()
 	ui.Watch(composerSig.Get, func(v, _ string) {
 		tab.ComposerInput = v
+		tab.slashDismissed = false
+		if tab.slashSelSig != nil && tab.slashSelSig.Peek() != 0 {
+			tab.slashSelSig.Set(0)
+		}
 	})
 	dragOverSig := ui.NewSignal(false)
 

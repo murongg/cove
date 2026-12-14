@@ -103,7 +103,7 @@ func (a *App) bindReviewDiff(pal components.Palette, t *Thread, f *DiffFile, dif
 		note := notes[annotation.Key.(string)]
 		ui.Row().Style(s.Height(28), s.Width(s.Fill), s.Gap(7), s.Padding(0, 8), s.Align(s.Center), s.Background(pal.SurfaceMuted)).Children(func() {
 			ui.Icon(icons.chatIcon).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
-			ui.Text(note.Text).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+			ui.Text(note.Text).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		})
 	}
 	if jump := a.review.jump; jump != nil && jump.threadID == t.ID && jump.path == cleanRelPath(f.Path) {

@@ -192,9 +192,6 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 	if cur != tab.slashLastInput {
 		tab.slashLastInput = cur
 		tab.slashDismissed = false
-		if tab.slashSelSig != nil {
-			tab.slashSelSig.Set(0)
-		}
 	}
 	if tab.slashDismissed || !strings.HasPrefix(strings.TrimLeft(cur, " \t"), "/") {
 		return
@@ -211,9 +208,6 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 		tab.slashSelSig = ui.NewSignal(0)
 	}
 	selSig := tab.slashSelSig
-	if selSig.Peek() >= len(matches) {
-		selSig.Set(0)
-	}
 
 	components.Card(pal).Key("slash-menu-"+tab.ID).Style(style.Width(style.Fill), style.Padding(6), style.Gap(2)).Children(func() {
 		ui.Text(a.t("chat.slashCommands")).
@@ -235,7 +229,11 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 							style.Gap(10),
 							style.Cursor(style.CursorPointer),
 							style.Background(func() style.Color {
-								if selSig.Get() == i {
+								sel := selSig.Get()
+								if sel < 0 || sel >= len(matches) {
+									sel = 0
+								}
+								if sel == i {
 									return pal.SurfaceHover
 								}
 								return style.Transparent

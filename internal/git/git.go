@@ -1095,10 +1095,15 @@ func readDiffBlobs(ctx context.Context, dir string, specs []string) map[string]s
 
 		reader := bufio.NewReader(stdout)
 		stopped := false
+		stopBatch := func(from int) {
+			fallbackFrom = from
+			stopped = cmd.Process.Kill() == nil
+			_ = stdout.Close()
+		}
 		for i, spec := range unique {
 			header, err := reader.ReadString('\n')
 			if err != nil {
-				fallbackFrom = i
+				stopBatch(i)
 				break
 			}
 			header = strings.TrimRight(header, "\r\n")
@@ -1107,49 +1112,44 @@ func readDiffBlobs(ctx context.Context, dir string, specs []string) map[string]s
 			}
 			objType, sizeStr, ok := strings.Cut(header, " ")
 			if !ok {
-				fallbackFrom = i
+				stopBatch(i)
 				break
 			}
 			size, err := strconv.ParseInt(sizeStr, 10, 64)
 			if err != nil || size < 0 {
-				fallbackFrom = i
+				stopBatch(i)
 				break
 			}
 			if objType != "blob" {
 				if size > maxBatchDrainBytes {
-					fallbackFrom = i + 1
-					stopped = cmd.Process.Kill() == nil
-					_ = stdout.Close()
+					stopBatch(i + 1)
 					break
 				}
 				if _, err := io.CopyN(io.Discard, reader, size+1); err != nil {
-					fallbackFrom = i + 1
+					stopBatch(i + 1)
 					break
 				}
 				continue
 			}
 			text, readErr := readDiffContent(reader, size)
 			if readErr != nil {
-				fallbackFrom = i
-				stopped = cmd.Process.Kill() == nil
-				_ = stdout.Close()
+				stopBatch(i)
 				break
 			}
 			out[spec] = text
 			remaining := int64(0)
 			if size > maxDiffFileBytes {
-				remaining = size - maxDiffFileBytes
+				// readDiffContent only consumes diffTruncatePreviewBytes for oversized blobs.
+				remaining = size - diffTruncatePreviewBytes
 			}
 			// If a single blob is huge, kill this batch process instead of
 			// draining megabytes through stdout, then continue remaining specs.
 			if remaining > maxBatchDrainBytes {
-				fallbackFrom = i + 1
-				stopped = cmd.Process.Kill() == nil
-				_ = stdout.Close()
+				stopBatch(i + 1)
 				break
 			}
 			if _, err := io.CopyN(io.Discard, reader, remaining+1); err != nil {
-				fallbackFrom = i + 1
+				stopBatch(i + 1)
 				break
 			}
 		}
@@ -1219,13 +1219,15 @@ func readDiffBlob(ctx context.Context, dir, spec string) (string, error) {
 	})
 }
 
+const diffTruncatePreviewBytes = 4096
+
 func readDiffContent(r io.Reader, size int64) (string, error) {
 	if size < 0 {
 		return "", errors.New("negative file size")
 	}
 	n := size
 	if size > maxDiffFileBytes {
-		n = 4096
+		n = diffTruncatePreviewBytes
 	}
 	b := make([]byte, n)
 	if _, err := io.ReadFull(r, b); err != nil {
@@ -1571,12 +1573,12 @@ func withGitBinary(run func(bin string) (string, string, error)) (string, error)
 }
 
 func expandHome(p string) string {
-	if !strings.HasPrefix(p, "~/") {
+	if !strings.HasPrefix(p, "~/") && !(runtime.GOOS == "windows" && strings.HasPrefix(p, `~\`)) {
 		return p
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return p
 	}
-	return filepath.Join(home, p[2:])
+	return filepath.Join(home, filepath.FromSlash(p[2:]))
 }

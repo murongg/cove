@@ -174,7 +174,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 						row.Tooltip(warning.Get)
 						row.Children(func() {
 							ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-								ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(kindColor), s.SingleLine(true))
+								ui.Text(file.ChangeKind).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(kindColor), s.SingleLine(true), s.NoShrink(true))
 								ui.Show(func() bool { return warning.Get() != "" }, func() {
 									ui.Icon(icons.alertCircle).Style(s.FontSize(12), s.TextColor(pal.Warning), s.NoShrink(true))
 								})

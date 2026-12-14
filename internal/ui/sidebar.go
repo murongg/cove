@@ -266,6 +266,7 @@ type sidebarRow struct {
 	thread         *Thread
 	count          int
 	groupCount     int
+	threadCount    int
 	added          int
 	deleted        int
 	subRepoCount   int
@@ -375,11 +376,15 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 				return !a.RepoCollapsed[repo.ID]
 			})
 		}
+		secThreads := snap.sectionThreads[id]
+		secUnread := folded && slices.ContainsFunc(secThreads, func(th *Thread) bool { return th != nil && th.Unread })
 		rows = append(rows, sidebarRow{
 			key:            "sec-" + id,
 			kind:           sidebarRowSection,
 			id:             id,
 			count:          count,
+			threadCount:    len(secThreads),
+			unread:         secUnread,
 			collapsed:      folded,
 			projectsFolded: projFolded,
 			searching:      q != "",
@@ -439,6 +444,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 			groups := a.groupThreadsByWorktree(repo, project.matched, activeID)
 			active := slices.ContainsFunc(groups, func(g *worktreeGroup) bool { return g.containsActive })
 			collapsed := q == "" && a.RepoCollapsed[repo.ID]
+			repoUnread := collapsed && slices.ContainsFunc(project.matched, func(th *Thread) bool { return th != nil && th.Unread })
 			rows = append(rows, sidebarRow{
 				key:           "repo-" + repo.ID,
 				kind:          sidebarRowRepo,
@@ -448,6 +454,8 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 				nonGit:        repo.NonGit,
 				subRepoCount:  len(repo.SubRepos),
 				groupCount:    len(groups),
+				threadCount:   len(project.matched),
+				unread:        repoUnread,
 				active:        active,
 				collapsed:     collapsed,
 				searching:     q != "",

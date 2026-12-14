@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -263,9 +264,21 @@ func normalizeLocalFilePath(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if strings.HasPrefix(s, "file://") {
+	if len(s) >= len("file://") && strings.EqualFold(s[:len("file://")], "file://") {
 		if u, err := url.Parse(s); err == nil && u.Path != "" {
-			s = u.Path
+			urlPath := u.Path
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				prefix := "/"
+				if runtime.GOOS == "windows" && !(len(u.Host) == 2 && u.Host[1] == ':') {
+					prefix = "//"
+				}
+				urlPath = prefix + u.Host + urlPath
+			}
+			// On Windows file:///C:/foo parses with a leading slash before drive letter.
+			if runtime.GOOS == "windows" && len(urlPath) >= 3 && urlPath[0] == '/' && urlPath[2] == ':' {
+				urlPath = urlPath[1:]
+			}
+			s = filepath.FromSlash(urlPath)
 		}
 	}
 	return filepath.Clean(s)

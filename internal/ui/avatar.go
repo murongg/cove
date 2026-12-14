@@ -69,11 +69,16 @@ func (a *App) renderRepoAvatar(repo Repo, folderColor s.Color) {
 		s.Width(size), s.Height(size), s.Radius(4), s.Overflow(s.Clip),
 		s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 	).Children(func() {
-		if src := a.repoAvatar(repo); src != nil {
-			ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
-			return
-		}
-		ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(folderColor))
+		// Subscribe to sidebarRev so async local/GitHub avatar loads swap out
+		// the folder fallback even when ui.List reuses an unchanged sidebarRow.
+		ui.Dynamic(func() {
+			a.sig.sidebarRev.Get()
+			if src := a.repoAvatar(repo); src != nil {
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+				return
+			}
+			ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(folderColor))
+		})
 	})
 }
 
