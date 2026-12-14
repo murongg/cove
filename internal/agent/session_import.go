@@ -273,7 +273,7 @@ func (s *LocalSession) readPreview(ctx context.Context, size int64, titles map[s
 				}
 			case ProviderAntigravity:
 				if row.Type == "USER_INPUT" && (row.Source == "" || row.Source == "USER_EXPLICIT") && first == "" {
-					first = row.Content
+					first = cleanAgyUserText(row.Content)
 				}
 			}
 			if (s.provider == ProviderCodex || s.provider == ProviderAntigravity) && s.ID != "" && (first != "" || s.Title != "") {

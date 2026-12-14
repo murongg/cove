@@ -1054,6 +1054,7 @@ func cleanCodexUserText(s string) string {
 // ---------------------------------------------------------------------------
 
 type agyFullTranscriptRow struct {
+	agyUsage
 	StepIndex       int      `json:"step_index"`
 	Type            string   `json:"type"`
 	Source          string   `json:"source"`
@@ -1064,6 +1065,24 @@ type agyFullTranscriptRow struct {
 		Name string          `json:"name"`
 		Args json.RawMessage `json:"args"`
 	} `json:"tool_calls"`
+}
+
+func cleanAgyUserText(text string) string {
+	// CLI logs append workspace and settings metadata outside the user's request.
+	body, wrapped := strings.CutPrefix(strings.TrimSpace(text), "<USER_REQUEST>")
+	if !wrapped {
+		return text
+	}
+	const end = "</USER_REQUEST>"
+	i := strings.LastIndex(body, end)
+	if i < 0 {
+		return text
+	}
+	tail := strings.TrimSpace(body[i+len(end):])
+	if tail != "" && !strings.HasPrefix(tail, "<ADDITIONAL_METADATA>") && !strings.HasPrefix(tail, "<USER_SETTINGS_CHANGE>") {
+		return text
+	}
+	return strings.TrimSpace(body[:i])
 }
 
 func loadAntigravitySessionTranscript(ctx context.Context, req SessionHistoryRequest) (SessionTranscript, error) {
@@ -1118,6 +1137,7 @@ func readAntigravityTranscript(ctx context.Context, logDir, sid string) (Session
 	}
 
 	var b transcriptBuilder
+	var usage UsageStats
 	for _, row := range compactRows {
 		if full, ok := fullByStep[row.StepIndex]; ok {
 			if slices.Contains(row.TruncatedFields, "content") && strings.TrimSpace(full.Content) != "" {
@@ -1130,7 +1150,8 @@ func readAntigravityTranscript(ctx context.Context, logDir, sid string) (Session
 		switch row.Type {
 		case "USER_INPUT":
 			if row.Source == "" || row.Source == "USER_EXPLICIT" {
-				b.addUser(row.Content)
+				b.addUser(cleanAgyUserText(row.Content))
+				usage = UsageStats{}
 			}
 		case "PLANNER_RESPONSE":
 			b.appendThinking(row.Thinking)
@@ -1149,6 +1170,12 @@ func readAntigravityTranscript(ctx context.Context, logDir, sid string) (Session
 				})
 			}
 			b.appendAssistantText(row.Content, true)
+			// Each planner step reports its own usage, including steps that only call tools.
+			usage.InputTokens += row.InputTokens
+			usage.OutputTokens += row.OutputTokens
+			usage.CachedTokens += row.CacheReadTokens
+			usage.ThinkingTokens += row.ThinkingTokens
+			b.setUsage(usage)
 		}
 	}
 	return SessionTranscript{SessionID: sid, Turns: b.build()}, nil

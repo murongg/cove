@@ -25,8 +25,8 @@ invalid line
 {"type":"message","id":"a","message":{"role":"user","content":"hello"}}
 {"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":"world","usage":{"input":3,"output":4}}}
 {"type":"session_info","id":"c","parentId":"b","name":"Pi name"}`},
-		{ProviderAntigravity, "", "mock-id/.system_generated/logs/transcript.jsonl", "mock-id", "hello", `{"type":"USER_INPUT","content":"hello"}
-{"type":"PLANNER_RESPONSE","content":"world"}`},
+		{ProviderAntigravity, "", "mock-id/.system_generated/logs/transcript.jsonl", "mock-id", "hello", `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\nhello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>mock</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>sample</USER_SETTINGS_CHANGE>"}
+{"type":"PLANNER_RESPONSE","content":"world","input_tokens":3,"cache_read_tokens":2,"output_tokens":4}`},
 	} {
 		t.Run(string(tc.provider), func(t *testing.T) {
 			root := t.TempDir()
@@ -64,7 +64,10 @@ invalid line
 			if err != nil || len(tr.Turns) != 2 || !tr.Turns[0].IsUser || tr.Turns[0].Text != "hello" || tr.Turns[1].Text != "world" {
 				t.Fatalf("transcript %#v, %v", tr, err)
 			}
-			if tc.provider != ProviderAntigravity && (list[0].Dir != "/mock" || tr.Turns[1].Usage == nil || tr.Turns[1].Usage.TotalTokens != 7) {
+			if tc.provider != ProviderAntigravity && list[0].Dir != "/mock" {
+				t.Fatalf("directory %q", list[0].Dir)
+			}
+			if usage := tr.Turns[1].Usage; usage == nil || usage.TotalTokens != 7 || (tc.provider == ProviderAntigravity && usage.CachedTokens != 2) {
 				t.Fatalf("metadata %#v, %#v", list, tr.Turns[1])
 			}
 			got, err := os.ReadFile(filepath.Join(root, tc.path))
