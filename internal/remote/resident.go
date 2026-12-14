@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -75,7 +74,7 @@ func listenPrivate(dir string) (net.Listener, error) {
 			conn.Close()
 			return nil, errors.New("Cove background service already running")
 		}
-		if !errors.Is(err, syscall.ECONNREFUSED) {
+		if !errors.Is(err, serviceConnectionRefused) {
 			return nil, err
 		}
 		if err := os.Remove(socket); err != nil {

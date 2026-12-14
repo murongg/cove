@@ -122,3 +122,21 @@ func testLegacyRun(t *testing.T, scenario string) {
 		t.Fatal("wrong runner after upgrade")
 	}
 }
+
+func TestMissingLegacySocketEndsRetryAfterDialTimeout(t *testing.T) {
+	socket := filepath.Join(filepath.Dir(shortPreferences(t)), "cove.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if legacySocketGone(socket, context.DeadlineExceeded) {
+		t.Fatal("a slow helper is still running")
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !legacySocketGone(socket, context.DeadlineExceeded) {
+		t.Fatal("a removed socket cannot accept another connection")
+	}
+}
