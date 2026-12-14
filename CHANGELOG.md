@@ -4,6 +4,13 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.32.0 (2026-12-14)
+
+Changes since `v0.31.1`.
+
+- feat(desktop): import local agent sessions into Chats (#207)
+- feat(desktop): connect to remote Cove workspaces (#203)
+
 ## v0.31.1 (2026-12-14)
 
 Changes since `v0.31.0`.
