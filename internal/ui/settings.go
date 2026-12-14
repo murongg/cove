@@ -49,20 +49,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 
 	// Unified shell inside the left navigation rail: matches Workspace, Agents,
 	// and Inbox with a 40px Stage title strip and 14px top-left rounded sidebar.
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Background(pal.Background),
-		s.Font(pal.EffectiveUIFont()),
-		s.FontWeight(components.WeightRegular),
-		s.LetterSpacing(components.TrackingBody),
-		s.Align(s.Stretch),
-	).Children(func() {
+	renderSidebar := func() {
 		ui.Column().Key("settings-sidebar").Style(
-			s.Width(func() s.Length { return s.Px(a.sig.sidebarWidth.Get()) }),
+			s.Width(s.Fill),
 			s.Height(s.Fill),
 			s.Background(pal.Stage),
-			s.NoShrink(true),
 		).Children(func() {
 			// Top 40px draggable chrome bar aligned with macOS traffic lights.
 			ui.Row().DragWindow().Style(
@@ -160,7 +151,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 						}
 						for _, item := range items {
 							it := item
-							components.NavItem(pal, it.key, it.icon, a.t(it.key), func() bool {
+							components.NavItem(pal, "settings", it.key, it.icon, a.t(it.key), func() bool {
 								return a.sig.settingsSearch.Get() == "" && a.sig.settingsSection.Get() == it.id
 							}).OnClick(func() {
 								a.SettingsSection = it.id
@@ -176,9 +167,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 				})
 			})
 		})
+	}
 
-		// Right scrollable settings content with a matching 40px top drag strip.
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(pal.Background)).Children(func() {
+	// Right scrollable settings content with a matching 40px top drag strip.
+	renderContent := func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Background)).Children(func() {
 			ui.Box().DragWindow().Style(
 				s.Width(s.Fill), s.Height(topH), s.NoShrink(true),
 				s.Background(pal.Stage), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
@@ -259,7 +252,14 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 				})
 			})
 		})
-	})
+	}
+
+	a.renderResizableSidebarLayout(nil, renderSidebar, renderContent,
+		s.Background(pal.Background),
+		s.Font(pal.EffectiveUIFont()),
+		s.FontWeight(components.WeightRegular),
+		s.LetterSpacing(components.TrackingBody),
+	)
 }
 
 func matchesQuery(q string, fields ...string) bool {

@@ -52,6 +52,37 @@ func (a *App) ensureAgentsCollapsed() *ui.Signal[bool] {
 	return a.agentsCollapsed
 }
 
+// renderResizableSidebarLayout lays out a page's left sidebar and main content
+// with the shared sidebarWidth signal so drag-resizing and double-click reset
+// work across Agents, Inbox, Settings, and Workspace. Gap(0) keeps the 40px top
+// Stage title strip unbroken at rest while each sidebar card draws its own
+// right hairline below the header.
+func (a *App) renderResizableSidebarLayout(collapsed *ui.Signal[bool], sidebar, content func(), extraStyle ...s.Attr) {
+	renderSplit := func() {
+		sp := ui.Split(a.sig.sidebarWidth, sidebar, content).
+			Gap(0).
+			Reset(defaultSidebarWidth).
+			Style(s.Width(s.Fill), s.Height(s.Fill))
+		if len(extraStyle) > 0 {
+			sp.Style(extraStyle...)
+		}
+	}
+	if collapsed == nil {
+		renderSplit()
+		return
+	}
+	ui.Show(collapsed.Get,
+		func() {
+			if len(extraStyle) > 0 {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Style(extraStyle...).Children(content)
+				return
+			}
+			content()
+		},
+		renderSplit,
+	)
+}
+
 func (a *App) ensureQuotaPopoverOpen() *ui.Signal[bool] {
 	if a.quotaPopoverOpen == nil {
 		a.quotaPopoverOpen = ui.NewSignal(false)

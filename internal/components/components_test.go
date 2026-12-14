@@ -180,9 +180,9 @@ func TestSwitchAndNavItem(t *testing.T) {
 		c := ui.Current()
 		c.SetTheme(UITheme(pal))
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10)).Children(func() {
-			NavItem(pal, "nav-gen", nil, "General", func() bool { return activeNav.Get() == "general" }).
+			NavItem(pal, "settings", "nav-gen", nil, "General", func() bool { return activeNav.Get() == "general" }).
 				OnClick(func() { activeNav.Set("general") })
-			NavItem(pal, "nav-app", nil, "Appearance", func() bool { return activeNav.Get() == "appearance" }).
+			NavItem(pal, "settings", "nav-app", nil, "Appearance", func() bool { return activeNav.Get() == "appearance" }).
 				OnClick(func() { activeNav.Set("appearance") })
 			SettingRow(pal, "Enable alerts", "Notify when an agent pauses.", func() {
 				Switch(pal, "sw-alerts", enabled, "Toggle alerts")
@@ -246,7 +246,7 @@ func TestSegmentedAndNavItemSlidingThumbNeverOccludesText(t *testing.T) {
 			ui.Column().Style(s.Width(200), s.Gap(4)).Children(func() {
 				for _, name := range []string{"General", "Appearance", "Agents"} {
 					n := name
-					NavItem(pal, "nav-"+n, nil, n, func() bool { return activeNav.Get() == n }).
+					NavItem(pal, "settings", "nav-"+n, nil, n, func() bool { return activeNav.Get() == n }).
 						OnClick(func() { activeNav.Set(n) })
 				}
 			})

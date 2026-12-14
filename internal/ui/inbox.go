@@ -197,27 +197,27 @@ func (a *App) renderInbox(p components.Palette) {
 		components.IconButton(p, title, icons.panelLeft, false).Key("inbox-toggle").Tooltip(title).OnClick(func() { collapsed.Set(!collapsed.Peek()) })
 	}
 	contentHeader := panelContentHeader(p, collapsed)
-	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Show(func() bool { return !collapsed.Get() }, func() {
-			ui.Column().Key("inbox-sidebar").Style(
-				s.Width(func() s.Length { return s.Px(a.sig.sidebarWidth.Get()) }), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
-				components.SidePanelLeftTransition,
+	renderSidebar := func() {
+		ui.Column().Key("inbox-sidebar").Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Stage),
+			components.SidePanelLeftTransition,
+		).Children(func() {
+			a.renderSidebarTitleBar(p, "inbox-toggle", func() { collapsed.Set(!collapsed.Peek()) })
+			ui.Column().Key("inbox-sidebar-content").Style(
+				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+				s.Background(p.Background), s.Radius(14, 0, 0, 0),
+				s.BorderWidth(1, 1, 0, 1), s.BorderColor(p.BorderSubtle),
 			).Children(func() {
-				a.renderSidebarTitleBar(p, "inbox-toggle", func() { collapsed.Set(!collapsed.Peek()) })
-				ui.Column().Key("inbox-sidebar-content").Style(
-					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-					s.Background(p.Background), s.Radius(14, 0, 0, 0),
-					s.BorderWidth(1, 1, 0, 1), s.BorderColor(p.BorderSubtle),
-				).Children(func() {
-					ui.Text(a.t("inbox.title")).Style(
-						s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
-						s.TextColor(p.Text), s.SingleLine(true), s.Padding(14, 14, 2, 22), s.NoShrink(true),
-					)
-					a.renderInboxCategories(p, counts, query)
-				})
+				ui.Text(a.t("inbox.title")).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
+					s.TextColor(p.Text), s.SingleLine(true), s.Padding(14, 14, 2, 22), s.NoShrink(true),
+				)
+				a.renderInboxCategories(p, counts, query)
 			})
 		})
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+	}
+	renderContent := func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Row().DragWindow().Style(contentHeader).Children(func() {
 				ui.Show(collapsed.Get, func() {
 					toggle()
@@ -236,7 +236,8 @@ func (a *App) renderInbox(p components.Palette) {
 				})
 			})
 		})
-	})
+	}
+	a.renderResizableSidebarLayout(collapsed, renderSidebar, renderContent)
 }
 
 func (a *App) renderInboxHeading(p components.Palette, counts *ui.Memo[inboxCounts], query *ui.Signal[string]) {
@@ -280,7 +281,7 @@ func (a *App) renderInboxCategories(p components.Palette, counts *ui.Memo[inboxC
 				ui.Box().Key("inbox-cat-divider").Style(s.Padding(8, 10), s.Width(s.Fill)).Children(func() { components.Divider(p) })
 			}
 			ui.Box().Key(category.label).Style(s.Width(s.Fill)).Children(func() {
-				components.NavItem(p, "nav-"+category.label, category.icon, a.t(category.label), func() bool { return selected.Get() == i }).Style(s.Padding(10, 36, 10, 12)).OnClick(func() {
+				components.NavItem(p, "inbox", "nav-"+category.label, category.icon, a.t(category.label), func() bool { return selected.Get() == i }).Style(s.Padding(10, 36, 10, 12)).OnClick(func() {
 					selected.Set(i)
 					query.Set("")
 				})

@@ -37,32 +37,32 @@ func (a *App) renderAgents(p components.Palette) {
 		components.IconButton(p, label, icons.panelLeft, false).Key("agents-toggle").Tooltip(label).OnClick(func() { collapsed.Set(!collapsed.Peek()) })
 	}
 	contentHeader := panelContentHeader(p, collapsed)
-	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Show(func() bool { return !collapsed.Get() }, func() {
-			ui.Column().Key("agents-sidebar").Style(
-				s.Width(func() s.Length { return s.Px(a.sig.sidebarWidth.Get()) }), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
-				components.SidePanelLeftTransition,
+	renderSidebar := func() {
+		ui.Column().Key("agents-sidebar").Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Stage),
+			components.SidePanelLeftTransition,
+		).Children(func() {
+			a.renderSidebarTitleBar(p, "agents-toggle", func() { collapsed.Set(!collapsed.Peek()) })
+			ui.Column().Key("agents-sidebar-content").Style(
+				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+				s.Background(p.Background), s.Radius(14, 0, 0, 0),
+				s.BorderWidth(1, 1, 0, 1), s.BorderColor(p.BorderSubtle),
 			).Children(func() {
-				a.renderSidebarTitleBar(p, "agents-toggle", func() { collapsed.Set(!collapsed.Peek()) })
-				ui.Column().Key("agents-sidebar-content").Style(
-					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-					s.Background(p.Background), s.Radius(14, 0, 0, 0),
-					s.BorderWidth(1, 1, 0, 1), s.BorderColor(p.BorderSubtle),
-				).Children(func() {
-					ui.Text(a.t("agents.title")).Style(
-						s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
-						s.TextColor(p.Text), s.SingleLine(true), s.Padding(14, 14, 2, 22), s.NoShrink(true),
-					)
-					ui.ScrollView().Key("agents-nav").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(8, 10, 16, 10), s.Gap(3)).Children(func() {
-						ui.Dynamic(func() {
-							a.sig.settingsRev.Get()
-							a.renderAgentsSidebarList(p, selected)
-						})
+				ui.Text(a.t("agents.title")).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
+					s.TextColor(p.Text), s.SingleLine(true), s.Padding(14, 14, 2, 22), s.NoShrink(true),
+				)
+				ui.ScrollView().Key("agents-nav").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(8, 10, 16, 10), s.Gap(3)).Children(func() {
+					ui.Dynamic(func() {
+						a.sig.settingsRev.Get()
+						a.renderAgentsSidebarList(p, selected)
 					})
 				})
 			})
 		})
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+	}
+	renderContent := func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Row().DragWindow().Style(contentHeader).Children(func() {
 				ui.Show(collapsed.Get, func() {
 					toggle()
@@ -107,7 +107,8 @@ func (a *App) renderAgents(p components.Palette) {
 				})
 			})
 		})
-	})
+	}
+	a.renderResizableSidebarLayout(collapsed, renderSidebar, renderContent)
 }
 
 func (a *App) renderAgentsSidebarList(p components.Palette, selected *ui.Signal[Provider]) {

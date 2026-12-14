@@ -9,7 +9,9 @@ type segmentedMatch struct {
 	sig *ui.Signal[int]
 }
 
-type navItemMatch struct{}
+type navItemMatch struct {
+	group string
+}
 
 // Segmented renders Arc UI's muted pill track with a spring-animated sliding
 // raised thumb (via MyGo's Match layoutId transition). Set stretch=true to fill
@@ -324,9 +326,10 @@ func Switch(pal Palette, key string, value *ui.Signal[bool], label string, onTog
 	return btn
 }
 
-// NavItem renders a settings-sidebar navigation row with a spring-matched
-// sliding rounded pill surface when active.
-func NavItem[B ui.BoolValue](pal Palette, key string, icon *ui.SVG, label string, active B) ui.Element {
+// NavItem renders a sidebar navigation row with a spring-matched sliding
+// rounded pill surface when active. Pass a per-page group so switching between
+// unrelated pages never flies one page's active pill onto another page.
+func NavItem[B ui.BoolValue](pal Palette, group, key string, icon *ui.SVG, label string, active B) ui.Element {
 	var isActive func() bool
 	switch v := any(active).(type) {
 	case bool:
@@ -379,11 +382,12 @@ func NavItem[B ui.BoolValue](pal Palette, key string, icon *ui.SVG, label string
 				s.BorderWidth(1),
 				s.BorderColor(pal.Border),
 				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft}),
+				// Animate Position (not Size) so the active pill still glides between
+				// rows while staying locked to the sidebar width during live resize drags.
 				ui.Animate(&ui.Transition{
 					Animation: AnimSpring,
 					Position:  true,
-					Size:      true,
-					Match:     navItemMatch{},
+					Match:     navItemMatch{group: group},
 				}),
 			)
 		})
