@@ -1,0 +1,359 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/hashicorp/yamux"
+
+	"cove/internal/agent"
+	"cove/internal/core"
+)
+
+// resident owns the provider processes and public API for one preferences directory.
+// Only one workspace writer is admitted. Switches cancel SSE streams and drain
+// requests before the next writer loads the persisted workspace.
+type resident struct {
+	opts    core.Options
+	auth    *AuthStore
+	client  *DesktopClient
+	private *http.Server
+	lock    *os.File
+	runs    *desktopRuns
+
+	stopRequested chan struct{}
+	transition    sync.Mutex
+	closed        bool
+	session       *yamux.Session
+	released      chan struct{}
+	engine        *core.Engine
+
+	mu      sync.RWMutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+	api     http.Handler
+	network residentNetwork
+}
+
+func acquireService(dir string) (*os.File, error) {
+	if err := privateDesktopDirectory(dir); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "service.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockService(f); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("Cove service already running for %s: %w", dir, err)
+	}
+	return f, nil
+}
+
+func listenPrivate(dir string) (net.Listener, error) {
+	socket := filepath.Join(dir, "cove.sock")
+	if info, err := os.Lstat(socket); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("background socket path is occupied: %s", socket)
+		}
+		// Older helpers do not hold the lock. Never unlink a live or slow socket.
+		conn, err := net.DialTimeout("unix", socket, time.Second)
+		if err == nil {
+			conn.Close()
+			return nil, errors.New("Cove background service already running")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, err
+		}
+		if err := os.Remove(socket); err != nil {
+			return nil, err
+		}
+	}
+	return net.Listen("unix", socket)
+}
+
+type startup struct {
+	addr     string
+	manual   bool
+	repos    []string
+	settings SyncSettings
+}
+
+func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock *os.File, init startup) (*resident, error) {
+	client := NewDesktopClient(opts.PrefsPath, "")
+	ln, err := listenPrivate(client.root)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	runs := newDesktopRuns(filepath.Join(client.root, "runs"), runner)
+	runs.hooks, err = agent.StartHookServer(opts.HookPort, runs.hook)
+	if err != nil {
+		ln.Close()
+		lock.Close()
+		return nil, err
+	}
+	opts.Journal = runJournal{client}
+	h := &resident{
+		stopRequested: make(chan struct{}),
+		opts:          opts,
+		auth:          auth,
+		lock:          lock,
+		runs:          runs,
+		client:        client,
+		released:      make(chan struct{}),
+	}
+	close(h.released)
+	h.network.addr = init.addr
+	h.network.manual = init.manual && init.settings.RelayURL != ""
+	runs.mux.HandleFunc("POST /stop", h.requestStop)
+	runs.mux.HandleFunc("POST /workspace", h.attach)
+	runs.mux.HandleFunc("POST /sync", h.syncSettings)
+	runs.mux.HandleFunc("GET /sync", h.status)
+	h.private = &http.Server{Handler: runs, ReadHeaderTimeout: 5 * time.Second}
+	h.transition.Lock()
+	go h.private.Serve(ln)
+	err = h.load()
+	if err == nil {
+		for _, dir := range init.repos {
+			if _, regErr := h.engine.RegisterRepo(context.Background(), dir); regErr != nil {
+				log.Printf("could not register repo %q: %v", dir, regErr)
+			}
+		}
+		if networkErr := h.configure(init.settings); networkErr != nil {
+			if init.manual {
+				err = networkErr
+			} else {
+				log.Printf("Mobile sync unavailable: %v", networkErr)
+			}
+		}
+	}
+	h.transition.Unlock()
+	if err != nil {
+		h.close()
+		return nil, err
+	}
+	return h, nil
+}
+
+func (h *resident) load() error {
+	eng, err := core.NewEngine(h.opts)
+	if err != nil {
+		return err
+	}
+	h.engine = eng
+	h.install(NewServer(eng, h.auth))
+	return nil
+}
+
+func (h *resident) install(api http.Handler) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ctx, h.cancel = context.WithCancel(context.Background())
+	h.api = api
+}
+
+func (h *resident) drain() {
+	if h.cancel != nil {
+		h.cancel()
+	}
+	h.mu.Lock()
+	h.api = nil
+	h.mu.Unlock()
+	if h.engine != nil {
+		h.engine.Close()
+		h.engine = nil
+	}
+}
+
+func (h *resident) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.api == nil || h.ctx.Err() != nil {
+		http.Error(w, "workspace switching", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(h.ctx, cancel)
+	defer stop()
+	h.api.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func (h *resident) close() {
+	h.transition.Lock()
+	h.closed = true
+	if h.session != nil {
+		h.session.Close()
+	}
+	h.drain()
+	h.transition.Unlock()
+	h.private.Close()
+	h.network.stop()
+	h.runs.close()
+	h.client.http.CloseIdleConnections()
+	h.lock.Close()
+}
+
+func (h *resident) detached() <-chan struct{} {
+	h.transition.Lock()
+	defer h.transition.Unlock()
+	return h.released
+}
+
+func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
+	h.transition.Lock()
+	defer h.transition.Unlock()
+	if h.closed || h.session != nil || h.engine == nil {
+		http.Error(w, "workspace is already attached", http.StatusConflict)
+		return
+	}
+	if r.Header.Get("Upgrade") != "cove-workspace" {
+		http.Error(w, "workspace upgrade required", http.StatusBadRequest)
+		return
+	}
+	conn, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	// Keep device management and pairing in the daemon, even while the live
+	// desktop adapter serves workspace operations over the private session.
+	public := NewServer(nil, h.auth)
+	public.host = h.engine.Host()
+	h.drain()
+	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: cove-workspace\r\n%s: %s\r\n\r\n", desktopProtocolHeader, desktopProtocolVersion)
+	if err = rw.Flush(); err == nil {
+		h.session, err = yamux.Client(conn, nil)
+	}
+	if err != nil {
+		conn.Close()
+		if err := h.load(); err != nil {
+			log.Printf("restore workspace: %v", err)
+		}
+		return
+	}
+	h.released = make(chan struct{})
+	session := h.session
+	go h.serveStorage(session)
+	transport := sessionTransport(session)
+	proxy := &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL.Scheme = "http"
+			p.Out.URL.Host = "workspace"
+			p.Out.Header.Del("Authorization")
+			q := p.Out.URL.Query()
+			q.Del("token")
+			p.Out.URL.RawQuery = q.Encode()
+		},
+	}
+	public.workspace = proxy
+	h.install(public)
+	go func() {
+		<-session.CloseChan()
+		transport.CloseIdleConnections()
+		h.transition.Lock()
+		defer h.transition.Unlock()
+		defer close(h.released)
+		h.session = nil
+		if !h.closed {
+			h.drain()
+			if err := h.load(); err != nil {
+				log.Printf("restore workspace: %v", err)
+			}
+		}
+	}()
+}
+
+// DesktopLease is the exclusive right to load and persist the desktop model.
+// Close only after the last desktop preference write has drained.
+type DesktopLease struct {
+	storage *http.Client
+	session *yamux.Session
+	server  http.Server
+}
+
+func (c *DesktopClient) Attach(ctx context.Context) (*DesktopLease, error) {
+	if err := privateDesktopDirectory(c.root); err != nil {
+		return nil, err
+	}
+	if err := c.ensure(ctx); err != nil {
+		return nil, err
+	}
+	resp, err := c.request(ctx, http.MethodPost, "/workspace", nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			return nil, errDesktopProtocol
+		}
+		if err := checkDesktopResponse(resp, nil); err != nil {
+			return nil, err
+		}
+		return nil, errDesktopProtocol
+	}
+	conn, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		resp.Body.Close()
+		return nil, errDesktopProtocol
+	}
+	session, err := yamux.Server(conn, nil)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &DesktopLease{session: session, storage: &http.Client{Transport: sessionTransport(session), Timeout: 30 * time.Second}}, nil
+}
+
+func (l *DesktopLease) Serve(backend WorkspaceBackend) {
+	// This listener accepts streams only from the authenticated resident proxy.
+	mux := http.NewServeMux()
+	s := &Server{engine: backend}
+	s.workspaceRoutes(mux, func(next authedHandler) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { next(w, r, PairedDevice{}) }
+	})
+	l.server.Handler = mux
+	go l.server.Serve(l.session)
+}
+
+func (l *DesktopLease) Close() {
+	l.storage.CloseIdleConnections()
+	l.server.Close()
+	l.session.Close()
+}
+
+func (l *DesktopLease) Done() <-chan struct{} { return l.session.CloseChan() }
+
+func (h *resident) requestStop(w http.ResponseWriter, r *http.Request) {
+	h.transition.Lock()
+	defer h.transition.Unlock()
+	h.runs.mu.Lock()
+	defer h.runs.mu.Unlock()
+	if h.closed || h.session != nil || len(h.runs.active) > 0 {
+		http.Error(w, "close the desktop and finish running turns before stopping Cove", http.StatusConflict)
+		return
+	}
+	h.closed = true
+	h.runs.closed = true
+	w.WriteHeader(http.StatusNoContent)
+	_ = http.NewResponseController(w).Flush()
+	close(h.stopRequested)
+}
+
+func (c *DesktopClient) stop(ctx context.Context) error {
+	resp, err := c.request(ctx, http.MethodPost, "/stop", nil)
+	return checkDesktopResponse(resp, err)
+}

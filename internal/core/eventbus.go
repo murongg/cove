@@ -75,7 +75,10 @@ func (b *EventBus) Subscribe(sinceSeq uint64) (replay []Event, resyncRequired bo
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if sinceSeq > 0 && b.count > 0 {
+	if sinceSeq > b.seq {
+		// A desktop handoff can replace the bus before the client reconnects.
+		resyncRequired = true
+	} else if sinceSeq > 0 && b.count > 0 {
 		oldestIdx := (b.head - b.count + b.capacity) % b.capacity
 		oldestSeq := b.ring[oldestIdx].Seq
 		if sinceSeq+1 < oldestSeq {
@@ -88,9 +91,6 @@ func (b *EventBus) Subscribe(sinceSeq uint64) (replay []Event, resyncRequired bo
 				}
 			}
 		}
-	} else if sinceSeq > b.seq {
-		// Client sequence is ahead of a freshly restarted daemon.
-		resyncRequired = true
 	}
 
 	subCh := make(chan Event, 128)

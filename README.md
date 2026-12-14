@@ -146,6 +146,10 @@ When sharing a linked worktree between Windows Git and Linux Git, both need to b
 
 ## Mobile Sync & Headless Mode (`cove serve`)
 
+Desktop starts or connects to one resident `cove serve` process per user configuration directory. The standalone `cove-serve` binary can host the same workspace. Only one local desktop can edit it at a time. Closing the window leaves background turns, queued follow-ups and enabled mobile sync running. Reopen Cove to reconnect. Interactive terminals and turns started with background runs turned off still close with the window.
+
+Run `cove serve --status` to check the service and its mobile listen address. Use `cove serve --stop` after closing the desktop and finishing active turns. If a system service manager owns the process, stop it there to prevent automatic restart. To change CLI launch options, stop the existing service first. Turning off mobile sync closes network access while keeping local desktop access available.
+
 Cove can stream live agent sessions, tool approvals, and diffs to **Cove Mobile** on your phone:
 
 1. **From Desktop:** Open **Settings → Remote & Mobile → Mobile LAN sync**, toggle it on, and scan the QR code from Cove Mobile.

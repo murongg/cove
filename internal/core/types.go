@@ -22,9 +22,10 @@ type HostInfo struct {
 
 // Repo describes a local Git repository or workspace folder registered in Cove.
 type Repo struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Path string `json:"path"`
+	saved *config.SavedRepo
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Path  string `json:"path"`
 	// Older iOS clients require this key even when the workspace has no Git branch.
 	BaseBranch string   `json:"base_branch"`
 	Branches   []string `json:"branches,omitempty"`
@@ -67,6 +68,7 @@ type MessageImage struct {
 
 // Message represents one user or assistant turn in a thread transcript.
 type Message struct {
+	saved             *config.SavedMessage
 	ID                string          `json:"id"`
 	Role              string          `json:"role"` // "user", "assistant"
 	Text              string          `json:"text"`
@@ -108,6 +110,7 @@ type DiffFile struct {
 
 // Thread is a live or persisted agent conversation attached to a worktree or repo.
 type Thread struct {
+	saved          *config.SavedThread
 	ID             string               `json:"id"`
 	RepoID         string               `json:"repo_id,omitempty"`
 	RepoName       string               `json:"repo_name"`

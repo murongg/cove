@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"os"
@@ -211,6 +212,7 @@ type App struct {
 	CLIAuth      map[agent.Provider]agent.AuthStatus
 	AgentUpdater *agent.CLIUpdater
 	remote       remoteSyncState
+	resident     *residentDesktop
 	// tailscaleDetect probes the system tailscale CLI for the given listen
 	// port. Nil in headless tests (EnableLiveRuntime installs the real probe)
 	// so unit tests never exec external binaries.
@@ -446,6 +448,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		}
 		for _, st := range p.Threads {
 			a.bumpSeqFromID(st.ID)
+			for _, q := range st.Queue {
+				a.bumpSeqFromID(q.ID)
+			}
 			for _, note := range st.ReviewNotes {
 				a.bumpSeqFromID(note.ID)
 			}
@@ -677,6 +682,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Pinned:       st.Pinned,
 				IsDemo:       false,
 				Messages:     restoredMsgs,
+				Queue:        restoreQueue(st.Queue),
 
 				HandoffSource:   st.HandoffSource,
 				HandoffGoal:     st.HandoffGoal,
@@ -1142,13 +1148,9 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		})
 	}
 
-	type dirtyThreadWrite struct {
-		id   string
-		msgs []config.SavedMessage
-	}
 	var (
 		savedThreads []config.SavedThread
-		dirtyWrites  []dirtyThreadWrite
+		dirtyWrites  = map[string][]config.SavedMessage{}
 		activeIDs    = make(map[string]bool, len(a.Threads))
 	)
 	for _, th := range a.Threads {
@@ -1174,10 +1176,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			if fp != th.savedMsgFP {
 				th.savedMsgFP = fp
 				th.updatedAt = time.Now().UTC()
-				dirtyWrites = append(dirtyWrites, dirtyThreadWrite{
-					id:   th.ID,
-					msgs: buildSavedMessages(th),
-				})
+				dirtyWrites[th.ID] = buildSavedMessages(th)
 			}
 		}
 		savedThreads = append(savedThreads, config.SavedThread{
@@ -1196,6 +1195,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			ModelLabel:   th.ModelLabel,
 			SessionID:    th.SessionID,
 			Goal:         (*config.SavedGoal)(th.goal),
+			Queue:        saveQueue(th.Queue),
 			Unread:       th.Unread,
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
 			Pinned:       th.Pinned,
@@ -1289,20 +1289,17 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	pruneOrphans := a.threadsPrune
 	a.threadsPrune = false
 	indexOnly := len(dirtyWrites) == 0 && !pruneOrphans && onSaved == nil
+	batch := config.WorkspaceUpdate{Index: indexPrefs, Messages: dirtyWrites, Prune: pruneOrphans}
+	save := func(u config.WorkspaceUpdate) error { return u.Save(prefsPath) }
+	if a.resident != nil {
+		save = a.resident.save
+	}
 	a.enqueuePersistJob(persistJob{
 		indexOnly: indexOnly,
 		fn: func() {
-			// Crash-safe ordering: write dirty thread files first so legacy migration
-			// never strips inline messages from preferences.json before threads/<id>.json
-			// exists, then update the lightweight index, and prune orphans only when
-			// threads were removed.
-			var err error
-			for _, dw := range dirtyWrites {
-				err = errors.Join(err, config.SaveThreadMessages(prefsPath, dw.id, dw.msgs))
-			}
-			err = errors.Join(err, config.SaveIndex(prefsPath, indexPrefs))
-			if pruneOrphans {
-				_ = config.PruneOrphanThreadFiles(prefsPath, activeIDs)
+			err := save(batch)
+			if err != nil {
+				log.Printf("save workspace: %v", err)
 			}
 			if onSaved != nil {
 				onSaved(err)
@@ -1669,7 +1666,12 @@ func (a *App) Close() {
 	if a.background.disconnect != nil {
 		a.background.disconnect()
 	}
-	a.StopRemoteServer()
+	if a.resident == nil {
+		a.StopRemoteServer()
+	} else if a.resident.lease != nil {
+		// Release the workspace only after the final queued write.
+		defer a.resident.lease.Close()
+	}
 	if a.Update.cancel != nil {
 		a.Update.cancel()
 		a.Update.cancel = nil
@@ -2565,6 +2567,9 @@ func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
 }
 
 func (a *App) publishQueue(t *Thread) {
+	if !t.IsDemo {
+		a.savePreferences()
+	}
 	a.publishRemoteEvent("thread.queue", map[string]string{"thread_id": t.ID})
 }
 

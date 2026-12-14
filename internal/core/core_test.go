@@ -1306,3 +1306,13 @@ func TestAsyncQuestionTimeline(t *testing.T) {
 		}
 	}
 }
+
+func TestEventBusResyncAfterWorkspaceSwitch(t *testing.T) {
+	bus := NewEventBus(100)
+	bus.Publish("thread.updated", nil)
+	_, resync, _, unsubscribe := bus.Subscribe(9)
+	defer unsubscribe()
+	if !resync {
+		t.Fatal("accepted a cursor from the previous workspace")
+	}
+}

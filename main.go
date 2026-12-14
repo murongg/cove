@@ -1,11 +1,12 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"log"
 	"os"
-	"runtime"
+	"time"
 
 	"cove/internal/config"
 	"cove/internal/i18n"
@@ -216,15 +217,19 @@ func main() {
 	app := coveui.NewApp()
 	app.AppVersion = version
 	app.Updater = updater.NewClient()
-	if prefsPath, err := config.DefaultPath(); err == nil {
-		if prefs, err := config.Load(prefsPath); err == nil {
-			app.ApplyPreferences(prefsPath, prefs)
-			if runtime.GOOS == "darwin" {
-				if executable, err := os.Executable(); err == nil {
-					app.EnableBackgroundRuns(remote.NewDesktopClient(prefsPath, executable))
-				}
-			}
-		}
+	prefsPath, err := config.DefaultPath()
+	if err != nil {
+		log.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	err = app.ConnectResident(ctx, prefsPath, executable)
+	cancel()
+	if err != nil {
+		log.Fatalf("connect to Cove service: %v", err)
 	}
 	// Strip seeded demo fixtures before window creation so frame 1 never
 	// flashes mock repos, while deferring shell PATH hydration, DLL hashing,
@@ -271,14 +276,8 @@ func main() {
 			}
 		}()
 		app.EnableLiveRuntime()
-		if app.MobileSyncEnabled {
-			if err := app.StartRemoteServer("0.0.0.0:8420", ""); err != nil {
-				log.Printf("mobile LAN sync disabled: %v", err)
-			} else {
-				log.Printf("mobile LAN sync listening on %s (pairing code: %s)", app.RemoteLANURL(), app.RemotePairingCode())
-			}
-		}
 		app.ResumeBackgroundRuns()
+		app.StartResidentWorkspace()
 		app.StartAutoUpdateCheck()
 		app.StartAutoAgentUpdateCheck()
 		app.StartQuotaPolling()

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"cove/internal/config"
 )
 
 const MaxAttachmentBytes = 10 << 20
@@ -17,12 +19,7 @@ type AttachmentUpload struct {
 	Data []byte `json:"data"`
 }
 
-type StagedAttachment struct {
-	Name    string
-	Path    string
-	Size    int64
-	IsImage bool
-}
+type StagedAttachment = config.SavedAttachment
 
 func AttachmentCacheDir() string {
 	root, err := os.UserCacheDir()

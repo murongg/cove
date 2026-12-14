@@ -39,6 +39,7 @@ type Notifier interface {
 
 // Options configures a headless Cove Engine instance.
 type Options struct {
+	Journal       RunJournal
 	PrefsPath     string
 	HostName      string
 	TailscaleHost string
@@ -56,6 +57,7 @@ type queuedMessage struct {
 }
 
 type activeRun struct {
+	journal    *config.SavedAgentRun
 	messageID  string
 	cancel     context.CancelFunc
 	handle     *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
@@ -74,6 +76,7 @@ func (r *activeRun) stop() {
 
 // Engine is Cove's UI-agnostic workspace orchestrator.
 type Engine struct {
+	journal           RunJournal
 	mu                sync.RWMutex
 	prefsPath         string
 	prefs             config.Preferences
@@ -103,6 +106,17 @@ func NewEngine(opts Options) (*Engine, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load preferences: %w", err)
 		}
+		// Headless writes replace the index independently of the desktop's
+		// first save. Migrate legacy inline history before allowing either writer.
+		if opts.Journal != nil {
+			for _, th := range loaded.Threads {
+				if len(th.Messages) > 0 && !config.HasThreadMessagesFile(opts.PrefsPath, th.ID) {
+					if err := config.SaveThreadMessages(opts.PrefsPath, th.ID, th.Messages); err != nil {
+						return nil, fmt.Errorf("migrate thread %s: %w", th.ID, err)
+					}
+				}
+			}
+		}
 		prefs = loaded
 	}
 
@@ -119,13 +133,14 @@ func NewEngine(opts Options) (*Engine, error) {
 	}
 
 	runner := opts.Runner
-	if runner == nil {
+	if runner == nil && opts.Journal == nil {
 		runner = agent.NewExecRunner()
 	}
 
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	e := &Engine{
 		prefsPath: opts.PrefsPath,
+		journal:   opts.Journal,
 		prefs:     prefs,
 		host: HostInfo{
 			ID:            "host-" + shortSlug(hostName),
@@ -160,16 +175,20 @@ func NewEngine(opts Options) (*Engine, error) {
 	if hookPort == "" {
 		hookPort = prefs.HookPort
 	}
-	hs, err := agent.StartHookServer(hookPort, e.handleHookEvent)
-	if err == nil {
-		e.hookServer = hs
+	if e.journal != nil {
+		e.resumeJournals()
+	} else {
+		hs, err := agent.StartHookServer(hookPort, e.handleHookEvent)
+		if err == nil {
+			e.hookServer = hs
+		}
 	}
 
 	return e, nil
 }
 
-// Close cancels active agent runs, shuts down the loopback hook server, and
-// drains background workers so no post-close disk writes race with cleanup.
+// Close stops foreground runs and detaches journal readers. All writers must
+// drain before another workspace can load the saved state.
 func (e *Engine) Close() error {
 	e.closeCancel()
 	e.mu.Lock()
@@ -184,7 +203,11 @@ func (e *Engine) Close() error {
 	e.mu.Unlock()
 
 	for _, run := range runs {
-		run.stop()
+		if run.journal != nil {
+			run.cancel()
+		} else {
+			run.stop()
+		}
 	}
 	var closeErr error
 	if hs != nil {
@@ -193,6 +216,9 @@ func (e *Engine) Close() error {
 	e.bgWG.Wait()
 	return closeErr
 }
+
+// Host identifies this service across desktop connections.
+func (e *Engine) Host() HostInfo { return e.host }
 
 // Bus exposes the engine's incremental event ring buffer for SSE streaming.
 func (e *Engine) Bus() *EventBus {
@@ -714,6 +740,7 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	if e.activeRuns[threadID] != nil {
 		in.QuotedFiles = slices.Clone(in.QuotedFiles)
 		th.queue = append(th.queue, queuedMessage{message: userMsg, input: in, attachments: attachments})
+		e.persistLocked()
 		e.mu.Unlock()
 		e.bus.Publish("thread.queue", map[string]string{"thread_id": threadID})
 		return userMsg, nil
@@ -768,10 +795,22 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	// Register the turn before Start, which may block or emit events synchronously.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	run := &activeRun{messageID: assistantID, cancel: cancel, startedAt: th.UpdatedAt}
+	if e.journal != nil {
+		req.HookURL = ""
+		run.journal = newJournalRun(req, run.startedAt)
+	}
 	e.activeRuns[threadID] = run
 	e.bgWG.Add(1)
 
-	e.persistThreadMessagesLocked(th)
+	if err := e.persistThreadMessagesLocked(th); err != nil && run.journal != nil {
+		delete(e.activeRuns, threadID)
+		th.Messages = th.Messages[:len(th.Messages)-2]
+		th.Status = "ready"
+		e.mu.Unlock()
+		cancel()
+		e.bgWG.Done()
+		return err
+	}
 	e.persistLocked()
 	e.mu.Unlock()
 
@@ -785,6 +824,17 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		"snippet":   "工作中…",
 	})
 
+	if run.journal != nil {
+		if err := e.journal.Submit(runCtx, run.journal.ID, req); err != nil {
+			e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+			e.finishTurn(threadID, run)
+			cancel()
+			e.bgWG.Done()
+			return err
+		}
+		e.watchJournal(runCtx, threadID, run)
+		return nil
+	}
 	handle, err := e.runner.Start(runCtx, req, func(ev agent.Event) {
 		e.applyAgentEvent(threadID, assistantID, ev)
 	})
@@ -1423,19 +1473,24 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	if advance {
 		next := th.queue[0]
 		th.queue = slices.Delete(th.queue, 0, 1)
-		_ = e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments)
+		if err := e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments); err == nil && run.journal != nil {
+			e.journal.Acknowledge(run.journal.ID)
+		}
 		return
 	}
 	if run.outcome != agent.TurnCancelled {
 		th.Unread = true
 	}
-	e.persistThreadMessagesLocked(th)
+	saveErr := e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	thSnap := cloneThread(th, false)
 	runCount, pendCount := e.countsLocked()
 	notifier := e.notifier
 	e.mu.Unlock()
 
+	if run.journal != nil && saveErr == nil {
+		e.journal.Acknowledge(run.journal.ID)
+	}
 	// Refresh git diffs asynchronously after turn finishes.
 	_, _ = e.RefreshThreadDiffs(e.closeCtx, threadID)
 
@@ -1456,6 +1511,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 	for _, r := range p.Repos {
 		e.repos = append(e.repos, Repo{
+			saved:      &r,
 			ID:         r.ID,
 			Name:       r.Name,
 			Path:       r.Path,
@@ -1524,6 +1580,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				prURL = sm.CreatedPR.URL
 			}
 			msgs = append(msgs, Message{
+				saved:             &sm,
 				ID:                sm.ID,
 				Role:              role,
 				Text:              sm.Text,
@@ -1554,7 +1611,19 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			}
 		}
 
+		var queue []queuedMessage
+		for _, q := range st.Queue {
+			msg := Message{ID: q.ID, Text: q.Text, Role: "user", AttachedSummary: q.AttachedSummary}
+			for _, file := range q.Attachments {
+				if file.IsImage {
+					msg.ImageFiles = append(msg.ImageFiles, file.Path)
+				}
+			}
+			queue = append(queue, queuedMessage{message: msg, input: SendMessageInput{Text: q.Text, QuotedFiles: q.QuotedFiles, PermissionMode: q.PermissionMode, AttachedSummary: q.AttachedSummary}, attachments: q.Attachments})
+		}
 		e.threads = append(e.threads, &Thread{
+			queue:          queue,
+			saved:          &st,
 			ID:             st.ID,
 			RepoID:         st.RepoID,
 			RepoName:       repoName,
@@ -1620,46 +1689,61 @@ func (e *Engine) persistLocked() {
 	}
 	e.prefs.Repos = make([]config.SavedRepo, 0, len(e.repos))
 	for _, r := range e.repos {
-		e.prefs.Repos = append(e.prefs.Repos, config.SavedRepo{
-			ID:         r.ID,
-			Name:       r.Name,
-			Path:       r.Path,
-			BaseBranch: r.BaseBranch,
-			NonGit:     r.NonGit,
-			SubRepos:   slices.Clone(r.SubRepos),
-		})
+		var item config.SavedRepo
+		if r.saved != nil {
+			item = *r.saved
+		}
+		item.ID = r.ID
+		item.Name = r.Name
+		item.Path = r.Path
+		item.BaseBranch = r.BaseBranch
+		item.NonGit = r.NonGit
+		item.SubRepos = slices.Clone(r.SubRepos)
+		e.prefs.Repos = append(e.prefs.Repos, item)
 	}
 	e.prefs.Threads = make([]config.SavedThread, 0, len(e.threads))
 	for _, t := range e.threads {
-		e.prefs.Threads = append(e.prefs.Threads, config.SavedThread{
-			ID:           t.ID,
-			RepoID:       t.RepoID,
-			Title:        t.Title,
-			CustomTitle:  t.customTitle,
-			Branch:       t.Branch,
-			BaseBranch:   t.BaseBranch,
-			WorktreePath: t.WorktreePath,
-			Workspace:    t.Workspace,
-			Provider:     t.Provider,
-			ModelID:      t.ModelID,
-			Effort:       t.Effort,
-			ServiceTier:  t.serviceTier,
-			ModeKey:      string(t.PermissionMode),
-			ModelLabel:   t.Model,
-			SessionID:    t.SessionID,
-			Unread:       t.Unread,
-			ReviewNotes:  t.reviewNotes,
-		})
+		var item config.SavedThread
+		if t.saved != nil {
+			item = *t.saved
+		}
+		item.ID = t.ID
+		item.RepoID = t.RepoID
+		item.Title = t.Title
+		item.CustomTitle = t.customTitle
+		item.Branch = t.Branch
+		item.BaseBranch = t.BaseBranch
+		item.WorktreePath = t.WorktreePath
+		item.Workspace = t.Workspace
+		item.Provider = t.Provider
+		item.ModelID = t.ModelID
+		item.Effort = t.Effort
+		item.ServiceTier = t.serviceTier
+		item.ModeKey = string(t.PermissionMode)
+		item.ModelLabel = t.Model
+		item.SessionID = t.SessionID
+		item.Unread = t.Unread
+		item.ReviewNotes = t.reviewNotes
+		item.Queue = nil
+		for _, q := range t.queue {
+			item.Queue = append(item.Queue, config.SavedPrompt{ID: q.message.ID, Text: q.message.Text, QuotedFiles: q.input.QuotedFiles, PermissionMode: q.input.PermissionMode, AttachedSummary: q.message.AttachedSummary, Attachments: q.attachments})
+		}
+		e.prefs.Threads = append(e.prefs.Threads, item)
 	}
 	_ = config.SaveIndex(e.prefsPath, e.prefs)
 }
 
-func (e *Engine) persistThreadMessagesLocked(th *Thread) {
+func (e *Engine) persistThreadMessagesLocked(th *Thread) error {
 	if e.prefsPath == "" || th == nil {
-		return
+		return nil
 	}
 	saved := make([]config.SavedMessage, 0, len(th.Messages))
 	for _, m := range th.Messages {
+		// Completed desktop replies contain richer metadata than the public API.
+		if m.saved != nil {
+			saved = append(saved, *m.saved)
+			continue
+		}
 		var plan []config.SavedPlanStep
 		for _, ps := range m.PlanSteps {
 			plan = append(plan, config.SavedPlanStep{Title: ps.Title, Status: ps.Status})
@@ -1686,7 +1770,12 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 				Added: file.Added, Deleted: file.Deleted,
 			})
 		}
+		var pending *config.SavedAgentRun
+		if active := e.activeRuns[th.ID]; active != nil && active.messageID == m.ID {
+			pending = active.journal
+		}
 		saved = append(saved, config.SavedMessage{
+			BackgroundRun:     pending,
 			ID:                m.ID,
 			IsUser:            m.Role == "user",
 			Text:              m.Text,
@@ -1699,7 +1788,7 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 			TimelineRecorded:  m.timelineRecorded,
 		})
 	}
-	_ = config.SaveThreadMessages(e.prefsPath, th.ID, saved)
+	return config.SaveThreadMessages(e.prefsPath, th.ID, saved)
 }
 
 func (e *Engine) findThreadLocked(id string) *Thread {

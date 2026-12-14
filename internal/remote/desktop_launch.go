@@ -6,25 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
-	"syscall"
-	"time"
-
-	"cove/internal/agent"
 )
 
 func (c *DesktopClient) launch(ctx context.Context) error {
-	if runtime.GOOS != "darwin" {
-		return errors.New("background agent service requires macOS")
+	if c.executable == "" {
+		return errors.New("Cove core is unavailable")
 	}
 	if err := privateDesktopDirectory(c.root); err != nil {
 		return err
+	}
+	if runtime.GOOS != "darwin" {
+		cmd := exec.Command(c.executable, "serve", "--desktop-dir", c.root)
+		detachService(cmd)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Process.Release()
 	}
 	label := fmt.Sprintf("dev.cove.background.%x", sha256.Sum256([]byte(c.root+"\x00"+c.executable)))[:36]
 	target := fmt.Sprintf("gui/%d", os.Getuid())
@@ -72,47 +73,8 @@ func privateDesktopDirectory(dir string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm() != 0700 {
+	if !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
 		return fmt.Errorf("expected a private Cove background directory: %s", dir)
 	}
 	return nil
-}
-
-func runDesktopServe(dir string) error {
-	if err := privateDesktopDirectory(dir); err != nil {
-		return err
-	}
-	socket := filepath.Join(dir, "cove.sock")
-	if info, err := os.Lstat(socket); err == nil {
-		if info.Mode()&os.ModeSocket == 0 {
-			return fmt.Errorf("background socket path is occupied: %s", socket)
-		}
-		conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond)
-		if err == nil {
-			conn.Close()
-			return errors.New("Cove background service is already running")
-		}
-		if err := os.Remove(socket); err != nil {
-			return err
-		}
-	}
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-
-	agent.HydrateShellPATH()
-	runs := newDesktopRuns(filepath.Join(dir, "runs"), agent.NewExecRunner())
-	defer runs.close()
-	runs.hooks, err = agent.StartHookServer("", runs.hook)
-	if err != nil {
-		return fmt.Errorf("start background agent hooks: %w", err)
-	}
-	srv := &http.Server{Handler: runs, ReadHeaderTimeout: 5 * time.Second}
-	defer srv.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	go runs.retireWhenIdle(ctx, stop)
-	return serveWithGracefulShutdown(ctx, srv, func() error { return srv.Serve(listener) })
 }

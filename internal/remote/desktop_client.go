@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 )
 
 var (
@@ -164,6 +165,10 @@ func (c *DesktopClient) request(ctx context.Context, method, path string, body a
 	if err != nil {
 		return nil, err
 	}
+	if path == "/workspace" {
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "cove-workspace")
+	}
 	response, err := c.http.Do(req)
 	if err == nil && response.Header.Get(desktopProtocolHeader) != desktopProtocolVersion {
 		response.Body.Close()
@@ -216,4 +221,32 @@ func (c *DesktopClient) ensure(ctx context.Context) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// runJournal uses the same private protocol as a desktop reader.
+type runJournal struct{ *DesktopClient }
+
+func (j runJournal) Submit(ctx context.Context, id string, req agent.RunRequest) error {
+	err := j.Start(ctx, id, DesktopRunRequest{RunRequest: req})
+	if errors.Is(err, ErrDesktopStartUnknown) {
+		return nil
+	}
+	return err
+}
+
+func (j runJournal) ReadRun(ctx context.Context, threadID string, pending *config.SavedAgentRun, emit func(DesktopEvent)) error {
+	err := j.Watch(ctx, pending.ID, emit)
+	if !errors.Is(err, ErrDesktopRunMissing) || ctx.Err() != nil {
+		return err
+	}
+	// The UI can quit after saving the prompt but before dispatch. PUT is
+	// idempotent for this ID even if the original submission arrives late.
+	var req agent.RunRequest
+	if json.Unmarshal(pending.Request, &req) != nil || req.ThreadID != threadID {
+		return err
+	}
+	if err := j.Submit(ctx, pending.ID, req); err != nil {
+		return err
+	}
+	return j.Watch(ctx, pending.ID, emit)
 }

@@ -17,9 +17,11 @@ import (
 
 // Server exposes Cove's workspace backend over authenticated REST and SSE endpoints.
 type Server struct {
-	engine  WorkspaceBackend
-	auth    *AuthStore
-	handler http.Handler
+	host      core.HostInfo
+	workspace http.Handler
+	engine    WorkspaceBackend
+	auth      *AuthStore
+	handler   http.Handler
 }
 
 // NewServer constructs an HTTP handler wiring /api/v1/* to backend and auth.
@@ -32,31 +34,43 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("POST /api/v1/pair", s.handlePair)
 
-	mux.HandleFunc("GET /api/v1/snapshot", s.requireAuth(s.handleSnapshot))
-	mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleEventsSSE))
-	mux.HandleFunc("GET /api/v1/fs/list", s.requireAuth(s.handleListDir))
-	mux.HandleFunc("POST /api/v1/repos", s.requireAuth(s.handleRegisterRepo))
-	mux.HandleFunc("POST /api/v1/threads", s.requireAuth(s.handleCreateThread))
-	mux.HandleFunc("GET /api/v1/threads/{id}", s.requireAuth(s.handleGetThread))
-	mux.HandleFunc("PATCH /api/v1/threads/{id}", s.requireAuth(s.handleUpdateThread))
-	mux.HandleFunc("PUT /api/v1/threads/{id}/unread", s.requireAuth(s.handleUpdateThread))
-	mux.HandleFunc("DELETE /api/v1/threads/{id}", s.requireAuth(s.handleDeleteThread))
-	mux.HandleFunc("GET /api/v1/threads/{id}/messages/{message}/images/{image}", s.requireAuth(s.handleMessageImage))
-	mux.HandleFunc("GET /api/v1/threads/{id}/diff", s.requireAuth(s.handleGetThreadDiff))
-	mux.HandleFunc("POST /api/v1/threads/{id}/messages", s.requireAuth(s.handleSendMessage))
-	mux.HandleFunc("POST /api/v1/threads/{id}/messages/attachments", s.requireAuth(s.handleSendAttachmentMessage))
-	mux.HandleFunc("POST /api/v1/threads/{id}/queue/{message}/{action}", s.requireAuth(s.handleQueueAction))
-	mux.HandleFunc("POST /api/v1/threads/{id}/cancel", s.requireAuth(s.handleCancelThread))
-	mux.HandleFunc("POST /api/v1/threads/{id}/git/commit", s.requireAuth(s.handleCommitAndPush))
-	mux.HandleFunc("POST /api/v1/threads/{id}/git/pr", s.requireAuth(s.handleCreatePR))
-	mux.HandleFunc("POST /api/v1/threads/{id}/questions/{question}", s.requireAuth(s.handleAnswerQuestion))
-	mux.HandleFunc("POST /api/v1/approvals/{id}", s.requireAuth(s.handleResolveApproval))
+	s.workspaceRoutes(mux, func(next authedHandler) http.HandlerFunc {
+		return s.requireAuth(func(w http.ResponseWriter, r *http.Request, dev PairedDevice) {
+			if s.workspace != nil {
+				s.workspace.ServeHTTP(w, r)
+				return
+			}
+			next(w, r, dev)
+		})
+	})
 	mux.HandleFunc("POST /api/v1/devices/push-tokens", s.requireAuth(s.handleRegisterPushTokens))
 	mux.HandleFunc("GET /api/v1/devices", s.requireAuth(s.handleListDevices))
 	mux.HandleFunc("DELETE /api/v1/devices/{id}", s.requireAuth(s.handleRevokeDevice))
 
 	s.handler = mux
 	return s
+}
+
+func (s *Server) workspaceRoutes(mux *http.ServeMux, wrap func(authedHandler) http.HandlerFunc) {
+	mux.HandleFunc("GET /api/v1/snapshot", wrap(s.handleSnapshot))
+	mux.HandleFunc("GET /api/v1/events", wrap(s.handleEventsSSE))
+	mux.HandleFunc("GET /api/v1/fs/list", wrap(s.handleListDir))
+	mux.HandleFunc("POST /api/v1/repos", wrap(s.handleRegisterRepo))
+	mux.HandleFunc("POST /api/v1/threads", wrap(s.handleCreateThread))
+	mux.HandleFunc("GET /api/v1/threads/{id}", wrap(s.handleGetThread))
+	mux.HandleFunc("PATCH /api/v1/threads/{id}", wrap(s.handleUpdateThread))
+	mux.HandleFunc("PUT /api/v1/threads/{id}/unread", wrap(s.handleUpdateThread))
+	mux.HandleFunc("DELETE /api/v1/threads/{id}", wrap(s.handleDeleteThread))
+	mux.HandleFunc("GET /api/v1/threads/{id}/messages/{message}/images/{image}", wrap(s.handleMessageImage))
+	mux.HandleFunc("GET /api/v1/threads/{id}/diff", wrap(s.handleGetThreadDiff))
+	mux.HandleFunc("POST /api/v1/threads/{id}/messages", wrap(s.handleSendMessage))
+	mux.HandleFunc("POST /api/v1/threads/{id}/messages/attachments", wrap(s.handleSendAttachmentMessage))
+	mux.HandleFunc("POST /api/v1/threads/{id}/queue/{message}/{action}", wrap(s.handleQueueAction))
+	mux.HandleFunc("POST /api/v1/threads/{id}/cancel", wrap(s.handleCancelThread))
+	mux.HandleFunc("POST /api/v1/threads/{id}/git/commit", wrap(s.handleCommitAndPush))
+	mux.HandleFunc("POST /api/v1/threads/{id}/git/pr", wrap(s.handleCreatePR))
+	mux.HandleFunc("POST /api/v1/threads/{id}/questions/{question}", wrap(s.handleAnswerQuestion))
+	mux.HandleFunc("POST /api/v1/approvals/{id}", wrap(s.handleResolveApproval))
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -89,14 +103,22 @@ func extractBearerToken(r *http.Request) string {
 	return ""
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+func (s *Server) identity() (core.HostInfo, uint64) {
+	if s.workspace != nil {
+		return s.host, 0
+	}
 	snap := s.engine.Snapshot()
+	return snap.Host, snap.EventSeq
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	host, seq := s.identity()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
-		"host_name":      snap.Host.Name,
-		"tailscale_host": snap.Host.TailscaleHost,
-		"version":        snap.Host.Version,
-		"event_seq":      snap.EventSeq,
+		"host_name":      host.Name,
+		"tailscale_host": host.TailscaleHost,
+		"version":        host.Version,
+		"event_seq":      seq,
 		"time":           time.Now().UTC(),
 	})
 }
@@ -120,12 +142,12 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "could not save pairing")
 		return
 	}
-	snap := s.engine.Snapshot()
+	host, _ := s.identity()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_id":   dev.ID,
 		"device_name": dev.Name,
 		"token":       token,
-		"host":        snap.Host,
+		"host":        host,
 	})
 }
 

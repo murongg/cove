@@ -5,10 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -30,6 +30,8 @@ func (m *multiFlag) Set(v string) error {
 // mobile access over Tailscale.
 func RunServeCLI(args []string, version string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	status := fs.Bool("status", false, "Show the current Cove service without starting one")
+	shutdown := fs.Bool("stop", false, "Stop the local service if no desktop or agent is active")
 	desktopDir := fs.String("desktop-dir", "", "Serve local desktop agent tasks from a private directory")
 	addr := fs.String("addr", "0.0.0.0:8420", "Listen address (defaults to LAN 0.0.0.0:8420; use 127.0.0.1:8420 for loopback only)")
 	hostName := fs.String("host-name", DefaultHostname(), "Display name shown in Cove Mobile")
@@ -52,17 +54,11 @@ func RunServeCLI(args []string, version string) error {
 		return err
 	}
 
-	if *desktopDir != "" {
-		return runDesktopServe(*desktopDir)
-	}
-
 	if *printLaunchd {
 		exe, _ := os.Executable()
 		fmt.Print(RenderLaunchdPlist(exe, *addr, *hostName))
 		return nil
 	}
-
-	agent.HydrateShellPATH()
 
 	prefsPath, err := config.DefaultPath()
 	if err != nil {
@@ -73,10 +69,55 @@ func RunServeCLI(args []string, version string) error {
 		return fmt.Errorf("resolve devices path: %w", err)
 	}
 
+	auto := *desktopDir != ""
+	if auto && filepath.Clean(*desktopDir) != filepath.Join(filepath.Dir(prefsPath), "background") {
+		return fmt.Errorf("invalid desktop directory")
+	}
+	client := NewDesktopClient(prefsPath, "")
+	if *status || *shutdown || len(args) == 0 && client.ping(context.Background()) == nil {
+		if *shutdown {
+			return client.stop(context.Background())
+		}
+		info, err := client.Sync(context.Background(), nil)
+		if err != nil {
+			return fmt.Errorf("Cove service unavailable: %w", err)
+		}
+		addr := info.Addr
+		if addr == "" {
+			addr = "disabled"
+		}
+		fmt.Printf("Cove service running (mobile sync %s, paired devices %d)\n", addr, info.Devices)
+		return nil
+	}
+	// Acquire ownership before reading preferences or creating a persistent relay ID.
+	lock, err := acquireService(client.root)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	agent.HydrateShellPATH()
+	prefs, err := config.Load(prefsPath)
+	if err != nil {
+		return err
+	}
+	if auto {
+		*relayURL, *relaySecret, *relayHostID = "", "", ""
+		if prefs.RelayEnabled && prefs.MobileSyncOn() {
+			if secPath, secErr := DefaultRelaySecretPath(); secErr == nil {
+				*relaySecret, _ = LoadRelaySecret(secPath)
+			}
+			if norm, err := NormalizeRelayBaseURL(prefs.RelayURL); err == nil && *relaySecret != "" {
+				*relayURL = norm
+			}
+		}
+		if prefs.WorkspaceName != "" {
+			*hostName = prefs.WorkspaceName
+		}
+	}
 	_, listenPort, _ := net.SplitHostPort(*addr)
 	lanHost := DetectLANAddress(*addr)
 	var tsStatus TailscaleStatus
-	if strings.TrimSpace(*publicHost) == "" && !*noTailscale {
+	if !auto && strings.TrimSpace(*publicHost) == "" && !*noTailscale {
 		tsStatus = DetectTailscaleSystem(listenPort)
 	}
 	advHost, viaTailscale := resolveServeAdvertisedHost(*publicHost, lanHost, tsStatus, *noTailscale, listenPort)
@@ -99,13 +140,12 @@ func RunServeCLI(args []string, version string) error {
 			return fmt.Errorf("--relay-secret (or COVE_RELAY_SECRET) is required when --relay is set")
 		}
 		if cleanRelayHostID == "" {
-			if prefs, loadErr := config.Load(prefsPath); loadErr == nil && ValidateRelayHostID(prefs.RelayHostID) {
-				cleanRelayHostID = prefs.RelayHostID
-			} else {
+			cleanRelayHostID = prefs.RelayHostID
+			if !ValidateRelayHostID(cleanRelayHostID) {
 				cleanRelayHostID = GenerateRelayHostID()
-				if loadErr == nil {
-					prefs.RelayHostID = cleanRelayHostID
-					_ = config.Save(prefsPath, prefs)
+				prefs.RelayHostID = cleanRelayHostID
+				if err := config.Save(prefsPath, prefs); err != nil {
+					return err
 				}
 			}
 		} else if !ValidateRelayHostID(cleanRelayHostID) {
@@ -137,32 +177,42 @@ func RunServeCLI(args []string, version string) error {
 		notifier = apns
 	}
 
-	eng, err := core.NewEngine(core.Options{
+	if *hookPort == "" && !auto {
+		*hookPort = prefs.HookPort
+	}
+	settings := SyncSettings{Enabled: !auto || prefs.MobileSyncOn(), RelayURL: cleanRelayURL, RelaySecret: cleanRelaySecret, RelayHostID: cleanRelayHostID}
+	host, err := startResident(core.Options{
 		PrefsPath:     prefsPath,
 		HostName:      *hostName,
 		TailscaleHost: advHost,
 		Version:       version,
 		HookPort:      *hookPort,
 		Notifier:      notifier,
-	})
+	}, auth, agent.NewExecRunner(), lock, startup{addr: *addr, manual: !auto, repos: repos, settings: settings})
 	if err != nil {
 		return fmt.Errorf("init cove core engine: %w", err)
 	}
-	defer eng.Close()
-
-	for _, dir := range repos {
-		if _, regErr := eng.RegisterRepo(context.Background(), dir); regErr != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not register repo %q: %v\n", dir, regErr)
+	defer host.close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	wait := func() {
+		select {
+		case <-ctx.Done():
+		case <-host.stopRequested:
 		}
+	}
+	if auto {
+		wait()
+		return nil
 	}
 
 	pairCode := auth.CreatePairingCode(10 * time.Minute)
 	baseURL := AdvertisedBaseURL(advHost)
 	pairURI := fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(baseURL), url.QueryEscape(pairCode))
 
-	fmt.Printf("Cove headless daemon (%s) listening on http://%s\n", version, *addr)
-	if eng.HookServer() != nil {
-		fmt.Printf("Loopback HookServer: %s\n", eng.HookServer().BaseURL())
+	fmt.Printf("Cove headless daemon (%s) listening on http://%s\n", version, host.info(false).Addr)
+	if host.runs.hooks != nil {
+		fmt.Printf("Loopback HookServer: %s\n", host.runs.hooks.BaseURL())
 	}
 	if notifier != nil {
 		fmt.Printf("APNs Direct Push: enabled (bundle=%s, sandbox=%v)\n", *apnsBundleID, *apnsSandbox)
@@ -181,42 +231,8 @@ func RunServeCLI(args []string, version string) error {
 	fmt.Printf("\nOne-time mobile pairing code (valid 10m): %s\n", pairCode)
 	fmt.Printf("Pairing URI: %s\n\n", pairURI)
 
-	apiHandler := NewServer(eng, auth)
-	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           apiHandler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	if cleanRelayURL != "" {
-		tunnel, tErr := NewRelayTunnel(RelayTunnelConfig{
-			RelayURL: cleanRelayURL,
-			Secret:   cleanRelaySecret,
-			HostID:   cleanRelayHostID,
-			HostName: *hostName,
-			Handler:  apiHandler,
-			OnStatus: func(st RelayStatus) {
-				switch st.State {
-				case RelayConnected:
-					fmt.Printf("Relay tunnel connected: %s\n", st.PublicURL)
-				case RelayReconnecting:
-					fmt.Fprintf(os.Stderr, "Relay tunnel disconnected (%s); reconnecting...\n", st.Err)
-				case RelayAuthError:
-					fmt.Fprintf(os.Stderr, "Relay tunnel authentication failed: %s\n", st.Err)
-				}
-			},
-		})
-		if tErr != nil {
-			return fmt.Errorf("init relay tunnel: %w", tErr)
-		}
-		tunnel.Start(ctx)
-		defer tunnel.Stop()
-	}
-
-	return ServeWithGracefulShutdown(ctx, srv)
+	wait()
+	return nil
 }
 
 // RenderLaunchdPlist outputs a macOS LaunchAgent plist so `cove serve` runs

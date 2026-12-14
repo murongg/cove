@@ -26,6 +26,7 @@ import (
 // remoteSyncState holds the embedded LAN HTTP + SSE server so mobile clients
 // share live in-process state and real-time streaming updates with Desktop Cove.
 type remoteSyncState struct {
+	devices        int
 	mu             sync.RWMutex
 	bus            *core.EventBus
 	auth           *remote.AuthStore
@@ -199,7 +200,12 @@ func (a *App) setMobileSyncEnabledAt(on bool, listenAddr, devicesPath string) er
 		a.sig.mobileSyncEnabled.Set(on)
 	}
 	var err error
-	if on {
+	if a.resident != nil {
+		if !on {
+			a.MobileQRModalOpen = false
+		}
+		a.updateResidentSync(on)
+	} else if on {
 		if !a.RemoteRunning() {
 			err = a.StartRemoteServer(listenAddr, devicesPath)
 		}
@@ -276,7 +282,7 @@ func (a *App) setRemoteError(msg string) {
 func (a *App) RemoteRunning() bool {
 	a.remote.mu.RLock()
 	defer a.remote.mu.RUnlock()
-	return a.remote.server != nil
+	return a.remote.server != nil || a.resident != nil && a.remote.listenAddr != ""
 }
 
 // RemoteLANURL returns the advertised LAN HTTP URL for iPhone pairing.
@@ -309,6 +315,11 @@ func (a *App) RemoteError() string {
 
 // RemotePairedDeviceCount returns the number of paired mobile devices.
 func (a *App) RemotePairedDeviceCount() int {
+	if a.resident != nil {
+		a.remote.mu.RLock()
+		defer a.remote.mu.RUnlock()
+		return a.remote.devices
+	}
 	a.remote.mu.RLock()
 	auth := a.remote.auth
 	a.remote.mu.RUnlock()
@@ -320,6 +331,10 @@ func (a *App) RemotePairedDeviceCount() int {
 
 // RegenerateRemotePairingCode mints a fresh 10-minute one-time pairing code.
 func (a *App) RegenerateRemotePairingCode() string {
+	if a.resident != nil {
+		a.updateResidentSync(true)
+		return ""
+	}
 	a.remote.mu.RLock()
 	auth := a.remote.auth
 	a.remote.mu.RUnlock()
@@ -511,7 +526,20 @@ func (a *App) ConfigureRelay(rawURL, secret string, enabled bool) error {
 	}
 
 	var retErr error
-	if !enabled {
+	if a.resident != nil {
+		if enabled {
+			if _, err := remote.NormalizeRelayBaseURL(a.RelayURL); err != nil {
+				return err
+			}
+			if a.RelaySecret == "" {
+				return errors.New("relay secret is required")
+			}
+			a.MobileSyncNetwork = mobileSyncNetworkRelay
+		} else if a.MobileSyncNetwork == mobileSyncNetworkRelay {
+			a.MobileSyncNetwork = ""
+		}
+		a.updateResidentSync(false)
+	} else if !enabled {
 		a.stopRelayTunnel()
 		if a.MobileSyncNetwork == mobileSyncNetworkRelay {
 			a.MobileSyncNetwork = ""
@@ -653,7 +681,7 @@ func (a *App) refreshTailscaleStatus() {
 		return
 	}
 	a.remote.mu.RLock()
-	running := a.remote.server != nil
+	running := a.remote.server != nil || a.resident != nil && a.remote.listenAddr != ""
 	listenAddr := a.remote.listenAddr
 	a.remote.mu.RUnlock()
 	if !running {
@@ -668,7 +696,7 @@ func (a *App) refreshTailscaleStatus() {
 		a.remote.mu.Lock()
 		// The server may have been stopped/restarted on another port while
 		// the CLI probe was running; drop stale results.
-		stale := a.remote.server == nil || a.remote.listenAddr != listenAddr
+		stale := a.remote.server == nil && a.resident == nil || a.remote.listenAddr != listenAddr
 		changed := !stale && a.remote.tailscaleURL != tsURL
 		if changed {
 			a.remote.tailscaleURL = tsURL

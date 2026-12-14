@@ -138,6 +138,7 @@ type SavedGoal struct {
 // SavedThread persists a conversation and its CLI session ID (isolated Git
 // worktree, main repository directory, or lightweight no-repo quick chat).
 type SavedThread struct {
+	Queue        []SavedPrompt     `json:"queue,omitempty"`
 	Goal         *SavedGoal        `json:"goal,omitempty"`
 	Unread       bool              `json:"unread,omitempty"`
 	ID           string            `json:"id"`
