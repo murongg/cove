@@ -79,6 +79,7 @@ type iconSet struct {
 	ellipsis     *ui.SVG
 	globe        *ui.SVG
 	qrCode       *ui.SVG
+	bot          *ui.SVG
 }
 
 var icons = loadIcons()
@@ -101,6 +102,7 @@ func loadIcons() iconSet {
 		chevronsIn:  mustSVG(`<svg viewBox="-6 -6 36 36" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 6 6 6-6m-12 18 6-6 6 6"/></svg>`),
 
 		inbox:      mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13l4-9h10l4 9v6H3z M3 13h5l2 3h4l2-3h5"/></svg>`),
+		bot:        mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="12" rx="4"/><path d="M12 3v4"/><circle cx="9.2" cy="12.8" r="1.3" fill="currentColor" stroke="none"/><circle cx="14.8" cy="12.8" r="1.3" fill="currentColor" stroke="none"/><path d="M9.5 16h5"/></svg>`),
 		inboxClear: mustSVG(`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 13h-1a4 4 0 0 0-3.7 2.5L4 28v9a4 4 0 0 0 4 4h32a4 4 0 0 0 4-4v-9l-5.3-12.5A4 4 0 0 0 35 13h-1"/><path d="M4 28h11l3 5h12l3-5h11M17 13l5 5L32 7"/></svg>`),
 
 		// Cove "Worktree Fork" app emblem (Concept D): base commit node branching

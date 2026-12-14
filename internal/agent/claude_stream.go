@@ -62,29 +62,42 @@ func startClaudeStreamWithArgs(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
+	mcpPath, cleanupMCP, mcpErr := writeClaudeMCPConfigFile(req.MCPServers)
+	if mcpErr != nil {
+		cancelCtx()
+		return nil, fmt.Errorf("write claude mcp config: %w", mcpErr)
+	}
+	if mcpPath != "" {
+		args = append(append([]string(nil), args...), "--mcp-config", mcpPath)
+	}
 	cmd, err := newCLIProcess(req, binPath, args, nil)
 	if err != nil {
+		cleanupMCP()
 		cancelCtx()
 		return nil, err
 	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		cleanupMCP()
 		cancelCtx()
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		cleanupMCP()
 		cancelCtx()
 		return nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		cleanupMCP()
 		cancelCtx()
 		return nil, err
 	}
 
 	if err := cmd.Start(); err != nil {
+		cleanupMCP()
 		cancelCtx()
 		return nil, err
 	}
@@ -197,6 +210,7 @@ func startClaudeStreamWithArgs(
 	if err := writeJSON(buildClaudeUserMessage(req.Prompt, req.Images)); err != nil {
 		cancelAll()
 		stopWatch()
+		cleanupMCP()
 		// Reap the killed child asynchronously so early prompt write failures
 		// never leave zombie processes behind.
 		go func() { _ = cmd.Wait() }()
@@ -206,6 +220,7 @@ func startClaudeStreamWithArgs(
 
 	go func() {
 		defer close(done)
+		defer cleanupMCP()
 		defer cancelCtx()
 		defer stopWatch()
 

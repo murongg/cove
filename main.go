@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/i18n"
 	"cove/internal/remote"
@@ -259,6 +260,12 @@ func main() {
 		case "relay":
 			if err := remote.RunRelayCLI(os.Args[2:], version); err != nil {
 				log.Fatal(err)
+			}
+			return
+		case "automations", "automation", "bot":
+			if err := bots.RunCLI(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintf(os.Stderr, "cove %s: %v\n", os.Args[1], err)
+				os.Exit(1)
 			}
 			return
 		}

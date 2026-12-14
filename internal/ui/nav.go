@@ -182,6 +182,7 @@ func (a *App) renderNavRail(p components.Palette) {
 	bar := ui.Current().TitleBar()
 	inboxCollapsed := a.ensureInboxCollapsed()
 	agentsCollapsed := a.ensureAgentsCollapsed()
+	botsCollapsed := a.ensureBotsCollapsed()
 	railTips := &components.TooltipGroup{}
 	ui.Column().Key("nav-rail").Style(
 		s.Width(navRailWidth), s.Height(s.Fill), s.NoShrink(true), s.Background(p.Stage),
@@ -200,6 +201,8 @@ func (a *App) renderNavRail(p components.Palette) {
 				return r.hidden.Get()
 			}
 			switch a.sig.activePage.Get() {
+			case "bots":
+				return botsCollapsed.Get()
 			case "agents":
 				return agentsCollapsed.Get()
 			case "inbox":
@@ -221,6 +224,7 @@ func (a *App) renderNavRail(p components.Palette) {
 			icon        *ui.SVG
 		}{
 			{"", "app.menu.workspace", icons.chatIcon},
+			{"bots", "bots.title", icons.bot},
 			{"agents", "agents.title", icons.brain},
 			{"inbox", "inbox.title", icons.inbox},
 		} {
@@ -249,6 +253,22 @@ func (a *App) renderNavRail(p components.Palette) {
 					label = a.t("hosts.unsupported")
 				}
 				railTips.Attach(btn, label, navRailTooltipPlacement)
+				if !remote && itemPage == "bots" {
+					botDot := ui.NewMemo(a.botsDotTone)
+					ui.Show(func() bool { return botDot.Get() != "" }, func() {
+						ui.Box().PassThrough(true).Style(
+							s.Position(s.Absolute), s.Top(5), s.Right(5), s.Width(7), s.Height(7),
+							s.Radius(components.RadiusPill),
+							s.Background(func() s.Color {
+								if botDot.Get() == "warning" {
+									return p.Warning
+								}
+								return p.Unread
+							}),
+							components.StatusMorphTransition,
+						)
+					})
+				}
 				if !remote && itemPage == "inbox" {
 					// Compute inboxDotTone once in a Memo so showing the dot and
 					// coloring it do not scan all threads and messages twice.

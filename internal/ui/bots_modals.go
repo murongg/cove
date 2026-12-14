@@ -1,0 +1,2298 @@
+package coveui
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"cove/internal/bots"
+	"cove/internal/components"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func (a *App) botSelectableAgents() []modelOption {
+	if list := a.selectableAgents(); len(list) > 0 {
+		return list
+	}
+	var enabled []modelOption
+	for _, opt := range availableModels {
+		if a.EnabledAgents[opt.Provider] {
+			enabled = append(enabled, opt)
+		}
+	}
+	if len(enabled) > 0 {
+		return enabled
+	}
+	return availableModels
+}
+
+func (a *App) ensureCreateBotAgentDefaults(st *botsUIState) {
+	agents := a.botSelectableAgents()
+	valid := false
+	for _, opt := range agents {
+		if opt.Provider == st.createProv {
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		pref := a.preferredAgent(agents)
+		st.createProv = pref.Provider
+		st.createModel = a.defaultModelIDFor(st.createProv)
+		st.createEffort = a.defaultEffortFor(st.createProv)
+		st.createServiceTier = ""
+	}
+}
+
+func (a *App) botAgentModelDisplay(prov Provider, modelID, effort string) string {
+	if prov == "" {
+		return a.t("bots.agentDefault")
+	}
+	name := providerDisplayName(prov)
+	if strings.TrimSpace(modelID) == "" {
+		return name
+	}
+	baseLbl, effLbl := a.modelDisplayLabel(prov, modelID, effort)
+	if effLbl != "" {
+		return name + " · " + baseLbl + " · " + effLbl
+	}
+	if baseLbl != "" {
+		return name + " · " + baseLbl
+	}
+	return name + " · " + modelID
+}
+
+func (a *App) openCreateBotModal() {
+	st := a.ensureBotsState()
+	st.createTplID = ""
+	st.createAvatar = "penguin"
+	st.createAvatarPick = false
+	if a.ModelPicker.Open && a.ModelPicker.ForBots {
+		a.closeModelPicker()
+	}
+	st.createName.Set("")
+	st.createPurpose.Set("")
+	a.ensureCreateBotAgentDefaults(st)
+	st.templatesOpen.Set(false)
+	st.createOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) openCreateBotFromTemplate(tpl bots.BotTemplate) {
+	st := a.ensureBotsState()
+	st.createTplID = tpl.ID
+	st.createAvatar = tpl.Avatar
+	st.createAvatarPick = false
+	if a.ModelPicker.Open && a.ModelPicker.ForBots {
+		a.closeModelPicker()
+	}
+	st.createName.Set(tpl.Name)
+	st.createPurpose.Set(tpl.Desc)
+	a.ensureCreateBotAgentDefaults(st)
+	st.templatesOpen.Set(false)
+	st.createOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) openBotTemplatesModal() {
+	st := a.ensureBotsState()
+	st.createOpen.Set(false)
+	st.tplSearch.Set("")
+	st.tplCategory = ""
+	if st.tplSelectedID == "" {
+		st.tplSelectedID = "pr-reviewer"
+	}
+	st.templatesOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) openAddConnectorModal() {
+	st := a.ensureBotsState()
+	cancelConnectorOAuth(st)
+	st.connectorSearch.Set("")
+	st.connectorCategory = ""
+	st.connectorConfiguring = ""
+	st.connectorURL.Set("")
+	st.connectorCustomName.Set("")
+	st.connectorToken.Set("")
+	st.connectorAppID.Set("")
+	st.connectorOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) openImportBotModal() {
+	st := a.ensureBotsState()
+	st.templatesOpen.Set(false)
+	st.createOpen.Set(false)
+	st.importOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) openMoveWorktreeModal(botID, workerID string) {
+	st := a.ensureBotsState()
+	st.moveWtBotID = botID
+	st.moveWtWorkerID = workerID
+	st.moveWtOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) openSimInboundModal() {
+	st := a.ensureBotsState()
+	st.simOpen.Set(true)
+	a.markBots()
+}
+
+// renderBotsModals mounts all Bots dialogs & floating menus outside the split layout tree.
+func (a *App) renderBotsModals(pal components.Palette) {
+	st := a.ensureBotsState()
+	a.renderBotsNewMenuPopover(pal, st)
+	a.renderBotsContextMenuPopover(pal, st)
+	a.renderBotPermPickerPopover(pal, st)
+	a.renderCreateBotModal(pal, st)
+	a.renderCreateGroupModal(pal, st)
+	a.renderBotTemplatesModal(pal, st)
+	a.renderAddConnectorModal(pal, st)
+	a.renderImportBotModal(pal, st)
+	a.renderMoveWorktreeModal(pal, st)
+	a.renderSimInboundModal(pal, st)
+	a.renderDeleteBotOrGroupModal(pal, st)
+	a.renderAutomationModal(pal, st)
+	a.renderEditBotAvatarModal(pal, st)
+}
+
+func (a *App) openAutomationModal(existing *bots.Automation) {
+	st := a.ensureBotsState()
+	if existing == nil {
+		st.autoEditID = ""
+		st.autoMode = "weekdays"
+		st.autoDay = 1
+		st.autoEventSource = bots.EventGitHubReviewRequested
+		st.autoEventFilter.Set("")
+		st.autoTitle.Set("")
+		st.autoTime.Set("09:00")
+		st.autoCron.Set("0 9 * * 1-5")
+		st.autoOnceBy.Set("+30m")
+		st.autoPrecheck.Set("")
+		st.autoPrompt.Set("")
+	} else {
+		st.autoEditID = existing.ID
+		st.autoTitle.Set(existing.Title)
+		st.autoPrecheck.Set(existing.Precheck)
+		st.autoPrompt.Set(existing.Prompt)
+		st.autoEventSource = bots.EventGitHubReviewRequested
+		st.autoEventFilter.Set(existing.EventFilter)
+		if strings.TrimSpace(existing.EventSource) != "" {
+			st.autoMode = "event"
+			st.autoEventSource = existing.EventSource
+		} else if existing.Once {
+			st.autoMode = "once"
+			if !existing.RunAt.IsZero() {
+				st.autoOnceBy.Set(existing.RunAt.Local().Format("2006-01-02 15:04"))
+			} else {
+				st.autoOnceBy.Set("+30m")
+			}
+		} else {
+			st.autoMode = "cron"
+			st.autoCron.Set(existing.CronExpr)
+			st.autoTime.Set("09:00")
+		}
+	}
+	st.autoOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) renderAutomationModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.autoOpen, 520, "", func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			b := a.activeBot()
+			mgr := a.ensureBotsManager()
+			if b == nil || mgr == nil {
+				return
+			}
+			isEdit := st.autoEditID != ""
+			titleText := a.t("bots.auto.createTitle")
+			if isEdit {
+				titleText = a.t("bots.auto.editTitle")
+			}
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(titleText).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+				)
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("auto-modal-x").OnClick(func() {
+					st.autoOpen.Set(false)
+				})
+			})
+
+			ui.Text(a.t("bots.auto.titleLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+			components.TextField(pal, "auto-modal-title", st.autoTitle, a.t("bots.auto.titlePlaceholder"))
+
+			ui.Text(a.t("bots.auto.modeLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+			modes := []struct {
+				id  string
+				key string
+			}{
+				{"weekdays", "bots.auto.modeWeekdays"},
+				{"daily", "bots.auto.modeDaily"},
+				{"hourly", "bots.auto.modeHourly"},
+				{"weekly", "bots.auto.modeWeekly"},
+				{"once", "bots.auto.modeOnce"},
+				{"event", "bots.auto.modeEvent"},
+				{"cron", "bots.auto.modeCron"},
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, m := range modes {
+					mode := m
+					active := st.autoMode == mode.id
+					pill := ui.ButtonBase().Key("auto-mode-"+mode.id).Label(a.t(mode.key)).Style(
+						s.Padding(5, 11), s.Radius(components.RadiusPill), s.Cursor(s.CursorPointer), components.HoverTransition,
+					).OnClick(func() {
+						st.autoMode = mode.id
+						a.markBots()
+					})
+					fg := pal.TextSecondary
+					if active {
+						pill.Style(s.Background(pal.PrimaryBg))
+						fg = pal.PrimaryText
+					} else {
+						pill.Style(s.Background(pal.SurfaceMuted), s.Hover(s.Background(pal.SurfaceHover)))
+					}
+					pill.Children(func() {
+						ui.Text(a.t(mode.key)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
+					})
+				}
+			})
+
+			switch st.autoMode {
+			case "event":
+				ui.Text(a.t("bots.auto.eventSourceLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				evOpts := []struct {
+					id  string
+					key string
+				}{
+					{bots.EventGitHubReviewRequested, "bots.auto.eventGHReview"},
+					{bots.EventGitHubCIFailed, "bots.auto.eventGHCI"},
+					{bots.EventLinearAssigned, "bots.auto.eventLinear"},
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+					for _, optItem := range evOpts {
+						opt := optItem
+						sel := st.autoEventSource == opt.id
+						btn := ui.ButtonBase().Key("auto-ev-"+opt.id).Label(a.t(opt.key)).Style(
+							s.Padding(5, 10), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer), components.HoverTransition,
+						).OnClick(func() {
+							st.autoEventSource = opt.id
+							a.markBots()
+						})
+						fg := pal.TextSecondary
+						if sel {
+							btn.Style(s.Background(pal.PrimaryBg), s.BorderColor(pal.PrimaryBg))
+							fg = pal.PrimaryText
+						} else {
+							btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						btn.Children(func() {
+							ui.Text(a.t(opt.key)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
+						})
+					}
+				})
+				ui.Text(a.t("bots.auto.eventFilterLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				components.TextField(pal, "auto-modal-evfilter", st.autoEventFilter, "owner/repo")
+			case "once":
+				ui.Text(a.t("bots.auto.onceLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				components.TextField(pal, "auto-modal-once", st.autoOnceBy, "+30m / 2026-12-14 20:00")
+			case "cron":
+				ui.Text(a.t("bots.auto.cronLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				components.TextField(pal, "auto-modal-cron", st.autoCron, "0 9 * * 1-5")
+			default:
+				if st.autoMode == "weekly" {
+					days := []string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
+						for idx, d := range days {
+							di := idx
+							lbl := d
+							sel := st.autoDay == di
+							btn := ui.ButtonBase().Key("auto-day-"+lbl).Label(lbl).Style(
+								s.Padding(4, 9), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer),
+							).OnClick(func() {
+								st.autoDay = di
+								a.markBots()
+							})
+							fg := pal.TextSecondary
+							if sel {
+								btn.Style(s.Background(pal.PrimaryBg), s.BorderColor(pal.PrimaryBg))
+								fg = pal.PrimaryText
+							} else {
+								btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border))
+							}
+							btn.Children(func() {
+								ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg))
+							})
+						}
+					})
+				}
+				ui.Text(a.t("bots.auto.timeLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				components.TextField(pal, "auto-modal-time", st.autoTime, "09:00")
+			}
+
+			ui.Text(a.t("bots.auto.precheckLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+			components.TextField(pal, "auto-modal-precheck", st.autoPrecheck, "gh pr list --json number -q .[0].number")
+
+			ui.Text(a.t("bots.auto.promptLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+			components.TextArea(pal, "auto-modal-prompt", st.autoPrompt, a.t("bots.auto.promptPlaceholder")).
+				Lines(3, 6).
+				Style(s.Radius(10), s.Padding(9, 11), s.FontSize(12))
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
+				ui.Box().Children(func() {
+					if isEdit {
+						components.GhostButton(pal, a.t("bots.auto.deleteBtn"), icons.trash, pal.Danger, false).Key("auto-modal-delete").OnClick(func() {
+							delTitle := strings.TrimSpace(st.autoTitle.Peek())
+							if err := mgr.DeleteAutomation(b.ID, st.autoEditID); err == nil {
+								st.autoOpen.Set(false)
+								a.showToast(a.tf("bots.auto.toastDeleted", map[string]any{"title": delTitle}))
+								a.markBots()
+							}
+						})
+					}
+				})
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("auto-modal-cancel").OnClick(func() {
+						st.autoOpen.Set(false)
+					})
+					components.PrimaryButton(pal, a.t("bots.auto.saveBtn"), icons.check).Key("auto-modal-save").OnClick(func() {
+						name := strings.TrimSpace(st.autoTitle.Peek())
+						prompt := strings.TrimSpace(st.autoPrompt.Peek())
+						if name == "" {
+							name = truncateRunes(prompt, 40)
+						}
+						if name == "" {
+							a.showToast(a.tf("bots.auto.toastInvalid", map[string]any{"err": "title required"}))
+							return
+						}
+						if prompt == "" {
+							prompt = name
+						}
+						precheck := strings.TrimSpace(st.autoPrecheck.Peek())
+						au := bots.Automation{
+							Title:    name,
+							Prompt:   prompt,
+							Precheck: precheck,
+							Enabled:  true,
+						}
+						if st.autoMode == "event" {
+							src, label, ok := bots.NormalizeEventSource(st.autoEventSource)
+							if !ok {
+								a.showToast(a.tf("bots.auto.toastInvalid", map[string]any{"err": "unsupported event source"}))
+								return
+							}
+							au.Trigger = "Event"
+							au.EventSource = src
+							au.EventFilter = strings.TrimSpace(st.autoEventFilter.Peek())
+							au.Schedule = label
+							if au.EventFilter != "" {
+								au.Schedule += " (" + au.EventFilter + ")"
+							}
+						} else if st.autoMode == "once" {
+							runAt, err := bots.ParseOneShotTime(st.autoOnceBy.Peek(), time.Now())
+							if err != nil {
+								a.showToast(a.tf("bots.auto.toastInvalid", map[string]any{"err": err.Error()}))
+								return
+							}
+							au.Trigger = "Once"
+							au.Once = true
+							au.RunAt = runAt
+							au.Schedule = "Once · " + runAt.Local().Format("2006-01-02 15:04")
+						} else {
+							trig := st.autoMode
+							if st.autoMode == "cron" {
+								trig = strings.TrimSpace(st.autoCron.Peek())
+							}
+							cronExpr, label, err := bots.ParseSchedulePreset(trig, st.autoTime.Peek(), st.autoDay)
+							if err != nil {
+								a.showToast(a.tf("bots.auto.toastInvalid", map[string]any{"err": err.Error()}))
+								return
+							}
+							au.Trigger = "Schedule"
+							au.CronExpr = cronExpr
+							au.Schedule = label
+						}
+						if isEdit {
+							_, err := mgr.UpdateAutomation(b.ID, st.autoEditID, func(dst *bots.Automation) {
+								dst.Title = au.Title
+								dst.Prompt = au.Prompt
+								dst.Precheck = au.Precheck
+								dst.Trigger = au.Trigger
+								dst.Once = au.Once
+								dst.RunAt = au.RunAt
+								dst.CronExpr = au.CronExpr
+								dst.EventSource = au.EventSource
+								dst.EventFilter = au.EventFilter
+								dst.Schedule = au.Schedule
+							})
+							if err != nil {
+								a.showToast(a.tf("bots.auto.toastInvalid", map[string]any{"err": err.Error()}))
+								return
+							}
+						} else {
+							if _, err := mgr.AddAutomation(b.ID, au); err != nil {
+								a.showToast(a.tf("bots.auto.toastInvalid", map[string]any{"err": err.Error()}))
+								return
+							}
+						}
+						st.autoOpen.Set(false)
+						a.showToast(a.tf("bots.auto.toastSaved", map[string]any{"title": au.Title}))
+						a.markBots()
+					})
+				})
+			})
+		})
+	})
+}
+
+func (a *App) openCreateGroupModal() {
+	st := a.ensureBotsState()
+	st.newMenuOpen = false
+	st.ctxMenuKind = ""
+	st.createGroupName.Set("")
+	st.createGroupMode = 0
+	st.createGroupMembers = map[string]bool{}
+	if mgr := a.ensureBotsManager(); mgr != nil {
+		for i, b := range mgr.Bots() {
+			if i < 2 {
+				st.createGroupMembers[b.ID] = true
+			}
+		}
+	}
+	st.createGroupOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) renderCreateGroupModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.createGroupOpen, 460, "", func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			mgr := a.ensureBotsManager()
+			if mgr == nil {
+				return
+			}
+			botsList := mgr.Bots()
+			submitGroup := func() {
+				var members []string
+				for _, b := range botsList {
+					if st.createGroupMembers[b.ID] {
+						members = append(members, b.ID)
+					}
+				}
+				name := strings.TrimSpace(st.createGroupName.Peek())
+				if name == "" {
+					name = a.t("bots.defaultGroupName")
+				}
+				mode := "mention"
+				if st.createGroupMode == 1 && len(members) > 0 {
+					mode = members[0]
+				}
+				grp, err := mgr.CreateGroup(name, members, mode)
+				if err != nil {
+					return
+				}
+				st.createGroupOpen.Set(false)
+				a.openBotGroup(grp.ID)
+				a.showToast(a.tf("bots.toastGroupCreated", map[string]any{"name": grp.Name}))
+			}
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(a.t("bots.modal.createGroupTitle")).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+				)
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("create-grp-x").OnClick(func() {
+					st.createGroupOpen.Set(false)
+				})
+			})
+
+			components.TextField(pal, "create-grp-name", st.createGroupName, a.t("bots.modal.groupNamePlaceholder")).
+				OnSubmit(submitGroup)
+
+			ui.Text(a.t("bots.modal.groupMembersLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, botItem := range botsList {
+					b := botItem
+					sel := st.createGroupMembers[b.ID]
+					chip := ui.ButtonBase().Key("grp-pick-bot-"+b.ID).Label(b.Name).Style(
+						s.Padding(5, 10), s.Radius(components.RadiusPill), s.BorderWidth(1),
+						s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer), components.HoverTransition,
+					).OnClick(func() {
+						st.createGroupMembers[b.ID] = !sel
+						a.markBots()
+					})
+					if sel {
+						chip.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+					} else {
+						chip.Style(s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
+					}
+					chip.Children(func() {
+						a.renderBotAvatar(pal, b.Avatar, 18, nil)
+						ui.Text(b.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+						if sel {
+							ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
+						}
+					})
+				}
+			})
+
+			ui.Text(a.t("bots.modal.groupRoutingLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				modeLabels := []string{a.t("bots.groupModeMention"), a.t("bots.groupModeCoordinator")}
+				for idx, lbl := range modeLabels {
+					i := idx
+					active := st.createGroupMode == i
+					btn := ui.ButtonBase().Key("grp-mode-opt-"+string(rune('0'+i))).Label(lbl).Style(
+						s.Padding(6, 11), s.Radius(10), s.BorderWidth(1), s.Cursor(s.CursorPointer),
+					).OnClick(func() {
+						st.createGroupMode = i
+						a.markBots()
+					})
+					if active {
+						btn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+					} else {
+						btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
+					}
+					btn.Children(func() {
+						ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+					})
+				}
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
+				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("create-grp-cancel").OnClick(func() {
+					st.createGroupOpen.Set(false)
+				})
+				components.PrimaryButton(pal, a.t("bots.modal.createGroupBtn"), icons.check).Key("create-grp-submit").OnClick(submitGroup)
+			})
+		})
+	})
+}
+
+func (a *App) openBotPermPicker(botID string, forSettings bool, anchor ui.Rect) {
+	st := a.ensureBotsState()
+	st.newMenuOpen = false
+	st.ctxMenuKind = ""
+	if a.ModelPicker.Open && a.ModelPicker.ForBots {
+		a.closeModelPicker()
+	}
+	if st.permPickerOpen && st.permPickerForSettings == forSettings && st.permPickerBotID == botID {
+		st.permPickerOpen = false
+		a.markBots()
+		return
+	}
+	st.permPickerOpen = true
+	st.permPickerForSettings = forSettings
+	st.permPickerBotID = botID
+	st.permPickerAnchor = anchor
+	a.markBots()
+}
+
+func (a *App) renderBotPermPickerPopover(pal components.Palette, st *botsUIState) {
+	openWatch := func() bool {
+		a.sig.botsRev.Get()
+		return st.permPickerOpen
+	}
+	ui.DynamicOn(openWatch, func(open bool) {
+		if !open {
+			return
+		}
+		dismiss := func() {
+			st.permPickerOpen = false
+			a.markBots()
+		}
+		winBounds := a.currentWinBounds()
+		curMode := botPermissionModes[0]
+		if st.permPickerForSettings {
+			if strings.TrimSpace(a.BotsDefaultPermission) != "" {
+				curMode = a.BotsDefaultPermission
+			}
+		} else if mgr := a.ensureBotsManager(); mgr != nil {
+			if b := mgr.BotByID(st.permPickerBotID); b != nil && strings.TrimSpace(b.PermissionMode) != "" {
+				curMode = b.PermissionMode
+			}
+		}
+
+		type permChoice struct {
+			canonical string
+			descKey   string
+			danger    bool
+		}
+		choices := []permChoice{
+			{"Ask for approval", "bots.perm.askDesc", false},
+			{"Accept edits", "bots.perm.acceptEditsDesc", false},
+			{"Approve for me", "bots.perm.autoDesc", false},
+			{"Full access", "bots.perm.fullDesc", true},
+		}
+
+		const cardW float32 = 324
+		const estH float32 = 248
+		const pad float32 = 12
+		const gap float32 = 6
+		anchor := st.permPickerAnchor
+		rawX := anchor.X
+		if anchor.W > 0 && winBounds.W > 0 && rawX+cardW+pad > winBounds.W {
+			rawX = anchor.X + anchor.W - cardW
+		}
+		rawY := anchor.Y + anchor.H + gap
+		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
+			rawY = anchor.Y - gap - estH
+		}
+		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
+
+		ui.Overlay(func() {
+			layer := ui.Box().Key("bot-perm-pop-layer").Modal().
+				OverlayShortcut(0, ui.KeyEscape, dismiss).
+				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(115))
+			layer.Children(func() {
+				components.MenuBackdrop("bot-perm-pop-backdrop", 115, dismiss).Label("Dismiss permission picker")
+				card := components.MenuCard(pal, "bot-perm-pop-card", px, py, cardW, 116)
+				card.Style(s.Padding(8), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6, 4, 6), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(icons.shield).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						ui.Text(a.t("bots.permissionMode")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+					})
+					for _, ch := range choices {
+						opt := ch
+						selected := strings.EqualFold(curMode, opt.canonical)
+						lbl := a.botPermissionLabel(opt.canonical)
+						desc := a.t(opt.descKey)
+						rowAttrs := []s.Attr{
+							s.Width(s.Fill), s.Padding(8, 10), s.Radius(9),
+							s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8),
+							s.Cursor(s.CursorPointer), components.HoverTransition,
+						}
+						if selected {
+							rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
+						} else {
+							rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						row := ui.ButtonBase().Key("bot-perm-opt-" + opt.canonical).Label(lbl).Style(rowAttrs...).OnClick(func() {
+							st.permPickerOpen = false
+							if st.permPickerForSettings {
+								a.BotsDefaultPermission = opt.canonical
+								a.savePreferences()
+								a.markSettings()
+							} else if mgr := a.ensureBotsManager(); mgr != nil && st.permPickerBotID != "" {
+								_ = mgr.SetPermissionMode(st.permPickerBotID, opt.canonical)
+								a.showToast(a.tf("bots.toastPermUpdated", map[string]any{"mode": lbl}))
+							}
+							a.markBots()
+						})
+						row.Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								titleCol := pal.Text
+								if opt.danger {
+									titleCol = pal.Danger
+								}
+								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleCol), s.SingleLine(true))
+								ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+							})
+							if selected {
+								checkCol := pal.Success
+								if opt.danger {
+									checkCol = pal.Danger
+								}
+								ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(checkCol), s.NoShrink(true))
+							}
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderBotsNewMenuPopover(pal components.Palette, st *botsUIState) {
+	ui.Dynamic(func() {
+		a.sig.botsRev.Get()
+		if !st.newMenuOpen {
+			return
+		}
+		const (
+			menuW float32 = 244
+			menuH float32 = 216
+		)
+		anchor := st.newMenuAnchor
+		// Align the popover's right edge with the "+ New" button's right edge, directly below it.
+		rawX := anchor.X + anchor.W - menuW
+		rawY := anchor.Y + anchor.H + 6
+		if anchor.W <= 0 {
+			rawX = 76
+			rawY = 88
+		}
+		x, y := components.ClampPosition(rawX, rawY, menuW, menuH, 12, a.currentWinBounds())
+		components.MenuBackdrop("bots-new-menu-backdrop", 90, func() {
+			st.newMenuOpen = false
+			a.markBots()
+		})
+		components.MenuCard(pal, "bots-new-menu-card", x, y, menuW, 100).Children(func() {
+			components.MenuItem(pal, "bots-menu-new-bot", icons.bot, a.t("bots.menu.newBot"), "", nil).OnClick(func() {
+				st.newMenuOpen = false
+				a.openCreateBotModal()
+			})
+			components.MenuItem(pal, "bots-menu-templates", icons.sparkles, a.t("bots.menu.templates"), "", nil).OnClick(func() {
+				st.newMenuOpen = false
+				a.openBotTemplatesModal()
+			})
+			components.MenuItem(pal, "bots-menu-new-group", icons.chatIcon, a.t("bots.menu.newGroup"), "", nil).OnClick(func() {
+				st.newMenuOpen = false
+				a.openCreateGroupModal()
+			})
+			components.MenuDivider(pal)
+			components.MenuItem(pal, "bots-menu-import", icons.refresh, a.t("bots.menu.import"), "", nil).OnClick(func() {
+				st.newMenuOpen = false
+				a.openImportBotModal()
+			})
+			components.MenuItem(pal, "bots-menu-sim", icons.sparkles, a.t("bots.menu.simulate"), "", nil).OnClick(func() {
+				st.newMenuOpen = false
+				a.openSimInboundModal()
+			})
+		})
+	})
+}
+
+func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUIState) {
+	ui.Dynamic(func() {
+		a.sig.botsRev.Get()
+		if st.ctxMenuKind == "" || st.ctxMenuID == "" {
+			return
+		}
+		mgr := a.ensureBotsManager()
+		if mgr == nil {
+			return
+		}
+		const (
+			menuW float32 = 200
+			menuH float32 = 96
+		)
+		anchor := st.ctxMenuAnchor
+		x, y := components.ClampPosition(anchor.X+16, anchor.Y+anchor.H+4, menuW, menuH, 12, a.currentWinBounds())
+		components.MenuBackdrop("bots-ctx-backdrop", 90, a.closeBotContextMenu)
+		components.MenuCard(pal, "bots-ctx-card", x, y, menuW, 100).Children(func() {
+			switch st.ctxMenuKind {
+			case "bot":
+				b := mgr.BotByID(st.ctxMenuID)
+				if b == nil {
+					return
+				}
+				pauseLabel := a.t("bots.pauseTitle")
+				pauseIcon := icons.stopSquare
+				if b.Paused {
+					pauseLabel = a.t("bots.resume")
+					pauseIcon = icons.resume
+				}
+				components.MenuItem(pal, "bot-ctx-avatar", icons.edit, a.t("bots.avatar.title"), "", nil).OnClick(func() {
+					a.closeBotContextMenu()
+					a.openEditBotAvatarModal(b.ID)
+				})
+				components.MenuItem(pal, "bot-ctx-pause", pauseIcon, pauseLabel, "", nil).OnClick(func() {
+					a.closeBotContextMenu()
+					_, _ = mgr.TogglePause(b.ID)
+				})
+				components.MenuDivider(pal)
+				components.MenuItem(pal, "bot-ctx-delete", icons.trash, a.t("bots.deleteBot"), "", nil).OnClick(func() {
+					a.openDeleteBotConfirm(b)
+				})
+			case "chat":
+				parts := strings.SplitN(st.ctxMenuID, "::", 2)
+				if len(parts) != 2 {
+					return
+				}
+				botID, chatID := parts[0], parts[1]
+				b := mgr.BotByID(botID)
+				if b == nil {
+					return
+				}
+				isHome := len(b.Chats) > 0 && b.Chats[0].ID == chatID
+				components.MenuItem(pal, "chat-ctx-reset", icons.refresh, a.t("bots.resetContext"), "", nil).OnClick(func() {
+					a.closeBotContextMenu()
+					if mgr.ResetChatSession(botID, chatID, false) == nil {
+						a.showToast(a.t("bots.toastContextReset"))
+					}
+				})
+				if !isHome {
+					components.MenuDivider(pal)
+					components.MenuItem(pal, "chat-ctx-delete", icons.trash, a.t("bots.deleteChat"), "", nil).OnClick(func() {
+						a.closeBotContextMenu()
+						a.deleteBotChat(botID, chatID)
+					})
+				}
+			case "group":
+				g := mgr.GroupByID(st.ctxMenuID)
+				if g == nil {
+					return
+				}
+				components.MenuItem(pal, "grp-ctx-delete", icons.trash, a.t("bots.deleteGroup"), "", nil).OnClick(func() {
+					a.openDeleteGroupConfirm(g)
+				})
+			}
+		})
+	})
+}
+
+func (a *App) renderDeleteBotOrGroupModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.deleteOpen, 420, "", func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			title := a.t("bots.confirmDeleteBotTitle")
+			body := a.tf("bots.confirmDeleteBotBody", map[string]any{"name": st.deleteName, "slug": st.deleteSlug})
+			cta := a.t("bots.deleteBot")
+			if st.deleteKind == "group" {
+				title = a.t("bots.confirmDeleteGroupTitle")
+				body = a.tf("bots.confirmDeleteGroupBody", map[string]any{"name": st.deleteName})
+				cta = a.t("bots.deleteGroup")
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(title).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+				)
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("confirm-del-bot-x").OnClick(func() {
+					st.deleteOpen.Set(false)
+				})
+			})
+			ui.Text(body).Style(s.FontSize(13), s.TextColor(pal.TextSecondary))
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
+				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("confirm-del-bot-cancel").OnClick(func() {
+					st.deleteOpen.Set(false)
+				})
+				delBtn := ui.ButtonBase().Key("confirm-del-bot-go").Label(cta).Style(
+					s.Padding(6, 14), s.Radius(components.RadiusControl), s.Background(pal.Danger), s.TextColor(pal.PrimaryText),
+					s.Gap(6), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Hover(s.Opacity(0.9)), components.PressScale(0.97), components.HoverTransition,
+				).OnClick(func() {
+					a.confirmDeleteBotOrGroup()
+				})
+				delBtn.Children(func() {
+					ui.Icon(icons.trash).Style(s.FontSize(13), s.TextColor(pal.PrimaryText))
+					ui.Text(cta).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.PrimaryText), s.SingleLine(true))
+				})
+			})
+		})
+	})
+}
+
+func localHostLabel(a *App) string {
+	switch runtime.GOOS {
+	case "darwin":
+		return a.t("bots.hostLocalMac")
+	case "windows":
+		return a.t("bots.hostLocalWin")
+	default:
+		return a.t("bots.hostLocalLinux")
+	}
+}
+
+// renderCreateBotModal mirrors Orca's clean New Bot dialog:
+// Avatar (with edit badge) + large inline name input, generous role textarea,
+// two-column Host & Agent selectors, dashed "+ Link to project" pill, and
+// footer with "Templates" switcher + monochrome "Create ⌘↵" CTA.
+func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.createOpen, 500, "", func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+
+			hostOptions := []string{localHostLabel(a)}
+			curHost := hostOptions[st.createHostIdx%len(hostOptions)]
+			a.ensureCreateBotAgentDefaults(st)
+			curAgentLabel := a.botAgentModelDisplay(st.createProv, st.createModel, st.createEffort)
+
+			submitCreate := func() {
+				mgr := a.ensureBotsManager()
+				if mgr == nil {
+					return
+				}
+				prov := string(st.createProv)
+				if strings.TrimSpace(prov) == "" {
+					prov = "claude"
+				}
+				var allowedRepos []string
+				for _, r := range a.Repos {
+					if st.createLinkedRepos[r.Name] {
+						allowedRepos = append(allowedRepos, r.Name)
+					}
+				}
+				perm := a.BotsDefaultPermission
+				if strings.TrimSpace(perm) == "" {
+					perm = botPermissionModes[0]
+				}
+				botName := strings.TrimSpace(st.createName.Peek())
+				if botName == "" && st.createTplID != "" {
+					for _, rawTpl := range bots.BuiltInTemplates() {
+						if rawTpl.ID == st.createTplID {
+							botName = a.localizedBotTemplate(rawTpl).Name
+							break
+						}
+					}
+				}
+				if botName == "" {
+					botName = a.t("bots.defaultBotName")
+				}
+				b, err := mgr.CreateBot(bots.CreateBotInput{
+					Name:           botName,
+					Avatar:         st.createAvatar,
+					Host:           curHost,
+					TemplateID:     st.createTplID,
+					Purpose:        strings.TrimSpace(st.createPurpose.Peek()),
+					WelcomeText:    a.tf("bots.welcomeMessage", map[string]any{"name": botName}),
+					Provider:       prov,
+					Model:          st.createModel,
+					Effort:         st.createEffort,
+					ServiceTier:    st.createServiceTier,
+					PermissionMode: perm,
+					AllowedRepos:   allowedRepos,
+					OwnerName:      "Owner",
+				})
+				if err != nil {
+					return
+				}
+				if strings.HasPrefix(st.createAvatar, "file:") {
+					src := strings.TrimSpace(strings.TrimPrefix(st.createAvatar, "file:"))
+					_, _ = mgr.SetBotAvatarFile(b.ID, src)
+				}
+				if a.ModelPicker.Open && a.ModelPicker.ForBots {
+					a.closeModelPicker()
+				}
+				st.createOpen.Set(false)
+				firstChat := ""
+				if len(b.Chats) > 0 {
+					firstChat = b.Chats[0].ID
+				}
+				a.openBotChat(b.ID, firstChat)
+				a.showToast(a.tf("bots.toastCreated", map[string]any{"name": b.Name}))
+			}
+
+			// Header row: title + close X
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(a.t("bots.modal.createTitle")).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+				)
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("create-bot-x").OnClick(func() {
+					st.createOpen.Set(false)
+				})
+			})
+
+			// Hero row: 64x64 Mascot Avatar + floating edit badge + large borderless Name input
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Padding(4, 0, 2, 0)).Children(func() {
+				ui.Box().Style(s.Width(68), s.Height(68), s.NoShrink(true)).Children(func() {
+					ui.ButtonBase().Key("create-bot-avatar-btn").Label(a.t("bots.modal.changeAvatar")).Style(
+						s.Width(64), s.Height(64), s.Cursor(s.CursorPointer), components.PressScale(0.96),
+					).OnClick(func() {
+						st.createAvatarPick = !st.createAvatarPick
+						if st.createAvatarPick {
+							a.syncAvatarStudioFromSpec(st.createAvatar)
+						}
+						a.markBots()
+					}).Children(func() {
+						a.renderBotAvatar(pal, st.createAvatar, 64, nil)
+					})
+					// Floating circular edit pencil badge at bottom-right
+					ui.ButtonBase().Key("create-bot-avatar-edit").Label(a.t("bots.modal.changeAvatar")).Style(
+						s.Position(s.Absolute), s.Right(0), s.Bottom(0),
+						s.Width(24), s.Height(24), s.Radius(components.RadiusPill),
+						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+						s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: pal.ShadowSoft}),
+					).OnClick(func() {
+						st.createAvatarPick = !st.createAvatarPick
+						if st.createAvatarPick {
+							a.syncAvatarStudioFromSpec(st.createAvatar)
+						}
+						a.markBots()
+					}).Children(func() {
+						ui.Icon(icons.edit).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					})
+				})
+
+				ui.TextInputBase(st.createName).
+					Placeholder(a.t("bots.modal.namePlaceholder")).
+					OnSubmit(submitCreate).
+					Key("create-bot-name").
+					Style(
+						s.Grow(1), s.MinWidth(0), s.FontSize(20), s.FontWeight(components.WeightMedium),
+						s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted),
+						s.Padding(6, 2),
+					)
+			})
+
+			// Expandable Avatar Studio (12 unified mascots + 10 colors + Emoji/Text + Local Image)
+			if st.createAvatarPick {
+				a.renderBotAvatarStudio(pal, st, "create", st.createAvatar, func(next string) {
+					st.createAvatar = next
+					a.markBots()
+				}, func() {
+					a.pickBotAvatarImage(func(path string) {
+						st.createAvatar = "file:" + path
+						a.markBots()
+					})
+				})
+			}
+
+			// Spacious multi-line role / SOUL.md textarea ("Who it is and what it does")
+			components.TextArea(pal, "create-bot-purpose", st.createPurpose, a.t("bots.modal.purposePlaceholder")).
+				Lines(4, 7).
+				Style(s.Radius(12), s.Padding(11, 13), s.FontSize(13))
+
+			// Two-column Host & Agent dropdown row
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+					ui.Text(a.t("bots.modal.hostLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					ui.ButtonBase().Key("create-bot-host").Label(curHost).Style(
+						s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
+						s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+					).OnClick(func() {
+						st.createHostIdx = (st.createHostIdx + 1) % len(hostOptions)
+						a.markBots()
+					}).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
+							ui.Icon(icons.terminal).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+							ui.Text(curHost).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+						})
+						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					})
+				})
+
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+					ui.Text(a.t("bots.modal.agentLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					var provBtn ui.Element
+					provBtn = ui.ButtonBase().Key("create-bot-prov").Label(curAgentLabel).Style(
+						s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
+						s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+					).OnClick(func() {
+						a.openBotModelPicker("create", "", st.createProv, provBtn.Bounds())
+					})
+					provBtn.Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+							renderProviderIcon(st.createProv, 15, pal)
+							ui.Text(curAgentLabel).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+						})
+						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					})
+				})
+			})
+
+			// "+ Link to project" dashed pill + linked repo chips
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
+				for _, repo := range a.Repos {
+					rName := repo.Name
+					if !st.createLinkedRepos[rName] {
+						continue
+					}
+					components.RemovableChip(pal, "unlink-repo-"+rName, "@"+rName, icons.closeX).OnClick(func() {
+						delete(st.createLinkedRepos, rName)
+						a.markBots()
+					})
+				}
+				ui.ButtonBase().Key("create-bot-link-project").Label(a.t("bots.modal.linkProject")).Style(
+					s.Padding(5, 11), s.Radius(components.RadiusPill),
+					s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.Border),
+					s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+				).OnClick(func() {
+					// Toggle next available registered repository into linked projects.
+					if len(a.Repos) == 0 {
+						a.showToast(a.t("bots.modal.noReposToLink"))
+						return
+					}
+					added := false
+					for _, r := range a.Repos {
+						if !st.createLinkedRepos[r.Name] {
+							st.createLinkedRepos[r.Name] = true
+							added = true
+							break
+						}
+					}
+					if !added {
+						clear(st.createLinkedRepos)
+					}
+					a.markBots()
+				}).Children(func() {
+					ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					ui.Text(a.t("bots.modal.linkProject")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+				})
+			})
+
+			// Footer: Templates switcher + Create [⌘↵]
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(10), s.Padding(8, 0, 0, 0)).Children(func() {
+				components.GhostButton(pal, a.t("bots.modal.templatesBtn"), icons.sparkles, pal.Text, false).Key("create-bot-open-tpls").OnClick(func() {
+					a.openBotTemplatesModal()
+				})
+				components.PrimaryKeycapButton(pal, a.t("bots.modal.createBtn"), "⌘↵", a.t("bots.modal.createBtn")).Key("create-bot-confirm").OnClick(submitCreate)
+			})
+		})
+	})
+}
+
+// renderBotTemplatesModal mirrors Orca's two-pane Bot Templates browser:
+// Left: search + category filter pills + grouped scrollable template list.
+// Right: rich detail preview (avatar, tagline, Use Template CTA, sample chat card,
+// "What it does first", and "What's included" skill/trigger/connector breakdown).
+func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.templatesOpen, 920, "", func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			q := strings.ToLower(strings.TrimSpace(st.tplSearch.Get()))
+			rawTpls := bots.BuiltInTemplates()
+			allTpls := make([]bots.BotTemplate, 0, len(rawTpls))
+			for _, rt := range rawTpls {
+				allTpls = append(allTpls, a.localizedBotTemplate(rt))
+			}
+
+			type catDef struct {
+				id       string
+				labelKey string
+			}
+			cats := []catDef{
+				{"", "bots.tpl.catAll"},
+				{"coding", "bots.tpl.catCoding"},
+				{"release", "bots.tpl.catRelease"},
+				{"support", "bots.tpl.catSupport"},
+				{"planning", "bots.tpl.catPlanning"},
+				{"ops", "bots.tpl.catOps"},
+				{"personal", "bots.tpl.catPersonal"},
+			}
+			catLabel := func(catID string) string {
+				for _, c := range cats {
+					if c.id == catID {
+						return a.t(c.labelKey)
+					}
+				}
+				return catID
+			}
+
+			var filtered []bots.BotTemplate
+			for _, t := range allTpls {
+				if st.tplCategory != "" && t.Category != st.tplCategory {
+					continue
+				}
+				if q != "" && !strings.Contains(strings.ToLower(t.Name+" "+t.Desc+" "+t.SkillTitle+" "+t.Category), q) {
+					continue
+				}
+				filtered = append(filtered, t)
+			}
+
+			var selected bots.BotTemplate
+			foundSel := false
+			for _, t := range filtered {
+				if t.ID == st.tplSelectedID {
+					selected = t
+					foundSel = true
+					break
+				}
+			}
+			if !foundSel && len(filtered) > 0 {
+				selected = filtered[0]
+				st.tplSelectedID = selected.ID
+				foundSel = true
+			}
+
+			// Top Header Bar
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(0, 0, 12, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
+			).Children(func() {
+				ui.Text(a.t("bots.tpl.title")).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+				)
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					components.GhostButton(pal, a.t("bots.tpl.fromLink"), icons.external, pal.TextSecondary, false).Key("tpl-hdr-import").OnClick(func() {
+						a.openImportBotModal()
+					})
+					components.SecondaryButton(pal, a.t("bots.tpl.blankBot"), icons.plus).Key("tpl-hdr-blank").OnClick(func() {
+						a.openCreateBotModal()
+					})
+					components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("tpl-hdr-close").OnClick(func() {
+						st.templatesOpen.Set(false)
+					})
+				})
+			})
+
+			// Two-Pane Body (Left ~56% catalog, Right ~44% live detail preview)
+			ui.Row().Style(s.Width(s.Fill), s.Height(520), s.Gap(0)).Children(func() {
+				// LEFT PANE: Search + Category pills + Grouped template list
+				ui.Column().Style(s.Grow(56), s.MinWidth(0), s.Height(s.Fill), s.Padding(12, 16, 0, 0), s.Gap(10)).Children(func() {
+					components.SearchInput(pal, st.tplSearch, a.t("bots.tpl.searchPlaceholder"), icons.search).Key("tpl-search-input")
+
+					// Category filter pills
+					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
+						for _, c := range cats {
+							cat := c
+							active := st.tplCategory == cat.id
+							pill := ui.ButtonBase().Key("tpl-cat-"+cat.id).Label(a.t(cat.labelKey)).Style(
+								s.Padding(4, 10), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer),
+								components.HoverTransition,
+							).OnClick(func() {
+								st.tplCategory = cat.id
+								a.markBots()
+							})
+							if active {
+								pill.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+							} else {
+								pill.Style(s.Background(pal.Surface), s.BorderColor(pal.BorderSubtle), s.Hover(s.Background(pal.SurfaceHover)))
+							}
+							pill.Children(func() {
+								fg := pal.TextSecondary
+								w := components.WeightRegular
+								if active {
+									fg = pal.Text
+									w = components.WeightMedium
+								}
+								ui.Text(a.t(cat.labelKey)).Style(s.FontSize(11), s.FontWeight(w), s.TextColor(fg), s.SingleLine(true))
+							})
+						}
+					})
+
+					// Grouped scrollable template rows
+					ui.ScrollView().Key("tpl-list-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(0, 4, 12, 0)).Children(func() {
+							lastCat := ""
+							for _, item := range filtered {
+								tpl := item
+								if tpl.Category != lastCat {
+									lastCat = tpl.Category
+									ui.Text(catLabel(tpl.Category)).Style(
+										s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted),
+										s.Padding(8, 6, 4, 6),
+									)
+								}
+								isSel := foundSel && selected.ID == tpl.ID
+								row := ui.ButtonBase().Key("tpl-row-"+tpl.ID).Label(tpl.Name).Style(
+									s.Width(s.Fill), s.Padding(8, 10), s.Radius(12), s.Align(s.Center), s.Gap(10),
+									s.Cursor(s.CursorPointer), components.HoverTransition,
+								).OnClick(func() {
+									st.tplSelectedID = tpl.ID
+									a.markBots()
+								})
+								if isSel {
+									row.Style(s.Background(pal.SurfaceMuted))
+								} else {
+									row.Style(s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								row.Children(func() {
+									a.renderBotAvatar(pal, tpl.Avatar, 36, nil)
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+										ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+											ui.Text(tpl.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+											if tpl.NeedsSetup {
+												components.Badge(pal.SurfaceMuted, pal.TextMuted, a.t("bots.tpl.needsSetup"))
+											}
+										})
+										ui.Text(tpl.Desc).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+									})
+									if isSel {
+										components.SecondaryButton(pal, a.t("bots.tpl.useShort"), nil).Key("tpl-row-use-" + tpl.ID).OnClick(func() {
+											a.openCreateBotFromTemplate(tpl)
+										})
+									}
+								})
+							}
+						})
+					})
+				})
+
+				// RIGHT PANE: Detail Preview
+				ui.ScrollView().Key("tpl-detail-scroll").Style(
+					s.Grow(44), s.MinWidth(0), s.Height(s.Fill),
+					s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
+					s.Padding(14, 4, 14, 18),
+				).Children(func() {
+					if !foundSel {
+						return
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+						// Avatar + Title + Category/Provider
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+							a.renderBotAvatar(pal, selected.Avatar, 50, nil)
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+								ui.Text(selected.Name).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+								ui.Text(a.tf("bots.tpl.providedBy", map[string]any{"category": catLabel(selected.Category)})).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+							})
+						})
+
+						ui.Text(selected.Desc).Style(s.FontSize(13), s.TextColor(pal.Text))
+
+						// Full-width "Use template..." primary button
+						components.PrimaryButton(pal, a.t("bots.tpl.useTemplate"), nil).Key("tpl-use-cta").Style(
+							s.Width(s.Fill), s.Justify(s.Center), s.Padding(8, 14),
+						).OnClick(func() {
+							a.openCreateBotFromTemplate(selected)
+						})
+
+						// Example message preview card
+						if selected.SampleOutput != "" {
+							components.Card(pal).Style(s.Padding(11, 13), s.Radius(12)).Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+										a.renderBotAvatar(pal, selected.Avatar, 16, nil)
+										ui.Text(selected.Name).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+										ui.Text(a.t("bots.tpl.inItsSession")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+									})
+									ui.Text(selected.SampleOutput).Style(s.FontSize(12), s.TextColor(pal.Text))
+								})
+							})
+						}
+
+						// "What it does first"
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Text(a.t("bots.tpl.firstSteps")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+							ui.Text(selected.FirstSteps).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+						})
+
+						// "What's included" (Skill + Trigger + Connector)
+						ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+							ui.Text(a.t("bots.tpl.included")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+							if selected.SkillTitle != "" {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
+									ui.Icon(icons.fileCode).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+										ui.Text(selected.SkillTitle).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+										ui.Text(selected.SkillDesc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+									})
+								})
+							}
+							if selected.TriggerTitle != "" {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+									ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(8)).Children(func() {
+										ui.Icon(icons.sparkles).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+											ui.Text(selected.TriggerTitle).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+											ui.Text(selected.TriggerDesc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+										})
+									})
+									ui.Text(selected.TriggerMode).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+								})
+							}
+							if selected.ConnectorKind != "" {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+										ui.Icon(icons.globe).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+										ui.Text(a.botConnectorName(selected.ConnectorKind)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+									})
+									ui.Text(a.t("bots.tpl.notConnected")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+								})
+							}
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.connectorOpen, 820, "", func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			q := strings.ToLower(strings.TrimSpace(st.connectorSearch.Get()))
+			b := a.activeBot()
+			mgr := a.ensureBotsManager()
+			if b == nil || mgr == nil {
+				return
+			}
+
+			enabledMap := map[bots.ConnectorKind]bots.ConnectorConfig{}
+			for _, ec := range b.Connectors {
+				if ec.Enabled {
+					enabledMap[ec.Kind] = ec
+				}
+			}
+
+			catalog := bots.ConnectorCatalog()
+			cats := []struct {
+				id       string
+				labelKey string
+			}{
+				{"", "bots.apps.cat.all"},
+				{"coding", "bots.apps.cat.coding"},
+				{"messaging", "bots.apps.cat.messaging"},
+				{"monitoring", "bots.apps.cat.monitoring"},
+				{"docs", "bots.apps.cat.docs"},
+				{"email", "bots.apps.cat.email"},
+				{"support", "bots.apps.cat.support"},
+				{"composio", "bots.apps.cat.composio"},
+				{"custom", "bots.apps.cat.custom"},
+			}
+
+			var filtered []bots.ConnectorMeta
+			for _, m := range catalog {
+				if st.connectorCategory != "" && m.Category != st.connectorCategory {
+					continue
+				}
+				name := a.botConnectorName(m.Kind)
+				desc := a.botConnectorDesc(m.Kind, m.Desc)
+				if q != "" &&
+					!strings.Contains(strings.ToLower(name+" "+desc+" "+string(m.Kind)), q) {
+					continue
+				}
+				filtered = append(filtered, m)
+			}
+
+			startConfig := func(meta bots.ConnectorMeta) {
+				cancelConnectorOAuth(st)
+				st.connectorSelected = meta.Kind
+				st.connectorConfiguring = meta.Kind
+				st.connectorShowAdvanced = false
+				st.connectorCLIBusy = false
+				st.connectorToken.Set("")
+				st.connectorAppID.Set("")
+				st.connectorCustomName.Set(a.botConnectorName(meta.Kind))
+				st.connectorMCPTransport.Set(0)
+				st.connectorMCPCmd.Set("")
+				st.connectorMCPArgs.Set("")
+				defURL := meta.DefaultMCPURL
+				if existing, ok := enabledMap[meta.Kind]; ok {
+					if u := existing.Settings["url"]; u != "" {
+						defURL = u
+					}
+					if aid := existing.Settings["app_id"]; aid != "" {
+						st.connectorAppID.Set(aid)
+					}
+					if nm := existing.Settings["name"]; nm != "" {
+						st.connectorCustomName.Set(nm)
+					}
+					if strings.EqualFold(existing.Settings["transport"], "stdio") || strings.TrimSpace(existing.Settings["command"]) != "" {
+						st.connectorMCPTransport.Set(1)
+						st.connectorMCPCmd.Set(existing.Settings["command"])
+						st.connectorMCPArgs.Set(existing.Settings["args"])
+					}
+				}
+				st.connectorURL.Set(defURL)
+				a.markBots()
+			}
+
+			// Header: "Add apps to {BotName}" + close X
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				ui.Text(a.tf("bots.apps.title", map[string]any{"name": b.Name})).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+				)
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("conn-close-x").OnClick(func() {
+					cancelConnectorOAuth(st)
+					st.connectorOpen.Set(false)
+				})
+			})
+
+			// Search bar + "+ Add by URL" button
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					components.SearchInput(pal, st.connectorSearch, a.t("bots.apps.searchPlaceholder"), icons.search).Key("conn-search-input")
+				})
+				components.SecondaryButton(pal, a.t("bots.apps.addByURL"), icons.plus).Key("conn-add-by-url").OnClick(func() {
+					for _, m := range catalog {
+						if m.Kind == bots.ConnectorMCP {
+							startConfig(m)
+							break
+						}
+					}
+				})
+			})
+
+			// Category filter pills (Orca-style solid active monochrome pill)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, c := range cats {
+					cat := c
+					active := st.connectorCategory == cat.id
+					pill := ui.ButtonBase().Key("app-cat-"+cat.id).Label(a.t(cat.labelKey)).Style(
+						s.Padding(5, 12), s.Radius(components.RadiusPill), s.Cursor(s.CursorPointer), components.HoverTransition,
+					).OnClick(func() {
+						st.connectorCategory = cat.id
+						st.connectorConfiguring = ""
+						a.markBots()
+					})
+					fg := pal.TextSecondary
+					if active {
+						pill.Style(s.Background(pal.PrimaryBg))
+						fg = pal.PrimaryText
+					} else {
+						pill.Style(s.Background(pal.SurfaceMuted), s.Hover(s.Background(pal.SurfaceHover)))
+					}
+					pill.Children(func() {
+						ui.Text(a.t(cat.labelKey)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
+					})
+				}
+			})
+
+			// Count header
+			ui.Text(a.tf("bots.apps.count", map[string]any{"count": len(filtered)})).Style(
+				s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted),
+			)
+
+			// 2-Column App Grid
+			gridMaxH := float32(390)
+			if st.connectorConfiguring != "" {
+				gridMaxH = 225
+			}
+			ui.ScrollView().Key("conn-grid-scroll").Style(s.Width(s.Fill), s.MaxHeight(gridMaxH)).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(2, s.Fr(1))), s.Gap(10), s.Padding(2, 4, 8, 2)).Children(func() {
+					for _, metaItem := range filtered {
+						m := metaItem
+						_, isAdded := enabledMap[m.Kind]
+						hasShared := !isAdded && mgr.HasReusableConnector(m.Kind)
+						isConf := st.connectorConfiguring == m.Kind
+						name := a.botConnectorName(m.Kind)
+						desc := a.botConnectorDesc(m.Kind, m.Desc)
+						rowAttrs := []s.Attr{
+							s.Width(s.Fill), s.Padding(8, 10), s.Radius(12),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+							components.HoverTransition,
+						}
+						if isConf {
+							rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderStrong))
+						} else {
+							rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						ui.Row().Key("app-row-" + string(m.Kind)).Style(rowAttrs...).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.MinWidth(0)).Children(func() {
+								renderBotAppIcon(pal, m.Kind, 36)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+										ui.Text(name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+										if hasShared && m.AuthMode != bots.ConnectorAuthNone {
+											components.Badge(pal.SuccessBg, pal.Success, a.t("bots.apps.savedBadge"))
+										}
+									})
+									ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								})
+							})
+							btnLbl := a.t("bots.apps.addBtn")
+							if isAdded {
+								btnLbl = a.t("bots.apps.addedBtn")
+							} else if !hasShared && (m.AuthMode == bots.ConnectorAuthOAuth || m.AuthMode == bots.ConnectorAuthLocalCLI) {
+								btnLbl = a.t("bots.apps.signInBtn")
+							}
+							btn := ui.ButtonBase().Key("app-add-"+string(m.Kind)).Label(btnLbl+" "+name).Style(
+								s.Padding(5, 13), s.Radius(components.RadiusPill), s.BorderWidth(1), s.NoShrink(true),
+								s.Align(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), components.HoverTransition,
+							).OnClick(func() {
+								// Reuse host-level already-authenticated credentials in 1 click without re-login.
+								if hasShared {
+									cancelConnectorOAuth(st)
+									st.connectorConfiguring = ""
+									if _, err := mgr.AttachSharedConnector(b.ID, m.Kind); err == nil {
+										a.showToast(a.tf("bots.apps.reusedToast", map[string]any{"kind": name}))
+										a.markBots()
+										return
+									}
+								}
+								// Zero-auth MCP apps (e.g. Context7) connect in 1 click without a token form.
+								if !isAdded && m.AuthMode == bots.ConnectorAuthNone && m.DefaultMCPURL != "" {
+									cancelConnectorOAuth(st)
+									st.connectorConfiguring = ""
+									_, _ = mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{
+										Kind:     m.Kind,
+										Enabled:  true,
+										Target:   m.DefaultMCPURL,
+										Settings: map[string]string{"url": m.DefaultMCPURL, "auth": "none"},
+									}, "")
+									a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": name}))
+									a.markBots()
+									return
+								}
+								startConfig(m)
+							})
+							if isAdded {
+								btn.Style(s.Background(pal.SuccessBg), s.BorderColor(pal.Success))
+								btn.Children(func() {
+									ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
+									ui.Text(btnLbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Success), s.SingleLine(true))
+								})
+							} else {
+								btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)))
+								btn.Children(func() {
+									ui.Text(btnLbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+								})
+							}
+						})
+					}
+				})
+			})
+
+			// Inline direct-local configuration drawer when an app is selected for Add / Edit
+			if st.connectorConfiguring != "" {
+				var confMeta bots.ConnectorMeta
+				for _, m := range catalog {
+					if m.Kind == st.connectorConfiguring {
+						confMeta = m
+						break
+					}
+				}
+				_, isAdded := enabledMap[confMeta.Kind]
+				isLocalOAuth := confMeta.AuthMode == bots.ConnectorAuthOAuth
+				isLocalCLI := confMeta.AuthMode == bots.ConnectorAuthLocalCLI
+				showManualFields := !isLocalOAuth && !isLocalCLI || st.connectorShowAdvanced
+
+				startBrowserOAuth := func() {
+					if st.connectorOAuthCancel != nil {
+						st.connectorOAuthCancel()
+					}
+					authCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+					st.connectorOAuthCancel = cancel
+					st.connectorOAuthBusy = true
+					botID := b.ID
+					kind := confMeta.Kind
+					mcpURL := strings.TrimSpace(st.connectorURL.Peek())
+					customName := strings.TrimSpace(st.connectorCustomName.Peek())
+					a.markBots()
+					go func() {
+						defer cancel()
+						_, err := mgr.AuthorizeMCPConnector(authCtx, botID, kind, mcpURL, customName, nil, nil)
+						a.postOnUI(func() {
+							st.connectorOAuthBusy = false
+							st.connectorOAuthCancel = nil
+							if err != nil {
+								if !errors.Is(err, context.Canceled) {
+									a.showToast(a.tf("bots.apps.oauthFailed", map[string]any{"err": err.Error()}))
+								}
+							} else {
+								st.connectorConfiguring = ""
+								a.showToast(a.tf("bots.apps.oauthDone", map[string]any{"kind": a.botConnectorName(kind)}))
+							}
+							a.markBots()
+						})
+					}()
+				}
+
+				startLocalCLIAuth := func() {
+					if st.connectorCLIBusy {
+						return
+					}
+					st.connectorCLIBusy = true
+					botID := b.ID
+					kind := confMeta.Kind
+					mcpURL := strings.TrimSpace(st.connectorURL.Peek())
+					a.markBots()
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+						defer cancel()
+						_, err := mgr.ConnectLocalCLIConnector(ctx, botID, kind, mcpURL, nil)
+						a.postOnUI(func() {
+							st.connectorCLIBusy = false
+							if err != nil {
+								a.showToast(a.tf("bots.apps.localCLIFailed", map[string]any{"err": err.Error()}))
+							} else {
+								st.connectorConfiguring = ""
+								a.showToast(a.tf("bots.apps.oauthDone", map[string]any{"kind": a.botConnectorName(kind)}))
+							}
+							a.markBots()
+						})
+					}()
+				}
+
+				components.Card(pal).Key("conn-config-drawer").Style(s.Width(s.Fill), s.Padding(12, 14), s.Radius(14)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+								renderBotAppIcon(pal, confMeta.Kind, 24)
+								ui.Text(a.botConnectorName(confMeta.Kind)).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+								badgeText := a.t("bots.conn.liveBadge")
+								if isLocalOAuth {
+									badgeText = a.t("bots.apps.localOAuthBadge")
+								} else if isLocalCLI {
+									badgeText = a.t("bots.apps.localCLIBadge")
+								}
+								components.Badge(pal.SuccessBg, pal.Success, badgeText)
+							})
+							components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("conn-drawer-close").OnClick(func() {
+								cancelConnectorOAuth(st)
+								st.connectorConfiguring = ""
+								a.markBots()
+							})
+						})
+
+						switch confMeta.Kind {
+						case bots.ConnectorFeishu:
+							ui.Text(a.t("bots.modal.feishuCredsLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+								components.TextField(pal, "conn-feishu-appid", st.connectorAppID, "cli_xxxxxxxx").Style(s.Grow(1))
+								components.TextField(pal, "conn-feishu-secret", st.connectorToken, a.t("bots.modal.feishuSecretPlaceholder")).Style(s.Grow(1))
+							})
+						case bots.ConnectorTelegram:
+							ui.Text(a.t("bots.modal.telegramCredsLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+							components.TextField(pal, "conn-tg-token", st.connectorToken, "123456:ABC-DEF...")
+						case bots.ConnectorWebhook:
+							components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
+								ui.Text(a.t("bots.modal.webhookNote")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+							})
+						default:
+							if isLocalOAuth {
+								components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
+									ui.Text(a.tf("bots.apps.localOAuthNote", map[string]any{"name": a.botConnectorName(confMeta.Kind)})).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+								})
+							} else if isLocalCLI {
+								components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
+									ui.Text(a.t("bots.apps.localCLINote")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+								})
+							}
+							if showManualFields {
+								isStdio := confMeta.Kind == bots.ConnectorMCP && st.connectorMCPTransport.Get() == 1
+								if confMeta.Kind == bots.ConnectorMCP {
+									components.Segmented(pal, st.connectorMCPTransport, false, a.t("bots.apps.mcpHTTP"), a.t("bots.apps.mcpStdio"))
+									components.TextField(pal, "conn-mcp-name", st.connectorCustomName, a.t("bots.apps.customNamePlaceholder"))
+								}
+								if isStdio {
+									ui.Text(a.t("bots.apps.mcpCmdLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+									components.TextField(pal, "conn-mcp-cmd", st.connectorMCPCmd, "npx / uvx / /usr/local/bin/mcp-server")
+									ui.Text(a.t("bots.apps.mcpArgsLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+									components.TextField(pal, "conn-mcp-args", st.connectorMCPArgs, "-y @modelcontextprotocol/server-filesystem /path")
+									ui.Text(a.t("bots.apps.mcpEnvLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+									components.TextField(pal, "conn-mcp-env", st.connectorToken, "API_KEY=... (Keychain)")
+								} else {
+									ui.Text(a.t("bots.apps.mcpURLLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+									components.TextField(pal, "conn-mcp-url", st.connectorURL, "https://mcp.example.com/mcp")
+									ui.Text(a.t("bots.apps.tokenOptionalLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+									components.TextField(pal, "conn-mcp-token", st.connectorToken, "Bearer token / API key (Keychain)")
+								}
+							}
+							if st.connectorOAuthBusy {
+								components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+										ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
+											ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+											ui.Text(a.t("bots.apps.oauthWaiting")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+										})
+										components.GhostButton(pal, a.t("bots.apps.oauthCancel"), nil, pal.Danger, false).Key("conn-oauth-cancel").OnClick(func() {
+											cancelConnectorOAuth(st)
+											a.markBots()
+										})
+									})
+								})
+							}
+						}
+
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+								if isAdded {
+									components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("conn-drawer-remove").OnClick(func() {
+										_ = mgr.RemoveConnector(b.ID, confMeta.Kind)
+										st.connectorConfiguring = ""
+										a.markBots()
+									})
+								}
+								if isLocalOAuth || isLocalCLI {
+									toggleLbl := a.t("bots.apps.advancedToggle")
+									if st.connectorShowAdvanced {
+										toggleLbl = a.t("bots.apps.advancedHide")
+									}
+									components.GhostButton(pal, toggleLbl, nil, pal.TextSecondary, false).Key("conn-advanced-toggle").OnClick(func() {
+										st.connectorShowAdvanced = !st.connectorShowAdvanced
+										a.markBots()
+									})
+								}
+							})
+							ui.Row().Style(s.Gap(8)).Children(func() {
+								components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("conn-drawer-cancel").OnClick(func() {
+									cancelConnectorOAuth(st)
+									st.connectorConfiguring = ""
+									a.markBots()
+								})
+								switch {
+								case isLocalOAuth && !st.connectorShowAdvanced:
+									if !st.connectorOAuthBusy {
+										components.PrimaryButton(pal, a.t("bots.apps.oauthBtn"), icons.external).Key("conn-oauth-btn").OnClick(startBrowserOAuth)
+									}
+								case isLocalCLI && !st.connectorShowAdvanced:
+									components.PrimaryButton(pal, a.t("bots.apps.localCLIBtn"), icons.terminal).Key("conn-cli-btn").OnClick(startLocalCLIAuth)
+								default:
+									isStdioSave := confMeta.Kind == bots.ConnectorMCP && st.connectorMCPTransport.Get() == 1
+									if !isStdioSave && (confMeta.AuthMode == bots.ConnectorAuthOAuth || confMeta.AuthMode == bots.ConnectorAuthToken) {
+										if !st.connectorOAuthBusy {
+											components.SecondaryButton(pal, a.t("bots.apps.oauthBtn"), icons.external).Key("conn-oauth-btn").OnClick(startBrowserOAuth)
+										}
+									}
+									components.PrimaryButton(pal, a.t("bots.apps.connectSave"), icons.check).Key("conn-enable").OnClick(func() {
+										settings := map[string]string{}
+										if confMeta.Kind == bots.ConnectorFeishu && strings.TrimSpace(st.connectorAppID.Peek()) != "" {
+											settings["app_id"] = strings.TrimSpace(st.connectorAppID.Peek())
+										}
+										if confMeta.Kind == bots.ConnectorMCP && st.connectorMCPTransport.Peek() == 1 {
+											cmd := strings.TrimSpace(st.connectorMCPCmd.Peek())
+											if cmd != "" {
+												settings["transport"] = "stdio"
+												settings["command"] = cmd
+												if args := strings.TrimSpace(st.connectorMCPArgs.Peek()); args != "" {
+													settings["args"] = args
+												}
+											}
+										} else if u := strings.TrimSpace(st.connectorURL.Peek()); u != "" {
+											settings["url"] = u
+										}
+										if nm := strings.TrimSpace(st.connectorCustomName.Peek()); nm != "" && confMeta.Kind == bots.ConnectorMCP {
+											settings["name"] = nm
+										}
+										_, _ = mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{
+											Kind:     confMeta.Kind,
+											Enabled:  true,
+											Settings: settings,
+										}, st.connectorToken.Peek())
+										st.connectorConfiguring = ""
+										a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": a.botConnectorName(confMeta.Kind)}))
+										a.markBots()
+									})
+								}
+							})
+						})
+					})
+				})
+			}
+		})
+	})
+}
+
+func (a *App) renderImportBotModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.importOpen, 520, a.t("bots.modal.importTitle"), func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			dir := strings.TrimSpace(st.importDir.Get())
+			components.Inset(pal).Style(s.Padding(9, 12)).Children(func() {
+				ui.Text(a.t("bots.modal.importHint")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+			})
+			ui.Text(a.t("bots.modal.importDirLabel")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+			components.TextField(pal, "import-bot-dir", st.importDir, "~/.orca/bots")
+
+			cands := bots.DiscoverOrcaBots(dir)
+			if len(cands) == 0 {
+				components.Inset(pal).Style(s.Padding(12)).Children(func() {
+					ui.Text(a.t("bots.modal.importNone")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+				})
+			} else {
+				for _, cand := range cands {
+					c := cand
+					components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Text(c.Name+" ("+c.Slug+")").Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+								ui.Text(a.tf("bots.modal.importCandidateSummary", map[string]any{
+									"memories":    c.MemoryCount,
+									"automations": c.AutomationCount,
+									"secrets":     len(c.SkippedSecrets),
+								})).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+							})
+							components.PrimaryButton(pal, a.t("bots.modal.importBtn"), icons.refresh).Key("imp-btn-" + c.Slug).OnClick(func() {
+								mgr := a.ensureBotsManager()
+								if mgr == nil {
+									return
+								}
+								b, _, err := mgr.ImportFromDir(c.Source, c.Path, "Owner", "claude", "")
+								if err != nil {
+									a.showToast(err.Error())
+									return
+								}
+								st.importOpen.Set(false)
+								chatID := ""
+								if len(b.Chats) > 0 {
+									chatID = b.Chats[0].ID
+								}
+								a.openBotChat(b.ID, chatID)
+								a.showToast(a.tf("bots.toastImported", map[string]any{"name": b.Name}))
+							})
+						})
+					})
+				}
+			}
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				components.SecondaryButton(pal, a.t("common.close"), nil).Key("import-bot-close").OnClick(func() {
+					st.importOpen.Set(false)
+				})
+				if dir != "" && len(cands) == 0 {
+					components.PrimaryButton(pal, a.t("bots.modal.importDirectBtn"), icons.refresh).Key("import-bot-direct").OnClick(func() {
+						mgr := a.ensureBotsManager()
+						if mgr == nil {
+							return
+						}
+						b, _, err := mgr.ImportFromDir("folder", filepath.Clean(dir), "Owner", "claude", "")
+						if err != nil {
+							a.showToast(err.Error())
+							return
+						}
+						st.importOpen.Set(false)
+						chatID := ""
+						if len(b.Chats) > 0 {
+							chatID = b.Chats[0].ID
+						}
+						a.openBotChat(b.ID, chatID)
+						a.showToast(a.tf("bots.toastImported", map[string]any{"name": b.Name}))
+					})
+				}
+			})
+		})
+	})
+}
+
+func (a *App) renderMoveWorktreeModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.moveWtOpen, 420, a.t("bots.modal.moveTitle"), func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			mgr := a.ensureBotsManager()
+			if mgr == nil {
+				return
+			}
+			b := mgr.BotByID(st.moveWtBotID)
+			if b == nil {
+				return
+			}
+			for _, chItem := range b.Chats {
+				ch := chItem
+				components.SecondaryButton(pal, a.botChatOriginLabel(ch.Origin)+" · "+a.botChatTitleLabel(ch.Title), nil).Key("move-target-" + ch.ID).Style(s.Width(s.Fill)).OnClick(func() {
+					if err := mgr.MoveWorkerToChat(b.ID, st.moveWtWorkerID, ch.ID); err == nil {
+						st.moveWtOpen.Set(false)
+						a.showToast(a.tf("bots.toastMoved", map[string]any{"chat": a.botChatTitleLabel(ch.Title)}))
+					}
+				})
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+				components.GhostButton(pal, a.t("common.cancel"), nil, pal.TextSecondary, false).Key("move-cancel").OnClick(func() {
+					st.moveWtOpen.Set(false)
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderSimInboundModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.simOpen, 480, a.t("bots.modal.simTitle"), func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			channels := []struct {
+				kind  bots.ConnectorKind
+				label string
+				key   string
+			}{
+				{bots.ConnectorFeishu, "Feishu #oncall", "feishu:oncall"},
+				{bots.ConnectorTelegram, "Telegram DM", "tg:dm"},
+				{bots.ConnectorWebhook, "Webhook · ci-alert", "webhook:ci-alert"},
+				{bots.ConnectorSlack, "Slack #eng", "slack:eng"},
+			}
+			senders := []struct {
+				id    string
+				name  string
+				label string
+			}{
+				{"owner", "Owner", a.t("bots.simOwner")},
+				{"stranger", "Alex (Unlisted)", a.t("bots.simStranger")},
+			}
+			ch := channels[st.simChanIdx%len(channels)]
+			sd := senders[st.simSendIdx%len(senders)]
+
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				components.SecondaryButton(pal, ch.label, nil).Key("sim-chan-btn").OnClick(func() {
+					st.simChanIdx = (st.simChanIdx + 1) % len(channels)
+					a.markBots()
+				})
+				components.SecondaryButton(pal, sd.label, nil).Key("sim-sender-btn").OnClick(func() {
+					st.simSendIdx = (st.simSendIdx + 1) % len(senders)
+					a.markBots()
+				})
+			})
+			components.TextField(pal, "sim-text-input", st.simText, "@scout investigate webhook 500")
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("sim-cancel").OnClick(func() {
+					st.simOpen.Set(false)
+				})
+				components.PrimaryButton(pal, a.t("bots.modal.simTrigger"), icons.sparkles).Key("sim-trigger").OnClick(func() {
+					mgr := a.ensureBotsManager()
+					b := a.activeBot()
+					if mgr == nil || b == nil {
+						return
+					}
+					res, err := mgr.HandleInbound(context.Background(), bots.InboundEvent{
+						BotID:        b.ID,
+						Connector:    ch.kind,
+						ChannelLabel: ch.label,
+						ExternalKey:  ch.key,
+						SenderID:     sd.id,
+						SenderName:   sd.name,
+						Text:         st.simText.Peek(),
+					})
+					st.simOpen.Set(false)
+					if errors.Is(err, bots.ErrUnauthorizedSender) {
+						firstChat := ""
+						if len(b.Chats) > 0 {
+							firstChat = b.Chats[0].ID
+						}
+						a.openBotChat(b.ID, firstChat)
+						a.showToast(a.t("bots.toastBlocked"))
+						return
+					}
+					if err == nil && res.Allowed {
+						a.openBotChat(b.ID, res.ChatID)
+						a.showToast(a.tf("bots.toastInboundAccepted", map[string]any{"channel": ch.label}))
+					}
+				})
+			})
+		})
+	})
+}
+
+func (a *App) syncAvatarStudioFromSpec(raw string) {
+	st := a.ensureBotsState()
+	spec := parseBotAvatarSpec(raw)
+	st.avatarBgHex = spec.bgHex
+	switch spec.kind {
+	case "file":
+		st.avatarTab.Set(2)
+	case "badge":
+		st.avatarTab.Set(1)
+		st.avatarBadgeText.Set(spec.badgeTxt)
+	default:
+		st.avatarTab.Set(0)
+	}
+}
+
+func (a *App) openEditBotAvatarModal(botID string) {
+	st := a.ensureBotsState()
+	mgr := a.ensureBotsManager()
+	if mgr == nil {
+		return
+	}
+	b := mgr.BotByID(botID)
+	if b == nil {
+		return
+	}
+	st.avatarEditBotID = b.ID
+	st.avatarDraft = b.Avatar
+	a.syncAvatarStudioFromSpec(b.Avatar)
+	st.avatarOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) pickBotAvatarImage(onPath func(string)) {
+	if onPath == nil {
+		return
+	}
+	if a.pickFilesFunc != nil {
+		paths, err := a.pickFilesFunc()
+		if err == nil && len(paths) > 0 && isImagePath(paths[0]) {
+			onPath(paths[0])
+		}
+		return
+	}
+	title := a.t("bots.avatar.pickImageBtn")
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:   a.Win,
+			Title:    title,
+			Multiple: false,
+			Filters: []mygo.FileFilter{
+				{Name: "Images", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif"}},
+			},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		p := normalizeLocalFilePath(paths[0])
+		if p == "" || !isImagePath(p) {
+			return
+		}
+		a.postOnUI(func() {
+			onPath(p)
+		})
+	}()
+}
+
+// renderBotAvatarStudio renders the unified 3-mode avatar customizer:
+// 12 cohesive mascots + 10 curated background colors, custom Emoji/Monogram badge,
+// or local image upload.
+func (a *App) renderBotAvatarStudio(
+	pal components.Palette,
+	st *botsUIState,
+	keyPrefix string,
+	currentSpec string,
+	onChange func(string),
+	onPickImage func(),
+) {
+	parsed := parseBotAvatarSpec(currentSpec)
+	activeBg := st.avatarBgHex
+	if activeBg == "" {
+		activeBg = parsed.bgHex
+	}
+	if activeBg == "" {
+		activeBg = botAvatarBgSwatches[0]
+	}
+
+	components.Inset(pal).Key("av-studio-"+keyPrefix).Style(s.Width(s.Fill), s.Padding(10, 12), s.Radius(12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			components.Segmented(pal, st.avatarTab, true,
+				a.t("bots.avatar.tabMascot"),
+				a.t("bots.avatar.tabBadge"),
+				a.t("bots.avatar.tabImage"),
+			)
+
+			tab := st.avatarTab.Get()
+			if tab == 0 || tab == 1 {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Text(a.t("bots.avatar.bgLabel")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+						for _, hexColor := range botAvatarBgSwatches {
+							bgHex := hexColor
+							sel := strings.EqualFold(activeBg, bgHex)
+							dot := ui.ButtonBase().Key("av-bg-"+keyPrefix+"-"+bgHex).Label(bgHex).Style(
+								s.Width(20), s.Height(20), s.Radius(components.RadiusPill),
+								s.Background(s.Hex(bgHex)), s.BorderWidth(2), s.Cursor(s.CursorPointer),
+								components.PressScale(0.92),
+							).OnClick(func() {
+								st.avatarBgHex = bgHex
+								if tab == 0 {
+									mcID := parsed.mascotID
+									if mcID == "" {
+										mcID = botMascots[0].ID
+									}
+									onChange(encodeBotMascotAvatar(mcID, bgHex))
+								} else {
+									onChange(encodeBotBadgeAvatar(st.avatarBadgeText.Peek(), bgHex))
+								}
+							})
+							if sel {
+								dot.Style(s.BorderColor(pal.Text))
+							} else {
+								dot.Style(s.BorderColor(pal.Border))
+							}
+						}
+					})
+				})
+			}
+
+			switch tab {
+			case 0:
+				ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(6, s.Fr(1))), s.Gap(6)).Children(func() {
+					for _, m := range botMascots {
+						mc := m
+						specForTile := encodeBotMascotAvatar(mc.ID, activeBg)
+						sel := parsed.kind == "mascot" && parsed.mascotID == mc.ID
+						tile := ui.ButtonBase().Key("pick-av-"+keyPrefix+"-"+mc.ID).Label(mc.ID).Style(
+							s.Padding(3), s.Radius(13), s.BorderWidth(2), s.Cursor(s.CursorPointer),
+							s.Align(s.Center), s.Justify(s.Center),
+						).OnClick(func() {
+							onChange(specForTile)
+						})
+						if sel {
+							tile.Style(s.BorderColor(pal.Text))
+						} else {
+							tile.Style(s.BorderColor(s.Transparent), s.Hover(s.BorderColor(pal.BorderStrong)))
+						}
+						tile.Children(func() {
+							a.renderBotAvatar(pal, specForTile, 40, nil)
+						})
+					}
+				})
+			case 1:
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					components.TextField(pal, "av-badge-input-"+keyPrefix, st.avatarBadgeText, a.t("bots.avatar.badgePlaceholder")).
+						Style(s.Grow(1))
+					components.SecondaryButton(pal, a.t("common.apply"), nil).Key("av-badge-apply-" + keyPrefix).OnClick(func() {
+						onChange(encodeBotBadgeAvatar(st.avatarBadgeText.Peek(), activeBg))
+					})
+				})
+				ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(6, s.Fr(1))), s.Gap(6)).Children(func() {
+					for _, em := range botAvatarQuickEmojis {
+						glyph := em
+						specForTile := encodeBotBadgeAvatar(glyph, activeBg)
+						sel := parsed.kind == "badge" && parsed.badgeTxt == glyph
+						tile := ui.ButtonBase().Key("pick-em-"+keyPrefix+"-"+glyph).Label(glyph).Style(
+							s.Padding(3), s.Radius(12), s.BorderWidth(2), s.Cursor(s.CursorPointer),
+							s.Align(s.Center), s.Justify(s.Center),
+						).OnClick(func() {
+							st.avatarBadgeText.Set(glyph)
+							onChange(specForTile)
+						})
+						if sel {
+							tile.Style(s.BorderColor(pal.Text))
+						} else {
+							tile.Style(s.BorderColor(s.Transparent), s.Hover(s.BorderColor(pal.BorderStrong)))
+						}
+						tile.Children(func() {
+							a.renderBotAvatar(pal, specForTile, 36, nil)
+						})
+					}
+				})
+			default:
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+					ui.Text(a.t("bots.avatar.imageHint")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0))
+					components.SecondaryButton(pal, a.t("bots.avatar.pickImageBtn"), icons.paperclip).Key("av-pick-img-" + keyPrefix).OnClick(onPickImage)
+				})
+			}
+		})
+	})
+}
+
+func (a *App) renderEditBotAvatarModal(pal components.Palette, st *botsUIState) {
+	components.Modal(pal, st.avatarOpen, 440, "", func() {
+		ui.Dynamic(func() {
+			a.sig.botsRev.Get()
+			mgr := a.ensureBotsManager()
+			if mgr == nil || st.avatarEditBotID == "" {
+				return
+			}
+			b := mgr.BotByID(st.avatarEditBotID)
+			if b == nil {
+				return
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(a.t("bots.avatar.title")).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+				)
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("edit-av-close").OnClick(func() {
+					st.avatarOpen.Set(false)
+				})
+			})
+
+			previewSpec := st.avatarDraft
+			if st.avatarTab.Get() == 1 {
+				if liveTxt := strings.TrimSpace(st.avatarBadgeText.Get()); liveTxt != "" {
+					previewSpec = encodeBotBadgeAvatar(liveTxt, st.avatarBgHex)
+				}
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(14), s.Padding(4, 0)).Children(func() {
+				a.renderBotAvatar(pal, previewSpec, 56, nil)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(b.Name).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(b.Provider).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted))
+				})
+			})
+
+			a.renderBotAvatarStudio(pal, st, "edit", st.avatarDraft, func(next string) {
+				st.avatarDraft = next
+				a.markBots()
+			}, func() {
+				a.pickBotAvatarImage(func(path string) {
+					st.avatarDraft = "file:" + path
+					a.markBots()
+				})
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("edit-av-cancel").OnClick(func() {
+					st.avatarOpen.Set(false)
+				})
+				components.PrimaryButton(pal, a.t("common.save"), icons.check).Key("edit-av-save").OnClick(func() {
+					draft := st.avatarDraft
+					if st.avatarTab.Peek() == 1 {
+						draft = encodeBotBadgeAvatar(st.avatarBadgeText.Peek(), st.avatarBgHex)
+					}
+					if err := mgr.UpdateAvatar(b.ID, draft); err != nil {
+						a.showToast(err.Error())
+						return
+					}
+					st.avatarOpen.Set(false)
+					a.showToast(a.t("bots.avatar.toastUpdated"))
+					a.markBots()
+				})
+			})
+		})
+	})
+}

@@ -32,6 +32,7 @@ type appSignals struct {
 	overlayRev    *ui.Signal[int]
 	settingsRev   *ui.Signal[int]
 	onboardingRev *ui.Signal[int]
+	botsRev       *ui.Signal[int]
 
 	// Top-level screen & layout signals.
 	themeMode      *ui.Signal[int]
@@ -128,6 +129,7 @@ func (a *App) ensureSignals() {
 	a.sig.overlayRev = ui.NewSignal(0)
 	a.sig.settingsRev = ui.NewSignal(0)
 	a.sig.onboardingRev = ui.NewSignal(0)
+	a.sig.botsRev = ui.NewSignal(0)
 
 	a.sig.themeMode = ui.NewSignal(a.ThemeMode)
 	a.sig.fontSize = ui.NewSignal(a.EffectiveFontSize())
@@ -762,6 +764,14 @@ func (a *App) markOnboarding() {
 	}
 	a.syncScalarSignalsScope(false)
 	bumpSig(a.sig.onboardingRev)
+}
+
+func (a *App) markBots() {
+	if !a.canSyncSignals() {
+		return
+	}
+	a.syncScalarSignalsScope(false)
+	bumpSig(a.sig.botsRev)
 }
 
 // applyWindowTheme configures MyGo's light/dark theme for the current ThemeMode.

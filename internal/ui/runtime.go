@@ -52,6 +52,11 @@ func (a *App) EnableLiveRuntime() {
 			a.HookServer = hs
 		}
 	}
+	if a.openTerminal != nil {
+		// Initialize Bots manager on live desktop startup so scheduled tasks &
+		// one-shot reminders run even before the user visits the Bots view.
+		a.ensureBotsManager()
+	}
 	for _, r := range a.Repos {
 		if !r.IsDemo {
 			a.syncRealRepoAsync(r)
@@ -2288,6 +2293,10 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 
 func (a *App) handleHookEvent(ev agent.HookEvent) {
 	a.postOnUI(func() {
+		if strings.HasPrefix(ev.ThreadID, "bot::") || strings.HasPrefix(ev.ThreadID, "bot-wk::") {
+			a.handleBotHookPreToolUse(ev)
+			return
+		}
 		th := a.threadByID(ev.ThreadID)
 		if ev.SessionToken != "" {
 			// A closing terminal can report Stop after a new launch in the same tab.

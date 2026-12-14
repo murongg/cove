@@ -99,7 +99,9 @@ func (a *App) renderUserActions(pal components.Palette, pane *ChatPane, tab *Cha
 	ui.Dynamic(func() {
 		a.trackChat(&t.turnRev)
 		_ = a.sig.locale.Get()
-		if tab.edit != nil || a.editableMessage(tab, t) != m {
+		canEdit := tab.edit == nil && a.editableMessage(tab, t) == m
+		canCopy := strings.TrimSpace(m.Text) != ""
+		if !canEdit && !canCopy {
 			return
 		}
 		key := pane.ID + "-" + tab.ID + "-" + m.ID
@@ -113,7 +115,7 @@ func (a *App) renderUserActions(pal components.Palette, pane *ChatPane, tab *Cha
 			style.Hover(style.Opacity(1)),
 			components.HoverTransition,
 		).Children(func() {
-			if m.Text != "" {
+			if canCopy {
 				copyKey := "copy-user-" + key
 				icon, label := icons.copyIcon, a.t("chat.copyMessage")
 				if a.isCopied(copyKey) {
@@ -124,9 +126,11 @@ func (a *App) renderUserActions(pal components.Palette, pane *ChatPane, tab *Cha
 					a.markCopied(copyKey)
 				})
 			}
-			components.IconButton(pal, a.t("chat.editLast"), icons.edit, false).Key("edit-user-" + key).OnClick(func() {
-				a.beginMessageEdit(pane, tab, t, m)
-			})
+			if canEdit {
+				components.IconButton(pal, a.t("chat.editLast"), icons.edit, false).Key("edit-user-" + key).OnClick(func() {
+					a.beginMessageEdit(pane, tab, t, m)
+				})
+			}
 		})
 	})
 }

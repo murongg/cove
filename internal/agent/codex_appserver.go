@@ -13,8 +13,12 @@ import (
 	"time"
 )
 
-func buildCodexAppServerArgs(_ RunRequest) []string {
-	return []string{"app-server", "--stdio"}
+func buildCodexAppServerArgs(req RunRequest) []string {
+	mcpArgs, _ := codexMCPArgsAndEnv(req.MCPServers)
+	if len(mcpArgs) == 0 {
+		return []string{"app-server", "--stdio"}
+	}
+	return append(mcpArgs, "app-server", "--stdio")
 }
 
 func codexTurnRequest(req RunRequest, sid string, skills map[string]codexSkill) (string, map[string]any) {
@@ -164,7 +168,8 @@ func startCodexAppServerWithArgs(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd, err := newCLIProcess(req, binPath, args, nil)
+	_, mcpEnv := codexMCPArgsAndEnv(req.MCPServers)
+	cmd, err := newCLIProcess(req, binPath, args, mcpEnv)
 	if err != nil {
 		cancelCtx()
 		return nil, err

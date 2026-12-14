@@ -290,6 +290,20 @@ type Preferences struct {
 	ExternalSyncIncludeArchived bool   `json:"external_sync_include_archived,omitempty"`
 	ExternalSyncOrcaPath        string `json:"external_sync_orca_path,omitempty"`
 	ExternalSyncT3CodePath      string `json:"external_sync_t3code_path,omitempty"`
+	BotsResidentEnabled         *bool  `json:"bots_resident_enabled,omitempty"`
+	BotsMobilePushNeedsYou      *bool  `json:"bots_mobile_push_needs_you,omitempty"`
+	BotsDefaultPermission       string `json:"bots_default_permission,omitempty"`
+	BotsAutoScanOrca            bool   `json:"bots_auto_scan_orca,omitempty"`
+}
+
+// BotsResidentOn reports whether Bots stay active inside resident cove serve (default true).
+func (p Preferences) BotsResidentOn() bool {
+	return p.BotsResidentEnabled == nil || *p.BotsResidentEnabled
+}
+
+// BotsMobilePushOn reports whether Needs-You approvals push to mobile clients (default true).
+func (p Preferences) BotsMobilePushOn() bool {
+	return p.BotsMobilePushNeedsYou == nil || *p.BotsMobilePushNeedsYou
 }
 
 // MobileSyncOn reports whether embedded LAN mobile sync should auto-start (default true).
@@ -317,7 +331,12 @@ func DefaultPreferences() Preferences {
 }
 
 // DefaultPath returns the OS-standard preferences file path for Cove.
+// COVE_PREFS_PATH overrides the default location for isolated dev/preview sessions
+// without disturbing HOME (so local CLI logins and Keychain remain accessible).
 func DefaultPath() (string, error) {
+	if custom := strings.TrimSpace(os.Getenv("COVE_PREFS_PATH")); custom != "" {
+		return filepath.Clean(custom), nil
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err

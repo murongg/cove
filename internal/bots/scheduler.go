@@ -1,0 +1,487 @@
+package bots
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// CronSchedule represents a parsed standard 5-field cron expression:
+// minute (0-59), hour (0-23), day-of-month (1-31), month (1-12), day-of-week (0-6, Sun=0).
+type CronSchedule struct {
+	Minute map[int]bool
+	Hour   map[int]bool
+	DOM    map[int]bool
+	Month  map[int]bool
+	DOW    map[int]bool
+}
+
+// ParseCron parses a 5-field cron expression supporting *, */step, a-b, a-b/step, and comma lists.
+func ParseCron(expr string) (*CronSchedule, error) {
+	fields := strings.Fields(strings.TrimSpace(expr))
+	if len(fields) != 5 {
+		return nil, fmt.Errorf("cron expression must have 5 fields, got %d: %q", len(fields), expr)
+	}
+	min, err := parseCronField(fields[0], 0, 59)
+	if err != nil {
+		return nil, fmt.Errorf("minute: %w", err)
+	}
+	hr, err := parseCronField(fields[1], 0, 23)
+	if err != nil {
+		return nil, fmt.Errorf("hour: %w", err)
+	}
+	dom, err := parseCronField(fields[2], 1, 31)
+	if err != nil {
+		return nil, fmt.Errorf("day-of-month: %w", err)
+	}
+	mon, err := parseCronField(fields[3], 1, 12)
+	if err != nil {
+		return nil, fmt.Errorf("month: %w", err)
+	}
+	dow, err := parseCronField(fields[4], 0, 6)
+	if err != nil {
+		return nil, fmt.Errorf("day-of-week: %w", err)
+	}
+	return &CronSchedule{Minute: min, Hour: hr, DOM: dom, Month: mon, DOW: dow}, nil
+}
+
+// Matches reports whether t satisfies the 5-field cron expression.
+func (c *CronSchedule) Matches(t time.Time) bool {
+	if c == nil {
+		return false
+	}
+	return c.Minute[t.Minute()] &&
+		c.Hour[t.Hour()] &&
+		c.DOM[t.Day()] &&
+		c.Month[int(t.Month())] &&
+		c.DOW[int(t.Weekday())]
+}
+
+func parseCronField(field string, minVal, maxVal int) (map[int]bool, error) {
+	out := make(map[int]bool)
+	for _, part := range strings.Split(field, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, fmt.Errorf("empty token in %q", field)
+		}
+		step := 1
+		rangeStr := part
+		if strings.Contains(part, "/") {
+			pieces := strings.Split(part, "/")
+			if len(pieces) != 2 {
+				return nil, fmt.Errorf("invalid step %q", part)
+			}
+			s, err := strconv.Atoi(pieces[1])
+			if err != nil || s <= 0 {
+				return nil, fmt.Errorf("invalid step value %q", pieces[1])
+			}
+			step = s
+			rangeStr = pieces[0]
+		}
+		var lo, hi int
+		switch {
+		case rangeStr == "*":
+			lo, hi = minVal, maxVal
+		case strings.Contains(rangeStr, "-"):
+			bounds := strings.Split(rangeStr, "-")
+			if len(bounds) != 2 {
+				return nil, fmt.Errorf("invalid range %q", rangeStr)
+			}
+			a, err1 := strconv.Atoi(bounds[0])
+			b, err2 := strconv.Atoi(bounds[1])
+			if err1 != nil || err2 != nil || a < minVal || b > maxVal || a > b {
+				return nil, fmt.Errorf("range out of bounds %q (%d..%d)", rangeStr, minVal, maxVal)
+			}
+			lo, hi = a, b
+		default:
+			v, err := strconv.Atoi(rangeStr)
+			if err != nil || v < minVal || v > maxVal {
+				return nil, fmt.Errorf("value out of bounds %q (%d..%d)", rangeStr, minVal, maxVal)
+			}
+			lo, hi = v, v
+			if strings.Contains(part, "/") {
+				hi = maxVal
+			}
+		}
+		for v := lo; v <= hi; v += step {
+			out[v] = true
+		}
+	}
+	return out, nil
+}
+
+// ParseSchedulePreset converts a preset ("hourly", "daily", "weekdays", "weekly")
+// or a raw 5-field cron expression into a validated 5-field cron expression and
+// a concise human-readable schedule label.
+func ParseSchedulePreset(trigger, hhmm string, day int) (cronExpr, humanLabel string, err error) {
+	trig := strings.TrimSpace(trigger)
+	if trig == "" {
+		return "", "", fmt.Errorf("schedule trigger is required")
+	}
+	hour, minute := 9, 0
+	if strings.TrimSpace(hhmm) != "" {
+		parts := strings.Split(strings.TrimSpace(hhmm), ":")
+		if len(parts) != 2 {
+			return "", "", fmt.Errorf("invalid time %q (expected HH:MM)", hhmm)
+		}
+		h, err1 := strconv.Atoi(parts[0])
+		m, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+			return "", "", fmt.Errorf("time out of range %q (expected 00:00..23:59)", hhmm)
+		}
+		hour, minute = h, m
+	}
+	if day < 0 || day > 6 {
+		day = 1
+	}
+	dayNames := []string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+	switch strings.ToLower(trig) {
+	case "hourly":
+		return fmt.Sprintf("%d * * * *", minute), fmt.Sprintf("Hourly at :%02d", minute), nil
+	case "daily":
+		return fmt.Sprintf("%d %d * * *", minute, hour), fmt.Sprintf("Daily %02d:%02d", hour, minute), nil
+	case "weekdays":
+		return fmt.Sprintf("%d %d * * 1-5", minute, hour), fmt.Sprintf("Weekdays %02d:%02d", hour, minute), nil
+	case "weekly":
+		return fmt.Sprintf("%d %d * * %d", minute, hour, day), fmt.Sprintf("Weekly %s %02d:%02d", dayNames[day], hour, minute), nil
+	default:
+		if _, err := ParseCron(trig); err != nil {
+			return "", "", err
+		}
+		return trig, trig, nil
+	}
+}
+
+// ParseOneShotTime parses an absolute RFC3339 / local datetime or relative
+// duration ("+10m", "+2h", "15m") into a concrete fire time relative to now.
+func ParseOneShotTime(raw string, now time.Time) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("one-shot time is required")
+	}
+	if strings.HasPrefix(s, "+") {
+		d, err := time.ParseDuration(strings.TrimPrefix(s, "+"))
+		if err != nil || d <= 0 {
+			return time.Time{}, fmt.Errorf("invalid relative duration %q", raw)
+		}
+		return now.Add(d), nil
+	}
+	if d, err := time.ParseDuration(s); err == nil && d > 0 {
+		return now.Add(d), nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02T15:04"} {
+		if t, err := time.ParseInLocation(layout, s, now.Location()); err == nil {
+			return t, nil
+		}
+	}
+	if t, err := time.ParseInLocation("15:04", s, now.Location()); err == nil {
+		cand := time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), 0, 0, now.Location())
+		if !cand.After(now) {
+			cand = cand.Add(24 * time.Hour)
+		}
+		return cand, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid time %q (use RFC3339, YYYY-MM-DD HH:MM, HH:MM, or +10m)", raw)
+}
+
+const schedulerLeaseFile = ".scheduler.lease.json"
+
+type schedulerLease struct {
+	OwnerID   string    `json:"owner_id"`
+	PID       int       `json:"pid"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Scheduler evaluates enabled Bot cron automations, one-shot reminders, local
+// event triggers (GitHub / Linear), and nightly tidy-up routines on a background
+// goroutine. A lightweight file lease coordinates Desktop and resident cove serve
+// so only one process triggers due automations at any time.
+type Scheduler struct {
+	mu          sync.Mutex
+	manager     *Manager
+	ownerID     string
+	interval    time.Duration
+	lastTick    map[string]int64 // key -> unix minute
+	eventPoller EventPoller
+	cancel      context.CancelFunc
+	done        chan struct{}
+}
+
+// NewScheduler creates a background cron scheduler bound to Manager.
+func NewScheduler(mgr *Manager, interval time.Duration) *Scheduler {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	return &Scheduler{
+		manager:  mgr,
+		ownerID:  fmt.Sprintf("pid-%d-%s", os.Getpid(), newID()[:6]),
+		interval: interval,
+		lastTick: make(map[string]int64),
+	}
+}
+
+// SetEventPoller overrides the external event poller (used by unit tests).
+func (sc *Scheduler) SetEventPoller(fn EventPoller) {
+	sc.mu.Lock()
+	sc.eventPoller = fn
+	sc.mu.Unlock()
+}
+
+func (sc *Scheduler) acquireOrRenewLease(now time.Time) bool {
+	if sc.manager == nil || sc.manager.store == nil {
+		return true
+	}
+	leasePath := filepath.Join(sc.manager.store.Root(), schedulerLeaseFile)
+	if raw, err := os.ReadFile(leasePath); err == nil {
+		var cur schedulerLease
+		if json.Unmarshal(raw, &cur) == nil && cur.OwnerID != "" && cur.OwnerID != sc.ownerID && now.Before(cur.ExpiresAt) {
+			return false
+		}
+	}
+	ttl := 25 * time.Second
+	if sc.interval > 10*time.Second {
+		ttl = sc.interval + 15*time.Second
+	}
+	next := schedulerLease{
+		OwnerID:   sc.ownerID,
+		PID:       os.Getpid(),
+		ExpiresAt: now.Add(ttl),
+	}
+	_ = writeJSONAtomic(leasePath, next)
+	return true
+}
+
+func (sc *Scheduler) releaseLease() {
+	if sc.manager == nil || sc.manager.store == nil {
+		return
+	}
+	leasePath := filepath.Join(sc.manager.store.Root(), schedulerLeaseFile)
+	raw, err := os.ReadFile(leasePath)
+	if err != nil {
+		return
+	}
+	var cur schedulerLease
+	if json.Unmarshal(raw, &cur) == nil && cur.OwnerID == sc.ownerID {
+		_ = os.Remove(leasePath)
+	}
+}
+
+// Start launches the scheduler loop until Stop or parent ctx cancellation.
+func (sc *Scheduler) Start(ctx context.Context) {
+	sc.mu.Lock()
+	if sc.cancel != nil {
+		sc.mu.Unlock()
+		return
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	sc.cancel = cancel
+	sc.done = done
+	sc.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(sc.interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case now := <-ticker.C:
+				sc.EvaluateAt(now)
+			}
+		}
+	}()
+}
+
+// Stop stops the background scheduler goroutine and waits for exit.
+func (sc *Scheduler) Stop() {
+	sc.mu.Lock()
+	cancel := sc.cancel
+	done := sc.done
+	sc.cancel = nil
+	sc.done = nil
+	sc.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+	sc.releaseLease()
+}
+
+// EvaluateAt checks all enabled cron automations, one-shot reminders, and local
+// event triggers against now (deduplicated per minute and single-writer leased).
+// Exported for deterministic unit testing without wall-clock sleeps.
+func (sc *Scheduler) EvaluateAt(now time.Time) int {
+	if sc.manager == nil {
+		return 0
+	}
+	sc.manager.SyncAllSidecars()
+	if !sc.acquireOrRenewLease(now) {
+		return 0
+	}
+	minuteKey := now.Unix() / 60
+	botsList := sc.manager.Bots()
+	triggered := 0
+
+	for _, b := range botsList {
+		if b.Paused {
+			continue
+		}
+		for _, au := range b.Automations {
+			if !au.Enabled {
+				continue
+			}
+			// One-shot reminder (--once --by): fire once when due, then delete.
+			if au.Once && !au.RunAt.IsZero() {
+				if now.Before(au.RunAt) {
+					continue
+				}
+				key := b.ID + "::once::" + au.ID
+				sc.mu.Lock()
+				already := sc.lastTick[key] != 0
+				if !already {
+					sc.lastTick[key] = minuteKey
+				}
+				sc.mu.Unlock()
+				if already {
+					continue
+				}
+				if _, err := sc.manager.RunAutomation(b.ID, au.ID, false); err == nil {
+					_ = sc.manager.DeleteAutomation(b.ID, au.ID)
+					triggered++
+				}
+				continue
+			}
+			// Local polling event trigger (--on github.review_requested | github.ci_failed | linear.assigned).
+			if strings.TrimSpace(au.EventSource) != "" {
+				if !au.LastPollAt.IsZero() && now.Sub(au.LastPollAt) < 2*time.Minute {
+					continue
+				}
+				poller := sc.eventPoller
+				if poller == nil {
+					poller = func(ctx context.Context, bot *Bot, rule Automation) ([]ExternalTriggerEvent, error) {
+						return sc.manager.PollExternalEvents(ctx, nil, bot, rule)
+					}
+				}
+				pollCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				events, err := poller(pollCtx, b, au)
+				cancel()
+				_, _ = sc.manager.UpdateAutomation(b.ID, au.ID, func(a *Automation) {
+					a.LastPollAt = now
+				})
+				if err != nil || len(events) == 0 {
+					continue
+				}
+				seen := make(map[string]bool, len(au.SeenEvents))
+				for _, id := range au.SeenEvents {
+					seen[id] = true
+				}
+				var fresh []ExternalTriggerEvent
+				var nextSeen []string
+				nextSeen = append(nextSeen, au.SeenEvents...)
+				for _, ev := range events {
+					if ev.ID == "" || seen[ev.ID] {
+						continue
+					}
+					seen[ev.ID] = true
+					fresh = append(fresh, ev)
+					nextSeen = append(nextSeen, ev.ID)
+				}
+				if len(nextSeen) > 100 {
+					nextSeen = nextSeen[len(nextSeen)-100:]
+				}
+				if len(fresh) == 0 {
+					continue
+				}
+				_, _ = sc.manager.UpdateAutomation(b.ID, au.ID, func(a *Automation) {
+					a.SeenEvents = nextSeen
+				})
+				var evSummary strings.Builder
+				evSummary.WriteString("Triggered by new external event(s):\n")
+				for _, ev := range fresh {
+					evSummary.WriteString("- ")
+					evSummary.WriteString(ev.Summary)
+					evSummary.WriteByte('\n')
+				}
+				if _, err := sc.manager.RunAutomationWithContext(b.ID, au.ID, false, evSummary.String()); err == nil {
+					triggered++
+				}
+				continue
+			}
+			if strings.TrimSpace(au.CronExpr) == "" {
+				continue
+			}
+			parsed, err := ParseCron(au.CronExpr)
+			if err != nil || !parsed.Matches(now) {
+				continue
+			}
+			key := b.ID + "::" + au.ID
+			sc.mu.Lock()
+			already := sc.lastTick[key] == minuteKey
+			if !already {
+				sc.lastTick[key] = minuteKey
+			}
+			sc.mu.Unlock()
+			if already {
+				continue
+			}
+			if _, err := sc.manager.RunAutomation(b.ID, au.ID, false); err == nil {
+				triggered++
+			}
+		}
+
+		// Nightly Memory Tidy-up at 03:00 local time.
+		if b.TidyUp && now.Hour() == 3 && now.Minute() == 0 {
+			key := b.ID + "::nightly-tidy"
+			sc.mu.Lock()
+			already := sc.lastTick[key] == minuteKey
+			if !already {
+				sc.lastTick[key] = minuteKey
+			}
+			sc.mu.Unlock()
+			if !already {
+				bid := b.ID
+				// Run semantic tidy-up off the tick loop when a live executor is attached;
+				// stay synchronous in offline/test mode so deterministic assertions see results immediately.
+				if sc.manager.getExecutor() != nil {
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+						defer cancel()
+						_, _ = sc.manager.TidyUpBotMemoryWithContext(ctx, bid)
+					}()
+				} else {
+					_, _ = sc.manager.TidyUpBotMemory(bid)
+				}
+				triggered++
+			}
+		}
+
+		// Look-around heartbeat every 30 minutes when enabled and a live executor is attached.
+		if b.LookAround && (now.Minute() == 0 || now.Minute() == 30) && sc.manager.getExecutor() != nil {
+			key := b.ID + "::look-around"
+			sc.mu.Lock()
+			already := sc.lastTick[key] == minuteKey
+			if !already {
+				sc.lastTick[key] = minuteKey
+			}
+			sc.mu.Unlock()
+			if !already {
+				_ = sc.manager.RunLookAround(b.ID)
+				triggered++
+			}
+		}
+	}
+	return triggered
+}

@@ -34,6 +34,9 @@ func buildCodexArgs(req RunRequest) []string {
 		if req.WebSearch {
 			args = append(args, "-c", `web_search="live"`)
 		}
+		if mcpArgs, _ := codexMCPArgsAndEnv(req.MCPServers); len(mcpArgs) > 0 {
+			args = append(args, mcpArgs...)
+		}
 		for _, img := range req.Images {
 			if strings.TrimSpace(img) != "" {
 				args = append(args, "-i", strings.TrimSpace(img))
@@ -72,6 +75,9 @@ func buildCodexArgs(req RunRequest) []string {
 	}
 	if req.WebSearch {
 		args = append(args, "-c", `web_search="live"`)
+	}
+	if mcpArgs, _ := codexMCPArgsAndEnv(req.MCPServers); len(mcpArgs) > 0 {
+		args = append(args, mcpArgs...)
 	}
 	for _, dir := range req.AddDirs {
 		if d := strings.TrimSpace(dir); d != "" {

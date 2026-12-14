@@ -18,6 +18,9 @@ import (
 type ModelPickerState struct {
 	Open        bool
 	ForSettings bool
+	ForBots     bool
+	BotTarget   string // "create" or "bot"
+	BotID       string
 	PaneID      string
 	TabID       string
 	IsBlankTab  bool
@@ -616,7 +619,39 @@ func (a *App) openModelPicker(pane *ChatPane, tab *ChatTab, isBlank bool, curPro
 func (a *App) closeModelPicker() {
 	a.ModelPicker.Open = false
 	a.ModelPicker.ForSettings = false
+	a.ModelPicker.ForBots = false
+	a.ModelPicker.BotTarget = ""
+	a.ModelPicker.BotID = ""
 	a.ModelPicker.SubmenuIdx = -1
+	a.markOverlays()
+}
+
+func (a *App) openBotModelPicker(target, botID string, curProv Provider, anchor ui.Rect) {
+	a.closeTabContextMenu()
+	a.closeQuotaPopover()
+	a.SimplePicker.Open = false
+	if a.bots != nil {
+		a.bots.newMenuOpen = false
+		a.bots.ctxMenuKind = ""
+	}
+	if curProv == "" {
+		agents := a.botSelectableAgents()
+		curProv = a.preferredAgent(agents).Provider
+	}
+	if a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == target && a.ModelPicker.BotID == botID {
+		a.closeModelPicker()
+		return
+	}
+	a.ModelPicker = ModelPickerState{
+		Open:       true,
+		ForBots:    true,
+		BotTarget:  target,
+		BotID:      botID,
+		Provider:   curProv,
+		Anchor:     anchor,
+		SubmenuIdx: -1,
+	}
+	a.refreshWorkspaceModelsAsync(curProv, "")
 	a.markOverlays()
 }
 
@@ -953,6 +988,10 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 				a.renderSettingsModelPickerPopoverContent(pal, winBounds)
 				return
 			}
+			if a.ModelPicker.ForBots {
+				a.renderBotModelPickerPopoverContent(pal, winBounds)
+				return
+			}
 
 			pane, _, tab := a.findPaneAndTab(a.ModelPicker.PaneID, a.ModelPicker.TabID)
 			if tab == nil {
@@ -1260,6 +1299,198 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 		ui.Dynamic(func() {
 			_ = a.ModelPicker.ensureSubmenuRev().Get()
 			a.renderThinkingEffortSubmenu(pal, "set-eff-", prov, choices, prov, activeModelID, activeEffort, px, py, cardW, 117, winBounds, onSelect)
+		})
+	})
+}
+
+// renderBotModelPickerPopoverContent reuses Cove's exact two-pane Agent & Model
+// selector (left Agent rail, right Custom Model + Model list + Thinking-effort
+// cascading submenu + Speed tier) inside ui.Overlay so it works seamlessly above
+// both the New Bot modal and the Bot chat subheader.
+func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBounds ui.Rect) {
+	st := a.ensureBotsState()
+	agents := a.botSelectableAgents()
+	showAgents := len(agents) > 1
+	cardW := float32(318)
+	if showAgents {
+		cardW = 486
+	}
+
+	curSelection := func() (Provider, string, string, string) {
+		if a.ModelPicker.BotTarget == "bot" {
+			if mgr := a.ensureBotsManager(); mgr != nil {
+				if b := mgr.BotByID(a.ModelPicker.BotID); b != nil {
+					return Provider(parseBotProvider(b.Provider)), b.Model, b.Effort, b.ServiceTier
+				}
+			}
+		}
+		a.ensureCreateBotAgentDefaults(st)
+		return st.createProv, st.createModel, st.createEffort, st.createServiceTier
+	}
+
+	applyBotModel := func(prov Provider, modelID, effort, serviceTier string, keepTier bool) {
+		modelID = strings.TrimSpace(modelID)
+		effort = strings.TrimSpace(effort)
+		prevProv, prevModel, _, prevTier := curSelection()
+		tier := strings.TrimSpace(serviceTier)
+		if keepTier {
+			if prov == prevProv && modelID == prevModel {
+				tier = prevTier
+			} else {
+				tier = ""
+			}
+		}
+		if a.ModelPicker.BotTarget == "bot" {
+			if mgr := a.ensureBotsManager(); mgr != nil && a.ModelPicker.BotID != "" {
+				_ = mgr.SetAgentAndModel(a.ModelPicker.BotID, string(prov), modelID, effort, tier)
+			}
+		} else {
+			st.createProv = prov
+			st.createModel = modelID
+			st.createEffort = effort
+			st.createServiceTier = tier
+		}
+		a.closeModelPicker()
+		a.markBots()
+	}
+
+	const pad float32 = 12
+	const gap float32 = 6
+	anchor := a.ModelPicker.Anchor
+	twoColH := float32(298)
+	if winBounds.H > 0 {
+		avail := winBounds.H - 48
+		if avail < twoColH {
+			twoColH = max(float32(180), avail)
+		}
+	}
+	estH := twoColH + 20
+	rawX := anchor.X
+	if anchor.W > 0 && winBounds.W > 0 && rawX+cardW+pad > winBounds.W {
+		rawX = anchor.X + anchor.W - cardW
+	}
+	rawY := anchor.Y + anchor.H + gap
+	if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
+		rawY = anchor.Y - gap - estH
+	}
+	px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
+
+	agentScroll := ui.NewScrollState()
+	currentModels := func() (Provider, []agent.ModelChoice) {
+		a.sig.overlayRev.Get()
+		a.sig.botsRev.Get()
+		activeProv, _, _, _ := curSelection()
+		prov := activeProv
+		if a.ModelPicker.Provider != "" {
+			prov = a.ModelPicker.Provider
+		}
+		choices := a.modelsForWorkspace(prov, "")
+		if len(choices) == 0 {
+			choices = []agent.ModelChoice{{ID: "", Label: a.t("model.default")}}
+		}
+		return prov, choices
+	}
+
+	ui.Overlay(func() {
+		popLayer := ui.Box().Key("bot-model-picker-layer").Modal().
+			OverlayShortcut(0, ui.KeyEscape, a.closeModelPicker).
+			Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(115))
+		popLayer.Children(func() {
+			components.MenuBackdrop("bot-model-picker-backdrop", 115, a.closeModelPicker)
+
+			card := components.MenuCard(pal, "bot-model-picker-card", px, py, cardW, 116)
+			card.Label(a.t("model.pickerTitle")).Style(s.Padding(10), s.Gap(8))
+			card.Children(func() {
+				ui.Dynamic(func() {
+					activeProv, activeModelID, activeEffort, activeTier := curSelection()
+					viewingProv, choices := currentModels()
+					if a.ModelPicker.SubmenuIdx >= len(choices) {
+						a.ModelPicker.SubmenuIdx = -1
+					}
+
+					renderModels := func() {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+							ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+								renderProviderIcon(viewingProv, 14, pal)
+								ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
+									Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+							})
+							if viewingProv != "" && viewingProv != ProviderClaude {
+								refBtn := ui.ButtonBase().Key("bot-refresh-models-"+string(viewingProv)).
+									Label(a.t("newWorktree.refreshModels")).
+									Style(
+										s.Width(22), s.Height(22), s.Radius(6),
+										s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(pal.SurfaceHover)),
+									).
+									OnClick(func() {
+										a.refreshModelsAsync(viewingProv, "")
+									})
+								refBtn.Children(func() {
+									ui.Icon(icons.refresh).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+								})
+							}
+						})
+
+						a.renderCustomModelRow(pal, "bot-mdl-", func(customID string) {
+							applyBotModel(viewingProv, customID, "", "", false)
+						})
+						components.MenuDivider(pal)
+
+						listHeight := s.MaxHeight(210)
+						if showAgents {
+							listHeight = s.Of(s.Grow(1), s.MinHeight(0))
+						}
+						a.renderModelChoiceList(pal, "bot-mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
+							applyBotModel(viewingProv, modelID, effort, "", true)
+						})
+
+						if viewingProv == activeProv {
+							model := speedModel(choices, activeModelID)
+							a.renderSpeedChoices(pal, "bot-speed-"+string(viewingProv), model.ServiceTiers, model.ConfiguredTier, activeTier, func(value string) {
+								applyBotModel(activeProv, activeModelID, activeEffort, value, false)
+							})
+						}
+					}
+
+					if !showAgents {
+						renderModels()
+						return
+					}
+
+					ui.Row().Style(s.Width(s.Fill), s.Height(twoColH), s.MinHeight(0), s.Gap(10), s.Align(s.Stretch)).Children(func() {
+						ui.Column().Style(s.Width(150), s.NoShrink(true), s.MinHeight(0), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
+							ui.Text(a.t("newWorktree.agentLabel")).Style(s.Padding(0, 5), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							ui.ScrollView().Key("bot-switch-agents").TrackScroll(agentScroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+									for _, optItem := range agents {
+										o := optItem
+										brandGhostButton(pal, o.Name+" ›", o.Provider, o.Provider == viewingProv).
+											Key("bot-switch-"+string(o.Provider)).
+											Style(s.Width(s.Fill), s.Justify(s.Start)).
+											OnClick(func() {
+												a.ModelPicker.Provider = o.Provider
+												a.ModelPicker.SubmenuIdx = -1
+												a.refreshWorkspaceModelsAsync(o.Provider, "")
+												a.markOverlays()
+											})
+									}
+								})
+							})
+						})
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Gap(8)).Children(renderModels)
+					})
+				})
+			})
+
+			ui.Dynamic(func() {
+				_ = a.ModelPicker.ensureSubmenuRev().Get()
+				activeProv, activeModelID, activeEffort, _ := curSelection()
+				viewingProv, choices := currentModels()
+				a.renderThinkingEffortSubmenu(pal, "bot-eff-", viewingProv, choices, activeProv, activeModelID, activeEffort, px, py, cardW, 117, winBounds, func(modelID, effort string) {
+					applyBotModel(viewingProv, modelID, effort, "", true)
+				})
+			})
 		})
 	})
 }

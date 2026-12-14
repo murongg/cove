@@ -259,6 +259,136 @@ func (a *App) openAttachmentPickerForTab(tab *ChatTab) {
 	}()
 }
 
+func (a *App) commitPreparedBotAttachments(prepared []Attachment) int {
+	st := a.ensureBotsState()
+	if len(prepared) == 0 {
+		return 0
+	}
+	added := 0
+	for _, att := range prepared {
+		if slices.ContainsFunc(st.composerAttachments, func(existing Attachment) bool { return existing.Path == att.Path }) {
+			continue
+		}
+		if att.ID == "" {
+			att.ID = a.nextID("batt")
+		}
+		st.composerAttachments = append(st.composerAttachments, att)
+		added++
+	}
+	return added
+}
+
+func (a *App) handleBotComposerPaste(c *ui.Context, text string) bool {
+	if c == nil {
+		return false
+	}
+	data := c.Clipboard().Data(transfer.FileList, transfer.URIList, transfer.PNG)
+	if files, err := data.Files(); err == nil && len(files) > 0 {
+		if a.Win != nil {
+			copied := slices.Clone(files)
+			go func() {
+				prepared := prepareAttachmentsFromPaths(copied)
+				if len(prepared) == 0 {
+					return
+				}
+				a.postOnUI(func() {
+					if a.commitPreparedBotAttachments(prepared) > 0 {
+						a.markBots()
+					}
+				})
+			}()
+			return true
+		}
+		if a.commitPreparedBotAttachments(prepareAttachmentsFromPaths(files)) > 0 {
+			a.markBots()
+			return true
+		}
+	}
+	if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" || isLikelyImageURL(trimmed) {
+			if a.Win != nil {
+				dir := a.attachmentsCacheDir()
+				id := a.nextID("bimg")
+				payload := slices.Clone(pngBytes)
+				go func() {
+					att, ok := preparePastedPNG(dir, id, payload)
+					if !ok {
+						return
+					}
+					a.postOnUI(func() {
+						st := a.ensureBotsState()
+						st.composerAttachments = append(st.composerAttachments, att)
+						a.markBots()
+					})
+				}()
+				return true
+			}
+			if att, ok := preparePastedPNG(a.attachmentsCacheDir(), a.nextID("bimg"), pngBytes); ok {
+				st := a.ensureBotsState()
+				st.composerAttachments = append(st.composerAttachments, att)
+				a.markBots()
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *App) openBotAttachmentPicker() {
+	if a.pickFilesFunc != nil {
+		paths, err := a.pickFilesFunc()
+		if err == nil && len(paths) > 0 {
+			if a.commitPreparedBotAttachments(prepareAttachmentsFromPaths(paths)) > 0 {
+				a.markBots()
+			}
+		}
+		return
+	}
+	title := a.t("chat.attachFiles")
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:   a.Win,
+			Title:    title,
+			Multiple: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		prepared := prepareAttachmentsFromPaths(paths)
+		if len(prepared) == 0 {
+			return
+		}
+		a.postOnUI(func() {
+			if a.commitPreparedBotAttachments(prepared) > 0 {
+				a.markBots()
+			}
+		})
+	}()
+}
+
+// botAttachmentsFromPaths converts persisted message attachment paths into renderable Attachment chips
+// without performing blocking thumbnail reads (renderAttachmentStrip loads image previews asynchronously).
+func botAttachmentsFromPaths(paths []string) []Attachment {
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make([]Attachment, 0, len(paths))
+	for i, raw := range paths {
+		p := normalizeLocalFilePath(raw)
+		if p == "" {
+			continue
+		}
+		out = append(out, Attachment{
+			ID:      fmt.Sprintf("path-%d", i),
+			Name:    filepath.Base(p),
+			Path:    p,
+			IsImage: isImagePath(p),
+		})
+	}
+	return out
+}
+
 func normalizeLocalFilePath(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {

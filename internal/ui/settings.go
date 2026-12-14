@@ -24,6 +24,7 @@ const (
 	settingsSecRemote        = 5
 	settingsSecChat          = 6
 	settingsSecExternalSync  = 7
+	settingsSecBots          = 8
 )
 
 func (a *App) closeSettings() {
@@ -146,6 +147,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
 							{settingsSecRemote, "settings.nav.remote", icons.globe},
 							{settingsSecExternalSync, "settings.nav.extsync", icons.refresh},
+							{settingsSecBots, "settings.nav.bots", icons.bot},
 							{settingsSecChat, "settings.nav.chat", icons.chatIcon},
 							{settingsSecNotifications, "settings.nav.notifications", icons.bell},
 						}
@@ -214,6 +216,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							}
 							if showSec(settingsSecAgents) {
 								if a.renderSettingsAgents(pal, q) {
+									matchedAny = true
+								}
+							}
+							if showSec(settingsSecBots) {
+								if a.renderSettingsBotsSection(pal, q) {
 									matchedAny = true
 								}
 							}
@@ -429,6 +436,72 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 				})
 			})
 		}
+	})
+	return true
+}
+
+func (a *App) renderSettingsBotsSection(pal components.Palette, q string) bool {
+	title, desc := a.t("settings.bots.title"), a.t("settings.bots.desc")
+	resTitle, resDesc := a.t("settings.bots.resident"), a.t("settings.bots.residentDesc")
+	pushTitle, pushDesc := a.t("settings.bots.mobilePush"), a.t("settings.bots.mobilePushDesc")
+	permTitle, permDesc := a.t("settings.bots.defaultPerm"), a.t("settings.bots.defaultPermDesc")
+	impTitle, impDesc := a.t("settings.bots.importOrca"), a.t("settings.bots.importOrcaDesc")
+	if !matchesQuery(q, a.t("settings.nav.bots"), title, desc, resTitle, resDesc, pushTitle, pushDesc, permTitle, permDesc, impTitle, impDesc, "bot", "bots", "orca", "webhook", "telegram", "feishu", "keychain") {
+		return false
+	}
+	ui.Column().Key("sec-bots").Style(s.Width(s.Fill)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(0, 0, 8, 0)).Children(func() {
+			ui.Text(title).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+			ui.Text(desc).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+		})
+
+		resSig := ui.NewSignal(a.BotsResidentEnabled)
+		components.SettingRow(pal, resTitle, resDesc, func() {
+			components.Switch(pal, "set-bots-resident", resSig, resTitle, func(on bool) {
+				a.BotsResidentEnabled = on
+				a.savePreferences()
+				a.markBots()
+			})
+		})
+
+		pushSig := ui.NewSignal(a.BotsMobilePushNeedsYou)
+		components.SettingRow(pal, pushTitle, pushDesc, func() {
+			components.Switch(pal, "set-bots-push", pushSig, pushTitle, func(on bool) {
+				a.BotsMobilePushNeedsYou = on
+				a.savePreferences()
+			})
+		})
+
+		components.SettingRow(pal, permTitle, permDesc, func() {
+			cur := a.BotsDefaultPermission
+			if cur == "" {
+				cur = botPermissionModes[0]
+			}
+			var setPermBtn ui.Element
+			setPermBtn = ui.ButtonBase().Key("set-bots-perm").Label(a.botPermissionLabel(cur)).Style(
+				s.Padding(6, 10), s.Radius(components.RadiusControl), s.Background(pal.Surface),
+				s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+			).OnClick(func() {
+				a.openBotPermPicker("", true, setPermBtn.Bounds())
+			})
+			setPermBtn.Children(func() {
+				ui.Text(a.botPermissionLabel(cur)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+				ui.Icon(icons.chevronD).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+			})
+		})
+
+		components.SettingRow(pal, impTitle, impDesc, func() {
+			components.PrimaryButton(pal, a.t("bots.importFromOrca"), icons.refresh).Key("set-bots-import-orca").OnClick(func() {
+				a.closeSettings()
+				a.setActivePage("bots")
+				a.openImportBotModal()
+			})
+		})
+
+		components.Inset(pal).Style(s.Padding(10, 12)).Children(func() {
+			ui.Text(a.t("settings.bots.keychainNote")).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))
+		})
 	})
 	return true
 }

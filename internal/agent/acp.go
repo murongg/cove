@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1269,9 +1270,30 @@ func acpMCPServers(explicit []map[string]any) []any {
 	}
 	out := make([]any, 0, len(explicit))
 	for _, s := range explicit {
-		if len(s) > 0 {
-			out = append(out, s)
+		if len(s) == 0 {
+			continue
 		}
+		cp := make(map[string]any, len(s))
+		for k, v := range s {
+			cp[k] = v
+		}
+		// Official ACP JSON-RPC schema expects HTTP MCP headers as an array of
+		// {"name": ..., "value": ...} objects rather than a JSON map.
+		if rawHdrs, ok := cp["headers"]; ok {
+			if hdrMap := extractMCPHeaders(rawHdrs); len(hdrMap) > 0 {
+				keys := make([]string, 0, len(hdrMap))
+				for k := range hdrMap {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				hdrList := make([]map[string]string, 0, len(keys))
+				for _, k := range keys {
+					hdrList = append(hdrList, map[string]string{"name": k, "value": hdrMap[k]})
+				}
+				cp["headers"] = hdrList
+			}
+		}
+		out = append(out, cp)
 	}
 	return out
 }

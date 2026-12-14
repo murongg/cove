@@ -11,12 +11,14 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/hashicorp/yamux"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/core"
 )
@@ -32,6 +34,7 @@ type resident struct {
 	private *http.Server
 	lock    *os.File
 	runs    *desktopRuns
+	botsMgr *bots.Manager
 
 	stopRequested chan struct{}
 	transition    sync.Mutex
@@ -108,6 +111,18 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	}
 	runs.followLegacy(client.root, init.threads)
 	opts.Journal = runJournal{client}
+	var botsMgr *bots.Manager
+	if bm, bmErr := bots.NewManager(filepath.Join(client.root, "bots"), nil); bmErr == nil {
+		botsMgr = bm
+		if runner != nil {
+			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr))
+		}
+		_, _ = botsMgr.StartControlServer()
+		botsMgr.Scheduler().Start(context.Background())
+		botsMgr.Connectors().Start(context.Background())
+	} else {
+		log.Printf("bots runtime unavailable: %v", bmErr)
+	}
 	h := &resident{
 		stopRequested: make(chan struct{}),
 		opts:          opts,
@@ -115,6 +130,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		auth:          auth,
 		lock:          lock,
 		runs:          runs,
+		botsMgr:       botsMgr,
 		client:        client,
 		released:      make(chan struct{}),
 	}
@@ -183,6 +199,12 @@ func (h *resident) drain() {
 }
 
 func (h *resident) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Route Bot inbound webhooks directly (authenticated via per-hook HMAC-SHA256)
+	// so webhooks stay reachable even while desktop attaches or detaches.
+	if h.botsMgr != nil && strings.HasPrefix(r.URL.Path, "/api/bots/") {
+		h.botsMgr.WebhookHandler().ServeHTTP(w, r)
+		return
+	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if h.api == nil || h.ctx.Err() != nil {
@@ -206,6 +228,11 @@ func (h *resident) close() {
 	h.transition.Unlock()
 	h.private.Close()
 	h.network.stop()
+	if h.botsMgr != nil {
+		h.botsMgr.StopControlServer()
+		h.botsMgr.Connectors().Stop()
+		h.botsMgr.Scheduler().Stop()
+	}
 	h.runs.close()
 	h.client.http.CloseIdleConnections()
 	h.lock.Close()
@@ -371,4 +398,146 @@ func (h *resident) requestStop(w http.ResponseWriter, r *http.Request) {
 func (c *DesktopClient) stop(ctx context.Context) error {
 	resp, err := c.request(ctx, http.MethodPost, "/stop", nil)
 	return checkDesktopResponse(resp, err)
+}
+
+// newResidentBotExecutor bridges bots.Manager automations, look-around checks,
+// and live inbound connectors (Webhook / Telegram / Feishu) to the local CLI runner.
+func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentExecutor {
+	return func(ctx context.Context, bot *bots.Bot, prompt, workDir string) (string, error) {
+		if runner == nil || bot == nil {
+			return "", errors.New("agent runner unavailable")
+		}
+		prov := agent.Provider(strings.ToLower(strings.TrimSpace(bot.Provider)))
+		if prov == "" {
+			prov = agent.ProviderClaude
+		}
+		mode := agent.ModeAsk
+		switch strings.ToLower(strings.TrimSpace(bot.PermissionMode)) {
+		case "accept edits":
+			mode = agent.ModeClaudeAcceptEdits
+		case "approve for me":
+			mode = agent.ModeAuto
+		case "full access":
+			mode = agent.ModeClaudeBypass
+		}
+		var sb strings.Builder
+		sb.WriteString("You are acting as a persistent Cove Bot.\n")
+		if strings.TrimSpace(bot.Soul) != "" {
+			sb.WriteString("\n<bot_soul>\n")
+			sb.WriteString(strings.TrimSpace(bot.Soul))
+			sb.WriteString("\n</bot_soul>\n")
+		}
+		if len(bot.Memories) > 0 {
+			sb.WriteString("\n<bot_memory>\n")
+			for _, m := range bot.Memories {
+				sb.WriteString("- [")
+				sb.WriteString(m.Date)
+				sb.WriteString("] ")
+				sb.WriteString(m.Fact)
+				sb.WriteByte('\n')
+			}
+			sb.WriteString("</bot_memory>\n")
+		}
+		if len(bot.AllowedRepos) > 0 {
+			sb.WriteString("\nAuthorized repositories: ")
+			sb.WriteString(strings.Join(bot.AllowedRepos, ", "))
+			sb.WriteByte('\n')
+		}
+		sb.WriteString("\nCurrent local time: ")
+		sb.WriteString(time.Now().Format(time.RFC3339))
+		sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` and `cove bot` CLI commands.\n")
+		sb.WriteString("\nTask:\n")
+		sb.WriteString(prompt)
+
+		var outMu sync.Mutex
+		var outBuf strings.Builder
+		var lastErr string
+		var mcpServers []map[string]any
+		var ctrlEnv []string
+		if mgr != nil {
+			mcpServers = mgr.ResolveMCPServers(bot.ID)
+			homeChatID := ""
+			if len(bot.Chats) > 0 {
+				homeChatID = bot.Chats[0].ID
+			}
+			ctrlEnv = mgr.ControlEnv(bot.ID, homeChatID, nil)
+		}
+		var handleRef *agent.RunHandle
+		handleReady := make(chan struct{})
+		normMode := agent.NormalizePermissionMode(prov, mode)
+		handle, err := runner.Start(ctx, agent.RunRequest{
+			Provider:     prov,
+			WorktreePath: workDir,
+			Prompt:       sb.String(),
+			Model:        strings.TrimSpace(bot.Model),
+			Effort:       strings.TrimSpace(bot.Effort),
+			ServiceTier:  strings.TrimSpace(bot.ServiceTier),
+			Mode:         normMode,
+			ThreadID:     "bot-resident-" + bot.ID,
+			MCPServers:   mcpServers,
+			Environment:  ctrlEnv,
+		}, func(ev agent.Event) {
+			outMu.Lock()
+			defer outMu.Unlock()
+			switch ev.Kind {
+			case agent.EventApproval:
+				apID := strings.TrimSpace(ev.ApprovalID)
+				if apID == "" {
+					return
+				}
+				cmd := strings.TrimSpace(ev.ToolCommand)
+				if cmd == "" {
+					for _, p := range ev.ApprovalParams {
+						k := strings.ToLower(strings.TrimSpace(p.Key))
+						if k == "command" || k == "cmd" {
+							cmd = strings.TrimSpace(p.Value)
+							break
+						}
+					}
+				}
+				trimmedCmd := strings.TrimSpace(strings.TrimSuffix(cmd, "2>&1"))
+				safeCove := (strings.HasPrefix(trimmedCmd, "cove automations ") || strings.HasPrefix(trimmedCmd, "cove bot ")) &&
+					!strings.ContainsAny(trimmedCmd, ";|`><\n\r") && !strings.Contains(trimmedCmd, "&&") && !strings.Contains(trimmedCmd, "||") && !strings.Contains(trimmedCmd, "$(")
+				allow := safeCove || normMode == agent.ModeClaudeBypass || normMode == agent.ModeAuto
+				go func(id string, ok bool) {
+					<-handleReady
+					if handleRef != nil {
+						dec := agent.ApprovalDeny
+						if ok {
+							dec = agent.ApprovalAllowOnce
+						}
+						handleRef.ResolveApproval(id, dec)
+					}
+				}(apID, allow)
+			case agent.EventText:
+				outBuf.WriteString(ev.Text)
+			case agent.EventError:
+				if strings.TrimSpace(ev.Err) != "" {
+					lastErr = ev.Err
+				}
+			}
+		})
+		if err != nil {
+			close(handleReady)
+			return "", err
+		}
+		handleRef = handle
+		close(handleReady)
+		defer handle.Cancel()
+		select {
+		case <-handle.Done():
+		case <-ctx.Done():
+			handle.Cancel()
+			<-handle.Done()
+			return "", ctx.Err()
+		}
+		outMu.Lock()
+		text := strings.TrimSpace(outBuf.String())
+		errStr := lastErr
+		outMu.Unlock()
+		if text == "" && errStr != "" {
+			return "", errors.New(errStr)
+		}
+		return text, nil
+	}
 }

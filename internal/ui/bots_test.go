@@ -1,0 +1,1155 @@
+package coveui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/bots"
+	"cove/internal/components"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type fakeBotRunner struct {
+	reply     string
+	sessionID string
+	seenReq   agent.RunRequest
+}
+
+func (f *fakeBotRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	f.seenReq = req
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		onEvent(agent.Event{Kind: agent.EventSession, SessionID: f.sessionID})
+		onEvent(agent.Event{Kind: agent.EventThinking, Text: "Reviewing SOUL.md"})
+		onEvent(agent.Event{Kind: agent.EventToolStart, ToolLabel: "read_file", ToolCommand: "SOUL.md"})
+		onEvent(agent.Event{Kind: agent.EventText, Text: f.reply})
+		onEvent(agent.Event{Kind: agent.EventDone})
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestBotLiveRunnerStreamingAndSessionResume(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	a.InitBotsManager(mgr)
+	fake := &fakeBotRunner{reply: "你好！我是 **Daily Standup**，已读取 SOUL.md。", sessionID: "sess_synth_01"}
+	a.Runner = fake
+
+	bot, err := mgr.CreateBot(bots.CreateBotInput{
+		Name:       "Daily Standup",
+		TemplateID: "standup-digest",
+		Provider:   "antigravity",
+		OwnerName:  "Owner",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	chatID := bot.Chats[0].ID
+	a.openBotChat(bot.ID, chatID)
+	a.bots.composerDraft.Set("你好")
+	a.sendBotChatPrompt(bot.ID, chatID)
+
+	// Wait for synthetic goroutine to finish cleanly.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !a.isBotRunActive(a.botRunKey(botViewChat, bot.ID+":"+chatID)) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tt.Frame()
+
+	updated := mgr.BotByID(bot.ID)
+	if updated.Chats[0].SessionID != "sess_synth_01" {
+		t.Fatalf("expected persisted session ID sess_synth_01, got %q", updated.Chats[0].SessionID)
+	}
+	last := updated.Chats[0].Messages[len(updated.Chats[0].Messages)-1]
+	if last.Text != fake.reply || last.Streaming {
+		t.Fatalf("unexpected streamed message: %+v", last)
+	}
+	if !strings.Contains(fake.seenReq.Prompt, "<bot_soul>") {
+		t.Fatalf("expected first turn prompt to inject <bot_soul>, got %q", fake.seenReq.Prompt)
+	}
+}
+
+func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-zh", false, "zh-Hans"},
+		{"dark-en", true, "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			a.InitBotsManager(mgr)
+
+			// Seed two synthetic bots, connectors, a worker, a Needs-You item, and a group.
+			scout, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:           "Scout",
+				TemplateID:     "bug-investigator",
+				Provider:       "claude",
+				Model:          "Sonnet 4.6",
+				PermissionMode: "Ask for approval",
+				AllowedRepos:   []string{"cove-api"},
+				OwnerName:      "Owner",
+			})
+			if err != nil {
+				t.Fatalf("CreateBot Scout: %v", err)
+			}
+			reviewer, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:         "Reviewer",
+				TemplateID:   "pr-reviewer",
+				Provider:     "codex",
+				Model:        "GPT-5.4",
+				AllowedRepos: []string{"cove"},
+				OwnerName:    "Owner",
+			})
+			if err != nil {
+				t.Fatalf("CreateBot Reviewer: %v", err)
+			}
+			_, _ = mgr.ConfigureConnector(scout.ID, bots.ConnectorConfig{Kind: bots.ConnectorWebhook, Enabled: true}, "")
+			_, _ = mgr.ConfigureConnector(scout.ID, bots.ConnectorConfig{Kind: bots.ConnectorFeishu, Enabled: true, Target: "#oncall"}, "sec_synthetic")
+			_, _ = mgr.ConfigureConnector(scout.ID, bots.ConnectorConfig{Kind: bots.ConnectorTelegram, Enabled: true, Target: "@cove_scout_bot"}, "tg_synthetic")
+			_, _ = mgr.AddMemory(scout.ID, "Always run CGO_ENABLED=0 go test ./... before opening a PR.")
+
+			inRes, err := mgr.HandleInbound(context.Background(), bots.InboundEvent{
+				BotID:        scout.ID,
+				Connector:    bots.ConnectorFeishu,
+				ChannelLabel: "Feishu #oncall",
+				ExternalKey:  "feishu:oncall",
+				SenderID:     "owner",
+				SenderName:   "Owner",
+				Text:         "Fix checkout SameSite cookie drop in isolated worktree.",
+			})
+			if err != nil || !inRes.Allowed {
+				t.Fatalf("HandleInbound: res=%+v err=%v", inRes, err)
+			}
+
+			a.openBotChat(scout.ID, inRes.ChatID)
+			a.dispatchBotWorker(mgr.BotByID(scout.ID), inRes.ChatID, "Fix checkout SameSite cookie drop")
+			grp, err := mgr.CreateGroup("On-call Squad", []string{scout.ID, reviewer.ID}, "mention")
+			if err != nil {
+				t.Fatalf("CreateGroup: %v", err)
+			}
+			_, _ = mgr.RouteGroupMessage(grp.ID, "Owner", "@Scout @Reviewer sync on release check")
+
+			a.openBotChat(scout.ID, inRes.ChatID)
+			tt.Frame()
+
+			if a.totalBotNeeds() != 1 {
+				t.Fatalf("expected 1 Needs-You item, got %d", a.totalBotNeeds())
+			}
+			if a.botsDotTone() != "warning" {
+				t.Fatalf("expected bots rail dot warning, got %q", a.botsDotTone())
+			}
+			if a.inboxDotTone() != "warning" {
+				t.Fatalf("expected unified inbox rail dot warning, got %q", a.inboxDotTone())
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-home-"+tc.name+".png"), tt.Image())
+			}
+
+			// Exercise Orca-style Create Bot modal, Agent & Model dropdown, & Bot Templates two-pane gallery.
+			a.openCreateBotModal()
+			tt.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-create-modal-"+tc.name+".png"), tt.Image())
+			}
+			// Open reused two-pane Agent & Model dropdown above Create Bot modal and switch provider + model.
+			curLbl := a.botAgentModelDisplay(a.bots.createProv, a.bots.createModel, a.bots.createEffort)
+			if err := tt.Click(curLbl); err != nil {
+				t.Fatalf("open create bot agent picker (%q): %v", curLbl, err)
+			}
+			tt.Advance(220 * time.Millisecond)
+			if !a.ModelPicker.Open || !a.ModelPicker.ForBots {
+				t.Fatalf("expected reused ModelPicker (ForBots=true) to open")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-agent-picker-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click("Codex ›"); err != nil {
+				t.Fatalf("switch to Codex provider in two-pane picker: %v", err)
+			}
+			tt.Frame()
+			if a.ModelPicker.Provider != ProviderCodex {
+				t.Fatalf("expected ModelPicker.Provider=codex after clicking Codex, got %q", a.ModelPicker.Provider)
+			}
+			if err := tt.Click(a.t("model.default")); err != nil {
+				t.Fatalf("pick default Codex model: %v", err)
+			}
+			tt.Frame()
+			if a.ModelPicker.Open {
+				t.Fatalf("expected ModelPicker to close after picking model")
+			}
+			if a.bots.createProv != ProviderCodex {
+				t.Fatalf("expected createProv=codex after picking model, got %q", a.bots.createProv)
+			}
+
+			a.openBotTemplatesModal()
+			tt.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-templates-modal-"+tc.name+".png"), tt.Image())
+			}
+			a.bots.templatesOpen.Set(false)
+			tt.Advance(300 * time.Millisecond)
+
+			// Exercise Bot permission mode dropdown from composer and Inspector Security tab.
+			if err := tt.Click(a.botPermissionLabel(mgr.BotByID(scout.ID).PermissionMode) + " ▾"); err != nil {
+				t.Fatalf("open bot permission dropdown: %v", err)
+			}
+			tt.Advance(220 * time.Millisecond)
+			if !a.bots.permPickerOpen {
+				t.Fatalf("expected bot permission picker popover to open")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-perm-picker-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.botPermissionLabel("Accept edits")); err != nil {
+				t.Fatalf("pick Accept edits permission mode: %v", err)
+			}
+			tt.Frame()
+			if mgr.BotByID(scout.ID).PermissionMode != "Accept edits" {
+				t.Fatalf("expected PermissionMode=Accept edits, got %q", mgr.BotByID(scout.ID).PermissionMode)
+			}
+			// Restore Ask for approval for subsequent assertions.
+			_ = mgr.SetPermissionMode(scout.ID, "Ask for approval")
+			tt.Frame()
+
+			// Exercise Orca-style 2-column 25-App Add Connectors directory modal.
+			a.openAddConnectorModal()
+			tt.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-apps-modal-"+tc.name+".png"), tt.Image())
+			}
+			// Click Add on zero-auth Context7 -> connects immediately in 1 click without needing a form.
+			if err := tt.Click(a.t("bots.apps.addBtn") + " Context7"); err != nil {
+				t.Fatalf("click Add Context7: %v", err)
+			}
+			tt.Frame()
+			if len(mgr.ResolveMCPServers(scout.ID)) == 0 {
+				t.Fatalf("expected Context7 MCP server enabled in 1 click on Scout")
+			}
+			// Click Sign in on Vercel (visible at top of 2-column grid) -> opens local-first OAuth 2.1 drawer with Primary browser sign-in button.
+			if err := tt.Click(a.t("bots.apps.signInBtn") + " Vercel"); err != nil {
+				t.Fatalf("click Sign in Vercel: %v", err)
+			}
+			tt.Frame()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-apps-oauth-drawer-"+tc.name+".png"), tt.Image())
+			}
+			if _, ok := tt.Find(a.t("bots.apps.oauthBtn")); !ok {
+				t.Fatalf("expected OAuth login button %q in Vercel local login drawer", a.t("bots.apps.oauthBtn"))
+			}
+			// Clicking Sign in on GitHub -> opens local gh CLI login drawer.
+			if err := tt.Click(a.t("bots.apps.signInBtn") + " GitHub"); err != nil {
+				t.Fatalf("click Sign in GitHub: %v", err)
+			}
+			tt.Frame()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-apps-github-cli-drawer-"+tc.name+".png"), tt.Image())
+			}
+			if _, ok := tt.Find(a.t("bots.apps.localCLIBtn")); !ok {
+				t.Fatalf("expected local gh CLI login button %q in GitHub drawer", a.t("bots.apps.localCLIBtn"))
+			}
+			a.bots.connectorOpen.Set(false)
+			tt.Advance(260 * time.Millisecond)
+
+			// Verify cross-Bot 1-click reuse: authenticate Vercel once on Scout, then open
+			// Add Apps on Reviewer -> Vercel shows "Signed in" and attaches in 1 click!
+			_, _ = mgr.ConfigureConnector(scout.ID, bots.ConnectorConfig{
+				Kind:     bots.ConnectorVercel,
+				Enabled:  true,
+				Target:   "https://mcp.vercel.com",
+				Settings: map[string]string{"url": "https://mcp.vercel.com", "auth": "oauth2.1"},
+			}, "tok_vercel_shared_ui")
+			a.openBotChat(reviewer.ID, reviewer.Chats[0].ID)
+			a.openAddConnectorModal()
+			tt.Advance(260 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-apps-shared-reuse-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.t("bots.apps.addBtn") + " Vercel"); err != nil {
+				t.Fatalf("1-click reuse Vercel on Reviewer: %v", err)
+			}
+			tt.Frame()
+			if len(mgr.ResolveMCPServers(reviewer.ID)) == 0 {
+				t.Fatalf("expected Vercel attached in 1 click on Reviewer via shared credentials")
+			}
+			a.bots.connectorOpen.Set(false)
+			tt.Advance(260 * time.Millisecond)
+			a.openBotChat(scout.ID, inRes.ChatID)
+			tt.Frame()
+
+			// Exercise New / Edit / Delete Automation modal in Inspector Home tab.
+			if err := tt.Click(a.t("bots.auto.newBtn")); err != nil {
+				t.Fatalf("click + New automation: %v", err)
+			}
+			tt.Advance(260 * time.Millisecond)
+			a.bots.autoTitle.Set("Morning PR Summary")
+			a.bots.autoPrompt.Set("Summarize yesterday's merged PRs")
+			tt.Frame()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-automation-modal-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.t("bots.auto.saveBtn")); err != nil {
+				t.Fatalf("click Save schedule: %v", err)
+			}
+			tt.Advance(260 * time.Millisecond)
+			foundAuto := false
+			for _, au := range mgr.BotByID(scout.ID).Automations {
+				if au.Title == "Morning PR Summary" && au.CronExpr == "0 9 * * 1-5" {
+					foundAuto = true
+					break
+				}
+			}
+			if !foundAuto {
+				t.Fatalf("expected Morning PR Summary automation persisted on Scout")
+			}
+
+			// Exercise all 5 Inspector tabs without duplicate key panics, including native editor.DiffView in Diff tab.
+			wkID := mgr.BotByID(scout.ID).Workers[0].ID
+			a.bots.diffWorkerID = wkID
+			a.bots.diffFiles = []*DiffFile{
+				newDiffFile("cookie.go", "internal/auth/cookie.go", "M", "package auth\n\nconst SameSite = \"Strict\"\n", "package auth\n\nconst SameSite = \"Lax\"\n"),
+			}
+			for _, tabIdx := range []int{botInspConnectors, botInspMemory, botInspSecurity, botInspDiff, botInspHome} {
+				a.bots.inspectorTab.Set(tabIdx)
+				tt.Frame()
+				if tabIdx == botInspDiff {
+					if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+						savePNG(t, filepath.Join(dir, "bots-diff-tab-"+tc.name+".png"), tt.Image())
+					}
+					a.bots.diffLayout.Set(1)
+					tt.Frame()
+					a.bots.diffLayout.Set(0)
+					tt.Frame()
+				}
+			}
+			// Verify Hook PreToolUse bridges to a Bot Needs-You item cleanly.
+			a.handleBotHookPreToolUse(agent.HookEvent{
+				EventName:  "PreToolUse",
+				ThreadID:   "bot::" + scout.ID + "::" + inRes.ChatID,
+				ApprovalID: "hook-ap-synthetic",
+				ToolName:   "Bash",
+				Command:    "git push -u origin bot/scout-fix",
+			})
+			tt.Frame()
+			hookItems := mgr.BotByID(scout.ID).Items
+			foundHook := false
+			for _, hi := range hookItems {
+				if hi.HookApprovalID == "hook-ap-synthetic" {
+					foundHook = true
+					a.resolveBotItem(mgr.BotByID(scout.ID), hi, a.t("bots.hook.allow"))
+					break
+				}
+			}
+			if !foundHook {
+				t.Fatalf("expected Hook PreToolUse to create a BotItem with HookApprovalID")
+			}
+
+			// Exercise Create Bot Group modal.
+			a.openCreateGroupModal()
+			tt.Advance(260 * time.Millisecond)
+			if !a.bots.createGroupOpen.Peek() {
+				t.Fatalf("expected createGroupOpen modal to open")
+			}
+			a.bots.createGroupOpen.Set(false)
+			tt.Advance(260 * time.Millisecond)
+
+			// Exercise all 5 Memory sub-files (SOUL / MEMORY / HEARTBEAT / AGENTS / JSON).
+			a.bots.inspectorTab.Set(botInspMemory)
+			for _, fIdx := range []int{botMemSoul, botMemMemory, botMemHeartbeat, botMemAgents, botMemJSON} {
+				a.bots.memoryFileTab.Set(fIdx)
+				tt.Frame()
+			}
+
+			// Exercise Worker Step-in view, Group view, and unified Inbox view.
+			a.openBotWorker(scout.ID, wkID)
+			tt.Frame()
+
+			a.openBotGroup(grp.ID)
+			a.bots.composerDraft.Set("@")
+			tt.Advance(220 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-group-mention-"+tc.name+".png"), tt.Image())
+			}
+			// Select Scout from the @mention popup and verify clean insertion + pill.
+			if err := tt.Click("@" + scout.Name); err != nil {
+				t.Fatalf("click @Scout in group mention popup: %v", err)
+			}
+			tt.Frame()
+			if !strings.Contains(a.bots.composerDraft.Peek(), "@"+scout.Name+" ") {
+				t.Fatalf("expected @%s inserted into composerDraft, got %q", scout.Name, a.bots.composerDraft.Peek())
+			}
+			a.bots.composerDraft.Set("")
+			tt.Frame()
+
+			// Switch to unified Inbox and verify Bot Needs-You item is surfaced.
+			a.setActivePage("inbox")
+			tt.Frame()
+			items := a.inboxItems()
+			foundBotInbox := false
+			for _, it := range items {
+				if it.botID == scout.ID {
+					foundBotInbox = true
+					break
+				}
+			}
+			if !foundBotInbox {
+				t.Fatalf("expected bot Needs-You item in unified inbox, got %+v", items)
+			}
+
+			// Open Settings -> Bots section and verify render.
+			a.OpenSettings()
+			a.SettingsSection = settingsSecBots
+			a.markSettings()
+			tt.Frame()
+			a.closeSettings()
+
+			// Resolve remaining Needs-You item(s) and verify Bots warning dot clears.
+			for _, it := range mgr.BotByID(scout.ID).Items {
+				if it.Resolved == "" && it.Status == bots.ItemNeedsYou {
+					if _, err := mgr.ResolveItem(scout.ID, it.ID, "Approve & Push PR"); err != nil {
+						t.Fatalf("ResolveItem: %v", err)
+					}
+				}
+			}
+			a.openBotChat(scout.ID, inRes.ChatID)
+			tt.Frame()
+			if a.totalBotNeeds() != 0 {
+				t.Fatalf("expected 0 unresolved Needs-You items, got %d", a.totalBotNeeds())
+			}
+
+			// Clicking "+ New" must open a floating popover anchored below the button (not an inline card under search).
+			if err := tt.Click(a.t("bots.new")); err != nil {
+				t.Fatalf("click + New: %v", err)
+			}
+			tt.Advance(220 * time.Millisecond)
+			if !a.bots.newMenuOpen {
+				t.Fatalf("expected bots new menu popover to open")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-new-menu-"+tc.name+".png"), tt.Image())
+			}
+			// Dismiss floating popover via Escape / backdrop.
+			a.closeBotsTransientMenus()
+			tt.Frame()
+			if a.bots.newMenuOpen {
+				t.Fatalf("expected bots new menu popover to close")
+			}
+
+			// Right-click group in sidebar -> context menu -> confirm delete group.
+			if err := tt.RightClick(grp.Name); err != nil {
+				t.Fatalf("right-click group: %v", err)
+			}
+			tt.Advance(220 * time.Millisecond)
+			if err := tt.Click(a.t("bots.deleteGroup")); err != nil {
+				t.Fatalf("click delete group menu item: %v", err)
+			}
+			tt.Advance(260 * time.Millisecond)
+			if err := tt.Click(a.t("bots.deleteGroup")); err != nil {
+				t.Fatalf("confirm delete group: %v", err)
+			}
+			tt.Frame()
+			if len(mgr.Groups()) != 0 {
+				t.Fatalf("expected 0 groups after UI deletion, got %d", len(mgr.Groups()))
+			}
+
+			// Right-click Reviewer bot -> context menu -> confirm delete bot.
+			if err := tt.RightClick(reviewer.Name); err != nil {
+				t.Fatalf("right-click bot: %v", err)
+			}
+			tt.Advance(220 * time.Millisecond)
+			if err := tt.Click(a.t("bots.deleteBot")); err != nil {
+				t.Fatalf("click delete bot menu item: %v", err)
+			}
+			tt.Advance(260 * time.Millisecond)
+			if err := tt.Click(a.t("bots.deleteBot")); err != nil {
+				t.Fatalf("confirm delete bot: %v", err)
+			}
+			tt.Frame()
+			if mgr.BotByID(reviewer.ID) != nil || len(mgr.Bots()) != 1 {
+				t.Fatalf("expected Reviewer deleted via UI, remaining bots=%d", len(mgr.Bots()))
+			}
+		})
+	}
+}
+
+func TestChatAndBotBubbleCopyAndSelection(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	// 1. Main chat: earlier (non-editable) user bubbles must also offer a hover Copy button.
+	th := a.activeThread()
+	th.Status = StatusReady
+	th.Messages = []*Message{
+		{ID: "u-early", IsUser: true, Text: "Synthetic earlier user prompt"},
+		{ID: "a-early", Text: "Synthetic earlier reply"},
+		{ID: "u-latest", IsUser: true, Text: "Synthetic latest user prompt"},
+		{ID: "a-latest", Text: "Synthetic latest reply"},
+	}
+	a.Sync()
+	tt.Frame()
+	if err := tt.Hover("Synthetic earlier user prompt"); err != nil {
+		t.Fatalf("hover earlier main-chat user bubble: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if err := tt.Click(a.t("chat.copyMessage")); err != nil {
+		t.Fatalf("click copy on earlier main-chat user bubble: %v", err)
+	}
+	if got := tt.Clipboard(); got != "Synthetic earlier user prompt" {
+		t.Fatalf("main chat earlier bubble copy = %q, want %q", got, "Synthetic earlier user prompt")
+	}
+
+	// 2. Bots chat: user bubble must support both text selection (Cmd+A / Cmd+C) and Copy button,
+	// and assistant replies must expose a working Copy button.
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	a.InitBotsManager(mgr)
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "CopyBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	chatID := bot.Chats[0].ID
+	userBubbleText := "Synthetic bot user bubble text"
+	replyText := "Synthetic bot assistant answer"
+	_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: userBubbleText})
+	_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{Kind: "assistant", Text: replyText})
+	a.openBotChat(bot.ID, chatID)
+	tt.Frame()
+
+	// Keyboard text selection + Cmd+C directly inside the Bot user bubble.
+	tt.SetClipboard("")
+	if err := tt.Click(userBubbleText); err != nil {
+		t.Fatalf("click bot user bubble text: %v", err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != userBubbleText {
+		t.Fatalf("Cmd+A/Cmd+C on bot user bubble = %q, want %q", got, userBubbleText)
+	}
+
+	// Hover Copy button under the Bot user bubble.
+	tt.SetClipboard("")
+	if err := tt.Hover(userBubbleText); err != nil {
+		t.Fatalf("hover bot user bubble: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if err := tt.Click(a.t("chat.copyMessage")); err != nil {
+		t.Fatalf("click bot user bubble copy button: %v", err)
+	}
+	if got := tt.Clipboard(); got != userBubbleText {
+		t.Fatalf("bot user bubble copy button = %q, want %q", got, userBubbleText)
+	}
+
+	// Copy button under the Bot assistant reply (CreateBot seeds a welcome assistant message first).
+	tt.SetClipboard("")
+	if err := tt.Click(a.t("chat.copyResponse")); err != nil {
+		t.Fatalf("click bot assistant copy button: %v", err)
+	}
+	wantFirstAssistant := mgr.BotByID(bot.ID).Chats[0].Messages[0].Text
+	if got := tt.Clipboard(); got != wantFirstAssistant {
+		t.Fatalf("bot assistant copy button = %q, want %q", got, wantFirstAssistant)
+	}
+}
+
+func TestBotTranscriptFollowEndDoesNotJumpToTopOnStreaming(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	a.InitBotsManager(mgr)
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "ScrollBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	chatID := bot.Chats[0].ID
+	for i := 0; i < 12; i++ {
+		_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+			Kind:   "user",
+			Sender: "Owner",
+			Text:   strings.Repeat("Synthetic prompt line for scroll overflow testing. ", 4),
+		})
+		_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+			Kind: "assistant",
+			Text: strings.Repeat("Synthetic assistant paragraph with multiple lines.\n\n", 3),
+		})
+	}
+	streamMsg, err := mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+		Kind:      "assistant",
+		Streaming: true,
+		Text:      "Streaming start",
+	})
+	if err != nil {
+		t.Fatalf("AppendChatMessage: %v", err)
+	}
+	a.openBotChat(bot.ID, chatID)
+	tt.Frame()
+	tt.Frame()
+
+	scrollKey := "chat:" + bot.ID + ":" + chatID
+	scrollSt := a.botScrollState(scrollKey)
+	if scrollSt.MaxY() <= 100 {
+		t.Fatalf("expected overflowing transcript (MaxY > 100), got MaxY=%.1f", scrollSt.MaxY())
+	}
+	if scrollSt.Y() <= 0 || scrollSt.MaxY()-scrollSt.Y() > 4 {
+		t.Fatalf("expected FollowEnd to start at bottom: Y=%.1f MaxY=%.1f", scrollSt.Y(), scrollSt.MaxY())
+	}
+
+	// Simulate incremental streaming chunks — transcript must stay at the bottom and never reset to Y=0.
+	var acc strings.Builder
+	acc.WriteString("Streaming start")
+	for i := 0; i < 6; i++ {
+		acc.WriteString("\n\nStreaming chunk line with extra content to grow the message height.")
+		textNow := acc.String()
+		_ = mgr.UpdateChatMessage(bot.ID, chatID, streamMsg.ID, func(m *bots.BotMessage) {
+			m.Text = textNow
+		}, false)
+		a.markBots()
+		tt.Frame()
+		if scrollSt.Y() <= 0 || scrollSt.MaxY()-scrollSt.Y() > 4 {
+			t.Fatalf("chunk %d jumped away from bottom: Y=%.1f MaxY=%.1f", i, scrollSt.Y(), scrollSt.MaxY())
+		}
+	}
+
+	// User scrolls up to read history; new streaming chunks must keep their reading position instead of jumping to top.
+	scrollSt.ScrollTo(0, 80)
+	tt.Frame()
+	_ = mgr.UpdateChatMessage(bot.ID, chatID, streamMsg.ID, func(m *bots.BotMessage) {
+		m.Text = acc.String() + "\n\nFinal streaming chunk."
+		m.Streaming = false
+	}, true)
+	a.markBots()
+	tt.Frame()
+	if scrollSt.Y() < 40 || scrollSt.Y() > 140 {
+		t.Fatalf("expected scrolled-up position (~80) preserved during streaming, got Y=%.1f MaxY=%.1f", scrollSt.Y(), scrollSt.MaxY())
+	}
+}
+
+func TestEnableLiveRuntimeWiresBotsControlServerEvenAfterFirstFrame(t *testing.T) {
+	// Reproduces real desktop startup order: main.go renders the first frame (which
+	// creates st.mgr while a.Runner == nil) BEFORE calling EnableLiveRuntime().
+	a := NewApp()
+	a.DisableLiveTerminal()
+	a.BotsDir = t.TempDir()
+	defer a.Close()
+
+	// Step 1: First frame calls ensureBotsManager() while a.Runner is still nil.
+	mgr := a.ensureBotsManager()
+	if mgr == nil {
+		t.Fatal("expected non-nil bots.Manager")
+	}
+	if mgr.ControlURL() != "" {
+		t.Fatalf("expected ControlURL empty before Runner is attached, got %q", mgr.ControlURL())
+	}
+
+	// Step 2: EnableLiveRuntime() attaches a.Runner and must wire ControlServer + Executor.
+	a.Runner = &fakeBotRunner{reply: "hello"}
+	a.ensureBotsManager()
+	if mgr.ControlURL() == "" {
+		t.Fatal("expected ControlServer started once a.Runner became available")
+	}
+	env := mgr.ControlEnv("bug", "home", nil)
+	hasAPI := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "COVE_BOT_API=http://127.0.0.1:") {
+			hasAPI = true
+			break
+		}
+	}
+	if !hasAPI {
+		t.Fatalf("expected COVE_BOT_API in ControlEnv after runtime wiring, got %v", env)
+	}
+}
+
+func TestInlineOfferConnectCardVisualAndActions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-zh", false, "zh-Hans"},
+		{"dark-en", true, "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			a.InitBotsManager(mgr)
+			other, _ := mgr.CreateBot(bots.CreateBotInput{Name: "Helper", Provider: "claude", OwnerName: "Owner"})
+			// Pre-authenticate Vercel on another bot to test 1-click shared-credential connect directly from the inline card.
+			_, _ = mgr.ConfigureConnector(other.ID, bots.ConnectorConfig{
+				Kind:     bots.ConnectorVercel,
+				Enabled:  true,
+				Target:   "https://mcp.vercel.com",
+				Settings: map[string]string{"url": "https://mcp.vercel.com", "auth": "oauth2.1"},
+			}, "tok_vercel_shared_offer")
+
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "PR Bot", Provider: "codex", OwnerName: "Owner"})
+			if err != nil {
+				t.Fatalf("CreateBot: %v", err)
+			}
+			chatID := bot.Chats[0].ID
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{Kind: "user", Sender: "Owner · Cove", Text: "Check open PRs in this repo"})
+			_, _, err = mgr.OfferConnector(bot.ID, chatID, bots.ConnectorGitHub, "Hand off PR reviews via @mention and trigger automations on GitHub events.")
+			if err != nil {
+				t.Fatalf("OfferConnector GitHub: %v", err)
+			}
+			_, _, err = mgr.OfferConnector(bot.ID, chatID, bots.ConnectorVercel, "Inspect latest preview deployments and build logs.")
+			if err != nil {
+				t.Fatalf("OfferConnector Vercel: %v", err)
+			}
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				Kind: "assistant",
+				Text: "Once you connect GitHub above, would you like me to review incoming PRs automatically?",
+			})
+
+			a.openBotChat(bot.ID, chatID)
+			tt.Frame()
+			tt.Frame()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-offer-card-"+tc.name+".png"), tt.Image())
+			}
+
+			// Clicking "Connect Vercel" must reuse shared credentials in 1 click and morph the card to Connected.
+			if err := tt.Click(a.tf("bots.offer.connectBtn", map[string]any{"name": "Vercel"})); err != nil {
+				t.Fatalf("click inline Connect Vercel: %v", err)
+			}
+			tt.Frame()
+			if len(mgr.ResolveMCPServers(bot.ID)) != 1 {
+				t.Fatalf("expected Vercel attached on PR Bot from inline offer card")
+			}
+			if _, ok := tt.Find(a.tf("bots.offer.connectedLabel", map[string]any{"name": "Vercel"})); !ok {
+				t.Fatalf("expected inline Vercel card to morph into Connected state")
+			}
+
+			// Clicking "Not now" on GitHub card collapses it into dismissed state; clicking reconnect restores it.
+			if err := tt.Click(a.t("bots.offer.notNow")); err != nil {
+				t.Fatalf("click Not now on GitHub offer card: %v", err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find(a.tf("bots.offer.dismissedLabel", map[string]any{"name": "GitHub"})); !ok {
+				t.Fatalf("expected dismissed GitHub offer label")
+			}
+			if err := tt.Click(a.t("bots.offer.reconnect")); err != nil {
+				t.Fatalf("click reconnect on dismissed GitHub card: %v", err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find(a.tf("bots.offer.connectBtn", map[string]any{"name": "GitHub"})); !ok {
+				t.Fatalf("expected GitHub Connect button restored")
+			}
+		})
+	}
+}
+
+func TestBotsP0P1WorklogNotificationsAttachmentsChatsOffersAndModals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-zh", false, "zh-Hans"},
+		{"dark-en", true, "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			var delivered []mygo.NotificationOptions
+			a.NotifyComplete = true
+			a.NotifyApproval = true
+			a.notifyFunc = func(opts mygo.NotificationOptions) {
+				delivered = append(delivered, opts)
+			}
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			a.InitBotsManager(mgr)
+
+			bot, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:         "Release Guard",
+				Provider:     "claude",
+				OwnerName:    "Owner",
+				AllowedRepos: []string{"acme/cove"},
+			})
+			if err != nil {
+				t.Fatalf("CreateBot: %v", err)
+			}
+			chatID := bot.Chats[0].ID
+
+			// Seed a synthetic local file attachment for composer & user bubble rendering.
+			sampleFile := filepath.Join(t.TempDir(), "release-notes.md")
+			_ = os.WriteFile(sampleFile, []byte("# v1.0\nSynthetic notes"), 0o600)
+			a.pickFilesFunc = func() ([]string, error) { return []string{sampleFile}, nil }
+
+			// Seed user message with attachment, assistant message with structured worklog, and inline create-bot offer card.
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				Kind:        "user",
+				Sender:      "Owner · Cove",
+				Text:        "Review the attached release checklist and suggest a companion bot if helpful.",
+				Attachments: []string{sampleFile},
+			})
+			wlMsg, _ := mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				Kind:       "assistant",
+				BotID:      bot.ID,
+				DurationMS: 12400,
+				Thinking:   "Checked release checklist and confirmed changelog format.",
+				ToolCalls: []bots.BotToolCall{
+					{Label: "SessionStart · ponytail", Done: true},
+					{Label: "read_file", Command: "release-notes.md", Done: true},
+					{Label: "bash", Command: "cove bot create --offer --name \"QA Bot\"", Done: true},
+				},
+				Text: "Checklist looks clean. I can also spin up a dedicated **QA Bot** to watch CI regressions.",
+			})
+			offerMsg, err := mgr.OfferCreateBot(bot.ID, chatID, bots.CreateBotOffer{
+				Name:         "QA Bot",
+				Purpose:      "Monitor failed CI runs and open minimal regression fixes.",
+				Provider:     "codex",
+				Avatar:       "otter",
+				AllowedRepos: []string{"acme/cove"},
+			})
+			if err != nil {
+				t.Fatalf("OfferCreateBot: %v", err)
+			}
+
+			// 1. Background delivery & Needs-You fire desktop notifications + unread badge when not viewing that chat.
+			a.setActivePage("")
+			_, _ = mgr.CreateItem(bot.ID, bots.BotItem{
+				Title:       "Approve v1.0 tag push",
+				Detail:      "All 19 packages green",
+				Suggestions: []string{"Approve", "Hold"},
+			})
+			mgr.SetExecutor(func(_ context.Context, _ *bots.Bot, _ string, _ string) (string, error) {
+				return "All checks passed", nil
+			})
+			au, _ := mgr.AddAutomation(bot.ID, bots.Automation{
+				Title:    "CI digest",
+				Trigger:  "Schedule",
+				CronExpr: "0 9 * * 1-5",
+				Prompt:   "Check CI",
+				Enabled:  true,
+			})
+			_, _ = mgr.RunAutomation(bot.ID, au.ID, true)
+			time.Sleep(40 * time.Millisecond)
+			tt.Frame()
+			if len(delivered) == 0 {
+				t.Fatalf("expected desktop notification on Needs-You / automation delivery")
+			}
+
+			// Clicking a bot desktop notification opens the bot chat and clears its unread badge.
+			a.HandleNotificationClick(botNotificationID(bot.ID, chatID, "delivery"))
+			tt.Frame()
+			if a.activePage != "bots" || a.bots.activeBotID != bot.ID || a.bots.activeChat != chatID {
+				t.Fatalf("expected HandleNotificationClick to open bot chat, got page=%q bot=%q chat=%q", a.activePage, a.bots.activeBotID, a.bots.activeChat)
+			}
+			if a.bots.unreadChats[bot.ID+":"+chatID] != 0 {
+				t.Fatalf("expected unread cleared on openBotChat")
+			}
+
+			// 2. Collapsible worklog expands on click to show selectable thinking & tool calls.
+			worklogSummary := a.tf("bots.worklog.workedWithTools", map[string]any{"duration": "12s", "count": 2})
+			if err := tt.Click(worklogSummary); err != nil {
+				t.Fatalf("click collapsible worklog %q: %v", worklogSummary, err)
+			}
+			tt.Frame()
+			if !a.bots.expandedWorklog[wlMsg.ID] {
+				t.Fatalf("expected worklog expanded after click")
+			}
+
+			// 3. Attach a file in the Bot composer via paperclip button.
+			a.openBotAttachmentPicker()
+			tt.Frame()
+			if len(a.bots.composerAttachments) != 1 {
+				t.Fatalf("expected 1 composer attachment, got %d", len(a.bots.composerAttachments))
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-p0p1-stage-"+tc.name+".png"), tt.Image())
+			}
+
+			// 4. Inline Create-Bot Offer card creates QA Bot in 1 click.
+			if err := tt.Click(a.tf("bots.createOffer.createBtn", map[string]any{"name": "QA Bot"})); err != nil {
+				t.Fatalf("click inline Create QA Bot: %v", err)
+			}
+			tt.Frame()
+			if len(mgr.Bots()) < 2 {
+				t.Fatalf("expected QA Bot created from inline card, got %d bots", len(mgr.Bots()))
+			}
+			_ = offerMsg
+			if _, ok := tt.Find(a.tf("bots.createOffer.createdLabel", map[string]any{"name": "QA Bot"})); !ok {
+				t.Fatalf("expected inline create-bot card to morph into Created state")
+			}
+
+			// 5. Multi-chat create, reset context, delete non-home chat via sidebar button & right-click menu.
+			if err := tt.Click(a.t("bots.newChat")); err != nil {
+				t.Fatalf("click New chat: %v", err)
+			}
+			tt.Frame()
+			if len(mgr.BotByID(bot.ID).Chats) != 2 {
+				t.Fatalf("expected 2 chats after New chat, got %d", len(mgr.BotByID(bot.ID).Chats))
+			}
+			if err := tt.Click(a.t("bots.resetContext")); err != nil {
+				t.Fatalf("click Reset context: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.deleteChat")); err != nil {
+				t.Fatalf("click Delete chat: %v", err)
+			}
+			tt.Frame()
+			if len(mgr.BotByID(bot.ID).Chats) != 1 {
+				t.Fatalf("expected 1 chat after deleting non-home chat, got %d", len(mgr.BotByID(bot.ID).Chats))
+			}
+			// Create another chat and verify right-click context menu delete from sidebar.
+			ch2, err := mgr.CreateChat(bot.ID, "Side QA")
+			if err != nil {
+				t.Fatalf("CreateChat Side QA: %v", err)
+			}
+			tt.Frame()
+			if err := tt.RightClick("Side QA"); err != nil {
+				t.Fatalf("right-click Side QA chat row: %v", err)
+			}
+			tt.Frame()
+			if a.bots.ctxMenuKind != "chat" || a.bots.ctxMenuID != bot.ID+"::"+ch2.ID {
+				t.Fatalf("expected chat context menu open, got kind=%q id=%q", a.bots.ctxMenuKind, a.bots.ctxMenuID)
+			}
+			a.deleteBotChat(bot.ID, ch2.ID)
+			tt.Frame()
+			if len(mgr.BotByID(bot.ID).Chats) != 1 {
+				t.Fatalf("expected 1 chat after right-click delete, got %d", len(mgr.BotByID(bot.ID).Chats))
+			}
+
+			// 6. Automation modal: Event trigger mode -> GitHub Review Requested -> Save.
+			a.openAutomationModal(nil)
+			tt.Frame()
+			if err := tt.Click(a.t("bots.auto.modeEvent")); err != nil {
+				t.Fatalf("click Event trigger mode: %v", err)
+			}
+			tt.Frame()
+			a.bots.autoTitle.Set("Auto PR Watch")
+			a.bots.autoEventFilter.Set("acme/cove")
+			a.bots.autoPrompt.Set("Review requested PR")
+			tt.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-p0p1-event-modal-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.t("bots.auto.saveBtn")); err != nil {
+				t.Fatalf("click save event automation: %v", err)
+			}
+			tt.Frame()
+			foundEvent := false
+			for _, item := range mgr.BotByID(bot.ID).Automations {
+				if item.Title == "Auto PR Watch" && item.EventSource == bots.EventGitHubReviewRequested && item.EventFilter == "acme/cove" {
+					foundEvent = true
+					break
+				}
+			}
+			if !foundEvent {
+				t.Fatalf("expected saved event automation on bot")
+			}
+
+			// 7. Connector modal: Custom MCP -> Local command (stdio) -> Save.
+			a.openAddConnectorModal()
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.addByURL")); err != nil {
+				t.Fatalf("click add custom MCP: %v", err)
+			}
+			tt.Frame()
+			a.bots.connectorMCPTransport.Set(1)
+			a.bots.connectorCustomName.Set("LocalFS")
+			a.bots.connectorMCPCmd.Set("npx")
+			a.bots.connectorMCPArgs.Set("-y @mcp/fs /tmp")
+			tt.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-p0p1-stdio-mcp-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.t("bots.apps.connectSave")); err != nil {
+				t.Fatalf("click save stdio MCP: %v", err)
+			}
+			tt.Frame()
+			hasStdio := false
+			for _, srv := range mgr.ResolveMCPServers(bot.ID) {
+				if srv["type"] == "stdio" && srv["command"] == "npx" {
+					hasStdio = true
+					break
+				}
+			}
+			if !hasStdio {
+				t.Fatalf("expected stdio MCP resolved after saving from modal")
+			}
+		})
+	}
+}
+
+func TestConnectorBrandLogosContactSheet(t *testing.T) {
+	catalog := bots.ConnectorCatalog()
+	for _, meta := range catalog {
+		if _, ok := botAppIcons[meta.Kind]; !ok {
+			t.Fatalf("missing embedded connector icon for %s", meta.Kind)
+		}
+	}
+	dir := os.Getenv("COVE_SCREENSHOT_DIR")
+	if dir == "" {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"light", false},
+		{"dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newHeadlessApp(tc.dark, "en")
+			defer a.Close()
+			pal := components.NewPalette(tc.dark)
+			tt := ui.NewTester(func() {
+				ui.Box().Style(
+					s.Width(960), s.Height(420), s.Background(pal.Background), s.Padding(24),
+				).Children(func() {
+					ui.Box().Style(
+						s.Width(s.Fill), s.Columns(s.Repeat(5, s.Fr(1))), s.Gap(14),
+					).Children(func() {
+						for _, m := range catalog {
+							meta := m
+							ui.Row().Key("logo-"+string(meta.Kind)).Style(
+								s.Padding(10, 12), s.Radius(12), s.Background(pal.Surface),
+								s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
+								s.Align(s.Center), s.Gap(10),
+							).Children(func() {
+								renderBotAppIcon(pal, meta.Kind, 36)
+								ui.Text(a.botConnectorName(meta.Kind)).Style(
+									s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true),
+								)
+							})
+						}
+					})
+				})
+			}, 960, 420)
+			tt.Frame()
+			savePNG(t, filepath.Join(dir, "bots-connector-logos-"+tc.name+".png"), tt.Image())
+		})
+	}
+}
+
+func TestBotAvatarStudioUnifiedMascotsBadgesAndCustomImage(t *testing.T) {
+	a, tt := newHeadlessApp(true, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "PR 助手", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	a.openBotChat(b.ID, b.Chats[0].ID)
+	tt.Frame()
+
+	// Verify updated zh-Hans filter copy ("待处理") appears in sidebar.
+	if _, ok := tt.Find("待处理"); !ok {
+		t.Fatalf("expected updated sidebar filter copy '待处理'")
+	}
+
+	// Open Avatar Studio for existing bot, pick mascot "fox" + dark ink background, save.
+	a.openEditBotAvatarModal(b.ID)
+	tt.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-avatar-studio-mascots.png"), tt.Image())
+	}
+	if err := tt.Click("fox"); err != nil {
+		t.Fatalf("click fox mascot: %v", err)
+	}
+	if err := tt.Click("#1E293B"); err != nil {
+		t.Fatalf("click dark ink swatch: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(a.t("common.save")); err != nil {
+		t.Fatalf("save mascot+bg avatar: %v", err)
+	}
+	tt.Frame()
+	if got := mgr.BotByID(b.ID).Avatar; got != "fox:#1E293B" {
+		t.Fatalf("expected saved avatar fox:#1E293B, got %q", got)
+	}
+
+	// Switch to Emoji / Text badge mode ("PR" on #E0E7FF) and save.
+	a.openEditBotAvatarModal(b.ID)
+	tt.Advance(300 * time.Millisecond)
+	a.bots.avatarTab.Set(1)
+	a.bots.avatarBadgeText.Set("PR")
+	a.bots.avatarBgHex = "#E0E7FF"
+	a.bots.avatarDraft = encodeBotBadgeAvatar("PR", "#E0E7FF")
+	tt.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-avatar-studio-badge.png"), tt.Image())
+	}
+	if err := tt.Click(a.t("common.save")); err != nil {
+		t.Fatalf("save badge avatar: %v", err)
+	}
+	tt.Frame()
+	if got := mgr.BotByID(b.ID).Avatar; got != "badge:PR:#E0E7FF" {
+		t.Fatalf("expected saved badge avatar, got %q", got)
+	}
+
+	// Upload a custom local PNG image via SetBotAvatarFile and verify copy into bot folder.
+	imgPath := filepath.Join(t.TempDir(), "custom.png")
+	// Minimal valid 1x1 PNG header + body bytes for file-copy verification.
+	pngBytes := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+		0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+		0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+	_ = os.WriteFile(imgPath, pngBytes, 0o600)
+	if err := mgr.UpdateAvatar(b.ID, "file:"+imgPath); err != nil {
+		t.Fatalf("UpdateAvatar file: %v", err)
+	}
+	gotSpec := mgr.BotByID(b.ID).Avatar
+	if !strings.HasPrefix(gotSpec, "file:") || !strings.Contains(gotSpec, mgr.Store().BotDir(b.Slug)) {
+		t.Fatalf("expected avatar copied into bot folder, got %q", gotSpec)
+	}
+	if _, err := os.Stat(strings.TrimPrefix(gotSpec, "file:")); err != nil {
+		t.Fatalf("expected copied avatar image on disk: %v", err)
+	}
+	tt.Frame()
+}

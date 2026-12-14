@@ -61,6 +61,10 @@ func (a *App) hasInboxItems() bool {
 // chats so the left-rail indicator communicates urgency at a glance.
 func (a *App) inboxDotTone() string {
 	a.sig.sidebarRev.Get()
+	a.sig.botsRev.Get()
+	if a.totalBotNeeds() > 0 {
+		return "warning"
+	}
 	tone := ""
 	for _, th := range a.Threads {
 		state := th.inboxState()
@@ -82,6 +86,7 @@ type inboxItem struct {
 	key, title, subtitle, state string
 	updatedAt                   time.Time
 	thread                      *Thread
+	botID, botChatID            string
 }
 
 // inboxPriority orders blocking gates first (0), non-blocking actionable items
@@ -117,7 +122,37 @@ func compareInboxItems(a, b inboxItem) int {
 
 func (a *App) inboxItems() []inboxItem {
 	a.sig.sidebarRev.Get()
+	a.sig.botsRev.Get()
 	var items []inboxItem
+	if a.bots != nil && a.bots.mgr != nil {
+		for _, bi := range a.bots.mgr.NeedsYouItems() {
+			state := "input"
+			if bi.Kind == "approval" {
+				state = "authorize"
+			}
+			botName := bi.BotID
+			chatID := bi.ChatID
+			if b := a.bots.mgr.BotByID(bi.BotID); b != nil {
+				botName = b.Name
+				if chatID == "" && len(b.Chats) > 0 {
+					chatID = b.Chats[0].ID
+				}
+			}
+			sub := bi.Origin
+			if sub == "" {
+				sub = botName
+			}
+			items = append(items, inboxItem{
+				key:       "bot-" + bi.BotID + "-" + bi.ID,
+				title:     "#" + strconv.Itoa(bi.Num) + " " + bi.Title,
+				subtitle:  joinNotificationParts(botName, sub),
+				state:     state,
+				updatedAt: bi.UpdatedAt,
+				botID:     bi.BotID,
+				botChatID: chatID,
+			})
+		}
+	}
 	for _, th := range a.Threads {
 		state := th.inboxState()
 		if state == "" {
@@ -302,8 +337,14 @@ func (a *App) renderInboxResults(p components.Palette, items []inboxItem, query 
 		if category != inboxAll && item.category() != category {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(item.title+" "+item.thread.Title+" "+item.subtitle+" "+item.thread.Branch), q) {
-			continue
+		if q != "" {
+			haystack := item.title + " " + item.subtitle
+			if item.thread != nil {
+				haystack += " " + item.thread.Title + " " + item.thread.Branch
+			}
+			if !strings.Contains(strings.ToLower(haystack), q) {
+				continue
+			}
 		}
 		visible = append(visible, item)
 	}
@@ -340,20 +381,35 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 		s.Width(s.Fill), s.Padding(15, 10), s.Align(s.Center), s.Gap(12), s.Radius(8), s.Cursor(s.CursorPointer),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle), s.Hover(s.Background(p.SurfaceHover)), s.Focused(s.Background(p.SurfaceHover)), components.HoverTransition,
 	).OnClick(func() {
+		if item.botID != "" {
+			a.openBotChat(item.botID, item.botChatID)
+			return
+		}
+		if item.thread == nil {
+			return
+		}
 		a.selectThread(item.thread.ID)
 		if item.state == "async" {
 			a.revealThreadQuestion(item.thread, "")
 		}
 	})
 	row.Children(func() {
-		renderProviderIcon(item.thread.Provider, 17, p)
+		if item.botID != "" {
+			ui.Icon(icons.bot).Style(s.FontSize(17), s.TextColor(p.Text), s.NoShrink(true))
+		} else if item.thread != nil {
+			renderProviderIcon(item.thread.Provider, 17, p)
+		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 			ui.Text(item.title).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading))
 			ui.Text(item.subtitle).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.TextSecondary), s.FontSize(12))
 		})
 		switch item.state {
 		case "async":
-			label := a.tf("chat.pendingQuestions", map[string]any{"count": item.thread.pendingAsyncQuestions()})
+			count := 0
+			if item.thread != nil {
+				count = item.thread.pendingAsyncQuestions()
+			}
+			label := a.tf("chat.pendingQuestions", map[string]any{"count": count})
 			components.Badge(p.WarningBg, p.Warning, label)
 		case "unread":
 			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(p.Unread), s.NoShrink(true))

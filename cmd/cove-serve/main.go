@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 
+	"cove/internal/bots"
 	"cove/internal/remote"
 )
 
@@ -21,6 +22,12 @@ func main() {
 		case "relay":
 			if err := remote.RunRelayCLI(args[1:], version); err != nil {
 				log.Fatal(err)
+			}
+			return
+		case "automations", "automation", "bot":
+			if err := bots.RunCLI(args, os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintf(os.Stderr, "cove %s: %v\n", args[0], err)
+				os.Exit(1)
 			}
 			return
 		case "serve":

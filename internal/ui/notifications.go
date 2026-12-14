@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"cove/internal/bots"
 	"cove/internal/i18n"
 	"cove/internal/remote"
 
@@ -12,9 +13,10 @@ import (
 )
 
 const (
-	notificationIDPrefix   = "cove:thread:"
-	notificationBodyMaxLen = 140
-	notificationTitleMax   = 42
+	notificationIDPrefix    = "cove:thread:"
+	botNotificationIDPrefix = "cove:bot:"
+	notificationBodyMaxLen  = 140
+	notificationTitleMax    = 42
 )
 
 var (
@@ -48,9 +50,43 @@ func parseNotificationThreadID(id string) string {
 	return rest
 }
 
-// HandleNotificationClick activates the thread referenced by a desktop
-// notification ID and focuses the Cove window.
+// botNotificationID encodes a Bot ID, optional chat ID, and notification kind.
+func botNotificationID(botID, chatID, kind string) string {
+	if botID == "" {
+		return ""
+	}
+	return botNotificationIDPrefix + botID + "|" + chatID + "|" + kind
+}
+
+// parseBotNotificationID extracts (botID, chatID, ok) from a bot notification ID.
+func parseBotNotificationID(id string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(id, botNotificationIDPrefix)
+	if !ok || rest == "" {
+		return "", "", false
+	}
+	parts := strings.SplitN(rest, "|", 3)
+	botID := parts[0]
+	chatID := ""
+	if len(parts) >= 2 {
+		chatID = parts[1]
+	}
+	return botID, chatID, botID != ""
+}
+
+// HandleNotificationClick activates the thread or Bot chat referenced by a
+// desktop notification ID and focuses the Cove window.
 func (a *App) HandleNotificationClick(id string) {
+	if botID, chatID, ok := parseBotNotificationID(id); ok {
+		a.runOnUI(func() {
+			a.ShowSettings = false
+			a.ShowOnboarding = false
+			a.openBotChat(botID, chatID)
+			if a.Win != nil {
+				a.Win.Focus()
+			}
+		})
+		return
+	}
 	threadID := parseNotificationThreadID(id)
 	if threadID == "" {
 		return
@@ -71,6 +107,49 @@ func (a *App) HandleNotificationClick(id string) {
 		if a.Win != nil {
 			a.Win.Focus()
 		}
+	})
+}
+
+func (a *App) notifyBotDelivery(b *bots.Bot, chatID, title, body string) {
+	if !a.NotifyComplete || b == nil {
+		return
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = b.Name
+	}
+	preview := notificationTextPreview(body, notificationBodyMaxLen)
+	if preview == "" {
+		preview = a.t("bots.notifyDeliveryBody")
+	}
+	a.notifyDesktop(mygo.NotificationOptions{
+		ID:       botNotificationID(b.ID, chatID, "delivery"),
+		Title:    truncateRunes(title, notificationTitleMax),
+		Subtitle: a.t("bots.notifyDeliverySubtitle"),
+		Body:     preview,
+	})
+}
+
+func (a *App) notifyBotNeedsYou(b *bots.Bot, item bots.BotItem) {
+	if !a.NotifyApproval || b == nil {
+		return
+	}
+	chatID := ""
+	if len(b.Chats) > 0 {
+		chatID = b.Chats[0].ID
+	}
+	body := notificationTextPreview(item.Title, notificationBodyMaxLen)
+	if strings.TrimSpace(item.Detail) != "" {
+		body = notificationTextPreview(item.Title+" — "+item.Detail, notificationBodyMaxLen)
+	}
+	if body == "" {
+		body = a.t("bots.notifyNeedsYouBody")
+	}
+	a.notifyDesktop(mygo.NotificationOptions{
+		ID:       botNotificationID(b.ID, chatID, "needsyou:"+item.ID),
+		Title:    truncateRunes(b.Name, notificationTitleMax),
+		Subtitle: a.t("bots.notifyNeedsYouSubtitle"),
+		Body:     body,
 	})
 }
 

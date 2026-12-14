@@ -177,6 +177,14 @@ type App struct {
 	externalSyncDetectFunc      func(extsync.Options) []extsync.SourceStatus
 	externalSyncPullFunc        func(context.Context, extsync.Source, extsync.Options) extsync.Snapshot
 
+	// Persistent Cove Bots state & preferences.
+	bots                   *botsUIState
+	BotsDir                string
+	BotsResidentEnabled    bool
+	BotsMobilePushNeedsYou bool
+	BotsDefaultPermission  string
+	BotsAutoScanOrca       bool
+
 	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
 	SearchQuery              string
 	StatusFilter             int // 0 All, 1 Waiting, 2 Running
@@ -296,10 +304,13 @@ func NewApp() *App {
 				ActiveTab: 0,
 			},
 		},
-		FocusedPane:  0,
-		SidebarWidth: defaultSidebarWidth,
-		DiffWidth:    410,
-		ShowDiff:     false,
+		FocusedPane:            0,
+		SidebarWidth:           defaultSidebarWidth,
+		DiffWidth:              410,
+		ShowDiff:               false,
+		BotsResidentEnabled:    true,
+		BotsMobilePushNeedsYou: true,
+		BotsDefaultPermission:  "Ask for approval",
 		// Start generated IDs above seeded fixture IDs to avoid key collisions in ui.Context.Key.
 		seq: 100,
 		EnabledAgents: map[Provider]bool{
@@ -416,6 +427,12 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.ExternalSyncIncludeArchived = p.ExternalSyncIncludeArchived
 	a.ExternalSyncOrcaPath = strings.TrimSpace(p.ExternalSyncOrcaPath)
 	a.ExternalSyncT3CodePath = strings.TrimSpace(p.ExternalSyncT3CodePath)
+	a.BotsResidentEnabled = p.BotsResidentOn()
+	a.BotsMobilePushNeedsYou = p.BotsMobilePushOn()
+	if strings.TrimSpace(p.BotsDefaultPermission) != "" {
+		a.BotsDefaultPermission = strings.TrimSpace(p.BotsDefaultPermission)
+	}
+	a.BotsAutoScanOrca = p.BotsAutoScanOrca
 	if secPath := a.relaySecretPath(); secPath != "" {
 		if sec, err := remote.LoadRelaySecret(secPath); err == nil {
 			a.RelaySecret = sec
@@ -1364,6 +1381,10 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		ExternalSyncIncludeArchived: a.ExternalSyncIncludeArchived,
 		ExternalSyncOrcaPath:        strings.TrimSpace(a.ExternalSyncOrcaPath),
 		ExternalSyncT3CodePath:      strings.TrimSpace(a.ExternalSyncT3CodePath),
+		BotsResidentEnabled:         boolPtr(a.BotsResidentEnabled),
+		BotsMobilePushNeedsYou:      boolPtr(a.BotsMobilePushNeedsYou),
+		BotsDefaultPermission:       a.BotsDefaultPermission,
+		BotsAutoScanOrca:            a.BotsAutoScanOrca,
 	}
 
 	pruneOrphans := a.threadsPrune
@@ -1718,6 +1739,11 @@ func (a *App) ToggleSidebar() {
 		a.closeSettings()
 	}
 	switch a.activePage {
+	case "bots":
+		sig := a.ensureBotsCollapsed()
+		sig.Set(!sig.Peek())
+		a.markScreen()
+		return
 	case "inbox":
 		sig := a.ensureInboxCollapsed()
 		sig.Set(!sig.Peek())
@@ -1951,6 +1977,11 @@ func (a *App) Close() {
 	if a.HookServer != nil {
 		_ = a.HookServer.Close()
 		a.HookServer = nil
+	}
+	if a.bots != nil && a.bots.mgr != nil {
+		a.bots.mgr.StopControlServer()
+		a.bots.mgr.Connectors().Stop()
+		a.bots.mgr.Scheduler().Stop()
 	}
 	// Drain in-flight background diff refreshes and TUI history syncs before
 	// running the final close-time TUI sync and persistence.
@@ -2210,6 +2241,9 @@ func (a *App) View() {
 			return
 		}
 		if a.activePage != "" {
+			if a.activePage == "bots" && a.closeBotsTransientMenus() {
+				return
+			}
 			if a.activePage == "inbox" && a.inboxQuery != nil && strings.TrimSpace(a.inboxQuery.Peek()) != "" {
 				a.inboxQuery.Set("")
 			}
@@ -2247,7 +2281,14 @@ func (a *App) View() {
 		a.ToggleSidebar()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
-		if a.ShowOnboarding || a.ShowSettings || (a.activePage != "" && a.remoteWorkspace() == nil) {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
+		if a.activePage == "bots" && a.remoteWorkspace() == nil {
+			a.toggleBotsInspector()
+			return
+		}
+		if a.activePage != "" && a.remoteWorkspace() == nil {
 			return
 		}
 		a.ToggleDiffPanel()
@@ -2387,6 +2428,9 @@ func (a *App) View() {
 								case "settings":
 									a.renderSettingsPage(activePal)
 									return
+								case "bots":
+									a.renderBotsPage(activePal)
+									return
 								case "agents":
 									a.renderAgents(activePal)
 									return
@@ -2420,6 +2464,7 @@ func (a *App) View() {
 			a.renderFontPickerPopover(activePal)
 			a.renderUpdateModal(activePal)
 			a.renderHistoryImport(activePal)
+			a.renderBotsModals(activePal)
 			a.renderImageLightbox(activePal)
 			a.renderCommandPalette(activePal)
 			a.renderHosts(activePal)
@@ -2464,7 +2509,7 @@ func (a *App) renderToastViewport(pal components.Palette) {
 						topPad = 18
 						leftPad = navRailWidth
 						page := a.sig.activePage.Get()
-						if (page == "inbox" && !a.ensureInboxCollapsed().Get()) || (page == "agents" && !a.ensureAgentsCollapsed().Get()) {
+						if (page == "bots" && !a.ensureBotsCollapsed().Get()) || (page == "inbox" && !a.ensureInboxCollapsed().Get()) || (page == "agents" && !a.ensureAgentsCollapsed().Get()) {
 							leftPad += a.sig.sidebarWidth.Get()
 						}
 					default:
