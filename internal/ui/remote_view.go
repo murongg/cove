@@ -41,7 +41,7 @@ func (r *remoteWorkspace) render(p components.Palette) {
 	ui.Column().Key("remote-workspace").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Background)).Children(func() {
 		ui.Row().DragWindow().Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(max(panelHeaderHeight, bar.Get().Height)) }),
 			s.Padding(func() s.Edges { return s.Pad(0, 10+bar.Get().Right, 0, 10+bar.Get().Left) }), s.Background(p.Stage), s.Align(s.Center), s.Gap(6)).Children(func() {
-			a.hostButton(p)
+			a.hostButton(p).Tooltip(a.t("hosts.title"))
 			components.GhostButton(p, r.host.Name, icons.chevronD, p.Text, false).Tooltip(r.host.URL).OnClick(func() { a.hosts.open.Set(true) })
 			ui.Dynamic(func() {
 				r.status.Get()
@@ -75,23 +75,24 @@ func (r *remoteWorkspace) render(p components.Palette) {
 				})
 			}
 		})
-		ui.Dynamic(func() {
-			r.layout.Get()
-			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-				if !r.hidden {
-					r.sidebar(p)
-				}
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-					r.tabBar(p)
-					if r.split {
-						ui.SplitPercent(ui.NewSignal(float32(50)), func() { r.chat(p, r.active) }, func() { r.chat(p, r.second) }).Reset(50).Style(s.Width(s.Fill), s.Grow(1))
-					} else {
-						r.chat(p, r.active)
-					}
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			a.renderResizableSidebarLayout(r.hidden, func() { r.sidebar(p) }, func() {
+				ui.Dynamic(func() {
+					r.layout.Get()
+					ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+							r.tabBar(p)
+							if r.split {
+								ui.SplitPercent(ui.NewSignal(float32(50)), func() { r.chat(p, r.active) }, func() { r.chat(p, r.second) }).Reset(50).Style(s.Width(s.Fill), s.Grow(1))
+							} else {
+								r.chat(p, r.active)
+							}
+						})
+						if r.diff {
+							r.inspector(p)
+						}
+					})
 				})
-				if r.diff {
-					r.inspector(p)
-				}
 			})
 		})
 	})
@@ -101,7 +102,7 @@ func (r *remoteWorkspace) sidebar(p components.Palette) {
 	a := r.app
 	open := ui.NewSignal(false)
 	r.repoDialog(p, open)
-	ui.Column().Key("remote-sidebar").Style(s.Width(238), s.Height(s.Fill), s.NoShrink(true), s.Padding(10), s.Gap(10), s.Background(p.Stage)).Children(func() {
+	ui.Column().Key("remote-sidebar").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10), s.Gap(10), s.Background(p.Stage)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			components.GhostButton(p, a.t("sidebar.addRepo"), nil, p.TextMuted, false).Disabled(r.disabled).OnClick(func() { open.Set(true) })
 			components.SecondaryButton(p, a.t("sidebar.new"), icons.plus).OnClick(a.NewTab)
@@ -115,6 +116,7 @@ func (r *remoteWorkspace) sidebar(p components.Palette) {
 			})
 		}, func(th core.Thread) string { return th.ID }, func(th core.Thread, _ ui.ListRow) {
 			ui.ButtonBase().Key("remote-thread-"+th.ID).Label(th.Title).OnClick(func() { r.selectTab(th.ID) }).Style(s.Width(s.Fill), s.Padding(9, 10), s.Radius(10), s.Hover(s.Background(p.SurfaceHover)), s.Dynamic(func() s.Attr {
+				r.layout.Get()
 				if r.active == th.ID {
 					return s.Background(p.SurfaceActive)
 				}

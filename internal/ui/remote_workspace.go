@@ -29,7 +29,8 @@ type remoteWorkspace struct {
 	problem                          string
 	tabs                             []string
 	active, second                   string
-	split, hidden, diff              bool
+	split, diff                      bool
+	hidden                           *ui.Signal[bool]
 	files                            []core.DiffFile
 	loadingDiff                      bool
 	diffRequest                      int
@@ -54,7 +55,9 @@ func (a *App) remoteWorkspace() *remoteWorkspace {
 func (a *App) switchHost(h remote.Host) {
 	a.closeTransientMenus()
 	a.CommandPalette.Open = false
-	a.ShowSettings = false
+	if a.ShowSettings {
+		a.closeSettings()
+	}
 	a.hosts.open.Set(false)
 	prev := a.remoteWorkspace()
 	if a.OnRemoteModeChanged != nil && (prev != nil) != (h.URL != "") {
@@ -73,9 +76,13 @@ func (a *App) switchHost(h remote.Host) {
 		return
 	}
 	r := a.hosts.sessions[h.URL]
-	if r == nil {
+	// A re-paired address may now point to another workspace. Never reuse
+	// its drafts, cached messages or callbacks across credentials.
+	if r == nil || r.host != h {
 		r = &remoteWorkspace{
 			app:       a,
+			host:      h,
+			hidden:    ui.NewSignal(false),
 			details:   make(map[string]*core.Thread),
 			drafts:    make(map[string]*ui.Signal[string]),
 			questions: make(map[string]*QuestionCardState),
@@ -85,9 +92,8 @@ func (a *App) switchHost(h remote.Host) {
 		}
 		a.hosts.sessions[h.URL] = r
 	}
-	r.host = h
 	r.problem = ""
-	r.ctx, r.cancel = context.WithCancel(context.Background())
+	r.ctx, r.cancel = context.WithCancel(a.lifecycleContext())
 
 	a.hosts.current.Set(r)
 	bumpSig(r.status)

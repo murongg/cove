@@ -172,6 +172,21 @@ func TestWorkspaceClientWithResidentWorktree(t *testing.T) {
 	}
 }
 
+func TestWorkspaceClientFirstSubscription(t *testing.T) {
+	// The host does not replay events from sequence zero. A change made
+	// between the first snapshot and subscription needs a fresh snapshot.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, ": connected\n\n")
+	}))
+	defer srv.Close()
+	var events []string
+	h := Host{URL: srv.URL}
+	_ = h.Watch(t.Context(), 0, func(kind string) { events = append(events, kind) })
+	if len(events) != 1 || events[0] != "resync_required" {
+		t.Fatalf("expected a single resync upon subscription, got %v", events)
+	}
+}
+
 func TestWorkspaceClientWrites(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/threads", func(w http.ResponseWriter, r *http.Request) {

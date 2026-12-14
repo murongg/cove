@@ -212,7 +212,7 @@ func (a *App) renderNavRail(p components.Palette) {
 				}),
 			)
 		})
-		a.hostButton(p)
+		railTips.Attach(a.hostButton(p).Style(s.Width(34), s.Height(34)), a.t("hosts.title"), navRailTooltipPlacement)
 		for _, item := range []struct {
 			page, label string
 			icon        *ui.SVG

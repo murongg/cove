@@ -145,11 +145,21 @@ func TestRemoteWorkspace(t *testing.T) {
 				tester.Advance(300 * time.Millisecond)
 			}
 			tester.Key(ui.Cmd, ui.KeyD)
+			row, ok := tester.Find("Remote sample")
+			if !ok {
+				t.Fatal("remote sidebar row missing")
+			}
+			// Sample the row's trailing padding, away from text and icons.
+			x, y := int(row.X+row.W-6), int(row.Center().Y)
+			selected := tester.Image().At(x, y)
 			tester.Key(ui.Cmd, ui.KeyT)
 			tester.Advance(6 * time.Second)
 			shot("new")
 			if r.active != "" || len(app.Panes[0].Tabs) != 2 {
 				t.Fatal("new tab routed locally")
+			}
+			if tester.Image().At(x, y) == selected {
+				t.Fatal("previous thread still highlighted in the sidebar")
 			}
 			click(app.t("sidebar.addRepo"))
 			tester.Advance(300 * time.Millisecond)
@@ -312,6 +322,38 @@ func TestRemoteCreationFocusDuringUpdates(t *testing.T) {
 	tester.Type("-base")
 	if r.branch.Peek() != "sample-base" {
 		t.Fatal("lost input focus after an unrelated event", r.branch.Peek())
+	}
+}
+
+func TestRemoteHostIsolation(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
+	if err := tester.Click(a.t("hosts.title")); err != nil {
+		t.Fatal(err)
+	}
+	if !a.hasBlockingOverlayOpen() {
+		t.Error("local approval shortcuts are active behind the host picker")
+	}
+	tester.Key(0, ui.KeyEscape)
+	if a.hosts.open.Peek() {
+		t.Error("host picker did not close")
+	}
+	h := remote.Host{URL: "http://127.0.0.1:0", Name: "First host", Token: "first"}
+	a.switchHost(h)
+	first := a.remoteWorkspace()
+	first.draft("").Set("private draft")
+	tester.Frame()
+	if _, ok := tester.Find("Divider"); !ok {
+		t.Error("missing resizable host sidebar")
+	}
+	h.Token, h.Name = "second", "Second host"
+	a.switchHost(h)
+	tester.Frame()
+	if r := a.remoteWorkspace(); r == first || r.draft("").Peek() != "" {
+		t.Error("re-pairing reused a previous session")
+	}
+	if _, ok := tester.Find(h.Name); !ok {
+		t.Error("host header still bound to the previous session")
 	}
 }
 

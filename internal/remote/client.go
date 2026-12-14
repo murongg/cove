@@ -231,6 +231,11 @@ func (h Host) Watch(ctx context.Context, since uint64, notify func(string)) erro
 		return err
 	}
 	defer body.Close()
+	// Sequence zero subscribes only to future events. Close the gap between
+	// the initial snapshot and the server registering this subscription.
+	if since == 0 {
+		notify("resync_required")
+	}
 	scan := bufio.NewScanner(body)
 	scan.Buffer(nil, 16<<20)
 	var kind string

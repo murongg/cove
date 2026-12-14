@@ -1653,7 +1653,8 @@ func (a *App) ToggleTerminalTray() {
 // lightbox is currently active and should prevent workspace shortcuts (such as
 // Enter-to-approve) from firing behind the overlay.
 func (a *App) hasBlockingOverlayOpen() bool {
-	if a.CommandPalette.Open ||
+	if (a.hosts.open != nil && a.hosts.open.Peek()) ||
+		a.CommandPalette.Open ||
 		a.TabMenu.Open ||
 		a.ModelPicker.Open ||
 		a.SimplePicker.Open ||
@@ -1686,8 +1687,7 @@ func (a *App) hasBlockingOverlayOpen() bool {
 // ToggleSidebar toggles the sidebar on the current page (Workspace, Inbox, or Agents).
 func (a *App) ToggleSidebar() {
 	if r := a.remoteWorkspace(); r != nil {
-		r.hidden = !r.hidden
-		bumpSig(r.layout)
+		r.hidden.Set(!r.hidden.Peek())
 		return
 	}
 	if a.ShowOnboarding {
@@ -1889,12 +1889,6 @@ func (a *App) Close() {
 		}
 	}
 	a.cancelLifecycle()
-	if a.hosts.cancel != nil {
-		a.hosts.cancel()
-	}
-	if r := a.remoteWorkspace(); r != nil {
-		r.cancel()
-	}
 	if a.background.disconnect != nil {
 		a.background.disconnect()
 	}
@@ -2307,20 +2301,19 @@ func (a *App) View() {
 	)
 	a.rootEl = root
 
-	screenMode := func() string {
+	type screen struct {
+		remote               *remoteWorkspace
+		onboarding           bool
+		locale, windowLocale string
+	}
+	screenMode := func() screen {
 		loc := a.sig.locale.Get()
 		// Read c.Locale() so window locale changes (e.g. Tester.SetLocale) re-render localized text.
 		winLoc := c.Locale()
 		if trimmed := strings.TrimSpace(winLoc); trimmed != "" {
 			a.lastLocale = i18n.Normalize(trimmed)
 		}
-		if r := a.hosts.current.Get(); r != nil {
-			return "remote:" + r.host.URL + ":" + loc + ":" + winLoc
-		}
-		if a.sig.showOnboarding.Get() {
-			return "onboarding:" + loc + ":" + winLoc
-		}
-		return "workspace:" + loc + ":" + winLoc
+		return screen{a.hosts.current.Get(), a.sig.showOnboarding.Get(), loc, winLoc}
 	}
 
 	pageKey := func() string {
@@ -2337,11 +2330,11 @@ func (a *App) View() {
 	root.Children(func() {
 		ui.DynamicOn(fontKey, func(_ string) {
 			activePal := a.resolvePalette()
-			ui.DynamicOn(screenMode, func(mode string) {
+			ui.DynamicOn(screenMode, func(mode screen) {
 				switch {
-				case strings.HasPrefix(mode, "remote:"):
-					a.remoteWorkspace().render(activePal)
-				case strings.HasPrefix(mode, "onboarding:"):
+				case mode.remote != nil:
+					mode.remote.render(activePal)
+				case mode.onboarding:
 					a.renderOnboarding(activePal)
 				default:
 					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {

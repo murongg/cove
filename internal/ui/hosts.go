@@ -1,7 +1,6 @@
 package coveui
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -20,7 +19,6 @@ type hostPicker struct {
 	address, code, problem *ui.Signal[string]
 	saved                  []remote.Host
 	path                   string
-	cancel                 context.CancelFunc
 	revision               *ui.Signal[int]
 }
 
@@ -63,16 +61,13 @@ func (a *App) pairHost() {
 	p.pairing.Set(true)
 	p.problem.Set("")
 	known := slices.Clone(p.saved)
-	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel = cancel
+	ctx := a.lifecycleContext()
 	go func() {
 		h, err := remote.PairHost(ctx, addr, code, remote.DefaultHostname(), known...)
 		a.postOnUI(func() {
-			defer cancel()
 			if ctx.Err() != nil {
 				return
 			}
-			p.cancel = nil
 			p.pairing.Set(false)
 			if err != nil {
 				if errors.Is(err, remote.ErrUnauthorized) {
@@ -93,9 +88,9 @@ func (a *App) pairHost() {
 	}()
 }
 
-func (a *App) hostButton(pal components.Palette) {
+func (a *App) hostButton(pal components.Palette) ui.Element {
 	label := a.t("hosts.title")
-	components.IconButton(pal, label, icons.globe, a.remoteWorkspace() != nil).Key("host-switcher").Tooltip(label).OnClick(func() {
+	return components.IconButton(pal, label, icons.globe, a.remoteWorkspace() != nil).Key("host-switcher").OnClick(func() {
 		a.closeTransientMenus()
 		a.hosts.open.Set(true)
 	})
