@@ -711,11 +711,16 @@ func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
 	}
 }
 
+func (a *App) localWorkspaceVisible() bool {
+	return a.remoteWorkspace() == nil && !a.ShowSettings && !a.ShowOnboarding &&
+		a.activePage == "" && a.windowActive != nil && a.windowActive.Get()
+}
+
 // clearAutoUnreadVisibleThreads clears background-generated unread badges on
 // tabs currently visible in the foreground while preserving explicit manual
 // "Mark as unread" flags.
 func (a *App) clearAutoUnreadVisibleThreads() {
-	if a.windowActive == nil || !a.windowActive.Get() || a.ShowSettings || a.ShowOnboarding || a.activePage != "" {
+	if !a.localWorkspaceVisible() {
 		return
 	}
 	for _, pane := range a.Panes {
@@ -730,7 +735,7 @@ func (a *App) clearAutoUnreadVisibleThreads() {
 }
 
 func (a *App) threadIsVisible(id string) bool {
-	if a.windowActive == nil || !a.windowActive.Get() || a.ShowSettings || a.ShowOnboarding || a.activePage != "" {
+	if !a.localWorkspaceVisible() {
 		return false
 	}
 	for _, pane := range a.Panes {

@@ -58,7 +58,8 @@ func (a *App) switchHost(h remote.Host) {
 	a.closeTransientMenus()
 	a.CommandPalette.Open = false
 	if a.ShowSettings {
-		a.closeSettings()
+		// Closing settings clears unread badges in the workspace it reveals.
+		defer a.closeSettings()
 	}
 	a.hosts.open.Set(false)
 	prev := a.remoteWorkspace()
@@ -74,6 +75,7 @@ func (a *App) switchHost(h remote.Host) {
 	}
 	if h.URL == "" {
 		a.hosts.current.Set(nil)
+		a.clearAutoUnreadVisibleThreads()
 		a.Sync()
 		return
 	}

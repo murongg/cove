@@ -142,6 +142,7 @@ func TestAsyncQuestionRemote(t *testing.T) {
 
 func TestFeedQuestionJump(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
 	var notificationID string
 	a.notifyFunc = func(n mygo.NotificationOptions) { notificationID = n.ID }
 	th := a.activeThread()
@@ -168,6 +169,17 @@ func TestFeedQuestionJump(t *testing.T) {
 	tester.Advance(time.Second)
 	if tab.chatScroll().Y() >= tab.chatScroll().MaxY() {
 		t.Fatal("notification did not jump to earlier question")
+	}
+
+	tab.chatScroll().ScrollTo(0, tab.chatScroll().MaxY())
+	tester.Advance(time.Second)
+	a.switchHost(remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic host"})
+	tester.Frame()
+	a.HandleNotificationClick(notificationID)
+	tester.Advance(time.Second)
+	prompt, ok := tester.Find("Which shape?")
+	if a.remoteWorkspace() != nil || !ok || !a.chatAreaBounds.Contains(prompt.Center()) {
+		t.Fatal("notification lost the question when remounting the local chat")
 	}
 }
 

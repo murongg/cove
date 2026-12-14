@@ -424,6 +424,80 @@ func TestRemoteHostIsolation(t *testing.T) {
 	}
 }
 
+func TestRemoteLocalUnread(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
+	host := remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic host"}
+	th := a.activeThread()
+	a.setThreadUnread(th, false)
+	a.OpenSettings()
+	a.markThreadUnreadAuto(th, false, false)
+	a.switchHost(host)
+	tester.Frame()
+	if !th.Unread {
+		t.Error("connecting from settings cleared unread on the hidden local tab")
+	}
+
+	a.setThreadUnread(th, false)
+	msg := &Message{ID: "synthetic-reply"}
+	th.Messages, th.Status = []*Message{msg}, StatusRunning
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	if !th.Unread || a.threadIsVisible(th.ID) {
+		t.Error("local completion treated as visible in a remote workspace")
+	}
+	tester.SetWindowActive(false)
+	tester.Frame()
+	tester.SetWindowActive(true)
+	tester.Frame()
+	a.OpenSettings()
+	a.ToggleSettings()
+	if !th.Unread {
+		t.Error("refocusing the remote workspace or closing settings cleared local unread")
+	}
+
+	a.OpenSettings()
+	a.switchHost(remote.Host{})
+	if th.Unread || !a.threadIsVisible(th.ID) {
+		t.Fatal("returning to the visible local tab should clear automatic unread")
+	}
+	a.setThreadUnread(th, true)
+	a.switchHost(host)
+	a.switchHost(remote.Host{})
+	if !th.Unread {
+		t.Fatal("switching devices cleared manual unread")
+	}
+}
+
+func TestRemoteLocalNotification(t *testing.T) {
+	a, tester := newHeadlessApp(true, "en")
+	defer a.Close()
+	previous, target := a.activeThread(), a.Threads[len(a.Threads)-1]
+	host := remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic host"}
+	a.switchHost(host)
+	r := a.remoteWorkspace()
+	r.draft("").Set("unsent")
+	previous.Unread, target.Unread = true, true
+	a.OpenSettings()
+	tester.Frame()
+	a.HandleNotificationClick(threadNotificationID("missing-thread", "status"))
+	tester.Frame()
+	if a.remoteWorkspace() != r || !a.ShowSettings {
+		t.Fatal("stale notification interrupted remote work")
+	}
+	a.HandleNotificationClick(threadNotificationID(target.ID, "status"))
+	tester.Frame()
+	if a.remoteWorkspace() != nil || a.ShowSettings || a.activeThread() != target || target.Unread {
+		t.Fatal("notification did not open the target local thread")
+	}
+	if !previous.Unread || r.ctx.Err() == nil {
+		t.Fatal("notification marked the previous tab read or left the remote connection active")
+	}
+	a.switchHost(host)
+	if a.remoteWorkspace() != r || r.draft("").Peek() != "unsent" {
+		t.Fatal("local notification discarded the remote draft")
+	}
+}
+
 func TestRemoteNativeMenuIsolation(t *testing.T) {
 	a, _ := newHeadlessApp(false, "en")
 	defer a.Close()

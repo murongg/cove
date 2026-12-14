@@ -1845,6 +1845,8 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 	msgCol := ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Gap(10))
 	msgCol.Children(func() {
+		// Capture the jump before the question card mounts and consumes it.
+		jumping := tab.jumpQuestion != nil && slices.Contains(m.questionCards(), tab.jumpQuestion)
 		textSig := m.ensureTextSig()
 		doneSig := m.ensureDoneSig()
 		prose := ui.NewMemo(func() replyProse {
@@ -1968,9 +1970,15 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			}
 			return m.withoutQuestionEcho(text, len(m.Text))
 		})
+		opts := a.markdownLinkOptions(&a.MarkdownOpts, pane, t)
+		if jumping {
+			// Replaying existing prose would keep the list following the end
+			// and push the notification's question out of view.
+			opts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce}
+		}
 		body := markdown.Stream(func() string {
 			return m.formatDisplayMarkdown(tail.Get(), t.WorktreePath, !doneSig.Get())
-		}, doneSig, a.markdownLinkOptions(&a.MarkdownOpts, pane, t))
+		}, doneSig, opts)
 		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return strings.TrimSpace(tail.Get()) == "" })
 
 		inlineQuestion := ui.NewMemo(func() bool {

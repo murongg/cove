@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"cove/internal/i18n"
+	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
 )
@@ -58,7 +59,11 @@ func (a *App) HandleNotificationClick(id string) {
 		if th := a.threadByID(threadID); th != nil {
 			a.ShowSettings = false
 			a.ShowOnboarding = false
+			// Select before revealing local panes so the previous tab stays unread.
 			a.selectThread(threadID)
+			if a.remoteWorkspace() != nil {
+				a.switchHost(remote.Host{})
+			}
 			if _, questionID, ok := strings.Cut(id, "|question:"); ok {
 				a.revealThreadQuestion(th, questionID)
 			}
