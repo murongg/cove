@@ -86,7 +86,7 @@ func RunServeCLI(args []string, version string) error {
 		if addr == "" {
 			addr = "disabled"
 		}
-		fmt.Printf("Cove service running (mobile sync %s, paired devices %d)\n", addr, info.Devices)
+		fmt.Printf("Cove service %s running (workspace protocol %d, mobile sync %s, paired devices %d)\n", info.ServiceVersion, info.WorkspaceProtocol, addr, info.Devices)
 		return nil
 	}
 	// Acquire ownership before reading preferences or creating a persistent relay ID.
@@ -188,7 +188,7 @@ func RunServeCLI(args []string, version string) error {
 		Version:       version,
 		HookPort:      *hookPort,
 		Notifier:      notifier,
-	}, auth, agent.NewExecRunner(), lock, startup{addr: *addr, manual: !auto, repos: repos, settings: settings})
+	}, auth, agent.NewExecRunner(), lock, startup{threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
 	if err != nil {
 		return fmt.Errorf("init cove core engine: %w", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/core"
 )
 
@@ -25,6 +26,7 @@ import (
 // Only one workspace writer is admitted. Switches cancel SSE streams and drain
 // requests before the next writer loads the persisted workspace.
 type resident struct {
+	managed bool
 	opts    core.Options
 	auth    *AuthStore
 	client  *DesktopClient
@@ -62,12 +64,12 @@ func acquireService(dir string) (*os.File, error) {
 }
 
 func listenPrivate(dir string) (net.Listener, error) {
-	socket := filepath.Join(dir, "cove.sock")
+	socket := filepath.Join(dir, coreSocketName)
 	if info, err := os.Lstat(socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("background socket path is occupied: %s", socket)
 		}
-		// Older helpers do not hold the lock. Never unlink a live or slow socket.
+		// Never unlink a live or slow socket.
 		conn, err := net.DialTimeout("unix", socket, time.Second)
 		if err == nil {
 			conn.Close()
@@ -84,6 +86,7 @@ func listenPrivate(dir string) (net.Listener, error) {
 }
 
 type startup struct {
+	threads  []config.SavedThread
 	addr     string
 	manual   bool
 	repos    []string
@@ -104,10 +107,12 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		lock.Close()
 		return nil, err
 	}
+	runs.followLegacy(client.root, init.threads)
 	opts.Journal = runJournal{client}
 	h := &resident{
 		stopRequested: make(chan struct{}),
 		opts:          opts,
+		managed:       !init.manual,
 		auth:          auth,
 		lock:          lock,
 		runs:          runs,
@@ -118,6 +123,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	h.network.addr = init.addr
 	h.network.manual = init.manual && init.settings.RelayURL != ""
 	runs.mux.HandleFunc("POST /stop", h.requestStop)
+	runs.mux.HandleFunc("POST /upgrade", h.requestStop)
 	runs.mux.HandleFunc("POST /workspace", h.attach)
 	runs.mux.HandleFunc("POST /sync", h.syncSettings)
 	runs.mux.HandleFunc("GET /sync", h.status)
@@ -284,11 +290,11 @@ type DesktopLease struct {
 	server  http.Server
 }
 
-func (c *DesktopClient) Attach(ctx context.Context) (*DesktopLease, error) {
+func (c *DesktopClient) Attach(ctx context.Context, desktopVersion string) (*DesktopLease, error) {
 	if err := privateDesktopDirectory(c.root); err != nil {
 		return nil, err
 	}
-	if err := c.ensure(ctx); err != nil {
+	if err := c.prepareWorkspace(ctx, desktopVersion); err != nil {
 		return nil, err
 	}
 	resp, err := c.request(ctx, http.MethodPost, "/workspace", nil)
@@ -342,6 +348,11 @@ func (h *resident) requestStop(w http.ResponseWriter, r *http.Request) {
 	defer h.transition.Unlock()
 	h.runs.mu.Lock()
 	defer h.runs.mu.Unlock()
+	// Only replace the managed instance the desktop actually inspected.
+	if r.URL.Path == "/upgrade" && (!h.managed || h.opts.Version != r.URL.Query().Get("from")) {
+		http.Error(w, "Cove service changed or is managed externally", http.StatusConflict)
+		return
+	}
 	if h.closed || h.session != nil || len(h.runs.active) > 0 {
 		http.Error(w, "close the desktop and finish running turns before stopping Cove", http.StatusConflict)
 		return

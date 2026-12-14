@@ -21,7 +21,7 @@ type residentDesktop struct {
 // has drained any headless writes, including in-flight turn journals.
 func (a *App) ConnectResident(ctx context.Context, path, executable string) error {
 	client := remote.NewDesktopClient(path, executable)
-	lease, err := client.Attach(ctx)
+	lease, err := client.Attach(ctx, a.AppVersion)
 	if err != nil {
 		return err
 	}

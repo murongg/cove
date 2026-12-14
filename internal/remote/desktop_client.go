@@ -39,10 +39,15 @@ type DesktopClient struct {
 	launchMu sync.Mutex
 }
 
+const coreSocketName = "core.sock"
+
 // NewDesktopClient uses a private Unix socket separate from mobile sync.
 func NewDesktopClient(prefsPath, executable string) *DesktopClient {
 	root := filepath.Join(filepath.Dir(prefsPath), "background")
-	socket := filepath.Join(root, "cove.sock")
+	return desktopClientAt(root, executable, filepath.Join(root, coreSocketName))
+}
+
+func desktopClientAt(root, executable, socket string) *DesktopClient {
 	dialer := &net.Dialer{Timeout: time.Second}
 	return &DesktopClient{
 		root: root, executable: executable,
@@ -92,11 +97,18 @@ func (c *DesktopClient) Start(ctx context.Context, id string, req DesktopRunRequ
 // Watch resumes the same stream at the next event after a broken connection.
 // Its cancellation only stops the reader. Action is the sole way to stop a run.
 func (c *DesktopClient) Watch(ctx context.Context, id string, emit func(DesktopEvent)) error {
+	return c.watch(ctx, id, emit, c.ensure)
+}
+
+func (c *DesktopClient) watch(ctx context.Context, id string, emit func(DesktopEvent), ensure func(context.Context) error) error {
 	var offset int64
 	for ctx.Err() == nil {
 		ensureCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := c.ensure(ensureCtx)
+		err := ensure(ensureCtx)
 		cancel()
+		if errors.Is(err, ErrDesktopRunMissing) {
+			return err
+		}
 		if err == nil {
 			response, err := c.request(ctx, http.MethodGet, "/runs/"+id+"/events?after="+strconv.FormatInt(offset, 10), nil)
 			if err == nil && response.StatusCode == http.StatusOK {

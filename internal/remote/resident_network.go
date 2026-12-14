@@ -22,9 +22,12 @@ type SyncSettings struct {
 }
 
 type SyncStatus struct {
-	Addr, PairCode string
-	Devices        int
-	Relay          RelayStatus
+	ServiceVersion    string
+	WorkspaceProtocol int
+	DesktopManaged    bool
+	Addr, PairCode    string
+	Devices           int
+	Relay             RelayStatus
 }
 
 type residentNetwork struct {
@@ -106,7 +109,13 @@ func (h *resident) info(pair bool) SyncStatus {
 	n := &h.network
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	st := SyncStatus{Devices: len(h.auth.ListDevices()), Relay: RelayStatus{State: RelayDisconnected}}
+	st := SyncStatus{
+		ServiceVersion:    h.opts.Version,
+		WorkspaceProtocol: workspaceProtocol,
+		DesktopManaged:    h.managed,
+		Devices:           len(h.auth.ListDevices()),
+		Relay:             RelayStatus{State: RelayDisconnected},
+	}
 	if n.server != nil {
 		st.Addr = n.server.Addr
 		if pair {

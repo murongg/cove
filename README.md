@@ -150,6 +150,8 @@ Desktop starts or connects to one resident `cove serve` process per user configu
 
 Run `cove serve --status` to check the service and its mobile listen address. Use `cove serve --stop` after closing the desktop and finishing active turns. If a system service manager owns the process, stop it there to prevent automatic restart. To change CLI launch options, stop the existing service first. Turning off mobile sync closes network access while keeping local desktop access available.
 
+During an upgrade from v0.30.0, the old helper finishes its active turns and exits when idle. The new core relays approvals and cancellations to it and runs new turns itself. On later upgrades, the desktop replaces an older desktop-managed core at the next launch with no attached desktop or active turns. A busy core keeps serving compatible clients. Upgrade a manually started service through its original launcher.
+
 Cove can stream live agent sessions, tool approvals, and diffs to **Cove Mobile** on your phone:
 
 1. **From Desktop:** Open **Settings → Remote & Mobile → Mobile LAN sync**, toggle it on, and scan the QR code from Cove Mobile.

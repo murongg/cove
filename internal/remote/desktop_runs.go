@@ -53,9 +53,11 @@ type desktopQuestionRequest struct {
 }
 
 type desktopRun struct {
-	file   *os.File
-	cancel context.CancelFunc
-	ready  chan struct{}
+	legacy    *DesktopClient
+	available int64
+	file      *os.File
+	cancel    context.CancelFunc
+	ready     chan struct{}
 
 	steerMu     sync.Mutex
 	mu          sync.Mutex
@@ -80,6 +82,13 @@ func newDesktopRuns(root string, runner agent.Runner) *desktopRuns {
 		hookThreads: make(map[string]string),
 	}
 	s.mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	s.mux.HandleFunc("PUT /runs/{id}", s.start)
@@ -337,6 +346,17 @@ func (s *desktopRuns) events(w http.ResponseWriter, r *http.Request) {
 			changed = run.changed
 			active = !run.finished && run.writeErr == nil
 		}
+		// The legacy writer does not share run.mu. Only read frames its
+		// event stream has confirmed are complete.
+		if active && run.legacy != nil && sequence >= run.available {
+			run.mu.Unlock()
+			select {
+			case <-changed:
+				continue
+			case <-r.Context().Done():
+				return
+			}
+		}
 		line, err := reader.ReadBytes('\n')
 		if run != nil {
 			run.mu.Unlock()
@@ -380,6 +400,20 @@ func (s *desktopRuns) action(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if run == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if run.legacy != nil {
+		err := run.legacy.Action(r.Context(), r.PathValue("id"), action)
+		switch {
+		case errors.Is(err, ErrDesktopActionUnavailable):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, ErrDesktopRunMissing):
+			http.NotFound(w, r)
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusBadGateway)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
 		return
 	}
 	if action.Cancel {
@@ -517,7 +551,9 @@ func (s *desktopRuns) closeThread(w http.ResponseWriter, r *http.Request) {
 	delete(s.hookThreads, s.hookTokens[id])
 	delete(s.hookTokens, id)
 	s.mu.Unlock()
-	if run != nil {
+	if run != nil && run.legacy != nil {
+		run.legacy.CloseThread(id)
+	} else if run != nil {
 		run.cancel()
 	}
 	if closer, ok := s.runner.(interface{ CloseThread(string) }); ok {

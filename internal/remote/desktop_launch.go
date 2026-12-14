@@ -27,9 +27,10 @@ func (c *DesktopClient) launch(ctx context.Context) error {
 		}
 		return cmd.Process.Release()
 	}
-	label := fmt.Sprintf("dev.cove.background.%x", sha256.Sum256([]byte(c.root+"\x00"+c.executable)))[:36]
+	digest := sha256.Sum256([]byte(c.root + "\x00" + c.executable))
+	label := fmt.Sprintf("dev.cove.core.%x", digest[:8])
 	target := fmt.Sprintf("gui/%d", os.Getuid())
-	plist := filepath.Join(c.root, "LaunchAgent.plist")
+	plist := filepath.Join(c.root, "CoreLaunchAgent.plist")
 	data := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

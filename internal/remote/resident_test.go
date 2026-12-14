@@ -41,7 +41,7 @@ func TestResidentRunHandoff(t *testing.T) {
 	if err := host.client.stop(t.Context()); err == nil {
 		t.Fatal("service stopped while turn was running")
 	}
-	lease, err := host.client.Attach(t.Context())
+	lease, err := host.client.Attach(t.Context(), "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,12 +97,12 @@ func TestResidentExclusiveDesktop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	client := host.client
-	lease, err := client.Attach(ctx)
+	lease, err := client.Attach(ctx, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lease.Close()
-	if another, err := client.Attach(ctx); err == nil {
+	if another, err := client.Attach(ctx, "dev"); err == nil {
 		another.Close()
 		t.Fatal("second desktop was allowed to write")
 	}
@@ -178,7 +178,7 @@ func TestResidentSyncIsIndependentOfDesktop(t *testing.T) {
 	if _, _, err = auth.ExchangePairingCode(info.PairCode, "fixture"); err != nil {
 		t.Fatal(err)
 	}
-	lease, err := host.client.Attach(t.Context())
+	lease, err := host.client.Attach(t.Context(), "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestResidentQueuedPromptSurvivesAttach(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c, err := h.client.Attach(t.Context())
+	c, err := h.client.Attach(t.Context(), "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestResidentStopOnlyWhenIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.close()
-	lease, err := h.client.Attach(t.Context())
+	lease, err := h.client.Attach(t.Context(), "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,12 @@ func newResident(opts core.Options, auth *AuthStore, runner agent.Runner) (*resi
 	if err != nil {
 		return nil, err
 	}
-	return startResident(opts, auth, runner, lock, startup{addr: "127.0.0.1:0"})
+	prefs, err := config.Load(opts.PrefsPath)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return startResident(opts, auth, runner, lock, startup{threads: prefs.Threads, addr: "127.0.0.1:0"})
 }
 
 func TestResidentRecoversPendingSubmission(t *testing.T) {
@@ -335,7 +340,7 @@ func TestResidentRejectsPublicControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.close()
-	for _, path := range []string{"/stop", "/workspace", "/sync"} {
+	for _, path := range []string{"/stop", "/upgrade", "/workspace", "/sync"} {
 		req := httptest.NewRequest(http.MethodPost, path, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
