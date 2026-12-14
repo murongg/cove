@@ -3,6 +3,7 @@ package coveui
 import (
 	"crypto/rand"
 	"strings"
+	"time"
 )
 
 func cloneHandoffFiles(th *Thread) []*DiffFile {
@@ -82,6 +83,7 @@ func (a *App) switchAgent(t *Thread, h *handoffInput) {
 
 func (t *Thread) resetAgentSession() {
 	// A persistent ACP worker can retain the previous conversation even without a session ID.
+	t.cancelPendingTUISync()
 	t.cacheGeneration = rand.Text()
 	t.SessionID, t.SessionMode, t.ForkPending = "", "", false
 	t.ContextUsed, t.ContextWindow = 0, 0
@@ -90,6 +92,7 @@ func (t *Thread) resetAgentSession() {
 	t.pendingGoal = ""
 	t.goalFallback = ""
 	t.AgentTermCmd, t.AgentTermErr = "", ""
+	t.tuiUsed, t.tuiStartedAt = false, time.Time{}
 }
 
 func (a *App) startHandoff(pane *ChatPane, src *Thread, h *handoffInput, text string) *Thread {

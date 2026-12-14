@@ -1,0 +1,384 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLoadSessionTranscriptClaude(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfgDir)
+
+	worktree := filepath.Join(t.TempDir(), "sample-repo")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(cfgDir, "projects", "-tmp-sample-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := "sess-claude-001"
+	sessionPath := filepath.Join(projDir, sessionID+".jsonl")
+	lines := []string{
+		`{"type":"queue-operation","operation":"enqueue","sessionId":"sess-claude-001"}`,
+		`{"type":"user","isSidechain":false,"cwd":` + mustJSON(t, worktree) + `,"sessionId":"sess-claude-001","message":{"role":"user","content":"<local-command-caveat>ignored</local-command-caveat>"}}`,
+		`{"type":"user","isSidechain":false,"cwd":` + mustJSON(t, worktree) + `,"sessionId":"sess-claude-001","message":{"role":"user","content":[{"type":"text","text":"Fix the parser bug"}]}}`,
+		`{"type":"assistant","isSidechain":false,"sessionId":"sess-claude-001","message":{"id":"msg_1","role":"assistant","content":[{"type":"thinking","thinking":"Inspecting parser logic."}]}}`,
+		`{"type":"assistant","isSidechain":false,"sessionId":"sess-claude-001","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"parser.go"}}]}}`,
+		`{"type":"user","isSidechain":false,"sessionId":"sess-claude-001","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"package parser","is_error":false}]}}`,
+		`{"type":"assistant","isSidechain":true,"sessionId":"sess-claude-001","message":{"id":"msg_side","role":"assistant","content":[{"type":"text","text":"Sidechain text should be ignored"}]}}`,
+		`{"type":"assistant","isSidechain":false,"sessionId":"sess-claude-001","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"I fixed the parser bug."}]}}`,
+		`{"type":"user","isMeta":true,"sessionId":"sess-claude-001","message":{"role":"user","content":"Internal meta prompt"}}`,
+		`{"type":"user","isSidechain":false,"cwd":` + mustJSON(t, worktree) + `,"sessionId":"sess-claude-001","message":{"role":"user","content":"Add a regression test"}}`,
+		`{"type":"assistant","isSidechain":false,"sessionId":"sess-claude-001","message":{"id":"msg_3","role":"assistant","content":[{"type":"text","text":"Added TestParserRegression."}]}}`,
+	}
+	if err := os.WriteFile(sessionPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		Provider:     ProviderClaude,
+		WorktreePath: worktree,
+		SessionID:    sessionID,
+	})
+	if err != nil {
+		t.Fatalf("LoadSessionTranscript: %v", err)
+	}
+	if tr.SessionID != sessionID {
+		t.Fatalf("SessionID = %q, want %q", tr.SessionID, sessionID)
+	}
+	if len(tr.Turns) != 4 {
+		t.Fatalf("turns = %d, want 4: %+v", len(tr.Turns), tr.Turns)
+	}
+	if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Fix the parser bug" {
+		t.Fatalf("turn 0 = %+v", tr.Turns[0])
+	}
+	if tr.Turns[1].IsUser || tr.Turns[1].Text != "I fixed the parser bug." {
+		t.Fatalf("turn 1 = %+v", tr.Turns[1])
+	}
+	if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Inspecting parser logic." {
+		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Thinking)
+	}
+	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionRead || tr.Turns[1].Tools[0].Detail != "package parser" {
+		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
+	}
+	if !tr.Turns[2].IsUser || tr.Turns[2].Text != "Add a regression test" {
+		t.Fatalf("turn 2 = %+v", tr.Turns[2])
+	}
+	if tr.Turns[3].IsUser || tr.Turns[3].Text != "Added TestParserRegression." {
+		t.Fatalf("turn 3 = %+v", tr.Turns[3])
+	}
+
+	// Verify fresh-session discovery when SessionID is empty.
+	discovered, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		Provider:        ProviderClaude,
+		WorktreePath:    worktree,
+		DiscoveredAfter: time.Now().Add(-time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("discover Claude session: %v", err)
+	}
+	if discovered.SessionID != sessionID || len(discovered.Turns) != 4 {
+		t.Fatalf("discovered = %+v", discovered)
+	}
+}
+
+func TestLoadSessionTranscriptCodexModernAndClassic(t *testing.T) {
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+
+	worktree := filepath.Join(t.TempDir(), "codex-worktree")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessDir := filepath.Join(codexHome, "sessions", "2026", "12", "14")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("modern item_completed without duplicating response_item", func(t *testing.T) {
+		sid := "019a-modern-codex"
+		path := filepath.Join(sessDir, "rollout-2026-12-14T10-00-00-"+sid+".jsonl")
+		lines := []string{
+			`{"type":"session_meta","payload":{"id":"` + sid + `","cwd":` + mustJSON(t, worktree) + `}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"system rules"}]}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Check the build"}]}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"Check the build"}]}}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","id":"r1","summary_text":["Running go test."]}}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c1","command":["go","test","./..."],"status":"completed","aggregated_output":"ok","exit_code":0}}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Build is green."}]}}`,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"text","text":"Build is green."}]}}}`,
+		}
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+			Provider:     ProviderCodex,
+			WorktreePath: worktree,
+			SessionID:    sid,
+		})
+		if err != nil {
+			t.Fatalf("LoadSessionTranscript: %v", err)
+		}
+		if len(tr.Turns) != 2 {
+			t.Fatalf("turns = %d, want 2: %+v", len(tr.Turns), tr.Turns)
+		}
+		if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Check the build" {
+			t.Fatalf("turn 0 = %+v", tr.Turns[0])
+		}
+		if tr.Turns[1].IsUser || tr.Turns[1].Text != "Build is green." {
+			t.Fatalf("turn 1 = %+v", tr.Turns[1])
+		}
+		if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Running go test." {
+			t.Fatalf("thinking = %+v", tr.Turns[1].Thinking)
+		}
+		if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionCommand || tr.Turns[1].Tools[0].Detail != "ok" {
+			t.Fatalf("tools = %+v", tr.Turns[1].Tools)
+		}
+
+		// Subagent rollout written later must not steal discovery from the parent session.
+		subPath := filepath.Join(sessDir, "rollout-2026-12-14T10-01-00-sub-1.jsonl")
+		subLine := `{"type":"session_meta","payload":{"id":"sub-1","parent_thread_id":"` + sid + `","cwd":` + mustJSON(t, worktree) + `}}` + "\n"
+		if err := os.WriteFile(subPath, []byte(subLine), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		discovered, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+			Provider:        ProviderCodex,
+			WorktreePath:    worktree,
+			DiscoveredAfter: time.Now().Add(-time.Minute),
+		})
+		if err != nil {
+			t.Fatalf("discover Codex session: %v", err)
+		}
+		if discovered.SessionID != sid {
+			t.Fatalf("discovered SessionID = %q, want %q", discovered.SessionID, sid)
+		}
+	})
+
+	t.Run("classic response_item fallback", func(t *testing.T) {
+		sid := "019a-classic-codex"
+		path := filepath.Join(sessDir, "rollout-2026-12-13T10-00-00-"+sid+".jsonl")
+		lines := []string{
+			`{"type":"session_meta","payload":{"id":"` + sid + `","cwd":` + mustJSON(t, worktree) + `}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for repo"}]}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Summarize changes"}]}}`,
+			`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Checking git diff."}]}}`,
+			`{"type":"response_item","payload":{"type":"function_call","call_id":"call_1","name":"shell_command","arguments":"{\"command\":\"git status\"}"}}`,
+			`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"clean tree"}}`,
+			`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Working tree is clean."}]}}`,
+		}
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+			Provider:     ProviderCodex,
+			WorktreePath: worktree,
+			SessionID:    sid,
+		})
+		if err != nil {
+			t.Fatalf("LoadSessionTranscript classic: %v", err)
+		}
+		if len(tr.Turns) != 2 || tr.Turns[0].Text != "Summarize changes" || tr.Turns[1].Text != "Working tree is clean." {
+			t.Fatalf("classic turns = %+v", tr.Turns)
+		}
+		if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Detail != "clean tree" {
+			t.Fatalf("classic tools = %+v", tr.Turns[1].Tools)
+		}
+	})
+}
+
+func TestLoadSessionTranscriptAntigravity(t *testing.T) {
+	brainRoot := t.TempDir()
+	prev := agyBrainRootsOverride
+	agyBrainRootsOverride = []string{brainRoot}
+	t.Cleanup(func() { agyBrainRootsOverride = prev })
+
+	convID := "conv-agy-sync-1"
+	logDir := filepath.Join(brainRoot, convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	compact := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Inspect README"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","thinking":"short...","truncated_fields":["thinking"],"tool_calls":[{"name":"read_file","args":{"Path":"README.md"}}]}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","source":"MODEL","content":"trunc...","truncated_fields":["content"]}`,
+	}, "\n") + "\n"
+	full := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","thinking":"Full reasoning trace from transcript_full."}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","content":"README describes the project structure in detail."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(compact), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "transcript_full.jsonl"), []byte(full), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		Provider:  ProviderAntigravity,
+		SessionID: convID,
+	})
+	if err != nil {
+		t.Fatalf("LoadSessionTranscript agy: %v", err)
+	}
+	if len(tr.Turns) != 2 {
+		t.Fatalf("turns = %d, want 2: %+v", len(tr.Turns), tr.Turns)
+	}
+	if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Inspect README" {
+		t.Fatalf("turn 0 = %+v", tr.Turns[0])
+	}
+	if tr.Turns[1].Text != "README describes the project structure in detail." {
+		t.Fatalf("turn 1 text = %q", tr.Turns[1].Text)
+	}
+	if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Full reasoning trace from transcript_full." {
+		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Thinking)
+	}
+	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Action != ToolActionRead {
+		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
+	}
+}
+
+func TestLoadSessionTranscriptPi(t *testing.T) {
+	piDir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", piDir)
+	worktree := filepath.Join(t.TempDir(), "pi-repo")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessDir := filepath.Join(piDir, "sessions", "worktree")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := "pi-sess-42"
+	path := filepath.Join(sessDir, "2026-12-14T10-00-00_"+sid+".jsonl")
+	lines := []string{
+		`{"type":"session","id":"` + sid + `","cwd":` + mustJSON(t, worktree) + `}`,
+		`{"type":"message","id":"m1","parentId":"","message":{"role":"user","content":[{"type":"text","text":"List files"}]}}`,
+		`{"type":"message","id":"m2","parentId":"m1","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Checking directory"},{"type":"toolCall","id":"tc1","name":"bash","arguments":{"command":"ls"}}]}}`,
+		`{"type":"message","id":"m3","parentId":"m2","message":{"role":"toolResult","toolCallId":"tc1","content":[{"type":"text","text":"main.go"}],"isError":false}}`,
+		`{"type":"message","id":"m4","parentId":"m3","message":{"role":"assistant","content":[{"type":"text","text":"Found main.go."}]}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := LoadSessionTranscript(context.Background(), SessionHistoryRequest{
+		Provider:     ProviderPi,
+		WorktreePath: worktree,
+		SessionID:    sid,
+	})
+	if err != nil {
+		t.Fatalf("LoadSessionTranscript pi: %v", err)
+	}
+	if len(tr.Turns) != 2 || tr.Turns[0].Text != "List files" || tr.Turns[1].Text != "Found main.go." {
+		t.Fatalf("pi turns = %+v", tr.Turns)
+	}
+	if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Checking directory" {
+		t.Fatalf("pi thinking = %+v", tr.Turns[1].Thinking)
+	}
+	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Detail != "main.go" {
+		t.Fatalf("pi tools = %+v", tr.Turns[1].Tools)
+	}
+}
+
+func TestLoadSessionTranscriptACPReplay(t *testing.T) {
+	// Use the current test binary as a synthetic ACP server.
+	tr, err := loadACPSessionTranscriptWithCmd(
+		context.Background(),
+		os.Args[0],
+		[]string{"-test.run=TestHelperACPReplayProcess"},
+		[]string{"COVE_TEST_ACP_REPLAY=1"},
+		ProviderOpenCode,
+		t.TempDir(),
+		"acp-sess-99",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("loadACPSessionTranscriptWithCmd: %v", err)
+	}
+	if tr.SessionID != "acp-sess-99" {
+		t.Fatalf("SessionID = %q", tr.SessionID)
+	}
+	if len(tr.Turns) != 4 {
+		t.Fatalf("turns = %d, want 4: %+v", len(tr.Turns), tr.Turns)
+	}
+	if !tr.Turns[0].IsUser || tr.Turns[0].Text != "Explain architecture" {
+		t.Fatalf("turn 0 = %+v", tr.Turns[0])
+	}
+	if tr.Turns[1].IsUser || tr.Turns[1].Text != "It uses pure Go." {
+		t.Fatalf("turn 1 = %+v", tr.Turns[1])
+	}
+	if len(tr.Turns[1].Thinking) != 1 || tr.Turns[1].Thinking[0] != "Reading layout." {
+		t.Fatalf("turn 1 thinking = %+v", tr.Turns[1].Thinking)
+	}
+	if len(tr.Turns[1].Tools) != 1 || tr.Turns[1].Tools[0].Detail != "go.mod contents" {
+		t.Fatalf("turn 1 tools = %+v", tr.Turns[1].Tools)
+	}
+	if !tr.Turns[2].IsUser || tr.Turns[2].Text != "Any CGO?" {
+		t.Fatalf("turn 2 = %+v", tr.Turns[2])
+	}
+	if tr.Turns[3].IsUser || tr.Turns[3].Text != "None." {
+		t.Fatalf("turn 3 = %+v", tr.Turns[3])
+	}
+}
+
+func TestHelperACPReplayProcess(t *testing.T) {
+	if os.Getenv("COVE_TEST_ACP_REPLAY") != "1" {
+		return
+	}
+	enc := json.NewEncoder(os.Stdout)
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				SessionID string `json:"sessionId"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1}})
+		case "session/load":
+			sid := req.Params.SessionID
+			sendUpdate := func(upd map[string]any) {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params":  map[string]any{"sessionId": sid, "update": upd},
+				})
+			}
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "Explain "}})
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "architecture"}})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "Reading layout."}})
+			sendUpdate(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "Read go.mod", "kind": "read", "rawInput": map[string]any{"path": "go.mod"}})
+			sendUpdate(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed", "rawOutput": "go.mod contents"})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "It uses pure Go."}})
+			sendUpdate(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "Any CGO?"}})
+			sendUpdate(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "None."}})
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
+			os.Exit(0)
+		}
+	}
+	os.Exit(0)
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

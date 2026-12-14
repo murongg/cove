@@ -827,6 +827,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		return
 	}
 	th.cancelTurn()
+	th.cancelPendingTUISync()
 	terminalDone := th.closeAgentTUI()
 	// A preview or failed launch can also hold a now-stale resume command.
 	th.AgentTermCmd = ""
@@ -2244,6 +2245,12 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			// A closing terminal can report Stop after a new launch in the same tab.
 			if th != nil && th.agentTermToken == ev.SessionToken && strings.EqualFold(ev.EventName, "Stop") {
 				a.setThreadSession(th, strings.TrimSpace(ev.SessionID))
+				for _, p := range a.Panes {
+					if tab := p.currentTab(); tab != nil && tab.ThreadID == th.ID && tab.ViewMode == 0 {
+						a.syncThreadFromTUIAsync(th)
+						break
+					}
+				}
 			}
 			return
 		}
@@ -2387,11 +2394,17 @@ func removeRepoByID(repos []Repo, id string) []Repo {
 }
 
 func (th *Thread) closeAgentTUI() <-chan struct{} {
+	th.cancelPendingTUISync()
+	hadTUI := th.cancelTUIStart != nil || th.AgentTerm != nil
 	if th.cancelTUIStart != nil {
 		th.cancelTUIStart()
 		th.cancelTUIStart = nil
 	}
 	th.agentTermToken = ""
+	if hadTUI {
+		// Any turns written inside the TUI invalidate warm pooled ACP workers.
+		th.cacheGeneration = rand.Text()
+	}
 	if th.AgentTerm == nil {
 		return nil
 	}
@@ -2424,6 +2437,15 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	if th.AgentTerm != nil || th.cancelTUIStart != nil {
 		return
 	}
+	th.cancelPendingTUISync()
+	th.tuiUsed = true
+	if restart || th.tuiStartedAt.IsZero() {
+		th.tuiStartedAt = time.Now()
+	}
+	// Release any warm pooled ACP worker before the interactive TUI mutates
+	// the session on disk, and force subsequent Chat turns to reload fresh.
+	a.closeThreadAgentWorker(th.ID)
+	th.cacheGeneration = rand.Text()
 
 	req := agent.RunRequest{
 		Provider:     agent.Provider(th.Provider),

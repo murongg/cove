@@ -242,9 +242,10 @@ type App struct {
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
-	openTerminal      func(dir string, env []string) (*terminal.Terminal, error)
-	openAgentTerminal func(dir string, command []string, env []string) (*terminal.Terminal, error)
-	onDiffRefreshDone func()
+	openTerminal          func(dir string, env []string) (*terminal.Terminal, error)
+	openAgentTerminal     func(dir string, command []string, env []string) (*terminal.Terminal, error)
+	loadSessionTranscript func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
+	onDiffRefreshDone     func()
 }
 
 // NewApp initializes Cove with Arc UI Pro sample worktree data and two open
@@ -334,6 +335,7 @@ func NewApp() *App {
 	a.chatLayout = &paneLayout{pane: a.Panes[0]}
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
+	a.loadSessionTranscript = agent.LoadSessionTranscript
 	return a
 }
 
@@ -1147,6 +1149,7 @@ func (a *App) OpenOnboarding() {
 func (a *App) DisableLiveTerminal() {
 	a.openTerminal = nil
 	a.openAgentTerminal = nil
+	a.loadSessionTranscript = nil
 }
 
 // NewTab opens a blank "New Chat" tab in the currently focused chat pane.

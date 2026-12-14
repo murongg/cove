@@ -910,9 +910,11 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					tab.ViewMode = next
 					a.focusPane(pane)
 					if tab.ViewMode == 1 {
+						t.cancelPendingTUISync()
 						a.ensureAgentTUI(t, false)
 					} else {
 						a.refreshThreadDiffsAsync(t, nil, false)
+						a.syncThreadFromTUIAsync(t)
 					}
 					a.Sync()
 				})

@@ -368,6 +368,7 @@ type Message struct {
 	CI                 []config.SavedCI
 	Approvals          []*ApprovalCard
 	activityComplete   bool
+	tuiSynced          bool
 	outcome            agent.TurnOutcome
 	lastError          string
 	backgroundRun      *config.SavedAgentRun
@@ -502,6 +503,10 @@ type Thread struct {
 	TermErr           string
 	AgentTerm         *terminal.Terminal
 	cancelTUIStart    context.CancelFunc
+	tuiUsed           bool
+	tuiStartedAt      time.Time
+	tuiSyncSeq        uint64
+	cancelTUISync     context.CancelFunc
 	sessionRelease    <-chan struct{} // A stopped chat or closing PTY may still be writing the session.
 	agentTermToken    string
 	AgentTermCmd      string

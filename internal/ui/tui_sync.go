@@ -1,0 +1,369 @@
+package coveui
+
+import (
+	"context"
+	"strings"
+
+	"cove/internal/agent"
+)
+
+func (th *Thread) cancelPendingTUISync() {
+	if th == nil {
+		return
+	}
+	th.tuiSyncSeq++
+	if th.cancelTUISync != nil {
+		th.cancelTUISync()
+		th.cancelTUISync = nil
+	}
+}
+
+func (a *App) closeThreadAgentWorker(threadID string) {
+	if threadID == "" || a.Runner == nil {
+		return
+	}
+	type threadCloser interface {
+		CloseThread(string)
+	}
+	if closer, ok := a.Runner.(threadCloser); ok {
+		closer.CloseThread(threadID)
+	}
+}
+
+// syncThreadFromTUIAsync loads any turns created inside the interactive TUI
+// CLI session on a background goroutine and incrementally merges them into
+// th.Messages on the UI thread.
+func (a *App) syncThreadFromTUIAsync(th *Thread) {
+	if th == nil || th.IsDemo || a.loadSessionTranscript == nil {
+		return
+	}
+	if busy, _ := threadActiveRun(th); busy {
+		return
+	}
+	if !th.tuiUsed && th.AgentTerm == nil && th.AgentTermCmd == "" {
+		return
+	}
+	if strings.TrimSpace(th.SessionID) == "" && th.tuiStartedAt.IsZero() {
+		return
+	}
+
+	th.cancelPendingTUISync()
+	ctx, cancel := context.WithCancel(context.Background())
+	th.cancelTUISync = cancel
+	seq := th.tuiSyncSeq
+
+	provider := agent.Provider(th.Provider)
+	req := agent.SessionHistoryRequest{
+		Provider:     provider,
+		WorktreePath: a.effectiveWorkDir(th),
+		SessionID:    th.SessionID,
+		CLI:          a.CLIStatus[provider],
+	}
+	if req.SessionID == "" {
+		req.DiscoveredAfter = th.tuiStartedAt
+	}
+	loader := a.loadSessionTranscript
+
+	go func() {
+		tr, err := loader(ctx, req)
+		a.postOnUI(func() {
+			defer cancel()
+			if ctx.Err() != nil || th.tuiSyncSeq != seq || a.threadByID(th.ID) != th {
+				return
+			}
+			th.cancelTUISync = nil
+			if busy, _ := threadActiveRun(th); busy {
+				return
+			}
+			if err != nil {
+				return
+			}
+			if tr.SessionID != "" && strings.TrimSpace(th.SessionID) == "" {
+				a.setThreadSession(th, tr.SessionID)
+			}
+			if len(tr.Turns) == 0 {
+				return
+			}
+			hadMessages := len(th.Messages) > 0
+			if !a.mergeSessionTranscript(th, tr) {
+				return
+			}
+			if !hadMessages {
+				for _, m := range th.Messages {
+					if m.IsUser && strings.TrimSpace(m.Text) != "" {
+						curTitle := strings.TrimSpace(th.Title)
+						if curTitle == "" || strings.EqualFold(curTitle, th.Branch) || strings.EqualFold(curTitle, th.shortBranch()) {
+							th.Title = promptTitle(m.Text)
+						}
+						break
+					}
+				}
+			}
+			for _, p := range a.Panes {
+				for _, pt := range p.Tabs {
+					if pt.ThreadID == th.ID && pt.ViewMode == 0 {
+						pt.ForceScrollBottom = true
+					}
+				}
+			}
+			a.markChat()
+			a.syncThreadTurn(th)
+			if !th.IsDemo {
+				a.savePreferences()
+			}
+			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+		})
+	}()
+}
+
+// mergeSessionTranscript incrementally aligns th.Messages with the CLI's
+// transcript snapshot, preserving Cove-native metadata on existing turns,
+// updating a trailing TUI-synced assistant turn if it grew, and appending
+// any newly completed turns.
+func (a *App) mergeSessionTranscript(th *Thread, tr agent.SessionTranscript) bool {
+	if th == nil || len(tr.Turns) == 0 {
+		return false
+	}
+
+	nextIdx, updatedTail := a.alignSessionTranscript(th.Messages, tr.Turns)
+	changed := updatedTail
+	for _, turn := range tr.Turns[nextIdx:] {
+		msg := a.messageFromSessionTurn(turn)
+		if msg == nil {
+			continue
+		}
+		th.Messages = append(th.Messages, msg)
+		changed = true
+	}
+	return changed
+}
+
+func (a *App) alignSessionTranscript(existing []*Message, incoming []agent.SessionTurn) (int, bool) {
+	if len(existing) == 0 {
+		return 0, false
+	}
+	j := 0
+	updatedTail := false
+	prevMatchedUser := false
+
+	for i := 0; i < len(existing) && j < len(incoming); i++ {
+		m := existing[i]
+		if m == nil || isSyntheticHookMessage(m) {
+			continue
+		}
+		if m.IsUser {
+			prevMatchedUser = false
+			// Find the matching user turn in incoming at or after j.
+			match := findMatchingTurn(incoming, j, true, m.Text)
+			if match >= 0 {
+				j = match + 1
+				prevMatchedUser = true
+				continue
+			}
+			// Slash commands or attachment-expanded prompts can rewrite the user
+			// text on disk while keeping the following assistant reply identical.
+			if i+1 < len(existing) && existing[i+1] != nil && !existing[i+1].IsUser {
+				if j+1 < len(incoming) && incoming[j].IsUser && !incoming[j+1].IsUser &&
+					textsAlign(existing[i+1].Text, incoming[j+1].Text) {
+					j++
+					prevMatchedUser = true
+					continue
+				}
+			}
+			continue
+		}
+
+		// Assistant message alignment.
+		if !incoming[j].IsUser {
+			if i == len(existing)-1 && m.tuiSynced {
+				if a.updateSyncedAssistantMessage(m, incoming[j]) {
+					updatedTail = true
+				}
+				j++
+				prevMatchedUser = false
+				continue
+			}
+			// Pair the assistant reply that immediately follows an already-matched
+			// user turn even if live streaming and on-disk transcripts differ slightly
+			// in formatting, preventing duplicate assistant bubbles.
+			if prevMatchedUser || textsAlign(m.Text, incoming[j].Text) || (strings.TrimSpace(m.Text) == "" && len(incoming[j].Tools) > 0) {
+				j++
+				prevMatchedUser = false
+				continue
+			}
+		}
+		prevMatchedUser = false
+		if match := findMatchingTurn(incoming, j, false, m.Text); match >= 0 {
+			if i == len(existing)-1 && m.tuiSynced {
+				if a.updateSyncedAssistantMessage(m, incoming[match]) {
+					updatedTail = true
+				}
+			}
+			j = match + 1
+		}
+	}
+	return j, updatedTail
+}
+
+func isSyntheticHookMessage(m *Message) bool {
+	if m == nil || m.IsUser {
+		return false
+	}
+	return len(m.Approvals) > 0 && m.Tools == nil && m.Reasoning == nil && strings.HasPrefix(m.ID, "msg-hook")
+}
+
+func findMatchingTurn(turns []agent.SessionTurn, start int, isUser bool, text string) int {
+	for k := start; k < len(turns); k++ {
+		if turns[k].IsUser != isUser {
+			continue
+		}
+		if textsAlign(text, turns[k].Text) {
+			return k
+		}
+	}
+	return -1
+}
+
+func textsAlign(existingText, incomingText string) bool {
+	a := normalizeSyncText(existingText)
+	b := normalizeSyncText(incomingText)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	// Tolerate prompt decorations (attached file headers, quoted refs, handoff
+	// notes) or trailing formatting differences when the shared core is distinct.
+	short, long := a, b
+	if len(short) > len(long) {
+		short, long = long, short
+	}
+	if len(short) >= 8 && strings.Contains(long, short) {
+		return true
+	}
+	return false
+}
+
+func normalizeSyncText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func (a *App) messageFromSessionTurn(turn agent.SessionTurn) *Message {
+	if turn.IsUser {
+		text := strings.TrimSpace(turn.Text)
+		if text == "" {
+			return nil
+		}
+		return &Message{
+			ID:        a.nextID("msg-tui-u"),
+			IsUser:    true,
+			Text:      text,
+			tuiSynced: true,
+		}
+	}
+	text := strings.TrimSpace(turn.Text)
+	if text == "" && len(turn.Thinking) == 0 && len(turn.Tools) == 0 {
+		return nil
+	}
+	msg := &Message{
+		ID:               a.nextID("msg-tui-a"),
+		IsUser:           false,
+		Text:             text,
+		activityComplete: true,
+		tuiSynced:        true,
+	}
+	a.populateSyncedAssistantWork(msg, turn)
+	return msg
+}
+
+func (a *App) updateSyncedAssistantMessage(msg *Message, turn agent.SessionTurn) bool {
+	newText := strings.TrimSpace(turn.Text)
+	oldToolCount := 0
+	if msg.Tools != nil {
+		for _, it := range msg.Tools.Items {
+			if it.Kind != "reasoning" {
+				oldToolCount++
+			}
+		}
+	}
+	oldThinkingCount := 0
+	if msg.Reasoning != nil {
+		oldThinkingCount = len(msg.Reasoning.Steps)
+	}
+	if newText == msg.Text && len(turn.Tools) == oldToolCount && len(turn.Thinking) == oldThinkingCount {
+		return false
+	}
+	// Only enrich when the transcript has genuinely grown or changed text.
+	if len(newText) < len(msg.Text) && len(turn.Tools) <= oldToolCount && len(turn.Thinking) <= oldThinkingCount {
+		return false
+	}
+	msg.Text = newText
+	msg.mdDisplayIn = ""
+	a.populateSyncedAssistantWork(msg, turn)
+	return true
+}
+
+func (a *App) populateSyncedAssistantWork(msg *Message, turn agent.SessionTurn) {
+	if len(turn.Thinking) == 0 && len(turn.Tools) == 0 {
+		msg.Reasoning = nil
+		msg.Tools = nil
+		return
+	}
+	groupID := a.nextID("tg")
+	if msg.Tools != nil && msg.Tools.ID != "" {
+		groupID = msg.Tools.ID
+	}
+	group := &ToolCallGroup{ID: groupID, Open: false}
+	if len(turn.Thinking) > 0 {
+		steps := make([]string, 0, len(turn.Thinking))
+		for _, step := range turn.Thinking {
+			step = strings.TrimSpace(step)
+			if step == "" {
+				continue
+			}
+			steps = append(steps, step)
+			group.Items = append(group.Items, &ToolCallItem{
+				ID:     a.nextID("rs-item"),
+				Kind:   "reasoning",
+				Detail: step,
+			})
+		}
+		if len(steps) > 0 {
+			rsID := a.nextID("rs")
+			if msg.Reasoning != nil && msg.Reasoning.ID != "" {
+				rsID = msg.Reasoning.ID
+			}
+			msg.Reasoning = &ReasoningBlock{ID: rsID, Steps: steps, Open: false}
+		}
+	} else {
+		msg.Reasoning = nil
+	}
+	for _, tc := range turn.Tools {
+		id := tc.ID
+		if id == "" {
+			id = a.nextID("tc")
+		}
+		kind := tc.Kind
+		if kind == "" {
+			kind = agent.KindForAction(tc.Action, "file")
+		}
+		group.Items = append(group.Items, &ToolCallItem{
+			ID:      id,
+			Kind:    kind,
+			Action:  tc.Action,
+			Target:  tc.Target,
+			Summary: tc.Summary,
+			Label:   tc.Label,
+			Detail:  tc.Detail,
+			Failed:  tc.Failed,
+		})
+	}
+	if len(group.Items) > 0 {
+		updateToolGroupLabel(group)
+		msg.Tools = group
+	} else {
+		msg.Tools = nil
+	}
+}
