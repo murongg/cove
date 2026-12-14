@@ -269,6 +269,88 @@ func TestResidentStopOnlyWhenIdle(t *testing.T) {
 	}
 }
 
+type flushCheckResponseWriter struct {
+	*httptest.ResponseRecorder
+	onFlush func()
+}
+
+func (w *flushCheckResponseWriter) Flush() {
+	if w.onFlush != nil {
+		w.onFlush()
+	}
+	w.ResponseRecorder.Flush()
+}
+
+func TestResidentStopSignalsBeforeFlushingResponse(t *testing.T) {
+	auth, _ := NewAuthStore("")
+	h, err := newResident(core.Options{PrefsPath: shortPreferences(t)}, auth, &approvalRunner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+
+	flushed := false
+	stoppedBeforeFlush := false
+	w := &flushCheckResponseWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+		onFlush: func() {
+			flushed = true
+			select {
+			case <-h.stopRequested:
+				stoppedBeforeFlush = true
+			default:
+			}
+		},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/stop", nil)
+	h.requestStop(w, req)
+
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusNoContent)
+	}
+	if !flushed {
+		t.Fatal("response was not flushed")
+	}
+	if !stoppedBeforeFlush {
+		t.Fatal("stopRequested must be closed before flushing 204 response")
+	}
+}
+
+func TestResidentStopDeliversResponseDuringImmediateClose(t *testing.T) {
+	auth, _ := NewAuthStore("")
+	h, err := newResident(core.Options{PrefsPath: shortPreferences(t)}, auth, &approvalRunner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		<-h.stopRequested
+		h.close()
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-closed:
+		default:
+			h.close()
+		}
+	})
+
+	if err := h.client.stop(t.Context()); err != nil {
+		t.Fatalf("stop failed while immediate close waited on stopRequested: %v", err)
+	}
+	select {
+	case <-h.stopRequested:
+	default:
+		t.Fatal("stop not requested")
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("resident close did not complete")
+	}
+}
+
 func newResident(opts core.Options, auth *AuthStore, runner agent.Runner) (*resident, error) {
 	client := NewDesktopClient(opts.PrefsPath, "")
 	lock, err := acquireService(client.root)

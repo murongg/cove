@@ -360,9 +360,12 @@ func (h *resident) requestStop(w http.ResponseWriter, r *http.Request) {
 	}
 	h.closed = true
 	h.runs.closed = true
+	// Close stopRequested before flushing 204 so callers observe the signal as
+	// soon as the response arrives. Holding h.transition blocks resident.close()
+	// from closing the HTTP listener until the response is flushed.
+	close(h.stopRequested)
 	w.WriteHeader(http.StatusNoContent)
 	_ = http.NewResponseController(w).Flush()
-	close(h.stopRequested)
 }
 
 func (c *DesktopClient) stop(ctx context.Context) error {
