@@ -91,17 +91,19 @@ func TestACPQuestionsReplyOnTheSameTurn(t *testing.T) {
 			{"single", nil},
 			{"pooled", newACPSessionPool()},
 		} {
-			if runner.pool != nil {
-				defer runner.pool.CloseAll()
-			}
 			t.Run(tc.name+"/"+runner.name, func(t *testing.T) {
+				workDir := t.TempDir()
+				if runner.pool != nil {
+					// Close pooled workers before TempDir cleanup so Windows can remove workDir.
+					t.Cleanup(runner.pool.CloseAll)
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				events := make(chan Event, 32)
 				handle, err := startACPWithPool(ctx, runner.pool, os.Args[0], acpConfig{
 					Args:     []string{"-test.run=^TestACPQuestionWire$"},
 					ExtraEnv: []string{"COVE_ACP_QUESTION_WIRE=" + tc.method, "COVE_ACP_PARAMS=" + strings.ReplaceAll(tc.params, "\n", "")},
-				}, RunRequest{Provider: tc.provider, ThreadID: "mock-thread", Prompt: "Synthetic question", WorktreePath: t.TempDir()}, func(ev Event) { events <- ev })
+				}, RunRequest{Provider: tc.provider, ThreadID: "mock-thread", Prompt: "Synthetic question", WorktreePath: workDir}, func(ev Event) { events <- ev })
 				if err != nil {
 					t.Fatal(err)
 				}
