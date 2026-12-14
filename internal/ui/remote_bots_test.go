@@ -95,6 +95,16 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			_, err = mgr.RegisterWorker(remoteBot.ID, bots.BotWorker{
+				ChatID:   remoteBot.Chats[0].ID,
+				RepoName: "cove",
+				Branch:   "bot/pr-check",
+				Title:    "Inspect remote diff",
+				Status:   "ready",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			auth, err := remote.NewAuthStore("")
 			if err != nil {
@@ -166,7 +176,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				return b != nil && len(b.Items) == 1 && b.Items[0].Status == bots.ItemClosed
 			})
 
-			// Exercise Inspector tabs (Memory & Security) to verify unique keys & clean layout.
+			// Exercise Inspector tabs (Memory, Security, and Diff with a worker) to verify unique keys & zero render-time signal writes.
 			if err := tester.Click(app.t("bots.insp.memory")); err != nil {
 				t.Fatalf("click memory tab: %v", err)
 			}
@@ -175,6 +185,12 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				t.Fatalf("click security tab: %v", err)
 			}
 			tester.Frame()
+			if err := tester.Click(app.t("bots.insp.diff")); err != nil {
+				t.Fatalf("click diff tab: %v", err)
+			}
+			frameUntil(t, tester, "remote worker diff load settled without render-time signal write", func() bool {
+				return r.bots.diffWorkerID != "" && !r.bots.diffLoading
+			})
 
 			// Exercise Create Bot modal open & close.
 			if err := tester.Click(app.t("bots.new")); err != nil {

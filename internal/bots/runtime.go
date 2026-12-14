@@ -2413,6 +2413,40 @@ func (m *Manager) SetWorkerSessionID(botID, workerID, sessionID string) error {
 	return nil
 }
 
+// UpdateWorkerStatus updates a worktree worker's status and diff summary counters.
+func (m *Manager) UpdateWorkerStatus(botID, workerID, status string, added, removed, filesCount int) error {
+	m.mu.Lock()
+	bot := m.findBotLocked(botID)
+	if bot == nil {
+		m.mu.Unlock()
+		return errors.New("bot not found")
+	}
+	found := false
+	for wi := range bot.Workers {
+		if bot.Workers[wi].ID == workerID {
+			if strings.TrimSpace(status) != "" {
+				bot.Workers[wi].Status = strings.TrimSpace(status)
+			}
+			bot.Workers[wi].Added = added
+			bot.Workers[wi].Removed = removed
+			bot.Workers[wi].FilesCount = filesCount
+			bot.Workers[wi].UpdatedAt = time.Now().UTC()
+			found = true
+			break
+		}
+	}
+	if !found {
+		m.mu.Unlock()
+		return errors.New("worker not found")
+	}
+	err := m.store.SaveBot(bot)
+	m.mu.Unlock()
+	if err == nil {
+		m.notifyChange()
+	}
+	return err
+}
+
 // AppendGroupMessage appends a message to a BotGroup and persists registry.json.
 func (m *Manager) AppendGroupMessage(groupID string, msg BotMessage) (BotMessage, error) {
 	m.mu.Lock()

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 )
 
@@ -359,6 +360,25 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 	if len(diffFiles) == 0 || diffFiles[0].Path != "hello.txt" {
 		t.Fatalf("expected hello.txt in remote worker diff, got %+v", diffFiles)
 	}
+	// Verify worker status transitioned from "running" to "ready" after stubRunner finished.
+	workerReady := false
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if b := mgr.BotByID(created.ID); b != nil {
+			for _, w := range b.Workers {
+				if w.ID == wk.ID && w.Status == "ready" {
+					workerReady = true
+				}
+			}
+		}
+		if workerReady {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !workerReady {
+		t.Fatalf("expected remote worker %s to transition to ready status", wk.ID)
+	}
 
 	// 11. DeleteBot cleans up.
 	if err := h.DeleteBot(ctx, second.ID); err != nil {
@@ -370,5 +390,142 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 	}
 	if len(snap.Bots) != 1 {
 		t.Fatalf("expected 1 remaining bot after delete, got %d", len(snap.Bots))
+	}
+}
+
+type approvalTestRunner struct {
+	safeDecision     chan agent.ApprovalDecision
+	externalDecision chan agent.ApprovalDecision
+}
+
+func (r *approvalTestRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	resolved := make(chan struct {
+		id  string
+		dec agent.ApprovalDecision
+	}, 4)
+	handle := agent.NewInteractiveRunHandle(func() {}, done, func(id string, dec agent.ApprovalDecision) bool {
+		resolved <- struct {
+			id  string
+			dec agent.ApprovalDecision
+		}{id: id, dec: dec}
+		return true
+	})
+	go func() {
+		defer close(done)
+		// 1. Safe cove self-management command should auto-allow even in ask mode.
+		onEvent(agent.Event{
+			Kind:        agent.EventApproval,
+			ApprovalID:  "ap-safe",
+			ToolLabel:   "Bash",
+			ToolCommand: `cove automations create --title "Daily" --trigger daily --time 09:00 --prompt "ping"`,
+		})
+		select {
+		case res := <-resolved:
+			r.safeDecision <- res.dec
+		case <-ctx.Done():
+			return
+		}
+		// 2. External command in ask mode must surface a Needs-You card and wait for remote approval.
+		onEvent(agent.Event{
+			Kind:        agent.EventApproval,
+			ApprovalID:  "ap-ext",
+			ToolLabel:   "Run build cleanup",
+			ToolCommand: "rm -rf ./dist",
+		})
+		select {
+		case res := <-resolved:
+			r.externalDecision <- res.dec
+		case <-ctx.Done():
+			return
+		}
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Approved and finished."})
+		onEvent(agent.Event{Kind: agent.EventDone})
+	}()
+	return handle, nil
+}
+
+func TestRemoteBotsApprovalsInAskMode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgr, err := bots.NewManager(filepath.Join(t.TempDir(), "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	runner := &approvalTestRunner{
+		safeDecision:     make(chan agent.ApprovalDecision, 1),
+		externalDecision: make(chan agent.ApprovalDecision, 1),
+	}
+	srv := NewServer(nil, auth)
+	srv.SetBots(mgr, runner)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := h.CreateBot(ctx, bots.CreateBotInput{
+		Name:      "Guard Bot",
+		Provider:  "claude",
+		OwnerName: "Owner",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SendBotChatMessage(ctx, b.ID, b.Chats[0].ID, "Schedule and clean"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Safe cove CLI command must be auto-approved without blocking.
+	select {
+	case dec := <-runner.safeDecision:
+		if dec != agent.ApprovalAllowOnce {
+			t.Fatalf("expected safe cove command to auto-approve, got %v", dec)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for safe cove command auto-approval")
+	}
+
+	// External command must create a Needs-You item and wait until resolved remotely.
+	var itemID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := h.BotsSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Bots) == 1 {
+			for _, it := range snap.Bots[0].Items {
+				if it.Status == bots.ItemNeedsYou && it.Kind == bots.ItemKindApproval {
+					itemID = it.ID
+					break
+				}
+			}
+		}
+		if itemID != "" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if itemID == "" {
+		t.Fatal("expected blocking Needs-You approval item for external command")
+	}
+	if err := h.ResolveBotItem(ctx, b.ID, itemID, "Approve"); err != nil {
+		t.Fatalf("ResolveBotItem: %v", err)
+	}
+	select {
+	case dec := <-runner.externalDecision:
+		if dec != agent.ApprovalAllowOnce {
+			t.Fatalf("expected external command to receive ApprovalAllowOnce, got %v", dec)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for external approval resolution")
 	}
 }

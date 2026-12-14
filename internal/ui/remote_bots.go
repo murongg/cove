@@ -335,6 +335,10 @@ func (r *remoteWorkspace) runRemoteBotAction(fn func(ctx context.Context, h remo
 }
 
 func (r *remoteWorkspace) loadRemoteBotDiff(botID, workerID string) {
+	r.loadRemoteBotDiffAsync(botID, workerID, true)
+}
+
+func (r *remoteWorkspace) loadRemoteBotDiffAsync(botID, workerID string, notifyNow bool) {
 	rb := r.ensureBots()
 	if botID == "" || workerID == "" {
 		rb.diffFiles = nil
@@ -348,7 +352,9 @@ func (r *remoteWorkspace) loadRemoteBotDiff(botID, workerID string) {
 	seq := rb.diffRequestSeq
 	ctx := r.ctx
 	h := r.host
-	bumpSig(rb.rev)
+	if notifyNow {
+		bumpSig(rb.rev)
+	}
 	go func() {
 		changes, err := h.BotWorkerDiff(ctx, botID, workerID)
 		var out []*DiffFile
@@ -379,7 +385,7 @@ func (r *remoteWorkspace) hostLabel() string {
 	if strings.TrimSpace(r.host.Name) != "" {
 		return r.host.Name
 	}
-	if strings.TrimSpace(r.bots.snap.HostName) != "" {
+	if r.bots != nil && strings.TrimSpace(r.bots.snap.HostName) != "" {
 		return r.bots.snap.HostName
 	}
 	return r.host.URL
@@ -1570,7 +1576,8 @@ func (r *remoteWorkspace) renderRemoteInspDiff(pal components.Palette, rb *remot
 		return
 	}
 	if rb.diffWorkerID != wkID && !rb.diffLoading {
-		r.loadRemoteBotDiff(b.ID, wkID)
+		// Pass notifyNow=false so we never mutate rb.rev synchronously during render.
+		r.loadRemoteBotDiffAsync(b.ID, wkID, false)
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 		components.Segmented(pal, rb.diffLayout, false, a.t("diff.unified"), a.t("diff.split"))
@@ -1929,17 +1936,21 @@ func (r *remoteWorkspace) renderRemoteConnectorModal(pal components.Palette, rb 
 					if nm := strings.TrimSpace(rb.connName.Peek()); nm != "" {
 						settings["name"] = nm
 					}
+					target := ""
 					if rb.connMode.Peek() == 1 {
 						settings["transport"] = "stdio"
 						settings["command"] = strings.TrimSpace(rb.connCmd.Peek())
 						settings["args"] = strings.TrimSpace(rb.connArgs.Peek())
+						target = settings["command"]
 					} else {
 						settings["url"] = strings.TrimSpace(rb.connURL.Peek())
+						target = settings["url"]
 					}
 					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 						return h.ConfigureBotConnector(ctx, b.ID, bots.ConnectorConfig{
 							Kind:     bots.ConnectorMCP,
 							Enabled:  true,
+							Target:   target,
 							Settings: settings,
 						}, rb.connToken.Peek())
 					}, func() {

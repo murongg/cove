@@ -68,23 +68,31 @@ type BotGroupInput struct {
 	RoutingMode  string   `json:"routing_mode,omitempty"`
 }
 
+type runEntry struct {
+	id     uint64
+	cancel context.CancelFunc
+}
+
 // botsHub coordinates remote Bot REST handlers, live CLI streaming runs,
 // and SSE invalidation broadcasts for Server.
 type botsHub struct {
 	mgr    *bots.Manager
 	runner agent.Runner
 
-	mu   sync.Mutex
-	runs map[string]context.CancelFunc
-	subs map[chan struct{}]struct{}
+	mu        sync.Mutex
+	nextRunID uint64
+	runs      map[string]runEntry
+	approvals map[string]func(bool)
+	subs      map[chan struct{}]struct{}
 }
 
 func newBotsHub(mgr *bots.Manager, runner agent.Runner) *botsHub {
 	h := &botsHub{
-		mgr:    mgr,
-		runner: runner,
-		runs:   map[string]context.CancelFunc{},
-		subs:   map[chan struct{}]struct{}{},
+		mgr:       mgr,
+		runner:    runner,
+		runs:      map[string]runEntry{},
+		approvals: map[string]func(bool){},
+		subs:      map[chan struct{}]struct{}{},
 	}
 	if mgr != nil {
 		mgr.SetOnChange(h.broadcast)
@@ -118,34 +126,113 @@ func (h *botsHub) subscribe() (chan struct{}, func()) {
 	}
 }
 
-func (h *botsHub) setRun(key string, cancel context.CancelFunc) {
+func (h *botsHub) setRun(key string, cancel context.CancelFunc) uint64 {
 	h.mu.Lock()
-	if prev := h.runs[key]; prev != nil {
-		prev()
+	if prev, ok := h.runs[key]; ok && prev.cancel != nil {
+		prev.cancel()
 	}
-	h.runs[key] = cancel
+	h.nextRunID++
+	id := h.nextRunID
+	h.runs[key] = runEntry{id: id, cancel: cancel}
 	h.mu.Unlock()
 	h.broadcast()
+	return id
 }
 
-func (h *botsHub) clearRun(key string) {
+func (h *botsHub) clearRun(key string, id uint64) {
 	h.mu.Lock()
-	delete(h.runs, key)
+	// Only evict the entry if a newer run for the same key has not replaced it.
+	if cur, ok := h.runs[key]; ok && cur.id == id {
+		delete(h.runs, key)
+	}
 	h.mu.Unlock()
 	h.broadcast()
 }
 
 func (h *botsHub) cancelRun(key string) bool {
 	h.mu.Lock()
-	fn := h.runs[key]
-	delete(h.runs, key)
+	entry, ok := h.runs[key]
+	if ok {
+		delete(h.runs, key)
+	}
 	h.mu.Unlock()
-	if fn != nil {
-		fn()
+	if ok && entry.cancel != nil {
+		entry.cancel()
 		h.broadcast()
 		return true
 	}
 	return false
+}
+
+func (h *botsHub) cancelPrefix(prefix string) {
+	if h == nil || prefix == "" {
+		return
+	}
+	h.mu.Lock()
+	var cancels []context.CancelFunc
+	for k, entry := range h.runs {
+		if strings.HasPrefix(k, prefix) {
+			if entry.cancel != nil {
+				cancels = append(cancels, entry.cancel)
+			}
+			delete(h.runs, k)
+		}
+	}
+	h.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	if len(cancels) > 0 {
+		h.broadcast()
+	}
+}
+
+func (h *botsHub) cancelAll() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	var cancels []context.CancelFunc
+	for k, entry := range h.runs {
+		if entry.cancel != nil {
+			cancels = append(cancels, entry.cancel)
+		}
+		delete(h.runs, k)
+	}
+	var pending []func(bool)
+	for id, fn := range h.approvals {
+		pending = append(pending, fn)
+		delete(h.approvals, id)
+	}
+	h.mu.Unlock()
+	for _, fn := range pending {
+		fn(false)
+	}
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func (h *botsHub) registerApproval(itemID string, resolve func(bool)) {
+	if h == nil || itemID == "" || resolve == nil {
+		return
+	}
+	h.mu.Lock()
+	h.approvals[itemID] = resolve
+	h.mu.Unlock()
+}
+
+func (h *botsHub) resolveApproval(itemID string, allow bool) {
+	if h == nil || itemID == "" {
+		return
+	}
+	h.mu.Lock()
+	fn := h.approvals[itemID]
+	delete(h.approvals, itemID)
+	h.mu.Unlock()
+	if fn != nil {
+		fn(allow)
+	}
 }
 
 func (h *botsHub) activeRunKeys() []string {
@@ -298,6 +385,12 @@ func (s *Server) handleDeleteBot(w http.ResponseWriter, r *http.Request, _ Paire
 		return
 	}
 	id := r.PathValue("id")
+	if b := bh.mgr.BotByID(id); b != nil {
+		for _, wk := range b.Workers {
+			bh.cancelRun("wk:" + wk.ID)
+		}
+	}
+	bh.cancelPrefix("chat:" + id + ":")
 	if err := bh.mgr.DeleteBot(id); err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
@@ -417,7 +510,10 @@ func (s *Server) handleDeleteBotChat(w http.ResponseWriter, r *http.Request, _ P
 	if bh == nil {
 		return
 	}
-	if err := bh.mgr.DeleteChat(r.PathValue("id"), r.PathValue("chatID")); err != nil {
+	botID := r.PathValue("id")
+	chatID := r.PathValue("chatID")
+	bh.cancelRun("chat:" + botID + ":" + chatID)
+	if err := bh.mgr.DeleteChat(botID, chatID); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -541,10 +637,12 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 		req,
 		b.ID,
 		chatID,
+		"",
 		func(sid string) { _ = bh.mgr.SetChatSessionID(b.ID, chatID, sid) },
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = bh.mgr.UpdateChatMessage(b.ID, chatID, assistantMsg.ID, mutate, persist)
 		},
+		nil,
 	)
 	writeJSON(w, http.StatusAccepted, map[string]any{"message": assistantMsg})
 }
@@ -586,13 +684,17 @@ func (s *Server) handleDispatchBotWorker(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) launchRemoteBotWorker(bh *botsHub, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
+	return bh.launchWorker(s.engine, b, chatID, preferredRepo, prompt)
+}
+
+func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
 	repoName := preferredRepo
 	repoPath := ""
 	if repoName == "" && len(b.AllowedRepos) > 0 {
 		repoName = b.AllowedRepos[0]
 	}
-	if s.engine != nil {
-		snap := s.engine.Snapshot()
+	if eng != nil {
+		snap := eng.Snapshot()
 		for _, r := range snap.Repos {
 			if strings.EqualFold(r.Name, repoName) || (repoName != "" && r.Path == repoName) {
 				repoName = r.Name
@@ -671,14 +773,50 @@ func (s *Server) launchRemoteBotWorker(bh *botsHub, b *bots.Bot, chatID, preferr
 				req,
 				b.ID,
 				"",
+				wk.ID,
 				func(sid string) { _ = bh.mgr.SetWorkerSessionID(b.ID, wk.ID, sid) },
 				func(mutate func(*bots.BotMessage), persist bool) {
 					_ = bh.mgr.UpdateWorkerMessage(b.ID, wk.ID, assistantMsg.ID, mutate, persist)
+				},
+				func(failed bool) {
+					bh.finalizeWorkerStatus(b.ID, wk.ID, wk.WorktreePath, failed)
 				},
 			)
 		}
 	}
 	return wk, nil
+}
+
+func (bh *botsHub) finalizeWorkerStatus(botID, workerID, worktreePath string, failed bool) {
+	status := "ready"
+	if failed {
+		status = "error"
+	}
+	var added, removed, filesCount int
+	if strings.TrimSpace(worktreePath) != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		files, err := git.StatusAndDiffs(ctx, worktreePath, "")
+		cancel()
+		if err == nil {
+			filesCount = len(files)
+			for _, f := range files {
+				oldLines := 0
+				if f.OldContent != "" {
+					oldLines = strings.Count(f.OldContent, "\n") + 1
+				}
+				newLines := 0
+				if f.NewContent != "" {
+					newLines = strings.Count(f.NewContent, "\n") + 1
+				}
+				if newLines >= oldLines {
+					added += newLines - oldLines
+				} else {
+					removed += oldLines - newLines
+				}
+			}
+		}
+	}
+	_ = bh.mgr.UpdateWorkerStatus(botID, workerID, status, added, removed, filesCount)
 }
 
 func (s *Server) handleBotWorkerDiff(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
@@ -791,9 +929,13 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		req,
 		b.ID,
 		"",
+		workerID,
 		func(sid string) { _ = bh.mgr.SetWorkerSessionID(b.ID, workerID, sid) },
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = bh.mgr.UpdateWorkerMessage(b.ID, workerID, assistantMsg.ID, mutate, persist)
+		},
+		func(failed bool) {
+			bh.finalizeWorkerStatus(b.ID, workerID, wk.WorktreePath, failed)
 		},
 	)
 	writeJSON(w, http.StatusAccepted, map[string]any{"message": assistantMsg})
@@ -819,11 +961,21 @@ func (s *Server) handleResolveBotItem(w http.ResponseWriter, r *http.Request, _ 
 		writeJSONError(w, http.StatusBadRequest, "decision is required")
 		return
 	}
-	item, err := bh.mgr.ResolveItem(r.PathValue("id"), r.PathValue("itemID"), strings.TrimSpace(body.Decision))
+	itemID := r.PathValue("itemID")
+	decision := strings.TrimSpace(body.Decision)
+	item, err := bh.mgr.ResolveItem(r.PathValue("id"), itemID, decision)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	lower := strings.ToLower(decision)
+	approved := !strings.Contains(lower, "deny") &&
+		!strings.Contains(lower, "decline") &&
+		!strings.Contains(lower, "reject") &&
+		!strings.Contains(lower, "cancel") &&
+		!strings.Contains(lower, "拒绝") &&
+		!strings.Contains(lower, "取消")
+	bh.resolveApproval(itemID, approved)
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -1031,7 +1183,9 @@ func (s *Server) handleDeleteBotGroup(w http.ResponseWriter, r *http.Request, _ 
 	if bh == nil {
 		return
 	}
-	if err := bh.mgr.DeleteGroup(r.PathValue("id")); err != nil {
+	grpID := r.PathValue("id")
+	bh.cancelPrefix("grp:" + grpID + ":")
+	if err := bh.mgr.DeleteGroup(grpID); err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -1105,13 +1259,38 @@ func (s *Server) handleSendBotGroupMessage(w http.ResponseWriter, r *http.Reques
 			req,
 			b.ID,
 			"",
+			"",
 			nil,
 			func(mutate func(*bots.BotMessage), persist bool) {
 				_ = bh.mgr.UpdateGroupMessage(groupID, msg.ID, mutate, persist)
 			},
+			nil,
 		)
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"responders": len(responders)})
+}
+
+// isSafeBotControlApproval reports whether an EventApproval requests a single,
+// unchained `cove automations` or `cove bot` self-management command.
+func isSafeBotControlApproval(ev agent.Event) bool {
+	cmd := strings.TrimSpace(ev.ToolCommand)
+	if cmd == "" {
+		for _, p := range ev.ApprovalParams {
+			k := strings.ToLower(strings.TrimSpace(p.Key))
+			if k == "command" || k == "cmd" {
+				cmd = strings.TrimSpace(p.Value)
+				break
+			}
+		}
+	}
+	trimmed := strings.TrimSpace(strings.TrimSuffix(cmd, "2>&1"))
+	if !strings.HasPrefix(trimmed, "cove automations ") && !strings.HasPrefix(trimmed, "cove bot ") {
+		return false
+	}
+	return !strings.ContainsAny(trimmed, ";|`><\n\r") &&
+		!strings.Contains(trimmed, "&&") &&
+		!strings.Contains(trimmed, "||") &&
+		!strings.Contains(trimmed, "$(")
 }
 
 func (h *botsHub) streamRemoteBotTurn(
@@ -1119,24 +1298,57 @@ func (h *botsHub) streamRemoteBotTurn(
 	req agent.RunRequest,
 	botID string,
 	chatID string,
+	workerID string,
 	onSession func(string),
 	onUpdate func(mutate func(*bots.BotMessage), persist bool),
+	onDone func(failed bool),
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
-	h.setRun(runKey, cancel)
+	runID := h.setRun(runKey, cancel)
 
 	go func() {
 		defer func() {
 			cancel()
-			h.clearRun(runKey)
+			h.clearRun(runKey, runID)
 		}()
 
 		var mu sync.Mutex
 		var textBuf, thinkBuf strings.Builder
-		var finished bool
+		var failed bool
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
 		handleReady := make(chan struct{})
+		var finishOnce sync.Once
+		finish := func() {
+			finishOnce.Do(func() {
+				elapsedMS := time.Since(startedAt).Milliseconds()
+				var finalText string
+				onUpdate(func(m *bots.BotMessage) {
+					m.Streaming = false
+					m.DurationMS = elapsedMS
+					for i := range m.ToolCalls {
+						m.ToolCalls[i].Done = true
+					}
+					finalText = m.Text
+					if m.Failed {
+						failed = true
+					}
+				}, true)
+				if botID != "" && finalText != "" {
+					cleaned, added := h.mgr.ExtractAndSaveAutoMemories(botID, finalText)
+					if cleaned != finalText && cleaned != "" {
+						onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
+					}
+					if len(added) == 0 && chatID != "" {
+						h.mgr.ScheduleAutoDistill(botID, chatID)
+					}
+				}
+				h.mgr.SyncAllSidecars()
+				if onDone != nil {
+					onDone(failed)
+				}
+			})
+		}
 
 		handle, startErr := h.runner.Start(ctx, req, func(ev agent.Event) {
 			mu.Lock()
@@ -1147,9 +1359,62 @@ func (h *botsHub) streamRemoteBotTurn(
 				if apID == "" {
 					return
 				}
-				autoAllow := req.Mode == agent.ModeClaudeBypass || req.Mode == agent.ModeAuto
-				go func(id string, allow bool) {
+				autoAllow := isSafeBotControlApproval(ev) || req.Mode == agent.ModeClaudeBypass || req.Mode == agent.ModeAuto
+				if autoAllow {
+					go func(id string) {
+						<-handleReady
+						if handleRef != nil {
+							handleRef.ResolveApproval(id, agent.ApprovalAllowOnce)
+						}
+					}(apID)
+					return
+				}
+				// Surface a blocking Needs-You approval card in the remote Bot's inbox
+				// so the desktop/mobile user can approve or deny the tool call live.
+				title := strings.TrimSpace(ev.ToolLabel)
+				if title == "" {
+					title = strings.TrimSpace(ev.Text)
+				}
+				if title == "" {
+					title = "Approve tool call"
+				}
+				detail := strings.TrimSpace(ev.ToolCommand)
+				if detail == "" {
+					detail = strings.TrimSpace(ev.ToolDetail)
+				}
+				item, iErr := h.mgr.CreateItem(botID, bots.BotItem{
+					Kind:        bots.ItemKindApproval,
+					Status:      bots.ItemNeedsYou,
+					Title:       title,
+					Detail:      detail,
+					ChatID:      chatID,
+					WorkerID:    workerID,
+					Suggestions: []string{"Approve", "Deny"},
+				})
+				if iErr != nil {
+					go func(id string) {
+						<-handleReady
+						if handleRef != nil {
+							handleRef.ResolveApproval(id, agent.ApprovalDeny)
+						}
+					}(apID)
+					return
+				}
+				ch := make(chan bool, 1)
+				h.registerApproval(item.ID, func(allow bool) {
+					select {
+					case ch <- allow:
+					default:
+					}
+				})
+				go func(id, itID string) {
 					<-handleReady
+					allow := false
+					select {
+					case allow = <-ch:
+					case <-ctx.Done():
+						h.resolveApproval(itID, false)
+					}
 					if handleRef != nil {
 						dec := agent.ApprovalDeny
 						if allow {
@@ -1157,7 +1422,7 @@ func (h *botsHub) streamRemoteBotTurn(
 						}
 						handleRef.ResolveApproval(id, dec)
 					}
-				}(apID, autoAllow)
+				}(apID, item.ID)
 			case agent.EventSession:
 				sid := strings.TrimSpace(ev.SessionID)
 				if sid == "" {
@@ -1204,6 +1469,7 @@ func (h *botsHub) streamRemoteBotTurn(
 					errMsg = strings.TrimSpace(ev.Text)
 				}
 				if errMsg != "" {
+					failed = true
 					onUpdate(func(m *bots.BotMessage) {
 						m.Failed = true
 						if m.Text == "" {
@@ -1214,36 +1480,20 @@ func (h *botsHub) streamRemoteBotTurn(
 					}, false)
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
-				finished = true
-				elapsedMS := time.Since(startedAt).Milliseconds()
-				var finalText string
-				onUpdate(func(m *bots.BotMessage) {
-					m.Streaming = false
-					m.DurationMS = elapsedMS
-					for i := range m.ToolCalls {
-						m.ToolCalls[i].Done = true
-					}
-					finalText = m.Text
-				}, true)
-				if botID != "" && finalText != "" {
-					cleaned, added := h.mgr.ExtractAndSaveAutoMemories(botID, finalText)
-					if cleaned != finalText && cleaned != "" {
-						onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
-					}
-					if len(added) == 0 && chatID != "" {
-						h.mgr.ScheduleAutoDistill(botID, chatID)
-					}
-				}
-				h.mgr.SyncAllSidecars()
+				finish()
 			}
 		})
 		if startErr != nil {
 			close(handleReady)
+			failed = true
 			onUpdate(func(m *bots.BotMessage) {
 				m.Streaming = false
 				m.Failed = true
 				m.Text = fmt.Sprintf("Failed to start %s on remote host: %v", req.Provider, startErr)
 			}, true)
+			if onDone != nil {
+				onDone(true)
+			}
 			return
 		}
 		handleRef = handle
@@ -1257,19 +1507,7 @@ func (h *botsHub) streamRemoteBotTurn(
 			<-handle.Done()
 		}
 
-		mu.Lock()
-		done := finished
-		mu.Unlock()
-		if !done {
-			elapsedMS := time.Since(startedAt).Milliseconds()
-			onUpdate(func(m *bots.BotMessage) {
-				m.Streaming = false
-				m.DurationMS = elapsedMS
-				for i := range m.ToolCalls {
-					m.ToolCalls[i].Done = true
-				}
-			}, true)
-		}
+		finish()
 	}()
 }
 
@@ -1298,7 +1536,8 @@ func buildRemoteBotFirstTurnPrompt(b *bots.Bot, userText string) string {
 	}
 	sb.WriteString("\nCurrent local time: ")
 	sb.WriteString(time.Now().Format(time.RFC3339))
-	sb.WriteString("\n\nUser message:\n")
+	sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` and `cove bot` CLI commands.\n")
+	sb.WriteString("\nUser message:\n")
 	sb.WriteString(userText)
 	return sb.String()
 }
