@@ -120,6 +120,8 @@ func TestTUIToChatSyncIncrementalAndIdempotent(t *testing.T) {
 			if th.cacheGeneration == "" || th.cacheGeneration == prevGen {
 				t.Fatalf("expected cacheGeneration to rotate on TUI launch, got %q", th.cacheGeneration)
 			}
+			// TUI entry closes the warm worker off the UI thread.
+			frameUntil(t, tester, "close warm worker", func() bool { return len(runner.closedIDs()) > 0 })
 			closed := runner.closedIDs()
 			if len(closed) != 1 || closed[0] != th.ID {
 				t.Fatalf("expected warm worker CloseThread(%q), got %v", th.ID, closed)
