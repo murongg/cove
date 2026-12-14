@@ -83,6 +83,8 @@ func buildMenu(app *coveui.App, locale string, remoteMode bool) *mygo.Menu {
 				},
 			},
 			{
+				ID:          "renameTab",
+				Disabled:    remoteMode,
 				Label:       t("menu.renameTab"),
 				Accelerator: "CmdOrCtrl+R",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -119,6 +121,8 @@ func buildMenu(app *coveui.App, locale string, remoteMode bool) *mygo.Menu {
 				},
 			},
 			{
+				ID:          "terminal",
+				Disabled:    remoteMode,
 				Label:       t("cmdPalette.toggleTerminal"),
 				Accelerator: "Ctrl+`",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -128,6 +132,8 @@ func buildMenu(app *coveui.App, locale string, remoteMode bool) *mygo.Menu {
 				},
 			},
 			{
+				ID:          "commandPalette",
+				Disabled:    remoteMode,
 				Label:       t("chat.shortcutCommandPalette"),
 				Accelerator: "CmdOrCtrl+K",
 				Click: func(*mygo.MenuItem, *mygo.Window) {

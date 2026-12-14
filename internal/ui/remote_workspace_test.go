@@ -314,3 +314,24 @@ func TestRemoteCreationFocusDuringUpdates(t *testing.T) {
 		t.Fatal("lost input focus after an unrelated event", r.branch.Peek())
 	}
 }
+
+func TestRemoteNativeMenuIsolation(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	local := a.activeTab()
+	before := len(a.focusedPane().Tabs)
+	a.switchHost(remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic host"})
+	r := a.remoteWorkspace()
+	r.tabs = []string{"one", "two"}
+	r.active = "two"
+	a.ToggleCommandPalette()
+	a.RenameActiveTab()
+	a.ToggleTerminalTray()
+	if a.CommandPalette.Open || a.RenameTab.Open || local.ShowTray {
+		t.Error("native menu exposed a local action on the remote host")
+	}
+	a.CloseActiveTab()
+	if len(r.tabs) != 1 || r.active != "one" || len(a.focusedPane().Tabs) != before || a.activeTab() != local {
+		t.Error("native close must only close the current remote tab")
+	}
+}

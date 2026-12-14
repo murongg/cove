@@ -807,7 +807,7 @@ func (a *App) questionForm(pal components.Palette, paneID, cardID string, tab *C
 						})
 						submitIfReady := func() {
 							if qCard.canSubmit() {
-								a.submitQuestionCard(pane, tab, t, qCard)
+								actions.submit()
 							}
 						}
 						if question.Number != nil || question.TextInput != nil {

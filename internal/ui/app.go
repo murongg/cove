@@ -1600,7 +1600,7 @@ func (a *App) ToggleSettings() {
 
 // ToggleCommandPalette opens or closes the Cmd+K Command Palette.
 func (a *App) ToggleCommandPalette() {
-	if a.ShowOnboarding {
+	if a.remoteWorkspace() != nil || a.ShowOnboarding {
 		return
 	}
 	if a.CommandPalette.Open {
@@ -1613,6 +1613,10 @@ func (a *App) ToggleCommandPalette() {
 
 // CloseActiveTab closes the active tab in the focused pane when in Workspace mode.
 func (a *App) CloseActiveTab() {
+	if r := a.remoteWorkspace(); r != nil {
+		r.closeTab(r.active)
+		return
+	}
 	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
@@ -1623,7 +1627,7 @@ func (a *App) CloseActiveTab() {
 
 // RenameActiveTab opens the rename modal for the active tab in Workspace mode.
 func (a *App) RenameActiveTab() {
-	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+	if a.remoteWorkspace() != nil || a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
 	p := a.focusedPane()
@@ -1635,7 +1639,7 @@ func (a *App) RenameActiveTab() {
 
 // ToggleTerminalTray toggles the slide-up terminal tray for the active tab.
 func (a *App) ToggleTerminalTray() {
-	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+	if a.remoteWorkspace() != nil || a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
 	if tab := a.activeTab(); tab != nil {
@@ -2114,35 +2118,8 @@ func (a *App) View() {
 
 	// Global desktop shortcuts live on the root retained view and check active
 	// screen state inside each handler so shortcuts never duplicate or leak.
-	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
-		if a.remoteWorkspace() != nil {
-			return
-		}
-		if a.ShowOnboarding {
-			return
-		}
-		if a.CommandPalette.Open {
-			a.closeCommandPalette()
-		} else {
-			a.OpenCommandPalette()
-		}
-		a.markOverlays()
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
-		if r := a.remoteWorkspace(); r != nil {
-			a.OpenSettings()
-			return
-		}
-		if a.ShowOnboarding {
-			return
-		}
-		if a.ShowSettings {
-			a.closeSettings()
-		} else {
-			a.OpenSettings()
-		}
-		a.markScreen()
-	})
+	ui.Shortcut(ui.Cmd, ui.KeyK, a.ToggleCommandPalette)
+	ui.Shortcut(ui.Cmd, ui.KeyComma, a.ToggleSettings)
 	// Global font-size shortcuts work across main workspace and Settings, except
 	// while the image lightbox owns zoom gestures.
 	zoomIn := func() {
@@ -2256,35 +2233,11 @@ func (a *App) View() {
 			return
 		}
 		a.NewTab()
-		a.markTabs()
 	}
 	ui.Shortcut(ui.Cmd, ui.KeyT, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyN, openNewTab)
-	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
-		if r := a.remoteWorkspace(); r != nil {
-			r.closeTab(r.active)
-			return
-		}
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
-			return
-		}
-		p := a.focusedPane()
-		a.closeTab(p, p.ActiveTab)
-		a.markPanes()
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
-		if a.remoteWorkspace() != nil {
-			return
-		}
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
-			return
-		}
-		p := a.focusedPane()
-		if tab := p.currentTab(); tab != nil {
-			a.startRenameTab(a.lang(), p, tab)
-			a.markOverlays()
-		}
-	})
+	ui.Shortcut(ui.Cmd, ui.KeyW, a.CloseActiveTab)
+	ui.Shortcut(ui.Cmd, ui.KeyR, a.RenameActiveTab)
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
 		if r := a.remoteWorkspace(); r != nil {
 			r.toggleSplit()
@@ -2342,18 +2295,7 @@ func (a *App) View() {
 			}
 		})
 	}
-	ui.Shortcut(ui.Ctrl, ui.KeyBackquote, func() {
-		if a.remoteWorkspace() != nil {
-			return
-		}
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
-			return
-		}
-		if tab := a.activeTab(); tab != nil {
-			a.toggleTerminalTrayForTab(tab)
-			a.markChat()
-		}
-	})
+	ui.Shortcut(ui.Ctrl, ui.KeyBackquote, a.ToggleTerminalTray)
 
 	root := ui.Box().Style(
 		style.Width(style.Fill),

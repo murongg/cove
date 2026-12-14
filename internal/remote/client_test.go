@@ -7,10 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
+	"cove/internal/config"
 	"cove/internal/core"
 )
 
@@ -63,6 +67,108 @@ func TestWorkspaceClient(t *testing.T) {
 	}
 	if _, err = h.Thread(ctx, "test"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceClientWithResidentWorktree(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	dir := t.TempDir()
+	origin := filepath.Join(dir, "origin.git")
+	repoDir := filepath.Join(dir, "sample")
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s %v", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--bare", origin)
+	git("init", "-b", "main", repoDir)
+	git("-C", repoDir, "config", "user.name", "Synthetic")
+	git("-C", repoDir, "config", "user.email", "synthetic@example.test")
+	git("-C", repoDir, "commit", "--allow-empty", "-m", "Initial")
+	git("-C", repoDir, "remote", "add", "origin", origin)
+	git("-C", repoDir, "push", "-u", "origin", "main")
+
+	path := shortPreferences(t)
+	prefs := config.DefaultPreferences()
+	prefs.WorktreeRoot, prefs.RunSetupScript = filepath.Join(dir, "worktrees"), false
+	if err := config.Save(path, prefs); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &approvalRunner{ready: make(chan struct{})}
+	svc, err := newResident(core.Options{PrefsPath: path, HostName: "Synthetic"}, auth, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.close()
+	info, err := svc.client.Sync(ctx, &SyncSettings{Enabled: true, Pair: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := PairHost(ctx, "http://"+info.Addr, info.PairCode, "Test desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := h.RegisterRepo(ctx, repoDir)
+	if err != nil || repo.ID == "" {
+		t.Fatal("register", repo, err)
+	}
+	_, _, events, unsub := svc.engine.Bus().Subscribe(0)
+	defer unsub()
+	wait := func(kind string) {
+		t.Helper()
+		for {
+			select {
+			case ev := <-events:
+				if ev.Kind == kind {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatal("missing", kind)
+			}
+		}
+	}
+	th, err := h.CreateThread(ctx, core.CreateThreadInput{WorkspaceMode: "worktree", RepoName: repo.ID, BaseBranch: "main", Provider: "codex", Prompt: "Sample change"})
+	if err != nil || th.Workspace != "worktree" || th.Branch == "main" || filepath.Dir(filepath.Dir(th.WorktreePath)) != prefs.WorktreeRoot {
+		t.Fatalf("unexpected worktree: %+v %v", th, err)
+	}
+	wait("approval.requested")
+	snap, err := h.Snapshot(ctx)
+	if err != nil || len(snap.Approvals) != 1 || snap.Approvals[0].ThreadID != th.ID {
+		t.Fatal("approval", snap.Approvals, err)
+	}
+	if err := h.Decide(ctx, snap.Approvals[0].ID, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	wait("thread.finished")
+	got, err := h.Thread(ctx, th.ID)
+	if err != nil || runner.starts.Load() != 1 || len(got.Messages) < 2 || got.Messages[len(got.Messages)-1].Text != "before approval after approval" {
+		t.Fatal("run", got.Messages, err)
+	}
+	if err := os.WriteFile(filepath.Join(th.WorktreePath, "sample.txt"), []byte("sample\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := h.Diffs(ctx, th.ID)
+	if err != nil || len(files) != 1 || files[0].Path != "sample.txt" || len(files[0].Lines) == 0 || files[0].Lines[0].Kind != "addition" {
+		t.Fatal("diff", files, err)
+	}
+	if err := h.CommitAndPush(ctx, th.ID, "Sample commit"); err != nil {
+		t.Fatal(err)
+	}
+	if git("-C", origin, "show", th.Branch+":sample.txt") != "sample" || git("-C", repoDir, "status", "--porcelain") != "" {
+		t.Fatal("expected only the worktree branch to change")
 	}
 }
 
