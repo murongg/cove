@@ -20,6 +20,7 @@ import (
 // SessionTranscript is a normalized conversation snapshot recovered from a CLI
 // agent's native session storage (disk JSONL or ACP session/load replay).
 type SessionTranscript struct {
+	Title     string
 	SessionID string
 	Turns     []SessionTurn
 }
@@ -30,6 +31,7 @@ type SessionTurn struct {
 	Text     string
 	Thinking []string
 	Tools    []SessionToolCall
+	Usage    *UsageStats
 }
 
 // SessionToolCall represents one completed tool call recovered from a CLI session.
@@ -199,6 +201,15 @@ func (b *transcriptBuilder) attachToolResult(id, detail string, failed bool) {
 	}
 	if failed {
 		tc.Failed = true
+	}
+}
+
+func (b *transcriptBuilder) setUsage(u UsageStats) {
+	if u.TotalTokens == 0 {
+		u.TotalTokens = u.InputTokens + u.OutputTokens
+	}
+	if u.TotalTokens > 0 && len(b.turns) > 0 && !b.turns[len(b.turns)-1].IsUser {
+		b.turns[len(b.turns)-1].Usage = &u
 	}
 }
 
@@ -408,15 +419,23 @@ func loadClaudeSessionTranscript(ctx context.Context, req SessionHistoryRequest)
 	if path == "" {
 		return SessionTranscript{SessionID: sid}, nil
 	}
+	return readClaudeTranscript(ctx, path, sid)
+}
+
+func readClaudeTranscript(ctx context.Context, path, sid string) (SessionTranscript, error) {
 	var b transcriptBuilder
+	var title, autoTitle string
 	seenAssistantText := make(map[string]map[string]bool)
 	err := readJSONLLines(ctx, path, defaultAgentLineLimit, func(raw []byte) {
 		var row struct {
+			CustomTitle string `json:"customTitle"`
+			AutoTitle   string `json:"autoTitle"`
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
 			IsMeta      bool   `json:"isMeta"`
 			SessionID   string `json:"sessionId"`
 			Message     struct {
+				Usage   json.RawMessage `json:"usage"`
 				ID      string          `json:"id"`
 				Role    string          `json:"role"`
 				Content json.RawMessage `json:"content"`
@@ -425,6 +444,8 @@ func loadClaudeSessionTranscript(ctx context.Context, req SessionHistoryRequest)
 		if json.Unmarshal(raw, &row) != nil || row.IsSidechain || row.IsMeta {
 			return
 		}
+		title = firstNonEmpty(row.CustomTitle, title)
+		autoTitle = firstNonEmpty(row.AutoTitle, autoTitle)
 		if sid == "" && row.SessionID != "" {
 			sid = row.SessionID
 		}
@@ -433,12 +454,16 @@ func loadClaudeSessionTranscript(ctx context.Context, req SessionHistoryRequest)
 			handleClaudeUserRow(&b, row.Message.Content)
 		case "assistant":
 			handleClaudeAssistantRow(&b, row.Message.ID, row.Message.Content, seenAssistantText)
+			var u claudeUsage
+			if json.Unmarshal(row.Message.Usage, &u) == nil {
+				b.setUsage(UsageStats{InputTokens: u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CacheReadInputTokens})
+			}
 		}
 	})
 	if err != nil {
 		return SessionTranscript{}, err
 	}
-	return SessionTranscript{SessionID: sid, Turns: b.build()}, nil
+	return SessionTranscript{SessionID: sid, Title: firstNonEmpty(title, autoTitle), Turns: b.build()}, nil
 }
 
 func handleClaudeUserRow(b *transcriptBuilder, content json.RawMessage) {
@@ -534,6 +559,7 @@ func handleClaudeAssistantRow(b *transcriptBuilder, msgID string, content json.R
 		Input    json.RawMessage `json:"input"`
 	}
 	if json.Unmarshal(content, &blocks) != nil {
+		b.appendAssistantText(extractRawText(content), true)
 		return
 	}
 	for _, blk := range blocks {
@@ -724,6 +750,10 @@ func loadCodexSessionTranscript(ctx context.Context, req SessionHistoryRequest) 
 	if path == "" {
 		return SessionTranscript{SessionID: sid}, nil
 	}
+	return readCodexTranscript(ctx, path, sid)
+}
+
+func readCodexTranscript(ctx context.Context, path, sid string) (SessionTranscript, error) {
 	// Codex rollout logs can emit overlapping streams for the same turn:
 	// modern `event_msg.item_completed`, classic `response_item`, and legacy
 	// `event_msg` (`user_message`/`agent_message`/`agent_reasoning`). Build each
@@ -760,6 +790,35 @@ func loadCodexSessionTranscript(ctx context.Context, req SessionHistoryRequest) 
 				return
 			}
 			switch ev.Type {
+			case "token_count":
+				var count struct {
+					Info struct {
+						Total  codexUsage `json:"total_token_usage"`
+						Last   codexUsage `json:"last_token_usage"`
+						Window int        `json:"model_context_window"`
+					} `json:"info"`
+				}
+				if json.Unmarshal(env.Payload, &count) != nil {
+					return
+				}
+				// Match thread/tokenUsage/updated. The latest model call describes
+				// context occupancy, while the displayed token count is cumulative.
+				u := count.Info.Total
+				if u.tokenCount() == 0 {
+					u = count.Info.Last
+				}
+				usage := UsageStats{
+					InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+					CachedTokens: u.CachedInputTokens, ThinkingTokens: u.ThinkingTokens,
+					TotalTokens: u.tokenCount(), ContextUsed: count.Info.Last.tokenCount(),
+					ContextWindow: count.Info.Window,
+				}
+				if usage.ContextUsed == 0 {
+					usage.ContextUsed = u.InputTokens
+				}
+				for _, b := range []*transcriptBuilder{&modern, &respItems, &eventMsgs} {
+					b.setUsage(usage)
+				}
 			case "item_completed":
 				if applyCodexCompletedItem(&modern, ev.Item) {
 					hasModernMsg = true
@@ -1019,6 +1078,10 @@ func loadAntigravitySessionTranscript(ctx context.Context, req SessionHistoryReq
 	if logDir == "" {
 		return SessionTranscript{SessionID: sid}, nil
 	}
+	return readAntigravityTranscript(ctx, logDir, sid)
+}
+
+func readAntigravityTranscript(ctx context.Context, logDir, sid string) (SessionTranscript, error) {
 	compactPath := filepath.Join(logDir, "transcript.jsonl")
 	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
 
@@ -1198,12 +1261,14 @@ func readPiSessionHeader(parent context.Context, path string) (sessionID, cwd st
 }
 
 type piSessionRow struct {
+	Name     string `json:"name"`
 	Type     string `json:"type"`
 	ID       string `json:"id"`
 	ParentID string `json:"parentId"`
 	Message  struct {
 		Role       string          `json:"role"`
 		ToolCallID string          `json:"toolCallId"`
+		Usage      json.RawMessage `json:"usage"`
 		IsError    bool            `json:"isError"`
 		Content    json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -1214,14 +1279,21 @@ func loadPiSessionTranscript(ctx context.Context, req SessionHistoryRequest) (Se
 	if path == "" {
 		return SessionTranscript{SessionID: sid}, nil
 	}
+	return readPiTranscript(ctx, path, sid)
+}
+
+func readPiTranscript(ctx context.Context, path, sid string) (SessionTranscript, error) {
 	byID := make(map[string]piSessionRow)
 	var ordered []piSessionRow
-	var lastID string
+	var lastID, title string
 
 	err := readJSONLLines(ctx, path, 24*1024*1024, func(raw []byte) {
 		var row piSessionRow
 		if json.Unmarshal(raw, &row) != nil {
 			return
+		}
+		if row.Type == "session_info" {
+			title = firstNonEmpty(row.Name, title)
 		}
 		if row.Type == "session" && sid == "" && row.ID != "" {
 			sid = row.ID
@@ -1280,7 +1352,7 @@ func loadPiSessionTranscript(ctx context.Context, req SessionHistoryRequest) (Se
 				if txt := extractRawText(row.Message.Content); txt != "" {
 					b.appendAssistantText(txt, true)
 				}
-				continue
+				blocks = nil
 			}
 			for _, blk := range blocks {
 				switch blk.Type {
@@ -1300,7 +1372,11 @@ func loadPiSessionTranscript(ctx context.Context, req SessionHistoryRequest) (Se
 					})
 				}
 			}
+			var u struct{ Input, Output, CacheRead, CacheWrite, TotalTokens int }
+			if json.Unmarshal(row.Message.Usage, &u) == nil {
+				b.setUsage(UsageStats{InputTokens: u.Input + u.CacheRead + u.CacheWrite, OutputTokens: u.Output, CachedTokens: u.CacheRead, TotalTokens: u.TotalTokens})
+			}
 		}
 	}
-	return SessionTranscript{SessionID: sid, Turns: b.build()}, nil
+	return SessionTranscript{SessionID: sid, Title: title, Turns: b.build()}, nil
 }

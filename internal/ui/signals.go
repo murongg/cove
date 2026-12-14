@@ -96,6 +96,7 @@ type appSignals struct {
 	newWorktreeBranchSearch *ui.Signal[string]
 	newWorktreeModelSearch  *ui.Signal[string]
 	folderImportOpen        *ui.Signal[bool]
+	historyOpen             *ui.Signal[bool]
 	updateModalOpen         *ui.Signal[bool]
 	mobileQRModalOpen       *ui.Signal[bool]
 	tabMenuOpen             *ui.Signal[bool]
@@ -187,6 +188,7 @@ func (a *App) ensureSignals() {
 	a.sig.newWorktreeBranchSearch = ui.NewSignal(a.NewWorktree.BranchSearch)
 	a.sig.newWorktreeModelSearch = ui.NewSignal(a.NewWorktree.ModelSearch)
 	a.sig.folderImportOpen = ui.NewSignal(a.FolderImport.Open)
+	a.sig.historyOpen = ui.NewSignal(false)
 	a.sig.updateModalOpen = ui.NewSignal(a.Update.ModalOpen)
 	a.sig.mobileQRModalOpen = ui.NewSignal(a.MobileQRModalOpen)
 	a.sig.tabMenuOpen = ui.NewSignal(a.TabMenu.Open)
@@ -841,6 +843,11 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NewWorktree.BranchSearch = a.sig.newWorktreeBranchSearch.Get() })
 	ui.Effect(func() { a.NewWorktree.ModelSearch = a.sig.newWorktreeModelSearch.Get() })
 	ui.Effect(func() { a.FolderImport.Open = a.sig.folderImportOpen.Get() })
+	ui.Effect(func() {
+		if !a.sig.historyOpen.Get() && a.history.provider != "" && !a.history.busy {
+			a.finishHistoryImport()
+		}
+	})
 	ui.Effect(func() { a.Update.ModalOpen = a.sig.updateModalOpen.Get() })
 	ui.Effect(func() { a.MobileQRModalOpen = a.sig.mobileQRModalOpen.Get() })
 	ui.Effect(func() { a.TabMenu.ShowSplitSubmenu = a.sig.tabMenuSubmenu.Get() })

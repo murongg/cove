@@ -339,6 +339,10 @@ func TestLoadSessionTranscriptAntigravityDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSessionTranscript agy discovery: %v", err)
 	}
+	sessions, err := ListLocalSessions(t.Context(), ProviderAntigravity)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != targetID || sessions[0].Dir != worktree {
+		t.Fatalf("session metadata %#v, %v", sessions, err)
+	}
 	if tr.SessionID != targetID {
 		t.Fatalf("discovered SessionID = %q, want %q", tr.SessionID, targetID)
 	}

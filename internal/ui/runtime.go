@@ -38,6 +38,7 @@ func (a *App) PrepareLiveWorkspace() {
 // desktop app never shows mock data, discovers real Git worktrees, and starts
 // the loopback Hook server. Headless UI tests omit this call.
 func (a *App) EnableLiveRuntime() {
+	a.listSessions = agent.ListLocalSessions
 	a.clearDemoData()
 	if a.Runner == nil {
 		a.Runner = agent.NewExecRunner()
@@ -855,6 +856,9 @@ func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
 // terminal should execute. Quick chats have no repo/worktree path and default
 // to the user's home directory so Finder-launched .app bundles never run in "/".
 func (a *App) effectiveWorkDir(th *Thread) string {
+	if th != nil && th.ImportedDir != nil {
+		return *th.ImportedDir
+	}
 	if th != nil && strings.TrimSpace(th.WorktreePath) != "" {
 		return expandHome(th.WorktreePath)
 	}
@@ -911,6 +915,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 
+		RequireResume:          th.ImportedDir != nil && th.SessionID != "",
 		ContextWindow:          th.ContextWindowID,
 		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
 	}

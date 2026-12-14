@@ -442,6 +442,10 @@ const (
 // Thread maps an agent conversation (and optional native terminal) to either an
 // isolated Git worktree, a repository's main directory, or a lightweight quick chat.
 type Thread struct {
+	// A non-nil empty directory means the imported CLI did not record a cwd.
+	ImportedDir *string
+	checkingDir bool
+
 	HandoffSource     string
 	HandoffGoal       string
 	cacheGeneration   string

@@ -1030,6 +1030,9 @@ func (a *App) renderAgentToggle(pal components.Palette, m modelOption) {
 				return
 			}
 			a.EnabledAgents[prov] = next
+			if next {
+				a.offerHistory(prov)
+			}
 			a.savePreferences()
 			a.markSettings()
 		})
@@ -1090,7 +1093,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 	anyMatch := false
 	for _, m := range availableModels {
 		modelText, _, _ := a.settingsDefaultModelDisplay(pal, m.Provider)
-		if quotaMatch || matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
+		if quotaMatch || matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, a.t("history.import"), "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
 			anyMatch = true
 			break
 		}
@@ -1161,7 +1164,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			desc := a.t(m.DescKey)
 			prov := m.Provider
 			modelText, _, _ := a.settingsDefaultModelDisplay(pal, prov)
-			if !quotaMatch && !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
+			if !quotaMatch && !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, a.t("history.import"), "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
 				continue
 			}
 			known, installed := a.isCLIInstalled(prov)
@@ -1231,6 +1234,20 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(16)).Children(func() {
 						ui.Text(defaultModelLabel).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 						a.renderAgentModelPickerButton(pal, m)
+					})
+				}
+				if known && installed {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44), s.Align(s.Center)).Children(func() {
+						if inWSL || !agent.SupportsLocalSessions(agent.Provider(prov)) {
+							ui.Text(a.t("history.unsupported")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						} else {
+							components.SecondaryButton(pal, a.t("history.import"), nil).
+								Key("history-" + string(prov)).Disabled(a.history.busy).
+								OnClick(func() { a.startHistoryImport(prov, true) })
+							if a.history.busy && a.history.provider == prov {
+								ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+							}
+						}
 					})
 				}
 				a.renderAgentQuota(pal, m, installed)

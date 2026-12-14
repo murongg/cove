@@ -106,6 +106,14 @@ type codexUsage struct {
 	CachedInputTokens int `json:"cached_input_tokens"`
 	OutputTokens      int `json:"output_tokens"`
 	ThinkingTokens    int `json:"reasoning_output_tokens"`
+	TotalTokens       int `json:"total_tokens"`
+}
+
+func (u codexUsage) tokenCount() int {
+	if u.TotalTokens > 0 {
+		return u.TotalTokens
+	}
+	return u.InputTokens + u.OutputTokens
 }
 
 type codexEvent struct {

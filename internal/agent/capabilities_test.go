@@ -273,6 +273,8 @@ func TestHelperCodexAppServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"userAgent": "codex-test"}})
 		case "skills/list":
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "Method not found"}})
+		case "thread/resume":
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "mock missing thread"}})
 		case "thread/start", "thread/fork":
 			tid := "codex-th-1"
 			if msg.Method == "thread/fork" {

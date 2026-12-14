@@ -213,3 +213,46 @@ func copyRegularFile(src, dst string) error {
 	}
 	return out.Close()
 }
+
+// Summaries supply the original workspace even when it no longer exists.
+// A child entry is kept with an empty ID so it can be excluded from the picker.
+func agySessionSummaries(ctx context.Context, root string) map[string]LocalSession {
+	conn, cleanup, err := openReadOnlySQLiteSnapshot(ctx, filepath.Join(filepath.Dir(root), "conversation_summaries.db"))
+	if err != nil {
+		return nil
+	}
+	defer cleanup()
+	stmt, _, err := conn.Prepare("SELECT * FROM conversation_summaries")
+	if err != nil {
+		return nil
+	}
+	defer stmt.Close()
+	result := make(map[string]LocalSession)
+	for stmt.Step() && ctx.Err() == nil {
+		var s LocalSession
+		var child bool
+		for i := 0; i < stmt.ColumnCount(); i++ {
+			switch stmt.ColumnName(i) {
+			case "conversation_id":
+				s.ID = stmt.ColumnText(i)
+			case "parent_conversation_id":
+				child = child || stmt.ColumnText(i) != ""
+			case "nesting_depth":
+				child = child || stmt.ColumnInt(i) > 0
+			case "title", "summary":
+				s.Title = firstNonEmpty(s.Title, stmt.ColumnText(i))
+			case "workspace_uris":
+				var uris []string
+				if json.Unmarshal([]byte(stmt.ColumnText(i)), &uris) == nil && len(uris) > 0 {
+					s.Dir = fileURIToLocalPath(uris[0])
+				}
+			}
+		}
+		if child {
+			result[s.ID] = LocalSession{}
+		} else {
+			result[s.ID] = s
+		}
+	}
+	return result
+}

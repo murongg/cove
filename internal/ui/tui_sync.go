@@ -403,6 +403,7 @@ func (a *App) messageFromSessionTurn(turn agent.SessionTurn) *Message {
 		ID:               a.nextID("msg-tui-a"),
 		IsUser:           false,
 		Text:             text,
+		Usage:            (*MessageUsage)(turn.Usage),
 		activityComplete: true,
 		tuiSynced:        true,
 	}

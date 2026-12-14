@@ -265,6 +265,10 @@ type App struct {
 	// demand; tests disable both to stay deterministic and headless.
 	openTerminal          func(dir string, env []string) (*terminal.Terminal, error)
 	openAgentTerminal     func(dir string, command []string, env []string) (*terminal.Terminal, error)
+	history               historyImport
+	historyChecked        map[string]bool
+	listSessions          func(context.Context, agent.Provider) ([]agent.LocalSession, error)
+	pickHistoryDir        func(string) string
 	loadSessionTranscript func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
 	onDiffRefreshDone     func()
 }
@@ -413,6 +417,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.RelaySecret = sec
 		}
 	}
+	a.historyChecked = maps.Clone(p.HistoryChecked)
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -692,6 +697,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Effort:       st.Effort,
 				ServiceTier:  st.ServiceTier,
 				ModelLabel:   lbl,
+				ImportedDir:  st.ImportedDir,
 				SessionID:    st.SessionID,
 				goal:         (*agent.Goal)(st.Goal),
 				Unread:       st.Unread,
@@ -819,6 +825,10 @@ func (a *App) drainPersistence() {
 }
 
 func savedMessagesStart(th *Thread) int {
+	// An imported transcript must remain readable even after the source disappears.
+	if th.ImportedDir != nil {
+		return 0
+	}
 	start := max(0, len(th.Messages)-60)
 	for i, message := range th.Messages[:start] {
 		if message.backgroundRun != nil {
@@ -1248,6 +1258,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			Effort:       th.Effort,
 			ServiceTier:  th.ServiceTier,
 			ModelLabel:   th.ModelLabel,
+			ImportedDir:  th.ImportedDir,
 			SessionID:    th.SessionID,
 			TUIStartedAt: tuiStartedAt,
 			Goal:         (*config.SavedGoal)(th.goal),
@@ -1308,6 +1319,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	indexPrefs := config.Preferences{
 		Onboarded:                   !a.ShowOnboarding,
 		Locale:                      a.LocaleOverride,
+		HistoryChecked:              maps.Clone(a.historyChecked),
 		EnabledAgents:               enabled,
 		QuotaAgents:                 quotaAgents,
 		LastProvider:                string(a.LastProvider),
@@ -2365,6 +2377,7 @@ func (a *App) View() {
 			a.renderLangPickerPopover(activePal)
 			a.renderFontPickerPopover(activePal)
 			a.renderUpdateModal(activePal)
+			a.renderHistoryImport(activePal)
 			a.renderImageLightbox(activePal)
 			a.renderCommandPalette(activePal)
 		})
@@ -2697,6 +2710,27 @@ func formatPromptDisplay(text string, refs []string) string {
 }
 
 func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
+	if th := a.threadByID(tab.ThreadID); th != nil && th.ImportedDir != nil {
+		if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
+			// A slow filesystem or a native picker may outlive the submitted draft.
+			text, refs, atts := tab.ComposerInput, slices.Clone(tab.QuotedRefs), slices.Clone(tab.Attachments)
+			edit, change := tab.edit, tab.pendingSwitch
+			a.checkHistoryDir(th, func() {
+				current, _, mounted := a.findPaneAndTab(pane.ID, tab.ID)
+				if current != pane || mounted != tab || tab.ThreadID != th.ID || pane.currentTab() != tab ||
+					tab.ComposerInput != text || tab.edit != edit || tab.pendingSwitch != change ||
+					!slices.Equal(refs, tab.QuotedRefs) || !slices.EqualFunc(atts, tab.Attachments, func(x, y Attachment) bool { return x.ID == y.ID && x.Path == y.Path }) {
+					return
+				}
+				a.sendCheckedMessage(pane, tab)
+			})
+		}
+		return
+	}
+	a.sendCheckedMessage(pane, tab)
+}
+
+func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	text := strings.TrimSpace(tab.ComposerInput)
 	atts := cloneAttachments(tab.Attachments)
 	refs := append([]string(nil), tab.QuotedRefs...)

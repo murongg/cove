@@ -265,6 +265,8 @@ type RunRequest struct {
 	// Optional history is materialized only on the host running the CLI.
 	HandoffSnapshot string `json:"handoff_snapshot,omitempty"`
 
+	RequireResume bool `json:",omitempty"` // An imported session must never silently start a fresh conversation.
+
 	SessionCacheGeneration string `json:"session_cache_generation,omitempty"` // A new generation reloads the same provider session in a fresh process.
 
 	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.

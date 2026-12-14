@@ -46,6 +46,9 @@ func (a *App) completeOnboarding() {
 	}
 	a.ShowOnboarding = false
 	a.OnboardingStep = 0
+	for _, m := range a.enabledModels() {
+		a.offerHistory(m.Provider)
+	}
 	a.savePreferences()
 	a.markScreen()
 }

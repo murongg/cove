@@ -910,18 +910,32 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					if next == prev || tab.ViewMode == next {
 						return
 					}
-					tab.ViewMode = next
 					a.focusPane(pane)
-					if tab.ViewMode == 1 {
-						t.cancelPendingTUISync()
-						a.ensureAgentTUI(t, false)
-					} else {
-						if tab.sessionLinkOpen != nil {
-							tab.sessionLinkOpen.Set(false)
+					if next == 1 {
+						enter := func() {
+							if tab.ThreadID != t.ID || pane.currentTab() != tab {
+								return
+							}
+							tab.ViewMode = 1
+							t.cancelPendingTUISync()
+							a.ensureAgentTUI(t, false)
+							a.Sync()
 						}
-						a.refreshThreadDiffsAsync(t, nil, false)
-						a.syncThreadFromTUIAsync(t, true)
+						if t.ImportedDir != nil {
+							// Keep Chat visible if the directory picker is cancelled.
+							modeSig.Set(prev)
+							a.checkHistoryDir(t, enter)
+						} else {
+							enter()
+						}
+						return
 					}
+					tab.ViewMode = next
+					if tab.sessionLinkOpen != nil {
+						tab.sessionLinkOpen.Set(false)
+					}
+					a.refreshThreadDiffsAsync(t, nil, false)
+					a.syncThreadFromTUIAsync(t, true)
 					a.Sync()
 				})
 
@@ -958,6 +972,14 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 	}
 	restart := func() {
 		a.focusPane(pane)
+		if t.ImportedDir != nil {
+			a.checkHistoryDir(t, func() {
+				if tab.ViewMode == 1 {
+					a.ensureAgentTUI(t, true)
+				}
+			})
+			return
+		}
 		a.ensureAgentTUI(t, true)
 		a.markChat()
 	}

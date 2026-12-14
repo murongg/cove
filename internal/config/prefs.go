@@ -156,6 +156,7 @@ type SavedThread struct {
 	ServiceTier  string            `json:"service_tier,omitempty"`
 	Effort       string            `json:"effort,omitempty"`
 	ModelLabel   string            `json:"model_label"`
+	ImportedDir  *string           `json:"imported_dir,omitempty"`
 	SessionID    string            `json:"session_id,omitempty"`
 	TUIStartedAt string            `json:"tui_started_at,omitempty"`
 	Mode         int               `json:"mode,omitempty"`
@@ -245,6 +246,7 @@ type SavedSidebar struct {
 type Preferences struct {
 	Onboarded         bool              `json:"onboarded"`
 	Locale            string            `json:"locale"` // "" = follow system, "en", "zh-Hans"
+	HistoryChecked    map[string]bool   `json:"history_checked,omitempty"`
 	EnabledAgents     []string          `json:"enabled_agents"`
 	QuotaAgents       []string          `json:"quota_agents,omitempty"`
 	LastProvider      string            `json:"last_provider,omitempty"`

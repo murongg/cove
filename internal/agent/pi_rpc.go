@@ -9,13 +9,14 @@ import (
 )
 
 type piRPC struct {
-	ctx      context.Context
-	stdin    *os.File
-	prompt   map[string]any
-	stream   piStream
-	legacy   bool
-	ended    bool
-	finished bool
+	requiredSession string
+	ctx             context.Context
+	stdin           *os.File
+	prompt          map[string]any
+	stream          piStream
+	legacy          bool
+	ended           bool
+	finished        bool
 }
 
 func startPiRPC(ctx context.Context, bin string, req RunRequest, emit func(Event)) (*RunHandle, error) {
@@ -39,6 +40,9 @@ func startPiRPC(ctx context.Context, bin string, req RunRequest, emit func(Event
 	defer reader.Close()
 	dialogs, cancel := context.WithCancel(ctx)
 	rpc := &piRPC{ctx: dialogs, stdin: writer, prompt: prompt}
+	if req.RequireResume {
+		rpc.requiredSession = req.SessionID
+	}
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -92,6 +96,8 @@ func (p *piRPC) parse(line string, emit func(Event)) {
 	case "response":
 		if !frame.Success {
 			p.stream.turnError = firstNonEmpty(frame.Error, "Pi "+frame.Command+" failed")
+		} else if frame.Command == "get_state" && p.requiredSession != "" && frame.Data.SessionID != p.requiredSession {
+			p.stream.turnError = "Pi could not resume imported session"
 		} else if frame.Command == "get_state" && p.prompt != nil {
 			p.stream.sessionID = frame.Data.SessionID
 			err := json.NewEncoder(p.stdin).Encode(p.prompt)
