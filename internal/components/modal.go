@@ -18,6 +18,9 @@ func Modal(pal Palette, open *ui.Signal[bool], width float32, title string, body
 		)
 		panel.Style(
 			s.Width(width),
+			s.MaxWidth(s.Percent(92)),
+			s.MaxHeight(s.Percent(88)),
+			s.Overflow(s.Clip),
 			s.Padding(20),
 			s.Radius(RadiusSurface),
 			s.Background(pal.Surface),
@@ -26,7 +29,7 @@ func Modal(pal Palette, open *ui.Signal[bool], width float32, title string, body
 			s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: pal.ShadowSoft}),
 			ModalPanelTransition,
 		).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Gap(12)).Children(func() {
 				if title != "" {
 					ui.Text(title).Style(
 						s.FontSize(15),

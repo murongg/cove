@@ -213,6 +213,7 @@ func SearchInput(pal Palette, value *ui.Signal[string], placeholder string, sear
 			s.FontSize(12),
 			s.TextColor(pal.Text),
 			s.Grow(1),
+			s.MinWidth(0),
 		)
 		ui.Show(func() bool { return value != nil && value.Get() != "" }, func() {
 			clearBtn := ui.ButtonBase().Key("search-clear").Label("Clear search").Style(

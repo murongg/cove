@@ -68,31 +68,33 @@ func (a *App) renderAgents(p components.Palette) {
 					toggle()
 					a.renderNavHistoryButtons(p)
 					ui.Icon(icons.brain).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
-					ui.Text(a.t("agents.title")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true))
+					ui.Text(a.t("agents.title")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
 				})
 				ui.Box().Style(s.Grow(1))
-				ui.Dynamic(func() {
-					a.sig.settingsRev.Get()
-					if avail := a.availableAgentUpdates(); len(avail) >= 2 {
-						components.PrimaryButton(p, a.tf("settings.agents.updateAll", map[string]any{"count": len(avail)}), icons.arrowDown).
-							Key("agents-update-all").
-							OnClick(func() { a.UpdateAllAgents() })
-					}
-					checkingAny := a.isAnyAgentChecking()
-					if checkingAny {
-						ui.Row().Key("agents-checking").Style(s.Padding(4, 8), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-							ui.Spinner().Style(s.FontSize(12), s.TextColor(p.TextMuted))
-							ui.Text(a.t("settings.agents.checking")).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true))
-						})
-					} else {
-						components.GhostButton(p, a.t("settings.agents.checkUpdates"), icons.refresh, p.TextSecondary, false).Key("agents-check-updates").OnClick(func() {
-							a.CheckAgentUpdates(true)
-						})
-					}
-				})
-				components.GhostButton(p, a.t("settings.agents.redetect"), nil, p.TextSecondary, false).Key("agents-redetect").OnClick(func() {
-					a.RefreshCLIStatus()
-					a.markSettings()
+				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true), s.Justify(s.End)).Children(func() {
+					ui.Dynamic(func() {
+						a.sig.settingsRev.Get()
+						if avail := a.availableAgentUpdates(); len(avail) >= 2 {
+							components.PrimaryButton(p, a.tf("settings.agents.updateAll", map[string]any{"count": len(avail)}), icons.arrowDown).
+								Key("agents-update-all").
+								OnClick(func() { a.UpdateAllAgents() })
+						}
+						checkingAny := a.isAnyAgentChecking()
+						if checkingAny {
+							ui.Row().Key("agents-checking").Style(s.Padding(4, 8), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+								ui.Spinner().Style(s.FontSize(12), s.TextColor(p.TextMuted))
+								ui.Text(a.t("settings.agents.checking")).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true))
+							})
+						} else {
+							components.GhostButton(p, a.t("settings.agents.checkUpdates"), icons.refresh, p.TextSecondary, false).Key("agents-check-updates").OnClick(func() {
+								a.CheckAgentUpdates(true)
+							})
+						}
+					})
+					components.GhostButton(p, a.t("settings.agents.redetect"), nil, p.TextSecondary, false).Key("agents-redetect").OnClick(func() {
+						a.RefreshCLIStatus()
+						a.markSettings()
+					})
 				})
 			})
 			ui.ScrollView().Key("agents-profile-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(32, 24), s.Align(s.Center)).Children(func() {
@@ -233,14 +235,15 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 			})
 			ui.Text(a.t(opt.DescKey)).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true), s.MinWidth(0))
 		})
-		if !missing {
-			components.PrimaryButton(p, a.t("chat.tuiNewSession"), icons.plus).Key("agent-new-session").Disabled(!a.canSelectAgent(prov)).OnClick(func() {
+		if known && !missing {
+			components.PrimaryButton(p, a.t("chat.tuiNewSession"), icons.plus).Key("agent-new-session").Style(s.NoShrink(true)).Disabled(!a.canSelectAgent(prov)).OnClick(func() {
+				a.closeTransientMenus()
 				tab := a.openBlankTabInMode(a.focusedPane(), NewSessionQuick)
 				tab.NewProvider = prov
 				tab.NewModelID = a.defaultModelIDFor(prov)
 				tab.NewEffort = a.defaultEffortFor(prov)
 				tab.NewMode = a.defaultModeFor(prov)
-				a.activePage = ""
+				a.setActivePage("")
 				a.Sync()
 			})
 		}
@@ -248,11 +251,21 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 
 	components.Divider(p)
 
+	if !known {
+		components.Inset(p).Key("agent-detecting-card-"+string(prov)).Style(s.Padding(14, 16), s.Radius(components.RadiusPanel)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Spinner().Style(s.FontSize(13), s.TextColor(p.TextMuted))
+				ui.Text(a.t("agents.detecting")).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.Grow(1), s.MinWidth(0))
+			})
+		})
+		return
+	}
+
 	// Uninstalled CLI callout card with clear status, install command preview, and one-click install.
 	if missing {
 		components.Inset(p).Key("agent-missing-card-"+string(prov)).Style(s.Padding(16), s.Gap(12), s.Radius(components.RadiusPanel)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Wrap(true)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.Wrap(true)).Children(func() {
 					ui.Icon(icons.alertCircle).Style(s.FontSize(15), s.TextColor(p.Warning), s.NoShrink(true))
 					ui.Text(a.tf("cli.agentNotDetected", map[string]any{"agent": opt.Name})).Style(
 						s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0),
@@ -276,15 +289,15 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 					ui.Text(installCmd).Style(s.Width(s.Fill), s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.TextColor(p.TextSecondary)).Selectable()
 				})
 			}
-			a.renderSettingsAgentUpdateLogs(p, prov, updEntry)
+			a.renderAgentUpdateLogs(p, prov, updEntry, 0, p.Background)
 		})
 		return
 	}
 
 	// CLI status, version/auth metadata, update actions, and enable toggle.
 	ui.Column().Key("agent-cli-section-"+string(prov)).Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.Wrap(true)).Children(func() {
 				ui.Box().Style(s.Padding(2, 8), s.Radius(components.RadiusPill), s.Background(p.SurfaceMuted), s.BorderWidth(1), s.BorderColor(p.BorderSubtle), s.NoShrink(true)).Children(func() {
 					ui.Text(opt.CLI).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.TextColor(p.Text), s.SingleLine(true))
 				})
@@ -310,7 +323,7 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 			})
 		})
 		if !inWSL {
-			a.renderSettingsAgentUpdateLogs(p, prov, updEntry)
+			a.renderAgentUpdateLogs(p, prov, updEntry, 0, p.SurfaceMuted)
 		}
 	})
 

@@ -21,7 +21,13 @@ func (a *App) renderQuotaPopover(pal components.Palette) {
 			return pal.SurfaceActive
 		}
 		return s.Transparent
-	})).OnClick(func() { open.Set(!open.Peek()) })
+	})).OnClick(func() {
+		next := !open.Peek()
+		if next {
+			a.closeTransientMenus()
+		}
+		open.Set(next)
+	})
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		panel.Key("quota-popover").Style(components.MenuSurface(pal), components.PopoverUpTransition,
 			s.Width(320), s.Padding(12), s.Gap(12)).Children(func() {

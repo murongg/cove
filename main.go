@@ -68,10 +68,25 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+T",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() {
-							app.NewTab()
-							app.Sync()
-						})
+						app.Win.Update(app.NewTab)
+					}
+				},
+			},
+			{
+				Label:       t("menu.close"),
+				Accelerator: "CmdOrCtrl+W",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(app.CloseActiveTab)
+					}
+				},
+			},
+			{
+				Label:       t("menu.renameTab"),
+				Accelerator: "CmdOrCtrl+R",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(app.RenameActiveTab)
 					}
 				},
 			},
@@ -80,10 +95,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+\\",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() {
-							app.ToggleSplit()
-							app.Sync()
-						})
+						app.Win.Update(app.ToggleSplit)
 					}
 				},
 			},
@@ -105,6 +117,24 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 					}
 				},
 			},
+			{
+				Label:       t("cmdPalette.toggleTerminal"),
+				Accelerator: "Ctrl+`",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(app.ToggleTerminalTray)
+					}
+				},
+			},
+			{
+				Label:       t("chat.shortcutCommandPalette"),
+				Accelerator: "CmdOrCtrl+K",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(app.ToggleCommandPalette)
+					}
+				},
+			},
 			mygo.Separator(),
 			{
 				Label:       t("app.menu.fontSizeIncrease"),
@@ -112,6 +142,9 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
 						app.Win.Update(func() {
+							if app.ShowOnboarding || app.LightboxImagePath != "" {
+								return
+							}
 							app.AdjustFontSize(1)
 							app.Sync()
 						})
@@ -124,6 +157,9 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
 						app.Win.Update(func() {
+							if app.ShowOnboarding || app.LightboxImagePath != "" {
+								return
+							}
 							app.AdjustFontSize(-1)
 							app.Sync()
 						})
@@ -136,6 +172,9 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
 						app.Win.Update(func() {
+							if app.ShowOnboarding || app.LightboxImagePath != "" {
+								return
+							}
 							app.ResetFontSize()
 							app.Sync()
 						})
@@ -160,6 +199,9 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
 						app.Win.Update(func() {
+							if app.ShowOnboarding {
+								return
+							}
 							app.OpenAgentSettingsAndCheckUpdates()
 							app.Sync()
 						})
@@ -171,10 +213,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+,",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() {
-							app.OpenSettings()
-							app.Sync()
-						})
+						app.Win.Update(app.ToggleSettings)
 					}
 				},
 			},

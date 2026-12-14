@@ -97,7 +97,6 @@ func EmptyState(pal Palette, key string, icon *ui.SVG, title, subtitle string, a
 				s.Background(pal.Surface),
 				s.BorderWidth(1),
 				s.BorderColor(pal.Border),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: pal.ShadowSoft}),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.NoShrink(true),

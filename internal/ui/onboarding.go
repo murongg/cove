@@ -172,82 +172,86 @@ func (a *App) renderOnboardingLanguageStep(pal components.Palette) {
 		}
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		// Full-width "Follow System" option.
-		sysSelected := a.LocaleOverride == ""
-		sysTitle := a.t("onboarding.langSystem")
-		sysAttrs := []s.Attr{
-			s.Width(s.Fill),
-			s.Padding(11, 14),
-			s.Radius(13),
-			s.Justify(s.SpaceBetween),
-			s.Align(s.Center),
-			s.Gap(12),
-			s.Cursor(s.CursorPointer),
-			components.PressScale(0.985),
-			components.HoverTransition,
-		}
-		if sysSelected {
-			sysAttrs = append(sysAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
-		} else {
-			sysAttrs = append(sysAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
-		}
-		sysCard := ui.ButtonBase().Key("ob-lang-Auto").Label(sysTitle).Style(sysAttrs...).OnClick(func() {
-			a.SetLocale("")
-			a.markScreen()
-		})
-		sysCard.Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(sysTitle).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle)).Children(func() {
-						ui.Text("Auto").Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
-					})
-				})
-				ui.Text(a.tf("onboarding.langSystemDesc", map[string]any{"detected": detected})).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-			})
-			renderRadio(sysSelected)
-		})
-
-		// Compact 2-column grid of all bundled display languages.
-		locales := i18n.AllLocales()
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			for i := 0; i < len(locales); i += 2 {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					for j := i; j < i+2 && j < len(locales); j++ {
-						loc := locales[j]
-						selected := a.LocaleOverride == loc.Tag
-						cardAttrs := []s.Attr{
-							s.Grow(1),
-							s.MinWidth(0),
-							s.Padding(10, 12),
-							s.Radius(12),
-							s.Justify(s.SpaceBetween),
-							s.Align(s.Center),
-							s.Gap(8),
-							s.Cursor(s.CursorPointer),
-							components.PressScale(0.985),
-							components.HoverTransition,
-						}
-						if selected {
-							cardAttrs = append(cardAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
-						} else {
-							cardAttrs = append(cardAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
-						}
-						card := ui.ButtonBase().Key("ob-lang-" + loc.Tag).Label(loc.NativeName).Style(cardAttrs...).OnClick(func() {
-							a.SetLocale(loc.Tag)
-							a.markScreen()
-						})
-						card.Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								ui.Text(loc.NativeName).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-								ui.Text(loc.Tag).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
-							})
-							renderRadio(selected)
-						})
-					}
-				})
+	// Cap list height from viewport so the Continue footer stays visible in short windows.
+	maxLangHeight := min(float32(460), max(float32(160), ui.Current().Size().Get().Height-276))
+	ui.ScrollView().Key("ob-lang-scroll").Style(s.Width(s.Fill), s.MaxHeight(maxLangHeight)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(0, 10, 0, 0)).Children(func() {
+			// Full-width "Follow System" option.
+			sysSelected := a.LocaleOverride == ""
+			sysTitle := a.t("onboarding.langSystem")
+			sysAttrs := []s.Attr{
+				s.Width(s.Fill),
+				s.Padding(11, 14),
+				s.Radius(13),
+				s.Justify(s.SpaceBetween),
+				s.Align(s.Center),
+				s.Gap(12),
+				s.Cursor(s.CursorPointer),
+				components.PressScale(0.985),
+				components.HoverTransition,
 			}
+			if sysSelected {
+				sysAttrs = append(sysAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
+			} else {
+				sysAttrs = append(sysAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+			}
+			sysCard := ui.ButtonBase().Key("ob-lang-Auto").Label(sysTitle).Style(sysAttrs...).OnClick(func() {
+				a.SetLocale("")
+				a.markScreen()
+			})
+			sysCard.Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(sysTitle).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+						ui.Box().Style(s.Padding(1, 6), s.Radius(components.RadiusPill), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
+							ui.Text(a.t("speed.auto")).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						})
+					})
+					ui.Text(a.tf("onboarding.langSystemDesc", map[string]any{"detected": detected})).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+				})
+				renderRadio(sysSelected)
+			})
+
+			// Compact 2-column grid of all bundled display languages.
+			locales := i18n.AllLocales()
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				for i := 0; i < len(locales); i += 2 {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						for j := i; j < i+2 && j < len(locales); j++ {
+							loc := locales[j]
+							selected := a.LocaleOverride == loc.Tag
+							cardAttrs := []s.Attr{
+								s.Grow(1),
+								s.MinWidth(0),
+								s.Padding(10, 12),
+								s.Radius(12),
+								s.Justify(s.SpaceBetween),
+								s.Align(s.Center),
+								s.Gap(8),
+								s.Cursor(s.CursorPointer),
+								components.PressScale(0.985),
+								components.HoverTransition,
+							}
+							if selected {
+								cardAttrs = append(cardAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
+							} else {
+								cardAttrs = append(cardAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+							}
+							card := ui.ButtonBase().Key("ob-lang-" + loc.Tag).Label(loc.NativeName).Style(cardAttrs...).OnClick(func() {
+								a.SetLocale(loc.Tag)
+								a.markScreen()
+							})
+							card.Children(func() {
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									ui.Text(loc.NativeName).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+									ui.Text(loc.Tag).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								})
+								renderRadio(selected)
+							})
+						}
+					})
+				}
+			})
 		})
 	})
 
@@ -273,7 +277,7 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 	// Keep the footer visible when the list needs to scroll in a short window.
 	maxListHeight := min(float32(460), max(float32(120), ui.Current().Size().Get().Height-276))
 	ui.ScrollView().Key("ob-agents-scroll").Style(s.Width(s.Fill), s.MaxHeight(maxListHeight)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(0, 10, 0, 0)).Children(func() {
 			for _, item := range availableModels {
 				m := item
 				known, installed := a.isCLIInstalled(m.Provider)
@@ -285,16 +289,17 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 					s.Justify(s.SpaceBetween),
 					s.Align(s.Center),
 					s.Gap(12),
-					components.PressScale(0.985),
 					components.HoverTransition,
 				}
 				if installed {
-					cardAttrs = append(cardAttrs, s.Cursor(s.CursorPointer))
+					cardAttrs = append(cardAttrs, s.Cursor(s.CursorPointer), components.PressScale(0.985))
 				}
 				if checked {
 					cardAttrs = append(cardAttrs, s.Background(pal.SurfaceMuted), s.BorderWidth(1.5), s.BorderColor(pal.Text))
-				} else {
+				} else if installed {
 					cardAttrs = append(cardAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+				} else {
+					cardAttrs = append(cardAttrs, s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border))
 				}
 				card := ui.ButtonBase().Key("ob-agent-" + string(m.Provider)).
 					Disabled(!installed).

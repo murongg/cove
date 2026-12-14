@@ -562,9 +562,9 @@ func (a *App) renderQuestionCard(
 	box.Children(func() {
 		if interactive {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 					ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
-					ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
+					ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0))
 				})
 				ui.Dynamic(func() {
 					_ = revSig.Get()
@@ -579,7 +579,7 @@ func (a *App) renderQuestionCard(
 						progColor = pal.Success
 					}
 					progText := a.tf("chat.questionProgress", map[string]any{"answered": answered, "total": total})
-					ui.Text(progText).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(progColor), style.SingleLine(true))
+					ui.Text(progText).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(progColor), style.SingleLine(true), style.NoShrink(true))
 				})
 			})
 		} else {
@@ -597,9 +597,9 @@ func (a *App) renderQuestionCard(
 				).
 				Label(title)
 			hdr.Children(func() {
-				ui.Row().Style(style.Gap(7), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 					ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
-					ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+					ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.MinWidth(0))
 					if total > 1 {
 						countText := fmt.Sprintf("%d", total)
 						if qCard.Submitted {
@@ -793,8 +793,13 @@ func (a *App) renderQuestionCard(
 								qCard.toggleOther(qIdx)
 							}
 						})
+						submitIfReady := func() {
+							if qCard.canSubmit() {
+								a.submitQuestionCard(pane, tab, t, qCard)
+							}
+						}
 						if question.Number != nil || question.TextInput != nil {
-							a.questionInput(pal, otherKey+"-input", question, otherSig)
+							a.questionInput(pal, otherKey+"-input", question, otherSig, submitIfReady)
 							return
 						}
 
@@ -852,7 +857,7 @@ func (a *App) renderQuestionCard(
 									fmt.Sprintf("qother-in-%s-%s-%d", pane.ID, cardID, qIdx),
 									otherSig,
 									a.t("chat.questionOtherPlaceholder"),
-								).Password(question.IsSecret)
+								).Password(question.IsSecret).OnSubmit(submitIfReady).AutoFocus()
 							})
 						})
 					} else if !interactive && ans.OtherSelected && (question.IsSecret || strings.TrimSpace(ans.OtherText) != "") {
@@ -894,8 +899,8 @@ func (a *App) renderQuestionCard(
 						_ = qCard.Answers[i].otherSig.Get()
 					}
 				}
-				ui.Row().Key("qfoot-"+pane.ID+"-"+cardID).Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Row().Key("qfoot-"+pane.ID+"-"+cardID).Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 						if qCard.ReplyAsMessage {
 							components.GhostButton(pal, a.t("chat.questionSkip"), nil, pal.TextSecondary, false).
 								Key("qskip-" + pane.ID + "-" + cardID).
@@ -944,12 +949,12 @@ func (a *App) renderQuestionCard(
 	})
 }
 
-func (a *App) questionInput(pal components.Palette, key string, q agent.QuestionItem, value *ui.Signal[string]) {
+func (a *App) questionInput(pal components.Palette, key string, q agent.QuestionItem, value *ui.Signal[string], onSubmit func()) {
 	if input := q.TextInput; input != nil {
 		if input.Multiline {
 			components.TextArea(pal, key, value, input.Placeholder)
 		} else {
-			components.TextField(pal, key, value, input.Placeholder)
+			components.TextField(pal, key, value, input.Placeholder).OnSubmit(onSubmit)
 		}
 		return
 	}
@@ -964,7 +969,7 @@ func (a *App) questionInput(pal components.Palette, key string, q agent.Question
 	if number.Maximum != nil {
 		hint += fmt.Sprintf(" ≤ %g", *number.Maximum)
 	}
-	components.TextField(pal, key, value, hint)
+	components.TextField(pal, key, value, hint).OnSubmit(onSubmit)
 	ui.Dynamic(func() {
 		if v := strings.TrimSpace(value.Get()); v != "" {
 			if _, ok := number.Parse(v); !ok {

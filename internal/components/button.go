@@ -115,14 +115,14 @@ func GhostButton(pal Palette, label string, icon *ui.SVG, textColor s.Color, act
 	btn := ui.ButtonBase().Label(label).Style(attrs...)
 	btn.Children(func() {
 		if icon != nil {
-			ui.Icon(icon).Style(s.FontSize(13))
+			ui.Icon(icon).Style(s.FontSize(13), s.NoShrink(true))
 		}
 		if label != "" {
 			w := WeightRegular
 			if active {
 				w = WeightMedium
 			}
-			ui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.SingleLine(true))
+			ui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.SingleLine(true), s.MinWidth(0))
 		}
 	})
 	return btn

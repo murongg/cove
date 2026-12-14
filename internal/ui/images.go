@@ -915,8 +915,8 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 		baseOpts = &a.MarkdownOpts
 	}
 
-	phBg := style.RGBA(0, 0, 0, 0.06)
-	phFg := style.RGBA(128, 128, 128, 1)
+	phBg := components.AdaptivePalette().SurfaceMuted
+	phFg := components.AdaptivePalette().TextMuted
 	if baseOpts.Theme != nil {
 		phBg = baseOpts.Theme.CodeBackground
 		phFg = baseOpts.Theme.Muted
@@ -940,13 +940,30 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 		}
 	}
 
+	// Preserve outer document reference-style link definitions (e.g. "[doc]: https://...")
+	// so nested markdown.View slices keep resolving reference links cleanly.
+	var refDefs string
+	if rawSrc := d.Source(); strings.Contains(rawSrc, "]:") {
+		var sb strings.Builder
+		for _, line := range strings.Split(rawSrc, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "[") && strings.Contains(trimmed, "]:") {
+				sb.WriteString("\n")
+				sb.WriteString(line)
+			}
+		}
+		if sb.Len() > 0 {
+			refDefs = "\n" + sb.String()
+		}
+	}
+
 	ui.Column().Key(fmt.Sprintf("md-mixed-%d", i)).
 		Style(style.Gap(6), style.AlignSelf(style.Stretch)).
 		Children(func() {
 			for segIdx, seg := range segs {
 				if seg.markdown != "" {
 					nestedOpts := a.nestedParagraphMarkdownOptions(pane, thread, baseOpts, inQuote)
-					markdown.View(seg.markdown, nestedOpts).
+					markdown.View(seg.markdown+refDefs, nestedOpts).
 						Key(fmt.Sprintf("md-mixed-txt-%d-%d", i, segIdx)).
 						Style(style.FontWeight(components.WeightRegular))
 					continue
@@ -1004,7 +1021,7 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 						if localPath != "" {
 							label = filepath.Base(localPath)
 						} else {
-							label = "Image"
+							label = a.t("pi.tool.image")
 						}
 					}
 					ph := ui.Row().Key(fmt.Sprintf("%s-ph-%d", itemKeyPrefix, k)).
@@ -1020,10 +1037,18 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 				imgSrc := src
 				linkDest := cleanMarkdownDest(item.linkDest)
 				clickable := linkDest != "" || lightboxTarget != ""
-				imgAttrs := []style.Attr{style.Radius(4), style.MaxWidth(style.Percent(100))}
+				const maxInlineImageHeight float32 = 520
+				imgAttrs := []style.Attr{style.Radius(4), style.MaxWidth(style.Percent(100)), style.MaxHeight(maxInlineImageHeight)}
 				if natW > 0 && natH > 0 {
-					// Override ui.Image's natural height so it follows the clamped width.
-					imgAttrs = append(imgAttrs, style.Width(natW), style.Height(style.Auto), style.AspectRatio(natW/natH))
+					w, h := natW, natH
+					if h > maxInlineImageHeight {
+						scale := maxInlineImageHeight / h
+						w *= scale
+						h = maxInlineImageHeight
+					}
+					// Override ui.Image's natural height so it follows the clamped width
+					// while preventing tall portrait screenshots from stretching thousands of DIPs.
+					imgAttrs = append(imgAttrs, style.Width(w), style.Height(style.Auto), style.AspectRatio(natW/natH))
 				}
 				if clickable {
 					imgAttrs = append(imgAttrs, style.Cursor(style.CursorPointer))

@@ -241,16 +241,16 @@ func (a *App) renderInbox(p components.Palette) {
 
 func (a *App) renderInboxHeading(p components.Palette, counts *ui.Memo[inboxCounts], query *ui.Signal[string]) {
 	ui.Row().Style(s.Width(s.Fill), s.MaxWidth(720), s.Align(s.Center), s.Gap(14), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(48), s.Height(48), s.Radius(14), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+		ui.Box().Style(s.Width(48), s.Height(48), s.Radius(14), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 			ui.Icon(icons.inbox).Style(s.FontSize(24), s.TextColor(p.Text))
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 			ui.Dynamic(func() {
 				current := a.inboxCategory.Get()
 				title := a.t(inboxCategories[current].label)
-				ui.Text(title).Style(s.FontSize(18), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.Width(s.Fill))
+				ui.Text(title).Style(s.FontSize(18), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.SingleLine(true), s.Width(s.Fill))
 				count := counts.Get()[current]
-				ui.Text(a.tf("inbox.count", map[string]any{"count": count})).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
+				ui.Text(a.tf("inbox.count", map[string]any{"count": count})).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.FontFeatures(components.TabularNums))
 			})
 		})
 		ui.Show(func() bool { return counts.Get()[inboxAll] > 0 }, func() {
@@ -277,15 +277,17 @@ func (a *App) renderInboxCategories(p components.Palette, counts *ui.Memo[inboxC
 	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(8, 10, 16, 10), s.Gap(3)).Children(func() {
 		for i, category := range inboxCategories {
 			if i == inboxUnread {
-				ui.Box().Style(s.Padding(8, 10), s.Width(s.Fill)).Children(func() { components.Divider(p) })
+				ui.Box().Key("inbox-cat-divider").Style(s.Padding(8, 10), s.Width(s.Fill)).Children(func() { components.Divider(p) })
 			}
 			ui.Box().Key(category.label).Style(s.Width(s.Fill)).Children(func() {
 				components.NavItem(p, "nav-"+category.label, category.icon, a.t(category.label), func() bool { return selected.Get() == i }).Style(s.Padding(10, 36, 10, 12)).OnClick(func() {
 					selected.Set(i)
 					query.Set("")
 				})
-				ui.Dynamic(func() {
-					ui.Text(strconv.Itoa(counts.Get()[i])).PassThrough(true).Style(s.Position(s.Absolute), s.Right(12), s.Top(10), s.ZIndex(2), s.FontSize(12), s.TextColor(p.TextSecondary), s.FontFeatures(components.TabularNums))
+				ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Right(12), s.Top(0), s.Bottom(0), s.Align(s.Center), s.ZIndex(2)).Children(func() {
+					ui.Dynamic(func() {
+						ui.Text(strconv.Itoa(counts.Get()[i])).PassThrough(true).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.FontFeatures(components.TabularNums))
+					})
 				})
 			})
 		}
@@ -324,7 +326,7 @@ func (a *App) renderInboxResults(p components.Palette, items []inboxItem, query 
 			components.SecondaryButton(p, a.t("inbox.showAll"), nil).Key("inbox-show-all").OnClick(func() { a.inboxCategory.Set(inboxAll) })
 			return
 		}
-		ui.Text(a.t("inbox.empty")).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+		ui.Text(a.t("inbox.empty")).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text))
 		ui.Text(a.t("inbox.hint")).Style(s.MaxWidth(440), s.FontSize(13), s.TextColor(p.TextSecondary), s.TextAlign(s.Center))
 		ui.Box().Style(s.Padding(8, 0, 0, 0)).Children(func() {
 			components.SecondaryButton(p, a.t("inbox.workspace"), icons.chatIcon).Key("inbox-empty-workspace").OnClick(func() { a.setActivePage("") })
@@ -345,7 +347,7 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 	row.Children(func() {
 		renderProviderIcon(item.thread.Provider, 17, p)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Text(item.title).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.FontWeight(components.WeightMedium))
+			ui.Text(item.title).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading))
 			ui.Text(item.subtitle).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.TextSecondary), s.FontSize(12))
 		})
 		switch item.state {
@@ -353,10 +355,10 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 			label := a.tf("chat.pendingQuestions", map[string]any{"count": item.thread.pendingAsyncQuestions()})
 			components.Badge(p.WarningBg, p.Warning, label)
 		case "unread":
-			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(p.Unread))
+			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(p.Unread), s.NoShrink(true))
 		default:
 			components.Badge(p.WarningBg, p.Warning, a.t("inbox."+item.state))
 		}
-		ui.Icon(icons.chevronR).Style(s.FontSize(13), s.TextColor(p.TextMuted))
+		ui.Icon(icons.chevronR).Style(s.FontSize(13), s.TextColor(p.TextMuted), s.NoShrink(true))
 	})
 }

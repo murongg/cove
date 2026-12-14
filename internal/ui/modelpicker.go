@@ -258,7 +258,7 @@ func anchoredPopoverCard(pal components.Palette, key string, anchor ui.Rect, car
 	if winBounds.H > 0 && anchor.Y >= minAbove {
 		bottom := max(pad, winBounds.H-anchor.Y+gap)
 		maxH := max(float32(120), anchor.Y-gap-pad)
-		card := components.MenuCardBottom(pal, key, px, bottom, cardW, zIndex).Style(s.MaxHeight(maxH))
+		card := components.MenuCardBottom(pal, key, px, bottom, cardW, zIndex).Style(s.MaxHeight(maxH), s.Overflow(s.Clip))
 		approxTop := max(pad, anchor.Y-gap-minAbove)
 		return card, px, approxTop
 	}
@@ -266,12 +266,18 @@ func anchoredPopoverCard(pal components.Palette, key string, anchor ui.Rect, car
 	if winBounds.H > 0 && py+120+pad > winBounds.H {
 		py = max(pad, winBounds.H-120-pad)
 	}
-	return components.MenuCard(pal, key, px, py, cardW, zIndex), px, py
+	card := components.MenuCard(pal, key, px, py, cardW, zIndex)
+	if winBounds.H > 0 {
+		maxH := max(float32(120), winBounds.H-py-pad)
+		card.Style(s.MaxHeight(maxH), s.Overflow(s.Clip))
+	}
+	return card, px, py
 }
 
 func (a *App) openSimplePicker(kind string, pane *ChatPane, tab *ChatTab, anchor ui.Rect) {
 	a.closeTabContextMenu()
 	a.closeModelPicker()
+	a.closeQuotaPopover()
 	a.SimplePicker = SimplePickerState{
 		Open:   true,
 		Kind:   kind,
@@ -591,6 +597,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 
 func (a *App) openModelPicker(pane *ChatPane, tab *ChatTab, isBlank bool, curProv Provider, workDir string, anchor ui.Rect) {
 	a.closeTabContextMenu()
+	a.closeQuotaPopover()
 	a.SimplePicker.Open = false
 	a.ModelPicker = ModelPickerState{
 		Open:       true,
@@ -616,6 +623,7 @@ func (a *App) closeModelPicker() {
 func (a *App) openSettingsModelPicker(prov Provider, anchor ui.Rect) {
 	a.LangPicker.Open = false
 	a.closeFontPicker()
+	a.closeQuotaPopover()
 	if _, installed := a.isCLIInstalled(prov); !installed {
 		a.closeModelPicker()
 		return
@@ -925,7 +933,6 @@ func (a *App) renderCustomModelRow(pal components.Palette, keyPrefix string, onA
 			Key(keyPrefix + "custom-apply").
 			OnClick(submit)
 	})
-	components.MenuDivider(pal)
 }
 
 func (a *App) renderModelPickerPopover(pal components.Palette) {
@@ -1036,10 +1043,11 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						a.renderCustomModelRow(pal, "mdl-", func(customID string) {
 							a.applyPickedModel(viewingProv, customID, "")
 						})
+						components.MenuDivider(pal)
 					}
 					listHeight := s.MaxHeight(210)
 					if showAgents {
-						listHeight = s.Grow(1)
+						listHeight = s.Of(s.Grow(1), s.MinHeight(0))
 					}
 					a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
 						a.applyPickedModel(viewingProv, modelID, effort)
@@ -1073,11 +1081,25 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 					title = a.t("handoff.switch")
 				}
 				// The card is anchored at the bottom. Keep the agent buttons under the
-				// pointer even when the new catalog has only one row.
-				ui.Row().Style(s.Width(s.Fill), s.Height(298), s.Gap(10), s.Align(s.Stretch)).Children(func() {
-					ui.Column().Style(s.Width(150), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
-						ui.Text(title).Style(s.Padding(0, 5), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-						ui.ScrollView().Key("switch-agents-"+tab.ID).TrackScroll(agentScroll).Style(s.Width(s.Fill), s.MaxHeight(246)).Children(func() {
+				// pointer even when the new catalog has only one row, while clamping
+				// height to the available viewport room in vertical splits / 880x580.
+				twoColH := float32(298)
+				if winBounds.H > 0 {
+					avail := winBounds.H - 40
+					if a.ModelPicker.Anchor.Y >= 240 {
+						avail = a.ModelPicker.Anchor.Y - 36
+					}
+					if len(alternatives) > 0 {
+						avail -= 54
+					}
+					if avail < twoColH {
+						twoColH = max(float32(150), avail)
+					}
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Height(twoColH), s.MinHeight(0), s.Gap(10), s.Align(s.Stretch)).Children(func() {
+					ui.Column().Style(s.Width(150), s.NoShrink(true), s.MinHeight(0), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
+						ui.Text(title).Style(s.Padding(0, 5), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						ui.ScrollView().Key("switch-agents-"+tab.ID).TrackScroll(agentScroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 							ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 								for _, o := range agents {
 									brandGhostButton(pal, o.Name+" ›", o.Provider, o.Provider == viewingProv).Key("switch-"+tab.ID+"-"+string(o.Provider)).Style(s.Width(s.Fill), s.Justify(s.Start)).OnClick(func() {
@@ -1090,7 +1112,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 							})
 						})
 					})
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(renderModels)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Gap(8)).Children(renderModels)
 				})
 				if len(alternatives) > 0 {
 					components.MenuDivider(pal)
@@ -1184,13 +1206,16 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 		})
 
 		listH := min(float32(230), float32(len(choices)*35+max(0, len(choices)-1)*2))
-		estH := float32(54) + listH
+		estH := float32(114) + listH
 		rawY := anchor.Y + anchor.H + gap
 		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
 			rawY = anchor.Y - gap - estH
 		}
 		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
 		card := components.MenuCard(pal, "settings-model-picker-card", px, py, cardW, 116)
+		if winBounds.H > 0 {
+			card.Style(s.MaxHeight(max(float32(160), winBounds.H-py-pad)), s.Overflow(s.Clip))
+		}
 
 		onSelect := func(modelID, effort string) {
 			a.setDefaultModelForProvider(prov, modelID, effort)
@@ -1226,6 +1251,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 			})
 
 			a.renderModelChoiceList(pal, "set-mdl-", prov, choices, prov, activeModelID, activeEffort, py, s.MaxHeight(230), onSelect)
+			components.MenuDivider(pal)
 			a.renderCustomModelRow(pal, "set-mdl-", func(customID string) {
 				onSelect(customID, "")
 			})

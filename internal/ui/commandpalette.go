@@ -31,13 +31,10 @@ type paletteItem struct {
 
 // OpenCommandPalette opens the global Cmd+K command palette with fresh selection.
 func (a *App) OpenCommandPalette() {
-	a.closeTabContextMenu()
-	a.closeRepoMenu()
-	a.closeSessionMenu()
-	a.closeModelPicker()
-	a.LangPicker.Open = false
-	a.closeFontPicker()
-	a.SimplePicker.Open = false
+	a.closeTransientMenus()
+	if a.LightboxImagePath != "" {
+		a.closeImageLightbox()
+	}
 	a.CommandPalette.Open = true
 	a.CommandPalette.Query = ""
 	a.CommandPalette.Selected = 0
@@ -111,7 +108,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			provider: thread.Provider,
 			hasProv:  true,
 			run: func() {
-				a.ShowSettings = false
+				if a.ShowSettings {
+					a.closeSettings()
+				}
 				a.selectThread(thread.ID)
 				a.Sync()
 			},
@@ -133,7 +132,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			shortcut: "⌘T",
 			icon:     icons.plus,
 			run: func() {
-				a.ShowSettings = false
+				if a.ShowSettings {
+					a.closeSettings()
+				}
 				a.openBlankTab(a.focusedPane())
 				a.Sync()
 			},
@@ -143,7 +144,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			labelKey: "cmdPalette.forkConversation",
 			icon:     icons.branch,
 			run: func() {
-				a.ShowSettings = false
+				if a.ShowSettings {
+					a.closeSettings()
+				}
 				a.activePage = ""
 				if th := a.activeThread(); th != nil {
 					a.forkThreadToNewTab(a.focusedPane(), th)
@@ -170,9 +173,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			shortcut: "⌘\\",
 			icon:     icons.split,
 			run: func() {
-				a.ShowSettings = false
-				a.activePage = ""
-				a.toggleSplitPane()
+				a.ToggleSplit()
 				a.Sync()
 			},
 		},
@@ -182,7 +183,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			shortcut: "⌃`",
 			icon:     icons.terminal,
 			run: func() {
-				a.ShowSettings = false
+				if a.ShowSettings {
+					a.closeSettings()
+				}
 				a.activePage = ""
 				if tab := a.activeTab(); tab != nil {
 					a.toggleTerminalTrayForTab(tab)
@@ -195,7 +198,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			labelKey: "agents.title",
 			icon:     icons.brain,
 			run: func() {
-				a.ShowSettings = false
+				if a.ShowSettings {
+					a.closeSettings()
+				}
 				a.setActivePage("agents")
 			},
 		},
@@ -204,7 +209,9 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			labelKey: "inbox.title",
 			icon:     icons.inbox,
 			run: func() {
-				a.ShowSettings = false
+				if a.ShowSettings {
+					a.closeSettings()
+				}
 				a.setActivePage("inbox")
 			},
 		},
@@ -316,9 +323,10 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 	}{
 		{settingsSecGeneral, "general", "settings.nav.general", icons.settings},
 		{settingsSecAppearance, "appearance", "settings.nav.appearance", icons.paletteIcon},
-		{settingsSecAgents, "agents", "settings.nav.agents", icons.wrench},
+		{settingsSecAgents, "agents", "settings.nav.agents", icons.brain},
 		{settingsSecWorktrees, "worktrees", "settings.nav.worktrees", icons.branch},
 		{settingsSecChat, "chat", "settings.nav.chat", icons.chatIcon},
+		{settingsSecRemote, "remote", "settings.nav.remote", icons.globe},
 		{settingsSecNotifications, "notifications", "settings.nav.notifications", icons.bell},
 	}
 	for _, sec := range sections {
@@ -382,229 +390,235 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 			}
 		}
 
-		ui.Shortcut(0, ui.KeyEscape, func() {
-			a.closeCommandPalette()
-		})
-		ui.Shortcut(0, ui.KeyDown, func() {
-			items := paletteItems.Get()
-			if len(items) > 0 {
-				next := (a.sig.cmdPaletteSelected.Peek() + 1) % len(items)
-				a.CommandPalette.Selected = next
-				a.sig.cmdPaletteSelected.Set(next)
-			}
-		})
-		ui.Shortcut(0, ui.KeyUp, func() {
-			items := paletteItems.Get()
-			if len(items) > 0 {
-				next := (a.sig.cmdPaletteSelected.Peek() - 1 + len(items)) % len(items)
-				a.CommandPalette.Selected = next
-				a.sig.cmdPaletteSelected.Set(next)
-			}
-		})
-		ui.Shortcut(0, ui.KeyEnter, func() {
-			if !c.FocusTakesText() {
-				runSelected()
-			}
-		})
-
-		// Dimmed click-away backdrop with gentle fade.
-		ui.ButtonBase().Key("cmd-palette-backdrop").Label("Dismiss command palette").Style(
-			s.Position(s.Absolute),
-			s.Left(0),
-			s.Top(0),
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-			s.Background(s.RGBA(0, 0, 0, 0.24)),
-			s.ZIndex(220),
-			components.ModalBackdropTransition,
-		).OnClick(func() {
-			a.closeCommandPalette()
-		})
-
-		// Centered elevated Arc UI Command Palette panel.
-		// PassThrough on the outer wrapper lets clicks outside the card reach the backdrop.
-		ui.Column().Key("cmd-palette-wrap").PassThrough(true).Style(
-			s.Position(s.Absolute),
-			s.Left(0),
-			s.Top(0),
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-			s.Padding(76, 20, 20, 20),
-			s.Align(s.Center),
-			s.Justify(s.Start),
-			s.ZIndex(225),
-		).Children(func() {
-			ui.Column().Key("cmd-palette-card").Style(
-				s.Width(560),
-				s.MaxHeight(460),
-				s.Radius(16),
-				s.Background(pal.Surface),
-				s.BorderWidth(1),
-				s.BorderColor(pal.Border),
-				s.Shadow(s.BoxShadow{X: 0, Y: 20, Blur: 48, Spread: 0, Color: pal.ShadowSoft}),
-				s.Overflow(s.Clip),
-				components.ModalPanelTransition,
-			).Children(func() {
-				// Top search input bar (retained while palette stays open).
-				ui.Row().Style(
+		ui.Overlay(func() {
+			layer := ui.Box().Key("cmd-palette-overlay").Modal().
+				OverlayShortcut(0, ui.KeyEscape, func() {
+					a.closeCommandPalette()
+				}).
+				OverlayShortcut(0, ui.KeyDown, func() {
+					items := paletteItems.Get()
+					if len(items) > 0 {
+						next := (a.sig.cmdPaletteSelected.Peek() + 1) % len(items)
+						a.CommandPalette.Selected = next
+						a.sig.cmdPaletteSelected.Set(next)
+					}
+				}).
+				OverlayShortcut(0, ui.KeyUp, func() {
+					items := paletteItems.Get()
+					if len(items) > 0 {
+						next := (a.sig.cmdPaletteSelected.Peek() - 1 + len(items)) % len(items)
+						a.CommandPalette.Selected = next
+						a.sig.cmdPaletteSelected.Set(next)
+					}
+				}).
+				OverlayShortcut(0, ui.KeyEnter, func() {
+					if !c.FocusTakesText() {
+						runSelected()
+					}
+				}).
+				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(220))
+			layer.Children(func() {
+				// Dimmed click-away backdrop with gentle fade.
+				ui.ButtonBase().Key("cmd-palette-backdrop").Label("Dismiss command palette").Style(
+					s.Position(s.Absolute),
+					s.Left(0),
+					s.Top(0),
 					s.Width(s.Fill),
-					s.Padding(12, 14),
-					s.Gap(10),
-					s.BorderWidth(0, 0, 1, 0),
-					s.BorderColor(pal.BorderSubtle),
-					s.Align(s.Center),
-					s.NoShrink(true),
-				).Children(func() {
-					ui.Icon(icons.search).Style(s.FontSize(14), s.TextColor(pal.TextMuted), s.NoShrink(true))
-					in := ui.TextInputBase(a.sig.cmdPaletteQuery).
-						Placeholder(a.t("cmdPalette.placeholder")).
-						OnSubmit(runSelected)
-					in.Key("cmd-palette-input").
-						OnChange(func() {
-							a.CommandPalette.Selected = 0
-							a.sig.cmdPaletteSelected.Set(0)
-						}).
-						AutoFocus().
-						Style(s.PlaceholderColor(pal.TextMuted), s.FontSize(13.5), s.TextColor(pal.Text), s.Grow(1))
-					a.CommandPalette.JustOpened = false
-					components.Keycap(pal, "Esc", false)
+					s.Height(s.Fill),
+					s.Background(s.RGBA(0, 0, 0, 0.24)),
+					s.ZIndex(220),
+					components.ModalBackdropTransition,
+				).OnClick(func() {
+					a.closeCommandPalette()
 				})
 
-				// Filtered grouped results list.
-				ui.ScrollView().Key("cmd-palette-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(6)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-						ui.Dynamic(func() {
-							items := paletteItems.Get()
-							if len(items) == 0 {
-								ui.Box().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-									ui.Text(a.t("cmdPalette.empty")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-								})
-								return
-							}
-							lastGroup := ""
-							for idx, it := range items {
-								i := idx
-								item := it
-								if item.group != lastGroup {
-									padTop := float32(6)
-									if lastGroup == "" {
-										padTop = 2
+				// Centered elevated Arc UI Command Palette panel.
+				// PassThrough on the outer wrapper lets clicks outside the card reach the backdrop.
+				ui.Column().Key("cmd-palette-wrap").PassThrough(true).Style(
+					s.Position(s.Absolute),
+					s.Left(0),
+					s.Top(0),
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.Padding(56, 20, 20, 20),
+					s.Align(s.Center),
+					s.Justify(s.Start),
+					s.ZIndex(225),
+				).Children(func() {
+					ui.Column().Key("cmd-palette-card").Style(
+						s.Width(560),
+						s.MaxWidth(s.Fill),
+						s.MaxHeight(s.Percent(82)),
+						s.Radius(16),
+						s.Background(pal.Surface),
+						s.BorderWidth(1),
+						s.BorderColor(pal.Border),
+						s.Shadow(s.BoxShadow{X: 0, Y: 20, Blur: 48, Spread: 0, Color: pal.ShadowSoft}),
+						s.Overflow(s.Clip),
+						components.ModalPanelTransition,
+					).Children(func() {
+						// Top search input bar (retained while palette stays open).
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Padding(12, 14),
+							s.Gap(10),
+							s.BorderWidth(0, 0, 1, 0),
+							s.BorderColor(pal.BorderSubtle),
+							s.Align(s.Center),
+							s.NoShrink(true),
+						).Children(func() {
+							ui.Icon(icons.search).Style(s.FontSize(14), s.TextColor(pal.TextMuted), s.NoShrink(true))
+							in := ui.TextInputBase(a.sig.cmdPaletteQuery).
+								Placeholder(a.t("cmdPalette.placeholder")).
+								OnSubmit(runSelected)
+							in.Key("cmd-palette-input").
+								OnChange(func() {
+									a.CommandPalette.Selected = 0
+									a.sig.cmdPaletteSelected.Set(0)
+								}).
+								AutoFocus().
+								Style(s.PlaceholderColor(pal.TextMuted), s.FontSize(13.5), s.TextColor(pal.Text), s.Grow(1))
+							a.CommandPalette.JustOpened = false
+							components.Keycap(pal, "Esc", false)
+						})
+
+						// Filtered grouped results list.
+						ui.ScrollView().Key("cmd-palette-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(6)).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+								ui.Dynamic(func() {
+									items := paletteItems.Get()
+									if len(items) == 0 {
+										ui.Box().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+											ui.Text(a.t("cmdPalette.empty")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+										})
+										return
 									}
-									ui.Text(item.group).Style(
-										s.FontSize(11),
-										s.FontWeight(components.WeightMedium),
-										s.TextColor(pal.TextMuted),
-										s.Padding(padTop, 10, 3, 10),
-										s.SingleLine(true),
-									)
-									lastGroup = item.group
-								}
-								isSel := func() bool {
-									sel := a.sig.cmdPaletteSelected.Get()
-									if sel < 0 {
-										sel = 0
-									}
-									if sel >= len(items) {
-										sel = len(items) - 1
-									}
-									return i == sel
-								}
-								row := ui.ButtonBase().Key("cp-item-"+item.id).Label(item.label).Style(
-									s.Width(s.Fill),
-									s.Padding(8, 10),
-									s.Radius(8),
-									s.Justify(s.SpaceBetween),
-									s.Align(s.Center),
-									s.Gap(10),
-									s.Cursor(s.CursorPointer),
-									s.Background(func() s.Color {
-										if isSel() {
-											return pal.SurfaceMuted
-										}
-										return s.Transparent
-									}),
-									components.PressScale(0.99),
-									components.HoverTransition,
-								).OnHover(func(in bool) {
-									if in {
-										a.CommandPalette.Selected = i
-										a.sig.cmdPaletteSelected.Set(i)
-									}
-								}).OnClick(func() {
-									fn := item.run
-									a.closeCommandPalette()
-									if fn != nil {
-										fn()
-									}
-								})
-								row.Children(func() {
-									ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-										if item.hasProv {
-											renderProviderIcon(item.provider, 14, pal)
-										} else if item.icon != nil {
-											ui.Icon(item.icon).Style(
-												s.FontSize(13),
-												s.TextColor(func() s.Color {
-													if isSel() {
-														return pal.Text
-													}
-													return pal.TextMuted
-												}),
-												s.NoShrink(true),
-											)
-										}
-										ui.Text(item.label).Style(
-											s.FontSize(13),
-											s.FontWeight(components.WeightMedium),
-											s.TextColor(pal.Text),
-											s.SingleLine(true),
-											s.Shrink(1),
-											s.MinWidth(0),
-										)
-										if item.subtitle != "" {
-											ui.Text(item.subtitle).Style(
-												s.Font(pal.EffectiveMonoFont()),
+									lastGroup := ""
+									for idx, it := range items {
+										i := idx
+										item := it
+										if item.group != lastGroup {
+											padTop := float32(6)
+											if lastGroup == "" {
+												padTop = 2
+											}
+											ui.Text(item.group).Style(
 												s.FontSize(11),
+												s.FontWeight(components.WeightMedium),
 												s.TextColor(pal.TextMuted),
+												s.Padding(padTop, 10, 3, 10),
 												s.SingleLine(true),
-												s.Shrink(1),
-												s.MinWidth(0),
 											)
+											lastGroup = item.group
 										}
-									})
-									if item.shortcut != "" {
-										components.Keycap(pal, item.shortcut, false)
+										isSel := func() bool {
+											sel := a.sig.cmdPaletteSelected.Get()
+											if sel < 0 {
+												sel = 0
+											}
+											if sel >= len(items) {
+												sel = len(items) - 1
+											}
+											return i == sel
+										}
+										row := ui.ButtonBase().Key("cp-item-"+item.id).Label(item.label).Style(
+											s.Width(s.Fill),
+											s.Padding(8, 10),
+											s.Radius(8),
+											s.Justify(s.SpaceBetween),
+											s.Align(s.Center),
+											s.Gap(10),
+											s.Cursor(s.CursorPointer),
+											s.Background(func() s.Color {
+												if isSel() {
+													return pal.SurfaceMuted
+												}
+												return s.Transparent
+											}),
+											components.PressScale(0.99),
+											components.HoverTransition,
+										).OnHover(func(in bool) {
+											if in {
+												a.CommandPalette.Selected = i
+												a.sig.cmdPaletteSelected.Set(i)
+											}
+										}).OnClick(func() {
+											fn := item.run
+											a.closeCommandPalette()
+											if fn != nil {
+												fn()
+											}
+										})
+										row.Children(func() {
+											ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+												if item.hasProv {
+													renderProviderIcon(item.provider, 14, pal)
+												} else if item.icon != nil {
+													ui.Icon(item.icon).Style(
+														s.FontSize(13),
+														s.TextColor(func() s.Color {
+															if isSel() {
+																return pal.Text
+															}
+															return pal.TextMuted
+														}),
+														s.NoShrink(true),
+													)
+												}
+												ui.Text(item.label).Style(
+													s.FontSize(13),
+													s.FontWeight(components.WeightMedium),
+													s.TextColor(pal.Text),
+													s.SingleLine(true),
+													s.Shrink(1),
+													s.MinWidth(0),
+												)
+												if item.subtitle != "" {
+													ui.Text(item.subtitle).Style(
+														s.Font(pal.EffectiveMonoFont()),
+														s.FontSize(11),
+														s.TextColor(pal.TextMuted),
+														s.SingleLine(true),
+														s.Shrink(1),
+														s.MinWidth(0),
+													)
+												}
+											})
+											if item.shortcut != "" {
+												components.Keycap(pal, item.shortcut, false)
+											}
+										})
 									}
 								})
-							}
+							})
 						})
-					})
-				})
 
-				// Compact keyboard-hint footer (Arc UI style).
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(8, 14),
-					s.Background(pal.Stage),
-					s.BorderWidth(1, 0, 0, 0),
-					s.BorderColor(pal.BorderSubtle),
-					s.Align(s.Center),
-					s.Justify(s.SpaceBetween),
-					s.NoShrink(true),
-				).Children(func() {
-					ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
-						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-							components.Keycap(pal, "↑↓", false)
-							ui.Text(a.t("cmdPalette.hintNavigate")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-						})
-						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-							components.Keycap(pal, "↵", false)
-							ui.Text(a.t("cmdPalette.hintRun")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						// Compact keyboard-hint footer (Arc UI style).
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Padding(8, 14),
+							s.Background(pal.Stage),
+							s.BorderWidth(1, 0, 0, 0),
+							s.BorderColor(pal.BorderSubtle),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.NoShrink(true),
+						).Children(func() {
+							ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+								ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+									components.Keycap(pal, "↑↓", false)
+									ui.Text(a.t("cmdPalette.hintNavigate")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								})
+								ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+									components.Keycap(pal, "↵", false)
+									ui.Text(a.t("cmdPalette.hintRun")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								})
+							})
+							ui.Text(func() string {
+								return itoa(len(paletteItems.Get()))
+							}).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 						})
 					})
-					ui.Text(func() string {
-						return itoa(len(paletteItems.Get()))
-					}).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
 			})
 		})

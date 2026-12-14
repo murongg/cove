@@ -1051,5 +1051,11 @@
   "settings.remote.customApply": "適用",
   "settings.remote.customClear": "クリア",
   "settings.remote.customStatusReady": "設定済み",
-  "settings.remote.customStatusOff": "未設定"
+  "settings.remote.customStatusOff": "未設定",
+  "sidebar.footerStatus": "ローカル · ネイティブ",
+  "settings.clearSearch": "検索をクリア",
+  "settings.toggleOption": "{label} を切り替え",
+  "settings.general.workspaceNamePlaceholder": "Cove ワークスペース",
+  "agents.detecting": "インストール済み CLI ツールを検出中…",
+  "handoff.loading": "ワークスペースの差分を準備中…"
 }

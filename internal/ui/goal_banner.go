@@ -63,7 +63,10 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 			if tab.goalExpanded {
 				preview = ""
 			}
-			ui.Text(preview).Tooltip(tooltipText(g.Objective)).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(12), style.TextColor(pal.TextSecondary))
+			previewTxt := ui.Text(preview).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(12), style.TextColor(pal.TextSecondary))
+			if !tab.goalExpanded {
+				previewTxt.Tooltip(tooltipText(g.Objective))
+			}
 			a.renderGoalElapsed(pal, t, status == "active")
 			// On restore, allow the CLI to rediscover its commands. An explicitly
 			// empty list means this session no longer accepts goal commands.
@@ -80,21 +83,22 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 					if !goalActionVisible(key, status) {
 						continue
 					}
+					ctrl := control
 					button(strings.TrimPrefix(key, "goal."), goalControlIcon(key), false, func() {
 						if !a.isRemovingWorktree(t) && a.checkAgentCLI(t.Provider) {
-							a.sendGoalCommand(tab, t, control.Prompt)
+							a.sendGoalCommand(tab, t, t.goalControlPrompt(ctrl))
 							a.syncThreadTurn(t)
 						}
 					}).Disabled(t.goalActionPending(key) || t.Provider == ProviderCodex && t.pendingGoal != "")
 				}
 			}
 			expandLabel := a.t("goal.expand")
-			expandKey := "expand"
 			if tab.goalExpanded {
 				expandLabel = a.t("goal.collapse")
-				expandKey = "collapse"
 			}
-			toggleBtn := ui.ButtonBase().Key(key+expandKey).Label(expandLabel).Tooltip(expandLabel).Style(
+			// Keep a stable button Key across expanded/collapsed states so
+			// AnimatedChevron rotates smoothly and keyboard focus is preserved.
+			toggleBtn := ui.ButtonBase().Key(key+"toggle").Label(expandLabel).Tooltip(expandLabel).Style(
 				style.Width(24), style.Height(24), style.Radius(8), style.Align(style.Center), style.Justify(style.Center),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 				style.Hover(style.Background(pal.SurfaceHover)), components.PressScale(0.94), components.HoverTransition,
@@ -163,6 +167,6 @@ func (a *App) renderGoalElapsed(pal components.Palette, t *Thread, active bool) 
 				cancel()
 			}
 		})
-		ui.Text(elapsed).Style(style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.NoShrink(true))
+		ui.Text(elapsed).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.NoShrink(true))
 	}
 }

@@ -125,7 +125,8 @@ func TestInAppUpdateCheckDownloadStageAndRestartFlow(t *testing.T) {
 	// Open Settings and toggle auto-updates off/on to verify preference persistence.
 	app.OpenSettings()
 	tester.Frame()
-	if err := tester.Click("Toggle 自动检查更新"); err != nil {
+	autoUpdToggle := app.tf("settings.toggleOption", map[string]any{"label": app.t("settings.general.autoUpdate")})
+	if err := tester.Click(autoUpdToggle); err != nil {
 		t.Fatalf("toggle auto-update switch off: %v", err)
 	}
 	if !app.DisableAutoUpdate {
@@ -135,7 +136,7 @@ func TestInAppUpdateCheckDownloadStageAndRestartFlow(t *testing.T) {
 	if err != nil || !saved.DisableAutoUpdate {
 		t.Fatalf("expected DisableAutoUpdate persisted, got %+v err=%v", saved, err)
 	}
-	if err := tester.Click("Toggle 自动检查更新"); err != nil {
+	if err := tester.Click(autoUpdToggle); err != nil {
 		t.Fatalf("toggle auto-update switch back on: %v", err)
 	}
 

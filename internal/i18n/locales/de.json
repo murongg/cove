@@ -1051,5 +1051,11 @@
   "settings.remote.customApply": "Anwenden",
   "settings.remote.customClear": "Leeren",
   "settings.remote.customStatusReady": "Konfiguriert",
-  "settings.remote.customStatusOff": "Nicht gesetzt"
+  "settings.remote.customStatusOff": "Nicht gesetzt",
+  "sidebar.footerStatus": "Lokal · Nativ",
+  "settings.clearSearch": "Suche löschen",
+  "settings.toggleOption": "{label} umschalten",
+  "settings.general.workspaceNamePlaceholder": "Cove-Arbeitsbereich",
+  "agents.detecting": "Installierte CLI-Tools werden erkannt…",
+  "handoff.loading": "Arbeitsbereichs-Diff wird vorbereitet…"
 }

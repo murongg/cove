@@ -152,29 +152,41 @@ func normalizeFontFamilies(raw []ui.FontFamily) []ui.FontFamily {
 }
 
 func (a *App) renderFontPickerPopover(pal components.Palette) {
+	c := ui.Current()
 	ui.Show(func() bool { return a.sig.fontPickerOpen.Get() }, func() {
-		winBounds := a.currentWinBounds()
 		const cardW float32 = 276
 		const estH float32 = 344
-		anchor := a.FontPicker.Anchor
-		// Right-align to the trigger so the popover stays flush with the right edge
-		// of the Settings column instead of jutting out into the margin.
-		rawX := anchor.X
-		if anchor.W > 0 {
-			rawX = anchor.X + anchor.W - cardW
+		pos := func() (float32, float32) {
+			sz := c.Size().Get()
+			winBounds := ui.Rect{W: sz.Width, H: sz.Height}
+			if winBounds.W <= 0 || winBounds.H <= 0 {
+				winBounds = a.currentWinBounds()
+			}
+			anchor := a.FontPicker.Anchor
+			// Right-align to the trigger so the popover stays flush with the right edge
+			// of the Settings column instead of jutting out into the margin.
+			rawX := anchor.X
+			if anchor.W > 0 {
+				rawX = anchor.X + anchor.W - cardW
+			}
+			rawY := anchor.Y + anchor.H + 6
+			if rawY < 12 {
+				rawY = 46
+			}
+			return components.ClampPosition(rawX, rawY, cardW, estH, 12, winBounds)
 		}
-		rawY := anchor.Y + anchor.H + 6
-		if rawY < 12 {
-			rawY = 46
-		}
-		px, py := components.ClampPosition(rawX, rawY, cardW, estH, 12, winBounds)
+		px, py := pos()
 
 		ui.Overlay(func() {
 			components.MenuBackdrop("font-picker-backdrop", 115, func() {
 				a.closeFontPicker()
 			})
 
-			components.MenuCard(pal, "font-picker-card", px, py, cardW, 116).Style(s.Gap(4)).Children(func() {
+			components.MenuCard(pal, "font-picker-card", px, py, cardW, 116).Style(
+				s.Left(func() s.Length { x, _ := pos(); return s.Px(x) }),
+				s.Top(func() s.Length { _, y := pos(); return s.Px(y) }),
+				s.Gap(4),
+			).Children(func() {
 				// Search input at top of popover (retained while popover stays open so typing keeps focus).
 				ui.Box().Style(s.Width(s.Fill), s.Padding(2, 2, 2, 2)).Children(func() {
 					searchIn := components.SearchInput(pal, a.sig.fontPickerSearch, a.t("settings.appearance.fontSearchPlaceholder"), icons.search)
@@ -244,9 +256,11 @@ func (a *App) renderFontPickerPopover(pal components.Palette) {
 					}
 
 					if len(filtered) == 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Padding(18, 10), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-							ui.Text(a.t("settings.appearance.fontNoMatches")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						})
+						if !showDefault {
+							ui.Box().Style(s.Width(s.Fill), s.Padding(18, 10), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+								ui.Text(a.t("settings.appearance.fontNoMatches")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+							})
+						}
 						return
 					}
 

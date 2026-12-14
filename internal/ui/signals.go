@@ -58,6 +58,12 @@ type appSignals struct {
 	settingsSearch    *ui.Signal[string]
 	settingsSection   *ui.Signal[int]
 	externalEditor    *ui.Signal[int]
+	themeSeg          *ui.Signal[int]
+	densitySeg        *ui.Signal[int]
+	backgroundRuns    *ui.Signal[bool]
+	autoUpdateOn      *ui.Signal[bool]
+	mobileSyncOn      *ui.Signal[bool]
+	showHookOutput    *ui.Signal[bool]
 	compactDensity    *ui.Signal[bool]
 	runSetupScript    *ui.Signal[bool]
 	tmuxPersist       *ui.Signal[bool]
@@ -82,6 +88,7 @@ type appSignals struct {
 	confirmDeleteOpen       *ui.Signal[bool]
 	commitOpen              *ui.Signal[bool]
 	commitMsg               *ui.Signal[string]
+	commitPush              *ui.Signal[bool]
 	newWorktreeOpen         *ui.Signal[bool]
 	newWorktreeBranch       *ui.Signal[string]
 	newWorktreeBranchSearch *ui.Signal[string]
@@ -141,6 +148,12 @@ func (a *App) ensureSignals() {
 	a.sig.settingsSearch = ui.NewSignal(a.SettingsSearch)
 	a.sig.settingsSection = ui.NewSignal(a.SettingsSection)
 	a.sig.externalEditor = ui.NewSignal(a.ExternalEditor)
+	a.sig.themeSeg = ui.NewSignal(themeModeToSegment(a.ThemeMode))
+	a.sig.densitySeg = ui.NewSignal(boolToInt(a.CompactDensity))
+	a.sig.backgroundRuns = ui.NewSignal(a.BackgroundRuns)
+	a.sig.autoUpdateOn = ui.NewSignal(!a.DisableAutoUpdate)
+	a.sig.mobileSyncOn = ui.NewSignal(a.MobileSyncEnabled && a.RemoteRunning())
+	a.sig.showHookOutput = ui.NewSignal(!a.HideHookOutput)
 	a.sig.compactDensity = ui.NewSignal(a.CompactDensity)
 	a.sig.runSetupScript = ui.NewSignal(a.RunSetupScript)
 	a.sig.tmuxPersist = ui.NewSignal(a.TmuxPersist)
@@ -164,6 +177,7 @@ func (a *App) ensureSignals() {
 	a.sig.confirmDeleteOpen = ui.NewSignal(a.ConfirmDelete.Open)
 	a.sig.commitOpen = ui.NewSignal(a.CommitModal.Open)
 	a.sig.commitMsg = ui.NewSignal(a.CommitModal.Message)
+	a.sig.commitPush = ui.NewSignal(a.CommitModal.Push)
 	a.sig.newWorktreeOpen = ui.NewSignal(a.NewWorktree.Open)
 	a.sig.newWorktreeBranch = ui.NewSignal(a.NewWorktree.BranchName)
 	a.sig.newWorktreeBranchSearch = ui.NewSignal(a.NewWorktree.BranchSearch)
@@ -180,6 +194,35 @@ func (a *App) ensureSignals() {
 	a.sig.fontPickerSearch = ui.NewSignal(a.FontPicker.Query)
 	a.sig.lightboxOpen = ui.NewSignal(a.LightboxImagePath != "")
 	a.sig.lightboxZoom = ui.NewSignal(a.LightboxZoom)
+}
+
+func themeModeToSegment(mode int) int {
+	switch mode {
+	case 1:
+		return 0
+	case 2:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func segmentToThemeMode(idx int) int {
+	switch idx {
+	case 0:
+		return 1
+	case 1:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 func (a *App) diffPctFromWidth() float32 {
@@ -513,6 +556,12 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.settingsSearch, a.SettingsSearch)
 	setIfDiff(a.sig.settingsSection, a.SettingsSection)
 	setIfDiff(a.sig.externalEditor, a.ExternalEditor)
+	setIfDiff(a.sig.themeSeg, themeModeToSegment(a.ThemeMode))
+	setIfDiff(a.sig.densitySeg, boolToInt(a.CompactDensity))
+	setIfDiff(a.sig.backgroundRuns, a.BackgroundRuns)
+	setIfDiff(a.sig.autoUpdateOn, !a.DisableAutoUpdate)
+	setIfDiff(a.sig.mobileSyncOn, a.MobileSyncEnabled && a.RemoteRunning())
+	setIfDiff(a.sig.showHookOutput, !a.HideHookOutput)
 	setIfDiff(a.sig.compactDensity, a.CompactDensity)
 	setIfDiff(a.sig.runSetupScript, a.RunSetupScript)
 	setIfDiff(a.sig.tmuxPersist, a.TmuxPersist)
@@ -536,6 +585,7 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.confirmDeleteOpen, a.ConfirmDelete.Open)
 	setIfDiff(a.sig.commitOpen, a.CommitModal.Open)
 	setIfDiff(a.sig.commitMsg, a.CommitModal.Message)
+	setIfDiff(a.sig.commitPush, a.CommitModal.Push)
 	setIfDiff(a.sig.newWorktreeOpen, a.NewWorktree.Open)
 	setIfDiff(a.sig.newWorktreeBranch, a.NewWorktree.BranchName)
 	setIfDiff(a.sig.newWorktreeBranchSearch, a.NewWorktree.BranchSearch)

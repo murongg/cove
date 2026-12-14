@@ -77,7 +77,7 @@ func (a *App) renderGoalMenu(pal components.Palette, pane *ChatPane, tab *ChatTa
 		if t.supportsGoal() {
 			controls := t.goalControls()
 			for _, control := range controls {
-				prompt := strings.Replace(control.Prompt, "/goal", goalPrefix(t.Provider, t), 1)
+				prompt := t.goalControlPrompt(control)
 				components.MenuItem(pal, key+control.LabelKey, goalControlIcon(control.LabelKey), a.t(control.LabelKey), prompt, nil).OnClick(func() {
 					dismiss()
 					if a.checkAgentCLI(t.Provider) && !a.isRemovingWorktree(t) {
@@ -145,11 +145,15 @@ func (a *App) renderTerminalGoals(pal components.Palette, pane *ChatPane, tab *C
 			pasteOrCopy("goal.objective", objective)
 		}
 		if t.AgentTerm != nil {
-			for _, c := range agent.GoalControls(provider) {
-				insert(c.LabelKey, c.Prompt)
+			for _, c := range t.goalControls() {
+				insert(c.LabelKey, t.goalControlPrompt(c))
 			}
 		}
 	})
+}
+
+func (t *Thread) goalControlPrompt(control agent.GoalControl) string {
+	return strings.Replace(control.Prompt, "/goal", goalPrefix(t.Provider, t), 1)
 }
 
 // Grok versions reporting structured goals also accept clear. Keep the

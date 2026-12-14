@@ -462,6 +462,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 							if notes == "" {
 								ui.Text(a.t("update.noNotes")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 							} else {
+								defer a.bindRenderMarkdownContext(nil, nil, &a.ReasoningMDOpts)()
 								markdown.View(formatMarkdownGitHubLinks(notes), &a.ReasoningMDOpts)
 							}
 						})
@@ -476,11 +477,11 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 						pct = 100
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-							ui.Text(statusText).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Text(statusText).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							if a.Update.Phase == UpdateDownloading && a.Update.Total > 0 {
 								ui.Textf("%s / %s · %d%%", formatByteSize(a.Update.Downloaded), formatByteSize(a.Update.Total), pct).
-									Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
+									Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 							}
 						})
 						// Progress track + fill bar.
@@ -502,7 +503,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 					if !hasAsset {
 						ui.Text(a.t("update.noAssetHint")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					}
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 						components.GhostButton(pal, a.t("update.skipVersion"), nil, pal.TextMuted, false).OnClick(func() {
 							if rel != nil {
 								a.SkippedVersion = rel.Version
@@ -563,7 +564,9 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 					ui.Text(a.t("update.errorTitle")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger))
 					if a.Update.ErrorMsg != "" {
 						components.Inset(pal).Style(s.Width(s.Fill), s.Padding(8, 10)).Children(func() {
-							ui.Text(a.Update.ErrorMsg).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))
+							ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(140)).Children(func() {
+								ui.Text(a.Update.ErrorMsg).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))
+							})
 						})
 					}
 				})

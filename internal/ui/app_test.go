@@ -618,9 +618,11 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err := tester.Click("简体中文"); err != nil {
 		t.Fatalf("click 简体中文 option: %v", err)
 	}
-	app.ThemeMode = 1
 	if err := tester.Click("浅色"); err != nil {
 		t.Fatalf("click 浅色 to re-render: %v", err)
+	}
+	if app.ThemeMode != 1 {
+		t.Fatalf("expected ThemeMode 1 (Light) after clicking 浅色, got %d", app.ThemeMode)
 	}
 	tester.Advance(260 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -2185,7 +2187,7 @@ func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
 	if err := tester.Click("Gemini 4 Neon"); err != nil {
 		t.Fatalf("pick Gemini 4 Neon: %v", err)
 	}
-	if err := tester.Click("XHigh"); err != nil {
+	if err := tester.Click(app.t("model.effort.xhigh")); err != nil {
 		t.Fatalf("pick XHigh effort: %v", err)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {

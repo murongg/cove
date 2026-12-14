@@ -121,9 +121,13 @@ func (a *App) setActivePage(page string) {
 		} else if a.activePage != "inbox" {
 			a.inboxCategory.Set(inboxAll)
 		}
+		if a.activePage != "inbox" && a.inboxQuery != nil {
+			a.inboxQuery.Set("")
+		}
 	}
 	a.activePage = page
 	if page == "" {
+		a.clearAutoUnreadVisibleThreads()
 		if a.ActiveThreadID != "" {
 			a.recordNav(a.ActiveThreadID)
 		} else {

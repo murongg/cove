@@ -98,6 +98,11 @@ type ChatTab struct {
 	// Per-tab draft state when ThreadID == "" (New Chat canvas).
 	NewSessionMode NewSessionMode
 	NewPrompt      string
+	blankModeSig   *ui.Signal[int]
+	tasksOpen      *ui.Signal[bool]
+	slashSelSig    *ui.Signal[int]
+	slashDismissed bool
+	slashLastInput string
 	NewPromptCaret int
 	NewSelStart    int
 	NewSelEnd      int
@@ -391,6 +396,9 @@ func (a *App) findPaneAndTab(paneID, tabID string) (*ChatPane, int, *ChatTab) {
 func (a *App) focusPane(p *ChatPane) {
 	prevFocused := a.FocusedPane
 	nextFocused := a.paneIndex(p)
+	if nextFocused != prevFocused {
+		a.closeTransientMenus()
+	}
 	a.FocusedPane = nextFocused
 	if tab := p.currentTab(); tab != nil && tab.ThreadID != "" {
 		a.ActiveThreadID = tab.ThreadID
@@ -412,6 +420,7 @@ func (p *ChatPane) threadTabIndex(threadID string) int {
 // openThreadInPane focuses an existing tab for threadID in pane, or replaces
 // an untouched blank tab, or appends a new tab.
 func (a *App) openThreadInPane(p *ChatPane, threadID string) {
+	a.closeTransientMenus()
 	a.activePage = ""
 	a.FocusedPane = a.paneIndex(p)
 	a.ActiveThreadID = threadID
@@ -478,6 +487,7 @@ func (a *App) openBlankTabInMode(p *ChatPane, mode NewSessionMode) *ChatTab {
 
 // openBlankTab appends and activates a fresh "New Chat" tab inside pane.
 func (a *App) openBlankTab(p *ChatPane) *ChatTab {
+	a.closeTransientMenus()
 	a.activePage = ""
 	a.FocusedPane = a.paneIndex(p)
 	tab := a.newBlankTab()
@@ -494,6 +504,7 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 	if tabIdx < 0 || tabIdx >= len(p.Tabs) {
 		return
 	}
+	a.closeTransientMenus()
 	prevThreadID := a.ActiveThreadID
 	p.removeTab(tabIdx)
 	if len(p.Tabs) == 0 {

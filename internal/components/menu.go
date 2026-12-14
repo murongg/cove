@@ -159,14 +159,14 @@ func MenuSubmenuTrigger(pal Palette, key string, icon, chevron *ui.SVG, label st
 		open.Set(true)
 	})
 	row.Children(func() {
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 			if icon != nil {
-				ui.Icon(icon).Style(s.FontSize(14), s.TextColor(pal.TextSecondary))
+				ui.Icon(icon).Style(s.FontSize(14), s.TextColor(pal.TextSecondary), s.NoShrink(true))
 			}
-			ui.Text(label).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true))
+			ui.Text(label).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 		})
 		if chevron != nil {
-			ui.Icon(chevron).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+			ui.Icon(chevron).Style(s.FontSize(13), s.TextColor(pal.TextMuted), s.NoShrink(true))
 		}
 	})
 	return row

@@ -12,7 +12,10 @@ import (
 
 func (a *App) renderAgentTasks(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	key := "tasks-" + pane.ID + "-" + tab.ID
-	open := ui.NewSignal(false)
+	if tab.tasksOpen == nil {
+		tab.tasksOpen = ui.NewSignal(false)
+	}
+	open := tab.tasksOpen
 	components.GhostButton(pal, a.tf("chat.backgroundTasks", map[string]any{"count": len(t.tasks)}), icons.terminal, pal.TextSecondary, false).
 		Key(key).OnClick(func() { open.Set(!open.Peek()) })
 	ui.Show(open, func() {

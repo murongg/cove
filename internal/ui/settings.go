@@ -30,6 +30,7 @@ func (a *App) closeSettings() {
 	a.MobileQRModalOpen = false
 	a.closeFontPicker()
 	a.closeModelPicker()
+	a.closeQuotaPopover()
 	a.clearAutoUnreadVisibleThreads()
 	if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
 		a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
@@ -111,9 +112,9 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 						ui.TextInputBase(a.sig.settingsSearch).
 							Placeholder(a.t("settings.searchPlaceholder")).
 							Key("settings-search").
-							Style(s.PlaceholderColor(pal.TextMuted), s.FontSize(12), s.TextColor(pal.Text), s.Grow(1))
+							Style(s.PlaceholderColor(pal.TextMuted), s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0))
 						ui.Show(func() bool { return a.sig.settingsSearch.Get() != "" }, func() {
-							clearBtn := ui.ButtonBase().Key("settings-search-clear").Label("Clear search").Style(
+							clearBtn := ui.ButtonBase().Key("settings-search-clear").Label(a.t("settings.clearSearch")).Style(
 								s.Width(16),
 								s.Height(16),
 								s.Radius(components.RadiusPill),
@@ -137,35 +138,38 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 					})
 				})
 
-				// Section navigation items.
-				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 10, 12, 10), s.Gap(2)).Children(func() {
-					type navDef struct {
-						id   int
-						key  string
-						icon *ui.SVG
-					}
-					items := []navDef{
-						{settingsSecGeneral, "settings.nav.general", icons.sliders},
-						{settingsSecAppearance, "settings.nav.appearance", icons.paletteIcon},
-						{settingsSecAgents, "settings.nav.agents", icons.terminal},
-						{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
-						{settingsSecRemote, "settings.nav.remote", icons.globe},
-						{settingsSecChat, "settings.nav.chat", icons.chatIcon},
-						{settingsSecNotifications, "settings.nav.notifications", icons.bell},
-					}
-					for _, item := range items {
-						it := item
-						components.NavItem(pal, it.key, it.icon, a.t(it.key), func() bool {
-							return a.sig.settingsSearch.Get() == "" && a.sig.settingsSection.Get() == it.id
-						}).OnClick(func() {
-							a.SettingsSection = it.id
-							a.SettingsSearch = ""
-							a.LangPicker.Open = false
-							a.closeFontPicker()
-							a.closeModelPicker()
-							a.markSettings()
-						})
-					}
+				// Section navigation items (scrollable in short windows or at high font zoom).
+				ui.ScrollView().Key("settings-nav-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(4, 10, 12, 10), s.Gap(2)).Children(func() {
+						type navDef struct {
+							id   int
+							key  string
+							icon *ui.SVG
+						}
+						items := []navDef{
+							{settingsSecGeneral, "settings.nav.general", icons.sliders},
+							{settingsSecAppearance, "settings.nav.appearance", icons.paletteIcon},
+							{settingsSecAgents, "settings.nav.agents", icons.brain},
+							{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
+							{settingsSecRemote, "settings.nav.remote", icons.globe},
+							{settingsSecChat, "settings.nav.chat", icons.chatIcon},
+							{settingsSecNotifications, "settings.nav.notifications", icons.bell},
+						}
+						for _, item := range items {
+							it := item
+							components.NavItem(pal, it.key, it.icon, a.t(it.key), func() bool {
+								return a.sig.settingsSearch.Get() == "" && a.sig.settingsSection.Get() == it.id
+							}).OnClick(func() {
+								a.SettingsSection = it.id
+								a.SettingsSearch = ""
+								a.LangPicker.Open = false
+								a.closeFontPicker()
+								a.closeModelPicker()
+								a.closeQuotaPopover()
+								a.markSettings()
+							})
+						}
+					})
 				})
 			})
 		})
@@ -297,7 +301,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 		if showName {
 			components.SettingRow(pal, nameTitle, nameDesc, func() {
 				ui.Box().Style(s.Width(250)).Children(func() {
-					components.TextField(pal, "set-ws-name", a.sig.workspaceName, "Cove Workspace").OnSubmit(func() {
+					components.TextField(pal, "set-ws-name", a.sig.workspaceName, a.t("settings.general.workspaceNamePlaceholder")).OnSubmit(func() {
 						a.WorkspaceName = a.sig.workspaceName.Peek()
 						if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
 							a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
@@ -348,22 +352,19 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 
 		if showEd {
 			components.SettingRow(pal, edTitle, edDesc, func() {
-				edSig := ui.NewSignal(a.ExternalEditor)
-				ui.Watch(edSig.Get, func(v, _ int) {
+				ui.Watch(a.sig.externalEditor.Get, func(v, _ int) {
 					if a.ExternalEditor != v {
 						a.ExternalEditor = v
-						a.sig.externalEditor.Set(v)
 						a.savePreferences()
 					}
 				})
-				components.Segmented(pal, edSig, false, "VS Code", "Cursor", "Zed")
+				components.Segmented(pal, a.sig.externalEditor, false, "VS Code", "Cursor", "Zed")
 			})
 		}
 
 		if showBackground {
 			components.SettingRow(pal, backgroundTitle, backgroundDesc, func() {
-				enabled := ui.NewSignal(a.BackgroundRuns)
-				components.Switch(pal, "set-background-runs", enabled, backgroundTitle, a.setBackgroundRuns)
+				components.Switch(pal, "set-background-runs", a.sig.backgroundRuns, backgroundTitle, a.setBackgroundRuns)
 			})
 		}
 
@@ -400,8 +401,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 
 		if showAutoUpd {
 			components.SettingRow(pal, autoUpdTitle, autoUpdDesc, func() {
-				autoSig := ui.NewSignal(!a.DisableAutoUpdate)
-				components.Switch(pal, "set-auto-update", autoSig, "Toggle "+autoUpdTitle, func(on bool) {
+				components.Switch(pal, "set-auto-update", a.sig.autoUpdateOn, a.tf("settings.toggleOption", map[string]any{"label": autoUpdTitle}), func(on bool) {
 					a.DisableAutoUpdate = !on
 					a.sig.disableAutoUpdate.Set(a.DisableAutoUpdate)
 					a.savePreferences()
@@ -458,8 +458,7 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 
 		if showMobile {
 			components.SettingRow(pal, mobileTitle, mobileDesc, func() {
-				mobileSig := ui.NewSignal(a.MobileSyncEnabled && a.RemoteRunning())
-				components.Switch(pal, "set-mobile-sync", mobileSig, "Toggle "+mobileTitle, func(on bool) {
+				components.Switch(pal, "set-mobile-sync", a.sig.mobileSyncOn, a.tf("settings.toggleOption", map[string]any{"label": mobileTitle}), func(on bool) {
 					_ = a.SetMobileSyncEnabled(on)
 				})
 			})
@@ -475,6 +474,7 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 							s.Align(s.Center),
 							s.Justify(s.SpaceBetween),
 							s.Gap(12),
+							s.Wrap(true),
 						).Children(func() {
 							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
 								ui.Box().Style(
@@ -582,29 +582,15 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 		if showTheme {
 			components.SettingRow(pal, themeTitle, themeDesc, func() {
 				// Map ThemeMode (0 System, 1 Light, 2 Dark) to visual order: Light | Dark | System.
-				segIdx := 2
-				switch a.ThemeMode {
-				case 1:
-					segIdx = 0
-				case 2:
-					segIdx = 1
-				}
-				themeSeg := ui.NewSignal(segIdx)
-				ui.Watch(themeSeg.Get, func(idx, _ int) {
-					nextMode := 0
-					switch idx {
-					case 0:
-						nextMode = 1
-					case 1:
-						nextMode = 2
-					}
+				ui.Watch(a.sig.themeSeg.Get, func(idx, _ int) {
+					nextMode := segmentToThemeMode(idx)
 					if a.ThemeMode != nextMode {
 						a.ThemeMode = nextMode
 						a.sig.themeMode.Set(nextMode)
 						a.savePreferences()
 					}
 				})
-				components.Segmented(pal, themeSeg, false,
+				components.Segmented(pal, a.sig.themeSeg, false,
 					a.t("settings.appearance.themeLight"),
 					a.t("settings.appearance.themeDark"),
 					a.t("settings.appearance.themeSystem"),
@@ -614,12 +600,7 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 
 		if showDens {
 			components.SettingRow(pal, densTitle, densDesc, func() {
-				densIdx := 0
-				if a.CompactDensity {
-					densIdx = 1
-				}
-				densSeg := ui.NewSignal(densIdx)
-				ui.Watch(densSeg.Get, func(idx, _ int) {
+				ui.Watch(a.sig.densitySeg.Get, func(idx, _ int) {
 					next := idx == 1
 					if a.CompactDensity != next {
 						a.CompactDensity = next
@@ -627,7 +608,7 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 						a.savePreferences()
 					}
 				})
-				components.Segmented(pal, densSeg, false,
+				components.Segmented(pal, a.sig.densitySeg, false,
 					a.t("settings.appearance.comfortable"),
 					a.t("settings.appearance.compact"),
 				)
@@ -636,15 +617,13 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 
 		if showDiff {
 			components.SettingRow(pal, diffTitle, diffDesc, func() {
-				diffSeg := ui.NewSignal(a.DiffLayout)
-				ui.Watch(diffSeg.Get, func(idx, _ int) {
+				ui.Watch(a.sig.diffLayout.Get, func(idx, _ int) {
 					if a.DiffLayout != idx {
 						a.DiffLayout = idx
-						a.sig.diffLayout.Set(idx)
 						a.savePreferences()
 					}
 				})
-				components.Segmented(pal, diffSeg, false, a.t("diff.unified"), a.t("diff.split"))
+				components.Segmented(pal, a.sig.diffLayout, false, a.t("diff.unified"), a.t("diff.split"))
 			})
 		}
 
@@ -924,7 +903,11 @@ func (a *App) renderAgentModelPickerButton(pal components.Palette, m modelOption
 
 func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 	if a.Win != nil && !a.agentUpdateChecked {
-		a.CheckAgentUpdates(false)
+		ui.Current().Post(func() {
+			if !a.agentUpdateChecked {
+				a.CheckAgentUpdates(false)
+			}
+		})
 	}
 	defaultModelLabel := a.t("settings.agents.defaultModel")
 	quotaMatch := matchesQuery(q, a.t("quota.title"), a.t("quota.tracking"), "quota", "usage")
@@ -944,12 +927,12 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 	checkingAny := a.isAnyAgentChecking()
 
 	ui.Column().Key("sec-agents").Style(s.Width(s.Fill)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(0, 0, 6, 0)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(0, 0, 6, 0), s.Wrap(true)).Children(func() {
 			ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Text(a.t("settings.nav.agents")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
 				ui.Text(a.t("settings.agents.subtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 			})
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true), s.Wrap(true)).Children(func() {
 				if len(availUpdates) >= 2 {
 					components.PrimaryButton(pal, a.tf("settings.agents.updateAll", map[string]any{"count": len(availUpdates)}), icons.arrowDown).
 						Key("agents-update-all").
@@ -1475,6 +1458,10 @@ func (a *App) renderAgentInlineInstallControls(pal components.Palette, m modelOp
 }
 
 func (a *App) renderSettingsAgentUpdateLogs(pal components.Palette, prov Provider, entry *AgentUpdateEntry) {
+	a.renderAgentUpdateLogs(pal, prov, entry, 44, pal.SurfaceMuted)
+}
+
+func (a *App) renderAgentUpdateLogs(pal components.Palette, prov Provider, entry *AgentUpdateEntry, padLeft float32, bg s.Color) {
 	if entry == nil {
 		return
 	}
@@ -1483,8 +1470,8 @@ func (a *App) renderSettingsAgentUpdateLogs(pal components.Palette, prov Provide
 	if !showError && !showLogs {
 		return
 	}
-	ui.Box().Key("agent-upd-inset-wrap-"+string(prov)).Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44)).Children(func() {
-		components.Inset(pal).Key("agent-upd-inset-"+string(prov)).Style(s.Width(s.Fill), s.Padding(7, 10)).Children(func() {
+	ui.Box().Key("agent-upd-inset-wrap-"+string(prov)).Style(s.Width(s.Fill), s.Padding(0, 0, 0, padLeft)).Children(func() {
+		components.Inset(pal).Key("agent-upd-inset-"+string(prov)).Style(s.Width(s.Fill), s.Padding(7, 10), s.Background(bg)).Children(func() {
 			ui.ScrollView().Key("agent-upd-log-scroll-"+string(prov)).Style(s.MaxHeight(96), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 					if showError {
@@ -1578,7 +1565,7 @@ func (a *App) claudeHookSnippet() string {
 func (a *App) renderSettingsChat(pal components.Palette, q string) bool {
 	shT, shD := a.t("settings.chat.showHookOutput"), a.t("settings.chat.showHookOutputDesc")
 
-	sSh := matchesQuery(q, shT, shD, "hook", "output", "runs", "chat", "reply")
+	sSh := matchesQuery(q, shT, shD, "hook", "output", "runs", "chat", "reply", "钩子", "输出", "对话")
 	if !sSh {
 		return false
 	}
@@ -1588,8 +1575,7 @@ func (a *App) renderSettingsChat(pal components.Palette, q string) bool {
 
 		if sSh {
 			components.SettingRow(pal, shT, shD, func() {
-				showSig := ui.NewSignal(!a.HideHookOutput)
-				components.Switch(pal, "sw-show-hook-output", showSig, "Toggle "+shT, func(on bool) {
+				components.Switch(pal, "sw-show-hook-output", a.sig.showHookOutput, a.tf("settings.toggleOption", map[string]any{"label": shT}), func(on bool) {
 					if a.HideHookOutput == !on {
 						return
 					}

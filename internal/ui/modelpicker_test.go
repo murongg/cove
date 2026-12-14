@@ -604,7 +604,7 @@ func TestWorktreeSpeed(t *testing.T) {
 		tester.Advance(300 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-speed-worktree.png"), tester.Image())
 	}
-	if rect, ok := tester.Find("XHigh"); !ok || rect.Y+rect.H > 828 {
+	if rect, ok := tester.Find(app.t("model.effort.xhigh")); !ok || rect.Y+rect.H > 828 {
 		t.Fatalf("effort off screen: %+v", rect)
 	}
 	for _, label := range []string{"Dismiss picker", "以对话方式打开"} {

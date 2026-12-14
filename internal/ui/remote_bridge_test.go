@@ -447,7 +447,7 @@ func TestMobileSyncTogglePersistenceAndQRModal(t *testing.T) {
 		t.Fatalf("expected MobileQRModalOpen=false after Done click")
 	}
 
-	if err := tester.Click("Toggle 手机端局域网实时同步"); err != nil {
+	if err := tester.Click(app.tf("settings.toggleOption", map[string]any{"label": app.t("settings.general.mobileSync")})); err != nil {
 		t.Fatalf("toggle mobile sync switch off: %v", err)
 	}
 	if app.MobileSyncEnabled || app.RemoteRunning() {

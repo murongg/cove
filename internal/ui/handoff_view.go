@@ -14,6 +14,12 @@ func (a *App) renderHandoffDialog(p components.Palette) {
 	if a.handoffOpen == nil {
 		a.handoffOpen = ui.NewSignal(false)
 	}
+	ui.Watch(a.handoffOpen.Get, func(open, prev bool) {
+		if !open && prev && a.handoff != nil && a.handoff.kind == handoffContinue {
+			a.handoff = nil
+			a.markOverlays()
+		}
+	})
 	components.Modal(p, a.handoffOpen, 496, "", func() {
 		ui.Dynamic(func() {
 			a.sig.overlayRev.Get()
@@ -122,7 +128,12 @@ func (a *App) renderHandoffFields(p components.Palette, f *handoffForm) {
 			if f.kind == handoffReview {
 				toggle("handoff.added", f.added, func(bool) { a.prepareReview(f, false) })
 				field("handoff.focus", f.note, 2)
-				if !f.loading && !strings.Contains(f.patch, "@@ ") {
+				if f.loading {
+					ui.Row().Key("handoff-loading-"+f.src.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Spinner().Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						ui.Text(a.t("handoff.loading")).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.Grow(1), s.MinWidth(0))
+					})
+				} else if !strings.Contains(f.patch, "@@ ") {
 					hint(a.t("handoff.empty"))
 				} else if strings.Contains(f.patch, omitted) {
 					hint(a.t("handoff.partial"))

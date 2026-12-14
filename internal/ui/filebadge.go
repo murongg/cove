@@ -237,54 +237,40 @@ func fileTypeSpecFor(name string) fileTypeSpec {
 }
 
 // fileBadgeColor resolves calibrated OKLCH ink colors for Light and Dark modes
-// so language glyphs stay crisp and restrained without neon glare.
+// so language glyphs stay crisp and restrained without neon glare. Using
+// style.LightDark ensures AdaptivePalette() (where pal.Dark is false) renders
+// the dark-mode ink automatically whenever the window theme is dark.
 func fileBadgeColor(pal components.Palette, tone fileBadgeTone) style.Color {
-	if pal.Dark {
-		switch tone {
-		case badgeToneBlue:
-			return style.Oklch(0.75, 0.145, 252)
-		case badgeToneCyan:
-			return style.Oklch(0.78, 0.12, 210)
-		case badgeToneOrange:
-			return style.Oklch(0.78, 0.15, 52)
-		case badgeToneAmber:
-			return style.Oklch(0.82, 0.135, 86)
-		case badgeToneEmerald:
-			return style.Oklch(0.78, 0.13, 158)
-		case badgeTonePurple:
-			return style.Oklch(0.76, 0.135, 304)
-		case badgeToneRed:
-			return style.Oklch(0.74, 0.15, 22)
-		case badgeTonePink:
-			return style.Oklch(0.76, 0.14, 348)
-		case badgeToneSlate:
-			return style.Oklch(0.74, 0.06, 248)
-		default:
-			return pal.TextMuted
-		}
-	}
+	var light, dark style.Color
 	switch tone {
 	case badgeToneBlue:
-		return style.Oklch(0.53, 0.165, 255)
+		light, dark = style.Oklch(0.53, 0.165, 255), style.Oklch(0.75, 0.145, 252)
 	case badgeToneCyan:
-		return style.Oklch(0.53, 0.125, 214)
+		light, dark = style.Oklch(0.53, 0.125, 214), style.Oklch(0.78, 0.12, 210)
 	case badgeToneOrange:
-		return style.Oklch(0.59, 0.165, 48)
+		light, dark = style.Oklch(0.59, 0.165, 48), style.Oklch(0.78, 0.15, 52)
 	case badgeToneAmber:
-		return style.Oklch(0.58, 0.14, 80)
+		light, dark = style.Oklch(0.58, 0.14, 80), style.Oklch(0.82, 0.135, 86)
 	case badgeToneEmerald:
-		return style.Oklch(0.50, 0.125, 160)
+		light, dark = style.Oklch(0.50, 0.125, 160), style.Oklch(0.78, 0.13, 158)
 	case badgeTonePurple:
-		return style.Oklch(0.52, 0.145, 304)
+		light, dark = style.Oklch(0.52, 0.145, 304), style.Oklch(0.76, 0.135, 304)
 	case badgeToneRed:
-		return style.Oklch(0.54, 0.165, 22)
+		light, dark = style.Oklch(0.54, 0.165, 22), style.Oklch(0.74, 0.15, 22)
 	case badgeTonePink:
-		return style.Oklch(0.55, 0.15, 348)
+		light, dark = style.Oklch(0.55, 0.15, 348), style.Oklch(0.76, 0.14, 348)
 	case badgeToneSlate:
-		return style.Oklch(0.47, 0.075, 250)
+		light, dark = style.Oklch(0.47, 0.075, 250), style.Oklch(0.74, 0.06, 248)
 	default:
 		return pal.TextMuted
 	}
+	if pal.Text.Themed() {
+		return style.LightDark(light, dark)
+	}
+	if pal.Dark {
+		return dark
+	}
+	return light
 }
 
 // renderFileTypeBadge renders the compact color-coded language emblem (e.g.
@@ -303,7 +289,7 @@ func renderFileTypeBadge(pal components.Palette, fileName string) {
 	}
 	ui.Text(spec.Glyph).Style(
 		style.FontSize(fs),
-		style.FontWeight(style.Medium),
+		style.FontWeight(components.WeightMedium),
 		style.TextColor(col),
 		style.SingleLine(true),
 		style.NoShrink(true),

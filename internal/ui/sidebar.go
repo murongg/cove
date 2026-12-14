@@ -208,18 +208,18 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 			s.NoShrink(true),
 			s.BorderWidth(1, 0, 0, 0),
 		).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Dynamic(func() {
 					a.sig.sidebarRev.Get()
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Success))
-					footLbl := "mygo · native"
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
+					footLbl := a.t("sidebar.footerStatus")
 					if port := a.hookPortLabel(); port != "" {
 						footLbl = a.tf("sidebar.hookLive", map[string]any{"port": port})
 					}
-					ui.Text(footLbl).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					ui.Text(footLbl).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 				})
 			})
-			ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Dynamic(func() {
 					a.sig.sidebarRev.Get()
 					if a.Runner == nil {

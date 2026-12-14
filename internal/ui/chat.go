@@ -103,6 +103,9 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 					})
 
 					if tab.showTUI(t) {
+						// Mount the session-link modal outside the terminalRev Dynamic so
+						// incoming PTY output never tears down the TextField or drops focus.
+						a.renderTerminalSessionLink(pal, tab, t)
 						ui.Dynamic(func() {
 							a.trackChat(&t.terminalRev)
 							_ = a.sig.locale.Get()
@@ -119,7 +122,6 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 					a.bindApprovalShortcuts(p, t)
 
 					scrollWrap := ui.Box().Style(style.Grow(1), style.Width(style.Fill))
-					wrapSize := scrollWrap.Size()
 					hasMessages := ui.NewMemo(func() bool {
 						a.trackChat(&t.outputRev)
 						return len(t.Messages) > 0
@@ -172,43 +174,44 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						ui.Show(func() bool {
 							return st.MaxY() > 40 && st.Y() < st.MaxY()-48
 						}, func() {
-							jump := ui.ButtonBase().Key("jump-bottom-"+tab.ID).
-								Style(
-									style.Position(style.Absolute),
-									style.Bottom(14),
-									style.ZIndex(10),
-									style.Padding(5, 12),
-									style.Radius(components.RadiusPill),
-									style.Background(pal.Surface),
-									style.BorderWidth(1),
-									style.BorderColor(pal.Border),
-									style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: pal.ShadowSoft}),
-									style.Gap(5),
-									style.Align(style.Center),
-									style.Cursor(style.CursorPointer),
-									style.Hover(style.Background(pal.SurfaceHover), style.BorderColor(pal.BorderStrong)),
-									style.Dynamic(func() style.Attr {
-										sz := wrapSize.Get()
-										if sz.Width > 140 {
-											return style.Left((sz.Width - 108) / 2)
-										}
-										return style.Right(16)
-									}),
-									components.FloatingPillTransition,
-									components.PressScale(0.96),
-								).
-								Label(a.t("chat.scrollToBottom"))
-							jump.Children(func() {
-								ui.Icon(icons.arrowDown).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-								ui.Text(func() string {
-									_ = a.sig.locale.Get()
-									return a.t("chat.scrollToBottom")
-								}).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
-							})
-							jump.OnClick(func() {
-								if pane.chatList != nil {
-									pane.chatList.ScrollToEnd()
-								}
+							ui.Row().Key("jump-bottom-wrap-"+tab.ID).PassThrough(true).Style(
+								style.Position(style.Absolute),
+								style.Left(0),
+								style.Right(0),
+								style.Bottom(14),
+								style.ZIndex(10),
+								style.Justify(style.Center),
+								style.Align(style.Center),
+								style.Padding(0, 12),
+							).Children(func() {
+								jump := ui.ButtonBase().Key("jump-bottom-"+tab.ID).
+									Style(
+										style.Padding(5, 12),
+										style.Radius(components.RadiusPill),
+										style.Background(pal.Surface),
+										style.BorderWidth(1),
+										style.BorderColor(pal.Border),
+										style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: pal.ShadowSoft}),
+										style.Gap(5),
+										style.Align(style.Center),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(pal.SurfaceHover), style.BorderColor(pal.BorderStrong)),
+										components.FloatingPillTransition,
+										components.PressScale(0.96),
+									).
+									Label(a.t("chat.scrollToBottom"))
+								jump.Children(func() {
+									ui.Icon(icons.arrowDown).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.NoShrink(true))
+									ui.Text(func() string {
+										_ = a.sig.locale.Get()
+										return a.t("chat.scrollToBottom")
+									}).Style(style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
+								})
+								jump.OnClick(func() {
+									if pane.chatList != nil {
+										pane.chatList.ScrollToEnd()
+									}
+								})
 							})
 						})
 					})
@@ -955,7 +958,6 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 	}
 
 	ui.Column().Key("tui-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Background(pal.Background)).Children(func() {
-		a.renderTerminalSessionLink(pal, tab, t)
 		if t.ForkPending || (t.AgentTermCmd == "" && t.needsTUISession()) {
 			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20), style.Gap(14)).Children(func() {
 				if t.ForkPending {
@@ -1071,6 +1073,12 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 }
 
 func (a *App) renderTerminalSessionLink(pal components.Palette, tab *ChatTab, th *Thread) {
+	if tab.sessionLinkOpen == nil {
+		tab.sessionLinkOpen = ui.NewSignal(false)
+	}
+	if tab.sessionLinkDraft == nil {
+		tab.sessionLinkDraft = ui.NewSignal("")
+	}
 	components.Modal(pal, tab.sessionLinkOpen, 360, a.t("chat.tuiLinkSession"), func() {
 		submit := func() {
 			id := strings.TrimSpace(tab.sessionLinkDraft.Peek())
@@ -1134,7 +1142,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 	}
 
 	ui.Column().Key("blank-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
-		ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.Padding(32, 24)).Children(func() {
+		ui.ScrollView().Key("blank-scroll-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Padding(32, 24)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 				ui.Dynamic(func() {
 					_ = a.sig.sidebarRev.Get()
@@ -1206,7 +1214,12 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							if effectiveMode == NewSessionQuick {
 								segIdx = 1
 							}
-							modeSig := ui.NewSignal(segIdx)
+							if tab.blankModeSig == nil {
+								tab.blankModeSig = ui.NewSignal(segIdx)
+							} else if tab.blankModeSig.Peek() != segIdx {
+								tab.blankModeSig.Set(segIdx)
+							}
+							modeSig := tab.blankModeSig
 							ui.Watch(modeSig.Get, func(idx, _ int) {
 								nextMode := NewSessionMainRepo
 								if idx == 1 {
@@ -1231,7 +1244,13 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 									)
 								})
 						} else {
-							modeSig := ui.NewSignal(int(effectiveMode))
+							segIdx := int(effectiveMode)
+							if tab.blankModeSig == nil {
+								tab.blankModeSig = ui.NewSignal(segIdx)
+							} else if tab.blankModeSig.Peek() != segIdx {
+								tab.blankModeSig.Set(segIdx)
+							}
+							modeSig := tab.blankModeSig
 							ui.Watch(modeSig.Get, func(modeIdx, _ int) {
 								nextMode := NewSessionMode(modeIdx)
 								if nextMode == tab.NewSessionMode {
@@ -1274,6 +1293,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 										btn := ui.ButtonBase().Key(fmt.Sprintf("%s-sug-%d", tab.ID, j)).
 											Style(
 												style.Grow(1),
+												style.MinWidth(0),
 												style.Padding(9, 13),
 												style.Radius(12),
 												style.Background(pal.Surface),
@@ -1287,7 +1307,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 											).
 											Label(sug)
 										btn.Children(func() {
-											ui.Text(sug).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+											ui.Text(sug).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.MinWidth(0))
 										})
 										btn.OnClick(func() {
 											a.focusPane(pane)
@@ -1421,7 +1441,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					if selectedEffort == "" {
 						selectedEffort = a.defaultEffortFor(model.Provider)
 					}
-					modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, len(a.Panes) > 1) + a.speedSuffix(tab.NewServiceTier)
+					modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, compact) + a.speedSuffix(tab.NewServiceTier)
 					startLabel := a.t("blank.startWorktree")
 					switch effectiveMode {
 					case NewSessionExistingWorktree:
@@ -1449,7 +1469,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						}
 					}
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-						ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
+						ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Wrap(true), style.Gap(2), style.Align(style.Center)).Children(func() {
 							components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, len(tab.Attachments) > 0).
 								Key("blank-attach-" + tab.ID).
 								OnClick(func() {
@@ -2692,7 +2712,7 @@ func (a *App) renderReasoningTextRow(pal components.Palette, pane *ChatPane, t *
 		ui.Show(expanded, func() {
 			ui.Box().Key("rs-body-"+key).Style(style.Padding(2, 8, 8, 22), style.Width(style.Fill), components.DisclosureTransition).Children(func() {
 				ui.Dynamic(func() {
-					defer a.bindRenderThread(t)()
+					defer a.bindRenderMarkdownContext(pane, t, &a.ReasoningMDOpts)()
 					markdown.View(formatMarkdownLinks(body.Get(), t.WorktreePath, false), a.markdownLinkOptions(&a.ReasoningMDOpts, pane, t))
 				})
 			})
@@ -3389,7 +3409,7 @@ func (a *App) renderChangedFilesCard(pal components.Palette, pane *ChatPane, t *
 
 	components.Card(pal).Key("cf-card-"+pane.ID+"-"+m.ID).Style(style.Padding(12, 14), style.Gap(6)).Children(func() {
 		// Header: "3 个已更改的文件  +7 -18          [👁‍🗨 / ⌄]"
-		hdr := ui.ButtonBase().Key("cf-hdr-"+hdrText).
+		hdr := ui.ButtonBase().Key("cf-hdr-"+pane.ID+"-"+m.ID).
 			Style(
 				style.Width(style.Fill),
 				style.Padding(2, 6, 4, 6),
@@ -3536,7 +3556,7 @@ func (a *App) bindApprovalShortcuts(pane *ChatPane, t *Thread) {
 			return
 		}
 		approve := func() {
-			if ap.State != ApprovalPending || a.focusedPane() != pane || t.pendingApproval() != ap || a.CommandPalette.Open || c.FocusTakesText() {
+			if ap.State != ApprovalPending || a.focusedPane() != pane || t.pendingApproval() != ap || a.hasBlockingOverlayOpen() || c.FocusTakesText() {
 				return
 			}
 			a.focusPane(pane)
@@ -3761,19 +3781,20 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 					style.BorderWidth(0, 0, 1, 0),
 				).
 				Children(func() {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Icon(icons.terminal).Style(style.FontSize(12), style.TextColor(pal.Text))
-						ui.Text(string(t.Provider)+" · libghostty-vt").Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+						ui.Icon(icons.terminal).Style(style.FontSize(12), style.TextColor(pal.Text), style.NoShrink(true))
+						ui.Text(providerDisplayName(t.Provider)+" · libghostty-vt").Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.NoShrink(true))
 						trayPath := t.WorktreePath
 						if trayPath == "" {
 							trayPath = "~"
 						}
-						ui.Text(trayPath).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+						ui.Text(trayPath).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true), style.MinWidth(0))
 					})
 					ui.Dynamic(func() {
 						_ = a.sig.locale.Get()
 						components.GhostButton(pal, a.t("chat.hideTray"), nil, pal.TextMuted, false).
 							Key("hide-tray-" + tab.ID).
+							Style(style.NoShrink(true)).
 							OnClick(func() {
 								tab.ShowTray = false
 								tab.ensureShowTraySig().Set(false)
@@ -4137,6 +4158,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							return ok
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
+							if a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
+								return true
+							}
 							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 {
 								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))
 							}
@@ -4189,6 +4213,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					ui.Dynamic(func() {
 						a.trackChat(&t.turnRev)
 						_ = a.sig.panesRev.Get()
+						_ = a.sig.showDiff.Get()
 						_ = a.sig.overlayRev.Get()
 						_ = a.sig.locale.Get()
 						isRunning, liveMsg := threadActiveRun(t)
@@ -4200,7 +4225,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 
 						compact := len(a.Panes) > 1
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-							ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+							ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Wrap(true), style.Gap(4), style.Align(style.Center)).Children(func() {
 								components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, len(tab.Attachments) > 0).
 									Key("comp-attach-" + tab.ID).
 									OnClick(func() {

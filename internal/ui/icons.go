@@ -274,7 +274,7 @@ func brandGhostButton(pal components.Palette, label string, p Provider, active b
 			if active {
 				w = components.WeightMedium
 			}
-			ui.Text(label).Style(style.FontSize(12), style.FontWeight(w), style.SingleLine(true))
+			ui.Text(label).Style(style.FontSize(12), style.FontWeight(w), style.SingleLine(true), style.MinWidth(0))
 		}
 	})
 	return btn

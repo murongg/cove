@@ -1341,7 +1341,15 @@ func (a *App) DisableLiveTerminal() {
 
 // NewTab opens a blank "New Chat" tab in the currently focused chat pane.
 func (a *App) NewTab() {
+	if a.ShowOnboarding {
+		return
+	}
+	if a.ShowSettings {
+		a.closeSettings()
+	}
+	a.activePage = ""
 	a.openBlankTab(a.focusedPane())
+	a.markTabs()
 }
 
 // SetLocale switches the active UI language (any supported BCP 47 tag in
@@ -1494,7 +1502,98 @@ func (a *App) toggleLocale() {
 	a.savePreferences()
 }
 
-// ToggleSidebar returns to the workspace and toggles its sidebar.
+// ToggleSettings opens or closes the Settings page (no-op during Onboarding).
+func (a *App) ToggleSettings() {
+	if a.ShowOnboarding {
+		return
+	}
+	if a.ShowSettings {
+		a.closeSettings()
+	} else {
+		a.OpenSettings()
+	}
+	a.markScreen()
+}
+
+// ToggleCommandPalette opens or closes the Cmd+K Command Palette.
+func (a *App) ToggleCommandPalette() {
+	if a.ShowOnboarding {
+		return
+	}
+	if a.CommandPalette.Open {
+		a.closeCommandPalette()
+	} else {
+		a.OpenCommandPalette()
+	}
+	a.markOverlays()
+}
+
+// CloseActiveTab closes the active tab in the focused pane when in Workspace mode.
+func (a *App) CloseActiveTab() {
+	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+		return
+	}
+	p := a.focusedPane()
+	a.closeTab(p, p.ActiveTab)
+	a.markPanes()
+}
+
+// RenameActiveTab opens the rename modal for the active tab in Workspace mode.
+func (a *App) RenameActiveTab() {
+	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+		return
+	}
+	p := a.focusedPane()
+	if tab := p.currentTab(); tab != nil {
+		a.startRenameTab(a.lang(), p, tab)
+		a.markOverlays()
+	}
+}
+
+// ToggleTerminalTray toggles the slide-up terminal tray for the active tab.
+func (a *App) ToggleTerminalTray() {
+	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+		return
+	}
+	if tab := a.activeTab(); tab != nil {
+		a.toggleTerminalTrayForTab(tab)
+		tab.ensureShowTraySig().Set(tab.ShowTray)
+		a.markChat()
+	}
+}
+
+// hasBlockingOverlayOpen reports whether any floating menu, picker, modal, or
+// lightbox is currently active and should prevent workspace shortcuts (such as
+// Enter-to-approve) from firing behind the overlay.
+func (a *App) hasBlockingOverlayOpen() bool {
+	if a.CommandPalette.Open ||
+		a.TabMenu.Open ||
+		a.ModelPicker.Open ||
+		a.SimplePicker.Open ||
+		a.LangPicker.Open ||
+		a.FontPicker.Open ||
+		a.sessionMenu.threadID != "" ||
+		a.repoMenu.id != "" ||
+		a.RenameTab.Open ||
+		a.ConfirmDelete.Open ||
+		a.CommitModal.Open ||
+		a.NewWorktree.Open ||
+		a.FolderImport.Open ||
+		a.Update.ModalOpen ||
+		a.MobileQRModalOpen ||
+		a.LightboxImagePath != "" {
+		return true
+	}
+	if a.quotaPopoverOpen != nil && a.quotaPopoverOpen.Peek() {
+		return true
+	}
+	if a.handoffOpen != nil && a.handoffOpen.Peek() {
+		return true
+	}
+	return false
+}
+
+// ToggleSidebar toggles the sidebar on the current page (Workspace, Inbox, or Agents).
 func (a *App) ToggleSidebar() {
 	if a.ShowOnboarding {
 		return
@@ -1502,7 +1601,18 @@ func (a *App) ToggleSidebar() {
 	if a.ShowSettings {
 		a.closeSettings()
 	}
-	a.activePage = ""
+	switch a.activePage {
+	case "inbox":
+		sig := a.ensureInboxCollapsed()
+		sig.Set(!sig.Peek())
+		a.markScreen()
+		return
+	case "agents":
+		sig := a.ensureAgentsCollapsed()
+		sig.Set(!sig.Peek())
+		a.markScreen()
+		return
+	}
 	a.SidebarHidden = !a.SidebarHidden
 	a.closeRepoMenu()
 	a.closeSessionMenu()
@@ -1525,9 +1635,15 @@ func (a *App) ToggleDiffPanel() {
 
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
-	a.ShowSettings = false
+	if a.ShowOnboarding {
+		return
+	}
+	if a.ShowSettings {
+		a.closeSettings()
+	}
 	a.activePage = ""
 	a.toggleSplitPane()
+	a.markPanes()
 }
 
 // EffectiveFontSize returns the normalized base UI font size in [11, 18].
@@ -1828,7 +1944,12 @@ func (a *App) resolvePalette() components.Palette {
 	userTheme.Text = pal.Text
 	userTheme.Muted = pal.TextMuted
 	userTheme.Link = pal.Link
-	userTheme.LinkWeight = 500
+	// Enforce DESIGN.md's strict two-weight hierarchy inside user bubbles too.
+	userTheme.StrongWeight = components.WeightMedium
+	userTheme.LinkWeight = components.WeightMedium
+	for i := range userTheme.Headings {
+		userTheme.Headings[i].Weight = components.WeightMedium
+	}
 	a.UserMDOpts.Theme = userTheme
 	if a.UserMDOpts.OnLink == nil {
 		a.UserMDOpts.OnLink = a.openMarkdownLink
@@ -1924,6 +2045,9 @@ func (a *App) View() {
 			if a.CommandPalette.Open || a.Update.ModalOpen || a.MobileQRModalOpen {
 				return
 			}
+			if a.closeQuotaPopover() {
+				return
+			}
 			if a.FontPicker.Open {
 				a.closeFontPicker()
 				a.markOverlays()
@@ -1968,9 +2092,6 @@ func (a *App) View() {
 			a.closeSessionMenu()
 		} else if a.repoMenu.id != "" {
 			a.closeRepoMenu()
-		} else if a.ModelPicker.Open {
-			a.closeModelPicker()
-			a.markOverlays()
 		} else if a.SimplePicker.Open {
 			a.SimplePicker.Open = false
 			a.markOverlays()
@@ -1987,7 +2108,7 @@ func (a *App) View() {
 	})
 
 	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+		if a.ShowOnboarding || a.ShowSettings {
 			return
 		}
 		a.ToggleSidebar()
@@ -2200,6 +2321,10 @@ func (a *App) renderToastViewport(pal components.Palette) {
 					case a.sig.activePage.Get() != "":
 						topPad = 18
 						leftPad = navRailWidth
+						page := a.sig.activePage.Get()
+						if (page == "inbox" && !a.ensureInboxCollapsed().Get()) || (page == "agents" && !a.ensureAgentsCollapsed().Get()) {
+							leftPad += a.sig.sidebarWidth.Get()
+						}
 					default:
 						topPad = 96
 						winBounds := a.currentWinBounds()

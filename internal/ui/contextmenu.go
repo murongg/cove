@@ -106,7 +106,14 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 			}
 			winBounds := a.currentWinBounds()
 			locale := a.lang()
-			menuX, menuY := components.ClampPosition(a.TabMenu.X, a.TabMenu.Y, tabMenuWidth, tabMenuEstH, 12, winBounds)
+			menuEstH := tabMenuEstH
+			if tab.ThreadID != "" {
+				menuEstH = 408
+				if th := a.threadByID(tab.ThreadID); th != nil && th.canFork() {
+					menuEstH = 444
+				}
+			}
+			menuX, menuY := components.ClampPosition(a.TabMenu.X, a.TabMenu.Y, tabMenuWidth, menuEstH, 12, winBounds)
 
 			components.MenuBackdrop("tab-menu-backdrop", 90, func() {
 				a.closeTabContextMenu()
@@ -447,12 +454,12 @@ func (a *App) renderCommitModal(pal components.Palette) {
 		ui.Dynamic(func() {
 			a.sig.overlayRev.Get()
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					ui.Text(a.CommitModal.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					ui.Text(a.CommitModal.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 				})
 				ui.Text(a.tf("commit.fileCount", map[string]any{"count": a.CommitModal.FileCount})).
-					Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 			})
 		})
 
@@ -460,46 +467,22 @@ func (a *App) renderCommitModal(pal components.Palette) {
 			OnSubmit(submitCommit).
 			AutoFocus()
 
-		ui.Dynamic(func() {
-			a.sig.overlayRev.Get()
-			toggleRow := ui.ButtonBase().Key("commit-push-row").Label(a.t("commit.pushToggle")).Style(
-				s.Width(s.Fill),
-				s.Padding(6, 4),
-				s.Radius(8),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.Gap(10),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(pal.SurfaceHover)),
-				components.HoverTransition,
-			).OnClick(func() {
-				a.CommitModal.Push = !a.CommitModal.Push
+		ui.Row().Key("commit-push-wrap").Style(
+			s.Width(s.Fill),
+			s.Padding(6, 4),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(10),
+		).Children(func() {
+			ui.Text(a.t("commit.pushToggle")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			components.Switch(pal, "commit-push-row", a.sig.commitPush, a.t("commit.pushToggle"), func(on bool) {
+				a.CommitModal.Push = on
 				a.markOverlays()
 			})
-			toggleRow.Children(func() {
-				ui.Text(a.t("commit.pushToggle")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
-				trackBg := pal.ControlTrack
-				justify := s.Start
-				thumb := pal.ControlThumb
-				if a.CommitModal.Push {
-					trackBg = pal.PrimaryBg
-					justify = s.End
-					thumb = pal.ControlThumbOn
-				}
-				ui.Row().Style(
-					s.Width(34),
-					s.Height(20),
-					s.Padding(2),
-					s.Radius(components.RadiusPill),
-					s.Background(trackBg),
-					s.Align(s.Center),
-					s.Justify(justify),
-					s.NoShrink(true),
-				).Children(func() {
-					ui.Box().Style(s.Width(16), s.Height(16), s.Radius(components.RadiusPill), s.Background(thumb))
-				})
-			})
+		})
 
+		ui.Dynamic(func() {
+			a.sig.overlayRev.Get()
 			ctaLabel := a.t("commit.onlyCommit")
 			if a.CommitModal.Push {
 				ctaLabel = a.t("commit.commitAndPush")
@@ -667,8 +650,8 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 						})
 					brTrig.Children(func() {
 						ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-							ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-							ui.Text(a.NewWorktree.BaseBranch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+							ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+							ui.Text(a.NewWorktree.BaseBranch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 						})
 						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					})
@@ -901,8 +884,8 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 										})
 										row.Children(func() {
 											ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-												ui.Icon(icons.branch).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-												ui.Text(b).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+												ui.Icon(icons.branch).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+												ui.Text(b).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 											})
 											if sel {
 												ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
@@ -935,51 +918,60 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 					s.ZIndex(111),
 					s.Overflow(s.Clip),
 				).Children(func() {
-					// Vendor brand icon tab bar.
+					// Vendor brand icon tab bar (horizontally scrollable so many enabled agents never clip).
 					ui.Dynamic(func() {
 						a.sig.overlayRev.Get()
 						prov := a.NewWorktree.Provider
 						agents := a.selectableAgents()
-						ui.Row().Style(
-							s.Width(s.Fill),
-							s.Padding(6, 10, 0, 10),
-							s.Gap(4),
-							s.BorderColor(pal.BorderSubtle),
-							s.Align(s.End),
-							s.BorderWidth(0, 0, 1, 0),
-						).Children(func() {
-							for _, m := range agents {
-								opt := m
-								active := opt.Provider == prov
-								tabAttrs := []s.Attr{
-									s.Padding(6, 12, 8, 12),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Cursor(s.CursorPointer),
-									s.Radius(8, 8, 0, 0),
-									s.BorderWidth(0, 0, 2, 0),
-								}
-								if active {
-									tabAttrs = append(tabAttrs, s.BorderColor(pal.Text))
-								} else {
-									tabAttrs = append(tabAttrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
-								}
-								tab := ui.ButtonBase().Key("nw-prov-" + string(opt.Provider)).Label(opt.Name).Style(tabAttrs...).OnClick(func() {
-									if !active {
-										a.NewWorktree.Provider = opt.Provider
-										a.NewWorktree.ServiceTier = ""
-										a.NewWorktree.ModelID = a.defaultModelIDFor(opt.Provider)
-										a.NewWorktree.Effort = a.defaultEffortFor(opt.Provider)
-										a.NewWorktree.ModelSearch = ""
-										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
-										a.refreshWorkspaceModelsAsync(opt.Provider, expandHome(repo.Path))
-										a.markOverlays()
+						ui.ScrollView().
+							Key("nw-prov-tabs").
+							Scrollbars(false).
+							Style(
+								s.Direction(s.Horizontal),
+								s.Overflow(s.ScrollX),
+								s.Width(s.Fill),
+								s.BorderColor(pal.BorderSubtle),
+								s.BorderWidth(0, 0, 1, 0),
+							).Children(func() {
+							ui.Row().Style(
+								s.Padding(6, 10, 0, 10),
+								s.Gap(4),
+								s.Align(s.End),
+							).Children(func() {
+								for _, m := range agents {
+									opt := m
+									active := opt.Provider == prov
+									tabAttrs := []s.Attr{
+										s.Padding(6, 12, 8, 12),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Cursor(s.CursorPointer),
+										s.Radius(8, 8, 0, 0),
+										s.BorderWidth(0, 0, 2, 0),
+										s.NoShrink(true),
 									}
-								})
-								tab.Children(func() {
-									renderProviderIcon(opt.Provider, 17, pal)
-								})
-							}
+									if active {
+										tabAttrs = append(tabAttrs, s.BorderColor(pal.Text))
+									} else {
+										tabAttrs = append(tabAttrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+									}
+									tab := ui.ButtonBase().Key("nw-prov-" + string(opt.Provider)).Label(opt.Name).Style(tabAttrs...).OnClick(func() {
+										if !active {
+											a.NewWorktree.Provider = opt.Provider
+											a.NewWorktree.ServiceTier = ""
+											a.NewWorktree.ModelID = a.defaultModelIDFor(opt.Provider)
+											a.NewWorktree.Effort = a.defaultEffortFor(opt.Provider)
+											a.NewWorktree.ModelSearch = ""
+											a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+											a.refreshWorkspaceModelsAsync(opt.Provider, expandHome(repo.Path))
+											a.markOverlays()
+										}
+									})
+									tab.Children(func() {
+										renderProviderIcon(opt.Provider, 17, pal)
+									})
+								}
+							})
 						})
 					})
 
@@ -1081,7 +1073,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 									row.Children(func() {
 										ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 											renderBrandIcon(ic, 14, icColor)
-											ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+											ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 										})
 										if matched {
 											ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))
@@ -1138,7 +1130,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 								})
 								for _, eo := range activeChoice.Efforts {
 									opt := eo
-									shortLbl := shortEffortPillLabel(opt.Level, opt.Label)
+									shortLbl := a.localizedEffortLabel(opt.Level, opt.Label)
 									selected := a.NewWorktree.Effort != "" && strings.EqualFold(curEff, opt.Level)
 									effBtn(opt.Level, shortLbl, selected, func() {
 										if opt.ModelID != "" {
@@ -1158,25 +1150,6 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			})
 		})
 	})
-}
-
-func shortEffortPillLabel(level, fallback string) string {
-	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "low":
-		return "Low"
-	case "medium":
-		return "Med"
-	case "high":
-		return "High"
-	case "xhigh", "extra_high", "extra-high":
-		return "XHigh"
-	case "max":
-		return "Max"
-	case "ultra":
-		return "Ultra"
-	default:
-		return fallback
-	}
 }
 
 // renderLangPickerPopover draws the floating multi-language menu anchored below
@@ -1238,8 +1211,8 @@ func (a *App) renderLangPickerPopover(pal components.Palette) {
 							if sysSelected {
 								weight = components.WeightMedium
 							}
-							ui.Text(sysLabel).Style(s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true))
-							ui.Text(i18n.ShortLabel(c.Locale())).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							ui.Text(sysLabel).Style(s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+							ui.Text(i18n.ShortLabel(c.Locale())).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						})
 						if sysSelected {
 							ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))
@@ -1304,9 +1277,9 @@ func (a *App) renderFolderImportModal(pal components.Palette) {
 
 			// Target parent folder path summary.
 			components.Inset(pal).Style(s.Padding(10, 12), s.Gap(4)).Children(func() {
-				ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
-					ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
-					ui.Text(state.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+				ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					ui.Text(state.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 					components.Badge(pal.Surface, pal.TextSecondary, a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(state.SubRepos)}))
 				})
 				ui.Text(state.Root).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))

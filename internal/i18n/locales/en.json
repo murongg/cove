@@ -1051,5 +1051,11 @@
   "settings.remote.customApply": "Apply",
   "settings.remote.customClear": "Clear",
   "settings.remote.customStatusReady": "Configured",
-  "settings.remote.customStatusOff": "Not set"
+  "settings.remote.customStatusOff": "Not set",
+  "sidebar.footerStatus": "Local · Native",
+  "settings.clearSearch": "Clear search",
+  "settings.toggleOption": "Toggle {label}",
+  "settings.general.workspaceNamePlaceholder": "Cove Workspace",
+  "agents.detecting": "Detecting installed CLI tools…",
+  "handoff.loading": "Preparing workspace diff…"
 }

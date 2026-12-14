@@ -1051,5 +1051,11 @@
   "settings.remote.customApply": "적용",
   "settings.remote.customClear": "지우기",
   "settings.remote.customStatusReady": "설정됨",
-  "settings.remote.customStatusOff": "미설정"
+  "settings.remote.customStatusOff": "미설정",
+  "sidebar.footerStatus": "로컬 · 네이티브",
+  "settings.clearSearch": "검색 지우기",
+  "settings.toggleOption": "{label} 전환",
+  "settings.general.workspaceNamePlaceholder": "Cove 워크스페이스",
+  "agents.detecting": "설치된 CLI 도구 감지 중…",
+  "handoff.loading": "작업 공간 변경 사항 준비 중…"
 }
