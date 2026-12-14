@@ -24,7 +24,7 @@ var version = "dev"
 //go:embed assets/icon.png
 var appIconPNG []byte
 
-func buildMenu(app *coveui.App, locale string) *mygo.Menu {
+func buildMenu(app *coveui.App, locale string, remoteMode bool) *mygo.Menu {
 	t := func(k string) string { return i18n.T(locale, k) }
 	langItems := []*mygo.MenuItem{
 		{
@@ -196,7 +196,9 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				},
 			},
 			{
-				Label: t("app.menu.checkAgentUpdates"),
+				ID:       "checkAgentUpdates",
+				Disabled: remoteMode,
+				Label:    t("app.menu.checkAgentUpdates"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
 						app.Win.Update(func() {
@@ -210,6 +212,8 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				},
 			},
 			{
+				ID:          "settings",
+				Disabled:    remoteMode,
 				Label:       t("app.menu.settings"),
 				Accelerator: "CmdOrCtrl+,",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -219,7 +223,9 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				},
 			},
 			{
-				Label: t("app.menu.setupGuide"),
+				ID:       "setupGuide",
+				Disabled: remoteMode,
+				Label:    t("app.menu.setupGuide"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
 						app.Win.Update(func() {
@@ -285,10 +291,15 @@ func main() {
 		if app.LocaleOverride != "" {
 			mygo.App.SetLocale(app.LocaleOverride)
 		}
-		app.OnLocaleChanged = func(locale string) {
-			mygo.App.SetMenu(buildMenu(app, locale))
+		remoteMode := false
+		app.OnRemoteModeChanged = func(active bool) {
+			remoteMode = active
+			mygo.App.SetMenu(buildMenu(app, mygo.App.Locale(), remoteMode))
 		}
-		mygo.App.SetMenu(buildMenu(app, mygo.App.Locale()))
+		app.OnLocaleChanged = func(locale string) {
+			mygo.App.SetMenu(buildMenu(app, locale, remoteMode))
+		}
+		mygo.App.SetMenu(buildMenu(app, mygo.App.Locale(), remoteMode))
 		_ = mygo.App.Dock.SetIcon(appIconPNG)
 
 		app.Win = mygo.NewWindow(mygo.WindowOptions{

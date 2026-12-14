@@ -39,6 +39,7 @@ const defaultSidebarWidth = 260
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
+	hosts            hostPicker
 	activePage       string
 	selectedAgent    *ui.Signal[Provider]
 	agentsCollapsed  *ui.Signal[bool]
@@ -88,7 +89,8 @@ type App struct {
 
 	// OnLocaleChanged notifies the desktop host (e.g. main.go menu bar) when
 	// the active UI locale changes from anywhere in the UI.
-	OnLocaleChanged func(locale string)
+	OnLocaleChanged     func(locale string)
+	OnRemoteModeChanged func(active bool)
 
 	// Per-provider selectable models (populated with defaults + live `agy models`)
 	// and user's last-picked provider, model, thinking effort, permission mode, and per-repo base branch.
@@ -274,6 +276,7 @@ type App struct {
 func NewApp() *App {
 	repos, threads := seedData()
 	a := &App{
+		hosts:          newHostPicker(),
 		Repos:          repos,
 		Threads:        threads,
 		ActiveThreadID: threads[0].ID,
@@ -363,6 +366,7 @@ func NewApp() *App {
 // ApplyPreferences loads persisted onboarding/language/agent settings into App.
 func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.PrefsPath = path
+	a.loadHosts()
 	a.ShowOnboarding = !p.Onboarded
 	a.OnboardingStep = 0
 	a.LocaleOverride = p.Locale
@@ -1379,6 +1383,10 @@ func (a *App) SavePreferences() {
 
 // OpenSettings toggles or opens the Arc-styled Settings page.
 func (a *App) OpenSettings() {
+	if a.remoteWorkspace() != nil {
+		a.toast(a.t("hosts.unsupported"))
+		return
+	}
 	a.ShowOnboarding = false
 	a.closeTransientMenus()
 	a.CommandPalette.Open = false
@@ -1391,6 +1399,10 @@ func (a *App) OpenSettings() {
 
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
+	if a.remoteWorkspace() != nil {
+		a.toast(a.t("hosts.unsupported"))
+		return
+	}
 	a.closeTransientMenus()
 	a.CommandPalette.Open = false
 	a.OnboardingStep = 0
@@ -1408,6 +1420,10 @@ func (a *App) DisableLiveTerminal() {
 
 // NewTab opens a blank "New Chat" tab in the currently focused chat pane.
 func (a *App) NewTab() {
+	if r := a.remoteWorkspace(); r != nil {
+		r.selectTab("")
+		return
+	}
 	if a.ShowOnboarding {
 		return
 	}
@@ -1665,6 +1681,11 @@ func (a *App) hasBlockingOverlayOpen() bool {
 
 // ToggleSidebar toggles the sidebar on the current page (Workspace, Inbox, or Agents).
 func (a *App) ToggleSidebar() {
+	if r := a.remoteWorkspace(); r != nil {
+		r.hidden = !r.hidden
+		bumpSig(r.layout)
+		return
+	}
 	if a.ShowOnboarding {
 		return
 	}
@@ -1691,6 +1712,10 @@ func (a *App) ToggleSidebar() {
 
 // ToggleDiffPanel returns to the workspace and toggles the changes inspector.
 func (a *App) ToggleDiffPanel() {
+	if r := a.remoteWorkspace(); r != nil {
+		r.toggleDiff()
+		return
+	}
 	if a.ShowOnboarding {
 		return
 	}
@@ -1705,6 +1730,10 @@ func (a *App) ToggleDiffPanel() {
 
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
+	if r := a.remoteWorkspace(); r != nil {
+		r.toggleSplit()
+		return
+	}
 	if a.ShowOnboarding {
 		return
 	}
@@ -1856,6 +1885,12 @@ func (a *App) Close() {
 		}
 	}
 	a.cancelLifecycle()
+	if a.hosts.cancel != nil {
+		a.hosts.cancel()
+	}
+	if r := a.remoteWorkspace(); r != nil {
+		r.cancel()
+	}
 	if a.background.disconnect != nil {
 		a.background.disconnect()
 	}
@@ -2080,6 +2115,9 @@ func (a *App) View() {
 	// Global desktop shortcuts live on the root retained view and check active
 	// screen state inside each handler so shortcuts never duplicate or leak.
 	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
+		if a.remoteWorkspace() != nil {
+			return
+		}
 		if a.ShowOnboarding {
 			return
 		}
@@ -2091,6 +2129,10 @@ func (a *App) View() {
 		a.markOverlays()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
+		if r := a.remoteWorkspace(); r != nil {
+			a.OpenSettings()
+			return
+		}
 		if a.ShowOnboarding {
 			return
 		}
@@ -2124,6 +2166,10 @@ func (a *App) View() {
 		a.ResetFontSize()
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if r := a.remoteWorkspace(); r != nil {
+			a.hosts.open.Set(false)
+			return
+		}
 		if a.ShowOnboarding {
 			return
 		}
@@ -2200,21 +2246,25 @@ func (a *App) View() {
 		a.ToggleSidebar()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+		if a.ShowOnboarding || a.ShowSettings || (a.activePage != "" && a.remoteWorkspace() == nil) {
 			return
 		}
 		a.ToggleDiffPanel()
 	})
 	openNewTab := func() {
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+		if a.ShowOnboarding || a.ShowSettings || (a.activePage != "" && a.remoteWorkspace() == nil) {
 			return
 		}
-		a.openBlankTab(a.focusedPane())
+		a.NewTab()
 		a.markTabs()
 	}
 	ui.Shortcut(ui.Cmd, ui.KeyT, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyN, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+		if r := a.remoteWorkspace(); r != nil {
+			r.closeTab(r.active)
+			return
+		}
 		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
@@ -2223,6 +2273,9 @@ func (a *App) View() {
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
+		if a.remoteWorkspace() != nil {
+			return
+		}
 		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
@@ -2233,6 +2286,10 @@ func (a *App) View() {
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
+		if r := a.remoteWorkspace(); r != nil {
+			r.toggleSplit()
+			return
+		}
 		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
@@ -2240,6 +2297,9 @@ func (a *App) View() {
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
+		if a.remoteWorkspace() != nil {
+			return
+		}
 		if a.ShowOnboarding || a.ShowSettings || !a.canNavBack() {
 			return
 		}
@@ -2247,6 +2307,9 @@ func (a *App) View() {
 		a.Sync()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketRight, func() {
+		if a.remoteWorkspace() != nil {
+			return
+		}
 		if a.ShowOnboarding || a.ShowSettings || !a.canNavForward() {
 			return
 		}
@@ -2257,6 +2320,12 @@ func (a *App) View() {
 	for i, key := range tabNumKeys {
 		idx := i
 		ui.Shortcut(ui.Cmd, key, func() {
+			if r := a.remoteWorkspace(); r != nil {
+				if len(r.tabs) > 0 {
+					r.selectTab(r.tabs[min(idx, len(r.tabs)-1)])
+				}
+				return
+			}
 			if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 				return
 			}
@@ -2274,6 +2343,9 @@ func (a *App) View() {
 		})
 	}
 	ui.Shortcut(ui.Ctrl, ui.KeyBackquote, func() {
+		if a.remoteWorkspace() != nil {
+			return
+		}
 		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 			return
 		}
@@ -2300,6 +2372,9 @@ func (a *App) View() {
 		if trimmed := strings.TrimSpace(winLoc); trimmed != "" {
 			a.lastLocale = i18n.Normalize(trimmed)
 		}
+		if r := a.hosts.current.Get(); r != nil {
+			return "remote:" + r.host.URL + ":" + loc + ":" + winLoc
+		}
 		if a.sig.showOnboarding.Get() {
 			return "onboarding:" + loc + ":" + winLoc
 		}
@@ -2322,6 +2397,8 @@ func (a *App) View() {
 			activePal := a.resolvePalette()
 			ui.DynamicOn(screenMode, func(mode string) {
 				switch {
+				case strings.HasPrefix(mode, "remote:"):
+					a.remoteWorkspace().render(activePal)
 				case strings.HasPrefix(mode, "onboarding:"):
 					a.renderOnboarding(activePal)
 				default:
@@ -2367,6 +2444,7 @@ func (a *App) View() {
 			a.renderUpdateModal(activePal)
 			a.renderImageLightbox(activePal)
 			a.renderCommandPalette(activePal)
+			a.renderHosts(activePal)
 		})
 		a.renderToastViewport(pal)
 	})

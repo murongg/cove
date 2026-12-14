@@ -212,6 +212,7 @@ func (a *App) renderNavRail(p components.Palette) {
 				}),
 			)
 		})
+		a.hostButton(p)
 		for _, item := range []struct {
 			page, label string
 			icon        *ui.SVG

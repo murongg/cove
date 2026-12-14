@@ -211,6 +211,9 @@ func (a *App) StartAutoAgentUpdateCheck() {
 // OpenAgentSettingsAndCheckUpdates opens Settings directly to the Agents tab
 // and triggers a manual update check for all installed CLI agents.
 func (a *App) OpenAgentSettingsAndCheckUpdates() {
+	if a.remoteWorkspace() != nil {
+		return
+	}
 	a.SettingsSection = settingsSecAgents
 	a.OpenSettings()
 	a.CheckAgentUpdates(true)

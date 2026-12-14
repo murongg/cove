@@ -144,6 +144,16 @@ On Windows, Cove looks for each supported agent CLI in your default WSL distribu
 
 When sharing a linked worktree between Windows Git and Linux Git, both need to be able to resolve its Git metadata paths. Recent Git versions support relative links for this setup.
 
+## Connect from another desktop
+
+1. On the host, enable sync under **Settings → Remote & Mobile**. Open the pairing QR dialog to see the address and one-time code. For a headless host, use the address and code printed by `cove serve`.
+2. On the second computer, click the globe in the left rail (**Switch host**), enter the full address and code, and choose **Pair and connect**. Keep the `/h/…` path for a relay. Use a trusted LAN, Tailscale, or HTTPS.
+3. Check the host name in the title bar. Continue chats, handle approvals and questions, review diffs, commit and push, or create a PR. Enter paths on the host when adding folders. Worktrees and agents run there.
+
+Choose **Switch host → This computer** to return. Cove keeps separate tabs, split views, and drafts for each host while the app runs. Pairing credentials persist in `remote-hosts.json` in the configuration directory. Forgetting a host removes the local record only. The client resyncs after a disconnect. Check the host before retrying an action whose outcome is unclear.
+
+Remote terminals, TUI mode, attachments, opening a local editor, inline review comments, and worktree deletion are unavailable. Queue controls depend on host support.
+
 ## Mobile Sync & Headless Mode (`cove serve`)
 
 Desktop starts or connects to one resident `cove serve` process per user configuration directory. The standalone `cove-serve` binary can host the same workspace. Only one local desktop can edit it at a time. Closing the window leaves background turns, queued follow-ups and enabled mobile sync running. Reopen Cove to reconnect. Interactive terminals and turns started with background runs turned off still close with the window.

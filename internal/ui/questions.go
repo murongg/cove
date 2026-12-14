@@ -511,8 +511,6 @@ func (a *App) renderQuestionCard(
 	if qCard == nil || len(qCard.Questions) == 0 {
 		return
 	}
-	qCard.ensureAnswerSlices()
-	revSig := qCard.ensureRev()
 
 	// Only the latest completed message in an idle thread—or a live bidirectional
 	// reverse-RPC questionnaire awaiting the user's answer—stays interactive so
@@ -530,6 +528,20 @@ func (a *App) renderQuestionCard(
 	if t != nil && t.background != nil && qCard.backgroundPending && !qCard.Submitted {
 		interactive = true
 	}
+	actions := questionActions{focus: func() { a.focusPane(pane) }, submit: func() { a.submitQuestionCard(pane, tab, t, qCard) }}
+	if qCard.ReplyAsMessage {
+		actions.cancel = func() { a.skipAsyncQuestion(t, qCard); a.Sync() }
+	} else if qCard.Responder != nil {
+		actions.cancel = func() { a.replyToQuestion(pane, t, qCard, nil) }
+	}
+	a.questionForm(pal, pane.ID, cardID, tab, qCard, interactive, actions)
+}
+
+type questionActions struct{ focus, submit, cancel func() }
+
+func (a *App) questionForm(pal components.Palette, paneID, cardID string, tab *ChatTab, qCard *QuestionCardState, interactive bool, actions questionActions) {
+	qCard.ensureAnswerSlices()
+	revSig := qCard.ensureRev()
 	total := len(qCard.Questions)
 
 	title := a.t("chat.questionTitle")
@@ -547,7 +559,7 @@ func (a *App) renderQuestionCard(
 	} else if !interactive {
 		cardAttrs = []style.Attr{style.Padding(12, 14), style.Gap(12), style.BorderColor(pal.BorderSubtle)}
 	}
-	box := components.Card(pal).Key("qcard-" + pane.ID + "-" + cardID).Style(cardAttrs...)
+	box := components.Card(pal).Key("qcard-" + paneID + "-" + cardID).Style(cardAttrs...)
 	if interactive && tab != nil {
 		if tab.questionTargets == nil {
 			tab.questionTargets = map[*QuestionCardState]ui.Element{}
@@ -583,7 +595,7 @@ func (a *App) renderQuestionCard(
 				})
 			})
 		} else {
-			hdr := ui.ButtonBase().Key("qhdr-"+pane.ID+"-"+cardID).
+			hdr := ui.ButtonBase().Key("qhdr-"+paneID+"-"+cardID).
 				Style(
 					style.Width(style.Fill),
 					style.Padding(2, 4),
@@ -619,7 +631,7 @@ func (a *App) renderQuestionCard(
 				})
 			})
 			hdr.OnClick(func() {
-				a.focusPane(pane)
+				actions.focus()
 				qCard.Collapsed = !qCard.Collapsed
 				qCard.bump()
 				a.markChat()
@@ -635,10 +647,10 @@ func (a *App) renderQuestionCard(
 			ans := &qCard.Answers[qIdx]
 
 			if qIdx > 0 {
-				components.Divider(pal).Key(fmt.Sprintf("qdiv-%s-%s-%d", pane.ID, cardID, qIdx))
+				components.Divider(pal).Key(fmt.Sprintf("qdiv-%s-%s-%d", paneID, cardID, qIdx))
 			}
 
-			ui.Column().Key(fmt.Sprintf("qsec-%s-%s-%d", pane.ID, cardID, qIdx)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Key(fmt.Sprintf("qsec-%s-%s-%d", paneID, cardID, qIdx)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 				if strings.TrimSpace(question.Prompt) != "" || question.MultiSelect {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Start)).Children(func() {
 						if total > 1 {
@@ -676,7 +688,7 @@ func (a *App) renderQuestionCard(
 								option.Label = a.t(option.LabelKey)
 							}
 							selected := optIdx < len(ans.Selected) && ans.Selected[optIdx]
-							rowKey := fmt.Sprintf("qopt-%s-%s-%d-%d", pane.ID, cardID, qIdx, optIdx)
+							rowKey := fmt.Sprintf("qopt-%s-%s-%d-%d", paneID, cardID, qIdx, optIdx)
 
 							if interactive {
 								btnAttrs := []style.Attr{
@@ -705,7 +717,7 @@ func (a *App) renderQuestionCard(
 									Label(fmt.Sprintf("%d. %s", option.Number, option.Label)).
 									Style(btnAttrs...).
 									OnClick(func() {
-										a.focusPane(pane)
+										actions.focus()
 										qCard.toggleOption(qIdx, optIdx)
 									}).
 									Children(func() {
@@ -785,7 +797,7 @@ func (a *App) renderQuestionCard(
 					// Kept outside the option ui.Dynamic so typing in TextField never
 					// remounts or blurs the input.
 					if interactive && !question.HasOther {
-						otherKey := fmt.Sprintf("qother-%s-%s-%d", pane.ID, cardID, qIdx)
+						otherKey := fmt.Sprintf("qother-%s-%s-%d", paneID, cardID, qIdx)
 						otherSig := ans.ensureOtherSig()
 						ui.Watch(otherSig.Get, func(v, _ string) {
 							ans.OtherText = v
@@ -837,7 +849,7 @@ func (a *App) renderQuestionCard(
 									style.Cursor(style.CursorPointer),
 								).
 								OnClick(func() {
-									a.focusPane(pane)
+									actions.focus()
 									qCard.toggleOther(qIdx)
 								}).
 								Children(func() {
@@ -854,7 +866,7 @@ func (a *App) renderQuestionCard(
 							}, func() {
 								components.TextField(
 									pal,
-									fmt.Sprintf("qother-in-%s-%s-%d", pane.ID, cardID, qIdx),
+									fmt.Sprintf("qother-in-%s-%s-%d", paneID, cardID, qIdx),
 									otherSig,
 									a.t("chat.questionOtherPlaceholder"),
 								).Password(question.IsSecret).OnSubmit(submitIfReady).AutoFocus()
@@ -866,7 +878,7 @@ func (a *App) renderQuestionCard(
 							label += ": " + strings.TrimSpace(ans.OtherText)
 						}
 						ui.Row().
-							Key(fmt.Sprintf("qother-ro-%s-%s-%d", pane.ID, cardID, qIdx)).
+							Key(fmt.Sprintf("qother-ro-%s-%s-%d", paneID, cardID, qIdx)).
 							Style(
 								style.Width(style.Fill),
 								style.Padding(7, 11),
@@ -899,25 +911,20 @@ func (a *App) renderQuestionCard(
 						_ = qCard.Answers[i].otherSig.Get()
 					}
 				}
-				ui.Row().Key("qfoot-"+pane.ID+"-"+cardID).Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Row().Key("qfoot-"+paneID+"-"+cardID).Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-						if qCard.ReplyAsMessage {
-							components.GhostButton(pal, a.t("chat.questionSkip"), nil, pal.TextSecondary, false).
-								Key("qskip-" + pane.ID + "-" + cardID).
-								OnClick(func() {
-									a.skipAsyncQuestion(t, qCard)
-									a.Sync()
-								})
-						} else if qCard.Responder != nil {
-							components.GhostButton(pal, a.t("rename.cancel"), nil, pal.TextSecondary, false).
-								Key("qskip-" + pane.ID + "-" + cardID).
-								OnClick(func() { a.replyToQuestion(pane, t, qCard, nil) })
+						if actions.cancel != nil {
+							label := a.t("rename.cancel")
+							if qCard.ReplyAsMessage {
+								label = a.t("chat.questionSkip")
+							}
+							components.GhostButton(pal, label, nil, pal.TextSecondary, false).Key("qskip-" + paneID + "-" + cardID).OnClick(actions.cancel)
 						}
 						if qCard.hasRecommended() && !qCard.allRecommendedSelected() {
 							components.GhostButton(pal, a.t("chat.questionUseRecommended"), icons.sparkles, pal.TextSecondary, false).
-								Key("qrec-" + pane.ID + "-" + cardID).
+								Key("qrec-" + paneID + "-" + cardID).
 								OnClick(func() {
-									a.focusPane(pane)
+									actions.focus()
 									qCard.selectRecommended()
 								})
 						}
@@ -925,12 +932,12 @@ func (a *App) renderQuestionCard(
 
 					if qCard.canSubmit() {
 						components.PrimaryButton(pal, a.t("chat.questionSubmit"), icons.send).
-							Key("qsub-" + pane.ID + "-" + cardID).
+							Key("qsub-" + paneID + "-" + cardID).
 							OnClick(func() {
-								a.submitQuestionCard(pane, tab, t, qCard)
+								actions.submit()
 							})
 					} else {
-						ui.Row().Key("qsub-dis-"+pane.ID+"-"+cardID).Style(
+						ui.Row().Key("qsub-dis-"+paneID+"-"+cardID).Style(
 							style.Padding(6, 13),
 							style.Radius(components.RadiusControl),
 							style.Background(pal.SurfaceMuted),
