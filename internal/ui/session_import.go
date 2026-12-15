@@ -108,11 +108,6 @@ func (a *App) startHistoryImport(p Provider, manual bool) {
 	}()
 }
 
-type importedSession struct {
-	session    agent.LocalSession
-	transcript agent.SessionTranscript
-}
-
 func (a *App) importSessions() {
 	h := &a.history
 	if h.busy {
@@ -133,29 +128,23 @@ func (a *App) importSessions() {
 	a.markSettings()
 	ctx := a.lifecycleContext()
 	go func() {
-		var loaded []importedSession
-		for _, s := range chosen {
-			tr, err := s.Load(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			if err == nil && len(tr.Turns) > 0 {
-				loaded = append(loaded, importedSession{s, tr})
-			}
+		loaded := agent.LoadLocalSessions(ctx, chosen)
+		if ctx.Err() != nil {
+			return
 		}
 		a.runOnUI(func() {
 			// A session can be linked or synced while the picker is open.
 			seen := a.existingSessions(p)
 			var added []*Thread
 			for _, item := range loaded {
-				s := item.session
+				s := item.Session
 				if seen[s.ID] {
 					continue
 				}
 				seen[s.ID] = true
 				th := &Thread{
 					ID:           a.nextID("th"),
-					Title:        item.transcript.Title,
+					Title:        item.Transcript.Title,
 					Workspace:    WorkspaceQuick,
 					Provider:     p,
 					SessionID:    s.ID,
@@ -167,7 +156,7 @@ func (a *App) importSessions() {
 					lastActivity: s.Updated,
 				}
 				th.ModelLabel = a.composerModelLabel(p, th.ModelID, th.Effort, false)
-				if a.mergeSessionTranscript(th, item.transcript) {
+				if a.mergeSessionTranscript(th, item.Transcript) {
 					added = append(added, th)
 				}
 			}

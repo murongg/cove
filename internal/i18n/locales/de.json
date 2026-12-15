@@ -760,6 +760,7 @@
   "settings.agents.subtitle": "Lokale CLI-Coding-Agents aktivieren und für jeden Agent das Standardmodell festlegen.",
   "settings.agents.defaultModel": "Standardmodell",
   "settings.agents.redetect": "Neu erkennen",
+  "history.local": "Lokale Sitzungen",
   "history.import": "Verlauf importieren",
   "history.offer": "{count} lokale Sitzungen für {agent} gefunden. Beim Import in Chats bleiben die Originale unverändert und es entstehen keine Worktrees.",
   "history.later": "Später",

@@ -529,3 +529,65 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestZCodeLocalSessions(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ZCODE_HOME", root)
+	t.Setenv("ZCODE_DATA_BASE_DIR", "")
+	dir := filepath.Join(root, "cli", "db")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlite3.Open(filepath.Join(dir, "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Exec(`
+		PRAGMA journal_mode=WAL;
+		CREATE TABLE session(id TEXT, title TEXT,directory TEXT,time_updated INTEGER,parent_id TEXT,time_deleted INTEGER,time_archived INTEGER);
+		CREATE TABLE message(id TEXT, session_id TEXT,sequence INTEGER,data TEXT);
+		CREATE TABLE part(message_id TEXT,session_id TEXT,sequence INTEGER,data TEXT);
+		INSERT INTO session VALUES
+			('root','Sample','/sample',1234567890000,NULL,NULL,NULL),
+			('child','Child','',1,'root',NULL,NULL),
+			('deleted','Gone','',1,NULL,2,NULL),
+			('empty','','',2,NULL,NULL,NULL),
+			('second','','/other',10,NULL,NULL,NULL);
+		INSERT INTO message VALUES
+			('u','root',1,'{"role":"user"}'),
+			('a','root',3,'{"role":"assistant","tokens":{"input":7,"output":3,"total":10,"cache":{"read":2}}}'),
+			('hidden','root',2,'{"role":"user","synthetic":true,"visibility":"model-only"}'),
+			('sub','child',1,'{"role":"user"}'),
+			('u2','second',0,'{"role":"user"}'),
+			('gone','deleted',1,'{"role":"user"}');
+		INSERT INTO part VALUES
+			('a','root',2,'{"type":"text","text":"Answer"}'),
+			('u','root',0,'{"type":"text","text":"Question"}'),
+			('u','root',1,'{"type":"text","text":"context","synthetic":true}'),
+			('a','root',0,'{"type":"reasoning","text":"Example step"}'),
+			('a','root',1,'{"type":"tool","callID":"mock-tool","tool":"read","state":{"status":"completed","input":{"path":"sample.txt"}}}'),
+			('hidden','root',0,'{"type":"text","text":"private context"}'),
+			('sub','child',0,'{"type":"text","text":"child"}'),
+			('u2','second',0,'{"type":"text","text":"Other question"}'),
+			('gone','deleted',0,'{"type":"text","text":"deleted"}');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ListLocalSessions(t.Context(), ProviderZCode)
+	if err != nil || len(list) != 2 || list[0].Title != "Sample" || list[0].ID != "root" || list[0].Dir != "/sample" || list[0].Updated.UnixMilli() != 1234567890000 {
+		t.Fatalf("sessions %+v err=%v", list, err)
+	}
+	tr, err := list[0].Load(t.Context())
+	if err != nil || len(tr.Turns) != 2 || tr.Turns[0].Text != "Question" || !tr.Turns[0].IsUser || tr.Title != "Sample" {
+		t.Fatalf("transcript %+v err=%v", tr, err)
+	}
+	a := tr.Turns[1]
+	if a.Text != "Answer" || len(a.Thinking) != 1 || len(a.Tools) != 1 || a.Tools[0].ID != "mock-tool" || a.Usage == nil || a.Usage.TotalTokens != 10 || a.Usage.CachedTokens != 2 {
+		t.Fatalf("reply %+v", a)
+	}
+	loaded := LoadLocalSessions(t.Context(), list)
+	if len(loaded) != 2 || loaded[0].Transcript.SessionID != "root" || loaded[1].Transcript.SessionID != "second" || loaded[1].Transcript.Title != "Other question" {
+		t.Fatalf("batch loaded %+v", loaded)
+	}
+}

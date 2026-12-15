@@ -130,3 +130,67 @@ func TestAgentsPage(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentsPageHistoryImport(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "en", locale)
+			defer a.Close()
+			a.clearDemoData()
+			if locale == "en" {
+				tt.Resize(880, 580)
+			}
+			root := t.TempDir()
+			t.Setenv("CODEX_HOME", root)
+			if err := os.Mkdir(filepath.Join(root, "sessions"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "sessions", "sample.jsonl"), []byte(`{"type":"session_meta","payload":{"id":"sample","cwd":"/sample","source":"cli"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Example"}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			a.CLIStatus = make(map[agent.Provider]agent.CLIStatus)
+			for _, m := range availableModels {
+				p := agent.Provider(m.Provider)
+				a.CLIStatus[p] = agent.CLIStatus{Installed: p == agent.ProviderCodex || p == agent.ProviderZCode || p == agent.ProviderHermes}
+			}
+			a.listSessions = agent.ListLocalSessions
+			a.PrefsPath = filepath.Join(root, "prefs.json")
+			a.Sync()
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(280 * time.Millisecond)
+			}
+			click(a.t("agents.title"))
+			click("ZCode")
+			if !tt.HasText(a.t("history.import")) {
+				t.Fatal("ZCode has no import action")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "zcode-profile-"+locale+".png"), tt.Image())
+			}
+			click("Hermes")
+			if !tt.HasText(a.t("history.unsupported")) || tt.HasText(a.t("history.import")) {
+				t.Fatal("unsupported agent should explain availability")
+			}
+			click("Pi")
+			if tt.HasText(a.t("history.import")) || tt.HasText(a.t("history.unsupported")) {
+				t.Fatal("missing agent should only offer installation")
+			}
+			click("Codex CLI")
+			click(a.t("history.import"))
+			frameUntil(t, tt, "offer import on Agents page", func() bool { return tt.HasText(a.t("history.all")) })
+			tt.Advance(280 * time.Millisecond)
+			click(a.t("history.choose"))
+			click("Example")
+			click(a.t("history.selected"))
+			frameUntil(t, tt, "selected session", func() bool { return len(a.Threads) == 1 })
+			if th := a.Threads[0]; th.SessionID != "sample" || th.Provider != ProviderCodex || !th.isQuickChat() {
+				t.Fatalf("wrong session %+v", th)
+			}
+		})
+	}
+}

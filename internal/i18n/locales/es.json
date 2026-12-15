@@ -760,6 +760,7 @@
   "settings.agents.subtitle": "Elige qué agentes CLI locales están habilitados y define el modelo predeterminado de cada uno.",
   "settings.agents.defaultModel": "Modelo predeterminado",
   "settings.agents.redetect": "Volver a detectar",
+  "history.local": "Sesiones locales",
   "history.import": "Importar historial",
   "history.offer": "Se encontraron {count} sesiones locales de {agent}. Añádelas a los chats sin modificar los originales ni crear worktrees.",
   "history.later": "Ahora no",

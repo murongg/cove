@@ -335,6 +335,12 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 			ui.Text(a.t("settings.agents.defaultModel")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.NoShrink(true))
 			a.renderAgentModelPickerButton(p, opt)
 		})
+
+		components.Divider(p)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(16), s.Wrap(true)).Children(func() {
+			ui.Text(a.t("history.local")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+			a.renderHistoryImportAction(p, prov)
+		})
 	}
 
 	// Per-agent quota tracking toggle, status, refresh, and live reading.

@@ -760,6 +760,7 @@
   "settings.agents.subtitle": "Cove で有効化するローカル CLI Agent と、各 Agent のデフォルトモデルを設定します。",
   "settings.agents.defaultModel": "デフォルトモデル",
   "settings.agents.redetect": "再検出",
+  "history.local": "ローカルセッション",
   "history.import": "履歴をインポート",
   "history.offer": "{agent} のローカルセッションが {count} 件見つかりました。元の記録を変更せず、ワークツリーを作成せずにチャットに追加します。",
   "history.later": "後で",

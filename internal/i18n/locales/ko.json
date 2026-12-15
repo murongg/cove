@@ -760,6 +760,7 @@
   "settings.agents.subtitle": "Cove에서 활성화할 로컬 CLI Agent와 각 Agent의 기본 모델을 설정합니다.",
   "settings.agents.defaultModel": "기본 모델",
   "settings.agents.redetect": "다시 감지",
+  "history.local": "로컬 세션",
   "history.import": "기록 가져오기",
   "history.offer": "{agent}의 로컬 세션 {count}개를 찾았습니다. 원본을 변경하거나 워크트리를 만들지 않고 채팅에 추가합니다.",
   "history.later": "나중에",

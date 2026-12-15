@@ -225,6 +225,45 @@ func TestZCodeAppServerReasoningLevel(t *testing.T) {
 	}
 }
 
+func TestZCodeImportedResume(t *testing.T) {
+	for _, scenario := range []string{"resume_failure", "resume_mismatch"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("ZCODE_HOME", t.TempDir())
+			t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+			t.Setenv("COVE_TEST_ZCODE_SCENARIO", scenario)
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var failed bool
+			req := RunRequest{
+				Provider: ProviderZCode, WorktreePath: t.TempDir(),
+				SessionID: "original", Prompt: "Sample", RequireResume: true,
+			}
+			h, err := startZCodeAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperZCodeServer$"}, req, func(ev Event) {
+				if ev.Kind == EventSession || ev.Kind == EventText {
+					t.Error("continued in unrelated session")
+				}
+				if ev.Kind == EventError && strings.Contains(ev.Err, "resume") {
+					failed = true
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Cancel()
+			select {
+			case <-h.Done():
+				if !failed {
+					t.Error("missing resume error")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("timeout")
+			}
+		})
+	}
+}
+
 func TestZCodeAppServerResumeAndLegacyFallback(t *testing.T) {
 	workDir := t.TempDir()
 	t.Setenv("ZCODE_HOME", t.TempDir())
@@ -1352,8 +1391,15 @@ func TestHelperZCodeServer(t *testing.T) {
 			writeObj(map[string]any{"id": id, "result": result})
 
 		case "session/resume":
+			if scenario == "resume_failure" {
+				writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32000, "message": "unavailable"}})
+				continue
+			}
 			if sid, ok := params["sessionId"].(string); ok && sid != "" {
 				sessionID = sid
+			}
+			if scenario == "resume_mismatch" {
+				sessionID = "different"
 			}
 			writeObj(map[string]any{
 				"id": id,

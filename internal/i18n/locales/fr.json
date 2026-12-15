@@ -760,6 +760,7 @@
   "settings.agents.subtitle": "Choisissez les agents CLI locaux activés et définissez le modèle par défaut de chacun.",
   "settings.agents.defaultModel": "Modèle par défaut",
   "settings.agents.redetect": "Re-détecter",
+  "history.local": "Sessions locales",
   "history.import": "Importer l’historique",
   "history.offer": "{count} sessions locales de {agent} trouvées. Ajoutez-les aux discussions sans modifier les originaux ni créer de worktree.",
   "history.later": "Plus tard",

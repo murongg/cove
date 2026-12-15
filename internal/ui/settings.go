@@ -1342,16 +1342,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 				}
 				if known && installed {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44), s.Align(s.Center)).Children(func() {
-						if inWSL || !agent.SupportsLocalSessions(agent.Provider(prov)) {
-							ui.Text(a.t("history.unsupported")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						} else {
-							components.SecondaryButton(pal, a.t("history.import"), nil).
-								Key("history-" + string(prov)).Disabled(a.history.busy).
-								OnClick(func() { a.startHistoryImport(prov, true) })
-							if a.history.busy && a.history.provider == prov {
-								ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-							}
-						}
+						a.renderHistoryImportAction(pal, prov)
 					})
 				}
 				a.renderAgentQuota(pal, m, installed)

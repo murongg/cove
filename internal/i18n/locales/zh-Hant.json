@@ -760,6 +760,7 @@
   "settings.agents.subtitle": "啟用要在 Cove 中使用的本機 CLI Agent，並為每個 Agent 設定預設模型。",
   "settings.agents.defaultModel": "預設模型",
   "settings.agents.redetect": "重新偵測",
+  "history.local": "本機對話",
   "history.import": "匯入歷史對話",
   "history.offer": "找到 {count} 個 {agent} 本機對話。匯入後可在「對話」中繼續，不會修改原始記錄或建立 Worktree。",
   "history.later": "稍後再說",

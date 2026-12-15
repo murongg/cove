@@ -760,6 +760,7 @@
   "settings.agents.subtitle": "Choose which local CLI coding agents are enabled and set each agent's default model.",
   "settings.agents.defaultModel": "Default model",
   "settings.agents.redetect": "Re-detect",
+  "history.local": "Local sessions",
   "history.import": "Import history",
   "history.offer": "Found {count} local sessions for {agent}. Import them into Chats without changing the originals or creating worktrees.",
   "history.later": "Not now",

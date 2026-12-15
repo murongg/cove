@@ -1014,7 +1014,15 @@ func startZCodeAppServerWithArgs(
 					sessionInfo = extractZCodeSessionInfo(resp.Result)
 					sid = firstNonEmpty(sessionInfo.ID, req.SessionID)
 					resumed = true
+				} else if req.RequireResume {
+					if err != nil {
+						return fmt.Errorf("zcode session/resume failed: %w", err)
+					}
+					return fmt.Errorf("zcode session/resume: %s", resp.Error.Message)
 				}
+			}
+			if req.RequireResume && (sessionInfo.ID == "" || sessionInfo.ID != req.SessionID) {
+				return fmt.Errorf("zcode session/resume did not confirm the requested session")
 			}
 			if sid == "" {
 				wsPath := req.WorktreePath

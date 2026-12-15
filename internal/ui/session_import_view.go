@@ -8,6 +8,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func (a *App) renderHistoryImportAction(pal components.Palette, prov Provider) {
+	p := agent.Provider(prov)
+	if a.CLIStatus[p].InWSL() || !agent.SupportsLocalSessions(p) {
+		ui.Text(a.t("history.unsupported")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+		return
+	}
+	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+		if a.history.busy && a.history.provider == prov {
+			ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+		}
+		components.SecondaryButton(pal, a.t("history.import"), nil).
+			Key("history-" + string(prov)).Disabled(a.history.busy).
+			OnClick(func() { a.startHistoryImport(prov, true) })
+	})
+}
+
 func (a *App) renderHistoryImport(pal components.Palette) {
 	components.Modal(pal, a.sig.historyOpen, 532, a.t("history.import"), func() {
 		ui.Dynamic(func() {
