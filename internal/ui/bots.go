@@ -247,7 +247,7 @@ func (a *App) ensureBotsState() *botsUIState {
 			templatesOpen:         ui.NewSignal(false),
 			tplSearch:             ui.NewSignal(""),
 			tplCategory:           "",
-			tplSelectedID:         "pr-reviewer",
+			tplSelectedID:         "personal-assistant",
 			connectorOpen:         ui.NewSignal(false),
 			connectorSearch:       ui.NewSignal(""),
 			connectorCategory:     "",

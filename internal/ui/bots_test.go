@@ -1420,3 +1420,68 @@ func TestBotsFloatingPopoversAndConnectorSubview(t *testing.T) {
 		t.Fatalf("expected simChanSig=1 (Telegram), got %d", a.bots.simChanSig.Peek())
 	}
 }
+
+func TestBotTemplatesBrowserMainstreamCategories(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.openBotTemplatesModal()
+			tt.Advance(250 * time.Millisecond)
+
+			// Default selection should be a universally relatable everyday template, not a git PR reviewer.
+			if a.bots.tplSelectedID != "personal-assistant" {
+				t.Fatalf("expected default selected template personal-assistant, got %q", a.bots.tplSelectedID)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-templates-mainstream-all-"+tc.name+".png"), tt.Image())
+			}
+
+			// Filter by Writing & Content and select Writing & Polish Editor.
+			if err := tt.Click(a.t("bots.tpl.catWriting")); err != nil {
+				t.Fatalf("click Writing category: %v", err)
+			}
+			tt.Frame()
+			if a.bots.tplCategory != "writing" || a.bots.tplSelectedID != "writing-editor" {
+				t.Fatalf("expected writing category & writing-editor selected, cat=%q sel=%q", a.bots.tplCategory, a.bots.tplSelectedID)
+			}
+
+			// Filter by Life & Wellness and select Travel & Itinerary Planner.
+			if err := tt.Click(a.t("bots.tpl.catLife")); err != nil {
+				t.Fatalf("click Life category: %v", err)
+			}
+			tt.Frame()
+			if a.bots.tplCategory != "life" || a.bots.tplSelectedID != "travel-planner" {
+				t.Fatalf("expected life category & travel-planner selected, cat=%q sel=%q", a.bots.tplCategory, a.bots.tplSelectedID)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-templates-life-"+tc.name+".png"), tt.Image())
+			}
+
+			// Clicking "Use template" should pre-fill Create Bot modal with travel-planner.
+			if err := tt.Click(a.t("bots.tpl.useTemplate")); err != nil {
+				t.Fatalf("click Use template: %v", err)
+			}
+			tt.Frame()
+			if !a.bots.createOpen.Peek() || a.bots.createTplID != "travel-planner" {
+				t.Fatalf("expected Create Bot modal pre-filled with travel-planner, open=%v tpl=%q", a.bots.createOpen.Peek(), a.bots.createTplID)
+			}
+		})
+	}
+}

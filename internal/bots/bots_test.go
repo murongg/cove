@@ -998,6 +998,62 @@ func TestSharedConnectorReuseAcrossBotsAndReload(t *testing.T) {
 	}
 }
 
+func TestBuiltInTemplatesCatalogIntegrity(t *testing.T) {
+	tpls := BuiltInTemplates()
+	if len(tpls) < 25 {
+		t.Fatalf("expected expanded mainstream + engineering template catalog (>=25), got %d", len(tpls))
+	}
+	seenID := map[string]bool{}
+	seenSlug := map[string]bool{}
+	cats := map[string]int{}
+	for _, tpl := range tpls {
+		if strings.TrimSpace(tpl.ID) == "" || strings.TrimSpace(tpl.Name) == "" || strings.TrimSpace(tpl.Desc) == "" || strings.TrimSpace(tpl.Soul) == "" {
+			t.Fatalf("incomplete template metadata: %+v", tpl)
+		}
+		if seenID[tpl.ID] {
+			t.Fatalf("duplicate template ID %q", tpl.ID)
+		}
+		seenID[tpl.ID] = true
+		if seenSlug[tpl.DefaultSlug] {
+			t.Fatalf("duplicate template DefaultSlug %q", tpl.DefaultSlug)
+		}
+		seenSlug[tpl.DefaultSlug] = true
+		cats[tpl.Category]++
+		for _, au := range tpl.Automations {
+			if au.Enabled {
+				t.Fatalf("template %q automation %q must default to Enabled=false", tpl.ID, au.ID)
+			}
+			if strings.TrimSpace(au.CronExpr) != "" {
+				if _, err := ParseCron(au.CronExpr); err != nil {
+					t.Fatalf("template %q automation %q has invalid cron %q: %v", tpl.ID, au.ID, au.CronExpr, err)
+				}
+			}
+		}
+	}
+	for _, wantCat := range []string{"personal", "writing", "learning", "life", "planning", "support", "coding", "release", "ops"} {
+		if cats[wantCat] == 0 {
+			t.Fatalf("expected templates in category %q, got 0 (cats=%+v)", wantCat, cats)
+		}
+	}
+	// Verify a mainstream template instantiates cleanly with SOUL.md and paused automations.
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(CreateBotInput{
+		Name:       "Travel Planner",
+		TemplateID: "travel-planner",
+		Provider:   "claude",
+		OwnerName:  "Owner",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot(travel-planner): %v", err)
+	}
+	if !strings.Contains(b.Soul, "Travel & Itinerary Planner") {
+		t.Fatalf("expected travel-planner SOUL.md applied, got %q", b.Soul)
+	}
+}
+
 func TestRepoPathGrantDoesNotAuthorizeSibling(t *testing.T) {
 	first := filepath.Join(t.TempDir(), "one", "sample")
 	second := filepath.Join(t.TempDir(), "two", "sample")

@@ -309,7 +309,12 @@ func TestSandboxFallbackAndSaveBotChatsPreservesAutomations(t *testing.T) {
 	}
 
 	// Scheduler fires the one-shot reminder when due and delivers reply into Home Chat.
-	if fired := mgr.Scheduler().EvaluateAt(time.Now().Add(2 * time.Minute)); fired != 1 {
+	// Avoid colliding with the 03:00 nightly memory tidy-up tick if tests run around 02:58.
+	evalAt := time.Now().Add(2 * time.Minute)
+	if evalAt.Hour() == 3 && evalAt.Minute() == 0 {
+		evalAt = evalAt.Add(2 * time.Minute)
+	}
+	if fired := mgr.Scheduler().EvaluateAt(evalAt); fired != 1 {
 		t.Fatalf("expected 1 fired reminder, got %d", fired)
 	}
 	select {
@@ -424,7 +429,8 @@ func TestSchedulerSingleWriterLeaseAndTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBot: %v", err)
 	}
-	now := time.Now()
+	// Use a deterministic timestamp away from the 03:00 nightly tidy-up tick.
+	now := time.Date(2026, 6, 15, 10, 10, 0, 0, time.UTC)
 	_, err = mgrA.AddAutomation(b.ID, Automation{
 		Title:    "Lease check",
 		Trigger:  "Once",
@@ -554,7 +560,8 @@ func TestLocalPollingEventTriggersAndDedup(t *testing.T) {
 		return "Handled event", nil
 	})
 
-	t0 := time.Now()
+	// Use a deterministic timestamp away from the 03:00 nightly tidy-up tick.
+	t0 := time.Date(2026, 6, 15, 10, 10, 0, 0, time.UTC)
 	if n := mgr.Scheduler().EvaluateAt(t0); n != 3 {
 		t.Fatalf("expected 3 event triggers on first poll, got %d", n)
 	}
