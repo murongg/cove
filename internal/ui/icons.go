@@ -46,6 +46,7 @@ type iconSet struct {
 	gemini       *ui.SVG
 	antigravity  *ui.SVG
 	external     *ui.SVG
+	maximize     *ui.SVG
 	split        *ui.SVG
 	chatIcon     *ui.SVG
 	pin          *ui.SVG
@@ -130,6 +131,7 @@ func loadIcons() iconSet {
 		sun:          loadSVG("lucide/sun"),
 		moon:         loadSVG("lucide/moon"),
 		external:     loadSVG("lucide/external-link"),
+		maximize:     loadSVG("lucide/maximize-2"),
 		split:        loadSVG("lucide/columns-2"),
 		chatIcon:     loadSVG("lucide/message-square"),
 		pin:          loadSVG("lucide/pin"),

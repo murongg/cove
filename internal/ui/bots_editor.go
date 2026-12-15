@@ -62,7 +62,7 @@ func (a *App) renderBotEditor(pal components.Palette, e botEditor, expanded bool
 			ui.Box().Style(s.Grow(1))
 			if !expanded {
 				label := a.t("bots.expandEditor")
-				components.IconButton(pal, label, icons.external, false).Key(key + "-expand").Tooltip(label).OnClick(func() {
+				components.IconButton(pal, label, icons.maximize, false).Key(key + "-expand").Tooltip(label).OnClick(func() {
 					st.editor = e
 					st.editorOpen.Set(true)
 				})
