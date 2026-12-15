@@ -129,6 +129,19 @@ func TestWorktreeScanFailurePreservesSessions(t *testing.T) {
 	}
 }
 
+func TestWorktreeAliasSurvivesBranchChange(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	dir := t.TempDir()
+	saved, listed := filepath.Join(dir, "alias"), filepath.Join(dir, "checkout")
+	th := &Thread{ID: "history", RepoID: "repo", WorktreePath: saved, Branch: "before", Status: StatusReady}
+	app.Threads = []*Thread{th}
+	app.reconcileWorktrees("repo", map[string]string{saved: listed}, []git.WorktreeInfo{{Path: listed, Branch: "after"}})
+	if !app.hasWorktreePath(listed) {
+		t.Fatal("a branch change must not reimport the same checkout through a path alias")
+	}
+}
+
 func TestMissingWorktreeWithSiblingHistoryPreservesGroup(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()

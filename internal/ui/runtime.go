@@ -127,20 +127,29 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			if err != nil {
 				return
 			}
-			// Compare aliases (e.g. /var and /private/var) without touching the filesystem on the UI thread.
+			// Git may report a long Windows path for a checkout saved with an 8.3 name.
+			registered := make(map[string]os.FileInfo, len(wts))
+			for _, wt := range wts {
+				registered[wt.Path], _ = os.Stat(wt.Path)
+			}
 			for path := range paths {
-				resolved, err := filepath.EvalSymlinks(path)
+				if _, listed := registered[path]; listed {
+					continue
+				}
+				saved, err := os.Stat(path)
 				switch {
-				case err == nil:
-					paths[path] = resolved
 				case os.IsNotExist(err):
 					paths[path] = ""
-				default:
+				case err != nil:
 					delete(paths, path)
+				default:
+					for name, dir := range registered {
+						if dir != nil && os.SameFile(saved, dir) {
+							paths[path] = name
+							break
+						}
+					}
 				}
-			}
-			for _, wt := range wts {
-				paths[wt.Path] = wt.Path
 			}
 		}
 		subRels := repoSubRepoRels(info)

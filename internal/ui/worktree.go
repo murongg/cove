@@ -35,10 +35,15 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 			continue
 		}
 		// Repair moved checkouts before deciding whether a session has lost its directory.
+		if resolved == "" || !filepath.IsAbs(path) {
+			if next := byBranch[th.Branch]; next != "" {
+				resolved = next
+			}
+		}
 		gone := resolved == ""
-		if next := byBranch[th.Branch]; next != "" && next != path && (gone || !filepath.IsAbs(path) || next == resolved) {
-			th.WorktreePath = next
-			gone, changed = false, true
+		if !gone && resolved != path {
+			th.WorktreePath = resolved
+			changed = true
 		}
 		recovered := th.worktreeMissing && !gone
 		th.worktreeMissing = gone
