@@ -1215,6 +1215,8 @@
   "bots.insp.noConnectors": "Aucun connecteur actif. Ajoutez Webhooks, Feishu ou Telegram.",
   "bots.copyWebhookURL": "Copier l'URL",
   "bots.rotateKey": "Pivoter la clé...",
+  "bots.expandEditor": "Agrandir l’éditeur",
+  "bots.unsaved": "Non enregistré",
   "bots.saveSoul": "Enregistrer SOUL.md",
   "bots.saveHeartbeat": "Enregistrer HEARTBEAT.md",
   "bots.forget": "Oublier",

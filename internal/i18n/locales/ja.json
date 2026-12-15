@@ -1215,6 +1215,8 @@
   "bots.insp.noConnectors": "コネクタがありません。Webhook・Feishu・Telegram などを追加できます。",
   "bots.copyWebhookURL": "URL をコピー",
   "bots.rotateKey": "鍵をローテーション...",
+  "bots.expandEditor": "エディターを拡大",
+  "bots.unsaved": "未保存",
   "bots.saveSoul": "SOUL.md を保存",
   "bots.saveHeartbeat": "HEARTBEAT.md を保存",
   "bots.forget": "忘却",

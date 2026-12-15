@@ -360,18 +360,17 @@ func (a *App) renderBotInspMemory(pal components.Palette, b *bots.Bot) {
 	components.Segmented(pal, st.memoryFileTab, true, "SOUL", "MEMORY", "HEARTBEAT", "AGENTS", "JSON")
 
 	switch st.memoryFileTab.Get() {
-	case botMemSoul:
-		components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				components.TextArea(pal, "soul-editor-"+b.ID, st.soulDraft, "# SOUL.md").
-					Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11))
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-					components.PrimaryButton(pal, a.t("bots.saveSoul"), icons.check).Key("save-soul-btn").OnClick(func() {
-						_ = mgr.UpdateSoul(b.ID, st.soulDraft.Peek())
-						a.showToast(a.tf("bots.toastSavedFile", map[string]any{"file": "SOUL.md"}))
-					})
-				})
-			})
+	case botMemSoul, botMemHeartbeat:
+		key, name, draft, stored, update := "soul-editor-", "SOUL.md", st.soulDraft, b.Soul, mgr.UpdateSoul
+		if st.memoryFileTab.Peek() == botMemHeartbeat {
+			key, name, draft, stored, update = "hb-editor-", "HEARTBEAT.md", st.heartbeatDraft, b.Heartbeat, mgr.UpdateHeartbeat
+		}
+		a.renderBotFile(pal, key+b.ID, name, draft, stored, func(value string, done func()) {
+			if err := update(b.ID, value); err != nil {
+				a.showToast(err.Error())
+				return
+			}
+			done()
 		})
 	case botMemMemory:
 		for _, mem := range b.Memories {
@@ -390,40 +389,26 @@ func (a *App) renderBotInspMemory(pal components.Palette, b *bots.Bot) {
 			})
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			components.TextField(pal, "add-mem-input", st.newMemoryDraft, a.t("bots.addMemoryPlaceholder")).Style(s.Grow(1))
+			components.TextArea(pal, "add-mem-input", st.newMemoryDraft, a.t("bots.addMemoryPlaceholder")).Lines(2, 6).Style(s.Grow(1), s.MinWidth(0))
 			components.SecondaryButton(pal, a.t("bots.add"), nil).Key("add-mem-btn").OnClick(func() {
 				fact := strings.TrimSpace(st.newMemoryDraft.Peek())
 				if fact == "" {
 					return
 				}
+				if _, err := mgr.AddMemory(b.ID, fact); err != nil {
+					a.showToast(err.Error())
+					return
+				}
 				st.newMemoryDraft.Set("")
-				_, _ = mgr.AddMemory(b.ID, fact)
 				a.showToast(a.t("bots.toastMemoryAdded"))
-			})
-		})
-	case botMemHeartbeat:
-		components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				components.TextArea(pal, "hb-editor-"+b.ID, st.heartbeatDraft, "# HEARTBEAT.md").
-					Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11))
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-					components.PrimaryButton(pal, a.t("bots.saveHeartbeat"), icons.check).Key("save-hb-btn").OnClick(func() {
-						_ = mgr.UpdateHeartbeat(b.ID, st.heartbeatDraft.Peek())
-						a.showToast(a.tf("bots.toastSavedFile", map[string]any{"file": "HEARTBEAT.md"}))
-					})
-				})
 			})
 		})
 	case botMemAgents:
 		managed := bots.RenderManagedAgentsMD(b, mgr.Store().BotDir(b.Slug))
-		components.Inset(pal).Style(s.Padding(10, 12)).Children(func() {
-			ui.Text(managed).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))
-		})
+		a.renderBotFile(pal, "agents-view-"+b.ID, "AGENTS.md", nil, managed, nil)
 	default:
 		raw, _ := json.MarshalIndent(b, "", "  ")
-		components.Inset(pal).Style(s.Padding(10, 12)).Children(func() {
-			ui.Text(string(raw)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))
-		})
+		a.renderBotFile(pal, "json-view-"+b.ID, "bot.json", nil, string(raw), nil)
 	}
 
 	// Abilities (SKILL.md) + Upkeep switches

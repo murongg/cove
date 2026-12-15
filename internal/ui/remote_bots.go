@@ -1418,20 +1418,21 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 	a := r.app
 	components.Segmented(pal, rb.memoryFileTab, true, "SOUL", "MEMORY", "HEARTBEAT")
 	switch rb.memoryFileTab.Get() {
-	case botMemSoul:
-		components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				components.TextArea(pal, "rb-soul-"+b.ID, rb.soulDraft, "# SOUL.md").Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11))
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-					components.PrimaryButton(pal, a.t("bots.saveSoul"), icons.check).Key("rb-save-soul").OnClick(func() {
-						val := rb.soulDraft.Peek()
-						r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-							_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{Soul: &val})
-							return err
-						}, func() { a.showToast(a.tf("bots.toastSavedFile", map[string]any{"file": "SOUL.md"})) })
-					})
-				})
-			})
+	case botMemSoul, botMemHeartbeat:
+		heartbeat := rb.memoryFileTab.Peek() == botMemHeartbeat
+		key, name, draft, stored := "rb-soul-", "SOUL.md", rb.soulDraft, b.Soul
+		if heartbeat {
+			key, name, draft, stored = "rb-hb-", "HEARTBEAT.md", rb.hbDraft, b.Heartbeat
+		}
+		a.renderBotFile(pal, key+b.ID, name, draft, stored, func(value string, done func()) {
+			patch := remote.BotPatchInput{Soul: &value}
+			if heartbeat {
+				patch = remote.BotPatchInput{Heartbeat: &value}
+			}
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				_, err := h.PatchBot(ctx, b.ID, patch)
+				return err
+			}, done)
 		})
 	case botMemMemory:
 		for _, mem := range b.Memories {
@@ -1451,31 +1452,21 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 			})
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			components.TextField(pal, "rb-add-mem-in", rb.newMemDraft, a.t("bots.addMemoryPlaceholder")).Style(s.Grow(1))
+			components.TextArea(pal, "rb-add-mem-in", rb.newMemDraft, a.t("bots.addMemoryPlaceholder")).Lines(2, 6).Style(s.Grow(1), s.MinWidth(0))
 			components.SecondaryButton(pal, a.t("bots.add"), nil).Key("rb-add-mem-btn").OnClick(func() {
-				fact := strings.TrimSpace(rb.newMemDraft.Peek())
+				draft := rb.newMemDraft.Peek()
+				fact := strings.TrimSpace(draft)
 				if fact == "" {
 					return
 				}
-				rb.newMemDraft.Set("")
 				r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 					_, err := h.AddBotMemory(ctx, b.ID, fact)
 					return err
-				}, func() { a.showToast(a.t("bots.toastMemoryAdded")) })
-			})
-		})
-	default:
-		components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				components.TextArea(pal, "rb-hb-"+b.ID, rb.hbDraft, "# HEARTBEAT.md").Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11))
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-					components.PrimaryButton(pal, a.t("bots.saveHeartbeat"), icons.check).Key("rb-save-hb").OnClick(func() {
-						val := rb.hbDraft.Peek()
-						r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-							_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{Heartbeat: &val})
-							return err
-						}, func() { a.showToast(a.tf("bots.toastSavedFile", map[string]any{"file": "HEARTBEAT.md"})) })
-					})
+				}, func() {
+					if rb.newMemDraft.Peek() == draft {
+						rb.newMemDraft.Set("")
+					}
+					a.showToast(a.t("bots.toastMemoryAdded"))
 				})
 			})
 		})
@@ -1827,120 +1818,121 @@ func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb 
 				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("rb-cr-x").OnClick(closeCreate)
 			})
 
-			// Hero row: 64x64 avatar with pencil badge (opens floating popover) + borderless Name input
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Padding(4, 0, 2, 0)).Children(func() {
-				var avWrap ui.Element
-				toggleAv := func() {
-					rb.createAvatarPick = !rb.createAvatarPick
-					if rb.createAvatarPick {
-						rb.createAvatarAnchor = avWrap.Bounds()
-						rb.createProvPick = false
-						rb.createRepoPick = false
-					}
-					bumpSig(rb.rev)
-				}
-				avWrap = ui.Box().Style(s.Width(68), s.Height(68), s.NoShrink(true)).Children(func() {
-					ui.ButtonBase().Key("rb-cr-av-btn").Label(a.t("bots.modal.changeAvatar")).Style(
-						s.Width(64), s.Height(64), s.Cursor(s.CursorPointer), components.PressScale(0.96),
-					).OnClick(toggleAv).Children(func() {
-						a.renderBotAvatar(pal, rb.createAvatar, 64, nil)
-					})
-					ui.ButtonBase().Key("rb-cr-av-edit").Label(a.t("bots.modal.changeAvatar")).Style(
-						s.Position(s.Absolute), s.Right(0), s.Bottom(0),
-						s.Width(24), s.Height(24), s.Radius(components.RadiusPill),
-						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-					).OnClick(toggleAv).Children(func() {
-						ui.Icon(icons.edit).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					})
-				})
-				ui.TextInputBase(rb.createName).
-					Placeholder(a.t("bots.modal.namePlaceholder")).
-					OnSubmit(submitCreate).
-					Key("rb-cr-name").
-					Style(
-						s.Grow(1), s.MinWidth(0), s.FontSize(20), s.FontWeight(components.WeightMedium),
-						s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted),
-						s.Padding(6, 2),
-					)
-			})
-
-			components.TextArea(pal, "rb-cr-purpose", rb.createPurpose, a.t("bots.modal.purposePlaceholder")).
-				Lines(4, 6).Style(s.Radius(12), s.Padding(11, 13), s.FontSize(13))
-
-			// Two-column Host badge & Agent dropdown
-			ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-					ui.Text(a.t("bots.modal.hostLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					ui.Row().Style(
-						s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
-						s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
-						s.Align(s.Center), s.Gap(7),
-					).Children(func() {
-						ui.Icon(icons.globe).Style(s.FontSize(13), s.TextColor(pal.Success), s.NoShrink(true))
-						ui.Text(r.hostLabel()).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
-					})
-				})
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-					ui.Text(a.t("bots.modal.agentLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					var pvBtn ui.Element
-					pvBtn = ui.ButtonBase().Key("rb-cr-pv-dd").Label(rb.createProv).Style(
-						s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
-						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
-						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
-						s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
-					).OnClick(func() {
-						rb.createProvPick = !rb.createProvPick
-						if rb.createProvPick {
-							rb.createProvAnchor = pvBtn.Bounds()
-							rb.createAvatarPick = false
+			components.ModalFields(func() {
+				// Hero row: 64x64 avatar with pencil badge (opens floating popover) + borderless Name input
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Padding(4, 0, 2, 0)).Children(func() {
+					var avWrap ui.Element
+					toggleAv := func() {
+						rb.createAvatarPick = !rb.createAvatarPick
+						if rb.createAvatarPick {
+							rb.createAvatarAnchor = avWrap.Bounds()
+							rb.createProvPick = false
 							rb.createRepoPick = false
 						}
 						bumpSig(rb.rev)
-					})
-					pvBtn.Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
-							renderProviderIcon(Provider(rb.createProv), 15, pal)
-							ui.Text(rb.createProv).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+					}
+					avWrap = ui.Box().Style(s.Width(68), s.Height(68), s.NoShrink(true)).Children(func() {
+						ui.ButtonBase().Key("rb-cr-av-btn").Label(a.t("bots.modal.changeAvatar")).Style(
+							s.Width(64), s.Height(64), s.Cursor(s.CursorPointer), components.PressScale(0.96),
+						).OnClick(toggleAv).Children(func() {
+							a.renderBotAvatar(pal, rb.createAvatar, 64, nil)
 						})
-						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+						ui.ButtonBase().Key("rb-cr-av-edit").Label(a.t("bots.modal.changeAvatar")).Style(
+							s.Position(s.Absolute), s.Right(0), s.Bottom(0),
+							s.Width(24), s.Height(24), s.Radius(components.RadiusPill),
+							s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+						).OnClick(toggleAv).Children(func() {
+							ui.Icon(icons.edit).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						})
+					})
+					ui.TextInputBase(rb.createName).
+						Placeholder(a.t("bots.modal.namePlaceholder")).
+						OnSubmit(submitCreate).
+						Key("rb-cr-name").
+						Style(
+							s.Grow(1), s.MinWidth(0), s.FontSize(20), s.FontWeight(components.WeightMedium),
+							s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted),
+							s.Padding(6, 2),
+						)
+				})
+
+				a.renderBotPrompt(pal, "rb-cr-purpose", rb.createPurpose, "bots.modal.purposeLabel", "bots.modal.purposePlaceholder")
+
+				// Two-column Host badge & Agent dropdown
+				ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+						ui.Text(a.t("bots.modal.hostLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						ui.Row().Style(
+							s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+							s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
+							s.Align(s.Center), s.Gap(7),
+						).Children(func() {
+							ui.Icon(icons.globe).Style(s.FontSize(13), s.TextColor(pal.Success), s.NoShrink(true))
+							ui.Text(r.hostLabel()).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+						})
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+						ui.Text(a.t("bots.modal.agentLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						var pvBtn ui.Element
+						pvBtn = ui.ButtonBase().Key("rb-cr-pv-dd").Label(rb.createProv).Style(
+							s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+							s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
+							s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+						).OnClick(func() {
+							rb.createProvPick = !rb.createProvPick
+							if rb.createProvPick {
+								rb.createProvAnchor = pvBtn.Bounds()
+								rb.createAvatarPick = false
+								rb.createRepoPick = false
+							}
+							bumpSig(rb.rev)
+						})
+						pvBtn.Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
+								renderProviderIcon(Provider(rb.createProv), 15, pal)
+								ui.Text(rb.createProv).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+							})
+							ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+						})
 					})
 				})
-			})
 
-			// "+ Link to project" pill + linked remote repo chips (opens floating popover)
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-				for _, rn := range rb.snap.Repos {
-					repoName := rn
-					if !rb.createLinkedRepos[repoName] {
-						continue
+				// "+ Link to project" pill + linked remote repo chips (opens floating popover)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					for _, rn := range rb.snap.Repos {
+						repoName := rn
+						if !rb.createLinkedRepos[repoName] {
+							continue
+						}
+						components.RemovableChip(pal, "rb-unlink-"+repoName, botProjectLabel(repoName), icons.closeX).Tooltip(repoName).OnClick(func() {
+							delete(rb.createLinkedRepos, repoName)
+							bumpSig(rb.rev)
+						})
 					}
-					components.RemovableChip(pal, "rb-unlink-"+repoName, botProjectLabel(repoName), icons.closeX).Tooltip(repoName).OnClick(func() {
-						delete(rb.createLinkedRepos, repoName)
+					var linkBtn ui.Element
+					linkBtn = ui.ButtonBase().Key("rb-cr-link-repo").Label(a.t("bots.modal.linkProject")).Style(
+						s.Padding(5, 11), s.Radius(components.RadiusPill), s.BorderWidth(1),
+						s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer), components.HoverTransition,
+					).OnClick(func() {
+						rb.createRepoPick = !rb.createRepoPick
+						if rb.createRepoPick {
+							rb.createRepoAnchor = linkBtn.Bounds()
+							rb.createAvatarPick = false
+							rb.createProvPick = false
+						}
 						bumpSig(rb.rev)
 					})
-				}
-				var linkBtn ui.Element
-				linkBtn = ui.ButtonBase().Key("rb-cr-link-repo").Label(a.t("bots.modal.linkProject")).Style(
-					s.Padding(5, 11), s.Radius(components.RadiusPill), s.BorderWidth(1),
-					s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer), components.HoverTransition,
-				).OnClick(func() {
-					rb.createRepoPick = !rb.createRepoPick
 					if rb.createRepoPick {
-						rb.createRepoAnchor = linkBtn.Bounds()
-						rb.createAvatarPick = false
-						rb.createProvPick = false
+						linkBtn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+					} else {
+						linkBtn.Style(s.Background(pal.Background), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
 					}
-					bumpSig(rb.rev)
-				})
-				if rb.createRepoPick {
-					linkBtn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
-				} else {
-					linkBtn.Style(s.Background(pal.Background), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
-				}
-				linkBtn.Children(func() {
-					ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					ui.Text(a.t("bots.modal.linkProject")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+					linkBtn.Children(func() {
+						ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						ui.Text(a.t("bots.modal.linkProject")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+					})
 				})
 			})
 
@@ -2179,45 +2171,48 @@ func (r *remoteWorkspace) renderRemoteAutomationModal(pal components.Palette, rb
 				ui.Text(a.t("bots.auto.createTitle")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("rb-au-x").OnClick(func() { rb.autoOpen.Set(false) })
 			})
-			components.TextField(pal, "rb-au-title", rb.autoTitle, a.t("bots.auto.titlePlaceholder"))
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				for _, m := range []struct{ id, key string }{
-					{"weekdays", "bots.auto.modeWeekdays"},
-					{"daily", "bots.auto.modeDaily"},
-					{"hourly", "bots.auto.modeHourly"},
-					{"once", "bots.auto.modeOnce"},
-					{"event", "bots.auto.modeEvent"},
-					{"cron", "bots.auto.modeCron"},
-				} {
-					md := m
-					sel := rb.autoMode == md.id
-					btn := ui.ButtonBase().Key("rb-au-md-"+md.id).Label(a.t(md.key)).Style(
-						s.Padding(5, 10), s.Radius(components.RadiusPill), s.Cursor(s.CursorPointer),
-					).OnClick(func() {
-						rb.autoMode = md.id
-						bumpSig(rb.rev)
-					})
-					fg := pal.TextSecondary
-					if sel {
-						btn.Style(s.Background(pal.PrimaryBg))
-						fg = pal.PrimaryText
-					} else {
-						btn.Style(s.Background(pal.SurfaceMuted))
+			components.ModalFields(func() {
+				components.TextField(pal, "rb-au-title", rb.autoTitle, a.t("bots.auto.titlePlaceholder"))
+				ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+					for _, m := range []struct{ id, key string }{
+						{"weekdays", "bots.auto.modeWeekdays"},
+						{"daily", "bots.auto.modeDaily"},
+						{"hourly", "bots.auto.modeHourly"},
+						{"once", "bots.auto.modeOnce"},
+						{"event", "bots.auto.modeEvent"},
+						{"cron", "bots.auto.modeCron"},
+					} {
+						md := m
+						sel := rb.autoMode == md.id
+						btn := ui.ButtonBase().Key("rb-au-md-"+md.id).Label(a.t(md.key)).Style(
+							s.Padding(5, 10), s.Radius(components.RadiusPill), s.Cursor(s.CursorPointer),
+						).OnClick(func() {
+							rb.autoMode = md.id
+							bumpSig(rb.rev)
+						})
+						fg := pal.TextSecondary
+						if sel {
+							btn.Style(s.Background(pal.PrimaryBg))
+							fg = pal.PrimaryText
+						} else {
+							btn.Style(s.Background(pal.SurfaceMuted))
+						}
+						btn.Children(func() { ui.Text(a.t(md.key)).Style(s.FontSize(12), s.TextColor(fg)) })
 					}
-					btn.Children(func() { ui.Text(a.t(md.key)).Style(s.FontSize(12), s.TextColor(fg)) })
+				})
+				switch rb.autoMode {
+				case "once":
+					components.TextField(pal, "rb-au-once", rb.autoOnceBy, "+30m")
+				case "cron":
+					components.TextField(pal, "rb-au-cron", rb.autoCron, "0 9 * * 1-5")
+				case "event":
+					components.TextField(pal, "rb-au-evf", rb.autoEventFilter, "owner/repo")
+				default:
+					components.TextField(pal, "rb-au-time", rb.autoTime, "09:00")
 				}
+				a.renderBotPrompt(pal, "rb-au-prompt", rb.autoPrompt, "bots.auto.promptLabel", "bots.auto.promptPlaceholder")
 			})
-			switch rb.autoMode {
-			case "once":
-				components.TextField(pal, "rb-au-once", rb.autoOnceBy, "+30m")
-			case "cron":
-				components.TextField(pal, "rb-au-cron", rb.autoCron, "0 9 * * 1-5")
-			case "event":
-				components.TextField(pal, "rb-au-evf", rb.autoEventFilter, "owner/repo")
-			default:
-				components.TextField(pal, "rb-au-time", rb.autoTime, "09:00")
-			}
-			components.TextArea(pal, "rb-au-prompt", rb.autoPrompt, a.t("bots.auto.promptPlaceholder")).Lines(3, 5)
+
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
 				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("rb-au-cancel").OnClick(func() { rb.autoOpen.Set(false) })
 				components.PrimaryButton(pal, a.t("bots.auto.saveBtn"), icons.check).Key("rb-au-save").OnClick(func() {

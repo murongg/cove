@@ -189,6 +189,23 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				t.Fatalf("click memory tab: %v", err)
 			}
 			tester.Frame()
+			if err := tester.Click(app.t("bots.expandEditor")); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(250 * time.Millisecond)
+			tester.Key(ui.Cmd, ui.KeyA)
+			tester.Type("Mock remote instructions")
+			if err := tester.Click(app.t("common.save")); err != nil {
+				t.Fatal(err)
+			}
+			frameUntil(t, tester, "remote SOUL saved and snapshot refreshed", func() bool {
+				return r.bots.snap.Bots[0].Soul == "Mock remote instructions"
+			})
+			if _, ok := tester.Find(app.t("bots.unsaved")); ok {
+				t.Fatal("saved remote draft still marked unsaved")
+			}
+			tester.Key(0, ui.KeyEscape)
+			tester.Advance(250 * time.Millisecond)
 			if err := tester.Click(app.t("bots.insp.security")); err != nil {
 				t.Fatalf("click security tab: %v", err)
 			}

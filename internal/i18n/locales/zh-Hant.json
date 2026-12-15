@@ -1215,6 +1215,8 @@
   "bots.insp.noConnectors": "尚未啟用連接器。可新增 Inbound Webhooks、飛書或 Telegram。",
   "bots.copyWebhookURL": "複製 URL",
   "bots.rotateKey": "輪換金鑰...",
+  "bots.expandEditor": "展開編輯區",
+  "bots.unsaved": "未儲存",
   "bots.saveSoul": "儲存 SOUL.md",
   "bots.saveHeartbeat": "儲存 HEARTBEAT.md",
   "bots.forget": "Forget",

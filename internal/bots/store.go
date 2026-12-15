@@ -590,7 +590,7 @@ func RenderManagedAgentsMD(bot *Bot, homeDir string) string {
 	return b.String()
 }
 
-// FormatMemoryMarkdown formats durable facts as one dated bullet per line.
+// FormatMemoryMarkdown formats durable facts as dated bullets with indented continuation lines.
 func FormatMemoryMarkdown(entries []MemoryEntry) string {
 	var b strings.Builder
 	b.WriteString("# MEMORY.md\n\n")
@@ -603,7 +603,7 @@ func FormatMemoryMarkdown(entries []MemoryEntry) string {
 		if date == "" {
 			date = time.Now().Format("2006-01-02")
 		}
-		fmt.Fprintf(&b, "- [%s] %s\n", date, fact)
+		fmt.Fprintf(&b, "- [%s] %s\n", date, strings.ReplaceAll(fact, "\n", "\n  "))
 	}
 	return b.String()
 }
@@ -611,10 +611,23 @@ func FormatMemoryMarkdown(entries []MemoryEntry) string {
 // ParseMemoryMarkdown parses dated bullet lines from MEMORY.md.
 func ParseMemoryMarkdown(content string) []MemoryEntry {
 	var out []MemoryEntry
-	sc := bufio.NewScanner(strings.NewReader(content))
-	idx := 0
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	var multiline strings.Builder
+	var current *MemoryEntry
+	for raw := range strings.Lines(content) {
+		raw = strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+		// Indented bullets and blank lines belong to the same dated fact.
+		if current != nil && strings.HasPrefix(raw, "  ") {
+			if multiline.Len() == 0 {
+				multiline.WriteString(current.Fact)
+			}
+			multiline.WriteByte('\n')
+			multiline.WriteString(raw[2:])
+			current.Fact = multiline.String()
+			continue
+		}
+		current = nil
+		multiline.Reset()
+		line := strings.TrimSpace(raw)
 		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") {
 			continue
 		}
@@ -633,12 +646,14 @@ func ParseMemoryMarkdown(content string) []MemoryEntry {
 		if fact == "" {
 			continue
 		}
-		idx++
 		out = append(out, MemoryEntry{
-			ID:   fmt.Sprintf("mem-%d", idx),
+			ID:   fmt.Sprintf("mem-%d", len(out)+1),
 			Date: date,
 			Fact: fact,
 		})
+		if date != "" {
+			current = &out[len(out)-1]
+		}
 	}
 	return out
 }

@@ -1215,6 +1215,8 @@
   "bots.insp.noConnectors": "暂未启用连接器。可添加 Inbound Webhooks、飞书/Lark 或 Telegram 远程触发此 Bot。",
   "bots.copyWebhookURL": "复制 URL",
   "bots.rotateKey": "轮换密钥...",
+  "bots.expandEditor": "展开编辑区",
+  "bots.unsaved": "未保存",
   "bots.saveSoul": "保存 SOUL.md",
   "bots.saveHeartbeat": "保存 HEARTBEAT.md",
   "bots.forget": "Forget",

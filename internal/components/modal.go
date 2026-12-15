@@ -45,3 +45,13 @@ func Modal(pal Palette, open *ui.Signal[bool], width float32, title string, body
 		})
 	})
 }
+
+// ModalFields keeps the title and actions visible when the form outgrows the panel.
+func ModalFields(body func()) {
+	// Reserve panel padding, two gaps and the header and footer rows.
+	size := ui.Current().Size()
+	height := func() float32 { return size.Get().Height*0.88 - 144 }
+	ui.ScrollView().Style(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(height)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(body)
+	})
+}

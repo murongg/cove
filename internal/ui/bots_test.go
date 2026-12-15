@@ -1706,3 +1706,129 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 		})
 	}
 }
+
+func TestBotEditors(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "en", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock editor", Purpose: "Review mock reports", Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.openBotChat(b.ID, "")
+			st := a.bots
+			st.inspectorTab.Set(botInspMemory)
+			tt.Frame()
+			shot := func(name string) {
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "bot-editor-"+name+"-"+locale+".png"), tt.Image())
+				}
+			}
+			click := func(key string) {
+				t.Helper()
+				if err := tt.Click(a.t(key)); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(250 * time.Millisecond)
+			}
+			escape := func() {
+				tt.Key(0, ui.KeyEscape)
+				tt.Advance(250 * time.Millisecond)
+			}
+			st.soulDraft.Set("# Mock report\n\nReview the synthetic input and summarize each section.\n\n## Output\n\n- Title\n- Summary")
+			tt.Frame()
+			shot("inline")
+			if box, ok := tt.Find("# SOUL.md"); !ok || box.H < 200 {
+				t.Fatalf("inline editor too small or missing: %+v", box)
+			}
+			click("bots.expandEditor")
+			if box, ok := tt.Find("# SOUL.md"); !ok || box.W < 750 || box.H < 500 {
+				t.Fatalf("expanded editor too small or missing: %+v", box)
+			}
+			shot("expanded")
+			tt.Resize(880, 580)
+			if box, ok := tt.Find("# SOUL.md"); !ok || box.Y+box.H > 580 {
+				t.Fatalf("expanded field clipped on resize: %+v", box)
+			}
+			tt.Resize(1320, 840)
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type("mock draft")
+			a.markBots()
+			tt.Frame()
+			if _, ok := tt.Find(a.t("bots.unsaved")); !ok {
+				t.Fatal("missing unsaved indication")
+			}
+			escape()
+			if st.soulDraft.Peek() != "mock draft" || b.Soul == "mock draft" {
+				t.Fatal("collapse must retain the draft without saving")
+			}
+			tt.Key(ui.Cmd, ui.KeyS)
+			if b.Soul != "mock draft" {
+				t.Fatal("inline shortcut did not save SOUL")
+			}
+			st.memoryFileTab.Set(botMemHeartbeat)
+			tt.Frame()
+			click("bots.expandEditor")
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type("mock heartbeat")
+			tt.Key(ui.Cmd, ui.KeyS)
+			if b.Heartbeat != "mock heartbeat" || b.Soul != "mock draft" {
+				t.Fatal("expanded shortcut must save only HEARTBEAT")
+			}
+			if _, ok := tt.Find(a.t("bots.unsaved")); ok {
+				t.Fatal("unsaved indication remained after save")
+			}
+			click("common.close")
+			for _, tab := range []int{botMemAgents, botMemJSON} {
+				st.memoryFileTab.Set(tab)
+				tt.Frame()
+				click("bots.expandEditor")
+				if _, ok := tt.Find(a.t("common.save")); ok {
+					t.Fatal("read-only file offered save")
+				}
+				escape()
+			}
+			st.memoryFileTab.Set(botMemMemory)
+			tt.Frame()
+			click("bots.addMemoryPlaceholder")
+			tt.Type("one")
+			tt.Key(0, ui.KeyEnter)
+			tt.Type("two")
+			if st.newMemoryDraft.Peek() != "one\ntwo" {
+				t.Fatal("memory entry must support multiple lines")
+			}
+			shot("memory")
+			tt.Advance(5 * time.Second)
+			tt.Resize(880, 580)
+			for _, create := range []bool{true, false} {
+				draft, open, action, name := st.autoPrompt, st.autoOpen, "bots.auto.saveBtn", "automation"
+				if create {
+					a.openCreateBotModal()
+					draft, open, action, name = st.createPurpose, st.createOpen, "bots.modal.createBtn", "create"
+				} else {
+					a.openAutomationModal(nil)
+				}
+				draft.Set(strings.Repeat("sample text\n", 15))
+				tt.Advance(250 * time.Millisecond)
+				shot(name)
+				if box, ok := tt.Find(a.t(action)); !ok || box.Y+box.H > 580 {
+					t.Fatalf("%s footer outside small window: %+v", name, box)
+				}
+				click("bots.expandEditor")
+				tt.Key(ui.Cmd, ui.KeyA)
+				tt.Type("form draft")
+				escape()
+				if !open.Peek() || draft.Peek() != "form draft" {
+					t.Fatalf("lost %s form or draft", name)
+				}
+				escape()
+			}
+		})
+	}
+}

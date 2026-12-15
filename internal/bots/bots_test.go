@@ -1175,3 +1175,40 @@ func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
 		t.Fatalf("expected attached CLI connector with gws, got %+v", attached)
 	}
 }
+
+func TestMemoryMarkdownMultiline(t *testing.T) {
+	const fact = "mock instructions\n\n- sample one\n  * sample two"
+	raw := FormatMemoryMarkdown([]MemoryEntry{{Date: "2030-01-02", Fact: fact}, {Date: "2030-01-03", Fact: "next"}})
+	got := ParseMemoryMarkdown(raw)
+	if len(got) != 2 || got[0].Fact != fact || got[1].Fact != "next" {
+		t.Fatalf("memory boundaries changed: %+v", got)
+	}
+}
+
+func TestBotEditWriteFailure(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(CreateBotInput{Name: "Mock bot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	soul, heartbeat, count := b.Soul, b.Heartbeat, len(b.Memories)
+	dir := mgr.Store().BotDir(b.Slug)
+	if err := os.Rename(dir, dir+".backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.UpdateSoul(b.ID, "changed") == nil || mgr.UpdateHeartbeat(b.ID, "changed") == nil {
+		t.Fatal("expected file save errors")
+	}
+	if _, err := mgr.AddMemory(b.ID, "new"); err == nil {
+		t.Fatal("expected memory save error")
+	}
+	if b.Soul != soul || b.Heartbeat != heartbeat || len(b.Memories) != count {
+		t.Fatal("failed writes must not become saved values")
+	}
+}

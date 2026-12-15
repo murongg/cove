@@ -490,8 +490,12 @@ func (m *Manager) UpdateSoul(botID, soul string) error {
 		m.mu.Unlock()
 		return errors.New("bot not found")
 	}
+	previous := bot.Soul
 	bot.Soul = soul
 	err := m.store.SaveBot(bot)
+	if err != nil {
+		bot.Soul = previous
+	}
 	m.mu.Unlock()
 	if err == nil {
 		m.notifyChange()
@@ -507,8 +511,12 @@ func (m *Manager) UpdateHeartbeat(botID, hb string) error {
 		m.mu.Unlock()
 		return errors.New("bot not found")
 	}
+	previous := bot.Heartbeat
 	bot.Heartbeat = hb
 	err := m.store.SaveBot(bot)
+	if err != nil {
+		bot.Heartbeat = previous
+	}
 	m.mu.Unlock()
 	if err == nil {
 		m.notifyChange()
@@ -533,8 +541,12 @@ func (m *Manager) AddMemory(botID, fact string) (MemoryEntry, error) {
 		Date: time.Now().Format("2006-01-02"),
 		Fact: fact,
 	}
-	bot.Memories = append([]MemoryEntry{entry}, bot.Memories...)
+	previous := bot.Memories
+	bot.Memories = append([]MemoryEntry{entry}, previous...)
 	err := m.store.SaveBotMemory(bot)
+	if err != nil {
+		bot.Memories = previous
+	}
 	m.mu.Unlock()
 	if err == nil {
 		m.notifyChange()

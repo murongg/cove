@@ -69,6 +69,8 @@ type botsUIState struct {
 	permPickerForSettings bool
 	permPickerBotID       string
 	permPickerAnchor      ui.Rect
+	editorOpen            *ui.Signal[bool]
+	editor                botEditor
 	inspectorOpen         bool
 	inspectorTab          *ui.Signal[int]
 	memoryFileTab         *ui.Signal[int]
@@ -225,6 +227,7 @@ func (a *App) ensureBotsCollapsed() *ui.Signal[bool] {
 func (a *App) ensureBotsState() *botsUIState {
 	if a.bots == nil {
 		a.bots = &botsUIState{
+			editorOpen:            ui.NewSignal(false),
 			inspectorOpen:         true,
 			collapsed:             ui.NewSignal(false),
 			searchQuery:           ui.NewSignal(""),

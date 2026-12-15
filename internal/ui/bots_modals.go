@@ -242,6 +242,7 @@ func (a *App) renderBotsModals(pal components.Palette) {
 	a.renderDeleteBotOrGroupModal(pal, st)
 	a.renderAutomationModal(pal, st)
 	a.renderEditBotAvatarModal(pal, st)
+	a.renderBotEditorModal(pal, st)
 }
 
 func (a *App) openAutomationModal(existing *bots.Automation) {
@@ -309,98 +310,65 @@ func (a *App) renderAutomationModal(pal components.Palette, st *botsUIState) {
 				})
 			})
 
-			ui.Text(a.t("bots.auto.titleLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-			components.TextField(pal, "auto-modal-title", st.autoTitle, a.t("bots.auto.titlePlaceholder"))
+			components.ModalFields(func() {
+				ui.Text(a.t("bots.auto.titleLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				components.TextField(pal, "auto-modal-title", st.autoTitle, a.t("bots.auto.titlePlaceholder"))
 
-			ui.Text(a.t("bots.auto.modeLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-			modes := []struct {
-				id  string
-				key string
-			}{
-				{"weekdays", "bots.auto.modeWeekdays"},
-				{"daily", "bots.auto.modeDaily"},
-				{"hourly", "bots.auto.modeHourly"},
-				{"weekly", "bots.auto.modeWeekly"},
-				{"once", "bots.auto.modeOnce"},
-				{"event", "bots.auto.modeEvent"},
-				{"cron", "bots.auto.modeCron"},
-			}
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
-				for _, m := range modes {
-					mode := m
-					active := st.autoMode == mode.id
-					pill := ui.ButtonBase().Key("auto-mode-"+mode.id).Label(a.t(mode.key)).Style(
-						s.Padding(5, 11), s.Radius(components.RadiusPill), s.Cursor(s.CursorPointer), components.HoverTransition,
-					).OnClick(func() {
-						st.autoMode = mode.id
-						a.markBots()
-					})
-					fg := pal.TextSecondary
-					if active {
-						pill.Style(s.Background(pal.PrimaryBg))
-						fg = pal.PrimaryText
-					} else {
-						pill.Style(s.Background(pal.SurfaceMuted), s.Hover(s.Background(pal.SurfaceHover)))
-					}
-					pill.Children(func() {
-						ui.Text(a.t(mode.key)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
-					})
-				}
-			})
-
-			switch st.autoMode {
-			case "event":
-				ui.Text(a.t("bots.auto.eventSourceLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-				evOpts := []struct {
+				ui.Text(a.t("bots.auto.modeLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				modes := []struct {
 					id  string
 					key string
 				}{
-					{bots.EventGitHubReviewRequested, "bots.auto.eventGHReview"},
-					{bots.EventGitHubCIFailed, "bots.auto.eventGHCI"},
-					{bots.EventLinearAssigned, "bots.auto.eventLinear"},
+					{"weekdays", "bots.auto.modeWeekdays"},
+					{"daily", "bots.auto.modeDaily"},
+					{"hourly", "bots.auto.modeHourly"},
+					{"weekly", "bots.auto.modeWeekly"},
+					{"once", "bots.auto.modeOnce"},
+					{"event", "bots.auto.modeEvent"},
+					{"cron", "bots.auto.modeCron"},
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
-					for _, optItem := range evOpts {
-						opt := optItem
-						sel := st.autoEventSource == opt.id
-						btn := ui.ButtonBase().Key("auto-ev-"+opt.id).Label(a.t(opt.key)).Style(
-							s.Padding(5, 10), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer), components.HoverTransition,
+					for _, m := range modes {
+						mode := m
+						active := st.autoMode == mode.id
+						pill := ui.ButtonBase().Key("auto-mode-"+mode.id).Label(a.t(mode.key)).Style(
+							s.Padding(5, 11), s.Radius(components.RadiusPill), s.Cursor(s.CursorPointer), components.HoverTransition,
 						).OnClick(func() {
-							st.autoEventSource = opt.id
+							st.autoMode = mode.id
 							a.markBots()
 						})
 						fg := pal.TextSecondary
-						if sel {
-							btn.Style(s.Background(pal.PrimaryBg), s.BorderColor(pal.PrimaryBg))
+						if active {
+							pill.Style(s.Background(pal.PrimaryBg))
 							fg = pal.PrimaryText
 						} else {
-							btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
+							pill.Style(s.Background(pal.SurfaceMuted), s.Hover(s.Background(pal.SurfaceHover)))
 						}
-						btn.Children(func() {
-							ui.Text(a.t(opt.key)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
+						pill.Children(func() {
+							ui.Text(a.t(mode.key)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
 						})
 					}
 				})
-				ui.Text(a.t("bots.auto.eventFilterLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-				components.TextField(pal, "auto-modal-evfilter", st.autoEventFilter, "owner/repo")
-			case "once":
-				ui.Text(a.t("bots.auto.onceLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-				components.TextField(pal, "auto-modal-once", st.autoOnceBy, "+30m / 2026-12-14 20:00")
-			case "cron":
-				ui.Text(a.t("bots.auto.cronLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-				components.TextField(pal, "auto-modal-cron", st.autoCron, "0 9 * * 1-5")
-			default:
-				if st.autoMode == "weekly" {
-					days := []string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
-					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
-						for idx, d := range days {
-							di := idx
-							lbl := d
-							sel := st.autoDay == di
-							btn := ui.ButtonBase().Key("auto-day-"+lbl).Label(lbl).Style(
-								s.Padding(4, 9), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer),
+
+				switch st.autoMode {
+				case "event":
+					ui.Text(a.t("bots.auto.eventSourceLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					evOpts := []struct {
+						id  string
+						key string
+					}{
+						{bots.EventGitHubReviewRequested, "bots.auto.eventGHReview"},
+						{bots.EventGitHubCIFailed, "bots.auto.eventGHCI"},
+						{bots.EventLinearAssigned, "bots.auto.eventLinear"},
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+						for _, optItem := range evOpts {
+							opt := optItem
+							sel := st.autoEventSource == opt.id
+							btn := ui.ButtonBase().Key("auto-ev-"+opt.id).Label(a.t(opt.key)).Style(
+								s.Padding(5, 10), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer), components.HoverTransition,
 							).OnClick(func() {
-								st.autoDay = di
+								st.autoEventSource = opt.id
 								a.markBots()
 							})
 							fg := pal.TextSecondary
@@ -408,25 +376,57 @@ func (a *App) renderAutomationModal(pal components.Palette, st *botsUIState) {
 								btn.Style(s.Background(pal.PrimaryBg), s.BorderColor(pal.PrimaryBg))
 								fg = pal.PrimaryText
 							} else {
-								btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border))
+								btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover)))
 							}
 							btn.Children(func() {
-								ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg))
+								ui.Text(a.t(opt.key)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
 							})
 						}
 					})
+					ui.Text(a.t("bots.auto.eventFilterLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					components.TextField(pal, "auto-modal-evfilter", st.autoEventFilter, "owner/repo")
+				case "once":
+					ui.Text(a.t("bots.auto.onceLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					components.TextField(pal, "auto-modal-once", st.autoOnceBy, "+30m / 2026-12-14 20:00")
+				case "cron":
+					ui.Text(a.t("bots.auto.cronLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					components.TextField(pal, "auto-modal-cron", st.autoCron, "0 9 * * 1-5")
+				default:
+					if st.autoMode == "weekly" {
+						days := []string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+						ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
+							for idx, d := range days {
+								di := idx
+								lbl := d
+								sel := st.autoDay == di
+								btn := ui.ButtonBase().Key("auto-day-"+lbl).Label(lbl).Style(
+									s.Padding(4, 9), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer),
+								).OnClick(func() {
+									st.autoDay = di
+									a.markBots()
+								})
+								fg := pal.TextSecondary
+								if sel {
+									btn.Style(s.Background(pal.PrimaryBg), s.BorderColor(pal.PrimaryBg))
+									fg = pal.PrimaryText
+								} else {
+									btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border))
+								}
+								btn.Children(func() {
+									ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg))
+								})
+							}
+						})
+					}
+					ui.Text(a.t("bots.auto.timeLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					components.TextField(pal, "auto-modal-time", st.autoTime, "09:00")
 				}
-				ui.Text(a.t("bots.auto.timeLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-				components.TextField(pal, "auto-modal-time", st.autoTime, "09:00")
-			}
 
-			ui.Text(a.t("bots.auto.precheckLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-			components.TextField(pal, "auto-modal-precheck", st.autoPrecheck, "gh pr list --json number -q .[0].number")
+				ui.Text(a.t("bots.auto.precheckLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				components.TextField(pal, "auto-modal-precheck", st.autoPrecheck, "gh pr list --json number -q .[0].number")
 
-			ui.Text(a.t("bots.auto.promptLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-			components.TextArea(pal, "auto-modal-prompt", st.autoPrompt, a.t("bots.auto.promptPlaceholder")).
-				Lines(3, 6).
-				Style(s.Radius(10), s.Padding(9, 11), s.FontSize(12))
+				a.renderBotPrompt(pal, "auto-modal-prompt", st.autoPrompt, "bots.auto.promptLabel", "bots.auto.promptPlaceholder")
+			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
 				ui.Box().Children(func() {
@@ -1120,142 +1120,141 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 				})
 			})
 
-			// Hero row: 64x64 Mascot Avatar + floating edit badge + large borderless Name input
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Padding(4, 0, 2, 0)).Children(func() {
-				var avatarWrap ui.Element
-				toggleAvatar := func() {
-					st.createAvatarPick = !st.createAvatarPick
-					if st.createAvatarPick {
-						st.createAvatarAnchor = avatarWrap.Bounds()
-						st.createHostPick = false
-						st.createRepoPick = false
-						a.syncAvatarStudioFromSpec(st.createAvatar)
-					}
-					a.markBots()
-				}
-				avatarWrap = ui.Box().Style(s.Width(68), s.Height(68), s.NoShrink(true)).Children(func() {
-					ui.ButtonBase().Key("create-bot-avatar-btn").Label(a.t("bots.modal.changeAvatar")).Style(
-						s.Width(64), s.Height(64), s.Cursor(s.CursorPointer), components.PressScale(0.96),
-					).OnClick(toggleAvatar).Children(func() {
-						a.renderBotAvatar(pal, st.createAvatar, 64, nil)
-					})
-					// Floating circular edit pencil badge at bottom-right
-					ui.ButtonBase().Key("create-bot-avatar-edit").Label(a.t("bots.modal.changeAvatar")).Style(
-						s.Position(s.Absolute), s.Right(0), s.Bottom(0),
-						s.Width(24), s.Height(24), s.Radius(components.RadiusPill),
-						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-						s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: pal.ShadowSoft}),
-					).OnClick(toggleAvatar).Children(func() {
-						ui.Icon(icons.edit).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					})
-				})
-
-				ui.TextInputBase(st.createName).
-					Placeholder(a.t("bots.modal.namePlaceholder")).
-					OnSubmit(submitCreate).
-					Key("create-bot-name").
-					Style(
-						s.Grow(1), s.MinWidth(0), s.FontSize(20), s.FontWeight(components.WeightMedium),
-						s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted),
-						s.Padding(6, 2),
-					)
-			})
-
-			// Spacious multi-line role / SOUL.md textarea ("Who it is and what it does")
-			components.TextArea(pal, "create-bot-purpose", st.createPurpose, a.t("bots.modal.purposePlaceholder")).
-				Lines(4, 7).
-				Style(s.Radius(12), s.Padding(11, 13), s.FontSize(13))
-
-			// Two-column Host & Agent dropdown row
-			ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-					ui.Text(a.t("bots.modal.hostLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					var hostBtn ui.Element
-					hostBtn = ui.ButtonBase().Key("create-bot-host").Label(curHost).Style(
-						s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
-						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
-						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
-						s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
-					).OnClick(func() {
-						st.createHostPick = !st.createHostPick
-						if st.createHostPick {
-							st.createHostAnchor = hostBtn.Bounds()
-							st.createAvatarPick = false
+			components.ModalFields(func() {
+				// Hero row: 64x64 Mascot Avatar + floating edit badge + large borderless Name input
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Padding(4, 0, 2, 0)).Children(func() {
+					var avatarWrap ui.Element
+					toggleAvatar := func() {
+						st.createAvatarPick = !st.createAvatarPick
+						if st.createAvatarPick {
+							st.createAvatarAnchor = avatarWrap.Bounds()
+							st.createHostPick = false
 							st.createRepoPick = false
+							a.syncAvatarStudioFromSpec(st.createAvatar)
 						}
 						a.markBots()
-					})
-					hostIcon := icons.terminal
-					if selectedRemoteHost != nil {
-						hostIcon = icons.globe
 					}
-					hostBtn.Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
-							ui.Icon(hostIcon).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
-							ui.Text(curHost).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+					avatarWrap = ui.Box().Style(s.Width(68), s.Height(68), s.NoShrink(true)).Children(func() {
+						ui.ButtonBase().Key("create-bot-avatar-btn").Label(a.t("bots.modal.changeAvatar")).Style(
+							s.Width(64), s.Height(64), s.Cursor(s.CursorPointer), components.PressScale(0.96),
+						).OnClick(toggleAvatar).Children(func() {
+							a.renderBotAvatar(pal, st.createAvatar, 64, nil)
 						})
-						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+						// Floating circular edit pencil badge at bottom-right
+						ui.ButtonBase().Key("create-bot-avatar-edit").Label(a.t("bots.modal.changeAvatar")).Style(
+							s.Position(s.Absolute), s.Right(0), s.Bottom(0),
+							s.Width(24), s.Height(24), s.Radius(components.RadiusPill),
+							s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+							s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: pal.ShadowSoft}),
+						).OnClick(toggleAvatar).Children(func() {
+							ui.Icon(icons.edit).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						})
+					})
+
+					ui.TextInputBase(st.createName).
+						Placeholder(a.t("bots.modal.namePlaceholder")).
+						OnSubmit(submitCreate).
+						Key("create-bot-name").
+						Style(
+							s.Grow(1), s.MinWidth(0), s.FontSize(20), s.FontWeight(components.WeightMedium),
+							s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted),
+							s.Padding(6, 2),
+						)
+				})
+
+				a.renderBotPrompt(pal, "create-bot-purpose", st.createPurpose, "bots.modal.purposeLabel", "bots.modal.purposePlaceholder")
+
+				// Two-column Host & Agent dropdown row
+				ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+						ui.Text(a.t("bots.modal.hostLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						var hostBtn ui.Element
+						hostBtn = ui.ButtonBase().Key("create-bot-host").Label(curHost).Style(
+							s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+							s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
+							s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+						).OnClick(func() {
+							st.createHostPick = !st.createHostPick
+							if st.createHostPick {
+								st.createHostAnchor = hostBtn.Bounds()
+								st.createAvatarPick = false
+								st.createRepoPick = false
+							}
+							a.markBots()
+						})
+						hostIcon := icons.terminal
+						if selectedRemoteHost != nil {
+							hostIcon = icons.globe
+						}
+						hostBtn.Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
+								ui.Icon(hostIcon).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+								ui.Text(curHost).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+							})
+							ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+						})
+					})
+
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+						ui.Text(a.t("bots.modal.agentLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						var provBtn ui.Element
+						provBtn = ui.ButtonBase().Key("create-bot-prov").Label(curAgentLabel).Style(
+							s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+							s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
+							s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+						).OnClick(func() {
+							a.openBotModelPicker("create", "", st.createProv, provBtn.Bounds())
+						})
+						provBtn.Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+								renderProviderIcon(st.createProv, 15, pal)
+								ui.Text(curAgentLabel).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+							})
+							ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+						})
 					})
 				})
 
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-					ui.Text(a.t("bots.modal.agentLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					var provBtn ui.Element
-					provBtn = ui.ButtonBase().Key("create-bot-prov").Label(curAgentLabel).Style(
-						s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
-						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
-						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
-						s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+				// "+ Link to project" pill + linked repo chips (opens floating popover anchored to this button)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					for _, repo := range projects {
+						rName := repo.Name
+						if !st.createLinkedRepos[rName] {
+							continue
+						}
+						components.RemovableChip(pal, "unlink-repo-"+rName, botProjectLabel(rName), icons.closeX).Tooltip(rName).OnClick(func() {
+							delete(st.createLinkedRepos, rName)
+							a.markBots()
+						})
+					}
+					var linkBtn ui.Element
+					linkBtn = ui.ButtonBase().Key("create-bot-link-project").Label(a.t("bots.modal.linkProject")).Style(
+						s.Padding(5, 11), s.Radius(components.RadiusPill),
+						s.BorderWidth(1),
+						s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer),
+						components.HoverTransition,
 					).OnClick(func() {
-						a.openBotModelPicker("create", "", st.createProv, provBtn.Bounds())
-					})
-					provBtn.Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-							renderProviderIcon(st.createProv, 15, pal)
-							ui.Text(curAgentLabel).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
-						})
-						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
-					})
-				})
-			})
-
-			// "+ Link to project" pill + linked repo chips (opens floating popover anchored to this button)
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-				for _, repo := range projects {
-					rName := repo.Name
-					if !st.createLinkedRepos[rName] {
-						continue
-					}
-					components.RemovableChip(pal, "unlink-repo-"+rName, botProjectLabel(rName), icons.closeX).Tooltip(rName).OnClick(func() {
-						delete(st.createLinkedRepos, rName)
+						st.createRepoPick = !st.createRepoPick
+						if st.createRepoPick {
+							st.createRepoAnchor = linkBtn.Bounds()
+							if selectedRemoteHost != nil && st.createRemoteRepos == nil {
+								a.loadCreateBotProjects(st, *selectedRemoteHost)
+							}
+						}
 						a.markBots()
 					})
-				}
-				var linkBtn ui.Element
-				linkBtn = ui.ButtonBase().Key("create-bot-link-project").Label(a.t("bots.modal.linkProject")).Style(
-					s.Padding(5, 11), s.Radius(components.RadiusPill),
-					s.BorderWidth(1),
-					s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer),
-					components.HoverTransition,
-				).OnClick(func() {
-					st.createRepoPick = !st.createRepoPick
 					if st.createRepoPick {
-						st.createRepoAnchor = linkBtn.Bounds()
-						if selectedRemoteHost != nil && st.createRemoteRepos == nil {
-							a.loadCreateBotProjects(st, *selectedRemoteHost)
-						}
+						linkBtn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+					} else {
+						linkBtn.Style(s.Background(pal.Background), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
 					}
-					a.markBots()
-				})
-				if st.createRepoPick {
-					linkBtn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
-				} else {
-					linkBtn.Style(s.Background(pal.Background), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
-				}
-				linkBtn.Children(func() {
-					ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
-					ui.Text(a.t("bots.modal.linkProject")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+					linkBtn.Children(func() {
+						ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						ui.Text(a.t("bots.modal.linkProject")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+					})
 				})
 			})
 

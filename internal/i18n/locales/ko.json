@@ -1215,6 +1215,8 @@
   "bots.insp.noConnectors": "활성화된 커넥터가 없습니다. Webhook, Feishu 또는 Telegram을 추가하세요.",
   "bots.copyWebhookURL": "URL 복사",
   "bots.rotateKey": "키 교체...",
+  "bots.expandEditor": "편집기 확대",
+  "bots.unsaved": "저장 안 됨",
   "bots.saveSoul": "SOUL.md 저장",
   "bots.saveHeartbeat": "HEARTBEAT.md 저장",
   "bots.forget": "잊기",

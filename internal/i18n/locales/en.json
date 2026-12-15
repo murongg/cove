@@ -1215,6 +1215,8 @@
   "bots.insp.noConnectors": "No connectors enabled. Add Inbound Webhooks, Feishu, or Telegram to trigger this bot remotely.",
   "bots.copyWebhookURL": "Copy URL",
   "bots.rotateKey": "Rotate key...",
+  "bots.expandEditor": "Expand editor",
+  "bots.unsaved": "Unsaved",
   "bots.saveSoul": "Save SOUL.md",
   "bots.saveHeartbeat": "Save HEARTBEAT.md",
   "bots.forget": "Forget",
