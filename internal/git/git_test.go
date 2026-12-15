@@ -123,6 +123,28 @@ func TestRemoveWorktreeProtectsIgnoredFiles(t *testing.T) {
 	}
 }
 
+func TestListWorktreesSkipsPrunableEntries(t *testing.T) {
+	ctx := context.Background()
+	root := initSyntheticRepo(t)
+	parent := t.TempDir()
+	for _, name := range []string{"gone", "live"} {
+		if _, err := runGit(ctx, root, "worktree", "add", "-b", name, filepath.Join(parent, name), "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Removing the directory outside Git leaves the registration behind.
+	if err := os.RemoveAll(filepath.Join(parent, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	wts, err := ListWorktrees(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wts) != 1 || wts[0].Branch != "live" {
+		t.Fatalf("expected only the live worktree, got %+v", wts)
+	}
+}
+
 func TestWorktreeLifecycleAndDiffs(t *testing.T) {
 	ctx := context.Background()
 	repoDir := initSyntheticRepo(t)

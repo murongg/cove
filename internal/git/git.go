@@ -51,7 +51,7 @@ type WorktreeInfo struct {
 	Branch string
 }
 
-// ListWorktrees returns all linked (non-main) Git worktrees attached to repoRoot.
+// ListWorktrees returns linked (non-main) worktrees that Git hasn't marked prunable.
 func ListWorktrees(ctx context.Context, repoRoot string) ([]WorktreeInfo, error) {
 	root := expandHome(repoRoot)
 	out, err := runGit(ctx, root, "worktree", "list", "--porcelain")
@@ -94,6 +94,9 @@ func ListWorktrees(ctx context.Context, repoRoot string) ([]WorktreeInfo, error)
 		} else if strings.HasPrefix(line, "branch ") {
 			ref := strings.TrimPrefix(line, "branch ")
 			curBranch = strings.TrimPrefix(ref, "refs/heads/")
+		} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
+			// Git can still list a checkout after its parent directory was removed.
+			curPath, curBranch = "", ""
 		}
 	}
 	flush()
