@@ -1872,5 +1872,9 @@
   "bots.apps.cliInstallLink": "安装文档",
   "bots.apps.cliRecheck": "重新检测",
   "bots.apps.cliEnableBtn": "启用本机 CLI",
-  "bots.apps.cliModeTarget": "本机 CLI（{bin}）"
+  "bots.apps.cliModeTarget": "本机 CLI（{bin}）",
+  "bots.apps.mcpPresetsLabel": "官方 MCP 服务地址（可多选）",
+  "bots.apps.mcpCustomURLLabel": "补充自定义 MCP 地址（可选，多个可用逗号分隔）",
+  "bots.apps.multiMCPTarget": "已启用 {count} 个 MCP 服务",
+  "bots.apps.cliSelectAtLeastOne": "请至少勾选一个本机 CLI"
 }

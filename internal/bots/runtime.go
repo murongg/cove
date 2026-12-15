@@ -1188,7 +1188,7 @@ func (m *Manager) reusableConnectorLocked(kind ConnectorKind) (SharedConnectorPr
 		if kind == ConnectorContext7 || settings["auth"] == "none" {
 			return true
 		}
-		if strings.EqualFold(strings.TrimSpace(settings["transport"]), "cli") && strings.TrimSpace(settings["cli_bin"]) != "" {
+		if strings.EqualFold(strings.TrimSpace(settings["transport"]), "cli") && len(CLIBinariesFromConfig(ConnectorConfig{Enabled: true, Settings: settings})) > 0 {
 			return true
 		}
 		if m.secrets == nil || secretRef == "" {
@@ -1430,6 +1430,31 @@ func (m *Manager) RemoveConnector(botID string, kind ConnectorKind) error {
 	return err
 }
 
+// MCPURLsFromConfig returns all configured HTTP MCP endpoint URLs for cfg,
+// supporting both multi-URL `urls` (newline/comma separated) and single `url`.
+func MCPURLsFromConfig(cfg ConnectorConfig) []string {
+	if len(cfg.Settings) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	addRaw := func(raw string) {
+		for _, line := range strings.Split(raw, "\n") {
+			for _, part := range strings.Split(line, ",") {
+				u := strings.TrimSpace(part)
+				if u == "" || seen[u] {
+					continue
+				}
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	addRaw(cfg.Settings["urls"])
+	addRaw(cfg.Settings["url"])
+	return out
+}
+
 // ResolveMCPServers returns live MCP server descriptors for all enabled MCP-backed
 // apps attached to botID, resolving Bearer tokens from SecretStore at runtime so
 // credentials never touch bot.json or prompt text.
@@ -1444,9 +1469,17 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 	m.mu.RUnlock()
 
 	defaults := map[ConnectorKind]string{}
+	presetIDByURL := map[ConnectorKind]map[string]string{}
 	for _, meta := range ConnectorCatalog() {
 		if meta.DefaultMCPURL != "" {
 			defaults[meta.Kind] = meta.DefaultMCPURL
+		}
+		if len(meta.MCPPresets) > 0 {
+			pm := map[string]string{}
+			for _, p := range meta.MCPPresets {
+				pm[strings.TrimSpace(p.URL)] = p.ID
+			}
+			presetIDByURL[meta.Kind] = pm
 		}
 	}
 
@@ -1488,18 +1521,15 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 			servers = append(servers, entry)
 			continue
 		}
-		mcpURL := strings.TrimSpace(c.Settings["url"])
-		if mcpURL == "" {
-			mcpURL = defaults[c.Kind]
+		urls := MCPURLsFromConfig(c)
+		if len(urls) == 0 && defaults[c.Kind] != "" {
+			urls = []string{defaults[c.Kind]}
 		}
-		if mcpURL == "" {
+		if len(urls) == 0 {
 			continue
 		}
-		entry := map[string]any{
-			"name": name,
-			"type": "http",
-			"url":  mcpURL,
-		}
+		// Resolve and auto-refresh the shared Keychain credential once across all endpoints of c.
+		var authBearer string
 		if c.SecretRef != "" && m.secrets != nil {
 			if rawSec, err := m.secrets.Get(c.SecretRef); err == nil && strings.TrimSpace(rawSec) != "" {
 				accessTok, oauthTok := ParseStoredMCPSecret(rawSec)
@@ -1513,14 +1543,33 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 					}
 					cancel()
 				}
-				if strings.TrimSpace(accessTok) != "" {
-					entry["headers"] = map[string]string{
-						"Authorization": "Bearer " + strings.TrimSpace(accessTok),
-					}
-				}
+				authBearer = strings.TrimSpace(accessTok)
 			}
 		}
-		servers = append(servers, entry)
+		usedNames := map[string]bool{}
+		for i, mcpURL := range urls {
+			srvName := name
+			if pid := presetIDByURL[c.Kind][mcpURL]; pid != "" {
+				srvName = name + "-" + pid
+			} else if len(urls) > 1 {
+				srvName = fmt.Sprintf("%s-%d", name, i+1)
+			}
+			if usedNames[srvName] {
+				srvName = fmt.Sprintf("%s-%d", srvName, i+1)
+			}
+			usedNames[srvName] = true
+			entry := map[string]any{
+				"name": srvName,
+				"type": "http",
+				"url":  mcpURL,
+			}
+			if authBearer != "" {
+				entry["headers"] = map[string]string{
+					"Authorization": "Bearer " + authBearer,
+				}
+			}
+			servers = append(servers, entry)
+		}
 	}
 	return servers
 }

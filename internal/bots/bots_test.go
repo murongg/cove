@@ -1093,7 +1093,7 @@ func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
 		t.Fatalf("expected at least 10 CLI-capable connectors in catalog, got %d", cliApps)
 	}
 
-	// 2. Hermetic probe for Google Workspace CLIs (gws signed in, gog empty output -> signed out, gcloud absent).
+	// 2. Hermetic probe for Google Workspace CLIs (gws signed in, gog "No tokens stored" -> signed out, gcloud absent).
 	statuses := ProbeConnectorCLIs(
 		context.Background(),
 		ConnectorGoogle,
@@ -1111,8 +1111,8 @@ func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
 			if strings.HasSuffix(bin, "/gws") {
 				return []byte("Signed in as demo@example.com\n"), nil
 			}
-			// gog returns exit 0 with empty stdout when no account is added.
-			return []byte(""), nil
+			// gog auth list exits 0 with "No tokens stored" when signed out.
+			return []byte("No tokens stored\n"), nil
 		},
 	)
 	if len(statuses) != 3 {
@@ -1122,14 +1122,14 @@ func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
 		t.Fatalf("unexpected gws status: %+v", statuses[0])
 	}
 	if !statuses[1].Installed || statuses[1].Authenticated {
-		t.Fatalf("expected gog installed=true authenticated=false on empty output, got %+v", statuses[1])
+		t.Fatalf("expected gog installed=true authenticated=false on 'No tokens stored' output, got %+v", statuses[1])
 	}
 	if statuses[2].Installed || statuses[2].Authenticated {
 		t.Fatalf("expected gcloud not installed, got %+v", statuses[2])
 	}
 
-	// 3. Enable CLI mode on Bot A, ensure ResolveMCPServers does not fall back to default MCP URLs,
-	//    injects <connected_cli_tools>, and shares 1-click reuse to Bot B.
+	// 3. Enable multiple CLIs simultaneously on Bot A, ensure ResolveMCPServers does not fall back
+	//    to default MCP URLs, injects all CLIs into <connected_cli_tools>, and shares 1-click reuse to Bot B.
 	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
 	if err != nil {
 		t.Fatal(err)
@@ -1146,8 +1146,8 @@ func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
 	if _, err := mgr.EnableCLIConnector(botA.ID, ConnectorGoogle, "gws; rm -rf /"); err == nil {
 		t.Fatal("expected EnableCLIConnector to reject shell metacharacters in binary name")
 	}
-	if _, err := mgr.EnableCLIConnector(botA.ID, ConnectorGoogle, "gws"); err != nil {
-		t.Fatalf("EnableCLIConnector google: %v", err)
+	if _, err := mgr.EnableCLIConnectors(botA.ID, ConnectorGoogle, []string{"gws", "gog", "gcloud"}); err != nil {
+		t.Fatalf("EnableCLIConnectors google: %v", err)
 	}
 	if _, err := mgr.EnableCLIConnector(botA.ID, ConnectorVercel, "vercel"); err != nil {
 		t.Fatalf("EnableCLIConnector vercel: %v", err)
@@ -1160,8 +1160,10 @@ func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
 
 	reloadedA := mgr.BotByID(botA.ID)
 	promptBlock := FormatConnectedCLIsPrompt(reloadedA)
-	if !strings.Contains(promptBlock, "<connected_cli_tools>") || !strings.Contains(promptBlock, "`gws`") || !strings.Contains(promptBlock, "`vercel`") {
-		t.Fatalf("expected connected CLI prompt block to list gws and vercel, got %q", promptBlock)
+	for _, want := range []string{"<connected_cli_tools>", "`gws`", "`gog`", "`gcloud`", "`vercel`"} {
+		if !strings.Contains(promptBlock, want) {
+			t.Fatalf("expected connected CLI prompt block to contain %s, got %q", want, promptBlock)
+		}
 	}
 
 	if !mgr.HasReusableConnector(ConnectorGoogle) {
@@ -1171,7 +1173,54 @@ func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AttachSharedConnector google CLI: %v", err)
 	}
-	if !IsCLIConnector(attached) || attached.Settings["cli_bin"] != "gws" {
-		t.Fatalf("expected attached CLI connector with gws, got %+v", attached)
+	gotBins := CLIBinariesFromConfig(attached)
+	if !IsCLIConnector(attached) || strings.Join(gotBins, ",") != "gws,gog,gcloud" {
+		t.Fatalf("expected attached CLI connector with gws,gog,gcloud, got %+v (bins=%v)", attached, gotBins)
+	}
+}
+
+func TestGoogleMultiMCPPresetsResolution(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "WorkspaceBot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls := []string{
+		"https://gmailmcp.googleapis.com/mcp/v1",
+		"https://calendarmcp.googleapis.com/mcp/v1",
+		"https://drivemcp.googleapis.com/mcp/v1",
+		"https://custom-google.example.com/mcp",
+	}
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:    ConnectorGoogle,
+		Enabled: true,
+		Target:  urls[0],
+		Settings: map[string]string{
+			"url":  urls[0],
+			"urls": strings.Join(urls, "\n"),
+		},
+	}, "tok_synthetic_google_multi"); err != nil {
+		t.Fatalf("ConfigureConnector google multi-MCP: %v", err)
+	}
+
+	servers := mgr.ResolveMCPServers(bot.ID)
+	if len(servers) != 4 {
+		t.Fatalf("expected 4 resolved Google MCP servers, got %d (%+v)", len(servers), servers)
+	}
+	wantNames := []string{"google-gmail", "google-calendar", "google-drive", "google-4"}
+	for i, srv := range servers {
+		if srv["name"] != wantNames[i] {
+			t.Fatalf("server[%d].name = %v, want %q", i, srv["name"], wantNames[i])
+		}
+		if srv["url"] != urls[i] {
+			t.Fatalf("server[%d].url = %v, want %q", i, srv["url"], urls[i])
+		}
+		hdrs, _ := srv["headers"].(map[string]string)
+		if hdrs["Authorization"] != "Bearer tok_synthetic_google_multi" {
+			t.Fatalf("server[%d] missing shared Bearer token: %+v", i, hdrs)
+		}
 	}
 }

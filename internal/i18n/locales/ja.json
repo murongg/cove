@@ -1872,5 +1872,9 @@
   "bots.apps.cliInstallLink": "ドキュメント",
   "bots.apps.cliRecheck": "再確認",
   "bots.apps.cliEnableBtn": "ローカル CLI を使用",
-  "bots.apps.cliModeTarget": "ローカル CLI（{bin}）"
+  "bots.apps.cliModeTarget": "ローカル CLI（{bin}）",
+  "bots.apps.mcpPresetsLabel": "公式 MCP エンドポイント（複数選択可）",
+  "bots.apps.mcpCustomURLLabel": "追加のカスタム MCP URL（任意・カンマ区切り）",
+  "bots.apps.multiMCPTarget": "{count} 件の MCP サービスが有効",
+  "bots.apps.cliSelectAtLeastOne": "有効にするローカル CLI を 1 つ以上選択してください"
 }

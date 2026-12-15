@@ -1872,5 +1872,9 @@
   "bots.apps.cliInstallLink": "Docs",
   "bots.apps.cliRecheck": "Volver a comprobar",
   "bots.apps.cliEnableBtn": "Usar CLI local",
-  "bots.apps.cliModeTarget": "CLI local ({bin})"
+  "bots.apps.cliModeTarget": "CLI local ({bin})",
+  "bots.apps.mcpPresetsLabel": "Servidores MCP oficiales (selección múltiple)",
+  "bots.apps.mcpCustomURLLabel": "URLs MCP personalizadas adicionales (opcional, separadas por comas)",
+  "bots.apps.multiMCPTarget": "{count} servidores MCP habilitados",
+  "bots.apps.cliSelectAtLeastOne": "Selecciona al menos una CLI local para habilitar"
 }

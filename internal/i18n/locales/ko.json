@@ -1872,5 +1872,9 @@
   "bots.apps.cliInstallLink": "설치 문서",
   "bots.apps.cliRecheck": "다시 확인",
   "bots.apps.cliEnableBtn": "로컬 CLI 사용",
-  "bots.apps.cliModeTarget": "로컬 CLI ({bin})"
+  "bots.apps.cliModeTarget": "로컬 CLI ({bin})",
+  "bots.apps.mcpPresetsLabel": "공식 MCP 엔드포인트 (복수 선택 가능)",
+  "bots.apps.mcpCustomURLLabel": "추가 사용자 지정 MCP URL (선택, 쉼표로 구분)",
+  "bots.apps.multiMCPTarget": "MCP 엔드포인트 {count}개 활성화됨",
+  "bots.apps.cliSelectAtLeastOne": "활성화할 로컬 CLI를 하나 이상 선택하세요"
 }

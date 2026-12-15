@@ -302,7 +302,9 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 		name := a.botConnectorName(c.Kind)
 		transport := a.botConnectorTransport(c.Kind, meta.Transport)
 		if bots.IsCLIConnector(c) {
-			transport = a.tf("bots.apps.cliModeTarget", map[string]any{"bin": strings.TrimSpace(c.Settings["cli_bin"])})
+			transport = a.tf("bots.apps.cliModeTarget", map[string]any{"bin": strings.Join(bots.CLIBinariesFromConfig(c), ", ")})
+		} else if urls := bots.MCPURLsFromConfig(c); len(urls) > 1 {
+			transport = a.tf("bots.apps.multiMCPTarget", map[string]any{"count": len(urls)})
 		}
 		how := a.botConnectorHowToAsk(c.Kind, meta.HowToAsk)
 		how = strings.ReplaceAll(strings.ReplaceAll(how, "{slug}", b.Slug), "{name}", b.Name)

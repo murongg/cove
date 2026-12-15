@@ -1631,7 +1631,7 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 			a.openAddConnectorModal()
 			tt.Advance(260 * time.Millisecond)
 
-			// 1. Open Google Workspace -> switch to Local CLI mode.
+			// 1. Open Google Workspace -> verify official multi-MCP presets (Gmail, Calendar, Drive, etc.) can be multi-selected.
 			if err := tt.Click(a.t("bots.apps.cat.email")); err != nil {
 				t.Fatalf("click Email category: %v", err)
 			}
@@ -1640,6 +1640,29 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 				t.Fatalf("click Add Google Workspace: %v", err)
 			}
 			// Let background probe postOnUI settle.
+			tt.Advance(80 * time.Millisecond)
+
+			for _, presetLabel := range []string{"Gmail", "Google Calendar", "Google Drive"} {
+				if err := tt.Click(presetLabel); err != nil {
+					t.Fatalf("check Google MCP preset %q: %v", presetLabel, err)
+				}
+			}
+			tt.Frame()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-connector-google-multi-mcp-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.t("bots.apps.connectSave")); err != nil {
+				t.Fatalf("save multi-MCP Google connector: %v", err)
+			}
+			tt.Frame()
+			if servers := mgr.ResolveMCPServers(bot.ID); len(servers) != 3 {
+				t.Fatalf("expected 3 Google MCP servers resolved (Gmail+Calendar+Drive), got %d (%+v)", len(servers), servers)
+			}
+
+			// 2. Re-open Google Workspace -> switch to Local CLI mode and enable ALL 3 CLIs simultaneously (gws + gog + gcloud).
+			if err := tt.Click(a.t("bots.apps.addedBtn") + " " + a.botConnectorName(bots.ConnectorGoogle)); err != nil {
+				t.Fatalf("re-open Google Workspace: %v", err)
+			}
 			tt.Advance(80 * time.Millisecond)
 			if err := tt.Click(a.t("bots.apps.modeCLI")); err != nil {
 				t.Fatalf("click Local CLI mode tab: %v", err)
@@ -1653,11 +1676,17 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 				t.Fatalf("expected gog and gcloud candidates rendered")
 			}
 
-			// Select gogcli (gog) and enable Local CLI mode.
+			// gws is auto-checked as authenticated; check gog and gcloud as well so all 3 are enabled together.
 			if err := tt.Click("gogcli (gog)"); err != nil {
-				t.Fatalf("select gogcli row: %v", err)
+				t.Fatalf("toggle gogcli checkbox: %v", err)
 			}
-			tt.Frame()
+			if err := tt.Click("Google Cloud CLI (gcloud)"); err != nil {
+				t.Fatalf("toggle gcloud checkbox: %v", err)
+			}
+			tt.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-connector-google-multi-cli-"+tc.name+".png"), tt.Image())
+			}
 			if err := tt.Click(a.t("bots.apps.cliEnableBtn")); err != nil {
 				t.Fatalf("click Use Local CLI: %v", err)
 			}
@@ -1670,15 +1699,18 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 					googleConn = cn
 				}
 			}
-			if !bots.IsCLIConnector(googleConn) || googleConn.Settings["cli_bin"] != "gog" {
-				t.Fatalf("expected Google connector enabled in CLI mode with gog, got %+v", googleConn)
+			gotBins := bots.CLIBinariesFromConfig(googleConn)
+			if !bots.IsCLIConnector(googleConn) || strings.Join(gotBins, ",") != "gws,gog,gcloud" {
+				t.Fatalf("expected Google connector enabled in CLI mode with gws,gog,gcloud, got %+v (bins=%v)", googleConn, gotBins)
 			}
 			prompt := buildBotTurnPrompt(updated, tc.locale, "check my inbox", true)
-			if !strings.Contains(prompt, "<connected_cli_tools>") || !strings.Contains(prompt, "`gog`") {
-				t.Fatalf("expected first-turn prompt to inject connected gog CLI, got %q", prompt)
+			for _, want := range []string{"<connected_cli_tools>", "`gws`", "`gog`", "`gcloud`"} {
+				if !strings.Contains(prompt, want) {
+					t.Fatalf("expected first-turn prompt to inject %s, got %q", want, prompt)
+				}
 			}
 
-			// 2. Also verify OAuth connector (Vercel) supports switching to Local CLI mode via advanced toggle.
+			// 3. Also verify OAuth connector (Vercel) supports switching to Local CLI mode via advanced toggle.
 			if err := tt.Click(a.t("bots.apps.cat.all")); err != nil {
 				t.Fatalf("click All category: %v", err)
 			}

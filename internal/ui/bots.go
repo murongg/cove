@@ -146,7 +146,8 @@ type botsUIState struct {
 	connectorCategory     string
 	connectorConfiguring  bots.ConnectorKind
 	connectorMode         *ui.Signal[int] // 0 = MCP / Token, 1 = Local CLI
-	connectorCLIBin       *ui.Signal[string]
+	connectorCLIBins      map[string]bool
+	connectorMCPPresets   map[string]bool
 	connectorCLIProbeKind bots.ConnectorKind
 	connectorCLIProbeBusy bool
 	connectorCLIStatuses  []bots.ConnectorCLIStatus
@@ -258,7 +259,8 @@ func (a *App) ensureBotsState() *botsUIState {
 			connectorSearch:       ui.NewSignal(""),
 			connectorCategory:     "",
 			connectorMode:         ui.NewSignal(0),
-			connectorCLIBin:       ui.NewSignal(""),
+			connectorCLIBins:      map[string]bool{},
+			connectorMCPPresets:   map[string]bool{},
 			connectorURL:          ui.NewSignal(""),
 			connectorCustomName:   ui.NewSignal(""),
 			connectorMCPTransport: ui.NewSignal(0),

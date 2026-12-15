@@ -1215,6 +1215,14 @@ const (
 	ConnectorAuthToken    ConnectorAuthMode = "token"     // Manual URL / API key / Bearer token
 )
 
+// ConnectorMCPServerPreset describes a named official remote MCP endpoint
+// for services that split capabilities across multiple MCP servers (e.g. Google Workspace).
+type ConnectorMCPServerPreset struct {
+	ID    string // Stable suffix appended to MCP server name (e.g. "gmail", "calendar", "drive")
+	Label string // Human-friendly display label (e.g. "Gmail", "Google Calendar")
+	URL   string // Official remote MCP endpoint URL
+}
+
 // ConnectorMeta describes one entry in the connector catalog.
 type ConnectorMeta struct {
 	Kind          ConnectorKind
@@ -1224,8 +1232,9 @@ type ConnectorMeta struct {
 	Desc          string
 	Transport     string
 	DefaultMCPURL string
-	SetupURL      string             // Direct URL to the provider's console, token, or MCP setup page
-	CLIs          []ConnectorCLISpec // Official/common local CLIs supported in CLI mode
+	MCPPresets    []ConnectorMCPServerPreset // Multi-endpoint official MCP servers (e.g. Google Gmail/Calendar/Drive)
+	SetupURL      string                     // Direct URL to the provider's console, token, or MCP setup page
+	CLIs          []ConnectorCLISpec         // Official/common local CLIs supported in CLI mode
 	AuthMode      ConnectorAuthMode
 	HowToAsk      string
 	ActsAs        string
@@ -1575,8 +1584,15 @@ func ConnectorCatalog() []ConnectorMeta {
 			Group:     "tools",
 			Name:      "Google Workspace",
 			Desc:      "Gmail, Calendar & Drive integration",
-			Transport: "Local CLI (gws / gog) / MCP",
-			SetupURL:  "https://developers.google.com/workspace/guides/configure-mcp-servers",
+			Transport: "Local CLI (gws / gog) / Multi-MCP",
+			MCPPresets: []ConnectorMCPServerPreset{
+				{ID: "gmail", Label: "Gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1"},
+				{ID: "calendar", Label: "Google Calendar", URL: "https://calendarmcp.googleapis.com/mcp/v1"},
+				{ID: "drive", Label: "Google Drive", URL: "https://drivemcp.googleapis.com/mcp/v1"},
+				{ID: "chat", Label: "Google Chat", URL: "https://chatmcp.googleapis.com/mcp/v1"},
+				{ID: "contacts", Label: "Google Contacts", URL: "https://people.googleapis.com/mcp/v1"},
+			},
+			SetupURL: "https://developers.google.com/workspace/guides/configure-mcp-servers",
 			CLIs: []ConnectorCLISpec{
 				{
 					Binary:     "gws",

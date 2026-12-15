@@ -1872,5 +1872,9 @@
   "bots.apps.cliInstallLink": "Doku",
   "bots.apps.cliRecheck": "Erneut prüfen",
   "bots.apps.cliEnableBtn": "Lokale CLI verwenden",
-  "bots.apps.cliModeTarget": "Lokale CLI ({bin})"
+  "bots.apps.cliModeTarget": "Lokale CLI ({bin})",
+  "bots.apps.mcpPresetsLabel": "Offizielle MCP-Endpunkte (Mehrfachauswahl)",
+  "bots.apps.mcpCustomURLLabel": "Zusätzliche eigene MCP-URLs (optional, kommagetrennt)",
+  "bots.apps.multiMCPTarget": "{count} MCP-Endpunkte aktiviert",
+  "bots.apps.cliSelectAtLeastOne": "Wähle mindestens eine lokale CLI zum Aktivieren aus"
 }
