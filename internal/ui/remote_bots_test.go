@@ -60,6 +60,13 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			repoDir := filepath.Join(tmp, "sample-project")
+			if err := os.Mkdir(repoDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.RegisterRepo(context.Background(), repoDir); err != nil {
+				t.Fatal(err)
+			}
 			remoteBot, err := mgr.CreateBot(bots.CreateBotInput{
 				Name:        "Remote PR Reviewer",
 				Avatar:      "whale",
@@ -218,10 +225,29 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				tester.Advance(250 * time.Millisecond)
 				savePNG(t, filepath.Join(dir, "remote-bots-create-modal-dark-en.png"), tester.Image())
 			}
+			if err := tester.Click(app.t("bots.modal.linkProject")); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			if err := tester.Click("@sample-project"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Key(0, ui.KeyEscape)
+			tester.Frame()
+			if !r.bots.createLinkedRepos["sample-project"] {
+				t.Fatal("expected a linked project before cancellation")
+			}
 			if err := tester.Click(app.t("common.cancel")); err != nil {
 				t.Fatalf("close create bot modal: %v", err)
 			}
+			tester.Advance(250 * time.Millisecond)
+			if err := tester.Click(app.t("bots.new")); err != nil {
+				t.Fatal(err)
+			}
 			tester.Frame()
+			if len(r.bots.createLinkedRepos) != 0 {
+				t.Fatalf("new bot inherited cancelled project grants: %v", r.bots.createLinkedRepos)
+			}
 		})
 	}
 }
