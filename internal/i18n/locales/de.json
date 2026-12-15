@@ -1696,5 +1696,6 @@
   "bots.remote.emptySubtitle": "Hier erstellte Bots laufen rund um die Uhr auf dem entfernten cove-serve-Host mit lokalen CLIs und Zeitplänen.",
   "bots.remote.runningOn": "Läuft auf {host}",
   "bots.modal.browseFolder": "Lokalen Ordner wählen...",
-  "bots.modal.searchProjects": "Projekte durchsuchen..."
+  "bots.modal.searchProjects": "Projekte durchsuchen...",
+  "bots.apps.backToCatalog": "Zurück zu Apps"
 }

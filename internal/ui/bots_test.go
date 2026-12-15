@@ -11,6 +11,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
+	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -263,6 +264,11 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 			if _, ok := tt.Find(a.t("bots.apps.oauthBtn")); !ok {
 				t.Fatalf("expected OAuth login button %q in Vercel local login drawer", a.t("bots.apps.oauthBtn"))
 			}
+			// Return to the app catalog before selecting GitHub.
+			if err := tt.Click(a.t("bots.apps.backToCatalog")); err != nil {
+				t.Fatalf("click back to catalog: %v", err)
+			}
+			tt.Frame()
 			// Clicking Sign in on GitHub -> opens local gh CLI login drawer.
 			if err := tt.Click(a.t("bots.apps.signInBtn") + " GitHub"); err != nil {
 				t.Fatalf("click Sign in GitHub: %v", err)
@@ -1233,5 +1239,97 @@ func TestCreateBotLinkProjectPicker(t *testing.T) {
 				t.Fatalf("expected AllowedRepos=[beta-api], got %+v", created.AllowedRepos)
 			}
 		})
+	}
+}
+
+func TestBotsFloatingPopoversAndConnectorSubview(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Ops Bot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	a.hosts.saved = []remote.Host{{Name: "Lab Mac Mini", URL: "https://lab.example.test"}}
+	a.setActivePage("bots")
+	a.openBotChat(b.ID, b.Chats[0].ID)
+	a.openCreateBotModal()
+	tt.Advance(250 * time.Millisecond)
+
+	// 1. Floating Avatar Studio popover (does not stretch Create Bot modal).
+	if err := tt.Click(a.t("bots.modal.changeAvatar")); err != nil {
+		t.Fatalf("click avatar button: %v", err)
+	}
+	tt.Frame()
+	if !a.bots.createAvatarPick {
+		t.Fatalf("expected floating avatar popover open")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-create-avatar-popover-light-zh.png"), tt.Image())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.bots.createAvatarPick || !a.bots.createOpen.Peek() {
+		t.Fatalf("expected Escape to close only avatar popover, pick=%v modal=%v", a.bots.createAvatarPick, a.bots.createOpen.Peek())
+	}
+
+	// 2. Floating Host dropdown popover listing Local Mac + paired remote host.
+	if err := tt.Click(localHostLabel(a)); err != nil {
+		t.Fatalf("click host dropdown: %v", err)
+	}
+	tt.Frame()
+	if !a.bots.createHostPick {
+		t.Fatalf("expected floating host popover open")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-create-host-popover-light-zh.png"), tt.Image())
+	}
+	if err := tt.Click("Lab Mac Mini"); err != nil {
+		t.Fatalf("select remote host in popover: %v", err)
+	}
+	tt.Frame()
+	if a.bots.createHostURL != "https://lab.example.test" || a.bots.createHostPick {
+		t.Fatalf("expected Lab Mac Mini selected and popover closed, url=%q pick=%v", a.bots.createHostURL, a.bots.createHostPick)
+	}
+	a.bots.createOpen.Set(false)
+	tt.Frame()
+
+	// 3. Add Connector modal switches to clean detail subview with Back button.
+	a.openAddConnectorModal()
+	tt.Advance(250 * time.Millisecond)
+	if err := tt.Click(a.t("bots.apps.addByURL")); err != nil {
+		t.Fatalf("click add by URL: %v", err)
+	}
+	tt.Frame()
+	if a.bots.connectorConfiguring != bots.ConnectorMCP {
+		t.Fatalf("expected connectorConfiguring=mcp, got %q", a.bots.connectorConfiguring)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-connector-subview-light-zh.png"), tt.Image())
+	}
+	if err := tt.Click(a.t("bots.apps.backToCatalog")); err != nil {
+		t.Fatalf("click back to catalog: %v", err)
+	}
+	tt.Frame()
+	if a.bots.connectorConfiguring != "" {
+		t.Fatalf("expected back button to return to catalog, got %q", a.bots.connectorConfiguring)
+	}
+	a.bots.connectorOpen.Set(false)
+	tt.Frame()
+
+	// 4. SimInbound modal uses segmented controls instead of blind cycling.
+	a.openSimInboundModal()
+	tt.Advance(250 * time.Millisecond)
+	if err := tt.Click("Telegram"); err != nil {
+		t.Fatalf("click Telegram segmented option: %v", err)
+	}
+	tt.Frame()
+	if a.bots.simChanSig.Peek() != 1 {
+		t.Fatalf("expected simChanSig=1 (Telegram), got %d", a.bots.simChanSig.Peek())
 	}
 }

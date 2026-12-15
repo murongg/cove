@@ -13,6 +13,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/remote"
+	"github.com/egoist/mygo/ui"
 )
 
 type fakeRemoteBotRunner struct{}
@@ -176,7 +177,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				return b != nil && len(b.Items) == 1 && b.Items[0].Status == bots.ItemClosed
 			})
 
-			// Exercise Inspector tabs (Memory, Security, and Diff with a worker) to verify unique keys & zero render-time signal writes.
+			// Exercise Inspector tabs (Memory, Security + Permission dropdown, and Diff with a worker) to verify unique keys & zero render-time signal writes.
 			if err := tester.Click(app.t("bots.insp.memory")); err != nil {
 				t.Fatalf("click memory tab: %v", err)
 			}
@@ -185,6 +186,19 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				t.Fatalf("click security tab: %v", err)
 			}
 			tester.Frame()
+			// Open remote permission dropdown popover and verify Escape dismisses it cleanly.
+			if err := tester.Click(app.botPermissionLabel("Ask for approval")); err != nil {
+				t.Fatalf("click remote permission dropdown: %v", err)
+			}
+			tester.Frame()
+			if r.bots.permPickBotID == "" {
+				t.Fatalf("expected remote permission popover open")
+			}
+			tester.Key(0, ui.KeyEscape)
+			tester.Frame()
+			if r.bots.permPickBotID != "" {
+				t.Fatalf("expected Escape to dismiss remote permission popover")
+			}
 			if err := tester.Click(app.t("bots.insp.diff")); err != nil {
 				t.Fatalf("click diff tab: %v", err)
 			}
@@ -192,13 +206,17 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				return r.bots.diffWorkerID != "" && !r.bots.diffLoading
 			})
 
-			// Exercise Create Bot modal open & close.
+			// Exercise redesigned Remote Create Bot modal open, floating avatar popover, & close.
 			if err := tester.Click(app.t("bots.new")); err != nil {
 				t.Fatalf("click new bot: %v", err)
 			}
 			tester.Frame()
 			if !r.bots.createOpen.Peek() {
 				t.Fatalf("expected remote create bot modal to open")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" && tc.name == "dark-en" {
+				tester.Advance(250 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "remote-bots-create-modal-dark-en.png"), tester.Image())
 			}
 			if err := tester.Click(app.t("common.cancel")); err != nil {
 				t.Fatalf("close create bot modal: %v", err)

@@ -58,12 +58,22 @@ type remoteBotsState struct {
 	diffLoading    bool
 	diffRequestSeq int
 
-	// Remote modals
-	createOpen    *ui.Signal[bool]
-	createAvatar  string
-	createName    *ui.Signal[string]
-	createPurpose *ui.Signal[string]
-	createProv    string
+	// Remote modals & floating popovers
+	createOpen         *ui.Signal[bool]
+	createAvatar       string
+	createAvatarPick   bool
+	createAvatarAnchor ui.Rect
+	createName         *ui.Signal[string]
+	createPurpose      *ui.Signal[string]
+	createProv         string
+	createProvPick     bool
+	createProvAnchor   ui.Rect
+	createLinkedRepos  map[string]bool
+	createRepoPick     bool
+	createRepoAnchor   ui.Rect
+
+	permPickBotID  string
+	permPickAnchor ui.Rect
 
 	autoOpen        *ui.Signal[bool]
 	autoMode        string
@@ -94,46 +104,47 @@ type remoteBotsState struct {
 func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 	if r.bots == nil {
 		r.bots = &remoteBotsState{
-			rev:             ui.NewSignal(0),
-			searchQuery:     ui.NewSignal(""),
-			filterSeg:       ui.NewSignal(0),
-			inspectorOpen:   true,
-			inspectorTab:    ui.NewSignal(botInspHome),
-			memoryFileTab:   ui.NewSignal(botMemSoul),
-			composerDraft:   ui.NewSignal(""),
-			soulDraft:       ui.NewSignal(""),
-			hbDraft:         ui.NewSignal(""),
-			newMemDraft:     ui.NewSignal(""),
-			scrollStates:    map[string]*ui.ScrollState{},
-			forceScroll:     map[string]bool{},
-			diffLayout:      ui.NewSignal(0),
-			createOpen:      ui.NewSignal(false),
-			createAvatar:    "penguin",
-			createName:      ui.NewSignal(""),
-			createPurpose:   ui.NewSignal(""),
-			createProv:      "claude",
-			autoOpen:        ui.NewSignal(false),
-			autoMode:        "weekdays",
-			autoEventSource: bots.EventGitHubReviewRequested,
-			autoEventFilter: ui.NewSignal(""),
-			autoTitle:       ui.NewSignal(""),
-			autoTime:        ui.NewSignal("09:00"),
-			autoCron:        ui.NewSignal("0 9 * * 1-5"),
-			autoOnceBy:      ui.NewSignal("+30m"),
-			autoPrecheck:    ui.NewSignal(""),
-			autoPrompt:      ui.NewSignal(""),
-			groupOpen:       ui.NewSignal(false),
-			groupName:       ui.NewSignal(""),
-			groupMembers:    map[string]bool{},
-			connOpen:        ui.NewSignal(false),
-			connKind:        bots.ConnectorMCP,
-			connURL:         ui.NewSignal(""),
-			connCmd:         ui.NewSignal(""),
-			connArgs:        ui.NewSignal(""),
-			connToken:       ui.NewSignal(""),
-			connMode:        ui.NewSignal(0),
-			connName:        ui.NewSignal(""),
-			connSearch:      ui.NewSignal(""),
+			rev:               ui.NewSignal(0),
+			searchQuery:       ui.NewSignal(""),
+			filterSeg:         ui.NewSignal(0),
+			inspectorOpen:     true,
+			inspectorTab:      ui.NewSignal(botInspHome),
+			memoryFileTab:     ui.NewSignal(botMemSoul),
+			composerDraft:     ui.NewSignal(""),
+			soulDraft:         ui.NewSignal(""),
+			hbDraft:           ui.NewSignal(""),
+			newMemDraft:       ui.NewSignal(""),
+			scrollStates:      map[string]*ui.ScrollState{},
+			forceScroll:       map[string]bool{},
+			diffLayout:        ui.NewSignal(0),
+			createOpen:        ui.NewSignal(false),
+			createAvatar:      "penguin",
+			createName:        ui.NewSignal(""),
+			createPurpose:     ui.NewSignal(""),
+			createProv:        "claude",
+			createLinkedRepos: map[string]bool{},
+			autoOpen:          ui.NewSignal(false),
+			autoMode:          "weekdays",
+			autoEventSource:   bots.EventGitHubReviewRequested,
+			autoEventFilter:   ui.NewSignal(""),
+			autoTitle:         ui.NewSignal(""),
+			autoTime:          ui.NewSignal("09:00"),
+			autoCron:          ui.NewSignal("0 9 * * 1-5"),
+			autoOnceBy:        ui.NewSignal("+30m"),
+			autoPrecheck:      ui.NewSignal(""),
+			autoPrompt:        ui.NewSignal(""),
+			groupOpen:         ui.NewSignal(false),
+			groupName:         ui.NewSignal(""),
+			groupMembers:      map[string]bool{},
+			connOpen:          ui.NewSignal(false),
+			connKind:          bots.ConnectorMCP,
+			connURL:           ui.NewSignal(""),
+			connCmd:           ui.NewSignal(""),
+			connArgs:          ui.NewSignal(""),
+			connToken:         ui.NewSignal(""),
+			connMode:          ui.NewSignal(0),
+			connName:          ui.NewSignal(""),
+			connSearch:        ui.NewSignal(""),
 		}
 	}
 	return r.bots
@@ -479,8 +490,12 @@ func (r *remoteWorkspace) renderBots(pal components.Palette) {
 		})
 	})
 
-	// Remote Bots Modals
+	// Remote Bots Modals & Floating Popovers
+	r.renderRemotePermPopover(pal, rb)
 	r.renderRemoteCreateBotModal(pal, rb)
+	r.renderRemoteCreateAvatarPopover(pal, rb)
+	r.renderRemoteCreateProvPopover(pal, rb)
+	r.renderRemoteCreateRepoPopover(pal, rb)
 	r.renderRemoteAutomationModal(pal, rb)
 	r.renderRemoteCreateGroupModal(pal, rb)
 	r.renderRemoteConnectorModal(pal, rb)
@@ -975,7 +990,23 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 				components.Badge(pal.SurfaceMuted, pal.TextSecondary, b.Provider)
-				components.Badge(pal.WarningBg, pal.Warning, a.botPermissionLabel(b.PermissionMode))
+				var hdrPermBtn ui.Element
+				hdrPermBtn = ui.ButtonBase().Key("rb-hdr-perm").Label(a.botPermissionLabel(b.PermissionMode)).Style(
+					s.Padding(3, 8), s.Radius(components.RadiusPill), s.Background(pal.WarningBg),
+					s.Align(s.Center), s.Gap(4), s.Cursor(s.CursorPointer),
+				).OnClick(func() {
+					if rb.permPickBotID == b.ID {
+						rb.permPickBotID = ""
+					} else {
+						rb.permPickBotID = b.ID
+						rb.permPickAnchor = hdrPermBtn.Bounds()
+					}
+					bumpSig(rb.rev)
+				})
+				hdrPermBtn.Children(func() {
+					ui.Text(a.botPermissionLabel(b.PermissionMode)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Warning), s.SingleLine(true))
+					ui.Icon(icons.chevronD).Style(s.FontSize(10), s.TextColor(pal.Warning), s.NoShrink(true))
+				})
 				components.IconButton(pal, a.t("bots.resetContext"), icons.refresh, false).Key("rb-reset-ctx").Tooltip(a.t("bots.resetContext")).OnClick(func() {
 					if ch == nil {
 						return
@@ -1226,7 +1257,7 @@ func (r *remoteWorkspace) renderRemoteBotInspector(pal components.Palette, rb *r
 	}
 
 	ui.Column().Key("rb-insp-"+b.ID).Style(
-		s.Width(400), s.NoShrink(true), s.Height(s.Fill),
+		s.Width(420), s.NoShrink(true), s.Height(s.Fill),
 		s.Background(pal.Background), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
@@ -1512,31 +1543,31 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 func (r *remoteWorkspace) renderRemoteInspSecurity(pal components.Palette, rb *remoteBotsState, b *bots.Bot) {
 	a := r.app
 	components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 			ui.Text(a.t("bots.permissionMode")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				for _, m := range botPermissionModes {
-					mode := m
-					sel := strings.EqualFold(b.PermissionMode, mode)
-					btn := ui.ButtonBase().Key("rb-perm-"+mode).Label(a.botPermissionLabel(mode)).Style(
-						s.Padding(5, 10), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer),
-					).OnClick(func() {
-						r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-							_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{PermissionMode: &mode})
-							return err
-						}, nil)
-					})
-					fg := pal.TextSecondary
-					if sel {
-						btn.Style(s.Background(pal.PrimaryBg), s.BorderColor(pal.PrimaryBg))
-						fg = pal.PrimaryText
-					} else {
-						btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border))
-					}
-					btn.Children(func() {
-						ui.Text(a.botPermissionLabel(mode)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg))
-					})
+			var permBtn ui.Element
+			isDanger := strings.EqualFold(b.PermissionMode, "Full Access")
+			fg := pal.Text
+			if isDanger {
+				fg = pal.Danger
+			}
+			permBtn = ui.ButtonBase().Key("rb-sec-perm-dd").Label(a.botPermissionLabel(b.PermissionMode)).Style(
+				s.Padding(5, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(pal.Border),
+				s.Background(pal.Surface), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+			).OnClick(func() {
+				if rb.permPickBotID == b.ID {
+					rb.permPickBotID = ""
+				} else {
+					rb.permPickBotID = b.ID
+					rb.permPickAnchor = permBtn.Bounds()
 				}
+				bumpSig(rb.rev)
+			})
+			permBtn.Children(func() {
+				ui.Icon(icons.shield).Style(s.FontSize(12), s.TextColor(fg), s.NoShrink(true))
+				ui.Text(a.botPermissionLabel(b.PermissionMode)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
+				ui.Icon(icons.chevronD).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
 			})
 		})
 	})
@@ -1647,88 +1678,490 @@ func (r *remoteWorkspace) renderRemoteInspDiff(pal components.Palette, rb *remot
 	}
 }
 
+func (r *remoteWorkspace) renderRemotePermPopover(pal components.Palette, rb *remoteBotsState) {
+	a := r.app
+	ui.Dynamic(func() {
+		rb.rev.Get()
+		if rb.permPickBotID == "" {
+			return
+		}
+		b := rb.botByID(rb.permPickBotID)
+		if b == nil {
+			return
+		}
+		dismiss := func() {
+			rb.permPickBotID = ""
+			bumpSig(rb.rev)
+		}
+		choices := []struct {
+			canonical string
+			descKey   string
+			danger    bool
+		}{
+			{"Ask for approval", "bots.perm.askDesc", false},
+			{"Accept edits", "bots.perm.acceptEditsDesc", false},
+			{"Approve for me", "bots.perm.approveForMeDesc", false},
+			{"Full Access", "bots.perm.fullAccessDesc", true},
+		}
+		const (
+			cardW float32 = 280
+			estH  float32 = 250
+			gap   float32 = 6
+			pad   float32 = 12
+		)
+		winBounds := a.currentWinBounds()
+		anchor := rb.permPickAnchor
+		rawX := anchor.X
+		if anchor.W > 0 && winBounds.W > 0 && rawX+cardW+pad > winBounds.W {
+			rawX = anchor.X + anchor.W - cardW
+		}
+		rawY := anchor.Y + anchor.H + gap
+		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
+			rawY = anchor.Y - gap - estH
+		}
+		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
+
+		ui.Overlay(func() {
+			layer := ui.Box().Key("rb-perm-pop-layer").Modal().
+				OverlayShortcut(0, ui.KeyEscape, dismiss).
+				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(115))
+			layer.Children(func() {
+				components.MenuBackdrop("rb-perm-pop-backdrop", 115, dismiss).Label("Dismiss permission picker")
+				card := components.MenuCard(pal, "rb-perm-pop-card", px, py, cardW, 116)
+				card.Style(s.Padding(8), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6, 4, 6), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(icons.shield).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						ui.Text(a.t("bots.permissionMode")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+					})
+					for _, ch := range choices {
+						opt := ch
+						selected := strings.EqualFold(b.PermissionMode, opt.canonical)
+						lbl := a.botPermissionLabel(opt.canonical)
+						desc := a.t(opt.descKey)
+						row := ui.ButtonBase().Key("rb-perm-opt-"+opt.canonical).Label(lbl).Style(
+							s.Width(s.Fill), s.Padding(8, 10), s.Radius(9),
+							s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8),
+							s.Cursor(s.CursorPointer), components.HoverTransition,
+						).OnClick(func() {
+							mode := opt.canonical
+							rb.permPickBotID = ""
+							bumpSig(rb.rev)
+							r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+								_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{PermissionMode: &mode})
+								return err
+							}, nil)
+						})
+						if selected {
+							row.Style(s.Background(pal.SurfaceActive))
+						} else {
+							row.Style(s.Background(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						row.Children(func() {
+							ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(2)).Children(func() {
+								titleColor := pal.Text
+								if opt.danger {
+									titleColor = pal.Danger
+								}
+								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleColor))
+								ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+							})
+							if selected {
+								ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(pal.Success), s.NoShrink(true))
+							}
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
 func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb *remoteBotsState) {
 	a := r.app
-	components.Modal(pal, rb.createOpen, 480, "", func() {
+	components.Modal(pal, rb.createOpen, 500, "", func() {
 		ui.Dynamic(func() {
 			rb.rev.Get()
+			closeCreate := func() {
+				rb.createAvatarPick = false
+				rb.createProvPick = false
+				rb.createRepoPick = false
+				rb.createOpen.Set(false)
+			}
+			submitCreate := func() {
+				name := strings.TrimSpace(rb.createName.Peek())
+				if name == "" {
+					name = a.t("bots.defaultBotName")
+				}
+				var allowed []string
+				for _, rn := range rb.snap.Repos {
+					if rb.createLinkedRepos[rn] {
+						allowed = append(allowed, rn)
+					}
+				}
+				in := bots.CreateBotInput{
+					Name:         name,
+					Avatar:       rb.createAvatar,
+					Purpose:      strings.TrimSpace(rb.createPurpose.Peek()),
+					Provider:     rb.createProv,
+					AllowedRepos: allowed,
+					WelcomeText:  a.tf("bots.welcomeMessage", map[string]any{"name": name}),
+					OwnerName:    "Owner",
+				}
+				r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+					created, err := h.CreateBot(ctx, in)
+					if err == nil && created != nil {
+						r.post(ctx, func() {
+							rb.activeBotID = created.ID
+							if len(created.Chats) > 0 {
+								rb.activeChat = created.Chats[0].ID
+							}
+							rb.viewKind = botViewChat
+							closeCreate()
+							a.showToast(a.tf("bots.toastCreated", map[string]any{"name": created.Name}))
+						})
+					}
+					return err
+				}, nil)
+			}
+
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				ui.Text(a.t("bots.modal.createTitle")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
-				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("rb-cr-x").OnClick(func() { rb.createOpen.Set(false) })
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("rb-cr-x").OnClick(closeCreate)
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-				a.renderBotAvatar(pal, rb.createAvatar, 48, nil)
-				components.TextField(pal, "rb-cr-name", rb.createName, a.t("bots.modal.namePlaceholder")).Style(s.Grow(1))
-			})
-			ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(6, s.Fr(1))), s.Gap(6)).Children(func() {
-				for _, m := range botMascots {
-					mc := m
-					sel := rb.createAvatar == mc.ID
-					tile := ui.ButtonBase().Key("rb-cr-av-"+mc.ID).Label(mc.ID).Style(
-						s.Padding(2), s.Radius(12), s.BorderWidth(2), s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center),
-					).OnClick(func() {
-						rb.createAvatar = mc.ID
-						bumpSig(rb.rev)
-					})
-					if sel {
-						tile.Style(s.BorderColor(pal.Text))
-					} else {
-						tile.Style(s.BorderColor(s.Transparent))
+
+			// Hero row: 64x64 avatar with pencil badge (opens floating popover) + borderless Name input
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Padding(4, 0, 2, 0)).Children(func() {
+				var avWrap ui.Element
+				toggleAv := func() {
+					rb.createAvatarPick = !rb.createAvatarPick
+					if rb.createAvatarPick {
+						rb.createAvatarAnchor = avWrap.Bounds()
+						rb.createProvPick = false
+						rb.createRepoPick = false
 					}
-					tile.Children(func() { a.renderBotAvatar(pal, mc.ID, 34, nil) })
+					bumpSig(rb.rev)
 				}
-			})
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				for _, pName := range []string{"claude", "codex", "antigravity"} {
-					pv := pName
-					sel := rb.createProv == pv
-					btn := ui.ButtonBase().Key("rb-cr-pv-"+pv).Label(pv).Style(
-						s.Padding(5, 11), s.Radius(components.RadiusPill), s.Cursor(s.CursorPointer),
-					).OnClick(func() {
-						rb.createProv = pv
-						bumpSig(rb.rev)
+				avWrap = ui.Box().Style(s.Width(68), s.Height(68), s.NoShrink(true)).Children(func() {
+					ui.ButtonBase().Key("rb-cr-av-btn").Label(a.t("bots.modal.changeAvatar")).Style(
+						s.Width(64), s.Height(64), s.Cursor(s.CursorPointer), components.PressScale(0.96),
+					).OnClick(toggleAv).Children(func() {
+						a.renderBotAvatar(pal, rb.createAvatar, 64, nil)
 					})
-					fg := pal.TextSecondary
-					if sel {
-						btn.Style(s.Background(pal.PrimaryBg))
-						fg = pal.PrimaryText
-					} else {
-						btn.Style(s.Background(pal.SurfaceMuted))
-					}
-					btn.Children(func() { ui.Text(pv).Style(s.FontSize(12), s.TextColor(fg)) })
-				}
+					ui.ButtonBase().Key("rb-cr-av-edit").Label(a.t("bots.modal.changeAvatar")).Style(
+						s.Position(s.Absolute), s.Right(0), s.Bottom(0),
+						s.Width(24), s.Height(24), s.Radius(components.RadiusPill),
+						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+					).OnClick(toggleAv).Children(func() {
+						ui.Icon(icons.edit).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					})
+				})
+				ui.TextInputBase(rb.createName).
+					Placeholder(a.t("bots.modal.namePlaceholder")).
+					OnSubmit(submitCreate).
+					Key("rb-cr-name").
+					Style(
+						s.Grow(1), s.MinWidth(0), s.FontSize(20), s.FontWeight(components.WeightMedium),
+						s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted),
+						s.Padding(6, 2),
+					)
 			})
-			components.TextArea(pal, "rb-cr-purpose", rb.createPurpose, a.t("bots.modal.purposePlaceholder")).Lines(3, 5)
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("rb-cr-cancel").OnClick(func() { rb.createOpen.Set(false) })
-				components.PrimaryButton(pal, a.t("bots.modal.createBtn"), icons.check).Key("rb-cr-submit").OnClick(func() {
-					name := strings.TrimSpace(rb.createName.Peek())
-					if name == "" {
-						name = a.t("bots.defaultBotName")
-					}
-					in := bots.CreateBotInput{
-						Name:        name,
-						Avatar:      rb.createAvatar,
-						Purpose:     strings.TrimSpace(rb.createPurpose.Peek()),
-						Provider:    rb.createProv,
-						WelcomeText: a.tf("bots.welcomeMessage", map[string]any{"name": name}),
-						OwnerName:   "Owner",
-					}
-					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-						created, err := h.CreateBot(ctx, in)
-						if err == nil && created != nil {
-							r.post(ctx, func() {
-								rb.activeBotID = created.ID
-								if len(created.Chats) > 0 {
-									rb.activeChat = created.Chats[0].ID
-								}
-								rb.viewKind = botViewChat
-								rb.createOpen.Set(false)
-								a.showToast(a.tf("bots.toastCreated", map[string]any{"name": created.Name}))
-							})
+
+			components.TextArea(pal, "rb-cr-purpose", rb.createPurpose, a.t("bots.modal.purposePlaceholder")).
+				Lines(4, 6).Style(s.Radius(12), s.Padding(11, 13), s.FontSize(13))
+
+			// Two-column Host badge & Agent dropdown
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+					ui.Text(a.t("bots.modal.hostLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					ui.Row().Style(
+						s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+						s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
+						s.Align(s.Center), s.Gap(7),
+					).Children(func() {
+						ui.Icon(icons.globe).Style(s.FontSize(13), s.TextColor(pal.Success), s.NoShrink(true))
+						ui.Text(r.hostLabel()).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+					})
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+					ui.Text(a.t("bots.modal.agentLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					var pvBtn ui.Element
+					pvBtn = ui.ButtonBase().Key("rb-cr-pv-dd").Label(rb.createProv).Style(
+						s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+						s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
+						s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+					).OnClick(func() {
+						rb.createProvPick = !rb.createProvPick
+						if rb.createProvPick {
+							rb.createProvAnchor = pvBtn.Bounds()
+							rb.createAvatarPick = false
+							rb.createRepoPick = false
 						}
-						return err
-					}, nil)
+						bumpSig(rb.rev)
+					})
+					pvBtn.Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
+							renderProviderIcon(Provider(rb.createProv), 15, pal)
+							ui.Text(rb.createProv).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+						})
+						ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					})
+				})
+			})
+
+			// "+ Link to project" pill + linked remote repo chips (opens floating popover)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
+				for _, rn := range rb.snap.Repos {
+					repoName := rn
+					if !rb.createLinkedRepos[repoName] {
+						continue
+					}
+					components.RemovableChip(pal, "rb-unlink-"+repoName, "@"+repoName, icons.closeX).OnClick(func() {
+						delete(rb.createLinkedRepos, repoName)
+						bumpSig(rb.rev)
+					})
+				}
+				var linkBtn ui.Element
+				linkBtn = ui.ButtonBase().Key("rb-cr-link-repo").Label(a.t("bots.modal.linkProject")).Style(
+					s.Padding(5, 11), s.Radius(components.RadiusPill), s.BorderWidth(1),
+					s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer), components.HoverTransition,
+				).OnClick(func() {
+					rb.createRepoPick = !rb.createRepoPick
+					if rb.createRepoPick {
+						rb.createRepoAnchor = linkBtn.Bounds()
+						rb.createAvatarPick = false
+						rb.createProvPick = false
+					}
+					bumpSig(rb.rev)
+				})
+				if rb.createRepoPick {
+					linkBtn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+				} else {
+					linkBtn.Style(s.Background(pal.Background), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+				}
+				linkBtn.Children(func() {
+					ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+					ui.Text(a.t("bots.modal.linkProject")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+				})
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
+				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("rb-cr-cancel").OnClick(closeCreate)
+				components.PrimaryButton(pal, a.t("bots.modal.createBtn"), icons.check).Key("rb-cr-submit").OnClick(submitCreate)
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) renderRemoteCreateAvatarPopover(pal components.Palette, rb *remoteBotsState) {
+	a := r.app
+	ui.Dynamic(func() {
+		rb.rev.Get()
+		if !rb.createOpen.Get() || !rb.createAvatarPick {
+			return
+		}
+		dismiss := func() {
+			rb.createAvatarPick = false
+			bumpSig(rb.rev)
+		}
+		const (
+			cardW float32 = 280
+			estH  float32 = 128
+			gap   float32 = 6
+			pad   float32 = 12
+		)
+		winBounds := a.currentWinBounds()
+		anchor := rb.createAvatarAnchor
+		rawX, rawY := anchor.X, anchor.Y+anchor.H+gap
+		if anchor.W <= 0 {
+			rawX = (winBounds.W - cardW) / 2
+			rawY = winBounds.H / 3
+		}
+		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
+
+		ui.Overlay(func() {
+			layer := ui.Box().Key("rb-cr-av-pop-layer").Modal().
+				OverlayShortcut(0, ui.KeyEscape, dismiss).
+				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(120))
+			layer.Children(func() {
+				components.MenuBackdrop("rb-cr-av-pop-backdrop", 120, dismiss).Label("Dismiss remote avatar picker")
+				card := components.MenuCard(pal, "rb-cr-av-pop-card", px, py, cardW, 121)
+				card.Style(s.Padding(8)).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(6, s.Fr(1))), s.Gap(6)).Children(func() {
+						for _, m := range botMascots {
+							mc := m
+							sel := rb.createAvatar == mc.ID
+							tile := ui.ButtonBase().Key("rb-cr-av-"+mc.ID).Label(mc.ID).Style(
+								s.Padding(2), s.Radius(10), s.BorderWidth(2), s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center),
+							).OnClick(func() {
+								rb.createAvatar = mc.ID
+								rb.createAvatarPick = false
+								bumpSig(rb.rev)
+							})
+							if sel {
+								tile.Style(s.BorderColor(pal.Text))
+							} else {
+								tile.Style(s.BorderColor(s.Transparent))
+							}
+							tile.Children(func() { a.renderBotAvatar(pal, mc.ID, 34, nil) })
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) renderRemoteCreateProvPopover(pal components.Palette, rb *remoteBotsState) {
+	a := r.app
+	ui.Dynamic(func() {
+		rb.rev.Get()
+		if !rb.createOpen.Get() || !rb.createProvPick {
+			return
+		}
+		dismiss := func() {
+			rb.createProvPick = false
+			bumpSig(rb.rev)
+		}
+		agents := a.botSelectableAgents()
+		const (
+			cardW float32 = 220
+			gap   float32 = 6
+			pad   float32 = 12
+		)
+		estH := float32(min(len(agents), 6)*36 + 16)
+		winBounds := a.currentWinBounds()
+		anchor := rb.createProvAnchor
+		rawX, rawY := anchor.X, anchor.Y+anchor.H+gap
+		if anchor.W <= 0 {
+			rawX = (winBounds.W - cardW) / 2
+			rawY = winBounds.H / 2
+		}
+		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
+
+		ui.Overlay(func() {
+			layer := ui.Box().Key("rb-cr-pv-pop-layer").Modal().
+				OverlayShortcut(0, ui.KeyEscape, dismiss).
+				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(120))
+			layer.Children(func() {
+				components.MenuBackdrop("rb-cr-pv-pop-backdrop", 120, dismiss).Label("Dismiss remote agent picker")
+				card := components.MenuCard(pal, "rb-cr-pv-pop-card", px, py, cardW, 121)
+				card.Style(s.Padding(6), s.Gap(2)).Children(func() {
+					ui.ScrollView().Key("rb-cr-pv-scroll").Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							for _, ag := range agents {
+								pv := string(ag.Provider)
+								sel := rb.createProv == pv
+								row := ui.ButtonBase().Key("rb-cr-pv-"+pv).Label(ag.Name).Style(
+									s.Width(s.Fill), s.Padding(7, 9), s.Radius(8),
+									s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+									s.Cursor(s.CursorPointer), components.HoverTransition,
+								).OnClick(func() {
+									rb.createProv = pv
+									rb.createProvPick = false
+									bumpSig(rb.rev)
+								})
+								if sel {
+									row.Style(s.Background(pal.SurfaceActive))
+								} else {
+									row.Style(s.Background(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								row.Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+										renderProviderIcon(ag.Provider, 15, pal)
+										ui.Text(ag.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+									})
+									if sel {
+										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
+									}
+								})
+							}
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) renderRemoteCreateRepoPopover(pal components.Palette, rb *remoteBotsState) {
+	a := r.app
+	ui.Dynamic(func() {
+		rb.rev.Get()
+		if !rb.createOpen.Get() || !rb.createRepoPick {
+			return
+		}
+		dismiss := func() {
+			rb.createRepoPick = false
+			bumpSig(rb.rev)
+		}
+		const (
+			cardW float32 = 260
+			gap   float32 = 6
+			pad   float32 = 12
+		)
+		estH := float32(max(len(rb.snap.Repos), 1)*38 + 20)
+		if estH > 220 {
+			estH = 220
+		}
+		winBounds := a.currentWinBounds()
+		anchor := rb.createRepoAnchor
+		rawX, rawY := anchor.X, anchor.Y+anchor.H+gap
+		if anchor.W <= 0 {
+			rawX = (winBounds.W - cardW) / 2
+			rawY = winBounds.H / 2
+		}
+		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
+
+		ui.Overlay(func() {
+			layer := ui.Box().Key("rb-cr-repo-pop-layer").Modal().
+				OverlayShortcut(0, ui.KeyEscape, dismiss).
+				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(120))
+			layer.Children(func() {
+				components.MenuBackdrop("rb-cr-repo-pop-backdrop", 120, dismiss).Label("Dismiss remote project picker")
+				card := components.MenuCard(pal, "rb-cr-repo-pop-card", px, py, cardW, 121)
+				card.Style(s.Padding(6), s.Gap(2)).Children(func() {
+					if len(rb.snap.Repos) == 0 {
+						ui.Box().Style(s.Width(s.Fill), s.Padding(8, 6)).Children(func() {
+							ui.Text(a.t("bots.modal.noReposToLink")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+						return
+					}
+					ui.ScrollView().Key("rb-cr-repo-scroll").Style(s.Width(s.Fill), s.MaxHeight(196)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							for _, rn := range rb.snap.Repos {
+								repoName := rn
+								sel := rb.createLinkedRepos[repoName]
+								row := ui.ButtonBase().Key("rb-cr-repo-opt-"+repoName).Label("@"+repoName).Style(
+									s.Width(s.Fill), s.Padding(7, 9), s.Radius(8),
+									s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+									s.Cursor(s.CursorPointer), components.HoverTransition,
+								).OnClick(func() {
+									if rb.createLinkedRepos[repoName] {
+										delete(rb.createLinkedRepos, repoName)
+									} else {
+										rb.createLinkedRepos[repoName] = true
+									}
+									bumpSig(rb.rev)
+								})
+								if sel {
+									row.Style(s.Background(pal.SurfaceActive))
+								} else {
+									row.Style(s.Background(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								row.Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+										ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextSecondary))
+										ui.Text("@"+repoName).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+									})
+									if sel {
+										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
+									}
+								})
+							}
+						})
+					})
 				})
 			})
 		})

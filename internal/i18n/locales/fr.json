@@ -1696,5 +1696,6 @@
   "bots.remote.emptySubtitle": "Les Bots créés ici tournent 24h/24 sur le serveur cove-serve distant avec ses CLI, dépôts et automatisations.",
   "bots.remote.runningOn": "Exécution sur {host}",
   "bots.modal.browseFolder": "Choisir un dossier local...",
-  "bots.modal.searchProjects": "Rechercher des projets..."
+  "bots.modal.searchProjects": "Rechercher des projets...",
+  "bots.apps.backToCatalog": "Retour aux applications"
 }
