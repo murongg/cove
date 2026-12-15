@@ -1858,5 +1858,17 @@
   "bots.tpl.item.customer-faq.triggerDesc": "Rédige la réponse ou remonte une exception",
   "bots.tpl.item.customer-faq.triggerMode": "Premier chat",
   "bots.apps.setupURLLabel": "Page de configuration et d'identifiants",
-  "bots.apps.openSetupPage": "Ouvrir"
+  "bots.apps.openSetupPage": "Ouvrir",
+  "bots.apps.modeMCP": "MCP / Jeton",
+  "bots.apps.modeCLI": "CLI locale",
+  "bots.apps.advancedToggleCLI": "URL manuelle / Mode CLI",
+  "bots.apps.cliModeNote": "Permet au bot d'invoquer directement votre CLI locale installée sans configurer d'URL MCP ni copier de jeton.",
+  "bots.apps.cliChecking": "Vérification…",
+  "bots.apps.cliReady": "Connecté",
+  "bots.apps.cliNeedLogin": "Connexion requise",
+  "bots.apps.cliNotInstalled": "Non installée",
+  "bots.apps.cliInstallLink": "Docs",
+  "bots.apps.cliRecheck": "Revérifier",
+  "bots.apps.cliEnableBtn": "Utiliser la CLI locale",
+  "bots.apps.cliModeTarget": "CLI locale ({bin})"
 }

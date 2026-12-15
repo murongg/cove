@@ -479,6 +479,9 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 			sb.WriteString(strings.Join(bot.AllowedRepos, ", "))
 			sb.WriteByte('\n')
 		}
+		if cliPrompt := bots.FormatConnectedCLIsPrompt(bot); cliPrompt != "" {
+			sb.WriteString(cliPrompt)
+		}
 		sb.WriteString("\nCurrent local time: ")
 		sb.WriteString(time.Now().Format(time.RFC3339))
 		sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` and `cove bot` CLI commands.\n")

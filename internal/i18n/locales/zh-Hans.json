@@ -1858,5 +1858,17 @@
   "bots.tpl.item.customer-faq.triggerDesc": "匹配资料起草回复，异常工单升级提醒",
   "bots.tpl.item.customer-faq.triggerMode": "首次对话",
   "bots.apps.setupURLLabel": "配置与凭据获取地址",
-  "bots.apps.openSetupPage": "打开"
+  "bots.apps.openSetupPage": "打开",
+  "bots.apps.modeMCP": "MCP / Token",
+  "bots.apps.modeCLI": "本机 CLI",
+  "bots.apps.advancedToggleCLI": "手动配置 / CLI 模式",
+  "bots.apps.cliModeNote": "直接让 Bot 调用本机已安装的 CLI 命令，无需填写 MCP 地址或复制 Token，直接复用本机命令行登录状态。",
+  "bots.apps.cliChecking": "检测中…",
+  "bots.apps.cliReady": "已登录",
+  "bots.apps.cliNeedLogin": "需登录",
+  "bots.apps.cliNotInstalled": "未安装",
+  "bots.apps.cliInstallLink": "安装文档",
+  "bots.apps.cliRecheck": "重新检测",
+  "bots.apps.cliEnableBtn": "启用本机 CLI",
+  "bots.apps.cliModeTarget": "本机 CLI（{bin}）"
 }

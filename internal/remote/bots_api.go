@@ -1542,6 +1542,9 @@ func buildRemoteBotFirstTurnPrompt(b *bots.Bot, userText string) string {
 		sb.WriteString(strings.Join(b.AllowedRepos, ", "))
 		sb.WriteByte('\n')
 	}
+	if cliPrompt := bots.FormatConnectedCLIsPrompt(b); cliPrompt != "" {
+		sb.WriteString(cliPrompt)
+	}
 	sb.WriteString("\nCurrent local time: ")
 	sb.WriteString(time.Now().Format(time.RFC3339))
 	sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` and `cove bot` CLI commands.\n")

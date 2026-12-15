@@ -301,6 +301,9 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 		meta := metaByKind[c.Kind]
 		name := a.botConnectorName(c.Kind)
 		transport := a.botConnectorTransport(c.Kind, meta.Transport)
+		if bots.IsCLIConnector(c) {
+			transport = a.tf("bots.apps.cliModeTarget", map[string]any{"bin": strings.TrimSpace(c.Settings["cli_bin"])})
+		}
 		how := a.botConnectorHowToAsk(c.Kind, meta.HowToAsk)
 		how = strings.ReplaceAll(strings.ReplaceAll(how, "{slug}", b.Slug), "{name}", b.Name)
 		how = strings.ReplaceAll(how, "{hook_id}", c.HookID)

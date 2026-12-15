@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1069,5 +1070,108 @@ func TestRepoPathGrantDoesNotAuthorizeSibling(t *testing.T) {
 	b := &Bot{AllowedRepos: []string{second}}
 	if CheckRepoAllowed(b, first) == nil || CheckRepoAllowed(b, "sample") == nil || CheckRepoAllowed(b, second) != nil {
 		t.Fatal("a path grant must only authorize that exact repository")
+	}
+}
+
+func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
+	// 1. Validate catalog CLI metadata integrity.
+	cliApps := 0
+	for _, meta := range ConnectorCatalog() {
+		if len(meta.CLIs) > 0 {
+			cliApps++
+		}
+		for _, sp := range meta.CLIs {
+			if strings.TrimSpace(sp.Binary) == "" || strings.TrimSpace(sp.Label) == "" || strings.TrimSpace(sp.LoginHint) == "" {
+				t.Fatalf("connector %q has incomplete CLI spec: %+v", meta.Kind, sp)
+			}
+			if !strings.HasPrefix(sp.InstallURL, "https://") {
+				t.Fatalf("connector %q CLI %q missing https InstallURL: %q", meta.Kind, sp.Binary, sp.InstallURL)
+			}
+		}
+	}
+	if cliApps < 10 {
+		t.Fatalf("expected at least 10 CLI-capable connectors in catalog, got %d", cliApps)
+	}
+
+	// 2. Hermetic probe for Google Workspace CLIs (gws signed in, gog empty output -> signed out, gcloud absent).
+	statuses := ProbeConnectorCLIs(
+		context.Background(),
+		ConnectorGoogle,
+		func(bin string) (string, error) {
+			switch bin {
+			case "gws":
+				return "/usr/local/bin/gws", nil
+			case "gog":
+				return "/usr/local/bin/gog", nil
+			default:
+				return "", errors.New("not found")
+			}
+		},
+		func(_ context.Context, bin string, args ...string) ([]byte, error) {
+			if strings.HasSuffix(bin, "/gws") {
+				return []byte("Signed in as demo@example.com\n"), nil
+			}
+			// gog returns exit 0 with empty stdout when no account is added.
+			return []byte(""), nil
+		},
+	)
+	if len(statuses) != 3 {
+		t.Fatalf("expected 3 Google CLI statuses, got %d", len(statuses))
+	}
+	if !statuses[0].Installed || !statuses[0].Authenticated || statuses[0].AccountHint != "Signed in as demo@example.com" {
+		t.Fatalf("unexpected gws status: %+v", statuses[0])
+	}
+	if !statuses[1].Installed || statuses[1].Authenticated {
+		t.Fatalf("expected gog installed=true authenticated=false on empty output, got %+v", statuses[1])
+	}
+	if statuses[2].Installed || statuses[2].Authenticated {
+		t.Fatalf("expected gcloud not installed, got %+v", statuses[2])
+	}
+
+	// 3. Enable CLI mode on Bot A, ensure ResolveMCPServers does not fall back to default MCP URLs,
+	//    injects <connected_cli_tools>, and shares 1-click reuse to Bot B.
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	botA, err := mgr.CreateBot(CreateBotInput{Name: "Alpha", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botB, err := mgr.CreateBot(CreateBotInput{Name: "Beta", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.EnableCLIConnector(botA.ID, ConnectorGoogle, "gws; rm -rf /"); err == nil {
+		t.Fatal("expected EnableCLIConnector to reject shell metacharacters in binary name")
+	}
+	if _, err := mgr.EnableCLIConnector(botA.ID, ConnectorGoogle, "gws"); err != nil {
+		t.Fatalf("EnableCLIConnector google: %v", err)
+	}
+	if _, err := mgr.EnableCLIConnector(botA.ID, ConnectorVercel, "vercel"); err != nil {
+		t.Fatalf("EnableCLIConnector vercel: %v", err)
+	}
+
+	// Vercel has a DefaultMCPURL, but CLI mode must NOT emit an unauthenticated HTTP MCP server.
+	if servers := mgr.ResolveMCPServers(botA.ID); len(servers) != 0 {
+		t.Fatalf("expected 0 HTTP MCP servers when connectors are in CLI mode, got %+v", servers)
+	}
+
+	reloadedA := mgr.BotByID(botA.ID)
+	promptBlock := FormatConnectedCLIsPrompt(reloadedA)
+	if !strings.Contains(promptBlock, "<connected_cli_tools>") || !strings.Contains(promptBlock, "`gws`") || !strings.Contains(promptBlock, "`vercel`") {
+		t.Fatalf("expected connected CLI prompt block to list gws and vercel, got %q", promptBlock)
+	}
+
+	if !mgr.HasReusableConnector(ConnectorGoogle) {
+		t.Fatal("expected CLI-mode Google connector to be reusable across Bots")
+	}
+	attached, err := mgr.AttachSharedConnector(botB.ID, ConnectorGoogle)
+	if err != nil {
+		t.Fatalf("AttachSharedConnector google CLI: %v", err)
+	}
+	if !IsCLIConnector(attached) || attached.Settings["cli_bin"] != "gws" {
+		t.Fatalf("expected attached CLI connector with gws, got %+v", attached)
 	}
 }

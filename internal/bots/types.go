@@ -1224,7 +1224,8 @@ type ConnectorMeta struct {
 	Desc          string
 	Transport     string
 	DefaultMCPURL string
-	SetupURL      string // Direct URL to the provider's console, token, or MCP setup page
+	SetupURL      string             // Direct URL to the provider's console, token, or MCP setup page
+	CLIs          []ConnectorCLISpec // Official/common local CLIs supported in CLI mode
 	AuthMode      ConnectorAuthMode
 	HowToAsk      string
 	ActsAs        string
@@ -1244,10 +1245,19 @@ func ConnectorCatalog() []ConnectorMeta {
 			Transport:     "MCP / Local gh CLI",
 			DefaultMCPURL: "https://api.githubcopilot.com/mcp/",
 			SetupURL:      "https://github.com/settings/tokens",
-			AuthMode:      ConnectorAuthLocalCLI,
-			HowToAsk:      "@cove {slug} in Issue/PR comment",
-			ActsAs:        "Uses local GitHub token or gh auth; push/PR stays gated",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:     "gh",
+					Label:      "GitHub CLI (gh)",
+					CheckArgs:  []string{"auth", "status"},
+					LoginHint:  "gh auth login",
+					InstallURL: "https://cli.github.com/",
+				},
+			},
+			AuthMode:   ConnectorAuthLocalCLI,
+			HowToAsk:   "@cove {slug} in Issue/PR comment",
+			ActsAs:     "Uses local GitHub token or gh auth; push/PR stays gated",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorVercel,
@@ -1258,9 +1268,19 @@ func ConnectorCatalog() []ConnectorMeta {
 			Transport:     "Remote MCP (HTTPS)",
 			DefaultMCPURL: "https://mcp.vercel.com",
 			SetupURL:      "https://vercel.com/account/tokens",
-			AuthMode:      ConnectorAuthOAuth,
-			HowToAsk:      "Ask bot to check latest deployment or build logs",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:                "vercel",
+					Label:                 "Vercel CLI (vercel)",
+					CheckArgs:             []string{"whoami"},
+					RequireNonEmptyOutput: true,
+					LoginHint:             "vercel login",
+					InstallURL:            "https://vercel.com/docs/cli",
+				},
+			},
+			AuthMode:   ConnectorAuthOAuth,
+			HowToAsk:   "Ask bot to check latest deployment or build logs",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorCloudflare,
@@ -1271,9 +1291,18 @@ func ConnectorCatalog() []ConnectorMeta {
 			Transport:     "Remote MCP (HTTPS)",
 			DefaultMCPURL: "https://bindings.mcp.cloudflare.com/mcp",
 			SetupURL:      "https://dash.cloudflare.com/profile/api-tokens",
-			AuthMode:      ConnectorAuthOAuth,
-			HowToAsk:      "Ask bot to inspect Workers, KV, or DNS records",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:     "wrangler",
+					Label:      "Cloudflare Wrangler (wrangler)",
+					CheckArgs:  []string{"whoami"},
+					LoginHint:  "wrangler login",
+					InstallURL: "https://developers.cloudflare.com/workers/wrangler/",
+				},
+			},
+			AuthMode:   ConnectorAuthOAuth,
+			HowToAsk:   "Ask bot to inspect Workers, KV, or DNS records",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorSupabase,
@@ -1284,9 +1313,18 @@ func ConnectorCatalog() []ConnectorMeta {
 			Transport:     "Remote MCP (HTTPS)",
 			DefaultMCPURL: "https://mcp.supabase.com/mcp",
 			SetupURL:      "https://supabase.com/dashboard/account/tokens",
-			AuthMode:      ConnectorAuthOAuth,
-			HowToAsk:      "Ask bot to inspect tables, migrations, or logs",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:     "supabase",
+					Label:      "Supabase CLI (supabase)",
+					CheckArgs:  []string{"projects", "list"},
+					LoginHint:  "supabase login",
+					InstallURL: "https://supabase.com/docs/guides/cli",
+				},
+			},
+			AuthMode:   ConnectorAuthOAuth,
+			HowToAsk:   "Ask bot to inspect tables, migrations, or logs",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorNeon,
@@ -1297,9 +1335,19 @@ func ConnectorCatalog() []ConnectorMeta {
 			Transport:     "Remote MCP (HTTPS)",
 			DefaultMCPURL: "https://mcp.neon.tech/mcp",
 			SetupURL:      "https://console.neon.tech/app/settings/api-keys",
-			AuthMode:      ConnectorAuthOAuth,
-			HowToAsk:      "Ask bot to query schemas or create test branches",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:                "neonctl",
+					Label:                 "Neon CLI (neonctl)",
+					CheckArgs:             []string{"me"},
+					RequireNonEmptyOutput: true,
+					LoginHint:             "neonctl auth",
+					InstallURL:            "https://neon.tech/docs/reference/neon-cli",
+				},
+			},
+			AuthMode:   ConnectorAuthOAuth,
+			HowToAsk:   "Ask bot to query schemas or create test branches",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorNetlify,
@@ -1310,9 +1358,18 @@ func ConnectorCatalog() []ConnectorMeta {
 			Transport:     "Remote MCP (HTTPS)",
 			DefaultMCPURL: "https://netlify-mcp.netlify.app/mcp",
 			SetupURL:      "https://app.netlify.com/user/applications",
-			AuthMode:      ConnectorAuthOAuth,
-			HowToAsk:      "Ask bot to check site deploys or preview logs",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:     "netlify",
+					Label:      "Netlify CLI (netlify)",
+					CheckArgs:  []string{"status"},
+					LoginHint:  "netlify login",
+					InstallURL: "https://docs.netlify.com/cli/get-started/",
+				},
+			},
+			AuthMode:   ConnectorAuthOAuth,
+			HowToAsk:   "Ask bot to check site deploys or preview logs",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorGitLab,
@@ -1323,9 +1380,18 @@ func ConnectorCatalog() []ConnectorMeta {
 			Transport:     "Remote MCP (HTTPS)",
 			DefaultMCPURL: "https://gitlab.com/api/v4/mcp",
 			SetupURL:      "https://gitlab.com/-/user_settings/personal_access_tokens",
-			AuthMode:      ConnectorAuthOAuth,
-			HowToAsk:      "Ask bot to review MRs or triage GitLab issues",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:     "glab",
+					Label:      "GitLab CLI (glab)",
+					CheckArgs:  []string{"auth", "status"},
+					LoginHint:  "glab auth login",
+					InstallURL: "https://gitlab.com/gitlab-org/cli",
+				},
+			},
+			AuthMode:   ConnectorAuthOAuth,
+			HowToAsk:   "Ask bot to review MRs or triage GitLab issues",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorContext7,
@@ -1346,13 +1412,23 @@ func ConnectorCatalog() []ConnectorMeta {
 			Group:         "chat",
 			Name:          "Slack",
 			Desc:          "Messages & mentions",
-			Transport:     "MCP / Socket Mode",
+			Transport:     "MCP / Local CLI",
 			DefaultMCPURL: "https://mcp.slack.com/mcp",
 			SetupURL:      "https://api.slack.com/apps",
-			AuthMode:      ConnectorAuthToken,
-			HowToAsk:      "@{slug} or DM",
-			ActsAs:        "Replies as dedicated bot identity with requester attribution",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:                "slack",
+					Label:                 "Slack CLI (slack)",
+					CheckArgs:             []string{"auth", "list"},
+					RequireNonEmptyOutput: true,
+					LoginHint:             "slack login",
+					InstallURL:            "https://api.slack.com/automation/cli",
+				},
+			},
+			AuthMode:   ConnectorAuthToken,
+			HowToAsk:   "@{slug} or DM",
+			ActsAs:     "Replies as dedicated bot identity with requester attribution",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorSentry,
@@ -1363,9 +1439,18 @@ func ConnectorCatalog() []ConnectorMeta {
 			Transport:     "Remote MCP (HTTPS)",
 			DefaultMCPURL: "https://mcp.sentry.dev/mcp",
 			SetupURL:      "https://sentry.io/settings/account/api/auth-tokens/",
-			AuthMode:      ConnectorAuthOAuth,
-			HowToAsk:      "Ask bot to trace stack traces & regressions",
-			NativeLive:    true,
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:     "sentry-cli",
+					Label:      "Sentry CLI (sentry-cli)",
+					CheckArgs:  []string{"info"},
+					LoginHint:  "sentry-cli login",
+					InstallURL: "https://docs.sentry.io/cli/",
+				},
+			},
+			AuthMode:   ConnectorAuthOAuth,
+			HowToAsk:   "Ask bot to trace stack traces & regressions",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorDatadog,
@@ -1490,11 +1575,37 @@ func ConnectorCatalog() []ConnectorMeta {
 			Group:     "tools",
 			Name:      "Google Workspace",
 			Desc:      "Gmail, Calendar & Drive integration",
-			Transport: "Local MCP (Gmail / Calendar / Drive)",
+			Transport: "Local CLI (gws / gog) / MCP",
 			SetupURL:  "https://developers.google.com/workspace/guides/configure-mcp-servers",
-			AuthMode:  ConnectorAuthToken,
-			HowToAsk:  "Auto-trigger on mail or upcoming meetings",
-			ActsAs:    "Drafts replies locally without sending unapproved mail",
+			CLIs: []ConnectorCLISpec{
+				{
+					Binary:     "gws",
+					Label:      "Google Workspace CLI (gws)",
+					CheckArgs:  []string{"auth", "status"},
+					LoginHint:  "gws auth login",
+					InstallURL: "https://github.com/googleworkspace/cli",
+				},
+				{
+					Binary:                "gog",
+					Label:                 "gogcli (gog)",
+					CheckArgs:             []string{"auth", "list"},
+					RequireNonEmptyOutput: true,
+					LoginHint:             "gog auth add",
+					InstallURL:            "https://github.com/steipete/gogcli",
+				},
+				{
+					Binary:                "gcloud",
+					Label:                 "Google Cloud CLI (gcloud)",
+					CheckArgs:             []string{"auth", "list", "--filter=status:ACTIVE", "--format=value(account)"},
+					RequireNonEmptyOutput: true,
+					LoginHint:             "gcloud auth login",
+					InstallURL:            "https://cloud.google.com/sdk/docs/install",
+				},
+			},
+			AuthMode:   ConnectorAuthToken,
+			HowToAsk:   "Auto-trigger on mail or upcoming meetings",
+			ActsAs:     "Drafts replies locally without sending unapproved mail",
+			NativeLive: true,
 		},
 		{
 			Kind:          ConnectorIntercom,

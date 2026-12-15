@@ -230,6 +230,9 @@ func buildBotTurnPrompt(b *bots.Bot, locale, userText string, isFirstTurn bool) 
 		sb.WriteString(strings.Join(b.AllowedRepos, ", "))
 		sb.WriteByte('\n')
 	}
+	if cliPrompt := bots.FormatConnectedCLIsPrompt(b); cliPrompt != "" {
+		sb.WriteString(cliPrompt)
+	}
 	sb.WriteString("\nCurrent local time: ")
 	sb.WriteString(time.Now().Format(time.RFC3339))
 	sb.WriteString("\n")

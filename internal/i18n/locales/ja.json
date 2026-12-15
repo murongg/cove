@@ -1858,5 +1858,17 @@
   "bots.tpl.item.customer-faq.triggerDesc": "正確な回答案作成と例外のエスカレーション",
   "bots.tpl.item.customer-faq.triggerMode": "初回チャット",
   "bots.apps.setupURLLabel": "設定・認証情報の取得先",
-  "bots.apps.openSetupPage": "開く"
+  "bots.apps.openSetupPage": "開く",
+  "bots.apps.modeMCP": "MCP / トークン",
+  "bots.apps.modeCLI": "ローカル CLI",
+  "bots.apps.advancedToggleCLI": "手動設定 / CLI モード",
+  "bots.apps.cliModeNote": "インストール済みのローカル CLI を Bot から直接実行します。MCP URL やトークンの手動設定は不要です。",
+  "bots.apps.cliChecking": "確認中…",
+  "bots.apps.cliReady": "ログイン済み",
+  "bots.apps.cliNeedLogin": "要ログイン",
+  "bots.apps.cliNotInstalled": "未インストール",
+  "bots.apps.cliInstallLink": "ドキュメント",
+  "bots.apps.cliRecheck": "再確認",
+  "bots.apps.cliEnableBtn": "ローカル CLI を使用",
+  "bots.apps.cliModeTarget": "ローカル CLI（{bin}）"
 }

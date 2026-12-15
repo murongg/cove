@@ -1858,5 +1858,17 @@
   "bots.tpl.item.customer-faq.triggerDesc": "Entwirft passende Antwort oder eskaliert Sonderfall",
   "bots.tpl.item.customer-faq.triggerMode": "Erster Chat",
   "bots.apps.setupURLLabel": "Konfigurations- und Zugangsdatenseite",
-  "bots.apps.openSetupPage": "Öffnen"
+  "bots.apps.openSetupPage": "Öffnen",
+  "bots.apps.modeMCP": "MCP / Token",
+  "bots.apps.modeCLI": "Lokale CLI",
+  "bots.apps.advancedToggleCLI": "Manuelle URL / CLI-Modus",
+  "bots.apps.cliModeNote": "Lässt diesen Bot deine lokal installierte CLI direkt in der Shell ausführen – ohne MCP-URL oder manuelles Kopieren von Tokens.",
+  "bots.apps.cliChecking": "Prüfe…",
+  "bots.apps.cliReady": "Angemeldet",
+  "bots.apps.cliNeedLogin": "Anmeldung nötig",
+  "bots.apps.cliNotInstalled": "Nicht installiert",
+  "bots.apps.cliInstallLink": "Doku",
+  "bots.apps.cliRecheck": "Erneut prüfen",
+  "bots.apps.cliEnableBtn": "Lokale CLI verwenden",
+  "bots.apps.cliModeTarget": "Lokale CLI ({bin})"
 }

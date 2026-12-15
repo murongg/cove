@@ -1858,5 +1858,17 @@
   "bots.tpl.item.customer-faq.triggerDesc": "정확한 답변 초안 작성 및 예외 에스컬레이션",
   "bots.tpl.item.customer-faq.triggerMode": "첫 대화",
   "bots.apps.setupURLLabel": "설정 및 자격 증명 페이지",
-  "bots.apps.openSetupPage": "열기"
+  "bots.apps.openSetupPage": "열기",
+  "bots.apps.modeMCP": "MCP / 토큰",
+  "bots.apps.modeCLI": "로컬 CLI",
+  "bots.apps.advancedToggleCLI": "수동 설정 / CLI 모드",
+  "bots.apps.cliModeNote": "설치된 로컬 CLI를 Bot이 셸에서 직접 호출하도록 연결합니다. MCP URL이나 토큰을 따로 복사할 필요가 없습니다.",
+  "bots.apps.cliChecking": "확인 중…",
+  "bots.apps.cliReady": "로그인됨",
+  "bots.apps.cliNeedLogin": "로그인 필요",
+  "bots.apps.cliNotInstalled": "미설치",
+  "bots.apps.cliInstallLink": "설치 문서",
+  "bots.apps.cliRecheck": "다시 확인",
+  "bots.apps.cliEnableBtn": "로컬 CLI 사용",
+  "bots.apps.cliModeTarget": "로컬 CLI ({bin})"
 }

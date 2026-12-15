@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/extsync"
@@ -75,17 +76,18 @@ type App struct {
 	FontPicker        FontPickerState
 
 	// Online software updater state, version metadata, and test hooks.
-	AppVersion        string
-	Updater           *updater.Client
-	Update            UpdateState
-	DisableAutoUpdate bool
-	SkippedVersion    string
-	stageUpdateFunc   func(archivePath, version, execPath string) (*updater.StagedUpdate, error)
-	applyUpdateFunc   func(*updater.StagedUpdate) error
-	quitAppFunc       func()
-	openURLFunc       func(string)
-	attachmentDir     string
-	pickFilesFunc     func() ([]string, error)
+	AppVersion             string
+	Updater                *updater.Client
+	Update                 UpdateState
+	DisableAutoUpdate      bool
+	SkippedVersion         string
+	stageUpdateFunc        func(archivePath, version, execPath string) (*updater.StagedUpdate, error)
+	applyUpdateFunc        func(*updater.StagedUpdate) error
+	quitAppFunc            func()
+	openURLFunc            func(string)
+	probeConnectorCLIsFunc func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
+	attachmentDir          string
+	pickFilesFunc          func() ([]string, error)
 
 	// OnLocaleChanged notifies the desktop host (e.g. main.go menu bar) when
 	// the active UI locale changes from anywhere in the UI.
@@ -1451,6 +1453,17 @@ func (a *App) DisableLiveTerminal() {
 	a.openTerminal = nil
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil
+	if a.probeConnectorCLIsFunc == nil {
+		// Prevent headless UI tests from probing the host machine's real PATH/CLIs.
+		a.probeConnectorCLIsFunc = func(_ context.Context, kind bots.ConnectorKind) []bots.ConnectorCLIStatus {
+			specs := bots.ConnectorCLIsForKind(kind)
+			out := make([]bots.ConnectorCLIStatus, 0, len(specs))
+			for _, sp := range specs {
+				out = append(out, bots.ConnectorCLIStatus{Spec: sp})
+			}
+			return out
+		}
+	}
 }
 
 // NewTab opens a blank "New Chat" tab in the currently focused chat pane.

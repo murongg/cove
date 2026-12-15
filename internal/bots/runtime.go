@@ -1118,7 +1118,8 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 	}
 	err := m.store.SaveBot(bot)
 	if err == nil && cfg.Enabled && IsReusableConnectorKind(cfg.Kind) {
-		hasCred := strings.TrimSpace(secretValue) != "" || cfg.Kind == ConnectorContext7 || cfg.Settings["auth"] == "none"
+		isCLIMode := IsCLIConnector(cfg)
+		hasCred := strings.TrimSpace(secretValue) != "" || cfg.Kind == ConnectorContext7 || cfg.Settings["auth"] == "none" || isCLIMode
 		if !hasCred && m.secrets != nil && cfg.SecretRef != "" {
 			if raw, gErr := m.secrets.Get(cfg.SecretRef); gErr == nil && strings.TrimSpace(raw) != "" {
 				hasCred = true
@@ -1185,6 +1186,9 @@ func (m *Manager) reusableConnectorLocked(kind ConnectorKind) (SharedConnectorPr
 	}
 	isUsable := func(secretRef string, settings map[string]string) bool {
 		if kind == ConnectorContext7 || settings["auth"] == "none" {
+			return true
+		}
+		if strings.EqualFold(strings.TrimSpace(settings["transport"]), "cli") && strings.TrimSpace(settings["cli_bin"]) != "" {
 			return true
 		}
 		if m.secrets == nil || secretRef == "" {
@@ -1454,6 +1458,11 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		name := strings.TrimSpace(c.Settings["name"])
 		if name == "" {
 			name = string(c.Kind)
+		}
+		// CLI-mode connectors run via local shell executables (injected via FormatConnectedCLIsPrompt)
+		// and must not fall back to an unauthenticated default remote MCP URL.
+		if strings.EqualFold(strings.TrimSpace(c.Settings["transport"]), "cli") {
+			continue
 		}
 		// Local stdio MCP server (e.g. `npx -y @modelcontextprotocol/server-filesystem /tmp`).
 		if strings.EqualFold(strings.TrimSpace(c.Settings["transport"]), "stdio") || strings.TrimSpace(c.Settings["command"]) != "" {

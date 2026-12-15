@@ -1579,3 +1579,130 @@ func TestBotConnectorSetupURLsAndOAuthButtonGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestBotConnectorCLIModeUI(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			var openedDocs []string
+			a.openURLFunc = func(u string) { openedDocs = append(openedDocs, u) }
+			a.probeConnectorCLIsFunc = func(_ context.Context, kind bots.ConnectorKind) []bots.ConnectorCLIStatus {
+				specs := bots.ConnectorCLIsForKind(kind)
+				out := make([]bots.ConnectorCLIStatus, 0, len(specs))
+				for i, sp := range specs {
+					st := bots.ConnectorCLIStatus{Spec: sp}
+					switch i {
+					case 0:
+						st.Installed = true
+						st.BinaryPath = "/usr/local/bin/" + sp.Binary
+						st.Authenticated = true
+						st.AccountHint = "demo@example.com"
+					case 1:
+						st.Installed = true
+						st.BinaryPath = "/usr/local/bin/" + sp.Binary
+					}
+					out = append(out, st)
+				}
+				return out
+			}
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Assistant", Provider: string(agent.ProviderClaude)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.openBotChat(bot.ID, bot.Chats[0].ID)
+			a.openAddConnectorModal()
+			tt.Advance(260 * time.Millisecond)
+
+			// 1. Open Google Workspace -> switch to Local CLI mode.
+			if err := tt.Click(a.t("bots.apps.cat.email")); err != nil {
+				t.Fatalf("click Email category: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.addBtn") + " " + a.botConnectorName(bots.ConnectorGoogle)); err != nil {
+				t.Fatalf("click Add Google Workspace: %v", err)
+			}
+			// Let background probe postOnUI settle.
+			tt.Advance(80 * time.Millisecond)
+			if err := tt.Click(a.t("bots.apps.modeCLI")); err != nil {
+				t.Fatalf("click Local CLI mode tab: %v", err)
+			}
+			tt.Frame()
+
+			if !tt.HasText("Google Workspace CLI (gws)") || !tt.HasText("demo@example.com") {
+				t.Fatalf("expected gws CLI status and account hint rendered")
+			}
+			if !tt.HasText("gogcli (gog)") || !tt.HasText("Google Cloud CLI (gcloud)") {
+				t.Fatalf("expected gog and gcloud candidates rendered")
+			}
+
+			// Select gogcli (gog) and enable Local CLI mode.
+			if err := tt.Click("gogcli (gog)"); err != nil {
+				t.Fatalf("select gogcli row: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.cliEnableBtn")); err != nil {
+				t.Fatalf("click Use Local CLI: %v", err)
+			}
+			tt.Frame()
+
+			updated := mgr.BotByID(bot.ID)
+			var googleConn bots.ConnectorConfig
+			for _, cn := range updated.Connectors {
+				if cn.Kind == bots.ConnectorGoogle {
+					googleConn = cn
+				}
+			}
+			if !bots.IsCLIConnector(googleConn) || googleConn.Settings["cli_bin"] != "gog" {
+				t.Fatalf("expected Google connector enabled in CLI mode with gog, got %+v", googleConn)
+			}
+			prompt := buildBotTurnPrompt(updated, tc.locale, "check my inbox", true)
+			if !strings.Contains(prompt, "<connected_cli_tools>") || !strings.Contains(prompt, "`gog`") {
+				t.Fatalf("expected first-turn prompt to inject connected gog CLI, got %q", prompt)
+			}
+
+			// 2. Also verify OAuth connector (Vercel) supports switching to Local CLI mode via advanced toggle.
+			if err := tt.Click(a.t("bots.apps.cat.all")); err != nil {
+				t.Fatalf("click All category: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.signInBtn") + " Vercel"); err != nil {
+				t.Fatalf("click Sign in Vercel: %v", err)
+			}
+			tt.Advance(80 * time.Millisecond)
+			if err := tt.Click(a.t("bots.apps.advancedToggleCLI")); err != nil {
+				t.Fatalf("click Manual URL / CLI mode on Vercel: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.modeCLI")); err != nil {
+				t.Fatalf("click Local CLI tab on Vercel: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.cliEnableBtn")); err != nil {
+				t.Fatalf("enable Vercel CLI mode: %v", err)
+			}
+			tt.Frame()
+			if servers := mgr.ResolveMCPServers(bot.ID); len(servers) != 0 {
+				t.Fatalf("expected 0 HTTP MCP servers when Vercel is in CLI mode, got %+v", servers)
+			}
+			_ = openedDocs
+		})
+	}
+}

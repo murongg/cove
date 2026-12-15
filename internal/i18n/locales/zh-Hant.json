@@ -1858,5 +1858,17 @@
   "bots.tpl.item.customer-faq.triggerDesc": "匹配資料起草回覆或升級例外",
   "bots.tpl.item.customer-faq.triggerMode": "首次對話",
   "bots.apps.setupURLLabel": "設定與憑證取得網址",
-  "bots.apps.openSetupPage": "開啟"
+  "bots.apps.openSetupPage": "開啟",
+  "bots.apps.modeMCP": "MCP / Token",
+  "bots.apps.modeCLI": "本機 CLI",
+  "bots.apps.advancedToggleCLI": "手動設定 / CLI 模式",
+  "bots.apps.cliModeNote": "直接讓 Bot 呼叫本機已安裝的 CLI 命令，無需填寫 MCP 網址或複製 Token，直接沿用本機命令列登入狀態。",
+  "bots.apps.cliChecking": "偵測中…",
+  "bots.apps.cliReady": "已登入",
+  "bots.apps.cliNeedLogin": "需登入",
+  "bots.apps.cliNotInstalled": "未安裝",
+  "bots.apps.cliInstallLink": "安裝文件",
+  "bots.apps.cliRecheck": "重新偵測",
+  "bots.apps.cliEnableBtn": "啟用本機 CLI",
+  "bots.apps.cliModeTarget": "本機 CLI（{bin}）"
 }
