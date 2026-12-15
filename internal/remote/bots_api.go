@@ -276,7 +276,8 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bots/{id}/automations/{autoID}/toggle", s.requireAuth(s.handleToggleBotAutomation))
 	mux.HandleFunc("POST /api/v1/bots/{id}/automations/{autoID}/run", s.requireAuth(s.handleRunBotAutomation))
 
-	mux.HandleFunc("POST /api/v1/bots/{id}/memory", s.requireAuth(s.handleAddBotMemory))
+	mux.HandleFunc("POST /api/v1/bots/{id}/memory", s.requireAuth(s.handleSaveBotMemory))
+	mux.HandleFunc("PATCH /api/v1/bots/{id}/memory/{memID}", s.requireAuth(s.handleSaveBotMemory))
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/memory/{memID}", s.requireAuth(s.handleForgetBotMemory))
 	mux.HandleFunc("POST /api/v1/bots/{id}/memory/tidy", s.requireAuth(s.handleTidyBotMemory))
 	mux.HandleFunc("POST /api/v1/bots/{id}/memory/undo", s.requireAuth(s.handleUndoBotMemory))
@@ -1100,7 +1101,7 @@ func (s *Server) handleRunBotAutomation(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, entry)
 }
 
-func (s *Server) handleAddBotMemory(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+func (s *Server) handleSaveBotMemory(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	bh := s.requireBots(w)
 	if bh == nil {
 		return
@@ -1110,6 +1111,14 @@ func (s *Server) handleAddBotMemory(w http.ResponseWriter, r *http.Request, _ Pa
 	}
 	if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.Fact) == "" {
 		writeJSONError(w, http.StatusBadRequest, "fact is required")
+		return
+	}
+	if r.Method == http.MethodPatch {
+		if err := bh.mgr.UpdateMemory(r.PathValue("id"), r.PathValue("memID"), body.Fact); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	entry, err := bh.mgr.AddMemory(r.PathValue("id"), body.Fact)

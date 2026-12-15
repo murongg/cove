@@ -245,6 +245,10 @@ func (h Host) AddBotMemory(ctx context.Context, botID, fact string) (out bots.Me
 	return
 }
 
+func (h Host) UpdateBotMemory(ctx context.Context, botID, memID, fact string) error {
+	return h.doMethod(ctx, http.MethodPatch, botPath(botID)+"/memory/"+url.PathEscape(memID), map[string]string{"fact": fact}, nil)
+}
+
 func (h Host) ForgetBotMemory(ctx context.Context, botID, memID string) error {
 	return h.doMethod(ctx, http.MethodDelete, botPath(botID)+"/memory/"+url.PathEscape(memID), nil, nil)
 }

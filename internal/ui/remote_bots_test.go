@@ -207,6 +207,25 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			}
 			tester.Key(0, ui.KeyEscape)
 			tester.Advance(250 * time.Millisecond)
+			if err := tester.Click("MEMORY"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			fact := r.bots.botByID(remoteBot.ID).Memories[0]
+			if err := tester.Click(fact.Fact); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(300 * time.Millisecond)
+			r.bots.memory.editor.Set("Updated remote sample")
+			tester.Frame()
+			if err := tester.Click(app.t("common.save")); err != nil {
+				t.Fatal(err)
+			}
+			frameUntil(t, tester, "remote memory edit", func() bool {
+				current := r.bots.botByID(remoteBot.ID).Memories[0]
+				return current.ID == fact.ID && current.Fact == "Updated remote sample" && !r.bots.memory.editing.Peek()
+			})
+			tester.Advance(300 * time.Millisecond)
 			if err := tester.Click(app.t("bots.insp.security")); err != nil {
 				t.Fatalf("click security tab: %v", err)
 			}

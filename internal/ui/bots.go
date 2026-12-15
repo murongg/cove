@@ -88,7 +88,7 @@ type botsUIState struct {
 	soulDraftBot      string
 	heartbeatDraft    *ui.Signal[string]
 	heartbeatDraftBot string
-	newMemoryDraft    *ui.Signal[string]
+	memory            botMemoryState
 	newAbilityDraft   *ui.Signal[string]
 	newUserDraft      *ui.Signal[string]
 
@@ -242,7 +242,6 @@ func (a *App) ensureBotsState() *botsUIState {
 			customDecision:        ui.NewSignal(""),
 			soulDraft:             ui.NewSignal(""),
 			heartbeatDraft:        ui.NewSignal(""),
-			newMemoryDraft:        ui.NewSignal(""),
 			newAbilityDraft:       ui.NewSignal(""),
 			newUserDraft:          ui.NewSignal(""),
 			diffLayout:            ui.NewSignal(0),

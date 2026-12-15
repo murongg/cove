@@ -48,7 +48,7 @@ type remoteBotsState struct {
 	soulDraftBot   string
 	hbDraft        *ui.Signal[string]
 	hbDraftBot     string
-	newMemDraft    *ui.Signal[string]
+	memory         botMemoryState
 	tidyBusy       bool
 	scrollStates   map[string]*ui.ScrollState
 	forceScroll    map[string]bool
@@ -114,7 +114,6 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			composerDraft:     ui.NewSignal(""),
 			soulDraft:         ui.NewSignal(""),
 			hbDraft:           ui.NewSignal(""),
-			newMemDraft:       ui.NewSignal(""),
 			scrollStates:      map[string]*ui.ScrollState{},
 			forceScroll:       map[string]bool{},
 			diffLayout:        ui.NewSignal(0),
@@ -1421,7 +1420,7 @@ func (r *remoteWorkspace) renderRemoteInspConnectors(pal components.Palette, rb 
 
 func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *remoteBotsState, b *bots.Bot) {
 	a := r.app
-	components.Segmented(pal, rb.memoryFileTab, true, "SOUL", "MEMORY", "HEARTBEAT")
+	components.CompactSegmented(pal, rb.memoryFileTab, "SOUL", "MEMORY", "HEARTBEAT")
 	switch rb.memoryFileTab.Get() {
 	case botMemSoul, botMemHeartbeat:
 		heartbeat := rb.memoryFileTab.Peek() == botMemHeartbeat
@@ -1440,40 +1439,25 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 			}, done)
 		})
 	case botMemMemory:
-		for _, mem := range b.Memories {
-			m := mem
-			components.Inset(pal).Key("rb-mem-" + m.ID).Style(s.Padding(8, 10)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(m.Fact).Style(s.FontSize(12), s.TextColor(pal.Text))
-						ui.Text(m.Date).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted))
-					})
-					components.GhostButton(pal, a.t("bots.forget"), nil, pal.Danger, false).Key("rb-forget-" + m.ID).OnClick(func() {
-						r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-							return h.ForgetBotMemory(ctx, b.ID, m.ID)
-						}, func() { a.showToast(a.t("bots.toastForgotten")) })
-					})
-				})
-			})
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			components.TextArea(pal, "rb-add-mem-in", rb.newMemDraft, a.t("bots.addMemoryPlaceholder")).Lines(2, 6).Style(s.Grow(1), s.MinWidth(0))
-			components.SecondaryButton(pal, a.t("bots.add"), nil).Key("rb-add-mem-btn").OnClick(func() {
-				draft := rb.newMemDraft.Peek()
-				fact := strings.TrimSpace(draft)
-				if fact == "" {
-					return
+		a.renderBotMemories(pal, &rb.memory, b.ID, b.Memories, func(change memoryChange, done func(error)) {
+			ctx, h := r.ctx, r.host
+			go func() {
+				var err error
+				switch {
+				case change.forget:
+					err = h.ForgetBotMemory(ctx, b.ID, change.ID)
+				case change.ID != "":
+					err = h.UpdateBotMemory(ctx, b.ID, change.ID, change.Fact)
+				default:
+					_, err = h.AddBotMemory(ctx, b.ID, change.Fact)
 				}
-				r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-					_, err := h.AddBotMemory(ctx, b.ID, fact)
-					return err
-				}, func() {
-					if rb.newMemDraft.Peek() == draft {
-						rb.newMemDraft.Set("")
+				r.post(ctx, func() {
+					done(err)
+					if err == nil {
+						r.refreshBots()
 					}
-					a.showToast(a.t("bots.toastMemoryAdded"))
 				})
-			})
+			}()
 		})
 	}
 

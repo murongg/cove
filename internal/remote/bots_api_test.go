@@ -301,6 +301,27 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 	if _, err := h.AddBotMemory(ctx, created.ID, "Always run go test -count=1 before PR"); err != nil {
 		t.Fatalf("AddBotMemory(2): %v", err)
 	}
+	if err := h.UpdateBotMemory(ctx, created.ID, mem1.ID, "  Updated\n- sample  "); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := mem1
+	want.Fact = "Updated\n- sample"
+	if got := updated.Bots[0].Memories[1]; got != want {
+		t.Fatalf("edited memory = %+v, want %+v", got, want)
+	}
+	if err := h.UpdateBotMemory(ctx, created.ID, mem1.ID, " "); err == nil {
+		t.Fatal("accepted empty fact")
+	}
+	if err := h.UpdateBotMemory(ctx, created.ID, "missing", "another"); err == nil {
+		t.Fatal("edited missing memory")
+	}
+	if err := h.UpdateBotMemory(ctx, created.ID, mem1.ID, mem1.Fact); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.TidyUpBotMemory(ctx, created.ID); err != nil {
 		t.Fatalf("TidyUpBotMemory: %v", err)
 	}

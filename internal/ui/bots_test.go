@@ -1902,7 +1902,7 @@ func TestBotEditors(t *testing.T) {
 			tt.Type("one")
 			tt.Key(0, ui.KeyEnter)
 			tt.Type("two")
-			if st.newMemoryDraft.Peek() != "one\ntwo" {
+			if st.memory.draft.Peek() != "one\ntwo" {
 				t.Fatal("memory entry must support multiple lines")
 			}
 			shot("memory")

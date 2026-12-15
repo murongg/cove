@@ -397,7 +397,7 @@ func (a *App) renderBotInspMemory(pal components.Palette, b *bots.Bot) {
 	st := a.ensureBotsState()
 	mgr := a.ensureBotsManager()
 
-	components.Segmented(pal, st.memoryFileTab, true, "SOUL", "MEMORY", "HEARTBEAT", "AGENTS", "JSON")
+	components.CompactSegmented(pal, st.memoryFileTab, "SOUL", "MEMORY", "HEARTBEAT", "AGENTS", "JSON")
 
 	switch st.memoryFileTab.Get() {
 	case botMemSoul, botMemHeartbeat:
@@ -413,35 +413,19 @@ func (a *App) renderBotInspMemory(pal components.Palette, b *bots.Bot) {
 			done()
 		})
 	case botMemMemory:
-		for _, mem := range b.Memories {
-			m := mem
-			components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(m.Fact).Style(s.FontSize(12), s.TextColor(pal.Text))
-						ui.Text(m.Date).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted))
-					})
-					components.GhostButton(pal, a.t("bots.forget"), nil, pal.Danger, false).Key("forget-" + m.ID).OnClick(func() {
-						_ = mgr.ForgetMemory(b.ID, m.ID)
-						a.showToast(a.t("bots.toastForgotten"))
-					})
-				})
-			})
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			components.TextArea(pal, "add-mem-input", st.newMemoryDraft, a.t("bots.addMemoryPlaceholder")).Lines(2, 6).Style(s.Grow(1), s.MinWidth(0))
-			components.SecondaryButton(pal, a.t("bots.add"), nil).Key("add-mem-btn").OnClick(func() {
-				fact := strings.TrimSpace(st.newMemoryDraft.Peek())
-				if fact == "" {
-					return
+		a.renderBotMemories(pal, &st.memory, b.ID, mgr.MemoryEntries(b.ID), func(change memoryChange, done func(error)) {
+			go func() {
+				var err error
+				switch {
+				case change.forget:
+					err = mgr.ForgetMemory(b.ID, change.ID)
+				case change.ID != "":
+					err = mgr.UpdateMemory(b.ID, change.ID, change.Fact)
+				default:
+					_, err = mgr.AddMemory(b.ID, change.Fact)
 				}
-				if _, err := mgr.AddMemory(b.ID, fact); err != nil {
-					a.showToast(err.Error())
-					return
-				}
-				st.newMemoryDraft.Set("")
-				a.showToast(a.t("bots.toastMemoryAdded"))
-			})
+				a.postOnUI(func() { done(err) })
+			}()
 		})
 	case botMemAgents:
 		managed := bots.RenderManagedAgentsMD(b, mgr.Store().BotDir(b.Slug))

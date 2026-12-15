@@ -533,46 +533,76 @@ func (m *Manager) UpdateHeartbeat(botID, hb string) error {
 	return err
 }
 
-// AddMemory appends a dated fact to MEMORY.md.
+// MemoryEntries returns a snapshot for readers that outlive the manager lock.
+func (m *Manager) MemoryEntries(botID string) []MemoryEntry {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if b := m.findBotLocked(botID); b != nil {
+		return slices.Clone(b.Memories)
+	}
+	return nil
+}
+
+// AddMemory prepends a dated fact to MEMORY.md.
 func (m *Manager) AddMemory(botID, fact string) (MemoryEntry, error) {
 	fact = strings.TrimSpace(fact)
 	if fact == "" {
 		return MemoryEntry{}, errors.New("empty memory fact")
-	}
-	m.mu.Lock()
-	bot := m.findBotLocked(botID)
-	if bot == nil {
-		m.mu.Unlock()
-		return MemoryEntry{}, errors.New("bot not found")
 	}
 	entry := MemoryEntry{
 		ID:   "mem-" + newID(),
 		Date: time.Now().Format("2006-01-02"),
 		Fact: fact,
 	}
-	previous := bot.Memories
-	bot.Memories = append([]MemoryEntry{entry}, previous...)
-	err := m.store.SaveBotMemory(bot)
+	err := m.changeMemory(botID, func(entries []MemoryEntry) ([]MemoryEntry, error) {
+		return append([]MemoryEntry{entry}, entries...), nil
+	})
 	if err != nil {
-		bot.Memories = previous
+		return MemoryEntry{}, err
 	}
-	m.mu.Unlock()
-	if err == nil {
-		m.notifyChange()
+	return entry, nil
+}
+
+// UpdateMemory preserves the original date and position of a dated bullet.
+func (m *Manager) UpdateMemory(botID, memID, fact string) error {
+	fact = strings.TrimSpace(fact)
+	if fact == "" {
+		return errors.New("empty memory fact")
 	}
-	return entry, err
+	return m.changeMemory(botID, func(entries []MemoryEntry) ([]MemoryEntry, error) {
+		for i, entry := range entries {
+			if entry.ID == memID {
+				entries = slices.Clone(entries)
+				entries[i].Fact = fact
+				return entries, nil
+			}
+		}
+		return nil, errors.New("memory not found")
+	})
 }
 
 // ForgetMemory removes one fact from MEMORY.md by ID.
 func (m *Manager) ForgetMemory(botID, memID string) error {
+	return m.changeMemory(botID, func(entries []MemoryEntry) ([]MemoryEntry, error) {
+		return slices.DeleteFunc(slices.Clone(entries), func(e MemoryEntry) bool { return e.ID == memID }), nil
+	})
+}
+
+func (m *Manager) changeMemory(botID string, change func([]MemoryEntry) ([]MemoryEntry, error)) error {
 	m.mu.Lock()
 	bot := m.findBotLocked(botID)
 	if bot == nil {
 		m.mu.Unlock()
 		return errors.New("bot not found")
 	}
-	bot.Memories = slices.DeleteFunc(bot.Memories, func(e MemoryEntry) bool { return e.ID == memID })
-	err := m.store.SaveBotMemory(bot)
+	// Publish the new list only after the atomic file replacement succeeds.
+	entries, err := change(bot.Memories)
+	if err == nil {
+		err = m.store.SaveBotMemory(&Bot{Slug: bot.Slug, Name: bot.Name, Memories: entries})
+	}
+	if err == nil {
+		bot.Memories = entries
+	}
 	m.mu.Unlock()
 	if err == nil {
 		m.notifyChange()

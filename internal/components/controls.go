@@ -22,6 +22,15 @@ func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...st
 
 // SegmentedWithDisabled keeps an unavailable choice visible in its usual position.
 func SegmentedWithDisabled(pal Palette, selected *ui.Signal[int], stretch bool, disabled int, hint string, labels ...string) {
+	segmented(pal, selected, stretch, false, disabled, hint, labels)
+}
+
+// CompactSegmented shares available width while keeping longer labels readable.
+func CompactSegmented(pal Palette, selected *ui.Signal[int], labels ...string) {
+	segmented(pal, selected, true, true, -1, "", labels)
+}
+
+func segmented(pal Palette, selected *ui.Signal[int], stretch, compact bool, disabled int, hint string, labels []string) {
 	rowAttrs := []s.Attr{
 		s.Padding(3),
 		s.Gap(2),
@@ -35,13 +44,18 @@ func SegmentedWithDisabled(pal Palette, selected *ui.Signal[int], stretch bool, 
 	if stretch {
 		rowAttrs = append(rowAttrs, s.Width(s.Fill))
 	}
+	padding, size := float32(10), 12
+	if compact {
+		padding, size = 2, 11
+		rowAttrs = append(rowAttrs, s.Columns(s.Repeat(len(labels), s.Fr(1).MinContent())))
+	}
 	ui.Row().Style(rowAttrs...).Children(func() {
 		for idx, lbl := range labels {
 			i := idx
 			label := lbl
 			isActive := func() bool { return selected.Get() == i }
 			btnAttrs := []s.Attr{
-				s.Padding(4, 10),
+				s.Padding(4, padding),
 				s.Radius(8),
 				s.Justify(s.Center),
 				s.Align(s.Center),
@@ -64,7 +78,7 @@ func SegmentedWithDisabled(pal Palette, selected *ui.Signal[int], stretch bool, 
 				s.Hover(s.Background(pal.SurfaceHover.Alpha(0.55)), s.TextColor(pal.Text)),
 				HoverTransition,
 			}
-			if stretch {
+			if stretch && !compact {
 				btnAttrs = append(btnAttrs, s.Grow(1))
 			}
 			btn := ui.ButtonBase().Key(label).Label(label).Style(btnAttrs...).OnClick(func() {
@@ -102,9 +116,10 @@ func SegmentedWithDisabled(pal Palette, selected *ui.Signal[int], stretch bool, 
 				// only the sliding highlight and text color move without width jitter.
 				ui.Text(label).Style(
 					s.ZIndex(1),
-					s.FontSize(12),
+					s.FontSize(size),
 					s.FontWeight(WeightMedium),
-					s.SingleLine(true),
+					// SingleLine allows ellipsis and removes the grid’s minimum text width.
+					s.SingleLine(!compact),
 				)
 			})
 		}
