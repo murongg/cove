@@ -550,12 +550,13 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					wsMode = WorkspaceWorktree
 				}
 			}
-			// Quick chats are not bound to a repository directory on disk; only
-			// verify directory existence for worktree and main-repo sessions.
-			if wsMode != WorkspaceQuick {
+			// Restore linked sessions before discovery so a missing checkout can't erase history.
+			if wsMode == WorkspaceMainRepo {
 				if fi, err := os.Stat(expandHome(st.WorktreePath)); err != nil || !fi.IsDir() {
 					continue
 				}
+			} else if wsMode != WorkspaceQuick && strings.TrimSpace(st.WorktreePath) == "" {
+				continue
 			}
 			prov := Provider(st.Provider)
 			if prov == "" {
@@ -2845,6 +2846,10 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	}
 	a.focusPane(pane)
 	t := a.threadByID(tab.ThreadID)
+	if t != nil && t.worktreeMissing {
+		a.toast(a.t("chat.worktreeMissing"))
+		return
+	}
 	if h := tab.pendingSwitch; h != nil {
 		if !a.canStartHandoff(t, h) {
 			a.toast(a.t("handoff.busy"))
@@ -3293,7 +3298,7 @@ func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
 	seen := map[string]bool{}
 	var out []existingWorktreeOption
 	for _, th := range a.Threads {
-		if th.RepoID != repoID || !th.isWorktree() || strings.TrimSpace(th.WorktreePath) == "" {
+		if th.RepoID != repoID || !th.isWorktree() || !th.hasWorkspaceDir() {
 			continue
 		}
 		key := normalizeWorktreeKey(repoID, th.WorktreePath, th.Branch)

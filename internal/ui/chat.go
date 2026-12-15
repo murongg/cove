@@ -870,6 +870,10 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 				}
 
 				ui.DynamicOn(t.watchStatus, func(status ThreadStatus) {
+					if t.worktreeMissing && status == StatusReady {
+						components.StatusPill(pal.WarningBg, pal.Warning, icons.alertCircle, false, a.t("sidebar.missingWorktree"))
+						return
+					}
 					switch status {
 					case StatusWaiting:
 						components.StatusPill(pal.WarningBg, pal.Warning, icons.hand, false, a.t("status.waiting"))
@@ -1656,6 +1660,10 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 }
 
 func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
+	if t.worktreeMissing {
+		ui.Text(a.t("chat.worktreeMissing")).Style(style.Padding(24, 22), style.FontSize(13), style.TextColor(pal.TextSecondary))
+		return
+	}
 	agentName := strings.TrimSpace(t.ModelLabel)
 	if agentName == "" {
 		if t.Provider == "" {

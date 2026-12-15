@@ -3,6 +3,8 @@ package coveui
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"slices"
 
 	"cove/internal/core"
 	"cove/internal/git"
@@ -14,6 +16,81 @@ func threadWorktreeKey(t *Thread) string {
 
 func (a *App) isRemovingWorktree(t *Thread) bool {
 	return t.isWorktree() && a.removingWorktrees[threadWorktreeKey(t)]
+}
+
+func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed []git.WorktreeInfo) bool {
+	byBranch := make(map[string]string, len(listed))
+	for _, wt := range listed {
+		byBranch[wt.Branch] = wt.Path
+	}
+	changed := false
+	missing := make(map[string][]*Thread)
+	for _, th := range a.Threads {
+		if th.RepoID != repoID || !th.isWorktree() || th.IsDemo || th.WorktreeCreating || a.isRemovingWorktree(th) {
+			continue
+		}
+		path := expandHome(th.WorktreePath)
+		resolved, checked := paths[path]
+		if !checked {
+			continue
+		}
+		// Repair moved checkouts before deciding whether a session has lost its directory.
+		gone := resolved == ""
+		if next := byBranch[th.Branch]; next != "" && next != path && (gone || !filepath.IsAbs(path) || next == resolved) {
+			th.WorktreePath = next
+			gone, changed = false, true
+		}
+		recovered := th.worktreeMissing && !gone
+		th.worktreeMissing = gone
+		if recovered {
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+		if gone && filepath.IsAbs(path) {
+			key := threadWorktreeKey(th)
+			missing[key] = append(missing[key], th)
+		}
+	}
+	// Drop only empty placeholders from the index. Never prune conversation files on refresh.
+	removed := make(map[*Thread]bool)
+	for key, group := range missing {
+		if slices.ContainsFunc(group, a.keepWorktreeSession) {
+			continue
+		}
+		delete(a.WorktreeCardCollapsed, key)
+		for _, th := range group {
+			removed[th] = true
+			a.cleanupThreadState(th.ID, th.WorktreePath)
+			a.removeThreadFromTabs(th.ID)
+			if a.ActiveThreadID == th.ID {
+				a.ActiveThreadID = ""
+			}
+		}
+	}
+	if len(removed) > 0 {
+		a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool { return removed[th] })
+		a.publishRemoteEvent("workspace.updated", nil)
+	}
+	return changed || len(removed) > 0
+}
+
+func (a *App) keepWorktreeSession(th *Thread) bool {
+	if th.Status != StatusReady || th.RunHandle != nil || th.background != nil || th.Term != nil || th.termOpening ||
+		th.AgentTerm != nil || th.cancelTUIStart != nil || th.tuiUsed || len(th.tasks) > 0 {
+		return true
+	}
+	if th.SessionID != "" || th.Pinned || th.CustomTitle != "" || th.ExternalID != "" || th.goal != nil ||
+		len(th.Messages) > 0 || len(th.Queue) > 0 || len(th.ReviewNotes) > 0 {
+		return true
+	}
+	for _, pane := range a.Panes {
+		for _, tab := range pane.Tabs {
+			if tab.ThreadID == th.ID && (tab.Pinned || tab.ComposerInput != "" || tab.TrayInput != "" ||
+				len(tab.Attachments) > 0 || len(tab.QuotedRefs) > 0) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func worktreeBase(t *Thread, repo *Repo) string {

@@ -80,6 +80,7 @@ const (
 // Repo represents a registered local Git repository, multi-repo parent folder,
 // or plain non-Git directory.
 type Repo struct {
+	scanSeq        uint64
 	ID             string
 	Name           string
 	Path           string
@@ -490,6 +491,7 @@ type Thread struct {
 	Pinned            bool
 	IsDemo            bool
 	WorktreeCreating  bool // True while git worktree add is still running on disk
+	worktreeMissing   bool
 	Files             []*DiffFile
 	diffScroll        *ui.ScrollState
 	ReviewNotes       []config.SavedReviewNote
@@ -587,7 +589,7 @@ func (t *Thread) isQuickChat() bool {
 }
 
 func (t *Thread) hasWorkspaceDir() bool {
-	return t != nil && !t.isQuickChat() && strings.TrimSpace(t.WorktreePath) != ""
+	return t != nil && !t.worktreeMissing && !t.isQuickChat() && strings.TrimSpace(t.WorktreePath) != ""
 }
 
 func (t *Thread) hasGitRepo() bool {

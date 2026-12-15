@@ -103,54 +103,61 @@ func (a *App) clearDemoData() {
 // Git worktrees (or child Git repositories for multi-repo folders) on disk
 // without blocking the UI frame.
 func (a *App) syncRealRepoAsync(repo Repo) {
+	current := a.repoByID(repo.ID)
+	if current == nil || current.Path != repo.Path {
+		return
+	}
+	current.scanSeq++
+	seq := current.scanSeq
+	paths := make(map[string]string)
+	for _, th := range a.Threads {
+		if th.RepoID == repo.ID && th.isWorktree() && !th.IsDemo && !th.WorktreeCreating {
+			path := expandHome(th.WorktreePath)
+			paths[path] = path
+		}
+	}
 	go func() {
 		info, err := git.InspectWorkspace(context.Background(), repo.Path)
+		if err != nil {
+			return
+		}
 		var wts []git.WorktreeInfo
-		if err == nil && info.IsGit {
-			wts, _ = git.ListWorktrees(context.Background(), repo.Path)
+		if info.IsGit {
+			wts, err = git.ListWorktrees(context.Background(), repo.Path)
+			if err != nil {
+				return
+			}
+			// Compare aliases (e.g. /var and /private/var) without touching the filesystem on the UI thread.
+			for path := range paths {
+				resolved, err := filepath.EvalSymlinks(path)
+				switch {
+				case err == nil:
+					paths[path] = resolved
+				case os.IsNotExist(err):
+					paths[path] = ""
+				default:
+					delete(paths, path)
+				}
+			}
+			for _, wt := range wts {
+				paths[wt.Path] = wt.Path
+			}
 		}
 		subRels := repoSubRepoRels(info)
 		a.runOnUI(func() {
-			metaChanged := false
-			if err == nil {
-				for i := range a.Repos {
-					if a.Repos[i].ID == repo.ID {
-						if a.Repos[i].RemoteHost != info.RemoteHost ||
-							a.Repos[i].RemoteSlug != info.RemoteSlug ||
-							a.Repos[i].NonGit != !info.IsGit ||
-							!slices.Equal(a.Repos[i].SubRepos, subRels) {
-							metaChanged = true
-						}
-						a.Repos[i].Name = info.Name
-						a.Repos[i].BaseBranch = info.BaseBranch
-						a.Repos[i].Branches = info.Branches
-						a.Repos[i].NonGit = !info.IsGit
-						a.Repos[i].SubRepos = subRels
-						a.Repos[i].RemoteHost = info.RemoteHost
-						a.Repos[i].RemoteSlug = info.RemoteSlug
-						break
-					}
-				}
+			r := a.repoByID(repo.ID)
+			if r == nil || r.Path != repo.Path || r.scanSeq != seq {
+				return
 			}
-			if metaChanged {
-				a.markChat()
-				a.markSidebar()
-				a.savePreferences()
+			changed := r.RemoteHost != info.RemoteHost || r.RemoteSlug != info.RemoteSlug ||
+				r.NonGit != !info.IsGit || !slices.Equal(r.SubRepos, subRels)
+			r.Name, r.BaseBranch, r.Branches = info.Name, info.BaseBranch, info.Branches
+			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
+			r.NonGit, r.SubRepos = !info.IsGit, subRels
+			if info.IsGit && a.reconcileWorktrees(repo.ID, paths, wts) {
+				changed = true
 			}
-			added := false
-			healed := false
 			for _, wt := range wts {
-				// Auto-heal any saved thread whose stored WorktreePath is missing or relative
-				// (e.g. from an earlier worktree path bug) when git reports the real directory.
-				for _, th := range a.Threads {
-					if th.RepoID == repo.ID && th.Branch == wt.Branch && !th.IsDemo && th.isWorktree() {
-						cur := expandHome(th.WorktreePath)
-						if st, statErr := os.Stat(cur); statErr != nil || !st.IsDir() || !filepath.IsAbs(cur) {
-							th.WorktreePath = wt.Path
-							healed = true
-						}
-					}
-				}
 				if a.hasWorktreePath(wt.Path) {
 					continue
 				}
@@ -171,14 +178,12 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 				}
 				a.Threads = append(a.Threads, th)
 				a.refreshThreadDiffsAsync(th, nil, false)
-				added = true
+				changed = true
 			}
-			if added || healed {
+			if changed {
 				a.savePreferences()
 			}
-			if err == nil {
-				a.discoverPRs(repo.ID)
-			}
+			a.discoverPRs(repo.ID)
 		})
 	}()
 }

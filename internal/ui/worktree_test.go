@@ -11,8 +11,137 @@ import (
 	"testing/synctest"
 	"time"
 
+	"cove/internal/config"
 	"cove/internal/git"
 )
+
+func TestRefreshMissingWorktrees(t *testing.T) {
+	for _, tc := range []struct {
+		locale, badge string
+		dark          bool
+	}{{"en", "Missing", false}, {"zh-Hans", "已失效", true}} {
+		t.Run(tc.locale, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "project")
+			initSynthGitRepo(t, root, "main")
+			dir := t.TempDir()
+			runSyntheticGit(t, root, "worktree", "add", "-b", "live", filepath.Join(dir, "live"))
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.Repos = []Repo{{ID: "repo", Name: "Example", Path: root}}
+			app.Threads = nil
+			for _, name := range []string{"empty", "history", "busy", "draft"} {
+				app.Threads = append(app.Threads, &Thread{ID: name, RepoID: "repo", Title: name, Branch: name,
+					WorktreePath: filepath.Join(dir, name), Status: StatusReady})
+			}
+			app.threadByID("history").Messages = []*Message{{ID: "msg", IsUser: true, Text: "Keep this session"}}
+			app.threadByID("busy").Status = StatusRunning
+			app.resetChatPanes()
+			app.selectThread("draft")
+			app.activeTab().ComposerInput = "unfinished"
+			app.Sync()
+			tester.Frame()
+			if err := tester.Click(app.tf("sidebar.syncRepo", map[string]any{"name": "Example"})); err != nil {
+				t.Fatal(err)
+			}
+			frameUntil(t, tester, "repository refresh", func() bool { return app.Repos[0].Name == "project" })
+			app.diffRefreshWG.Wait()
+			tester.Frame()
+			if app.threadByID("empty") != nil || app.focusedPane().threadTabIndex("empty") >= 0 {
+				t.Fatal("empty missing worktree or its tab survived refresh")
+			}
+			if len(app.Threads) != 4 || app.threadByID("history") == nil || app.threadByID("busy") == nil ||
+				app.activeTab().ThreadID != "draft" || app.activeTab().ComposerInput != "unfinished" {
+				t.Fatal("refresh lost a protected session or failed to import the live worktree")
+			}
+			if !tester.HasExactText(tc.badge) || len(app.existingWorktreesForRepo("repo")) != 1 {
+				t.Fatal("missing worktrees should be labeled and excluded from new sessions")
+			}
+			if tester.HasExactText(app.tf("chat.emptyTitle", map[string]any{"branch": "draft"})) {
+				t.Error("missing checkout still advertises a ready workspace")
+			}
+			if out := os.Getenv("COVE_SCREENSHOT_DIR"); out != "" {
+				savePNG(t, filepath.Join(out, "missing-"+tc.locale+".png"), tester.Image())
+			}
+			app.sendMessageInTab(app.focusedPane(), app.activeTab())
+			if app.activeTab().ComposerInput != "unfinished" {
+				t.Fatal("sending to a missing directory discarded the draft")
+			}
+			runSyntheticGit(t, root, "worktree", "add", "-b", "history", filepath.Join(dir, "history"))
+			app.refreshRepoWorktrees(app.Repos[0])
+			frameUntil(t, tester, "recovered worktree", func() bool { return !app.threadByID("history").worktreeMissing })
+			app.diffRefreshWG.Wait()
+			if len(app.Threads) != 4 || len(app.threadByID("history").Messages) != 1 {
+				t.Fatalf("restoring the checkout duplicated or lost its history: %+v", app.existingWorktreesForRepo("repo"))
+			}
+			tester.Frame()
+			if !tester.HasExactText("live") {
+				t.Fatal("discovered worktree never appeared in the sidebar")
+			}
+			runSyntheticGit(t, root, "worktree", "remove", filepath.Join(dir, "live"))
+			if err := tester.Click(app.tf("sidebar.syncRepo", map[string]any{"name": "project"})); err != nil {
+				t.Fatal(err)
+			}
+			frameUntil(t, tester, "removed worktree to disappear from sidebar", func() bool {
+				return len(app.Threads) == 3 && !tester.HasExactText("live")
+			})
+			app.diffRefreshWG.Wait()
+			runSyntheticGit(t, root, "show-ref", "--verify", "refs/heads/live")
+		})
+	}
+}
+
+func TestStartupPreservesMissingWorktreeHistory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "project")
+	initSynthGitRepo(t, root, "main")
+	p := config.DefaultPreferences()
+	p.Onboarded = true
+	p.Repos = []config.SavedRepo{{ID: "repo", Name: "Example", Path: root}}
+	p.Threads = []config.SavedThread{
+		{ID: "history", RepoID: "repo", Branch: "old", WorktreePath: filepath.Join(root, "old"), Messages: []config.SavedMessage{{ID: "msg", Text: "saved"}}},
+		{ID: "empty", RepoID: "repo", Branch: "empty", WorktreePath: filepath.Join(root, "empty")},
+	}
+	app, tester := newHeadlessApp(false, "en")
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	app.ApplyPreferences(path, p)
+	app.syncRealRepoAsync(app.Repos[0])
+	frameUntil(t, tester, "startup scan", func() bool { return app.Repos[0].Name == "project" })
+	if len(app.Threads) != 1 || app.Threads[0].ID != "history" || len(app.Threads[0].Messages) != 1 {
+		t.Fatal("expected startup to preserve only the missing worktree with history")
+	}
+	saved, err := config.Load(path)
+	if err != nil || len(saved.Threads) != 1 || len(saved.Threads[0].Messages) != 1 || saved.Threads[0].Messages[0].Text != "saved" {
+		t.Fatalf("startup did not persist the retained history: %v", err)
+	}
+}
+
+func TestWorktreeScanFailurePreservesSessions(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	root := filepath.Join(t.TempDir(), "unavailable")
+	app.Repos = []Repo{{ID: "repo", Path: root}}
+	th := &Thread{ID: "empty", RepoID: "repo", WorktreePath: filepath.Join(root, "task"), Status: StatusReady}
+	app.Threads = []*Thread{th}
+	synctest.Test(t, func(t *testing.T) {
+		app.syncRealRepoAsync(app.Repos[0])
+		synctest.Wait()
+	})
+	if app.threadByID(th.ID) != th || th.worktreeMissing {
+		t.Fatal("failed scan should not remove or mark sessions")
+	}
+}
+
+func TestMissingWorktreeWithSiblingHistoryPreservesGroup(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	path := filepath.Join(t.TempDir(), "missing")
+	app.Threads = []*Thread{
+		{ID: "empty", RepoID: "repo", WorktreePath: path, Status: StatusReady},
+		{ID: "saved", RepoID: "repo", WorktreePath: path, SessionID: "mock-session", Status: StatusReady},
+	}
+	app.reconcileWorktrees("repo", map[string]string{path: ""}, nil)
+	if len(app.Threads) != 2 || !app.Threads[0].worktreeMissing || !app.Threads[1].worktreeMissing {
+		t.Fatal("a missing worktree with a saved session should retain its entire group")
+	}
+}
 
 func TestDesktopWorktreeDeleteAnyway(t *testing.T) {
 	for _, tc := range []struct {

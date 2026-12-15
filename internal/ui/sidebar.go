@@ -288,6 +288,7 @@ type sidebarRow struct {
 	unread         bool
 	creating       bool
 	removing       bool
+	missing        bool
 	nonGit         bool
 	isMainRepo     bool
 	rmArmed        bool
@@ -510,6 +511,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 					deleted:      wtDeleted,
 					count:        len(g.threads),
 					thread:       firstThread,
+					missing:      firstThread.worktreeMissing,
 					isMainRepo:   g.isMainRepo,
 					nonGit:       repo.NonGit,
 					subRepoCount: len(repo.SubRepos),
@@ -527,7 +529,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 				}
 				for j, th := range g.threads {
 					end := j == len(g.threads)-1
-					showQuickRm := g.isMainRepo || len(g.threads) > 1
+					showQuickRm := g.isMainRepo || th.worktreeMissing || len(g.threads) > 1
 					rows = append(rows, sidebarRow{
 						key:         "sess-" + th.ID,
 						kind:        sidebarRowNestedSession,
@@ -1105,7 +1107,9 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 					}),
 					s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 				)
-				if g.isMainRepo {
+				if target.worktreeMissing {
+					components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.missingWorktree"))
+				} else if g.isMainRepo {
 					badgeLbl := a.t("sidebar.mainRepoBadge")
 					if g.repo.isMultiRepo() {
 						badgeLbl = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(g.repo.SubRepos)})
@@ -1148,7 +1152,7 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 					}
 				})
 				// Main repository checkouts must never show a destructive Delete Worktree button.
-				if !g.isMainRepo {
+				if !g.isMainRepo && !target.worktreeMissing {
 					delBtn := ui.ButtonBase().Key("wt-del-"+g.key).
 						Label(a.tf("sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch})).
 						Style(
@@ -1188,6 +1192,9 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 					sidebarDisclosureButton(pal, "wt-disclosure-"+g.key, label, cardCollapsed, toggleSessions)
 				}
 
+				if target.worktreeMissing {
+					return
+				}
 				addLabel := a.tf("sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch})
 				if g.isMainRepo {
 					addLabel = a.tf("sidebar.newSessionInMainRepo", map[string]any{"name": g.repo.Name})
