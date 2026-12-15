@@ -1304,3 +1304,31 @@ func TestBotEditWriteFailure(t *testing.T) {
 		t.Fatal("failed writes must not become saved values")
 	}
 }
+
+func TestComposioUsesXAPIKeyHeader(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "SaaSBot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:    ConnectorComposio,
+		Enabled: true,
+	}, "comp_synthetic_key_123"); err != nil {
+		t.Fatalf("ConfigureConnector composio: %v", err)
+	}
+	servers := mgr.ResolveMCPServers(bot.ID)
+	if len(servers) != 1 {
+		t.Fatalf("expected 1 Composio MCP server, got %d (%+v)", len(servers), servers)
+	}
+	if servers[0]["url"] != "https://connect.composio.dev/mcp" {
+		t.Fatalf("expected Composio default URL https://connect.composio.dev/mcp, got %v", servers[0]["url"])
+	}
+	hdrs, _ := servers[0]["headers"].(map[string]string)
+	if hdrs["x-api-key"] != "comp_synthetic_key_123" || hdrs["Authorization"] != "" {
+		t.Fatalf("expected Composio x-api-key header without Bearer, got %+v", hdrs)
+	}
+}
