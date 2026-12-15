@@ -8,6 +8,7 @@ Cove is a lightweight, pure-Go desktop workspace for running and reviewing multi
 
 - **Pure Go, `CGO_ENABLED=0` always.** Never introduce `import "C"` or CGO-dependent libraries (such as `git2go` or CGO SQLite). Shell out to system `git` / `gh` via `os/exec` and use MyGo's purego `plugins/terminal` (`libghostty-vt`) for embedded terminals.
 - **Native UI only.** Do not add WebView pages, HTML/JS frontends, Node, or Bun runtime dependencies. All UI is written in Go using `github.com/egoist/mygo/ui`, `ui/editor`, `ui/markdown`, and `plugins/terminal`.
+- **Prefer Lucide for icons.** Reuse existing icons when possible. For new general-purpose UI icons, search [Lucide](https://lucide.dev/icons/) first. If no icon fits, use a matching alternative. Preserve official brand marks.
 - **Strict package boundary.** `internal/components` is Cove's reusable, domain-agnostic native UI kit. It must never import `internal/ui` or reference Cove domain types (`Repo`, `Thread`, `ChatTab`). Dependency flow is strictly unidirectional:
   `main` -> `internal/ui` -> (`internal/components`, `internal/agent`, `internal/git`, `internal/config`, `internal/i18n`, `internal/updater`) -> `github.com/egoist/mygo/ui`.
 - **Unique keys everywhere.** Every dynamic list item, tab, split pane, menu item, and per-tab input must use a stable, unique `c.Key(...)`. Remember that two split panes can render simultaneously; scope per-pane and per-tab widget keys with `pane.ID` / `tab.ID`. `ui.NewTester` panics on duplicate keys under the same parent.
@@ -69,7 +70,7 @@ cove/
         ├── update.go             # Software Update modal, sidebar update pill, background check & apply wiring
         ├── onboarding.go         # First-launch 2-step language & agent selection wizard
         ├── settings.go           # Settings page (General, Appearance, Agents, Worktrees, Notifications)
-        ├── icons.go              # Pre-parsed inline SVG icon set
+        ├── icons.go              # Pre-parsed Lucide icons and custom SVGs
         ├── app_test.go           # Headless ui.NewTester interaction & Light/Dark render tests
         └── update_test.go        # End-to-end hermetic in-app updater UI flow tests
 ```
