@@ -16,14 +16,32 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// renderBotInspector draws the right collapsible 420px Orca-style Bot Home panel
-// with 5 tabs: Home, Connectors, Memory, Security, and Diff.
+const defaultBotPanelWidth float32 = 420
+
+func (a *App) renderBotSplit(content func(), current func() *bots.Bot, inspector func(*bots.Bot)) {
+	center := func() {
+		ui.Column().Key("bots-center-stage").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(content)
+	}
+	// Only visibility changes should rebuild the split, never streaming updates.
+	ui.Show(func() bool { return current() != nil }, func() {
+		ui.Split(a.sig.botPanelWidth, center, func() {
+			ui.Dynamic(func() {
+				if b := current(); b != nil {
+					inspector(b)
+				}
+			})
+		}).Second().Gap(0).Reset(defaultBotPanelWidth).
+			Limits(ui.SplitLimits{FirstMin: 200, SecondMin: 300}).
+			Key("bots-inspector-split").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
+	}, center)
+}
+
 func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 	st := a.ensureBotsState()
 	needsCount := botNeedsCount(b)
 
 	ui.Column().Key("bot-inspector-"+b.ID).Style(
-		s.Width(420), s.NoShrink(true), s.Height(s.Fill),
+		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(pal.Background), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
 		// 5-Tab Segmented Bar

@@ -46,6 +46,7 @@ type appSignals struct {
 	showDiff       *ui.Signal[bool]
 	showPR         *ui.Signal[bool]
 	sidebarWidth   *ui.Signal[float32]
+	botPanelWidth  *ui.Signal[float32]
 	diffChatPct    *ui.Signal[float32]
 	chatLayout     *ui.Signal[*paneLayout]
 	diffFileKey    *ui.Signal[string]
@@ -142,6 +143,7 @@ func (a *App) ensureSignals() {
 	a.sig.showDiff = ui.NewSignal(a.shouldShowDiffPanel())
 	a.sig.showPR = ui.NewSignal(a.prs.panel != nil)
 	a.sig.sidebarWidth = ui.NewSignal(a.SidebarWidth)
+	a.sig.botPanelWidth = ui.NewSignal(defaultBotPanelWidth)
 	a.sig.diffChatPct = ui.NewSignal(a.diffPctFromWidth())
 	a.sig.chatLayout = ui.NewSignal(a.chatLayout)
 	a.sig.diffFileKey = ui.NewSignal(a.activeDiffFileKey())

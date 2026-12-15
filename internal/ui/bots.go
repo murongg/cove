@@ -895,9 +895,8 @@ func (a *App) renderBotsPage(pal components.Palette) {
 				})
 			})
 
-			// Body: Center Stage + Right Collapsible 420px Inspector
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-				ui.Column().Key("bots-center-stage").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(pal.Background)).Children(func() {
+				a.renderBotSplit(func() {
 					// Key the center stage by active conversation + locale rather than botsRev so
 					// streaming chunks never destroy/remount the transcript ScrollView or composer.
 					ui.DynamicOn(func() string {
@@ -906,15 +905,14 @@ func (a *App) renderBotsPage(pal components.Palette) {
 					}, func(_ string) {
 						a.renderBotsCenterStage(pal, mgr)
 					})
-				})
-				ui.Dynamic(func() {
+				}, func() *bots.Bot {
 					a.sig.botsRev.Get()
 					if st.viewKind == botViewGroup || !st.inspectorOpen {
-						return
+						return nil
 					}
-					if b := a.activeBot(); b != nil {
-						a.renderBotInspector(pal, b)
-					}
+					return a.activeBot()
+				}, func(b *bots.Bot) {
+					a.renderBotInspector(pal, b)
 				})
 			})
 		})
@@ -1506,7 +1504,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 			s.Width(s.Fill), s.Height(46), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(80), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
 				ui.ButtonBase().Key("bots-subhdr-avatar-"+curBot.ID).Label(a.t("bots.avatar.title")).Tooltip(a.t("bots.avatar.title")).Style(
 					s.Cursor(s.CursorPointer), s.Radius(9), components.PressScale(0.95),
 				).OnClick(func() {
@@ -1523,11 +1521,12 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 					components.Badge(pal.SurfaceMuted, pal.TextSecondary, chatBadge)
 				}
 			})
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
 				botProv := Provider(parseBotProvider(curBot.Provider))
 				modelMeta := a.botAgentModelDisplay(botProv, curBot.Model, curBot.Effort)
 				var agentBtn ui.Element
 				agentBtn = ui.ButtonBase().Key("bots-subhdr-agent").Label(modelMeta).Style(
+					s.MinWidth(0),
 					s.Padding(3, 8), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted),
 					s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
@@ -1536,11 +1535,11 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 				})
 				agentBtn.Children(func() {
 					renderProviderIcon(botProv, 13, pal)
-					ui.Text(modelMeta).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+					ui.Text(modelMeta).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MinWidth(0))
 					ui.Icon(icons.chevronD).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
 				})
 				var subPermBtn ui.Element
-				subPermBtn = ui.ButtonBase().Key("bots-subhdr-perm").Label(a.botPermissionLabel(curBot.PermissionMode)).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+				subPermBtn = ui.ButtonBase().Key("bots-subhdr-perm").Label(a.botPermissionLabel(curBot.PermissionMode)).Style(s.Cursor(s.CursorPointer), s.NoShrink(true)).OnClick(func() {
 					a.openBotPermPicker(curBot.ID, false, subPermBtn.Bounds())
 				})
 				subPermBtn.Children(func() {

@@ -185,6 +185,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			})
 
 			// Exercise Inspector tabs (Memory, Security + Permission dropdown, and Diff with a worker) to verify unique keys & zero render-time signal writes.
+			checkBotInspectorResize(t, app, tester, r.bots.inspectorTab, "remote-"+tc.name)
 			if err := tester.Click(app.t("bots.insp.memory")); err != nil {
 				t.Fatalf("click memory tab: %v", err)
 			}

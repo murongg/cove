@@ -418,7 +418,7 @@ func (r *remoteWorkspace) renderBots(pal components.Palette) {
 		})
 
 		// 2. Center Stage (Chat / Worker / Group / Unsupported / Empty)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+		a.renderBotSplit(func() {
 			r.renderRemoteBotsTopBar(pal, rb)
 			stageKey := func() string {
 				rb.rev.Get()
@@ -477,17 +477,14 @@ func (r *remoteWorkspace) renderBots(pal components.Palette) {
 					r.renderRemoteBotsEmpty(pal, rb)
 				}
 			})
-		})
-
-		// 3. Right Collapsible Inspector
-		ui.Dynamic(func() {
+		}, func() *bots.Bot {
 			rb.rev.Get()
 			if !rb.inspectorOpen || rb.unsupported || !rb.loaded {
-				return
+				return nil
 			}
-			if b := rb.botByID(rb.activeBotID); b != nil {
-				r.renderRemoteBotInspector(pal, rb, b)
-			}
+			return rb.botByID(rb.activeBotID)
+		}, func(b *bots.Bot) {
+			r.renderRemoteBotInspector(pal, rb, b)
 		})
 	})
 
@@ -980,7 +977,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 			s.Width(s.Fill), s.Height(44), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
 				a.renderBotAvatar(pal, b.Avatar, 24, nil)
 				ui.Text(b.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.NoShrink(true))
 				if ch != nil {
@@ -1256,7 +1253,7 @@ func (r *remoteWorkspace) renderRemoteBotInspector(pal components.Palette, rb *r
 	}
 
 	ui.Column().Key("rb-insp-"+b.ID).Style(
-		s.Width(420), s.NoShrink(true), s.Height(s.Fill),
+		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(pal.Background), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {

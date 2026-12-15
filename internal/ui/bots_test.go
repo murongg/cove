@@ -89,6 +89,63 @@ func TestBotLiveRunnerStreamingAndSessionResume(t *testing.T) {
 	}
 }
 
+func checkBotInspectorResize(t *testing.T, a *App, tt *ui.Tester, tab *ui.Signal[int], name string) {
+	t.Helper()
+	tab.Set(botInspConnectors)
+	tt.Advance(300 * time.Millisecond)
+	tabX := func() float32 {
+		t.Helper()
+		tab, ok := tt.Find(a.t("bots.insp.memory"))
+		if !ok {
+			t.Fatal("missing inspector tabs")
+		}
+		return tab.Center().X
+	}
+	initial := tabX()
+	zoom := float32(a.EffectiveFontSize()) / components.BaseFontSize
+	start := ui.Point{X: 1320 - 420*zoom, Y: 240}
+	left := ui.Point{X: start.X - 80, Y: start.Y}
+	tt.Drag(start, left)
+	tt.Frame()
+	wide := tabX()
+	if wide >= initial-20 {
+		t.Fatalf("dragging left did not widen inspector: tab moved from %.1f to %.1f", initial, wide)
+	}
+	if a.remoteWorkspace() == nil {
+		b := a.activeBot()
+		avatar, hasAvatar := tt.Find(a.t("bots.avatar.title"))
+		model, hasModel := tt.Find(a.botAgentModelDisplay(Provider(parseBotProvider(b.Provider)), b.Model, b.Effort))
+		if !hasAvatar || !hasModel || model.X < avatar.X+avatar.W+8*zoom {
+			t.Fatalf("model button crowds bot header: avatar %v, model %v", avatar, model)
+		}
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-connectors-"+name+".png"), tt.Image())
+	}
+	for range 2 {
+		if err := tt.Click(a.t("bots.toggleInspector")); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if got := tabX(); got != wide {
+		t.Fatalf("reopened inspector shifted from %.1f to %.1f", wide, got)
+	}
+	right := ui.Point{X: start.X + 40, Y: start.Y}
+	tt.Drag(left, right)
+	tt.Frame()
+	if got := tabX(); got <= initial {
+		t.Fatalf("dragging right did not narrow inspector: tab at %.1f", got)
+	}
+	tt.ClickCount(right, 2)
+	tt.Frame()
+	if got := tabX(); got != initial {
+		t.Fatalf("double-click left tab at %.1f, want %.1f", got, initial)
+	}
+	tab.Set(botInspHome)
+	tt.Frame()
+}
+
 func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -174,6 +231,7 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "bots-home-"+tc.name+".png"), tt.Image())
 			}
+			checkBotInspectorResize(t, a, tt, a.bots.inspectorTab, tc.name)
 
 			// Exercise Orca-style Create Bot modal, Agent & Model dropdown, & Bot Templates two-pane gallery.
 			a.openCreateBotModal()
