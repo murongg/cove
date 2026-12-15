@@ -1876,5 +1876,7 @@
   "bots.apps.mcpPresetsLabel": "Official MCP endpoints (select one or more)",
   "bots.apps.mcpCustomURLLabel": "Additional custom MCP URLs (optional, comma-separated)",
   "bots.apps.multiMCPTarget": "{count} MCP endpoints enabled",
-  "bots.apps.cliSelectAtLeastOne": "Select at least one local CLI to enable"
+  "bots.apps.cliSelectAtLeastOne": "Select at least one local CLI to enable",
+  "bots.apps.mcpPerEndpointTokensLabel": "Per-endpoint API key / token (optional, leave blank to reuse shared token below)",
+  "bots.apps.mcpPresetTokenPlaceholder": "Separate key / token (or Header: value)"
 }

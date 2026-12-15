@@ -1223,4 +1223,47 @@ func TestGoogleMultiMCPPresetsResolution(t *testing.T) {
 			t.Fatalf("server[%d] missing shared Bearer token: %+v", i, hdrs)
 		}
 	}
+
+	// Now configure per-endpoint independent tokens: Gmail gets its own Bearer token,
+	// Calendar inherits the shared default token, Drive gets explicit custom header syntax.
+	if _, err := mgr.ConfigureConnectorWithEndpointSecrets(bot.ID, ConnectorConfig{
+		Kind:    ConnectorGoogle,
+		Enabled: true,
+		Target:  urls[0],
+		Settings: map[string]string{
+			"url":  urls[0],
+			"urls": strings.Join(urls[:3], "\n"),
+		},
+	}, "tok_shared_default", map[string]string{
+		urls[0]: "tok_gmail_only",
+		urls[2]: "X-Goog-Api-Key: key_drive_only",
+	}); err != nil {
+		t.Fatalf("ConfigureConnectorWithEndpointSecrets: %v", err)
+	}
+	perEP := mgr.ResolveMCPServers(bot.ID)
+	if len(perEP) != 3 {
+		t.Fatalf("expected 3 servers, got %d (%+v)", len(perEP), perEP)
+	}
+	h0, _ := perEP[0]["headers"].(map[string]string)
+	h1, _ := perEP[1]["headers"].(map[string]string)
+	h2, _ := perEP[2]["headers"].(map[string]string)
+	if h0["Authorization"] != "Bearer tok_gmail_only" {
+		t.Fatalf("expected Gmail per-endpoint Bearer token, got %+v", h0)
+	}
+	if h1["Authorization"] != "Bearer tok_shared_default" {
+		t.Fatalf("expected Calendar to inherit shared default token, got %+v", h1)
+	}
+	if h2["X-Goog-Api-Key"] != "key_drive_only" || h2["Authorization"] != "" {
+		t.Fatalf("expected Drive custom header X-Goog-Api-Key, got %+v", h2)
+	}
+
+	// Verify multi-header parsing (e.g. Datadog) and ensure opaque colon tokens are not misparsed.
+	ddHdrs := BuildMCPAuthHeaders("DD-API-KEY: k_api; DD-APPLICATION-KEY: k_app", "", false)
+	if ddHdrs["DD-API-KEY"] != "k_api" || ddHdrs["DD-APPLICATION-KEY"] != "k_app" {
+		t.Fatalf("expected Datadog dual headers, got %+v", ddHdrs)
+	}
+	opaque := BuildMCPAuthHeaders("123456:ABC_opaque_token", "", false)
+	if opaque["Authorization"] != "Bearer 123456:ABC_opaque_token" {
+		t.Fatalf("opaque colon token must remain Bearer, got %+v", opaque)
+	}
 }

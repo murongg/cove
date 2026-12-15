@@ -1233,6 +1233,7 @@ type ConnectorMeta struct {
 	Transport     string
 	DefaultMCPURL string
 	MCPPresets    []ConnectorMCPServerPreset // Multi-endpoint official MCP servers (e.g. Google Gmail/Calendar/Drive)
+	AuthHeader    string                     // Static API key HTTP header name (e.g. "x-api-key"); empty defaults to Authorization: Bearer
 	SetupURL      string                     // Direct URL to the provider's console, token, or MCP setup page
 	CLIs          []ConnectorCLISpec         // Official/common local CLIs supported in CLI mode
 	AuthMode      ConnectorAuthMode

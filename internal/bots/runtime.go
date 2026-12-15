@@ -1068,6 +1068,41 @@ func (m *Manager) ReassignItem(fromBotID, itemID, targetBotOrMe string) (wokeTar
 	return true, nil
 }
 
+// ConfigureConnectorWithEndpointSecrets configures cfg while merging an optional
+// shared default token and per-endpoint token overrides into SecretStore so previously
+// stored tokens for other active endpoints are preserved when editing.
+func (m *Manager) ConfigureConnectorWithEndpointSecrets(botID string, cfg ConnectorConfig, defaultSecret string, endpointSecrets map[string]string) (ConnectorConfig, error) {
+	if len(endpointSecrets) == 0 {
+		return m.ConfigureConnector(botID, cfg, defaultSecret)
+	}
+	var existingRaw string
+	m.mu.RLock()
+	if bot := m.findBotLocked(botID); bot != nil && m.secrets != nil {
+		ref := cfg.SecretRef
+		if ref == "" {
+			for _, existing := range bot.Connectors {
+				if existing.Kind == cfg.Kind && existing.SecretRef != "" {
+					ref = existing.SecretRef
+					break
+				}
+			}
+		}
+		if ref == "" {
+			if IsReusableConnectorKind(cfg.Kind) {
+				ref = sharedConnectorSecretRef(cfg.Kind)
+			} else {
+				ref = fmt.Sprintf("bot/%s/connector/%s", bot.Slug, cfg.Kind)
+			}
+		}
+		if raw, err := m.secrets.Get(ref); err == nil {
+			existingRaw = raw
+		}
+	}
+	m.mu.RUnlock()
+	merged := MergeMCPSecretValue(existingRaw, defaultSecret, endpointSecrets, MCPURLsFromConfig(cfg))
+	return m.ConfigureConnector(botID, cfg, merged)
+}
+
 // ConfigureConnector enables/updates a connector and stores any provided secret strictly in SecretStore.
 func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretValue string) (ConnectorConfig, error) {
 	m.mu.Lock()
@@ -1470,9 +1505,13 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 
 	defaults := map[ConnectorKind]string{}
 	presetIDByURL := map[ConnectorKind]map[string]string{}
+	authHeaderByKind := map[ConnectorKind]string{}
 	for _, meta := range ConnectorCatalog() {
 		if meta.DefaultMCPURL != "" {
 			defaults[meta.Kind] = meta.DefaultMCPURL
+		}
+		if meta.AuthHeader != "" {
+			authHeaderByKind[meta.Kind] = meta.AuthHeader
 		}
 		if len(meta.MCPPresets) > 0 {
 			pm := map[string]string{}
@@ -1528,24 +1567,31 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		if len(urls) == 0 {
 			continue
 		}
-		// Resolve and auto-refresh the shared Keychain credential once across all endpoints of c.
-		var authBearer string
+		// Resolve and auto-refresh the shared Keychain credential (and any per-endpoint overrides) once for c.
+		var defaultSecret string
+		var endpointSecrets map[string]string
+		var isOAuth bool
 		if c.SecretRef != "" && m.secrets != nil {
 			if rawSec, err := m.secrets.Get(c.SecretRef); err == nil && strings.TrimSpace(rawSec) != "" {
-				accessTok, oauthTok := ParseStoredMCPSecret(rawSec)
-				if oauthTok != nil && !oauthTok.ExpiresAt.IsZero() && time.Now().UTC().Add(60*time.Second).After(oauthTok.ExpiresAt) && oauthTok.RefreshToken != "" {
-					refCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					if refreshed, rErr := RefreshMCPOAuthToken(refCtx, nil, *oauthTok); rErr == nil && refreshed.AccessToken != "" {
-						accessTok = refreshed.AccessToken
-						if rawRef, mErr := json.Marshal(refreshed); mErr == nil {
-							_ = m.secrets.Set(c.SecretRef, string(rawRef))
+				defTok, epToks, oauthTok := ParseStoredMCPSecretBundle(rawSec)
+				if oauthTok != nil {
+					isOAuth = true
+					if !oauthTok.ExpiresAt.IsZero() && time.Now().UTC().Add(60*time.Second).After(oauthTok.ExpiresAt) && oauthTok.RefreshToken != "" {
+						refCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+						if refreshed, rErr := RefreshMCPOAuthToken(refCtx, nil, *oauthTok); rErr == nil && refreshed.AccessToken != "" {
+							defTok = refreshed.AccessToken
+							if rawRef, mErr := json.Marshal(refreshed); mErr == nil {
+								_ = m.secrets.Set(c.SecretRef, string(rawRef))
+							}
 						}
+						cancel()
 					}
-					cancel()
 				}
-				authBearer = strings.TrimSpace(accessTok)
+				defaultSecret = strings.TrimSpace(defTok)
+				endpointSecrets = epToks
 			}
 		}
+		authHeader := authHeaderByKind[c.Kind]
 		usedNames := map[string]bool{}
 		for i, mcpURL := range urls {
 			srvName := name
@@ -1563,10 +1609,14 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 				"type": "http",
 				"url":  mcpURL,
 			}
-			if authBearer != "" {
-				entry["headers"] = map[string]string{
-					"Authorization": "Bearer " + authBearer,
-				}
+			var hdrs map[string]string
+			if epTok := strings.TrimSpace(endpointSecrets[mcpURL]); epTok != "" {
+				hdrs = BuildMCPAuthHeaders(epTok, authHeader, false)
+			} else if defaultSecret != "" {
+				hdrs = BuildMCPAuthHeaders(defaultSecret, authHeader, isOAuth)
+			}
+			if len(hdrs) > 0 {
+				entry["headers"] = hdrs
 			}
 			servers = append(servers, entry)
 		}

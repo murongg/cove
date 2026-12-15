@@ -1876,5 +1876,7 @@
   "bots.apps.mcpPresetsLabel": "官方 MCP 服务地址（可多选）",
   "bots.apps.mcpCustomURLLabel": "补充自定义 MCP 地址（可选，多个可用逗号分隔）",
   "bots.apps.multiMCPTarget": "已启用 {count} 个 MCP 服务",
-  "bots.apps.cliSelectAtLeastOne": "请至少勾选一个本机 CLI"
+  "bots.apps.cliSelectAtLeastOne": "请至少勾选一个本机 CLI",
+  "bots.apps.mcpPerEndpointTokensLabel": "各端点独立 API Key / Token（可选，留空则复用下方共用 Token）",
+  "bots.apps.mcpPresetTokenPlaceholder": "独立 Key / Token（或 Header: value）"
 }

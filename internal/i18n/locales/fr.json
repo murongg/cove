@@ -1876,5 +1876,7 @@
   "bots.apps.mcpPresetsLabel": "Points de terminaison MCP officiels (sélection multiple)",
   "bots.apps.mcpCustomURLLabel": "URLs MCP personnalisées supplémentaires (optionnel, séparées par des virgules)",
   "bots.apps.multiMCPTarget": "{count} serveurs MCP activés",
-  "bots.apps.cliSelectAtLeastOne": "Sélectionnez au moins une CLI locale à activer"
+  "bots.apps.cliSelectAtLeastOne": "Sélectionnez au moins une CLI locale à activer",
+  "bots.apps.mcpPerEndpointTokensLabel": "Clé API / jeton par serveur (optionnel, laisser vide pour réutiliser le jeton commun)",
+  "bots.apps.mcpPresetTokenPlaceholder": "Clé / jeton dédié (ou Header: value)"
 }

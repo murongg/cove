@@ -1648,6 +1648,12 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 				}
 			}
 			tt.Frame()
+			// Set a shared default token and a separate per-endpoint override for Gmail.
+			a.bots.connectorToken.Set("tok_google_shared")
+			if sig := a.bots.connectorPresetTokens["https://gmailmcp.googleapis.com/mcp/v1"]; sig != nil {
+				sig.Set("tok_google_gmail_separate")
+			}
+			tt.Frame()
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "bots-connector-google-multi-mcp-"+tc.name+".png"), tt.Image())
 			}
@@ -1655,8 +1661,14 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 				t.Fatalf("save multi-MCP Google connector: %v", err)
 			}
 			tt.Frame()
-			if servers := mgr.ResolveMCPServers(bot.ID); len(servers) != 3 {
+			servers := mgr.ResolveMCPServers(bot.ID)
+			if len(servers) != 3 {
 				t.Fatalf("expected 3 Google MCP servers resolved (Gmail+Calendar+Drive), got %d (%+v)", len(servers), servers)
+			}
+			gmailHdrs, _ := servers[0]["headers"].(map[string]string)
+			calHdrs, _ := servers[1]["headers"].(map[string]string)
+			if gmailHdrs["Authorization"] != "Bearer tok_google_gmail_separate" || calHdrs["Authorization"] != "Bearer tok_google_shared" {
+				t.Fatalf("expected separate Gmail token and shared Calendar token, got gmail=%+v cal=%+v", gmailHdrs, calHdrs)
 			}
 
 			// 2. Re-open Google Workspace -> switch to Local CLI mode and enable ALL 3 CLIs simultaneously (gws + gog + gcloud).

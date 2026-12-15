@@ -426,20 +426,185 @@ func exchangeMCPOAuthToken(ctx context.Context, client *http.Client, tokenEndpoi
 	return tok, nil
 }
 
-// ParseStoredMCPSecret extracts an access token from either a plain static Bearer
-// token or a serialized MCPOAuthToken JSON blob stored in SecretStore.
-func ParseStoredMCPSecret(raw string) (accessToken string, oauthTok *MCPOAuthToken) {
+// StoredMCPSecretBundle stores an optional shared default token alongside optional
+// per-endpoint token overrides inside the connector's single SecretStore entry so
+// multi-MCP services (Google Workspace, Cloudflare, Datadog) can share one token or
+// assign distinct credentials per endpoint without ever storing secrets in bot.json.
+type StoredMCPSecretBundle struct {
+	DefaultToken   string            `json:"default_token,omitempty"`
+	EndpointTokens map[string]string `json:"endpoint_tokens,omitempty"`
+}
+
+// EncodeMCPSecretBundle serializes a shared default token and optional per-endpoint
+// tokens for SecretStore. When no per-endpoint tokens are present, it returns the
+// plain default token string for backwards compatibility.
+func EncodeMCPSecretBundle(defaultToken string, endpointTokens map[string]string) string {
+	def := strings.TrimSpace(defaultToken)
+	clean := map[string]string{}
+	for u, tok := range endpointTokens {
+		u = strings.TrimSpace(u)
+		tok = strings.TrimSpace(tok)
+		if u != "" && tok != "" {
+			clean[u] = tok
+		}
+	}
+	if len(clean) == 0 {
+		return def
+	}
+	raw, err := json.Marshal(StoredMCPSecretBundle{
+		DefaultToken:   def,
+		EndpointTokens: clean,
+	})
+	if err != nil {
+		return def
+	}
+	return string(raw)
+}
+
+// MergeMCPSecretValue merges newly submitted default/per-endpoint tokens with an
+// existing SecretStore value so editing one endpoint keeps previously saved tokens
+// for other active endpoints without ever exposing secrets back into UI inputs.
+func MergeMCPSecretValue(existingRaw, newDefault string, newEndpoints map[string]string, activeURLs []string) string {
+	oldDef, oldEndpoints, oldOAuth := ParseStoredMCPSecretBundle(existingRaw)
+	def := strings.TrimSpace(newDefault)
+	if def == "" && oldOAuth == nil {
+		def = oldDef
+	}
+	active := map[string]bool{}
+	for _, u := range activeURLs {
+		if u = strings.TrimSpace(u); u != "" {
+			active[u] = true
+		}
+	}
+	merged := map[string]string{}
+	for u, tok := range oldEndpoints {
+		if (len(active) == 0 || active[u]) && strings.TrimSpace(tok) != "" {
+			merged[u] = strings.TrimSpace(tok)
+		}
+	}
+	for u, tok := range newEndpoints {
+		u = strings.TrimSpace(u)
+		tok = strings.TrimSpace(tok)
+		if u != "" && tok != "" {
+			merged[u] = tok
+		}
+	}
+	if len(merged) == 0 && strings.TrimSpace(newDefault) == "" && oldOAuth != nil {
+		// Preserve existing OAuth token blob untouched when no new static secret was supplied.
+		return strings.TrimSpace(existingRaw)
+	}
+	return EncodeMCPSecretBundle(def, merged)
+}
+
+// ParseStoredMCPSecretBundle decodes a SecretStore value into an OAuth token, a
+// multi-endpoint bundle, or a legacy single static token string.
+func ParseStoredMCPSecretBundle(raw string) (defaultToken string, endpointTokens map[string]string, oauthTok *MCPOAuthToken) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", nil
+		return "", nil, nil
 	}
 	if strings.HasPrefix(raw, "{") {
 		var tok MCPOAuthToken
 		if json.Unmarshal([]byte(raw), &tok) == nil && tok.AccessToken != "" {
-			return tok.AccessToken, &tok
+			return tok.AccessToken, nil, &tok
+		}
+		var bundle StoredMCPSecretBundle
+		if json.Unmarshal([]byte(raw), &bundle) == nil && (strings.TrimSpace(bundle.DefaultToken) != "" || len(bundle.EndpointTokens) > 0) {
+			clean := map[string]string{}
+			for u, v := range bundle.EndpointTokens {
+				u = strings.TrimSpace(u)
+				v = strings.TrimSpace(v)
+				if u != "" && v != "" {
+					clean[u] = v
+				}
+			}
+			return strings.TrimSpace(bundle.DefaultToken), clean, nil
 		}
 	}
-	return raw, nil
+	return raw, nil, nil
+}
+
+// ParseStoredMCPSecret extracts an access token from either a plain static Bearer
+// token or a serialized MCPOAuthToken JSON blob stored in SecretStore.
+func ParseStoredMCPSecret(raw string) (accessToken string, oauthTok *MCPOAuthToken) {
+	def, _, oauth := ParseStoredMCPSecretBundle(raw)
+	return def, oauth
+}
+
+// BuildMCPAuthHeaders converts a stored credential into HTTP headers for an MCP server.
+// OAuth tokens always use Authorization: Bearer; static credentials support explicit
+// "Header-Name: value" pairs (newline or semicolon separated, e.g. Datadog's
+// "DD-API-KEY: ...; DD-APPLICATION-KEY: ..."), an optional connector-specific header
+// name (e.g. Composio's "x-api-key"), or default Authorization: Bearer.
+func BuildMCPAuthHeaders(secret, authHeaderName string, isOAuth bool) map[string]string {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return nil
+	}
+	if isOAuth {
+		return map[string]string{"Authorization": "Bearer " + secret}
+	}
+	if parsed := parseExplicitAuthHeaders(secret); len(parsed) > 0 {
+		return parsed
+	}
+	if hdr := strings.TrimSpace(authHeaderName); hdr != "" {
+		return map[string]string{hdr: secret}
+	}
+	return map[string]string{"Authorization": "Bearer " + secret}
+}
+
+func parseExplicitAuthHeaders(raw string) map[string]string {
+	// Split on newlines or semicolons so users can enter multi-header auth in a
+	// single-line input (e.g. "DD-API-KEY: xxx; DD-APPLICATION-KEY: yyy").
+	var parts []string
+	for _, line := range strings.Split(raw, "\n") {
+		for _, seg := range strings.Split(line, ";") {
+			if s := strings.TrimSpace(seg); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, p := range parts {
+		// Require ": " (colon + space) or a hyphenated header name starting with a letter so
+		// opaque tokens containing ":" (such as Telegram/basic tokens) are never misparsed.
+		k, v, ok := strings.Cut(p, ":")
+		if !ok {
+			return nil
+		}
+		hasSpaceAfterColon := strings.HasPrefix(v, " ") || strings.HasPrefix(v, "\t")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k == "" || v == "" || !isValidAuthHeaderName(k) {
+			return nil
+		}
+		if !hasSpaceAfterColon && !strings.ContainsAny(k, "-_") && !strings.EqualFold(k, "Authorization") {
+			return nil
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func isValidAuthHeaderName(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !isDigit && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // OpenSystemBrowser launches rawURL in the user's default system browser.
