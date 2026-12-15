@@ -1153,3 +1153,78 @@ func TestBotAvatarStudioUnifiedMascotsBadgesAndCustomImage(t *testing.T) {
 	}
 	tt.Frame()
 }
+
+func TestCreateBotLinkProjectPicker(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.Repos = []Repo{
+				{ID: "r1", Name: "alpha-web", Path: "/workspace/alpha-web"},
+				{ID: "r2", Name: "beta-api", Path: "/workspace/beta-api"},
+				{ID: "r3", Name: "gamma-cli", Path: "/workspace/gamma-cli"},
+			}
+			a.setActivePage("bots")
+			a.openCreateBotModal()
+			tt.Advance(250 * time.Millisecond)
+
+			// Click "+ Link to project" to expand the interactive project picker.
+			if err := tt.Click(a.t("bots.modal.linkProject")); err != nil {
+				t.Fatalf("click link project: %v", err)
+			}
+			tt.Frame()
+			if !a.bots.createRepoPick {
+				t.Fatalf("expected createRepoPick to be open")
+			}
+
+			// Select the second project directly (not forced into sequential cycling).
+			if err := tt.Click("@beta-api"); err != nil {
+				t.Fatalf("click @beta-api option: %v", err)
+			}
+			tt.Frame()
+			if !a.bots.createLinkedRepos["beta-api"] || a.bots.createLinkedRepos["alpha-web"] {
+				t.Fatalf("unexpected createLinkedRepos: %+v", a.bots.createLinkedRepos)
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-create-repo-picker-"+tc.name+".png"), tt.Image())
+			}
+
+			// Create the Bot and verify AllowedRepos persisted ["@beta-api" -> "beta-api"].
+			a.bots.createName.Set("API Guard")
+			tt.Frame()
+			if err := tt.Click(a.t("bots.modal.createBtn")); err != nil {
+				t.Fatalf("click create confirm: %v", err)
+			}
+			tt.Frame()
+			var created *bots.Bot
+			for _, b := range mgr.Bots() {
+				if b.Name == "API Guard" {
+					created = b
+					break
+				}
+			}
+			if created == nil {
+				t.Fatalf("expected created bot 'API Guard'")
+			}
+			if len(created.AllowedRepos) != 1 || created.AllowedRepos[0] != "beta-api" {
+				t.Fatalf("expected AllowedRepos=[beta-api], got %+v", created.AllowedRepos)
+			}
+		})
+	}
+}

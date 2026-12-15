@@ -10,6 +10,7 @@ import (
 
 	"cove/internal/bots"
 	"cove/internal/components"
+	"cove/internal/git"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -73,6 +74,11 @@ func (a *App) openCreateBotModal() {
 	st.createTplID = ""
 	st.createAvatar = "penguin"
 	st.createAvatarPick = false
+	st.createRepoPick = false
+	if st.createRepoQuery != nil {
+		st.createRepoQuery.Set("")
+	}
+	clear(st.createLinkedRepos)
 	if a.ModelPicker.Open && a.ModelPicker.ForBots {
 		a.closeModelPicker()
 	}
@@ -89,6 +95,11 @@ func (a *App) openCreateBotFromTemplate(tpl bots.BotTemplate) {
 	st.createTplID = tpl.ID
 	st.createAvatar = tpl.Avatar
 	st.createAvatarPick = false
+	st.createRepoPick = false
+	if st.createRepoQuery != nil {
+		st.createRepoQuery.Set("")
+	}
+	clear(st.createLinkedRepos)
 	if a.ModelPicker.Open && a.ModelPicker.ForBots {
 		a.closeModelPicker()
 	}
@@ -1086,7 +1097,7 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 				})
 			})
 
-			// "+ Link to project" dashed pill + linked repo chips
+			// "+ Link to project" pill + linked repo chips + expandable project picker
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
 				for _, repo := range a.Repos {
 					rName := repo.Name
@@ -1098,34 +1109,32 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 						a.markBots()
 					})
 				}
-				ui.ButtonBase().Key("create-bot-link-project").Label(a.t("bots.modal.linkProject")).Style(
+				linkBtn := ui.ButtonBase().Key("create-bot-link-project").Label(a.t("bots.modal.linkProject")).Style(
 					s.Padding(5, 11), s.Radius(components.RadiusPill),
-					s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.Border),
+					s.BorderWidth(1),
 					s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+					components.HoverTransition,
 				).OnClick(func() {
-					// Toggle next available registered repository into linked projects.
-					if len(a.Repos) == 0 {
-						a.showToast(a.t("bots.modal.noReposToLink"))
-						return
-					}
-					added := false
-					for _, r := range a.Repos {
-						if !st.createLinkedRepos[r.Name] {
-							st.createLinkedRepos[r.Name] = true
-							added = true
-							break
-						}
-					}
-					if !added {
-						clear(st.createLinkedRepos)
+					st.createRepoPick = !st.createRepoPick
+					if st.createRepoPick {
+						st.createAvatarPick = false
 					}
 					a.markBots()
-				}).Children(func() {
+				})
+				if st.createRepoPick {
+					linkBtn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+				} else {
+					linkBtn.Style(s.Background(pal.Background), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)))
+				}
+				linkBtn.Children(func() {
 					ui.Icon(icons.plus).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
 					ui.Text(a.t("bots.modal.linkProject")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 				})
 			})
+
+			if st.createRepoPick {
+				a.renderCreateBotRepoPicker(pal, st)
+			}
 
 			// Footer: Templates switcher + Create [⌘↵]
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(10), s.Padding(8, 0, 0, 0)).Children(func() {
@@ -1133,6 +1142,128 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 					a.openBotTemplatesModal()
 				})
 				components.PrimaryKeycapButton(pal, a.t("bots.modal.createBtn"), "⌘↵", a.t("bots.modal.createBtn")).Key("create-bot-confirm").OnClick(submitCreate)
+			})
+		})
+	})
+}
+
+// pickBotRepoFolder opens the native OS directory picker, registers the chosen
+// repository/folder in Cove without hijacking the current Bots modal, and calls
+// onLinked with the registered repository name on the UI thread.
+func (a *App) pickBotRepoFolder(onLinked func(repoName string)) {
+	if a.Win == nil {
+		return
+	}
+	title := a.t("sidebar.addRepoTitle")
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    a.Win,
+			Title:     title,
+			Directory: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		info, err := git.InspectWorkspace(context.Background(), paths[0])
+		a.runOnUI(func() {
+			if err != nil {
+				a.pendingToast = addLocalRepoErrorToast(a.currentLocaleTag(), err)
+				a.markBots()
+				return
+			}
+			repo := a.registerRealRepo(info)
+			a.savePreferences()
+			if a.Win != nil && !repo.NonGit {
+				a.syncRealRepoAsync(repo)
+			}
+			a.Sync()
+			if onLinked != nil {
+				onLinked(repo.Name)
+			}
+		})
+	}()
+}
+
+func (a *App) renderCreateBotRepoPicker(pal components.Palette, st *botsUIState) {
+	components.Card(pal).Key("create-bot-repo-picker").Style(
+		s.Width(s.Fill), s.Padding(8), s.Radius(10), s.Background(pal.Surface),
+	).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			q := ""
+			if st.createRepoQuery != nil {
+				if len(a.Repos) > 4 {
+					components.SearchInput(pal, st.createRepoQuery, a.t("bots.modal.searchProjects"), icons.search).Key("create-bot-repo-search")
+				}
+				q = strings.ToLower(strings.TrimSpace(st.createRepoQuery.Get()))
+			}
+			var matched []Repo
+			for _, repo := range a.Repos {
+				if q != "" &&
+					!strings.Contains(strings.ToLower(repo.Name), q) &&
+					!strings.Contains(strings.ToLower(repo.Path), q) {
+					continue
+				}
+				matched = append(matched, repo)
+			}
+			if len(matched) == 0 {
+				ui.Box().Style(s.Width(s.Fill), s.Padding(8, 6)).Children(func() {
+					ui.Text(a.t("bots.modal.noReposToLink")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+				})
+			} else {
+				ui.ScrollView().Key("create-bot-repo-list").Style(s.Width(s.Fill), s.MaxHeight(168)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						for _, repoItem := range matched {
+							repo := repoItem
+							rName := repo.Name
+							selected := st.createLinkedRepos[rName]
+							row := ui.ButtonBase().Key("create-bot-repo-opt-"+rName).Label("@"+rName).Style(
+								s.Width(s.Fill), s.Padding(6, 8), s.Radius(8),
+								s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+								s.Cursor(s.CursorPointer), components.HoverTransition,
+							).OnClick(func() {
+								if st.createLinkedRepos[rName] {
+									delete(st.createLinkedRepos, rName)
+								} else {
+									st.createLinkedRepos[rName] = true
+								}
+								a.markBots()
+							})
+							if selected {
+								row.Style(s.Background(pal.SurfaceActive))
+							} else {
+								row.Style(s.Background(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
+							}
+							row.Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
+									ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+									ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(1)).Children(func() {
+										ui.Text("@"+rName).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+										if strings.TrimSpace(repo.Path) != "" {
+											ui.Text(repo.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
+										}
+									})
+								})
+								if selected {
+									ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(pal.Success), s.NoShrink(true))
+								}
+							})
+						}
+					})
+				})
+			}
+			components.Divider(pal)
+			ui.ButtonBase().Key("create-bot-browse-repo").Label(a.t("bots.modal.browseFolder")).Style(
+				s.Width(s.Fill), s.Padding(6, 8), s.Radius(8),
+				s.Align(s.Center), s.Gap(7), s.Cursor(s.CursorPointer),
+				s.Background(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
+			).OnClick(func() {
+				a.pickBotRepoFolder(func(repoName string) {
+					st.createLinkedRepos[repoName] = true
+					a.markBots()
+				})
+			}).Children(func() {
+				ui.Icon(icons.plus).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+				ui.Text(a.t("bots.modal.browseFolder")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 			})
 		})
 	})

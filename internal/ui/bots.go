@@ -127,6 +127,8 @@ type botsUIState struct {
 	createServiceTier string
 	createPermIdx     int
 	createLinkedRepos map[string]bool
+	createRepoPick    bool
+	createRepoQuery   *ui.Signal[string]
 
 	templatesOpen *ui.Signal[bool]
 	tplSearch     *ui.Signal[string]
@@ -233,6 +235,7 @@ func (a *App) ensureBotsState() *botsUIState {
 			createName:            ui.NewSignal(""),
 			createPurpose:         ui.NewSignal(""),
 			createLinkedRepos:     map[string]bool{},
+			createRepoQuery:       ui.NewSignal(""),
 			templatesOpen:         ui.NewSignal(false),
 			tplSearch:             ui.NewSignal(""),
 			tplCategory:           "",

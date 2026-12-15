@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -596,6 +597,25 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 							ui.Text("@"+rName).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 						})
 					}
+					components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-" + b.ID).OnClick(func() {
+						a.pickBotRepoFolder(func(repoName string) {
+							next := append([]string{}, b.AllowedRepos...)
+							if !slices.Contains(next, repoName) {
+								next = append(next, repoName)
+							}
+							_ = mgr.SetAllowedRepos(b.ID, next)
+						})
+					})
+				})
+			} else {
+				components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-empty-" + b.ID).OnClick(func() {
+					a.pickBotRepoFolder(func(repoName string) {
+						next := append([]string{}, b.AllowedRepos...)
+						if !slices.Contains(next, repoName) {
+							next = append(next, repoName)
+						}
+						_ = mgr.SetAllowedRepos(b.ID, next)
+					})
 				})
 			}
 			ui.Text(a.t("bots.reachSecrets")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))

@@ -1694,5 +1694,7 @@
   "bots.remote.retry": "再試行",
   "bots.remote.emptyTitle": "{host} にはまだ Bot がありません",
   "bots.remote.emptySubtitle": "ここで作成した Bot はリモート cove-serve 上で常駐し、そのマシンの CLI・Git・スケジュールで動作します。",
-  "bots.remote.runningOn": "{host} で実行中"
+  "bots.remote.runningOn": "{host} で実行中",
+  "bots.modal.browseFolder": "ローカルフォルダを選択...",
+  "bots.modal.searchProjects": "プロジェクトを検索..."
 }

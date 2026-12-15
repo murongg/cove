@@ -1694,5 +1694,7 @@
   "bots.remote.retry": "Reintentar",
   "bots.remote.emptyTitle": "Aún no hay Bots en {host}",
   "bots.remote.emptySubtitle": "Los Bots que crees aquí se ejecutan 24/7 en el servidor remoto cove-serve con sus CLI, repos y tareas.",
-  "bots.remote.runningOn": "Ejecutándose en {host}"
+  "bots.remote.runningOn": "Ejecutándose en {host}",
+  "bots.modal.browseFolder": "Elegir carpeta local...",
+  "bots.modal.searchProjects": "Buscar proyectos..."
 }
