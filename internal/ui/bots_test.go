@@ -1205,6 +1205,13 @@ func TestCreateBotLinkProjectPicker(t *testing.T) {
 				savePNG(t, filepath.Join(dir, "bots-create-repo-picker-"+tc.name+".png"), tt.Image())
 			}
 
+			// Pressing Escape closes only the floating project picker, keeping the Create Bot modal open.
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			if a.bots.createRepoPick || !a.bots.createOpen.Peek() {
+				t.Fatalf("expected Escape to dismiss only repo popover, pick=%v modal=%v", a.bots.createRepoPick, a.bots.createOpen.Peek())
+			}
+
 			// Create the Bot and verify AllowedRepos persisted ["@beta-api" -> "beta-api"].
 			a.bots.createName.Set("API Guard")
 			tt.Frame()

@@ -128,6 +128,7 @@ type botsUIState struct {
 	createPermIdx     int
 	createLinkedRepos map[string]bool
 	createRepoPick    bool
+	createRepoAnchor  ui.Rect
 	createRepoQuery   *ui.Signal[string]
 
 	templatesOpen *ui.Signal[bool]
