@@ -438,12 +438,13 @@ func (r *approvalTestRunner) Start(ctx context.Context, req agent.RunRequest, on
 		})
 		select {
 		case res := <-resolved:
+			// EventDone persists the reply before the test can remove the bot's temporary directory.
+			onEvent(agent.Event{Kind: agent.EventText, Text: "Approved and finished."})
+			onEvent(agent.Event{Kind: agent.EventDone})
 			r.externalDecision <- res.dec
 		case <-ctx.Done():
 			return
 		}
-		onEvent(agent.Event{Kind: agent.EventText, Text: "Approved and finished."})
-		onEvent(agent.Event{Kind: agent.EventDone})
 	}()
 	return handle, nil
 }
