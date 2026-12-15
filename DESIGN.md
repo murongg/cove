@@ -178,7 +178,7 @@ Surfaces step smoothly through four luminance tiers so containment is legible wi
 
 Reusable primitives live in `internal/components/` and establish Cove's visual vocabulary:
 
-- **Desktop icons (`internal/ui/icons.go`):** Reuse existing icons. When a new general-purpose icon is needed, search [Lucide](https://lucide.dev/icons/) first and add the selected [static SVG](https://lucide.dev/guide/static) to `internal/ui/lucide/`. If no Lucide icon fits, choose an alternative that matches the same style. Keep the 24×24 viewBox, 2-unit stroke, round caps and joins, and `currentColor` for theme tinting. Display icons at 14px in standard icon buttons and menus, and 16px in the 34px navigation rail buttons. Preserve original brand artwork and solid state indicators. See the navigation rail in [light mode](docs/images/navigation-light.png) and [dark mode](docs/images/navigation-dark.png).
+- **Desktop icons (`internal/ui/icons.go`):** Reuse existing icons. When a new general-purpose icon is needed, search [Lucide](https://lucide.dev/icons/) first and add the selected [static SVG](https://lucide.dev/guide/static) to `internal/ui/lucide/`. If no Lucide icon fits, choose an alternative that matches the same style. Keep the 24×24 viewBox, 2-unit stroke, round caps and joins, and `currentColor` for theme tinting. Display icons at 14px in standard icon buttons and menus, and 16px in the 34px navigation rail buttons. Preserve original brand artwork and solid state indicators.
 - **Buttons (`internal/components/button.go`):**
   - `PrimaryButton` / `PrimaryKeycapButton`: solid monochrome (`PrimaryBg` + `PrimaryText`), `RadiusControl (10px)`, `Padding(6, 13)`, border-first at rest with subtle `ShadowSoft` on hover (`88%` opacity). Never use gradients.
   - `SecondaryButton`: `Surface` fill, `1px Border`, `RadiusControl (10px)`, hover transitions to `SurfaceMuted` + `BorderStrong` + `ShadowSoft`.
@@ -248,7 +248,7 @@ Reusable primitives live in `internal/components/` and establish Cove's visual v
 
 - **Do:** Reuse and extend `internal/components` for any generic control needed in more than one view.
 - **Do:** Keep primary CTAs solid monochrome (`PrimaryButton`) and reserve color strictly for links, status, diffs, provider icons, and explicit tab tags.
-- **Do:** Visually inspect rendered Light/Dark and EN/ZH frames via `COVE_SCREENSHOT_DIR` whenever modifying layouts, overlays, or typography.
+- **Do:** Set `COVE_SCREENSHOT_DIR` to a temporary directory outside the repository and inspect Light/Dark and EN/ZH frames whenever modifying layouts, overlays, or typography.
 - **Don't:** Use decorative gradients, neon glows, saturated accent sidebars, or heavy drop shadows.
 - **Don't:** Import Cove domain types (`Thread`, `ChatTab`, `Repo`) into `internal/components`.
 - **Don't:** Render unbounded `FitContent` diffs inside chat turns—bound inline diff height so `Reject / Approve` and downstream approval gates stay visible.

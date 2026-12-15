@@ -4,4 +4,4 @@
 
 ## Verification
 
-<!-- List the commands, platforms, or manual checks you ran and their results. Add screenshots for visual changes. -->
+<!-- List the commands, platforms, or manual checks you ran and their results. Attach any review screenshots directly to this PR and keep them out of the repository. -->

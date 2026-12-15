@@ -35,6 +35,6 @@ Use `gradlew.bat` on Windows. Run the debug app on an emulator or a device with 
 
 ## Open a pull request
 
-- Describe the user-visible change, link the relevant issue, and list the checks you ran. Include screenshots for visual changes.
+- Describe the user-visible change, link the relevant issue, and list the checks you ran. For visual changes, attach screenshots directly to the PR if helpful. Keep them out of the repository unless explicitly requested.
 - Keep test fixtures synthetic. Remove credentials, private code, and identifying details from logs, screenshots, and sample repositories.
 - Read [AGENTS.md](AGENTS.md) for package boundaries and test rules. Read [DESIGN.md](DESIGN.md) before changing the UI, and update the affected locale catalogs when UI strings change.
