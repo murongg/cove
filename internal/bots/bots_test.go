@@ -1008,6 +1008,45 @@ func TestSharedConnectorReuseAcrossBotsAndReload(t *testing.T) {
 	}
 }
 
+func TestDatadogRegionalMCPPresetsResolution(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "OpsBot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	euURL := "https://mcp.datadoghq.eu/v1/mcp"
+	apURL := "https://mcp.ap1.datadoghq.com/v1/mcp"
+	if _, err := mgr.ConfigureConnectorWithEndpointSecrets(bot.ID, ConnectorConfig{
+		Kind:    ConnectorDatadog,
+		Enabled: true,
+		Target:  euURL,
+		Settings: map[string]string{
+			"url":  euURL,
+			"urls": euURL + "\n" + apURL,
+		},
+	}, "", map[string]string{
+		euURL: "DD-API-KEY: eu_api_key; DD-APPLICATION-KEY: eu_app_key",
+		apURL: "DD-API-KEY: ap_api_key; DD-APPLICATION-KEY: ap_app_key",
+	}); err != nil {
+		t.Fatalf("ConfigureConnectorWithEndpointSecrets datadog regional MCP: %v", err)
+	}
+	servers := mgr.ResolveMCPServers(bot.ID)
+	if len(servers) != 2 {
+		t.Fatalf("expected 2 resolved Datadog regional MCP servers, got %d (%+v)", len(servers), servers)
+	}
+	euHdrs, _ := servers[0]["headers"].(map[string]string)
+	apHdrs, _ := servers[1]["headers"].(map[string]string)
+	if servers[0]["name"] != "datadog-eu1" || servers[0]["url"] != euURL || euHdrs["DD-API-KEY"] != "eu_api_key" || euHdrs["DD-APPLICATION-KEY"] != "eu_app_key" {
+		t.Fatalf("unexpected EU1 server: %+v", servers[0])
+	}
+	if servers[1]["name"] != "datadog-ap1" || servers[1]["url"] != apURL || apHdrs["DD-API-KEY"] != "ap_api_key" || apHdrs["DD-APPLICATION-KEY"] != "ap_app_key" {
+		t.Fatalf("unexpected AP1 server: %+v", servers[1])
+	}
+}
+
 func TestBuiltInTemplatesCatalogIntegrity(t *testing.T) {
 	tpls := BuiltInTemplates()
 	if len(tpls) < 25 {
