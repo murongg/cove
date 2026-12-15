@@ -1299,8 +1299,16 @@ func ConnectorCatalog() []ConnectorMeta {
 			Name:          "Cloudflare",
 			Desc:          "Manage Workers, DNS & account resources",
 			Transport:     "Remote MCP (HTTPS)",
-			DefaultMCPURL: "https://bindings.mcp.cloudflare.com/mcp",
-			SetupURL:      "https://dash.cloudflare.com/profile/api-tokens",
+			DefaultMCPURL: "https://mcp.cloudflare.com/mcp",
+			MCPPresets: []ConnectorMCPServerPreset{
+				{ID: "api", Label: "Cloudflare API", URL: "https://mcp.cloudflare.com/mcp"},
+				{ID: "docs", Label: "Docs", URL: "https://docs.mcp.cloudflare.com/mcp"},
+				{ID: "bindings", Label: "Workers Bindings", URL: "https://bindings.mcp.cloudflare.com/mcp"},
+				{ID: "observability", Label: "Observability", URL: "https://observability.mcp.cloudflare.com/mcp"},
+				{ID: "browser", Label: "Browser Rendering", URL: "https://browser.mcp.cloudflare.com/mcp"},
+				{ID: "radar", Label: "Radar", URL: "https://radar.mcp.cloudflare.com/mcp"},
+			},
+			SetupURL: "https://dash.cloudflare.com/profile/api-tokens",
 			CLIs: []ConnectorCLISpec{
 				{
 					Binary:     "wrangler",

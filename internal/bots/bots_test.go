@@ -916,6 +916,43 @@ func TestMCPOAuthScopePriorityPathInsertionAndLocalCLIConnector(t *testing.T) {
 	}
 }
 
+func TestCloudflareMultiMCPPresetsResolution(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "EdgeBot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls := []string{
+		"https://mcp.cloudflare.com/mcp",
+		"https://docs.mcp.cloudflare.com/mcp",
+		"https://observability.mcp.cloudflare.com/mcp",
+	}
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:    ConnectorCloudflare,
+		Enabled: true,
+		Target:  urls[0],
+		Settings: map[string]string{
+			"url":  urls[0],
+			"urls": strings.Join(urls, "\n"),
+		},
+	}, "tok_synthetic_cf_multi"); err != nil {
+		t.Fatalf("ConfigureConnector cloudflare multi-MCP: %v", err)
+	}
+	servers := mgr.ResolveMCPServers(bot.ID)
+	if len(servers) != 3 {
+		t.Fatalf("expected 3 resolved Cloudflare MCP servers, got %d (%+v)", len(servers), servers)
+	}
+	wantNames := []string{"cloudflare-api", "cloudflare-docs", "cloudflare-observability"}
+	for i, srv := range servers {
+		if srv["name"] != wantNames[i] || srv["url"] != urls[i] {
+			t.Fatalf("server[%d] = %+v, want name=%q url=%q", i, srv, wantNames[i], urls[i])
+		}
+	}
+}
+
 func TestLocalSecretStoreFallsBackWithoutKeychain(t *testing.T) {
 	// Simulate an isolated/sandboxed HOME with no macOS login keychain; Set/Get/Delete
 	// must cleanly use the 0600 fallback file without triggering macOS Keychain alerts.
