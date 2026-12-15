@@ -21,6 +21,7 @@ type SavedRepo struct {
 	RemoteHost     string   `json:"remote_host,omitempty"`
 	RemoteSlug     string   `json:"remote_slug,omitempty"`
 	AvatarPath     string   `json:"avatar_path,omitempty"`
+	Pinned         bool     `json:"pinned,omitempty"`
 	ExternalSource string   `json:"external_source,omitempty"`
 	ExternalID     string   `json:"external_id,omitempty"`
 }

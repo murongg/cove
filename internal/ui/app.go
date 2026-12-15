@@ -533,6 +533,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				RemoteHost:     sr.RemoteHost,
 				RemoteSlug:     sr.RemoteSlug,
 				AvatarPath:     sr.AvatarPath,
+				Pinned:         sr.Pinned,
 				ExternalSource: sr.ExternalSource,
 				ExternalID:     sr.ExternalID,
 				IsDemo:         false,
@@ -1225,6 +1226,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			RemoteHost:     r.RemoteHost,
 			RemoteSlug:     r.RemoteSlug,
 			AvatarPath:     r.AvatarPath,
+			Pinned:         r.Pinned,
 			ExternalSource: r.ExternalSource,
 			ExternalID:     r.ExternalID,
 		})

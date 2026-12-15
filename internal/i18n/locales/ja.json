@@ -125,6 +125,8 @@
   "sidebar.navForward": "進む",
   "sidebar.syncRepo": "{name} を更新",
   "sidebar.repoOptions": "{name} のプロジェクトオプション",
+  "sidebar.pinRepo": "プロジェクトをピン留め",
+  "sidebar.unpinRepo": "プロジェクトのピン留めを解除",
   "sidebar.repoAvatarChange": "プロジェクトアイコンを変更",
   "sidebar.repoAvatarReset": "プロジェクトアイコンをリセット",
   "sidebar.repoAvatarInvalid": "プロジェクトアイコンの画像を開けませんでした。",

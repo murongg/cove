@@ -125,6 +125,8 @@
   "sidebar.navForward": "Forward",
   "sidebar.syncRepo": "Refresh {name}",
   "sidebar.repoOptions": "{name} project options",
+  "sidebar.pinRepo": "Pin project",
+  "sidebar.unpinRepo": "Unpin project",
   "sidebar.repoAvatarChange": "Change project avatar",
   "sidebar.repoAvatarReset": "Reset project avatar",
   "sidebar.repoAvatarInvalid": "Could not open the project avatar image.",

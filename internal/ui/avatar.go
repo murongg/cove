@@ -118,13 +118,22 @@ func (a *App) renderRepoMenu(pal components.Palette) {
 			return
 		}
 		const width = 224
-		height := float32(44)
+		height := float32(78)
 		if repo.AvatarPath != "" {
-			height = 76
+			height += 32
 		}
 		x, y := components.ClampPosition(menu.anchor.X, menu.anchor.Y+menu.anchor.H+4, width, height, 12, a.currentWinBounds())
 		components.MenuBackdrop("repo-menu-backdrop", 90, a.closeRepoMenu)
 		components.MenuCard(pal, "repo-menu-card", x, y, width, 100).Children(func() {
+			pinLabel := a.t("sidebar.pinRepo")
+			if repo.Pinned {
+				pinLabel = a.t("sidebar.unpinRepo")
+			}
+			components.MenuItem(pal, "repo-pin-"+menu.id, icons.pin, pinLabel, "", nil).
+				OnClick(func() {
+					a.closeRepoMenu()
+					a.togglePinRepo(menu.id)
+				})
 			components.MenuItem(pal, "repo-avatar-change-"+menu.id, icons.edit, a.t("sidebar.repoAvatarChange"), "", nil).
 				OnClick(func() {
 					a.closeRepoMenu()

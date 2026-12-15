@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"cove/internal/agent"
 	"cove/internal/config"
@@ -108,6 +109,85 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			if got := app.activeTab().ThreadID; got != "" {
 				t.Errorf("sidebar actions changed the active tab to thread %q", got)
 			}
+		})
+	}
+}
+
+func TestSidebarPinProject(t *testing.T) {
+	for _, tc := range []struct {
+		locale string
+		theme  int
+	}{{"en", 1}, {"zh-Hans", 2}} {
+		t.Run(tc.locale, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preferences.json")
+			prefs := config.DefaultPreferences()
+			prefs.Onboarded = true
+			prefs.Locale, prefs.ThemeMode = tc.locale, tc.theme
+			prefs.Repos = []config.SavedRepo{
+				{ID: "a", Name: "Mock A", Path: t.TempDir()},
+				{ID: "b", Name: "Mock B", Path: t.TempDir(), NonGit: true},
+				{ID: "c", Name: "Mock C", Path: t.TempDir()},
+			}
+			prefs.Threads = []config.SavedThread{
+				{ID: "th-1", Title: "Nested session", RepoID: "c", Workspace: "main", Branch: "main", WorktreePath: prefs.Repos[2].Path},
+			}
+			open := func() (*App, *ui.Tester) {
+				app := NewApp()
+				app.DisableLiveTerminal()
+				app.ApplyPreferences(path, prefs)
+				return app, ui.NewTester(app.View, 1200, 840)
+			}
+			app, tester := open()
+			defer func() { app.Close() }()
+			checkOrder := func(labels ...string) {
+				t.Helper()
+				var y float32
+				for _, label := range labels {
+					rect, ok := tester.Find(label)
+					if !ok || rect.Y <= y {
+						t.Fatalf("expected %q after y=%v in %v, got %+v", label, y, labels, rect)
+					}
+					y = rect.Y
+				}
+			}
+			click := func(label string) {
+				t.Helper()
+				if err := tester.Click(label); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkOrder("Mock A", "Mock B", "Mock C", "Nested session")
+			if err := tester.RightClick("Mock C"); err != nil {
+				t.Fatal(err)
+			}
+			click(app.t("sidebar.pinRepo"))
+			checkOrder("Mock C", "Nested session", "Mock A", "Mock B")
+			if app.Threads[0].Pinned || app.Repos[0].ID != "a" {
+				t.Fatal("pinning a project changed session pins or the underlying project order")
+			}
+			click(app.tf("sidebar.repoOptions", map[string]any{"name": "Mock B"}))
+			click(app.t("sidebar.pinRepo"))
+			checkOrder("Mock B", "Mock C", "Nested session", "Mock A")
+
+			app.Close()
+			var err error
+			prefs, err = config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app, tester = open()
+			checkOrder("Mock B", "Mock C", "Nested session", "Mock A")
+			for _, name := range []string{"Mock C", "Mock B"} {
+				if err := tester.RightClick(name); err != nil {
+					t.Fatal(err)
+				}
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" && name == "Mock C" {
+					tester.Advance(260 * time.Millisecond)
+					savePNG(t, filepath.Join(dir, "cove-pinned-projects-"+tc.locale+".png"), tester.Image())
+				}
+				click(app.t("sidebar.unpinRepo"))
+			}
+			checkOrder("Mock A", "Mock B", "Mock C", "Nested session")
 		})
 	}
 }

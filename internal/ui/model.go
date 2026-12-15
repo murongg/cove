@@ -90,6 +90,7 @@ type Repo struct {
 	RemoteHost     string
 	RemoteSlug     string
 	AvatarPath     string
+	Pinned         bool
 	ExternalSource string
 	ExternalID     string
 	IsDemo         bool

@@ -307,6 +307,25 @@ type sidebarSnapshot struct {
 	groupsByKey    map[string]*worktreeGroup
 }
 
+func (a *App) togglePinRepo(id string) {
+	if repo := a.repoByID(id); repo != nil {
+		repo.Pinned = !repo.Pinned
+		a.savePreferences()
+		a.markSidebar()
+	}
+}
+
+// New chat tabs store indexes into a.Repos, so only change the sidebar order.
+func (a *App) sidebarRepos(yield func(Repo) bool) {
+	for _, pinned := range []bool{true, false} {
+		for _, repo := range a.Repos {
+			if repo.Pinned == pinned && !yield(repo) {
+				return
+			}
+		}
+	}
+}
+
 func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSnapshot) {
 	a.sig.sidebarRev.Get()
 	q := strings.ToLower(strings.TrimSpace(a.sig.searchQuery.Get()))
@@ -438,7 +457,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 		if a.WorktreeCardCollapsed == nil {
 			a.WorktreeCardCollapsed = map[string]bool{}
 		}
-		for _, repo := range a.Repos {
+		for repo := range a.sidebarRepos {
 			project := byRepo[repo.ID]
 			groups := a.groupThreadsByWorktree(repo, project.matched, activeID)
 			active := slices.ContainsFunc(groups, func(g *worktreeGroup) bool { return g.containsActive })
@@ -450,6 +469,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 				repoID:        repo.ID,
 				repoName:      repo.Name,
 				avatarPath:    repo.AvatarPath,
+				pinned:        repo.Pinned,
 				nonGit:        repo.NonGit,
 				subRepoCount:  len(repo.SubRepos),
 				groupCount:    len(groups),
@@ -745,7 +765,10 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 			ui.Show(repoUnread, func() {
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 			})
-			ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+			if repo.Pinned {
+				ui.Icon(icons.pin).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+			}
 		})
 		ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			a.renderRepoMenuButton(pal, repo, repoHdr)
