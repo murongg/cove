@@ -278,6 +278,7 @@ type Preferences struct {
 	DisableAutoUpdate bool              `json:"disable_auto_update,omitempty"`
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
 	BackgroundRuns    *bool             `json:"background_runs_enabled,omitempty"`
+	PreventSleep      bool              `json:"prevent_sleep,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
 	// "" auto-prefers Relay -> Custom -> Tailscale -> LAN,

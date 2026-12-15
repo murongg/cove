@@ -158,6 +158,7 @@ type App struct {
 	HookPort          string
 	HideHookOutput    bool
 	BackgroundRuns    bool
+	PreventSleep      bool
 	MobileSyncEnabled bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
 	MobileSyncNetwork string
@@ -413,6 +414,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.DisableAutoUpdate = p.DisableAutoUpdate
 	a.SkippedVersion = p.SkippedVersion
 	a.BackgroundRuns = p.BackgroundRuns == nil || *p.BackgroundRuns
+	a.setPreventSleep(p.PreventSleep)
 	a.MobileSyncEnabled = p.MobileSyncOn()
 	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
 	if norm, err := remote.NormalizeCustomEndpointURL(p.CustomSyncURL); err == nil {
@@ -1373,6 +1375,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		DisableAutoUpdate:           a.DisableAutoUpdate,
 		SkippedVersion:              a.SkippedVersion,
 		BackgroundRuns:              &backgroundRuns,
+		PreventSleep:                a.PreventSleep,
 		MobileSyncEnabled:           &mobileSyncOn,
 		MobileSyncNetwork:           a.MobileSyncNetwork,
 		CustomSyncURL:               strings.TrimSpace(a.CustomSyncURL),

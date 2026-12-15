@@ -556,6 +556,7 @@ func detectCLIs(resolve func(string) (string, error), probeWSL func() map[Provid
 // ExecRunner spawns real local CLI agent subprocesses with process-group
 // isolation and streams normalized Events via ACP / app-server / stream-json.
 type ExecRunner struct {
+	sleep   sleepGuard
 	acpPool *acpSessionPool
 }
 
@@ -564,14 +565,17 @@ type ExecRunner struct {
 func NewExecRunner() *ExecRunner {
 	return &ExecRunner{
 		acpPool: newACPSessionPool(),
+		sleep:   sleepGuard{inhibit: inhibitSleep},
 	}
 }
 
-// Close shuts down any idle persistent ACP worker processes held by ExecRunner.
+// Close releases the sleep request and shuts down idle persistent ACP workers.
 func (r *ExecRunner) Close() {
-	if r != nil && r.acpPool != nil {
-		r.acpPool.CloseAll()
+	if r == nil {
+		return
 	}
+	r.SetPreventSleep(false)
+	r.acpPool.CloseAll()
 }
 
 // CloseThread terminates any cached persistent ACP worker bound to threadID.
@@ -599,20 +603,28 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 }
 
 func (r *ExecRunner) startCLI(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	var cleanup func()
 	if req.HandoffSnapshot != "" {
-		cleanup, err := req.attachHandoffSnapshot()
+		var err error
+		cleanup, err = req.attachHandoffSnapshot()
 		if err != nil {
 			return nil, err
 		}
-		handle, err := r.startProvider(ctx, cli, req, onEvent)
-		if err != nil || handle == nil {
+	}
+	handle, err := r.startProvider(ctx, cli, req, onEvent)
+	if err != nil || handle == nil {
+		if cleanup != nil {
 			cleanup()
-		} else {
-			go func() { <-handle.Done(); cleanup() }()
 		}
 		return handle, err
 	}
-	return r.startProvider(ctx, cli, req, onEvent)
+	if r != nil {
+		r.sleep.track(handle.Done())
+	}
+	if cleanup != nil {
+		go func() { <-handle.Done(); cleanup() }()
+	}
+	return handle, nil
 }
 
 func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {

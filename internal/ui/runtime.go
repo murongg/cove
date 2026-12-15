@@ -41,7 +41,9 @@ func (a *App) EnableLiveRuntime() {
 	a.listSessions = agent.ListLocalSessions
 	a.clearDemoData()
 	if a.Runner == nil {
-		a.Runner = agent.NewExecRunner()
+		runner := agent.NewExecRunner()
+		runner.SetPreventSleep(a.PreventSleep)
+		a.Runner = runner
 	}
 	a.RefreshCLIStatus()
 	if a.tailscaleDetect == nil {

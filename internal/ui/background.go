@@ -50,6 +50,13 @@ func (a *App) EnableBackgroundRuns(client backgroundClient) {
 	}
 }
 
+func (a *App) setPreventSleep(on bool) {
+	a.PreventSleep = on
+	if runner, ok := a.Runner.(interface{ SetPreventSleep(bool) }); ok {
+		runner.SetPreventSleep(on)
+	}
+}
+
 func (a *App) setBackgroundRuns(on bool) {
 	a.BackgroundRuns = on
 	// Each runtime can retain an idle ACP process with this session ID. A

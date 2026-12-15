@@ -181,6 +181,8 @@ func RunServeCLI(args []string, version string) error {
 		*hookPort = prefs.HookPort
 	}
 	settings := SyncSettings{Enabled: !auto || prefs.MobileSyncOn(), RelayURL: cleanRelayURL, RelaySecret: cleanRelaySecret, RelayHostID: cleanRelayHostID}
+	runner := agent.NewExecRunner()
+	runner.SetPreventSleep(prefs.PreventSleep)
 	host, err := startResident(core.Options{
 		PrefsPath:     prefsPath,
 		HostName:      *hostName,
@@ -188,7 +190,7 @@ func RunServeCLI(args []string, version string) error {
 		Version:       version,
 		HookPort:      *hookPort,
 		Notifier:      notifier,
-	}, auth, agent.NewExecRunner(), lock, startup{threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
+	}, auth, runner, lock, startup{threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
 	if err != nil {
 		return fmt.Errorf("init cove core engine: %w", err)
 	}

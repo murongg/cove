@@ -364,3 +364,47 @@ func TestBackgroundGoalAcknowledgement(t *testing.T) {
 		t.Error("current action is still pending")
 	}
 }
+
+type sleepRunner struct {
+	captureRunner
+	enabled bool
+}
+
+func (r *sleepRunner) SetPreventSleep(on bool) { r.enabled = on }
+
+func TestPreventSleepSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	prefs := config.DefaultPreferences()
+	prefs.Onboarded = true
+	for i, locale := range []string{"en", "zh-Hans"} {
+		app := NewApp()
+		app.DisableLiveTerminal()
+		defer app.Close()
+		runner := &sleepRunner{}
+		app.Runner = runner
+		prefs.ThemeMode = i + 1
+		app.ApplyPreferences(path, prefs)
+		app.EnableBackgroundRuns(&backgroundFixture{})
+		app.SetLocale(locale)
+		app.OpenSettings()
+		tester := ui.NewTester(app.View, 1320, 840)
+		tester.SetLocale(locale)
+		if runner.enabled != (i == 1) {
+			t.Fatalf("unexpected initial state in %s", locale)
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, "cove-prevent-sleep-"+locale+".png"), tester.Image())
+		}
+		app.SettingsSearch = []string{"sleep", "休眠"}[i]
+		app.Sync()
+		tester.Frame()
+		if err := tester.Click(app.t("settings.general.preventSleep")); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		prefs, err = config.Load(path)
+		if err != nil || prefs.PreventSleep != (i == 0) || runner.enabled != prefs.PreventSleep {
+			t.Fatalf("saved=%v runner=%v error=%v", prefs.PreventSleep, runner.enabled, err)
+		}
+	}
+}

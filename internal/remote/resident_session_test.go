@@ -237,3 +237,36 @@ func TestResidentMobileEventStreamAcrossHandoff(t *testing.T) {
 	h.engine.Bus().Publish("thread.finished", nil)
 	expect(restored, "thread.finished")
 }
+
+type sleepRunner struct {
+	stubRunner
+	enabled atomic.Bool
+}
+
+func (r *sleepRunner) SetPreventSleep(on bool) { r.enabled.Store(on) }
+
+func TestResidentPreventSleepSetting(t *testing.T) {
+	path := shortPreferences(t)
+	auth, _ := NewAuthStore("")
+	runner := &sleepRunner{}
+	h, err := newResident(core.Options{PrefsPath: path}, auth, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	lease, err := h.client.Attach(t.Context(), "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	prefs := config.DefaultPreferences()
+	for _, enabled := range []bool{true, false} {
+		prefs.PreventSleep = enabled
+		if err := lease.Save(config.WorkspaceUpdate{Index: prefs}); err != nil {
+			t.Fatal(err)
+		}
+		if runner.enabled.Load() != enabled {
+			t.Fatalf("resident runner did not apply prevent sleep=%v", enabled)
+		}
+	}
+}

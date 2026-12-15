@@ -134,7 +134,9 @@ func NewEngine(opts Options) (*Engine, error) {
 
 	runner := opts.Runner
 	if runner == nil && opts.Journal == nil {
-		runner = agent.NewExecRunner()
+		local := agent.NewExecRunner()
+		local.SetPreventSleep(prefs.PreventSleep)
+		runner = local
 	}
 
 	closeCtx, closeCancel := context.WithCancel(context.Background())

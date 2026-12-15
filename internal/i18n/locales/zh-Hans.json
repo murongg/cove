@@ -744,6 +744,8 @@
   "settings.general.editorDesc": "在对话顶部点击编辑器按钮时默认唤起的工具。",
   "settings.general.backgroundRuns": "后台运行对话任务",
   "settings.general.backgroundRunsDesc": "新对话任务可在退出 Cove 后继续运行。更改仅影响之后开始的任务。",
+  "settings.general.preventSleep": "任务运行时防止电脑休眠",
+  "settings.general.preventSleepDesc": "本机 Agent 在前台或后台运行任务时，电脑不会自动休眠，屏幕仍可正常熄灭。",
   "settings.general.setupGuide": "首次启动引导",
   "settings.general.setupGuideDesc": "重新打开两步语言与 Agent 选择向导。",
   "settings.general.reopenGuide": "打开引导",
