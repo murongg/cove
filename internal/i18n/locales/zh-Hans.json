@@ -1856,5 +1856,7 @@
   "bots.tpl.item.customer-faq.skillDesc": "严格依据本地资料回答高频问题，边界和敏感诉求交由真人把关。",
   "bots.tpl.item.customer-faq.triggerTitle": "收到客户或用户提问时",
   "bots.tpl.item.customer-faq.triggerDesc": "匹配资料起草回复，异常工单升级提醒",
-  "bots.tpl.item.customer-faq.triggerMode": "首次对话"
+  "bots.tpl.item.customer-faq.triggerMode": "首次对话",
+  "bots.apps.setupURLLabel": "配置与凭据获取地址",
+  "bots.apps.openSetupPage": "打开"
 }

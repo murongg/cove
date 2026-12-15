@@ -1856,5 +1856,7 @@
   "bots.tpl.item.customer-faq.skillDesc": "Responde preguntas recurrentes con precisión y deja los casos límite bajo tu control.",
   "bots.tpl.item.customer-faq.triggerTitle": "Ante una consulta de cliente",
   "bots.tpl.item.customer-faq.triggerDesc": "Redacta respuesta o escala excepciones",
-  "bots.tpl.item.customer-faq.triggerMode": "Primer chat"
+  "bots.tpl.item.customer-faq.triggerMode": "Primer chat",
+  "bots.apps.setupURLLabel": "Página de configuración y credenciales",
+  "bots.apps.openSetupPage": "Abrir"
 }

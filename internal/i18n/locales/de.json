@@ -1856,5 +1856,7 @@
   "bots.tpl.item.customer-faq.skillDesc": "Beantwortet Routinefragen konsistent und schützt Sonderfälle durch Freigaben.",
   "bots.tpl.item.customer-faq.triggerTitle": "Bei eingehender Kundenfrage",
   "bots.tpl.item.customer-faq.triggerDesc": "Entwirft passende Antwort oder eskaliert Sonderfall",
-  "bots.tpl.item.customer-faq.triggerMode": "Erster Chat"
+  "bots.tpl.item.customer-faq.triggerMode": "Erster Chat",
+  "bots.apps.setupURLLabel": "Konfigurations- und Zugangsdatenseite",
+  "bots.apps.openSetupPage": "Öffnen"
 }

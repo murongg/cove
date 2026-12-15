@@ -2350,6 +2350,12 @@ func (r *remoteWorkspace) renderRemoteConnectorModal(pal components.Palette, rb 
 				ui.Text(a.tf("bots.apps.title", map[string]any{"name": b.Name})).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("rb-cn-x").OnClick(func() { rb.connOpen.Set(false) })
 			})
+			for _, m := range bots.ConnectorCatalog() {
+				if m.Kind == bots.ConnectorMCP && m.SetupURL != "" {
+					a.renderConnectorSetupLink(pal, "rb-cn-setup", m.SetupURL)
+					break
+				}
+			}
 			components.Segmented(pal, rb.connMode, false, a.t("bots.apps.mcpHTTP"), a.t("bots.apps.mcpStdio"))
 			components.TextField(pal, "rb-cn-name", rb.connName, a.t("bots.apps.customNamePlaceholder"))
 			if rb.connMode.Get() == 1 {

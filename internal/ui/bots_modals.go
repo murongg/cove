@@ -2201,12 +2201,14 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 
 						switch confMeta.Kind {
 						case bots.ConnectorFeishu:
+							a.renderConnectorSetupLink(pal, "conn-setup-feishu", confMeta.SetupURL)
 							ui.Text(a.t("bots.modal.feishuCredsLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
 							ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 								components.TextField(pal, "conn-feishu-appid", st.connectorAppID, "cli_xxxxxxxx").Style(s.Grow(1))
 								components.TextField(pal, "conn-feishu-secret", st.connectorToken, a.t("bots.modal.feishuSecretPlaceholder")).Style(s.Grow(1))
 							})
 						case bots.ConnectorTelegram:
+							a.renderConnectorSetupLink(pal, "conn-setup-telegram", confMeta.SetupURL)
 							ui.Text(a.t("bots.modal.telegramCredsLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
 							components.TextField(pal, "conn-tg-token", st.connectorToken, "123456:ABC-DEF...")
 						case bots.ConnectorWebhook:
@@ -2224,6 +2226,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 								})
 							}
 							if showManualFields {
+								a.renderConnectorSetupLink(pal, "conn-setup-"+string(confMeta.Kind), confMeta.SetupURL)
 								isStdio := confMeta.Kind == bots.ConnectorMCP && st.connectorMCPTransport.Get() == 1
 								if confMeta.Kind == bots.ConnectorMCP {
 									components.Segmented(pal, st.connectorMCPTransport, false, a.t("bots.apps.mcpHTTP"), a.t("bots.apps.mcpStdio"))
@@ -2294,7 +2297,10 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 									components.PrimaryButton(pal, a.t("bots.apps.localCLIBtn"), icons.terminal).Key("conn-cli-btn").OnClick(startLocalCLIAuth)
 								default:
 									isStdioSave := confMeta.Kind == bots.ConnectorMCP && st.connectorMCPTransport.Get() == 1
-									if !isStdioSave && (confMeta.AuthMode == bots.ConnectorAuthOAuth || confMeta.AuthMode == bots.ConnectorAuthToken) {
+									// Only offer browser OAuth when an MCP endpoint URL is present; otherwise
+									// AuthorizeMCPConnector fails immediately with a missing-URL error.
+									hasMCPURL := strings.TrimSpace(st.connectorURL.Get()) != ""
+									if !isStdioSave && hasMCPURL && (confMeta.AuthMode == bots.ConnectorAuthOAuth || confMeta.AuthMode == bots.ConnectorAuthToken) {
 										if !st.connectorOAuthBusy {
 											components.SecondaryButton(pal, a.t("bots.apps.oauthBtn"), icons.external).Key("conn-oauth-btn").OnClick(startBrowserOAuth)
 										}
@@ -2334,6 +2340,33 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 					})
 				})
 			}
+		})
+	})
+}
+
+func (a *App) renderConnectorSetupLink(pal components.Palette, key, setupURL string) {
+	setupURL = strings.TrimSpace(setupURL)
+	if setupURL == "" {
+		return
+	}
+	components.Inset(pal).Key(key+"-box").Style(s.Width(s.Fill), s.Padding(8, 10)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(a.t("bots.apps.setupURLLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				ui.ButtonBase().Key(key+"-url").Label(setupURL).Style(
+					s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Start), s.Gap(4), s.MinWidth(0), s.Width(s.Fill),
+					s.Radius(6), s.Padding(1, 0), s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
+				).OnClick(func() {
+					a.openExternalURL(setupURL)
+				}).Children(func() {
+					ui.Text(setupURL).Style(
+						s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Link), s.SingleLine(true), s.MinWidth(0),
+					)
+				})
+			})
+			components.GhostButton(pal, a.t("bots.apps.openSetupPage"), icons.external, pal.Link, false).Key(key + "-open").OnClick(func() {
+				a.openExternalURL(setupURL)
+			})
 		})
 	})
 }

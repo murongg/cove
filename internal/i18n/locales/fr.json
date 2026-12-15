@@ -1856,5 +1856,7 @@
   "bots.tpl.item.customer-faq.skillDesc": "Traite les demandes courantes avec rigueur tout en protégeant les cas sensibles.",
   "bots.tpl.item.customer-faq.triggerTitle": "À réception d'une question",
   "bots.tpl.item.customer-faq.triggerDesc": "Rédige la réponse ou remonte une exception",
-  "bots.tpl.item.customer-faq.triggerMode": "Premier chat"
+  "bots.tpl.item.customer-faq.triggerMode": "Premier chat",
+  "bots.apps.setupURLLabel": "Page de configuration et d'identifiants",
+  "bots.apps.openSetupPage": "Ouvrir"
 }

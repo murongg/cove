@@ -900,6 +900,15 @@ func TestMCPOAuthScopePriorityPathInsertionAndLocalCLIConnector(t *testing.T) {
 				t.Fatalf("OAuth connector %q missing DefaultMCPURL", meta.Kind)
 			}
 		}
+		// Every connector requiring manual MCP/token or external app credentials must expose an https SetupURL.
+		if meta.Kind != ConnectorWebhook && (meta.AuthMode == ConnectorAuthToken || meta.AuthMode == ConnectorAuthNative) {
+			if !strings.HasPrefix(meta.SetupURL, "https://") {
+				t.Fatalf("manual/native connector %q missing valid https SetupURL, got %q", meta.Kind, meta.SetupURL)
+			}
+		}
+		if meta.SetupURL != "" && !strings.HasPrefix(meta.SetupURL, "https://") {
+			t.Fatalf("connector %q has non-https SetupURL %q", meta.Kind, meta.SetupURL)
+		}
 	}
 	if oauthCount < 14 {
 		t.Fatalf("expected at least 14 local-OAuth connectors in catalog, got %d", oauthCount)

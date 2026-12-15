@@ -1856,5 +1856,7 @@
   "bots.tpl.item.customer-faq.skillDesc": "よくある質問を一貫して回答しつつ、重要例外は人の承認を守ります。",
   "bots.tpl.item.customer-faq.triggerTitle": "問い合わせ受信時",
   "bots.tpl.item.customer-faq.triggerDesc": "正確な回答案作成と例外のエスカレーション",
-  "bots.tpl.item.customer-faq.triggerMode": "初回チャット"
+  "bots.tpl.item.customer-faq.triggerMode": "初回チャット",
+  "bots.apps.setupURLLabel": "設定・認証情報の取得先",
+  "bots.apps.openSetupPage": "開く"
 }

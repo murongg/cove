@@ -1856,5 +1856,7 @@
   "bots.tpl.item.customer-faq.skillDesc": "Answers common questions consistently from local docs while keeping edge cases human-approved.",
   "bots.tpl.item.customer-faq.triggerTitle": "On incoming customer question",
   "bots.tpl.item.customer-faq.triggerDesc": "Drafts accurate reply or escalates exception",
-  "bots.tpl.item.customer-faq.triggerMode": "First chat"
+  "bots.tpl.item.customer-faq.triggerMode": "First chat",
+  "bots.apps.setupURLLabel": "Configuration & credentials page",
+  "bots.apps.openSetupPage": "Open"
 }

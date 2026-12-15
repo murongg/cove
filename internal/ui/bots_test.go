@@ -1485,3 +1485,97 @@ func TestBotTemplatesBrowserMainstreamCategories(t *testing.T) {
 		})
 	}
 }
+
+func TestBotConnectorSetupURLsAndOAuthButtonGuard(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			var openedURLs []string
+			a.openURLFunc = func(u string) { openedURLs = append(openedURLs, u) }
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Assistant", Provider: string(agent.ProviderClaude)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.openBotChat(bot.ID, bot.Chats[0].ID)
+			a.openAddConnectorModal()
+			tt.Advance(260 * time.Millisecond)
+
+			// 1. Open Google Workspace via Email category -> shows official MCP setup URL, hides OAuth button while URL is empty.
+			if err := tt.Click(a.t("bots.apps.cat.email")); err != nil {
+				t.Fatalf("click Email category: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.addBtn") + " " + a.botConnectorName(bots.ConnectorGoogle)); err != nil {
+				t.Fatalf("click Add Google Workspace: %v", err)
+			}
+			tt.Frame()
+
+			const googleSetupURL = "https://developers.google.com/workspace/guides/configure-mcp-servers"
+			if !tt.HasText(googleSetupURL) {
+				t.Fatalf("expected Google Workspace setup URL %q in config subview", googleSetupURL)
+			}
+			if _, ok := tt.Find(a.t("bots.apps.oauthBtn")); ok {
+				t.Fatalf("expected browser OAuth button hidden when MCP URL is empty")
+			}
+
+			// Clicking the setup URL opens the configuration page in the external browser.
+			if err := tt.Click(googleSetupURL); err != nil {
+				t.Fatalf("click Google setup URL: %v", err)
+			}
+			tt.Frame()
+			if len(openedURLs) != 1 || openedURLs[0] != googleSetupURL {
+				t.Fatalf("expected openedURLs=[%q], got %v", googleSetupURL, openedURLs)
+			}
+
+			// Typing an MCP URL reactively reveals the browser OAuth button.
+			a.bots.connectorURL.Set("https://mcp.example.com/mcp")
+			tt.Frame()
+			if _, ok := tt.Find(a.t("bots.apps.oauthBtn")); !ok {
+				t.Fatalf("expected browser OAuth button to appear after entering an MCP URL")
+			}
+
+			// 2. Return to catalog, filter Messaging, open Feishu -> shows Feishu Open Platform URL.
+			if err := tt.Click(a.t("bots.apps.backToCatalog")); err != nil {
+				t.Fatalf("back to catalog: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.cat.messaging")); err != nil {
+				t.Fatalf("click Messaging category: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.addBtn") + " " + a.botConnectorName(bots.ConnectorFeishu)); err != nil {
+				t.Fatalf("click Add Feishu: %v", err)
+			}
+			tt.Frame()
+			const feishuSetupURL = "https://open.feishu.cn/app"
+			if !tt.HasText(feishuSetupURL) {
+				t.Fatalf("expected Feishu setup URL %q", feishuSetupURL)
+			}
+			if err := tt.Click(a.t("bots.apps.openSetupPage")); err != nil {
+				t.Fatalf("click Open button on Feishu setup link: %v", err)
+			}
+			tt.Frame()
+			if len(openedURLs) != 2 || openedURLs[1] != feishuSetupURL {
+				t.Fatalf("expected second opened URL %q, got %v", feishuSetupURL, openedURLs)
+			}
+		})
+	}
+}

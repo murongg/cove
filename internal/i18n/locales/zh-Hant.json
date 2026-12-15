@@ -1856,5 +1856,7 @@
   "bots.tpl.item.customer-faq.skillDesc": "依據本機資料穩定回覆高頻問題，例外案例交由人工拍板。",
   "bots.tpl.item.customer-faq.triggerTitle": "收到客戶提問時",
   "bots.tpl.item.customer-faq.triggerDesc": "匹配資料起草回覆或升級例外",
-  "bots.tpl.item.customer-faq.triggerMode": "首次對話"
+  "bots.tpl.item.customer-faq.triggerMode": "首次對話",
+  "bots.apps.setupURLLabel": "設定與憑證取得網址",
+  "bots.apps.openSetupPage": "開啟"
 }
