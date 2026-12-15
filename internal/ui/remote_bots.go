@@ -551,6 +551,14 @@ func (r *remoteWorkspace) renderRemoteBotsUnsupported(pal components.Palette) {
 	})
 }
 
+func (rb *remoteBotsState) openCreateBot() {
+	rb.createName.Set("")
+	rb.createPurpose.Set("")
+	clear(rb.createLinkedRepos)
+	rb.createOpen.Set(true)
+	bumpSig(rb.rev)
+}
+
 func (r *remoteWorkspace) renderRemoteBotsEmpty(pal components.Palette, rb *remoteBotsState) {
 	a := r.app
 	ui.Column().Key("rb-empty").Style(
@@ -563,12 +571,7 @@ func (r *remoteWorkspace) renderRemoteBotsEmpty(pal components.Palette, rb *remo
 		ui.Text(a.t("bots.remote.emptySubtitle")).Style(
 			s.MaxWidth(440), s.FontSize(12), s.TextColor(pal.TextSecondary), s.TextAlign(s.Center),
 		)
-		components.PrimaryButton(pal, a.t("bots.createFirst"), icons.plus).Key("rb-empty-create").OnClick(func() {
-			rb.createName.Set("")
-			rb.createPurpose.Set("")
-			rb.createOpen.Set(true)
-			bumpSig(rb.rev)
-		})
+		components.PrimaryButton(pal, a.t("bots.createFirst"), icons.plus).Key("rb-empty-create").OnClick(rb.openCreateBot)
 	})
 }
 
@@ -585,12 +588,7 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 		).Children(func() {
 			ui.Text(a.t("bots.title")).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-				components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("rb-new-bot").OnClick(func() {
-					rb.createName.Set("")
-					rb.createPurpose.Set("")
-					rb.createOpen.Set(true)
-					bumpSig(rb.rev)
-				})
+				components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("rb-new-bot").OnClick(rb.openCreateBot)
 				components.IconButton(pal, a.t("bots.menu.newGroup"), icons.chatIcon, false).Key("rb-new-grp").Tooltip(a.t("bots.menu.newGroup")).OnClick(func() {
 					rb.groupName.Set("")
 					rb.groupMembers = map[string]bool{}
