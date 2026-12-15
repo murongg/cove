@@ -121,7 +121,8 @@ type botsUIState struct {
 	createAvatarAnchor ui.Rect
 	createName         *ui.Signal[string]
 	createPurpose      *ui.Signal[string]
-	createHostIdx      int
+	createRemoteRepos  []Repo
+	createRepoRev      uint64
 	createHostPick     bool
 	createHostAnchor   ui.Rect
 	createHostURL      string

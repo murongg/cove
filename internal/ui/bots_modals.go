@@ -71,18 +71,53 @@ func (a *App) botAgentModelDisplay(prov Provider, modelID, effort string) string
 	return name + " · " + modelID
 }
 
+func (st *botsUIState) resetCreateHost(url string) {
+	st.createHostURL = url
+	st.createHostPick = false
+	st.createRepoPick = false
+	st.createRepoQuery = ui.NewSignal("")
+	clear(st.createLinkedRepos)
+	st.createRemoteRepos = nil
+	st.createRepoRev++
+}
+
+func (a *App) createBotProjects(st *botsUIState) []Repo {
+	if st.createHostURL != "" {
+		return st.createRemoteRepos
+	}
+	return a.Repos
+}
+
+func (a *App) loadCreateBotProjects(st *botsUIState, host remote.Host) {
+	// The same host can be selected again after switching away or reopening the form.
+	st.createRepoRev++
+	generation := st.createRepoRev
+	go func() {
+		snap, err := host.BotsSnapshot(context.Background())
+		a.postOnUI(func() {
+			if !st.createOpen.Peek() || st.createRepoRev != generation {
+				return
+			}
+			if err != nil {
+				st.createRepoPick = false
+				a.showToast(err.Error())
+			} else {
+				st.createRemoteRepos = make([]Repo, 0, len(snap.Repos))
+				for _, name := range snap.Repos {
+					st.createRemoteRepos = append(st.createRemoteRepos, Repo{Name: name})
+				}
+			}
+			a.markBots()
+		})
+	}()
+}
+
 func (a *App) openCreateBotModal() {
 	st := a.ensureBotsState()
 	st.createTplID = ""
 	st.createAvatar = "penguin"
 	st.createAvatarPick = false
-	st.createHostPick = false
-	st.createHostURL = ""
-	st.createRepoPick = false
-	if st.createRepoQuery != nil {
-		st.createRepoQuery.Set("")
-	}
-	clear(st.createLinkedRepos)
+	st.resetCreateHost("")
 	if a.ModelPicker.Open && a.ModelPicker.ForBots {
 		a.closeModelPicker()
 	}
@@ -99,13 +134,7 @@ func (a *App) openCreateBotFromTemplate(tpl bots.BotTemplate) {
 	st.createTplID = tpl.ID
 	st.createAvatar = tpl.Avatar
 	st.createAvatarPick = false
-	st.createHostPick = false
-	st.createHostURL = ""
-	st.createRepoPick = false
-	if st.createRepoQuery != nil {
-		st.createRepoQuery.Set("")
-	}
-	clear(st.createLinkedRepos)
+	st.resetCreateHost("")
 	if a.ModelPicker.Open && a.ModelPicker.ForBots {
 		a.closeModelPicker()
 	}
@@ -939,19 +968,20 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 					}
 				}
 				if selectedRemoteHost == nil {
-					st.createHostURL = ""
+					st.resetCreateHost("")
 				}
 			}
 			a.ensureCreateBotAgentDefaults(st)
 			curAgentLabel := a.botAgentModelDisplay(st.createProv, st.createModel, st.createEffort)
 
+			projects := a.createBotProjects(st)
 			submitCreate := func() {
 				prov := string(st.createProv)
 				if strings.TrimSpace(prov) == "" {
 					prov = "claude"
 				}
 				var allowedRepos []string
-				for _, r := range a.Repos {
+				for _, r := range projects {
 					if st.createLinkedRepos[r.Name] {
 						allowedRepos = append(allowedRepos, r.Name)
 					}
@@ -1163,7 +1193,7 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 
 			// "+ Link to project" pill + linked repo chips (opens floating popover anchored to this button)
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-				for _, repo := range a.Repos {
+				for _, repo := range projects {
 					rName := repo.Name
 					if !st.createLinkedRepos[rName] {
 						continue
@@ -1183,6 +1213,9 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 					st.createRepoPick = !st.createRepoPick
 					if st.createRepoPick {
 						st.createRepoAnchor = linkBtn.Bounds()
+						if selectedRemoteHost != nil && st.createRemoteRepos == nil {
+							a.loadCreateBotProjects(st, *selectedRemoteHost)
+						}
 					}
 					a.markBots()
 				})
@@ -1370,7 +1403,9 @@ func (a *App) renderCreateBotHostPopover(pal components.Palette, st *botsUIState
 						})
 					}
 					renderRow("create-bot-host-local", localLbl, "", icons.terminal, st.createHostURL == "", func() {
-						st.createHostURL = ""
+						if st.createHostURL != "" {
+							st.resetCreateHost("")
+						}
 						st.createHostPick = false
 						a.markBots()
 					})
@@ -1381,7 +1416,9 @@ func (a *App) renderCreateBotHostPopover(pal components.Palette, st *botsUIState
 							lbl = h.URL
 						}
 						renderRow(fmt.Sprintf("create-bot-host-remote-%d", idx), lbl, h.URL, icons.globe, st.createHostURL == h.URL, func() {
-							st.createHostURL = h.URL
+							if st.createHostURL != h.URL {
+								st.resetCreateHost(h.URL)
+							}
 							st.createHostPick = false
 							a.markBots()
 						})
@@ -1421,7 +1458,8 @@ func (a *App) renderCreateBotRepoPopover(pal components.Palette, st *botsUIState
 			gap   float32 = 6
 			pad   float32 = 12
 		)
-		estRows := len(a.Repos)
+		projects := a.createBotProjects(st)
+		estRows := len(projects)
 		if estRows == 0 {
 			estRows = 1
 		}
@@ -1429,7 +1467,7 @@ func (a *App) renderCreateBotRepoPopover(pal components.Palette, st *botsUIState
 			estRows = 4
 		}
 		estH := float32(estRows*44 + 54)
-		if len(a.Repos) > 4 {
+		if len(projects) > 4 {
 			estH += 38
 		}
 		winBounds := a.currentWinBounds()
@@ -1457,15 +1495,19 @@ func (a *App) renderCreateBotRepoPopover(pal components.Palette, st *botsUIState
 				components.MenuBackdrop("create-bot-repo-pop-backdrop", 120, dismiss).Label("Dismiss project picker")
 				card := components.MenuCard(pal, "create-bot-repo-picker", px, py, cardW, 121)
 				card.Style(s.Padding(8), s.Gap(6)).Children(func() {
+					if st.createHostURL != "" && st.createRemoteRepos == nil {
+						ui.Text(a.t("hosts.connecting")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						return
+					}
 					q := ""
 					if st.createRepoQuery != nil {
-						if len(a.Repos) > 4 {
+						if len(projects) > 4 {
 							components.SearchInput(pal, st.createRepoQuery, a.t("bots.modal.searchProjects"), icons.search).Key("create-bot-repo-search")
 						}
 						q = strings.ToLower(strings.TrimSpace(st.createRepoQuery.Get()))
 					}
 					var matched []Repo
-					for _, repo := range a.Repos {
+					for _, repo := range projects {
 						if q != "" &&
 							!strings.Contains(strings.ToLower(repo.Name), q) &&
 							!strings.Contains(strings.ToLower(repo.Path), q) {
@@ -1519,13 +1561,20 @@ func (a *App) renderCreateBotRepoPopover(pal components.Palette, st *botsUIState
 							})
 						})
 					}
+					if st.createHostURL != "" {
+						return
+					}
 					components.Divider(pal)
 					ui.ButtonBase().Key("create-bot-browse-repo").Label(a.t("bots.modal.browseFolder")).Style(
 						s.Width(s.Fill), s.Padding(6, 8), s.Radius(8),
 						s.Align(s.Center), s.Gap(7), s.Cursor(s.CursorPointer),
 						s.Background(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
 					).OnClick(func() {
+						generation := st.createRepoRev
 						a.pickBotRepoFolder(func(repoName string) {
+							if generation != st.createRepoRev || !st.createOpen.Peek() {
+								return
+							}
 							st.createLinkedRepos[repoName] = true
 							a.markBots()
 						})

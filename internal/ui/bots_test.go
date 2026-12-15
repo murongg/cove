@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1239,6 +1241,91 @@ func TestCreateBotLinkProjectPicker(t *testing.T) {
 				t.Fatalf("expected AllowedRepos=[beta-api], got %+v", created.AllowedRepos)
 			}
 		})
+	}
+}
+
+func TestCreateBotProjectsFollowHost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/bots/snapshot" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"repos":["remote-project"]}`))
+	}))
+	defer server.Close()
+	for _, dark := range []bool{false, true} {
+		locale := "en"
+		if !dark {
+			locale = "zh-Hans"
+		}
+		a, tt := newHeadlessApp(dark, locale)
+		defer a.Close()
+		a.Repos = []Repo{{ID: "sample", Name: "local-project", Path: "/mock/local-project"}}
+		a.hosts.saved = []remote.Host{{Name: "Mock Host", URL: server.URL}}
+		a.setActivePage("bots")
+		a.openCreateBotModal()
+		tt.Advance(250 * time.Millisecond)
+		click := func(label string) {
+			t.Helper()
+			if err := tt.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+		}
+		click(a.t("bots.modal.linkProject"))
+		click("@local-project")
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		click(localHostLabel(a))
+		click("Mock Host")
+		click(a.t("bots.modal.linkProject"))
+		if _, ok := tt.Find("@local-project"); ok || len(a.bots.createLinkedRepos) != 0 {
+			t.Fatal("remote picker retained local projects")
+		}
+		if _, ok := tt.Find(a.t("bots.modal.browseFolder")); ok {
+			t.Fatal("remote picker offers local folders")
+		}
+		frameUntil(t, tt, "remote projects", func() bool {
+			_, ok := tt.Find("@remote-project")
+			return ok
+		})
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, "bots-host-projects-"+locale+".png"), tt.Image())
+		}
+		click("@remote-project")
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if !a.bots.createLinkedRepos["remote-project"] {
+			t.Fatal("missing remote selection")
+		}
+		click("Mock Host")
+		click(localHostLabel(a))
+		click(a.t("bots.modal.linkProject"))
+		if _, ok := tt.Find("@local-project"); !ok || len(a.bots.createLinkedRepos) != 0 {
+			t.Fatal("local picker did not reset")
+		}
+	}
+}
+
+func TestCreateBotProjectLoadFailure(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.Repos = []Repo{{ID: "sample", Name: "local-project"}}
+	a.hosts.saved = []remote.Host{{Name: "Mock Host", URL: server.URL}}
+	a.setActivePage("bots")
+	a.openCreateBotModal()
+	tt.Advance(250 * time.Millisecond)
+	for _, label := range []string{localHostLabel(a), "Mock Host", a.t("bots.modal.linkProject")} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	frameUntil(t, tt, "failed project request", func() bool { return !a.bots.createRepoPick })
+	if !a.bots.createOpen.Peek() || a.bots.createHostURL != server.URL || len(a.createBotProjects(a.bots)) != 0 {
+		t.Fatal("failed request must keep the remote form open without falling back to local projects")
 	}
 }
 
