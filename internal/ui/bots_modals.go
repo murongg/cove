@@ -1560,12 +1560,15 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 			}
 			cats := []catDef{
 				{"", "bots.tpl.catAll"},
+				{"personal", "bots.tpl.catPersonal"},
+				{"writing", "bots.tpl.catWriting"},
+				{"learning", "bots.tpl.catLearning"},
+				{"life", "bots.tpl.catLife"},
+				{"planning", "bots.tpl.catPlanning"},
+				{"support", "bots.tpl.catSupport"},
 				{"coding", "bots.tpl.catCoding"},
 				{"release", "bots.tpl.catRelease"},
-				{"support", "bots.tpl.catSupport"},
-				{"planning", "bots.tpl.catPlanning"},
 				{"ops", "bots.tpl.catOps"},
-				{"personal", "bots.tpl.catPersonal"},
 			}
 			catLabel := func(catID string) string {
 				for _, c := range cats {
@@ -1581,7 +1584,7 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 				if st.tplCategory != "" && t.Category != st.tplCategory {
 					continue
 				}
-				if q != "" && !strings.Contains(strings.ToLower(t.Name+" "+t.Desc+" "+t.SkillTitle+" "+t.Category), q) {
+				if q != "" && !strings.Contains(strings.ToLower(t.Name+" "+t.Desc+" "+t.SkillTitle+" "+t.Category+" "+catLabel(t.Category)), q) {
 					continue
 				}
 				filtered = append(filtered, t)
