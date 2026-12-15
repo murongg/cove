@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -560,6 +560,23 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 				repos = a.t("bots.noneRepos")
 			}
 			ui.Text(a.tf("bots.reachRepos", map[string]any{"repos": repos})).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+			setProject := func(ref string, enabled bool) {
+				var next []string
+				for _, existing := range b.AllowedRepos {
+					// An explicit path replaces the legacy grant for the entire basename.
+					if existing == ref || (filepath.IsAbs(ref) && strings.EqualFold(existing, filepath.Base(ref))) {
+						continue
+					}
+					next = append(next, existing)
+				}
+				if enabled {
+					next = append(next, ref)
+				}
+				_ = mgr.SetAllowedRepos(b.ID, next)
+			}
+			browse := func() {
+				a.pickBotRepoFolder(func(ref string) { setProject(ref, true) })
+			}
 			if len(a.Repos) > 0 {
 				ui.Text(a.t("bots.reachReposToggleHint")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 				allowedSet := map[string]bool{}
@@ -567,23 +584,14 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 					allowedSet[rn] = true
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
-					for _, repoItem := range a.Repos {
+					for _, repoItem := range a.localBotProjects(b.AllowedRepos) {
 						rName := repoItem.Name
 						on := allowedSet[rName]
-						btn := ui.ButtonBase().Key("bot-repo-tog-"+b.ID+"-"+rName).Label("@"+rName).Style(
+						btn := ui.ButtonBase().Key("bot-repo-tog-"+b.ID+"-"+rName).Label("@"+rName).Tooltip(rName).Style(
 							s.Padding(4, 9), s.Radius(components.RadiusPill), s.BorderWidth(1),
 							s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer), components.HoverTransition,
 						).OnClick(func() {
-							var next []string
-							for _, existing := range b.AllowedRepos {
-								if existing != rName {
-									next = append(next, existing)
-								}
-							}
-							if !on {
-								next = append(next, rName)
-							}
-							_ = mgr.SetAllowedRepos(b.ID, next)
+							setProject(rName, !on)
 						})
 						if on {
 							btn.Style(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
@@ -594,29 +602,13 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 							if on {
 								ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
 							}
-							ui.Text("@"+rName).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+							ui.Text(botProjectLabel(rName)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 						})
 					}
-					components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-" + b.ID).OnClick(func() {
-						a.pickBotRepoFolder(func(repoName string) {
-							next := append([]string{}, b.AllowedRepos...)
-							if !slices.Contains(next, repoName) {
-								next = append(next, repoName)
-							}
-							_ = mgr.SetAllowedRepos(b.ID, next)
-						})
-					})
+					components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-" + b.ID).OnClick(browse)
 				})
 			} else {
-				components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-empty-" + b.ID).OnClick(func() {
-					a.pickBotRepoFolder(func(repoName string) {
-						next := append([]string{}, b.AllowedRepos...)
-						if !slices.Contains(next, repoName) {
-							next = append(next, repoName)
-						}
-						_ = mgr.SetAllowedRepos(b.ID, next)
-					})
-				})
+				components.GhostButton(pal, a.t("bots.modal.browseFolder"), icons.plus, pal.TextSecondary, false).Key("bot-repo-browse-empty-" + b.ID).OnClick(browse)
 			}
 			ui.Text(a.t("bots.reachSecrets")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
 			ui.Text(a.t("bots.reachFence")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))

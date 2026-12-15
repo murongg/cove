@@ -3199,16 +3199,21 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 	if repoName == "" {
 		repoName = "workspace"
 	}
+	// A path grant identifies a single checkout even when repository names collide.
+	byPath := filepath.IsAbs(repoName)
 	for _, r := range a.Repos {
-		if strings.EqualFold(r.Name, repoName) {
+		if (byPath && r.Path == repoName) || (!byPath && strings.EqualFold(r.Name, repoName)) {
 			repoName = r.Name
 			repoPath = r.Path
 			break
 		}
-		if repoPath == "" {
+		if !byPath && repoPath == "" {
 			repoName = r.Name
 			repoPath = r.Path
 		}
+	}
+	if byPath && repoPath == "" {
+		return bots.BotWorker{}, bots.ErrRepoNotAllowed
 	}
 	branch := fmt.Sprintf("bot/%s-%d", b.Slug, time.Now().Unix()%10000)
 	wtRoot := a.WorktreeRoot

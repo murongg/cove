@@ -1917,7 +1917,7 @@ func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb 
 					if !rb.createLinkedRepos[repoName] {
 						continue
 					}
-					components.RemovableChip(pal, "rb-unlink-"+repoName, "@"+repoName, icons.closeX).OnClick(func() {
+					components.RemovableChip(pal, "rb-unlink-"+repoName, botProjectLabel(repoName), icons.closeX).Tooltip(repoName).OnClick(func() {
 						delete(rb.createLinkedRepos, repoName)
 						bumpSig(rb.rev)
 					})
@@ -2133,7 +2133,7 @@ func (r *remoteWorkspace) renderRemoteCreateRepoPopover(pal components.Palette, 
 							for _, rn := range rb.snap.Repos {
 								repoName := rn
 								sel := rb.createLinkedRepos[repoName]
-								row := ui.ButtonBase().Key("rb-cr-repo-opt-"+repoName).Label("@"+repoName).Style(
+								row := ui.ButtonBase().Key("rb-cr-repo-opt-"+repoName).Label("@"+repoName).Tooltip(repoName).Style(
 									s.Width(s.Fill), s.Padding(7, 9), s.Radius(8),
 									s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 									s.Cursor(s.CursorPointer), components.HoverTransition,
@@ -2153,7 +2153,7 @@ func (r *remoteWorkspace) renderRemoteCreateRepoPopover(pal components.Palette, 
 								row.Children(func() {
 									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 										ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextSecondary))
-										ui.Text("@"+repoName).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+										ui.Text(botProjectLabel(repoName)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 									})
 									if sel {
 										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))

@@ -165,7 +165,16 @@ func (s *BotsSnapshot) UnmarshalJSON(data []byte) error {
 		ActiveRuns: ws.ActiveRuns,
 		HostName:   ws.HostName,
 		Version:    ws.Version,
-		Repos:      ws.Repos,
+	}
+	// Older servers only send names, so two identical entries cannot be distinguished.
+	counts := make(map[string]int)
+	for _, ref := range ws.Repos {
+		counts[ref]++
+	}
+	for _, ref := range ws.Repos {
+		if counts[ref] == 1 {
+			out.Repos = append(out.Repos, ref)
+		}
 	}
 	if len(ws.Bots) > 0 {
 		out.Bots = make([]*bots.Bot, len(ws.Bots))

@@ -304,9 +304,13 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, _ *http.Request, _ Pa
 	var repoNames []string
 	if s.engine != nil {
 		snap := s.engine.Snapshot()
+		names := make(bots.RepoNames)
 		for _, r := range snap.Repos {
-			if strings.TrimSpace(r.Name) != "" {
-				repoNames = append(repoNames, r.Name)
+			names.Add(r.Name)
+		}
+		for _, r := range snap.Repos {
+			if ref := names.Ref(r.Name, r.Path); strings.TrimSpace(ref) != "" {
+				repoNames = append(repoNames, ref)
 			}
 		}
 	}
@@ -693,6 +697,7 @@ func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, prefe
 	if repoName == "" && len(b.AllowedRepos) > 0 {
 		repoName = b.AllowedRepos[0]
 	}
+	byPath := filepath.IsAbs(repoName)
 	if eng != nil {
 		snap := eng.Snapshot()
 		for _, r := range snap.Repos {
@@ -701,7 +706,7 @@ func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, prefe
 				repoPath = r.Path
 				break
 			}
-			if repoPath == "" {
+			if !byPath && repoPath == "" {
 				repoName = r.Name
 				repoPath = r.Path
 			}
@@ -713,6 +718,9 @@ func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, prefe
 			repoPath = repoName
 			repoName = filepath.Base(repoName)
 		}
+	}
+	if byPath && repoPath == "" {
+		return bots.BotWorker{}, bots.ErrRepoNotAllowed
 	}
 	if repoName == "" {
 		repoName = "workspace"

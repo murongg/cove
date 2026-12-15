@@ -2,17 +2,20 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/core"
 )
 
 func TestRemoteBotsAuthAndUnsupported(t *testing.T) {
@@ -527,5 +530,61 @@ func TestRemoteBotsApprovalsInAskMode(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for external approval resolution")
+	}
+}
+
+type botProjectWorkspace struct {
+	WorkspaceBackend
+	repos []core.Repo
+}
+
+func (w botProjectWorkspace) Snapshot() core.Snapshot {
+	return core.Snapshot{Repos: w.repos}
+}
+
+func TestBotProjectsWithDuplicateNames(t *testing.T) {
+	first := filepath.Join(t.TempDir(), "one", "sample")
+	second := filepath.Join(t.TempDir(), "two", "sample")
+	eng := botProjectWorkspace{repos: []core.Repo{
+		{Name: "other", Path: filepath.Join(t.TempDir(), "other")},
+		{Name: "sample", Path: first},
+		{Name: "sample", Path: second},
+	}}
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, nil)
+	rec := httptest.NewRecorder()
+	srv.handleBotsSnapshot(rec, httptest.NewRequest("GET", "/api/v1/bots/snapshot", nil), PairedDevice{})
+	var snap BotsSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(snap.Repos, []string{"other", first, second}) {
+		t.Errorf("snapshot projects = %v", snap.Repos)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "sample", AllowedRepos: []string{second}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wk, err := srv.bots.launchWorker(eng, b, b.Chats[0].ID, "", "synthetic task")
+	if err != nil || wk.RepoPath != second {
+		t.Errorf("expected the second path, got %q, err=%v", wk.RepoPath, err)
+	}
+}
+
+func TestBotProjectsFromLegacyHost(t *testing.T) {
+	var snap BotsSnapshot
+	if err := json.Unmarshal([]byte(`{"repos":["sample","other","sample"]}`), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(snap.Repos, []string{"other"}) {
+		t.Fatalf("ambiguous names from older host: %v", snap.Repos)
 	}
 }

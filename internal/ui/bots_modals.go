@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,7 +86,35 @@ func (a *App) createBotProjects(st *botsUIState) []Repo {
 	if st.createHostURL != "" {
 		return st.createRemoteRepos
 	}
-	return a.Repos
+	return a.localBotProjects(nil)
+}
+
+func botProjectLabel(ref string) string {
+	// The parent directory usually distinguishes projects with the same basename.
+	if runes := []rune(ref); len(runes) > 30 {
+		return "@…" + string(runes[len(runes)-28:])
+	}
+	return "@" + ref
+}
+
+func (a *App) localBotProjects(grants []string) []Repo {
+	names := make(bots.RepoNames)
+	for _, repo := range a.Repos {
+		names.Add(repo.Name)
+	}
+	projects := make([]Repo, 0, len(a.Repos))
+	for _, repo := range a.Repos {
+		// A previously granted path must remain revocable if the other copy disappears.
+		if repo.Path != "" && slices.Contains(grants, repo.Path) {
+			repo.Name = repo.Path
+		} else {
+			repo.Name = names.Ref(repo.Name, repo.Path)
+		}
+		if repo.Name != "" {
+			projects = append(projects, repo)
+		}
+	}
+	return projects
 }
 
 func (a *App) loadCreateBotProjects(st *botsUIState, host remote.Host) {
@@ -1198,7 +1227,7 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 					if !st.createLinkedRepos[rName] {
 						continue
 					}
-					components.RemovableChip(pal, "unlink-repo-"+rName, "@"+rName, icons.closeX).OnClick(func() {
+					components.RemovableChip(pal, "unlink-repo-"+rName, botProjectLabel(rName), icons.closeX).Tooltip(rName).OnClick(func() {
 						delete(st.createLinkedRepos, rName)
 						a.markBots()
 					})
@@ -1243,7 +1272,7 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 
 // pickBotRepoFolder opens the native OS directory picker, registers the chosen
 // repository/folder in Cove without hijacking the current Bots modal, and calls
-// onLinked with the registered repository name on the UI thread.
+// onLinked with the unambiguous repository reference on the UI thread.
 func (a *App) pickBotRepoFolder(onLinked func(repoName string)) {
 	if a.Win == nil {
 		return
@@ -1272,7 +1301,12 @@ func (a *App) pickBotRepoFolder(onLinked func(repoName string)) {
 			}
 			a.Sync()
 			if onLinked != nil {
-				onLinked(repo.Name)
+				for _, project := range a.localBotProjects(nil) {
+					if project.Path == repo.Path {
+						onLinked(project.Name)
+						break
+					}
+				}
 			}
 		})
 	}()
@@ -1526,7 +1560,7 @@ func (a *App) renderCreateBotRepoPopover(pal components.Palette, st *botsUIState
 									repo := repoItem
 									rName := repo.Name
 									selected := st.createLinkedRepos[rName]
-									row := ui.ButtonBase().Key("create-bot-repo-opt-"+rName).Label("@"+rName).Style(
+									row := ui.ButtonBase().Key("create-bot-repo-opt-"+rName).Label("@"+rName).Tooltip(rName).Style(
 										s.Width(s.Fill), s.Padding(6, 8), s.Radius(8),
 										s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 										s.Cursor(s.CursorPointer), components.HoverTransition,
@@ -1547,7 +1581,7 @@ func (a *App) renderCreateBotRepoPopover(pal components.Palette, st *botsUIState
 										ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
 											ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
 											ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(1)).Children(func() {
-												ui.Text("@"+rName).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+												ui.Text(botProjectLabel(rName)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 												if strings.TrimSpace(repo.Path) != "" {
 													ui.Text(repo.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
 												}

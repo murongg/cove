@@ -62,6 +62,22 @@ func KeepOnlyOwner(bot *Bot) int {
 	return removed
 }
 
+// RepoNames counts a host's repository names before the picker filters its rows.
+type RepoNames map[string]int
+
+func (names RepoNames) Add(name string) {
+	names[strings.ToLower(name)]++
+}
+
+// Ref keeps existing name grants for unique projects. A duplicate without a
+// path cannot identify a single grant, so older hosts must omit that choice.
+func (names RepoNames) Ref(name, path string) string {
+	if names[strings.ToLower(name)] > 1 {
+		return path
+	}
+	return name
+}
+
 // CheckRepoAllowed verifies that repoName or repoPath matches bot.AllowedRepos.
 // An empty AllowedRepos list permits read-only/general chat but blocks repo mutations.
 func CheckRepoAllowed(bot *Bot, repoName string) error {
@@ -73,7 +89,15 @@ func CheckRepoAllowed(bot *Bot, repoName string) error {
 		return ErrRepoNotAllowed
 	}
 	for _, r := range bot.AllowedRepos {
-		if strings.EqualFold(strings.TrimSpace(r), target) || strings.EqualFold(filepath.Base(strings.TrimSpace(r)), filepath.Base(target)) {
+		r = strings.TrimSpace(r)
+		// A path grant must never expand to every repository with the same basename.
+		if filepath.IsAbs(r) {
+			if filepath.Clean(r) == filepath.Clean(target) {
+				return nil
+			}
+			continue
+		}
+		if strings.EqualFold(r, target) || strings.EqualFold(filepath.Base(r), filepath.Base(target)) {
 			return nil
 		}
 	}
