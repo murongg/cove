@@ -373,7 +373,7 @@ func (r *remoteWorkspace) composerTools(p components.Palette, id string, compact
 	ui.ScrollView().Scrollbars(false).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MinWidth(0), s.Grow(1), s.Height(30)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
 			r.unsupported(p, "chat.attachFiles", icons.paperclip)
-			r.unsupported(p, "goal.mode", icons.gauge)
+			r.unsupported(p, "goal.mode", icons.goal)
 			ui.Show(compact, func() {
 				r.unsupported(p, "chat.terminal", icons.terminal)
 			}, func() {

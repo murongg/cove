@@ -178,6 +178,7 @@ Surfaces step smoothly through four luminance tiers so containment is legible wi
 
 Reusable primitives live in `internal/components/` and establish Cove's visual vocabulary:
 
+- **Desktop icons (`internal/ui/icons.go`):** Use [Lucide static SVGs](https://lucide.dev/guide/static) from `internal/ui/lucide/` for standard actions. Keep the 24×24 viewBox, 2-unit stroke, round caps and joins, and `currentColor` for theme tinting. Display icons at 14px in standard icon buttons and menus, and 16px in the 34px navigation rail buttons. Preserve original brand artwork and solid state indicators. See the navigation rail in [light mode](docs/images/navigation-light.png) and [dark mode](docs/images/navigation-dark.png).
 - **Buttons (`internal/components/button.go`):**
   - `PrimaryButton` / `PrimaryKeycapButton`: solid monochrome (`PrimaryBg` + `PrimaryText`), `RadiusControl (10px)`, `Padding(6, 13)`, border-first at rest with subtle `ShadowSoft` on hover (`88%` opacity). Never use gradients.
   - `SecondaryButton`: `Surface` fill, `1px Border`, `RadiusControl (10px)`, hover transitions to `SurfaceMuted` + `BorderStrong` + `ShadowSoft`.

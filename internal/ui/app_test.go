@@ -1699,6 +1699,26 @@ func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
 	}
 }
 
+func TestLucideIconsUseSupportedSVG(t *testing.T) {
+	entries, err := iconAssets.ReadDir("lucide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), ".svg")
+		if !ok {
+			continue
+		}
+		icon := loadSVG("lucide/" + name)
+		if w, h := icon.Size(); w != 24 || h != 24 {
+			t.Errorf("%s: expected 24×24, got %g×%g", name, w, h)
+		}
+		if unsupported := icon.Unsupported(); len(unsupported) > 0 {
+			t.Errorf("%s: unsupported SVG features: %v", name, unsupported)
+		}
+	}
+}
+
 func TestBrandIconsUseSupportedSVG(t *testing.T) {
 	brands := map[string]*ui.SVG{
 		"cove":      icons.logo,

@@ -399,7 +399,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					if a.Update.Release != nil {
 						ver = a.Update.Release.Version
 					}
-					components.PrimaryButton(pal, a.tf("update.sidebarPill", map[string]any{"version": ver}), icons.arrowDown).OnClick(func() {
+					components.PrimaryButton(pal, a.tf("update.sidebarPill", map[string]any{"version": ver}), icons.download).OnClick(func() {
 						a.Update.ModalOpen = true
 						a.markOverlays()
 					})
@@ -1217,7 +1217,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true), s.Wrap(true)).Children(func() {
 				if len(availUpdates) >= 2 {
-					components.PrimaryButton(pal, a.tf("settings.agents.updateAll", map[string]any{"count": len(availUpdates)}), icons.arrowDown).
+					components.PrimaryButton(pal, a.tf("settings.agents.updateAll", map[string]any{"count": len(availUpdates)}), icons.download).
 						Key("agents-update-all").
 						OnClick(func() { a.UpdateAllAgents() })
 				}
@@ -1510,7 +1510,7 @@ func (a *App) renderAgentInlineUpdateControls(pal components.Palette, m modelOpt
 				a.UpdateAgent(prov)
 			})
 		updBtn.Children(func() {
-			ui.Icon(icons.arrowDown).Style(s.FontSize(11), s.TextColor(pal.PrimaryText))
+			ui.Icon(icons.download).Style(s.FontSize(11), s.TextColor(pal.PrimaryText))
 			ui.Text(a.t("settings.agents.updateNow")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.PrimaryText), s.SingleLine(true))
 		})
 
@@ -1748,7 +1748,7 @@ func (a *App) renderAgentInlineInstallControls(pal components.Palette, m modelOp
 				a.InstallAgent(prov)
 			})
 		instBtn.Children(func() {
-			ui.Icon(icons.arrowDown).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+			ui.Icon(icons.download).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 			ui.Text(a.t("settings.agents.installNow")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 		})
 	}

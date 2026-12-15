@@ -519,7 +519,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 								a.markOverlays()
 							})
 							if hasAsset {
-								components.PrimaryButton(pal, a.t("update.downloadAndInstall"), icons.arrowDown).OnClick(func() {
+								components.PrimaryButton(pal, a.t("update.downloadAndInstall"), icons.download).OnClick(func() {
 									a.StartUpdateDownload()
 									a.markOverlays()
 								})

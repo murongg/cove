@@ -513,7 +513,7 @@ func (r *remoteWorkspace) renderRemoteBotsTopBar(pal components.Palette, rb *rem
 			components.IconButton(pal, a.t("bots.diff.refresh"), icons.refresh, false).Key("rb-refresh").OnClick(func() {
 				r.refreshBots()
 			})
-			components.IconButton(pal, a.t("bots.toggleInspector"), icons.split, false).Key("rb-toggle-insp").OnClick(func() {
+			components.IconButton(pal, a.t("bots.toggleInspector"), icons.panelRight, false).Key("rb-toggle-insp").OnClick(func() {
 				r.toggleBotsInspector()
 			})
 		})
@@ -1110,7 +1110,7 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 				ui.Icon(icons.branch).Style(s.FontSize(14), s.TextColor(pal.TextSecondary))
 				ui.Text(wk.RepoName+" · "+wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text))
 			})
-			components.SecondaryButton(pal, a.t("bots.insp.diff"), icons.split).Key("rb-wk-open-diff").OnClick(func() {
+			components.SecondaryButton(pal, a.t("bots.insp.diff"), icons.fileDiff).Key("rb-wk-open-diff").OnClick(func() {
 				rb.inspectorOpen = true
 				rb.inspectorTab.Set(botInspDiff)
 				r.loadRemoteBotDiff(botID, workerID)
@@ -1542,11 +1542,11 @@ func (r *remoteWorkspace) renderRemoteInspSecurity(pal components.Palette, rb *r
 	})
 
 	ui.Row().Style(s.Gap(8)).Children(func() {
-		lbl := a.t("bots.pauseTitle")
+		lbl, icon := a.t("bots.pauseTitle"), icons.pause
 		if b.Paused {
-			lbl = a.t("bots.resume")
+			lbl, icon = a.t("bots.resume"), icons.resume
 		}
-		components.SecondaryButton(pal, lbl, icons.stopSquare).Key("rb-sec-pause").OnClick(func() {
+		components.SecondaryButton(pal, lbl, icon).Key("rb-sec-pause").OnClick(func() {
 			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 				_, err := h.ToggleBotPause(ctx, b.ID)
 				return err

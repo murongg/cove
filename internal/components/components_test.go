@@ -21,6 +21,27 @@ func checkCleanSignals(t *testing.T, tt *ui.Tester) {
 	}
 }
 
+func TestIconButtonSizeOverride(t *testing.T) {
+	pal := NewPalette(false)
+	square := ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor"/></svg>`))
+	tt := ui.NewTester(func() {
+		ui.Current().SetTheme(UITheme(pal))
+		ui.Row().Style(s.Background(pal.Background)).Children(func() {
+			IconButton(pal, "Action", square, false).Style(s.FontSize(18))
+		})
+	}, 64, 64)
+	button, ok := tt.Find("Action")
+	if !ok || button.W != 28 || button.H != 28 {
+		t.Fatalf("expected unchanged 28px hit target, got %v", button)
+	}
+	img := tt.Image()
+	x, y := int(button.Center().X), int(button.Center().Y)
+	bg := img.RGBAAt(x-12, y)
+	if img.RGBAAt(x+8, y) == bg || img.RGBAAt(x+10, y) != bg {
+		t.Fatal("expected the centered icon to inherit the button's 18px font size")
+	}
+}
+
 func TestSegmentedAndButtons(t *testing.T) {
 	selected := ui.NewSignal(0)
 	primaryClicks := 0

@@ -67,7 +67,7 @@ func (a *App) renderSessionMenu(pal components.Palette) {
 					a.closeSessionMenu()
 				})
 			})
-			components.MenuItem(pal, "session-menu-fork-"+th.ID, icons.branch, a.t("menu.fork"), "", nil).OnClick(func() {
+			components.MenuItem(pal, "session-menu-fork-"+th.ID, icons.fork, a.t("menu.fork"), "", nil).OnClick(func() {
 				a.closeSessionMenu()
 				a.forkThreadToNewTab(a.focusedPane(), th)
 			})
@@ -130,11 +130,11 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 
 				components.MenuDivider(pal)
 
-				pinLabel := a.t("menu.pin")
+				pinLabel, pinIcon := a.t("menu.pin"), icons.pin
 				if tab.Pinned {
-					pinLabel = a.t("menu.unpin")
+					pinLabel, pinIcon = a.t("menu.unpin"), icons.unpin
 				}
-				components.MenuItem(pal, "menu-pin", icons.pin, pinLabel, "", hideSub).OnClick(func() {
+				components.MenuItem(pal, "menu-pin", pinIcon, pinLabel, "", hideSub).OnClick(func() {
 					a.togglePinTab(pane, tabIdx)
 					a.closeTabContextMenu()
 					a.markTabs()
@@ -191,7 +191,7 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 							})
 						})
 						if th.canFork() {
-							components.MenuItem(pal, "menu-fork", icons.branch, a.t("menu.fork"), "", hideSub).OnClick(func() {
+							components.MenuItem(pal, "menu-fork", icons.fork, a.t("menu.fork"), "", hideSub).OnClick(func() {
 								a.closeTabContextMenu()
 								a.forkThreadToNewTab(pane, th)
 								a.markOverlays()

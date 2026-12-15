@@ -135,6 +135,7 @@ func IconButton(pal Palette, label string, icon *ui.SVG, active bool) ui.Element
 	attrs := []s.Attr{
 		s.Width(28),
 		s.Height(28),
+		s.FontSize(14),
 		s.Radius(8),
 		s.Align(s.Center),
 		s.Justify(s.Center),
@@ -152,7 +153,7 @@ func IconButton(pal Palette, label string, icon *ui.SVG, active bool) ui.Element
 	}
 	btn := ui.ButtonBase().Label(label).Style(attrs...)
 	btn.Children(func() {
-		ui.Icon(icon).ContentTransition(ui.ContentTransition{}).Style(s.FontSize(13))
+		ui.Icon(icon).ContentTransition(ui.ContentTransition{})
 	})
 	return btn
 }

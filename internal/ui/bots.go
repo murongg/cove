@@ -858,7 +858,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 						components.GhostButton(pal, a.t("bots.simulateInbound"), nil, pal.TextSecondary, false).Key("bots-hdr-sim").OnClick(func() {
 							a.openSimInboundModal()
 						})
-						components.IconButton(pal, a.t("bots.toggleInspector"), icons.split, st.inspectorOpen).Key("bots-hdr-inspector").Tooltip(a.t("bots.toggleInspector")).OnClick(func() {
+						components.IconButton(pal, a.t("bots.toggleInspector"), icons.panelRight, st.inspectorOpen).Key("bots-hdr-inspector").Tooltip(a.t("bots.toggleInspector")).OnClick(func() {
 							a.toggleBotsInspector()
 						})
 					}
@@ -1704,7 +1704,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 										}
 									})
 
-								components.IconButton(pal, a.t("bots.quickSchedule"), icons.sparkles, false).
+								components.IconButton(pal, a.t("bots.quickSchedule"), icons.schedule, false).
 									Key("bots-quick-sched").
 									Tooltip(a.t("bots.quickSchedule")).
 									OnClick(func() {

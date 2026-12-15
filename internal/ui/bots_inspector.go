@@ -683,7 +683,7 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 				})
 			})
 			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				components.PrimaryButton(pal, a.t("bots.diff.pushPR"), icons.branch).Key("insp-diff-push").OnClick(func() {
+				components.PrimaryButton(pal, a.t("bots.diff.pushPR"), icons.pullRequest).Key("insp-diff-push").OnClick(func() {
 					a.pushBotWorkerPRAsync(b, w, false)
 				})
 				components.SecondaryButton(pal, a.t("bots.moveToChat"), nil).Key("insp-diff-move").OnClick(func() {

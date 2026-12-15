@@ -143,7 +143,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-fork-chat",
 			labelKey: "cmdPalette.forkConversation",
-			icon:     icons.branch,
+			icon:     icons.fork,
 			run: func() {
 				if a.ShowSettings {
 					a.closeSettings()
@@ -165,7 +165,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			id:       "act-toggle-diff",
 			labelKey: "cmdPalette.toggleDiff",
 			shortcut: "⌘D",
-			icon:     icons.file,
+			icon:     icons.fileDiff,
 			run:      a.ToggleDiffPanel,
 		},
 		{
@@ -285,7 +285,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-toggle-lang",
 			labelKey: "cmdPalette.toggleLang",
-			icon:     icons.sliders,
+			icon:     icons.languages,
 			run: func() {
 				a.toggleLocale()
 				a.Sync()
@@ -303,7 +303,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{
 			id:       "act-check-agent-updates",
 			labelKey: "cmdPalette.checkAgentUpdates",
-			icon:     icons.arrowDown,
+			icon:     icons.download,
 			run: func() {
 				a.OpenAgentSettingsAndCheckUpdates()
 			},
@@ -346,7 +346,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		labelKey string
 		icon     *ui.SVG
 	}{
-		{settingsSecGeneral, "general", "settings.nav.general", icons.settings},
+		{settingsSecGeneral, "general", "settings.nav.general", icons.sliders},
 		{settingsSecAppearance, "appearance", "settings.nav.appearance", icons.paletteIcon},
 		{settingsSecAgents, "agents", "settings.nav.agents", icons.brain},
 		{settingsSecWorktrees, "worktrees", "settings.nav.worktrees", icons.branch},

@@ -788,7 +788,7 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 					return
 				}
 				pauseLabel := a.t("bots.pauseTitle")
-				pauseIcon := icons.stopSquare
+				pauseIcon := icons.pause
 				if b.Paused {
 					pauseLabel = a.t("bots.resume")
 					pauseIcon = icons.resume

@@ -17,6 +17,8 @@ const (
 // sibling icons are not covered when moving vertically down the rail.
 var navRailTooltipPlacement = ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8}
 
+var navRailButtonStyle = s.Of(s.Width(34), s.Height(34), s.FontSize(16))
+
 // TitleBar.Left is measured from the window edge. Both sidebar and tab strip
 // already start one navigation rail in from that edge.
 func workspaceTitleInset(bar ui.TitleBar) float32 {
@@ -233,7 +235,7 @@ func (a *App) renderNavRail(p components.Palette) {
 			supportedOnRemote := itemPage == "" || itemPage == "bots"
 			ui.Box().Key("nav-slot-"+itemPage).Style(s.Width(34), s.Height(34)).Children(func() {
 				btn := components.IconButton(p, label, item.icon, false).Key("nav-"+itemPage).Style(
-					s.Width(34), s.Height(34),
+					navRailButtonStyle,
 					s.Dynamic(func() s.Attr {
 						curPage := a.sig.activePage.Get()
 						isActive := false
@@ -310,14 +312,14 @@ func (a *App) renderNavRail(p components.Palette) {
 		}
 		ui.Box().DragWindow().Style(s.Grow(1), s.Width(s.Fill))
 		if remote {
-			usage := components.IconButton(p, a.t("quota.shortcut"), icons.gauge, false).Key("agent-usage").Style(s.Width(34), s.Height(34)).Disabled(true)
+			usage := components.IconButton(p, a.t("quota.shortcut"), icons.gauge, false).Key("agent-usage").Style(navRailButtonStyle).Disabled(true)
 			railTips.Attach(usage, a.t("hosts.unsupported"), navRailTooltipPlacement)
 		} else {
 			a.renderQuotaPopover(p, railTips)
 		}
 		settingsLabel := a.t("settings.title")
 		settingsBtn := components.IconButton(p, settingsLabel, icons.settings, false).Key("nav-settings").Style(
-			s.Width(34), s.Height(34),
+			navRailButtonStyle,
 			s.Dynamic(func() s.Attr {
 				if a.sig.showSettings.Get() {
 					return s.Of(s.Background(p.SurfaceActive), s.TextColor(p.Text), s.Hover(s.Background(p.SurfaceActive), s.TextColor(p.Text)))

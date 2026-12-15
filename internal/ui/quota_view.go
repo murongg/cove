@@ -17,7 +17,7 @@ func (a *App) renderQuotaPopover(pal components.Palette, tips *components.Toolti
 	open := a.ensureQuotaPopoverOpen()
 	label := a.t("quota.shortcut")
 	trigger := components.IconButton(pal, label, icons.gauge, false).
-		Key("agent-usage").Style(s.Width(34), s.Height(34), s.Background(func() s.Color {
+		Key("agent-usage").Style(navRailButtonStyle, s.Background(func() s.Color {
 		if open.Get() {
 			return pal.SurfaceActive
 		}

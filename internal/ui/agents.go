@@ -75,7 +75,7 @@ func (a *App) renderAgents(p components.Palette) {
 					ui.Dynamic(func() {
 						a.sig.settingsRev.Get()
 						if avail := a.availableAgentUpdates(); len(avail) >= 2 {
-							components.PrimaryButton(p, a.tf("settings.agents.updateAll", map[string]any{"count": len(avail)}), icons.arrowDown).
+							components.PrimaryButton(p, a.tf("settings.agents.updateAll", map[string]any{"count": len(avail)}), icons.download).
 								Key("agents-update-all").
 								OnClick(func() { a.UpdateAllAgents() })
 						}

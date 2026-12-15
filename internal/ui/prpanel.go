@@ -58,7 +58,7 @@ func prStyle(pal components.Palette, key string) (*ui.SVG, s.Color) {
 	case "pr.passed", "pr.approved":
 		return icons.check, pal.Success
 	case "pr.merged":
-		return icons.branch, pal.Success
+		return icons.merge, pal.Success
 	case "pr.closed":
 		return icons.closeX, pal.TextMuted
 	case "pr.skipped":
