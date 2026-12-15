@@ -358,6 +358,48 @@ func (s *Store) saveBotLocked(bot *Bot) error {
 	return nil
 }
 
+// Bot IDs are reusable slugs. A stale manager must not modify a replacement.
+func (s *Store) currentMeta(bot *Bot) (*Bot, error) {
+	var current Bot
+	if err := readJSONIfExists(filepath.Join(s.BotDir(bot.Slug), botMetaFileName), &current); err != nil {
+		return nil, err
+	}
+	if current.ID != bot.ID || !current.CreatedAt.Equal(bot.CreatedAt) {
+		return nil, errors.New("bot replaced")
+	}
+	return &current, nil
+}
+
+func (s *Store) addAbility(bot *Bot, name, slug, instructions string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.currentMeta(bot)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(current.Abilities, slug) {
+		current.Abilities = append(current.Abilities, slug)
+	}
+	skillDir := filepath.Join(s.BotDir(bot.Slug), "abilities", slug)
+	if err := os.MkdirAll(skillDir, 0o700); err != nil {
+		return err
+	}
+	body := strings.TrimSpace(instructions)
+	if body == "" {
+		body = fmt.Sprintf("# %s\n\nReusable skill for %s.\n", name, current.Name)
+	}
+	if err := writeTextAtomic(filepath.Join(skillDir, "SKILL.md"), body+"\n"); err != nil {
+		return err
+	}
+	// A peer may have added chats or memories since this manager loaded the bot.
+	current.UpdatedAt = time.Now().UTC()
+	if err := writeJSONAtomic(filepath.Join(s.BotDir(bot.Slug), botMetaFileName), current); err != nil {
+		return err
+	}
+	bot.Abilities, bot.UpdatedAt = current.Abilities, current.UpdatedAt
+	return nil
+}
+
 // LoadBot reads a single bot folder from disk.
 func (s *Store) LoadBot(slug string) (*Bot, error) {
 	s.mu.RLock()

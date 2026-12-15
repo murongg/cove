@@ -9,6 +9,9 @@ import (
 )
 
 func buildCodexArgs(req RunRequest) []string {
+	if req.GoalResearch {
+		req = RunRequest{GoalResearch: true, WorktreePath: req.WorktreePath, Model: req.Model, Effort: req.Effort, Mode: ModeCodexReadOnly, WebSearch: true, Prompt: "-"}
+	}
 	if req.SessionID != "" {
 		subcmd := "resume"
 		if req.ForkSession {
@@ -63,6 +66,11 @@ func buildCodexArgs(req RunRequest) []string {
 		"exec",
 		"--json",
 		"--skip-git-repo-check",
+	}
+	if req.GoalResearch {
+		args = append(args, "--ignore-user-config", "--ephemeral",
+			"-c", "features.shell_tool=false", "-c", "features.multi_agent=false",
+			"-c", "features.apps=false", "-c", "features.plugins=false")
 	}
 	if req.WorktreePath != "" {
 		args = append(args, "-C", req.WorktreePath)

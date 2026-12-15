@@ -161,6 +161,19 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 		t.Fatalf("unexpected bots snapshot: %+v", snap.Bots)
 	}
 
+	if err := h.ChangeBotGoal(ctx, created.ID, bots.GoalChange{Action: "create", Objective: "Track mock issues"}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = h.BotsSnapshot(ctx)
+	if err != nil || len(snap.Goals[created.ID].Goals) != 1 || snap.Goals[created.ID].Goals[0].Objective != "Track mock issues" {
+		t.Fatal(snap.Goals, err)
+	}
+	if err := h.ChangeBotGoal(ctx, created.ID, bots.GoalChange{Action: "pause", ID: snap.Goals[created.ID].Goals[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.GoalBoards()[created.ID].Goals[0].Status != "paused" {
+		t.Fatal("remote pause not applied")
+	}
 	// 2. PatchBot (soul, avatar, permission, toggle upkeep).
 	soul := "# Custom Soul\nBe concise."
 	avatar := "owl"

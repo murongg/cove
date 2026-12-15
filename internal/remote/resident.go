@@ -21,6 +21,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/process"
 )
 
 // resident owns the provider processes and public API for one preferences directory.
@@ -59,7 +60,7 @@ func acquireService(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockService(f); err != nil {
+	if err := process.TryLock(f); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("Cove service already running for %s: %w", dir, err)
 	}
@@ -122,6 +123,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		botsMgr = bm
 		if runner != nil {
 			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr))
+			botsMgr.SetGoalExecutor(bots.NewGoalExecutor(runner))
 		}
 		_, _ = botsMgr.StartControlServer()
 		botsMgr.Scheduler().Start(context.Background())

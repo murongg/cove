@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -992,5 +993,50 @@ func TestCodexStreamExtractsBrowserCompleteWithoutFlicker(t *testing.T) {
 	wantStatuses := []string{"Located sample app", "Checked window", "Standalone step"}
 	if strings.Join(statuses, "|") != strings.Join(wantStatuses, "|") {
 		t.Fatalf("statuses = %v, want %v", statuses, wantStatuses)
+	}
+}
+
+func TestGoalResearchTools(t *testing.T) {
+	req := RunRequest{GoalResearch: true, Mode: ModeClaudePlan}
+	if args := strings.Join(buildClaudeStreamArgs(req), " "); !strings.Contains(args, "--restricted") || !strings.Contains(args, "--strict-mcp-config") || !strings.Contains(args, "--tools WebSearch,WebFetch") {
+		t.Fatal(args)
+	}
+	req.Mode, req.WebSearch, req.Prompt = ModeCodexReadOnly, true, "mock-private"
+	args := strings.Join(buildCodexArgs(req), " ")
+	for _, want := range []string{"exec --json", "--ignore-user-config", "--ephemeral", "features.shell_tool=false", "features.apps=false", "features.plugins=false", "features.multi_agent=false", `web_search="live"`, "-s read-only"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("missing %q in %q", want, args)
+		}
+	}
+	if strings.Contains(args, req.Prompt) || !strings.HasSuffix(args, " -") {
+		t.Fatal(args)
+	}
+}
+
+func TestGoalResearchCodexProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	dir := t.TempDir()
+	bin := writeWSLTestScript(t, filepath.Join(dir, "mock-codex"), `
+[ "$1" = exec ] && [ "$(cat)" = 'mock-private' ] || exit 1
+echo '{"type":"item.completed","item":{"id":"mock","type":"agent_message","text":"mock result"}}'
+`)
+	var text string
+	req := RunRequest{Provider: ProviderCodex, GoalResearch: true, WorktreePath: dir, Prompt: "mock-private"}
+	h, err := new(ExecRunner).startProvider(t.Context(), CLIStatus{Path: bin}, req, func(e Event) {
+		if e.Kind == EventText {
+			text += e.Text
+		}
+		if e.Kind == EventError {
+			t.Error(e.Err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.Done()
+	if text != "mock result" {
+		t.Fatal(text)
 	}
 }

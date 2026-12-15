@@ -210,6 +210,10 @@ func (h Host) ResolveBotItem(ctx context.Context, botID, itemID, decision string
 	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/items/"+url.PathEscape(itemID)+"/resolve", map[string]string{"decision": decision}, nil)
 }
 
+func (h Host) ChangeBotGoal(ctx context.Context, botID string, change bots.GoalChange) error {
+	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/goals", change, nil)
+}
+
 func (h Host) AddBotAutomation(ctx context.Context, botID string, au bots.Automation) (out bots.Automation, err error) {
 	err = h.doMethod(ctx, http.MethodPost, botPath(botID)+"/automations", au, &out)
 	return

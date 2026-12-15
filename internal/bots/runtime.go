@@ -52,6 +52,10 @@ type WorkerLauncher func(botID, chatID, repoName, prompt string) (BotWorker, err
 // Manager owns the in-memory & persisted state of all Bots, Groups, Items,
 // Automations, Security Guardrails, Secrets, Scheduler, Connectors, and WebhookHandler.
 type Manager struct {
+	goals            map[string]GoalBoard
+	goalRuns         map[string]*goalRun
+	goalWG           sync.WaitGroup
+	goalExecutor     AgentExecutor
 	mu               sync.RWMutex
 	store            *Store
 	secrets          SecretStore
@@ -81,8 +85,9 @@ func NewManager(storeDir string, secrets SecretStore) (*Manager, error) {
 		secrets = NewLocalSecretStore(st.Root())
 	}
 	m := &Manager{
-		store:   st,
-		secrets: secrets,
+		goalRuns: make(map[string]*goalRun),
+		store:    st,
+		secrets:  secrets,
 	}
 	if err := m.Reload(); err != nil {
 		return nil, err
@@ -234,6 +239,10 @@ func (m *Manager) Reload() error {
 	}
 	m.mu.Lock()
 	m.bots = loaded
+	m.goals = make(map[string]GoalBoard)
+	for _, b := range loaded {
+		m.syncGoalsLocked(b)
+	}
 	m.groups = reg.Groups
 	if len(reg.SharedConnectors) > 0 {
 		m.sharedConnectors = make(map[ConnectorKind]SharedConnectorProfile, len(reg.SharedConnectors))
@@ -644,6 +653,9 @@ func (m *Manager) TogglePause(botID string) (bool, error) {
 	}
 	bot.Paused = !bot.Paused
 	paused := bot.Paused
+	if paused {
+		m.cancelGoalsLocked(bot.ID)
+	}
 	err := m.store.SaveBot(bot)
 	m.mu.Unlock()
 	if err == nil {
@@ -710,23 +722,7 @@ func (m *Manager) AddAbility(botID, name, instructions string) error {
 		m.mu.Unlock()
 		return errors.New("bot not found")
 	}
-	if !slices.Contains(bot.Abilities, slug) {
-		bot.Abilities = append(bot.Abilities, slug)
-	}
-	skillDir := filepath.Join(m.store.BotDir(bot.Slug), "abilities", slug)
-	if err := os.MkdirAll(skillDir, 0o700); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	body := strings.TrimSpace(instructions)
-	if body == "" {
-		body = fmt.Sprintf("# %s\n\nReusable skill for %s.\n", name, bot.Name)
-	}
-	if err := writeTextAtomic(filepath.Join(skillDir, "SKILL.md"), body+"\n"); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	err := m.store.SaveBot(bot)
+	err := m.store.addAbility(bot, name, slug, instructions)
 	m.mu.Unlock()
 	if err == nil {
 		m.notifyChange()
@@ -1966,9 +1962,20 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 	if !ok {
 		return changed
 	}
+	var notices []BotMessage
+	var home string
 	m.mu.Lock()
 	bot := m.findBotLocked(slug)
 	if bot != nil {
+		if m.syncGoalsLocked(bot) {
+			changed = true
+		}
+		// Goal edits can advance the local revision before the resident writes the chat.
+		if latest := m.goals[bot.ID].NoticeID; latest != "" && len(bot.Chats) > 0 && !slices.ContainsFunc(bot.Chats[0].Messages, func(msg BotMessage) bool { return msg.ID == latest }) {
+			home = bot.Chats[0].ID
+			notices = m.store.syncGoalNotices(bot)
+			changed = changed || len(notices) > 0
+		}
 		if !automationsEqual(bot.Automations, autos) {
 			bot.Automations = autos
 			changed = true
@@ -1983,6 +1990,9 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 		}
 	}
 	m.mu.Unlock()
+	for _, msg := range notices {
+		m.notifyDelivery(bot, home, bot.Name, msg.Text)
+	}
 	if changed {
 		m.notifyChange()
 	}
@@ -3000,6 +3010,8 @@ func (m *Manager) DeleteBot(botID string) error {
 		m.mu.Unlock()
 		return err
 	}
+	m.cancelGoalsLocked(id)
+	delete(m.goals, id)
 	m.bots = slices.Delete(m.bots, idx, idx+1)
 
 	groupsChanged := false

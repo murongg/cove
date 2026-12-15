@@ -19,12 +19,13 @@ import (
 // BotsSnapshot is the authenticated remote Bots state returned by
 // GET /api/v1/bots/snapshot. Secrets are never included (OS Keychain only).
 type BotsSnapshot struct {
-	Bots       []*bots.Bot     `json:"bots"`
-	Groups     []bots.BotGroup `json:"groups"`
-	ActiveRuns []string        `json:"active_runs,omitempty"`
-	HostName   string          `json:"host_name,omitempty"`
-	Version    string          `json:"version,omitempty"`
-	Repos      []string        `json:"repos,omitempty"`
+	Goals      map[string]bots.GoalBoard `json:"goals,omitempty"`
+	Bots       []*bots.Bot               `json:"bots"`
+	Groups     []bots.BotGroup           `json:"groups"`
+	ActiveRuns []string                  `json:"active_runs,omitempty"`
+	HostName   string                    `json:"host_name,omitempty"`
+	Version    string                    `json:"version,omitempty"`
+	Repos      []string                  `json:"repos,omitempty"`
 }
 
 // BotPatchInput updates non-secret metadata and settings on a remote Bot.
@@ -268,6 +269,7 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/bots/{id}/items/{itemID}/resolve", s.requireAuth(s.handleResolveBotItem))
 
+	mux.HandleFunc("POST /api/v1/bots/{id}/goals", s.requireAuth(s.handleBotGoal))
 	mux.HandleFunc("POST /api/v1/bots/{id}/automations", s.requireAuth(s.handleAddBotAutomation))
 	mux.HandleFunc("PATCH /api/v1/bots/{id}/automations/{autoID}", s.requireAuth(s.handleUpdateBotAutomation))
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/automations/{autoID}", s.requireAuth(s.handleDeleteBotAutomation))
@@ -316,6 +318,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, _ *http.Request, _ Pa
 	}
 	writeJSON(w, http.StatusOK, BotsSnapshot{
 		Bots:       bh.mgr.Bots(),
+		Goals:      bh.mgr.GoalBoards(),
 		Groups:     bh.mgr.Groups(),
 		ActiveRuns: bh.activeRunKeys(),
 		HostName:   host.Name,
@@ -985,6 +988,23 @@ func (s *Server) handleResolveBotItem(w http.ResponseWriter, r *http.Request, _ 
 		!strings.Contains(lower, "取消")
 	bh.resolveApproval(itemID, approved)
 	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleBotGoal(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	var change bots.GoalChange
+	if err := decodeJSON(w, r, &change); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := bh.mgr.ChangeGoal(r.PathValue("id"), change); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
 }
 
 func (s *Server) handleAddBotAutomation(w http.ResponseWriter, r *http.Request, _ PairedDevice) {

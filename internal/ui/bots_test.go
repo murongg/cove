@@ -1876,3 +1876,125 @@ func TestBotEditors(t *testing.T) {
 		})
 	}
 }
+
+func TestBotGoalExecutorRestrictions(t *testing.T) {
+	fake := &fakeBotRunner{reply: "mock reply"}
+	exec := bots.NewGoalExecutor(fake)
+	for _, provider := range []string{"claude", "codex", "unknown"} {
+		out, err := exec(context.Background(), &bots.Bot{ID: "mock", Provider: provider, PermissionMode: "Full access"}, "mock query", t.TempDir())
+		if provider == "unknown" {
+			if err == nil {
+				t.Fatal("unknown provider accepted")
+			}
+			continue
+		}
+		req := fake.seenReq
+		if err != nil || out != fake.reply || !req.GoalResearch || len(req.MCPServers) != 0 || len(req.Environment) != 0 || !req.WebSearch ||
+			provider == "codex" && req.Mode != agent.ModeCodexReadOnly || provider == "claude" && req.Mode != agent.ModeClaudePlan {
+			t.Fatal(req, out, err)
+		}
+	}
+}
+
+func TestBotGoalsHome(t *testing.T) {
+	for _, tc := range []struct {
+		dark   bool
+		locale string
+	}{{false, "zh-Hans"}, {true, "en"}} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+			m, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(m)
+			b, err := m.CreateBot(bots.CreateBotInput{Name: "Mock Scout", Provider: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.ChangeGoal(b.ID, bots.GoalChange{Action: "settings", Mode: "suggest", Limit: 2}); err != nil {
+				t.Fatal(err)
+			}
+			a.openBotChat(b.ID, b.Chats[0].ID)
+			tt.Frame()
+			click := func(key string) {
+				t.Helper()
+				if err := tt.Click(a.t(key)); err != nil {
+					t.Fatal(key, err)
+				}
+				tt.Frame()
+			}
+			click("bots.goals.new")
+			a.bots.goals.draft.Set("Track releases of the mock toolkit")
+			tt.Frame()
+			click("bots.goals.settings")
+			click("bots.goals.settings")
+			if a.bots.goals.draft == nil || a.bots.goals.draft.Peek() != "Track releases of the mock toolkit" {
+				t.Fatal("settings discarded goal draft")
+			}
+			click("bots.goals.create")
+			frameUntil(t, tt, "create goal", func() bool { return len(m.GoalBoards()[b.ID].Goals) == 1 && a.bots.goals.draft == nil })
+			tt.Frame()
+			click("goal.pause")
+			frameUntil(t, tt, "pause goal", func() bool { return m.GoalBoards()[b.ID].Goals[0].Status == "paused" })
+			tt.Frame()
+			click("goal.resume")
+			frameUntil(t, tt, "resume goal", func() bool { return m.GoalBoards()[b.ID].Goals[0].Status == "active" })
+			tt.Frame()
+			click("bots.goals.settings")
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "goals-"+tc.locale+".png"), tt.Image())
+			}
+			click("bots.goals.auto")
+			click("common.save")
+			frameUntil(t, tt, "enable goal execution", func() bool { return m.GoalBoards()[b.ID].Mode == "auto" && a.bots.goals.mode == nil })
+			if m.GoalBoards()[b.ID].Limit != 2 {
+				t.Fatal("mode change reset daily limit")
+			}
+			done := make(chan struct{}, 1)
+			m.SetOnDelivery(func(_ *bots.Bot, _, _, _ string) { done <- struct{}{} })
+			m.SetGoalExecutor(func(context.Context, *bots.Bot, string, string) (string, error) {
+				return `{"plan":"Compare releases","progress":"Reviewed test feed","reflection":"Check primary sources","next":"Verify mock release","finding":"New synthetic release","proposal":"Track the mock changelog"}`, nil
+			})
+			if m.Scheduler().EvaluateAt(time.Date(2030, 5, 2, 8, 0, 0, 0, time.UTC)) != 1 {
+				t.Fatal("expected one goal turn")
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no goal update")
+			}
+			tt.Frame()
+			click("bots.goals.journal")
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "journal-"+tc.locale+".png"), tt.Image())
+			}
+			click("bots.goals.adopt")
+			if a.bots.goals.draft.Peek() != "Track the mock changelog" || len(m.GoalBoards()[b.ID].Goals) != 1 {
+				t.Fatal("new objective needs owner review")
+			}
+			click("common.cancel")
+			peer, err := m.CreateBot(bots.CreateBotInput{Name: "mock-peer", Provider: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := m.GoalBoards()[b.ID].Goals[0]
+			if err := m.ChangeGoal(b.ID, bots.GoalChange{Action: "edit", ID: g.ID, Objective: g.Objective, Helper: peer.ID}); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			click("approval.edit")
+			if err := m.DeleteBot(peer.ID); err != nil {
+				t.Fatal(err)
+			}
+			a.bots.goals.draft.Set("Updated mock objective")
+			tt.Frame()
+			click("common.save")
+			frameUntil(t, tt, "save after removing helper", func() bool {
+				edited := m.GoalBoards()[b.ID].Goals[0]
+				return edited.Objective == "Updated mock objective" && edited.Helper == "" && a.bots.goals.draft == nil
+			})
+		})
+	}
+}

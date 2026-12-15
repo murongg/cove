@@ -194,6 +194,26 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 		}
 	}
 
+	var draft *ui.Signal[string]
+	if st.viewKind == botViewChat {
+		draft = st.composerDraft
+	}
+	a.renderBotGoals(pal, b, mgr.GoalBoards()[b.ID], mgr.Bots(), &st.goals, draft, a.markBots, func(change bots.GoalChange, ok func()) {
+		go func() {
+			err := mgr.ChangeGoal(b.ID, change)
+			a.postOnUI(func() {
+				if err != nil {
+					a.showToast(err.Error())
+					return
+				}
+				if ok != nil {
+					ok()
+				}
+				a.markBots()
+			})
+		}()
+	})
+
 	// AUTOMATIONS (New + Edit + Switch + Run Now)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Text(a.tf("bots.insp.automations", map[string]any{"count": len(b.Automations)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))

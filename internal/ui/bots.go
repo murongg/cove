@@ -46,8 +46,9 @@ const (
 )
 
 type botsUIState struct {
-	mgr  *bots.Manager
-	runs botActiveRuns
+	goals botGoalEditor
+	mgr   *bots.Manager
+	runs  botActiveRuns
 
 	// Navigation & selection state inside Bots view.
 	viewKind    botViewKind
@@ -313,6 +314,7 @@ func (a *App) ensureBotsRuntimeWired(mgr *bots.Manager) {
 		return
 	}
 	mgr.SetExecutor(a.newDesktopBotExecutor())
+	mgr.SetGoalExecutor(bots.NewGoalExecutor(a.Runner))
 	if mgr.ControlURL() == "" {
 		_, _ = mgr.StartControlServer()
 	}

@@ -22,6 +22,7 @@ import (
 )
 
 type remoteBotsState struct {
+	goals       botGoalEditor
 	rev         *ui.Signal[int]
 	snap        remote.BotsSnapshot
 	loaded      bool
@@ -1331,6 +1332,13 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 		}
 	}
 
+	var draft *ui.Signal[string]
+	if rb.viewKind == botViewChat {
+		draft = rb.composerDraft
+	}
+	a.renderBotGoals(pal, b, rb.snap.Goals[b.ID], rb.snap.Bots, &rb.goals, draft, func() { bumpSig(rb.rev) }, func(change bots.GoalChange, ok func()) {
+		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error { return h.ChangeBotGoal(ctx, b.ID, change) }, ok)
+	})
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Text(a.tf("bots.insp.automations", map[string]any{"count": len(b.Automations)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 		components.GhostButton(pal, "+ "+a.t("bots.new"), nil, pal.TextSecondary, false).Key("rb-auto-new").OnClick(func() {

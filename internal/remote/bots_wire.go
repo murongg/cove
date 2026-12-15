@@ -45,12 +45,13 @@ type wireBot struct {
 }
 
 type wireBotsSnapshot struct {
-	Bots       []*wireBot     `json:"bots"`
-	Groups     []wireBotGroup `json:"groups"`
-	ActiveRuns []string       `json:"active_runs,omitempty"`
-	HostName   string         `json:"host_name,omitempty"`
-	Version    string         `json:"version,omitempty"`
-	Repos      []string       `json:"repos,omitempty"`
+	Goals      map[string]bots.GoalBoard `json:"goals,omitempty"`
+	Bots       []*wireBot                `json:"bots"`
+	Groups     []wireBotGroup            `json:"groups"`
+	ActiveRuns []string                  `json:"active_runs,omitempty"`
+	HostName   string                    `json:"host_name,omitempty"`
+	Version    string                    `json:"version,omitempty"`
+	Repos      []string                  `json:"repos,omitempty"`
 }
 
 func toWireMessages(msgs []bots.BotMessage) []wireBotMessage {
@@ -136,6 +137,7 @@ func (wb *wireBot) toBot() *bots.Bot {
 
 func (s BotsSnapshot) MarshalJSON() ([]byte, error) {
 	ws := wireBotsSnapshot{
+		Goals:      s.Goals,
 		ActiveRuns: s.ActiveRuns,
 		HostName:   s.HostName,
 		Version:    s.Version,
@@ -162,6 +164,7 @@ func (s *BotsSnapshot) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	out := BotsSnapshot{
+		Goals:      ws.Goals,
 		ActiveRuns: ws.ActiveRuns,
 		HostName:   ws.HostName,
 		Version:    ws.Version,

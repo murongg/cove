@@ -55,6 +55,9 @@ func buildClaudeStreamArgs(req RunRequest) []string {
 		"--prompt-suggestions",
 		"--permission-prompt-tool", "stdio",
 	}
+	if req.GoalResearch {
+		args = append(args, "--restricted", "--strict-mcp-config", "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch")
+	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
 		if req.ForkSession {

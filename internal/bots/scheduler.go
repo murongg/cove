@@ -317,6 +317,9 @@ func (sc *Scheduler) Stop() {
 	if done != nil {
 		<-done
 	}
+	if sc.manager != nil {
+		sc.manager.stopGoals()
+	}
 	sc.releaseLease()
 }
 
@@ -328,13 +331,19 @@ func (sc *Scheduler) EvaluateAt(now time.Time) int {
 		return 0
 	}
 	sc.manager.SyncAllSidecars()
-	if !sc.acquireOrRenewLease(now) {
-		return 0
-	}
-	minuteKey := now.Unix() / 60
 	botsList := sc.manager.Bots()
 	triggered := 0
-
+	// A lease holder may predate a newly created bot. Goal reservations
+	// coordinate per bot on disk, independent of the automation lease.
+	for _, b := range botsList {
+		if sc.manager.scheduleGoal(b.ID, now) {
+			triggered++
+		}
+	}
+	if !sc.acquireOrRenewLease(now) {
+		return triggered
+	}
+	minuteKey := now.Unix() / 60
 	for _, b := range botsList {
 		if b.Paused {
 			continue

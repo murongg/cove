@@ -97,6 +97,16 @@ For other agents, click the **Goal mode** label to see this session’s goal com
 
 When a command is unavailable in chat, choose **Open in TUI**. The target in the terminal toolbar lets you insert a command for review. Press Enter to submit it yourself. Multiline goals are copied instead. Check the CLI’s command list first, especially for plugins and older versions.
 
+### Long-term Bot goals
+
+Open a Claude Code or Codex bot and choose **Home → Long-term goals → + Goal**. Try “Track changes to the libraries we use. Flag breaking changes with links to release notes.” Keep Cove or `cove serve` running on the host. Web research depends on the CLI and account.
+
+Background research with Codex requires a CLI supporting `exec --ignore-user-config`. It uses CLI credentials and skips user `config.toml` settings, including MCP servers and custom model providers. Regular chats are unaffected.
+
+**Goal settings** applies to all goals for that bot. **Suggest** checks sources and recommends next steps. **Autonomous** also researches, drafts and adjusts the plan. You can pick a second bot to answer research questions. **Off** pauses background goals while existing automations keep running.
+
+The daily limit defaults to six agent turns shared across goals, including requests to the selected helper. A turn can use multiple model calls. The **Journal** shows the last 12 reports. If the bot asks for a decision or fails three times in a row, edit the objective as needed and resume. Review proposed goals and skills before saving. To delegate work, add the next step to your draft, review it and choose **Dispatch Worker**.
+
 ## Download & Installation
 
 ### Desktop ([Latest Release](https://github.com/murongg/cove/releases/latest))
