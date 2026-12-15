@@ -591,3 +591,96 @@ func TestZCodeLocalSessions(t *testing.T) {
 		t.Fatalf("batch loaded %+v", loaded)
 	}
 }
+
+func TestLocalDatabaseImports(t *testing.T) {
+	for _, p := range []Provider{ProviderOpenCode, ProviderHermes} {
+		t.Run(string(p), func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HERMES_HOME", root)
+			t.Setenv("OPENCODE_DB", filepath.Join(root, "opencode.db"))
+			path := os.Getenv("OPENCODE_DB")
+			schema := `
+			CREATE TABLE session(id TEXT,title TEXT,directory TEXT,time_updated INTEGER,parent_id TEXT,time_archived INTEGER);
+			CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT);
+			CREATE TABLE part(id TEXT,message_id TEXT,session_id TEXT,time_created INTEGER,data TEXT);
+			INSERT INTO session VALUES ('primary','Example','/mock',1700000000000,NULL,NULL);
+			INSERT INTO message VALUES ('u','primary',1,'{"role":"user"}'),
+				('a','primary',2,'{"role":"assistant","tokens":{"input":3,"output":2,"cache":{"read":4}}}');
+			INSERT INTO part VALUES
+				('t2','a','primary',2,'{"type":"text","text":"Answer"}'),
+				('t1','u','primary',1,'{"type":"text","text":"Prompt"}');
+		`
+			if p == ProviderHermes {
+				path = filepath.Join(root, "state.db")
+				schema = `
+				CREATE TABLE sessions(id TEXT,title TEXT,cwd TEXT,started_at REAL,parent_session_id TEXT,source TEXT,hidden INTEGER,archived INTEGER,created_source TEXT);
+				CREATE TABLE messages(id INTEGER,session_id TEXT,role TEXT,content TEXT,timestamp REAL,active INTEGER,reasoning TEXT,tool_calls TEXT,tool_call_id TEXT);
+				INSERT INTO sessions VALUES
+					('primary','Example','/mock',1700000000,NULL,'local',0,0,'tui'),
+					('hidden','Private','',1,NULL,'cli',1,0,NULL),
+					('other','Other','',1,NULL,'local',0,0,'telegram');
+				INSERT INTO messages VALUES
+					(0,'primary','system','ignore',1,1,NULL,NULL,NULL),
+					(1,'primary','user','Prompt',2,1,NULL,NULL,NULL),
+					(2,'primary','assistant','Old',3,0,NULL,NULL,NULL),
+					(3,'primary','assistant','Answer',4,1,'sample',NULL,NULL),
+					(4,'hidden','user','skip',5,1,NULL,NULL,NULL),
+					(5,'other','user','skip',6,1,NULL,NULL,NULL);
+			`
+			}
+			db, err := sqlite3.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if err := db.Exec("PRAGMA journal_mode=WAL;" + schema); err != nil {
+				t.Fatal(err)
+			}
+			sessions, err := ListLocalSessions(t.Context(), p)
+			if err != nil || len(sessions) != 1 || sessions[0].ID != "primary" || sessions[0].Dir != "/mock" || sessions[0].Title != "Example" || sessions[0].Updated.Unix() != 1700000000 {
+				t.Fatalf("sessions=%+v, err=%v", sessions, err)
+			}
+			loaded := LoadLocalSessions(t.Context(), sessions)
+			if len(loaded) != 1 {
+				t.Fatalf("loaded %+v", loaded)
+			}
+			turns := loaded[0].Transcript.Turns
+			if len(turns) != 2 || !turns[0].IsUser || turns[0].Text != "Prompt" || turns[1].Text != "Answer" {
+				t.Fatalf("turns %+v", turns)
+			}
+			if p == ProviderOpenCode && (turns[1].Usage == nil || turns[1].Usage.TotalTokens != 9) {
+				t.Fatalf("usage %+v", turns[1].Usage)
+			}
+		})
+	}
+}
+
+func TestOpenCodeV2LocalSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	t.Setenv("OPENCODE_DB", path)
+	db, err := sqlite3.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Exec(`
+		CREATE TABLE session_v2(id TEXT,title TEXT,directory TEXT,time_updated INTEGER,parent_id TEXT,time_archived INTEGER);
+		CREATE TABLE session_message(id TEXT,session_id TEXT,seq INTEGER,type TEXT,data TEXT);
+		CREATE TABLE session_part(message_id TEXT,session_id TEXT,ordinal INTEGER,type TEXT,data TEXT);
+		INSERT INTO session_v2 VALUES ('local','','/mock',1700000000000,NULL,NULL);
+		INSERT INTO session_message VALUES ('m0','local',0,'user','{"text":"Prompt"}'),
+			('m1','local',1,'assistant','{"tokens":{"input":3,"output":4}}'),
+			('m2','local',2,'idle','{}');
+		INSERT INTO session_part VALUES ('m1','local',0,'text','{"type":"text","text":"Response"}');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ListLocalSessions(t.Context(), ProviderOpenCode)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list %+v err %v", list, err)
+	}
+	tr, err := list[0].Load(t.Context())
+	if err != nil || tr.Title != "Prompt" || len(tr.Turns) != 2 || tr.Turns[1].Text != "Response" || tr.Turns[1].Usage == nil || tr.Turns[1].Usage.TotalTokens != 7 {
+		t.Fatalf("tr %+v err %v", tr, err)
+	}
+}

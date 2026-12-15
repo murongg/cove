@@ -31,7 +31,7 @@ type LoadedSession struct {
 }
 
 // LoadLocalSessions reads one picker selection, sharing a single SQLite snapshot
-// across ZCode sessions even when the live database has a large WAL.
+// across sessions from the same database even when the live database has a large WAL.
 func LoadLocalSessions(ctx context.Context, chosen []LocalSession) []LoadedSession {
 	var loaded []LoadedSession
 	if len(chosen) == 0 {
@@ -39,7 +39,8 @@ func LoadLocalSessions(ctx context.Context, chosen []LocalSession) []LoadedSessi
 	}
 	var db *sqlite3.Conn
 	first := chosen[0]
-	if first.provider == ProviderZCode {
+	switch first.provider {
+	case ProviderZCode, ProviderHermes, ProviderOpenCode:
 		if !regularSessionFile(first.path) {
 			return nil
 		}
@@ -93,16 +94,16 @@ func (s LocalSession) readTranscript(ctx context.Context, db *sqlite3.Conn) (Ses
 		return SessionTranscript{}, os.ErrNotExist
 	}
 	switch s.provider {
-	case ProviderZCode:
+	case ProviderZCode, ProviderOpenCode, ProviderHermes:
 		if db != nil {
-			return readZCodeTranscript(db, s.ID)
+			return readDatabaseTranscript(db, s.provider, s.ID)
 		}
 		db, closeDB, err := openReadOnlySQLiteSnapshot(ctx, s.path)
 		if err != nil {
 			return SessionTranscript{}, err
 		}
 		defer closeDB()
-		return readZCodeTranscript(db, s.ID)
+		return readDatabaseTranscript(db, s.provider, s.ID)
 	case ProviderClaude:
 		return readClaudeTranscript(ctx, s.path, s.ID)
 	case ProviderCodex:
@@ -122,7 +123,7 @@ func regularSessionFile(path string) bool {
 
 func SupportsLocalSessions(p Provider) bool {
 	switch p {
-	case ProviderClaude, ProviderCodex, ProviderPi, ProviderAntigravity, ProviderZCode:
+	case ProviderClaude, ProviderCodex, ProviderPi, ProviderAntigravity, ProviderZCode, ProviderOpenCode, ProviderHermes:
 		return true
 	}
 	return false
@@ -134,8 +135,8 @@ func ListLocalSessions(ctx context.Context, p Provider) ([]LocalSession, error) 
 	var roots []string
 	titles := map[string]string{}
 	switch p {
-	case ProviderZCode:
-		return listZCodeSessions(ctx)
+	case ProviderZCode, ProviderOpenCode, ProviderHermes:
+		return listDatabaseSessions(ctx, p)
 	case ProviderClaude:
 		if root := claudeConfigRoot(); root != "" {
 			roots = []string{filepath.Join(root, "projects")}

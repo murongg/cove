@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -152,7 +153,7 @@ func TestAgentsPageHistoryImport(t *testing.T) {
 			a.CLIStatus = make(map[agent.Provider]agent.CLIStatus)
 			for _, m := range availableModels {
 				p := agent.Provider(m.Provider)
-				a.CLIStatus[p] = agent.CLIStatus{Installed: p == agent.ProviderCodex || p == agent.ProviderZCode || p == agent.ProviderHermes}
+				a.CLIStatus[p] = agent.CLIStatus{Installed: p == agent.ProviderCodex || p == agent.ProviderZCode || p == agent.ProviderHermes || p == agent.ProviderGrok}
 			}
 			a.listSessions = agent.ListLocalSessions
 			a.PrefsPath = filepath.Join(root, "prefs.json")
@@ -173,6 +174,10 @@ func TestAgentsPageHistoryImport(t *testing.T) {
 				savePNG(t, filepath.Join(dir, "zcode-profile-"+locale+".png"), tt.Image())
 			}
 			click("Hermes")
+			if !tt.HasText(a.t("history.import")) {
+				t.Fatal("Hermes has no import action")
+			}
+			click("Grok Build")
 			if !tt.HasText(a.t("history.unsupported")) || tt.HasText(a.t("history.import")) {
 				t.Fatal("unsupported agent should explain availability")
 			}
@@ -192,5 +197,40 @@ func TestAgentsPageHistoryImport(t *testing.T) {
 				t.Fatalf("wrong session %+v", th)
 			}
 		})
+	}
+}
+
+func TestSupportedAgentProfilesOfferHistory(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+	a.clearDemoData()
+	a.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
+	a.CLIStatus = make(map[agent.Provider]agent.CLIStatus)
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode, ProviderPi}
+	for _, p := range providers {
+		a.CLIStatus[agent.Provider(p)] = agent.CLIStatus{Installed: true}
+	}
+	a.listSessions = func(_ context.Context, p agent.Provider) ([]agent.LocalSession, error) {
+		return []agent.LocalSession{{ID: "example", Title: string(p)}}, nil
+	}
+	a.Sync()
+	if err := tt.Click(a.t("agents.title")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range providers {
+		a.ensureSelectedAgent().Set(p)
+		tt.Frame()
+		if err := tt.Click(a.t("history.import")); err != nil {
+			t.Errorf("%s: %v", p, err)
+			continue
+		}
+		frameUntil(t, tt, "import offer", func() bool { return a.sig.historyOpen.Peek() })
+		if a.history.sessions[0].Title != string(p) {
+			t.Fatalf("opened wrong provider for %v", p)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Key(0, ui.KeyEscape)
+		frameUntil(t, tt, "dismiss", func() bool { return a.history.provider == "" })
+		tt.Advance(300 * time.Millisecond)
 	}
 }
