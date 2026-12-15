@@ -1179,6 +1179,41 @@ func TestConnectorCLIModeProbeEnableReuseAndPrompt(t *testing.T) {
 	}
 }
 
+func TestConnectorCLIAliasesAndAtlassianACLI(t *testing.T) {
+	expectBins := map[ConnectorKind][]string{
+		ConnectorNeon:      {"neonctl", "neon"},
+		ConnectorNetlify:   {"netlify", "ntl"},
+		ConnectorAtlassian: {"acli"},
+	}
+	for kind, want := range expectBins {
+		specs := ConnectorCLIsForKind(kind)
+		got := make([]string, 0, len(specs))
+		for _, sp := range specs {
+			got = append(got, sp.Binary)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("ConnectorCLIsForKind(%q) = %v, want %v", kind, got, want)
+		}
+	}
+
+	statuses := ProbeConnectorCLIs(
+		context.Background(),
+		ConnectorAtlassian,
+		func(bin string) (string, error) {
+			if bin == "acli" {
+				return "/usr/local/bin/acli", nil
+			}
+			return "", errors.New("not found")
+		},
+		func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			return []byte("Authenticated as demo@example.com\n"), nil
+		},
+	)
+	if len(statuses) != 1 || !statuses[0].Installed || !statuses[0].Authenticated {
+		t.Fatalf("expected acli installed & authenticated, got %+v", statuses)
+	}
+}
+
 func TestGoogleMultiMCPPresetsResolution(t *testing.T) {
 	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
 	if err != nil {
