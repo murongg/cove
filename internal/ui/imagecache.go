@@ -35,6 +35,7 @@ type cachedImage struct {
 	done, loading bool
 	lastChecked   time.Time
 	usedInSidebar bool
+	usedInBots    bool
 	lastUsed      uint64
 	evicted       weak.Pointer[ui.Bitmap]
 }
@@ -223,6 +224,7 @@ func (a *App) loadImage(target string, cache *imageCache, remote, inSidebar bool
 		entry = a.lightboxImage
 	}
 	entry.usedInSidebar = entry.usedInSidebar || inSidebar
+	entry.usedInBots = entry.usedInBots || a.activePage == "bots"
 	now := time.Now()
 	due := !remote && (a.Win == nil || now.Sub(entry.lastChecked) >= imageStatInterval)
 	retry := remote && inSidebar && entry.err != nil && now.Sub(entry.lastChecked) >= avatarRetryInterval
@@ -246,39 +248,7 @@ func (a *App) loadImage(target string, cache *imageCache, remote, inSidebar bool
 		return decodeImage(data, maxSide)
 	}
 	apply := func(result imageResult) {
-		if cache == nil && a.lightboxImage != entry || cache != nil && cache.entries[key] != entry {
-			return
-		}
-		entry.loading = false
-		if result.unchanged {
-			return
-		}
-		changed := !entry.done || entry.err == nil || result.err == nil
-		entry.done = true
-		if cache == nil {
-			entry.imageResult = result
-		} else {
-			cache.replace(entry, result)
-		}
-		if a.Win == nil || !changed {
-			return
-		}
-		if cache == nil {
-			a.markOverlays()
-			return
-		}
-		a.markChat()
-		if entry.usedInSidebar {
-			a.markSidebar()
-		}
-		if !remote && a.LightboxImagePath == target {
-			// The active original has its own lifetime, but a file rewrite
-			// invalidates both the preview and the lightbox.
-			if a.lightboxImage != nil {
-				a.lightboxImage.lastChecked = time.Time{}
-			}
-			a.markOverlays()
-		}
+		a.applyCachedImageResult(target, key, cache, entry, remote, result, a.Win != nil)
 	}
 	if win := a.Win; win != nil {
 		go func() {
@@ -289,4 +259,45 @@ func (a *App) loadImage(target string, cache *imageCache, remote, inSidebar bool
 		apply(load())
 	}
 	return entry
+}
+
+func (a *App) applyCachedImageResult(target, key string, cache *imageCache, entry *cachedImage, remote bool, result imageResult, notify bool) {
+	if cache == nil && a.lightboxImage != entry || cache != nil && cache.entries[key] != entry {
+		return
+	}
+	entry.loading = false
+	if result.unchanged {
+		return
+	}
+	changed := !entry.done || entry.err == nil || result.err == nil
+	entry.done = true
+	if cache == nil {
+		entry.imageResult = result
+	} else {
+		cache.replace(entry, result)
+	}
+	if !notify || !changed {
+		return
+	}
+	if cache == nil {
+		a.markOverlays()
+		return
+	}
+	a.markChat()
+	// Bot chats subscribe to botsRev (not just chatRev); notify them when an
+	// async decode finishes so persisted attachment thumbnails swap in promptly.
+	if a.activePage == "bots" || entry.usedInBots {
+		a.markBots()
+	}
+	if entry.usedInSidebar {
+		a.markSidebar()
+	}
+	if !remote && a.LightboxImagePath == target {
+		// The active original has its own lifetime, but a file rewrite
+		// invalidates both the preview and the lightbox.
+		if a.lightboxImage != nil {
+			a.lightboxImage.lastChecked = time.Time{}
+		}
+		a.markOverlays()
+	}
 }

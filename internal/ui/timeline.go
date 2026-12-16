@@ -118,6 +118,8 @@ func (a *App) bindRenderThread(t *Thread) func() {
 	a.renderingThread = t
 	if t != nil {
 		a.renderingWorktreePath = t.WorktreePath
+	} else {
+		a.renderingWorktreePath = ""
 	}
 	return func() {
 		a.renderingThread, a.renderingWorktreePath = prevThread, prevPath
@@ -130,6 +132,8 @@ func (a *App) bindRenderMarkdownContext(pane *ChatPane, t *Thread, opts *markdow
 	a.renderingThread = t
 	if t != nil {
 		a.renderingWorktreePath = t.WorktreePath
+	} else {
+		a.renderingWorktreePath = ""
 	}
 	if opts != nil {
 		a.renderingMDOpts = opts

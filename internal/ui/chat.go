@@ -1854,7 +1854,9 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				).
 				Children(func() {
 					if len(m.Attachments) > 0 {
-						a.renderAttachmentStrip(pal, "msg-att-"+m.ID, m.Attachments, false, nil)
+						a.renderAttachmentStripWithLightbox(pal, "msg-att-"+m.ID, m.Attachments, false, nil, func() []string {
+							return collectThreadImages(t)
+						})
 					}
 					if strings.TrimSpace(m.Text) != "" {
 						wt := ""
