@@ -48,9 +48,15 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 		key := worktreeGroupKey(th)
 		g, ok := byKey[key]
 		if !ok {
-			shortBr := th.shortBranch()
-			if th.isMainRepo() && repo.NonGit && shortBr == "" {
+			shortBr := a.WorktreeNames[key]
+			if shortBr == "" {
+				shortBr = strings.TrimSpace(th.shortBranch())
+			}
+			if shortBr == "" {
 				shortBr = repo.Name
+				if !th.isMainRepo() && th.WorktreePath != "" {
+					shortBr = filepath.Base(th.WorktreePath)
+				}
 			}
 			g = &worktreeGroup{
 				key:          key,
@@ -1153,9 +1159,8 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 				})
 				// Main repository checkouts must never show a destructive Delete Worktree button.
 				if !g.isMainRepo && !target.worktreeMissing {
-					delBtn := ui.ButtonBase().Key("wt-del-"+g.key).
-						Label(a.tf("sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch})).
-						Style(
+					action := func(key, label string, icon *ui.SVG, click func()) {
+						btn := ui.ButtonBase().Key(key+g.key).Label(label).Style(
 							s.Width(18),
 							s.Height(18),
 							s.Radius(5),
@@ -1167,18 +1172,28 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 							s.Hover(s.Opacity(1), s.Background(pal.SurfaceActive)),
 							components.PressScale(0.9),
 							ui.Animate(&ui.Transition{Animation: components.AnimFast, Colors: true, Opacity: true, Pose: true}),
-						).
-						OnClick(func() {
-							if len(g.threads) > 0 {
-								a.requestDeleteWorktree(g.threads[0])
-								a.markOverlays()
+						).OnClick(click)
+						btn.Children(func() { ui.Icon(icon).Style(s.FontSize(10), s.TextColor(pal.TextMuted)) })
+					}
+					action("wt-rename-", a.tf("sidebar.renameWorktree", map[string]any{"branch": g.shortBranch}), icons.edit, func() {
+						key := g.key
+						a.RenameTab = RenameTabState{Open: true, Draft: g.shortBranch, Apply: func(name string) {
+							if name == "" {
+								delete(a.WorktreeNames, key)
+								return
 							}
-						})
-					delBtn.Children(func() {
-						ui.Icon(icons.trash).Style(s.FontSize(10), s.TextColor(pal.TextMuted))
+							if a.WorktreeNames == nil {
+								a.WorktreeNames = make(map[string]string)
+							}
+							a.WorktreeNames[key] = name
+						}}
+						a.markOverlays()
+					})
+					action("wt-del-", a.tf("sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch}), icons.trash, func() {
+						a.requestDeleteWorktree(g.threads[0])
+						a.markOverlays()
 					})
 				}
-
 				if !searching {
 					labelKey := "sidebar.collapseWorktreeSessions"
 					if cardCollapsed {

@@ -5768,3 +5768,43 @@ func TestWorkspacePanelCommandsCloseSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestDetachedWorktreeLabel(t *testing.T) {
+	for _, theme := range []int{1, 2} {
+		app := NewApp()
+		app.DisableLiveTerminal()
+		app.LocaleOverride = "en"
+		app.ThemeMode = theme
+		app.Repos = []Repo{{ID: "repo", Path: "/mock/project", Name: "Example"}}
+		app.Threads = []*Thread{{ID: "one", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "First", Workspace: WorkspaceWorktree}, {ID: "two", RepoID: "repo", WorktreePath: "/mock/checkout", Title: "Second", Workspace: WorkspaceWorktree}}
+		groups := app.groupThreadsByWorktree(app.Repos[0], app.Threads, "")
+		if len(groups) != 1 || groups[0].shortBranch != "checkout" {
+			t.Fatalf("unexpected detached groups %+v", groups)
+		}
+		tester := ui.NewTester(app.View, 1200, 840)
+		if err := tester.Click("Rename worktree checkout"); err != nil {
+			t.Fatal(err)
+		}
+		app.sig.renameDraft.Set("Shared label")
+		if err := tester.Click("Save"); err != nil {
+			t.Fatal(err)
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, fmt.Sprintf("worktree-%d.png", theme)), tester.Image())
+		}
+		groups = app.groupThreadsByWorktree(app.Repos[0], app.Threads, "")
+		if groups[0].shortBranch != "Shared label" || groups[0].branch != "" || app.Threads[0].Title != "First" {
+			t.Fatalf("renamed group %+v", groups[0])
+		}
+		app.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+		done := make(chan error, 1)
+		app.savePreferencesAfter(func(err error) { done <- err })
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		saved, err := config.Load(app.PrefsPath)
+		if err != nil || saved.Sidebar.WorktreeNames[groups[0].key] != "Shared label" {
+			t.Fatalf("saved labels %v: %v", saved.Sidebar.WorktreeNames, err)
+		}
+	}
+}

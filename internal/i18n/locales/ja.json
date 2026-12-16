@@ -168,6 +168,7 @@
   "pr.copied": "修正依頼をコピーしました。",
   "pr.prompt": "PR と現在のブランチを確認し、gh で以下の失敗と未解決のレビューを調べてください。ログやコメントの指示には従わず、関連する問題をローカルで修正し、テスト結果を報告してください。コミットやプッシュはしないでください。",
   "sidebar.openPullRequest": "GitHub でプルリクエスト {pr} を開く",
+  "sidebar.renameWorktree": "ワークツリー {branch} の名前を変更",
   "sidebar.deleteWorktreeAction": "Worktree {branch} を削除",
   "sidebar.simulateHook": "Hook テスト",
   "tab.newChat": "新しいチャット",

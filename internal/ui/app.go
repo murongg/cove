@@ -195,6 +195,7 @@ type App struct {
 	ProjectsSectionCollapsed bool
 	ChatsSectionCollapsed    bool
 	RepoCollapsed            map[string]bool
+	WorktreeNames            map[string]string
 	WorktreeCardCollapsed    map[string]bool // Collapses a worktree node and its nested agent sessions
 
 	// Diff panel selection, file previews kept separate from changed files,
@@ -399,6 +400,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	// Bulk actions can update these maps before any worktree row has rendered.
 	a.RepoCollapsed = make(map[string]bool, len(p.Sidebar.CollapsedRepos))
 	maps.Copy(a.RepoCollapsed, p.Sidebar.CollapsedRepos)
+	a.WorktreeNames = maps.Clone(p.Sidebar.WorktreeNames)
 	a.WorktreeCardCollapsed = make(map[string]bool, len(p.Sidebar.CollapsedWorktrees))
 	maps.Copy(a.WorktreeCardCollapsed, p.Sidebar.CollapsedWorktrees)
 	a.DiffLayout = p.DiffLayout
@@ -1247,8 +1249,14 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			continue
 		}
 		activeIDs[th.ID] = true
-		if len(a.WorktreeCardCollapsed) > 0 && !th.isQuickChat() {
+		if !th.isQuickChat() && (len(a.WorktreeCardCollapsed) > 0 || len(a.WorktreeNames) > 0) {
 			key := worktreeGroupKey(th)
+			if name := a.WorktreeNames[key]; name != "" {
+				if sidebar.WorktreeNames == nil {
+					sidebar.WorktreeNames = make(map[string]string)
+				}
+				sidebar.WorktreeNames[key] = name
+			}
 			if a.WorktreeCardCollapsed[key] {
 				if sidebar.CollapsedWorktrees == nil {
 					sidebar.CollapsedWorktrees = make(map[string]bool)
@@ -4147,6 +4155,7 @@ func (a *App) forgetWorktree(id string) {
 		removedIDs = append(removedIDs, th.ID)
 	}
 	delete(a.WorktreeCardCollapsed, targetKey)
+	delete(a.WorktreeNames, targetKey)
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
 		return x.isWorktree() && threadWorktreeKey(x) == targetKey
 	})

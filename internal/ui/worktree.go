@@ -62,6 +62,7 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 			continue
 		}
 		delete(a.WorktreeCardCollapsed, key)
+		delete(a.WorktreeNames, key)
 		for _, th := range group {
 			removed[th] = true
 			a.cleanupThreadState(th.ID, th.WorktreePath)

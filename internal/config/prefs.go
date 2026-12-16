@@ -235,12 +235,13 @@ type SavedPane struct {
 
 // SavedSidebar records the user's folds independently of temporary search results.
 type SavedSidebar struct {
-	Hidden             bool            `json:"hidden,omitempty"`
-	PinnedCollapsed    bool            `json:"pinned_collapsed,omitempty"`
-	ProjectsCollapsed  bool            `json:"projects_collapsed,omitempty"`
-	ChatsCollapsed     bool            `json:"chats_collapsed,omitempty"`
-	CollapsedRepos     map[string]bool `json:"collapsed_repos,omitempty"`
-	CollapsedWorktrees map[string]bool `json:"collapsed_worktrees,omitempty"`
+	Hidden             bool              `json:"hidden,omitempty"`
+	PinnedCollapsed    bool              `json:"pinned_collapsed,omitempty"`
+	ProjectsCollapsed  bool              `json:"projects_collapsed,omitempty"`
+	ChatsCollapsed     bool              `json:"chats_collapsed,omitempty"`
+	CollapsedRepos     map[string]bool   `json:"collapsed_repos,omitempty"`
+	WorktreeNames      map[string]string `json:"worktree_names,omitempty"`
+	CollapsedWorktrees map[string]bool   `json:"collapsed_worktrees,omitempty"`
 }
 
 // Preferences stores Cove's first-launch and workspace settings.
