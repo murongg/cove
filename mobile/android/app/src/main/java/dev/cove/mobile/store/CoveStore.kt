@@ -103,8 +103,12 @@ data class CoveUiState(
         return choices.firstOrNull { it.key == taskPermissions[provider] } ?: PermissionMode.HOST
     }
 
+    fun composerChoices(thread: AgentThread): List<PermissionMode> =
+        thread.permissions?.let { listOf(PermissionMode.HOST) + it }
+            ?: permissionChoices(thread.provider, legacy = true)
+
     fun composerPermission(thread: AgentThread): PermissionMode {
-        val choices = permissionChoices(thread.provider, legacy = true)
+        val choices = composerChoices(thread)
         if (choices == PermissionMode.entries) return permissionMode
         val override = threadPermissionOverrides[thread.id]
         return choices.firstOrNull { it.key == override } ?: PermissionMode.HOST
@@ -762,7 +766,7 @@ class CoveStore(
     }
 
     fun selectComposerPermission(mode: PermissionMode, thread: AgentThread) {
-        if (_state.value.permissionChoices(thread.provider, legacy = true) == PermissionMode.entries) {
+        if (_state.value.composerChoices(thread) == PermissionMode.entries) {
             setPermissionMode(mode)
         } else {
             // A remembered default for new tasks must never override another existing thread.
@@ -770,7 +774,7 @@ class CoveStore(
                 val overrides = cur.threadPermissionOverrides
                 cur.copy(threadPermissionOverrides = if (mode == PermissionMode.HOST) overrides - thread.id else overrides + (thread.id to mode.key))
             }
-            rememberPermission(mode, thread.provider)
+            if (thread.permissions == null) rememberPermission(mode, thread.provider)
         }
     }
 

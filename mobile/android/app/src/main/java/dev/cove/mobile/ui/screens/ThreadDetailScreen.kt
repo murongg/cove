@@ -691,7 +691,7 @@ private fun ComposerDock(
     }
     var modelMenuOpen by remember { mutableStateOf(false) }
     var permMenuOpen by remember { mutableStateOf(false) }
-    val permissions = state.permissionChoices(thread.provider, legacy = true)
+    val permissions = state.composerChoices(thread)
     val selectedPermission = state.composerPermission(thread)
     val activePermission = if (selectedPermission == PermissionMode.HOST) {
         permissions.firstOrNull { it.wireValue == thread.hostPermissionMode } ?: selectedPermission

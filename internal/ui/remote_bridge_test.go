@@ -1144,3 +1144,20 @@ func TestCanceledDiffRefreshDoesNotStartWork(t *testing.T) {
 		t.Fatalf("canceled refresh should exit before starting Git, got %v", err)
 	}
 }
+
+func TestRemoteWorkspaceModes(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.Provider, th.WorktreePath = ProviderOpenCode, t.TempDir()
+	a.applySessionConfig(th, &Message{}, &agent.SessionConfig{Modes: []agent.PermissionOption{{ID: "allow-all", Label: "Sample"}, {ID: "plan", Label: "Review"}}})
+	d := desktopRemoteAdapter{app: a}
+	remote := d.convertThreadLocked(th, nil, true)
+	if len(remote.Permissions) < 2 || remote.Permissions[0].ID != "opencode:allow-all" || remote.Permissions[1].ID != "plan" {
+		t.Fatalf("remote modes=%v", remote.Permissions)
+	}
+	th.WorktreePath = t.TempDir()
+	if got := d.convertThreadLocked(th, nil, false); len(got.Permissions) != 0 {
+		t.Fatalf("other workspace modes=%v", got.Permissions)
+	}
+}

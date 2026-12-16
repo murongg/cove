@@ -137,6 +137,7 @@ type Thread struct {
 	QueuedMessages []Message            `json:"queued_messages"`
 	Diffs          []DiffFile           `json:"diffs,omitempty"`
 	PermissionMode agent.PermissionMode `json:"permission_mode,omitempty"`
+	Permissions    []PermissionOption   `json:"permissions,omitempty"`
 	customTitle    string
 	serviceTier    string
 	queue          []queuedMessage
