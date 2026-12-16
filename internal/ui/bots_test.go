@@ -66,14 +66,9 @@ func TestBotLiveRunnerStreamingAndSessionResume(t *testing.T) {
 	a.bots.composerDraft.Set("你好")
 	a.sendBotChatPrompt(bot.ID, chatID)
 
-	// Wait for synthetic goroutine to finish cleanly.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if !a.isBotRunActive(a.botRunKey(botViewChat, bot.ID+":"+chatID)) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	frameUntil(t, tt, "bot completion", func() bool {
+		return !a.isBotRunActive(a.botRunKey(botViewChat, bot.ID+":"+chatID))
+	})
 	tt.Frame()
 
 	updated := mgr.BotByID(bot.ID)
@@ -2053,6 +2048,275 @@ func TestBotGoalsHome(t *testing.T) {
 				edited := m.GoalBoards()[b.ID].Goals[0]
 				return edited.Objective == "Updated mock objective" && edited.Helper == "" && a.bots.goals.draft == nil
 			})
+		})
+	}
+}
+
+func TestBotChatQuestions(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "zh-Hans", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock Scout", Provider: "pi", PermissionMode: "Full access"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := b.Chats[0].ID
+			other, err := mgr.CreateChat(b.ID, "Other chat")
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := make(streamRunner, 1)
+			done := make(chan struct{})
+			a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+				events <- emit
+				return agent.NewRunHandle(func() {}, done), nil
+			})
+			a.openBotChat(b.ID, id)
+			a.startBotChatTurn(b, id, "Ask me")
+			emit := events.awaitStart(t)
+			defer func() {
+				close(done)
+				frameUntil(t, tt, "bot exit", func() bool { return !a.isBotRunActive(a.botRunKey(botViewChat, b.ID+":"+id)) })
+			}()
+			emit(agent.Event{Kind: agent.EventToolStart, ToolLabel: "ask_user_question"})
+			tt.Frame()
+			ask := func(q agent.QuestionItem) *captureQuestionReply {
+				t.Helper()
+				r := &captureQuestionReply{pending: true}
+				emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: r, Questions: []agent.QuestionItem{q}})
+				tt.Frame()
+				tt.Advance(220 * time.Millisecond)
+				if !tt.HasText(q.Prompt) || !r.Pending() {
+					t.Fatalf("missing pending question %q", q.Prompt)
+				}
+				return r
+			}
+			const prompt = "Choose a color"
+			choice := ask(agent.QuestionItem{
+				Prompt: prompt, Required: true, HasOther: true,
+				Options: []agent.QuestionOption{{Number: 1, Label: "Red"}, {Number: 2, Label: "Blue"}},
+			})
+			if err := tt.Click("2. Blue"); err != nil {
+				t.Fatal(err)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot-question-"+locale+".png"), tt.Image())
+			}
+			a.openBotChat(b.ID, other.ID)
+			tt.Frame()
+			if tt.HasText(prompt) {
+				t.Fatal("question leaked to another chat")
+			}
+			a.openBotChat(b.ID, id)
+			tt.Frame()
+			if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+				t.Fatal(err)
+			}
+			if choice.Pending() || len(choice.answers) != 1 || len(choice.answers[0].Selected) != 1 || choice.answers[0].Selected[0] != 1 {
+				t.Fatalf("wrong reply: %+v", choice)
+			}
+			edit := ask(agent.QuestionItem{
+				Prompt: "Edit note", Required: true,
+				TextInput: &agent.QuestionTextInput{Multiline: true, Prefill: "  sample\n"},
+			})
+			if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+				t.Fatal(err)
+			}
+			if len(edit.answers) != 1 || edit.answers[0].Other != "  sample\n" {
+				t.Fatalf("wrong text reply: %+v", edit)
+			}
+			skip := ask(agent.QuestionItem{Prompt: "Optional note", TextInput: &agent.QuestionTextInput{}})
+			if err := tt.Click(a.t("rename.cancel")); err != nil {
+				t.Fatal(err)
+			}
+			if skip.Pending() || skip.answers != nil || tt.HasText("Optional note") {
+				t.Fatal("cancel did not dismiss the request")
+			}
+			expired := ask(agent.QuestionItem{Prompt: "Expired note", TextInput: &agent.QuestionTextInput{}})
+			expired.pending = false
+			emit(agent.Event{Kind: agent.EventQuestions})
+			tt.Frame()
+			if tt.HasText("Expired note") {
+				t.Fatal("withdrawn question still visible")
+			}
+			empty := &captureQuestionReply{pending: true}
+			emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: empty})
+			tt.Frame()
+			if empty.Pending() || empty.answers != nil {
+				t.Fatal("empty question must be declined")
+			}
+		})
+	}
+}
+
+func TestBotAutomationDeclinesQuestions(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	reply := &captureQuestionReply{pending: true}
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		emit(agent.Event{Kind: agent.EventQuestions, Questions: []agent.QuestionItem{{Prompt: "Choose"}}, QuestionRequest: reply})
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	_, err := a.newDesktopBotExecutor()(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
+	if err != nil || reply.Pending() || reply.answers != nil {
+		t.Fatalf("expected cancellation, got %+v, %v", reply, err)
+	}
+}
+
+func TestBotAsyncQuestions(t *testing.T) {
+	for _, mode := range []string{"during", "after", "skip", "stop", "reset", "other-chat", "worker", "group", "busy"} {
+		t.Run(mode, func(t *testing.T) {
+			a, tt := newHeadlessApp(mode == "after", "en")
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock", Provider: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.ToggleUpkeep(b.ID, "auto_memory"); err != nil {
+				t.Fatal(err)
+			}
+			id := b.Chats[0].ID
+			key := a.botRunKey(botViewChat, b.ID+":"+id)
+			events := make(streamRunner, 3)
+			requests := make(chan agent.RunRequest, 3)
+			done := make(chan struct{})
+			a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+				requests <- req
+				events <- emit
+				return agent.NewRunHandle(func() {}, done), nil
+			})
+			threadID := "bot::" + b.ID + "::" + id
+			switch mode {
+			case "worker":
+				worker, err := mgr.RegisterWorker(b.ID, bots.BotWorker{ChatID: id, Title: "Mock worker", WorktreePath: t.TempDir()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				key = a.botRunKey(botViewWorker, worker.ID)
+				threadID = "bot-wk::" + b.ID + "::" + worker.ID
+				a.openBotWorker(b.ID, worker.ID)
+				a.startBotWorkerTurn(b, worker.ID, "Ask")
+			case "group":
+				other, err := mgr.CreateBot(bots.CreateBotInput{Name: "Another", Provider: "codex"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				g, err := mgr.CreateGroup("Team", []string{other.ID, b.ID}, "mention")
+				if err != nil {
+					t.Fatal(err)
+				}
+				key = a.botRunKey(botViewGroup, g.ID+":"+b.ID)
+				threadID = "bot-grp-" + g.ID + "-" + b.ID
+				a.openBotGroup(g.ID)
+				a.startBotGroupTurn(g.ID, "@Mock Ask")
+			default:
+				a.openBotChat(b.ID, id)
+				a.startBotChatTurn(b, id, "Ask")
+			}
+			emit := events.awaitStart(t)
+			<-requests
+			defer func() {
+				select {
+				case <-done:
+				default:
+					close(done)
+				}
+				frameUntil(t, tt, "exit", func() bool { return !a.isBotRunActive(key) })
+			}()
+			q := mockAsyncQuestion()
+			emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
+			emit(agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + q.Text})
+			emit(q)
+			emit(agent.Event{Kind: agent.EventText, Text: "\n\nStill working."})
+			tt.Frame()
+			tt.Advance(220 * time.Millisecond)
+			if !tt.HasText(a.t("chat.questionSkip")) || strings.Count(strings.Join(tt.Texts(), "\n"), "Which shape?") != 1 || !tt.HasText("Still working.") {
+				t.Fatal("expected one optional question with surrounding text")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot-async-"+mode+".png"), tt.Image())
+			}
+			finish := func() {
+				emit(agent.Event{Kind: agent.EventDone})
+				close(done)
+				frameUntil(t, tt, "completion", func() bool { return !a.isBotRunActive(key) })
+				tt.Frame()
+			}
+			if mode == "after" || mode == "busy" {
+				finish()
+			}
+			if mode == "busy" {
+				done = make(chan struct{})
+				a.startBotChatTurn(b, id, "Next")
+				emit = events.awaitStart(t)
+				<-requests
+				tt.Frame()
+			}
+			if mode == "skip" {
+				if err := tt.Click(a.t("chat.questionSkip")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := tt.Click("2. Square"); err != nil {
+					t.Fatal(err)
+				}
+				if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "busy" {
+				if !tt.HasText(a.t("chat.questionSkip")) || !a.isBotRunActive(key) {
+					t.Fatal("lost the reply while another turn was active")
+				}
+				finish()
+				if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode != "after" {
+				if !a.isBotRunActive(key) || len(requests) > 0 {
+					t.Fatal("response interrupted active turn")
+				}
+				if mode == "reset" {
+					if err := mgr.ResetChatSession(b.ID, id, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "other-chat" {
+					ch, err := mgr.CreateChat(b.ID, "Other")
+					if err != nil {
+						t.Fatal(err)
+					}
+					a.openBotChat(b.ID, ch.ID)
+				}
+				if mode == "stop" {
+					a.cancelBotRun(key)
+				}
+				finish()
+			}
+			if mode == "skip" || mode == "stop" || mode == "reset" {
+				if tt.HasText(a.t("chat.questionSkip")) || len(requests) > 0 {
+					t.Fatal("unexpected follow-up")
+				}
+				return
+			}
+			frameUntil(t, tt, "follow-up", func() bool { return len(requests) > 0 })
+			req := <-requests
+			if req.Prompt != "> Which shape?\n\nSquare" || req.SessionID != "mock-session" || req.ThreadID != threadID {
+				t.Fatal("incorrect follow-up", req.Prompt, req.SessionID, req.ThreadID)
+			}
 		})
 	}
 }

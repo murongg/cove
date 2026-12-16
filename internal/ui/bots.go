@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/git"
@@ -45,10 +46,18 @@ const (
 	botMemJSON
 )
 
+type botQuestions struct {
+	cards  []*QuestionCardState
+	queued []string
+	send   func(string) bool
+}
+
 type botsUIState struct {
 	goals botGoalEditor
 	mgr   *bots.Manager
 	runs  botActiveRuns
+	// Live replies belong to the originating message and must never enter persisted bot history.
+	questions map[string]*botQuestions
 
 	// Navigation & selection state inside Bots view.
 	viewKind    botViewKind
@@ -230,6 +239,7 @@ func (a *App) ensureBotsCollapsed() *ui.Signal[bool] {
 func (a *App) ensureBotsState() *botsUIState {
 	if a.bots == nil {
 		a.bots = &botsUIState{
+			questions:             make(map[string]*botQuestions),
 			editorOpen:            ui.NewSignal(false),
 			inspectorOpen:         true,
 			collapsed:             ui.NewSignal(false),
@@ -1274,6 +1284,7 @@ type botMsgSnapshot struct {
 	workerStat      string
 	itemRef         string
 	itemResolved    string
+	questionIDs     string
 }
 
 func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot {
@@ -1302,6 +1313,17 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 		offerStatus:     m.OfferStatus,
 		workerRef:       m.WorkerRef,
 		itemRef:         m.ItemRef,
+	}
+	if q := st.questions[m.ID]; q != nil {
+		q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
+			return card.Submitted || card.Skipped || (!card.ReplyAsMessage && !card.Responder.Pending())
+		})
+		for _, card := range q.cards {
+			snap.questionIDs += card.ID + " "
+		}
+		if len(q.cards) == 0 {
+			delete(st.questions, m.ID)
+		}
 	}
 	if m.Kind == "offer_create_bot" && m.CreateBotOffer != nil {
 		snap.createBotLive = fmt.Sprintf("%s:%s:%s:%s", m.OfferStatus, m.CreateBotOffer.Name, m.CreateBotOffer.Provider, m.CreateBotOffer.CreatedBotID)
@@ -1762,6 +1784,58 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	})
 }
 
+func (a *App) botMessageText(m bots.BotMessage) string {
+	if q := a.bots.questions[m.ID]; q != nil {
+		msg := Message{LiveQuestions: q.cards}
+		return msg.withoutQuestionEcho(m.Text, len(m.Text))
+	}
+	return m.Text
+}
+
+func (q *botQuestions) reply(card *QuestionCardState, answers []agent.QuestionAnswer) bool {
+	if card.Submitted || card.Skipped {
+		return false
+	}
+	if !card.ReplyAsMessage {
+		return card.Responder.Reply(answers) || !card.Responder.Pending()
+	}
+	if answers == nil {
+		card.Skipped = true
+		return true
+	}
+	text := agent.FormatAsyncReply(card.Questions, answers)
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	// Queue until the turn finishes so an optional answer cannot interrupt a blocking request.
+	if q.send == nil {
+		q.queued = append(q.queued, text)
+	} else if !q.send(text) {
+		return false
+	}
+	card.Submitted = true
+	return true
+}
+
+func (a *App) renderBotQuestions(pal components.Palette, msgID string) {
+	q := a.bots.questions[msgID]
+	if q == nil {
+		return
+	}
+	for _, card := range q.cards {
+		reply := func(answers []agent.QuestionAnswer) {
+			if q.reply(card, answers) {
+				a.markBots()
+			}
+		}
+		a.questionForm(pal, "bot-"+msgID, card.ID, nil, card, true, questionActions{
+			focus:  func() {},
+			submit: func() { reply(card.questionAnswers()) },
+			cancel: func() { reply(nil) },
+		})
+	}
+}
+
 func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage) {
 	switch m.Kind {
 	case "origin":
@@ -1811,7 +1885,9 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 	default:
 		ui.Column().Key("amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			a.renderBotWorklog(pal, m)
-			if m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
+			m.Text = a.botMessageText(m)
+			waiting := a.bots.questions[m.ID] != nil
+			if m.Streaming && !waiting && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Padding(2, 0)).Children(func() {
 					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -1824,7 +1900,8 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 					markdown.View(m.Text, &a.MarkdownOpts).Style(s.FontWeight(components.WeightRegular))
 				}
 			}
-			if m.Streaming && strings.TrimSpace(m.Text) != "" {
+			a.renderBotQuestions(pal, m.ID)
+			if m.Streaming && !waiting && strings.TrimSpace(m.Text) != "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 					ui.Text(a.t("status.running")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
@@ -2750,7 +2827,8 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							}
 						})
 					})
-					if m.Streaming && strings.TrimSpace(m.Text) == "" {
+					m.Text = a.botMessageText(m)
+					if m.Streaming && st.questions[m.ID] == nil && strings.TrimSpace(m.Text) == "" {
 						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 0, 27)).Children(func() {
 							ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 							ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -2767,6 +2845,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							}
 						})
 					}
+					a.renderBotQuestions(pal, m.ID)
 				})
 				return
 			}

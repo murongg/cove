@@ -624,6 +624,43 @@ func TestBotProjectsFromLegacyHost(t *testing.T) {
 	}
 }
 
+type botQuestionRunner struct{ declined bool }
+
+func (r *botQuestionRunner) Pending() bool { return !r.declined }
+func (r *botQuestionRunner) Reply(answers []agent.QuestionAnswer) bool {
+	r.declined = answers == nil
+	return r.declined
+}
+func (r *botQuestionRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	emit(agent.Event{Kind: agent.EventQuestions, Questions: []agent.QuestionItem{{Prompt: "Mock question"}}, QuestionRequest: r})
+	done := make(chan struct{})
+	close(done)
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestRemoteBotsDeclineQuestions(t *testing.T) {
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &botQuestionRunner{}
+	_, err = newResidentBotExecutor(r, mgr)(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
+	if err != nil || !r.declined {
+		t.Errorf("resident bot left question pending: %v", err)
+	}
+	r.declined = false
+	h := newBotsHub(mgr, r)
+	done := make(chan struct{})
+	h.streamRemoteBotTurn("mock", agent.RunRequest{Provider: agent.ProviderPi}, "mock", "chat", "", nil,
+		func(f func(*bots.BotMessage), _ bool) { f(&bots.BotMessage{}) },
+		func(bool) { close(done) },
+	)
+	<-done
+	if !r.declined {
+		t.Fatal("remote bot left question pending")
+	}
+}
+
 func TestResidentWorkspaceModes(t *testing.T) {
 	if got := bots.ParsePermissionMode(agent.ProviderMiMoCode, "mimocode:Sample-X"); got != "mimocode:Sample-X" {
 		t.Errorf("custom mode=%q", got)

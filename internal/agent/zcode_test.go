@@ -689,6 +689,12 @@ func TestZCodeAppServerMultimodalImages(t *testing.T) {
 }
 
 func TestZCodeAppServerInteractiveUserInput(t *testing.T) {
+	for _, mode := range []string{"legacy", "choice", "cancel"} {
+		t.Run(mode, func(t *testing.T) { checkZCodeUserInput(t, mode) })
+	}
+}
+
+func checkZCodeUserInput(t *testing.T, mode string) {
 	workDir := t.TempDir()
 	t.Setenv("ZCODE_HOME", t.TempDir())
 	exe, err := os.Executable()
@@ -733,6 +739,23 @@ func TestZCodeAppServerInteractiveUserInput(t *testing.T) {
 			}
 			mu.Unlock()
 			if needAnswer {
+				if mode != "legacy" && ev.QuestionRequest == nil {
+					t.Error("missing live question responder")
+				}
+				if mode != "legacy" && ev.QuestionRequest != nil {
+					q := ev.QuestionRequest
+					if q.Reply([]QuestionAnswer{{Selected: []int{99}}}) || !q.Pending() {
+						t.Error("invalid choice consumed the question")
+					}
+					var answers []QuestionAnswer
+					if mode == "choice" {
+						answers = []QuestionAnswer{{Selected: []int{1}}}
+					}
+					if !q.Reply(answers) || q.Pending() || q.Reply(nil) {
+						t.Error("expected exactly one response")
+					}
+					return
+				}
 				go func(qid string) {
 					<-handleReady
 					if !handle.ResolveUserInput(qid, "Native RPC bridge") {
@@ -760,7 +783,8 @@ func TestZCodeAppServerInteractiveUserInput(t *testing.T) {
 	if gotQID == "" || len(gotQs) != 1 || len(gotQs[0].Options) != 2 {
 		t.Fatalf("expected structured question with ID and 2 options, got qid=%q qs=%+v", gotQID, gotQs)
 	}
-	if !strings.Contains(text.String(), "answer=Native RPC bridge") {
+	want := map[string]string{"legacy": "Native RPC bridge", "choice": "[2] ACP adapter", "cancel": "declined"}
+	if !strings.Contains(text.String(), "answer="+want[mode]) {
 		t.Fatalf("expected echoed answer in turn output, got %q", text.String())
 	}
 }
@@ -1895,6 +1919,8 @@ func TestHelperZCodeServer(t *testing.T) {
 					_ = json.Unmarshal([]byte(sc.Text()), &uiResp)
 					if uiResp.Result.Action == "accept" {
 						ans = uiResp.Result.Content.Answer
+					} else if uiResp.Result.Action == "decline" {
+						ans = "declined"
 					}
 				}
 				writeObj(map[string]any{
