@@ -935,3 +935,37 @@ type approvalFuncRunner struct {
 func (r *approvalFuncRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
 	return r.onStart(ctx, req, onEvent)
 }
+
+func TestParseResidentBotProvider(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want agent.Provider
+	}{
+		{"", agent.ProviderClaude},
+		{"Claude", agent.ProviderClaude},
+		{"Claude Code", agent.ProviderClaude},
+		{"Codex", agent.ProviderCodex},
+		{"Codex CLI", agent.ProviderCodex},
+		{"agy", agent.ProviderAntigravity},
+		{"Antigravity", agent.ProviderAntigravity},
+		{"MiMo Code", agent.ProviderMiMoCode},
+		{"mimo", agent.ProviderMiMoCode},
+		{"Grok Build", agent.ProviderGrok},
+		{"Kimi Code", agent.ProviderKimi},
+		{"DeepSeek Harness", agent.ProviderDSH},
+		{"Factory Droid", agent.ProviderDroid},
+		{"Oh My Pi", agent.ProviderOhMyPi},
+		{"omp", agent.ProviderOhMyPi},
+		{"CodeBuddy", agent.ProviderCodeBuddy},
+		{"Cursor Agent", agent.ProviderCursor},
+		{"GitHub Copilot CLI", agent.ProviderCopilot},
+		{"Qwen Code", agent.ProviderQwen},
+		{"Kiro CLI", agent.ProviderKiro},
+		{"Cline", agent.ProviderCline},
+	}
+	for _, tc := range cases {
+		if got := parseResidentBotProvider(tc.raw); got != tc.want {
+			t.Errorf("parseResidentBotProvider(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}

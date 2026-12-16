@@ -809,7 +809,14 @@ func startACPWithPool(
 			targetMode := cfg.ModeID
 			var modes []acpAvailableCommand
 			if req.Provider == ProviderCline {
-				modes, targetMode, req.Prompt = clineModeCommands(*session, req.Prompt)
+				var cmdMode string
+				modes, cmdMode, req.Prompt = clineModeCommands(*session, req.Prompt)
+				// Only override the picker-selected mode when the prompt invoked /act or /plan;
+				// keep req.Mode aligned so read-only enforcement matches the turn's requested mode.
+				if cmdMode != "" {
+					targetMode = cmdMode
+					req.Mode = WorkspaceMode(ProviderCline, cmdMode, false)
+				}
 			}
 			if cfg.ResolveMode != nil {
 				targetMode = cfg.ResolveMode(*session, targetMode)

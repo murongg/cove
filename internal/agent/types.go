@@ -273,6 +273,10 @@ type RunRequest struct {
 
 	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
 
+	// WorkspaceModes carries already-discovered ACP modes so interactive CLI
+	// launches avoid passing hidden or workspace-absent --agent IDs.
+	WorkspaceModes []PermissionOption `json:"-"`
+
 	wsl *wslRun
 }
 
@@ -644,7 +648,7 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 	}
 
 	if supportsACPCLISessions(req.Provider) {
-		return startACPWithPool(ctx, pool, binPath, acpCLIConfig(req), req, onEvent)
+		return startACPWithPool(ctx, pool, binPath, acpCLIConfigWithEvents(req, onEvent), req, onEvent)
 	}
 	switch req.Provider {
 	case ProviderAntigravity:

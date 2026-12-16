@@ -171,8 +171,9 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		if model != "" {
 			args = append(args, "--model", model)
 		}
-		id, _ := WorkspaceSelection(req.Provider, req.Mode)
-		args = append(args, "--agent", id)
+		if id := resolveMiMoInteractiveAgent(req.Mode, req.WorkspaceModes); id != "" {
+			args = append(args, "--agent", id)
+		}
 
 	case ProviderHermes:
 		args = append(args, "chat", "--tui", "--accept-hooks", "--checkpoints")
@@ -267,4 +268,27 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		Display: display,
 		Env:     env,
 	}, nil
+}
+
+// resolveMiMoInteractiveAgent checks a requested MiMo Code --agent ID against
+// the workspace's discovered ACP modes when available. If the workspace hides
+// "build" or a saved workspace-specific agent is absent here, returning ""
+// omits --agent so mimo starts with its own active/default agent instead of
+// exiting on an unknown agent name.
+func resolveMiMoInteractiveAgent(mode PermissionMode, modes []PermissionOption) string {
+	id, _ := WorkspaceSelection(ProviderMiMoCode, mode)
+	if id == "" || len(modes) == 0 {
+		return id
+	}
+	for _, opt := range modes {
+		if string(opt.ID) == id {
+			return string(opt.ID)
+		}
+	}
+	for _, opt := range modes {
+		if strings.EqualFold(string(opt.ID), id) {
+			return string(opt.ID)
+		}
+	}
+	return ""
 }

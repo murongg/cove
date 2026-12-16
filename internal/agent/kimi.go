@@ -81,6 +81,7 @@ func startKimiACPWithArgsAndPool(
 		Args:           args,
 		ModeID:         mode,
 		ModePerTurn:    mode == "plan",
+		ResolveMode:    resolveACPMode("kimi acp", req, onEvent),
 		SendAddDirs:    true,
 		FormatToolCall: formatToolCall,
 	}, req, onEvent)

@@ -1453,35 +1453,94 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 	return session, nil
 }
 
-// acpRequiresReadOnlyMode reports whether the user requested a read-only
-// planning/spec mode that must never silently fall back to a writable default.
-func acpRequiresReadOnlyMode(provider Provider, mode PermissionMode) bool {
-	if UsesWorkspaceModes(provider) {
-		id, _ := WorkspaceSelection(provider, mode)
-		return id == "plan"
+// requiredReadOnlyACPMode returns the canonical read-only mode label ("plan",
+// "spec", or Cursor's "ask") when req asks for a read-only planning/spec/ask
+// mode that must never silently fall back to a writable default.
+func requiredReadOnlyACPMode(req RunRequest) string {
+	if UsesWorkspaceModes(req.Provider) {
+		id, _ := WorkspaceSelection(req.Provider, req.Mode)
+		if strings.EqualFold(id, string(ModePlan)) {
+			return string(ModePlan)
+		}
+		return ""
 	}
-	switch provider {
+	norm := NormalizePermissionMode(req.Provider, req.Mode)
+	switch req.Provider {
 	case ProviderDroid:
-		return NormalizePermissionMode(provider, mode) == ModeDroidSpec
+		if norm == ModeDroidSpec {
+			return "spec"
+		}
 	case ProviderAntigravity:
-		return NormalizePermissionMode(provider, mode) == ModeAgyPlan
+		if norm == ModeAgyPlan {
+			return string(ModePlan)
+		}
 	case ProviderKimi:
-		return NormalizePermissionMode(provider, mode) == ModeKimiPlan
-	case ProviderCursor, ProviderOhMyPi, ProviderCodeBuddy:
-		return NormalizePermissionMode(provider, mode) == ModePlan
+		if norm == ModeKimiPlan {
+			return string(ModePlan)
+		}
+	case ProviderCursor:
+		if norm == ModePlan {
+			return string(ModePlan)
+		}
+		// Cursor's "ask" is an explicit read-only mode distinct from its writable "agent" default.
+		if norm == ModeAsk {
+			return string(ModeAsk)
+		}
 	default:
-		return false
+		if norm == ModePlan {
+			return string(ModePlan)
+		}
+	}
+	return ""
+}
+
+// acpRequiresReadOnlyMode reports whether the user requested a read-only
+// planning/spec/ask mode that must never silently fall back to a writable default.
+func acpRequiresReadOnlyMode(provider Provider, mode PermissionMode) bool {
+	return requiredReadOnlyACPMode(RunRequest{Provider: provider, Mode: mode}) != ""
+}
+
+// resolveACPMode reconciles a provider's hardcoded ACP mode ID against the
+// modes advertised by the server. When the server advertises modes and a
+// non-read-only mode is absent or renamed, it matches case-insensitively or
+// keeps the server's active mode instead of aborting every turn. Read-only
+// plan/spec/ask requests return "" without logging a fallback so configureACPSession
+// fails closed rather than silently inheriting a writable default.
+func resolveACPMode(label string, req RunRequest, onEvent func(Event)) func(acpSessionResult, string) string {
+	requiredReadOnly := requiredReadOnlyACPMode(req)
+	return func(sessRes acpSessionResult, desired string) string {
+		if desired == "" {
+			return ""
+		}
+		available := sessRes.availableModeIDs()
+		if len(available) == 0 {
+			return desired
+		}
+		for _, avail := range available {
+			if avail == desired {
+				return avail
+			}
+		}
+		for _, avail := range available {
+			if strings.EqualFold(avail, desired) {
+				return avail
+			}
+		}
+		if (requiredReadOnly == "" || !strings.EqualFold(desired, requiredReadOnly)) && onEvent != nil {
+			onEvent(Event{Kind: EventLog, Text: fmt.Sprintf("%s: mode %q unavailable, keeping current session mode", label, desired)})
+		}
+		return ""
 	}
 }
 
 func configureACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), sessRes *acpSessionResult, label, mode string, req RunRequest) error {
 	// A missing read-only mode must never inherit a writable session default.
-	requireReadOnly := acpRequiresReadOnlyMode(req.Provider, req.Mode)
-	if requireReadOnly && mode == "" {
+	requiredReadOnly := requiredReadOnlyACPMode(req)
+	if requiredReadOnly != "" && mode == "" {
 		if req.Provider == ProviderDroid {
 			return fmt.Errorf("%s: read-only spec/plan mode unavailable", label)
 		}
-		return fmt.Errorf("%s: read-only plan mode unavailable", label)
+		return fmt.Errorf("%s: read-only %s mode unavailable", label, requiredReadOnly)
 	}
 	sid := sessRes.SessionID
 	configOptionsKnown := len(sessRes.ConfigOptions) > 0
@@ -1647,8 +1706,8 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		}
 	}
 	// Changing the model can also change the session's active mode.
-	if requireReadOnly && !strings.EqualFold(string(sessRes.reportedMode), mode) {
-		return fmt.Errorf("%s: expected read-only mode %q, got %q", label, mode, sessRes.reportedMode)
+	if requiredReadOnly != "" && !strings.EqualFold(string(sessRes.reportedMode), mode) {
+		return fmt.Errorf("%s: expected read-only %s mode %q, got %q", label, requiredReadOnly, mode, sessRes.reportedMode)
 	}
 	return nil
 }

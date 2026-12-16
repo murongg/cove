@@ -10,7 +10,12 @@ import (
 const miMoAgentPrefix = "mimocode:"
 
 func UsesWorkspaceModes(p Provider) bool {
-	return p == ProviderOpenCode || p == ProviderMiMoCode
+	switch p {
+	case ProviderOpenCode, ProviderMiMoCode, ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline:
+		return true
+	default:
+		return false
+	}
 }
 
 // WorkspaceMode keeps server-supplied IDs separate from permission aliases.
@@ -18,8 +23,22 @@ func WorkspaceMode(p Provider, id string, allowAll bool) PermissionMode {
 	if p == ProviderOpenCode {
 		return OpenCodeMode(id, allowAll)
 	}
-	if p == ProviderMiMoCode && id != "build" && id != "plan" {
-		return PermissionMode(miMoAgentPrefix + id)
+	if p == ProviderMiMoCode {
+		if id != "build" && id != "plan" {
+			return PermissionMode(miMoAgentPrefix + id)
+		}
+		return PermissionMode(id)
+	}
+	if UsesWorkspaceModes(p) {
+		if id == "" {
+			return ModeAsk
+		}
+		if id == string(ModePlan) {
+			return ModePlan
+		}
+		// Namespace server-supplied IDs (including e.g. "ask" or "default") so
+		// bare ModeAsk remains unambiguously "keep CLI default".
+		return PermissionMode(string(p) + ":" + id)
 	}
 	return PermissionMode(id)
 }
@@ -28,7 +47,17 @@ func WorkspaceSelection(p Provider, mode PermissionMode) (id string, allowAll bo
 	if p == ProviderOpenCode {
 		return OpenCodeSelection(mode)
 	}
-	return strings.TrimPrefix(string(NormalizePermissionMode(p, mode)), miMoAgentPrefix), false
+	norm := NormalizePermissionMode(p, mode)
+	if p == ProviderMiMoCode {
+		return strings.TrimPrefix(string(norm), miMoAgentPrefix), false
+	}
+	if UsesWorkspaceModes(p) {
+		if norm == ModeAsk {
+			return "", false
+		}
+		return strings.TrimPrefix(string(norm), string(p)+":"), false
+	}
+	return string(norm), false
 }
 
 func (r acpSessionResult) workspaceModes() []PermissionOption {
@@ -57,13 +86,39 @@ func (r acpSessionResult) workspaceModes() []PermissionOption {
 // FetchWorkspaceModes probes the same workspace the agent will run in.
 func FetchWorkspaceModes(ctx context.Context, provider Provider, bin, cwd string) ([]PermissionOption, error) {
 	req := RunRequest{Provider: provider, WorktreePath: cwd}
-	cmd, err := newCLIProcess(req, bin, []string{"acp"}, nil)
+	args := []string{"acp"}
+	var extraEnv []string
+	var authMethod func(json.RawMessage) (string, error)
+	if supportsACPCLISessions(provider) {
+		cfg := acpCLIConfig(req)
+		if len(cfg.Args) > 0 {
+			args = cfg.Args
+		}
+		extraEnv = cfg.ExtraEnv
+		authMethod = cfg.AuthMethod
+	}
+	cmd, err := newCLIProcess(req, bin, args, extraEnv)
 	if err != nil {
 		return nil, err
 	}
 	return withModelProbe(ctx, cmd, func(rpc modelProbeRPC) ([]PermissionOption, error) {
-		if _, err := rpc.initialize(map[string]any{}); err != nil {
+		init, err := rpc.initialize(map[string]any{})
+		if err != nil {
 			return nil, err
+		}
+		if authMethod != nil {
+			method, err := authMethod(init)
+			if err != nil {
+				return nil, err
+			}
+			if method != "" {
+				if _, err := rpc.call("authenticate", map[string]any{
+					"methodId": method,
+					"_meta":    map[string]bool{"headless": true},
+				}); err != nil {
+					return nil, err
+				}
+			}
 		}
 		raw, err := rpc.newSession(cwd)
 		if err != nil {
@@ -79,16 +134,24 @@ func FetchWorkspaceModes(ctx context.Context, provider Provider, bin, cwd string
 
 func workspaceModeResolver(label string, onEvent func(Event)) func(acpSessionResult, string) string {
 	return func(session acpSessionResult, desired string) string {
+		if desired == "" {
+			return ""
+		}
 		modes := session.workspaceModes()
 		if len(modes) == 0 {
 			return desired
 		}
 		for _, mode := range modes {
 			if string(mode.ID) == desired {
-				return desired
+				return string(mode.ID)
 			}
 		}
-		if desired != "plan" && onEvent != nil {
+		for _, mode := range modes {
+			if strings.EqualFold(string(mode.ID), desired) {
+				return string(mode.ID)
+			}
+		}
+		if !strings.EqualFold(desired, string(ModePlan)) && onEvent != nil {
 			onEvent(Event{Kind: EventLog, Text: fmt.Sprintf("%s: mode %q unavailable, keeping current session mode", label, desired)})
 		}
 		return ""

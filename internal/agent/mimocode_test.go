@@ -252,3 +252,43 @@ func TestMiMoCodeWorkspaceModes(t *testing.T) {
 		t.Fatalf("TUI args %v: %v", spec.Command, err)
 	}
 }
+
+func TestMiMoCodeInteractiveAgentGuard(t *testing.T) {
+	modes := []PermissionOption{
+		{ID: "configured", Label: "Configured", Current: true},
+		{ID: "Sample-X", Label: "Sample X"},
+	}
+	for _, tc := range []struct {
+		name      string
+		mode      PermissionMode
+		available []PermissionOption
+		wantAgent string
+	}{
+		{"unknown_catalog_preserves_build", ModeMiMoCodeBuild, nil, "build"},
+		{"unknown_catalog_preserves_custom", "mimocode:Sample-X", nil, "Sample-X"},
+		{"hidden_build_omits_flag", ModeMiMoCodeBuild, modes, ""},
+		{"present_custom_passes_flag", "mimocode:Sample-X", modes, "Sample-X"},
+		{"case_insensitive_custom_resolves", "mimocode:sample-x", modes, "Sample-X"},
+		{"absent_custom_omits_flag", "mimocode:deleted", modes, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, err := BuildInteractiveCommand(RunRequest{
+				Provider:       ProviderMiMoCode,
+				SessionID:      "mock-session",
+				Model:          "example/mock",
+				Mode:           tc.mode,
+				WorkspaceModes: tc.available,
+			}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"mimo", "--session", "mock-session", "--model", "example/mock"}
+			if tc.wantAgent != "" {
+				want = append(want, "--agent", tc.wantAgent)
+			}
+			if !slices.Equal(spec.Command, want) {
+				t.Fatalf("command = %v, want %v", spec.Command, want)
+			}
+		})
+	}
+}

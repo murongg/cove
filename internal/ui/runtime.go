@@ -271,8 +271,9 @@ func (a *App) refreshWorkspaceModes(prov Provider, workDir string) {
 				return
 			}
 			// A live session may have supplied a newer catalog while the probe ran.
-			if err == nil && len(catalog.modes) == 0 {
+			if err == nil && len(catalog.modes) == 0 && len(modes) > 0 {
 				catalog.modes = modes
+				a.publishWorkspaceModesUpdated(prov, key.workDir, "")
 			}
 			if a.bots != nil && a.bots.permPickerOpen {
 				a.markBots()
@@ -281,6 +282,27 @@ func (a *App) refreshWorkspaceModes(prov Provider, workDir string) {
 			a.markOverlays()
 		})
 	}()
+}
+
+// publishWorkspaceModesUpdated notifies remote clients whenever a workspace's
+// advertised ACP modes arrive, so thread.permissions refreshes immediately
+// without waiting for another turn or manual reload.
+func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID string) {
+	sentExtra := extraThreadID == ""
+	for _, th := range a.Threads {
+		if th == nil || th.Provider != prov {
+			continue
+		}
+		if a.effectiveWorkDir(th) == workDir {
+			if th.ID == extraThreadID {
+				sentExtra = true
+			}
+			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+		}
+	}
+	if !sentExtra {
+		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": extraThreadID})
+	}
 }
 
 // RefreshModelCatalogs starts the provider-wide probes once a window can apply their results.
@@ -2575,6 +2597,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	a.closeBackgroundThread(th)
 	th.cacheGeneration = rand.Text()
 
+	dir := a.effectiveWorkDir(th)
 	req := agent.RunRequest{
 		Provider:     agent.Provider(th.Provider),
 		WorktreePath: expandHome(th.WorktreePath),
@@ -2584,6 +2607,9 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		ServiceTier:  th.ServiceTier,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
+	}
+	if catalog := a.modeCatalog(th.Provider, dir); catalog != nil && len(catalog.modes) > 0 {
+		req.WorkspaceModes = append([]agent.PermissionOption(nil), catalog.modes...)
 	}
 
 	// Show the command preview while the background launch resolves any
@@ -2608,7 +2634,6 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			"COVE_THREAD_ID="+th.ID,
 		)
 	}
-	dir := a.effectiveWorkDir(th)
 	cli := a.CLIStatus[req.Provider]
 	if cli.InWSL() {
 		req.WorktreePath = dir

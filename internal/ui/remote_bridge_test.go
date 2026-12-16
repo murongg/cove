@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1265,5 +1266,77 @@ func TestDesktopRemoteBotApprovalBridge(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for Desktop to forward resident approval")
+	}
+}
+
+func TestRemoteWorkspaceModesPublishesThreadUpdated(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	dir := t.TempDir()
+	th.Provider, th.WorktreePath, th.SessionID = ProviderOpenCode, dir, "mock-sess"
+
+	bus := a.ensureRemoteBus()
+	_, _, events, unsub := bus.Subscribe(0)
+	defer unsub()
+
+	// 1. Live EventSessionConfig with workspace modes publishes thread.updated.
+	a.applyAgentEvent(th, &Message{}, agent.Event{
+		Kind:      agent.EventSessionConfig,
+		SessionID: th.SessionID,
+		SessionConfig: &agent.SessionConfig{
+			Modes: []agent.PermissionOption{{ID: "allow-all", Label: "Sample"}, {ID: "plan", Label: "Review"}},
+		},
+	}, nil, false)
+	select {
+	case ev := <-events:
+		payload, _ := ev.Payload.(map[string]string)
+		if ev.Kind != "thread.updated" || payload["thread_id"] != th.ID {
+			t.Fatalf("unexpected remote event from EventSessionConfig: %+v", ev)
+		}
+	default:
+		t.Fatal("expected thread.updated after EventSessionConfig updated workspace modes")
+	}
+
+	// 2. Background refreshWorkspaceModes also publishes thread.updated when modes arrive.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	mockCLIPath(t, ProviderMiMoCode)
+	mimoDir := t.TempDir()
+	t.Setenv("MOCK_ACP_DIR", mimoDir)
+	script := `#!/bin/sh
+[ "$*" = acp ] && [ . -ef "$MOCK_ACP_DIR" ] || exit 64
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r session
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id":"agent","category":"mode","currentValue":"custom","options":[{"value":"custom","name":"Custom Agent"}]}]}}'
+`
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), agent.BinaryName(agent.ProviderMiMoCode)), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.RefreshCLIStatus()
+	th.Provider, th.WorktreePath = ProviderMiMoCode, mimoDir
+	a.refreshWorkspaceModes(ProviderMiMoCode, mimoDir)
+	var got core.Event
+	var received bool
+	frameUntil(t, tester, "refreshWorkspaceModes remote notification", func() bool {
+		select {
+		case ev := <-events:
+			got = ev
+			received = true
+			return true
+		default:
+			return false
+		}
+	})
+	payload, _ := got.Payload.(map[string]string)
+	if !received || got.Kind != "thread.updated" || payload["thread_id"] != th.ID {
+		t.Fatalf("unexpected remote event from refreshWorkspaceModes: %+v", got)
+	}
+	d := desktopRemoteAdapter{app: a}
+	remote := d.convertThreadLocked(th, nil, false)
+	if len(remote.Permissions) != 1 || remote.Permissions[0].ID != "mimocode:custom" {
+		t.Fatalf("remote permissions = %+v", remote.Permissions)
 	}
 }

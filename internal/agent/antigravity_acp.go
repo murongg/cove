@@ -71,6 +71,7 @@ func startAntigravityACPWithArgsAndPool(
 		Args:           args,
 		ModeID:         mode,
 		ModePerTurn:    mode == "plan",
+		ResolveMode:    resolveACPMode("agy acp", req, onEvent),
 		FormatToolCall: formatAgyToolCall,
 		PreTurnHook: func(sessionID string) any {
 			return maxAgyTranscriptStep(sessionID)

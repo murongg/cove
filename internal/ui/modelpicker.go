@@ -535,7 +535,14 @@ func (a *App) composerMode(prov Provider, mode agent.PermissionMode, workDir str
 			label = a.t("perm.opencode.plan")
 		}
 	} else if id == "plan" || id == "build" {
-		label = a.permissionModeLabel(prov, agent.PermissionMode(id))
+		if prov == ProviderOpenCode || prov == ProviderMiMoCode {
+			label = a.permissionModeLabel(prov, agent.PermissionMode(id))
+		} else {
+			label = a.t("perm.cli.plan")
+		}
+	}
+	if label == "" {
+		label = a.t(opt.LabelKey)
 	}
 	if allow {
 		label += " · " + a.t("perm.opencode.allowAll")

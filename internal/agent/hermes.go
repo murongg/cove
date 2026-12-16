@@ -68,6 +68,7 @@ func startHermesACPWithArgsAndPool(
 		Args:           args,
 		ExtraEnv:       buildHermesACPEnv(req),
 		ModeID:         hermesACPModeID(req),
+		ResolveMode:    resolveACPMode("hermes acp", req, onEvent),
 		FormatToolCall: formatHermesToolCall,
 	}, req, onEvent)
 }

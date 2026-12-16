@@ -22,6 +22,7 @@ func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.Session
 		key := modelCatalogKey{th.Provider, a.effectiveWorkDir(th)}
 		catalog := a.workspaceCatalog(key, a.CLIStatus[agent.Provider(th.Provider)])
 		catalog.modes = config.Modes
+		a.publishWorkspaceModesUpdated(th.Provider, key.workDir, th.ID)
 	}
 	if config.Mode != "" {
 		th.SessionMode = config.Mode

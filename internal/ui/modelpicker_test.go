@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -834,5 +835,68 @@ func TestOpenCodeMissingPlanLabel(t *testing.T) {
 	catalog.modes = []agent.PermissionOption{{ID: "build", Label: "Writable", Current: true}}
 	if label, _ := app.composerMode(ProviderOpenCode, agent.ModePlan, dir, "build"); label != app.t("perm.opencode.plan") {
 		t.Errorf("read-only selection shown as %q", label)
+	}
+}
+
+func TestACPCLIComposerModeFallbackAndDynamic(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	dir := t.TempDir()
+	if label, _ := app.composerMode(ProviderCline, agent.ModeAsk, dir, ""); label != app.t("model.default") {
+		t.Fatalf("empty catalog default label = %q, want %q", label, app.t("model.default"))
+	}
+	if label, _ := app.composerMode(ProviderCline, agent.ModePlan, dir, ""); label != app.t("perm.cli.plan") {
+		t.Fatalf("empty catalog plan label = %q, want %q", label, app.t("perm.cli.plan"))
+	}
+	catalog := app.workspaceCatalog(modelCatalogKey{ProviderCline, dir}, agent.CLIStatus{})
+	catalog.modes = []agent.PermissionOption{
+		{ID: "act", Label: "Act", Current: true},
+		{ID: "plan", Label: "Plan"},
+	}
+	if label, _ := app.composerMode(ProviderCline, agent.ModeAsk, dir, ""); label != "Act" {
+		t.Fatalf("dynamic default label = %q, want Act", label)
+	}
+	if label, _ := app.composerMode(ProviderCline, agent.WorkspaceMode(agent.ProviderCline, "act", false), dir, ""); label != "Act" {
+		t.Fatalf("dynamic act label = %q, want Act", label)
+	}
+	if label, _ := app.composerMode(ProviderCline, agent.ModePlan, dir, ""); label != "Plan" {
+		t.Fatalf("dynamic plan label = %q, want Plan", label)
+	}
+	// Missing plan mode must never be labeled as writable Act.
+	catalog.modes = []agent.PermissionOption{{ID: "act", Label: "Act", Current: true}}
+	if label, _ := app.composerMode(ProviderCline, agent.ModePlan, dir, "act"); label != app.t("perm.opencode.plan") {
+		t.Fatalf("missing plan label = %q, want %q", label, app.t("perm.opencode.plan"))
+	}
+}
+
+func TestMiMoCodeTUIGuardsHiddenAgent(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	dir := t.TempDir()
+	th := app.activeThread()
+	th.Provider = ProviderMiMoCode
+	th.WorktreePath = dir
+	catalog := app.workspaceCatalog(modelCatalogKey{ProviderMiMoCode, dir}, agent.CLIStatus{})
+	catalog.modes = []agent.PermissionOption{
+		{ID: "configured", Label: "Configured", Current: true},
+		{ID: "Sample-X", Label: "Sample X"},
+	}
+
+	th.Mode = agent.ModeMiMoCodeBuild
+	app.ensureAgentTUI(th, true)
+	if strings.Contains(th.AgentTermCmd, "--agent") {
+		t.Fatalf("hidden build must omit --agent, got %q", th.AgentTermCmd)
+	}
+
+	th.Mode = "mimocode:deleted"
+	app.ensureAgentTUI(th, true)
+	if strings.Contains(th.AgentTermCmd, "--agent") {
+		t.Fatalf("absent custom agent must omit --agent, got %q", th.AgentTermCmd)
+	}
+
+	th.Mode = "mimocode:Sample-X"
+	app.ensureAgentTUI(th, true)
+	if !strings.Contains(th.AgentTermCmd, "--agent Sample-X") {
+		t.Fatalf("known custom agent should pass --agent Sample-X, got %q", th.AgentTermCmd)
 	}
 }

@@ -494,7 +494,17 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeAsk
 		}
 		return ModeCursorAgent
-	case ProviderGrok, ProviderDSH, ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline:
+	case ProviderCopilot, ProviderQwen, ProviderKiro, ProviderCline:
+		if strings.HasPrefix(raw, string(p)+":") && len(raw) > len(p)+1 {
+			return PermissionMode(raw)
+		}
+		switch low {
+		case "plan", "read-only", "readonly":
+			return ModePlan
+		default:
+			return ModeAsk
+		}
+	case ProviderGrok, ProviderDSH:
 		return ModeAsk
 	case ProviderOhMyPi:
 		if low == "read-only" || low == "readonly" {
@@ -503,6 +513,8 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 		return ModeAsk
 	case ProviderCodeBuddy:
 		switch low {
+		case "read-only", "readonly":
+			return ModePlan
 		case "manual":
 			return ModeCodeBuddyManual
 		case "accept-edits", "accept_edits":

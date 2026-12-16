@@ -607,15 +607,53 @@ func (c *DesktopClient) stop(ctx context.Context) error {
 	return checkDesktopResponse(resp, err)
 }
 
+// parseResidentBotProvider mirrors desktop parseBotProvider so persisted
+// display names (e.g. "Codex CLI", "Claude Code", "agy") resolve to their
+// canonical provider IDs instead of falling back to Claude defaults.
 func parseResidentBotProvider(raw string) agent.Provider {
-	prov := agent.Provider(strings.ToLower(strings.TrimSpace(raw)))
-	if prov == "mimo" || prov == "mimo code" {
-		return agent.ProviderMiMoCode
-	}
-	if prov == "" {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	switch low {
+	case "", "claude", "claude code":
 		return agent.ProviderClaude
+	case "codex", "codex cli":
+		return agent.ProviderCodex
+	case "antigravity", "agy":
+		return agent.ProviderAntigravity
+	case "opencode":
+		return agent.ProviderOpenCode
+	case "hermes":
+		return agent.ProviderHermes
+	case "zcode":
+		return agent.ProviderZCode
+	case "pi":
+		return agent.ProviderPi
+	case "grok", "grok build":
+		return agent.ProviderGrok
+	case "mimo", "mimocode", "mimo code", "mimo-code":
+		return agent.ProviderMiMoCode
+	case "kimi", "kimi code", "kimi-code", "kimicode":
+		return agent.ProviderKimi
+	case "dsh", "deepseek", "deepseek harness", "deepseek-harness":
+		return agent.ProviderDSH
+	case "droid", "factory", "factory droid", "factory-droid", "factorydroid":
+		return agent.ProviderDroid
+	case "ohmypi", "oh-my-pi", "oh my pi", "omp":
+		return agent.ProviderOhMyPi
+	case "codebuddy", "codebuddy-code", "cbc":
+		return agent.ProviderCodeBuddy
+	case "cursor", "cursor-agent", "cursor agent":
+		return agent.ProviderCursor
+	case "copilot", "github copilot", "github copilot cli", "github-copilot":
+		return agent.ProviderCopilot
+	case "qwen", "qwen code", "qwen-code", "qwencode":
+		return agent.ProviderQwen
+	case "kiro", "kiro-cli", "kiro cli":
+		return agent.ProviderKiro
+	case "cline":
+		return agent.ProviderCline
+	default:
+		return agent.Provider(low)
 	}
-	return prov
 }
 
 // newResidentBotExecutor bridges bots.Manager automations, look-around checks,
