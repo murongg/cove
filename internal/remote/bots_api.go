@@ -21,14 +21,25 @@ import (
 // BotsSnapshot is the authenticated remote Bots state returned by
 // GET /api/v1/bots/snapshot. Secrets are never included (OS Keychain only).
 type BotsSnapshot struct {
-	Modes      map[string][]agent.PermissionOption `json:"modes,omitempty"`
-	Goals      map[string]bots.GoalBoard           `json:"goals,omitempty"`
-	Bots       []*bots.Bot                         `json:"bots"`
-	Groups     []bots.BotGroup                     `json:"groups"`
-	ActiveRuns []string                            `json:"active_runs,omitempty"`
-	HostName   string                              `json:"host_name,omitempty"`
-	Version    string                              `json:"version,omitempty"`
-	Repos      []string                            `json:"repos,omitempty"`
+	Modes           map[string][]agent.PermissionOption `json:"modes,omitempty"`
+	Goals           map[string]bots.GoalBoard           `json:"goals,omitempty"`
+	ConnectorStatus map[string]string                   `json:"connector_status,omitempty"`
+	Bots            []*bots.Bot                         `json:"bots"`
+	Groups          []bots.BotGroup                     `json:"groups"`
+	ActiveRuns      []string                            `json:"active_runs,omitempty"`
+	HostName        string                              `json:"host_name,omitempty"`
+	Version         string                              `json:"version,omitempty"`
+	Repos           []string                            `json:"repos,omitempty"`
+}
+
+// BotAllowBlockedInput approves a previously blocked channel sender on a remote Bot.
+// When MessageID is provided, the host resolves the original blocked message under
+// the workspace lock via Manager.AllowBlockedSender.
+type BotAllowBlockedInput struct {
+	MessageID string `json:"message_id,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	SenderID  string `json:"sender_id,omitempty"`
+	Label     string `json:"label,omitempty"`
 }
 
 // BotPatchInput updates non-secret metadata and settings on a remote Bot.
@@ -235,6 +246,15 @@ func (h *botsHub) registerApproval(itemID string, resolve func(bool)) {
 	h.mu.Unlock()
 }
 
+func (h *botsHub) unregisterApproval(itemID string) {
+	if h == nil || itemID == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.approvals, itemID)
+	h.mu.Unlock()
+}
+
 func (h *botsHub) resolveApproval(itemID string, allow bool) bool {
 	if h == nil || itemID == "" {
 		return false
@@ -309,6 +329,9 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/bots/{id}/connectors", s.requireAuth(s.handleConfigureBotConnector))
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/connectors/{kind}", s.requireAuth(s.handleRemoveBotConnector))
+	mux.HandleFunc("POST /api/v1/bots/{id}/allow-blocked", s.requireAuth(s.handleAllowBlockedBotSender))
+	mux.HandleFunc("POST /api/v1/bots/{id}/allowed-users", s.requireAuth(s.handleAddBotAllowedUser))
+	mux.HandleFunc("POST /api/v1/bots/{id}/keep-only-owner", s.requireAuth(s.handleKeepOnlyBotOwner))
 
 	mux.HandleFunc("POST /api/v1/bots/groups", s.requireAuth(s.handleCreateBotGroup))
 	mux.HandleFunc("DELETE /api/v1/bots/groups/{id}", s.requireAuth(s.handleDeleteBotGroup))
@@ -346,15 +369,31 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 	bh.mu.Lock()
 	modes := maps.Clone(bh.modes)
 	bh.mu.Unlock()
+	botsList := bh.mgr.Bots()
+	var connStatus map[string]string
+	if cs := bh.mgr.Connectors(); cs != nil {
+		connStatus = cs.Status()
+		for _, b := range botsList {
+			for _, c := range b.Connectors {
+				if st := cs.State(b, c); st != "" {
+					if connStatus == nil {
+						connStatus = map[string]string{}
+					}
+					connStatus[b.ID+":"+string(c.Kind)] = st
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, BotsSnapshot{
-		Modes:      modes,
-		Bots:       bh.mgr.Bots(),
-		Goals:      bh.mgr.GoalBoards(),
-		Groups:     bh.mgr.Groups(),
-		ActiveRuns: bh.activeRunKeys(),
-		HostName:   host.Name,
-		Version:    host.Version,
-		Repos:      repoNames,
+		Modes:           modes,
+		Bots:            botsList,
+		Goals:           bh.mgr.GoalBoards(),
+		ConnectorStatus: connStatus,
+		Groups:          bh.mgr.Groups(),
+		ActiveRuns:      bh.activeRunKeys(),
+		HostName:        host.Name,
+		Version:         host.Version,
+		Repos:           repoNames,
 	})
 }
 
@@ -1259,6 +1298,88 @@ func (s *Server) handleRemoveBotConnector(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"removed": kind})
 }
 
+func (s *Server) handleAllowBlockedBotSender(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	var in BotAllowBlockedInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	botID := r.PathValue("id")
+	if msgID := strings.TrimSpace(in.MessageID); msgID != "" {
+		if err := bh.mgr.AllowBlockedSender(botID, msgID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	senderID := strings.TrimSpace(in.SenderID)
+	channel := strings.TrimSpace(in.Channel)
+	if senderID == "" || senderID == "owner" || senderID == "stranger" || channel == "" {
+		writeJSONError(w, http.StatusBadRequest, "message_id or valid channel and sender_id are required")
+		return
+	}
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = senderID
+	}
+	if err := bh.mgr.AddAllowedUser(botID, bots.AllowedUser{
+		ID:      senderID,
+		Name:    label,
+		Role:    "Member",
+		Channel: channel,
+		Source:  channel,
+	}); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAddBotAllowedUser(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	var in bots.AllowedUser
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if strings.TrimSpace(in.ID) == "" && strings.TrimSpace(in.Name) == "" {
+		writeJSONError(w, http.StatusBadRequest, "id or name is required")
+		return
+	}
+	if strings.TrimSpace(in.Role) == "" {
+		in.Role = "Member"
+	}
+	if strings.TrimSpace(in.Source) == "" {
+		in.Source = "Channels"
+	}
+	if err := bh.mgr.AddAllowedUser(r.PathValue("id"), in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleKeepOnlyBotOwner(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	removed, err := bh.mgr.KeepOnlyOwner(r.PathValue("id"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
+}
+
 func (s *Server) handleCreateBotGroup(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	bh := s.requireBots(w)
 	if bh == nil {
@@ -1525,8 +1646,19 @@ func (h *botsHub) streamRemoteBotTurn(
 				}
 				// Surface a blocking Needs-You approval card in the remote Bot's inbox
 				// so the desktop/mobile user can approve or deny the tool call live.
+				// Pre-register the callback under a pre-generated ID before CreateItem
+				// writes to disk so a fast peer resolution cannot miss registration.
 				title, detail := formatRemoteBotApprovalCard(ev)
+				itemID := "item-" + randomTokenHex(8)
+				ch := make(chan bool, 1)
+				h.registerApproval(itemID, func(allow bool) {
+					select {
+					case ch <- allow:
+					default:
+					}
+				})
 				item, iErr := h.mgr.CreateItem(botID, bots.BotItem{
+					ID:          itemID,
 					Kind:        bots.ItemKindApproval,
 					Status:      bots.ItemNeedsYou,
 					Title:       title,
@@ -1536,6 +1668,7 @@ func (h *botsHub) streamRemoteBotTurn(
 					Suggestions: []string{"Approve", "Deny"},
 				})
 				if iErr != nil {
+					h.unregisterApproval(itemID)
 					go func(id string) {
 						<-handleReady
 						if handleRef != nil {
@@ -1544,13 +1677,6 @@ func (h *botsHub) streamRemoteBotTurn(
 					}(apID)
 					return
 				}
-				ch := make(chan bool, 1)
-				h.registerApproval(item.ID, func(allow bool) {
-					select {
-					case ch <- allow:
-					default:
-					}
-				})
 				go func(id, itID string) {
 					<-handleReady
 					allow := false

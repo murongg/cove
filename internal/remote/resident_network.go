@@ -138,6 +138,10 @@ func (h *resident) syncSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid sync settings", http.StatusBadRequest)
 		return
 	}
+	// Serialize with attach/detach transitions so a Sync right after Attach
+	// observes runBots(true) after 101 Switching Protocols has been flushed.
+	h.transition.Lock()
+	defer h.transition.Unlock()
 	n := &h.network
 	n.mu.Lock()
 	if n.manual && n.settings.RelayURL != "" {
@@ -155,6 +159,10 @@ func (h *resident) syncSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *resident) status(w http.ResponseWriter, _ *http.Request) {
+	// Wait for any in-flight attach/detach transition (including runBots) to complete
+	// before syncing workspace state and reporting connector status.
+	h.transition.Lock()
+	defer h.transition.Unlock()
 	if h.botsMgr != nil {
 		h.botsMgr.SyncWorkspace()
 	}

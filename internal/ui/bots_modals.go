@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1952,7 +1953,9 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 			}
 
 			enabledMap := map[bots.ConnectorKind]bots.ConnectorConfig{}
+			existingByKind := map[bots.ConnectorKind]bots.ConnectorConfig{}
 			for _, ec := range b.Connectors {
+				existingByKind[ec.Kind] = ec
 				if ec.Enabled {
 					enabledMap[ec.Kind] = ec
 				}
@@ -2012,7 +2015,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 				st.connectorMCPArgs.Set("")
 				defURL := meta.DefaultMCPURL
 				existingIsCLI := false
-				if existing, ok := enabledMap[meta.Kind]; ok {
+				if existing, ok := existingByKind[meta.Kind]; ok {
 					presetURLs := map[string]bool{}
 					for _, p := range meta.MCPPresets {
 						presetURLs[strings.TrimSpace(p.URL)] = true
@@ -2176,12 +2179,16 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 									if !isAdded && m.AuthMode == bots.ConnectorAuthNone && m.DefaultMCPURL != "" {
 										cancelConnectorOAuth(st)
 										st.connectorConfiguring = ""
-										_, _ = mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{
+										if _, err := mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{
 											Kind:     m.Kind,
 											Enabled:  true,
 											Target:   m.DefaultMCPURL,
 											Settings: map[string]string{"url": m.DefaultMCPURL, "auth": "none"},
-										}, "")
+										}, ""); err != nil {
+											a.showToast(err.Error())
+											a.markBots()
+											return
+										}
 										a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": name}))
 										a.markBots()
 										return
@@ -2398,7 +2405,11 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 								if isAdded {
 									components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("conn-drawer-remove").OnClick(func() {
-										_ = mgr.RemoveConnector(b.ID, confMeta.Kind)
+										if err := mgr.RemoveConnector(b.ID, confMeta.Kind); err != nil {
+											a.showToast(err.Error())
+											a.markBots()
+											return
+										}
 										st.connectorConfiguring = ""
 										a.markBots()
 									})
@@ -2467,22 +2478,45 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 										}
 									}
 									components.PrimaryButton(pal, a.t("bots.apps.connectSave"), icons.check).Key("conn-enable").OnClick(func() {
+										// Start from any existing connector config so HookID, SecretRef, and
+										// non-form Settings (such as custom api_base for Lark/Telegram) survive edits.
+										cfg := bots.ConnectorConfig{
+											Kind:    confMeta.Kind,
+											Enabled: true,
+										}
 										settings := map[string]string{}
-										target := ""
+										if prev, ok := existingByKind[confMeta.Kind]; ok {
+											cfg = prev
+											cfg.Kind = confMeta.Kind
+											cfg.Enabled = true
+											if len(prev.Settings) > 0 {
+												settings = maps.Clone(prev.Settings)
+											}
+										}
+										target := cfg.Target
 										if confMeta.Kind == bots.ConnectorFeishu && strings.TrimSpace(st.connectorAppID.Peek()) != "" {
 											settings["app_id"] = strings.TrimSpace(st.connectorAppID.Peek())
 										}
 										if confMeta.Kind == bots.ConnectorMCP && st.connectorMCPTransport.Peek() == 1 {
 											cmd := strings.TrimSpace(st.connectorMCPCmd.Peek())
 											if cmd != "" {
+												delete(settings, "url")
+												delete(settings, "urls")
 												settings["transport"] = "stdio"
 												settings["command"] = cmd
 												target = cmd
 												if args := strings.TrimSpace(st.connectorMCPArgs.Peek()); args != "" {
 													settings["args"] = args
+												} else {
+													delete(settings, "args")
 												}
 											}
 										} else {
+											if confMeta.Kind == bots.ConnectorMCP {
+												delete(settings, "transport")
+												delete(settings, "command")
+												delete(settings, "args")
+											}
 											seen := map[string]bool{}
 											var allURLs []string
 											addURL := func(raw string) {
@@ -2508,7 +2542,12 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 												target = allURLs[0]
 												if len(allURLs) > 1 {
 													settings["urls"] = strings.Join(allURLs, "\n")
+												} else {
+													delete(settings, "urls")
 												}
+											} else if confMeta.Kind != bots.ConnectorWebhook && confMeta.Kind != bots.ConnectorFeishu && confMeta.Kind != bots.ConnectorTelegram {
+												delete(settings, "url")
+												delete(settings, "urls")
 											}
 										}
 										if nm := strings.TrimSpace(st.connectorCustomName.Peek()); nm != "" && confMeta.Kind == bots.ConnectorMCP {
@@ -2526,12 +2565,13 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 												}
 											}
 										}
-										_, _ = mgr.ConfigureConnectorWithEndpointSecrets(b.ID, bots.ConnectorConfig{
-											Kind:     confMeta.Kind,
-											Enabled:  true,
-											Target:   target,
-											Settings: settings,
-										}, st.connectorToken.Peek(), endpointTokens)
+										cfg.Target = target
+										cfg.Settings = settings
+										if _, err := mgr.ConfigureConnectorWithEndpointSecrets(b.ID, cfg, st.connectorToken.Peek(), endpointTokens); err != nil {
+											a.showToast(err.Error())
+											a.markBots()
+											return
+										}
 										st.connectorConfiguring = ""
 										a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": a.botConnectorName(confMeta.Kind)}))
 										a.markBots()
@@ -2803,7 +2843,7 @@ func (a *App) renderImportBotModal(pal components.Palette, st *botsUIState) {
 	components.Modal(pal, st.importOpen, 520, a.t("bots.modal.importTitle"), func() {
 		ui.Dynamic(func() {
 			a.sig.botsRev.Get()
-			dir := strings.TrimSpace(st.importDir.Get())
+			dir := bots.ExpandHomePath(st.importDir.Get())
 			components.Inset(pal).Style(s.Padding(9, 12)).Children(func() {
 				ui.Text(a.t("bots.modal.importHint")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
 			})

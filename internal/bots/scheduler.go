@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -215,7 +216,8 @@ type Scheduler struct {
 	manager     *Manager
 	ownerID     string
 	interval    time.Duration
-	lastTick    map[string]int64 // key -> unix minute
+	lastTick    map[string]int64  // key -> unix minute
+	lastErr     map[string]string // deduped rule error key -> last recorded error summary
 	eventPoller EventPoller
 	cancel      context.CancelFunc
 	done        chan struct{}
@@ -231,7 +233,35 @@ func NewScheduler(mgr *Manager, interval time.Duration) *Scheduler {
 		ownerID:  fmt.Sprintf("pid-%d-%s", os.Getpid(), newID()[:6]),
 		interval: interval,
 		lastTick: make(map[string]int64),
+		lastErr:  make(map[string]string),
 	}
+}
+
+func (sc *Scheduler) reportRuleError(slug, key, trigger, msg string) {
+	sc.mu.Lock()
+	if sc.lastErr == nil {
+		sc.lastErr = make(map[string]string)
+	}
+	same := sc.lastErr[key] == msg
+	sc.lastErr[key] = msg
+	sc.mu.Unlock()
+	if same {
+		return
+	}
+	log.Printf("bots: scheduler %s (%s): %s", trigger, slug, msg)
+	if sc.manager != nil {
+		_ = sc.manager.recordActivity(slug, ActivityEntry{
+			Trigger: trigger,
+			Summary: msg,
+			Status:  "error",
+		})
+	}
+}
+
+func (sc *Scheduler) clearRuleError(key string) {
+	sc.mu.Lock()
+	delete(sc.lastErr, key)
+	sc.mu.Unlock()
 }
 
 // SetEventPoller overrides the external event poller (used by unit tests).
@@ -399,8 +429,15 @@ func (sc *Scheduler) EvaluateAt(now time.Time) int {
 					continue
 				}
 				if _, err := sc.manager.RunAutomation(b.ID, au.ID, false); err == nil {
+					sc.clearRuleError(key)
 					_ = sc.manager.DeleteAutomation(b.ID, au.ID)
 					triggered++
+				} else {
+					// Clear lastTick on error so transient failures never permanently poison a one-shot reminder.
+					sc.mu.Lock()
+					delete(sc.lastTick, key)
+					sc.mu.Unlock()
+					sc.reportRuleError(b.Slug, key, "Reminder · "+au.Title, fmt.Sprintf("One-shot reminder %q failed to start: %v", au.Title, err))
 				}
 				continue
 			}
@@ -421,7 +458,13 @@ func (sc *Scheduler) EvaluateAt(now time.Time) int {
 				_, _ = sc.manager.UpdateAutomation(b.ID, au.ID, func(a *Automation) {
 					a.LastPollAt = now
 				})
-				if err != nil || len(events) == 0 {
+				pollErrKey := b.ID + "::poll::" + au.ID
+				if err != nil {
+					sc.reportRuleError(b.Slug, pollErrKey, "Event Poll · "+au.Title, fmt.Sprintf("Event poll failed (%s): %v", au.EventSource, err))
+					continue
+				}
+				sc.clearRuleError(pollErrKey)
+				if len(events) == 0 {
 					continue
 				}
 				seen := make(map[string]bool, len(au.SeenEvents))
@@ -460,8 +503,14 @@ func (sc *Scheduler) EvaluateAt(now time.Time) int {
 			if strings.TrimSpace(au.CronExpr) == "" {
 				continue
 			}
+			cronErrKey := b.ID + "::cron::" + au.ID
 			parsed, err := ParseCron(au.CronExpr)
-			if err != nil || !parsed.Matches(now) {
+			if err != nil {
+				sc.reportRuleError(b.Slug, cronErrKey, "Schedule · "+au.Title, fmt.Sprintf("Invalid cron expression %q: %v", au.CronExpr, err))
+				continue
+			}
+			sc.clearRuleError(cronErrKey)
+			if !parsed.Matches(now) {
 				continue
 			}
 			key := b.ID + "::" + au.ID
@@ -475,7 +524,10 @@ func (sc *Scheduler) EvaluateAt(now time.Time) int {
 				continue
 			}
 			if _, err := sc.manager.RunAutomation(b.ID, au.ID, false); err == nil {
+				sc.clearRuleError(b.ID + "::run::" + au.ID)
 				triggered++
+			} else {
+				sc.reportRuleError(b.Slug, b.ID+"::run::"+au.ID, "Schedule · "+au.Title, fmt.Sprintf("Scheduled automation %q failed to start: %v", au.Title, err))
 			}
 		}
 

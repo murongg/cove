@@ -969,3 +969,103 @@ func TestParseResidentBotProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteBotsConnectorStatusAndAuthRecovery(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "prefs.json"),
+		HostName:  "Remote Auth Host",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Guardian", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(bot.ID, bots.ConnectorConfig{Kind: bots.ConnectorFeishu, Enabled: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Connectors().ApplyResidentStatus(map[string]string{bot.ID + ":feishu": "missingSecret"})
+
+	// Record a blocked inbound message on Feishu.
+	if _, err := mgr.HandleInbound(ctx, bots.InboundEvent{
+		BotID:        bot.ID,
+		Connector:    bots.ConnectorFeishu,
+		ChannelLabel: "Feishu · oc_1",
+		ExternalKey:  "feishu:oc_1",
+		SenderID:     "ou_remote_guest",
+		SenderName:   "Guest",
+		Text:         "hello",
+	}); !errors.Is(err, bots.ErrUnauthorizedSender) {
+		t.Fatalf("expected ErrUnauthorizedSender, got %v", err)
+	}
+	home := mgr.BotByID(bot.ID).Chats[0]
+	blocked := home.Messages[len(home.Messages)-1]
+
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, nil)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Client")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. BotsSnapshot exposes ConnectorStatus.
+	snap, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("BotsSnapshot: %v", err)
+	}
+	if got := snap.ConnectorStatus[bot.ID+":feishu"]; got != "missingSecret" {
+		t.Fatalf("ConnectorStatus[%s:feishu] = %q, want missingSecret", bot.ID, got)
+	}
+
+	// 2. Approve blocked sender via POST /api/v1/bots/{id}/allow-blocked.
+	if err := h.AllowBlockedBotSender(ctx, bot.ID, BotAllowBlockedInput{
+		MessageID: blocked.ID,
+		Channel:   string(bots.ConnectorFeishu),
+		SenderID:  blocked.SenderID,
+		Label:     blocked.Sender,
+	}); err != nil {
+		t.Fatalf("AllowBlockedBotSender: %v", err)
+	}
+	if _, ok := bots.CheckSender(mgr.BotByID(bot.ID), "feishu", "ou_remote_guest", ""); !ok {
+		t.Fatal("blocked sender was not added to WhoCanAsk")
+	}
+
+	// 3. Add manual allowed user via POST /api/v1/bots/{id}/allowed-users (raw ID preserved).
+	if err := h.AddBotAllowedUser(ctx, bot.ID, bots.AllowedUser{Name: "Feishu_User_77", Role: "Member", Source: "Channels"}); err != nil {
+		t.Fatalf("AddBotAllowedUser: %v", err)
+	}
+	if _, ok := bots.CheckSender(mgr.BotByID(bot.ID), "feishu", "Feishu_User_77", ""); !ok {
+		t.Fatal("manual Feishu user_id was not authorized")
+	}
+
+	// 4. Keep only owner via POST /api/v1/bots/{id}/keep-only-owner.
+	removed, err := h.KeepOnlyBotOwner(ctx, bot.ID)
+	if err != nil {
+		t.Fatalf("KeepOnlyBotOwner: %v", err)
+	}
+	if removed != 2 {
+		t.Fatalf("expected 2 non-owner entries removed, got %d", removed)
+	}
+	if len(mgr.BotByID(bot.ID).WhoCanAsk) != 1 {
+		t.Fatalf("expected only Owner remaining, got %+v", mgr.BotByID(bot.ID).WhoCanAsk)
+	}
+}

@@ -23,6 +23,28 @@ var ErrUnauthorizedSender = errors.New("sender is not authorized in WhoCanAsk")
 // ErrRepoNotAllowed is returned when a bot attempts to touch a repo outside AllowedRepos.
 var ErrRepoNotAllowed = errors.New("repository is outside bot allowed_repos")
 
+// ErrReplyDelivery is returned when an inbound message was accepted and saved
+// in Cove, but delivering the reply back to the external channel failed.
+var ErrReplyDelivery = errors.New("reply delivery failed")
+
+// ErrBotPaused is returned when an inbound event targets a paused bot.
+var ErrBotPaused = errors.New("bot is paused")
+
+// ErrConnectorDisabled is returned when an inbound event arrives for a disabled or removed connector.
+var ErrConnectorDisabled = errors.New("connector disabled or removed")
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckSender enforces the code-level WhoCanAsk allowlist. Non-authorized callers
 // are strictly rejected before any model invocation occurs.
 func CheckSender(bot *Bot, channel, senderID, senderName string) (AllowedUser, bool) {
@@ -43,7 +65,11 @@ func CheckSender(bot *Bot, channel, senderID, senderName string) (AllowedUser, b
 			// Older manual grants put the platform ID in Name and a slug in ID.
 			legacy := u.Channel == "" && !strings.EqualFold(u.Role, "owner") && id == u.Name &&
 				(wantChan == "feishu" && strings.HasPrefix(id, "ou_") || wantChan == "telegram" && strings.HasPrefix(id, "tg:"))
-			if id != "" && (id == u.ID || legacy) {
+			// Bare numeric Telegram user IDs added manually without the "tg:" prefix
+			// still match Telegram's normalized "tg:<digits>" sender ID without trusting display names.
+			bareTG := wantChan == "telegram" && strings.HasPrefix(id, "tg:") &&
+				isAllDigits(u.ID) && strings.TrimPrefix(id, "tg:") == u.ID
+			if id != "" && (id == u.ID || legacy || bareTG) {
 				return u, true
 			}
 			continue

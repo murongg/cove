@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -962,6 +963,9 @@ func (m *Manager) AddAllowedUser(botID string, user AllowedUser) error {
 }
 
 func (m *Manager) addAllowedUserLocked(bot *Bot, user AllowedUser) error {
+	user.ID = strings.TrimSpace(user.ID)
+	user.Name = strings.TrimSpace(user.Name)
+	user.Channel = strings.TrimSpace(user.Channel)
 	if user.ID == "" {
 		switch {
 		case strings.HasPrefix(user.Name, "ou_"):
@@ -969,8 +973,18 @@ func (m *Manager) addAllowedUserLocked(bot *Bot, user AllowedUser) error {
 		case strings.HasPrefix(user.Name, "tg:"):
 			user.ID, user.Channel = user.Name, string(ConnectorTelegram)
 		default:
-			user.ID = SanitizeSlug(user.Name)
+			// Preserve raw platform IDs (Feishu user_id, bare numeric Telegram ID, @username)
+			// verbatim instead of lowercasing/hyphenating with SanitizeSlug, because CheckSender
+			// compares platform IDs directly.
+			user.ID = user.Name
 		}
+	}
+	if user.ID == "" {
+		m.endEdit()
+		return errors.New("allowed user id or name is required")
+	}
+	if user.Name == "" {
+		user.Name = user.ID
 	}
 	if user.Role == "" {
 		user.Role = "Member"
@@ -1242,6 +1256,14 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 		m.endEdit()
 		return ConnectorConfig{}, errors.New("bot not found")
 	}
+	if prev, ok := findConnector(bot, cfg.Kind); ok {
+		if cfg.HookID == "" && prev.HookID != "" {
+			cfg.HookID = prev.HookID
+		}
+		if cfg.SecretRef == "" && prev.SecretRef != "" {
+			cfg.SecretRef = prev.SecretRef
+		}
+	}
 	if cfg.Kind == ConnectorWebhook && cfg.HookID == "" {
 		cfg.HookID = "hk_" + newID()[:8]
 	}
@@ -1268,6 +1290,7 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 	if cfg.Kind == ConnectorWebhook && cfg.Target == "" {
 		cfg.Target = fmt.Sprintf("/api/bots/%s/hooks/%s", bot.Slug, cfg.HookID)
 	}
+	prevConnectors := slices.Clone(bot.Connectors)
 	replaced := false
 	for i := range bot.Connectors {
 		if bot.Connectors[i].Kind == cfg.Kind {
@@ -1283,6 +1306,9 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 		markOfferCardsConnectedLocked(bot, cfg.Kind)
 	}
 	err := m.store.SaveBot(bot)
+	if err != nil {
+		bot.Connectors = prevConnectors
+	}
 	if err == nil && cfg.Enabled && IsReusableConnectorKind(cfg.Kind) {
 		isCLIMode := IsCLIConnector(cfg)
 		hasCred := strings.TrimSpace(secretValue) != "" || cfg.Kind == ConnectorContext7 || cfg.Settings["auth"] == "none" || isCLIMode
@@ -1638,12 +1664,14 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		m.mu.RUnlock()
 		return nil
 	}
+	botSlug := bot.Slug
 	conns := slices.Clone(bot.Connectors)
 	m.mu.RUnlock()
 
 	defaults := map[ConnectorKind]string{}
 	presetIDByURL := map[ConnectorKind]map[string]string{}
 	authHeaderByKind := map[ConnectorKind]string{}
+	authModeByKind := map[ConnectorKind]ConnectorAuthMode{}
 	for _, meta := range ConnectorCatalog() {
 		if meta.DefaultMCPURL != "" {
 			defaults[meta.Kind] = meta.DefaultMCPURL
@@ -1651,6 +1679,7 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		if meta.AuthHeader != "" {
 			authHeaderByKind[meta.Kind] = meta.AuthHeader
 		}
+		authModeByKind[meta.Kind] = meta.AuthMode
 		if len(meta.MCPPresets) > 0 {
 			pm := map[string]string{}
 			for _, p := range meta.MCPPresets {
@@ -1658,6 +1687,17 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 			}
 			presetIDByURL[meta.Kind] = pm
 		}
+	}
+
+	recordMCPWarn := func(connName, summary string) {
+		log.Printf("bots: mcp %s (%s): %s", connName, botSlug, summary)
+		// Do not call notifyChange here: ResolveMCPServers runs on the agent startup path
+		// and emitting change broadcasts could re-trigger workspace refreshes in a loop.
+		_ = m.recordActivity(botSlug, ActivityEntry{
+			Trigger: "MCP · " + connName,
+			Summary: summary,
+			Status:  "warn",
+		})
 	}
 
 	var servers []map[string]any
@@ -1689,7 +1729,12 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 				entry["args"] = splitCommandArgs(rawArgs)
 			}
 			if c.SecretRef != "" && m.secrets != nil {
-				if rawEnv, err := m.secrets.Get(c.SecretRef); err == nil && strings.TrimSpace(rawEnv) != "" {
+				rawEnv, err := m.secrets.Get(c.SecretRef)
+				if err != nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						recordMCPWarn(name, fmt.Sprintf("Failed to read MCP stdio credentials for %s: %v", name, err))
+					}
+				} else if strings.TrimSpace(rawEnv) != "" {
 					if envMap := parseMCPStdioEnv(rawEnv); len(envMap) > 0 {
 						entry["env"] = envMap
 					}
@@ -1710,19 +1755,30 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		var endpointSecrets map[string]string
 		var isOAuth bool
 		if c.SecretRef != "" && m.secrets != nil {
-			if rawSec, err := m.secrets.Get(c.SecretRef); err == nil && strings.TrimSpace(rawSec) != "" {
+			noAuth := c.Settings["auth"] == "none" || authModeByKind[c.Kind] == ConnectorAuthNone
+			rawSec, err := m.secrets.Get(c.SecretRef)
+			if err != nil {
+				if !noAuth || !errors.Is(err, os.ErrNotExist) {
+					recordMCPWarn(name, fmt.Sprintf("Unable to read MCP credentials for %s: %v", name, err))
+				}
+			} else if strings.TrimSpace(rawSec) != "" {
 				defTok, epToks, oauthTok := ParseStoredMCPSecretBundle(rawSec)
 				if oauthTok != nil {
 					isOAuth = true
 					if !oauthTok.ExpiresAt.IsZero() && time.Now().UTC().Add(60*time.Second).After(oauthTok.ExpiresAt) && oauthTok.RefreshToken != "" {
 						refCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-						if refreshed, rErr := RefreshMCPOAuthToken(refCtx, nil, *oauthTok); rErr == nil && refreshed.AccessToken != "" {
+						refreshed, rErr := RefreshMCPOAuthToken(refCtx, nil, *oauthTok)
+						cancel()
+						if rErr != nil {
+							recordMCPWarn(name, fmt.Sprintf("MCP OAuth token refresh failed for %s: %v", name, rErr))
+						} else if refreshed.AccessToken != "" {
 							defTok = refreshed.AccessToken
 							if rawRef, mErr := json.Marshal(refreshed); mErr == nil {
-								_ = m.secrets.Set(c.SecretRef, string(rawRef))
+								if sErr := m.secrets.Set(c.SecretRef, string(rawRef)); sErr != nil {
+									recordMCPWarn(name, fmt.Sprintf("Failed to store refreshed MCP OAuth token for %s: %v", name, sErr))
+								}
 							}
 						}
-						cancel()
 					}
 				}
 				defaultSecret = strings.TrimSpace(defTok)
@@ -2882,13 +2938,13 @@ func (m *Manager) handleInbound(ctx context.Context, ev InboundEvent, simulation
 	}
 	if bot.Paused {
 		m.endEdit()
-		return InboundResult{}, errors.New("bot is paused")
+		return InboundResult{}, ErrBotPaused
 	}
 
 	// Polls and webhook requests may outlive their connector.
 	if cfg, ok := findConnector(bot, ev.Connector); !simulation && (!ok || !cfg.Enabled) {
 		m.endEdit()
-		return InboundResult{}, errors.New("connector disabled or removed")
+		return InboundResult{}, ErrConnectorDisabled
 	}
 	caller, allowed := CheckSender(bot, string(ev.Connector), ev.SenderID, ev.SenderName)
 	now := time.Now().UTC()
@@ -3019,6 +3075,7 @@ func (m *Manager) handleInbound(ctx context.Context, ev InboundEvent, simulation
 		Summary: fmt.Sprintf("Accepted inbound message from %s (%s)", caller.Name, caller.Role),
 		Status:  "ok",
 	})
+	var deliveryErr error
 	if ev.ReplyFunc != nil && ctx.Err() == nil {
 		// Persisting the completed reply above reloads peer changes made during inference.
 		m.mu.RLock()
@@ -3030,7 +3087,15 @@ func (m *Manager) handleInbound(ctx context.Context, ev InboundEvent, simulation
 		}
 		m.mu.RUnlock()
 		if send {
-			_ = ev.ReplyFunc(ctx, replyText)
+			if rErr := ev.ReplyFunc(ctx, replyText); rErr != nil {
+				deliveryErr = fmt.Errorf("%w: %w", ErrReplyDelivery, rErr)
+				log.Printf("bots: reply delivery failed for %s via %s: %v", slug, ev.ChannelLabel, rErr)
+				_ = m.recordActivity(slug, ActivityEntry{
+					Trigger: ev.ChannelLabel,
+					Summary: fmt.Sprintf("Failed to deliver reply to %s: %v", caller.Name, rErr),
+					Status:  "error",
+				})
+			}
 		}
 	}
 	m.notifyChange()
@@ -3039,7 +3104,7 @@ func (m *Manager) handleInbound(ctx context.Context, ev InboundEvent, simulation
 		ChatID:    chatID,
 		MessageID: replyMsg.ID,
 		ReplyText: replyText,
-	}, nil
+	}, deliveryErr
 }
 
 // CreateGroup creates a multi-bot collaborative room persisted in registry.json.
@@ -3270,6 +3335,20 @@ func (m *Manager) saveRegistryLocked() error {
 		reg.SharedConnectors = nil
 	}
 	return m.store.SaveRegistry(reg)
+}
+
+func (m *Manager) recordActivityByBotID(botID string, entry ActivityEntry) error {
+	m.mu.RLock()
+	b := m.findBotLocked(botID)
+	slug := ""
+	if b != nil {
+		slug = b.Slug
+	}
+	m.mu.RUnlock()
+	if slug == "" {
+		return nil
+	}
+	return m.recordActivity(slug, entry)
 }
 
 // recordActivity appends to activity.jsonl under beginEdit so the workspace

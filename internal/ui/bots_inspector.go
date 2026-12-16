@@ -366,11 +366,20 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 					})
 					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 						components.Switch(pal, "conn-sw-"+string(c.Kind), swSig, name, func(on bool) {
+							prev := c.Enabled
 							c.Enabled = on
-							_, _ = mgr.ConfigureConnector(b.ID, c, "")
+							if _, err := mgr.ConfigureConnector(b.ID, c, ""); err != nil {
+								c.Enabled = prev
+								swSig.Set(prev)
+								a.showToast(err.Error())
+								a.markBots()
+							}
 						})
 						components.IconButton(pal, a.t("bots.apps.disconnect"), icons.trash, false).Key("conn-rm-" + string(c.Kind)).OnClick(func() {
-							_ = mgr.RemoveConnector(b.ID, c.Kind)
+							if err := mgr.RemoveConnector(b.ID, c.Kind); err != nil {
+								a.showToast(err.Error())
+								a.markBots()
+							}
 						})
 					})
 				})
@@ -399,8 +408,11 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 							a.showToast(a.t("bots.toastWebhookCopied"))
 						})
 						components.GhostButton(pal, a.t("bots.rotateKey"), icons.refresh, pal.TextSecondary, false).Key("wh-rot-" + c.HookID).OnClick(func() {
-							_, _ = mgr.RotateWebhookSecret(b.ID)
-							a.showToast(a.t("bots.toastKeyRotated"))
+							if _, err := mgr.RotateWebhookSecret(b.ID); err != nil {
+								a.showToast(err.Error())
+							} else {
+								a.showToast(a.t("bots.toastKeyRotated"))
+							}
 						})
 					})
 				}

@@ -48,6 +48,7 @@ type remoteBotsState struct {
 	soulDraftBot    string
 	hbDraft         *ui.Signal[string]
 	hbDraftBot      string
+	newUserDraft    *ui.Signal[string]
 	memory          botMemoryState
 	tidyBusy        bool
 	scrollStates    map[string]*ui.ScrollState
@@ -115,6 +116,7 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			composerDraft:     ui.NewSignal(""),
 			soulDraft:         ui.NewSignal(""),
 			hbDraft:           ui.NewSignal(""),
+			newUserDraft:      ui.NewSignal(""),
 			scrollStates:      map[string]*ui.ScrollState{},
 			forceScroll:       map[string]bool{},
 			expandedWorklog:   map[string]bool{},
@@ -881,6 +883,50 @@ func (r *remoteWorkspace) renderRemoteBotTranscript(pal components.Palette, rb *
 func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *remoteBotsState, b *bots.Bot, m bots.BotMessage) {
 	a := r.app
 	switch m.Kind {
+	case "origin":
+		components.Inset(pal).Key("rb-orig-" + m.ID).Style(s.Padding(8, 12)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					components.Badge(pal.Surface, pal.Text, m.Channel)
+					ui.Text(fmt.Sprintf("%s · %s", m.Sender, m.AuthStatus)).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+				})
+			})
+		})
+	case "blocked":
+		ui.Row().Key("rb-blk-"+m.ID).Style(
+			s.Width(s.Fill), s.Padding(10, 14), s.Radius(14), s.Background(pal.DangerBg),
+			s.BorderWidth(1), s.BorderColor(pal.Danger), s.Gap(8), s.Align(s.Start),
+		).Children(func() {
+			ui.Icon(icons.shield).Style(s.FontSize(14), s.TextColor(pal.Danger), s.NoShrink(true))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+				ui.Text(a.t("bots.blockedTitle")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger))
+				if !m.CanApproveSender() {
+					ui.Text(m.Text).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+					return
+				}
+				ui.Text(a.botConnectorName(m.ConnectorKind)+" · "+m.SenderID).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+				if b != nil {
+					if _, ok := bots.CheckSender(b, string(m.ConnectorKind), m.SenderID, m.Sender); ok {
+						ui.Text(a.t("bots.senderAllowed")).Style(s.FontSize(12), s.TextColor(pal.Success))
+					} else {
+						msg := m
+						botID := b.ID
+						ui.Row().Style(s.Padding(4, 0, 0, 0)).Children(func() {
+							components.SecondaryButton(pal, a.t("bots.allowSender"), nil).Key("rb-allow-" + botID + "-" + msg.ID).OnClick(func() {
+								r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+									return h.AllowBlockedBotSender(ctx, botID, remote.BotAllowBlockedInput{
+										MessageID: msg.ID,
+										Channel:   string(msg.ConnectorKind),
+										SenderID:  msg.SenderID,
+										Label:     msg.Sender,
+									})
+								}, nil)
+							})
+						})
+					}
+				}
+			})
+		})
 	case "user":
 		ui.Column().Key("rb-umsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Align(s.End), s.Gap(3)).Children(func() {
 			if m.Sender != "" {
@@ -1409,21 +1455,50 @@ func (r *remoteWorkspace) renderRemoteInspConnectors(pal components.Palette, rb 
 	for _, cItem := range b.Connectors {
 		cn := cItem
 		components.Card(pal).Key("rb-cn-" + string(cn.Kind)).Style(s.Padding(9, 12)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
-					renderBotAppIcon(pal, cn.Kind, 28)
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-						ui.Text(a.botConnectorName(cn.Kind)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-						ui.Text(cn.Target).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+						renderBotAppIcon(pal, cn.Kind, 28)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+							ui.Text(a.botConnectorName(cn.Kind)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+							if strings.TrimSpace(cn.Target) != "" {
+								ui.Text(cn.Target).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							}
+						})
+					})
+					components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("rb-cn-rm-" + string(cn.Kind)).OnClick(func() {
+						r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+							return h.RemoveBotConnector(ctx, b.ID, cn.Kind)
+						}, nil)
 					})
 				})
-				components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("rb-cn-rm-" + string(cn.Kind)).OnClick(func() {
-					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-						return h.RemoveBotConnector(ctx, b.ID, cn.Kind)
-					}, nil)
-				})
+				if state := remoteConnectorState(rb.snap.ConnectorStatus, b, cn); state != "" {
+					bg, fg := pal.SurfaceMuted, pal.TextMuted
+					switch state {
+					case "connected":
+						bg, fg = pal.SuccessBg, pal.Success
+					case "missingSecret", "missingAppID", "failed", "retrying":
+						bg, fg = pal.WarningBg, pal.Warning
+					}
+					ui.Row().Key("rb-cn-st-" + b.ID + "-" + string(cn.Kind)).Style(s.Align(s.Center)).Children(func() {
+						components.Badge(bg, fg, a.t("bots.connection."+state))
+					})
+				}
 			})
 		})
+	}
+}
+
+func remoteConnectorState(statuses map[string]string, b *bots.Bot, c bots.ConnectorConfig) string {
+	if b == nil {
+		return ""
+	}
+	state := statuses[b.ID+":"+string(c.Kind)]
+	switch state {
+	case "connected", "connecting", "offline", "paused", "retrying", "failed", "missingSecret", "missingAppID":
+		return state
+	default:
+		return ""
 	}
 }
 
@@ -1555,6 +1630,51 @@ func (r *remoteWorkspace) renderRemoteInspSecurity(pal components.Palette, rb *r
 				ui.Icon(icons.shield).Style(s.FontSize(12), s.TextColor(fg), s.NoShrink(true))
 				ui.Text(a.botPermissionLabel(b.PermissionMode)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true))
 				ui.Icon(icons.chevronD).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+			})
+		})
+	})
+
+	// Who can ask + Keep only me
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+		ui.Text(a.t("bots.insp.whoCanAsk")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+		components.GhostButton(pal, a.t("bots.keepOnlyMe"), nil, pal.Danger, false).Key("rb-btn-keep-only-me").OnClick(func() {
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				_, err := h.KeepOnlyBotOwner(ctx, b.ID)
+				return err
+			}, func() { a.showToast(a.t("bots.toastKeepOnlyMe")) })
+		})
+	})
+	components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			for i, u := range b.WhoCanAsk {
+				ui.Row().Key(fmt.Sprintf("rb-who-%d-%s-%s", i, u.Channel, u.ID)).Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					label := a.botSenderLabel(u.Name)
+					if strings.TrimSpace(u.Source) != "" {
+						label += " · " + u.Source
+					}
+					ui.Text(label).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+					if strings.EqualFold(u.Role, "owner") {
+						components.Badge(pal.SuccessBg, pal.Success, a.botRoleLabel(u.Role))
+					} else {
+						components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botRoleLabel(u.Role))
+					}
+				})
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				components.TextField(pal, "rb-who-add-input", rb.newUserDraft, a.t("bots.addCallerPlaceholder")).Style(s.Grow(1))
+				components.SecondaryButton(pal, a.t("bots.add"), nil).Key("rb-who-add-btn").OnClick(func() {
+					name := strings.TrimSpace(rb.newUserDraft.Peek())
+					if name == "" {
+						return
+					}
+					rb.newUserDraft.Set("")
+					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+						return h.AddBotAllowedUser(ctx, b.ID, bots.AllowedUser{Name: name, Role: "Member", Source: "Channels"})
+					}, nil)
+				})
+			})
+			components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
+				ui.Text(a.t("bots.whoCanAskHint")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
 			})
 		})
 	})

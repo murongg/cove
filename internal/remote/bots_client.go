@@ -270,6 +270,22 @@ func (h Host) RemoveBotConnector(ctx context.Context, botID string, kind bots.Co
 	return h.doMethod(ctx, http.MethodDelete, botPath(botID)+"/connectors/"+url.PathEscape(string(kind)), nil, nil)
 }
 
+func (h Host) AllowBlockedBotSender(ctx context.Context, botID string, in BotAllowBlockedInput) error {
+	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/allow-blocked", in, nil)
+}
+
+func (h Host) AddBotAllowedUser(ctx context.Context, botID string, user bots.AllowedUser) error {
+	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/allowed-users", user, nil)
+}
+
+func (h Host) KeepOnlyBotOwner(ctx context.Context, botID string) (int, error) {
+	var out struct {
+		Removed int `json:"removed"`
+	}
+	err := h.doMethod(ctx, http.MethodPost, botPath(botID)+"/keep-only-owner", struct{}{}, &out)
+	return out.Removed, err
+}
+
 func (h Host) CreateBotGroup(ctx context.Context, in BotGroupInput) (out bots.BotGroup, err error) {
 	err = h.doMethod(ctx, http.MethodPost, "/bots/groups", in, &out)
 	return
