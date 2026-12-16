@@ -700,3 +700,29 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 		t.Fatalf("expected New Worktree modal open after clicking '+' button")
 	}
 }
+
+func TestProjectDisplayName(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.LocaleOverride = "en"
+	dir := t.TempDir()
+	app.Repos = []Repo{{ID: "example", Path: dir, Name: "Imported", NonGit: true}}
+	app.Threads = nil
+	if r, err := app.AddLocalRepo(dir); err != nil || r.Name != "Imported" {
+		t.Errorf("refresh: %+v %v", r, err)
+	}
+	tester := ui.NewTester(app.View, 1200, 840)
+	if err := tester.RightClick(app.Repos[0].Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Rename"); err != nil {
+		t.Fatal(err)
+	}
+	app.sig.renameDraft.Set("Chosen")
+	if err := tester.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := app.AddLocalRepo(dir); err != nil || r.Name != "Chosen" {
+		t.Fatalf("after rename: %+v %v", r, err)
+	}
+}

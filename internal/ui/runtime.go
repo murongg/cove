@@ -162,7 +162,11 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			}
 			changed := r.RemoteHost != info.RemoteHost || r.RemoteSlug != info.RemoteSlug ||
 				r.NonGit != !info.IsGit || !slices.Equal(r.SubRepos, subRels)
-			r.Name, r.BaseBranch, r.Branches = info.Name, info.BaseBranch, info.Branches
+			// Scans refresh Git metadata. The saved name may come from an import or a user.
+			if r.Name == "" {
+				r.Name = info.Name
+			}
+			r.BaseBranch, r.Branches = info.BaseBranch, info.Branches
 			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
 			r.NonGit, r.SubRepos = !info.IsGit, subRels
 			if info.IsGit && a.reconcileWorktrees(repo.ID, paths, wts) {
@@ -764,7 +768,9 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 	subRels := repoSubRepoRels(info)
 	for i, existing := range a.Repos {
 		if existing.Path == info.Root {
-			a.Repos[i].Name = info.Name
+			if a.Repos[i].Name == "" {
+				a.Repos[i].Name = info.Name
+			}
 			a.Repos[i].BaseBranch = info.BaseBranch
 			a.Repos[i].Branches = info.Branches
 			a.Repos[i].NonGit = !info.IsGit

@@ -145,6 +145,18 @@ func TestListWorktreesSkipsPrunableEntries(t *testing.T) {
 	}
 }
 
+func TestNestedRemoteKeepsLocalName(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	ctx := context.Background()
+	if _, err := runGit(ctx, dir, "remote", "add", "origin", "ssh://git@code.example.test/group/123/remote.git"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := InspectRepo(ctx, dir)
+	if err != nil || info.Name != filepath.Base(dir) || info.RemoteSlug != "group/123/remote" {
+		t.Fatalf("%+v %v", info, err)
+	}
+}
+
 func TestWorktreeLifecycleAndDiffs(t *testing.T) {
 	ctx := context.Background()
 	repoDir := initSyntheticRepo(t)

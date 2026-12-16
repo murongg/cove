@@ -42,7 +42,10 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 			if err := tester.Click(app.tf("sidebar.syncRepo", map[string]any{"name": "Example"})); err != nil {
 				t.Fatal(err)
 			}
-			frameUntil(t, tester, "repository refresh", func() bool { return app.Repos[0].Name == "project" })
+			frameUntil(t, tester, "repository refresh", func() bool { return app.threadByID("empty") == nil })
+			if app.Repos[0].Name != "Example" {
+				t.Fatalf("scan overwrote saved name: %q", app.Repos[0].Name)
+			}
 			app.diffRefreshWG.Wait()
 			tester.Frame()
 			if app.threadByID("empty") != nil || app.focusedPane().threadTabIndex("empty") >= 0 {
@@ -77,7 +80,7 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 				t.Fatal("discovered worktree never appeared in the sidebar")
 			}
 			runSyntheticGit(t, root, "worktree", "remove", filepath.Join(dir, "live"))
-			if err := tester.Click(app.tf("sidebar.syncRepo", map[string]any{"name": "project"})); err != nil {
+			if err := tester.Click(app.tf("sidebar.syncRepo", map[string]any{"name": "Example"})); err != nil {
 				t.Fatal(err)
 			}
 			frameUntil(t, tester, "removed worktree to disappear from sidebar", func() bool {
@@ -103,12 +106,15 @@ func TestStartupPreservesMissingWorktreeHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	app.ApplyPreferences(path, p)
 	app.syncRealRepoAsync(app.Repos[0])
-	frameUntil(t, tester, "startup scan", func() bool { return app.Repos[0].Name == "project" })
+	frameUntil(t, tester, "startup scan", func() bool { return app.threadByID("empty") == nil })
+	if app.Repos[0].Name != "Example" {
+		t.Fatalf("scan overwrote saved name: %q", app.Repos[0].Name)
+	}
 	if len(app.Threads) != 1 || app.Threads[0].ID != "history" || len(app.Threads[0].Messages) != 1 {
 		t.Fatal("expected startup to preserve only the missing worktree with history")
 	}
 	saved, err := config.Load(path)
-	if err != nil || len(saved.Threads) != 1 || len(saved.Threads[0].Messages) != 1 || saved.Threads[0].Messages[0].Text != "saved" {
+	if err != nil || len(saved.Repos) != 1 || saved.Repos[0].Name != "Example" || len(saved.Threads) != 1 || len(saved.Threads[0].Messages) != 1 || saved.Threads[0].Messages[0].Text != "saved" {
 		t.Fatalf("startup did not persist the retained history: %v", err)
 	}
 }

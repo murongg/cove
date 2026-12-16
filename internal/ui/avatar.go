@@ -118,7 +118,7 @@ func (a *App) renderRepoMenu(pal components.Palette) {
 			return
 		}
 		const width = 224
-		height := float32(78)
+		height := float32(110)
 		if repo.AvatarPath != "" {
 			height += 32
 		}
@@ -134,6 +134,18 @@ func (a *App) renderRepoMenu(pal components.Palette) {
 					a.closeRepoMenu()
 					a.togglePinRepo(menu.id)
 				})
+			components.MenuItem(pal, "repo-rename-"+menu.id, icons.edit, a.t("menu.rename"), "", nil).OnClick(func() {
+				a.closeRepoMenu()
+				a.RenameTab = RenameTabState{Open: true, Draft: repo.Name, Apply: func(name string) {
+					if r := a.repoByID(menu.id); r != nil {
+						if name == "" {
+							name = filepath.Base(r.Path)
+						}
+						r.Name = name
+					}
+				}}
+				a.markOverlays()
+			})
 			components.MenuItem(pal, "repo-avatar-change-"+menu.id, icons.edit, a.t("sidebar.repoAvatarChange"), "", nil).
 				OnClick(func() {
 					a.closeRepoMenu()

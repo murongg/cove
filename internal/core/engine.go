@@ -263,7 +263,9 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 	e.mu.Lock()
 	for i := range e.repos {
 		if filepath.Clean(e.repos[i].Path) == filepath.Clean(info.Root) {
-			e.repos[i].Name = info.Name
+			if e.repos[i].Name == "" {
+				e.repos[i].Name = info.Name
+			}
 			e.repos[i].BaseBranch = info.BaseBranch
 			e.repos[i].Branches = info.Branches
 			e.repos[i].NonGit = !info.IsGit

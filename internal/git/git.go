@@ -132,13 +132,13 @@ func InspectRepo(ctx context.Context, dir string) (RepoInfo, error) {
 		return RepoInfo{}, err
 	}
 	root := strings.TrimSpace(rootOut)
-	name, remoteHost, remoteSlug := repoRemoteMeta(ctx, root)
+	remoteHost, remoteSlug := repoRemoteMeta(ctx, root)
 	base := detectBaseBranch(ctx, root)
 	branches := listBranches(ctx, root, base)
 
 	return RepoInfo{
 		Root:       root,
-		Name:       name,
+		Name:       filepath.Base(root),
 		BaseBranch: base,
 		Branches:   branches,
 		RemoteHost: remoteHost,
@@ -344,22 +344,12 @@ func MultiRepoFileDiffAgainstBase(ctx context.Context, workspaceRoot string, sub
 	return nil, nil
 }
 
-func repoRemoteMeta(ctx context.Context, root string) (displayName, host, slug string) {
+func repoRemoteMeta(ctx context.Context, root string) (host, slug string) {
 	remote, err := runGit(ctx, root, "remote", "get-url", "origin")
-	if err == nil {
-		raw := strings.TrimSpace(remote)
-		host, slug = ParseGitRemote(raw)
-		if slug != "" {
-			// Keep displayName compact as last two segments (owner/repo) even for
-			// nested GitLab subgroups (group/sub/repo), while preserving full slug.
-			parts := strings.Split(slug, "/")
-			if len(parts) >= 2 {
-				return parts[len(parts)-2] + "/" + parts[len(parts)-1], host, slug
-			}
-			return slug, host, slug
-		}
+	if err != nil {
+		return "", ""
 	}
-	return filepath.Base(root), "", ""
+	return ParseGitRemote(strings.TrimSpace(remote))
 }
 
 // ParseGitRemote extracts the normalized lowercase host (e.g. "github.com",
