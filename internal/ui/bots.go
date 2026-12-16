@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/git"
@@ -49,6 +50,8 @@ type botsUIState struct {
 	goals botGoalEditor
 	mgr   *bots.Manager
 	runs  botActiveRuns
+	// Live replies belong to the originating message and must never enter persisted bot history.
+	questions map[string][]*QuestionCardState
 
 	// Navigation & selection state inside Bots view.
 	viewKind    botViewKind
@@ -230,6 +233,7 @@ func (a *App) ensureBotsCollapsed() *ui.Signal[bool] {
 func (a *App) ensureBotsState() *botsUIState {
 	if a.bots == nil {
 		a.bots = &botsUIState{
+			questions:             make(map[string][]*QuestionCardState),
 			editorOpen:            ui.NewSignal(false),
 			inspectorOpen:         true,
 			collapsed:             ui.NewSignal(false),
@@ -1274,6 +1278,7 @@ type botMsgSnapshot struct {
 	workerStat      string
 	itemRef         string
 	itemResolved    string
+	questionIDs     string
 }
 
 func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot {
@@ -1302,6 +1307,13 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 		offerStatus:     m.OfferStatus,
 		workerRef:       m.WorkerRef,
 		itemRef:         m.ItemRef,
+	}
+	if cards := st.questions[m.ID]; len(cards) > 0 {
+		cards = slices.DeleteFunc(cards, func(card *QuestionCardState) bool { return !card.Responder.Pending() })
+		st.questions[m.ID] = cards
+		for _, card := range cards {
+			snap.questionIDs += card.ID + " "
+		}
 	}
 	if m.Kind == "offer_create_bot" && m.CreateBotOffer != nil {
 		snap.createBotLive = fmt.Sprintf("%s:%s:%s:%s", m.OfferStatus, m.CreateBotOffer.Name, m.CreateBotOffer.Provider, m.CreateBotOffer.CreatedBotID)
@@ -1762,6 +1774,24 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	})
 }
 
+func (a *App) renderBotQuestions(pal components.Palette, msgID string) {
+	for _, card := range a.bots.questions[msgID] {
+		if !card.Responder.Pending() {
+			continue
+		}
+		reply := func(answers []agent.QuestionAnswer) {
+			if card.Responder.Reply(answers) || !card.Responder.Pending() {
+				a.markBots()
+			}
+		}
+		a.questionForm(pal, "bot-"+msgID, card.ID, nil, card, true, questionActions{
+			focus:  func() {},
+			submit: func() { reply(card.questionAnswers()) },
+			cancel: func() { reply(nil) },
+		})
+	}
+}
+
 func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage) {
 	switch m.Kind {
 	case "origin":
@@ -1811,7 +1841,8 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 	default:
 		ui.Column().Key("amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			a.renderBotWorklog(pal, m)
-			if m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
+			waiting := len(a.bots.questions[m.ID]) > 0
+			if m.Streaming && !waiting && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Padding(2, 0)).Children(func() {
 					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -1824,7 +1855,8 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 					markdown.View(m.Text, &a.MarkdownOpts).Style(s.FontWeight(components.WeightRegular))
 				}
 			}
-			if m.Streaming && strings.TrimSpace(m.Text) != "" {
+			a.renderBotQuestions(pal, m.ID)
+			if m.Streaming && !waiting && strings.TrimSpace(m.Text) != "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 					ui.Text(a.t("status.running")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
@@ -2750,7 +2782,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							}
 						})
 					})
-					if m.Streaming && strings.TrimSpace(m.Text) == "" {
+					if m.Streaming && len(st.questions[m.ID]) == 0 && strings.TrimSpace(m.Text) == "" {
 						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 0, 27)).Children(func() {
 							ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 							ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -2767,6 +2799,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							}
 						})
 					}
+					a.renderBotQuestions(pal, m.ID)
 				})
 				return
 			}

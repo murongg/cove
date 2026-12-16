@@ -267,20 +267,24 @@ Use these commands whenever the owner asks to create/manage schedules, event tri
 }
 
 func (a *App) runBotStream(
-	runKey string,
+	runKey, msgID string,
 	req agent.RunRequest,
 	onSession func(string),
 	onUpdate func(mutate func(*bots.BotMessage), persist bool),
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
-	a.ensureBotsState().runs.set(runKey, cancel)
+	st := a.ensureBotsState()
+	st.runs.set(runKey, cancel)
 	a.markBots()
 
 	go func() {
 		defer func() {
 			cancel()
-			a.ensureBotsState().runs.clear(runKey)
-			a.postOnUI(func() { a.markBots() })
+			st.runs.clear(runKey)
+			a.postOnUI(func() {
+				delete(st.questions, msgID)
+				a.markBots()
+			})
 		}()
 
 		var textMu sync.Mutex
@@ -295,6 +299,21 @@ func (a *App) runBotStream(
 			textMu.Lock()
 			defer textMu.Unlock()
 			switch ev.Kind {
+			case agent.EventQuestions:
+				if ev.QuestionRequest != nil && len(ev.Questions) == 0 {
+					ev.QuestionRequest.Reply(nil)
+					return
+				}
+				// A withdrawal has no request, but must still refresh the pending cards.
+				a.postOnUI(func() {
+					if ctx.Err() == nil && ev.QuestionRequest != nil && ev.QuestionRequest.Pending() {
+						card := newQuestionCardState(ev.Questions, true)
+						card.ID = a.nextID("bot-question")
+						card.Responder = ev.QuestionRequest
+						st.questions[msgID] = append(st.questions[msgID], card)
+					}
+					a.markBots()
+				})
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
 				if apID == "" {
@@ -569,7 +588,7 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 	botID := b.ID
 	msgID := assistantMsg.ID
 	a.runBotStream(
-		runKey,
+		runKey, msgID,
 		req,
 		func(sid string) { _ = mgr.SetChatSessionID(botID, chatID, sid) },
 		func(mutate func(*bots.BotMessage), persist bool) {
@@ -648,7 +667,7 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 	botID := b.ID
 	msgID := assistantMsg.ID
 	a.runBotStream(
-		runKey,
+		runKey, msgID,
 		req,
 		func(sid string) { _ = mgr.SetWorkerSessionID(botID, workerID, sid) },
 		func(mutate func(*bots.BotMessage), persist bool) {
@@ -706,7 +725,7 @@ func (a *App) startBotGroupTurn(groupID, userText string) {
 		runKey := a.botRunKey(botViewGroup, groupID+":"+b.ID)
 		msgID := msg.ID
 		a.runBotStream(
-			runKey,
+			runKey, msgID,
 			req,
 			nil,
 			func(mutate func(*bots.BotMessage), persist bool) {
@@ -758,6 +777,10 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 			outMu.Lock()
 			defer outMu.Unlock()
 			switch ev.Kind {
+			case agent.EventQuestions:
+				if ev.QuestionRequest != nil {
+					ev.QuestionRequest.Reply(nil)
+				}
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
 				if apID == "" {

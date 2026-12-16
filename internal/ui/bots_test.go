@@ -2056,3 +2056,122 @@ func TestBotGoalsHome(t *testing.T) {
 		})
 	}
 }
+
+func TestBotChatQuestions(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "zh-Hans", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock Scout", Provider: "pi", PermissionMode: "Full access"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := b.Chats[0].ID
+			other, err := mgr.CreateChat(b.ID, "Other chat")
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := make(streamRunner, 1)
+			done := make(chan struct{})
+			a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+				events <- emit
+				return agent.NewRunHandle(func() {}, done), nil
+			})
+			a.openBotChat(b.ID, id)
+			a.startBotChatTurn(b, id, "Ask me")
+			emit := events.awaitStart(t)
+			defer func() {
+				close(done)
+				frameUntil(t, tt, "bot exit", func() bool { return !a.isBotRunActive(a.botRunKey(botViewChat, b.ID+":"+id)) })
+			}()
+			emit(agent.Event{Kind: agent.EventToolStart, ToolLabel: "ask_user_question"})
+			tt.Frame()
+			ask := func(q agent.QuestionItem) *captureQuestionReply {
+				t.Helper()
+				r := &captureQuestionReply{pending: true}
+				emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: r, Questions: []agent.QuestionItem{q}})
+				tt.Frame()
+				tt.Advance(220 * time.Millisecond)
+				if !tt.HasText(q.Prompt) || !r.Pending() {
+					t.Fatalf("missing pending question %q", q.Prompt)
+				}
+				return r
+			}
+			const prompt = "Choose a color"
+			choice := ask(agent.QuestionItem{
+				Prompt: prompt, Required: true, HasOther: true,
+				Options: []agent.QuestionOption{{Number: 1, Label: "Red"}, {Number: 2, Label: "Blue"}},
+			})
+			if err := tt.Click("2. Blue"); err != nil {
+				t.Fatal(err)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot-question-"+locale+".png"), tt.Image())
+			}
+			a.openBotChat(b.ID, other.ID)
+			tt.Frame()
+			if tt.HasText(prompt) {
+				t.Fatal("question leaked to another chat")
+			}
+			a.openBotChat(b.ID, id)
+			tt.Frame()
+			if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+				t.Fatal(err)
+			}
+			if choice.Pending() || len(choice.answers) != 1 || len(choice.answers[0].Selected) != 1 || choice.answers[0].Selected[0] != 1 {
+				t.Fatalf("wrong reply: %+v", choice)
+			}
+			edit := ask(agent.QuestionItem{
+				Prompt: "Edit note", Required: true,
+				TextInput: &agent.QuestionTextInput{Multiline: true, Prefill: "  sample\n"},
+			})
+			if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+				t.Fatal(err)
+			}
+			if len(edit.answers) != 1 || edit.answers[0].Other != "  sample\n" {
+				t.Fatalf("wrong text reply: %+v", edit)
+			}
+			skip := ask(agent.QuestionItem{Prompt: "Optional note", TextInput: &agent.QuestionTextInput{}})
+			if err := tt.Click(a.t("rename.cancel")); err != nil {
+				t.Fatal(err)
+			}
+			if skip.Pending() || skip.answers != nil || tt.HasText("Optional note") {
+				t.Fatal("cancel did not dismiss the request")
+			}
+			expired := ask(agent.QuestionItem{Prompt: "Expired note", TextInput: &agent.QuestionTextInput{}})
+			expired.pending = false
+			emit(agent.Event{Kind: agent.EventQuestions})
+			tt.Frame()
+			if tt.HasText("Expired note") {
+				t.Fatal("withdrawn question still visible")
+			}
+			empty := &captureQuestionReply{pending: true}
+			emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: empty})
+			tt.Frame()
+			if empty.Pending() || empty.answers != nil {
+				t.Fatal("empty question must be declined")
+			}
+		})
+	}
+}
+
+func TestBotAutomationDeclinesQuestions(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	reply := &captureQuestionReply{pending: true}
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		emit(agent.Event{Kind: agent.EventQuestions, Questions: []agent.QuestionItem{{Prompt: "Choose"}}, QuestionRequest: reply})
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	_, err := a.newDesktopBotExecutor()(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
+	if err != nil || reply.Pending() || reply.answers != nil {
+		t.Fatalf("expected cancellation, got %+v, %v", reply, err)
+	}
+}
