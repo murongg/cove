@@ -144,11 +144,7 @@ func ApplyAndRelaunch(staged *StagedUpdate) error {
 	return applyStandaloneBinary(staged)
 }
 
-func spawnMacOSBundleSwap(staged *StagedUpdate, oldPID int) error {
-	// Detached POSIX shell helper waits for the current Cove process to exit,
-	// atomically swaps Cove.app (with rollback on error), cleans staging files,
-	// and relaunches the updated app bundle via `open -n`.
-	script := `
+const macOSBundleSwap = `
 OLD_PID="$1"
 NEW_APP="$2"
 TARGET_APP="$3"
@@ -160,9 +156,16 @@ while kill -0 "$OLD_PID" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
   if [ "$i" -ge 120 ]; then
-    break
+    exit 1
   fi
 done
+
+# The launchd service outlives the window. Moving its executable can
+# invalidate macOS privacy permissions for every agent it launches.
+if ! "$TARGET_APP/Contents/MacOS/Cove" serve --prepare-update; then
+  open "$TARGET_APP" >/dev/null 2>&1 &
+  exit 1
+fi
 
 if [ -e "$TARGET_APP" ]; then
   mv "$TARGET_APP" "$BACKUP" || exit 1
@@ -176,9 +179,14 @@ if ! mv "$NEW_APP" "$TARGET_APP" 2>/dev/null; then
 fi
 
 rm -rf "$BACKUP" "$STAGE_DIR"
-open -n "$TARGET_APP" >/dev/null 2>&1 &
+open "$TARGET_APP" >/dev/null 2>&1 &
 `
-	cmd := exec.Command("/bin/sh", "-c", script, "cove-updater",
+
+func spawnMacOSBundleSwap(staged *StagedUpdate, oldPID int) error {
+	// Detached POSIX shell helper waits for the current Cove process to exit,
+	// atomically swaps Cove.app (with rollback on error), cleans staging files,
+	// and relaunches the updated app bundle via `open`.
+	cmd := exec.Command("/bin/sh", "-c", macOSBundleSwap, "cove-updater",
 		strconv.Itoa(oldPID), staged.NewPath, staged.TargetPath, staged.StageDir)
 	cmd.Stdin = nil
 	cmd.Stdout = nil

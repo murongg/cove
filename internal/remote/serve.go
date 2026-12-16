@@ -31,6 +31,7 @@ func (m *multiFlag) Set(v string) error {
 func RunServeCLI(args []string, version string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	status := fs.Bool("status", false, "Show the current Cove service without starting one")
+	prepareUpdate := fs.Bool("prepare-update", false, "Wait for an idle desktop-managed service to stop before replacing Cove")
 	shutdown := fs.Bool("stop", false, "Stop the local service if no desktop or agent is active")
 	desktopDir := fs.String("desktop-dir", "", "Serve local desktop agent tasks from a private directory")
 	addr := fs.String("addr", "0.0.0.0:8420", "Listen address (defaults to LAN 0.0.0.0:8420; use 127.0.0.1:8420 for loopback only)")
@@ -74,6 +75,11 @@ func RunServeCLI(args []string, version string) error {
 		return fmt.Errorf("invalid desktop directory")
 	}
 	client := NewDesktopClient(prefsPath, "")
+	if *prepareUpdate {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return client.prepareUpdate(ctx)
+	}
 	if *status || *shutdown || len(args) == 0 && client.ping(context.Background()) == nil {
 		if *shutdown {
 			return client.stop(context.Background())

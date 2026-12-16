@@ -80,3 +80,35 @@ func (c *DesktopClient) restart(ctx context.Context) error {
 		}
 	}
 }
+
+// prepareUpdate runs after desktop shutdown, while the original bundle still
+// exists. A busy or independently managed service must keep its executable.
+func (c *DesktopClient) prepareUpdate(ctx context.Context) error {
+	if lock, err := acquireService(c.root); err == nil {
+		return lock.Close()
+	}
+	st, err := c.Sync(ctx, nil)
+	if err != nil {
+		return err
+	}
+	stopped, err := c.requestUpgrade(ctx, st.ServiceVersion)
+	if err != nil {
+		return err
+	}
+	if !stopped {
+		return fmt.Errorf("Cove service is busy or managed externally")
+	}
+	// The upgrade acknowledgement precedes the final workspace flush.
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if lock, err := acquireService(c.root); err == nil {
+			return lock.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
