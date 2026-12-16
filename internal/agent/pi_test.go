@@ -436,3 +436,59 @@ func TestPiSelectPreservesNonSequentialLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestPiDialogTimeoutEmitsWithdrawal(t *testing.T) {
+	t.Run("timeout-emits-withdrawal", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		events := make(chan Event, 4)
+		var out strings.Builder
+		raw := []byte(`{"type":"extension_ui_request","method":"confirm","id":"mock-timeout","title":"Proceed?","timeout":25}`)
+		handlePiDialog(ctx, &out, raw, func(ev Event) { events <- ev })
+
+		var first Event
+		select {
+		case first = <-events:
+		case <-ctx.Done():
+			t.Fatal("missing initial question event")
+		}
+		if first.Kind != EventQuestions || len(first.Questions) != 1 || first.QuestionRequest == nil || !first.QuestionRequest.Pending() {
+			t.Fatalf("unexpected initial event: %+v", first)
+		}
+
+		var withdraw Event
+		select {
+		case withdraw = <-events:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for withdrawal EventQuestions")
+		}
+		if withdraw.Kind != EventQuestions || len(withdraw.Questions) != 0 || withdraw.QuestionRequest != nil {
+			t.Fatalf("unexpected withdrawal event: %+v", withdraw)
+		}
+		if first.QuestionRequest.Pending() {
+			t.Fatal("expired dialog responder must no longer be pending")
+		}
+		if first.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}}) {
+			t.Fatal("late reply after timeout must be rejected")
+		}
+	})
+
+	t.Run("answered-before-timeout-does-not-withdraw", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		events := make(chan Event, 4)
+		var out strings.Builder
+		raw := []byte(`{"type":"extension_ui_request","method":"confirm","id":"mock-reply","title":"Proceed?","timeout":40}`)
+		handlePiDialog(ctx, &out, raw, func(ev Event) { events <- ev })
+
+		first := <-events
+		if !first.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}}) {
+			t.Fatal("expected reply before timeout to succeed")
+		}
+		select {
+		case extra := <-events:
+			t.Fatalf("unexpected withdrawal after answer: %+v", extra)
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
+}

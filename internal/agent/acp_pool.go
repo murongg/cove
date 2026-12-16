@@ -719,14 +719,17 @@ func startACPWithPool(
 			permSeq++
 			apID := fmt.Sprintf("acp-ap-%d", permSeq)
 			ch := make(chan string, 1)
-			pendingPerms[apID] = &acpPendingPerm{options: p.Options, ch: ch}
+			pendingPerms[apID] = &acpPendingPerm{requestID: normalizeRPCID(rawID), options: p.Options, ch: ch}
 			permMu.Unlock()
 
 			emit(buildACPApprovalEvent(apID, cfg.ProviderName, p, req.WorktreePath))
 
 			go func(idCopy json.RawMessage) {
 				select {
-				case optID := <-ch:
+				case optID, ok := <-ch:
+					if !ok {
+						return
+					}
 					if optID != "" {
 						_ = worker.writeJSON(map[string]any{
 							"jsonrpc": "2.0",
@@ -757,6 +760,9 @@ func startACPWithPool(
 			if msg.Method == "session/request_permission" {
 				handlePerm(msg.ID, msg.Params)
 				return true
+			}
+			if msg.Method == "$/cancel_request" {
+				cancelACPPendingPerms(&permMu, pendingPerms, msg.Params)
 			}
 			return questions.handle(req.Provider, msg)
 		}, func(line string) {

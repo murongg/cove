@@ -225,3 +225,46 @@ func TestDesktopRunWithdrawsCancelledQuestion(t *testing.T) {
 	}
 	t.Fatal("missing withdrawal ID in background replay")
 }
+
+type declineCaptureQuestion struct {
+	declined atomic.Bool
+}
+
+func (q *declineCaptureQuestion) Pending() bool { return !q.declined.Load() }
+func (q *declineCaptureQuestion) Reply(answers []agent.QuestionAnswer) bool {
+	if answers != nil {
+		return false
+	}
+	return q.declined.CompareAndSwap(false, true)
+}
+
+type emptyQuestionRunner struct {
+	q *declineCaptureQuestion
+}
+
+func (r emptyQuestionRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: r.q})
+	emit(agent.Event{Kind: agent.EventDone})
+	done := make(chan struct{})
+	close(done)
+	return agent.NewRunHandle(nil, done), nil
+}
+
+func TestDesktopRunDeclinesEmptyQuestionRequest(t *testing.T) {
+	q := &declineCaptureQuestion{}
+	server := newDesktopRuns(t.TempDir(), emptyQuestionRunner{q: q})
+	t.Cleanup(server.close)
+	path := "/runs/" + NewDesktopRunID()
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, httptest.NewRequest(http.MethodPut, path, bytes.NewBufferString(`{"ThreadID":"mock-thread","Prompt":"mock task"}`)))
+	if res.Code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", res.Code, res.Body)
+	}
+	readCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	eventsRes := httptest.NewRecorder()
+	server.ServeHTTP(eventsRes, httptest.NewRequestWithContext(readCtx, http.MethodGet, path+"/events", nil))
+	if !q.declined.Load() {
+		t.Fatal("empty-question QuestionRequest was not declined with Reply(nil)")
+	}
+}

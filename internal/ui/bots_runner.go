@@ -283,8 +283,10 @@ func (a *App) runBotStream(
 
 	go func() {
 		var textMu sync.Mutex
-		var textBuf, thinkBuf strings.Builder
+		var textBuf, thinkBuf agent.TextBuffer
+		var lastStatus string
 		var finished, failed bool
+		var finishOnce sync.Once
 		sessionID := req.SessionID
 		defer func() {
 			textMu.Lock()
@@ -398,44 +400,51 @@ func (a *App) runBotStream(
 					}
 				}
 			case agent.EventThinking:
-				if ev.Text != "" {
-					thinkBuf.WriteString(ev.Text)
+				if thinkBuf.Apply(ev) {
 					snap := thinkBuf.String()
 					onUpdate(func(m *bots.BotMessage) { m.Thinking = snap }, false)
 				}
 			case agent.EventText:
-				if ev.Text != "" {
-					textBuf.WriteString(ev.Text)
+				if textBuf.Apply(ev) {
 					snap := textBuf.String()
 					onUpdate(func(m *bots.BotMessage) { m.Text = snap }, false)
 				}
 			case agent.EventToolStart:
-				label := strings.TrimSpace(ev.ToolLabel)
-				if label == "" {
-					label = strings.TrimSpace(ev.ToolKind)
-				}
-				cmd := strings.TrimSpace(ev.ToolCommand)
-				display := label
-				if cmd != "" {
-					display = label + ": " + truncateRunes(cmd, 48)
-				}
-				if label != "" {
-					onUpdate(func(m *bots.BotMessage) {
-						m.Tools = append(m.Tools, display)
-						m.ToolCalls = append(m.ToolCalls, bots.BotToolCall{
-							Label:   label,
-							Command: cmd,
-						})
-					}, false)
-				}
+				onUpdate(func(m *bots.BotMessage) {
+					m.ApplyToolStart(ev, true, func(label, cmd string) string {
+						if cmd != "" {
+							return label + ": " + truncateRunes(cmd, 48)
+						}
+						return label
+					})
+				}, false)
 			case agent.EventToolEnd:
 				onUpdate(func(m *bots.BotMessage) {
-					for i := len(m.ToolCalls) - 1; i >= 0; i-- {
-						if !m.ToolCalls[i].Done {
-							m.ToolCalls[i].Done = true
-							break
-						}
+					m.ApplyToolEnd(ev)
+				}, false)
+			case agent.EventToolDiscard:
+				onUpdate(func(m *bots.BotMessage) {
+					m.DiscardTool(ev.ToolID)
+				}, false)
+			case agent.EventStatus:
+				label := strings.TrimSpace(ev.Text)
+				if ev.StatusKey != "" {
+					label = strings.TrimSpace(a.tf(ev.StatusKey, ev.StatusArgs))
+				}
+				if label != "" {
+					lastStatus = label
+					// Surface status notices when no assistant text has arrived yet
+					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
+					if textBuf.Len() == 0 && !failed {
+						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
 					}
+				}
+			case agent.EventGoalFallback:
+				failed = true
+				fallback := a.t("goal.tuiOnly")
+				onUpdate(func(m *bots.BotMessage) {
+					m.Failed = true
+					m.Text = fallback
 				}, false)
 			case agent.EventError:
 				failed = true
@@ -456,40 +465,50 @@ func (a *App) runBotStream(
 			case agent.EventDone, agent.EventTurnCompleted:
 				finished = true
 				failed = failed || ev.Outcome != ""
-				emptyTxt := a.t("bots.runEmptyOutput")
-				elapsedMS := time.Since(startedAt).Milliseconds()
-				var finalBotID, finalText string
-				onUpdate(func(m *bots.BotMessage) {
-					m.Streaming = false
-					m.DurationMS = elapsedMS
-					for i := range m.ToolCalls {
-						m.ToolCalls[i].Done = true
-					}
-					if strings.TrimSpace(m.Text) == "" && !m.Failed {
-						m.Text = emptyTxt
-					}
-					finalBotID = m.BotID
-					finalText = m.Text
-				}, true)
-				if mgr := a.ensureBotsManager(); mgr != nil {
-					var addedInline []bots.MemoryEntry
-					if finalBotID != "" && finalText != "" {
-						var cleaned string
-						cleaned, addedInline = mgr.ExtractAndSaveAutoMemories(finalBotID, finalText)
-						if cleaned != finalText && cleaned != "" {
-							onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
+				// Providers like Claude stream-json emit both EventTurnCompleted
+				// and EventDone; run persistence, <remember> extraction, and
+				// auto-distill scheduling once per turn so the second event
+				// never triggers a redundant distillation pass.
+				finishOnce.Do(func() {
+					emptyTxt := a.t("bots.runEmptyOutput")
+					elapsedMS := time.Since(startedAt).Milliseconds()
+					var finalBotID, finalText string
+					onUpdate(func(m *bots.BotMessage) {
+						m.Streaming = false
+						m.DurationMS = elapsedMS
+						for i := range m.ToolCalls {
+							m.ToolCalls[i].Done = true
+						}
+						if strings.TrimSpace(m.Text) == "" && !m.Failed {
+							if lastStatus != "" {
+								m.Text = lastStatus
+							} else {
+								m.Text = emptyTxt
+							}
+						}
+						finalBotID = m.BotID
+						finalText = m.Text
+					}, true)
+					if mgr := a.ensureBotsManager(); mgr != nil {
+						var addedInline []bots.MemoryEntry
+						if finalBotID != "" && finalText != "" {
+							var cleaned string
+							cleaned, addedInline = mgr.ExtractAndSaveAutoMemories(finalBotID, finalText)
+							if cleaned != finalText && cleaned != "" {
+								onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
+							}
+						}
+						mgr.SyncAllSidecars()
+						// If the turn did not already emit <remember> tags and belongs to a Bot chat,
+						// trigger a throttled background LLM memory distillation pass.
+						if len(addedInline) == 0 && strings.HasPrefix(req.ThreadID, "bot::") {
+							parts := strings.SplitN(req.ThreadID, "::", 3)
+							if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
+								mgr.ScheduleAutoDistill(parts[1], parts[2])
+							}
 						}
 					}
-					mgr.SyncAllSidecars()
-					// If the turn did not already emit <remember> tags and belongs to a Bot chat,
-					// trigger a throttled background LLM memory distillation pass.
-					if len(addedInline) == 0 && strings.HasPrefix(req.ThreadID, "bot::") {
-						parts := strings.SplitN(req.ThreadID, "::", 3)
-						if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
-							mgr.ScheduleAutoDistill(parts[1], parts[2])
-						}
-					}
-				}
+				})
 			}
 		})
 		if startErr != nil {
@@ -860,8 +879,9 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 			req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
 		}
 		var outMu sync.Mutex
-		var outBuf strings.Builder
+		var outBuf agent.TextBuffer
 		var lastErr string
+		var outcome agent.TurnOutcome
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
@@ -889,10 +909,26 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 					}
 				}(apID, allow)
 			case agent.EventText:
-				outBuf.WriteString(ev.Text)
+				outBuf.Apply(ev)
+			case agent.EventGoalFallback:
+				lastErr = a.t("goal.tuiOnly")
+				outcome = agent.TurnFailed
 			case agent.EventError:
-				if strings.TrimSpace(ev.Err) != "" {
-					lastErr = ev.Err
+				msg := strings.TrimSpace(ev.Err)
+				if msg == "" {
+					msg = strings.TrimSpace(ev.Text)
+				}
+				if msg != "" {
+					lastErr = msg
+				} else if lastErr == "" {
+					lastErr = "agent error"
+				}
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
+			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
 				}
 			}
 		})
@@ -913,9 +949,15 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 		outMu.Lock()
 		text := strings.TrimSpace(outBuf.String())
 		errStr := lastErr
+		doneOutcome := outcome
 		outMu.Unlock()
-		if text == "" && errStr != "" {
+		// Fail even if partial text arrived before the error or terminal outcome
+		// so unattended callers never treat truncated output as success.
+		if errStr != "" {
 			return "", fmt.Errorf("%s", errStr)
+		}
+		if doneOutcome != "" {
+			return "", fmt.Errorf("bot turn %s", doneOutcome)
 		}
 		return text, nil
 	}

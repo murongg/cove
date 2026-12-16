@@ -1494,6 +1494,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 			a.markThreadUnreadAuto(th, true, false)
 		} else {
+			if ev.QuestionRequest != nil {
+				// Decline an empty-question responder instead of dropping it
+				// silently so the provider RPC never hangs waiting for a reply.
+				ev.QuestionRequest.Reply(nil)
+			}
 			for _, card := range msg.LiveQuestions {
 				if card.Responder != nil && !card.Responder.Pending() && !card.Submitted {
 					a.applyQuestionDecision(th, card, nil, true)

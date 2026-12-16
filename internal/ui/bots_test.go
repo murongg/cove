@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2968,4 +2969,272 @@ func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
 			t.Fatalf("CreateItem failure response = %q, want deny", got)
 		}
 	})
+}
+
+func TestRunBotStreamBlocksToolsStatusGoalFallbackAndSingleCompletion(t *testing.T) {
+	exitOne := 1
+
+	t.Run("blocks-tools-discard-and-single-completion", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		b, err := mgr.CreateBot(bots.CreateBotInput{Name: "SyntheticPi", Provider: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !b.AutoMemory {
+			if err := mgr.ToggleUpkeep(b.ID, "auto_memory"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		autoFired := make(chan struct{}, 2)
+		var runnerStarts atomic.Int32
+		chatID := b.Chats[0].ID
+		a.Runner = zcodeTestRunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			runnerStarts.Add(1)
+			done := make(chan struct{})
+			if strings.HasSuffix(req.ThreadID, "::auto") {
+				select {
+				case autoFired <- struct{}{}:
+				default:
+				}
+				go func() {
+					defer close(done)
+					emit(agent.Event{Kind: agent.EventText, Text: `{"add":[],"forget":[]}`})
+					emit(agent.Event{Kind: agent.EventDone})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			}
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventThinking, BlockID: "t-1", Text: "draft"})
+				emit(agent.Event{Kind: agent.EventThinking, BlockID: "t-1", Text: "final reasoning", ReplaceBlock: true})
+				emit(agent.Event{Kind: agent.EventText, BlockID: "b-1", Text: "retry junk"})
+				emit(agent.Event{Kind: agent.EventText, BlockID: "b-1", Text: "", ReplaceBlock: true})
+				emit(agent.Event{Kind: agent.EventText, BlockID: "b-2", Text: "draft"})
+				emit(agent.Event{Kind: agent.EventText, BlockID: "b-2", Text: "All set. <remember>Use synthetic fixtures</remember>", ReplaceBlock: true})
+				// 3 repeated ToolStarts for call-1 + parallel call-2 + discarded call-3.
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command"})
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command", ToolCommand: "go test ./..."})
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command", ToolCommand: "go test ./..."})
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-2", ToolLabel: "Read", ToolCommand: "app.go"})
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-3", ToolLabel: "DiscardMe"})
+				emit(agent.Event{Kind: agent.EventToolDiscard, ToolID: "call-3"})
+				emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "call-1", ToolExitCode: &exitOne})
+				emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "call-2"})
+				// Emit both EventTurnCompleted and EventDone (Claude stream-json lifecycle).
+				emit(agent.Event{Kind: agent.EventTurnCompleted})
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		})
+
+		key := a.botRunKey(botViewChat, b.ID+":"+chatID)
+		a.openBotChat(b.ID, chatID)
+		a.startBotChatTurn(b, chatID, "Synthetic prompt")
+		frameUntil(t, tt, "bot stream finish", func() bool { return !a.isBotRunActive(key) })
+		tt.Frame()
+
+		botSnap := mgr.BotByID(b.ID)
+		msgs := botSnap.Chats[0].Messages
+		last := msgs[len(msgs)-1]
+		if last.Thinking != "final reasoning" {
+			t.Fatalf("Thinking = %q, want %q", last.Thinking, "final reasoning")
+		}
+		if last.Text != "All set." {
+			t.Fatalf("Text = %q, want %q", last.Text, "All set.")
+		}
+		if len(last.ToolCalls) != 2 || len(last.Tools) != 2 {
+			t.Fatalf("ToolCalls=%+v Tools=%+v, want 2 deduplicated entries", last.ToolCalls, last.Tools)
+		}
+		if last.ToolCalls[0].ID != "call-1" || last.ToolCalls[0].Command != "go test ./..." || !last.ToolCalls[0].Done || !last.ToolCalls[0].Failed {
+			t.Fatalf("ToolCalls[0] = %+v", last.ToolCalls[0])
+		}
+		if last.ToolCalls[1].ID != "call-2" || !last.ToolCalls[1].Done || last.ToolCalls[1].Failed {
+			t.Fatalf("ToolCalls[1] = %+v", last.ToolCalls[1])
+		}
+		var extracted int
+		for _, m := range mgr.MemoryEntries(b.ID) {
+			if m.Fact == "Use synthetic fixtures" {
+				extracted++
+			}
+		}
+		if extracted != 1 {
+			t.Fatalf("extracted memory count = %d (all=%+v), want 1", extracted, mgr.MemoryEntries(b.ID))
+		}
+		if got := runnerStarts.Load(); got != 1 {
+			t.Fatalf("runnerStarts = %d after turn with inline <remember>, want 1 (no spurious auto-distill)", got)
+		}
+		// ScheduleAutoDistill enforces a 90s per-chat cooldown synchronously; if
+		// runBotStream had spuriously called it on EventDone, this explicit call
+		// would be throttled instead of firing the auto executor immediately.
+		mgr.ScheduleAutoDistill(b.ID, chatID)
+		select {
+		case <-autoFired:
+		case <-time.After(2 * time.Second):
+			t.Fatal("ScheduleAutoDistill cooldown was already consumed by a spurious completion pass")
+		}
+		// Wait for the background distillation pass to finish persisting
+		// LastDistilledMsgID before t.TempDir() cleanup removes the bot dir.
+		frameUntil(t, tt, "auto distill persistence", func() bool {
+			cur := mgr.BotByID(b.ID)
+			return cur != nil && len(cur.Chats) > 0 && cur.Chats[0].LastDistilledMsgID == last.ID
+		})
+		if got := runnerStarts.Load(); got != 2 {
+			t.Fatalf("runnerStarts = %d, want 2 (chat turn + explicit post-turn distill)", got)
+		}
+	})
+
+	t.Run("status-only-compact", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		b, err := mgr.CreateBot(bots.CreateBotInput{Name: "CompactBot", Provider: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatID := b.Chats[0].ID
+		a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventStatus, StatusKey: "chat.statusContextCompacted"})
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		})
+		key := a.botRunKey(botViewChat, b.ID+":"+chatID)
+		a.openBotChat(b.ID, chatID)
+		a.startBotChatTurn(b, chatID, "/compact")
+		frameUntil(t, tt, "compact finish", func() bool { return !a.isBotRunActive(key) })
+
+		msgs := mgr.BotByID(b.ID).Chats[0].Messages
+		last := msgs[len(msgs)-1]
+		if want := a.t("chat.statusContextCompacted"); last.Text != want {
+			t.Fatalf("Text = %q, want %q (must not fall back to No output)", last.Text, want)
+		}
+	})
+
+	t.Run("goal-fallback", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		b, err := mgr.CreateBot(bots.CreateBotInput{Name: "GoalBot", Provider: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatID := b.Chats[0].ID
+		a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventGoalFallback, Text: "/goal synthetic"})
+				emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		})
+		key := a.botRunKey(botViewChat, b.ID+":"+chatID)
+		a.openBotChat(b.ID, chatID)
+		a.startBotChatTurn(b, chatID, "/goal synthetic")
+		frameUntil(t, tt, "goal fallback finish", func() bool { return !a.isBotRunActive(key) })
+
+		msgs := mgr.BotByID(b.ID).Chats[0].Messages
+		last := msgs[len(msgs)-1]
+		if want := a.t("goal.tuiOnly"); !last.Failed || last.Text != want {
+			t.Fatalf("last = %+v, want Failed=true Text=%q", last, want)
+		}
+	})
+}
+
+func TestDesktopBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
+	runExec := func(t *testing.T, events []agent.Event) (string, error) {
+		t.Helper()
+		a, _ := newHeadlessApp(false, "en")
+		defer a.Close()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for _, ev := range events {
+					emit(ev)
+				}
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		})
+		return a.newDesktopBotExecutor()(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "synthetic", t.TempDir())
+	}
+
+	t.Run("replace-block-and-retry-clear", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, BlockID: "b-1", Text: "partial"},
+			{Kind: agent.EventText, BlockID: "b-1", Text: "", ReplaceBlock: true},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "draft"},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "verified output", ReplaceBlock: true},
+			{Kind: agent.EventDone},
+		})
+		if err != nil || out != "verified output" {
+			t.Fatalf("got (%q, %v), want (%q, nil)", out, err, "verified output")
+		}
+	})
+
+	t.Run("error-after-partial-text-returns-error", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "partial before failure"},
+			{Kind: agent.EventError, Err: "provider crashed"},
+			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
+		})
+		if err == nil || !strings.Contains(err.Error(), "provider crashed") || out != "" {
+			t.Fatalf("got (%q, %v), want error", out, err)
+		}
+	})
+
+	t.Run("error-text-fallback-after-partial-text", func(t *testing.T) {
+		_, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "partial"},
+			{Kind: agent.EventError, Text: "synthetic text error"},
+			{Kind: agent.EventDone},
+		})
+		if err == nil || !strings.Contains(err.Error(), "synthetic text error") {
+			t.Fatalf("got %v, want synthetic text error", err)
+		}
+	})
+
+	t.Run("outcome-after-partial-text-returns-error", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "partial truncated"},
+			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
+		})
+		if err == nil || !strings.Contains(err.Error(), string(agent.TurnFailed)) || out != "" {
+			t.Fatalf("got (%q, %v), want TurnFailed error", out, err)
+		}
+	})
+}
+
+func TestApplyAgentEventDeclinesEmptyQuestionRequest(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := &Thread{ID: "mock-thread", Status: StatusRunning}
+	msg := &Message{ID: "mock-msg"}
+	empty := &captureQuestionReply{pending: true}
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: empty}, nil, false)
+	if empty.Pending() || empty.answers != nil {
+		t.Fatalf("empty QuestionRequest was not declined: pending=%v answers=%v", empty.Pending(), empty.answers)
+	}
 }

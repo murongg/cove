@@ -205,6 +205,11 @@ func (s *desktopRuns) execute(ctx context.Context, id string, req agent.RunReque
 		// A provider withdrawal carries no payload. Resolve it here while we
 		// still have the live responders, before serializing the event.
 		if ev.Kind == agent.EventQuestions && len(ev.Questions) == 0 {
+			if ev.QuestionRequest != nil {
+				// Decline malformed empty-question responders so the provider RPC
+				// never hangs when no card can be shown on the client.
+				ev.QuestionRequest.Reply(nil)
+			}
 			for id, q := range run.questions {
 				if !q.Pending() {
 					delete(run.questions, id)

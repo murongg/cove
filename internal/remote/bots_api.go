@@ -16,6 +16,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 // BotsSnapshot is the authenticated remote Bots state returned by
@@ -1583,7 +1584,8 @@ func (h *botsHub) streamRemoteBotTurn(
 		}()
 
 		var mu sync.Mutex
-		var textBuf, thinkBuf strings.Builder
+		var textBuf, thinkBuf agent.TextBuffer
+		var lastStatus string
 		var failed bool
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
@@ -1598,6 +1600,9 @@ func (h *botsHub) streamRemoteBotTurn(
 					m.DurationMS = elapsedMS
 					for i := range m.ToolCalls {
 						m.ToolCalls[i].Done = true
+					}
+					if strings.TrimSpace(m.Text) == "" && !m.Failed && lastStatus != "" {
+						m.Text = lastStatus
 					}
 					finalText = m.Text
 					if m.Failed {
@@ -1709,36 +1714,46 @@ func (h *botsHub) streamRemoteBotTurn(
 					onSession(sid)
 				}
 			case agent.EventThinking:
-				if ev.Text != "" {
-					thinkBuf.WriteString(ev.Text)
+				if thinkBuf.Apply(ev) {
 					snap := thinkBuf.String()
 					onUpdate(func(m *bots.BotMessage) { m.Thinking = snap }, false)
 				}
 			case agent.EventText:
-				if ev.Text != "" {
-					textBuf.WriteString(ev.Text)
+				if textBuf.Apply(ev) {
 					snap := textBuf.String()
 					onUpdate(func(m *bots.BotMessage) { m.Text = snap }, false)
 				}
 			case agent.EventToolStart:
-				label := strings.TrimSpace(ev.ToolLabel)
-				if label == "" {
-					label = strings.TrimSpace(ev.ToolKind)
-				}
-				cmd := strings.TrimSpace(ev.ToolCommand)
-				if label != "" {
-					onUpdate(func(m *bots.BotMessage) {
-						m.ToolCalls = append(m.ToolCalls, bots.BotToolCall{Label: label, Command: cmd})
-					}, false)
-				}
+				onUpdate(func(m *bots.BotMessage) {
+					m.ApplyToolStart(ev, false, nil)
+				}, false)
 			case agent.EventToolEnd:
 				onUpdate(func(m *bots.BotMessage) {
-					for i := len(m.ToolCalls) - 1; i >= 0; i-- {
-						if !m.ToolCalls[i].Done {
-							m.ToolCalls[i].Done = true
-							break
-						}
+					m.ApplyToolEnd(ev)
+				}, false)
+			case agent.EventToolDiscard:
+				onUpdate(func(m *bots.BotMessage) {
+					m.DiscardTool(ev.ToolID)
+				}, false)
+			case agent.EventStatus:
+				label := strings.TrimSpace(ev.Text)
+				if ev.StatusKey != "" {
+					label = strings.TrimSpace(i18n.Tf("en", ev.StatusKey, ev.StatusArgs))
+				}
+				if label != "" {
+					lastStatus = label
+					// Show status text directly while no assistant prose has streamed
+					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
+					if textBuf.Len() == 0 && !failed {
+						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
 					}
+				}
+			case agent.EventGoalFallback:
+				failed = true
+				fallback := i18n.T("en", "goal.tuiOnly")
+				onUpdate(func(m *bots.BotMessage) {
+					m.Failed = true
+					m.Text = fallback
 				}, false)
 			case agent.EventError:
 				errMsg := strings.TrimSpace(ev.Err)
@@ -1757,6 +1772,9 @@ func (h *botsHub) streamRemoteBotTurn(
 					}, false)
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					failed = true
+				}
 				finish()
 			}
 		})

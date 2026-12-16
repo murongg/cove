@@ -17,6 +17,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 type fakeRunner struct {
@@ -1523,5 +1524,159 @@ func TestEngineHookPreToolUseCaseInsensitiveAndNoDeadlock(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(body), `"deny"`) {
 		t.Fatalf("closed engine hook response = %q, want deny", string(body))
+	}
+}
+
+type mockQuestionResponder struct {
+	mu       sync.Mutex
+	pending  bool
+	declined bool
+	calls    int
+}
+
+func (r *mockQuestionResponder) Pending() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pending
+}
+
+func (r *mockQuestionResponder) Reply(answers []agent.QuestionAnswer) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.pending {
+		return false
+	}
+	r.pending = false
+	r.calls++
+	r.declined = answers == nil
+	return true
+}
+
+func TestEngineEventErrorCancelsPendingAndLateQuestionResponders(t *testing.T) {
+	activeResp := &mockQuestionResponder{pending: true}
+	lateResp := &mockQuestionResponder{pending: true}
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			emit(agent.Event{
+				Kind:            agent.EventQuestions,
+				Questions:       []agent.QuestionItem{{Prompt: "Synthetic choice?"}},
+				QuestionRequest: activeResp,
+			})
+			emit(agent.Event{Kind: agent.EventError, Err: "synthetic stream error"})
+			// Late question arriving after EventError ended streaming must also be declined.
+			emit(agent.Event{
+				Kind:            agent.EventQuestions,
+				Questions:       []agent.QuestionItem{{Prompt: "Late synthetic choice?"}},
+				QuestionRequest: lateResp,
+			})
+			emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed})
+		}()
+		return agent.NewRunHandle(nil, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	th, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.bgWG.Wait()
+
+	if activeResp.Pending() || !activeResp.declined || activeResp.calls != 1 {
+		t.Fatalf("active question responder not declined on EventError: pending=%v declined=%v calls=%d", activeResp.Pending(), activeResp.declined, activeResp.calls)
+	}
+	if lateResp.Pending() || !lateResp.declined || lateResp.calls != 1 {
+		t.Fatalf("late question responder not declined after EventError: pending=%v declined=%v calls=%d", lateResp.Pending(), lateResp.declined, lateResp.calls)
+	}
+	snap, err := engine.ThreadByID(th.ID)
+	if err != nil {
+		t.Fatalf("ThreadByID: %v", err)
+	}
+	last := snap.Messages[len(snap.Messages)-1]
+	if len(last.Questions) != 0 {
+		t.Fatalf("expected Questions cleared after error, got %+v", last.Questions)
+	}
+}
+
+func TestEngineEmptyQuestionRequestDeclined(t *testing.T) {
+	emptyResp := &mockQuestionResponder{pending: true}
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: emptyResp})
+			emit(agent.Event{Kind: agent.EventDone})
+		}()
+		return agent.NewRunHandle(nil, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	if _, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+	engine.bgWG.Wait()
+
+	if emptyResp.Pending() || !emptyResp.declined || emptyResp.calls != 1 {
+		t.Fatalf("empty-question responder not declined: pending=%v declined=%v calls=%d", emptyResp.Pending(), emptyResp.declined, emptyResp.calls)
+	}
+}
+
+func TestEngineGoalFallbackSetsMessageAndFailedOutcome(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var starts int
+	runner := &fakeRunner{onStart: func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		starts++
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			emit(agent.Event{Kind: agent.EventGoalFallback, Text: "/goal synthetic objective"})
+			emit(agent.Event{Kind: agent.EventDone})
+		}()
+		return agent.NewRunHandle(nil, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	th, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex", Prompt: "/goal synthetic objective"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	// Queue a follow-up to confirm EventGoalFallback marks outcome failed and pauses auto-advance.
+	if _, err := engine.SendMessage(t.Context(), th.ID, SendMessageInput{Text: "queued follow-up"}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	engine.bgWG.Wait()
+
+	snap, err := engine.ThreadByID(th.ID)
+	if err != nil {
+		t.Fatalf("ThreadByID: %v", err)
+	}
+	want := i18n.T(engine.prefs.Locale, "goal.tuiOnly")
+	last := snap.Messages[len(snap.Messages)-1]
+	if last.Text != want {
+		t.Fatalf("message text = %q, want %q", last.Text, want)
+	}
+	if starts != 1 {
+		t.Fatalf("queued follow-up should stay paused after goal fallback, starts = %d", starts)
 	}
 }

@@ -126,3 +126,38 @@ func (b TextBlocks) EndAt(id string) int {
 func compareTextBlockID(block textBlock, id string) int {
 	return strings.Compare(block.id, id)
 }
+
+// TextBuffer tracks streamed text or thinking output across both append-only
+// deltas (BlockID == "") and keyed snapshot replacements (BlockID != "" or
+// ReplaceBlock == true, including empty retry resets).
+type TextBuffer struct {
+	blocks TextBlocks
+	text   string
+}
+
+// Apply incorporates ev into the buffer and reports whether the accumulated
+// text changed.
+func (b *TextBuffer) Apply(ev Event) bool {
+	if ev.Text == "" && !ev.ReplaceBlock {
+		return false
+	}
+	var next string
+	if ev.BlockID == "" && ev.ReplaceBlock {
+		// An unkeyed replacement resets the whole buffer instead of leaving
+		// stale keyed blocks behind.
+		b.blocks = nil
+		if ev.Text != "" {
+			next = b.blocks.Apply("", ev)
+		}
+	} else {
+		next = b.blocks.Apply(b.text, ev)
+	}
+	if next == b.text {
+		return false
+	}
+	b.text = next
+	return true
+}
+
+func (b *TextBuffer) String() string { return b.text }
+func (b *TextBuffer) Len() int       { return len(b.text) }

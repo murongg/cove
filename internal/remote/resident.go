@@ -25,6 +25,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/i18n"
 	"cove/internal/process"
 )
 
@@ -698,8 +699,9 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 		sb.WriteString(prompt)
 
 		var outMu sync.Mutex
-		var outBuf strings.Builder
+		var outBuf agent.TextBuffer
 		var lastErr string
+		var outcome agent.TurnOutcome
 		var mcpServers []map[string]any
 		var ctrlEnv []string
 		if mgr != nil {
@@ -749,10 +751,26 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 					}
 				}(apID, allow)
 			case agent.EventText:
-				outBuf.WriteString(ev.Text)
+				outBuf.Apply(ev)
+			case agent.EventGoalFallback:
+				lastErr = i18n.T("en", "goal.tuiOnly")
+				outcome = agent.TurnFailed
 			case agent.EventError:
-				if strings.TrimSpace(ev.Err) != "" {
-					lastErr = ev.Err
+				msg := strings.TrimSpace(ev.Err)
+				if msg == "" {
+					msg = strings.TrimSpace(ev.Text)
+				}
+				if msg != "" {
+					lastErr = msg
+				} else if lastErr == "" {
+					lastErr = "agent error"
+				}
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
+			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
 				}
 			}
 		})
@@ -773,9 +791,15 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 		outMu.Lock()
 		text := strings.TrimSpace(outBuf.String())
 		errStr := lastErr
+		doneOutcome := outcome
 		outMu.Unlock()
-		if text == "" && errStr != "" {
+		// Fail even if partial text arrived before the error or terminal outcome
+		// so unattended callers never treat truncated output as success.
+		if errStr != "" {
 			return "", errors.New(errStr)
+		}
+		if doneOutcome != "" {
+			return "", fmt.Errorf("bot turn %s", doneOutcome)
 		}
 		return text, nil
 	}

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -437,4 +438,61 @@ func TestResidentDesktopCrossProcessBotApprovals(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for Resident approval callback to unblock after Desktop resolution")
 	}
+}
+
+func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot := &bots.Bot{ID: "mock", Provider: "pi"}
+
+	t.Run("replace-block-and-retry-clear", func(t *testing.T) {
+		execFn := newResidentBotExecutor(scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventText, BlockID: "b-1", Text: "stale partial"},
+			{Kind: agent.EventText, BlockID: "b-1", Text: "", ReplaceBlock: true},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "draft"},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "clean output", ReplaceBlock: true},
+			{Kind: agent.EventDone},
+		}}, mgr)
+		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
+		if err != nil || out != "clean output" {
+			t.Fatalf("got (%q, %v), want (%q, nil)", out, err, "clean output")
+		}
+	})
+
+	t.Run("error-after-partial-text-returns-error", func(t *testing.T) {
+		execFn := newResidentBotExecutor(scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventText, Text: "partial answer before crash"},
+			{Kind: agent.EventError, Err: "upstream rate limit"},
+			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
+		}}, mgr)
+		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "upstream rate limit") || out != "" {
+			t.Fatalf("expected error with empty output, got (%q, %v)", out, err)
+		}
+	})
+
+	t.Run("error-text-fallback-after-partial-text", func(t *testing.T) {
+		execFn := newResidentBotExecutor(scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventText, Text: "partial"},
+			{Kind: agent.EventError, Text: "fallback error detail"},
+			{Kind: agent.EventDone},
+		}}, mgr)
+		_, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "fallback error detail") {
+			t.Fatalf("expected fallback error detail, got %v", err)
+		}
+	})
+
+	t.Run("outcome-without-event-error-returns-error", func(t *testing.T) {
+		execFn := newResidentBotExecutor(scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventText, Text: "truncated reply"},
+			{Kind: agent.EventDone, Outcome: agent.TurnInterrupted},
+		}}, mgr)
+		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), string(agent.TurnInterrupted)) || out != "" {
+			t.Fatalf("expected outcome error, got (%q, %v)", out, err)
+		}
+	})
 }

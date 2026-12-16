@@ -303,8 +303,37 @@ type acpToolTracker struct {
 }
 
 type acpPendingPerm struct {
-	options []acpPermissionOption
-	ch      chan string
+	requestID string
+	options   []acpPermissionOption
+	ch        chan string
+}
+
+func normalizeRPCID(raw json.RawMessage) string {
+	return strings.TrimSpace(string(raw))
+}
+
+// cancelACPPendingPerms unblocks and removes any pending permission request
+// matching a $/cancel_request notification so waiter goroutines do not leak
+// and late UI clicks cannot write stale JSON-RPC responses.
+func cancelACPPendingPerms(permMu *sync.Mutex, pendingPerms map[string]*acpPendingPerm, rawParams json.RawMessage) {
+	var params struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if json.Unmarshal(rawParams, &params) != nil {
+		return
+	}
+	reqID := normalizeRPCID(params.RequestID)
+	if reqID == "" || reqID == "null" {
+		return
+	}
+	permMu.Lock()
+	for id, perm := range pendingPerms {
+		if perm.requestID == reqID {
+			delete(pendingPerms, id)
+			close(perm.ch)
+		}
+	}
+	permMu.Unlock()
 }
 
 // startACP runs any ACP-compatible local coding agent (`agy acp`, `opencode acp`,
@@ -896,7 +925,7 @@ func startACP(
 			permSeq++
 			apID := fmt.Sprintf("acp-ap-%d", permSeq)
 			ch := make(chan string, 1)
-			pendingPerms[apID] = &acpPendingPerm{options: p.Options, ch: ch}
+			pendingPerms[apID] = &acpPendingPerm{requestID: normalizeRPCID(rawID), options: p.Options, ch: ch}
 			permMu.Unlock()
 
 			ev := buildACPApprovalEvent(apID, cfg.ProviderName, p, req.WorktreePath)
@@ -906,7 +935,10 @@ func startACP(
 			// stdout scanner stays non-blocking and continues processing updates.
 			go func(idCopy json.RawMessage) {
 				select {
-				case optID := <-ch:
+				case optID, ok := <-ch:
+					if !ok {
+						return
+					}
 					if optID != "" {
 						_ = writeJSON(map[string]any{
 							"jsonrpc": "2.0",
@@ -969,6 +1001,7 @@ func startACP(
 						handleSessionUpdate(msg.Params)
 					case "$/cancel_request":
 						questionsHandler.cancel(msg.Params)
+						cancelACPPendingPerms(&permMu, pendingPerms, msg.Params)
 					}
 					if cfg.Notification != nil && !suppressUpdates.Load() {
 						sessionMu.Lock()

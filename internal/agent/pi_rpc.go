@@ -223,9 +223,16 @@ func handlePiDialog(ctx context.Context, stdin io.Writer, raw []byte, emit func(
 		}
 		return map[string]any{"value": d.Options[idx]}, true
 	}, send)
+	emit(Event{Kind: EventQuestions, Questions: []QuestionItem{item}, QuestionRequest: reply})
 	if d.Timeout > 0 {
-		timer := time.AfterFunc(time.Duration(d.Timeout)*time.Millisecond, reply.cancel)
+		timer := time.AfterFunc(time.Duration(d.Timeout)*time.Millisecond, func() {
+			// Atomically claim expiration only while still pending so we never
+			// race with a user reply or emit a withdrawal after the turn ends.
+			if reply.Pending() && reply.closed.CompareAndSwap(false, true) {
+				reply.cancel()
+				emit(Event{Kind: EventQuestions})
+			}
+		})
 		context.AfterFunc(reply.ctx, func() { timer.Stop() })
 	}
-	emit(Event{Kind: EventQuestions, Questions: []QuestionItem{item}, QuestionRequest: reply})
 }

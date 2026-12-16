@@ -16,6 +16,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/core"
+	"cove/internal/i18n"
 )
 
 func TestRemoteBotsAuthAndUnsupported(t *testing.T) {
@@ -1068,4 +1069,118 @@ func TestRemoteBotsConnectorStatusAndAuthRecovery(t *testing.T) {
 	if len(mgr.BotByID(bot.ID).WhoCanAsk) != 1 {
 		t.Fatalf("expected only Owner remaining, got %+v", mgr.BotByID(bot.ID).WhoCanAsk)
 	}
+}
+
+type scriptBotRunner struct {
+	events []agent.Event
+}
+
+func (r scriptBotRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, ev := range r.events {
+			emit(ev)
+		}
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitTwo := 2
+
+	t.Run("blocks-tools-discard-and-exit-failure", func(t *testing.T) {
+		r := scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventThinking, BlockID: "t-1", Text: "draft thought"},
+			{Kind: agent.EventThinking, BlockID: "t-1", Text: "corrected thought", ReplaceBlock: true},
+			{Kind: agent.EventText, BlockID: "b-1", Text: "partial retry text"},
+			{Kind: agent.EventText, BlockID: "b-1", Text: "", ReplaceBlock: true},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "hello "},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "world"},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "clean final", ReplaceBlock: true},
+			// Pi emits 3 EventToolStart frames for the same ToolID.
+			{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command"},
+			{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command", ToolCommand: "go test"},
+			{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command", ToolCommand: "go test"},
+			// Second parallel tool + discarded third tool.
+			{Kind: agent.EventToolStart, ToolID: "call-2", ToolLabel: "Read file", ToolCommand: "main.go"},
+			{Kind: agent.EventToolStart, ToolID: "call-3", ToolLabel: "Proposed"},
+			{Kind: agent.EventToolDiscard, ToolID: "call-3"},
+			// First tool finishes with non-zero exit code before second tool finishes.
+			{Kind: agent.EventToolEnd, ToolID: "call-1", ToolExitCode: &exitTwo},
+			{Kind: agent.EventToolEnd, ToolID: "call-2"},
+			{Kind: agent.EventDone},
+		}}
+		h := newBotsHub(mgr, r)
+		var msg bots.BotMessage
+		done := make(chan bool, 1)
+		h.streamRemoteBotTurn("mock-blocks", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
+			func(f func(*bots.BotMessage), _ bool) { f(&msg) },
+			func(failed bool) { done <- failed },
+		)
+		if failed := <-done; failed {
+			t.Fatal("expected turn to succeed")
+		}
+		if msg.Thinking != "corrected thought" {
+			t.Fatalf("Thinking = %q, want %q", msg.Thinking, "corrected thought")
+		}
+		if msg.Text != "clean final" {
+			t.Fatalf("Text = %q, want %q", msg.Text, "clean final")
+		}
+		if len(msg.ToolCalls) != 2 {
+			t.Fatalf("len(ToolCalls) = %d, want 2: %+v", len(msg.ToolCalls), msg.ToolCalls)
+		}
+		if msg.ToolCalls[0].ID != "call-1" || msg.ToolCalls[0].Command != "go test" || !msg.ToolCalls[0].Done || !msg.ToolCalls[0].Failed {
+			t.Fatalf("ToolCalls[0] = %+v", msg.ToolCalls[0])
+		}
+		if msg.ToolCalls[1].ID != "call-2" || !msg.ToolCalls[1].Done || msg.ToolCalls[1].Failed {
+			t.Fatalf("ToolCalls[1] = %+v", msg.ToolCalls[1])
+		}
+	})
+
+	t.Run("status-only-compact", func(t *testing.T) {
+		r := scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventStatus, StatusKey: "chat.statusContextCompacted"},
+			{Kind: agent.EventDone},
+		}}
+		h := newBotsHub(mgr, r)
+		var msg bots.BotMessage
+		done := make(chan bool, 1)
+		h.streamRemoteBotTurn("mock-compact", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
+			func(f func(*bots.BotMessage), _ bool) { f(&msg) },
+			func(failed bool) { done <- failed },
+		)
+		if failed := <-done; failed {
+			t.Fatal("expected compact status turn to succeed")
+		}
+		want := i18n.T("en", "chat.statusContextCompacted")
+		if msg.Text != want {
+			t.Fatalf("Text = %q, want %q", msg.Text, want)
+		}
+	})
+
+	t.Run("goal-fallback", func(t *testing.T) {
+		r := scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventGoalFallback, Text: "/goal synthetic"},
+			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
+		}}
+		h := newBotsHub(mgr, r)
+		var msg bots.BotMessage
+		done := make(chan bool, 1)
+		h.streamRemoteBotTurn("mock-goal", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
+			func(f func(*bots.BotMessage), _ bool) { f(&msg) },
+			func(failed bool) { done <- failed },
+		)
+		if failed := <-done; !failed {
+			t.Fatal("expected goal fallback turn to report failed=true")
+		}
+		want := i18n.T("en", "goal.tuiOnly")
+		if !msg.Failed || msg.Text != want {
+			t.Fatalf("msg = %+v, want Failed=true Text=%q", msg, want)
+		}
+	})
 }

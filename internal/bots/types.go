@@ -7,8 +7,11 @@ package bots
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"cove/internal/agent"
 )
 
 // ItemStatus tracks the lifecycle of a structured bot work item.
@@ -191,9 +194,11 @@ type BotChat struct {
 
 // BotToolCall captures one structured tool execution inside a BotMessage worklog.
 type BotToolCall struct {
+	ID      string `json:"id,omitempty"`
 	Label   string `json:"label"`
 	Command string `json:"command,omitempty"`
 	Done    bool   `json:"done,omitempty"`
+	Failed  bool   `json:"failed,omitempty"`
 }
 
 // CreateBotOffer holds the proposal payload for an inline "offer_create_bot" card.
@@ -241,6 +246,89 @@ func (m BotMessage) OfferKind() ConnectorKind {
 	}
 	kind, _ := NormalizeConnectorKind(m.ConnectorID)
 	return kind
+}
+
+// ApplyToolStart records or updates a tool execution in the message worklog.
+// When ev.ToolID is non-empty, repeated start events for the same call (e.g.
+// Pi's proposal -> args -> execution lifecycle) update the existing row in
+// place instead of appending duplicates. When syncDisplay is true, Tools is
+// updated in lockstep with ToolCalls.
+func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn func(label, cmd string) string) {
+	label := strings.TrimSpace(ev.ToolLabel)
+	if label == "" {
+		label = strings.TrimSpace(ev.ToolKind)
+	}
+	cmd := strings.TrimSpace(ev.ToolCommand)
+	if ev.ToolID != "" {
+		for i := range m.ToolCalls {
+			if m.ToolCalls[i].ID == ev.ToolID {
+				if label != "" {
+					m.ToolCalls[i].Label = label
+				}
+				if cmd != "" {
+					m.ToolCalls[i].Command = cmd
+				}
+				m.ToolCalls[i].Done = false
+				m.ToolCalls[i].Failed = false
+				if syncDisplay && i < len(m.Tools) && displayFn != nil {
+					m.Tools[i] = displayFn(m.ToolCalls[i].Label, m.ToolCalls[i].Command)
+				}
+				return
+			}
+		}
+	}
+	if label == "" {
+		return
+	}
+	m.ToolCalls = append(m.ToolCalls, BotToolCall{
+		ID:      ev.ToolID,
+		Label:   label,
+		Command: cmd,
+	})
+	if syncDisplay && displayFn != nil {
+		m.Tools = append(m.Tools, displayFn(label, cmd))
+	}
+}
+
+// ApplyToolEnd marks the matching tool call done and preserves failure state.
+// Matches by ev.ToolID when non-empty, falling back to the last unfinished row
+// only when ev.ToolID is empty.
+func (m *BotMessage) ApplyToolEnd(ev agent.Event) {
+	failed := ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0)
+	if ev.ToolID != "" {
+		for i := range m.ToolCalls {
+			if m.ToolCalls[i].ID == ev.ToolID {
+				m.ToolCalls[i].Done = true
+				m.ToolCalls[i].Failed = failed
+				return
+			}
+		}
+		return
+	}
+	for i := len(m.ToolCalls) - 1; i >= 0; i-- {
+		if !m.ToolCalls[i].Done {
+			m.ToolCalls[i].Done = true
+			m.ToolCalls[i].Failed = failed
+			return
+		}
+	}
+}
+
+// DiscardTool removes a proposed tool call that never executed from ToolCalls
+// (and from Tools when kept 1:1 with ToolCalls).
+func (m *BotMessage) DiscardTool(toolID string) {
+	if toolID == "" {
+		return
+	}
+	for i := range m.ToolCalls {
+		if m.ToolCalls[i].ID == toolID {
+			if len(m.Tools) == len(m.ToolCalls) {
+				m.Tools = slices.Delete(m.Tools, i, i+1)
+			}
+			m.ToolCalls = slices.Delete(m.ToolCalls, i, i+1)
+			return
+		}
+	}
 }
 
 // BotWorker links an isolated Git worktree execution to a Bot and one of its chats.

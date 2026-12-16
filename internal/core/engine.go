@@ -1487,10 +1487,22 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 			pubKind = "thread.updated"
 			pubPayload = map[string]string{"thread_id": threadID}
 		}
+	case agent.EventGoalFallback:
+		run.outcome = agent.TurnFailed
+		fallback := i18n.T(e.prefs.Locale, "goal.tuiOnly")
+		msg.Text = fallback
+		th.Snippet = truncate(fallback, 64)
+		pubKind = "message.delta"
+		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": fallback}
 	case agent.EventDone:
-		run.outcome = ev.Outcome
+		if ev.Outcome != "" || run.outcome == "" {
+			run.outcome = ev.Outcome
+		}
 	case agent.EventError:
 		msg.IsStreaming = false
+		// Decline any pending blocking question responders before clearing
+		// msg.Questions so provider RPCs never hang after an error.
+		cancelPendingQuestions(msg.Questions)
 		msg.Questions = nil
 		if ev.Err != "" {
 			if msg.Text != "" {
@@ -1528,6 +1540,11 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 		th.Status = "ready"
 	}
 	message.IsStreaming = false
+	for _, q := range message.Questions {
+		if (!q.Async || run.outcome != "" || advance) && q.response != nil && q.response.Pending() {
+			q.response.Reply(nil)
+		}
+	}
 	message.Questions = slices.DeleteFunc(slices.Clone(message.Questions), func(q Questionnaire) bool { return !q.Async || run.outcome != "" || advance })
 	th.UpdatedAt = time.Now().UTC()
 	if advance {

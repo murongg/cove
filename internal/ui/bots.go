@@ -1293,7 +1293,7 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 	st := a.ensureBotsState()
 	var tcParts []string
 	for _, tc := range m.ToolCalls {
-		tcParts = append(tcParts, fmt.Sprintf("%s|%s|%v", tc.Label, tc.Command, tc.Done))
+		tcParts = append(tcParts, fmt.Sprintf("%s|%s|%s|%v|%v", tc.ID, tc.Label, tc.Command, tc.Done, tc.Failed))
 	}
 	snap := botMsgSnapshot{
 		id:              m.ID,
@@ -2329,7 +2329,9 @@ func (a *App) renderBotWorklogWithState(pal components.Palette, m bots.BotMessag
 					}
 					for i, tc := range calls {
 						dotColor := pal.Success
-						if !tc.Done && m.Streaming {
+						if tc.Failed {
+							dotColor = pal.Danger
+						} else if !tc.Done && m.Streaming {
 							dotColor = pal.Warning
 						}
 						line := tc.Label
