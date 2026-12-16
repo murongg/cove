@@ -1280,6 +1280,8 @@
   "bots.tidyUpDesc": "Every night at 03:00, semantically merge duplicate memories, prune outdated rules, and keep an undo snapshot",
   "bots.lookAroundTitle": "Look around (Idle heartbeat)",
   "bots.lookAroundDesc": "Checks HEARTBEAT.md items when idle and stays quiet if nothing needs attention.",
+  "bots.trigger.automation": "Automation",
+  "bots.trigger.lookAround": "Look around",
   "bots.runTidyUp": "Run Tidy-up",
   "bots.undoTidyUp": "Undo Tidy-up",
   "bots.insp.whoCanAsk": "WHO CAN ASK",

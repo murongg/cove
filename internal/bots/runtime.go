@@ -2308,11 +2308,13 @@ func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext 
 	var msgID string
 	if execFn != nil && homeChatID != "" {
 		msg := BotMessage{
-			ID:        "auto-" + newID(),
-			Kind:      "assistant",
-			BotID:     bot.ID,
-			Streaming: true,
-			CreatedAt: now,
+			ID:           "auto-" + newID(),
+			Kind:         "assistant",
+			TriggerKind:  TriggerAutomation,
+			TriggerLabel: label,
+			BotID:        bot.ID,
+			Streaming:    true,
+			CreatedAt:    now,
 		}
 		msgID = msg.ID
 		bot.Chats[0].Messages = append(bot.Chats[0].Messages, msg)
@@ -2348,11 +2350,13 @@ func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext 
 				out = summary
 			}
 			out, _ = m.ExtractAndSaveAutoMemories(bID, out)
-			finalText := fmt.Sprintf("**[%s]**\n\n%s", trigLabel, strings.TrimSpace(out))
+			finalText := strings.TrimSpace(out)
 			if cID != "" && mID != "" {
 				_ = m.UpdateChatMessage(bID, cID, mID, func(bm *BotMessage) {
 					bm.Streaming = false
 					bm.Failed = runErr != nil
+					bm.TriggerKind = TriggerAutomation
+					bm.TriggerLabel = trigLabel
 					bm.Text = finalText
 				}, true)
 			}
@@ -2423,10 +2427,11 @@ func (m *Manager) RunLookAround(botID string) error {
 			summary = fmt.Sprintf("Look-around error: %v", err)
 		} else if trimmed := strings.TrimSpace(out); trimmed != "" && !strings.EqualFold(trimmed, "OK") && homeChatID != "" {
 			_, _ = m.AppendChatMessage(botCopy.ID, homeChatID, BotMessage{
-				ID:    "look-" + newID(),
-				Kind:  "assistant",
-				BotID: botCopy.ID,
-				Text:  "**[Look around]**\n\n" + trimmed,
+				ID:          "look-" + newID(),
+				Kind:        "assistant",
+				TriggerKind: TriggerLookAround,
+				BotID:       botCopy.ID,
+				Text:        trimmed,
 			})
 			m.notifyDelivery(&botCopy, homeChatID, botCopy.Name+" · Look around", trimmed)
 			summary = "Reported Look-around findings to Home Chat"

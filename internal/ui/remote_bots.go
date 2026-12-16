@@ -954,9 +954,12 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 			if rb.expandedWorklog == nil {
 				rb.expandedWorklog = map[string]bool{}
 			}
+			triggerKind, triggerLabel, bodyText := m.ResolveTrigger(m.Text)
+			a.renderBotTriggerHeader(pal, "rb", m, triggerKind, triggerLabel)
 			// Keep remote worklog disclosure isolated from local bots state and bump
 			// rb.rev so this remote transcript row re-renders on click.
 			a.renderBotWorklogWithState(pal, m, rb.expandedWorklog, func() { bumpSig(rb.rev) })
+			m.Text = bodyText
 			if m.Streaming && strings.TrimSpace(m.Text) == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
 					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))

@@ -3238,3 +3238,110 @@ func TestApplyAgentEventDeclinesEmptyQuestionRequest(t *testing.T) {
 		t.Fatalf("empty QuestionRequest was not declined: pending=%v answers=%v", empty.Pending(), empty.answers)
 	}
 }
+
+func TestBotTriggerHeadersLocalAndLegacy(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name           string
+		dark           bool
+		locale         string
+		wantLookAround string
+	}{
+		{"light-en", false, "en", "Look around"},
+		{"dark-zh", true, "zh-Hans", "定期巡检"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			a.InitBotsManager(mgr)
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "DigestBot", Provider: "claude", OwnerName: "Owner"})
+			if err != nil {
+				t.Fatalf("CreateBot: %v", err)
+			}
+			chatID := bot.Chats[0].ID
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				ID:        "msg-plain-1",
+				Kind:      "assistant",
+				BotID:     bot.ID,
+				Text:      "Synthetic regular assistant update before background runs.",
+				CreatedAt: now.Add(-15 * time.Minute),
+			})
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				ID:        "auto-legacy-1",
+				Kind:      "assistant",
+				BotID:     bot.ID,
+				Text:      "**[Daily digest]**\n\nSynthetic digest summary body.",
+				CreatedAt: now.Add(-10 * time.Minute),
+			})
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				ID:        "look-legacy-1",
+				Kind:      "assistant",
+				BotID:     bot.ID,
+				Text:      "**[Look around]**\n\nSynthetic idle check finding.",
+				CreatedAt: now.Add(-5 * time.Minute),
+			})
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				ID:           "auto-stream-1",
+				Kind:         "assistant",
+				TriggerKind:  bots.TriggerAutomation,
+				TriggerLabel: "Nightly check",
+				BotID:        bot.ID,
+				Streaming:    true,
+				CreatedAt:    now,
+			})
+
+			a.openBotChat(bot.ID, chatID)
+			tt.Frame()
+
+			if !tt.HasText("Daily digest") {
+				t.Fatalf("expected automation pill label 'Daily digest', got %q", tt.Texts())
+			}
+			if tt.HasText("[Daily digest]") {
+				t.Fatalf("legacy bracketed '[Daily digest]' should not render in transcript")
+			}
+			if !tt.HasText(tc.wantLookAround) {
+				t.Fatalf("expected localized Look-around pill %q, got %q", tc.wantLookAround, tt.Texts())
+			}
+			if tt.HasText("[Look around]") {
+				t.Fatalf("legacy bracketed '[Look around]' should not render in transcript")
+			}
+			if !tt.HasText("Nightly check") {
+				t.Fatalf("expected streaming automation pill 'Nightly check', got %q", tt.Texts())
+			}
+			if !tt.HasText("Synthetic digest summary body.") || !tt.HasText("Synthetic idle check finding.") {
+				t.Fatalf("expected clean response bodies to render, got %q", tt.Texts())
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot_trigger_headers_"+tc.name+".png"), tt.Image())
+			}
+
+			// Copy action on a legacy automation message must copy only the clean body.
+			copyChat, err := mgr.CreateChat(bot.ID, "Copy check")
+			if err != nil {
+				t.Fatalf("CreateChat: %v", err)
+			}
+			_, _ = mgr.AppendChatMessage(bot.ID, copyChat.ID, bots.BotMessage{
+				ID:        "auto-copy-1",
+				Kind:      "assistant",
+				BotID:     bot.ID,
+				Text:      "**[Daily digest]**\n\nSynthetic digest summary body.",
+				CreatedAt: now,
+			})
+			a.openBotChat(bot.ID, copyChat.ID)
+			tt.Frame()
+			tt.SetClipboard("")
+			if err := tt.Click(a.t("chat.copyResponse")); err != nil {
+				t.Fatalf("click copy response: %v", err)
+			}
+			if got := tt.Clipboard(); got != "Synthetic digest summary body." {
+				t.Fatalf("copied text = %q, want clean body without brackets", got)
+			}
+		})
+	}
+}

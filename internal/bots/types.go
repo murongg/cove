@@ -213,10 +213,18 @@ type CreateBotOffer struct {
 	CreatedBotID string   `json:"created_bot_id,omitempty"`
 }
 
+// TriggerKind values identify background triggers that produced an assistant BotMessage.
+const (
+	TriggerAutomation = "automation"
+	TriggerLookAround = "look_around"
+)
+
 // BotMessage is a persisted turn inside a BotChat or BotGroup.
 type BotMessage struct {
 	ID             string          `json:"id"`
 	Kind           string          `json:"kind"` // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
+	TriggerKind    string          `json:"trigger_kind,omitempty"`
+	TriggerLabel   string          `json:"trigger_label,omitempty"`
 	Sender         string          `json:"sender,omitempty"`
 	SenderID       string          `json:"sender_id,omitempty"`
 	BotID          string          `json:"bot_id,omitempty"`
@@ -237,6 +245,64 @@ type BotMessage struct {
 	WorkerRef      string          `json:"worker_ref,omitempty"`
 	ItemRef        string          `json:"item_ref,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
+}
+
+// ResolveTrigger returns the background trigger kind, display label (empty when
+// the UI should supply a localized default such as Look around), and body text
+// with any legacy "**[Label]**\n\n" prefix stripped.
+func (m BotMessage) ResolveTrigger(text string) (kind, label, body string) {
+	if m.TriggerKind != "" || strings.TrimSpace(m.TriggerLabel) != "" {
+		kind = m.TriggerKind
+		label = strings.TrimSpace(m.TriggerLabel)
+		if kind == "" {
+			if strings.HasPrefix(m.ID, "look-") {
+				kind = TriggerLookAround
+			} else {
+				kind = TriggerAutomation
+			}
+		}
+		if kind == TriggerLookAround && strings.EqualFold(label, "Look around") {
+			label = ""
+		}
+		return kind, label, text
+	}
+	// Legacy persisted automation ("auto-*") and Look-around ("look-*") messages
+	// embedded "**[Label]**\n\n" directly at the top of Text. Restrict fallback
+	// parsing to those ID prefixes so ordinary assistant Markdown is never altered.
+	if m.Kind != "" && m.Kind != "assistant" {
+		return "", "", text
+	}
+	isAuto := strings.HasPrefix(m.ID, "auto-")
+	isLook := strings.HasPrefix(m.ID, "look-")
+	if !isAuto && !isLook {
+		return "", "", text
+	}
+	trimmed := strings.TrimLeft(text, "\r\n")
+	if !strings.HasPrefix(trimmed, "**[") {
+		return "", "", text
+	}
+	rest := trimmed[len("**["):]
+	end := strings.Index(rest, "]**")
+	if end <= 0 {
+		return "", "", text
+	}
+	rawLabel := rest[:end]
+	if strings.ContainsAny(rawLabel, "\r\n") {
+		return "", "", text
+	}
+	after := rest[end+len("]**"):]
+	if after != "" && after[0] != '\n' && after[0] != '\r' {
+		return "", "", text
+	}
+	rawLabel = strings.TrimSpace(rawLabel)
+	body = strings.TrimLeft(after, "\r\n")
+	if isLook {
+		if strings.EqualFold(rawLabel, "Look around") {
+			rawLabel = ""
+		}
+		return TriggerLookAround, rawLabel, body
+	}
+	return TriggerAutomation, rawLabel, body
 }
 
 // OfferKind also resolves imported cards that only stored connector_id.

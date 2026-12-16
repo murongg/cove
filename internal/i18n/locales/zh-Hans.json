@@ -1280,6 +1280,8 @@
   "bots.tidyUpDesc": "每晚 03:00 语义合并重复记忆、淘汰过时规则并保留撤销快照",
   "bots.lookAroundTitle": "定期巡检（Look around）",
   "bots.lookAroundDesc": "空闲时按 HEARTBEAT.md 检查待办与 PR，无异常保持静默。",
+  "bots.trigger.automation": "自动任务",
+  "bots.trigger.lookAround": "定期巡检",
   "bots.runTidyUp": "立即整理",
   "bots.undoTidyUp": "撤回整理 (Undo)",
   "bots.insp.whoCanAsk": "WHO CAN ASK · 谁能呼叫此 Bot",

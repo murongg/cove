@@ -1280,6 +1280,8 @@
   "bots.tidyUpDesc": "毎晩 03:00 に重複メモリを意味統合し、古いルールを整理して復元スナップショットを保存します",
   "bots.lookAroundTitle": "定期巡回 (Look around)",
   "bots.lookAroundDesc": "アイドル時に HEARTBEAT.md を確認し、問題なければ静かに待機します。",
+  "bots.trigger.automation": "自動化",
+  "bots.trigger.lookAround": "定期巡回",
   "bots.runTidyUp": "今すぐ整理",
   "bots.undoTidyUp": "整理を元に戻す",
   "bots.insp.whoCanAsk": "WHO CAN ASK（許可ユーザー）",

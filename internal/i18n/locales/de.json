@@ -1280,6 +1280,8 @@
   "bots.tidyUpDesc": "Jede Nacht um 03:00 doppelte Erinnerungen semantisch zusammenführen und Undo-Snapshot sichern",
   "bots.lookAroundTitle": "Periodische Prüfung",
   "bots.lookAroundDesc": "Prüft HEARTBEAT.md im Leerlauf und bleibt still, wenn nichts ansteht.",
+  "bots.trigger.automation": "Automatisierung",
+  "bots.trigger.lookAround": "Periodische Prüfung",
   "bots.runTidyUp": "Jetzt bereinigen",
   "bots.undoTidyUp": "Bereinigung rückgängig",
   "bots.insp.whoCanAsk": "WER FRAGEN DARF",

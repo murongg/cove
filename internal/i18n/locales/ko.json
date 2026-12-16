@@ -1280,6 +1280,8 @@
   "bots.tidyUpDesc": "매일 새벽 03:00에 중복 기억을 의미 통합하고 오래된 규칙을 정리하며 되돌리기 스냅샷을 저장합니다",
   "bots.lookAroundTitle": "유휴 순찰 (Look around)",
   "bots.lookAroundDesc": "유휴 시 HEARTBEAT.md를 점검하며 이상이 없으면 조용히 유지합니다.",
+  "bots.trigger.automation": "자동화",
+  "bots.trigger.lookAround": "유휴 순찰",
   "bots.runTidyUp": "지금 정리",
   "bots.undoTidyUp": "정리 실행 취소",
   "bots.insp.whoCanAsk": "WHO CAN ASK (허용 사용자)",

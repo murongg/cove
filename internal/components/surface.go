@@ -73,6 +73,57 @@ func Divider(pal Palette) ui.Element {
 	return ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(pal.BorderSubtle))
 }
 
+// LabelledDivider renders a quiet metadata pill with an optional leading icon,
+// a horizontal hairline rule, and an optional trailing caption (e.g. a timestamp).
+// Long labels elide cleanly without crowding the trailing caption.
+func LabelledDivider(pal Palette, key string, icon *ui.SVG, label, trailing string) ui.Element {
+	row := ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(10),
+	)
+	if key != "" {
+		row.Key(key)
+	}
+	row.Children(func() {
+		ui.Row().Style(
+			s.Padding(3, 9),
+			s.Gap(5),
+			s.Radius(RadiusPill),
+			s.Background(pal.SurfaceMuted),
+			s.BorderWidth(1),
+			s.BorderColor(pal.BorderSubtle),
+			s.Align(s.Center),
+			s.Shrink(1),
+			s.MinWidth(0),
+		).Children(func() {
+			if icon != nil {
+				ui.Icon(icon).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+			}
+			ui.Text(label).Style(
+				s.FontSize(11),
+				s.FontWeight(WeightMedium),
+				s.TextColor(pal.TextSecondary),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.Shrink(1),
+			)
+		})
+		ui.Box().Style(s.Grow(1), s.MinWidth(16), s.Height(1), s.Background(pal.BorderSubtle))
+		if trailing != "" {
+			ui.Text(trailing).Style(
+				s.Font(pal.EffectiveMonoFont()),
+				s.FontSize(11),
+				s.FontFeatures(TabularNums),
+				s.TextColor(pal.TextMuted),
+				s.SingleLine(true),
+				s.NoShrink(true),
+			)
+		}
+	})
+	return row
+}
+
 // EmptyState renders a calm monochrome centered empty state with an elevated
 // icon tile, medium heading, optional secondary copy, and an optional CTA slot.
 func EmptyState(pal Palette, key string, icon *ui.SVG, title, subtitle string, actions func()) ui.Element {

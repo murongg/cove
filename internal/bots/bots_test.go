@@ -2156,3 +2156,175 @@ func TestRecordActivityBumpsWorkspaceRevision(t *testing.T) {
 		t.Fatalf("desktop did not load new activity: %+v", got.Activity)
 	}
 }
+
+func TestBotMessageResolveTrigger(t *testing.T) {
+	cases := []struct {
+		name      string
+		msg       BotMessage
+		text      string
+		wantKind  string
+		wantLabel string
+		wantBody  string
+	}{
+		{
+			name:      "structured automation preserves clean text",
+			msg:       BotMessage{ID: "auto-1", Kind: "assistant", TriggerKind: TriggerAutomation, TriggerLabel: "Daily digest"},
+			text:      "Summary body",
+			wantKind:  TriggerAutomation,
+			wantLabel: "Daily digest",
+			wantBody:  "Summary body",
+		},
+		{
+			name:      "structured look around keeps empty label for localization",
+			msg:       BotMessage{ID: "look-1", Kind: "assistant", TriggerKind: TriggerLookAround},
+			text:      "One open review needs a look.",
+			wantKind:  TriggerLookAround,
+			wantLabel: "",
+			wantBody:  "One open review needs a look.",
+		},
+		{
+			name:      "legacy persisted automation strips bracketed prefix",
+			msg:       BotMessage{ID: "auto-legacy", Kind: "assistant"},
+			text:      "**[Inbox summary]**\n\nChecked synthetic items.",
+			wantKind:  TriggerAutomation,
+			wantLabel: "Inbox summary",
+			wantBody:  "Checked synthetic items.",
+		},
+		{
+			name:      "legacy persisted look around strips bracketed prefix and clears English label",
+			msg:       BotMessage{ID: "look-legacy", Kind: "assistant"},
+			text:      "**[Look around]**\r\n\r\nPending follow-up found.",
+			wantKind:  TriggerLookAround,
+			wantLabel: "",
+			wantBody:  "Pending follow-up found.",
+		},
+		{
+			name:      "normal assistant message starting with bold brackets stays untouched",
+			msg:       BotMessage{ID: "msg-normal", Kind: "assistant"},
+			text:      "**[Note]**\n\nIntentional markdown heading.",
+			wantKind:  "",
+			wantLabel: "",
+			wantBody:  "**[Note]**\n\nIntentional markdown heading.",
+		},
+		{
+			name:      "multiline bold bracket prefix is not treated as trigger header",
+			msg:       BotMessage{ID: "auto-multiline", Kind: "assistant"},
+			text:      "**[Line one\nLine two]**\n\nBody.",
+			wantKind:  "",
+			wantLabel: "",
+			wantBody:  "**[Line one\nLine two]**\n\nBody.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, label, body := tc.msg.ResolveTrigger(tc.text)
+			if kind != tc.wantKind || label != tc.wantLabel || body != tc.wantBody {
+				t.Fatalf("ResolveTrigger = (%q, %q, %q), want (%q, %q, %q)", kind, label, body, tc.wantKind, tc.wantLabel, tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestAutomationAndLookAroundStructuredTrigger(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "TriggerBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string, 2)
+	mgr.SetExecutor(func(_ context.Context, _ *Bot, prompt, _ string) (string, error) {
+		done <- prompt
+		return "Synthetic findings body.", nil
+	})
+
+	au, err := mgr.AddAutomation(bot.ID, Automation{
+		Trigger:  "Schedule",
+		CronExpr: "0 9 * * *",
+		Title:    "Morning brief",
+		Prompt:   "Check synthetic status",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.RunAutomation(bot.ID, au.ID, true); err != nil {
+		t.Fatalf("RunAutomation: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for automation executor")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var autoMsg *BotMessage
+	for time.Now().Before(deadline) {
+		b := mgr.BotByID(bot.ID)
+		if b != nil && len(b.Chats) > 0 {
+			for i := range b.Chats[0].Messages {
+				m := &b.Chats[0].Messages[i]
+				if strings.HasPrefix(m.ID, "auto-") && !m.Streaming {
+					autoMsg = m
+					break
+				}
+			}
+		}
+		if autoMsg != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if autoMsg == nil {
+		t.Fatal("expected completed automation message in Home Chat")
+	}
+	if autoMsg.TriggerKind != TriggerAutomation || autoMsg.TriggerLabel != "Morning brief" {
+		t.Fatalf("automation trigger = (%q, %q), want (%q, %q)", autoMsg.TriggerKind, autoMsg.TriggerLabel, TriggerAutomation, "Morning brief")
+	}
+	if autoMsg.Text != "Synthetic findings body." {
+		t.Fatalf("automation text = %q, want clean body without markdown brackets", autoMsg.Text)
+	}
+
+	if err := mgr.UpdateHeartbeat(bot.ID, "- Check open items"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ToggleUpkeep(bot.ID, "look_around"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RunLookAround(bot.ID); err != nil {
+		t.Fatalf("RunLookAround: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for look-around executor")
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	var lookMsg *BotMessage
+	for time.Now().Before(deadline) {
+		b := mgr.BotByID(bot.ID)
+		if b != nil && len(b.Chats) > 0 {
+			for i := range b.Chats[0].Messages {
+				m := &b.Chats[0].Messages[i]
+				if strings.HasPrefix(m.ID, "look-") {
+					lookMsg = m
+					break
+				}
+			}
+		}
+		if lookMsg != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if lookMsg == nil {
+		t.Fatal("expected look-around message in Home Chat")
+	}
+	if lookMsg.TriggerKind != TriggerLookAround || lookMsg.TriggerLabel != "" {
+		t.Fatalf("look-around trigger = (%q, %q), want (%q, %q)", lookMsg.TriggerKind, lookMsg.TriggerLabel, TriggerLookAround, "")
+	}
+	if lookMsg.Text != "Synthetic findings body." {
+		t.Fatalf("look-around text = %q, want clean body without markdown brackets", lookMsg.Text)
+	}
+}

@@ -1264,6 +1264,9 @@ func (a *App) botsCenterStageKey(mgr *bots.Manager) string {
 type botMsgSnapshot struct {
 	id              string
 	kind            string
+	triggerKind     string
+	triggerLabel    string
+	createdAt       int64
 	sender          string
 	channel         string
 	authStatus      string
@@ -1298,6 +1301,9 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 	snap := botMsgSnapshot{
 		id:              m.ID,
 		kind:            m.Kind,
+		triggerKind:     m.TriggerKind,
+		triggerLabel:    m.TriggerLabel,
+		createdAt:       m.CreatedAt.UnixNano(),
 		sender:          m.Sender,
 		channel:         m.Channel,
 		authStatus:      m.AuthStatus,
@@ -1906,8 +1912,10 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 		})
 	default:
 		ui.Column().Key("amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			triggerKind, triggerLabel, bodyText := m.ResolveTrigger(a.botMessageText(m))
+			a.renderBotTriggerHeader(pal, "bot", m, triggerKind, triggerLabel)
 			a.renderBotWorklog(pal, m)
-			m.Text = a.botMessageText(m)
+			m.Text = bodyText
 			waiting := a.bots.questions[m.ID] != nil
 			if m.Streaming && !waiting && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Padding(2, 0)).Children(func() {
@@ -2451,6 +2459,36 @@ func (a *App) renderInlineCreateBotOfferCard(pal components.Palette, b *bots.Bot
 				}
 			})
 		})
+	})
+}
+
+// renderBotTriggerHeader draws a calm metadata pill + hairline divider above
+// automated (scheduled/event) and Look-around assistant turns so consecutive
+// background runs stay visually separated and localized without raw Markdown tags.
+func (a *App) renderBotTriggerHeader(pal components.Palette, keyPrefix string, m bots.BotMessage, triggerKind, triggerLabel string) {
+	if triggerKind == "" {
+		return
+	}
+	var icon *ui.SVG
+	label := strings.TrimSpace(triggerLabel)
+	switch triggerKind {
+	case bots.TriggerLookAround:
+		icon = icons.refresh
+		if label == "" {
+			label = a.t("bots.trigger.lookAround")
+		}
+	default:
+		icon = icons.schedule
+		if label == "" {
+			label = a.t("bots.trigger.automation")
+		}
+	}
+	stamp := ""
+	if !m.CreatedAt.IsZero() {
+		stamp = quotaLocalTime(m.CreatedAt)
+	}
+	ui.Box().Key(keyPrefix+"-trig-"+m.ID).Style(s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
+		components.LabelledDivider(pal, "", icon, label, stamp)
 	})
 }
 

@@ -555,3 +555,29 @@ func TestTooltipGroupSidePlacementAndLifecycle(t *testing.T) {
 
 	checkCleanSignals(t, tester)
 }
+
+func TestLabelledDividerRendersAndElides(t *testing.T) {
+	icon, err := ui.ParseSVG([]byte(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>`))
+	if err != nil {
+		t.Fatalf("parse icon: %v", err)
+	}
+	for _, dark := range []bool{false, true} {
+		pal := NewPalette(dark)
+		tester := ui.NewTester(func() {
+			c := ui.Current()
+			c.SetTheme(UITheme(pal))
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Background), s.Padding(16), s.Gap(12)).Children(func() {
+				LabelledDivider(pal, "div-short", icon, "Daily digest", "09:15")
+				LabelledDivider(pal, "div-long", icon, "Very long synthetic scheduled automation title that should elide gracefully inside narrow panes", "14:30")
+			})
+		}, 360, 140)
+		tester.Frame()
+		if !tester.HasText("Daily digest") {
+			t.Fatalf("dark=%v: expected label text", dark)
+		}
+		if !tester.HasText("09:15") || !tester.HasText("14:30") {
+			t.Fatalf("dark=%v: expected trailing timestamps", dark)
+		}
+		checkCleanSignals(t, tester)
+	}
+}

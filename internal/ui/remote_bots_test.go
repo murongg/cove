@@ -666,3 +666,61 @@ func TestRemoteBotsShortcutsAndToggleDiffPanelIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteBotTriggerHeaders(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name           string
+		dark           bool
+		locale         string
+		wantLookAround string
+	}{
+		{"light-en", false, "en", "Look around"},
+		{"dark-zh", true, "zh-Hans", "定期巡检"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			defer app.Close()
+
+			attachSyntheticRemoteBots(app, remote.BotsSnapshot{
+				Bots: []*bots.Bot{{
+					ID:       "rbot-trig",
+					Name:     "Remote Ops",
+					Avatar:   "penguin",
+					Provider: "claude",
+					Chats: []bots.BotChat{{
+						ID:    "rchat-trig",
+						Title: "General",
+						Messages: []bots.BotMessage{
+							{
+								ID:           "auto-r1",
+								Kind:         "assistant",
+								TriggerKind:  bots.TriggerAutomation,
+								TriggerLabel: "Remote digest",
+								Text:         "Synthetic remote digest body.",
+								CreatedAt:    now.Add(-5 * time.Minute),
+							},
+							{
+								ID:        "look-r1",
+								Kind:      "assistant",
+								Text:      "**[Look around]**\n\nSynthetic remote idle check.",
+								CreatedAt: now,
+							},
+						},
+					}},
+				}},
+			})
+			tester.Frame()
+
+			if !tester.HasText("Remote digest") || !tester.HasText(tc.wantLookAround) {
+				t.Fatalf("expected remote trigger headers, got %q", tester.Texts())
+			}
+			if tester.HasText("[Look around]") {
+				t.Fatal("legacy '[Look around]' bracketed text should not render in remote bot transcript")
+			}
+			if !tester.HasText("Synthetic remote digest body.") || !tester.HasText("Synthetic remote idle check.") {
+				t.Fatalf("expected clean remote bodies, got %q", tester.Texts())
+			}
+		})
+	}
+}

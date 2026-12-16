@@ -1280,6 +1280,8 @@
   "bots.tidyUpDesc": "Chaque nuit à 03:00, fusionne les souvenirs redondants, nettoie les règles obsolètes et garde un instantané",
   "bots.lookAroundTitle": "Veille périodique",
   "bots.lookAroundDesc": "Vérifie HEARTBEAT.md au repos et reste silencieux si rien n'est requis.",
+  "bots.trigger.automation": "Automatisation",
+  "bots.trigger.lookAround": "Veille périodique",
   "bots.runTidyUp": "Nettoyer maintenant",
   "bots.undoTidyUp": "Annuler le nettoyage",
   "bots.insp.whoCanAsk": "QUI PEUT DEMANDER",
