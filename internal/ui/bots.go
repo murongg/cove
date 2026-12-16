@@ -2803,7 +2803,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 			}
 			for _, m := range curGrp.Messages {
 				if m.ID == msgID {
-					return a.snapshotBotMessage(nil, m)
+					return a.snapshotBotMessage(mgr.BotByID(m.BotID), m)
 				}
 			}
 			return botMsgSnapshot{id: msgID}
@@ -2863,6 +2863,16 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 						})
 					}
 					a.renderBotQuestions(pal, m.ID)
+					if mb != nil && m.ItemRef != "" {
+						for _, item := range mb.Items {
+							if item.ID == m.ItemRef {
+								ui.Box().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27)).Children(func() {
+									a.renderInlineBotItemCard(pal, mb, item)
+								})
+								break
+							}
+						}
+					}
 				})
 				return
 			}

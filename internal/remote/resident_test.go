@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/core"
 )
@@ -528,5 +529,74 @@ func TestResidentParallelApprovalsAcrossHandoff(t *testing.T) {
 		if resolved != key {
 			t.Fatalf("journal replay resolved %q, want %q", resolved, key)
 		}
+	}
+}
+
+func TestResidentBotExecutorAutoAllowsNonClaudeAndRejectsCustomOpenCodeYolo(t *testing.T) {
+	cases := []struct {
+		provider string
+		perm     string
+		want     agent.ApprovalDecision
+	}{
+		{provider: "codex", perm: "Full access", want: agent.ApprovalAllowOnce},
+		{provider: "codex", perm: "Approve for me", want: agent.ApprovalAllowOnce},
+		{provider: "opencode", perm: "Full access", want: agent.ApprovalAllowOnce},
+		{provider: "opencode", perm: "Approve for me", want: agent.ApprovalAllowOnce},
+		{provider: "opencode", perm: "opencode:yolo", want: agent.ApprovalDeny},
+		{provider: "hermes", perm: "Full access", want: agent.ApprovalAllowOnce},
+		{provider: "hermes", perm: "Approve for me", want: agent.ApprovalAllowOnce},
+		{provider: "zcode", perm: "Full access", want: agent.ApprovalAllowOnce},
+		{provider: "zcode", perm: "Approve for me", want: agent.ApprovalAllowOnce},
+		{provider: "droid", perm: "Full access", want: agent.ApprovalAllowOnce},
+		{provider: "droid", perm: "Approve for me", want: agent.ApprovalAllowOnce},
+		{provider: "kimi", perm: "Full access", want: agent.ApprovalAllowOnce},
+		{provider: "kimi", perm: "Approve for me", want: agent.ApprovalAllowOnce},
+		{provider: "antigravity", perm: "Full access", want: agent.ApprovalAllowOnce},
+		{provider: "antigravity", perm: "Approve for me", want: agent.ApprovalAllowOnce},
+		{provider: "codex", perm: "Ask for approval", want: agent.ApprovalDeny},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.provider+"/"+tc.perm, func(t *testing.T) {
+			var got agent.ApprovalDecision
+			runner := &approvalFuncRunner{
+				onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+					done := make(chan struct{})
+					decCh := make(chan agent.ApprovalDecision, 1)
+					handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+						decCh <- dec
+						return true
+					})
+					go func() {
+						defer close(done)
+						onEvent(agent.Event{
+							Kind:             agent.EventApproval,
+							ApprovalID:       "ap-res",
+							ApprovalHeadline: "Run rm -rf ./dist",
+							ApprovalParams:   []agent.ApprovalParam{{Key: "Command", Value: "rm -rf ./dist"}},
+						})
+						select {
+						case got = <-decCh:
+							onEvent(agent.Event{Kind: agent.EventText, Text: "done"})
+						case <-ctx.Done():
+						}
+					}()
+					return handle, nil
+				},
+			}
+			exec := newResidentBotExecutor(runner, nil)
+			_, err := exec(t.Context(), &bots.Bot{
+				ID:             "bot-syn",
+				Name:           "Syn",
+				Provider:       tc.provider,
+				PermissionMode: tc.perm,
+			}, "Run check", t.TempDir())
+			if err != nil {
+				t.Fatalf("executor error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("%s (%s): decision = %v, want %v", tc.provider, tc.perm, got, tc.want)
+			}
+		})
 	}
 }

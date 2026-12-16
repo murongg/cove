@@ -2351,7 +2351,14 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 
 func (a *App) handleHookEvent(ev agent.HookEvent) {
 	a.postOnUI(func() {
-		if strings.HasPrefix(ev.ThreadID, "bot::") || strings.HasPrefix(ev.ThreadID, "bot-wk::") {
+		resolveDeny := func() {
+			// Blocking PreToolUse?wait=1 hooks wait until ResolveApproval is called;
+			// resolve denial on any early return so the HTTP request never deadlocks.
+			if ev.Blocking && ev.ApprovalID != "" && a.HookServer != nil {
+				a.HookServer.ResolveApproval(ev.ApprovalID, false)
+			}
+		}
+		if strings.HasPrefix(ev.ThreadID, "bot::") || strings.HasPrefix(ev.ThreadID, "bot-wk::") || strings.HasPrefix(ev.ThreadID, "bot-grp::") {
 			a.handleBotHookPreToolUse(ev)
 			return
 		}
@@ -2367,12 +2374,14 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 					}
 				}
 			}
+			resolveDeny()
 			return
 		}
 		if th == nil {
 			th = a.activeThread()
 		}
 		if th == nil {
+			resolveDeny()
 			return
 		}
 		locale := a.currentLocaleTag()

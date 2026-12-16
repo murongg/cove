@@ -563,6 +563,43 @@ func PermissionOptionFor(p Provider, mode PermissionMode) PermissionOption {
 	return PermissionChoices(p)[0]
 }
 
+// IsAutoApproveMode reports whether mode explicitly requests automatic tool
+// approval or full permission bypass for provider p.
+//
+// An empty mode always returns false so callers that omit Mode never silently
+// inherit a provider's default auto mode. Namespaced custom workspace agents
+// (e.g. "opencode:yolo", "opencode:allow-all") also return false; OpenCode
+// only auto-approves on ModeOpenCodeAllowAll or explicit "opencode-auto:*".
+func IsAutoApproveMode(p Provider, mode PermissionMode) bool {
+	if strings.TrimSpace(string(mode)) == "" {
+		return false
+	}
+	norm := NormalizePermissionMode(p, mode)
+	switch p {
+	case ProviderClaude:
+		return norm == ModeClaudeAuto || norm == ModeClaudeBypass
+	case ProviderCodex:
+		// ModeCodexFullAccess disables the sandbox but still uses approvalPolicy="on-request"
+		// with reviewer="user", so only ApproveForMe and Bypass auto-approve.
+		return norm == ModeCodexApproveForMe || norm == ModeCodexBypass
+	case ProviderAntigravity:
+		return norm == ModeAgyAuto || norm == ModeAgyBypass
+	case ProviderOpenCode:
+		_, allowAll := OpenCodeSelection(norm)
+		return allowAll
+	case ProviderHermes:
+		return norm == ModeHermesYolo
+	case ProviderZCode:
+		return norm == ModeZCodeBuild || norm == ModeZCodeYolo
+	case ProviderKimi:
+		return norm == ModeKimiYolo || norm == ModeKimiNeverAsk
+	case ProviderDroid:
+		return norm == ModeDroidAutoMedium || norm == ModeDroidAutoHigh
+	default:
+		return false
+	}
+}
+
 // PermissionModeFromLegacyInt maps Cove's older 0/1/2 integer mode encoding
 // into provider-native PermissionMode values when loading old preference files.
 func PermissionModeFromLegacyInt(p Provider, legacy int) PermissionMode {

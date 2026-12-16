@@ -690,3 +690,248 @@ func TestBotModeSnapshot(t *testing.T) {
 		t.Fatal("cross-workspace modes")
 	}
 }
+
+func TestRemoteBotApprovalPopulatesRealProducerFields(t *testing.T) {
+	mgr, err := bots.NewManager(filepath.Join(t.TempDir(), "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{
+		Name:           "Guard",
+		Provider:       "claude",
+		PermissionMode: "Ask for approval",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decCh := make(chan agent.ApprovalDecision, 1)
+	doneCh := make(chan struct{})
+	r := &approvalFuncRunner{
+		onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			resolved := make(chan agent.ApprovalDecision, 1)
+			handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+				resolved <- dec
+				return true
+			})
+			go func() {
+				defer close(done)
+				onEvent(agent.Event{
+					Kind:             agent.EventApproval,
+					ApprovalID:       "ap-real",
+					ApprovalHeadline: "Run git push origin feat/synthetic",
+					ApprovalNote:     "Push commits to remote branch",
+					ApprovalParams: []agent.ApprovalParam{
+						{Key: "Tool", Value: "Bash"},
+						{Key: "Command", Value: "git push origin feat/synthetic"},
+					},
+				})
+				select {
+				case dec := <-resolved:
+					decCh <- dec
+				case <-ctx.Done():
+				}
+			}()
+			return handle, nil
+		},
+	}
+
+	h := newBotsHub(mgr, r)
+	req := agent.RunRequest{
+		Provider: agent.ProviderClaude,
+		Mode:     bots.ParsePermissionMode(agent.ProviderClaude, b.PermissionMode),
+		ThreadID: "bot::" + b.ID + "::" + b.Chats[0].ID,
+	}
+	h.streamRemoteBotTurn("chat:"+b.ID, req, b.ID, b.Chats[0].ID, "", nil,
+		func(mutate func(*bots.BotMessage), _ bool) { mutate(&bots.BotMessage{}) },
+		func(bool) { close(doneCh) },
+	)
+
+	var item bots.BotItem
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := mgr.BotByID(b.ID)
+		if cur != nil && len(cur.Items) > 0 {
+			item = cur.Items[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if item.ID == "" {
+		t.Fatal("expected Needs-You approval item")
+	}
+	if item.Title != "Run git push origin feat/synthetic" {
+		t.Fatalf("item.Title = %q, want %q", item.Title, "Run git push origin feat/synthetic")
+	}
+	if !strings.Contains(item.Detail, "Command: git push origin feat/synthetic") || !strings.Contains(item.Detail, "Push commits to remote branch") {
+		t.Fatalf("item.Detail = %q, want command param and approval note", item.Detail)
+	}
+
+	h.resolveApproval(item.ID, true)
+	select {
+	case dec := <-decCh:
+		if dec != agent.ApprovalAllowOnce {
+			t.Fatalf("decision = %v, want ApprovalAllowOnce", dec)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for approval decision")
+	}
+	<-doneCh
+}
+
+func TestRemoteBotAutoAllowsNonClaudeModesAndRejectsCustomOpenCodeYolo(t *testing.T) {
+	mgr, err := bots.NewManager(filepath.Join(t.TempDir(), "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	providers := []string{"codex", "opencode", "hermes", "zcode", "droid", "kimi", "antigravity"}
+	for _, provName := range providers {
+		for _, perm := range []string{"Full access", "Approve for me"} {
+			t.Run(provName+"/"+perm, func(t *testing.T) {
+				b, err := mgr.CreateBot(bots.CreateBotInput{
+					Name:           "Auto-" + provName,
+					Provider:       provName,
+					PermissionMode: perm,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var gotDec agent.ApprovalDecision
+				decReady := make(chan struct{})
+				doneCh := make(chan struct{})
+				r := &approvalFuncRunner{
+					onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+						done := make(chan struct{})
+						resolved := make(chan agent.ApprovalDecision, 1)
+						handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+							resolved <- dec
+							return true
+						})
+						go func() {
+							defer close(done)
+							onEvent(agent.Event{
+								Kind:             agent.EventApproval,
+								ApprovalID:       "ap-auto",
+								ApprovalHeadline: "Run rm -rf ./dist",
+								ApprovalParams:   []agent.ApprovalParam{{Key: "Command", Value: "rm -rf ./dist"}},
+							})
+							select {
+							case gotDec = <-resolved:
+								close(decReady)
+							case <-ctx.Done():
+							}
+						}()
+						return handle, nil
+					},
+				}
+
+				h := newBotsHub(mgr, r)
+				prov := parseResidentBotProvider(b.Provider)
+				req := agent.RunRequest{
+					Provider: prov,
+					Mode:     bots.ParsePermissionMode(prov, b.PermissionMode),
+					ThreadID: "bot::" + b.ID + "::" + b.Chats[0].ID,
+				}
+				h.streamRemoteBotTurn("chat:"+b.ID, req, b.ID, b.Chats[0].ID, "", nil,
+					func(mutate func(*bots.BotMessage), _ bool) { mutate(&bots.BotMessage{}) },
+					func(bool) { close(doneCh) },
+				)
+				select {
+				case <-decReady:
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s (%s) stalled on approval card instead of auto-allowing", provName, perm)
+				}
+				<-doneCh
+				if gotDec != agent.ApprovalAllowOnce {
+					t.Fatalf("%s (%s) decision = %v, want ApprovalAllowOnce", provName, perm, gotDec)
+				}
+				if len(mgr.BotByID(b.ID).Items) != 0 {
+					t.Fatalf("%s (%s) unexpectedly created Needs-You item", provName, perm)
+				}
+			})
+		}
+	}
+
+	// Custom OpenCode agent named "opencode:yolo" MUST NOT auto-allow.
+	t.Run("opencode/opencode:yolo-does-not-auto-allow", func(t *testing.T) {
+		b, err := mgr.CreateBot(bots.CreateBotInput{
+			Name:           "CustomOC",
+			Provider:       "opencode",
+			PermissionMode: "opencode:yolo",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doneCh := make(chan struct{})
+		resolvedCh := make(chan agent.ApprovalDecision, 1)
+		r := &approvalFuncRunner{
+			onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+				done := make(chan struct{})
+				internal := make(chan agent.ApprovalDecision, 1)
+				handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+					internal <- dec
+					return true
+				})
+				go func() {
+					defer close(done)
+					onEvent(agent.Event{
+						Kind:             agent.EventApproval,
+						ApprovalID:       "ap-custom",
+						ApprovalHeadline: "Run rm -rf ./dist",
+					})
+					select {
+					case dec := <-internal:
+						resolvedCh <- dec
+					case <-ctx.Done():
+					}
+				}()
+				return handle, nil
+			},
+		}
+
+		h := newBotsHub(mgr, r)
+		req := agent.RunRequest{
+			Provider: agent.ProviderOpenCode,
+			Mode:     bots.ParsePermissionMode(agent.ProviderOpenCode, b.PermissionMode),
+			ThreadID: "bot::" + b.ID + "::" + b.Chats[0].ID,
+		}
+		h.streamRemoteBotTurn("chat:"+b.ID, req, b.ID, b.Chats[0].ID, "", nil,
+			func(mutate func(*bots.BotMessage), _ bool) { mutate(&bots.BotMessage{}) },
+			func(bool) { close(doneCh) },
+		)
+
+		var itemID string
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			cur := mgr.BotByID(b.ID)
+			if cur != nil && len(cur.Items) > 0 {
+				itemID = cur.Items[0].ID
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if itemID == "" {
+			t.Fatal("opencode:yolo auto-allowed instead of creating Needs-You item")
+		}
+		h.resolveApproval(itemID, false)
+		select {
+		case dec := <-resolvedCh:
+			if dec != agent.ApprovalDeny {
+				t.Fatalf("decision = %v, want ApprovalDeny", dec)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for denial")
+		}
+		<-doneCh
+	})
+}
+
+type approvalFuncRunner struct {
+	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error)
+}
+
+func (r *approvalFuncRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	return r.onStart(ctx, req, onEvent)
+}

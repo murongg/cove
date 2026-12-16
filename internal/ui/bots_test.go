@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2219,7 +2220,7 @@ func TestBotAsyncQuestions(t *testing.T) {
 					t.Fatal(err)
 				}
 				key = a.botRunKey(botViewGroup, g.ID+":"+b.ID)
-				threadID = "bot-grp-" + g.ID + "-" + b.ID
+				threadID = "bot-grp::" + g.ID + "::" + b.ID
 				a.openBotGroup(g.ID)
 				a.startBotGroupTurn(g.ID, "@Mock Ask")
 			default:
@@ -2451,4 +2452,520 @@ func TestChannelOfferStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{name: "light", dark: false},
+		{name: "dark", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, "en")
+			defer a.Close()
+
+			hs, err := agent.StartHookServer("0", a.handleHookEvent)
+			if err != nil {
+				t.Fatalf("StartHookServer: %v", err)
+			}
+			defer hs.Close()
+			a.HookServer = hs
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:           "Guard",
+				Provider:       "claude",
+				PermissionMode: "Ask for approval",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			grp, err := mgr.CreateGroup("Team", []string{b.ID}, "mention")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			reqCh := make(chan agent.RunRequest, 1)
+			decCh := make(chan agent.ApprovalDecision, 1)
+			done := make(chan struct{})
+			a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+				reqCh <- req
+				resolved := make(chan agent.ApprovalDecision, 1)
+				handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+					resolved <- dec
+					return true
+				})
+				go func() {
+					defer close(done)
+					onEvent(agent.Event{
+						Kind:             agent.EventApproval,
+						ApprovalID:       "grp-ap-1",
+						ApprovalHeadline: "Run git push origin feat/team",
+						ApprovalParams: []agent.ApprovalParam{
+							{Key: "Tool", Value: "Bash"},
+							{Key: "Command", Value: "git push origin feat/team"},
+						},
+					})
+					select {
+					case dec := <-resolved:
+						decCh <- dec
+						onEvent(agent.Event{Kind: agent.EventText, Text: "Pushed after group approval."})
+						onEvent(agent.Event{Kind: agent.EventDone})
+					case <-ctx.Done():
+					}
+				}()
+				return handle, nil
+			})
+
+			a.openBotGroup(grp.ID)
+			a.startBotGroupTurn(grp.ID, "@Guard Push branch")
+
+			var seenReq agent.RunRequest
+			select {
+			case seenReq = <-reqCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for group turn request")
+			}
+			wantThreadID := "bot-grp::" + grp.ID + "::" + b.ID
+			if seenReq.ThreadID != wantThreadID {
+				t.Fatalf("ThreadID = %q, want %q", seenReq.ThreadID, wantThreadID)
+			}
+			if seenReq.HookURL == "" {
+				t.Fatal("expected group turn RunRequest.HookURL to be populated")
+			}
+
+			// Wait for the Needs-You approval item to be created instead of silently denied.
+			frameUntil(t, tt, "group approval item", func() bool {
+				cur := mgr.BotByID(b.ID)
+				return cur != nil && len(cur.Items) > 0
+			})
+			select {
+			case dec := <-decCh:
+				t.Fatalf("group approval resolved prematurely with %v before user clicked", dec)
+			default:
+			}
+
+			tt.Frame()
+			if err := tt.Click(a.t("bots.hook.allow")); err != nil {
+				t.Fatalf("expected inline approval Allow button in group chat: %v", err)
+			}
+			tt.Frame()
+			select {
+			case dec := <-decCh:
+				if dec != agent.ApprovalAllowOnce {
+					t.Fatalf("decision = %v, want ApprovalAllowOnce", dec)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for group approval decision")
+			}
+			<-done
+
+			// Also verify blocking HookServer PreToolUse?wait=1 with bot-grp::<groupID>::<botID>.
+			hookRespCh := make(chan string, 1)
+			hookErrCh := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, hs.ThreadURL(wantThreadID)+"?wait=1", strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"git push --dry-run"}`))
+				if err != nil {
+					hookErrCh <- err
+					return
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					hookErrCh <- err
+					return
+				}
+				defer resp.Body.Close()
+				body, _ := io.ReadAll(resp.Body)
+				hookRespCh <- string(body)
+			}()
+
+			frameUntil(t, tt, "group hook item", func() bool {
+				cur := mgr.BotByID(b.ID)
+				if cur == nil {
+					return false
+				}
+				for _, it := range cur.Items {
+					if it.Resolved == "" && it.Status == bots.ItemNeedsYou && strings.Contains(it.Detail, "git push --dry-run") {
+						return true
+					}
+				}
+				return false
+			})
+			for _, it := range mgr.BotByID(b.ID).Items {
+				if it.Resolved == "" && strings.Contains(it.Detail, "git push --dry-run") {
+					a.resolveBotItem(mgr.BotByID(b.ID), it, a.t("bots.hook.allow"))
+					break
+				}
+			}
+			select {
+			case err := <-hookErrCh:
+				t.Fatalf("group hook request failed: %v", err)
+			case body := <-hookRespCh:
+				if !strings.Contains(body, `"approve"`) {
+					t.Fatalf("group hook response = %q, want approve", body)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("group hook PreToolUse?wait=1 deadlocked")
+			}
+		})
+	}
+}
+
+func TestDesktopBotAutoAllowsNonClaudeModesAndRejectsCustomOpenCodeYolo(t *testing.T) {
+	providers := []string{"codex", "opencode", "hermes", "zcode", "droid", "kimi", "antigravity"}
+
+	// 1. Unattended desktop executor (newDesktopBotExecutor)
+	for _, provName := range providers {
+		for _, perm := range []string{"Full access", "Approve for me"} {
+			t.Run("unattended/"+provName+"/"+perm, func(t *testing.T) {
+				a := &App{BotsDir: t.TempDir()}
+				a.DisableLiveTerminal()
+				mgr, err := bots.NewManager(a.BotsDir, bots.NewMemorySecretStore())
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.InitBotsManager(mgr)
+				var got agent.ApprovalDecision
+				a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+					done := make(chan struct{})
+					decCh := make(chan agent.ApprovalDecision, 1)
+					handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+						decCh <- dec
+						return true
+					})
+					go func() {
+						defer close(done)
+						onEvent(agent.Event{
+							Kind:             agent.EventApproval,
+							ApprovalID:       "ap-unattended",
+							ApprovalHeadline: "Run rm -rf ./dist",
+							ApprovalParams:   []agent.ApprovalParam{{Key: "Command", Value: "rm -rf ./dist"}},
+						})
+						select {
+						case got = <-decCh:
+							onEvent(agent.Event{Kind: agent.EventText, Text: "ok"})
+						case <-ctx.Done():
+						}
+					}()
+					return handle, nil
+				})
+				exec := a.newDesktopBotExecutor()
+				_, err = exec(t.Context(), &bots.Bot{
+					ID:             "bot-un",
+					Name:           "Auto",
+					Provider:       provName,
+					PermissionMode: perm,
+				}, "Run job", t.TempDir())
+				if err != nil {
+					t.Fatalf("executor error: %v", err)
+				}
+				if got != agent.ApprovalAllowOnce {
+					t.Fatalf("unattended %s (%s): decision = %v, want ApprovalAllowOnce", provName, perm, got)
+				}
+			})
+		}
+	}
+
+	// Custom OpenCode agent named "opencode:yolo" must NOT auto-allow in unattended executor.
+	t.Run("unattended/opencode/opencode:yolo-denies", func(t *testing.T) {
+		a := &App{BotsDir: t.TempDir()}
+		a.DisableLiveTerminal()
+		mgr, err := bots.NewManager(a.BotsDir, bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		var got agent.ApprovalDecision
+		a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			decCh := make(chan agent.ApprovalDecision, 1)
+			handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+				decCh <- dec
+				return true
+			})
+			go func() {
+				defer close(done)
+				onEvent(agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-yolo", ApprovalHeadline: "Run rm -rf ./dist"})
+				select {
+				case got = <-decCh:
+					onEvent(agent.Event{Kind: agent.EventText, Text: "denied"})
+				case <-ctx.Done():
+				}
+			}()
+			return handle, nil
+		})
+		exec := a.newDesktopBotExecutor()
+		_, err = exec(t.Context(), &bots.Bot{ID: "bot-oc", Name: "OC", Provider: "opencode", PermissionMode: "opencode:yolo"}, "Run job", t.TempDir())
+		if err != nil {
+			t.Fatalf("executor error: %v", err)
+		}
+		if got != agent.ApprovalDeny {
+			t.Fatalf("opencode:yolo unattended decision = %v, want ApprovalDeny", got)
+		}
+	})
+
+	// 2. Interactive desktop runner (startBotChatTurn / runBotStream)
+	for _, provName := range providers {
+		for _, perm := range []string{"Full access", "Approve for me"} {
+			t.Run("interactive/"+provName+"/"+perm, func(t *testing.T) {
+				a := &App{BotsDir: t.TempDir()}
+				a.DisableLiveTerminal()
+				mgr, err := bots.NewManager(a.BotsDir, bots.NewMemorySecretStore())
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.InitBotsManager(mgr)
+				b, err := mgr.CreateBot(bots.CreateBotInput{
+					Name:           "Inter-" + provName,
+					Provider:       provName,
+					PermissionMode: perm,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := mgr.ToggleUpkeep(b.ID, "auto_memory"); err != nil {
+					t.Fatal(err)
+				}
+				decCh := make(chan agent.ApprovalDecision, 1)
+				firstDone := make(chan struct{})
+				a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+					done := make(chan struct{})
+					resolved := make(chan agent.ApprovalDecision, 1)
+					handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+						resolved <- dec
+						return true
+					})
+					go func() {
+						defer close(done)
+						defer close(firstDone)
+						onEvent(agent.Event{
+							Kind:             agent.EventApproval,
+							ApprovalID:       "ap-inter",
+							ApprovalHeadline: "Run rm -rf ./dist",
+							ApprovalParams:   []agent.ApprovalParam{{Key: "Command", Value: "rm -rf ./dist"}},
+						})
+						select {
+						case dec := <-resolved:
+							decCh <- dec
+							onEvent(agent.Event{Kind: agent.EventDone})
+						case <-ctx.Done():
+						}
+					}()
+					return handle, nil
+				})
+				runKey := a.botRunKey(botViewChat, b.ID+":"+b.Chats[0].ID)
+				a.startBotChatTurn(b, b.Chats[0].ID, "Run")
+				select {
+				case dec := <-decCh:
+					if dec != agent.ApprovalAllowOnce {
+						t.Fatalf("interactive %s (%s) decision = %v, want ApprovalAllowOnce", provName, perm, dec)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("interactive %s (%s) stalled waiting for approval card", provName, perm)
+				}
+				<-firstDone
+				waitDeadline := time.Now().Add(2 * time.Second)
+				for a.isBotRunActive(runKey) && time.Now().Before(waitDeadline) {
+					time.Sleep(5 * time.Millisecond)
+				}
+				if len(mgr.BotByID(b.ID).Items) != 0 {
+					t.Fatalf("interactive %s (%s) unexpectedly created Needs-You item", provName, perm)
+				}
+			})
+		}
+	}
+
+	// Custom OpenCode agent named "opencode:yolo" must NOT auto-allow in interactive runner.
+	t.Run("interactive/opencode/opencode:yolo-prompts", func(t *testing.T) {
+		a := &App{BotsDir: t.TempDir()}
+		a.DisableLiveTerminal()
+		mgr, err := bots.NewManager(a.BotsDir, bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		b, err := mgr.CreateBot(bots.CreateBotInput{
+			Name:           "CustomOC",
+			Provider:       "opencode",
+			PermissionMode: "opencode:yolo",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.ToggleUpkeep(b.ID, "auto_memory"); err != nil {
+			t.Fatal(err)
+		}
+		decCh := make(chan agent.ApprovalDecision, 1)
+		firstDone := make(chan struct{})
+		a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			resolved := make(chan agent.ApprovalDecision, 1)
+			handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+				resolved <- dec
+				return true
+			})
+			go func() {
+				defer close(done)
+				defer close(firstDone)
+				onEvent(agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-oc-yolo", ApprovalHeadline: "Run rm -rf ./dist"})
+				select {
+				case dec := <-resolved:
+					decCh <- dec
+					onEvent(agent.Event{Kind: agent.EventDone})
+				case <-ctx.Done():
+				}
+			}()
+			return handle, nil
+		})
+		runKey := a.botRunKey(botViewChat, b.ID+":"+b.Chats[0].ID)
+		a.startBotChatTurn(b, b.Chats[0].ID, "Run")
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if cur := mgr.BotByID(b.ID); cur != nil && len(cur.Items) > 0 {
+				a.resolveBotItem(cur, cur.Items[0], a.t("bots.hook.deny"))
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		select {
+		case dec := <-decCh:
+			if dec != agent.ApprovalDeny {
+				t.Fatalf("opencode:yolo interactive decision = %v, want ApprovalDeny", dec)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected opencode:yolo to create Needs-You approval card")
+		}
+		<-firstDone
+		waitDeadline := time.Now().Add(2 * time.Second)
+		for a.isBotRunActive(runKey) && time.Now().Before(waitDeadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+}
+
+func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
+	postHook := func(t *testing.T, url, payload string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("blocking hook request deadlocked or failed for %s: %v", url, err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return string(body)
+	}
+
+	// 1. App.handleHookEvent early returns (no thread/active thread, and non-empty SessionToken)
+	t.Run("app-handleHookEvent-early-returns", func(t *testing.T) {
+		a := &App{}
+		a.DisableLiveTerminal()
+		hs, err := agent.StartHookServer("0", a.handleHookEvent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hs.Close()
+		a.HookServer = hs
+
+		if got := postHook(t, hs.ThreadURL("missing-thread")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("missing thread response = %q, want deny", got)
+		}
+		if got := postHook(t, hs.ThreadURL("tui-thread")+"?wait=1&tui=tok-1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("session token response = %q, want deny", got)
+		}
+	})
+
+	// 2. handleBotHookPreToolUse early return when Bots manager cannot be initialized (mgr == nil)
+	t.Run("bot-hook-nil-manager", func(t *testing.T) {
+		blocker := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := &App{BotsDir: blocker}
+		a.DisableLiveTerminal()
+		hs, err := agent.StartHookServer("0", a.handleHookEvent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hs.Close()
+		a.HookServer = hs
+
+		if got := postHook(t, hs.ThreadURL("bot::any::chat")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("nil manager response = %q, want deny", got)
+		}
+	})
+
+	// 3. handleBotHookPreToolUse malformed threadID, unknown bot, CreateItem failure, and unattended "auto" runs
+	t.Run("bot-hook-early-returns-and-unattended-auto", func(t *testing.T) {
+		botsDir := t.TempDir()
+		a := &App{BotsDir: botsDir}
+		a.DisableLiveTerminal()
+		mgr, err := bots.NewManager(botsDir, bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		hs, err := agent.StartHookServer("0", a.handleHookEvent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hs.Close()
+		a.HookServer = hs
+
+		askBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "AskBot", Provider: "codex", PermissionMode: "Ask for approval"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fullBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "FullBot", Provider: "codex", PermissionMode: "Full access"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Malformed threadID (fewer than 3 "::" parts).
+		if got := postHook(t, hs.ThreadURL("bot::onlytwo")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo bad"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("malformed threadID response = %q, want deny", got)
+		}
+		// Unknown botID.
+		if got := postHook(t, hs.ThreadURL("bot::ghost::chat-1")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo ghost"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("unknown bot response = %q, want deny", got)
+		}
+		if got := postHook(t, hs.ThreadURL("bot-grp::grp-1::ghost")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo ghost"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("unknown group bot response = %q, want deny", got)
+		}
+
+		// Unattended desktop bot jobs (chatID == "auto") must decide immediately without deadlocking or creating UI items.
+		if got := postHook(t, hs.ThreadURL("bot::"+fullBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"rm -rf ./dist"}`); !strings.Contains(got, `"approve"`) {
+			t.Fatalf("unattended Full access response = %q, want approve", got)
+		}
+		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"cove automations list"}`); !strings.Contains(got, `"approve"`) {
+			t.Fatalf("unattended safe cove CLI response = %q, want approve", got)
+		}
+		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"rm -rf ./dist"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("unattended Ask external command response = %q, want deny", got)
+		}
+		if len(mgr.BotByID(askBot.ID).Items) != 0 || len(mgr.BotByID(fullBot.ID).Items) != 0 {
+			t.Fatalf("unattended auto hook should not create interactive Needs-You items")
+		}
+
+		// CreateItem failure must resolve deny instead of deadlocking.
+		if err := os.WriteFile(filepath.Join(botsDir, "registry.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::"+askBot.Chats[0].ID)+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"git push"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("CreateItem failure response = %q, want deny", got)
+		}
+	})
 }

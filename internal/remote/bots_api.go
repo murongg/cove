@@ -1392,6 +1392,50 @@ func isSafeBotControlApproval(ev agent.Event) bool {
 		!strings.Contains(trimmed, "$(")
 }
 
+// formatRemoteBotApprovalCard builds the Needs-You card title and detail from
+// real EventApproval producer fields (ApprovalHeadline, ApprovalNote, ApprovalParams)
+// with fallbacks for legacy/synthetic ToolLabel/ToolCommand/ToolDetail/Text fields.
+func formatRemoteBotApprovalCard(ev agent.Event) (title, detail string) {
+	title = strings.TrimSpace(ev.ApprovalHeadline)
+	if title == "" {
+		title = strings.TrimSpace(ev.ToolLabel)
+	}
+	if title == "" {
+		title = strings.TrimSpace(ev.ToolCommand)
+	}
+	if title == "" {
+		title = strings.TrimSpace(ev.Text)
+	}
+	if title == "" {
+		title = "Approve tool call"
+	}
+
+	var detailParts []string
+	if cmd := strings.TrimSpace(ev.ToolCommand); cmd != "" {
+		detailParts = append(detailParts, cmd)
+	} else if td := strings.TrimSpace(ev.ToolDetail); td != "" {
+		detailParts = append(detailParts, td)
+	}
+	if len(detailParts) == 0 {
+		for _, p := range ev.ApprovalParams {
+			v := strings.TrimSpace(p.Value)
+			if v == "" {
+				continue
+			}
+			k := strings.TrimSpace(p.Key)
+			if k != "" {
+				detailParts = append(detailParts, k+": "+v)
+			} else {
+				detailParts = append(detailParts, v)
+			}
+		}
+	}
+	if note := strings.TrimSpace(ev.ApprovalNote); note != "" && note != title {
+		detailParts = append(detailParts, note)
+	}
+	return title, strings.Join(detailParts, "\n")
+}
+
 func (h *botsHub) streamRemoteBotTurn(
 	runKey string,
 	req agent.RunRequest,
@@ -1404,6 +1448,12 @@ func (h *botsHub) streamRemoteBotTurn(
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
 	runID := h.setRun(runKey, cancel)
+	rawPerm := ""
+	if h.mgr != nil && botID != "" {
+		if b := h.mgr.BotByID(botID); b != nil {
+			rawPerm = b.PermissionMode
+		}
+	}
 
 	go func() {
 		defer func() {
@@ -1463,7 +1513,7 @@ func (h *botsHub) streamRemoteBotTurn(
 				if apID == "" {
 					return
 				}
-				autoAllow := isSafeBotControlApproval(ev) || req.Mode == agent.ModeClaudeBypass || req.Mode == agent.ModeAuto
+				autoAllow := isSafeBotControlApproval(ev) || bots.AutoAllowsApprovals(rawPerm, req.Provider, req.Mode)
 				if autoAllow {
 					go func(id string) {
 						<-handleReady
@@ -1475,17 +1525,7 @@ func (h *botsHub) streamRemoteBotTurn(
 				}
 				// Surface a blocking Needs-You approval card in the remote Bot's inbox
 				// so the desktop/mobile user can approve or deny the tool call live.
-				title := strings.TrimSpace(ev.ToolLabel)
-				if title == "" {
-					title = strings.TrimSpace(ev.Text)
-				}
-				if title == "" {
-					title = "Approve tool call"
-				}
-				detail := strings.TrimSpace(ev.ToolCommand)
-				if detail == "" {
-					detail = strings.TrimSpace(ev.ToolDetail)
-				}
+				title, detail := formatRemoteBotApprovalCard(ev)
 				item, iErr := h.mgr.CreateItem(botID, bots.BotItem{
 					Kind:        bots.ItemKindApproval,
 					Status:      bots.ItemNeedsYou,

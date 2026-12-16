@@ -43,6 +43,25 @@ func (r *botActiveRuns) resolveApproval(key string, allow bool) bool {
 	return false
 }
 
+// isSafeBotCommandString reports whether a shell command string is a single,
+// unchained `cove automations ...` or `cove bot ...` self-management CLI call.
+func isSafeBotCommandString(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if !strings.HasPrefix(cmd, "cove automations ") && !strings.HasPrefix(cmd, "cove bot ") {
+		return false
+	}
+	// Strip a harmless trailing stderr-to-stdout redirect that CLIs like Claude
+	// commonly append (`cove automations create ... 2>&1`) before rejecting shell chaining.
+	cmd = strings.TrimSpace(strings.TrimSuffix(cmd, "2>&1"))
+	// Reject shell chaining/subshell injection so untrusted input cannot piggyback extra commands.
+	for _, bad := range []string{"&&", "||", ";", "|", "`", "$(", "\n", "\r", ">", "<"} {
+		if strings.Contains(cmd, bad) {
+			return false
+		}
+	}
+	return true
+}
+
 // isSafeBotCLICommand reports whether a bidirectional tool approval request is a
 // single, unchained `cove automations ...` or `cove bot ...` self-management CLI call.
 func isSafeBotCLICommand(ev agent.Event) bool {
@@ -59,19 +78,7 @@ func isSafeBotCLICommand(ev agent.Event) bool {
 	if cmd == "" {
 		cmd = strings.TrimSpace(ev.ApprovalHeadline)
 	}
-	if !strings.HasPrefix(cmd, "cove automations ") && !strings.HasPrefix(cmd, "cove bot ") {
-		return false
-	}
-	// Strip a harmless trailing stderr-to-stdout redirect that CLIs like Claude
-	// commonly append (`cove automations create ... 2>&1`) before rejecting shell chaining.
-	cmd = strings.TrimSpace(strings.TrimSuffix(cmd, "2>&1"))
-	// Reject shell chaining/subshell injection so untrusted input cannot piggyback extra commands.
-	for _, bad := range []string{"&&", "||", ";", "|", "`", "$(", "\n", "\r", ">", "<"} {
-		if strings.Contains(cmd, bad) {
-			return false
-		}
-	}
-	return true
+	return isSafeBotCommandString(cmd)
 }
 
 func (r *botActiveRuns) set(key string, cancel context.CancelFunc) {
@@ -262,7 +269,7 @@ Use these commands whenever the owner asks to create/manage schedules, event tri
 }
 
 func (a *App) runBotStream(
-	runKey, msgID string,
+	runKey, msgID, permMode string,
 	req agent.RunRequest,
 	onSession func(string),
 	followUp func(sessionID, answer string),
@@ -348,7 +355,7 @@ func (a *App) runBotStream(
 				if apID == "" {
 					return
 				}
-				autoAllow := isSafeBotCLICommand(ev) || req.Mode == agent.ModeClaudeBypass || req.Mode == agent.ModeAuto
+				autoAllow := isSafeBotCLICommand(ev) || bots.AutoAllowsApprovals(permMode, req.Provider, req.Mode)
 				if autoAllow {
 					go func(id string) {
 						<-handleReady
@@ -630,7 +637,7 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 	botID := b.ID
 	msgID := assistantMsg.ID
 	a.runBotStream(
-		runKey, msgID,
+		runKey, msgID, b.PermissionMode,
 		req,
 		func(sid string) { _ = mgr.SetChatSessionID(botID, chatID, sid) },
 		func(sid, answer string) {
@@ -721,7 +728,7 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 	botID := b.ID
 	msgID := assistantMsg.ID
 	a.runBotStream(
-		runKey, msgID,
+		runKey, msgID, b.PermissionMode,
 		req,
 		func(sid string) { _ = mgr.SetWorkerSessionID(botID, workerID, sid) },
 		func(sid, answer string) {
@@ -790,15 +797,18 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-		ThreadID:     "bot-grp-" + groupID + "-" + b.ID,
+		ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
 		MCPServers:   mgr.ResolveMCPServers(b.ID),
 		Environment:  mgr.ControlEnv(b.ID, "", nil),
+	}
+	if a.HookServer != nil {
+		req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
 	}
 	botID := b.ID
 	runKey := a.botRunKey(botViewGroup, groupID+":"+botID)
 	msgID := msg.ID
 	a.runBotStream(
-		runKey, msgID,
+		runKey, msgID, b.PermissionMode,
 		req,
 		nil,
 		func(sid, answer string) {
@@ -867,7 +877,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 				if apID == "" {
 					return
 				}
-				allow := isSafeBotCLICommand(ev) || req.Mode == agent.ModeClaudeBypass || req.Mode == agent.ModeAuto
+				allow := isSafeBotCLICommand(ev) || bots.AutoAllowsApprovals(b.PermissionMode, req.Provider, req.Mode)
 				go func(id string, ok bool) {
 					<-handleReady
 					if handleRef != nil {
@@ -911,6 +921,83 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 	}
 }
 
+type botApprovalTarget struct {
+	kindPrefix string
+	botID      string
+	chatID     string
+	workerID   string
+	groupID    string
+	unattended bool
+}
+
+// parseBotApprovalTarget unpacks Cove's bot thread ID formats:
+//   - "bot::<botID>::<chatID>" (or chatID == "auto" for unattended desktop jobs)
+//   - "bot-wk::<botID>::<workerID>"
+//   - "bot-grp::<groupID>::<botID>" (note groupID precedes botID, matching remote/bots_api.go)
+func parseBotApprovalTarget(threadID string) (botApprovalTarget, bool) {
+	parts := strings.SplitN(threadID, "::", 3)
+	if len(parts) < 3 {
+		return botApprovalTarget{}, false
+	}
+	prefix, p1, p2 := parts[0], strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+	if p1 == "" || p2 == "" {
+		return botApprovalTarget{}, false
+	}
+	switch prefix {
+	case "bot":
+		if p2 == "auto" {
+			return botApprovalTarget{kindPrefix: prefix, botID: p1, unattended: true}, true
+		}
+		return botApprovalTarget{kindPrefix: prefix, botID: p1, chatID: p2}, true
+	case "bot-wk":
+		return botApprovalTarget{kindPrefix: prefix, botID: p1, workerID: p2}, true
+	case "bot-grp":
+		return botApprovalTarget{kindPrefix: prefix, groupID: p1, botID: p2}, true
+	default:
+		return botApprovalTarget{}, false
+	}
+}
+
+func resolveBotApprovalContext(mgr *bots.Manager, b *bots.Bot, target botApprovalTarget, originSuffix string) (chatID, workerID, groupID, origin string) {
+	chatID = target.chatID
+	workerID = target.workerID
+	groupID = target.groupID
+	origin = b.Name + " · " + originSuffix
+	switch target.kindPrefix {
+	case "bot-wk":
+		for _, w := range b.Workers {
+			if w.ID == workerID {
+				chatID = w.ChatID
+				break
+			}
+		}
+	case "bot-grp":
+		if g := mgr.GroupByID(groupID); g != nil && strings.TrimSpace(g.Name) != "" {
+			origin = b.Name + " · #" + g.Name + " · " + originSuffix
+		}
+	}
+	if chatID == "" && len(b.Chats) > 0 {
+		chatID = b.Chats[0].ID
+	}
+	return chatID, workerID, groupID, origin
+}
+
+func appendBotApprovalMessage(mgr *bots.Manager, b *bots.Bot, groupID, chatID, text, itemID string) {
+	msg := bots.BotMessage{
+		Kind:    "assistant",
+		BotID:   b.ID,
+		Text:    text,
+		ItemRef: itemID,
+	}
+	if groupID != "" && mgr.GroupByID(groupID) != nil {
+		_, _ = mgr.AppendGroupMessage(groupID, msg)
+		return
+	}
+	if chatID != "" {
+		_, _ = mgr.AppendChatMessage(b.ID, chatID, msg)
+	}
+}
+
 // handleBotStreamApproval bridges a bidirectional CLI EventApproval (Claude
 // stream-json / Codex app-server) into a Needs-You BotItem approval card.
 func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve func(bool)) {
@@ -919,18 +1006,20 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 		resolve(false)
 		return
 	}
-	parts := strings.SplitN(threadID, "::", 3)
-	if len(parts) < 3 {
+	target, ok := parseBotApprovalTarget(threadID)
+	if !ok {
 		resolve(false)
 		return
 	}
-	kindPrefix, botID, targetID := parts[0], parts[1], parts[2]
-	b := mgr.BotByID(botID)
+	b := mgr.BotByID(target.botID)
 	if b == nil {
 		resolve(false)
 		return
 	}
 	headline := strings.TrimSpace(ev.ApprovalHeadline)
+	if headline == "" {
+		headline = strings.TrimSpace(ev.ToolLabel)
+	}
 	if headline == "" {
 		headline = strings.TrimSpace(ev.ToolCommand)
 	}
@@ -946,44 +1035,28 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 			}
 		}
 	}
-	chatID := targetID
-	workerID := ""
-	if kindPrefix == "bot-wk" {
-		workerID = targetID
-		for _, w := range b.Workers {
-			if w.ID == workerID {
-				chatID = w.ChatID
-				break
-			}
-		}
+	if detail == "" {
+		detail = strings.TrimSpace(ev.ApprovalNote)
 	}
-	if chatID == "" && len(b.Chats) > 0 {
-		chatID = b.Chats[0].ID
-	}
+	chatID, workerID, groupID, origin := resolveBotApprovalContext(mgr, b, target, "Tool approval")
 	streamKey := "stream:" + ev.ApprovalID
 	a.ensureBotsState().runs.setApproval(streamKey, resolve)
+	promptTitle := a.tf("bots.hook.promptTitle", map[string]any{"headline": headline})
 	it, err := mgr.CreateItem(b.ID, bots.BotItem{
 		Kind:           bots.ItemKindApproval,
-		Title:          a.tf("bots.hook.promptTitle", map[string]any{"headline": headline}),
+		Title:          promptTitle,
 		Detail:         detail,
-		Origin:         b.Name + " · Tool approval",
+		Origin:         origin,
 		HookApprovalID: streamKey,
 		ChatID:         chatID,
 		WorkerID:       workerID,
 		Suggestions:    []string{a.t("bots.hook.allow"), a.t("bots.hook.deny")},
 	})
 	if err != nil {
-		resolve(false)
+		a.ensureBotsState().runs.resolveApproval(streamKey, false)
 		return
 	}
-	if chatID != "" {
-		_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-			Kind:    "assistant",
-			BotID:   b.ID,
-			Text:    a.tf("bots.hook.promptTitle", map[string]any{"headline": headline}),
-			ItemRef: it.ID,
-		})
-	}
+	appendBotApprovalMessage(mgr, b, groupID, chatID, promptTitle, it.ID)
 	a.postOnUI(func() {
 		a.markSidebar()
 		a.markBots()
@@ -994,61 +1067,63 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 // CLI turn into a structured BotItem ("Needs you") card in the Bot chat, Inspector,
 // and unified Inbox.
 func (a *App) handleBotHookPreToolUse(ev agent.HookEvent) {
+	resolveHook := func(allow bool) {
+		// Blocking PreToolUse?wait=1 HTTP requests wait until ResolveApproval is
+		// invoked; always resolve on early returns so the hook call never deadlocks.
+		if ev.Blocking && ev.ApprovalID != "" && a.HookServer != nil {
+			a.HookServer.ResolveApproval(ev.ApprovalID, allow)
+		}
+	}
 	if !strings.EqualFold(ev.EventName, "pretooluse") {
+		resolveHook(false)
 		return
 	}
 	mgr := a.ensureBotsManager()
 	if mgr == nil {
+		resolveHook(false)
 		return
 	}
-	parts := strings.SplitN(ev.ThreadID, "::", 3)
-	if len(parts) < 3 {
+	target, ok := parseBotApprovalTarget(ev.ThreadID)
+	if !ok {
+		resolveHook(false)
 		return
 	}
-	kindPrefix, botID, targetID := parts[0], parts[1], parts[2]
-	b := mgr.BotByID(botID)
+	b := mgr.BotByID(target.botID)
 	if b == nil {
+		resolveHook(false)
+		return
+	}
+	if target.unattended {
+		// Unattended desktop bot jobs (automations, heartbeats, inbound connectors)
+		// have no interactive chat UI to click Allow/Deny; apply the non-interactive
+		// policy immediately so blocking PreToolUse hooks never hang.
+		prov := parseBotProvider(b.Provider)
+		mode := bots.ParsePermissionMode(prov, b.PermissionMode)
+		allow := isSafeBotCommandString(ev.Command) || bots.AutoAllowsApprovals(b.PermissionMode, prov, mode)
+		resolveHook(allow)
 		return
 	}
 	headline := strings.TrimSpace(ev.Command)
 	if headline == "" {
 		headline = "Tool · " + strings.TrimSpace(ev.ToolName)
 	}
-	chatID := targetID
-	workerID := ""
-	if kindPrefix == "bot-wk" {
-		workerID = targetID
-		for _, w := range b.Workers {
-			if w.ID == workerID {
-				chatID = w.ChatID
-				break
-			}
-		}
-	}
-	if chatID == "" && len(b.Chats) > 0 {
-		chatID = b.Chats[0].ID
-	}
+	chatID, workerID, groupID, origin := resolveBotApprovalContext(mgr, b, target, "Hook PreToolUse")
+	promptTitle := a.tf("bots.hook.promptTitle", map[string]any{"headline": headline})
 	it, err := mgr.CreateItem(b.ID, bots.BotItem{
 		Kind:           bots.ItemKindApproval,
-		Title:          a.tf("bots.hook.promptTitle", map[string]any{"headline": headline}),
+		Title:          promptTitle,
 		Detail:         strings.TrimSpace(ev.Command),
-		Origin:         b.Name + " · Hook PreToolUse",
+		Origin:         origin,
 		HookApprovalID: ev.ApprovalID,
 		ChatID:         chatID,
 		WorkerID:       workerID,
 		Suggestions:    []string{a.t("bots.hook.allow"), a.t("bots.hook.deny")},
 	})
 	if err != nil {
+		resolveHook(false)
 		return
 	}
-	if chatID != "" {
-		_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-			Kind:    "assistant",
-			BotID:   b.ID,
-			Text:    a.tf("bots.hook.promptTitle", map[string]any{"headline": headline}),
-			ItemRef: it.ID,
-		})
-	}
+	appendBotApprovalMessage(mgr, b, groupID, chatID, promptTitle, it.ID)
 	a.markSidebar()
 	a.markBots()
 }

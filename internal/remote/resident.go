@@ -699,7 +699,7 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 				if apID == "" {
 					return
 				}
-				allow := isSafeBotControlApproval(ev) || normMode == agent.ModeClaudeBypass || normMode == agent.ModeAuto
+				allow := isSafeBotControlApproval(ev) || bots.AutoAllowsApprovals(bot.PermissionMode, prov, normMode)
 				go func(id string, ok bool) {
 					<-handleReady
 					if handleRef != nil {

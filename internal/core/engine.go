@@ -1260,10 +1260,25 @@ func (e *Engine) CreatePR(ctx context.Context, threadID, title, body string) (PR
 // =========================================================================
 
 func (e *Engine) handleHookEvent(ev agent.HookEvent) {
-	switch ev.EventName {
-	case "PreToolUse":
-		e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command)
-	case "Stop":
+	resolveDeny := func() {
+		// Blocking PreToolUse?wait=1 HTTP requests wait until ResolveApproval is
+		// called; always resolve denial on early returns so the CLI hook never deadlocks.
+		if !ev.Blocking || ev.ApprovalID == "" {
+			return
+		}
+		e.mu.RLock()
+		hs := e.hookServer
+		e.mu.RUnlock()
+		if hs != nil {
+			hs.ResolveApproval(ev.ApprovalID, false)
+		}
+	}
+	switch {
+	case strings.EqualFold(ev.EventName, "PreToolUse"):
+		if !e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command) {
+			resolveDeny()
+		}
+	case strings.EqualFold(ev.EventName, "Stop"):
 		e.mu.Lock()
 		if th := e.findThreadLocked(ev.ThreadID); th != nil {
 			th.Status = "ready"
@@ -1286,10 +1301,12 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 				notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
 			}
 		}
+	default:
+		resolveDeny()
 	}
 }
 
-func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command string) {
+func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command string) bool {
 	if approvalID == "" {
 		approvalID = "appr-" + randomHex(4)
 	}
@@ -1298,9 +1315,13 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 	}
 
 	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return false
+	}
 	if run := e.activeRuns[threadID]; assistantID != "" && (run == nil || run.messageID != assistantID) {
 		e.mu.Unlock()
-		return
+		return false
 	}
 	th := e.findThreadLocked(threadID)
 	repoName, branch, relPath, provider := "cove", "main", ".", "claude"
@@ -1339,15 +1360,35 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 	if notifier != nil {
 		notifier.OnApprovalRequested(apCopy, runCount, pendCount)
 	}
+	return true
 }
 
 func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	if ev.Kind == agent.EventApproval {
-		cmd := ev.ToolCommand
-		if cmd == "" {
-			cmd = ev.ApprovalHeadline
+		// Real stream/ACP producers populate ApprovalHeadline and ApprovalParams
+		// rather than ToolLabel/ToolCommand, so extract both before falling back.
+		toolName := strings.TrimSpace(ev.ToolLabel)
+		cmd := strings.TrimSpace(ev.ToolCommand)
+		for _, p := range ev.ApprovalParams {
+			k := strings.ToLower(strings.TrimSpace(p.Key))
+			v := strings.TrimSpace(p.Value)
+			if v == "" {
+				continue
+			}
+			if toolName == "" && k == "tool" {
+				toolName = v
+			}
+			if cmd == "" && (k == "command" || k == "cmd") {
+				cmd = v
+			}
 		}
-		e.registerApproval(threadID, assistantID, ev.ApprovalID, ev.ToolLabel, cmd)
+		if toolName == "" {
+			toolName = strings.TrimSpace(ev.ToolKind)
+		}
+		if cmd == "" {
+			cmd = strings.TrimSpace(ev.ApprovalHeadline)
+		}
+		e.registerApproval(threadID, assistantID, ev.ApprovalID, toolName, cmd)
 		return
 	}
 
