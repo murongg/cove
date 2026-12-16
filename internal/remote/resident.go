@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,12 +44,13 @@ type resident struct {
 	botsDesktopOnly bool
 	botsRunning     atomic.Bool
 
-	stopRequested chan struct{}
-	transition    sync.Mutex
-	closed        bool
-	session       *yamux.Session
-	released      chan struct{}
-	engine        *core.Engine
+	stopRequested   chan struct{}
+	transition      sync.Mutex
+	closed          bool
+	session         *yamux.Session
+	workspaceClient *http.Client
+	released        chan struct{}
+	engine          *core.Engine
 
 	mu      sync.RWMutex
 	ctx     context.Context
@@ -148,13 +152,20 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		released:        make(chan struct{}),
 	}
 	if botsMgr != nil && hub != nil {
+		hub.repoResolver = h.workspaceRepos
+		hub.forwardApproval = h.forwardBotApproval
 		botsMgr.SetWorkerLauncher(func(botID, chatID, repoName, prompt string) (bots.BotWorker, error) {
+			botsMgr.SyncWorkspace()
 			b := botsMgr.BotByID(botID)
 			if b == nil {
 				return bots.BotWorker{}, errors.New("bot not found")
 			}
 			h.transition.Lock()
-			eng := h.engine
+			// Avoid boxing a typed-nil (*core.Engine)(nil) into a non-nil WorkspaceBackend interface.
+			var eng WorkspaceBackend
+			if h.engine != nil {
+				eng = h.engine
+			}
 			h.transition.Unlock()
 			return hub.launchWorker(eng, b, chatID, repoName, prompt)
 		})
@@ -168,6 +179,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	runs.mux.HandleFunc("POST /workspace", h.attach)
 	runs.mux.HandleFunc("POST /sync", h.syncSettings)
 	runs.mux.HandleFunc("GET /sync", h.status)
+	runs.mux.HandleFunc("POST /bots/resolve-approval", h.resolveBotApproval)
 	h.private = &http.Server{Handler: runs, ReadHeaderTimeout: 5 * time.Second}
 	h.transition.Lock()
 	go h.private.Serve(ln)
@@ -330,6 +342,9 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 	session := h.session
 	go h.serveStorage(session)
 	transport := sessionTransport(session)
+	// Reuse the authenticated yamux transport for internal resident -> desktop queries
+	// (workspace repos and cross-process bot approval forwarding) while h.engine == nil.
+	h.workspaceClient = &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(p *httputil.ProxyRequest) {
@@ -350,6 +365,7 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 		defer h.transition.Unlock()
 		defer close(h.released)
 		h.session = nil
+		h.workspaceClient = nil
 		if !h.closed {
 			h.runBots(!h.botsDesktopOnly)
 			h.drain()
@@ -409,8 +425,147 @@ func (l *DesktopLease) Serve(backend WorkspaceBackend) {
 	s.workspaceRoutes(mux, func(next authedHandler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) { next(w, r, PairedDevice{}) }
 	})
+	// Private yamux-only route (never registered on public Server mux) so Resident
+	// can unblock Desktop-owned bot tool approvals resolved via mobile/remote API.
+	mux.HandleFunc("POST /internal/bots/resolve-approval", func(w http.ResponseWriter, r *http.Request) {
+		var body botApprovalForwardPayload
+		if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.ItemID) == "" {
+			writeJSONError(w, http.StatusBadRequest, "item_id is required")
+			return
+		}
+		resolved := false
+		if bb, ok := backend.(botApprovalBackend); ok {
+			resolved = bb.ResolveBotApproval(r.Context(), body.BotID, body.ItemID, body.HookApprovalID, body.Allow)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"resolved": resolved})
+	})
 	l.server.Handler = mux
 	go l.server.Serve(l.session)
+}
+
+type botApprovalForwardPayload struct {
+	BotID          string `json:"bot_id"`
+	ItemID         string `json:"item_id"`
+	HookApprovalID string `json:"hook_approval_id"`
+	Allow          bool   `json:"allow"`
+}
+
+// workspaceRepos returns active workspace repositories whether the resident owns
+// the headless engine or an attached desktop owns the workspace over yamux.
+func (h *resident) workspaceRepos(ctx context.Context) []core.Repo {
+	h.transition.Lock()
+	eng := h.engine
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if eng != nil {
+		return eng.Snapshot().Repos
+	}
+	if client != nil {
+		reqCtx := ctx
+		if reqCtx == nil {
+			reqCtx = context.Background()
+		}
+		reqCtx, cancel := context.WithTimeout(reqCtx, 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://workspace/api/v1/snapshot", nil)
+		if err == nil {
+			resp, err := client.Do(req)
+			if err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					var snap core.Snapshot
+					if json.NewDecoder(resp.Body).Decode(&snap) == nil {
+						return snap.Repos
+					}
+				}
+			}
+		}
+	}
+	// Fallback to persisted preferences when Desktop has attached its lease but has not
+	// started Serve() yet or is mid-transition.
+	if h.opts.PrefsPath != "" {
+		if prefs, err := config.Load(h.opts.PrefsPath); err == nil {
+			repos := make([]core.Repo, 0, len(prefs.Repos))
+			for _, r := range prefs.Repos {
+				if strings.TrimSpace(r.Path) == "" {
+					continue
+				}
+				repos = append(repos, core.Repo{
+					ID:         r.ID,
+					Name:       r.Name,
+					Path:       r.Path,
+					BaseBranch: r.BaseBranch,
+					NonGit:     r.NonGit,
+					SubRepos:   slices.Clone(r.SubRepos),
+				})
+			}
+			return repos
+		}
+	}
+	return nil
+}
+
+func (h *resident) forwardBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool {
+	h.transition.Lock()
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if client == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	data, err := json.Marshal(botApprovalForwardPayload{
+		BotID:          botID,
+		ItemID:         itemID,
+		HookApprovalID: hookApprovalID,
+		Allow:          allow,
+	})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://workspace/internal/bots/resolve-approval", bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var out struct {
+		Resolved bool `json:"resolved"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return false
+	}
+	return out.Resolved
+}
+
+func (h *resident) resolveBotApproval(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BotID  string `json:"bot_id"`
+		ItemID string `json:"item_id"`
+		Allow  bool   `json:"allow"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.ItemID) == "" {
+		writeJSONError(w, http.StatusBadRequest, "item_id is required")
+		return
+	}
+	if h.botsMgr != nil {
+		h.botsMgr.SyncWorkspace()
+	}
+	resolved := false
+	if h.botsHub != nil {
+		resolved = h.botsHub.resolveApproval(strings.TrimSpace(body.ItemID), body.Allow)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"resolved": resolved})
 }
 
 func (l *DesktopLease) Close() {

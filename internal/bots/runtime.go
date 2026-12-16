@@ -1903,28 +1903,46 @@ func (m *Manager) ConnectLocalCLIConnector(ctx context.Context, botID string, ki
 
 // RotateWebhookSecret generates a new HMAC-SHA256 signing secret in SecretStore.
 func (m *Manager) RotateWebhookSecret(botID string) (string, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return "", err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return "", errors.New("bot not found")
 	}
-	conn, ok := findConnector(bot, ConnectorWebhook)
-	if !ok {
-		m.mu.Unlock()
+	idx := -1
+	for i := range bot.Connectors {
+		if bot.Connectors[i].Kind == ConnectorWebhook {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.endEdit()
 		return "", errors.New("webhook connector not configured")
 	}
-	ref := conn.SecretRef
+	ref := bot.Connectors[idx].SecretRef
+	needSave := false
 	if ref == "" {
+		// Persist the generated SecretRef so peers and WebhookHandler resolve the rotated secret from connectors.json.
 		ref = fmt.Sprintf("bot/%s/connector/%s", bot.Slug, ConnectorWebhook)
+		bot.Connectors[idx].SecretRef = ref
+		needSave = true
 	}
 	newSec := GenerateSecret()
 	if err := m.secrets.Set(ref, newSec); err != nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return "", err
 	}
+	if needSave {
+		if err := m.store.SaveBot(bot); err != nil {
+			m.endEdit()
+			return "", err
+		}
+	}
 	slug := bot.Slug
-	m.mu.Unlock()
+	m.endEdit()
 	_ = m.recordActivity(slug, ActivityEntry{
 		Trigger: "Webhook security",
 		Summary: "Rotated HMAC-SHA256 signing secret in OS Keychain",
@@ -3254,6 +3272,9 @@ func (m *Manager) saveRegistryLocked() error {
 	return m.store.SaveRegistry(reg)
 }
 
+// recordActivity appends to activity.jsonl under beginEdit so the workspace
+// revision bumps and peer managers (e.g. Desktop) observe resident-logged activity.
+// Callers must NOT hold m.mu or editLock.
 func (m *Manager) recordActivity(slug string, entry ActivityEntry) error {
 	if entry.ID == "" {
 		entry.ID = "act-" + newID()
@@ -3261,17 +3282,19 @@ func (m *Manager) recordActivity(slug string, entry ActivityEntry) error {
 	if entry.Time.IsZero() {
 		entry.Time = time.Now().UTC()
 	}
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
+	defer m.endEdit()
 	if err := m.store.AppendActivity(slug, entry); err != nil {
 		return err
 	}
-	m.mu.Lock()
 	if b := m.findBotLocked(slug); b != nil {
 		b.Activity = append([]ActivityEntry{entry}, b.Activity...)
 		if len(b.Activity) > 50 {
 			b.Activity = b.Activity[:50]
 		}
 	}
-	m.mu.Unlock()
 	return nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
@@ -1159,5 +1161,109 @@ func TestRemoteWorkspaceModes(t *testing.T) {
 	th.WorktreePath = t.TempDir()
 	if got := d.convertThreadLocked(th, nil, false); len(got.Permissions) != 0 {
 		t.Fatalf("other workspace modes=%v", got.Permissions)
+	}
+}
+
+func TestDesktopRemoteBotApprovalBridge(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(filepath.Join(t.TempDir(), "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Bridge Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Direction 1: Remote -> Desktop via desktopRemoteAdapter.ResolveBotApproval.
+	desktopAllow := make(chan bool, 1)
+	a.handleBotStreamApproval("bot::"+b.ID+"::"+b.Chats[0].ID, agent.Event{
+		Kind:             agent.EventApproval,
+		ApprovalID:       "ap-ui-1",
+		ApprovalHeadline: "Run synthetic check",
+	}, func(allow bool) {
+		desktopAllow <- allow
+	})
+	liveBot := mgr.BotByID(b.ID)
+	if liveBot == nil || len(liveBot.Items) == 0 {
+		t.Fatal("expected Needs-You item from handleBotStreamApproval")
+	}
+	streamItem := liveBot.Items[0]
+	adapter := &desktopRemoteAdapter{app: a}
+	if !adapter.ResolveBotApproval(context.Background(), b.ID, streamItem.ID, streamItem.HookApprovalID, true) {
+		t.Fatal("expected ResolveBotApproval to resolve Desktop-owned stream approval")
+	}
+	select {
+	case got := <-desktopAllow:
+		if !got {
+			t.Fatal("expected desktop approval callback to receive allow=true")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for desktop approval callback")
+	}
+
+	// Direction 2: Desktop -> Resident via resolveBotItem forwarding over DesktopClient.
+	sockDir, err := os.MkdirTemp("", "cove-bot-ap-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	prefsPath := filepath.Join(sockDir, "preferences.json")
+	bgDir := filepath.Join(sockDir, "background")
+	if err := os.MkdirAll(bgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", filepath.Join(bgDir, "core.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	type forwardedReq struct {
+		BotID  string `json:"bot_id"`
+		ItemID string `json:"item_id"`
+		Allow  bool   `json:"allow"`
+	}
+	gotForward := make(chan forwardedReq, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /bots/resolve-approval", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Cove-Desktop-Protocol", "1")
+		var payload forwardedReq
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gotForward <- payload
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"resolved":true}`))
+	})
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	a.resident = &residentDesktop{client: remote.NewDesktopClient(prefsPath, "")}
+
+	residentItem, err := mgr.CreateItem(b.ID, bots.BotItem{
+		Kind:        bots.ItemKindApproval,
+		Status:      bots.ItemNeedsYou,
+		Title:       "Approve resident command",
+		Detail:      "rm -rf ./out",
+		Suggestions: []string{"Approve", "Deny"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.resolveBotItem(mgr.BotByID(b.ID), residentItem, "Deny")
+
+	select {
+	case got := <-gotForward:
+		if got.BotID != b.ID || got.ItemID != residentItem.ID || got.Allow {
+			t.Fatalf("unexpected forwarded resident approval: %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Desktop to forward resident approval")
 	}
 }

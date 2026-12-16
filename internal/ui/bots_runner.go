@@ -1053,8 +1053,41 @@ func (a *App) handleBotHookPreToolUse(ev agent.HookEvent) {
 	a.markBots()
 }
 
+func isBotItemDenied(choice string, extraDenyLabels ...string) bool {
+	trimmed := strings.TrimSpace(choice)
+	for _, label := range extraDenyLabels {
+		if label != "" && strings.EqualFold(trimmed, label) {
+			return true
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "deny") ||
+		strings.Contains(lower, "decline") ||
+		strings.Contains(lower, "reject") ||
+		strings.Contains(lower, "cancel") ||
+		strings.Contains(lower, "拒绝") ||
+		strings.Contains(lower, "取消")
+}
+
+func (a *App) resolveLocalBotApproval(hookApprovalID string, allow bool) bool {
+	if hookApprovalID == "" {
+		return false
+	}
+	if strings.HasPrefix(hookApprovalID, "stream:") {
+		if a.bots == nil {
+			return false
+		}
+		return a.bots.runs.resolveApproval(hookApprovalID, allow)
+	}
+	if a.HookServer != nil {
+		return a.HookServer.ResolveApproval(hookApprovalID, allow)
+	}
+	return false
+}
+
 // resolveBotItem resolves a Needs-You item and executes any bound side effects:
-// unblocking a waiting HookServer PreToolUse approval, or running real git push + gh pr create.
+// unblocking a waiting HookServer PreToolUse approval, forwarding Resident-owned
+// approvals over core.sock, or running real git push + gh pr create.
 func (a *App) resolveBotItem(b *bots.Bot, it bots.BotItem, choice string) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil || b == nil {
@@ -1066,16 +1099,15 @@ func (a *App) resolveBotItem(b *bots.Bot, it bots.BotItem, choice string) {
 	}
 	a.showToast(a.tf("bots.toastResolved", map[string]any{"num": it.Num, "answer": choice}))
 
-	// 1. Unblock any waiting CLI PreToolUse hook or bidirectional stream EventApproval.
-	if it.HookApprovalID != "" {
-		denied := strings.EqualFold(choice, a.t("bots.hook.deny")) ||
-			strings.EqualFold(choice, a.t("bots.actionDeny")) ||
-			strings.Contains(strings.ToLower(choice), "deny")
-		if strings.HasPrefix(it.HookApprovalID, "stream:") {
-			a.ensureBotsState().runs.resolveApproval(it.HookApprovalID, !denied)
-		} else if a.HookServer != nil {
-			a.HookServer.ResolveApproval(it.HookApprovalID, !denied)
-		}
+	// 1. Unblock any waiting CLI PreToolUse hook, bidirectional stream EventApproval,
+	// or a Resident-owned approval whose callback lives in the background daemon.
+	allow := !isBotItemDenied(choice, a.t("bots.hook.deny"), a.t("bots.actionDeny"))
+	if !a.resolveLocalBotApproval(it.HookApprovalID, allow) && a.resident != nil && a.resident.client != nil {
+		client := a.resident.client
+		botID, itemID := b.ID, it.ID
+		go func() {
+			_ = client.ResolveBotApproval(context.Background(), botID, itemID, allow)
+		}()
 	}
 
 	// 2. Execute real git push & PR creation when approving a Worktree Worker push item.

@@ -14,6 +14,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/core"
 	"cove/internal/git"
 )
 
@@ -84,9 +85,11 @@ func BotModeKey(botID, workerID string, provider agent.Provider) string {
 // botsHub coordinates remote Bot REST handlers, live CLI streaming runs,
 // and SSE invalidation broadcasts for Server.
 type botsHub struct {
-	modes  map[string][]agent.PermissionOption
-	mgr    *bots.Manager
-	runner agent.Runner
+	modes           map[string][]agent.PermissionOption
+	mgr             *bots.Manager
+	runner          agent.Runner
+	repoResolver    func(context.Context) []core.Repo
+	forwardApproval func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 
 	mu        sync.Mutex
 	nextRunID uint64
@@ -232,9 +235,9 @@ func (h *botsHub) registerApproval(itemID string, resolve func(bool)) {
 	h.mu.Unlock()
 }
 
-func (h *botsHub) resolveApproval(itemID string, allow bool) {
+func (h *botsHub) resolveApproval(itemID string, allow bool) bool {
 	if h == nil || itemID == "" {
-		return
+		return false
 	}
 	h.mu.Lock()
 	fn := h.approvals[itemID]
@@ -242,7 +245,20 @@ func (h *botsHub) resolveApproval(itemID string, allow bool) {
 	h.mu.Unlock()
 	if fn != nil {
 		fn(allow)
+		return true
 	}
+	return false
+}
+
+func (h *botsHub) resolveWorkspaceRepos(ctx context.Context, eng WorkspaceBackend) []core.Repo {
+	if eng != nil {
+		return eng.Snapshot().Repos
+	}
+	// When Desktop is attached, Server.engine is nil; delegate to resident's yamux/prefs resolver.
+	if h != nil && h.repoResolver != nil {
+		return h.repoResolver(ctx)
+	}
+	return nil
 }
 
 func (h *botsHub) activeRunKeys() []string {
@@ -304,24 +320,25 @@ func (s *Server) requireBots(w http.ResponseWriter) *botsHub {
 		writeJSONError(w, http.StatusNotImplemented, "bots runtime is not enabled on this host")
 		return nil
 	}
+	// Pull peer edits (Desktop/CLI) before serving reads or mutations so remote API never returns stale bot state.
+	s.bots.mgr.SyncWorkspace()
 	return s.bots
 }
 
-func (s *Server) handleBotsSnapshot(w http.ResponseWriter, _ *http.Request, _ PairedDevice) {
+func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	bh := s.requireBots(w)
 	if bh == nil {
 		return
 	}
 	host, _ := s.identity()
 	var repoNames []string
-	if s.engine != nil {
-		snap := s.engine.Snapshot()
+	if repos := bh.resolveWorkspaceRepos(r.Context(), s.engine); len(repos) > 0 {
 		names := make(bots.RepoNames)
-		for _, r := range snap.Repos {
-			names.Add(r.Name)
+		for _, repo := range repos {
+			names.Add(repo.Name)
 		}
-		for _, r := range snap.Repos {
-			if ref := names.Ref(r.Name, r.Path); strings.TrimSpace(ref) != "" {
+		for _, repo := range repos {
+			if ref := names.Ref(repo.Name, repo.Path); strings.TrimSpace(ref) != "" {
 				repoNames = append(repoNames, ref)
 			}
 		}
@@ -602,7 +619,7 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.Text)), "/worker ") {
 		task := strings.TrimSpace(strings.TrimSpace(in.Text)[len("/worker "):])
 		if task != "" {
-			wk, wErr := s.launchRemoteBotWorker(bh, b, chatID, "", task)
+			wk, wErr := s.launchRemoteBotWorker(r.Context(), bh, b, chatID, "", task)
 			if wErr != nil {
 				writeJSONError(w, http.StatusInternalServerError, wErr.Error())
 				return
@@ -703,7 +720,7 @@ func (s *Server) handleDispatchBotWorker(w http.ResponseWriter, r *http.Request,
 	if chatID == "" && len(b.Chats) > 0 {
 		chatID = b.Chats[0].ID
 	}
-	wk, err := s.launchRemoteBotWorker(bh, b, chatID, strings.TrimSpace(in.Repo), strings.TrimSpace(in.Prompt))
+	wk, err := s.launchRemoteBotWorker(r.Context(), bh, b, chatID, strings.TrimSpace(in.Repo), strings.TrimSpace(in.Prompt))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -711,30 +728,38 @@ func (s *Server) handleDispatchBotWorker(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusCreated, wk)
 }
 
-func (s *Server) launchRemoteBotWorker(bh *botsHub, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
-	return bh.launchWorker(s.engine, b, chatID, preferredRepo, prompt)
+func (s *Server) launchRemoteBotWorker(ctx context.Context, bh *botsHub, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
+	return bh.launchWorkerWithContext(ctx, s.engine, b, chatID, preferredRepo, prompt)
 }
 
 func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
-	repoName := preferredRepo
-	repoPath := ""
-	if repoName == "" && len(b.AllowedRepos) > 0 {
-		repoName = b.AllowedRepos[0]
+	return bh.launchWorkerWithContext(context.Background(), eng, b, chatID, preferredRepo, prompt)
+}
+
+func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBackend, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
+	requested := strings.TrimSpace(preferredRepo)
+	if requested == "" && len(b.AllowedRepos) > 0 {
+		requested = strings.TrimSpace(b.AllowedRepos[0])
 	}
-	byPath := filepath.IsAbs(repoName)
-	if eng != nil {
-		snap := eng.Snapshot()
-		for _, r := range snap.Repos {
-			if strings.EqualFold(r.Name, repoName) || (repoName != "" && r.Path == repoName) {
-				repoName = r.Name
-				repoPath = r.Path
-				break
-			}
-			if !byPath && repoPath == "" {
-				repoName = r.Name
-				repoPath = r.Path
-			}
+	repoName := requested
+	repoPath := ""
+	byPath := filepath.IsAbs(requested)
+	var fallbackName, fallbackPath string
+	// Match against requested separately from fallback so a non-matching first repo never clobbers repoName.
+	for _, r := range bh.resolveWorkspaceRepos(ctx, eng) {
+		if (byPath && r.Path == requested) || (!byPath && requested != "" && strings.EqualFold(r.Name, requested)) {
+			repoName = r.Name
+			repoPath = r.Path
+			break
 		}
+		if !byPath && fallbackPath == "" {
+			fallbackName = r.Name
+			fallbackPath = r.Path
+		}
+	}
+	if repoPath == "" && !byPath && requested == "" && fallbackPath != "" {
+		repoName = fallbackName
+		repoPath = fallbackPath
 	}
 	// Fallback: if AllowedRepos / preferredRepo directly points to a local git repo path.
 	if repoPath == "" && repoName != "" {
@@ -752,9 +777,19 @@ func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, prefe
 	branch := fmt.Sprintf("bot/%s-%d", b.Slug, time.Now().Unix()%10000)
 	wtPath := filepath.Join(bh.mgr.Store().BotDir(b.Slug), "worktrees", strings.ReplaceAll(branch, "/", "-"))
 	if repoPath != "" {
-		if finalBranch, finalWt, _, err := git.CreateWorktree(context.Background(), repoPath, wtPath, branch, "", false); err == nil && finalWt != "" {
-			branch = finalBranch
-			wtPath = finalWt
+		// Only require git.CreateWorktree when repoPath is a real git checkout; surface errors instead of
+		// silently dropping the worker into an empty non-git directory.
+		if st, statErr := os.Stat(filepath.Join(repoPath, ".git")); statErr == nil && (st.IsDir() || st.Mode().IsRegular()) {
+			finalBranch, finalWt, _, err := git.CreateWorktree(context.Background(), repoPath, wtPath, branch, "", false)
+			if err != nil {
+				return bots.BotWorker{}, fmt.Errorf("create worktree: %w", err)
+			}
+			if finalBranch != "" {
+				branch = finalBranch
+			}
+			if finalWt != "" {
+				wtPath = finalWt
+			}
 		}
 	}
 	wk, err := bh.mgr.RegisterWorker(b.ID, bots.BotWorker{
@@ -1007,7 +1042,14 @@ func (s *Server) handleResolveBotItem(w http.ResponseWriter, r *http.Request, _ 
 		!strings.Contains(lower, "cancel") &&
 		!strings.Contains(lower, "拒绝") &&
 		!strings.Contains(lower, "取消")
-	bh.resolveApproval(itemID, approved)
+	if !bh.resolveApproval(itemID, approved) {
+		// Item belongs to a Desktop-owned bot run; forward over the live desktop backend or yamux bridge.
+		if bb, ok := s.engine.(botApprovalBackend); ok {
+			bb.ResolveBotApproval(r.Context(), r.PathValue("id"), itemID, item.HookApprovalID, approved)
+		} else if bh.forwardApproval != nil {
+			bh.forwardApproval(r.Context(), r.PathValue("id"), itemID, item.HookApprovalID, approved)
+		}
+	}
 	writeJSON(w, http.StatusOK, item)
 }
 

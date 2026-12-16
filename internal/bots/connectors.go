@@ -89,6 +89,8 @@ func (wh *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (wh *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) {
+	// Sync peer edits (Desktop/CLI) before lookup so newly created bots and rotated hooks are visible immediately.
+	wh.manager.SyncWorkspace()
 	slug := SanitizeSlug(r.PathValue("slug"))
 	hookID := strings.TrimSpace(r.PathValue("hookID"))
 	bot := wh.manager.BotBySlug(slug)
@@ -186,6 +188,8 @@ func (wh *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) 
 // handleFeishuEvent supports Feishu URL verification challenges and direct HTTP
 // event callbacks (e.g. via Tailscale Funnel or Relay) in addition to local WebSocket.
 func (wh *WebhookHandler) handleFeishuEvent(w http.ResponseWriter, r *http.Request) {
+	// Sync peer edits (Desktop/CLI) before lookup so newly configured Feishu connectors are visible immediately.
+	wh.manager.SyncWorkspace()
 	slug := SanitizeSlug(r.PathValue("slug"))
 	bot := wh.manager.BotBySlug(slug)
 	if bot == nil {

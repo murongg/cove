@@ -1984,3 +1984,175 @@ func TestChannelRemovedDuringReply(t *testing.T) {
 		t.Fatal("active channel was ignored")
 	}
 }
+
+func TestWebhookHandlerSyncsPeerCreatedBot(t *testing.T) {
+	root := t.TempDir()
+	secrets := NewMemorySecretStore()
+	resident, err := NewManager(root, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewManager(root, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := peer.CreateBot(CreateBotInput{Name: "Peer Webhook Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whCfg, err := peer.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:    ConnectorWebhook,
+		Enabled: true,
+	}, "peer-webhook-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorFeishu,
+		Enabled:  true,
+		Settings: map[string]string{"app_id": "cli_synthetic"},
+	}, "peer-feishu-secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resident has not manually called SyncWorkspace(); WebhookHandler must sync
+	// before routing both generic webhooks and Feishu HTTP callbacks.
+	body := []byte(`{"text":"peer synthetic webhook"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/bots/"+bot.Slug+"/hooks/"+whCfg.HookID, bytes.NewReader(body))
+	req.Header.Set(WebhookSignatureHeader, SignWebhookPayload("peer-webhook-secret", body))
+	rec := httptest.NewRecorder()
+	resident.WebhookHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("webhook status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Also verify Feishu HTTP callback sees peer-configured connector immediately.
+	peer2, err := peer.CreateBot(CreateBotInput{Name: "Peer Feishu Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.ConfigureConnector(peer2.ID, ConnectorConfig{
+		Kind:     ConnectorFeishu,
+		Enabled:  true,
+		Settings: map[string]string{"app_id": "cli_synthetic2"},
+	}, "peer-feishu-secret-2"); err != nil {
+		t.Fatal(err)
+	}
+	fReq := httptest.NewRequest(http.MethodPost, "/api/bots/"+peer2.Slug+"/feishu", strings.NewReader(`{"challenge":"synthetic-challenge"}`))
+	fRec := httptest.NewRecorder()
+	resident.WebhookHandler().ServeHTTP(fRec, fReq)
+	if fRec.Code != http.StatusOK || !strings.Contains(fRec.Body.String(), "synthetic-challenge") {
+		t.Fatalf("feishu status=%d body=%s", fRec.Code, fRec.Body.String())
+	}
+}
+
+func TestRotateWebhookSecretPersistsSecretRefAndBumpsRevision(t *testing.T) {
+	root := t.TempDir()
+	secrets := NewMemorySecretStore()
+	mgr, err := NewManager(root, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "Rotate Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whCfg, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:    ConnectorWebhook,
+		Enabled: true,
+	}, "initial-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a legacy/imported connectors.json with an empty SecretRef.
+	rawPath := filepath.Join(mgr.Store().BotDir(bot.Slug), connectorsFileName)
+	legacyConns := []ConnectorConfig{{
+		Kind:      ConnectorWebhook,
+		Enabled:   true,
+		HookID:    whCfg.HookID,
+		Target:    whCfg.Target,
+		SecretRef: "",
+	}}
+	raw, err := json.MarshalIndent(legacyConns, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rawPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewManager(root, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revBefore := mgr.Revision()
+	newSec, err := mgr.RotateWebhookSecret(bot.ID)
+	if err != nil {
+		t.Fatalf("RotateWebhookSecret: %v", err)
+	}
+	if newSec == "" {
+		t.Fatal("expected non-empty rotated secret")
+	}
+	if mgr.Revision() == revBefore {
+		t.Fatal("RotateWebhookSecret did not bump workspace revision")
+	}
+	if !peer.SyncWorkspace() {
+		t.Fatal("peer SyncWorkspace did not observe rotated secret revision bump")
+	}
+	peerBot := peer.BotByID(bot.ID)
+	if peerBot == nil {
+		t.Fatal("peer missing bot")
+	}
+	conn, ok := findConnector(peerBot, ConnectorWebhook)
+	if !ok || conn.SecretRef == "" {
+		t.Fatalf("expected persisted SecretRef on disk, got %+v", conn)
+	}
+	stored, err := secrets.Get(conn.SecretRef)
+	if err != nil || stored != newSec {
+		t.Fatalf("stored secret = %q (%v), want %q", stored, err, newSec)
+	}
+	body := []byte(`{"text":"after rotate"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/bots/"+bot.Slug+"/hooks/"+whCfg.HookID, bytes.NewReader(body))
+	req.Header.Set(WebhookSignatureHeader, SignWebhookPayload(newSec, body))
+	rec := httptest.NewRecorder()
+	peer.WebhookHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("rotated webhook failed on peer: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRecordActivityBumpsWorkspaceRevision(t *testing.T) {
+	root := t.TempDir()
+	resident, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := resident.CreateBot(CreateBotInput{Name: "Activity Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desktop, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	revBefore := resident.Revision()
+	if err := resident.recordActivity(bot.Slug, ActivityEntry{
+		Trigger: "Synthetic trigger",
+		Summary: "Resident logged activity",
+		Status:  "ok",
+	}); err != nil {
+		t.Fatalf("recordActivity: %v", err)
+	}
+	if resident.Revision() == revBefore {
+		t.Fatal("recordActivity did not bump workspace revision")
+	}
+	if !desktop.SyncWorkspace() {
+		t.Fatal("desktop SyncWorkspace did not detect resident-logged activity")
+	}
+	got := desktop.BotByID(bot.ID)
+	if got == nil || len(got.Activity) == 0 || got.Activity[0].Summary != "Resident logged activity" {
+		t.Fatalf("desktop did not load new activity: %+v", got.Activity)
+	}
+}
