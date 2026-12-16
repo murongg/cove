@@ -115,6 +115,7 @@ enum class DetailTab { CHAT, DIFF }
 
 enum class RootTab(val i18nKey: String) {
     INBOX("tab.inbox"),
+    BOTS("tab.bots"),
     PROJECTS("tab.projects"),
     HOST("tab.host")
 }

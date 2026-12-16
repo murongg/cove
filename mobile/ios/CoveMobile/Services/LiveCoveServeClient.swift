@@ -19,6 +19,7 @@ public enum CoveRemoteError: LocalizedError {
     case notConnected
     case httpError(Int, String)
     case worktreeIgnored(Int, String)
+    case botsUnsupported
     case unauthorized
 
     public var errorDescription: String? {
@@ -28,6 +29,7 @@ public enum CoveRemoteError: LocalizedError {
         case .notConnected: "尚未连接宿主机"
         case .unauthorized: "设备授权已失效，请重新配对"
         case .worktreeIgnored(_, let message): message
+        case .botsUnsupported: "当前宿主机版本暂不支持 Bots 接口"
         case .httpError(let code, let msg): "宿主机返回错误 (\(code))：\(msg)"
         }
     }
@@ -89,9 +91,9 @@ public struct CoveSSEParser: Sendable {
 /// Real REST + SSE client connecting Cove Mobile directly to `cove serve` over LAN (or HTTPS).
 public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     public let credentials: PairedHostCredentials
-    private let baseURL: URL
+    let baseURL: URL
     private let session: URLSession
-    private let sseSession: URLSession
+    let sseSession: URLSession
 
     public init(credentials: PairedHostCredentials, session: URLSession = .shared) throws {
         guard let url = Self.normalizeBaseURL(credentials.baseURL) else {
@@ -453,7 +455,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
 
     // MARK: - HTTP Core
 
-    private func send(
+    func send(
         method: String,
         path: String,
         queryItems: [URLQueryItem] = [],
@@ -504,7 +506,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
 
 // MARK: - Relative Time Formatting
 
-private enum RelativeTimeFormatter {
+enum RelativeTimeFormatter {
     static func format(isoString: String?) -> String {
         guard let raw = isoString, !raw.isEmpty else { return "" }
         let date = parseISO8601(raw)

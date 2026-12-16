@@ -121,7 +121,7 @@ public struct InboxView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 } else {
-                    if !store.pendingApprovals.isEmpty || store.approvals.contains(where: { !$0.isPending }) {
+                    if !store.pendingApprovals.isEmpty || !store.allPendingBotItems.isEmpty || store.approvals.contains(where: { !$0.isPending }) {
                         Section {
                             approvalsSection
                         }
@@ -221,7 +221,9 @@ public struct InboxView: View {
     @ViewBuilder
     private var approvalsSection: some View {
         let pending = store.pendingApprovals
-        if !pending.isEmpty {
+        let botPending = store.allPendingBotItems
+        let total = pending.count + botPending.count
+        if total > 0 {
             HStack {
                 Text(l10n.t("inbox.approvalsTitle"))
                     .font(.system(size: 12, weight: .semibold))
@@ -230,7 +232,7 @@ public struct InboxView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "hand.raised")
                         .font(.system(size: 10, weight: .semibold))
-                    Text(l10n.tf("inbox.approvalsBlocked", ["count": "\(pending.count)"]))
+                    Text(l10n.tf("inbox.approvalsBlocked", ["count": "\(total)"]))
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(pal.warning)
@@ -249,6 +251,19 @@ public struct InboxView: View {
                         Task {
                             await store.resolveApprovalWithAuth(id: gate.id, decision: decision)
                         }
+                    }
+                )
+                .padding(.bottom, 10)
+            }
+
+            ForEach(botPending) { entry in
+                BotNeedsYouCard(
+                    bot: entry.bot,
+                    item: entry.item,
+                    showBotHeader: true,
+                    onTapHeader: { store.openBot(id: entry.bot.id, tab: .chat) },
+                    onResolve: { choice in
+                        Task { await store.resolveBotItem(botID: entry.bot.id, itemID: entry.item.id, decision: choice) }
                     }
                 )
                 .padding(.bottom, 10)

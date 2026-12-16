@@ -38,12 +38,75 @@ public protocol CoveBackendClient: Sendable {
     func fetchDevices() async throws -> [PairedDeviceInfo]
     func revokeDevice(id: String) async throws
     func pairHost(qrPayload: String) async throws -> HostProfile
+
+    // Bots API (`/api/v1/bots/*`)
+    func fetchBotsSnapshot() async throws -> BotsSnapshot
+    func createBot(draft: BotCreateDraft) async throws -> BotModel
+    func deleteBot(id: String) async throws
+    func toggleBotPause(id: String) async throws -> Bool
+    func patchBot(id: String, patch: BotPatchDraft) async throws -> BotModel
+    func createBotChat(botID: String, title: String) async throws -> BotChat
+    func deleteBotChat(botID: String, chatID: String) async throws
+    func resetBotChat(botID: String, chatID: String) async throws
+    func sendBotChatMessage(botID: String, chatID: String, text: String) async throws
+    func cancelBotChat(botID: String, chatID: String) async throws
+    func dispatchBotWorker(botID: String, chatID: String, repo: String, prompt: String) async throws -> BotWorker
+    func fetchBotWorkerDiff(botID: String, workerID: String) async throws -> [DiffFile]
+    func sendBotWorkerMessage(botID: String, workerID: String, text: String) async throws
+    func cancelBotWorker(botID: String, workerID: String) async throws
+    func resolveBotItem(botID: String, itemID: String, decision: String) async throws
+    func changeBotGoal(botID: String, change: BotGoalChange) async throws
+    func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool
+    func runBotAutomation(botID: String, autoID: String) async throws
+    func addBotMemory(botID: String, fact: String) async throws -> BotMemoryEntry
+    func forgetBotMemory(botID: String, memID: String) async throws
+    func tidyBotMemory(botID: String) async throws
+    func undoBotMemoryTidy(botID: String) async throws
+    func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws
+    func removeBotConnector(botID: String, kind: String) async throws
+    func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup
+    func deleteBotGroup(id: String) async throws
+    func sendBotGroupMessage(groupID: String, text: String) async throws
 }
 
 public extension CoveBackendClient {
     func cancelThread(threadID: String) async throws {}
     func fetchDevices() async throws -> [PairedDeviceInfo] { [] }
     func revokeDevice(id: String) async throws {}
+
+    func fetchBotsSnapshot() async throws -> BotsSnapshot { BotsSnapshot() }
+    func createBot(draft: BotCreateDraft) async throws -> BotModel {
+        BotModel(id: UUID().uuidString, name: draft.name, slug: draft.name.lowercased(), avatar: draft.avatar, purpose: draft.purpose, provider: draft.provider.rawValue, model: draft.model, permissionMode: draft.permissionMode, allowedRepos: draft.allowedRepos)
+    }
+    func deleteBot(id: String) async throws {}
+    func toggleBotPause(id: String) async throws -> Bool { false }
+    func patchBot(id: String, patch: BotPatchDraft) async throws -> BotModel { BotModel(id: id, name: id, slug: id) }
+    func createBotChat(botID: String, title: String) async throws -> BotChat { BotChat(id: UUID().uuidString, title: title.isEmpty ? "Chat" : title) }
+    func deleteBotChat(botID: String, chatID: String) async throws {}
+    func resetBotChat(botID: String, chatID: String) async throws {}
+    func sendBotChatMessage(botID: String, chatID: String, text: String) async throws {}
+    func cancelBotChat(botID: String, chatID: String) async throws {}
+    func dispatchBotWorker(botID: String, chatID: String, repo: String, prompt: String) async throws -> BotWorker {
+        BotWorker(id: UUID().uuidString, botID: botID, chatID: chatID, repoName: repo, branch: "bot/task", title: prompt, status: "running")
+    }
+    func fetchBotWorkerDiff(botID: String, workerID: String) async throws -> [DiffFile] { [] }
+    func sendBotWorkerMessage(botID: String, workerID: String, text: String) async throws {}
+    func cancelBotWorker(botID: String, workerID: String) async throws {}
+    func resolveBotItem(botID: String, itemID: String, decision: String) async throws {}
+    func changeBotGoal(botID: String, change: BotGoalChange) async throws {}
+    func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool { true }
+    func runBotAutomation(botID: String, autoID: String) async throws {}
+    func addBotMemory(botID: String, fact: String) async throws -> BotMemoryEntry { BotMemoryEntry(id: UUID().uuidString, date: "today", fact: fact) }
+    func forgetBotMemory(botID: String, memID: String) async throws {}
+    func tidyBotMemory(botID: String) async throws {}
+    func undoBotMemoryTidy(botID: String) async throws {}
+    func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws {}
+    func removeBotConnector(botID: String, kind: String) async throws {}
+    func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup {
+        BotGroup(id: UUID().uuidString, name: name, memberBotIDs: memberBotIDs, replyMode: routingMode)
+    }
+    func deleteBotGroup(id: String) async throws {}
+    func sendBotGroupMessage(groupID: String, text: String) async throws {}
 }
 
 extension CoveBackendClient {

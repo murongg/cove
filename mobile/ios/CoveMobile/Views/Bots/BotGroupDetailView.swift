@@ -1,0 +1,304 @@
+import SwiftUI
+
+/// Multi-bot collaborative group room with `@mention` quick pills, interactive `@` picker,
+/// and coordinator / mention routing visibility.
+public struct BotGroupDetailView: View {
+    @Bindable var store: CoveStore
+    public let groupID: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
+
+    @State private var draftText: String = ""
+    @State private var showMentionPicker: Bool = false
+    @State private var confirmDelete: Bool = false
+
+    public init(store: CoveStore, groupID: String) {
+        self.store = store
+        self.groupID = groupID
+    }
+
+    private var group: BotGroup? {
+        store.botGroup(id: groupID)
+    }
+
+    public var body: some View {
+        Group {
+            if let group {
+                let members = group.memberBotIDs.compactMap { store.bot(id: $0) }
+                let modeLabel = group.replyMode == "mention"
+                    ? l10n.t("bots.groupModeMention")
+                    : l10n.tf("bots.groupModeCoordinator", ["name": store.bot(id: group.replyMode)?.name ?? ""])
+
+                VStack(spacing: 0) {
+                    // Header
+                    HStack(spacing: 8) {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(pal.text)
+                                .frame(width: 34, height: 34)
+                        }
+                        .buttonStyle(CovePressButtonStyle(pressedScale: 0.92))
+
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(group.name)
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(pal.text)
+                                .lineLimit(1)
+                            Text("\(l10n.tf("bots.groupMembersCount", ["count": "\(members.count)"])) · \(modeLabel)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(pal.textMuted)
+                                .lineLimit(1)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            confirmDelete = true
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(pal.textSecondary)
+                                .frame(width: 34, height: 34)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(pal.surface)
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(pal.background)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                    }
+
+                    // Member @mention quick strip
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(members) { member in
+                                Button {
+                                    insertMention(member.name)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        BotMascotAvatarView(avatarSpec: member.avatar, size: 20)
+                                        Text("@\(member.name)")
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(pal.text)
+                                    }
+                                    .padding(.leading, 4)
+                                    .padding(.trailing, 9)
+                                    .frame(height: 28)
+                                    .background(
+                                        Capsule()
+                                            .fill(pal.surface)
+                                            .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    }
+                    .background(pal.stage)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                    }
+
+                    // Messages
+                    ScrollViewReader { proxy in
+                        ScrollView(showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                ForEach(group.messages) { msg in
+                                    if msg.kind == "user" {
+                                        Text(msg.text)
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(pal.text)
+                                            .padding(.horizontal, 13)
+                                            .padding(.vertical, 10)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                                    .fill(pal.surfaceMuted)
+                                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(pal.borderSubtle, lineWidth: 1))
+                                            )
+                                            .frame(maxWidth: .infinity, alignment: .trailing)
+                                    } else {
+                                        let senderBot = store.bot(id: msg.botID) ?? members.first
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            HStack(spacing: 7) {
+                                                if let senderBot {
+                                                    BotMascotAvatarView(avatarSpec: senderBot.avatar, size: 24)
+                                                    Text(senderBot.name)
+                                                        .font(.system(size: 12.5, weight: .semibold))
+                                                        .foregroundStyle(pal.text)
+                                                    Text(senderBot.providerEnum.displayName)
+                                                        .font(.system(size: 10, weight: .semibold))
+                                                        .foregroundStyle(pal.textSecondary)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Capsule().fill(pal.surfaceMuted))
+                                                }
+                                                if !msg.timeText.isEmpty {
+                                                    Text(msg.timeText)
+                                                        .font(.system(size: 10.5, design: .monospaced))
+                                                        .foregroundStyle(pal.textMuted)
+                                                }
+                                            }
+                                            if msg.streaming && msg.text.isEmpty {
+                                                HStack(spacing: 6) {
+                                                    CoveSpinner(size: 12, lineWidth: 1.5)
+                                                    Text(l10n.t("detail.working"))
+                                                        .font(.system(size: 12.5))
+                                                        .foregroundStyle(pal.textMuted)
+                                                }
+                                            } else {
+                                                CoveMarkdownView(msg.text, baseFontSize: 14)
+                                            }
+                                        }
+                                    }
+                                }
+                                Color.clear.frame(height: 12).id("group-bottom")
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.top, 14)
+                        }
+                        .background(pal.background)
+                        .onChange(of: group.messages.count) { _, _ in
+                            withAnimation(CoveMotion.panel) {
+                                proxy.scrollTo("group-bottom", anchor: .bottom)
+                            }
+                        }
+                    }
+
+                    // Mention Popover + Composer
+                    VStack(spacing: 0) {
+                        if showMentionPicker && !members.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("bots.pickMention"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(pal.textMuted)
+                                    .padding(.horizontal, 10)
+                                    .padding(.top, 6)
+                                ForEach(members) { member in
+                                    Button {
+                                        insertMention(member.name)
+                                    } label: {
+                                        HStack(spacing: 9) {
+                                            BotMascotAvatarView(avatarSpec: member.avatar, size: 26)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(member.name)
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundStyle(pal.text)
+                                                if !member.purpose.isEmpty {
+                                                    Text(member.purpose)
+                                                        .font(.system(size: 11))
+                                                        .foregroundStyle(pal.textMuted)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.bottom, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(pal.surface)
+                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 6)
+                        }
+
+                        VStack(spacing: 6) {
+                            TextField(l10n.t("bots.groupComposerPlaceholder"), text: $draftText, axis: .vertical)
+                                .font(.system(size: 14))
+                                .foregroundStyle(pal.text)
+                                .lineLimit(1...4)
+                                .onChange(of: draftText) { _, val in
+                                    showMentionPicker = val.hasSuffix("@")
+                                }
+
+                            HStack {
+                                Button {
+                                    showMentionPicker.toggle()
+                                } label: {
+                                    Text("@ \(l10n.t("bots.mentionBtn"))")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(pal.textSecondary)
+                                        .padding(.horizontal, 9)
+                                        .frame(height: 26)
+                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceMuted))
+                                }
+                                .buttonStyle(.plain)
+
+                                Spacer()
+
+                                let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                Button {
+                                    let text = draftText
+                                    draftText = ""
+                                    showMentionPicker = false
+                                    Task { await store.sendBotGroupMessage(groupID: group.id, text: text) }
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(pal.primaryText)
+                                        .frame(width: 30, height: 30)
+                                        .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                                }
+                                .disabled(!canSend)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(pal.surface)
+                                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                    }
+                    .background(pal.background)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                    }
+                }
+                .background(pal.background.ignoresSafeArea())
+                .alert(l10n.tf("bots.deleteGroupConfirmTitle", ["name": group.name]), isPresented: $confirmDelete) {
+                    Button(l10n.t("common.cancel"), role: .cancel) {}
+                    Button(l10n.t("inbox.delete"), role: .destructive) {
+                        Task { await store.deleteBotGroup(id: group.id) }
+                    }
+                }
+            } else {
+                ContentUnavailableView(l10n.t("bots.notFound"), systemImage: "person.3")
+            }
+        }
+        .enableNativePopGesture()
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private func insertMention(_ name: String) {
+        if draftText.hasSuffix("@") {
+            draftText += "\(name) "
+        } else {
+            let prefix = draftText.isEmpty || draftText.hasSuffix(" ") ? "" : " "
+            draftText += "\(prefix)@\(name) "
+        }
+        showMentionPicker = false
+    }
+}

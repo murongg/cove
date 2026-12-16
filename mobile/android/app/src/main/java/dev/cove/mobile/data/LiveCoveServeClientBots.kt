@@ -1,0 +1,692 @@
+package dev.cove.mobile.data
+
+import dev.cove.mobile.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.Request
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.UUID
+
+private fun encodeSeg(raw: String): String = URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
+private fun mapBotsException(e: Throwable): Throwable =
+    if (e is CoveRemoteException.HttpError && (e.code == 404 || e.code == 501)) {
+        CoveRemoteException.BotsUnsupported()
+    } else e
+
+internal suspend fun LiveCoveServeClient.fetchBotsSnapshotImpl(): BotsSnapshot = withContext(Dispatchers.IO) {
+    try {
+        val body = send("GET", "api/v1/bots/snapshot", emptyMap(), null)
+        LiveCoveServeClient.json.decodeFromString(BotsSnapshotDTO.serializer(), body).toDomain()
+    } catch (e: Throwable) {
+        throw mapBotsException(e)
+    }
+}
+
+fun LiveCoveServeClient.streamBotsEvents(onConnected: () -> Unit = {}): Flow<CoveSSEFrame> = callbackFlow {
+    val url = baseUrl.newBuilder().addPathSegments("api/v1/bots/events").build()
+    val req = Request.Builder()
+        .url(url)
+        .header("Authorization", "Bearer ${credentials.token}")
+        .header("Accept", "text/event-stream")
+        .header("Cache-Control", "no-cache")
+        .get()
+        .build()
+
+    val call = sseClient.newCall(req)
+    val readerThread = Thread {
+        try {
+            call.execute().use { resp ->
+                if (resp.code == 401) {
+                    close(CoveRemoteException.Unauthorized())
+                    return@use
+                }
+                if (resp.code == 404 || resp.code == 501) {
+                    close(CoveRemoteException.BotsUnsupported())
+                    return@use
+                }
+                if (resp.code !in 200..299) {
+                    close(CoveRemoteException.HttpError(resp.code, "Bots SSE connect failed"))
+                    return@use
+                }
+                onConnected()
+                val stream = resp.body?.byteStream() ?: run {
+                    close()
+                    return@use
+                }
+                val parser = CoveSSEParser(initialSeq = 0L)
+                val buf = ByteArray(1024)
+                while (!Thread.currentThread().isInterrupted) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    for (i in 0 until read) {
+                        val frame = parser.feed(buf[i].toInt() and 0xFF)
+                        if (frame != null) trySend(frame)
+                    }
+                }
+                close()
+            }
+        } catch (e: IOException) {
+            close(e)
+        } catch (e: Exception) {
+            close(e)
+        }
+    }
+    readerThread.isDaemon = true
+    readerThread.start()
+
+    awaitClose {
+        call.cancel()
+        readerThread.interrupt()
+    }
+}
+
+internal suspend fun LiveCoveServeClient.createBotImpl(draft: BotCreateDraft): BotModel = withContext(Dispatchers.IO) {
+    // Exact Go field names matching un-tagged `bots.CreateBotInput` in `internal/bots/runtime.go`.
+    val payload = buildJsonObject {
+        put("Name", draft.name)
+        put("Avatar", draft.avatar)
+        put("Purpose", draft.purpose)
+        put("Provider", draft.provider.apiId)
+        put("PermissionMode", draft.permissionMode)
+        if (draft.templateId.isNotEmpty()) put("TemplateID", draft.templateId)
+        if (draft.model.isNotEmpty()) put("Model", draft.model)
+        put("AllowedRepos", buildJsonArray { draft.allowedRepos.forEach { add(JsonPrimitive(it)) } })
+    }
+    val body = send("POST", "api/v1/bots", emptyMap(), payload)
+    LiveCoveServeClient.json.decodeFromString(WireBotDTO.serializer(), body).toDomain()
+}
+
+internal suspend fun LiveCoveServeClient.deleteBotImpl(id: String) {
+    withContext(Dispatchers.IO) {
+        send("DELETE", "api/v1/bots/${encodeSeg(id)}", emptyMap(), null)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.toggleBotPauseImpl(id: String): Boolean = withContext(Dispatchers.IO) {
+    val body = send("POST", "api/v1/bots/${encodeSeg(id)}/pause", emptyMap(), buildJsonObject {})
+    LiveCoveServeClient.json.decodeFromString(BotPauseDTO.serializer(), body).paused
+}
+
+internal suspend fun LiveCoveServeClient.patchBotImpl(id: String, patch: BotPatchDraft): BotModel = withContext(Dispatchers.IO) {
+    val payload = buildJsonObject {
+        patch.soul?.let { put("soul", it) }
+        patch.heartbeat?.let { put("heartbeat", it) }
+        patch.provider?.let { put("provider", it) }
+        patch.model?.let { put("model", it) }
+        patch.permissionMode?.let { put("permission_mode", it) }
+        patch.avatar?.let { put("avatar", it) }
+        patch.allowedRepos?.let { repos ->
+            put("allowed_repos", buildJsonArray { repos.forEach { add(JsonPrimitive(it)) } })
+        }
+        patch.toggleUpkeep?.let { put("toggle_upkeep", it) }
+    }
+    val body = send("PATCH", "api/v1/bots/${encodeSeg(id)}", emptyMap(), payload)
+    LiveCoveServeClient.json.decodeFromString(WireBotDTO.serializer(), body).toDomain()
+}
+
+internal suspend fun LiveCoveServeClient.createBotChatImpl(botId: String, title: String): BotChat = withContext(Dispatchers.IO) {
+    val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/chats", emptyMap(), buildJsonObject { put("title", title) })
+    LiveCoveServeClient.json.decodeFromString(WireBotChatDTO.serializer(), body).toDomain()
+}
+
+internal suspend fun LiveCoveServeClient.deleteBotChatImpl(botId: String, chatId: String) {
+    withContext(Dispatchers.IO) {
+        send("DELETE", "api/v1/bots/${encodeSeg(botId)}/chats/${encodeSeg(chatId)}", emptyMap(), null)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.resetBotChatImpl(botId: String, chatId: String) {
+    withContext(Dispatchers.IO) {
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/chats/${encodeSeg(chatId)}/reset", emptyMap(), buildJsonObject {})
+    }
+}
+
+internal suspend fun LiveCoveServeClient.sendBotChatMessageImpl(botId: String, chatId: String, text: String) {
+    withContext(Dispatchers.IO) {
+        send(
+            "POST",
+            "api/v1/bots/${encodeSeg(botId)}/chats/${encodeSeg(chatId)}/messages",
+            emptyMap(),
+            buildJsonObject { put("text", text) }
+        )
+    }
+}
+
+internal suspend fun LiveCoveServeClient.cancelBotChatImpl(botId: String, chatId: String) {
+    withContext(Dispatchers.IO) {
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/chats/${encodeSeg(chatId)}/cancel", emptyMap(), buildJsonObject {})
+    }
+}
+
+internal suspend fun LiveCoveServeClient.dispatchBotWorkerImpl(
+    botId: String,
+    chatId: String,
+    repo: String,
+    prompt: String
+): BotWorker = withContext(Dispatchers.IO) {
+    val payload = buildJsonObject {
+        if (chatId.isNotEmpty()) put("chat_id", chatId)
+        if (repo.isNotEmpty()) put("repo", repo)
+        put("prompt", prompt)
+    }
+    val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/workers", emptyMap(), payload)
+    LiveCoveServeClient.json.decodeFromString(WireBotWorkerDTO.serializer(), body).toDomain()
+}
+
+internal suspend fun LiveCoveServeClient.fetchBotWorkerDiffImpl(botId: String, workerId: String): List<DiffFile> =
+    withContext(Dispatchers.IO) {
+        val body = send("GET", "api/v1/bots/${encodeSeg(botId)}/workers/${encodeSeg(workerId)}/diff", emptyMap(), null)
+        val dto = LiveCoveServeClient.json.decodeFromString(BotWorkerDiffResponseDTO.serializer(), body)
+        dto.files.orEmpty().map { it.toDomain() }
+    }
+
+internal suspend fun LiveCoveServeClient.sendBotWorkerMessageImpl(botId: String, workerId: String, text: String) {
+    withContext(Dispatchers.IO) {
+        send(
+            "POST",
+            "api/v1/bots/${encodeSeg(botId)}/workers/${encodeSeg(workerId)}/messages",
+            emptyMap(),
+            buildJsonObject { put("text", text) }
+        )
+    }
+}
+
+internal suspend fun LiveCoveServeClient.cancelBotWorkerImpl(botId: String, workerId: String) {
+    withContext(Dispatchers.IO) {
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/workers/${encodeSeg(workerId)}/cancel", emptyMap(), buildJsonObject {})
+    }
+}
+
+internal suspend fun LiveCoveServeClient.resolveBotItemImpl(botId: String, itemId: String, decision: String) {
+    withContext(Dispatchers.IO) {
+        send(
+            "POST",
+            "api/v1/bots/${encodeSeg(botId)}/items/${encodeSeg(itemId)}/resolve",
+            emptyMap(),
+            buildJsonObject { put("decision", decision) }
+        )
+    }
+}
+
+internal suspend fun LiveCoveServeClient.changeBotGoalImpl(botId: String, change: BotGoalChange) {
+    withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("action", change.action)
+            change.id?.let { put("id", it) }
+            change.objective?.let { put("objective", it) }
+            change.helper?.let { put("helper", it) }
+            change.mode?.let { put("mode", it) }
+            change.limit?.let { put("limit", it) }
+            change.text?.let { put("text", it) }
+        }
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/goals", emptyMap(), payload)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.toggleBotAutomationImpl(botId: String, autoId: String): Boolean =
+    withContext(Dispatchers.IO) {
+        val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/automations/${encodeSeg(autoId)}/toggle", emptyMap(), buildJsonObject {})
+        LiveCoveServeClient.json.decodeFromString(BotAutomationToggleDTO.serializer(), body).enabled
+    }
+
+internal suspend fun LiveCoveServeClient.runBotAutomationImpl(botId: String, autoId: String) {
+    withContext(Dispatchers.IO) {
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/automations/${encodeSeg(autoId)}/run", emptyMap(), buildJsonObject {})
+    }
+}
+
+internal suspend fun LiveCoveServeClient.addBotMemoryImpl(botId: String, fact: String): BotMemoryEntry =
+    withContext(Dispatchers.IO) {
+        val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/memory", emptyMap(), buildJsonObject { put("fact", fact) })
+        LiveCoveServeClient.json.decodeFromString(BotMemoryEntryDTO.serializer(), body).toDomain()
+    }
+
+internal suspend fun LiveCoveServeClient.forgetBotMemoryImpl(botId: String, memId: String) {
+    withContext(Dispatchers.IO) {
+        send("DELETE", "api/v1/bots/${encodeSeg(botId)}/memory/${encodeSeg(memId)}", emptyMap(), null)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.tidyBotMemoryImpl(botId: String) {
+    withContext(Dispatchers.IO) {
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/memory/tidy", emptyMap(), buildJsonObject {})
+    }
+}
+
+internal suspend fun LiveCoveServeClient.undoBotMemoryTidyImpl(botId: String) {
+    withContext(Dispatchers.IO) {
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/memory/undo", emptyMap(), buildJsonObject {})
+    }
+}
+
+internal suspend fun LiveCoveServeClient.configureBotConnectorImpl(
+    botId: String,
+    connector: BotConnector,
+    secret: String
+) {
+    withContext(Dispatchers.IO) {
+        val cfg = buildJsonObject {
+            put("kind", connector.kind)
+            put("enabled", connector.enabled)
+            if (connector.target.isNotEmpty()) put("target", connector.target)
+            if (connector.workspace.isNotEmpty()) put("workspace", connector.workspace)
+            if (connector.hookId.isNotEmpty()) put("hook_id", connector.hookId)
+            if (connector.secretRef.isNotEmpty()) put("secret_ref", connector.secretRef)
+            if (connector.settings.isNotEmpty()) {
+                put("settings", buildJsonObject {
+                    connector.settings.forEach { (k, v) -> put(k, v) }
+                })
+            }
+        }
+        val payload = buildJsonObject {
+            put("config", cfg)
+            if (secret.isNotEmpty()) put("secret", secret)
+        }
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/connectors", emptyMap(), payload)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.removeBotConnectorImpl(botId: String, kind: String) {
+    withContext(Dispatchers.IO) {
+        send("DELETE", "api/v1/bots/${encodeSeg(botId)}/connectors/${encodeSeg(kind)}", emptyMap(), null)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.createBotGroupImpl(
+    name: String,
+    memberBotIds: List<String>,
+    routingMode: String
+): BotGroup = withContext(Dispatchers.IO) {
+    val payload = buildJsonObject {
+        put("name", name)
+        put("member_bot_ids", buildJsonArray { memberBotIds.forEach { add(JsonPrimitive(it)) } })
+        put("routing_mode", routingMode)
+    }
+    val body = send("POST", "api/v1/bots/groups", emptyMap(), payload)
+    LiveCoveServeClient.json.decodeFromString(WireBotGroupDTO.serializer(), body).toDomain()
+}
+
+internal suspend fun LiveCoveServeClient.deleteBotGroupImpl(id: String) {
+    withContext(Dispatchers.IO) {
+        send("DELETE", "api/v1/bots/groups/${encodeSeg(id)}", emptyMap(), null)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.sendBotGroupMessageImpl(groupId: String, text: String) {
+    withContext(Dispatchers.IO) {
+        send("POST", "api/v1/bots/groups/${encodeSeg(groupId)}/messages", emptyMap(), buildJsonObject { put("text", text) })
+    }
+}
+
+// MARK: - Wire DTOs
+
+@Serializable private data class BotPauseDTO(val paused: Boolean = false)
+@Serializable private data class BotAutomationToggleDTO(val enabled: Boolean = false)
+
+@Serializable
+private data class BotAllowedUserDTO(
+    val id: String = "",
+    val name: String = "",
+    val role: String = "Member",
+    val source: String = "",
+    val channel: String = ""
+) {
+    fun toDomain() = BotAllowedUser(id.ifEmpty { UUID.randomUUID().toString() }, name, role, source, channel)
+}
+
+@Serializable
+private data class BotMemoryEntryDTO(
+    val id: String = "",
+    val date: String = "",
+    val fact: String = ""
+) {
+    fun toDomain() = BotMemoryEntry(id.ifEmpty { UUID.randomUUID().toString() }, date, fact)
+}
+
+@Serializable
+private data class BotItemDTO(
+    val id: String = "",
+    val num: Int = 0,
+    @SerialName("bot_id") val botId: String = "",
+    val status: String = "needs_you",
+    val kind: String = "decision",
+    val assignee: String = "",
+    val title: String = "",
+    val detail: String = "",
+    val origin: String = "",
+    @SerialName("wait_reason") val waitReason: String = "",
+    val suggestions: List<String>? = null,
+    val resolved: String = "",
+    @SerialName("chat_id") val chatId: String = "",
+    @SerialName("worker_id") val workerId: String = "",
+    @SerialName("created_at") val createdAt: String = ""
+) {
+    fun toDomain() = BotItem(
+        id = id.ifEmpty { UUID.randomUUID().toString() },
+        num = num,
+        botId = botId,
+        status = status,
+        kind = kind,
+        assignee = assignee,
+        title = title,
+        detail = detail,
+        origin = origin,
+        waitReason = waitReason,
+        suggestions = suggestions.orEmpty(),
+        resolved = resolved,
+        chatId = chatId,
+        workerId = workerId,
+        createdAtText = RelativeTimeFormatter.format(createdAt)
+    )
+}
+
+@Serializable
+private data class BotAutomationDTO(
+    val id: String = "",
+    val trigger: String = "Schedule",
+    val title: String = "",
+    val prompt: String = "",
+    val schedule: String = "",
+    val enabled: Boolean = false,
+    @SerialName("last_run") val lastRun: String = ""
+) {
+    fun toDomain() = BotAutomation(id.ifEmpty { UUID.randomUUID().toString() }, trigger, title, prompt, schedule, enabled, lastRun)
+}
+
+@Serializable
+private data class BotActivityEntryDTO(
+    val id: String = "",
+    val time: String = "",
+    val trigger: String = "",
+    val summary: String = "",
+    val status: String = "ok"
+) {
+    fun toDomain() = BotActivityEntry(id.ifEmpty { UUID.randomUUID().toString() }, RelativeTimeFormatter.format(time), trigger, summary, status)
+}
+
+@Serializable
+private data class BotConnectorDTO(
+    val kind: String = "",
+    val enabled: Boolean = false,
+    val target: String = "",
+    val workspace: String = "",
+    @SerialName("hook_id") val hookId: String = "",
+    @SerialName("secret_ref") val secretRef: String = "",
+    val settings: Map<String, String>? = null
+) {
+    fun toDomain() = BotConnector(kind, enabled, target, workspace, hookId, secretRef, settings.orEmpty())
+}
+
+@Serializable
+private data class BotToolCallDTO(
+    val label: String = "",
+    val command: String = "",
+    val done: Boolean = false
+) {
+    fun toDomain(index: Int) = BotToolCall("tc-$index-$label", label, command, done)
+}
+
+@Serializable
+private data class WireBotMessageDTO(
+    val id: String = "",
+    val kind: String = "assistant",
+    val sender: String = "",
+    @SerialName("bot_id") val botId: String = "",
+    val channel: String = "",
+    val text: String = "",
+    val thinking: String = "",
+    @SerialName("tool_calls") val toolCalls: List<BotToolCallDTO>? = null,
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    val streaming: Boolean = false,
+    val failed: Boolean = false,
+    @SerialName("connector_kind") val connectorKind: String = "",
+    @SerialName("offer_status") val offerStatus: String = "",
+    @SerialName("worker_ref") val workerRef: String = "",
+    @SerialName("item_ref") val itemRef: String = "",
+    @SerialName("created_at") val createdAt: String = ""
+) {
+    fun toDomain() = BotMessage(
+        id = id.ifEmpty { UUID.randomUUID().toString() },
+        kind = kind,
+        sender = sender,
+        botId = botId,
+        channel = channel,
+        text = text,
+        thinking = thinking,
+        toolCalls = toolCalls.orEmpty().mapIndexed { idx, tc -> tc.toDomain(idx) },
+        durationMs = durationMs,
+        streaming = streaming,
+        failed = failed,
+        connectorKind = connectorKind,
+        offerStatus = offerStatus,
+        workerRef = workerRef,
+        itemRef = itemRef,
+        timeText = RelativeTimeFormatter.format(createdAt)
+    )
+}
+
+@Serializable
+private data class WireBotChatDTO(
+    val id: String = "",
+    val title: String = "Home",
+    val origin: String = "Home",
+    @SerialName("channel_label") val channelLabel: String = "",
+    @SerialName("session_id") val sessionId: String = "",
+    val messages: List<WireBotMessageDTO>? = null,
+    @SerialName("updated_at") val updatedAt: String = ""
+) {
+    fun toDomain() = BotChat(
+        id = id.ifEmpty { UUID.randomUUID().toString() },
+        title = title.ifBlank { "Home" },
+        origin = origin,
+        channelLabel = channelLabel,
+        sessionId = sessionId,
+        messages = messages.orEmpty().map { it.toDomain() },
+        updatedAtText = RelativeTimeFormatter.format(updatedAt)
+    )
+}
+
+@Serializable
+private data class WireBotWorkerDTO(
+    val id: String = "",
+    @SerialName("bot_id") val botId: String = "",
+    @SerialName("chat_id") val chatId: String = "",
+    @SerialName("repo_name") val repoName: String = "",
+    val branch: String = "",
+    val title: String = "",
+    @SerialName("agent_label") val agentLabel: String = "",
+    val status: String = "running",
+    val added: Int = 0,
+    val removed: Int = 0,
+    @SerialName("files_count") val filesCount: Int = 0,
+    val summary: String = "",
+    val messages: List<WireBotMessageDTO>? = null,
+    @SerialName("updated_at") val updatedAt: String = ""
+) {
+    fun toDomain() = BotWorker(
+        id = id.ifEmpty { UUID.randomUUID().toString() },
+        botId = botId,
+        chatId = chatId,
+        repoName = repoName,
+        branch = branch,
+        title = title,
+        agentLabel = agentLabel,
+        status = status,
+        added = added,
+        removed = removed,
+        filesCount = filesCount,
+        summary = summary,
+        messages = messages.orEmpty().map { it.toDomain() },
+        updatedAtText = RelativeTimeFormatter.format(updatedAt)
+    )
+}
+
+@Serializable
+private data class BotGoalEntryDTO(
+    val at: String = "",
+    val plan: String = "",
+    val progress: String = "",
+    val finding: String = ""
+) {
+    fun toDomain(index: Int) = BotGoalEntry("ge-$index-$at", RelativeTimeFormatter.format(at), plan, progress, finding)
+}
+
+@Serializable
+private data class BotGoalDTO(
+    val id: String = "",
+    val objective: String = "",
+    val status: String = "active",
+    val helper: String = "",
+    @SerialName("run_id") val runId: String = "",
+    val error: String = "",
+    val journal: List<BotGoalEntryDTO>? = null
+) {
+    fun toDomain() = BotGoal(
+        id = id.ifEmpty { UUID.randomUUID().toString() },
+        objective = objective,
+        status = status,
+        helper = helper,
+        runId = runId,
+        error = error,
+        journal = journal.orEmpty().mapIndexed { i, e -> e.toDomain(i) }
+    )
+}
+
+@Serializable
+private data class BotGoalBoardDTO(
+    val mode: String = "suggest",
+    val limit: Int = 6,
+    val day: String = "",
+    val used: Int = 0,
+    val goals: List<BotGoalDTO>? = null
+) {
+    fun toDomain() = BotGoalBoard(
+        mode = mode.ifBlank { "suggest" },
+        limit = if (limit > 0) limit else 6,
+        day = day,
+        used = used,
+        goals = goals.orEmpty().map { it.toDomain() }
+    )
+}
+
+@Serializable
+private data class WireBotDTO(
+    val id: String = "",
+    val name: String = "",
+    val slug: String = "",
+    val avatar: String = "whale",
+    val purpose: String = "",
+    val paused: Boolean = false,
+    val provider: String = "claude",
+    val model: String = "",
+    val effort: String = "",
+    @SerialName("permission_mode") val permissionMode: String = "Ask for approval",
+    @SerialName("allowed_repos") val allowedRepos: List<String>? = null,
+    val abilities: List<String>? = null,
+    @SerialName("tidy_up") val tidyUp: Boolean = true,
+    @SerialName("look_around") val lookAround: Boolean = false,
+    @SerialName("auto_memory") val autoMemory: Boolean = true,
+    @SerialName("who_can_ask") val whoCanAsk: List<BotAllowedUserDTO>? = null,
+    val connectors: List<BotConnectorDTO>? = null,
+    val automations: List<BotAutomationDTO>? = null,
+    val items: List<BotItemDTO>? = null,
+    val chats: List<WireBotChatDTO>? = null,
+    val workers: List<WireBotWorkerDTO>? = null,
+    val memories: List<BotMemoryEntryDTO>? = null,
+    val activity: List<BotActivityEntryDTO>? = null,
+    val soul: String = "",
+    val heartbeat: String = "",
+    @SerialName("updated_at") val updatedAt: String = ""
+) {
+    fun toDomain() = BotModel(
+        id = id,
+        name = name.ifBlank { id },
+        slug = slug.ifBlank { id },
+        avatar = avatar.ifBlank { "whale" },
+        purpose = purpose,
+        paused = paused,
+        provider = provider.ifBlank { "claude" },
+        model = model,
+        effort = effort,
+        permissionMode = permissionMode.ifBlank { "Ask for approval" },
+        allowedRepos = allowedRepos.orEmpty(),
+        abilities = abilities.orEmpty(),
+        tidyUp = tidyUp,
+        lookAround = lookAround,
+        autoMemory = autoMemory,
+        whoCanAsk = whoCanAsk.orEmpty().map { it.toDomain() },
+        connectors = connectors.orEmpty().map { it.toDomain() },
+        automations = automations.orEmpty().map { it.toDomain() },
+        items = items.orEmpty().map { it.toDomain() },
+        chats = chats.orEmpty().map { it.toDomain() },
+        workers = workers.orEmpty().map { it.toDomain() },
+        memories = memories.orEmpty().map { it.toDomain() },
+        activity = activity.orEmpty().map { it.toDomain() },
+        soul = soul,
+        heartbeat = heartbeat,
+        updatedAtText = RelativeTimeFormatter.format(updatedAt)
+    )
+}
+
+@Serializable
+private data class WireBotGroupDTO(
+    val id: String = "",
+    val name: String = "Group",
+    @SerialName("member_bot_ids") val memberBotIds: List<String>? = null,
+    @SerialName("reply_mode") val replyMode: String = "mention",
+    val messages: List<WireBotMessageDTO>? = null,
+    @SerialName("updated_at") val updatedAt: String = ""
+) {
+    fun toDomain() = BotGroup(
+        id = id,
+        name = name.ifBlank { "Group" },
+        memberBotIds = memberBotIds.orEmpty(),
+        replyMode = replyMode.ifBlank { "mention" },
+        messages = messages.orEmpty().map { it.toDomain() },
+        updatedAtText = RelativeTimeFormatter.format(updatedAt)
+    )
+}
+
+@Serializable
+private data class BotsSnapshotDTO(
+    val goals: Map<String, BotGoalBoardDTO>? = null,
+    val bots: List<WireBotDTO>? = null,
+    val groups: List<WireBotGroupDTO>? = null,
+    @SerialName("active_runs") val activeRuns: List<String>? = null,
+    val repos: List<String>? = null
+) {
+    fun toDomain() = BotsSnapshot(
+        bots = bots.orEmpty().map { it.toDomain() },
+        groups = groups.orEmpty().map { it.toDomain() },
+        goals = goals.orEmpty().mapValues { it.value.toDomain() },
+        activeRuns = activeRuns.orEmpty(),
+        repos = repos.orEmpty()
+    )
+}
+
+@Serializable
+private data class BotWorkerFileChangeDTO(
+    @SerialName("Name") val name: String = "",
+    @SerialName("Path") val path: String = "",
+    @SerialName("ChangeKind") val changeKind: String = "M",
+    @SerialName("OldContent") val oldContent: String = "",
+    @SerialName("NewContent") val newContent: String = ""
+) {
+    fun toDomain() = BotDiffBuilder.buildDiffFile(name, path, changeKind, oldContent, newContent)
+}
+
+@Serializable
+private data class BotWorkerDiffResponseDTO(
+    val files: List<BotWorkerFileChangeDTO>? = null
+)

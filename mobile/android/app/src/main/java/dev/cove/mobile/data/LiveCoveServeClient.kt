@@ -39,16 +39,17 @@ sealed class CoveRemoteException(message: String) : Exception(message) {
     class NotConnected : CoveRemoteException("Host not connected")
     class Unauthorized : CoveRemoteException("Device authorization expired")
     class WorktreeIgnored(val count: Int, message: String) : CoveRemoteException(message)
+    class BotsUnsupported : CoveRemoteException("Remote host does not support Bots API")
     class HttpError(val code: Int, val body: String) : CoveRemoteException("Host error ($code): $body")
 }
 
 class LiveCoveServeClient(
     val credentials: PairedHostCredentials,
     private val httpClient: OkHttpClient = defaultHttpClient(),
-    private val sseClient: OkHttpClient = defaultSSEClient()
+    internal val sseClient: OkHttpClient = defaultSSEClient()
 ) : CoveBackendClient {
 
-    private val baseUrl: HttpUrl = normalizeBaseUrl(credentials.baseURL)
+    internal val baseUrl: HttpUrl = normalizeBaseUrl(credentials.baseURL)
         ?: throw CoveRemoteException.InvalidUrl()
 
     companion object {
@@ -368,6 +369,34 @@ class LiveCoveServeClient(
         }
     }
 
+    override suspend fun fetchBotsSnapshot(): BotsSnapshot = fetchBotsSnapshotImpl()
+    override suspend fun createBot(draft: BotCreateDraft): BotModel = createBotImpl(draft)
+    override suspend fun deleteBot(id: String) = deleteBotImpl(id)
+    override suspend fun toggleBotPause(id: String): Boolean = toggleBotPauseImpl(id)
+    override suspend fun patchBot(id: String, patch: BotPatchDraft): BotModel = patchBotImpl(id, patch)
+    override suspend fun createBotChat(botId: String, title: String): BotChat = createBotChatImpl(botId, title)
+    override suspend fun deleteBotChat(botId: String, chatId: String) = deleteBotChatImpl(botId, chatId)
+    override suspend fun resetBotChat(botId: String, chatId: String) = resetBotChatImpl(botId, chatId)
+    override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) = sendBotChatMessageImpl(botId, chatId, text)
+    override suspend fun cancelBotChat(botId: String, chatId: String) = cancelBotChatImpl(botId, chatId)
+    override suspend fun dispatchBotWorker(botId: String, chatId: String, repo: String, prompt: String): BotWorker = dispatchBotWorkerImpl(botId, chatId, repo, prompt)
+    override suspend fun fetchBotWorkerDiff(botId: String, workerId: String): List<DiffFile> = fetchBotWorkerDiffImpl(botId, workerId)
+    override suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) = sendBotWorkerMessageImpl(botId, workerId, text)
+    override suspend fun cancelBotWorker(botId: String, workerId: String) = cancelBotWorkerImpl(botId, workerId)
+    override suspend fun resolveBotItem(botId: String, itemId: String, decision: String) = resolveBotItemImpl(botId, itemId, decision)
+    override suspend fun changeBotGoal(botId: String, change: BotGoalChange) = changeBotGoalImpl(botId, change)
+    override suspend fun toggleBotAutomation(botId: String, autoId: String): Boolean = toggleBotAutomationImpl(botId, autoId)
+    override suspend fun runBotAutomation(botId: String, autoId: String) = runBotAutomationImpl(botId, autoId)
+    override suspend fun addBotMemory(botId: String, fact: String): BotMemoryEntry = addBotMemoryImpl(botId, fact)
+    override suspend fun forgetBotMemory(botId: String, memId: String) = forgetBotMemoryImpl(botId, memId)
+    override suspend fun tidyBotMemory(botId: String) = tidyBotMemoryImpl(botId)
+    override suspend fun undoBotMemoryTidy(botId: String) = undoBotMemoryTidyImpl(botId)
+    override suspend fun configureBotConnector(botId: String, connector: BotConnector, secret: String) = configureBotConnectorImpl(botId, connector, secret)
+    override suspend fun removeBotConnector(botId: String, kind: String) = removeBotConnectorImpl(botId, kind)
+    override suspend fun createBotGroup(name: String, memberBotIds: List<String>, routingMode: String): BotGroup = createBotGroupImpl(name, memberBotIds, routingMode)
+    override suspend fun deleteBotGroup(id: String) = deleteBotGroupImpl(id)
+    override suspend fun sendBotGroupMessage(groupId: String, text: String) = sendBotGroupMessageImpl(groupId, text)
+
     fun streamEvents(sinceSeq: Long, onConnected: () -> Unit): Flow<CoveSSEFrame> = callbackFlow {
         val urlBuilder = baseUrl.newBuilder().addPathSegments("api/v1/events")
         if (sinceSeq > 0) {
@@ -427,7 +456,7 @@ class LiveCoveServeClient(
         }
     }
 
-    private fun send(
+    internal fun send(
         method: String,
         path: String,
         query: Map<String, String>,

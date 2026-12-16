@@ -23,14 +23,16 @@ public final class LiveBackgroundTaskManager: CoveBackgroundTaskManaging {
 
 public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
     case inbox = 0
-    case projects = 1
-    case host = 2
+    case bots = 1
+    case projects = 2
+    case host = 3
 
     public var id: Int { rawValue }
 
     public var title: String {
         switch self {
         case .inbox: "收件箱"
+        case .bots: "Bots"
         case .projects: "仓库"
         case .host: "主机"
         }
@@ -39,6 +41,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
     public func localizedTitle(_ l10n: CoveL10n) -> String {
         switch self {
         case .inbox: l10n.t("tab.inbox")
+        case .bots: l10n.t("tab.bots")
         case .projects: l10n.t("tab.projects")
         case .host: l10n.t("tab.host")
         }
@@ -47,6 +50,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
     public var iconName: String {
         switch self {
         case .inbox: "tray"
+        case .bots: "cpu"
         case .projects: "folder"
         case .host: "desktopcomputer"
         }
@@ -57,15 +61,15 @@ public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
 @MainActor
 @Observable
 public final class CoveStore {
-    private var client: (any CoveBackendClient)?
+    var client: (any CoveBackendClient)?
 
     func fetchMessageImage(threadID: String, messageID: String, image: ChatImage) async throws -> Data? {
         try await (client as? LiveCoveServeClient)?.fetchMessageImage(threadID: threadID, messageID: messageID, image: image)
     }
 
-    private var liveClient: LiveCoveServeClient?
+    var liveClient: LiveCoveServeClient?
     private let defaults: UserDefaults
-    private let authenticator: any CoveBiometricAuthenticator
+    let authenticator: any CoveBiometricAuthenticator
     private let backgroundTasks: any CoveBackgroundTaskManaging
     private var backgroundSyncTaskID: UIBackgroundTaskIdentifier = .invalid
     public let notifications: CoveNotificationManager
@@ -90,6 +94,28 @@ public final class CoveStore {
     public var threads: [AgentThread] = []
     public var approvals: [ApprovalGate] = []
     public var pairedDevices: [PairedDeviceInfo] = []
+
+    // Bots state (populated from `/api/v1/bots/snapshot` + `/api/v1/bots/events`)
+    public var bots: [BotModel] = []
+    public var botGroups: [BotGroup] = []
+    public var botGoals: [String: BotGoalBoard] = [:]
+    public var botActiveRuns: [String] = []
+    public var botRepos: [String] = []
+    public var botsSupported: Bool = true
+    public var isBotsSyncing: Bool = false
+    public var botsFilter: BotsFilter = .all
+    public var activeBotRoute: BotRoute? = nil
+    public var activeWorkerRoute: BotRoute? = nil
+    public var workerDiffsByID: [String: [DiffFile]] = [:]
+    public var loadingWorkerDiffIDs: Set<String> = []
+    public var botsSSETask: Task<Void, Never>?
+    var botsSSESyncTask: Task<Void, Never>?
+    var pendingBotsSSERefresh: Bool = false
+
+    // Sheets & Overlays
+    public var showQuickCreateSheet: Bool = false
+    public var showCreateBotSheet: Bool = false
+    public var showCreateGroupSheet: Bool = false
 
     // Composer & Diff state
     public var composerText: String = ""
@@ -215,6 +241,7 @@ public final class CoveStore {
         }
         if client != nil {
             await refreshSnapshot(silent: true, forceDiffs: false)
+            await refreshBotsSnapshot(silent: true)
             await refreshDevices()
         }
     }
@@ -278,7 +305,9 @@ public final class CoveStore {
         liveClient = live
         client = live
         isLiveMode = true
+        botsSupported = true
         startSSELoop(live)
+        startBotsSSELoop(live)
     }
 
     public var connectionState: HostConnectionState {
@@ -290,8 +319,10 @@ public final class CoveStore {
     public func reconnectNow() async {
         if let live = liveClient {
             startSSELoop(live)
+            startBotsSSELoop(live)
         }
         await refreshSnapshot(silent: false)
+        await refreshBotsSnapshot(silent: true)
         if let openID = navigationPath.last {
             await loadThreadDetailIfLive(id: openID)
         }
@@ -336,6 +367,7 @@ public final class CoveStore {
         endBackgroundSyncTask()
         guard isLiveMode else { return }
         await refreshSnapshot(silent: true)
+        await refreshBotsSnapshot(silent: true)
         if let openID = navigationPath.last {
             // Returning to an already-open thread clears background-generated unread markers.
             await loadThreadDetailIfLive(id: openID, opened: true)
@@ -1071,6 +1103,7 @@ public final class CoveStore {
                 try? await live.registerPushTokens(apnsToken: apnsTok, liveActivityToken: nil)
             }
             await refreshSnapshot(silent: true, forceDiffs: true)
+            await refreshBotsSnapshot(silent: true)
             if let devices = try? await live.devicesAfterPairing(creds, previous: previous), liveClient === live {
                 pairedDevices = devices
             }
@@ -1098,6 +1131,11 @@ public final class CoveStore {
         sseTask = nil
         sseSyncTask?.cancel()
         sseSyncTask = nil
+        botsSSETask?.cancel()
+        botsSSETask = nil
+        botsSSESyncTask?.cancel()
+        botsSSESyncTask = nil
+        pendingBotsSSERefresh = false
         pendingSSENeedsThread = false
         pendingSSENeedsSnapshot = false
         pendingSSENeedsDiffs = false
@@ -1114,6 +1152,16 @@ public final class CoveStore {
         threadPermissionOverrides = [:]
         approvals = []
         pairedDevices = []
+        bots = []
+        botGroups = []
+        botGoals = [:]
+        botActiveRuns = []
+        botRepos = []
+        botsSupported = true
+        activeBotRoute = nil
+        activeWorkerRoute = nil
+        workerDiffsByID = [:]
+        loadingWorkerDiffIDs = []
         notifiedApprovalIDs = []
         composerChips.removeAll { $0.attachmentData != nil }
         navigationPath = []
@@ -1166,8 +1214,8 @@ public final class CoveStore {
             headline = "所有 Agent 已空闲"
         }
 
-        let runningCount = runningThreadCount
-        let pendingCount = pendingApprovals.count
+        let runningCount = runningThreadCount + runningBotCount
+        let pendingCount = pendingApprovals.count + allPendingBotItems.count
         if !enableLiveActivities || (runningCount == 0 && pendingCount == 0) {
             endBackgroundSyncTask()
         }

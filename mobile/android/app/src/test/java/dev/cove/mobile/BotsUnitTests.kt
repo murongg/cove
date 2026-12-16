@@ -1,0 +1,336 @@
+package dev.cove.mobile
+
+import dev.cove.mobile.data.*
+import dev.cove.mobile.i18n.CoveL10n
+import dev.cove.mobile.model.*
+import dev.cove.mobile.store.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.Locale
+
+private class SyntheticBotsBackend : CoveBackendClient {
+    var botsSupported = true
+    var snapshot = BotsSnapshot(
+        bots = listOf(
+            BotModel(
+                id = "bot-1",
+                name = "Alpha Bot",
+                slug = "alpha-bot",
+                avatar = "whale",
+                purpose = "Monitor synthetic CI",
+                paused = false,
+                provider = "claude",
+                allowedRepos = listOf("demo-repo"),
+                connectors = listOf(BotConnector("feishu", true, "#ops")),
+                automations = listOf(BotAutomation("au-1", "Schedule", "Daily summary", "", "09:00", true)),
+                items = listOf(
+                    BotItem(
+                        id = "item-1",
+                        num = 7,
+                        botId = "bot-1",
+                        status = "needs_you",
+                        kind = "approval",
+                        title = "Run synthetic release check",
+                        origin = "Feishu",
+                        suggestions = listOf("Approve", "Deny")
+                    )
+                ),
+                chats = listOf(BotChat("ch-1", "Home", messages = listOf(BotMessage(id = "m1", kind = "assistant", text = "Ready.")))),
+                workers = listOf(BotWorker("wk-1", "bot-1", "ch-1", "demo-repo", "bot/demo", "Synthetic task", status = "ready", added = 2, removed = 1, filesCount = 1)),
+                memories = listOf(BotMemoryEntry("mem-1", "2026-12-15", "Always run unit tests"))
+            ),
+            BotModel(id = "bot-2", name = "Beta Bot", slug = "beta-bot", avatar = "owl", paused = true, provider = "codex")
+        ),
+        groups = listOf(BotGroup("grp-1", "Synthetic Crew", listOf("bot-1", "bot-2"), "mention")),
+        goals = mapOf("bot-1" to BotGoalBoard("suggest", 6, "", 2, listOf(BotGoal("g-1", "Keep CI green")))),
+        activeRuns = listOf("chat:bot-1:ch-1"),
+        repos = listOf("demo-repo", "extra-repo")
+    )
+    val resolvedDecisions = mutableListOf<Triple<String, String, String>>()
+    val sentChatMessages = mutableListOf<Triple<String, String, String>>()
+    val sentGroupMessages = mutableListOf<Pair<String, String>>()
+
+    override suspend fun fetchSnapshot(refreshDiffs: Boolean) = WorkspaceSnapshot(
+        host = HostProfile("h1", "Synth-Host", "http://127.0.0.1:8420", 10, true, true, "v1.0.0", listOf(10.0)),
+        repos = listOf(HostRepo("r1", "demo-repo", "/tmp/demo-repo", "main")),
+        agents = listOf(HostAgent("claude", AgentProvider.CLAUDE, "Claude", "Claude", true, true, "Claude")),
+        threads = emptyList(),
+        approvals = listOf(ApprovalGate("ap-1", "th-1", "demo-repo", "main", ".", AgentProvider.CLAUDE, "Bash", "echo hi", "now"))
+    )
+
+    override suspend fun fetchThread(id: String) = throw UnsupportedOperationException()
+    override suspend fun fetchThreadDiffs(id: String) = emptyList<DiffFile>()
+    override suspend fun listDirectory(path: String) = HostDirListing("/", "/", false, emptyList())
+    override suspend fun registerRepo(path: String) = HostRepo("r", "r", path)
+    override suspend fun answerQuestion(threadID: String, questionID: String, answers: List<AgentQuestionAnswer>?) {}
+    override suspend fun resolveApproval(id: String, decision: ApprovalDecision) {}
+    override suspend fun sendMessage(threadID: String, text: String, chips: List<ComposerChip>, mode: PermissionMode) = "ok"
+    override suspend fun createThread(draft: NewTaskDraft) = throw UnsupportedOperationException()
+    override suspend fun updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) = throw UnsupportedOperationException()
+    override suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean) {}
+
+    override suspend fun fetchBotsSnapshot(): BotsSnapshot {
+        if (!botsSupported) throw CoveRemoteException.BotsUnsupported()
+        return snapshot
+    }
+
+    override suspend fun createBot(draft: BotCreateDraft): BotModel {
+        val b = BotModel("bot-new", draft.name, "bot-new", draft.avatar, draft.purpose, false, draft.provider.apiId, allowedRepos = draft.allowedRepos, chats = listOf(BotChat("ch-new", "Home")))
+        snapshot = snapshot.copy(bots = listOf(b) + snapshot.bots)
+        return b
+    }
+
+    override suspend fun toggleBotPause(id: String): Boolean {
+        var nextPaused = false
+        snapshot = snapshot.copy(bots = snapshot.bots.map {
+            if (it.id == id) { nextPaused = !it.paused; it.copy(paused = nextPaused) } else it
+        })
+        return nextPaused
+    }
+
+    override suspend fun patchBot(id: String, patch: BotPatchDraft): BotModel {
+        var updated = snapshot.bots.first { it.id == id }
+        patch.permissionMode?.let { updated = updated.copy(permissionMode = it) }
+        patch.soul?.let { updated = updated.copy(soul = it) }
+        snapshot = snapshot.copy(bots = snapshot.bots.map { if (it.id == id) updated else it })
+        return updated
+    }
+
+    override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {
+        sentChatMessages += Triple(botId, chatId, text)
+    }
+
+    override suspend fun fetchBotWorkerDiff(botId: String, workerId: String) = listOf(
+        BotDiffBuilder.buildDiffFile("demo.kt", "src/demo.kt", "M", "a\nb", "a\nb2\nc")
+    )
+
+    override suspend fun resolveBotItem(botId: String, itemId: String, decision: String) {
+        resolvedDecisions += Triple(botId, itemId, decision)
+        snapshot = snapshot.copy(bots = snapshot.bots.map { b ->
+            if (b.id != botId) b else b.copy(items = b.items.map {
+                if (it.id != itemId) it else it.copy(resolved = decision, status = "closed")
+            })
+        })
+    }
+
+    override suspend fun changeBotGoal(botId: String, change: BotGoalChange) {
+        val cur = snapshot.goals[botId] ?: BotGoalBoard()
+        val next = when (change.action) {
+            "settings" -> cur.copy(mode = change.mode ?: cur.mode)
+            "create" -> cur.copy(goals = cur.goals + BotGoal("g-new", change.objective.orEmpty()))
+            else -> cur
+        }
+        snapshot = snapshot.copy(goals = snapshot.goals + (botId to next))
+    }
+
+    override suspend fun addBotMemory(botId: String, fact: String): BotMemoryEntry {
+        val m = BotMemoryEntry("mem-new", "2026-12-15", fact)
+        snapshot = snapshot.copy(bots = snapshot.bots.map { if (it.id == botId) it.copy(memories = listOf(m) + it.memories) else it })
+        return m
+    }
+
+    override suspend fun createBotGroup(name: String, memberBotIds: List<String>, routingMode: String): BotGroup {
+        val g = BotGroup("grp-new", name, memberBotIds, routingMode)
+        snapshot = snapshot.copy(groups = listOf(g) + snapshot.groups)
+        return g
+    }
+
+    override suspend fun sendBotGroupMessage(groupId: String, text: String) {
+        sentGroupMessages += groupId to text
+    }
+}
+
+private class StubBiometrics(var approve: Boolean = true) : CoveBiometricAuthenticator {
+    var calls = 0
+    override suspend fun authenticate(title: String, subtitle: String): Boolean {
+        calls++
+        return approve
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class BotsUnitTests {
+    private fun l10nFactory(lang: AppLanguage) = CoveL10n(lang) { emptyMap() }
+
+    @Test
+    fun avatarSpecParseAndEncode() {
+        val plain = BotAvatarSpec.parse("owl")
+        assertFalse(plain.isBadge)
+        assertEquals("owl", plain.mascotId)
+        assertEquals("#E0E7FF", plain.bgHex)
+
+        assertEquals("whale", BotAvatarSpec.encodeMascot("whale", "#CCFBF1"))
+        assertEquals("whale:#FDE68A", BotAvatarSpec.encodeMascot("whale", "#FDE68A"))
+
+        val badge = BotAvatarSpec.parse("badge:QA:#1E293B")
+        assertTrue(badge.isBadge)
+        assertEquals("QA", badge.badgeText)
+        assertEquals("#1E293B", badge.bgHex)
+    }
+
+    @Test
+    fun diffBuilderComputesAdditionsDeletionsAndContext() {
+        val diff = BotDiffBuilder.buildDiffFile("demo.kt", "src/demo.kt", "M", "a\nb\nc", "a\nb2\nb3\nc")
+        assertEquals("demo.kt", diff.name)
+        assertEquals(2, diff.added)
+        assertEquals(1, diff.deleted)
+        assertTrue(diff.lines.any { it.kind == DiffLine.Kind.ADDITION && it.text == "b2" })
+        assertTrue(diff.lines.any { it.kind == DiffLine.Kind.DELETION && it.text == "b" })
+    }
+
+    @Test
+    fun storeBotsSyncFiltersUnifiedCountsAndActions() = runTest {
+        val backend = SyntheticBotsBackend()
+        val bio = StubBiometrics(approve = false)
+        val store = CoveStore(
+            client = backend,
+            authenticator = bio,
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+
+        store.refreshSnapshot(silent = true)
+        store.refreshBotsSnapshot(silent = true)
+        assertTrue(store.state.value.botsSupported)
+        assertEquals(2, store.state.value.bots.size)
+        assertEquals(1, store.state.value.allPendingBotItems.size)
+        assertEquals(2, store.state.value.totalInboxPendingCount) // 1 agent + 1 bot
+        assertEquals(1, store.state.value.runningBotCount)
+
+        store.setBotsFilter(BotsFilter.NEEDS_YOU)
+        assertEquals(listOf("bot-1"), store.state.value.filteredBots.map { it.id })
+        store.setBotsFilter(BotsFilter.ALL)
+
+        // Biometric gating blocks approval when denied
+        store.resolveBotItem("bot-1", "item-1", "Approve")
+        assertEquals(1, bio.calls)
+        assertTrue(backend.resolvedDecisions.isEmpty())
+
+        bio.approve = true
+        store.resolveBotItem("bot-1", "item-1", "Approve")
+        assertEquals(2, bio.calls)
+        assertEquals(1, backend.resolvedDecisions.size)
+        assertTrue(store.state.value.allPendingBotItems.isEmpty())
+
+        // Create bot, pause toggle, patch, chat, worker diff, goals, memory, group
+        store.createBot(BotCreateDraft("Gamma Bot", "QA", "otter", "", AgentProvider.CODEX, allowedRepos = listOf("demo-repo")))
+        assertTrue(store.state.value.bots.any { it.id == "bot-new" })
+
+        store.toggleBotPause("bot-2")
+        assertEquals(false, store.state.value.bot("bot-2")?.paused)
+
+        store.patchBot("bot-1", BotPatchDraft(permissionMode = "Accept edits"))
+        assertEquals("Accept edits", store.state.value.bot("bot-1")?.permissionMode)
+
+        store.sendBotChatMessage("bot-1", "ch-1", "Check CI")
+        assertEquals(1, backend.sentChatMessages.size)
+
+        store.loadBotWorkerDiff("bot-1", "wk-1")
+        assertEquals(1, store.state.value.workerDiffsById["wk-1"]?.size)
+
+        store.changeBotGoal("bot-1", BotGoalChange("settings", mode = "auto", limit = 6))
+        assertEquals("auto", store.state.value.goalBoard("bot-1").mode)
+
+        store.addBotMemory("bot-1", "Prefer pure Go")
+        assertTrue(store.state.value.bot("bot-1")?.memories?.any { it.fact == "Prefer pure Go" } == true)
+
+        store.createBotGroup("New Crew", listOf("bot-1", "bot-2"), "bot-1")
+        assertTrue(store.state.value.botGroups.any { it.id == "grp-new" })
+
+        store.sendBotGroupMessage("grp-1", "@Alpha Bot status")
+        assertEquals(1, backend.sentGroupMessages.size)
+    }
+
+    @Test
+    fun storeHandlesUnsupportedBotsHostGracefully() = runTest {
+        val backend = SyntheticBotsBackend().apply { botsSupported = false }
+        val store = CoveStore(
+            client = backend,
+            authenticator = StubBiometrics(),
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshSnapshot(silent = true)
+        store.refreshBotsSnapshot(silent = true)
+        assertFalse(store.state.value.botsSupported)
+        assertTrue(store.state.value.bots.isEmpty())
+        assertEquals(1, store.state.value.approvals.size)
+    }
+
+    @Test
+    fun liveClientWireProtocolMatchesGoBotsApi() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(baseUrl, "tok-1", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+
+            // 1. GET /api/v1/bots/snapshot
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "bots": [{
+                        "id": "b1", "name": "Whale", "slug": "whale", "avatar": "whale",
+                        "provider": "claude", "permission_mode": "Ask for approval",
+                        "allowed_repos": ["cove"],
+                        "items": [{"id": "i1", "num": 3, "bot_id": "b1", "status": "needs_you", "kind": "approval", "title": "Ship", "suggestions": ["Approve"]}],
+                        "chats": [{"id": "c1", "title": "Home", "origin": "Home", "messages": [{"id": "m1", "kind": "assistant", "text": "Hi", "streaming": true}]}]
+                      }],
+                      "groups": [{"id": "g1", "name": "Crew", "member_bot_ids": ["b1"], "reply_mode": "mention"}],
+                      "goals": {"b1": {"mode": "auto", "limit": 6, "used": 1, "goals": [{"id": "gl1", "objective": "Green CI", "status": "active"}]}},
+                      "active_runs": ["chat:b1:c1"],
+                      "repos": ["cove"]
+                    }
+                    """.trimIndent()
+                )
+            )
+            val snap = client.fetchBotsSnapshot()
+            assertEquals(1, snap.bots.size)
+            assertTrue(snap.bots[0].items[0].isPendingNeedsYou)
+            assertTrue(snap.bots[0].chats[0].messages[0].streaming)
+            assertEquals("auto", snap.goals["b1"]?.mode)
+
+            // 2. POST /api/v1/bots verifies PascalCase CreateBotInput field names
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"b2","name":"Otter","slug":"otter","avatar":"otter","provider":"codex"}"""))
+            val created = client.createBot(BotCreateDraft("Otter", "Test", "otter", "", AgentProvider.CODEX, allowedRepos = listOf("cove")))
+            assertEquals("b2", created.id)
+            val req = server.takeRequest() // snapshot
+            assertEquals("/api/v1/bots/snapshot", req.path)
+            val createReq = server.takeRequest()
+            assertEquals("/api/v1/bots", createReq.path)
+            val bodyStr = createReq.body.readUtf8()
+            assertTrue(bodyStr.contains("\"Name\":\"Otter\""))
+            assertTrue(bodyStr.contains("\"AllowedRepos\":[\"cove\"]"))
+
+            // 3. GET worker diff decodes Go git.FileChange fields
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"files":[{"Name":"a.go","Path":"pkg/a.go","ChangeKind":"M","OldContent":"old","NewContent":"new"}]}"""))
+            val diffs = client.fetchBotWorkerDiff("b1", "w1")
+            assertEquals(1, diffs.size)
+            assertEquals(1, diffs[0].added)
+            assertEquals(1, diffs[0].deleted)
+
+            // 4. 404 maps to BotsUnsupported
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            try {
+                client.fetchBotsSnapshot()
+                fail("Expected BotsUnsupported")
+            } catch (_: CoveRemoteException.BotsUnsupported) {
+                // expected
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+}

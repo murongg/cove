@@ -27,8 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cove.mobile.model.*
-import dev.cove.mobile.store.CoveStore
-import dev.cove.mobile.store.CoveUiState
+import dev.cove.mobile.store.*
 import dev.cove.mobile.ui.components.*
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
@@ -121,7 +120,9 @@ fun InboxScreen(
                     }
                 } else {
                     val pending = state.pendingApprovals
-                    if (pending.isNotEmpty()) {
+                    val botPending = state.allPendingBotItems
+                    val totalPending = pending.size + botPending.size
+                    if (totalPending > 0) {
                         item(key = "approvals-hdr") {
                             Row(
                                 modifier = Modifier
@@ -146,7 +147,7 @@ fun InboxScreen(
                                 ) {
                                     Icon(Icons.Rounded.PanTool, null, tint = pal.warning, modifier = Modifier.size(11.dp))
                                     Text(
-                                        text = l10n.tf("inbox.approvalsBlocked", mapOf("count" to "${pending.size}")),
+                                        text = l10n.tf("inbox.approvalsBlocked", mapOf("count" to "$totalPending")),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = pal.warning
@@ -158,6 +159,15 @@ fun InboxScreen(
                             ApprovalGateHeroCard(
                                 gate = gate,
                                 onDecision = { dec -> scope.launch { store.resolveApprovalWithAuth(gate.id, dec) } }
+                            )
+                        }
+                        itemsIndexed(botPending, key = { _, entry -> "bot-ap-${entry.id}" }) { _, entry ->
+                            BotNeedsYouCard(
+                                bot = entry.bot,
+                                item = entry.item,
+                                showBotHeader = true,
+                                onTapHeader = { store.openBot(entry.bot.id, BotDetailTab.CHAT) },
+                                onResolve = { choice -> scope.launch { store.resolveBotItem(entry.bot.id, entry.item.id, choice) } }
                             )
                         }
                     } else {
@@ -290,7 +300,7 @@ fun InboxScreen(
 }
 
 @Composable
-private fun HostStatusPill(state: CoveUiState, onClick: () -> Unit) {
+internal fun HostStatusPill(state: CoveUiState, onClick: () -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val conn = state.connectionState

@@ -37,6 +37,58 @@ interface CoveBackendClient {
     suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean = false)
     suspend fun fetchDevices(): List<PairedDeviceInfo> = emptyList()
     suspend fun revokeDevice(id: String) {}
+
+    // Bots API (`/api/v1/bots/*`)
+    suspend fun fetchBotsSnapshot(): BotsSnapshot = BotsSnapshot()
+    suspend fun createBot(draft: BotCreateDraft): BotModel = BotModel(
+        id = java.util.UUID.randomUUID().toString(),
+        name = draft.name,
+        slug = draft.name.lowercase(),
+        avatar = draft.avatar,
+        purpose = draft.purpose,
+        provider = draft.provider.apiId,
+        model = draft.model,
+        permissionMode = draft.permissionMode,
+        allowedRepos = draft.allowedRepos
+    )
+    suspend fun deleteBot(id: String) {}
+    suspend fun toggleBotPause(id: String): Boolean = false
+    suspend fun patchBot(id: String, patch: BotPatchDraft): BotModel = BotModel(id = id, name = id, slug = id)
+    suspend fun createBotChat(botId: String, title: String = ""): BotChat = BotChat(id = java.util.UUID.randomUUID().toString(), title = title.ifBlank { "Chat" })
+    suspend fun deleteBotChat(botId: String, chatId: String) {}
+    suspend fun resetBotChat(botId: String, chatId: String) {}
+    suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {}
+    suspend fun cancelBotChat(botId: String, chatId: String) {}
+    suspend fun dispatchBotWorker(botId: String, chatId: String, repo: String, prompt: String): BotWorker = BotWorker(
+        id = java.util.UUID.randomUUID().toString(),
+        botId = botId,
+        chatId = chatId,
+        repoName = repo,
+        branch = "bot/task",
+        title = prompt,
+        status = "running"
+    )
+    suspend fun fetchBotWorkerDiff(botId: String, workerId: String): List<DiffFile> = emptyList()
+    suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) {}
+    suspend fun cancelBotWorker(botId: String, workerId: String) {}
+    suspend fun resolveBotItem(botId: String, itemId: String, decision: String) {}
+    suspend fun changeBotGoal(botId: String, change: BotGoalChange) {}
+    suspend fun toggleBotAutomation(botId: String, autoId: String): Boolean = true
+    suspend fun runBotAutomation(botId: String, autoId: String) {}
+    suspend fun addBotMemory(botId: String, fact: String): BotMemoryEntry = BotMemoryEntry(java.util.UUID.randomUUID().toString(), "today", fact)
+    suspend fun forgetBotMemory(botId: String, memId: String) {}
+    suspend fun tidyBotMemory(botId: String) {}
+    suspend fun undoBotMemoryTidy(botId: String) {}
+    suspend fun configureBotConnector(botId: String, connector: BotConnector, secret: String = "") {}
+    suspend fun removeBotConnector(botId: String, kind: String) {}
+    suspend fun createBotGroup(name: String, memberBotIds: List<String>, routingMode: String): BotGroup = BotGroup(
+        id = java.util.UUID.randomUUID().toString(),
+        name = name,
+        memberBotIds = memberBotIds,
+        replyMode = routingMode
+    )
+    suspend fun deleteBotGroup(id: String) {}
+    suspend fun sendBotGroupMessage(groupId: String, text: String) {}
 }
 
 internal suspend fun CoveBackendClient.devicesAfterPairing(
