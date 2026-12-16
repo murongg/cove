@@ -33,7 +33,7 @@ func WorkspaceSelection(p Provider, mode PermissionMode) (id string, allowAll bo
 
 func (r acpSessionResult) workspaceModes() []PermissionOption {
 	mode := r.configOptionByCategory("mode")
-	current := firstNonEmpty(string(r.reportedMode), mode.value(), string(r.Modes.CurrentModeID))
+	current := r.activeMode()
 	options := mode.allOptions()
 	if len(options) == 0 {
 		options = r.Modes.AvailableModes

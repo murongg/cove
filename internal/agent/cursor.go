@@ -48,23 +48,31 @@ func cursorModels(rpc modelProbeRPC) ([]ModelChoice, error) {
 
 func cursorEffortOption(options []acpConfigOptionEntry) acpConfigOptionEntry {
 	// A model can advertise both a boolean thinking toggle and a select effort option
-	// under thought_level; skip boolean/optionless toggles so string efforts never fail -32602.
-	var fallback acpConfigOptionEntry
+	// under thought_level; skip boolean toggles so string efforts never fail -32602.
+	// Prefer select options with explicit choices, falling back to an optionless
+	// non-boolean effort/reasoning_effort entry when a server omits choices.
+	var selectFallback, namedOptionless acpConfigOptionEntry
 	for _, opt := range options {
-		if opt.Category != "thought_level" {
+		if opt.Category != "thought_level" || opt.isBoolean() {
 			continue
 		}
-		if strings.EqualFold(opt.Type, "boolean") || len(opt.allOptions()) == 0 {
+		if len(opt.allOptions()) > 0 {
+			if opt.ID == "effort" || opt.ID == "reasoning_effort" {
+				return opt
+			}
+			if selectFallback.ID == "" {
+				selectFallback = opt
+			}
 			continue
 		}
-		if opt.ID == "effort" || opt.ID == "reasoning_effort" {
-			return opt
-		}
-		if fallback.ID == "" {
-			fallback = opt
+		if (opt.ID == "effort" || opt.ID == "reasoning_effort") && namedOptionless.ID == "" {
+			namedOptionless = opt
 		}
 	}
-	return fallback
+	if selectFallback.ID != "" {
+		return selectFallback
+	}
+	return namedOptionless
 }
 
 func (q *acpQuestions) handleCursorRequest(msg acpMessage, toolID string) bool {

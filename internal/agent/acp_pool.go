@@ -192,6 +192,7 @@ type acpPersistentWorker struct {
 
 	commands acpCommandSet
 	session  atomic.Pointer[acpSessionResult]
+	modeMu   sync.Mutex
 	lastMode string
 	canSteer bool
 
@@ -626,10 +627,8 @@ func startACPWithPool(
 
 			switch upd.SessionUpdate {
 			case "current_mode_update", "config_option_update":
-				if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes || UsesWorkspaceModes(req.Provider) {
-					if snapshot := worker.updateSessionConfig(env.SessionID, upd); snapshot != nil {
-						emit(snapshot.configEvent(req.Provider))
-					}
+				if snapshot := worker.updateSessionConfig(env.SessionID, upd); snapshot != nil {
+					emit(snapshot.configEvent(req.Provider))
 				}
 			case "agent_thought_chunk":
 				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
@@ -803,8 +802,7 @@ func startACPWithPool(
 				if err != nil {
 					return err
 				}
-				worker.session.Store(&session)
-				worker.lastMode = ""
+				worker.storeSession(&session)
 			}
 			session = worker.session.Load()
 			sid := session.SessionID
@@ -817,16 +815,16 @@ func startACPWithPool(
 				targetMode = cfg.ResolveMode(*session, targetMode)
 			}
 			mode := targetMode
-			if !cfg.ModePerTurn && mode == worker.lastMode {
+			// Never skip re-applying read-only plan/spec modes on pooled turns because
+			// an ACP CLI can silently exit plan/spec mode during a turn without notifying us.
+			if !cfg.ModePerTurn && !acpRequiresReadOnlyMode(req.Provider, req.Mode) && mode == worker.getLastMode() {
 				mode = ""
 			}
 			configured := *session
 			if err := configureACPSession(initCtx, worker.callRPC, &configured, cfg.Label, mode, req); err != nil {
 				return err
 			}
-			// A live notification received during setup may be newer than the setup snapshot.
-			worker.session.CompareAndSwap(session, &configured)
-			worker.lastMode = targetMode
+			worker.commitSessionSetup(session, &configured)
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
 			goals.bind(sid, emit)
