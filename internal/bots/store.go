@@ -235,9 +235,14 @@ func (s *Store) LoadBotSidecars(slug string) (autos []Automation, mems []MemoryE
 func (s *Store) refreshSidecars(b *Bot) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	dir := s.BotDir(SanitizeSlug(b.Slug))
-	if _, err := os.Stat(dir); err != nil {
+	dir := s.BotDir(b.Slug)
+	info, err := os.Stat(dir)
+	if err != nil {
 		return false, err
+	}
+	// Windows can report every child as missing when a file occupies the bot directory.
+	if !info.IsDir() {
+		return false, fmt.Errorf("bot path is not a directory: %s", dir)
 	}
 	var autos []Automation
 	var items []BotItem
