@@ -652,7 +652,7 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 	case ProviderOpenCode:
 		return startOpenCodeACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderMiMoCode:
-		return startACPWithPool(ctx, pool, binPath, miMoCodeACPConfig(req), req, onEvent)
+		return startACPWithPool(ctx, pool, binPath, miMoCodeACPConfig(req, onEvent), req, onEvent)
 	case ProviderHermes:
 		return startHermesACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderZCode:

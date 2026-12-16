@@ -456,6 +456,9 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeOpenCodeBuild
 		}
 	case ProviderMiMoCode:
+		if strings.HasPrefix(raw, miMoAgentPrefix) {
+			return PermissionMode(raw)
+		}
 		switch low {
 		case "read-only", "readonly":
 			return ModePlan

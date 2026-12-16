@@ -492,14 +492,14 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 func (a *App) openModePicker(pane *ChatPane, tab *ChatTab, prov Provider, workDir string, anchor ui.Rect) {
 	a.openSimplePicker("mode", pane, tab, anchor)
 	a.SimplePicker.workDir = workDir
-	if prov == ProviderOpenCode {
-		a.refreshOpenCodeModes(workDir)
+	if agent.UsesWorkspaceModes(agent.Provider(prov)) {
+		a.refreshWorkspaceModes(prov, workDir)
 	}
 }
 
-func (a *App) openCodeCatalog(workDir string) *modelCatalog {
-	catalog := a.modelCatalogs[modelCatalogKey{ProviderOpenCode, workDir}]
-	if catalog != nil && catalog.status == a.CLIStatus[agent.ProviderOpenCode] {
+func (a *App) modeCatalog(prov Provider, workDir string) *modelCatalog {
+	catalog := a.modelCatalogs[modelCatalogKey{prov, workDir}]
+	if catalog != nil && catalog.status == a.CLIStatus[agent.Provider(prov)] {
 		return catalog
 	}
 	return nil
@@ -507,8 +507,8 @@ func (a *App) openCodeCatalog(workDir string) *modelCatalog {
 
 // A saved agent can disappear between sessions. Match the runner's fallback
 // without overwriting the preference for workspaces where it still exists.
-func (c *modelCatalog) openCodeChoice(mode, sessionMode agent.PermissionMode) (agent.PermissionOption, bool) {
-	id, allow := agent.OpenCodeSelection(mode)
+func (c *modelCatalog) workspaceChoice(prov Provider, mode, sessionMode agent.PermissionMode) (agent.PermissionOption, bool) {
+	id, allow := agent.WorkspaceSelection(agent.Provider(prov), mode)
 	choice := agent.PermissionOption{ID: agent.PermissionMode(id), Label: id}
 	for _, opt := range c.modes {
 		if string(opt.ID) == id {
@@ -523,13 +523,13 @@ func (c *modelCatalog) openCodeChoice(mode, sessionMode agent.PermissionMode) (a
 
 func (a *App) composerMode(prov Provider, mode agent.PermissionMode, workDir string, sessionMode agent.PermissionMode) (string, bool) {
 	opt := a.permissionModeOption(prov, mode)
-	if prov != ProviderOpenCode {
+	if !agent.UsesWorkspaceModes(agent.Provider(prov)) {
 		return a.t(opt.LabelKey), opt.Danger
 	}
-	id, allow := agent.OpenCodeSelection(mode)
+	id, allow := agent.WorkspaceSelection(agent.Provider(prov), mode)
 	label := id
-	if catalog := a.openCodeCatalog(workDir); catalog != nil && len(catalog.modes) > 0 {
-		choice, _ := catalog.openCodeChoice(mode, sessionMode)
+	if catalog := a.modeCatalog(prov, workDir); catalog != nil && len(catalog.modes) > 0 {
+		choice, _ := catalog.workspaceChoice(prov, mode, sessionMode)
 		label = choice.Label
 		if choice.ID == agent.ModePlan && label == "plan" {
 			label = a.t("perm.opencode.plan")
@@ -584,13 +584,13 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 	if boundThread != nil && tab.pendingSwitch == nil {
 		sessionMode = boundThread.SessionMode
 	}
-	if prov == ProviderOpenCode {
-		if catalog := a.openCodeCatalog(a.SimplePicker.workDir); catalog != nil {
+	if agent.UsesWorkspaceModes(agent.Provider(prov)) {
+		if catalog := a.modeCatalog(prov, a.SimplePicker.workDir); catalog != nil {
 			dynamic = len(catalog.modes) > 0
 			checking = catalog.checkingModes && !dynamic
 			if dynamic {
 				choices = catalog.modes
-				choice, override := catalog.openCodeChoice(curMode, sessionMode)
+				choice, override := catalog.workspaceChoice(prov, curMode, sessionMode)
 				curMode, allow = choice.ID, override
 			}
 		}
@@ -655,7 +655,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 					row := ui.ButtonBase().Key("perm-" + string(prov) + "-" + string(opt.ID)).Label(lbl).Style(rowAttrs...).OnClick(func() {
 						mode := opt.ID
 						if dynamic {
-							mode = agent.OpenCodeMode(string(opt.ID), allow)
+							mode = agent.WorkspaceMode(agent.Provider(prov), string(opt.ID), allow)
 						}
 						applyMode(mode)
 					})
@@ -684,7 +684,7 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 				}
 			})
 		})
-		if dynamic {
+		if dynamic && prov == ProviderOpenCode {
 			label := a.t("perm.opencode.allowAll")
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(6, 10), s.Gap(8)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {

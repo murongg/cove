@@ -248,12 +248,12 @@ func (a *App) workspaceCatalog(key modelCatalogKey, status agent.CLIStatus) *mod
 	return catalog
 }
 
-func (a *App) refreshOpenCodeModes(workDir string) {
-	status := a.CLIStatus[agent.ProviderOpenCode]
+func (a *App) refreshWorkspaceModes(prov Provider, workDir string) {
+	status := a.CLIStatus[agent.Provider(prov)]
 	if !status.Installed || status.InWSL() {
 		return
 	}
-	key := modelCatalogKey{ProviderOpenCode, workDir}
+	key := modelCatalogKey{prov, workDir}
 	catalog := a.workspaceCatalog(key, status)
 	if catalog.checkingModes || len(catalog.modes) > 0 {
 		return
@@ -264,15 +264,18 @@ func (a *App) refreshOpenCodeModes(workDir string) {
 		workDir = a.effectiveWorkDir(nil)
 	}
 	go func() {
-		modes, err := agent.FetchOpenCodeModes(ctx, status.Path, workDir)
+		modes, err := agent.FetchWorkspaceModes(ctx, agent.Provider(prov), status.Path, workDir)
 		a.runOnUI(func() {
 			catalog.checkingModes = false
-			if a.CLIStatus[agent.ProviderOpenCode] != status || a.modelCatalogs[key] != catalog {
+			if a.CLIStatus[agent.Provider(prov)] != status || a.modelCatalogs[key] != catalog {
 				return
 			}
 			// A live session may have supplied a newer catalog while the probe ran.
 			if err == nil && len(catalog.modes) == 0 {
 				catalog.modes = modes
+			}
+			if a.bots != nil && a.bots.permPickerOpen {
+				a.markBots()
 			}
 			a.markChat()
 			a.markOverlays()

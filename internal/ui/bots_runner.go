@@ -162,6 +162,8 @@ func parseBotProvider(raw string) agent.Provider {
 		return agent.ProviderCodex
 	case "antigravity", "agy":
 		return agent.ProviderAntigravity
+	case "mimo", "mimocode", "mimo code":
+		return agent.ProviderMiMoCode
 	case "opencode":
 		return agent.ProviderOpenCode
 	case "hermes":
@@ -191,19 +193,6 @@ func parseBotProvider(raw string) agent.Provider {
 			return agent.Provider(strings.ToLower(strings.TrimSpace(raw)))
 		}
 		return agent.ProviderClaude
-	}
-}
-
-func parseBotPermissionMode(prov agent.Provider, raw string) agent.PermissionMode {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "accept edits":
-		return agent.NormalizePermissionMode(prov, agent.ModeClaudeAcceptEdits)
-	case "approve for me":
-		return agent.NormalizePermissionMode(prov, agent.ModeAuto)
-	case "full access":
-		return agent.NormalizePermissionMode(prov, agent.ModeClaudeBypass)
-	default:
-		return agent.NormalizePermissionMode(prov, agent.ModeAsk)
 	}
 }
 
@@ -382,6 +371,14 @@ func (a *App) runBotStream(
 						}
 					}(apID, allow)
 				})
+			case agent.EventSessionConfig:
+				if ev.SessionConfig != nil && len(ev.SessionConfig.Modes) > 0 && agent.UsesWorkspaceModes(req.Provider) {
+					a.postOnUI(func() {
+						key := modelCatalogKey{Provider(req.Provider), req.WorktreePath}
+						a.workspaceCatalog(key, a.CLIStatus[req.Provider]).modes = ev.SessionConfig.Modes
+						a.markBots()
+					})
+				}
 			case agent.EventSession:
 				sid := strings.TrimSpace(ev.SessionID)
 				if sid == "" {
@@ -620,7 +617,7 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseBotPermissionMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot::" + b.ID + "::" + chatID,
 		MCPServers:   mgr.ResolveMCPServers(b.ID),
 		Environment:  mgr.ControlEnv(b.ID, chatID, nil),
@@ -711,7 +708,7 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseBotPermissionMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
 		MCPServers:   mgr.ResolveMCPServers(b.ID),
 		Environment:  mgr.ControlEnv(b.ID, wk.ChatID, nil),
@@ -792,7 +789,7 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseBotPermissionMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-grp-" + groupID + "-" + b.ID,
 		MCPServers:   mgr.ResolveMCPServers(b.ID),
 		Environment:  mgr.ControlEnv(b.ID, "", nil),
@@ -844,7 +841,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 			Model:        model,
 			Effort:       strings.TrimSpace(b.Effort),
 			ServiceTier:  strings.TrimSpace(b.ServiceTier),
-			Mode:         parseBotPermissionMode(prov, b.PermissionMode),
+			Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 			ThreadID:     "bot::" + b.ID + "::auto",
 			MCPServers:   mgr.ResolveMCPServers(b.ID),
 			Environment:  mgr.ControlEnv(b.ID, homeChatID, nil),

@@ -480,10 +480,17 @@ func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) [
 
 // ConvertPermissionChoices uses the same choices as the desktop composer.
 func ConvertPermissionChoices(provider agent.Provider, translate func(string) string) []PermissionOption {
-	choices := agent.PermissionChoices(provider)
+	return ConvertPermissions(agent.PermissionChoices(provider), translate)
+}
+
+func ConvertPermissions(choices []agent.PermissionOption, translate func(string) string) []PermissionOption {
 	out := make([]PermissionOption, 0, len(choices))
 	for _, choice := range choices {
-		out = append(out, PermissionOption{ID: choice.ID, Label: translate(choice.LabelKey)})
+		label := choice.Label
+		if choice.LabelKey != "" {
+			label = translate(choice.LabelKey)
+		}
+		out = append(out, PermissionOption{ID: choice.ID, Label: label})
 	}
 	return out
 }
@@ -1360,7 +1367,17 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	case agent.EventSession:
 		if ev.SessionID != "" && th.SessionID != ev.SessionID {
 			th.SessionID = ev.SessionID
+			th.Permissions = nil
 			e.persistLocked()
+		}
+	case agent.EventSessionConfig:
+		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
+			choices := agent.WorkspacePermissions(NormalizeProvider(th.Provider), ev.SessionConfig.Modes)
+			if len(choices) > 0 {
+				th.Permissions = ConvertPermissions(choices, func(key string) string { return i18n.T(e.prefs.Locale, key) })
+				pubKind = "thread.updated"
+				pubPayload = map[string]string{"thread_id": threadID}
+			}
 		}
 	case agent.EventSessionInfo:
 		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
@@ -1830,6 +1847,7 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 		cp.Title = t.customTitle
 	}
 	cp.queue = nil
+	cp.Permissions = slices.Clone(t.Permissions)
 	// An empty array lets clients clear cached queues and distinguish older hosts.
 	cp.QueuedMessages = make([]Message, 0, len(t.queue))
 	for _, queued := range t.queue {

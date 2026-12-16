@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"strings"
 )
 
@@ -56,51 +54,8 @@ func openCodeACPModeID(req RunRequest) string {
 	return id
 }
 
-func (r acpSessionResult) openCodeModes() []PermissionOption {
-	mode := r.configOptionByCategory("mode")
-	current := firstNonEmpty(string(r.reportedMode), mode.value(), string(r.Modes.CurrentModeID))
-	options := mode.allOptions()
-	if len(options) == 0 {
-		options = r.Modes.AvailableModes
-	}
-	var choices []PermissionOption
-	seen := make(map[string]bool)
-	for _, opt := range options {
-		id := firstNonEmpty(opt.Value, opt.ID)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		choices = append(choices, PermissionOption{
-			ID: PermissionMode(id), Current: id == current, Label: firstNonEmpty(opt.Name, opt.Label, id),
-			Description: opt.Description, FlagHint: id,
-		})
-	}
-	return choices
-}
-
-// OpenCode lists models with a separate CLI command. Only probe ACP when the
-// workspace's agent picker needs the session-specific catalog.
 func FetchOpenCodeModes(ctx context.Context, bin, cwd string) ([]PermissionOption, error) {
-	req := RunRequest{Provider: ProviderOpenCode, WorktreePath: cwd}
-	cmd, err := newCLIProcess(req, bin, buildOpenCodeACPArgs(req), nil)
-	if err != nil {
-		return nil, err
-	}
-	return withModelProbe(ctx, cmd, func(rpc modelProbeRPC) ([]PermissionOption, error) {
-		if _, err := rpc.initialize(map[string]any{}); err != nil {
-			return nil, err
-		}
-		raw, err := rpc.newSession(cwd)
-		if err != nil {
-			return nil, err
-		}
-		var session acpSessionResult
-		if err := json.Unmarshal(raw, &session); err != nil {
-			return nil, err
-		}
-		return session.openCodeModes(), nil
-	})
+	return FetchWorkspaceModes(ctx, ProviderOpenCode, bin, cwd)
 }
 
 // startOpenCodeACP runs OpenCode over its official Agent Client Protocol
@@ -134,27 +89,13 @@ func startOpenCodeACPWithArgsAndPool(
 ) (*RunHandle, error) {
 	mode := openCodeACPModeID(req)
 	return startACPWithPool(ctx, pool, binPath, acpConfig{
-		Label:        "opencode acp",
-		ProviderName: "OpenCode",
-		Args:         args,
-		ExtraEnv:     buildOpenCodeACPEnv(req),
-		ModeID:       mode,
-		ModePerTurn:  mode == "plan",
-		ResolveMode: func(session acpSessionResult, desired string) string {
-			modes := session.openCodeModes()
-			if len(modes) == 0 {
-				return desired
-			}
-			for _, mode := range modes {
-				if string(mode.ID) == desired {
-					return desired
-				}
-			}
-			if desired != "plan" && onEvent != nil {
-				onEvent(Event{Kind: EventLog, Text: fmt.Sprintf("opencode acp: mode %q unavailable, keeping current session mode", desired)})
-			}
-			return ""
-		},
+		Label:          "opencode acp",
+		ProviderName:   "OpenCode",
+		Args:           args,
+		ExtraEnv:       buildOpenCodeACPEnv(req),
+		ModeID:         mode,
+		ModePerTurn:    mode == "plan",
+		ResolveMode:    workspaceModeResolver("opencode acp", onEvent),
 		FormatToolCall: formatToolCall,
 	}, req, onEvent)
 }

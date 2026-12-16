@@ -562,14 +562,14 @@ func TestOpenCodeLegacyModes(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"modes":{"currentModeId":"legacy","availableModes":[{"id":"legacy","name":"Example","description":"Sample mode"},{"id":"legacy"}]}}`), &session); err != nil {
 		t.Fatal(err)
 	}
-	modes := session.openCodeModes()
+	modes := session.workspaceModes()
 	if len(modes) != 1 || modes[0].ID != "legacy" || !modes[0].Current || modes[0].Label != "Example" || modes[0].Description != "Sample mode" {
 		t.Fatalf("legacy modes=%+v", modes)
 	}
 	if err := json.Unmarshal([]byte(`{"configOptions":[{"id":"agent","category":"mode","options":[{"options":[{"value":"custom","name":"Custom"}]}]}]}`), &session); err != nil {
 		t.Fatal(err)
 	}
-	if got := session.openCodeModes(); len(got) != 1 || got[0].ID != "custom" {
+	if got := session.workspaceModes(); len(got) != 1 || got[0].ID != "custom" {
 		t.Fatalf("config modes=%+v", got)
 	}
 }

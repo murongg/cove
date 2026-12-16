@@ -18,9 +18,9 @@ func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.Session
 			th.ServiceTier = ""
 		}
 	}
-	if th.Provider == ProviderOpenCode && len(config.Modes) > 0 {
-		key := modelCatalogKey{ProviderOpenCode, a.effectiveWorkDir(th)}
-		catalog := a.workspaceCatalog(key, a.CLIStatus[agent.ProviderOpenCode])
+	if agent.UsesWorkspaceModes(agent.Provider(th.Provider)) && len(config.Modes) > 0 {
+		key := modelCatalogKey{th.Provider, a.effectiveWorkDir(th)}
+		catalog := a.workspaceCatalog(key, a.CLIStatus[agent.Provider(th.Provider)])
 		catalog.modes = config.Modes
 	}
 	if config.Mode != "" {

@@ -454,23 +454,13 @@ func (c *DesktopClient) stop(ctx context.Context) error {
 
 func parseResidentBotProvider(raw string) agent.Provider {
 	prov := agent.Provider(strings.ToLower(strings.TrimSpace(raw)))
+	if prov == "mimo" || prov == "mimo code" {
+		return agent.ProviderMiMoCode
+	}
 	if prov == "" {
 		return agent.ProviderClaude
 	}
 	return prov
-}
-
-func parseResidentBotMode(prov agent.Provider, raw string) agent.PermissionMode {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "accept edits":
-		return agent.NormalizePermissionMode(prov, agent.ModeClaudeAcceptEdits)
-	case "approve for me":
-		return agent.NormalizePermissionMode(prov, agent.ModeAuto)
-	case "full access":
-		return agent.NormalizePermissionMode(prov, agent.ModeClaudeBypass)
-	default:
-		return agent.NormalizePermissionMode(prov, agent.ModeAsk)
-	}
 }
 
 // newResidentBotExecutor bridges bots.Manager automations, look-around checks,
@@ -481,7 +471,7 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 			return "", errors.New("agent runner unavailable")
 		}
 		prov := parseResidentBotProvider(bot.Provider)
-		mode := parseResidentBotMode(prov, bot.PermissionMode)
+		mode := bots.ParsePermissionMode(prov, bot.PermissionMode)
 		var sb strings.Builder
 		sb.WriteString("You are acting as a persistent Cove Bot.\n")
 		if strings.TrimSpace(bot.Soul) != "" {

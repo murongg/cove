@@ -796,7 +796,7 @@ public struct ThreadDetailView: View {
     private func composerDock(thread: AgentThread) -> some View {
         let chips = store.composerChips(for: thread.id)
         let sendingAttachment = store.sendingAttachmentThreadIDs.contains(thread.id)
-        let choices = store.permissionChoices(for: thread.provider, legacy: true)
+        let choices = store.composerChoices(for: thread)
         let selected = store.composerPermission(for: thread)
         let active = selected == .host ? choices.first { $0.wireValue == thread.hostPermissionMode } ?? selected : selected
         return VStack(alignment: .leading, spacing: 7) {

@@ -2321,6 +2321,40 @@ func TestBotAsyncQuestions(t *testing.T) {
 	}
 }
 
+func TestBotWorkspaceModes(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Sample", TemplateID: "standup-digest", Provider: "opencode", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.openBotChat(b.ID, b.Chats[0].ID)
+	tt.Frame()
+	dir := mgr.Store().BotDir(b.Slug)
+	catalog := a.workspaceCatalog(modelCatalogKey{ProviderOpenCode, dir}, a.CLIStatus[agent.ProviderOpenCode])
+	catalog.modes = []agent.PermissionOption{{ID: "yolo", Label: "Sample mode"}, {ID: "plan", Label: "Review"}}
+	a.openBotPermPicker(b.ID, false, ui.Rect{X: 100, Y: 100})
+	tt.Advance(250 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bot-modes.png"), tt.Image())
+	}
+	if err := tt.Click("Sample mode"); err != nil {
+		t.Fatal(err)
+	}
+	raw := mgr.BotByID(b.ID).PermissionMode
+	if got := bots.ParsePermissionMode(agent.ProviderOpenCode, raw); got != "opencode:yolo" {
+		t.Fatalf("bot mode=%q from %q", got, raw)
+	}
+	if bots.ParsePermissionMode(agent.ProviderMiMoCode, raw) != agent.ModeMiMoCodeBuild {
+		t.Fatal("mode leaked to a different provider")
+	}
+}
+
 func TestBlockedSenderApproval(t *testing.T) {
 	for _, locale := range []string{"en", "zh-Hans"} {
 		t.Run(locale, func(t *testing.T) {

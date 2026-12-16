@@ -1333,6 +1333,10 @@ func TestHelperZCodeServer(t *testing.T) {
 			case "session/setModel":
 				setModel, _ = params["model"].(map[string]any)
 			case "session/send":
+				if scenario == "reject_mode" {
+					writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "unexpected send"}})
+					continue
+				}
 				sel, _ := params["modelSelection"].(map[string]any)
 				if sel == nil || !reflect.DeepEqual(setModel, sel) {
 					writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "missing or inconsistent model selection"}})
@@ -1449,6 +1453,10 @@ func TestHelperZCodeServer(t *testing.T) {
 			})
 
 		case "session/setMode":
+			if scenario == "reject_mode" {
+				writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "plan unavailable"}})
+				continue
+			}
 			if m, ok := params["mode"].(string); ok {
 				selectedMode = m
 			}
@@ -1515,6 +1523,10 @@ func TestHelperZCodeServer(t *testing.T) {
 			})
 
 		case "session/send":
+			if scenario == "reject_mode" {
+				writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "unexpected send"}})
+				continue
+			}
 			if isSteer, _ := params["steer"].(bool); isSteer && scenario == "steer_fallback" {
 				steeredText, _ := params["content"].(string)
 				writeObj(map[string]any{"id": id, "result": map[string]any{"accepted": true}})
@@ -2090,4 +2102,27 @@ func TestHelperZCodeServer(t *testing.T) {
 	nextLine:
 	}
 	os.Exit(0)
+}
+
+func TestZCodeResumeRejectedModeStopsSend(t *testing.T) {
+	t.Setenv("ZCODE_HOME", t.TempDir())
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	t.Setenv("COVE_TEST_ZCODE_SCENARIO", "reject_mode")
+	req := RunRequest{Provider: ProviderZCode, WorktreePath: t.TempDir(), SessionID: "mock-session", Prompt: "Sample", Mode: ModeZCodePlan}
+	events := make(chan Event, 32)
+	h, err := startZCodeAppServerWithArgs(t.Context(), os.Args[0], []string{"-test.run=^TestHelperZCodeServer$"}, req, func(e Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.Done()
+	close(events)
+	var failure string
+	for e := range events {
+		if e.Kind == EventError {
+			failure = e.Err
+		}
+	}
+	if !strings.Contains(failure, "session/setMode") || !strings.Contains(failure, "plan unavailable") {
+		t.Fatalf("expected mode failure before send, got %q", failure)
+	}
 }

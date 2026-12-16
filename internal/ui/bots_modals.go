@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/git"
@@ -658,6 +659,62 @@ func (a *App) renderCreateGroupModal(pal components.Palette, st *botsUIState) {
 	})
 }
 
+type botPermChoice struct {
+	canonical, label, desc string
+	danger                 bool
+}
+
+func (a *App) botPermChoices(prov agent.Provider, raw string, modes []agent.PermissionOption) ([]botPermChoice, string) {
+	if !agent.UsesWorkspaceModes(prov) {
+		return []botPermChoice{
+			{"Ask for approval", a.botPermissionLabel("Ask for approval"), a.t("bots.perm.askDesc"), false},
+			{"Accept edits", a.botPermissionLabel("Accept edits"), a.t("bots.perm.acceptEditsDesc"), false},
+			{"Approve for me", a.botPermissionLabel("Approve for me"), a.t("bots.perm.autoDesc"), false},
+			{"Full access", a.botPermissionLabel("Full access"), a.t("bots.perm.fullDesc"), true},
+		}, raw
+	}
+	selected := bots.ParsePermissionMode(prov, raw)
+	options := agent.WorkspacePermissions(prov, modes)
+	if len(options) == 0 {
+		options = agent.PermissionChoices(prov)
+	}
+	var choices []botPermChoice
+	for _, opt := range options {
+		id, label, desc := string(opt.ID), opt.Label, opt.Description
+		if opt.LabelKey != "" {
+			label, desc = a.t(opt.LabelKey), a.t(opt.DescKey)
+		}
+		if opt.ID == agent.ModeOpenCodeAllowAll {
+			id = "Full access"
+		}
+		if opt.ID == selected {
+			raw = id
+		}
+		choices = append(choices, botPermChoice{id, label, desc, opt.Danger})
+	}
+	return choices, raw
+}
+
+func (st *botsUIState) permissionWorkspace() (agent.Provider, string, string) {
+	if st.permPickerForSettings || st.mgr == nil {
+		return "", "", ""
+	}
+	b := st.mgr.BotByID(st.permPickerBotID)
+	if b == nil {
+		return "", "", ""
+	}
+	dir := st.mgr.Store().BotDir(b.Slug)
+	if st.viewKind == botViewWorker {
+		for _, w := range b.Workers {
+			if w.ID == st.activeWkID && w.WorktreePath != "" {
+				dir = w.WorktreePath
+				break
+			}
+		}
+	}
+	return parseBotProvider(b.Provider), dir, b.PermissionMode
+}
+
 func (a *App) openBotPermPicker(botID string, forSettings bool, anchor ui.Rect) {
 	st := a.ensureBotsState()
 	st.newMenuOpen = false
@@ -674,118 +731,119 @@ func (a *App) openBotPermPicker(botID string, forSettings bool, anchor ui.Rect) 
 	st.permPickerForSettings = forSettings
 	st.permPickerBotID = botID
 	st.permPickerAnchor = anchor
+	if prov, dir, _ := st.permissionWorkspace(); agent.UsesWorkspaceModes(prov) {
+		a.refreshWorkspaceModes(Provider(prov), dir)
+	}
 	a.markBots()
 }
 
 func (a *App) renderBotPermPickerPopover(pal components.Palette, st *botsUIState) {
-	openWatch := func() bool {
+	ui.Dynamic(func() {
 		a.sig.botsRev.Get()
-		return st.permPickerOpen
-	}
-	ui.DynamicOn(openWatch, func(open bool) {
-		if !open {
+		if !st.permPickerOpen {
 			return
 		}
 		dismiss := func() {
 			st.permPickerOpen = false
 			a.markBots()
 		}
-		winBounds := a.currentWinBounds()
-		curMode := botPermissionModes[0]
+		prov, dir, raw := st.permissionWorkspace()
 		if st.permPickerForSettings {
-			if strings.TrimSpace(a.BotsDefaultPermission) != "" {
-				curMode = a.BotsDefaultPermission
+			raw = a.BotsDefaultPermission
+		}
+		if raw == "" {
+			raw = botPermissionModes[0]
+		}
+		var modes []agent.PermissionOption
+		if catalog := a.modeCatalog(Provider(prov), dir); catalog != nil {
+			modes = catalog.modes
+		}
+		choices, curMode := a.botPermChoices(prov, raw, modes)
+
+		a.renderBotPermissionMenu(pal, st.permPickerAnchor, choices, curMode, dismiss, func(opt botPermChoice) {
+			st.permPickerOpen = false
+			if st.permPickerForSettings {
+				a.BotsDefaultPermission = opt.canonical
+				a.savePreferences()
+				a.markSettings()
+			} else if mgr := a.ensureBotsManager(); mgr != nil && st.permPickerBotID != "" {
+				_ = mgr.SetPermissionMode(st.permPickerBotID, opt.canonical)
+				a.showToast(a.tf("bots.toastPermUpdated", map[string]any{"mode": opt.label}))
 			}
-		} else if mgr := a.ensureBotsManager(); mgr != nil {
-			if b := mgr.BotByID(st.permPickerBotID); b != nil && strings.TrimSpace(b.PermissionMode) != "" {
-				curMode = b.PermissionMode
-			}
-		}
+			a.markBots()
+		})
+	})
+}
 
-		type permChoice struct {
-			canonical string
-			descKey   string
-			danger    bool
-		}
-		choices := []permChoice{
-			{"Ask for approval", "bots.perm.askDesc", false},
-			{"Accept edits", "bots.perm.acceptEditsDesc", false},
-			{"Approve for me", "bots.perm.autoDesc", false},
-			{"Full access", "bots.perm.fullDesc", true},
-		}
+func (a *App) renderBotPermissionMenu(pal components.Palette, anchor ui.Rect, choices []botPermChoice, curMode string, dismiss func(), apply func(botPermChoice)) {
+	const cardW float32 = 324
+	const estH float32 = 354
+	const pad float32 = 12
+	const gap float32 = 6
+	winBounds := a.currentWinBounds()
+	rawX := anchor.X
+	if anchor.W > 0 && winBounds.W > 0 && rawX+cardW+pad > winBounds.W {
+		rawX = anchor.X + anchor.W - cardW
+	}
+	rawY := anchor.Y + anchor.H + gap
+	if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
+		rawY = anchor.Y - gap - estH
+	}
+	px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
 
-		const cardW float32 = 324
-		const estH float32 = 248
-		const pad float32 = 12
-		const gap float32 = 6
-		anchor := st.permPickerAnchor
-		rawX := anchor.X
-		if anchor.W > 0 && winBounds.W > 0 && rawX+cardW+pad > winBounds.W {
-			rawX = anchor.X + anchor.W - cardW
-		}
-		rawY := anchor.Y + anchor.H + gap
-		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
-			rawY = anchor.Y - gap - estH
-		}
-		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
-
-		ui.Overlay(func() {
-			layer := ui.Box().Key("bot-perm-pop-layer").Modal().
-				OverlayShortcut(0, ui.KeyEscape, dismiss).
-				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(115))
-			layer.Children(func() {
-				components.MenuBackdrop("bot-perm-pop-backdrop", 115, dismiss).Label("Dismiss permission picker")
-				card := components.MenuCard(pal, "bot-perm-pop-card", px, py, cardW, 116)
-				card.Style(s.Padding(8), s.Gap(4)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6, 4, 6), s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.Icon(icons.shield).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						ui.Text(a.t("bots.permissionMode")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
-					})
-					for _, ch := range choices {
-						opt := ch
-						selected := strings.EqualFold(curMode, opt.canonical)
-						lbl := a.botPermissionLabel(opt.canonical)
-						desc := a.t(opt.descKey)
-						rowAttrs := []s.Attr{
-							s.Width(s.Fill), s.Padding(8, 10), s.Radius(9),
-							s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8),
-							s.Cursor(s.CursorPointer), components.HoverTransition,
-						}
-						if selected {
-							rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
-						} else {
-							rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
-						}
-						row := ui.ButtonBase().Key("bot-perm-opt-" + opt.canonical).Label(lbl).Style(rowAttrs...).OnClick(func() {
-							st.permPickerOpen = false
-							if st.permPickerForSettings {
-								a.BotsDefaultPermission = opt.canonical
-								a.savePreferences()
-								a.markSettings()
-							} else if mgr := a.ensureBotsManager(); mgr != nil && st.permPickerBotID != "" {
-								_ = mgr.SetPermissionMode(st.permPickerBotID, opt.canonical)
-								a.showToast(a.tf("bots.toastPermUpdated", map[string]any{"mode": lbl}))
+	ui.Overlay(func() {
+		layer := ui.Box().Key("bot-perm-pop-layer").Modal().
+			OverlayShortcut(0, ui.KeyEscape, dismiss).
+			Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(115))
+		layer.Children(func() {
+			components.MenuBackdrop("bot-perm-pop-backdrop", 115, dismiss).Label("Dismiss permission picker")
+			card := components.MenuCard(pal, "bot-perm-pop-card", px, py, cardW, 116)
+			card.Style(s.Padding(8), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6, 4, 6), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Icon(icons.shield).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+					ui.Text(a.t("bots.permissionMode")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+				})
+				ui.ScrollView().Key("bot-perm-scroll").Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						for _, ch := range choices {
+							opt := ch
+							selected := curMode == opt.canonical
+							lbl := opt.label
+							desc := opt.desc
+							rowAttrs := []s.Attr{
+								s.Width(s.Fill), s.Padding(8, 10), s.Radius(9),
+								s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8),
+								s.Cursor(s.CursorPointer), components.HoverTransition,
 							}
-							a.markBots()
-						})
-						row.Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								titleCol := pal.Text
-								if opt.danger {
-									titleCol = pal.Danger
-								}
-								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleCol), s.SingleLine(true))
-								ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-							})
 							if selected {
-								checkCol := pal.Success
-								if opt.danger {
-									checkCol = pal.Danger
-								}
-								ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(checkCol), s.NoShrink(true))
+								rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
+							} else {
+								rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
 							}
-						})
-					}
+							row := ui.ButtonBase().Key("bot-perm-opt-" + opt.canonical).Label(lbl).Style(rowAttrs...).OnClick(func() {
+								apply(opt)
+							})
+							row.Children(func() {
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									titleCol := pal.Text
+									if opt.danger {
+										titleCol = pal.Danger
+									}
+									ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleCol), s.SingleLine(true))
+									if desc != "" {
+										ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+									}
+								})
+								if selected {
+									checkCol := pal.Success
+									if opt.danger {
+										checkCol = pal.Danger
+									}
+									ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(checkCol), s.NoShrink(true))
+								}
+							})
+						}
+					})
 				})
 			})
 		})

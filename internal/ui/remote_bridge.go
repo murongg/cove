@@ -1040,6 +1040,9 @@ func (d *desktopRemoteAdapter) convertThreadWithDiffsLocked(th *Thread, repoName
 		PRURL:          prURL,
 	}
 
+	if catalog := d.app.modeCatalog(th.Provider, d.app.effectiveWorkDir(th)); catalog != nil && len(catalog.modes) > 0 {
+		out.Permissions = core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(th.Provider), catalog.modes), d.app.t)
+	}
 	out.CanManageQueue = true
 	out.QueuedMessages = make([]core.Message, 0, len(th.Queue))
 	for _, msg := range th.Queue {

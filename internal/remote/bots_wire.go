@@ -3,6 +3,7 @@ package remote
 import (
 	"encoding/json"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 )
 
@@ -45,13 +46,14 @@ type wireBot struct {
 }
 
 type wireBotsSnapshot struct {
-	Goals      map[string]bots.GoalBoard `json:"goals,omitempty"`
-	Bots       []*wireBot                `json:"bots"`
-	Groups     []wireBotGroup            `json:"groups"`
-	ActiveRuns []string                  `json:"active_runs,omitempty"`
-	HostName   string                    `json:"host_name,omitempty"`
-	Version    string                    `json:"version,omitempty"`
-	Repos      []string                  `json:"repos,omitempty"`
+	Modes      map[string][]agent.PermissionOption `json:"modes,omitempty"`
+	Goals      map[string]bots.GoalBoard           `json:"goals,omitempty"`
+	Bots       []*wireBot                          `json:"bots"`
+	Groups     []wireBotGroup                      `json:"groups"`
+	ActiveRuns []string                            `json:"active_runs,omitempty"`
+	HostName   string                              `json:"host_name,omitempty"`
+	Version    string                              `json:"version,omitempty"`
+	Repos      []string                            `json:"repos,omitempty"`
 }
 
 func toWireMessages(msgs []bots.BotMessage) []wireBotMessage {
@@ -137,6 +139,7 @@ func (wb *wireBot) toBot() *bots.Bot {
 
 func (s BotsSnapshot) MarshalJSON() ([]byte, error) {
 	ws := wireBotsSnapshot{
+		Modes:      s.Modes,
 		Goals:      s.Goals,
 		ActiveRuns: s.ActiveRuns,
 		HostName:   s.HostName,
@@ -164,6 +167,7 @@ func (s *BotsSnapshot) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	out := BotsSnapshot{
+		Modes:      ws.Modes,
 		Goals:      ws.Goals,
 		ActiveRuns: ws.ActiveRuns,
 		HostName:   ws.HostName,

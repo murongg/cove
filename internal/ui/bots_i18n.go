@@ -3,12 +3,18 @@ package coveui
 import (
 	"strings"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 )
 
 // botPermissionLabel translates canonical persisted permission mode keys into the active locale.
 func (a *App) botPermissionLabel(mode string) string {
+	if prefix, id, ok := strings.Cut(mode, ":"); ok && agent.UsesWorkspaceModes(agent.Provider(prefix)) {
+		return id
+	}
 	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "build", "plan":
+		return a.t("perm.opencode." + mode)
 	case "accept edits":
 		return a.t("bots.perm.acceptEdits")
 	case "approve for me":

@@ -1378,3 +1378,19 @@ func TestEnginePreservesExternalSyncMetadataOnPersist(t *testing.T) {
 		t.Fatalf("thread external metadata lost: %+v", reloaded.Threads)
 	}
 }
+
+func TestHeadlessWorkspaceModes(t *testing.T) {
+	th := &Thread{ID: "mock", SessionID: "session", Provider: "mimocode", Messages: []Message{{ID: "reply"}}}
+	e := &Engine{threads: []*Thread{th}, activeRuns: map[string]*activeRun{th.ID: {messageID: "reply"}}, bus: NewEventBus(8)}
+	for _, sid := range []string{"session", "stale"} {
+		e.applyAgentEvent(th.ID, "reply", agent.Event{Kind: agent.EventSessionConfig, SessionID: sid, SessionConfig: &agent.SessionConfig{Modes: []agent.PermissionOption{{ID: "yolo", Label: sid}}}})
+	}
+	snapshot := cloneThread(th, false)
+	if len(snapshot.Permissions) != 1 || snapshot.Permissions[0].ID != "mimocode:yolo" || snapshot.Permissions[0].Label != "session" {
+		t.Fatalf("modes = %v", snapshot.Permissions)
+	}
+	snapshot.Permissions[0].Label = "changed"
+	if th.Permissions[0].Label != "session" {
+		t.Fatal("shared mutable snapshot")
+	}
+}
