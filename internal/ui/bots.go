@@ -1620,7 +1620,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 			}
 			for _, m := range chat.Messages {
 				if m.ID == msgID {
-					a.renderBotMessage(pal, curBot, m)
+					a.renderBotMessage(pal, curBot, m, "")
 					return
 				}
 			}
@@ -1762,7 +1762,18 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	})
 }
 
-func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage) {
+func (a *App) renderBotMarkdown(b *bots.Bot, workdir, text string) {
+	if workdir == "" && b != nil {
+		workdir = a.bots.mgr.Store().BotDir(b.Slug)
+	}
+	// Keep retained links and nested image blocks scoped to the sender, even after a tab switch.
+	source := &Thread{WorktreePath: workdir}
+	defer a.bindRenderMarkdownContext(nil, source, &a.MarkdownOpts)()
+	opts := a.markdownLinkOptions(&a.MarkdownOpts, nil, source)
+	markdown.View(text, opts).Style(s.FontWeight(components.WeightRegular))
+}
+
+func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {
 	switch m.Kind {
 	case "origin":
 		components.Inset(pal).Style(s.Padding(8, 12)).Children(func() {
@@ -1821,7 +1832,7 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 				if m.Failed {
 					ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 				} else {
-					markdown.View(m.Text, &a.MarkdownOpts).Style(s.FontWeight(components.WeightRegular))
+					a.renderBotMarkdown(b, workdir, m.Text)
 				}
 			}
 			if m.Streaming && strings.TrimSpace(m.Text) != "" {
@@ -2572,7 +2583,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			}
 			for _, wm := range curWk.Messages {
 				if wm.ID == rowID {
-					a.renderBotMessage(pal, curBot, wm)
+					a.renderBotMessage(pal, curBot, wm, curWk.WorktreePath)
 					return
 				}
 			}
@@ -2723,7 +2734,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					continue
 				}
 				if m.Kind == "user" {
-					a.renderBotMessage(pal, &bots.Bot{}, m)
+					a.renderBotMessage(pal, &bots.Bot{}, m, "")
 					return
 				}
 				mb := mgr.BotByID(m.BotID)
@@ -2760,7 +2771,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							if m.Failed {
 								ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 							} else {
-								markdown.View(m.Text, &a.MarkdownOpts).Style(s.FontWeight(components.WeightRegular))
+								a.renderBotMarkdown(mb, "", m.Text)
 							}
 							if !m.Streaming {
 								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, false)

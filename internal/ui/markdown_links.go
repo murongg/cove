@@ -836,25 +836,25 @@ func (a *App) buildMarkdownLinkMenuFrom(m *ui.Menu, pane *ChatPane, th *Thread, 
 	}
 	localPath, line, col := parseLocalFileRef(dest, worktree)
 	isLocal := false
-	canPreview := false
+	textFile := false
 	if localPath != "" {
 		isLocal = strings.HasPrefix(lower, "file://")
 		if st, err := os.Stat(localPath); err == nil && !st.IsDir() {
 			isLocal = true
-			canPreview = th != nil && st.Mode().IsRegular() &&
+			textFile = st.Mode().IsRegular() &&
 				!isSupportedImageExt(localPath) && !isExternalDocumentExt(localPath)
 		}
 	}
 
 	if isLocal {
 		openLabel := a.t("link.openFile")
-		if canPreview {
+		if textFile && a.canPreviewFileLink(th) {
 			openLabel = a.t("link.previewInPanel")
 		}
 		m.Item(openLabel).OnClick(func() {
 			a.openMarkdownLinkFrom(pane, th, dest)
 		})
-		if canPreview && (line > 0 || isEditableCodeExt(localPath)) {
+		if textFile && (line > 0 || isEditableCodeExt(localPath)) {
 			m.Item(a.t("link.openInEditor")).OnClick(func() {
 				a.openLocalFileInEditor(localPath, line, col)
 			})

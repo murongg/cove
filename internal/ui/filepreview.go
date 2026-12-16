@@ -55,6 +55,12 @@ func readLocalPreviewFile(absPath, displayPath string) *DiffFile {
 	return newPreviewFile(name, path, text)
 }
 
+// Bot messages share Markdown callbacks with chat, but only the local
+// workspace mounts the file preview panel.
+func (a *App) canPreviewFileLink(th *Thread) bool {
+	return th != nil && a.activePage == "" && a.remoteWorkspace() == nil && !a.ShowSettings && !a.ShowOnboarding
+}
+
 func (a *App) openMarkdownLink(rawURL string) {
 	a.openMarkdownLinkFrom(nil, a.currentRenderThread(), rawURL)
 }
@@ -73,7 +79,10 @@ func (a *App) openMarkdownLinkFrom(pane *ChatPane, th *Thread, rawURL string) {
 		}
 		return
 	}
-	a.invalidatePreviewRequest()
+	canPreview := a.canPreviewFileLink(th)
+	if canPreview {
+		a.invalidatePreviewRequest()
+	}
 	req, initialThread := a.previewRequestSeq, a.ActiveThreadID
 	live := a.Win != nil
 	load := func() {
@@ -85,7 +94,7 @@ func (a *App) openMarkdownLinkFrom(pane *ChatPane, th *Thread, rawURL string) {
 		regular := st.Mode().IsRegular()
 		image := isImage && regular && st.Size() > 0 && st.Size() <= maxLocalImageBytes
 		var preview *DiffFile
-		if th != nil && regular && !isImage && !isExternalDocumentExt(path) {
+		if canPreview && regular && !isImage && !isExternalDocumentExt(path) {
 			displayPath := path
 			if rel, err := filepath.Rel(worktree, path); err == nil && filepath.IsLocal(rel) {
 				displayPath = rel
@@ -105,6 +114,9 @@ func (a *App) openMarkdownLinkFrom(pane *ChatPane, th *Thread, rawURL string) {
 				a.openImageLightboxWithList(collectThreadImages(th), path)
 				a.markOverlays()
 			case preview != nil:
+				if !a.canPreviewFileLink(th) {
+					return
+				}
 				if pane != nil {
 					tab := pane.currentTab()
 					if !slices.Contains(a.Panes, pane) || tab == nil || tab.ThreadID != th.ID {
