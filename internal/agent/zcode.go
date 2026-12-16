@@ -46,10 +46,6 @@ type zcodePendingPerm struct {
 	ch chan ApprovalDecision
 }
 
-type zcodePendingQuestion struct {
-	ch chan string
-}
-
 func buildZCodeAppServerArgs(_ RunRequest) []string {
 	return []string{"app-server", "--stdio"}
 }
@@ -137,7 +133,7 @@ func startZCodeAppServerWithArgs(
 		pendingPerms     = map[string]*zcodePendingPerm{}
 		questionMu       sync.Mutex
 		questionSeq      int
-		pendingQuestions = map[string]*zcodePendingQuestion{}
+		pendingQuestions = map[string]*questionRequest{}
 		sessionMu        sync.Mutex
 		sessionID        string
 		turnSubmitted    atomic.Bool
@@ -215,14 +211,9 @@ func startZCodeAppServerWithArgs(
 
 	resolveUserInput := func(questionID string, answer string) bool {
 		questionMu.Lock()
-		defer questionMu.Unlock()
-		q, ok := pendingQuestions[questionID]
-		if !ok || runCtx.Err() != nil {
-			return false
-		}
-		delete(pendingQuestions, questionID)
-		q.ch <- answer
-		return true
+		q := pendingQuestions[questionID]
+		questionMu.Unlock()
+		return q != nil && q.offer(answer)
 	}
 
 	callRPC := func(callCtx context.Context, method string, params any) (zcodeRPCMessage, error) {
@@ -873,34 +864,39 @@ func startZCodeAppServerWithArgs(
 		questionMu.Lock()
 		questionSeq++
 		qID := fmt.Sprintf("zcode-q-%d", questionSeq)
-		waitCh := make(chan string, 1)
-		pendingQuestions[qID] = &zcodePendingQuestion{ch: waitCh}
-		questionMu.Unlock()
-
-		emit(Event{
-			Kind:       EventQuestions,
-			QuestionID: qID,
-			Questions:  qs,
-		})
-
-		select {
-		case answer := <-waitCh:
-			// ZCode's strict user-input reply schema only allows action/content/reason.
-			replyToServer(msg, map[string]any{
-				"action": "accept",
-				"content": map[string]any{
-					"answer": answer,
-				},
-			})
-		case <-runCtx.Done():
+		// Both the legacy text resolver and structured cards must consume the same request exactly once.
+		reply := newQuestionRequest(runCtx, func(answers []QuestionAnswer) (any, bool) {
+			if answers == nil {
+				return nil, true
+			}
+			if len(answers) != len(qs) {
+				return nil, false
+			}
+			for i, answer := range answers {
+				for _, index := range answer.Selected {
+					if index < 0 || index >= len(qs[i].Options) {
+						return nil, false
+					}
+				}
+			}
+			text := FormatQuestionReply(qs, answers, "Other")
+			return text, text != ""
+		}, func(answer any) {
 			questionMu.Lock()
 			delete(pendingQuestions, qID)
 			questionMu.Unlock()
+			if answer == nil {
+				replyToServer(msg, map[string]any{"action": "decline", "reason": "Cancelled"})
+				return
+			}
 			replyToServer(msg, map[string]any{
-				"action": "decline",
-				"reason": "Cancelled",
+				"action":  "accept",
+				"content": map[string]any{"answer": answer},
 			})
-		}
+		})
+		pendingQuestions[qID] = reply
+		questionMu.Unlock()
+		emit(Event{Kind: EventQuestions, QuestionID: qID, Questions: qs, QuestionRequest: reply})
 	}
 
 	readerWG.Add(2)

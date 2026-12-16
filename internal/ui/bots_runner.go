@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,10 +86,15 @@ func (r *botActiveRuns) set(key string, cancel context.CancelFunc) {
 	r.cancels[key] = cancel
 }
 
-func (r *botActiveRuns) clear(key string) {
+func (r *botActiveRuns) clear(key string, ctx context.Context) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// A cancelled run may already have been replaced under the same key.
+	if ctx.Err() != nil {
+		return false
+	}
 	delete(r.cancels, key)
+	return true
 }
 
 func (r *botActiveRuns) cancel(key string) bool {
@@ -270,27 +276,50 @@ func (a *App) runBotStream(
 	runKey, msgID string,
 	req agent.RunRequest,
 	onSession func(string),
+	followUp func(sessionID, answer string),
 	onUpdate func(mutate func(*bots.BotMessage), persist bool),
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
 	st := a.ensureBotsState()
 	st.runs.set(runKey, cancel)
+	questions := &botQuestions{}
 	a.markBots()
 
 	go func() {
+		var textMu sync.Mutex
+		var textBuf, thinkBuf strings.Builder
+		var finished, failed bool
+		sessionID := req.SessionID
 		defer func() {
-			cancel()
-			st.runs.clear(runKey)
+			textMu.Lock()
+			ok, sid := finished && !failed, sessionID
+			textMu.Unlock()
 			a.postOnUI(func() {
-				delete(st.questions, msgID)
-				a.markBots()
+				defer cancel()
+				defer a.markBots()
+				// Release this slot and dispatch its queued answer in one UI callback.
+				if !st.runs.clear(runKey, ctx) || !ok {
+					delete(st.questions, msgID)
+					return
+				}
+				questions.cards = slices.DeleteFunc(questions.cards, func(card *QuestionCardState) bool { return !card.ReplyAsMessage })
+				if len(questions.cards) == 0 {
+					delete(st.questions, msgID)
+				}
+				questions.send = func(text string) bool {
+					if st.runs.isRunning(runKey) {
+						a.showToast(a.t("status.running"))
+						return false
+					}
+					followUp(sid, text)
+					return true
+				}
+				if len(questions.queued) > 0 {
+					questions.send(strings.Join(questions.queued, "\n\n"))
+					questions.queued = nil
+				}
 			})
 		}()
-
-		var textMu sync.Mutex
-		var textBuf strings.Builder
-		var thinkBuf strings.Builder
-		var finished bool
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
 		handleReady := make(chan struct{})
@@ -304,15 +333,26 @@ func (a *App) runBotStream(
 					ev.QuestionRequest.Reply(nil)
 					return
 				}
-				// A withdrawal has no request, but must still refresh the pending cards.
+				end := textBuf.Len()
 				a.postOnUI(func() {
-					if ctx.Err() == nil && ev.QuestionRequest != nil && ev.QuestionRequest.Pending() {
-						card := newQuestionCardState(ev.Questions, true)
-						card.ID = a.nextID("bot-question")
-						card.Responder = ev.QuestionRequest
-						st.questions[msgID] = append(st.questions[msgID], card)
+					// A withdrawal carries no new items but still invalidates the transcript row.
+					defer a.markBots()
+					if len(ev.Questions) == 0 {
+						return
 					}
-					a.markBots()
+					card := newQuestionCardState(ev.Questions, true)
+					card.ID = a.nextID("bot-question")
+					switch {
+					case ev.AsyncQuestionID != "":
+						card.ReplyAsMessage = true
+						card.SourceText, card.SourceEnd = ev.Text, end
+					case ev.QuestionRequest != nil && ev.QuestionRequest.Pending():
+						card.Responder = ev.QuestionRequest
+					default:
+						return
+					}
+					questions.cards = append(questions.cards, card)
+					st.questions[msgID] = questions
 				})
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
@@ -347,8 +387,11 @@ func (a *App) runBotStream(
 				if sid == "" {
 					sid = strings.TrimSpace(ev.Text)
 				}
-				if sid != "" && onSession != nil {
-					onSession(sid)
+				if sid != "" {
+					sessionID = sid
+					if onSession != nil {
+						onSession(sid)
+					}
 				}
 			case agent.EventThinking:
 				if ev.Text != "" {
@@ -391,6 +434,7 @@ func (a *App) runBotStream(
 					}
 				}, false)
 			case agent.EventError:
+				failed = true
 				errMsg := strings.TrimSpace(ev.Err)
 				if errMsg == "" {
 					errMsg = strings.TrimSpace(ev.Text)
@@ -407,6 +451,7 @@ func (a *App) runBotStream(
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
 				finished = true
+				failed = failed || ev.Outcome != ""
 				emptyTxt := a.t("bots.runEmptyOutput")
 				elapsedMS := time.Since(startedAt).Milliseconds()
 				var finalBotID, finalText string
@@ -591,6 +636,18 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		runKey, msgID,
 		req,
 		func(sid string) { _ = mgr.SetChatSessionID(botID, chatID, sid) },
+		func(sid, answer string) {
+			current := mgr.BotByID(botID)
+			if current == nil || current.Paused || parseBotProvider(current.Provider) != prov {
+				return
+			}
+			for _, ch := range current.Chats {
+				if ch.ID == chatID && ch.SessionID == sid {
+					a.startBotChatTurn(current, chatID, answer)
+					return
+				}
+			}
+		},
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateChatMessage(botID, chatID, msgID, mutate, persist)
 		},
@@ -670,6 +727,18 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 		runKey, msgID,
 		req,
 		func(sid string) { _ = mgr.SetWorkerSessionID(botID, workerID, sid) },
+		func(sid, answer string) {
+			current := mgr.BotByID(botID)
+			if current == nil || current.Paused || parseBotProvider(current.Provider) != prov {
+				return
+			}
+			for _, wk := range current.Workers {
+				if wk.ID == workerID && wk.SessionID == sid {
+					a.startBotWorkerTurn(current, workerID, answer)
+					return
+				}
+			}
+		},
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateWorkerMessage(botID, workerID, msgID, mutate, persist)
 		},
@@ -693,47 +762,62 @@ func (a *App) startBotGroupTurn(groupID, userText string) {
 		Text:   userText,
 	})
 	responders := mgr.ResolveGroupResponders(groupID, userText)
-	for _, responder := range responders {
-		b := responder
-		msg, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{
-			Kind:      "assistant",
-			BotID:     b.ID,
-			Streaming: true,
-		})
-		if err != nil {
-			continue
-		}
-		workDir := mgr.Store().BotDir(b.Slug)
-		_ = os.MkdirAll(workDir, 0o700)
-		prov := parseBotProvider(b.Provider)
-		model := strings.TrimSpace(b.Model)
-		if model == "" && a.DefaultModels != nil {
-			model = a.DefaultModels[Provider(prov)]
-		}
-		req := agent.RunRequest{
-			Provider:     prov,
-			WorktreePath: workDir,
-			Prompt:       buildBotTurnPrompt(b, a.lang(), userText, true),
-			Model:        model,
-			Effort:       strings.TrimSpace(b.Effort),
-			ServiceTier:  strings.TrimSpace(b.ServiceTier),
-			Mode:         parseBotPermissionMode(prov, b.PermissionMode),
-			ThreadID:     "bot-grp-" + groupID + "-" + b.ID,
-			MCPServers:   mgr.ResolveMCPServers(b.ID),
-			Environment:  mgr.ControlEnv(b.ID, "", nil),
-		}
-		runKey := a.botRunKey(botViewGroup, groupID+":"+b.ID)
-		msgID := msg.ID
-		a.runBotStream(
-			runKey, msgID,
-			req,
-			nil,
-			func(mutate func(*bots.BotMessage), persist bool) {
-				_ = mgr.UpdateGroupMessage(groupID, msgID, mutate, persist)
-			},
-		)
+	for _, b := range responders {
+		a.startBotGroupReply(mgr, groupID, b, userText, "")
 	}
 	a.markBots()
+}
+
+func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string) {
+	msg, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{
+		Kind:      "assistant",
+		BotID:     b.ID,
+		Streaming: true,
+	})
+	if err != nil {
+		return
+	}
+	workDir := mgr.Store().BotDir(b.Slug)
+	_ = os.MkdirAll(workDir, 0o700)
+	prov := parseBotProvider(b.Provider)
+	model := strings.TrimSpace(b.Model)
+	if model == "" && a.DefaultModels != nil {
+		model = a.DefaultModels[Provider(prov)]
+	}
+	req := agent.RunRequest{
+		Provider:     prov,
+		WorktreePath: workDir,
+		Prompt:       buildBotTurnPrompt(b, a.lang(), userText, sessionID == ""),
+		SessionID:    sessionID,
+		Model:        model,
+		Effort:       strings.TrimSpace(b.Effort),
+		ServiceTier:  strings.TrimSpace(b.ServiceTier),
+		Mode:         parseBotPermissionMode(prov, b.PermissionMode),
+		ThreadID:     "bot-grp-" + groupID + "-" + b.ID,
+		MCPServers:   mgr.ResolveMCPServers(b.ID),
+		Environment:  mgr.ControlEnv(b.ID, "", nil),
+	}
+	botID := b.ID
+	runKey := a.botRunKey(botViewGroup, groupID+":"+botID)
+	msgID := msg.ID
+	a.runBotStream(
+		runKey, msgID,
+		req,
+		nil,
+		func(sid, answer string) {
+			current, group := mgr.BotByID(botID), mgr.GroupByID(groupID)
+			if current == nil || current.Paused || parseBotProvider(current.Provider) != prov || group == nil || !slices.Contains(group.MemberBotIDs, botID) {
+				return
+			}
+			// A question in a group belongs to the speaking bot, even when its answer mentions another member.
+			if _, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: answer}); err == nil {
+				a.startBotGroupReply(mgr, groupID, current, answer, sid)
+			}
+		},
+		func(mutate func(*bots.BotMessage), persist bool) {
+			_ = mgr.UpdateGroupMessage(groupID, msgID, mutate, persist)
+		},
+	)
 }
 
 // newDesktopBotExecutor returns a live AgentExecutor for Automations, Look-around
