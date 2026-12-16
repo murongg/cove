@@ -185,6 +185,12 @@ func (a *App) openBotTemplatesModal() {
 	if st.tplSelectedID == "" {
 		st.tplSelectedID = "pr-reviewer"
 	}
+	if st.tplListScroll != nil {
+		st.tplListScroll.ScrollTo(0, 0)
+	}
+	if st.tplDetailScroll != nil {
+		st.tplDetailScroll.ScrollTo(0, 0)
+	}
 	st.templatesOpen.Set(true)
 	a.markBots()
 }
@@ -1688,40 +1694,48 @@ func (a *App) renderCreateBotRepoPopover(pal components.Palette, st *botsUIState
 // "What it does first", and "What's included" skill/trigger/connector breakdown).
 func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 	components.Modal(pal, st.templatesOpen, 920, "", func() {
-		ui.Dynamic(func() {
-			a.sig.botsRev.Get()
-			q := strings.ToLower(strings.TrimSpace(st.tplSearch.Get()))
-			rawTpls := bots.BuiltInTemplates()
-			allTpls := make([]bots.BotTemplate, 0, len(rawTpls))
-			for _, rt := range rawTpls {
-				allTpls = append(allTpls, a.localizedBotTemplate(rt))
-			}
+		if st.tplListScroll == nil {
+			st.tplListScroll = ui.NewScrollState()
+		}
+		if st.tplDetailScroll == nil {
+			st.tplDetailScroll = ui.NewScrollState()
+		}
+		listScroll := st.tplListScroll
+		detailScroll := st.tplDetailScroll
 
-			type catDef struct {
-				id       string
-				labelKey string
-			}
-			cats := []catDef{
-				{"", "bots.tpl.catAll"},
-				{"personal", "bots.tpl.catPersonal"},
-				{"writing", "bots.tpl.catWriting"},
-				{"learning", "bots.tpl.catLearning"},
-				{"life", "bots.tpl.catLife"},
-				{"planning", "bots.tpl.catPlanning"},
-				{"support", "bots.tpl.catSupport"},
-				{"coding", "bots.tpl.catCoding"},
-				{"release", "bots.tpl.catRelease"},
-				{"ops", "bots.tpl.catOps"},
-			}
-			catLabel := func(catID string) string {
-				for _, c := range cats {
-					if c.id == catID {
-						return a.t(c.labelKey)
-					}
+		rawTpls := bots.BuiltInTemplates()
+		allTpls := make([]bots.BotTemplate, 0, len(rawTpls))
+		for _, rt := range rawTpls {
+			allTpls = append(allTpls, a.localizedBotTemplate(rt))
+		}
+
+		type catDef struct {
+			id       string
+			labelKey string
+		}
+		cats := []catDef{
+			{"", "bots.tpl.catAll"},
+			{"personal", "bots.tpl.catPersonal"},
+			{"writing", "bots.tpl.catWriting"},
+			{"learning", "bots.tpl.catLearning"},
+			{"life", "bots.tpl.catLife"},
+			{"planning", "bots.tpl.catPlanning"},
+			{"support", "bots.tpl.catSupport"},
+			{"coding", "bots.tpl.catCoding"},
+			{"release", "bots.tpl.catRelease"},
+			{"ops", "bots.tpl.catOps"},
+		}
+		catLabel := func(catID string) string {
+			for _, c := range cats {
+				if c.id == catID {
+					return a.t(c.labelKey)
 				}
-				return catID
 			}
+			return catID
+		}
 
+		filterAndSelect := func() (string, []bots.BotTemplate, bots.BotTemplate, bool) {
+			q := strings.ToLower(strings.TrimSpace(st.tplSearch.Get()))
 			var filtered []bots.BotTemplate
 			for _, t := range allTpls {
 				if st.tplCategory != "" && t.Category != st.tplCategory {
@@ -1747,36 +1761,48 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 				st.tplSelectedID = selected.ID
 				foundSel = true
 			}
+			return q, filtered, selected, foundSel
+		}
 
-			// Top Header Bar
-			ui.Row().Style(
-				s.Width(s.Fill), s.Padding(0, 0, 12, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
-				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
-			).Children(func() {
-				ui.Text(a.t("bots.tpl.title")).Style(
-					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
-				)
-				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					components.GhostButton(pal, a.t("bots.tpl.fromLink"), icons.external, pal.TextSecondary, false).Key("tpl-hdr-import").OnClick(func() {
-						a.openImportBotModal()
-					})
-					components.SecondaryButton(pal, a.t("bots.tpl.blankBot"), icons.plus).Key("tpl-hdr-blank").OnClick(func() {
-						a.openCreateBotModal()
-					})
-					components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("tpl-hdr-close").OnClick(func() {
-						st.templatesOpen.Set(false)
-					})
+		// Top Header Bar
+		ui.Row().Style(
+			s.Width(s.Fill), s.Padding(0, 0, 12, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
+		).Children(func() {
+			ui.Text(a.t("bots.tpl.title")).Style(
+				s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text),
+			)
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				components.GhostButton(pal, a.t("bots.tpl.fromLink"), icons.external, pal.TextSecondary, false).Key("tpl-hdr-import").OnClick(func() {
+					a.openImportBotModal()
+				})
+				components.SecondaryButton(pal, a.t("bots.tpl.blankBot"), icons.plus).Key("tpl-hdr-blank").OnClick(func() {
+					a.openCreateBotModal()
+				})
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("tpl-hdr-close").OnClick(func() {
+					st.templatesOpen.Set(false)
 				})
 			})
+		})
 
-			// Two-Pane Body (Left ~56% catalog, Right ~44% live detail preview)
-			ui.Row().Style(s.Width(s.Fill), s.Height(520), s.Gap(0)).Children(func() {
-				// LEFT PANE: Search + Category pills + Grouped template list
-				ui.Column().Style(s.Grow(56), s.MinWidth(0), s.Height(s.Fill), s.Padding(12, 16, 0, 0), s.Gap(10)).Children(func() {
-					components.SearchInput(pal, st.tplSearch, a.t("bots.tpl.searchPlaceholder"), icons.search).Key("tpl-search-input")
+		// Keep SearchInput and both ScrollViews outside ui.Dynamic so clicking a
+		// template row or receiving background botsRev ticks never remounts the
+		// scroll containers and resets the list back to the top.
+		hasFilterKey := false
+		lastFilterKey := ""
+		hasDetailID := false
+		lastDetailID := ""
 
-					// Category filter pills
-					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
+		// Two-Pane Body (Left ~56% catalog, Right ~44% live detail preview)
+		ui.Row().Style(s.Width(s.Fill), s.Height(520), s.Gap(0)).Children(func() {
+			// LEFT PANE: Search + Category pills + Grouped template list
+			ui.Column().Style(s.Grow(56), s.MinWidth(0), s.Height(s.Fill), s.Padding(12, 16, 0, 0), s.Gap(10)).Children(func() {
+				components.SearchInput(pal, st.tplSearch, a.t("bots.tpl.searchPlaceholder"), icons.search).Key("tpl-search-input")
+
+				// Category filter pills
+				ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
+					ui.Dynamic(func() {
+						a.sig.botsRev.Get()
 						for _, c := range cats {
 							cat := c
 							active := st.tplCategory == cat.id
@@ -1784,7 +1810,12 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 								s.Padding(4, 10), s.Radius(8), s.BorderWidth(1), s.Cursor(s.CursorPointer),
 								components.HoverTransition,
 							).OnClick(func() {
+								if st.tplCategory == cat.id {
+									return
+								}
 								st.tplCategory = cat.id
+								listScroll.ScrollTo(0, 0)
+								detailScroll.ScrollTo(0, 0)
 								a.markBots()
 							})
 							if active {
@@ -1803,9 +1834,20 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 							})
 						}
 					})
+				})
 
-					// Grouped scrollable template rows
-					ui.ScrollView().Key("tpl-list-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+				// Grouped scrollable template rows
+				ui.ScrollView().Key("tpl-list-scroll").TrackScroll(listScroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					ui.Dynamic(func() {
+						a.sig.botsRev.Get()
+						q, filtered, selected, foundSel := filterAndSelect()
+						filterKey := st.tplCategory + "\x00" + q
+						if hasFilterKey && filterKey != lastFilterKey {
+							listScroll.ScrollTo(0, 0)
+						}
+						lastFilterKey = filterKey
+						hasFilterKey = true
+
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(0, 4, 12, 0)).Children(func() {
 							lastCat := ""
 							for _, item := range filtered {
@@ -1822,6 +1864,9 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 									s.Width(s.Fill), s.Padding(8, 10), s.Radius(12), s.Align(s.Center), s.Gap(10),
 									s.Cursor(s.CursorPointer), components.HoverTransition,
 								).OnClick(func() {
+									if st.tplSelectedID == tpl.ID {
+										return
+									}
 									st.tplSelectedID = tpl.ID
 									a.markBots()
 								})
@@ -1851,16 +1896,26 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 						})
 					})
 				})
+			})
 
-				// RIGHT PANE: Detail Preview
-				ui.ScrollView().Key("tpl-detail-scroll").Style(
-					s.Grow(44), s.MinWidth(0), s.Height(s.Fill),
-					s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
-					s.Padding(14, 4, 14, 18),
-				).Children(func() {
+			// RIGHT PANE: Detail Preview
+			ui.ScrollView().Key("tpl-detail-scroll").TrackScroll(detailScroll).Style(
+				s.Grow(44), s.MinWidth(0), s.Height(s.Fill),
+				s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
+				s.Padding(14, 4, 14, 18),
+			).Children(func() {
+				ui.Dynamic(func() {
+					a.sig.botsRev.Get()
+					_, _, selected, foundSel := filterAndSelect()
 					if !foundSel {
 						return
 					}
+					if hasDetailID && selected.ID != lastDetailID {
+						detailScroll.ScrollTo(0, 0)
+					}
+					lastDetailID = selected.ID
+					hasDetailID = true
+
 					ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 						// Avatar + Title + Category/Provider
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {

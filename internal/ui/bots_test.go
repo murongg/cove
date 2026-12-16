@@ -1541,6 +1541,162 @@ func TestBotTemplatesBrowserMainstreamCategories(t *testing.T) {
 	}
 }
 
+func TestBotTemplatesClickPreservesListScrollPosition(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.openBotTemplatesModal()
+			tt.Advance(250 * time.Millisecond)
+
+			findTpl := func(id string) bots.BotTemplate {
+				for _, rt := range bots.BuiltInTemplates() {
+					if rt.ID == id {
+						return a.localizedBotTemplate(rt)
+					}
+				}
+				t.Fatalf("template %q not found", id)
+				return bots.BotTemplate{}
+			}
+
+			firstTpl := findTpl("personal-assistant")
+			ciTpl := findTpl("ci-failures")
+			webhookTpl := findTpl("webhook-ops")
+
+			firstRectBefore, ok := tt.Find(firstTpl.Name)
+			if !ok {
+				t.Fatalf("expected first template %q visible initially", firstTpl.Name)
+			}
+
+			// Scroll down inside the left template list until the bottom ops templates are in view.
+			listPt := ui.Point{X: firstRectBefore.X + firstRectBefore.W/2, Y: firstRectBefore.Y + firstRectBefore.H/2}
+			tt.Scroll(listPt, 0, 2000)
+			tt.Frame()
+
+			webhookBefore, ok := tt.Find(webhookTpl.Name)
+			if !ok {
+				t.Fatalf("expected %q rendered after scrolling down", webhookTpl.Name)
+			}
+			firstAfterScroll, ok := tt.Find(firstTpl.Name)
+			if !ok || firstAfterScroll.Y >= firstRectBefore.Y-50 {
+				t.Fatalf("expected list to have scrolled down (first row Y before=%.1f after=%.1f)", firstRectBefore.Y, firstAfterScroll.Y)
+			}
+
+			// Click a lower template row; the list must stay at its scrolled offset instead of jumping to the top.
+			scrollBeforeClick := a.bots.tplListScroll.Y()
+			if scrollBeforeClick <= 0 {
+				t.Fatalf("expected tplListScroll.Y() > 0 after scrolling down, got %.1f", scrollBeforeClick)
+			}
+			if err := tt.Click(webhookTpl.Name); err != nil {
+				t.Fatalf("click %q: %v", webhookTpl.Name, err)
+			}
+			tt.Frame()
+			if a.bots.tplSelectedID != "webhook-ops" {
+				t.Fatalf("expected tplSelectedID=webhook-ops, got %q", a.bots.tplSelectedID)
+			}
+			if got := a.bots.tplListScroll.Y(); got != scrollBeforeClick {
+				t.Fatalf("expected tplListScroll.Y() preserved across click: before=%.1f after=%.1f", scrollBeforeClick, got)
+			}
+
+			webhookAfter, ok := tt.Find(webhookTpl.Name)
+			if !ok {
+				t.Fatalf("expected %q to remain in tree after click", webhookTpl.Name)
+			}
+			if diff := webhookAfter.Y - webhookBefore.Y; diff < -8 || diff > 8 {
+				t.Fatalf("expected clicking template row to preserve scroll position: %q Y jumped from %.1f to %.1f", webhookTpl.Name, webhookBefore.Y, webhookAfter.Y)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-templates-scrolled-click-"+tc.name+".png"), tt.Image())
+			}
+
+			// Clicking another lower template row must also keep the list scroll offset stable
+			// while resetting the right detail pane scroll back to the top.
+			if a.bots.tplDetailScroll.MaxY() > 0 {
+				a.bots.tplDetailScroll.ScrollTo(0, a.bots.tplDetailScroll.MaxY())
+				tt.Frame()
+				if a.bots.tplDetailScroll.Y() <= 0 {
+					t.Fatalf("expected tplDetailScroll to scroll down before switching template")
+				}
+			}
+			ciBefore, ok := tt.Find(ciTpl.Name)
+			if !ok {
+				t.Fatalf("expected %q visible before second click", ciTpl.Name)
+			}
+			if err := tt.Click(ciTpl.Name); err != nil {
+				t.Fatalf("click %q: %v", ciTpl.Name, err)
+			}
+			tt.Frame()
+			if a.bots.tplSelectedID != "ci-failures" {
+				t.Fatalf("expected tplSelectedID=ci-failures, got %q", a.bots.tplSelectedID)
+			}
+			if got := a.bots.tplListScroll.Y(); got != scrollBeforeClick {
+				t.Fatalf("expected tplListScroll.Y() preserved across second click: before=%.1f after=%.1f", scrollBeforeClick, got)
+			}
+			if got := a.bots.tplDetailScroll.Y(); got != 0 {
+				t.Fatalf("expected tplDetailScroll.Y() reset to 0 on new template selection, got %.1f", got)
+			}
+			ciAfter, ok := tt.Find(ciTpl.Name)
+			if !ok {
+				t.Fatalf("expected %q to remain in tree after click", ciTpl.Name)
+			}
+			if diff := ciAfter.Y - ciBefore.Y; diff < -8 || diff > 8 {
+				t.Fatalf("expected second click to preserve scroll position: %q Y jumped from %.1f to %.1f", ciTpl.Name, ciBefore.Y, ciAfter.Y)
+			}
+
+			// Background bots updates while browsing must not reset the list scroll position either.
+			a.markBots()
+			tt.Frame()
+			if got := a.bots.tplListScroll.Y(); got != scrollBeforeClick {
+				t.Fatalf("expected background markBots to preserve tplListScroll.Y(): before=%.1f after=%.1f", scrollBeforeClick, got)
+			}
+			ciAfterBg, _ := tt.Find(ciTpl.Name)
+			if diff := ciAfterBg.Y - ciAfter.Y; diff < -8 || diff > 8 {
+				t.Fatalf("expected background markBots to preserve scroll position: Y changed from %.1f to %.1f", ciAfter.Y, ciAfterBg.Y)
+			}
+
+			// Switching categories should reset the list back to the top.
+			if err := tt.Click(a.t("bots.tpl.catAll")); err != nil {
+				t.Fatalf("click All category: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.tpl.catWriting")); err != nil {
+				t.Fatalf("click Writing category: %v", err)
+			}
+			tt.Frame()
+			if a.bots.tplCategory != "writing" {
+				t.Fatalf("expected writing category, got %q", a.bots.tplCategory)
+			}
+			if got := a.bots.tplListScroll.Y(); got != 0 {
+				t.Fatalf("expected category switch to reset tplListScroll.Y() to 0, got %.1f", got)
+			}
+			writingTpl := findTpl("writing-editor")
+			writingRect, ok := tt.Find(writingTpl.Name)
+			if !ok {
+				t.Fatalf("expected %q visible in writing category", writingTpl.Name)
+			}
+			if diff := writingRect.Y - firstRectBefore.Y; diff < -12 || diff > 12 {
+				t.Fatalf("expected category switch to start at top of list (first row Y=%.1f, writing-editor Y=%.1f)", firstRectBefore.Y, writingRect.Y)
+			}
+		})
+	}
+}
+
 func TestBotConnectorSetupURLsAndOAuthButtonGuard(t *testing.T) {
 	cases := []struct {
 		name   string
