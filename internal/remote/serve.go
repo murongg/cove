@@ -190,7 +190,7 @@ func RunServeCLI(args []string, version string) error {
 		Version:       version,
 		HookPort:      *hookPort,
 		Notifier:      notifier,
-	}, auth, runner, lock, startup{threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
+	}, auth, runner, lock, startup{botsDesktopOnly: !prefs.BotsResidentOn(), threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
 	if err != nil {
 		return fmt.Errorf("init cove core engine: %w", err)
 	}

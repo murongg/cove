@@ -213,6 +213,7 @@ type BotMessage struct {
 	ID             string          `json:"id"`
 	Kind           string          `json:"kind"` // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
 	Sender         string          `json:"sender,omitempty"`
+	SenderID       string          `json:"sender_id,omitempty"`
 	BotID          string          `json:"bot_id,omitempty"`
 	Channel        string          `json:"channel,omitempty"`
 	AuthStatus     string          `json:"auth_status,omitempty"`
@@ -231,6 +232,15 @@ type BotMessage struct {
 	WorkerRef      string          `json:"worker_ref,omitempty"`
 	ItemRef        string          `json:"item_ref,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
+}
+
+// OfferKind also resolves imported cards that only stored connector_id.
+func (m BotMessage) OfferKind() ConnectorKind {
+	if m.ConnectorKind != "" {
+		return m.ConnectorKind
+	}
+	kind, _ := NormalizeConnectorKind(m.ConnectorID)
+	return kind
 }
 
 // BotWorker links an isolated Git worktree execution to a Bot and one of its chats.

@@ -2905,7 +2905,7 @@ func (a *App) renderSimInboundModal(pal components.Palette, st *botsUIState) {
 					if mgr == nil || b == nil {
 						return
 					}
-					res, err := mgr.HandleInbound(context.Background(), bots.InboundEvent{
+					res, err := mgr.SimulateInbound(context.Background(), bots.InboundEvent{
 						BotID:        b.ID,
 						Connector:    ch.kind,
 						ChannelLabel: ch.label,

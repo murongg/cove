@@ -31,7 +31,18 @@ func CheckSender(bot *Bot, channel, senderID, senderName string) (AllowedUser, b
 	wantChan := strings.ToLower(strings.TrimSpace(channel))
 
 	for _, u := range bot.WhoCanAsk {
-		if u.Channel != "" && wantChan != "" && !strings.EqualFold(u.Channel, wantChan) {
+		if u.Channel != "" && !strings.EqualFold(u.Channel, wantChan) {
+			continue
+		}
+		// A transport display name can be changed to "Owner". Only trust stable IDs.
+		if wantChan == "telegram" || wantChan == "feishu" {
+			id := strings.TrimSpace(senderID)
+			// Older manual grants put the platform ID in Name and a slug in ID.
+			legacy := u.Channel == "" && !strings.EqualFold(u.Role, "owner") && id == u.Name &&
+				(wantChan == "feishu" && strings.HasPrefix(id, "ou_") || wantChan == "telegram" && strings.HasPrefix(id, "tg:"))
+			if id != "" && (id == u.ID || legacy) {
+				return u, true
+			}
 			continue
 		}
 		if wantID != "" && strings.EqualFold(strings.TrimSpace(u.ID), wantID) {
@@ -253,4 +264,39 @@ func GenerateSecret() string {
 	var b [32]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// CanApproveSender excludes simulations, webhooks and historical entries without a stable identity.
+func (msg BotMessage) CanApproveSender() bool {
+	if msg.Kind != "blocked" || msg.SenderID == "" || msg.SenderID == "owner" || msg.SenderID == "stranger" {
+		return false
+	}
+	switch msg.ConnectorKind {
+	case ConnectorFeishu:
+		return true
+	case ConnectorTelegram:
+		return strings.HasPrefix(msg.SenderID, "tg:") && msg.SenderID != "tg:0"
+	}
+	return false
+}
+
+// AllowBlockedSender resolves the original message under the write lock. A grant
+// applies to future requests on that channel only and never replays blocked input.
+func (m *Manager) AllowBlockedSender(botID, messageID string) error {
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
+	b := m.findBotLocked(botID)
+	if b != nil && len(b.Chats) > 0 {
+		for _, msg := range b.Chats[0].Messages {
+			if msg.ID == messageID && msg.CanApproveSender() {
+				return m.addAllowedUserLocked(b, AllowedUser{
+					ID: msg.SenderID, Name: msg.SenderID, Role: "Member",
+					Channel: string(msg.ConnectorKind), Source: connectorDisplayOrigin(msg.ConnectorKind),
+				})
+			}
+		}
+	}
+	m.endEdit()
+	return errors.New("blocked sender no longer available")
 }

@@ -64,6 +64,11 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 				ui.Dynamic(func() {
 					a.sig.botsRev.Get()
+					// A resident refresh replaces the bot snapshot while the inspector stays mounted.
+					b := st.mgr.BotByID(b.ID)
+					if b == nil {
+						return
+					}
 					switch st.inspectorTab.Get() {
 					case botInspConnectors:
 						a.renderBotInspConnectors(pal, b)
@@ -85,7 +90,8 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 			s.Width(s.Fill), s.Padding(8, 14), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			ui.Text(fmt.Sprintf("~/.cove/bots/%s/", b.Slug)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+			dir := st.mgr.Store().BotDir(b.Slug)
+			ui.Text(shortenLocalDisplayPath(dir, "")).Tooltip(dir).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 			components.SecondaryButton(pal, a.t("bots.simulateShort"), nil).Key("insp-foot-sim").OnClick(func() {
 				a.openSimInboundModal()
 			})
@@ -348,7 +354,7 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 		how = strings.ReplaceAll(strings.ReplaceAll(how, "{slug}", b.Slug), "{name}", b.Name)
 		how = strings.ReplaceAll(how, "{hook_id}", c.HookID)
 		swSig := ui.NewSignal(c.Enabled)
-		components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
+		components.Card(pal).Key("connector-" + b.ID + "-" + string(c.Kind)).Style(s.Padding(10, 12)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -368,6 +374,16 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 						})
 					})
 				})
+				if state := mgr.Connectors().State(b, c); state != "" {
+					color := pal.TextMuted
+					switch state {
+					case "connected":
+						color = pal.Success
+					case "missingSecret", "missingAppID", "failed", "retrying":
+						color = pal.Warning
+					}
+					ui.Text(a.t("bots.connection."+state)).Style(s.FontSize(12), s.TextColor(color))
+				}
 				components.Inset(pal).Style(s.Padding(6, 9)).Children(func() {
 					ui.Column().Style(s.Gap(2)).Children(func() {
 						ui.Text(a.tf("bots.conn.howLabel", map[string]any{"how": how})).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary))
@@ -537,7 +553,7 @@ func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {
 	components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			for _, u := range b.WhoCanAsk {
-				ui.Row().Key("who-"+u.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Key("who-"+u.Channel+"-"+u.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 					ui.Text(a.botSenderLabel(u.Name)+" · "+u.Source).Style(s.FontSize(12), s.TextColor(pal.Text))
 					if strings.EqualFold(u.Role, "owner") {
 						components.Badge(pal.SuccessBg, pal.Success, a.botRoleLabel(u.Role))

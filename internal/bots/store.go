@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/config"
 )
 
 const (
@@ -33,16 +36,13 @@ const (
 	tidyUndoRelPath       = "memory/.tidy-undo/MEMORY.md"
 )
 
-// DefaultBotsDir returns COVE_BOTS_DIR when set, otherwise ~/.cove/bots.
+// DefaultBotsDir resolves the same preferences and legacy workspace as the desktop.
 func DefaultBotsDir() string {
-	if envDir := strings.TrimSpace(os.Getenv("COVE_BOTS_DIR")); envDir != "" {
-		return envDir
+	if path, err := config.DefaultPath(); err == nil {
+		return WorkspaceDir(path)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return filepath.Join(".", ".cove", "bots")
-	}
-	return filepath.Join(home, ".cove", "bots")
+	home, _ := os.UserHomeDir()
+	return WorkspaceDir(filepath.Join(home, ".cove", "preferences.json"))
 }
 
 // Store persists Bots, Groups, Markdown memory files, and run logs atomically on disk.
@@ -227,18 +227,40 @@ func (s *Store) SaveBotItems(bot *Bot) error {
 
 // LoadBotSidecars reads automations.json, MEMORY.md, and items.json for slug.
 func (s *Store) LoadBotSidecars(slug string) (autos []Automation, mems []MemoryEntry, items []BotItem, ok bool) {
+	b := &Bot{Slug: slug}
+	_, err := s.refreshSidecars(b)
+	return b.Automations, b.Memories, b.Items, err == nil
+}
+
+func (s *Store) refreshSidecars(b *Bot) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	dir := s.BotDir(SanitizeSlug(slug))
+	dir := s.BotDir(SanitizeSlug(b.Slug))
 	if _, err := os.Stat(dir); err != nil {
-		return nil, nil, nil, false
+		return false, err
 	}
-	_ = readJSONIfExists(filepath.Join(dir, automationsFileName), &autos)
-	if raw, err := os.ReadFile(filepath.Join(dir, memoryFileName)); err == nil {
-		mems = ParseMemoryMarkdown(string(raw))
+	var autos []Automation
+	var items []BotItem
+	if err := readJSONIfExists(filepath.Join(dir, automationsFileName), &autos); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
 	}
-	_ = readJSONIfExists(filepath.Join(dir, itemsFileName), &items)
-	return autos, mems, items, true
+	if err := readJSONIfExists(filepath.Join(dir, itemsFileName), &items); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, memoryFileName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	changed := !reflect.DeepEqual(b.Automations, autos) || !reflect.DeepEqual(b.Items, items)
+	if changed {
+		b.Automations, b.Items = autos, items
+	}
+	// Markdown stores dates and facts only. Keep live IDs while the text is unchanged.
+	if string(raw) != FormatMemoryMarkdown(b.Memories) {
+		b.Memories = ParseMemoryMarkdown(string(raw))
+		changed = true
+	}
+	return changed, nil
 }
 
 // QueuePendingOffer appends a connector offer into <botDir>/.pending-offers.json
@@ -750,4 +772,20 @@ func newID() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+func (s *Store) saveAllowlist(bot *Bot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.currentMeta(bot)
+	if err != nil {
+		return err
+	}
+	current.WhoCanAsk = bot.WhoCanAsk
+	current.UpdatedAt = time.Now().UTC()
+	if err := writeJSONAtomic(filepath.Join(s.BotDir(bot.Slug), botMetaFileName), current); err != nil {
+		return err
+	}
+	bot.UpdatedAt = current.UpdatedAt
+	return nil
 }

@@ -313,11 +313,8 @@ func (a *App) ensureBotsState() *botsUIState {
 	return a.bots
 }
 
-// ensureBotsRuntimeWired attaches the live desktop executor, loopback ControlServer
-// (for `cove automations|bot` CLI calls), and background Scheduler whenever a.Runner
-// is available. It is idempotent so calling it both from InitBotsManager and later
-// from EnableLiveRuntime (after the first frame already created st.mgr with Runner==nil)
-// guarantees COVE_BOT_API and Scheduler are always live.
+// The first frame may create the manager before the desktop runner is ready.
+// Only a standalone desktop needs a scheduler of its own.
 func (a *App) ensureBotsRuntimeWired(mgr *bots.Manager) {
 	if mgr == nil || a.Runner == nil {
 		return
@@ -327,7 +324,7 @@ func (a *App) ensureBotsRuntimeWired(mgr *bots.Manager) {
 	if mgr.ControlURL() == "" {
 		_, _ = mgr.StartControlServer()
 	}
-	if a.openTerminal != nil {
+	if a.openTerminal != nil && a.resident == nil {
 		// Ensure scheduled automations and one-shot reminders fire even when
 		// desktop is running standalone without a separate cove serve instance.
 		mgr.Scheduler().Start(context.Background())
@@ -349,6 +346,14 @@ func (a *App) InitBotsManager(mgr *bots.Manager) {
 		})
 		mgr.SetOnChange(func() {
 			a.postOnUI(func() {
+				rev := mgr.Revision()
+				if d := a.resident; d != nil && d.lastBotRevision != rev {
+					d.lastBotRevision = rev
+					select {
+					case d.botChanges <- struct{}{}:
+					default:
+					}
+				}
 				a.markBots()
 				a.markSidebar()
 			})
@@ -397,11 +402,7 @@ func (a *App) ensureBotsManager() *bots.Manager {
 	var secrets bots.SecretStore
 	if dir == "" {
 		if strings.TrimSpace(a.PrefsPath) != "" {
-			if envDir := strings.TrimSpace(os.Getenv("COVE_BOTS_DIR")); envDir != "" {
-				dir = envDir
-			} else {
-				dir = filepath.Join(filepath.Dir(a.PrefsPath), "bots")
-			}
+			dir = bots.WorkspaceDir(a.PrefsPath)
 		} else {
 			// Isolated temp dir when running headless tests without PrefsPath.
 			tmp, err := os.MkdirTemp("", "cove-bots-ephemeral-*")
@@ -845,7 +846,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 									continue
 								}
 								for _, c := range b.Connectors {
-									if c.Enabled {
+									if mgr.Connectors().Connected(b, c.Kind) {
 										connCount++
 									}
 								}
@@ -1095,7 +1096,7 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				if !b.Paused {
 					activeConns := 0
 					for _, c := range b.Connectors {
-						if c.Enabled {
+						if mgr.Connectors().Connected(b, c.Kind) {
 							activeConns++
 						}
 					}
@@ -1266,6 +1267,7 @@ type botMsgSnapshot struct {
 	sender          string
 	channel         string
 	authStatus      string
+	senderAllowed   bool
 	botID           string
 	text            string
 	thinking        string
@@ -1325,21 +1327,17 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 			delete(st.questions, m.ID)
 		}
 	}
+	if m.Kind == "blocked" {
+		_, snap.senderAllowed = bots.CheckSender(b, string(m.ConnectorKind), m.SenderID, m.Sender)
+	}
 	if m.Kind == "offer_create_bot" && m.CreateBotOffer != nil {
 		snap.createBotLive = fmt.Sprintf("%s:%s:%s:%s", m.OfferStatus, m.CreateBotOffer.Name, m.CreateBotOffer.Provider, m.CreateBotOffer.CreatedBotID)
 	}
 	if m.Kind == "offer_connect" {
 		mgr := a.ensureBotsManager()
-		isConn := false
-		if b != nil && m.ConnectorKind != "" {
-			for _, cn := range b.Connectors {
-				if cn.Kind == m.ConnectorKind && cn.Enabled {
-					isConn = true
-					break
-				}
-			}
-		}
-		hasShared := mgr != nil && m.ConnectorKind != "" && mgr.HasReusableConnector(m.ConnectorKind)
+		kind := m.OfferKind()
+		isConn := mgr != nil && mgr.Connectors().Connected(b, kind)
+		hasShared := mgr != nil && kind != "" && mgr.HasReusableConnector(kind)
 		isBusy := st.offerBusyMsgID == m.ID
 		snap.offerLive = fmt.Sprintf("%v:%v:%v", isConn, hasShared, isBusy)
 	}
@@ -1855,7 +1853,20 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 			ui.Icon(icons.shield).Style(s.FontSize(14), s.TextColor(pal.Danger), s.NoShrink(true))
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Text(a.t("bots.blockedTitle")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger))
-				ui.Text(m.Text).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+				if !m.CanApproveSender() {
+					ui.Text(m.Text).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+					return
+				}
+				ui.Text(a.botConnectorName(m.ConnectorKind)+" · "+m.SenderID).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+				if _, ok := bots.CheckSender(b, string(m.ConnectorKind), m.SenderID, m.Sender); ok {
+					ui.Text(a.t("bots.senderAllowed")).Style(s.FontSize(12), s.TextColor(pal.Success))
+				} else {
+					components.SecondaryButton(pal, a.t("bots.allowSender"), nil).Key("allow-" + b.ID + "-" + m.ID).OnClick(func() {
+						if err := a.ensureBotsManager().AllowBlockedSender(b.ID, m.ID); err != nil {
+							a.showToast(a.t("bots.allowSenderFailed"))
+						}
+					})
+				}
 			})
 		})
 	case "offer_connect":
@@ -1956,12 +1967,7 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 func (a *App) renderInlineOfferConnectCard(pal components.Palette, b *bots.Bot, m bots.BotMessage) {
 	st := a.ensureBotsState()
 	mgr := a.ensureBotsManager()
-	kind := m.ConnectorKind
-	if kind == "" && m.ConnectorID != "" {
-		if k, ok := bots.NormalizeConnectorKind(m.ConnectorID); ok {
-			kind = k
-		}
-	}
+	kind := m.OfferKind()
 	var meta bots.ConnectorMeta
 	hasMeta := false
 	for _, item := range bots.ConnectorCatalog() {
@@ -1976,15 +1982,7 @@ func (a *App) renderInlineOfferConnectCard(pal components.Palette, b *bots.Bot, 
 		appName = a.botConnectorName(kind)
 	}
 
-	isConnected := m.OfferStatus == "connected"
-	if !isConnected && b != nil && kind != "" {
-		for _, cn := range b.Connectors {
-			if cn.Kind == kind && cn.Enabled {
-				isConnected = true
-				break
-			}
-		}
-	}
+	isConnected := mgr != nil && mgr.Connectors().Connected(b, kind)
 	isDismissed := !isConnected && m.OfferStatus == "dismissed"
 	hasShared := !isConnected && mgr != nil && kind != "" && mgr.HasReusableConnector(kind)
 	isBusy := st.offerBusyMsgID == m.ID

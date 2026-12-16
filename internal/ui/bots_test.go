@@ -2320,3 +2320,101 @@ func TestBotAsyncQuestions(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockedSenderApproval(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "en", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Synthetic"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{Kind: bots.ConnectorFeishu, Enabled: true}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := bots.InboundEvent{BotID: b.ID, Connector: bots.ConnectorFeishu, SenderName: "mock", SenderID: "ou_synthetic", ChannelLabel: "Feishu", ExternalKey: "feishu:synthetic"}
+			if _, err = mgr.HandleInbound(t.Context(), ev); err != bots.ErrUnauthorizedSender {
+				t.Fatal(err)
+			}
+			a.openBotChat(b.ID, b.Chats[0].ID)
+			a.resident = &residentDesktop{}
+			a.applyResidentStatus(remote.SyncStatus{ConnectorStatus: map[string]string{b.ID + ":feishu": "missingSecret"}})
+			defer func() { a.resident = nil }()
+			a.bots.inspectorTab.Set(botInspConnectors)
+			tt.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-approval-"+locale+".png"), tt.Image())
+			}
+			if _, ok := tt.Find(a.t("bots.connection.missingSecret")); !ok {
+				t.Fatal("missing credential not shown")
+			}
+			if _, ok := tt.Find(shortenLocalDisplayPath(mgr.Store().BotDir(b.Slug), "")); !ok {
+				t.Fatal("inspector does not show the active bot directory")
+			}
+			if err := tt.Click(a.t("bots.allowSender")); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if _, ok := bots.CheckSender(mgr.BotByID(b.ID), "feishu", ev.SenderID, ""); !ok {
+				t.Fatal("sender not approved")
+			}
+			if _, ok := bots.CheckSender(mgr.BotByID(b.ID), "telegram", ev.SenderID, "mock"); ok {
+				t.Fatal("grant leaked across channels")
+			}
+			if _, ok := tt.Find(a.t("bots.allowSender")); ok {
+				t.Fatal("duplicate approval offered")
+			}
+		})
+	}
+}
+
+func TestChannelOfferStatus(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "en", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, _, err := mgr.ImportFromDir("orca", t.TempDir(), "Owner", "mock", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{Kind: bots.ConnectorFeishu, Enabled: true}, ""); err != nil {
+				t.Fatal(err)
+			}
+			a.resident = &residentDesktop{}
+			defer func() { a.resident = nil }()
+			a.openBotChat(b.ID, b.Chats[0].ID)
+			count := len(b.Chats[0].Messages)
+			name := a.botConnectorName(bots.ConnectorFeishu)
+			for _, state := range []string{"missingSecret", "connected", "retrying"} {
+				a.applyResidentStatus(remote.SyncStatus{ConnectorStatus: map[string]string{b.ID + ":feishu": state}})
+				tt.Advance(300 * time.Millisecond)
+				label := "bots.offer.connectBtn"
+				if state == "connected" {
+					label = "bots.offer.connectedLabel"
+				}
+				if _, ok := tt.Find(a.tf(label, map[string]any{"name": name})); !ok {
+					t.Errorf("wrong offer action for %s", state)
+				}
+				_, already, err := mgr.OfferConnector(b.ID, "", bots.ConnectorFeishu, "")
+				if len(b.Chats[0].Messages) != count {
+					t.Error("duplicated imported offer")
+				}
+				if err != nil || already != (state == "connected") {
+					t.Errorf("desktop manager %s: already=%v err=%v", state, already, err)
+				}
+			}
+		})
+	}
+}

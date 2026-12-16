@@ -414,9 +414,6 @@ func (sc *Scheduler) EvaluateAt(now time.Time) int {
 				if len(fresh) == 0 {
 					continue
 				}
-				_, _ = sc.manager.UpdateAutomation(b.ID, au.ID, func(a *Automation) {
-					a.SeenEvents = nextSeen
-				})
 				var evSummary strings.Builder
 				evSummary.WriteString("Triggered by new external event(s):\n")
 				for _, ev := range fresh {
@@ -424,7 +421,7 @@ func (sc *Scheduler) EvaluateAt(now time.Time) int {
 					evSummary.WriteString(ev.Summary)
 					evSummary.WriteByte('\n')
 				}
-				if _, err := sc.manager.RunAutomationWithContext(b.ID, au.ID, false, evSummary.String()); err == nil {
+				if _, err := sc.manager.runAutomation(b.ID, au.ID, false, evSummary.String(), nextSeen); err == nil {
 					triggered++
 				}
 				continue

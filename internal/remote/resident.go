@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -28,15 +29,17 @@ import (
 // Only one workspace writer is admitted. Switches cancel SSE streams and drain
 // requests before the next writer loads the persisted workspace.
 type resident struct {
-	managed bool
-	opts    core.Options
-	auth    *AuthStore
-	client  *DesktopClient
-	private *http.Server
-	lock    *os.File
-	runs    *desktopRuns
-	botsMgr *bots.Manager
-	botsHub *botsHub
+	managed         bool
+	opts            core.Options
+	auth            *AuthStore
+	client          *DesktopClient
+	private         *http.Server
+	lock            *os.File
+	runs            *desktopRuns
+	botsMgr         *bots.Manager
+	botsHub         *botsHub
+	botsDesktopOnly bool
+	botsRunning     atomic.Bool
 
 	stopRequested chan struct{}
 	transition    sync.Mutex
@@ -90,11 +93,12 @@ func listenPrivate(dir string) (net.Listener, error) {
 }
 
 type startup struct {
-	threads  []config.SavedThread
-	addr     string
-	manual   bool
-	repos    []string
-	settings SyncSettings
+	botsDesktopOnly bool
+	threads         []config.SavedThread
+	addr            string
+	manual          bool
+	repos           []string
+	settings        SyncSettings
 }
 
 func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock *os.File, init startup) (*resident, error) {
@@ -115,34 +119,33 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	opts.Journal = runJournal{client}
 	var botsMgr *bots.Manager
 	var hub *botsHub
-	botsDir := strings.TrimSpace(os.Getenv("COVE_BOTS_DIR"))
-	if botsDir == "" {
-		botsDir = filepath.Join(client.root, "bots")
-	}
+	botsDir := bots.WorkspaceDir(opts.PrefsPath)
 	if bm, bmErr := bots.NewManager(botsDir, nil); bmErr == nil {
 		botsMgr = bm
+		if len(bm.Bots()) == 0 {
+			log.Printf("bots: no registered bots in %s", botsDir)
+		}
 		if runner != nil {
 			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr))
 			botsMgr.SetGoalExecutor(bots.NewGoalExecutor(runner))
 		}
 		_, _ = botsMgr.StartControlServer()
-		botsMgr.Scheduler().Start(context.Background())
-		botsMgr.Connectors().Start(context.Background())
 		hub = newBotsHub(botsMgr, runner)
 	} else {
 		log.Printf("bots runtime unavailable: %v", bmErr)
 	}
 	h := &resident{
-		stopRequested: make(chan struct{}),
-		opts:          opts,
-		managed:       !init.manual,
-		auth:          auth,
-		lock:          lock,
-		runs:          runs,
-		botsMgr:       botsMgr,
-		botsHub:       hub,
-		client:        client,
-		released:      make(chan struct{}),
+		stopRequested:   make(chan struct{}),
+		opts:            opts,
+		managed:         !init.manual,
+		auth:            auth,
+		lock:            lock,
+		runs:            runs,
+		botsMgr:         botsMgr,
+		botsHub:         hub,
+		botsDesktopOnly: init.botsDesktopOnly,
+		client:          client,
+		released:        make(chan struct{}),
 	}
 	if botsMgr != nil && hub != nil {
 		botsMgr.SetWorkerLauncher(func(botID, chatID, repoName, prompt string) (bots.BotWorker, error) {
@@ -156,6 +159,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 			return hub.launchWorker(eng, b, chatID, repoName, prompt)
 		})
 	}
+	h.runBots(!h.botsDesktopOnly)
 	close(h.released)
 	h.network.addr = init.addr
 	h.network.manual = init.manual && init.settings.RelayURL != ""
@@ -188,6 +192,21 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		return nil, err
 	}
 	return h, nil
+}
+
+// Only the resident owns transports and schedules, including while the UI is attached.
+func (h *resident) runBots(on bool) {
+	if h.botsMgr == nil || h.botsRunning.Swap(on) == on {
+		return
+	}
+	if on {
+		h.botsMgr.SyncWorkspace()
+		h.botsMgr.Scheduler().Start(context.Background())
+		h.botsMgr.Connectors().Start(context.Background())
+	} else {
+		h.botsMgr.Connectors().Stop()
+		h.botsMgr.Scheduler().Stop()
+	}
 }
 
 func (h *resident) load() error {
@@ -226,6 +245,10 @@ func (h *resident) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Route Bot inbound webhooks directly (authenticated via per-hook HMAC-SHA256)
 	// so webhooks stay reachable even while desktop attaches or detaches.
 	if h.botsMgr != nil && strings.HasPrefix(r.URL.Path, "/api/bots/") {
+		if !h.botsRunning.Load() {
+			http.Error(w, "bots paused", http.StatusServiceUnavailable)
+			return
+		}
 		h.botsMgr.WebhookHandler().ServeHTTP(w, r)
 		return
 	}
@@ -257,8 +280,7 @@ func (h *resident) close() {
 	}
 	if h.botsMgr != nil {
 		h.botsMgr.StopControlServer()
-		h.botsMgr.Connectors().Stop()
-		h.botsMgr.Scheduler().Stop()
+		h.runBots(false)
 	}
 	h.runs.close()
 	h.client.http.CloseIdleConnections()
@@ -303,6 +325,7 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	h.runBots(true)
 	h.released = make(chan struct{})
 	session := h.session
 	go h.serveStorage(session)
@@ -328,6 +351,7 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 		defer close(h.released)
 		h.session = nil
 		if !h.closed {
+			h.runBots(!h.botsDesktopOnly)
 			h.drain()
 			if err := h.load(); err != nil {
 				log.Printf("restore workspace: %v", err)

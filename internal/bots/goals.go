@@ -198,6 +198,14 @@ func (m *Manager) ChangeGoal(id string, c GoalChange) error {
 				return errors.New("skill proposal changed")
 			}
 			if c.Action == "accept" {
+				f, rev, err := m.lockWorkspace()
+				if err != nil {
+					return err
+				}
+				defer f.Close()
+				if err := m.invalidateWorkspace(f, rev); err != nil {
+					return err
+				}
 				name := "goal-" + newID()
 				if err := m.store.addAbility(b, name, name, g.Skill); err != nil {
 					return err

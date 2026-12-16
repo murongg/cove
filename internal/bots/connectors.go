@@ -11,7 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -221,7 +224,13 @@ func (wh *WebhookHandler) handleFeishuEvent(w http.ResponseWriter, r *http.Reque
 	}
 	if env.Header.EventType == "im.message.receive_v1" && len(env.Event) > 0 {
 		appID := conn.Settings["app_id"]
-		appSecret, _ := wh.manager.secrets.Get(conn.SecretRef)
+		// Unlike the authenticated WebSocket, an HTTP forwarder must prove
+		// the event came from a trusted source before we can grant sender IDs.
+		appSecret, err := wh.manager.secrets.Get(conn.SecretRef)
+		if err != nil || !VerifyWebhookSignature(appSecret, body, r.Header.Get(WebhookSignatureHeader)) {
+			http.Error(w, "invalid signature", http.StatusForbidden)
+			return
+		}
 		fc := NewFeishuConnector(wh.manager, bot.ID, appID, appSecret, conn.Settings["api_base"])
 		if _, err := fc.HandleEventPayload(r.Context(), env.Event, ""); errors.Is(err, ErrUnauthorizedSender) {
 			http.Error(w, "sender unauthorized", http.StatusForbidden)
@@ -290,7 +299,10 @@ func (tc *TelegramConnector) Start(ctx context.Context) error {
 			if runCtx.Err() != nil {
 				return
 			}
-			_, _ = tc.PollOnce(runCtx)
+			_, err := tc.PollOnce(runCtx)
+			if runCtx.Err() == nil {
+				tc.manager.Connectors().report(tc.botID, tc, err)
+			}
 			select {
 			case <-runCtx.Done():
 				return
@@ -357,12 +369,15 @@ func (tc *TelegramConnector) PollOnce(ctx context.Context) (int, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
 		return 0, err
 	}
+	if !parsed.OK {
+		return 0, errors.New("telegram getUpdates rejected")
+	}
 	processed := 0
 	for _, upd := range parsed.Result {
 		if upd.UpdateID >= tc.offset {
 			tc.offset = upd.UpdateID + 1
 		}
-		if upd.Message == nil || strings.TrimSpace(upd.Message.Text) == "" {
+		if upd.Message == nil || upd.Message.From.ID <= 0 || strings.TrimSpace(upd.Message.Text) == "" {
 			continue
 		}
 		chatID := upd.Message.Chat.ID
@@ -560,6 +575,9 @@ func (fc *FeishuConnector) runWSLoop(ctx context.Context) {
 		}
 		wsURL, err := fc.FetchWSEndpoint(ctx)
 		if err != nil {
+			if ctx.Err() == nil {
+				fc.manager.Connectors().report(fc.botID, fc, err)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -570,6 +588,7 @@ func (fc *FeishuConnector) runWSLoop(ctx context.Context) {
 		}
 		backoff = 2 * time.Second
 		if err := fc.serveWSConn(ctx, wsURL); err != nil && ctx.Err() == nil {
+			fc.manager.Connectors().report(fc.botID, fc, err)
 			select {
 			case <-ctx.Done():
 				return
@@ -584,11 +603,12 @@ func (fc *FeishuConnector) serveWSConn(ctx context.Context, wsURL string) error 
 	if err != nil {
 		return err
 	}
-	ws, err := websocket.DialConfig(cfg)
+	ws, err := cfg.DialContext(ctx)
 	if err != nil {
 		return err
 	}
 	defer ws.Close()
+	fc.manager.Connectors().report(fc.botID, fc, nil)
 
 	stopClose := context.AfterFunc(ctx, func() { _ = ws.Close() })
 	defer stopClose()
@@ -796,6 +816,9 @@ func (fc *FeishuConnector) HandleEventPayload(ctx context.Context, raw []byte, s
 	if senderID == "" {
 		senderID = ev.Sender.SenderID.UserID
 	}
+	if strings.TrimSpace(senderID) == "" || senderID == "owner" {
+		return InboundResult{}, ErrUnauthorizedSender
+	}
 	if senderDisplayName == "" {
 		senderDisplayName = senderID
 	}
@@ -867,11 +890,13 @@ type runningConnector struct {
 // ConnectorSupervisor reconciles active Telegram Long-Polling and Feishu local
 // WebSocket clients against Manager's enabled connectors and SecretStore.
 type ConnectorSupervisor struct {
-	mu      sync.Mutex
-	manager *Manager
-	ctx     context.Context
-	cancel  context.CancelFunc
-	active  map[string]runningConnector // key: botID + ":" + kind
+	reconcile sync.Mutex
+	status    map[string]string
+	mu        sync.Mutex
+	manager   *Manager
+	ctx       context.Context
+	cancel    context.CancelFunc
+	active    map[string]runningConnector // key: botID + ":" + kind
 }
 
 // NewConnectorSupervisor constructs a supervisor bound to Manager.
@@ -879,6 +904,7 @@ func NewConnectorSupervisor(mgr *Manager) *ConnectorSupervisor {
 	return &ConnectorSupervisor{
 		manager: mgr,
 		active:  make(map[string]runningConnector),
+		status:  make(map[string]string),
 	}
 }
 
@@ -896,12 +922,15 @@ func (cs *ConnectorSupervisor) Start(ctx context.Context) {
 
 // Stop terminates all running Telegram and Feishu connector loops cleanly.
 func (cs *ConnectorSupervisor) Stop() {
+	cs.reconcile.Lock()
+	defer cs.reconcile.Unlock()
 	cs.mu.Lock()
 	cancel := cs.cancel
 	cs.cancel = nil
 	cs.ctx = nil
 	old := cs.active
 	cs.active = make(map[string]runningConnector)
+	clear(cs.status)
 	cs.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -918,8 +947,71 @@ func (cs *ConnectorSupervisor) ActiveCount() int {
 	return len(cs.active)
 }
 
+// Status contains transport state only. Never send signatures or raw errors (which can contain tokens).
+func (cs *ConnectorSupervisor) Status() map[string]string {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return maps.Clone(cs.status)
+}
+
+// ApplyResidentStatus shares the resident's transport state with the desktop
+// and its loopback CLI. A local supervisor always owns its own state.
+func (cs *ConnectorSupervisor) ApplyResidentStatus(status map[string]string) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.ctx != nil || maps.Equal(cs.status, status) {
+		return false
+	}
+	cs.status = maps.Clone(status)
+	return true
+}
+
+func liveChannel(kind ConnectorKind) bool {
+	return kind == ConnectorTelegram || kind == ConnectorFeishu
+}
+
+// State returns an empty string for services without a persistent transport.
+func (cs *ConnectorSupervisor) State(b *Bot, c ConnectorConfig) string {
+	if !liveChannel(c.Kind) {
+		return ""
+	}
+	if b.Paused || !c.Enabled {
+		return "paused"
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if state := cs.status[b.ID+":"+string(c.Kind)]; state != "" {
+		return state
+	}
+	return "offline"
+}
+
+func (cs *ConnectorSupervisor) Connected(b *Bot, kind ConnectorKind) bool {
+	c, ok := findConnector(b, kind)
+	return ok && c.Enabled && (!liveChannel(kind) || cs.State(b, c) == "connected")
+}
+
+func (cs *ConnectorSupervisor) report(id string, conn Connector, err error) {
+	key := id + ":" + string(conn.Kind())
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.active[key].conn != conn {
+		return
+	}
+	state := "connected"
+	if err != nil {
+		state = "retrying"
+	}
+	if cs.status[key] != state {
+		log.Printf("bots: connector %s %s", key, state)
+		cs.status[key] = state
+	}
+}
+
 // Reconcile starts newly enabled connectors and stops paused, deleted, or changed ones.
 func (cs *ConnectorSupervisor) Reconcile() {
+	cs.reconcile.Lock()
+	defer cs.reconcile.Unlock()
 	cs.mu.Lock()
 	runCtx := cs.ctx
 	if runCtx == nil || cs.manager == nil {
@@ -933,10 +1025,16 @@ func (cs *ConnectorSupervisor) Reconcile() {
 		build func() Connector
 	}{}
 
-	for _, b := range cs.manager.Bots() {
-		if b.Paused {
-			continue
+	status := map[string]string{}
+	cs.manager.mu.RLock()
+	var configs []Bot
+	for _, b := range cs.manager.bots {
+		if !b.Paused {
+			configs = append(configs, Bot{ID: b.ID, Connectors: slices.Clone(b.Connectors)})
 		}
+	}
+	cs.manager.mu.RUnlock()
+	for _, b := range configs {
 		for _, c := range b.Connectors {
 			if !c.Enabled {
 				continue
@@ -946,6 +1044,7 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			case ConnectorTelegram:
 				tok, err := cs.manager.secrets.Get(c.SecretRef)
 				if err != nil || strings.TrimSpace(tok) == "" {
+					status[key] = "missingSecret"
 					continue
 				}
 				apiBase := c.Settings["api_base"]
@@ -962,7 +1061,12 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			case ConnectorFeishu:
 				sec, err := cs.manager.secrets.Get(c.SecretRef)
 				appID := strings.TrimSpace(c.Settings["app_id"])
-				if err != nil || strings.TrimSpace(sec) == "" || appID == "" {
+				if err != nil || strings.TrimSpace(sec) == "" {
+					status[key] = "missingSecret"
+					continue
+				}
+				if appID == "" {
+					status[key] = "missingAppID"
 					continue
 				}
 				apiBase := c.Settings["api_base"]
@@ -999,8 +1103,15 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			delete(cs.active, k)
 		}
 	}
+	for k, state := range status {
+		if cs.status[k] != state {
+			log.Printf("bots: connector %s %s", k, state)
+		}
+	}
 	for k, want := range desired {
+		status[k] = cs.status[k]
 		if _, ok := cs.active[k]; !ok {
+			status[k] = "connecting"
 			conn := want.build()
 			cs.active[k] = runningConnector{sig: want.sig, conn: conn}
 			toStart = append(toStart, struct {
@@ -1010,12 +1121,19 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			}{key: k, sig: want.sig, conn: conn})
 		}
 	}
+	cs.status = status
 	cs.mu.Unlock()
 
 	for _, c := range toStop {
 		_ = c.Stop()
 	}
 	for _, s := range toStart {
-		_ = s.conn.Start(runCtx)
+		if err := s.conn.Start(runCtx); err != nil {
+			log.Printf("bots: connector %s failed to start", s.key)
+			cs.mu.Lock()
+			delete(cs.active, s.key)
+			cs.status[s.key] = "failed"
+			cs.mu.Unlock()
+		}
 	}
 }

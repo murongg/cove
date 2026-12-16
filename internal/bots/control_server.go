@@ -609,29 +609,12 @@ func (cs *ControlServer) handleConnectors(w http.ResponseWriter, r *http.Request
 		return
 	}
 	type connectorStatus struct {
-		Kind      ConnectorKind     `json:"kind"`
-		Enabled   bool              `json:"enabled"`
-		HasSecret bool              `json:"has_secret"`
-		URL       string            `json:"url,omitempty"`
-		Name      string            `json:"name,omitempty"`
-		Settings  map[string]string `json:"settings,omitempty"`
+		connectorView
+		Settings map[string]string `json:"settings,omitempty"`
 	}
 	out := make([]connectorStatus, 0, len(b.Connectors))
 	for _, c := range b.Connectors {
-		hasSec := false
-		if c.SecretRef != "" {
-			if raw, err := cs.mgr.Secrets().Get(c.SecretRef); err == nil && strings.TrimSpace(raw) != "" {
-				hasSec = true
-			}
-		}
-		out = append(out, connectorStatus{
-			Kind:      c.Kind,
-			Enabled:   c.Enabled,
-			HasSecret: hasSec,
-			URL:       c.Settings["url"],
-			Name:      c.Settings["name"],
-			Settings:  c.Settings,
-		})
+		out = append(out, connectorStatus{cs.mgr.connectorView(b, c), c.Settings})
 	}
 	writeControlJSON(w, http.StatusOK, out)
 }

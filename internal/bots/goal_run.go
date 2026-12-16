@@ -293,7 +293,7 @@ func (m *Manager) finishGoal(id string, goal Goal, helper bool, out string, runE
 	chatID := ""
 	if notice != "" && len(b.Chats) > 0 {
 		msg := BotMessage{ID: "goal-" + goal.RunID, Kind: "assistant", BotID: id, CreatedAt: time.Now().UTC(), Text: fmt.Sprintf("**%s**\n\n%s", goal.Objective, notice)}
-		if err := m.store.appendGoalNotice(b, msg); err != nil {
+		if err := m.appendGoalNotice(b, msg); err != nil {
 			log.Printf("deliver goal %s: %v", goal.ID, err)
 		} else {
 			chatID = b.Chats[0].ID
@@ -309,7 +309,19 @@ func (m *Manager) finishGoal(id string, goal Goal, helper bool, out string, runE
 
 // A resident may have an older copy of chats and preferences than the desktop.
 // Append only to the current Home transcript, preserving unsaved streaming text.
-func (s *Store) appendGoalNotice(b *Bot, msg BotMessage) error {
+func (m *Manager) appendGoalNotice(b *Bot, msg BotMessage) error {
+	f, rev, err := m.lockWorkspace()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := m.invalidateWorkspace(f, rev); err != nil {
+		return err
+	}
+	s := m.store
+	if _, err := s.currentMeta(b); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	path := filepath.Join(s.BotDir(b.Slug), chatsFileName)

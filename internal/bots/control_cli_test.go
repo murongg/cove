@@ -692,3 +692,65 @@ func TestBotListAskCreateOfferStdioMCPMultiChatAndAutoMemory(t *testing.T) {
 		t.Fatalf("expected duplicate auto-memory ignored, got %d", len(dup))
 	}
 }
+
+func TestCLIWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	for _, key := range []string{"COVE_BOT_API", "COVE_BOT_AUTH", "COVE_BOT_TOKEN", "COVE_BOTS_DIR", "COVE_BOT_ID"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("COVE_DISABLE_KEYCHAIN", "1")
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	prefs := filepath.Join(dir, "custom", "preferences.json")
+	t.Setenv("COVE_PREFS_PATH", prefs)
+	m, err := NewManager(WorkspaceDir(prefs), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateBot(CreateBotInput{Name: "Synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := RunCLI([]string{"bot", "list"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Synthetic") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestCLIChannelOffer(t *testing.T) {
+	m, id := goalFixture(t)
+	t.Setenv("COVE_DISABLE_KEYCHAIN", "1")
+	t.Setenv("COVE_BOTS_DIR", m.Store().Root())
+	t.Setenv("COVE_BOT_ID", id)
+	t.Setenv("COVE_BOT_CHAT_ID", "")
+	m.Connectors().Start(t.Context())
+	defer m.Connectors().Stop()
+	if _, err := m.ConfigureConnector(id, ConnectorConfig{Kind: ConnectorFeishu, Enabled: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	api, err := m.StartControlServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.StopControlServer()
+	t.Setenv("COVE_BOT_AUTH", m.ControlToken())
+	for _, url := range []string{"", api} {
+		t.Setenv("COVE_BOT_API", url)
+		var out bytes.Buffer
+		if err := RunCLI([]string{"bot", "connectors", "--offer", "feishu", "--json"}, &out, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), `"already_connected": false`) {
+			t.Errorf("missing secret suppressed offer: %s", out.String())
+		}
+		out.Reset()
+		if err := RunCLI([]string{"bot", "connectors", "--json"}, &out, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), `"status": "missingSecret"`) {
+			t.Errorf("missing status: %s", out.String())
+		}
+	}
+}

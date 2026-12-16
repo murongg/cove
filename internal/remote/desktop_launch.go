@@ -27,7 +27,18 @@ func (c *DesktopClient) launch(ctx context.Context) error {
 		}
 		return cmd.Process.Release()
 	}
-	digest := sha256.Sum256([]byte(c.root + "\x00" + c.executable))
+	// launchd does not inherit the desktop process's custom workspace paths.
+	var env string
+	for _, key := range []string{"COVE_PREFS_PATH", "COVE_BOTS_DIR"} {
+		if val := os.Getenv(key); val != "" {
+			env += "<key>" + key + "</key><string>" + html.EscapeString(val) + "</string>"
+		}
+	}
+	identity := c.root + "\x00" + c.executable
+	if env != "" {
+		identity += "\x00" + env
+	}
+	digest := sha256.Sum256([]byte(identity))
 	label := fmt.Sprintf("dev.cove.core.%x", digest[:8])
 	target := fmt.Sprintf("gui/%d", os.Getuid())
 	plist := filepath.Join(c.root, "CoreLaunchAgent.plist")
@@ -44,13 +55,15 @@ func (c *DesktopClient) launch(ctx context.Context) error {
 		<string>--desktop-dir</string>
 		<string>%s</string>
 	</array>
-	<key>RunAtLoad</key>
+	<key>EnvironmentVariables</key>
+ <dict>%s</dict>
+ <key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
 	<string>%s</string>
 </dict>
 </plist>
-`, label, html.EscapeString(c.executable), html.EscapeString(c.root), html.EscapeString(filepath.Join(c.root, "serve.log")))
+`, label, html.EscapeString(c.executable), html.EscapeString(c.root), env, html.EscapeString(filepath.Join(c.root, "serve.log")))
 	if err := os.WriteFile(plist, []byte(data), 0600); err != nil {
 		return err
 	}

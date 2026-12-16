@@ -66,9 +66,7 @@ func newBotCLIClient() *botCLIClient {
 		}
 	}
 	if dir == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			dir = filepath.Join(home, ".cove", "bots")
-		}
+		dir = DefaultBotsDir()
 	}
 	tok := strings.TrimSpace(os.Getenv("COVE_BOT_AUTH"))
 	if tok == "" {
@@ -149,7 +147,12 @@ func (c *botCLIClient) doAPI(method, path string, body any, out any) error {
 }
 
 func (c *botCLIClient) openLocalManager() (*Manager, error) {
-	return NewManager(c.botsDir, nil)
+	mgr, err := NewManager(c.botsDir, nil)
+	if errors.Is(err, os.ErrPermission) {
+		// A sandbox may only write sidecars inside one bot directory.
+		return newManager(c.botsDir, nil, true)
+	}
+	return mgr, err
 }
 
 func isSandboxOrConnectError(err error) bool {
@@ -1108,6 +1111,32 @@ func (c *botCLIClient) runBotWorker(args []string, stdout, stderr io.Writer) err
 	}
 }
 
+type connectorView struct {
+	Status    string        `json:"status,omitempty"`
+	Kind      ConnectorKind `json:"kind"`
+	Enabled   bool          `json:"enabled"`
+	HasSecret bool          `json:"has_secret"`
+	URL       string        `json:"url,omitempty"`
+	Name      string        `json:"name,omitempty"`
+}
+
+func (m *Manager) connectorView(b *Bot, c ConnectorConfig) connectorView {
+	v := connectorView{Kind: c.Kind, Enabled: c.Enabled, URL: c.Settings["url"], Name: c.Settings["name"], Status: m.connectors.State(b, c)}
+	if c.SecretRef != "" {
+		raw, err := m.secrets.Get(c.SecretRef)
+		v.HasSecret = err == nil && strings.TrimSpace(raw) != ""
+	}
+	// A standalone CLI can diagnose configuration but cannot confirm a connection.
+	if v.Status == "offline" {
+		if !v.HasSecret {
+			v.Status = "missingSecret"
+		} else if c.Kind == ConnectorFeishu && strings.TrimSpace(c.Settings["app_id"]) == "" {
+			v.Status = "missingAppID"
+		}
+	}
+	return v
+}
+
 func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("bot connectors", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -1147,12 +1176,10 @@ func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer)
 			if b == nil {
 				return errors.New("bot not found")
 			}
-			for _, cn := range b.Connectors {
-				if cn.Kind == kind && cn.Enabled {
-					res.Kind = kind
-					res.AlreadyConnected = true
-					return nil
-				}
+			if mgr.Connectors().Connected(b, kind) {
+				res.Kind = kind
+				res.AlreadyConnected = true
+				return nil
 			}
 			// Queue into .pending-offers.json inside the bot folder so sandboxed runs
 			// never race with the desktop's streaming chats.json persistence.
@@ -1181,14 +1208,7 @@ func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer)
 		return nil
 	}
 
-	type connView struct {
-		Kind      ConnectorKind `json:"kind"`
-		Enabled   bool          `json:"enabled"`
-		HasSecret bool          `json:"has_secret"`
-		URL       string        `json:"url,omitempty"`
-		Name      string        `json:"name,omitempty"`
-	}
-	var list []connView
+	var list []connectorView
 	err = c.withAPIOrLocal(func() error {
 		return c.doAPI(http.MethodGet, "/v1/bots/"+url.PathEscape(botKey)+"/connectors", nil, &list)
 	}, func(mgr *Manager) error {
@@ -1197,19 +1217,7 @@ func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer)
 			return errors.New("bot not found")
 		}
 		for _, cn := range b.Connectors {
-			hasSec := false
-			if cn.SecretRef != "" {
-				if raw, gErr := mgr.Secrets().Get(cn.SecretRef); gErr == nil && strings.TrimSpace(raw) != "" {
-					hasSec = true
-				}
-			}
-			list = append(list, connView{
-				Kind:      cn.Kind,
-				Enabled:   cn.Enabled,
-				HasSecret: hasSec,
-				URL:       cn.Settings["url"],
-				Name:      cn.Settings["name"],
-			})
+			list = append(list, mgr.connectorView(b, cn))
 		}
 		return nil
 	})
@@ -1227,6 +1235,9 @@ func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer)
 		auth := "no-auth"
 		if cn.HasSecret {
 			auth = "signed-in"
+		}
+		if cn.Status != "" {
+			auth = cn.Status
 		}
 		fmt.Fprintf(stdout, "%s\tenabled=%v\t%s\t%s\n", cn.Kind, cn.Enabled, auth, cn.URL)
 	}
