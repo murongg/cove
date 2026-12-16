@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/process"
 )
 
 // CronSchedule represents a parsed standard 5-field cron expression:
@@ -193,7 +195,10 @@ func ParseOneShotTime(raw string, now time.Time) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid time %q (use RFC3339, YYYY-MM-DD HH:MM, HH:MM, or +10m)", raw)
 }
 
-const schedulerLeaseFile = ".scheduler.lease.json"
+const (
+	schedulerLeaseFile     = ".scheduler.lease.json"
+	schedulerLeaseLockFile = ".scheduler.lease.lock"
+)
 
 type schedulerLease struct {
 	OwnerID   string    `json:"owner_id"`
@@ -236,10 +241,31 @@ func (sc *Scheduler) SetEventPoller(fn EventPoller) {
 	sc.mu.Unlock()
 }
 
+func (sc *Scheduler) lockLease() (*os.File, error) {
+	lockPath := filepath.Join(sc.manager.store.Root(), schedulerLeaseLockFile)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := process.Lock(f); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 func (sc *Scheduler) acquireOrRenewLease(now time.Time) bool {
 	if sc.manager == nil || sc.manager.store == nil {
 		return true
 	}
+	// Serialize lease check-and-write across Desktop and Resident processes so
+	// two schedulers racing on an absent or expired lease cannot both claim it.
+	lock, err := sc.lockLease()
+	if err != nil {
+		return false
+	}
+	defer lock.Close()
+
 	leasePath := filepath.Join(sc.manager.store.Root(), schedulerLeaseFile)
 	if raw, err := os.ReadFile(leasePath); err == nil {
 		var cur schedulerLease
@@ -256,14 +282,19 @@ func (sc *Scheduler) acquireOrRenewLease(now time.Time) bool {
 		PID:       os.Getpid(),
 		ExpiresAt: now.Add(ttl),
 	}
-	_ = writeJSONAtomic(leasePath, next)
-	return true
+	return writeJSONAtomic(leasePath, next) == nil
 }
 
 func (sc *Scheduler) releaseLease() {
 	if sc.manager == nil || sc.manager.store == nil {
 		return
 	}
+	lock, err := sc.lockLease()
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+
 	leasePath := filepath.Join(sc.manager.store.Root(), schedulerLeaseFile)
 	raw, err := os.ReadFile(leasePath)
 	if err != nil {

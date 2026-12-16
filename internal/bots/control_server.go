@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -140,17 +141,59 @@ func (m *Manager) EnsureCLIShim() string {
 	if runtime.GOOS == "windows" {
 		shim := filepath.Join(binDir, "cove.cmd")
 		body := fmt.Sprintf("@echo off\r\n\"%s\" %%*\r\n", exe)
-		_ = os.WriteFile(shim, []byte(body), 0o700)
+		if err := writeExecutableAtomic(shim, []byte(body)); err != nil {
+			return ""
+		}
 		return binDir
 	}
 	shim := filepath.Join(binDir, "cove")
 	escaped := strings.ReplaceAll(exe, "'", "'\"'\"'")
 	body := fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\"\n", escaped)
-	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
+	if err := writeExecutableAtomic(shim, []byte(body)); err != nil {
 		return ""
 	}
-	_ = os.Chmod(shim, 0o700)
 	return binDir
+}
+
+// writeExecutableAtomic replaces path via same-directory temp file + rename so
+// concurrent Desktop and Resident turns never truncate an executing CLI shim
+// (ETXTBSY). Skips rewriting when the existing shim already matches.
+func writeExecutableAtomic(path string, data []byte) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		if info, statErr := os.Stat(path); statErr == nil && info.Mode().Perm() == 0o755 {
+			return nil
+		}
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".cove-shim-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // ControlEnv builds the environment overlay injected into Bot CLI agent runs so

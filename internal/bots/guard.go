@@ -2,6 +2,7 @@ package bots
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"cove/internal/process"
 )
 
 // ErrUnauthorizedSender is returned when an inbound caller is not in WhoCanAsk.
@@ -169,12 +172,18 @@ func (m *MemorySecretStore) Delete(key string) error {
 	return nil
 }
 
+const (
+	defaultKeychainService = "app.cove.bots"
+	secretsLockFile        = ".secrets.lock"
+)
+
 // LocalSecretStore uses macOS Keychain (`security` CLI, zero CGO) when available
 // and falls back to a private 0600 file outside bot folders on headless Linux/Windows.
 type LocalSecretStore struct {
 	mu           sync.Mutex
 	service      string
 	fallbackPath string
+	lockPath     string
 	useKeychain  bool
 }
 
@@ -200,12 +209,103 @@ func hasDarwinDefaultKeychain() bool {
 	return err == nil && !info.IsDir()
 }
 
+func canonicalSecretRoot(rootDir string) string {
+	rootDir = strings.TrimSpace(rootDir)
+	if rootDir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(rootDir)
+	if err != nil {
+		abs = filepath.Clean(rootDir)
+	}
+	// Walk up to the longest existing ancestor so symlinked prefixes
+	// (e.g. /var -> /private/var on macOS) resolve identically whether or
+	// not rootDir has been created yet.
+	cur := abs
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// isDefaultDesktopBotsDir compares against the unoverridden OS-standard desktop
+// bots paths (ignoring COVE_PREFS_PATH and COVE_BOTS_DIR) so existing macOS
+// users keep their "app.cove.bots" Keychain entries without migration while
+// isolated profiles receive a distinct scoped service name.
+func isDefaultDesktopBotsDir(canonRoot string) bool {
+	var base string
+	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
+		base = filepath.Join(dir, "cove")
+	} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		base = filepath.Join(home, ".cove")
+	} else {
+		return false
+	}
+	for _, candidate := range []string{
+		filepath.Join(base, "bots"),
+		filepath.Join(base, "background", "bots"),
+	} {
+		if canonRoot == canonicalSecretRoot(candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func keychainServiceName(rootDir string) string {
+	canon := canonicalSecretRoot(rootDir)
+	if canon == "" || isDefaultDesktopBotsDir(canon) {
+		return defaultKeychainService
+	}
+	sum := sha256.Sum256([]byte(canon))
+	return defaultKeychainService + "." + hex.EncodeToString(sum[:6])
+}
+
 func NewLocalSecretStore(rootDir string) *LocalSecretStore {
 	return &LocalSecretStore{
-		service:      "app.cove.bots",
+		service:      keychainServiceName(rootDir),
 		fallbackPath: filepath.Join(rootDir, ".secrets.json"),
+		lockPath:     filepath.Join(rootDir, secretsLockFile),
 		useKeychain:  hasDarwinDefaultKeychain(),
 	}
+}
+
+// lockFallback serializes .secrets.json read-modify-write cycles across
+// Desktop and Resident processes so concurrent writes (such as MCP OAuth token
+// refresh racing with connector saves) cannot clobber each other.
+func (l *LocalSecretStore) lockFallback(createDir bool) (*os.File, error) {
+	if createDir {
+		if err := os.MkdirAll(filepath.Dir(l.lockPath), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.OpenFile(l.lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		if !createDir {
+			// A read-only rootDir cannot open the lockfile R/W, but POSIX flock
+			// still coordinates against an existing O_RDONLY handle.
+			f, err = os.OpenFile(l.lockPath, os.O_RDONLY, 0)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := process.Lock(f); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func (l *LocalSecretStore) Get(key string) (string, error) {
@@ -216,6 +316,11 @@ func (l *LocalSecretStore) Get(key string) (string, error) {
 		if err == nil {
 			return strings.TrimSpace(string(out)), nil
 		}
+	}
+	// If rootDir is read-only or does not exist yet, fall back to reading the
+	// atomic snapshot directly rather than failing Get on lock creation.
+	if lock, err := l.lockFallback(false); err == nil {
+		defer lock.Close()
 	}
 	m := l.readFallbackLocked()
 	v, ok := m[key]
@@ -234,6 +339,11 @@ func (l *LocalSecretStore) Set(key, value string) error {
 			return nil
 		}
 	}
+	lock, err := l.lockFallback(true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	m := l.readFallbackLocked()
 	m[key] = value
 	return writeJSONAtomic(l.fallbackPath, m)
@@ -245,6 +355,11 @@ func (l *LocalSecretStore) Delete(key string) error {
 	if l.useKeychain {
 		_ = exec.Command("security", "delete-generic-password", "-s", l.service, "-a", key).Run()
 	}
+	lock, err := l.lockFallback(true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	m := l.readFallbackLocked()
 	delete(m, key)
 	return writeJSONAtomic(l.fallbackPath, m)

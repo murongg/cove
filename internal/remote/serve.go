@@ -240,8 +240,28 @@ func RunServeCLI(args []string, version string) error {
 // RenderLaunchdPlist outputs a macOS LaunchAgent plist so `cove serve` runs
 // automatically on boot for an always-on Mac mini / Mac Studio host.
 func RenderLaunchdPlist(binaryPath, addr, hostName string) string {
+	return renderLaunchdPlist(binaryPath, addr, hostName, "/tmp/cove-serve.out.log", "/tmp/cove-serve.err.log", os.Getenv)
+}
+
+func renderLaunchdPlist(binaryPath, addr, hostName, outLogPath, errLogPath string, getenv func(string) string) string {
 	if binaryPath == "" {
 		binaryPath = "/usr/local/bin/cove"
+	}
+	var envBlock strings.Builder
+	for _, key := range launchAgentEnvKeys {
+		if val := getenv(key); val != "" {
+			if envBlock.Len() == 0 {
+				envBlock.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
+			}
+			envBlock.WriteString("    <key>")
+			envBlock.WriteString(escapeXML(key))
+			envBlock.WriteString("</key>\n    <string>")
+			envBlock.WriteString(escapeXML(val))
+			envBlock.WriteString("</string>\n")
+		}
+	}
+	if envBlock.Len() > 0 {
+		envBlock.WriteString("  </dict>\n")
 	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -258,17 +278,17 @@ func RenderLaunchdPlist(binaryPath, addr, hostName string) string {
     <string>--host-name</string>
     <string>%s</string>
   </array>
-  <key>RunAtLoad</key>
+%s  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/tmp/cove-serve.out.log</string>
+  <string>%s</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/cove-serve.err.log</string>
+  <string>%s</string>
 </dict>
 </plist>
-`, binaryPath, addr, hostName)
+`, escapeXML(binaryPath), escapeXML(addr), escapeXML(hostName), envBlock.String(), escapeXML(outLogPath), escapeXML(errLogPath))
 }
 
 // DefaultHostname returns the local machine's clean hostname for display in Cove Mobile.
