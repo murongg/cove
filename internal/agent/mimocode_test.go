@@ -206,3 +206,49 @@ esac
 	runner.CloseThread("mock-thread")
 	run(runner, "mock-session", "mock-session", "plan", models[2].ID)
 }
+
+func TestMiMoCodeWorkspaceModes(t *testing.T) {
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_modes")
+	pool := newACPSessionPool()
+	defer pool.CloseAll()
+	req := RunRequest{Provider: ProviderMiMoCode, WorktreePath: t.TempDir(), Prompt: "Sample"}
+	for _, tc := range []struct {
+		mode PermissionMode
+		want string
+	}{
+		{ModeMiMoCodeBuild, "configured"}, {"mimocode:Sample-X", "Sample-X"}, {ModePlan, ""},
+	} {
+		req.Mode = tc.mode
+		cfg := miMoCodeACPConfig(req, nil)
+		cfg.Args = []string{"-test.run=^TestHelperACPServer$"}
+		events := make(chan Event, 32)
+		h, err := startACPWithPool(t.Context(), pool, os.Args[0], cfg, req, func(e Event) { events <- e })
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-h.Done()
+		close(events)
+		var reply, failure string
+		var modes []PermissionOption
+		for e := range events {
+			switch e.Kind {
+			case EventText:
+				reply += e.Text
+			case EventError:
+				failure = e.Err
+			case EventSessionConfig:
+				modes = e.SessionConfig.Modes
+			}
+		}
+		if reply != tc.want || (tc.mode == ModePlan && !strings.Contains(failure, "plan")) || (tc.want != "" && (failure != "" || len(modes) != 3)) {
+			t.Errorf("mode %q got reply=%q error=%q choices=%v", tc.mode, reply, failure, modes)
+		}
+		req.ThreadID = "mock"
+	}
+	req.Mode = "mimocode:Sample-X"
+	spec, err := BuildInteractiveCommand(req, false)
+	if err != nil || !slices.Contains(spec.Command, "Sample-X") {
+		t.Fatalf("TUI args %v: %v", spec.Command, err)
+	}
+}

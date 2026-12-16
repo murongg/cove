@@ -1055,7 +1055,7 @@ func startACP(
 			if !commands.prepareGoal(initCtx, &req, emit) {
 				return runCtx.Err()
 			}
-			if req.Provider == ProviderHermes || req.Provider == ProviderOpenCode {
+			if req.Provider == ProviderHermes || UsesWorkspaceModes(req.Provider) {
 				emit(sessRes.configEvent(req.Provider))
 			}
 
@@ -1401,7 +1401,11 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 
 func configureACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), sessRes *acpSessionResult, label, mode string, req RunRequest) error {
 	// A missing read-only mode must never inherit a writable session default.
-	requirePlan := req.Provider == ProviderOpenCode && openCodeACPModeID(req) == "plan"
+	requirePlan := false
+	if UsesWorkspaceModes(req.Provider) {
+		id, _ := WorkspaceSelection(req.Provider, req.Mode)
+		requirePlan = id == "plan"
+	}
 	if requirePlan && mode == "" {
 		return fmt.Errorf("%s: read-only plan mode unavailable", label)
 	}
@@ -1442,7 +1446,7 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		// accepts mode; otherwise call session/set_mode directly.
 		modeOpt := sessRes.configOptionByCategory("mode")
 		if modeOpt.ID != "" && modeOpt.acceptsValue(mode) {
-			if req.Provider == ProviderOpenCode {
+			if UsesWorkspaceModes(req.Provider) {
 				// Some servers acknowledge the change without echoing configOptions.
 				sessRes.reportedMode = PermissionMode(mode)
 			}

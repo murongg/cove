@@ -171,7 +171,8 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		if model != "" {
 			args = append(args, "--model", model)
 		}
-		args = append(args, "--agent", string(NormalizePermissionMode(req.Provider, req.Mode)))
+		id, _ := WorkspaceSelection(req.Provider, req.Mode)
+		args = append(args, "--agent", id)
 
 	case ProviderHermes:
 		args = append(args, "chat", "--tui", "--accept-hooks", "--checkpoints")

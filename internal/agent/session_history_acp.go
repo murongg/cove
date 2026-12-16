@@ -42,7 +42,7 @@ func acpHistoryConfig(req RunRequest) (acpConfig, bool) {
 			FormatToolCall: formatToolCall,
 		}, true
 	case ProviderMiMoCode:
-		return miMoCodeACPConfig(req), true
+		return miMoCodeACPConfig(req, nil), true
 	case ProviderHermes:
 		return acpConfig{
 			Label:          "hermes acp",
