@@ -1115,6 +1115,8 @@
   "settings.extsync.notFound": "찾을 수 없음",
   "settings.extsync.startup": "시작 시 자동 동기화",
   "settings.extsync.startupDesc": "Cove 실행 시 Orca 및 T3 Code에서 새 프로젝트와 세션을 자동으로 가져옵니다.",
+  "settings.extsync.skipFolders": "Orca 폴더 작업 공간 건너뛰기",
+  "settings.extsync.skipFoldersDesc": "이후 가져올 때 해당 폴더와 세션을 건너뜁니다.",
   "settings.extsync.includeArchived": "보관된 항목 포함",
   "settings.extsync.includeArchivedDesc": "Orca 및 T3 Code에 보관된 프로젝트와 세션도 함께 가져옵니다.",
   "settings.extsync.orcaPath": "Orca 데이터 디렉터리",

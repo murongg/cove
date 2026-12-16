@@ -1115,6 +1115,8 @@
   "settings.extsync.notFound": "未找到",
   "settings.extsync.startup": "啟動時自動同步",
   "settings.extsync.startupDesc": "Cove 啟動時自動從 Orca 與 T3 Code 增量拉取新增專案與工作階段。",
+  "settings.extsync.skipFolders": "略過 Orca 資料夾工作區",
+  "settings.extsync.skipFoldersDesc": "之後匯入時將略過這些資料夾及其中的工作階段。",
   "settings.extsync.includeArchived": "包含已封存項目",
   "settings.extsync.includeArchivedDesc": "同時匯入 Orca 與 T3 Code 中已封存的專案與工作階段。",
   "settings.extsync.orcaPath": "Orca 資料目錄",

@@ -1073,3 +1073,25 @@ func TestReadDiffBlobsBatchesNormalMissingAndOversizedFiles(t *testing.T) {
 		t.Fatalf("expected trailing oversized blob to be truncated without deadlock, got len=%d", len(got["HEAD:big-last.txt"]))
 	}
 }
+
+func TestSkipBroadWorkspaceScans(t *testing.T) {
+	envs := []string{"HOME", "TMPDIR"}
+	if runtime.GOOS == "windows" {
+		envs = []string{"USERPROFILE", "TMP"}
+	}
+	for _, env := range envs {
+		t.Run(env, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "project", ".git"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if len(DiscoverSubRepoRelPaths(dir)) != 1 {
+				t.Fatal("missing nested repo")
+			}
+			t.Setenv(env, dir)
+			if got := DiscoverSubRepoRelPaths(dir); len(got) != 0 {
+				t.Fatalf("scanned %s: %v", env, got)
+			}
+		})
+	}
+}

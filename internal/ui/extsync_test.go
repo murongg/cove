@@ -132,6 +132,7 @@ func TestExternalSyncMergeIdempotencyAndLocalProtection(t *testing.T) {
 
 	// Verify preferences persistence round-trip preserves external sync fields.
 	app.ExternalSyncOnStartup = true
+	app.ExternalSyncSkipOrcaFolders = true
 	app.ExternalSyncIncludeArchived = true
 	done := make(chan error, 1)
 	app.savePreferencesAfter(func(err error) { done <- err })
@@ -147,6 +148,9 @@ func TestExternalSyncMergeIdempotencyAndLocalProtection(t *testing.T) {
 	}
 	reloaded, _ := newHeadlessApp(false, "en")
 	reloaded.ApplyPreferences(prefsPath, loaded)
+	if !reloaded.externalSyncOptions().SkipOrcaFolders {
+		t.Fatal("lost Orca folder filter")
+	}
 	if len(reloaded.Repos) != 1 || reloaded.Repos[0].ExternalSource != "t3code" || reloaded.Repos[0].ExternalID != "p-1" {
 		t.Fatalf("reloaded repo missing external metadata: %+v", reloaded.Repos)
 	}

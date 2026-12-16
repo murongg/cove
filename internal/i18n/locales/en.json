@@ -1115,6 +1115,8 @@
   "settings.extsync.notFound": "Not found",
   "settings.extsync.startup": "Sync on startup",
   "settings.extsync.startupDesc": "Automatically pull new projects and sessions from Orca and T3 Code when Cove launches.",
+  "settings.extsync.skipFolders": "Skip Orca folder workspaces",
+  "settings.extsync.skipFoldersDesc": "Skip these folders and their sessions on future imports.",
   "settings.extsync.includeArchived": "Include archived items",
   "settings.extsync.includeArchivedDesc": "Also import archived projects and threads from Orca and T3 Code.",
   "settings.extsync.orcaPath": "Orca data directory",

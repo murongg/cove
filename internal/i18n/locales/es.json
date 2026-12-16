@@ -1115,6 +1115,8 @@
   "settings.extsync.notFound": "No encontrado",
   "settings.extsync.startup": "Sincronizar al iniciar",
   "settings.extsync.startupDesc": "Importa automáticamente proyectos y sesiones nuevos de Orca y T3 Code al abrir Cove.",
+  "settings.extsync.skipFolders": "Omitir espacios de carpetas de Orca",
+  "settings.extsync.skipFoldersDesc": "Se omitirán estas carpetas y sus sesiones en futuras importaciones.",
   "settings.extsync.includeArchived": "Incluir archivados",
   "settings.extsync.includeArchivedDesc": "Importa también proyectos e hilos archivados de Orca y T3 Code.",
   "settings.extsync.orcaPath": "Directorio de datos de Orca",

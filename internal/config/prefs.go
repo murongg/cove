@@ -289,6 +289,7 @@ type Preferences struct {
 	RelayURL                    string `json:"relay_url,omitempty"`
 	RelayHostID                 string `json:"relay_host_id,omitempty"`
 	ExternalSyncOnStartup       bool   `json:"external_sync_on_startup,omitempty"`
+	ExternalSyncSkipOrcaFolders bool   `json:"external_sync_skip_orca_folders,omitempty"`
 	ExternalSyncIncludeArchived bool   `json:"external_sync_include_archived,omitempty"`
 	ExternalSyncOrcaPath        string `json:"external_sync_orca_path,omitempty"`
 	ExternalSyncT3CodePath      string `json:"external_sync_t3code_path,omitempty"`

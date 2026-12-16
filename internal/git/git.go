@@ -226,6 +226,23 @@ func DiscoverSubRepoRelPaths(workspaceRoot string) []string {
 	if err != nil {
 		return nil
 	}
+	// These broad session roots can contain unrelated, separately registered projects.
+	if filepath.Dir(abs) == abs {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	root, err := os.Stat(abs)
+	if err != nil {
+		return nil
+	}
+	for _, dir := range []string{home, os.TempDir(), "/tmp"} {
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		if st, err := os.Stat(dir); err == nil && os.SameFile(root, st) {
+			return nil
+		}
+	}
 	const (
 		maxDepth       = 2
 		maxVisitedDirs = 500

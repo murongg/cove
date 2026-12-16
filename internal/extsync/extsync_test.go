@@ -465,6 +465,10 @@ func TestPullOrcaProfileAndSessions(t *testing.T) {
 			('orca-sess-1', 'ep-2', 'i-hidden', 5, 5, 0, 1, 0, 'message', 'user', `+sqlite3.Quote(string(oldEpochMsg))+`);`,
 	)
 
+	filtered := PullOrca(context.Background(), Options{OrcaDataDir: orcaDir, SkipOrcaFolders: true})
+	if len(filtered.Repos) != 1 || len(filtered.Threads) != 2 || filtered.Threads[0].ExternalID != "orca-sess-1" || filtered.Threads[1].WorktreePath != extraWTPath {
+		t.Fatalf("filtered repos=%d threads=%d", len(filtered.Repos), len(filtered.Threads))
+	}
 	snap := PullOrca(context.Background(), Options{OrcaDataDir: orcaDir})
 	if len(snap.Sources) != 1 || !snap.Sources[0].Detected || snap.Sources[0].Err != "" {
 		t.Fatalf("unexpected orca status: %+v", snap.Sources)

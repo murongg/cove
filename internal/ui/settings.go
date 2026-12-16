@@ -656,6 +656,14 @@ func (a *App) renderSettingsExternalSync(pal components.Palette, startupTitle, s
 		})
 	})
 
+	skipTitle := a.t("settings.extsync.skipFolders")
+	components.SettingRow(pal, skipTitle, a.t("settings.extsync.skipFoldersDesc"), func() {
+		sig := ui.NewSignal(a.ExternalSyncSkipOrcaFolders)
+		components.Switch(pal, "set-extsync-skip-folders", sig, skipTitle, func(on bool) {
+			a.ExternalSyncSkipOrcaFolders = on
+			a.savePreferences()
+		})
+	})
 	orcaPlaceholder := shortenHomeDisplay(extsync.DefaultOrcaDataDir())
 	if orcaPlaceholder == "" {
 		orcaPlaceholder = "~/Library/Application Support/Orca"

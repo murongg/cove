@@ -173,6 +173,7 @@ type App struct {
 
 	// One-way external workspace sync (Orca / T3 Code -> Cove).
 	ExternalSyncOnStartup       bool
+	ExternalSyncSkipOrcaFolders bool
 	ExternalSyncIncludeArchived bool
 	ExternalSyncOrcaPath        string
 	ExternalSyncT3CodePath      string
@@ -428,6 +429,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.RelayURL = strings.TrimSpace(p.RelayURL)
 	a.RelayHostID = strings.TrimSpace(p.RelayHostID)
 	a.ExternalSyncOnStartup = p.ExternalSyncOnStartup
+	a.ExternalSyncSkipOrcaFolders = p.ExternalSyncSkipOrcaFolders
 	a.ExternalSyncIncludeArchived = p.ExternalSyncIncludeArchived
 	a.ExternalSyncOrcaPath = strings.TrimSpace(p.ExternalSyncOrcaPath)
 	a.ExternalSyncT3CodePath = strings.TrimSpace(p.ExternalSyncT3CodePath)
@@ -1386,6 +1388,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		RelayURL:                    strings.TrimSpace(a.RelayURL),
 		RelayHostID:                 strings.TrimSpace(a.RelayHostID),
 		ExternalSyncOnStartup:       a.ExternalSyncOnStartup,
+		ExternalSyncSkipOrcaFolders: a.ExternalSyncSkipOrcaFolders,
 		ExternalSyncIncludeArchived: a.ExternalSyncIncludeArchived,
 		ExternalSyncOrcaPath:        strings.TrimSpace(a.ExternalSyncOrcaPath),
 		ExternalSyncT3CodePath:      strings.TrimSpace(a.ExternalSyncT3CodePath),

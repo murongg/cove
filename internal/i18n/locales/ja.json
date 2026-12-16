@@ -1115,6 +1115,8 @@
   "settings.extsync.notFound": "未検出",
   "settings.extsync.startup": "起動時に自動同期",
   "settings.extsync.startupDesc": "Cove 起動時に Orca と T3 Code から新しいプロジェクトとセッションを自動取得します。",
+  "settings.extsync.skipFolders": "Orca のフォルダーワークスペースをスキップ",
+  "settings.extsync.skipFoldersDesc": "次回からこれらのフォルダーとセッションを取り込みません。",
   "settings.extsync.includeArchived": "アーカイブ済みを含める",
   "settings.extsync.includeArchivedDesc": "Orca と T3 Code のアーカイブ済みプロジェクト・セッションも取り込みます。",
   "settings.extsync.orcaPath": "Orca データディレクトリ",

@@ -30,6 +30,7 @@ type Options struct {
 	T3CodeHome string
 	// IncludeArchived includes archived projects and threads when true.
 	IncludeArchived bool
+	SkipOrcaFolders bool
 }
 
 // SourceStatus reports whether an external source was discovered locally.
