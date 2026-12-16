@@ -853,7 +853,9 @@ func (a *App) renderBotPermissionMenu(pal components.Palette, anchor ui.Rect, ch
 func (a *App) renderBotsNewMenuPopover(pal components.Palette, st *botsUIState) {
 	ui.Dynamic(func() {
 		a.sig.botsRev.Get()
-		if !st.newMenuOpen {
+		// Bots popovers mount at the root overlay layer, so gate them on the
+		// local Bots page to keep them from floating over Settings or other views.
+		if !st.newMenuOpen || a.sig.activePage.Get() != "bots" || a.sig.showSettings.Get() || a.hosts.current.Get() != nil {
 			return
 		}
 		const (
@@ -902,7 +904,7 @@ func (a *App) renderBotsNewMenuPopover(pal components.Palette, st *botsUIState) 
 func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUIState) {
 	ui.Dynamic(func() {
 		a.sig.botsRev.Get()
-		if st.ctxMenuKind == "" || st.ctxMenuID == "" {
+		if st.ctxMenuKind == "" || st.ctxMenuID == "" || a.sig.activePage.Get() != "bots" || a.sig.showSettings.Get() || a.hosts.current.Get() != nil {
 			return
 		}
 		mgr := a.ensureBotsManager()

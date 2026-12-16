@@ -817,6 +817,42 @@ func (a *App) markdownLinkOptions(base *markdown.Options, pane *ChatPane, th *Th
 	return opts
 }
 
+// remoteMarkdownOptions builds Markdown options for remote host prose.
+// Remote content must never inspect the local filesystem or fall back to the
+// hidden local workspace's active thread/repo for file links, images, previews,
+// code links, HTML details blocks, or bare #N references.
+func (a *App) remoteMarkdownOptions() *markdown.Options {
+	return &markdown.Options{
+		Theme:      a.MarkdownOpts.Theme,
+		Extensions: a.MarkdownOpts.Extensions,
+		Code:       a.MarkdownOpts.Code,
+		CodeBlock:  a.MarkdownOpts.CodeBlock,
+		Math:       a.MarkdownOpts.Math,
+		InlineMath: a.MarkdownOpts.InlineMath,
+		OnLink: func(rawURL string) {
+			dest := cleanMarkdownDest(rawURL)
+			lower := strings.ToLower(dest)
+			if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+				a.openExternalURL(dest)
+			}
+		},
+		LinkMenu: func(m *ui.Menu, rawURL string) {
+			dest := cleanMarkdownDest(rawURL)
+			lower := strings.ToLower(dest)
+			if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+				m.Item(a.t("link.openInBrowser")).OnClick(func() {
+					a.openExternalURL(dest)
+				})
+				m.Item(a.t("link.copyURL")).OnClick(func() {
+					a.writeClipboardText(dest)
+				})
+				m.Separator()
+				m.EditItems()
+			}
+		},
+	}
+}
+
 // buildMarkdownLinkMenu implements markdown.Options.LinkMenu, giving web links
 // and local file links tailored right-click actions alongside standard Copy and
 // Select All items.

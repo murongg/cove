@@ -112,6 +112,7 @@ func (a *App) closeTransientMenus() {
 	a.closeFontPicker()
 	a.closeModelPicker()
 	a.closeQuotaPopover()
+	a.closeBotsTransientMenus()
 	a.SimplePicker.Open = false
 	a.LangPicker.Open = false
 }

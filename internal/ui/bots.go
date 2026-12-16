@@ -2239,6 +2239,14 @@ func isHookTelemetryTool(label string) bool {
 // renderBotWorklog displays a calm, Orca-style collapsible summary row ("Worked 12s · 2 tool calls ▸")
 // instead of overflowing horizontal tool badges, expanding into selectable thinking + tool trace on click.
 func (a *App) renderBotWorklog(pal components.Palette, m bots.BotMessage) {
+	st := a.ensureBotsState()
+	if st.expandedWorklog == nil {
+		st.expandedWorklog = map[string]bool{}
+	}
+	a.renderBotWorklogWithState(pal, m, st.expandedWorklog, a.markBots)
+}
+
+func (a *App) renderBotWorklogWithState(pal components.Palette, m bots.BotMessage, expandedMap map[string]bool, onToggle func()) {
 	calls := m.ToolCalls
 	if len(calls) == 0 && len(m.Tools) > 0 {
 		calls = make([]bots.BotToolCall, 0, len(m.Tools))
@@ -2283,19 +2291,19 @@ func (a *App) renderBotWorklog(pal components.Palette, m bots.BotMessage) {
 		}
 	}
 
-	st := a.ensureBotsState()
-	expanded := st.expandedWorklog[m.ID]
+	expanded := expandedMap[m.ID]
 
 	ui.Column().Key("worklog-"+m.ID).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
 		toggle := ui.ButtonBase().Key("worklog-toggle-"+m.ID).Label(summary).Style(
 			s.Padding(3, 8, 3, 2), s.Radius(7), s.Align(s.Center), s.Gap(6),
 			s.Cursor(s.CursorPointer), s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
 		).OnClick(func() {
-			if st.expandedWorklog == nil {
-				st.expandedWorklog = map[string]bool{}
+			if expandedMap != nil {
+				expandedMap[m.ID] = !expandedMap[m.ID]
 			}
-			st.expandedWorklog[m.ID] = !st.expandedWorklog[m.ID]
-			a.markBots()
+			if onToggle != nil {
+				onToggle()
+			}
 		})
 		toggle.Children(func() {
 			if m.Streaming {

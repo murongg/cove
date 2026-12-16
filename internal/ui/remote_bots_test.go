@@ -14,6 +14,7 @@ import (
 	"cove/internal/core"
 	"cove/internal/remote"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 type fakeRemoteBotRunner struct{}
@@ -332,5 +333,336 @@ func TestRemoteBotsUnsupportedHostFallback(t *testing.T) {
 	tester.Advance(250 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "remote-bots-unsupported-dark-zh.png"), tester.Image())
+	}
+}
+
+func attachSyntheticRemoteBots(app *App, snap remote.BotsSnapshot) *remoteWorkspace {
+	host := remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic Remote"}
+	app.switchHost(host)
+	r := app.remoteWorkspace()
+	rb := r.ensureBots()
+	rb.loaded = true
+	rb.unsupported = false
+	rb.applySnapshot(snap)
+	app.setActivePage("bots")
+	return r
+}
+
+func TestRemoteBotsMarkdownIsolatesLocalFilesystemAndWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"light", false},
+		{"dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, "en")
+			defer app.Close()
+
+			wt := t.TempDir()
+			localFile := filepath.Join(wt, "secret-local.go")
+			if err := os.WriteFile(localFile, []byte("package secret\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			th := app.activeThread()
+			th.WorktreePath = wt
+			if repo := app.repoByID(th.RepoID); repo != nil {
+				repo.RemoteHost = "github.com"
+				repo.RemoteSlug = "acme/local-repo"
+			}
+
+			var openedURLs []string
+			var openedEditor []string
+			app.openURLFunc = func(u string) { openedURLs = append(openedURLs, u) }
+			app.openEditorFileFunc = func(_ int, path string, _, _ int) { openedEditor = append(openedEditor, path) }
+
+			fileURI := "file://" + filepath.ToSlash(localFile)
+			msgText := strings.Join([]string{
+				"[Local Relative](secret-local.go)",
+				"[Local URI](" + fileURI + ")",
+				"`secret-local.go:1`",
+				"#42",
+				"[Remote Docs](https://example.com/docs)",
+			}, "\n\n")
+
+			attachSyntheticRemoteBots(app, remote.BotsSnapshot{
+				Bots: []*bots.Bot{{
+					ID:       "rbot-1",
+					Name:     "Remote Reviewer",
+					Avatar:   "whale",
+					Provider: "claude",
+					Chats: []bots.BotChat{{
+						ID:    "rchat-1",
+						Title: "General",
+						Messages: []bots.BotMessage{{
+							ID:   "rmsg-1",
+							Kind: "assistant",
+							Text: msgText,
+						}},
+					}},
+				}},
+			})
+			tester.Frame()
+
+			// Verify clicking local file links, inline code file refs, and bare #42
+			// in remote bot Markdown NEVER touches the local filesystem or hidden local workspace.
+			for _, label := range []string{"Local Relative", "Local URI", "secret-local.go:1", "#42"} {
+				rect, ok := tester.Find(label)
+				if !ok {
+					t.Fatalf("expected paragraph %q to render, got %q", label, tester.Texts())
+				}
+				pt := ui.Point{X: rect.X + 8, Y: rect.Center().Y}
+				tester.ClickAt(pt)
+				tester.Frame()
+				tester.RightClickAt(pt)
+				tester.Frame()
+				if tester.HasText(app.t("link.openFile")) || tester.HasText(app.t("link.previewInPanel")) || tester.HasText(app.t("link.revealInFinder")) {
+					t.Fatalf("remote bot markdown link %q exposed local file context menu", label)
+				}
+				tester.Key(0, ui.KeyEscape)
+				tester.Frame()
+			}
+			if app.PreviewFile != nil || app.ShowDiff || app.LightboxImagePath != "" {
+				t.Fatalf("remote bot markdown opened local preview/diff/lightbox: preview=%v diff=%v lightbox=%q", app.PreviewFile != nil, app.ShowDiff, app.LightboxImagePath)
+			}
+			if len(openedURLs) != 0 || len(openedEditor) != 0 {
+				t.Fatalf("remote bot markdown opened local/workspace targets: urls=%v editor=%v", openedURLs, openedEditor)
+			}
+
+			// External https:// links in remote bot Markdown still open cleanly.
+			docsRect, ok := tester.Find("Remote Docs")
+			if !ok {
+				t.Fatalf("expected Remote Docs link to render, got %q", tester.Texts())
+			}
+			tester.ClickAt(ui.Point{X: docsRect.X + 8, Y: docsRect.Center().Y})
+			tester.Frame()
+			if len(openedURLs) != 1 || openedURLs[0] != "https://example.com/docs" {
+				t.Fatalf("expected external docs link to open, got %v", openedURLs)
+			}
+
+			// Directly verify remoteMarkdownOptions strips every local handler.
+			opts := app.remoteMarkdownOptions()
+			if opts == nil {
+				t.Fatal("expected non-nil remote markdown options")
+			}
+			if opts.LoadImage != nil || opts.Block != nil || opts.HTML != nil || opts.CodeLink != nil || opts.Resolve != nil || opts.Preview != nil || opts.LinkIcon != nil {
+				t.Fatalf("remoteMarkdownOptions must omit local handlers: %+v", opts)
+			}
+			openedURLs = nil
+			if opts.OnLink != nil {
+				opts.OnLink(fileURI)
+				opts.OnLink("secret-local.go")
+				if len(openedURLs) != 0 {
+					t.Fatalf("remote OnLink must ignore local paths/URIs, got %v", openedURLs)
+				}
+				opts.OnLink("https://example.com/guide")
+				if len(openedURLs) != 1 || openedURLs[0] != "https://example.com/guide" {
+					t.Fatalf("remote OnLink should open https URL, got %v", openedURLs)
+				}
+			}
+			var _ *markdown.Options = opts
+		})
+	}
+}
+
+func TestRemoteBotsWorklogToggleExpandsAndCollapses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"light", false},
+		{"dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, "en")
+			defer app.Close()
+
+			r := attachSyntheticRemoteBots(app, remote.BotsSnapshot{
+				Bots: []*bots.Bot{{
+					ID:       "rbot-wl",
+					Name:     "Remote Ops",
+					Avatar:   "penguin",
+					Provider: "claude",
+					Chats: []bots.BotChat{{
+						ID:    "rchat-wl",
+						Title: "General",
+						Messages: []bots.BotMessage{{
+							ID:         "rmsg-wl-1",
+							Kind:       "assistant",
+							Text:       "All remote checks finished.",
+							DurationMS: 12000,
+							Thinking:   "Synthetic remote trace output",
+							ToolCalls: []bots.BotToolCall{
+								{Label: "Run suite", Command: "go test ./internal/...", Done: true},
+							},
+						}},
+					}},
+				}},
+			})
+			tester.Frame()
+
+			summary := app.tf("bots.worklog.workedWithTools", map[string]any{"duration": "12s", "count": 1})
+			if !tester.HasText(summary) {
+				t.Fatalf("expected worklog summary %q to render, got %q", summary, tester.Texts())
+			}
+			if tester.HasText("Synthetic remote trace output") {
+				t.Fatal("worklog body should start collapsed")
+			}
+
+			if err := tester.Click(summary); err != nil {
+				t.Fatalf("click remote worklog toggle: %v", err)
+			}
+			tester.Frame()
+
+			if !tester.HasText("Synthetic remote trace output") || !tester.HasText("go test ./internal/...") {
+				t.Fatalf("clicking remote worklog did not expand body, texts=%q", tester.Texts())
+			}
+			if app.bots != nil && app.bots.expandedWorklog["rmsg-wl-1"] {
+				t.Fatal("remote worklog toggle leaked into local bots expandedWorklog state")
+			}
+			if !r.bots.expandedWorklog["rmsg-wl-1"] {
+				t.Fatal("expected remote worklog state recorded on remoteBotsState")
+			}
+
+			if err := tester.Click(summary); err != nil {
+				t.Fatalf("collapse remote worklog toggle: %v", err)
+			}
+			tester.Frame()
+
+			if tester.HasText("Synthetic remote trace output") {
+				t.Fatal("second click did not collapse remote worklog body")
+			}
+		})
+	}
+}
+
+func TestRemoteBotsShortcutsAndToggleDiffPanelIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"light", false},
+		{"dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, "en")
+			defer app.Close()
+
+			r := attachSyntheticRemoteBots(app, remote.BotsSnapshot{
+				Bots: []*bots.Bot{{
+					ID:       "rbot-sc",
+					Name:     "Remote Shortcuts",
+					Avatar:   "whale",
+					Provider: "claude",
+					Chats: []bots.BotChat{{
+						ID:    "rchat-sc",
+						Title: "General",
+					}},
+				}},
+			})
+			r.tabs = []string{"remote-tab-1", "remote-tab-2"}
+			r.active = "remote-tab-2"
+			r.split = false
+			r.diff = false
+			tester.Frame()
+
+			// On remote-bots: Cmd+W / CloseActiveTab must not close hidden remote workspace tabs.
+			tester.Key(ui.Cmd, ui.KeyW)
+			app.CloseActiveTab()
+			tester.Frame()
+			if len(r.tabs) != 2 || r.active != "remote-tab-2" {
+				t.Fatalf("Cmd+W mutated hidden remote workspace tabs on remote-bots: tabs=%v active=%q", r.tabs, r.active)
+			}
+
+			// Cmd+T / Cmd+N / NewTab must not mutate hidden remote workspace tabs.
+			tester.Key(ui.Cmd, ui.KeyT)
+			tester.Key(ui.Cmd, ui.KeyN)
+			app.NewTab()
+			tester.Frame()
+			if len(r.tabs) != 2 || r.active != "remote-tab-2" {
+				t.Fatalf("Cmd+T/N mutated hidden remote workspace tabs on remote-bots: tabs=%v active=%q", r.tabs, r.active)
+			}
+
+			// Cmd+\ / ToggleSplit must not toggle hidden remote split state.
+			tester.Key(ui.Cmd, ui.KeyBackslash)
+			app.ToggleSplit()
+			tester.Frame()
+			if r.split {
+				t.Fatal("Cmd+\\ toggled hidden remote split on remote-bots")
+			}
+
+			// Cmd+1..9 must not switch hidden remote workspace tabs.
+			tester.Key(ui.Cmd, ui.Key1)
+			tester.Frame()
+			if r.active != "remote-tab-2" {
+				t.Fatalf("Cmd+1 switched hidden remote workspace tab to %q on remote-bots", r.active)
+			}
+
+			// Cmd+D and direct ToggleDiffPanel() toggle remote bots inspector, not hidden remote diff.
+			initialInsp := r.bots.inspectorOpen
+			tester.Key(ui.Cmd, ui.KeyD)
+			tester.Frame()
+			if r.bots.inspectorOpen == initialInsp || r.diff || app.activePage != "bots" {
+				t.Fatalf("Cmd+D on remote-bots did not toggle remote inspector cleanly: insp=%v diff=%v page=%q", r.bots.inspectorOpen, r.diff, app.activePage)
+			}
+			app.ToggleDiffPanel()
+			tester.Frame()
+			if r.bots.inspectorOpen != initialInsp || r.diff || app.activePage != "bots" {
+				t.Fatalf("ToggleDiffPanel() on remote-bots did not toggle remote inspector cleanly: insp=%v diff=%v page=%q", r.bots.inspectorOpen, r.diff, app.activePage)
+			}
+
+			// Switch back to local host and verify ToggleDiffPanel / workspace methods respect page guards.
+			app.switchHost(remote.Host{})
+			app.setActivePage("bots")
+			app.ShowDiff = false
+			tester.Frame()
+			localInsp := app.ensureBotsState().inspectorOpen
+			app.ToggleDiffPanel()
+			tester.Frame()
+			if app.ensureBotsState().inspectorOpen == localInsp || app.ShowDiff || app.activePage != "bots" {
+				t.Fatalf("ToggleDiffPanel() on local bots leaked into workspace diff or changed page: insp=%v diff=%v page=%q", app.ensureBotsState().inspectorOpen, app.ShowDiff, app.activePage)
+			}
+
+			for _, page := range []string{"inbox", "agents"} {
+				app.setActivePage(page)
+				app.ShowDiff = false
+				tabsBefore := len(app.focusedPane().Tabs)
+				panesBefore := len(app.Panes)
+				tester.Frame()
+
+				app.ToggleDiffPanel()
+				app.NewTab()
+				app.CloseActiveTab()
+				app.ToggleSplit()
+				tester.Frame()
+
+				if app.activePage != page || app.ShowDiff || len(app.focusedPane().Tabs) != tabsBefore || len(app.Panes) != panesBefore {
+					t.Fatalf("workspace methods leaked on %q page: page=%q diff=%v tabs=%d->%d panes=%d->%d",
+						page, app.activePage, app.ShowDiff, tabsBefore, len(app.focusedPane().Tabs), panesBefore, len(app.Panes))
+				}
+			}
+
+			// Settings blocks direct workspace shortcuts/menu actions cleanly.
+			app.setActivePage("")
+			app.ShowDiff = false
+			tabsBefore := len(app.focusedPane().Tabs)
+			panesBefore := len(app.Panes)
+			sidebarBefore := app.SidebarHidden
+			app.OpenSettings()
+			tester.Frame()
+
+			app.ToggleDiffPanel()
+			app.ToggleSidebar()
+			app.NewTab()
+			app.CloseActiveTab()
+			app.ToggleSplit()
+			tester.Frame()
+
+			if !app.ShowSettings || app.ShowDiff || app.SidebarHidden != sidebarBefore || len(app.focusedPane().Tabs) != tabsBefore || len(app.Panes) != panesBefore {
+				t.Fatalf("workspace methods bypassed Settings guard: settings=%v diff=%v sidebar=%v tabs=%d panes=%d",
+					app.ShowSettings, app.ShowDiff, app.SidebarHidden, len(app.focusedPane().Tabs), len(app.Panes))
+			}
+		})
 	}
 }

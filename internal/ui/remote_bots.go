@@ -43,21 +43,22 @@ type remoteBotsState struct {
 	inspectorTab  *ui.Signal[int]
 	memoryFileTab *ui.Signal[int]
 
-	composerDraft  *ui.Signal[string]
-	soulDraft      *ui.Signal[string]
-	soulDraftBot   string
-	hbDraft        *ui.Signal[string]
-	hbDraftBot     string
-	memory         botMemoryState
-	tidyBusy       bool
-	scrollStates   map[string]*ui.ScrollState
-	forceScroll    map[string]bool
-	diffWorkerID   string
-	diffFiles      []*DiffFile
-	diffSelected   int
-	diffLayout     *ui.Signal[int]
-	diffLoading    bool
-	diffRequestSeq int
+	composerDraft   *ui.Signal[string]
+	soulDraft       *ui.Signal[string]
+	soulDraftBot    string
+	hbDraft         *ui.Signal[string]
+	hbDraftBot      string
+	memory          botMemoryState
+	tidyBusy        bool
+	scrollStates    map[string]*ui.ScrollState
+	forceScroll     map[string]bool
+	expandedWorklog map[string]bool
+	diffWorkerID    string
+	diffFiles       []*DiffFile
+	diffSelected    int
+	diffLayout      *ui.Signal[int]
+	diffLoading     bool
+	diffRequestSeq  int
 
 	// Remote modals & floating popovers
 	createOpen         *ui.Signal[bool]
@@ -116,6 +117,7 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			hbDraft:           ui.NewSignal(""),
 			scrollStates:      map[string]*ui.ScrollState{},
 			forceScroll:       map[string]bool{},
+			expandedWorklog:   map[string]bool{},
 			diffLayout:        ui.NewSignal(0),
 			createOpen:        ui.NewSignal(false),
 			createAvatar:      "penguin",
@@ -903,7 +905,12 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 					})
 				}
 			}
-			a.renderBotWorklog(pal, m)
+			if rb.expandedWorklog == nil {
+				rb.expandedWorklog = map[string]bool{}
+			}
+			// Keep remote worklog disclosure isolated from local bots state and bump
+			// rb.rev so this remote transcript row re-renders on click.
+			a.renderBotWorklogWithState(pal, m, rb.expandedWorklog, func() { bumpSig(rb.rev) })
 			if m.Streaming && strings.TrimSpace(m.Text) == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
 					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -914,7 +921,9 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 				if m.Failed {
 					ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 				} else {
-					markdown.View(m.Text, &a.MarkdownOpts).Style(s.FontWeight(components.WeightRegular))
+					// Remote Markdown must never resolve host paths or bare #N references
+					// against the local filesystem or hidden local workspace.
+					markdown.View(m.Text, a.remoteMarkdownOptions()).Style(s.FontWeight(components.WeightRegular))
 				}
 			}
 			if !m.Streaming && strings.TrimSpace(m.Text) != "" {

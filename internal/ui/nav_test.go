@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/bots"
+	"cove/internal/remote"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -131,5 +134,144 @@ func TestSidebarResizableAcrossPages(t *testing.T) {
 				t.Fatalf("unexpected signal writes during render: %v", ow)
 			}
 		})
+	}
+}
+
+func TestCloseTransientMenusDismissesBotsPopoversAndPageGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"light", false},
+		{"dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, "en")
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:      "Popover Guard Bot",
+				Avatar:    "penguin",
+				Provider:  "claude",
+				OwnerName: "Owner",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := a.ensureBotsState()
+			st.mgr = mgr
+			a.setActivePage("bots")
+			tt.Frame()
+
+			// Open Bots "+ New" popover and verify OpenSettings dismisses it via closeTransientMenus.
+			st.newMenuOpen = true
+			a.markBots()
+			tt.Frame()
+			if !tt.HasText(a.t("bots.menu.newBot")) {
+				t.Fatal("expected Bots new menu popover to render on bots page")
+			}
+
+			a.OpenSettings()
+			tt.Frame()
+			if st.newMenuOpen || tt.HasText(a.t("bots.menu.newBot")) {
+				t.Fatal("OpenSettings did not dismiss Bots new menu popover")
+			}
+
+			// Even if newMenuOpen is mutated while Settings is open, page guard keeps it hidden.
+			st.newMenuOpen = true
+			a.markBots()
+			tt.Frame()
+			if tt.HasText(a.t("bots.menu.newBot")) {
+				t.Fatal("Bots new menu popover floated over Settings")
+			}
+			st.newMenuOpen = false
+			a.closeSettings()
+			tt.Frame()
+
+			// Open Bots context menu popover and verify OpenCommandPalette dismisses it via closeTransientMenus.
+			a.openBotContextMenu("bot", bot.ID, ui.Rect{X: 120, Y: 120, W: 80, H: 24})
+			tt.Frame()
+			if !tt.HasText(a.t("bots.deleteBot")) {
+				t.Fatal("expected Bots context menu popover to render on bots page")
+			}
+
+			a.OpenCommandPalette()
+			tt.Frame()
+			if st.ctxMenuKind != "" || st.ctxMenuID != "" || tt.HasText(a.t("bots.deleteBot")) {
+				t.Fatal("OpenCommandPalette did not dismiss Bots context menu popover")
+			}
+			a.closeCommandPalette()
+			tt.Frame()
+
+			// Switching to a remote host or another page hides Bots popovers even if flags are set.
+			a.setActivePage("inbox")
+			st.ctxMenuKind = "bot"
+			st.ctxMenuID = bot.ID
+			a.markBots()
+			tt.Frame()
+			if tt.HasText(a.t("bots.deleteBot")) {
+				t.Fatal("Bots context menu popover floated over Inbox")
+			}
+
+			a.switchHost(remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic Remote"})
+			a.setActivePage("bots")
+			st.newMenuOpen = true
+			st.ctxMenuKind = "bot"
+			st.ctxMenuID = bot.ID
+			a.markBots()
+			tt.Frame()
+			if tt.HasText(a.t("bots.menu.newBot")) || tt.HasText(a.t("bots.deleteBot")) {
+				t.Fatal("local Bots popovers floated over remote-bots")
+			}
+		})
+	}
+}
+
+func TestNavHistoryVisitsBotsPage(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ensureBotsState().mgr = mgr
+
+	a.setActivePage("")
+	tt.Frame()
+	a.setActivePage("bots")
+	tt.Frame()
+	a.setActivePage("inbox")
+	tt.Frame()
+
+	// Cmd+[ from inbox must land on bots instead of skipping it.
+	tt.Key(ui.Cmd, ui.KeyBracketLeft)
+	tt.Frame()
+	if a.activePage != "bots" {
+		t.Fatalf("Cmd+[ from inbox landed on %q, want %q", a.activePage, "bots")
+	}
+
+	// Cmd+[ again returns to workspace.
+	tt.Key(ui.Cmd, ui.KeyBracketLeft)
+	tt.Frame()
+	if a.activePage != "" {
+		t.Fatalf("Cmd+[ from bots landed on %q, want workspace", a.activePage)
+	}
+
+	// Cmd+] returns to bots, then inbox.
+	tt.Key(ui.Cmd, ui.KeyBracketRight)
+	tt.Frame()
+	if a.activePage != "bots" {
+		t.Fatalf("Cmd+] from workspace landed on %q, want %q", a.activePage, "bots")
+	}
+
+	tt.Key(ui.Cmd, ui.KeyBracketRight)
+	tt.Frame()
+	if a.activePage != "inbox" {
+		t.Fatalf("Cmd+] from bots landed on %q, want %q", a.activePage, "inbox")
 	}
 }

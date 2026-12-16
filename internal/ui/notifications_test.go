@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
+	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
 )
@@ -373,5 +375,64 @@ func TestNotificationTextPreviewStripsMarkdown(t *testing.T) {
 	want := "fmt.Println(\"ok\") First bold item Quoted link and code"
 	if got != want {
 		t.Fatalf("notificationTextPreview:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestLocalBotNotificationClickSwitchesFromRemoteHost(t *testing.T) {
+	for _, startPage := range []string{"", "bots"} {
+		t.Run("from-"+startPage, func(t *testing.T) {
+			a, tester := newHeadlessApp(true, "en")
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			localBot, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:      "Local Triage Bot",
+				Avatar:    "penguin",
+				Provider:  "claude",
+				OwnerName: "Owner",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chatID := localBot.Chats[0].ID
+			a.ensureBotsState().mgr = mgr
+
+			localThread := a.activeThread()
+			localThread.Unread = true
+
+			host := remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic Host"}
+			a.switchHost(host)
+			r := a.remoteWorkspace()
+			if startPage == "bots" {
+				a.setActivePage("bots")
+			}
+			a.OpenSettings()
+			tester.Frame()
+
+			a.HandleNotificationClick(botNotificationID(localBot.ID, chatID, "delivery"))
+			tester.Frame()
+
+			if a.remoteWorkspace() != nil {
+				t.Fatal("clicking local bot notification did not switch back to local host")
+			}
+			if r.ctx.Err() == nil {
+				t.Fatal("remote host connection was not cancelled after switching back to local")
+			}
+			if a.ShowSettings || a.ShowOnboarding {
+				t.Fatalf("expected settings/onboarding closed, got settings=%v onboarding=%v", a.ShowSettings, a.ShowOnboarding)
+			}
+			if a.activePage != "bots" || a.sig.activePage.Peek() != "bots" {
+				t.Fatalf("expected local bots page active, got activePage=%q sig=%q", a.activePage, a.sig.activePage.Peek())
+			}
+			if a.bots.activeBotID != localBot.ID || a.bots.activeChat != chatID {
+				t.Fatalf("expected local bot chat (%q, %q), got (%q, %q)", localBot.ID, chatID, a.bots.activeBotID, a.bots.activeChat)
+			}
+			if !localThread.Unread {
+				t.Fatal("opening local bot notification cleared unread state on hidden local workspace thread")
+			}
+		})
 	}
 }
