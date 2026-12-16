@@ -1101,10 +1101,16 @@ func startZCodeAppServerWithArgs(
 			}
 
 			if resumed && modeID != "" {
-				_, _ = callRPC(runCtx, "session/setMode", map[string]any{
+				modeResp, err := callRPC(runCtx, "session/setMode", map[string]any{
 					"sessionId": sid,
 					"mode":      modeID,
 				})
+				if err != nil {
+					return fmt.Errorf("zcode session/setMode failed: %w", err)
+				}
+				if modeResp.Error != nil {
+					return fmt.Errorf("zcode session/setMode: %s", modeResp.Error.Message)
+				}
 			}
 
 			extraSend := map[string]any{}
