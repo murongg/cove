@@ -1671,85 +1671,19 @@ func (r *remoteWorkspace) renderRemotePermPopover(pal components.Palette, rb *re
 			rb.permPickBotID = ""
 			bumpSig(rb.rev)
 		}
-		choices := []struct {
-			canonical string
-			descKey   string
-			danger    bool
-		}{
-			{"Ask for approval", "bots.perm.askDesc", false},
-			{"Accept edits", "bots.perm.acceptEditsDesc", false},
-			{"Approve for me", "bots.perm.approveForMeDesc", false},
-			{"Full Access", "bots.perm.fullAccessDesc", true},
+		prov := parseBotProvider(b.Provider)
+		workerID := ""
+		if rb.viewKind == botViewWorker {
+			workerID = rb.activeWkID
 		}
-		const (
-			cardW float32 = 280
-			estH  float32 = 250
-			gap   float32 = 6
-			pad   float32 = 12
-		)
-		winBounds := a.currentWinBounds()
-		anchor := rb.permPickAnchor
-		rawX := anchor.X
-		if anchor.W > 0 && winBounds.W > 0 && rawX+cardW+pad > winBounds.W {
-			rawX = anchor.X + anchor.W - cardW
-		}
-		rawY := anchor.Y + anchor.H + gap
-		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
-			rawY = anchor.Y - gap - estH
-		}
-		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
-
-		ui.Overlay(func() {
-			layer := ui.Box().Key("rb-perm-pop-layer").Modal().
-				OverlayShortcut(0, ui.KeyEscape, dismiss).
-				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(115))
-			layer.Children(func() {
-				components.MenuBackdrop("rb-perm-pop-backdrop", 115, dismiss).Label("Dismiss permission picker")
-				card := components.MenuCard(pal, "rb-perm-pop-card", px, py, cardW, 116)
-				card.Style(s.Padding(8), s.Gap(4)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6, 4, 6), s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.Icon(icons.shield).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						ui.Text(a.t("bots.permissionMode")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
-					})
-					for _, ch := range choices {
-						opt := ch
-						selected := strings.EqualFold(b.PermissionMode, opt.canonical)
-						lbl := a.botPermissionLabel(opt.canonical)
-						desc := a.t(opt.descKey)
-						row := ui.ButtonBase().Key("rb-perm-opt-"+opt.canonical).Label(lbl).Style(
-							s.Width(s.Fill), s.Padding(8, 10), s.Radius(9),
-							s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8),
-							s.Cursor(s.CursorPointer), components.HoverTransition,
-						).OnClick(func() {
-							mode := opt.canonical
-							rb.permPickBotID = ""
-							bumpSig(rb.rev)
-							r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-								_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{PermissionMode: &mode})
-								return err
-							}, nil)
-						})
-						if selected {
-							row.Style(s.Background(pal.SurfaceActive))
-						} else {
-							row.Style(s.Background(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
-						}
-						row.Children(func() {
-							ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(2)).Children(func() {
-								titleColor := pal.Text
-								if opt.danger {
-									titleColor = pal.Danger
-								}
-								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleColor))
-								ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-							})
-							if selected {
-								ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(pal.Success), s.NoShrink(true))
-							}
-						})
-					}
-				})
-			})
+		modes := rb.snap.Modes[remote.BotModeKey(b.ID, workerID, prov)]
+		choices, curMode := a.botPermChoices(prov, b.PermissionMode, modes)
+		a.renderBotPermissionMenu(pal, rb.permPickAnchor, choices, curMode, dismiss, func(opt botPermChoice) {
+			dismiss()
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{PermissionMode: &opt.canonical})
+				return err
+			}, nil)
 		})
 	})
 }

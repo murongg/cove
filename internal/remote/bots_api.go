@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,13 +20,14 @@ import (
 // BotsSnapshot is the authenticated remote Bots state returned by
 // GET /api/v1/bots/snapshot. Secrets are never included (OS Keychain only).
 type BotsSnapshot struct {
-	Goals      map[string]bots.GoalBoard `json:"goals,omitempty"`
-	Bots       []*bots.Bot               `json:"bots"`
-	Groups     []bots.BotGroup           `json:"groups"`
-	ActiveRuns []string                  `json:"active_runs,omitempty"`
-	HostName   string                    `json:"host_name,omitempty"`
-	Version    string                    `json:"version,omitempty"`
-	Repos      []string                  `json:"repos,omitempty"`
+	Modes      map[string][]agent.PermissionOption `json:"modes,omitempty"`
+	Goals      map[string]bots.GoalBoard           `json:"goals,omitempty"`
+	Bots       []*bots.Bot                         `json:"bots"`
+	Groups     []bots.BotGroup                     `json:"groups"`
+	ActiveRuns []string                            `json:"active_runs,omitempty"`
+	HostName   string                              `json:"host_name,omitempty"`
+	Version    string                              `json:"version,omitempty"`
+	Repos      []string                            `json:"repos,omitempty"`
 }
 
 // BotPatchInput updates non-secret metadata and settings on a remote Bot.
@@ -74,9 +76,15 @@ type runEntry struct {
 	cancel context.CancelFunc
 }
 
+// A worker can advertise a different catalog from its parent Bot.
+func BotModeKey(botID, workerID string, provider agent.Provider) string {
+	return botID + ":" + workerID + ":" + string(provider)
+}
+
 // botsHub coordinates remote Bot REST handlers, live CLI streaming runs,
 // and SSE invalidation broadcasts for Server.
 type botsHub struct {
+	modes  map[string][]agent.PermissionOption
 	mgr    *bots.Manager
 	runner agent.Runner
 
@@ -89,6 +97,7 @@ type botsHub struct {
 
 func newBotsHub(mgr *bots.Manager, runner agent.Runner) *botsHub {
 	h := &botsHub{
+		modes:     make(map[string][]agent.PermissionOption),
 		mgr:       mgr,
 		runner:    runner,
 		runs:      map[string]runEntry{},
@@ -317,7 +326,11 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, _ *http.Request, _ Pa
 			}
 		}
 	}
+	bh.mu.Lock()
+	modes := maps.Clone(bh.modes)
+	bh.mu.Unlock()
 	writeJSON(w, http.StatusOK, BotsSnapshot{
+		Modes:      modes,
 		Bots:       bh.mgr.Bots(),
 		Goals:      bh.mgr.GoalBoards(),
 		Groups:     bh.mgr.Groups(),
@@ -403,6 +416,13 @@ func (s *Server) handleDeleteBot(w http.ResponseWriter, r *http.Request, _ Paire
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	bh.mu.Lock()
+	for key := range bh.modes {
+		if strings.HasPrefix(key, id+":") {
+			delete(bh.modes, key)
+		}
+	}
+	bh.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -634,7 +654,7 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 		Model:        strings.TrimSpace(b.Model),
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseResidentBotMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot::" + b.ID + "::" + chatID,
 		MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 		Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
@@ -775,7 +795,7 @@ func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, prefe
 				Model:        strings.TrimSpace(b.Model),
 				Effort:       strings.TrimSpace(b.Effort),
 				ServiceTier:  strings.TrimSpace(b.ServiceTier),
-				Mode:         parseResidentBotMode(prov, b.PermissionMode),
+				Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 				ThreadID:     "bot-wk::" + b.ID + "::" + wk.ID,
 				MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 				Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
@@ -931,7 +951,7 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		Model:        strings.TrimSpace(b.Model),
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseResidentBotMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
 		MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 		Environment:  bh.mgr.ControlEnv(b.ID, wk.ChatID, nil),
@@ -1286,7 +1306,7 @@ func (s *Server) handleSendBotGroupMessage(w http.ResponseWriter, r *http.Reques
 			Model:        strings.TrimSpace(b.Model),
 			Effort:       strings.TrimSpace(b.Effort),
 			ServiceTier:  strings.TrimSpace(b.ServiceTier),
-			Mode:         parseResidentBotMode(prov, b.PermissionMode),
+			Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 			ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
 			MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 			Environment:  bh.mgr.ControlEnv(b.ID, "", nil),
@@ -1460,6 +1480,13 @@ func (h *botsHub) streamRemoteBotTurn(
 						handleRef.ResolveApproval(id, dec)
 					}
 				}(apID, item.ID)
+			case agent.EventSessionConfig:
+				if ev.SessionConfig != nil && len(ev.SessionConfig.Modes) > 0 && agent.UsesWorkspaceModes(req.Provider) {
+					h.mu.Lock()
+					h.modes[BotModeKey(botID, workerID, req.Provider)] = ev.SessionConfig.Modes
+					h.mu.Unlock()
+					h.broadcast()
+				}
 			case agent.EventSession:
 				sid := strings.TrimSpace(ev.SessionID)
 				if sid == "" {

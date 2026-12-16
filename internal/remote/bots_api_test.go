@@ -623,3 +623,33 @@ func TestBotProjectsFromLegacyHost(t *testing.T) {
 		t.Fatalf("ambiguous names from older host: %v", snap.Repos)
 	}
 }
+
+func TestResidentWorkspaceModes(t *testing.T) {
+	if got := bots.ParsePermissionMode(agent.ProviderMiMoCode, "mimocode:Sample-X"); got != "mimocode:Sample-X" {
+		t.Errorf("custom mode=%q", got)
+	}
+	if got := bots.ParsePermissionMode(agent.ProviderOpenCode, "plan"); got != "plan" {
+		t.Errorf("plan mode=%q", got)
+	}
+	if got := bots.ParsePermissionMode(agent.ProviderOpenCode, "yolo"); got == agent.ModeOpenCodeAllowAll {
+		t.Fatal("raw mode enabled unrestricted permissions")
+	}
+}
+
+func TestBotModeSnapshot(t *testing.T) {
+	key := BotModeKey("sample", "worker", agent.ProviderMiMoCode)
+	data, err := json.Marshal(BotsSnapshot{Modes: map[string][]agent.PermissionOption{key: {{ID: "yolo", Label: "Sample mode"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap BotsSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if modes := snap.Modes[key]; len(modes) != 1 || modes[0].ID != "yolo" || modes[0].Label != "Sample mode" {
+		t.Fatalf("modes=%v", snap.Modes)
+	}
+	if snap.Modes[BotModeKey("sample", "", agent.ProviderMiMoCode)] != nil || snap.Modes[BotModeKey("sample", "worker", agent.ProviderOpenCode)] != nil {
+		t.Fatal("cross-workspace modes")
+	}
+}
