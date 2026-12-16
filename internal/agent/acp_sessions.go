@@ -120,6 +120,9 @@ func (r acpSessionResult) hermesTiers() []ServiceTier {
 func (r acpSessionResult) configEvent(provider Provider) Event {
 	mode := firstNonEmpty(string(r.reportedMode), r.configOption("mode").value(), string(r.Modes.CurrentModeID))
 	config := &SessionConfig{Mode: PermissionMode(mode)}
+	if provider == ProviderOpenCode {
+		config.Modes = r.openCodeModes()
+	}
 	if provider == ProviderHermes {
 		config.ServiceTiers = r.hermesTiers()
 		config.CurrentTier = r.configOption("service_tier").value()

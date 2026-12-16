@@ -16,11 +16,12 @@ import (
 const acpModelProbeTimeout = 6 * time.Second
 
 type acpConfigSelectOption struct {
-	Value   string                  `json:"value"`
-	ID      string                  `json:"id"`
-	Name    string                  `json:"name"`
-	Label   string                  `json:"label"`
-	Options []acpConfigSelectOption `json:"options"`
+	Description string                  `json:"description"`
+	Value       string                  `json:"value"`
+	ID          string                  `json:"id"`
+	Name        string                  `json:"name"`
+	Label       string                  `json:"label"`
+	Options     []acpConfigSelectOption `json:"options"`
 }
 
 type acpConfigOptionEntry struct {
@@ -85,11 +86,7 @@ func probeACPModelsInDir(ctx context.Context, binPath string, args []string, pro
 		if provider == ProviderCursor {
 			capabilities["_meta"] = cursorModelCapabilities()
 		}
-		init, err := rpc.call("initialize", map[string]any{
-			"protocolVersion":    1,
-			"clientCapabilities": capabilities,
-			"clientInfo":         map[string]any{"name": "cove", "version": "1.0.0"},
-		})
+		init, err := rpc.initialize(capabilities)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +107,7 @@ func probeACPModelsInDir(ctx context.Context, binPath string, args []string, pro
 				}
 			}
 		}
-		session, err := rpc.call("session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}})
+		session, err := rpc.newSession(cwd)
 		if err != nil {
 			return nil, err
 		}
@@ -127,6 +124,18 @@ type modelProbeRPC struct {
 	notify  func(method string) error
 }
 
+func (rpc modelProbeRPC) initialize(capabilities map[string]any) (json.RawMessage, error) {
+	return rpc.call("initialize", map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": capabilities,
+		"clientInfo":         map[string]any{"name": "cove", "version": "1.0.0"},
+	})
+}
+
+func (rpc modelProbeRPC) newSession(cwd string) (json.RawMessage, error) {
+	return rpc.call("session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}})
+}
+
 func (rpc modelProbeRPC) call(method string, params any) (json.RawMessage, error) {
 	return rpc.request(func(id int64) map[string]any {
 		return map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
@@ -134,7 +143,7 @@ func (rpc modelProbeRPC) call(method string, params any) (json.RawMessage, error
 }
 
 // Model probes issue one request at a time and have their own short-lived process.
-func withModelProbe(ctx context.Context, cmd *agentProcess, probe func(modelProbeRPC) ([]ModelChoice, error)) ([]ModelChoice, error) {
+func withModelProbe[T any](ctx context.Context, cmd *agentProcess, probe func(modelProbeRPC) ([]T, error)) ([]T, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}

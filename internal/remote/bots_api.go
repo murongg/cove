@@ -1391,6 +1391,11 @@ func (h *botsHub) streamRemoteBotTurn(
 			mu.Lock()
 			defer mu.Unlock()
 			switch ev.Kind {
+			case agent.EventQuestions:
+				// Remote bot clients can approve tools but have no questionnaire reply endpoint.
+				if ev.QuestionRequest != nil {
+					ev.QuestionRequest.Reply(nil)
+				}
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
 				if apID == "" {

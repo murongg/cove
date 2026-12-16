@@ -99,11 +99,14 @@ const (
 
 // PermissionOption describes one selectable native permission mode for a CLI provider.
 type PermissionOption struct {
-	ID       PermissionMode
-	FlagHint string
-	LabelKey string
-	DescKey  string
-	Danger   bool
+	Label       string
+	Description string
+	Current     bool
+	ID          PermissionMode
+	FlagHint    string
+	LabelKey    string
+	DescKey     string
+	Danger      bool
 }
 
 // PermissionChoices returns the native permission / sandbox modes supported by p.
@@ -441,6 +444,9 @@ func NormalizePermissionMode(p Provider, mode PermissionMode) PermissionMode {
 			return ModeAgyAuto
 		}
 	case ProviderOpenCode:
+		if strings.HasPrefix(raw, openCodeAgentPrefix) || strings.HasPrefix(raw, openCodeAutoPrefix) {
+			return PermissionMode(raw)
+		}
 		switch low {
 		case "plan", "read-only", "readonly":
 			return ModeOpenCodePlan

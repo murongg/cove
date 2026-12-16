@@ -34,9 +34,9 @@ case "$prompt" in *'"data":"bW9jaw=="'*'"mimeType":"image/png"'*) ;; *) exit 3 ;
 printf '%s\n' '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
 printf '%s\n' '{"type":"agent_end","willRetry":true}'
 printf '%s\n' '{"type":"extension_ui_request","id":"ignored","method":"notify","message":"Mock"}'
-printf '%s\n' '{"type":"extension_ui_request","id":"choice","method":"select","title":"Color?","options":["Amber","Blue (Recommended)"]}'
+printf '%s\n' '{"type":"extension_ui_request","id":"choice","method":"select","title":"Color?","options":["1. Amber","2. Blue (Recommended)"]}'
 IFS= read -r response
-case "$response" in *'"id":"choice"'*'"type":"extension_ui_response"'*'"value":"Blue (Recommended)"'*) ;; *) exit 4 ;; esac
+case "$response" in *'"id":"choice"'*'"type":"extension_ui_response"'*'"value":"2. Blue (Recommended)"'*) ;; *) exit 4 ;; esac
 printf '%s\n' '{"type":"extension_ui_request","id":42,"method":"confirm","title":"Include labels?","message":"Mock detail"}'
 IFS= read -r response
 case "$response" in *'"confirmed":false'*'"id":42'*) ;; *) exit 5 ;; esac
@@ -97,6 +97,9 @@ if IFS= read -r extra; then exit 9; fi
 			case "Color?", "Include labels?\nMock detail":
 				if !q.HasOther || len(q.Options) != 2 || e.QuestionRequest.Reply([]QuestionAnswer{{Other: "invalid"}}) {
 					t.Fatalf("invalid choice handling: %+v", q)
+				}
+				if q.Prompt == "Color?" && (q.Options[0].Label != "Amber" || q.Options[1].Label != "Blue" || !q.Options[1].Recommended) {
+					t.Fatalf("unexpected numbered labels: %+v", q.Options)
 				}
 				answer = []QuestionAnswer{{Selected: []int{1}}}
 			case "Note?":
@@ -421,5 +424,15 @@ printf '%s\n' '{"type":"response","command":"compact","success":true,"data":{}}'
 	<-h.Done()
 	if !asked || !completed {
 		t.Fatalf("asked %t completed %t", asked, completed)
+	}
+}
+
+func TestPiSelectPreservesNonSequentialLabels(t *testing.T) {
+	for _, labels := range [][]string{{"1. Start"}, {"1. Start", "Finish"}, {"1. Start", "3. Finish"}, {"1. Start", "2. "}} {
+		for i, option := range piSelectOptions(labels) {
+			if option.Label != strings.TrimSpace(labels[i]) {
+				t.Errorf("labels %q: option %d changed to %q", labels, i, option.Label)
+			}
+		}
 	}
 }

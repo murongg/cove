@@ -123,6 +123,7 @@ type ServiceTier struct {
 }
 
 type SessionConfig struct {
+	Modes         []PermissionOption
 	ServiceTiers  []ServiceTier
 	CurrentTier   string
 	Mode          PermissionMode

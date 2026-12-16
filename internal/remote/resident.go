@@ -521,6 +521,10 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 			outMu.Lock()
 			defer outMu.Unlock()
 			switch ev.Kind {
+			case agent.EventQuestions:
+				if ev.QuestionRequest != nil {
+					ev.QuestionRequest.Reply(nil)
+				}
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
 				if apID == "" {

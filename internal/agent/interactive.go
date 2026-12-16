@@ -159,7 +159,7 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		if req.SessionID != "" {
 			args = append(args, "--session", req.SessionID)
 		}
-		if NormalizePermissionMode(ProviderOpenCode, req.Mode) == ModeOpenCodeAllowAll {
+		if _, allow := OpenCodeSelection(req.Mode); allow {
 			args = append(args, "--auto")
 			env = append(env, "OPENCODE_PERMISSION="+openCodeAllowAllPermission)
 		}

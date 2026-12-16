@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"sync"
@@ -474,5 +475,140 @@ func TestOpenCodeEffortAfterModelSwitch(t *testing.T) {
 				t.Fatalf("switched=%v effort=%q want %q, error=%v", switched, applied, tc.want, err)
 			}
 		})
+	}
+}
+
+func TestOpenCodeAdvertisedModes(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_modes")
+	pool := newACPSessionPool()
+	defer pool.CloseAll()
+	req := RunRequest{Provider: ProviderOpenCode, WorktreePath: t.TempDir(), Prompt: "Sample"}
+	for _, tc := range []struct {
+		thread  string
+		mode    PermissionMode
+		want    string
+		missing bool
+	}{
+		{"", ModeOpenCodeBuild, "configured", true},
+		{"mock", ModeOpenCodeBuild, "configured", true},
+		{"mock", "opencode:Sample-X", "Sample-X", false},
+		{"mock", "opencode:deleted", "Sample-X", true},
+		{"mock", "opencode:yolo", "yolo", false},
+	} {
+		req.ThreadID, req.Mode = tc.thread, NormalizePermissionMode(ProviderOpenCode, tc.mode)
+		events := make(chan Event, 32)
+		h, err := startOpenCodeACPWithArgsAndPool(t.Context(), pool, exe, []string{"-test.run=^TestHelperACPServer$"}, req, func(e Event) { events <- e })
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-h.Done():
+		case <-time.After(5 * time.Second):
+			h.Cancel()
+			t.Fatal("OpenCode turn timed out")
+		}
+		close(events)
+		var text string
+		var logged bool
+		var current PermissionMode
+		for e := range events {
+			switch e.Kind {
+			case EventSessionConfig:
+				current = e.SessionConfig.Mode
+				if len(e.SessionConfig.Modes) != 3 || e.SessionConfig.Modes[1].ID != "Sample-X" {
+					t.Errorf("missing live catalog: %+v", e.SessionConfig.Modes)
+				}
+			case EventError:
+				t.Errorf("%s: %s", tc.mode, e.Err)
+			case EventText:
+				text += e.Text
+			case EventLog:
+				logged = logged || strings.Contains(e.Text, "unavailable")
+			}
+		}
+		if string(current) != tc.want {
+			t.Errorf("session mode=%q, want %q", current, tc.want)
+		}
+		if text != tc.want || logged != tc.missing {
+			t.Errorf("%s reply=%q fallback=%t, want %q fallback=%t", tc.mode, text, logged, tc.want, tc.missing)
+		}
+	}
+}
+
+func TestOpenCodeModeCatalog(t *testing.T) {
+	for _, id := range []string{"yolo", "allow-all", "Sample-X", "bypassPermissions"} {
+		req := RunRequest{Provider: ProviderOpenCode, Mode: PermissionMode("opencode:" + id)}
+		if got := openCodeACPModeID(req); got != id || len(buildOpenCodeACPEnv(req)) != 0 {
+			t.Errorf("agent %q became %q with env %v", id, got, buildOpenCodeACPEnv(req))
+		}
+		spec, err := BuildInteractiveCommand(req, false)
+		if err != nil || len(spec.Env) != 0 || spec.Display != "opencode" {
+			t.Errorf("unexpected TUI override: %+v %v", spec, err)
+		}
+		req.Mode = PermissionMode("opencode-auto:" + id)
+		if openCodeACPModeID(req) != id || len(buildOpenCodeACPEnv(req)) != 1 {
+			t.Errorf("explicit override lost for %q", id)
+		}
+	}
+}
+
+func TestOpenCodeLegacyModes(t *testing.T) {
+	var session acpSessionResult
+	if err := json.Unmarshal([]byte(`{"modes":{"currentModeId":"legacy","availableModes":[{"id":"legacy","name":"Example","description":"Sample mode"},{"id":"legacy"}]}}`), &session); err != nil {
+		t.Fatal(err)
+	}
+	modes := session.openCodeModes()
+	if len(modes) != 1 || modes[0].ID != "legacy" || !modes[0].Current || modes[0].Label != "Example" || modes[0].Description != "Sample mode" {
+		t.Fatalf("legacy modes=%+v", modes)
+	}
+	if err := json.Unmarshal([]byte(`{"configOptions":[{"id":"agent","category":"mode","options":[{"options":[{"value":"custom","name":"Custom"}]}]}]}`), &session); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.openCodeModes(); len(got) != 1 || got[0].ID != "custom" {
+		t.Fatalf("config modes=%+v", got)
+	}
+}
+
+func TestOpenCodePlanRequiresReadOnlyMode(t *testing.T) {
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_modes")
+	pool := newACPSessionPool()
+	defer pool.CloseAll()
+	for _, thread := range []string{"", "mock"} {
+		events := make(chan Event, 32)
+		req := RunRequest{Provider: ProviderOpenCode, WorktreePath: t.TempDir(), Prompt: "Inspect sample", Mode: ModeOpenCodePlan, ThreadID: thread}
+		h, err := startOpenCodeACPWithArgsAndPool(t.Context(), pool, os.Args[0], []string{"-test.run=^TestHelperACPServer$"}, req, func(e Event) { events <- e })
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-h.Done()
+		close(events)
+		var failure string
+		for e := range events {
+			if e.Kind == EventText {
+				t.Errorf("prompt sent under %q", e.Text)
+			}
+			if e.Kind == EventError {
+				failure = e.Err
+			}
+		}
+		if !strings.Contains(failure, "plan") {
+			t.Errorf("expected plan error, got %q", failure)
+		}
+	}
+}
+
+func TestOpenCodePlanRejectsChangedMode(t *testing.T) {
+	session := acpSessionResult{ConfigOptions: []acpConfigOptionEntry{{ID: "mode", Category: "mode"}}}
+	call := func(context.Context, string, any) (acpMessage, error) {
+		return acpMessage{Result: json.RawMessage(`{"configOptions":[{"id":"mode","category":"mode","currentValue":"build"}]}`)}, nil
+	}
+	if err := configureACPSession(t.Context(), call, &session, "opencode", "plan", RunRequest{Provider: ProviderOpenCode, Mode: ModePlan}); err == nil {
+		t.Fatal("accepted a writable mode for plan")
 	}
 }

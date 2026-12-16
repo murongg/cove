@@ -737,3 +737,92 @@ func TestUnavailableSessionKeepsDraft(t *testing.T) {
 		t.Fatal("expected the composer to name the missing CLI")
 	}
 }
+
+func TestOpenCodeWorkspaceModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell launcher")
+	}
+	mockCLIPath(t, ProviderOpenCode)
+	workDir := t.TempDir()
+	t.Setenv("MOCK_ACP_DIR", workDir)
+	script := `#!/bin/sh
+[ "$*" = acp ] && [ . -ef "$MOCK_ACP_DIR" ] || exit 64
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r session
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id":"agent","category":"mode","currentValue":"yolo","options":[{"value":"yolo","name":"Sample Agent","description":"Synthetic mode"},{"value":"plan","name":"Review"}]}]}}'
+`
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "opencode"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			app, tester := newHeadlessApp(locale != "en", locale)
+			defer app.Close()
+			app.RefreshCLIStatus()
+			th := app.activeThread()
+			th.Provider, th.Mode, th.WorktreePath = ProviderOpenCode, agent.ModeOpenCodeBuild, workDir
+			app.Sync()
+			tester.Frame()
+			if err := tester.Click(app.t("perm.opencode.build") + " ▾"); err != nil {
+				t.Fatal(err)
+			}
+			frameUntil(t, tester, "OpenCode mode discovery", func() bool { return tester.HasText("Synthetic mode") })
+			if tester.HasText(app.t("perm.opencode.buildDesc")) || !tester.HasText("Review") || !tester.HasText("Sample Agent ▾") {
+				t.Fatal("picker does not reflect workspace modes")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(260 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "opencode-modes-"+locale+".png"), tester.Image())
+			}
+			if err := tester.Click("Sample Agent"); err != nil {
+				t.Fatal(err)
+			}
+			if th.Mode != "opencode:yolo" || app.defaultModeFor(ProviderOpenCode) != th.Mode {
+				t.Fatalf("selection = %q, default = %q", th.Mode, app.defaultModeFor(ProviderOpenCode))
+			}
+			if err := tester.Click("Sample Agent ▾"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tester.Click(app.t("perm.opencode.allowAll")); err != nil {
+				t.Fatal(err)
+			}
+			if th.Mode != "opencode-auto:yolo" {
+				t.Fatalf("explicit permission override = %q", th.Mode)
+			}
+		})
+	}
+}
+
+func TestOpenCodeSessionModes(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	th := app.activeThread()
+	th.Provider, th.Mode, th.WorktreePath = ProviderOpenCode, "opencode:missing", t.TempDir()
+	app.applySessionConfig(th, &Message{}, &agent.SessionConfig{
+		Mode:  "custom",
+		Modes: []agent.PermissionOption{{ID: "custom", Label: "Live agent"}},
+	})
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Live agent ▾"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("Live agent") || th.Mode != "opencode:missing" {
+		t.Fatal("live fallback overwrote saved agent")
+	}
+	if label, _ := app.composerMode(ProviderOpenCode, th.Mode, t.TempDir(), ""); label != "missing" {
+		t.Fatal("mode leaked into another workspace")
+	}
+}
+
+func TestOpenCodeMissingPlanLabel(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	dir := t.TempDir()
+	catalog := app.workspaceCatalog(modelCatalogKey{ProviderOpenCode, dir}, agent.CLIStatus{})
+	catalog.modes = []agent.PermissionOption{{ID: "build", Label: "Writable", Current: true}}
+	if label, _ := app.composerMode(ProviderOpenCode, agent.ModePlan, dir, "build"); label != app.t("perm.opencode.plan") {
+		t.Errorf("read-only selection shown as %q", label)
+	}
+}

@@ -51,11 +51,8 @@ type acpSessionResult struct {
 	SessionID     string                 `json:"sessionId"`
 	ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
 	Modes         struct {
-		CurrentModeID  PermissionMode `json:"currentModeId"`
-		AvailableModes []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"availableModes"`
+		CurrentModeID  PermissionMode          `json:"currentModeId"`
+		AvailableModes []acpConfigSelectOption `json:"availableModes"`
 	} `json:"modes"`
 	Models *struct {
 		AvailableModels []struct {
@@ -1058,7 +1055,7 @@ func startACP(
 			if !commands.prepareGoal(initCtx, &req, emit) {
 				return runCtx.Err()
 			}
-			if req.Provider == ProviderHermes {
+			if req.Provider == ProviderHermes || req.Provider == ProviderOpenCode {
 				emit(sessRes.configEvent(req.Provider))
 			}
 
@@ -1403,6 +1400,11 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 }
 
 func configureACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), sessRes *acpSessionResult, label, mode string, req RunRequest) error {
+	// A missing read-only mode must never inherit a writable session default.
+	requirePlan := req.Provider == ProviderOpenCode && openCodeACPModeID(req) == "plan"
+	if requirePlan && mode == "" {
+		return fmt.Errorf("%s: read-only plan mode unavailable", label)
+	}
 	sid := sessRes.SessionID
 	callSetup := func(method string, params map[string]any) error {
 		return callACPSetup(ctx, callRPC, method, params, nil)
@@ -1440,6 +1442,10 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		// accepts mode; otherwise call session/set_mode directly.
 		modeOpt := sessRes.configOptionByCategory("mode")
 		if modeOpt.ID != "" && modeOpt.acceptsValue(mode) {
+			if req.Provider == ProviderOpenCode {
+				// Some servers acknowledge the change without echoing configOptions.
+				sessRes.reportedMode = PermissionMode(mode)
+			}
 			err = setConfig(modeOpt.ID, mode)
 		} else {
 			err = callSetup("session/set_mode", map[string]any{
@@ -1560,6 +1566,10 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 				}
 			}
 		}
+	}
+	// Changing the model can also change the session's active mode.
+	if requirePlan && sessRes.reportedMode != ModePlan {
+		return fmt.Errorf("%s: expected read-only plan mode, got %q", label, sessRes.reportedMode)
 	}
 	return nil
 }

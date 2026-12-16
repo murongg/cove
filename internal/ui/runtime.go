@@ -229,9 +229,55 @@ type modelCatalogKey struct {
 }
 
 type modelCatalog struct {
-	status  agent.CLIStatus
-	models  []agent.ModelChoice
-	loading bool
+	modes         []agent.PermissionOption
+	checkingModes bool
+	status        agent.CLIStatus
+	models        []agent.ModelChoice
+	loading       bool
+}
+
+func (a *App) workspaceCatalog(key modelCatalogKey, status agent.CLIStatus) *modelCatalog {
+	if a.modelCatalogs == nil {
+		a.modelCatalogs = make(map[modelCatalogKey]*modelCatalog)
+	}
+	catalog := a.modelCatalogs[key]
+	if catalog == nil || catalog.status != status {
+		catalog = &modelCatalog{status: status}
+		a.modelCatalogs[key] = catalog
+	}
+	return catalog
+}
+
+func (a *App) refreshOpenCodeModes(workDir string) {
+	status := a.CLIStatus[agent.ProviderOpenCode]
+	if !status.Installed || status.InWSL() {
+		return
+	}
+	key := modelCatalogKey{ProviderOpenCode, workDir}
+	catalog := a.workspaceCatalog(key, status)
+	if catalog.checkingModes || len(catalog.modes) > 0 {
+		return
+	}
+	catalog.checkingModes = true
+	ctx := a.lifecycleContext()
+	if workDir == "" {
+		workDir = a.effectiveWorkDir(nil)
+	}
+	go func() {
+		modes, err := agent.FetchOpenCodeModes(ctx, status.Path, workDir)
+		a.runOnUI(func() {
+			catalog.checkingModes = false
+			if a.CLIStatus[agent.ProviderOpenCode] != status || a.modelCatalogs[key] != catalog {
+				return
+			}
+			// A live session may have supplied a newer catalog while the probe ran.
+			if err == nil && len(catalog.modes) == 0 {
+				catalog.modes = modes
+			}
+			a.markChat()
+			a.markOverlays()
+		})
+	}()
 }
 
 // RefreshModelCatalogs starts the provider-wide probes once a window can apply their results.
@@ -261,14 +307,7 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 		workDir = ""
 	}
 	key := modelCatalogKey{p, workDir}
-	if a.modelCatalogs == nil {
-		a.modelCatalogs = make(map[modelCatalogKey]*modelCatalog)
-	}
-	catalog := a.modelCatalogs[key]
-	if catalog == nil || catalog.status != status {
-		catalog = &modelCatalog{status: status}
-		a.modelCatalogs[key] = catalog
-	}
+	catalog := a.workspaceCatalog(key, status)
 	if catalog.loading {
 		return
 	}
