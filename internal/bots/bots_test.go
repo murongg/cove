@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/agent"
+
 	"golang.org/x/net/websocket"
 )
 
@@ -2331,4 +2333,174 @@ func TestAutomationAndLookAroundStructuredTrigger(t *testing.T) {
 	if lookMsg.Text != "Synthetic findings body." {
 		t.Fatalf("look-around text = %q, want clean body without markdown brackets", lookMsg.Text)
 	}
+}
+
+func TestBotMessageApplyToolUpdateAndEnd(t *testing.T) {
+	displayFn := func(label, cmd string) string {
+		if cmd == "" {
+			return label
+		}
+		if strings.EqualFold(label, cmd) {
+			return cmd
+		}
+		return label + ": " + cmd
+	}
+
+	t.Run("update-refines-generic-start-and-ignores-empty-or-generic-progress", func(t *testing.T) {
+		var m BotMessage
+		m.ApplyToolStart(agent.Event{
+			Kind:      agent.EventToolStart,
+			ToolID:    "tc-1",
+			ToolKind:  "command",
+			ToolLabel: "Command",
+		}, true, displayFn)
+
+		if len(m.ToolCalls) != 1 || m.ToolCalls[0].Label != "Command" || m.ToolCalls[0].Command != "" {
+			t.Fatalf("initial ToolCalls = %+v", m.ToolCalls)
+		}
+		if len(m.Tools) != 1 || m.Tools[0] != "Command" {
+			t.Fatalf("initial Tools = %+v", m.Tools)
+		}
+
+		// Deferred args arrive on EventToolUpdate (e.g. OpenCode ACP tool_call_update).
+		if !m.ApplyToolUpdate(agent.Event{
+			Kind:        agent.EventToolUpdate,
+			ToolID:      "tc-1",
+			ToolKind:    "command",
+			ToolLabel:   "Run",
+			ToolCommand: "go test ./...",
+		}, true, displayFn) {
+			t.Fatal("expected ApplyToolUpdate to report metadata changed")
+		}
+		if m.ToolCalls[0].Label != "Run" || m.ToolCalls[0].Command != "go test ./..." {
+			t.Fatalf("updated ToolCalls[0] = %+v, want Label=Run Command=go test ./...", m.ToolCalls[0])
+		}
+		if m.Tools[0] != "Run: go test ./..." {
+			t.Fatalf("updated Tools[0] = %q, want %q", m.Tools[0], "Run: go test ./...")
+		}
+
+		// Progress-only update with empty label/command must not wipe existing metadata.
+		if m.ApplyToolUpdate(agent.Event{
+			Kind:       agent.EventToolUpdate,
+			ToolID:     "tc-1",
+			ToolDetail: "ok\tpkg/demo\t0.1s",
+			ToolMeta:   "2s",
+		}, true, displayFn) {
+			t.Fatal("progress-only update should not report metadata changed")
+		}
+		if m.ToolCalls[0].Label != "Run" || m.ToolCalls[0].Command != "go test ./..." || m.Tools[0] != "Run: go test ./..." {
+			t.Fatalf("progress-only update clobbered metadata: ToolCalls=%+v Tools=%+v", m.ToolCalls, m.Tools)
+		}
+
+		// Generic fallback label on later update must not regress richer label/command.
+		if m.ApplyToolUpdate(agent.Event{
+			Kind:       agent.EventToolUpdate,
+			ToolID:     "tc-1",
+			ToolKind:   "command",
+			ToolLabel:  "Command",
+			ToolDetail: "still running",
+		}, true, displayFn) {
+			t.Fatal("generic fallback update should not report metadata changed")
+		}
+		if m.ToolCalls[0].Label != "Run" || m.ToolCalls[0].Command != "go test ./..." || m.Tools[0] != "Run: go test ./..." {
+			t.Fatalf("generic update clobbered metadata: ToolCalls=%+v Tools=%+v", m.ToolCalls, m.Tools)
+		}
+
+		// Completion with empty label/command preserves updated label/command.
+		m.ApplyToolEnd(agent.Event{
+			Kind:   agent.EventToolEnd,
+			ToolID: "tc-1",
+		}, true, displayFn)
+		if !m.ToolCalls[0].Done || m.ToolCalls[0].Failed {
+			t.Fatalf("ToolCalls[0] completion state = %+v", m.ToolCalls[0])
+		}
+		if m.ToolCalls[0].Label != "Run" || m.ToolCalls[0].Command != "go test ./..." || m.Tools[0] != "Run: go test ./..." {
+			t.Fatalf("empty ToolEnd clobbered metadata: ToolCalls=%+v Tools=%+v", m.ToolCalls, m.Tools)
+		}
+	})
+
+	t.Run("end-refines-placeholder-and-preserves-rich-label-against-raw-tool-name", func(t *testing.T) {
+		var m BotMessage
+		exitOne := 1
+		m.ApplyToolStart(agent.Event{
+			Kind:      agent.EventToolStart,
+			ToolID:    "tc-end-refine",
+			ToolKind:  "command",
+			ToolLabel: "Command",
+		}, true, displayFn)
+		m.ApplyToolEnd(agent.Event{
+			Kind:         agent.EventToolEnd,
+			ToolID:       "tc-end-refine",
+			ToolKind:     "command",
+			ToolLabel:    "git status -sb",
+			ToolCommand:  "git status -sb",
+			ToolExitCode: &exitOne,
+		}, true, displayFn)
+
+		if len(m.ToolCalls) != 1 {
+			t.Fatalf("ToolCalls = %+v", m.ToolCalls)
+		}
+		got := m.ToolCalls[0]
+		if got.Label != "git status -sb" || got.Command != "git status -sb" || !got.Done || !got.Failed {
+			t.Fatalf("ToolCalls[0] = %+v, want refined label/command with Done=true Failed=true", got)
+		}
+		if m.Tools[0] != "git status -sb" {
+			t.Fatalf("Tools[0] = %q, want %q", m.Tools[0], "git status -sb")
+		}
+
+		// Pi-style bare raw tool name on EventToolEnd must not overwrite a rich start label.
+		m.ApplyToolStart(agent.Event{
+			Kind:      agent.EventToolStart,
+			ToolID:    "tc-pi",
+			ToolLabel: "custom_tool README.md",
+		}, true, displayFn)
+		m.ApplyToolEnd(agent.Event{
+			Kind:      agent.EventToolEnd,
+			ToolID:    "tc-pi",
+			ToolLabel: "custom_tool",
+		}, true, displayFn)
+		if m.ToolCalls[1].Label != "custom_tool README.md" || !m.ToolCalls[1].Done {
+			t.Fatalf("ToolCalls[1] = %+v, want rich start label preserved", m.ToolCalls[1])
+		}
+	})
+
+	t.Run("unknown-id-update-does-not-create-duplicate-row", func(t *testing.T) {
+		var m BotMessage
+		m.ApplyToolStart(agent.Event{
+			Kind:      agent.EventToolStart,
+			ToolID:    "tc-known",
+			ToolLabel: "Search",
+		}, true, displayFn)
+
+		if m.ApplyToolUpdate(agent.Event{
+			Kind:        agent.EventToolUpdate,
+			ToolID:      "tc-unknown",
+			ToolLabel:   "Command",
+			ToolCommand: "echo ignored",
+		}, true, displayFn) {
+			t.Fatal("unknown ToolID update should return false")
+		}
+		if len(m.ToolCalls) != 1 || len(m.Tools) != 1 {
+			t.Fatalf("unknown update created extra row: ToolCalls=%+v Tools=%+v", m.ToolCalls, m.Tools)
+		}
+
+		// Non-command deferred input (e.g. OpenCode grep) updates label and resists generic completion regression.
+		if !m.ApplyToolUpdate(agent.Event{
+			Kind:      agent.EventToolUpdate,
+			ToolID:    "tc-known",
+			ToolKind:  "search",
+			ToolLabel: "Search TODO|FIXME",
+		}, true, displayFn) {
+			t.Fatal("expected Search label refinement to report changed")
+		}
+		m.ApplyToolEnd(agent.Event{
+			Kind:      agent.EventToolEnd,
+			ToolID:    "tc-known",
+			ToolKind:  "search",
+			ToolLabel: "Search",
+		}, true, displayFn)
+		if m.ToolCalls[0].Label != "Search TODO|FIXME" || m.Tools[0] != "Search TODO|FIXME" || !m.ToolCalls[0].Done {
+			t.Fatalf("non-command tool regressed: ToolCalls[0]=%+v Tools[0]=%q", m.ToolCalls[0], m.Tools[0])
+		}
+	})
 }

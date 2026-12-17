@@ -1188,6 +1188,51 @@ func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
 			t.Fatalf("msg = %+v, want Failed=true Text=%q", msg, want)
 		}
 	})
+
+	t.Run("opencode-acp-tool-update-populates-command", func(t *testing.T) {
+		r := scriptBotRunner{events: []agent.Event{
+			// OpenCode ACP emits initial tool_call with empty rawInput -> fallback "Command" + empty command.
+			{Kind: agent.EventToolStart, ToolID: "tc-1", ToolKind: "command", ToolLabel: "Command"},
+			// Later tool_call_update delivers rawInput.command.
+			{Kind: agent.EventToolUpdate, ToolID: "tc-1", ToolKind: "command", ToolLabel: "Command", ToolCommand: "git status -sb"},
+			// Streaming progress chunk without label/command must not clobber the command.
+			{Kind: agent.EventToolUpdate, ToolID: "tc-1", ToolDetail: "## main"},
+			{Kind: agent.EventToolEnd, ToolID: "tc-1"},
+			// OpenCode ACP also updates both label and command when rawInput resolves.
+			{Kind: agent.EventToolStart, ToolID: "tc-2", ToolKind: "command", ToolLabel: "Command"},
+			{Kind: agent.EventToolUpdate, ToolID: "tc-2", ToolKind: "command", ToolLabel: "go test ./...", ToolCommand: "go test ./..."},
+			{Kind: agent.EventToolEnd, ToolID: "tc-2", ToolKind: "command", ToolLabel: "go test ./...", ToolCommand: "go test ./..."},
+			// Unknown ToolID update must be ignored.
+			{Kind: agent.EventToolUpdate, ToolID: "tc-ghost", ToolKind: "command", ToolLabel: "Command", ToolCommand: "echo ghost"},
+			// Provider delivering command only on EventToolEnd refines placeholder.
+			{Kind: agent.EventToolStart, ToolID: "tc-3", ToolKind: "command", ToolLabel: "Command"},
+			{Kind: agent.EventToolEnd, ToolID: "tc-3", ToolKind: "command", ToolLabel: "git diff --stat", ToolCommand: "git diff --stat"},
+			{Kind: agent.EventText, Text: "Checks complete."},
+			{Kind: agent.EventDone},
+		}}
+		h := newBotsHub(mgr, r)
+		var msg bots.BotMessage
+		done := make(chan bool, 1)
+		h.streamRemoteBotTurn("mock-opencode-tools", agent.RunRequest{Provider: agent.ProviderOpenCode}, "", "", "", nil,
+			func(f func(*bots.BotMessage), _ bool) { f(&msg) },
+			func(failed bool) { done <- failed },
+		)
+		if failed := <-done; failed {
+			t.Fatal("expected OpenCode remote bot turn to succeed")
+		}
+		if len(msg.ToolCalls) != 3 {
+			t.Fatalf("len(ToolCalls) = %d, want 3: %+v", len(msg.ToolCalls), msg.ToolCalls)
+		}
+		if msg.ToolCalls[0].ID != "tc-1" || msg.ToolCalls[0].Label != "Command" || msg.ToolCalls[0].Command != "git status -sb" || !msg.ToolCalls[0].Done {
+			t.Fatalf("ToolCalls[0] = %+v, want Command / git status -sb", msg.ToolCalls[0])
+		}
+		if msg.ToolCalls[1].ID != "tc-2" || msg.ToolCalls[1].Label != "go test ./..." || msg.ToolCalls[1].Command != "go test ./..." || !msg.ToolCalls[1].Done {
+			t.Fatalf("ToolCalls[1] = %+v, want go test ./...", msg.ToolCalls[1])
+		}
+		if msg.ToolCalls[2].ID != "tc-3" || msg.ToolCalls[2].Label != "git diff --stat" || msg.ToolCalls[2].Command != "git diff --stat" || !msg.ToolCalls[2].Done {
+			t.Fatalf("ToolCalls[2] = %+v, want git diff --stat", msg.ToolCalls[2])
+		}
+	})
 }
 
 type syntheticCatalogBackend struct {

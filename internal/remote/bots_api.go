@@ -1764,9 +1764,18 @@ func (h *botsHub) streamRemoteBotTurn(
 				onUpdate(func(m *bots.BotMessage) {
 					m.ApplyToolStart(ev, false, nil)
 				}, false)
+			case agent.EventToolUpdate:
+				// ACP providers like OpenCode deliver deferred tool arguments on
+				// tool_call_update; skip pure progress chunks with no label/command
+				// so remote snapshots do not broadcast unnecessarily.
+				if strings.TrimSpace(ev.ToolLabel) != "" || strings.TrimSpace(ev.ToolCommand) != "" {
+					onUpdate(func(m *bots.BotMessage) {
+						m.ApplyToolUpdate(ev, false, nil)
+					}, false)
+				}
 			case agent.EventToolEnd:
 				onUpdate(func(m *bots.BotMessage) {
-					m.ApplyToolEnd(ev)
+					m.ApplyToolEnd(ev, false, nil)
 				}, false)
 			case agent.EventToolDiscard:
 				onUpdate(func(m *bots.BotMessage) {

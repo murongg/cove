@@ -411,16 +411,21 @@ func (a *App) runBotStream(
 				}
 			case agent.EventToolStart:
 				onUpdate(func(m *bots.BotMessage) {
-					m.ApplyToolStart(ev, true, func(label, cmd string) string {
-						if cmd != "" {
-							return label + ": " + truncateRunes(cmd, 48)
-						}
-						return label
-					})
+					m.ApplyToolStart(ev, true, formatBotToolDisplay)
 				}, false)
+			case agent.EventToolUpdate:
+				// ACP providers like OpenCode emit initial tool_call with empty
+				// rawInput ("Command") and supply the actual command later on
+				// tool_call_update; skip pure stdout progress chunks that carry
+				// neither label nor command so streaming stays cheap.
+				if strings.TrimSpace(ev.ToolLabel) != "" || strings.TrimSpace(ev.ToolCommand) != "" {
+					onUpdate(func(m *bots.BotMessage) {
+						m.ApplyToolUpdate(ev, true, formatBotToolDisplay)
+					}, false)
+				}
 			case agent.EventToolEnd:
 				onUpdate(func(m *bots.BotMessage) {
-					m.ApplyToolEnd(ev)
+					m.ApplyToolEnd(ev, true, formatBotToolDisplay)
 				}, false)
 			case agent.EventToolDiscard:
 				onUpdate(func(m *bots.BotMessage) {

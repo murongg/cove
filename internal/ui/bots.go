@@ -2543,6 +2543,46 @@ func (a *App) botWorklogSummary(m bots.BotMessage) (bool, string) {
 	}
 }
 
+func botToolLabelRedundantWithCommand(label, cmd string) bool {
+	label = strings.TrimSpace(label)
+	cmd = strings.TrimSpace(cmd)
+	if label == "" || cmd == "" {
+		return false
+	}
+	unwrapped := strings.TrimSpace(agent.UnwrapShellCommand(cmd))
+	if strings.EqualFold(label, cmd) || strings.EqualFold(label, unwrapped) {
+		return true
+	}
+	if prefix, ok := strings.CutSuffix(label, "…"); ok && prefix != "" {
+		return strings.HasPrefix(cmd, prefix) || strings.HasPrefix(unwrapped, prefix)
+	}
+	return false
+}
+
+func formatBotToolDisplay(label, cmd string) string {
+	label = strings.TrimSpace(label)
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return label
+	}
+	if label == "" || botToolLabelRedundantWithCommand(label, cmd) {
+		return truncateRunes(agent.UnwrapShellCommand(cmd), 48)
+	}
+	return label + ": " + truncateRunes(cmd, 48)
+}
+
+func formatBotWorklogLine(tc bots.BotToolCall) string {
+	label := strings.TrimSpace(tc.Label)
+	cmd := strings.TrimSpace(tc.Command)
+	if cmd == "" {
+		return label
+	}
+	if label == "" || botToolLabelRedundantWithCommand(label, cmd) {
+		return agent.UnwrapShellCommand(cmd)
+	}
+	return label + "  " + cmd
+}
+
 func (a *App) renderBotWorklogBodyContent(pal components.Palette, m bots.BotMessage) {
 	calls := worklogToolCalls(m)
 	hasThinking := strings.TrimSpace(m.Thinking) != ""
@@ -2559,10 +2599,7 @@ func (a *App) renderBotWorklogBodyContent(pal components.Palette, m bots.BotMess
 			} else if !tc.Done && m.Streaming {
 				dotColor = pal.Warning
 			}
-			line := tc.Label
-			if strings.TrimSpace(tc.Command) != "" {
-				line = tc.Label + "  " + tc.Command
-			}
+			line := formatBotWorklogLine(tc)
 			ui.Row().Key(fmt.Sprintf("wl-step-%s-%d", m.ID, i)).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(7)).Children(func() {
 				ui.Box().Style(
 					s.Width(5), s.Height(5), s.Radius(components.RadiusPill),

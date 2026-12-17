@@ -3832,3 +3832,126 @@ func TestBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenCodeBotWorklogUpdatesCommandLiveAndOnEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"light", false},
+		{"dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, "en")
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.WaitBackgroundRuns()
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "OpenCodeBot", Provider: "opencode", OwnerName: "Owner"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chatID := b.Chats[0].ID
+
+			stepStart := make(chan struct{})
+			stepUpdate := make(chan struct{})
+			stepFinish := make(chan struct{})
+
+			a.Runner = zcodeTestRunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+				done := make(chan struct{})
+				if strings.HasSuffix(req.ThreadID, "::auto") {
+					go func() {
+						defer close(done)
+						emit(agent.Event{Kind: agent.EventText, Text: `{"add":[],"forget":[]}`})
+						emit(agent.Event{Kind: agent.EventDone})
+					}()
+					return agent.NewRunHandle(func() {}, done), nil
+				}
+				go func() {
+					defer close(done)
+					// 1. OpenCode ACP initial tool_call has empty rawInput -> fallback label "Command" and empty command.
+					emit(agent.Event{Kind: agent.EventToolStart, ToolID: "tc-1", ToolKind: "command", ToolLabel: "Command"})
+					close(stepStart)
+
+					// 2. Wait until the test expands the live worklog, then emit EventToolUpdate with the actual command.
+					<-stepUpdate
+					emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-1", ToolKind: "command", ToolLabel: "Command", ToolCommand: "git status -sb"})
+					// Progress-only update without label/command must preserve the command.
+					emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-1", ToolDetail: "## main"})
+					// Second tool mirrors OpenCode ACP setting both ToolLabel and ToolCommand to the resolved command.
+					emit(agent.Event{Kind: agent.EventToolStart, ToolID: "tc-2", ToolKind: "command", ToolLabel: "Command"})
+					emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-2", ToolKind: "command", ToolLabel: "go test ./...", ToolCommand: "go test ./..."})
+					// Unknown ToolID update must not add a spurious row.
+					emit(agent.Event{Kind: agent.EventToolUpdate, ToolID: "tc-unknown", ToolKind: "command", ToolLabel: "Command", ToolCommand: "echo ignored"})
+
+					<-stepFinish
+					emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "tc-1"})
+					emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "tc-2", ToolKind: "command", ToolLabel: "go test ./...", ToolCommand: "go test ./..."})
+					emit(agent.Event{Kind: agent.EventText, Text: "Repository looks clean."})
+					emit(agent.Event{Kind: agent.EventDone})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			})
+
+			key := a.botRunKey(botViewChat, b.ID+":"+chatID)
+			a.openBotChat(b.ID, chatID)
+			a.startBotChatTurn(b, chatID, "Check repo status")
+
+			<-stepStart
+			frameUntil(t, tt, "initial tool start visible", func() bool {
+				summary := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+				return tt.HasText(summary)
+			})
+
+			// Expand the worklog while streaming so we verify live invalidation when EventToolUpdate arrives.
+			summary1 := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+			if err := tt.Click(summary1); err != nil {
+				t.Fatalf("click live worklog toggle %q: %v", summary1, err)
+			}
+			tt.Frame()
+			if !tt.HasText("Command") {
+				t.Fatalf("expected initial placeholder Command in expanded worklog, texts=%q", tt.Texts())
+			}
+
+			// Release EventToolUpdate and verify the live worklog immediately updates to show actual commands.
+			close(stepUpdate)
+			frameUntil(t, tt, "live tool update renders git status -sb and go test", func() bool {
+				return tt.HasText("git status -sb") && tt.HasText("go test ./...")
+			})
+			if tt.HasText("go test ./...  go test ./...") {
+				t.Fatalf("expected resolved OpenCode command not to duplicate label and command, texts=%q", tt.Texts())
+			}
+
+			// Finish stream and verify persisted state and final rendered worklog.
+			close(stepFinish)
+			frameUntil(t, tt, "opencode bot stream finish", func() bool { return !a.isBotRunActive(key) })
+			tt.Frame()
+
+			botSnap := mgr.BotByID(b.ID)
+			msgs := botSnap.Chats[0].Messages
+			last := msgs[len(msgs)-1]
+			if len(last.ToolCalls) != 2 || len(last.Tools) != 2 {
+				t.Fatalf("ToolCalls=%+v Tools=%+v, want 2 entries", last.ToolCalls, last.Tools)
+			}
+			if last.ToolCalls[0].ID != "tc-1" || last.ToolCalls[0].Label != "Command" || last.ToolCalls[0].Command != "git status -sb" || !last.ToolCalls[0].Done {
+				t.Fatalf("ToolCalls[0] = %+v, want Command / git status -sb", last.ToolCalls[0])
+			}
+			if last.Tools[0] != "Command: git status -sb" {
+				t.Fatalf("Tools[0] = %q, want %q", last.Tools[0], "Command: git status -sb")
+			}
+			if last.ToolCalls[1].ID != "tc-2" || last.ToolCalls[1].Label != "go test ./..." || last.ToolCalls[1].Command != "go test ./..." || !last.ToolCalls[1].Done {
+				t.Fatalf("ToolCalls[1] = %+v, want go test ./...", last.ToolCalls[1])
+			}
+			if last.Tools[1] != "go test ./..." {
+				t.Fatalf("Tools[1] = %q, want %q", last.Tools[1], "go test ./...")
+			}
+			if !tt.HasText("git status -sb") || !tt.HasText("go test ./...") {
+				t.Fatalf("expected final rendered worklog to show actual commands, texts=%q", tt.Texts())
+			}
+		})
+	}
+}

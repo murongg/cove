@@ -370,38 +370,96 @@ func (m BotMessage) OfferKind() ConnectorKind {
 	return kind
 }
 
+// shouldReplaceBotToolLabel decides whether an incoming tool label from a
+// deferred update or completion should replace an existing BotToolCall label.
+// It allows generic placeholders (such as OpenCode ACP's initial "Command"
+// before rawInput arrives) to be upgraded, while preventing progress chunks or
+// bare raw completion names (e.g. Pi's tool_execution_end) from clobbering a
+// richer label already captured for the tool call.
+func shouldReplaceBotToolLabel(prev, next, kind string) bool {
+	prev = strings.TrimSpace(prev)
+	next = strings.TrimSpace(next)
+	if next == "" {
+		return false
+	}
+	if prev == "" {
+		return true
+	}
+	prevGeneric := agent.IsGenericToolLabel(prev, kind)
+	nextGeneric := agent.IsGenericToolLabel(next, kind)
+	if nextGeneric {
+		return prevGeneric && strings.EqualFold(prev, "tool") && !strings.EqualFold(next, "tool")
+	}
+	if !prevGeneric && strings.ContainsAny(prev, " \t") && !strings.ContainsAny(next, " \t") {
+		return false
+	}
+	return true
+}
+
+// mergeBotToolMetadata upgrades tc's Label and Command from ev without letting
+// empty progress updates or generic fallback labels erase richer metadata.
+func mergeBotToolMetadata(tc *BotToolCall, ev agent.Event) bool {
+	changed := false
+	label := strings.TrimSpace(ev.ToolLabel)
+	if label == "" && tc.Label == "" {
+		label = strings.TrimSpace(ev.ToolKind)
+	}
+	if shouldReplaceBotToolLabel(tc.Label, label, ev.ToolKind) && label != tc.Label {
+		tc.Label = label
+		changed = true
+	}
+	if cmd := strings.TrimSpace(ev.ToolCommand); cmd != "" && cmd != tc.Command {
+		tc.Command = cmd
+		changed = true
+	}
+	return changed
+}
+
+func (m *BotMessage) findToolCallIndex(toolID string, fallbackLastRunning bool) int {
+	if toolID != "" {
+		for i := range m.ToolCalls {
+			if m.ToolCalls[i].ID == toolID {
+				return i
+			}
+		}
+		return -1
+	}
+	if !fallbackLastRunning {
+		return -1
+	}
+	for i := len(m.ToolCalls) - 1; i >= 0; i-- {
+		if !m.ToolCalls[i].Done {
+			return i
+		}
+	}
+	return -1
+}
+
 // ApplyToolStart records or updates a tool execution in the message worklog.
 // When ev.ToolID is non-empty, repeated start events for the same call (e.g.
 // Pi's proposal -> args -> execution lifecycle) update the existing row in
 // place instead of appending duplicates. When syncDisplay is true, Tools is
 // updated in lockstep with ToolCalls.
 func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn func(label, cmd string) string) {
+	if ev.ToolID != "" {
+		if idx := m.findToolCallIndex(ev.ToolID, false); idx >= 0 {
+			mergeBotToolMetadata(&m.ToolCalls[idx], ev)
+			m.ToolCalls[idx].Done = false
+			m.ToolCalls[idx].Failed = false
+			if syncDisplay && idx < len(m.Tools) && displayFn != nil {
+				m.Tools[idx] = displayFn(m.ToolCalls[idx].Label, m.ToolCalls[idx].Command)
+			}
+			return
+		}
+	}
 	label := strings.TrimSpace(ev.ToolLabel)
 	if label == "" {
 		label = strings.TrimSpace(ev.ToolKind)
 	}
-	cmd := strings.TrimSpace(ev.ToolCommand)
-	if ev.ToolID != "" {
-		for i := range m.ToolCalls {
-			if m.ToolCalls[i].ID == ev.ToolID {
-				if label != "" {
-					m.ToolCalls[i].Label = label
-				}
-				if cmd != "" {
-					m.ToolCalls[i].Command = cmd
-				}
-				m.ToolCalls[i].Done = false
-				m.ToolCalls[i].Failed = false
-				if syncDisplay && i < len(m.Tools) && displayFn != nil {
-					m.Tools[i] = displayFn(m.ToolCalls[i].Label, m.ToolCalls[i].Command)
-				}
-				return
-			}
-		}
-	}
 	if label == "" {
 		return
 	}
+	cmd := strings.TrimSpace(ev.ToolCommand)
 	m.ToolCalls = append(m.ToolCalls, BotToolCall{
 		ID:      ev.ToolID,
 		Label:   label,
@@ -412,27 +470,40 @@ func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn 
 	}
 }
 
-// ApplyToolEnd marks the matching tool call done and preserves failure state.
+// ApplyToolUpdate refines an existing tool call's Label and Command when a
+// provider delivers deferred arguments after the initial start event (e.g.
+// OpenCode's ACP server emits empty rawInput {} on tool_call and sends the
+// actual command later on tool_call_update). Unknown ToolIDs are ignored so
+// out-of-order or progress-only updates never create duplicate rows.
+func (m *BotMessage) ApplyToolUpdate(ev agent.Event, syncDisplay bool, displayFn func(label, cmd string) string) bool {
+	idx := m.findToolCallIndex(ev.ToolID, true)
+	if idx < 0 {
+		return false
+	}
+	if !mergeBotToolMetadata(&m.ToolCalls[idx], ev) {
+		return false
+	}
+	if syncDisplay && idx < len(m.Tools) && displayFn != nil {
+		m.Tools[idx] = displayFn(m.ToolCalls[idx].Label, m.ToolCalls[idx].Command)
+	}
+	return true
+}
+
+// ApplyToolEnd marks the matching tool call done, preserves failure state, and
+// merges any richer Label/Command metadata delivered only at completion.
 // Matches by ev.ToolID when non-empty, falling back to the last unfinished row
 // only when ev.ToolID is empty.
-func (m *BotMessage) ApplyToolEnd(ev agent.Event) {
-	failed := ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0)
-	if ev.ToolID != "" {
-		for i := range m.ToolCalls {
-			if m.ToolCalls[i].ID == ev.ToolID {
-				m.ToolCalls[i].Done = true
-				m.ToolCalls[i].Failed = failed
-				return
-			}
-		}
+func (m *BotMessage) ApplyToolEnd(ev agent.Event, syncDisplay bool, displayFn func(label, cmd string) string) {
+	idx := m.findToolCallIndex(ev.ToolID, true)
+	if idx < 0 {
 		return
 	}
-	for i := len(m.ToolCalls) - 1; i >= 0; i-- {
-		if !m.ToolCalls[i].Done {
-			m.ToolCalls[i].Done = true
-			m.ToolCalls[i].Failed = failed
-			return
-		}
+	failed := ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0)
+	metaChanged := mergeBotToolMetadata(&m.ToolCalls[idx], ev)
+	m.ToolCalls[idx].Done = true
+	m.ToolCalls[idx].Failed = failed
+	if metaChanged && syncDisplay && idx < len(m.Tools) && displayFn != nil {
+		m.Tools[idx] = displayFn(m.ToolCalls[idx].Label, m.ToolCalls[idx].Command)
 	}
 }
 
