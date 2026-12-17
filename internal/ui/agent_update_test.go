@@ -187,19 +187,54 @@ func TestAgentUpdatesSettingsSidebarAndInAppUpgradeFlow(t *testing.T) {
 	if !tester.HasText("已将 Claude Code 更新至 v2.1.90") {
 		t.Fatalf("expected localized zh-Hans toast after Claude update")
 	}
-	if !tester.HasText("npm install -g @anthropic-ai/claude-code@latest") {
-		t.Fatalf("expected update command log line in inset")
-	}
-	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
-		savePNG(t, filepath.Join(dir, "cove-agent-updated-logs-zh.png"), tester.Image())
+	if tester.HasText("npm install -g @anthropic-ai/claude-code@latest") {
+		t.Fatalf("expected update logs to stay out of inline settings row until modal is opened")
 	}
 
-	// Collapse logs and verify toggle works.
-	if err := tester.Click("Claude 收起日志"); err != nil {
-		t.Fatalf("click hide logs: %v", err)
+	// Open standalone update logs modal, inspect logs + copy, then close via Close button.
+	if err := tester.Click("Claude 日志"); err != nil {
+		t.Fatalf("click open logs: %v", err)
 	}
-	if app.AgentUpdates[ProviderClaude].LogsOpen {
-		t.Fatalf("expected Claude LogsOpen=false after clicking hide logs")
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if app.AgentLogModalProvider != ProviderClaude {
+		t.Fatalf("expected AgentLogModalProvider=claude, got %q", app.AgentLogModalProvider)
+	}
+	if !tester.HasText("Claude 更新日志") {
+		t.Fatalf("expected modal title 'Claude 更新日志'")
+	}
+	if !tester.HasText("npm install -g @anthropic-ai/claude-code@latest") || !tester.HasText("Done.") {
+		t.Fatalf("expected update command and output lines in standalone log modal")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-agent-updated-logs-modal-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-agent-updated-logs-modal-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+	}
+	if err := tester.Click("复制"); err != nil {
+		t.Fatalf("click copy logs in modal: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("已复制") {
+		t.Fatalf("expected '已复制' confirmation after copying update logs")
+	}
+	if err := tester.Click("关闭"); err != nil {
+		t.Fatalf("click close logs modal: %v", err)
+	}
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if app.AgentLogModalProvider != "" {
+		t.Fatalf("expected AgentLogModalProvider to clear after closing modal, got %q", app.AgentLogModalProvider)
+	}
+	if !app.ShowSettings {
+		t.Fatalf("expected Settings to remain open after closing update logs modal")
 	}
 
 	// Remaining single update (Codex) shows single-agent pill in sidebar.
@@ -289,14 +324,34 @@ func TestAgentUpdateErrorRetryAndCancel(t *testing.T) {
 	waitForAgentPhase(t, app, tester, ProviderCodex, AgentUpdateAvailable)
 	tester.Frame()
 
-	// Trigger Claude update -> fails first time -> shows Retry button -> Retry succeeds.
+	// Trigger Claude update -> fails first time -> open logs modal to inspect error -> Escape closes modal only -> Retry succeeds.
 	if err := tester.Click("Update Claude"); err != nil {
 		t.Fatalf("click Update Claude: %v", err)
 	}
 	waitForAgentPhase(t, app, tester, ProviderClaude, AgentUpdateError)
 	tester.Frame()
-	if !tester.HasText("permission denied") {
-		t.Fatalf("expected error detail text in inset")
+	if tester.HasText("EACCES: permission denied") {
+		t.Fatalf("expected failure logs to stay tucked in modal rather than inline")
+	}
+	if err := tester.Click("Claude Logs"); err != nil {
+		t.Fatalf("click Claude Logs: %v", err)
+	}
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if app.AgentLogModalProvider != ProviderClaude {
+		t.Fatalf("expected AgentLogModalProvider=claude, got %q", app.AgentLogModalProvider)
+	}
+	if !tester.HasText("permission denied") || !tester.HasText("EACCES: permission denied") {
+		t.Fatalf("expected error detail and log line in standalone modal")
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if app.AgentLogModalProvider != "" {
+		t.Fatalf("expected Escape to close agent logs modal, got %q", app.AgentLogModalProvider)
+	}
+	if !app.ShowSettings {
+		t.Fatalf("expected Escape on logs modal to keep Settings open")
 	}
 	if err := tester.Click("Retry Claude update"); err != nil {
 		t.Fatalf("click Retry Claude update: %v", err)
@@ -470,12 +525,27 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 		t.Fatalf("expected copied install command toast")
 	}
 
-	// Click Install OpenCode -> fails first time -> shows error + Retry button.
+	// Click Install OpenCode -> fails first time -> open install logs modal -> inspect error -> close -> Retry button.
 	clickInSettings(t, tester, "安装 OpenCode")
 	waitForAgentPhase(t, app, tester, ProviderOpenCode, AgentUpdateError)
 	tester.Frame()
-	if !tester.HasText("安装失败") || !tester.HasText("network unreachable") {
-		t.Fatalf("expected install failure status and error message in inset")
+	if !tester.HasText("安装失败") {
+		t.Fatalf("expected install failure status badge")
+	}
+	if tester.HasText("curl: (6) Could not resolve host") {
+		t.Fatalf("expected install logs to stay out of inline settings row")
+	}
+	clickInSettings(t, tester, "OpenCode 日志")
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText("OpenCode 安装日志") || !tester.HasText("network unreachable") || !tester.HasText("curl: (6) Could not resolve host") {
+		t.Fatalf("expected install logs title, error, and output inside modal")
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if app.AgentLogModalProvider != "" {
+		t.Fatalf("expected Escape to dismiss install logs modal, got %q", app.AgentLogModalProvider)
 	}
 
 	// Retry OpenCode install -> succeeds, detects CLI, enables agent, shows version + auth badge.
@@ -534,5 +604,97 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 	defer mu.Unlock()
 	if len(ranPlans) < 4 {
 		t.Fatalf("expected at least 4 install executions, got %d", len(ranPlans))
+	}
+}
+
+func TestAgentLogsModalFromAgentsPage(t *testing.T) {
+	blockCh := make(chan struct{})
+	startedCh := make(chan struct{}, 1)
+
+	updater := &agent.CLIUpdater{
+		LookPath: func(name string) (string, error) {
+			if name == "npm" {
+				return "/usr/local/bin/npm", nil
+			}
+			return "", errors.New("not found")
+		},
+		ProbeVersionFn: func(ctx context.Context, p agent.Provider, binPath string) (string, error) {
+			return "2.1.351", nil
+		},
+		RunUpdateFn: func(ctx context.Context, plan agent.UpdatePlan, onLog func(string)) error {
+			if onLog != nil {
+				onLog("Current version: 2.1.347")
+				onLog("Updating to 2.1.351…")
+			}
+			select {
+			case startedCh <- struct{}{}:
+			default:
+			}
+			<-blockCh
+			if onLog != nil {
+				onLog("Updated successfully.")
+			}
+			return nil
+		},
+	}
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	defer app.Close()
+	app.AgentUpdater = updater
+	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+		agent.ProviderClaude: {Provider: agent.ProviderClaude, Binary: "claude", Installed: true, Path: "/Users/dev/.nvm/versions/node/v20/bin/claude"},
+	}
+	app.EnabledAgents[ProviderClaude] = true
+	app.AgentUpdates = map[Provider]*AgentUpdateEntry{
+		ProviderClaude: {
+			Phase:          AgentUpdateAvailable,
+			CurrentVersion: "2.1.347",
+			LatestVersion:  "2.1.351",
+			InstallMethod:  agent.InstallMethodNpm,
+		},
+	}
+	app.Sync()
+
+	if err := tester.Click(app.t("agents.title")); err != nil {
+		t.Fatalf("open Agents page: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("更新 Claude"); err != nil {
+		t.Fatalf("start Claude update from Agents page: %v", err)
+	}
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for Claude update to start")
+	}
+	tester.Frame()
+	if tester.HasText("Updating to 2.1.351…") {
+		t.Fatalf("expected live update logs not to render inline on Agents page")
+	}
+	if err := tester.Click("Claude 日志"); err != nil {
+		t.Fatalf("open Claude logs modal from Agents page: %v", err)
+	}
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText("Claude 更新日志") || !tester.HasText("Current version: 2.1.347") || !tester.HasText("Updating to 2.1.351…") {
+		t.Fatalf("expected live streaming logs inside standalone modal")
+	}
+
+	// Complete update while modal is open and verify live refresh.
+	close(blockCh)
+	waitForAgentPhase(t, app, tester, ProviderClaude, AgentUpdateUpdated)
+	tester.Frame()
+	if !tester.HasText("Updated successfully.") || !tester.HasText("已更新至 v2.1.351") {
+		t.Fatalf("expected modal to stream completion line and updated status live")
+	}
+
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if app.AgentLogModalProvider != "" {
+		t.Fatalf("expected Escape to close logs modal on Agents page")
+	}
+	if app.activePage != "agents" {
+		t.Fatalf("expected Agents page to remain active after closing modal, got %q", app.activePage)
 	}
 }

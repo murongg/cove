@@ -44,6 +44,7 @@ type resident struct {
 	botsHub         *botsHub
 	botsDesktopOnly bool
 	botsRunning     atomic.Bool
+	attached        atomic.Bool
 
 	stopRequested   chan struct{}
 	transition      sync.Mutex
@@ -281,6 +282,7 @@ func (h *resident) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *resident) close() {
 	h.transition.Lock()
 	h.closed = true
+	h.attached.Store(false)
 	if h.session != nil {
 		h.session.Close()
 	}
@@ -339,6 +341,7 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.runBots(true)
+	h.attached.Store(true)
 	h.released = make(chan struct{})
 	session := h.session
 	go h.serveStorage(session)
@@ -366,6 +369,7 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 		defer h.transition.Unlock()
 		defer close(h.released)
 		h.session = nil
+		h.attached.Store(false)
 		h.workspaceClient = nil
 		if !h.closed {
 			h.runBots(!h.botsDesktopOnly)
@@ -589,7 +593,10 @@ func (h *resident) requestStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cove service changed or is managed externally", http.StatusConflict)
 		return
 	}
-	if h.closed || h.session != nil || len(h.runs.active) > 0 {
+	// Explicit update confirmation may cancel active runs once the desktop has
+	// already detached, but never while a desktop session is still attached.
+	force := r.URL.Path == "/upgrade" && r.URL.Query().Get("force") == "1"
+	if h.closed || h.session != nil || (!force && len(h.runs.active) > 0) {
 		http.Error(w, "close the desktop and finish running turns before stopping Cove", http.StatusConflict)
 		return
 	}

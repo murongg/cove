@@ -18,11 +18,12 @@ import (
 // StagedUpdate holds a verified, extracted update ready to swap into place and
 // relaunch the application.
 type StagedUpdate struct {
-	Version    string
-	StageDir   string // Temporary directory to clean up after swap
-	NewPath    string // Extracted Cove.app bundle or standalone binary
-	TargetPath string // Existing Cove.app bundle or executable to replace
-	IsBundle   bool   // True when replacing a macOS .app bundle
+	Version        string
+	StageDir       string // Temporary directory to clean up after swap
+	NewPath        string // Extracted Cove.app bundle or standalone binary
+	TargetPath     string // Existing Cove.app bundle or executable to replace
+	IsBundle       bool   // True when replacing a macOS .app bundle
+	StopActiveRuns bool   // True when the user explicitly confirmed stopping active background turns
 }
 
 // DetectAppBundle checks whether execPath resides inside a macOS .app bundle
@@ -149,31 +150,47 @@ OLD_PID="$1"
 NEW_APP="$2"
 TARGET_APP="$3"
 STAGE_DIR="$4"
+STOP_RUNS="$5"
 BACKUP="${TARGET_APP}.prev.$$"
+LOG_FILE="$(dirname "$STAGE_DIR")/updater.log"
 
 i=0
 while kill -0 "$OLD_PID" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
-  if [ "$i" -ge 120 ]; then
+  if [ "$i" -ge 300 ]; then
+    printf '%s\n' "cove-updater: timed out waiting for pid $OLD_PID to exit" >>"$LOG_FILE" 2>/dev/null
+    rm -rf "$STAGE_DIR"
     exit 1
   fi
 done
 
 # The launchd service outlives the window. Moving its executable can
 # invalidate macOS privacy permissions for every agent it launches.
-if ! "$TARGET_APP/Contents/MacOS/Cove" serve --prepare-update; then
+if [ "$STOP_RUNS" = "1" ]; then
+  "$TARGET_APP/Contents/MacOS/Cove" serve --prepare-update --stop-runs >>"$LOG_FILE" 2>&1
+else
+  "$TARGET_APP/Contents/MacOS/Cove" serve --prepare-update >>"$LOG_FILE" 2>&1
+fi
+if [ $? -ne 0 ]; then
+  rm -rf "$STAGE_DIR"
   open "$TARGET_APP" >/dev/null 2>&1 &
   exit 1
 fi
 
 if [ -e "$TARGET_APP" ]; then
-  mv "$TARGET_APP" "$BACKUP" || exit 1
+  if ! mv "$TARGET_APP" "$BACKUP" >>"$LOG_FILE" 2>&1; then
+    rm -rf "$STAGE_DIR"
+    open "$TARGET_APP" >/dev/null 2>&1 &
+    exit 1
+  fi
 fi
 
 if ! mv "$NEW_APP" "$TARGET_APP" 2>/dev/null; then
-  if ! ditto "$NEW_APP" "$TARGET_APP"; then
+  if ! ditto "$NEW_APP" "$TARGET_APP" >>"$LOG_FILE" 2>&1; then
     [ -e "$BACKUP" ] && mv "$BACKUP" "$TARGET_APP"
+    rm -rf "$STAGE_DIR"
+    open "$TARGET_APP" >/dev/null 2>&1 &
     exit 1
   fi
 fi
@@ -186,8 +203,13 @@ func spawnMacOSBundleSwap(staged *StagedUpdate, oldPID int) error {
 	// Detached POSIX shell helper waits for the current Cove process to exit,
 	// atomically swaps Cove.app (with rollback on error), cleans staging files,
 	// and relaunches the updated app bundle via `open`.
+	stopRuns := "0"
+	if staged.StopActiveRuns {
+		stopRuns = "1"
+	}
 	cmd := exec.Command("/bin/sh", "-c", macOSBundleSwap, "cove-updater",
-		strconv.Itoa(oldPID), staged.NewPath, staged.TargetPath, staged.StageDir)
+		strconv.Itoa(oldPID), staged.NewPath, staged.TargetPath, staged.StageDir, stopRuns)
+	detachUpdater(cmd)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil

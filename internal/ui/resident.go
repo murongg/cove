@@ -110,6 +110,16 @@ func (a *App) applyResidentStatus(info remote.SyncStatus) {
 	if a.resident != nil && a.bots != nil && a.bots.mgr != nil && a.bots.mgr.Connectors().ApplyResidentStatus(info.ConnectorStatus) {
 		a.markBots()
 	}
+	// Keep the staged-update modal in sync with live resident run counts so a
+	// busy warning clears automatically once background turns finish.
+	if a.Update.Phase == UpdateReady && !a.Update.Applying {
+		ext := !info.DesktopManaged
+		if a.Update.ActiveRuns != info.ActiveRuns || a.Update.ExternalService != ext {
+			a.Update.ActiveRuns = info.ActiveRuns
+			a.Update.ExternalService = ext
+			a.markOverlays()
+		}
+	}
 	a.remote.mu.Lock()
 	if info.Addr == a.remote.listenAddr && info.Devices == a.remote.devices && info.PairCode == "" && info.Relay == a.remote.relayStatus {
 		a.remote.mu.Unlock()

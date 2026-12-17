@@ -511,6 +511,8 @@ func TestLiveExecutorAutomationsLookAroundInboundAndSupervisor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Drain asynchronous automation/look-around writes before t.TempDir cleanup removes dir on Windows.
+	defer mgr.WaitBackgroundRuns()
 	scout, err := mgr.CreateBot(CreateBotInput{
 		Name:         "Scout",
 		Provider:     "claude",
@@ -2230,6 +2232,8 @@ func TestAutomationAndLookAroundStructuredTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Drain trailing recordActivity writes from RunAutomation/RunLookAround before t.TempDir cleanup on Windows.
+	defer mgr.WaitBackgroundRuns()
 	bot, err := mgr.CreateBot(CreateBotInput{Name: "TriggerBot", Provider: "claude", OwnerName: "Owner"})
 	if err != nil {
 		t.Fatal(err)

@@ -76,18 +76,20 @@ type App struct {
 	FontPicker        FontPickerState
 
 	// Online software updater state, version metadata, and test hooks.
-	AppVersion             string
-	Updater                *updater.Client
-	Update                 UpdateState
-	DisableAutoUpdate      bool
-	SkippedVersion         string
-	stageUpdateFunc        func(archivePath, version, execPath string) (*updater.StagedUpdate, error)
-	applyUpdateFunc        func(*updater.StagedUpdate) error
-	quitAppFunc            func()
-	openURLFunc            func(string)
-	probeConnectorCLIsFunc func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
-	attachmentDir          string
-	pickFilesFunc          func() ([]string, error)
+	AppVersion              string
+	Updater                 *updater.Client
+	Update                  UpdateState
+	DisableAutoUpdate       bool
+	SkippedVersion          string
+	stageUpdateFunc         func(archivePath, version, execPath string) (*updater.StagedUpdate, error)
+	applyUpdateFunc         func(*updater.StagedUpdate) error
+	checkResidentUpdateFunc func(context.Context) (remote.SyncStatus, error)
+	quitAppFunc             func()
+	closeOnce               sync.Once
+	openURLFunc             func(string)
+	probeConnectorCLIsFunc  func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
+	attachmentDir           string
+	pickFilesFunc           func() ([]string, error)
 
 	// OnLocaleChanged notifies the desktop host (e.g. main.go menu bar) when
 	// the active UI locale changes from anywhere in the UI.
@@ -243,12 +245,13 @@ type App struct {
 	// tailscaleDetect probes the system tailscale CLI for the given listen
 	// port. Nil in headless tests (EnableLiveRuntime installs the real probe)
 	// so unit tests never exec external binaries.
-	tailscaleDetect     func(port string) remote.TailscaleStatus
-	AgentUpdates        map[Provider]*AgentUpdateEntry
-	agentUpdateChecked  bool
-	cliStatusRev        uint64
-	installPreviewCache agentInstallPreviewCache
-	quota               quotaState
+	tailscaleDetect       func(port string) remote.TailscaleStatus
+	AgentUpdates          map[Provider]*AgentUpdateEntry
+	AgentLogModalProvider Provider
+	agentUpdateChecked    bool
+	cliStatusRev          uint64
+	installPreviewCache   agentInstallPreviewCache
+	quota                 quotaState
 
 	// ID generator counter (starts above seeded fixture IDs).
 	seq int
@@ -1729,6 +1732,7 @@ func (a *App) hasBlockingOverlayOpen() bool {
 		a.NewWorktree.Open ||
 		a.FolderImport.Open ||
 		a.Update.ModalOpen ||
+		a.AgentLogModalProvider != "" ||
 		a.MobileQRModalOpen ||
 		a.LightboxImagePath != "" {
 		return true
@@ -1949,8 +1953,15 @@ func expandHome(p string) string {
 }
 
 // Close shuts down active agent processes, Ghostty terminals, the embedded
-// remote sync server, and the Hook server.
+// remote sync server, and the Hook server. It is idempotent so quit paths that
+// close before exiting never race with window OnClosed callbacks.
 func (a *App) Close() {
+	a.closeOnce.Do(func() {
+		a.closeLocked()
+	})
+}
+
+func (a *App) closeLocked() {
 	var tuiThreads []*Thread
 	var tuiReleases []<-chan struct{}
 	for _, t := range a.Threads {
@@ -2223,7 +2234,7 @@ func (a *App) View() {
 			return
 		}
 		if a.ShowSettings {
-			if a.CommandPalette.Open || a.Update.ModalOpen || a.MobileQRModalOpen {
+			if a.CommandPalette.Open || a.Update.ModalOpen || a.AgentLogModalProvider != "" || a.MobileQRModalOpen {
 				return
 			}
 			if a.closeQuotaPopover() {
@@ -2449,6 +2460,7 @@ func (a *App) View() {
 			a.renderLangPickerPopover(activePal)
 			a.renderFontPickerPopover(activePal)
 			a.renderUpdateModal(activePal)
+			a.renderAgentLogModal(activePal)
 			a.renderHistoryImport(activePal)
 			a.renderBotsModals(activePal)
 			a.renderImageLightbox(activePal)

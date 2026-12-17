@@ -290,7 +290,6 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 					ui.Text(installCmd).Style(s.Width(s.Fill), s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.TextColor(p.TextSecondary)).Selectable()
 				})
 			}
-			a.renderAgentUpdateLogs(p, prov, updEntry, 0, p.Background)
 		})
 		return
 	}
@@ -323,9 +322,6 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 				a.renderAgentToggle(p, opt)
 			})
 		})
-		if !inWSL {
-			a.renderAgentUpdateLogs(p, prov, updEntry, 0, p.SurfaceMuted)
-		}
 	})
 
 	// Default model selector (live interactive popover matching Settings -> Agents).

@@ -148,10 +148,12 @@ type botsUIState struct {
 	createRepoAnchor   ui.Rect
 	createRepoQuery    *ui.Signal[string]
 
-	templatesOpen *ui.Signal[bool]
-	tplSearch     *ui.Signal[string]
-	tplCategory   string // "" = all, or "coding"|"release"|"support"|"planning"|"ops"|"personal"
-	tplSelectedID string
+	templatesOpen   *ui.Signal[bool]
+	tplSearch       *ui.Signal[string]
+	tplCategory     string // "" = all, or "coding"|"release"|"support"|"planning"|"ops"|"personal"
+	tplSelectedID   string
+	tplListScroll   *ui.ScrollState
+	tplDetailScroll *ui.ScrollState
 
 	connectorOpen         *ui.Signal[bool]
 	connectorSearch       *ui.Signal[string]
@@ -270,6 +272,8 @@ func (a *App) ensureBotsState() *botsUIState {
 			tplSearch:             ui.NewSignal(""),
 			tplCategory:           "",
 			tplSelectedID:         "personal-assistant",
+			tplListScroll:         ui.NewScrollState(),
+			tplDetailScroll:       ui.NewScrollState(),
 			connectorOpen:         ui.NewSignal(false),
 			connectorSearch:       ui.NewSignal(""),
 			connectorCategory:     "",

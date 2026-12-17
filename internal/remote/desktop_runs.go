@@ -104,6 +104,12 @@ func (s *desktopRuns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+func (s *desktopRuns) activeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.active)
+}
+
 func (s *desktopRuns) close() {
 	s.mu.Lock()
 	s.closed = true

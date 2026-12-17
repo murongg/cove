@@ -173,6 +173,7 @@ func TestOneShotReminderAndPrecheckSkipGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	defer mgr.WaitBackgroundRuns()
 	b, err := mgr.CreateBot(CreateBotInput{Name: "Watcher", Provider: "claude"})
 	if err != nil {
 		t.Fatalf("CreateBot: %v", err)
@@ -795,6 +796,7 @@ func TestSilentAutomationAndLookAroundBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	defer mgr.WaitBackgroundRuns()
 	b, err := mgr.CreateBot(CreateBotInput{Name: "Watcher", Provider: "claude"})
 	if err != nil {
 		t.Fatalf("CreateBot: %v", err)

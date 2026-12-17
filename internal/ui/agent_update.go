@@ -40,7 +40,7 @@ type AgentUpdateEntry struct {
 	UpdatePlan     agent.UpdatePlan
 	PlanError      string
 	Logs           []string
-	LogsOpen       bool
+	IsInstall      bool
 	ErrorMsg       string
 	cancel         context.CancelFunc
 }
@@ -266,6 +266,7 @@ func (a *App) CheckAgentUpdate(prov Provider, manual bool) {
 
 	prevVer := entry.CurrentVersion
 	entry.Phase = AgentUpdateChecking
+	entry.IsInstall = false
 	entry.ErrorMsg = ""
 	a.markSettings()
 	a.markSidebar()
@@ -342,6 +343,7 @@ func (a *App) UpdateAgent(prov Provider) {
 		plan, err = agent.ResolveUpdatePlan(agent.Provider(prov), st.Path, method, u.LookPath)
 		if err != nil {
 			entry.Phase = AgentUpdateError
+			entry.IsInstall = false
 			entry.ErrorMsg = err.Error()
 			entry.PlanError = err.Error()
 			a.markSettings()
@@ -359,12 +361,12 @@ func (a *App) UpdateAgent(prov Provider) {
 	ctx, cancel := context.WithCancel(a.lifecycleContext())
 	entry.cancel = cancel
 	entry.Phase = AgentUpdateUpdating
+	entry.IsInstall = false
 	entry.ErrorMsg = ""
 	entry.Logs = nil
 	if plan.DisplayCommand != "" {
 		entry.Logs = append(entry.Logs, "$ "+plan.DisplayCommand)
 	}
-	entry.LogsOpen = true
 	a.markSettings()
 	a.markSidebar()
 
@@ -421,7 +423,6 @@ func (a *App) UpdateAgent(prov Provider) {
 				}
 				cur.Phase = AgentUpdateError
 				cur.ErrorMsg = runErr.Error()
-				cur.LogsOpen = true
 				a.toast(a.tf("toast.agentUpdateFailed", map[string]any{
 					"agent": agentName,
 					"err":   runErr.Error(),
@@ -539,10 +540,10 @@ func (a *App) InstallAgent(prov Provider) {
 		plan, err = agent.ResolveInstallPlan(agent.Provider(prov), u.LookPath)
 		if err != nil {
 			entry.Phase = AgentUpdateError
+			entry.IsInstall = true
 			entry.ErrorMsg = err.Error()
 			entry.PlanError = err.Error()
 			entry.Logs = nil
-			entry.LogsOpen = false
 			a.markSettings()
 			a.markSidebar()
 			return
@@ -555,13 +556,13 @@ func (a *App) InstallAgent(prov Provider) {
 	ctx, cancel := context.WithCancel(a.lifecycleContext())
 	entry.cancel = cancel
 	entry.Phase = AgentUpdateInstalling
+	entry.IsInstall = true
 	entry.ErrorMsg = ""
 	entry.PlanError = ""
 	entry.Logs = nil
 	if plan.DisplayCommand != "" {
 		entry.Logs = append(entry.Logs, "$ "+plan.DisplayCommand)
 	}
-	entry.LogsOpen = true
 	a.markSettings()
 	a.markSidebar()
 
@@ -575,10 +576,10 @@ func (a *App) InstallAgent(prov Provider) {
 					cur := a.agentUpdateEntry(prov)
 					cur.cancel = nil
 					cur.Phase = AgentUpdateError
+					cur.IsInstall = true
 					cur.ErrorMsg = err.Error()
 					cur.PlanError = err.Error()
 					cur.Logs = nil
-					cur.LogsOpen = false
 					a.markSettings()
 					a.markSidebar()
 				})
@@ -608,7 +609,6 @@ func (a *App) InstallAgent(prov Provider) {
 				}
 				cur.Phase = AgentUpdateError
 				cur.ErrorMsg = runErr.Error()
-				cur.LogsOpen = true
 				a.toast(a.tf("toast.agentInstallFailed", map[string]any{
 					"agent": agentName,
 					"err":   runErr.Error(),
@@ -640,7 +640,6 @@ func (a *App) InstallAgent(prov Provider) {
 				cur.ErrorMsg = a.tf("settings.agents.installNotDetected", map[string]any{
 					"cli": agent.BinaryName(agent.Provider(prov)),
 				})
-				cur.LogsOpen = true
 				a.toast(a.tf("toast.agentInstallFailed", map[string]any{
 					"agent": agentName,
 					"err":   cur.ErrorMsg,
@@ -861,4 +860,205 @@ func providerShortName(p Provider) string {
 		}
 	}
 	return fmt.Sprintf("%s", p)
+}
+
+func agentUpdateHasLogs(entry *AgentUpdateEntry) bool {
+	if entry == nil {
+		return false
+	}
+	return len(entry.Logs) > 0 ||
+		(entry.Phase == AgentUpdateError && entry.ErrorMsg != "") ||
+		entry.Phase == AgentUpdateUpdating ||
+		entry.Phase == AgentUpdateInstalling
+}
+
+func agentLogCopyText(entry *AgentUpdateEntry) string {
+	if entry == nil {
+		return ""
+	}
+	var parts []string
+	if entry.Phase == AgentUpdateError && strings.TrimSpace(entry.ErrorMsg) != "" {
+		parts = append(parts, entry.ErrorMsg)
+	}
+	parts = append(parts, entry.Logs...)
+	return strings.Join(parts, "\n")
+}
+
+func (a *App) openAgentLogModal(prov Provider) {
+	if prov == "" {
+		return
+	}
+	a.AgentLogModalProvider = prov
+	a.markOverlays()
+}
+
+func (a *App) closeAgentLogModal() {
+	if a.AgentLogModalProvider == "" {
+		return
+	}
+	a.AgentLogModalProvider = ""
+	a.markOverlays()
+}
+
+// renderAgentLogModal draws the standalone modal dialog for viewing live or
+// completed CLI agent update/install output without cluttering Settings or the
+// Agents profile layout.
+func (a *App) renderAgentLogModal(pal components.Palette) {
+	c := ui.Current()
+	components.Modal(pal, a.sig.agentLogModalOpen, 540, "", func() {
+		ui.Dynamic(func() {
+			a.sig.overlayRev.Get()
+			a.sig.settingsRev.Get()
+
+			prov := a.AgentLogModalProvider
+			if prov == "" {
+				return
+			}
+			entry := a.AgentUpdates[prov]
+			name := providerShortName(prov)
+			isInstall := entry != nil && (entry.IsInstall || entry.Phase == AgentUpdateInstalling || entry.Phase == AgentUpdateInstalled)
+			titleKey := "settings.agents.updateLogsTitle"
+			if isInstall {
+				titleKey = "settings.agents.installLogsTitle"
+			}
+
+			// Header: provider emblem + modal title + live phase metadata + close icon.
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+				ui.Row().Style(s.Gap(11), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Box().Style(
+						s.Width(32),
+						s.Height(32),
+						s.Radius(9),
+						s.Background(pal.SurfaceMuted),
+						s.BorderWidth(1),
+						s.BorderColor(pal.BorderSubtle),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
+						renderProviderIcon(prov, 17, pal)
+					})
+					ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Text(a.tf(titleKey, map[string]any{"agent": name})).Style(
+							s.FontSize(15),
+							s.FontWeight(components.WeightMedium),
+							s.LetterSpacing(components.TrackingHeading),
+							s.TextColor(pal.Text),
+							s.SingleLine(true),
+						)
+						if entry != nil {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								if isInstall && (entry.Phase == AgentUpdateInstalling || entry.Phase == AgentUpdateError) {
+									a.renderAgentInlineInstallMeta(pal, entry)
+								} else {
+									a.renderAgentInlineVersionMeta(pal, entry)
+								}
+							})
+						}
+					})
+				})
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("agent-log-modal-x").OnClick(func() {
+					a.closeAgentLogModal()
+				})
+			})
+
+			// Scrollable monospace output inset.
+			components.Inset(pal).Key("agent-log-modal-inset-"+string(prov)).Style(
+				s.Width(s.Fill),
+				s.Padding(10, 12),
+				s.Background(pal.SurfaceMuted),
+			).Children(func() {
+				ui.ScrollView().Key("agent-log-modal-scroll-"+string(prov)).Style(
+					s.Width(s.Fill),
+					s.MinHeight(160),
+					s.MaxHeight(320),
+				).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+						hasContent := false
+						if entry != nil && entry.Phase == AgentUpdateError && entry.ErrorMsg != "" {
+							hasContent = true
+							ui.Text(entry.ErrorMsg).Key("agent-log-modal-err-"+string(prov)).Style(
+								s.Font(pal.EffectiveMonoFont()),
+								s.FontSize(11.5),
+								s.TextColor(pal.Danger),
+							).Selectable()
+						}
+						if entry != nil {
+							for i, line := range entry.Logs {
+								hasContent = true
+								col := pal.TextSecondary
+								w := components.WeightRegular
+								if i == 0 && strings.HasPrefix(line, "$ ") {
+									col = pal.Text
+									w = components.WeightMedium
+								}
+								ui.Text(line).Key(fmt.Sprintf("agent-log-modal-line-%s-%d", prov, i)).Style(
+									s.Font(pal.EffectiveMonoFont()),
+									s.FontSize(11.5),
+									s.FontWeight(w),
+									s.TextColor(col),
+								).Selectable()
+							}
+						}
+						if !hasContent {
+							ui.Text(a.t("settings.agents.logsEmpty")).Style(
+								s.Font(pal.EffectiveMonoFont()),
+								s.FontSize(11.5),
+								s.TextColor(pal.TextMuted),
+							)
+						}
+					})
+				})
+			})
+
+			// Footer: Copy on left, contextual Cancel/Retry + Close on right.
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Padding(2, 0, 0, 0)).Children(func() {
+				copyText := agentLogCopyText(entry)
+				if copyText != "" {
+					copyKey := "agent-logs-" + string(prov)
+					copied := a.isCopied(copyKey)
+					copyLbl := a.t("chat.copyResponse")
+					copyIcon := icons.copyIcon
+					if copied {
+						copyLbl = a.t("common.copied")
+						copyIcon = icons.check
+					}
+					components.SecondaryButton(pal, copyLbl, copyIcon).Key("agent-log-modal-copy").OnClick(func() {
+						c.WriteClipboard(copyText)
+						a.markCopied(copyKey)
+					})
+				} else {
+					ui.Box()
+				}
+
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					if entry != nil {
+						switch entry.Phase {
+						case AgentUpdateUpdating:
+							components.SecondaryButton(pal, a.t("rename.cancel"), nil).Key("agent-log-modal-cancel").OnClick(func() {
+								a.CancelAgentUpdate(prov)
+							})
+						case AgentUpdateInstalling:
+							components.SecondaryButton(pal, a.t("rename.cancel"), nil).Key("agent-log-modal-cancel").OnClick(func() {
+								a.CancelAgentInstall(prov)
+							})
+						case AgentUpdateError:
+							components.SecondaryButton(pal, a.t("update.retry"), icons.refresh).Key("agent-log-modal-retry").OnClick(func() {
+								if isInstall {
+									a.InstallAgent(prov)
+								} else if entry.LatestVersion != "" && agent.IsNewerVersion(entry.CurrentVersion, entry.LatestVersion) {
+									a.UpdateAgent(prov)
+								} else {
+									a.CheckAgentUpdate(prov, true)
+								}
+							})
+						}
+					}
+					components.PrimaryButton(pal, a.t("common.close"), nil).Key("agent-log-modal-close").OnClick(func() {
+						a.closeAgentLogModal()
+					})
+				})
+			})
+		})
+	})
 }

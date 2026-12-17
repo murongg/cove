@@ -56,6 +56,7 @@ type Manager struct {
 	goals            map[string]GoalBoard
 	goalRuns         map[string]*goalRun
 	goalWG           sync.WaitGroup
+	bgWG             sync.WaitGroup
 	goalExecutor     AgentExecutor
 	mu               sync.RWMutex
 	editLock         *os.File
@@ -2379,7 +2380,9 @@ func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext 
 		if silentWhenOK {
 			fullPrompt += "\n\nSilent mode is enabled: do not emit pre-tool narration or routine status updates. Only reply if there is something actionable or abnormal to report; otherwise reply with exactly " + SilentReplyToken + "."
 		}
+		m.bgWG.Add(1)
 		go func(bSnap Bot, bID, cID, mID, trigLabel, pText, wDir string, silent bool) {
+			defer m.bgWG.Done()
 			runCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			out, runErr := execFn(runCtx, &bSnap, pText, wDir)
@@ -2486,7 +2489,9 @@ func (m *Manager) RunLookAround(botID string) error {
 
 	workDir := m.store.BotDir(botCopy.Slug)
 	_ = os.MkdirAll(workDir, 0o700)
+	m.bgWG.Add(1)
 	go func() {
+		defer m.bgWG.Done()
 		runCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		out, err := exec(runCtx, &botCopy, "Idle Look-around checklist (HEARTBEAT.md). Only report actionable items; do not emit pre-tool narration or status updates. If nothing needs attention, reply with exactly "+SilentReplyToken+".\n\n"+hb, workDir)
@@ -2517,6 +2522,12 @@ func (m *Manager) RunLookAround(botID string) error {
 		m.notifyChange()
 	}()
 	return nil
+}
+
+// WaitBackgroundRuns blocks until all in-flight asynchronous automation and look-around
+// goroutines finish persisting their trailing activity records.
+func (m *Manager) WaitBackgroundRuns() {
+	m.bgWG.Wait()
 }
 
 // RegisterWorker attaches an isolated Git worktree worker under a specific bot chat.
