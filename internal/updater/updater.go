@@ -62,13 +62,18 @@ type Client struct {
 // NewClient creates an updater Client targeting the default Cove repository.
 func NewClient() *Client {
 	return &Client{
-		Repo:    DefaultRepo,
-		APIBase: DefaultAPIBase,
-		HTTPClient: &http.Client{
-			Timeout: 20 * time.Second,
-		},
-		GOOS:   runtime.GOOS,
-		GOARCH: runtime.GOARCH,
+		Repo:       DefaultRepo,
+		APIBase:    DefaultAPIBase,
+		HTTPClient: newHTTPClient(20 * time.Second),
+		GOOS:       runtime.GOOS,
+		GOARCH:     runtime.GOARCH,
+	}
+}
+
+func newHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: defaultUpdaterTransport(),
 	}
 }
 
@@ -104,7 +109,7 @@ func (c *Client) apiHTTPClient() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 20 * time.Second}
+	return newHTTPClient(20 * time.Second)
 }
 
 func (c *Client) downloadHTTPClient() *http.Client {
@@ -115,7 +120,7 @@ func (c *Client) downloadHTTPClient() *http.Client {
 		cp.Timeout = 0
 		return &cp
 	}
-	return &http.Client{}
+	return newHTTPClient(0)
 }
 
 // ReleasesPageURL returns the GitHub Releases webpage URL for this repository.
