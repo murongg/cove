@@ -99,6 +99,8 @@ public final class CoveStore {
     public var bots: [BotModel] = []
     public var botGroups: [BotGroup] = []
     public var botGoals: [String: BotGoalBoard] = [:]
+    public var botModes: [String: [BotPermissionOption]] = [:]
+    public var botConnectorStatus: [String: String] = [:]
     public var botActiveRuns: [String] = []
     public var botRepos: [String] = []
     public var botsSupported: Bool = true
@@ -111,6 +113,8 @@ public final class CoveStore {
     public var botsSSETask: Task<Void, Never>?
     var botsSSESyncTask: Task<Void, Never>?
     var pendingBotsSSERefresh: Bool = false
+    var knownPendingBotItemIDs: Set<String> = []
+    var hasLoadedBotsSnapshotOnce: Bool = false
 
     // Sheets & Overlays
     public var showQuickCreateSheet: Bool = false

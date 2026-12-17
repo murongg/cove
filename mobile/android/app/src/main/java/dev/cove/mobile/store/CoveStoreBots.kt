@@ -71,6 +71,8 @@ suspend fun CoveStore.refreshBotsSnapshot(silent: Boolean = true) {
     _state.update { it.copy(isBotsSyncing = true) }
     try {
         val snap = activeClient.fetchBotsSnapshot()
+        val previousPendingIds = knownPendingBotItemIds
+        val wasLoadedBefore = hasLoadedBotsSnapshotOnce
         _state.update {
             it.copy(
                 isBotsSyncing = false,
@@ -78,9 +80,24 @@ suspend fun CoveStore.refreshBotsSnapshot(silent: Boolean = true) {
                 bots = snap.bots,
                 botGroups = snap.groups,
                 botGoals = snap.goals,
+                botModes = snap.modes,
+                botConnectorStatus = snap.connectorStatus,
                 botActiveRuns = snap.activeRuns,
                 botRepos = snap.repos
             )
+        }
+        val currentPending = _state.value.allPendingBotItems
+        knownPendingBotItemIds = currentPending.map { it.id }.toSet()
+        hasLoadedBotsSnapshotOnce = true
+        if (wasLoadedBefore && _state.value.isLiveMode && _state.value.notifyApprovals) {
+            currentPending.filter { it.id !in previousPendingIds }.forEach { ref ->
+                notifier.notify(
+                    id = ("bot-item-" + ref.item.id).hashCode(),
+                    title = "${ref.bot.name} · #${ref.item.num}",
+                    body = ref.item.title,
+                    threadId = null
+                )
+            }
         }
     } catch (_: CoveRemoteException.BotsUnsupported) {
         _state.update {
@@ -90,6 +107,8 @@ suspend fun CoveStore.refreshBotsSnapshot(silent: Boolean = true) {
                 bots = emptyList(),
                 botGroups = emptyList(),
                 botGoals = emptyMap(),
+                botModes = emptyMap(),
+                botConnectorStatus = emptyMap(),
                 botActiveRuns = emptyList()
             )
         }
@@ -259,6 +278,33 @@ suspend fun CoveStore.cancelBotChat(botId: String, chatId: String) {
     }
 }
 
+suspend fun CoveStore.resetBotChat(botId: String, chatId: String) {
+    val activeClient = client ?: return
+    try {
+        activeClient.resetBotChat(botId, chatId)
+        showToast(l10n.t("bots.toastChatReset"), _state.value.bot(botId)?.name.orEmpty())
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
+suspend fun CoveStore.deleteBotChat(botId: String, chatId: String) {
+    val activeClient = client ?: return
+    try {
+        activeClient.deleteBotChat(botId, chatId)
+        _state.update { cur ->
+            cur.copy(bots = cur.bots.map { b ->
+                if (b.id != botId) b else b.copy(chats = b.chats.filterNot { it.id == chatId })
+            })
+        }
+        showToast(l10n.t("bots.toastChatDeleted"), _state.value.bot(botId)?.name.orEmpty())
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
 suspend fun CoveStore.dispatchBotWorker(botId: String, chatId: String, repo: String, prompt: String): BotWorker? {
     val activeClient = client ?: return null
     val trimmed = prompt.trim()
@@ -350,6 +396,35 @@ suspend fun CoveStore.changeBotGoal(botId: String, change: BotGoalChange, toastT
     }
 }
 
+suspend fun CoveStore.addBotAutomation(botId: String, draft: BotAutomationDraft) {
+    val activeClient = client ?: return
+    val cleanTitle = draft.title.trim()
+    if (cleanTitle.isEmpty()) return
+    try {
+        activeClient.addBotAutomation(botId, draft.copy(title = cleanTitle))
+        showToast(l10n.t("bots.toastAutoCreated"), cleanTitle)
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
+suspend fun CoveStore.deleteBotAutomation(botId: String, autoId: String) {
+    val activeClient = client ?: return
+    try {
+        activeClient.deleteBotAutomation(botId, autoId)
+        _state.update { cur ->
+            cur.copy(bots = cur.bots.map { b ->
+                if (b.id != botId) b else b.copy(automations = b.automations.filterNot { it.id == autoId })
+            })
+        }
+        showToast(l10n.t("bots.toastAutoDeleted"), _state.value.bot(botId)?.name.orEmpty())
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
 suspend fun CoveStore.toggleBotAutomation(botId: String, autoId: String) {
     val activeClient = client ?: return
     try {
@@ -391,6 +466,26 @@ suspend fun CoveStore.addBotMemory(botId: String, fact: String) {
     }
 }
 
+suspend fun CoveStore.updateBotMemory(botId: String, memId: String, fact: String) {
+    val activeClient = client ?: return
+    val trimmed = fact.trim()
+    if (trimmed.isEmpty()) return
+    try {
+        activeClient.updateBotMemory(botId, memId, trimmed)
+        _state.update { cur ->
+            cur.copy(bots = cur.bots.map { b ->
+                if (b.id != botId) b else b.copy(memories = b.memories.map { m ->
+                    if (m.id == memId) m.copy(fact = trimmed) else m
+                })
+            })
+        }
+        showToast(l10n.t("bots.toastMemorySaved"), "MEMORY.md")
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
 suspend fun CoveStore.forgetBotMemory(botId: String, memId: String) {
     val activeClient = client ?: return
     try {
@@ -418,6 +513,17 @@ suspend fun CoveStore.tidyBotMemory(botId: String) {
     }
 }
 
+suspend fun CoveStore.undoBotMemoryTidy(botId: String) {
+    val activeClient = client ?: return
+    try {
+        activeClient.undoBotMemoryTidy(botId)
+        showToast(l10n.t("bots.toastMemoryUndone"), "MEMORY.md")
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
 suspend fun CoveStore.toggleBotConnector(botId: String, connector: BotConnector) {
     val activeClient = client ?: return
     try {
@@ -426,6 +532,73 @@ suspend fun CoveStore.toggleBotConnector(botId: String, connector: BotConnector)
     } catch (e: Exception) {
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
+}
+
+suspend fun CoveStore.removeBotConnector(botId: String, kind: String) {
+    val activeClient = client ?: return
+    try {
+        activeClient.removeBotConnector(botId, kind)
+        showToast(l10n.t("bots.toastConnectorRemoved"), kind)
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
+suspend fun CoveStore.allowBlockedBotSender(botId: String, messageId: String) {
+    val activeClient = client ?: return
+    try {
+        activeClient.allowBlockedBotSender(botId, messageId)
+        showToast(l10n.t("bots.toastSenderAllowed"), _state.value.bot(botId)?.name.orEmpty())
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
+suspend fun CoveStore.addBotAllowedUser(botId: String, name: String, userId: String, channel: String = "") {
+    val activeClient = client ?: return
+    val cleanName = name.trim()
+    val cleanId = userId.trim()
+    if (cleanName.isEmpty() && cleanId.isEmpty()) return
+    val user = BotAllowedUser(
+        id = cleanId.ifEmpty { cleanName.lowercase().replace(" ", "-") },
+        name = cleanName.ifEmpty { cleanId },
+        role = "Member",
+        source = channel.ifEmpty { "Channels" },
+        channel = channel.trim().lowercase()
+    )
+    try {
+        activeClient.addBotAllowedUser(botId, user)
+        showToast(l10n.t("bots.toastCallerAdded"), user.name)
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
+suspend fun CoveStore.keepOnlyBotOwner(botId: String) {
+    val activeClient = client ?: return
+    try {
+        activeClient.keepOnlyBotOwner(botId)
+        showToast(l10n.t("bots.toastOnlyOwnerKept"), _state.value.bot(botId)?.name.orEmpty())
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+    }
+}
+
+suspend fun CoveStore.acceptCreateBotOffer(offer: BotCreateOffer) {
+    val draft = BotCreateDraft(
+        name = offer.name,
+        purpose = offer.purpose,
+        avatar = offer.avatar.ifEmpty { "otter" },
+        templateId = offer.templateId,
+        provider = if (offer.provider.isEmpty()) AgentProvider.CLAUDE else AgentProvider.fromApiId(offer.provider),
+        model = offer.model,
+        allowedRepos = offer.allowedRepos
+    )
+    createBot(draft)
 }
 
 suspend fun CoveStore.createBotGroup(name: String, memberBotIds: List<String>, routingMode: String) {

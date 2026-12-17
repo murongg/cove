@@ -234,6 +234,28 @@ internal suspend fun LiveCoveServeClient.changeBotGoalImpl(botId: String, change
     }
 }
 
+internal suspend fun LiveCoveServeClient.addBotAutomationImpl(botId: String, draft: BotAutomationDraft): BotAutomation =
+    withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("title", draft.title)
+            put("prompt", draft.prompt)
+            put("trigger", draft.trigger)
+            put("schedule", draft.schedule)
+            put("enabled", true)
+            put("silent_when_ok", draft.silentWhenOK)
+            if (draft.cronExpr.isNotEmpty()) put("cron", draft.cronExpr)
+            if (draft.precheck.isNotEmpty()) put("precheck", draft.precheck)
+        }
+        val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/automations", emptyMap(), payload)
+        LiveCoveServeClient.json.decodeFromString(BotAutomationDTO.serializer(), body).toDomain()
+    }
+
+internal suspend fun LiveCoveServeClient.deleteBotAutomationImpl(botId: String, autoId: String) {
+    withContext(Dispatchers.IO) {
+        send("DELETE", "api/v1/bots/${encodeSeg(botId)}/automations/${encodeSeg(autoId)}", emptyMap(), null)
+    }
+}
+
 internal suspend fun LiveCoveServeClient.toggleBotAutomationImpl(botId: String, autoId: String): Boolean =
     withContext(Dispatchers.IO) {
         val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/automations/${encodeSeg(autoId)}/toggle", emptyMap(), buildJsonObject {})
@@ -251,6 +273,12 @@ internal suspend fun LiveCoveServeClient.addBotMemoryImpl(botId: String, fact: S
         val body = send("POST", "api/v1/bots/${encodeSeg(botId)}/memory", emptyMap(), buildJsonObject { put("fact", fact) })
         LiveCoveServeClient.json.decodeFromString(BotMemoryEntryDTO.serializer(), body).toDomain()
     }
+
+internal suspend fun LiveCoveServeClient.updateBotMemoryImpl(botId: String, memId: String, fact: String) {
+    withContext(Dispatchers.IO) {
+        send("PATCH", "api/v1/bots/${encodeSeg(botId)}/memory/${encodeSeg(memId)}", emptyMap(), buildJsonObject { put("fact", fact) })
+    }
+}
 
 internal suspend fun LiveCoveServeClient.forgetBotMemoryImpl(botId: String, memId: String) {
     withContext(Dispatchers.IO) {
@@ -300,6 +328,36 @@ internal suspend fun LiveCoveServeClient.configureBotConnectorImpl(
 internal suspend fun LiveCoveServeClient.removeBotConnectorImpl(botId: String, kind: String) {
     withContext(Dispatchers.IO) {
         send("DELETE", "api/v1/bots/${encodeSeg(botId)}/connectors/${encodeSeg(kind)}", emptyMap(), null)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.allowBlockedBotSenderImpl(botId: String, messageId: String) {
+    withContext(Dispatchers.IO) {
+        send(
+            "POST",
+            "api/v1/bots/${encodeSeg(botId)}/allow-blocked",
+            emptyMap(),
+            buildJsonObject { put("message_id", messageId) }
+        )
+    }
+}
+
+internal suspend fun LiveCoveServeClient.addBotAllowedUserImpl(botId: String, user: BotAllowedUser) {
+    withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("id", user.id)
+            put("name", user.name)
+            put("role", user.role.ifBlank { "Member" })
+            put("source", user.source.ifBlank { "Channels" })
+            if (user.channel.isNotEmpty()) put("channel", user.channel)
+        }
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/allowed-users", emptyMap(), payload)
+    }
+}
+
+internal suspend fun LiveCoveServeClient.keepOnlyBotOwnerImpl(botId: String) {
+    withContext(Dispatchers.IO) {
+        send("POST", "api/v1/bots/${encodeSeg(botId)}/keep-only-owner", emptyMap(), buildJsonObject {})
     }
 }
 
@@ -392,16 +450,44 @@ private data class BotItemDTO(
 }
 
 @Serializable
+private data class BotPermissionOptionDTO(
+    // Go's agent.PermissionOption omits json struct tags, so keys are PascalCase.
+    @SerialName("ID") val id: String = "",
+    @SerialName("Label") val label: String = "",
+    @SerialName("Description") val description: String = "",
+    @SerialName("LabelKey") val labelKey: String = "",
+    @SerialName("DescKey") val descKey: String = "",
+    @SerialName("Danger") val danger: Boolean = false,
+    @SerialName("Current") val current: Boolean = false
+) {
+    fun toDomain() = BotPermissionOption(id, label, description, labelKey, descKey, danger, current)
+}
+
+@Serializable
 private data class BotAutomationDTO(
     val id: String = "",
     val trigger: String = "Schedule",
     val title: String = "",
     val prompt: String = "",
     val schedule: String = "",
+    val cron: String = "",
+    val precheck: String = "",
+    @SerialName("silent_when_ok") val silentWhenOK: Boolean = false,
     val enabled: Boolean = false,
     @SerialName("last_run") val lastRun: String = ""
 ) {
-    fun toDomain() = BotAutomation(id.ifEmpty { UUID.randomUUID().toString() }, trigger, title, prompt, schedule, enabled, lastRun)
+    fun toDomain() = BotAutomation(
+        id = id.ifEmpty { UUID.randomUUID().toString() },
+        trigger = trigger,
+        title = title,
+        prompt = prompt,
+        schedule = schedule,
+        cronExpr = cron,
+        precheck = precheck,
+        silentWhenOK = silentWhenOK,
+        enabled = enabled,
+        lastRun = lastRun
+    )
 }
 
 @Serializable
@@ -430,28 +516,65 @@ private data class BotConnectorDTO(
 
 @Serializable
 private data class BotToolCallDTO(
+    val id: String = "",
     val label: String = "",
     val command: String = "",
-    val done: Boolean = false
+    val done: Boolean = false,
+    val failed: Boolean = false
 ) {
-    fun toDomain(index: Int) = BotToolCall("tc-$index-$label", label, command, done)
+    fun toDomain(index: Int) = BotToolCall(
+        id = id.ifEmpty { "tc-$index-$label" },
+        label = label,
+        command = command,
+        done = done,
+        failed = failed
+    )
+}
+
+@Serializable
+private data class BotCreateOfferDTO(
+    val name: String = "",
+    val purpose: String = "",
+    @SerialName("template_id") val templateId: String = "",
+    val provider: String = "",
+    val model: String = "",
+    val avatar: String = "",
+    @SerialName("allowed_repos") val allowedRepos: List<String>? = null,
+    @SerialName("created_bot_id") val createdBotId: String = ""
+) {
+    fun toDomain() = BotCreateOffer(
+        name = name,
+        purpose = purpose,
+        templateId = templateId,
+        provider = provider,
+        model = model,
+        avatar = avatar,
+        allowedRepos = allowedRepos.orEmpty(),
+        createdBotId = createdBotId
+    )
 }
 
 @Serializable
 private data class WireBotMessageDTO(
     val id: String = "",
     val kind: String = "assistant",
+    @SerialName("trigger_kind") val triggerKind: String = "",
+    @SerialName("trigger_label") val triggerLabel: String = "",
     val sender: String = "",
+    @SerialName("sender_id") val senderId: String = "",
     @SerialName("bot_id") val botId: String = "",
     val channel: String = "",
+    @SerialName("auth_status") val authStatus: String = "",
     val text: String = "",
     val thinking: String = "",
     @SerialName("tool_calls") val toolCalls: List<BotToolCallDTO>? = null,
     @SerialName("duration_ms") val durationMs: Long = 0L,
     val streaming: Boolean = false,
     val failed: Boolean = false,
+    @SerialName("connector_id") val connectorId: String = "",
     @SerialName("connector_kind") val connectorKind: String = "",
     @SerialName("offer_status") val offerStatus: String = "",
+    @SerialName("create_bot_offer") val createBotOffer: BotCreateOfferDTO? = null,
     @SerialName("worker_ref") val workerRef: String = "",
     @SerialName("item_ref") val itemRef: String = "",
     @SerialName("created_at") val createdAt: String = ""
@@ -459,17 +582,23 @@ private data class WireBotMessageDTO(
     fun toDomain() = BotMessage(
         id = id.ifEmpty { UUID.randomUUID().toString() },
         kind = kind,
+        triggerKind = triggerKind,
+        triggerLabel = triggerLabel,
         sender = sender,
+        senderId = senderId,
         botId = botId,
         channel = channel,
+        authStatus = authStatus,
         text = text,
         thinking = thinking,
         toolCalls = toolCalls.orEmpty().mapIndexed { idx, tc -> tc.toDomain(idx) },
         durationMs = durationMs,
         streaming = streaming,
         failed = failed,
+        connectorId = connectorId,
         connectorKind = connectorKind,
         offerStatus = offerStatus,
+        createBotOffer = createBotOffer?.toDomain(),
         workerRef = workerRef,
         itemRef = itemRef,
         timeText = RelativeTimeFormatter.format(createdAt)
@@ -550,6 +679,9 @@ private data class BotGoalDTO(
     val helper: String = "",
     @SerialName("run_id") val runId: String = "",
     val error: String = "",
+    val skill: String = "",
+    val ask: String = "",
+    val answer: String = "",
     val journal: List<BotGoalEntryDTO>? = null
 ) {
     fun toDomain() = BotGoal(
@@ -559,6 +691,9 @@ private data class BotGoalDTO(
         helper = helper,
         runId = runId,
         error = error,
+        skill = skill,
+        ask = ask,
+        answer = answer,
         journal = journal.orEmpty().mapIndexed { i, e -> e.toDomain(i) }
     )
 }
@@ -660,7 +795,9 @@ private data class WireBotGroupDTO(
 
 @Serializable
 private data class BotsSnapshotDTO(
+    val modes: Map<String, List<BotPermissionOptionDTO>>? = null,
     val goals: Map<String, BotGoalBoardDTO>? = null,
+    @SerialName("connector_status") val connectorStatus: Map<String, String>? = null,
     val bots: List<WireBotDTO>? = null,
     val groups: List<WireBotGroupDTO>? = null,
     @SerialName("active_runs") val activeRuns: List<String>? = null,
@@ -670,6 +807,8 @@ private data class BotsSnapshotDTO(
         bots = bots.orEmpty().map { it.toDomain() },
         groups = groups.orEmpty().map { it.toDomain() },
         goals = goals.orEmpty().mapValues { it.value.toDomain() },
+        modes = modes.orEmpty().mapValues { (_, list) -> list.map { it.toDomain() }.filter { it.id.isNotEmpty() } },
+        connectorStatus = connectorStatus.orEmpty(),
         activeRuns = activeRuns.orEmpty(),
         repos = repos.orEmpty()
     )

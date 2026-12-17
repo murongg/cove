@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Multi-bot collaborative group room with `@mention` quick pills, interactive `@` picker,
 /// and coordinator / mention routing visibility.
@@ -129,6 +132,14 @@ public struct BotGroupDetailView: View {
                                                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(pal.borderSubtle, lineWidth: 1))
                                             )
                                             .frame(maxWidth: .infinity, alignment: .trailing)
+                                            .contextMenu {
+                                                Button {
+                                                    UIPasteboard.general.string = msg.text
+                                                    store.showToast(title: l10n.t("bots.copied"), subtitle: "")
+                                                } label: {
+                                                    Label(l10n.t("bots.copyMessage"), systemImage: "doc.on.doc")
+                                                }
+                                            }
                                     } else {
                                         let senderBot = store.bot(id: msg.botID) ?? members.first
                                         VStack(alignment: .leading, spacing: 6) {
@@ -158,8 +169,29 @@ public struct BotGroupDetailView: View {
                                                         .font(.system(size: 12.5))
                                                         .foregroundStyle(pal.textMuted)
                                                 }
+                                            } else if msg.failed {
+                                                Text(msg.text)
+                                                    .font(.system(size: 13.5))
+                                                    .foregroundStyle(pal.danger)
+                                                    .padding(10)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .background(
+                                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                            .fill(pal.dangerBg)
+                                                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.danger.opacity(0.45), lineWidth: 1))
+                                                    )
                                             } else {
                                                 CoveMarkdownView(msg.text, baseFontSize: 14)
+                                            }
+                                        }
+                                        .contextMenu {
+                                            if !msg.text.isEmpty {
+                                                Button {
+                                                    UIPasteboard.general.string = msg.text
+                                                    store.showToast(title: l10n.t("bots.copied"), subtitle: "")
+                                                } label: {
+                                                    Label(l10n.t("bots.copyMessage"), systemImage: "doc.on.doc")
+                                                }
                                             }
                                         }
                                     }
@@ -169,7 +201,11 @@ public struct BotGroupDetailView: View {
                             .padding(.horizontal, 14)
                             .padding(.top, 14)
                         }
+                        .scrollDismissesKeyboard(.interactively)
                         .background(pal.background)
+                        .onAppear {
+                            proxy.scrollTo("group-bottom", anchor: .bottom)
+                        }
                         .onChange(of: group.messages.count) { _, _ in
                             withAnimation(CoveMotion.panel) {
                                 proxy.scrollTo("group-bottom", anchor: .bottom)

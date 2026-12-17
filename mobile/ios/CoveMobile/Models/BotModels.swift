@@ -142,12 +142,43 @@ public struct BotItem: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public struct BotPermissionOption: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var label: String
+    public var description: String
+    public var labelKey: String
+    public var descKey: String
+    public var danger: Bool
+    public var current: Bool
+
+    public init(
+        id: String,
+        label: String = "",
+        description: String = "",
+        labelKey: String = "",
+        descKey: String = "",
+        danger: Bool = false,
+        current: Bool = false
+    ) {
+        self.id = id
+        self.label = label
+        self.description = description
+        self.labelKey = labelKey
+        self.descKey = descKey
+        self.danger = danger
+        self.current = current
+    }
+}
+
 public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var trigger: String
     public var title: String
     public var prompt: String
     public var schedule: String
+    public var cronExpr: String
+    public var precheck: String
+    public var silentWhenOK: Bool
     public var enabled: Bool
     public var lastRun: String
 
@@ -157,6 +188,9 @@ public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
         title: String,
         prompt: String = "",
         schedule: String,
+        cronExpr: String = "",
+        precheck: String = "",
+        silentWhenOK: Bool = false,
         enabled: Bool,
         lastRun: String = ""
     ) {
@@ -165,8 +199,39 @@ public struct BotAutomation: Identifiable, Hashable, Codable, Sendable {
         self.title = title
         self.prompt = prompt
         self.schedule = schedule
+        self.cronExpr = cronExpr
+        self.precheck = precheck
+        self.silentWhenOK = silentWhenOK
         self.enabled = enabled
         self.lastRun = lastRun
+    }
+}
+
+public struct BotAutomationDraft: Sendable {
+    public var title: String
+    public var prompt: String
+    public var trigger: String
+    public var schedule: String
+    public var cronExpr: String
+    public var precheck: String
+    public var silentWhenOK: Bool
+
+    public init(
+        title: String,
+        prompt: String,
+        trigger: String = "Schedule",
+        schedule: String = "",
+        cronExpr: String = "",
+        precheck: String = "",
+        silentWhenOK: Bool = false
+    ) {
+        self.title = title
+        self.prompt = prompt
+        self.trigger = trigger
+        self.schedule = schedule
+        self.cronExpr = cronExpr
+        self.precheck = precheck
+        self.silentWhenOK = silentWhenOK
     }
 }
 
@@ -259,12 +324,20 @@ public struct BotToolCall: Identifiable, Hashable, Codable, Sendable {
     public var label: String
     public var command: String
     public var done: Bool
+    public var failed: Bool
 
-    public init(id: String = UUID().uuidString, label: String, command: String = "", done: Bool = false) {
+    public init(
+        id: String = UUID().uuidString,
+        label: String,
+        command: String = "",
+        done: Bool = false,
+        failed: Bool = false
+    ) {
         self.id = id
         self.label = label
         self.command = command
         self.done = done
+        self.failed = failed
     }
 }
 
@@ -302,15 +375,20 @@ public struct BotCreateOffer: Hashable, Codable, Sendable {
 public struct BotMessage: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var kind: String // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
+    public var triggerKind: String // "" | "automation" | "look_around"
+    public var triggerLabel: String
     public var sender: String
+    public var senderID: String
     public var botID: String
     public var channel: String
+    public var authStatus: String
     public var text: String
     public var thinking: String
     public var toolCalls: [BotToolCall]
     public var durationMS: Int64
     public var streaming: Bool
     public var failed: Bool
+    public var connectorID: String
     public var connectorKind: String
     public var offerStatus: String
     public var createBotOffer: BotCreateOffer?
@@ -324,18 +402,91 @@ public struct BotMessage: Identifiable, Hashable, Codable, Sendable {
         return String(format: "%.1fs", Double(durationMS) / 1000.0)
     }
 
+    /// Resolves connector kind even for imported cards that only stored `connector_id`.
+    public var resolvedOfferKind: String {
+        if !connectorKind.isEmpty { return connectorKind }
+        return connectorID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Mirrors `bots.BotMessage.CanApproveSender` in Go.
+    public var canApproveSender: Bool {
+        guard kind == "blocked", !senderID.isEmpty, senderID != "owner", senderID != "stranger" else {
+            return false
+        }
+        switch connectorKind.lowercased() {
+        case "feishu":
+            return true
+        case "telegram":
+            return senderID.hasPrefix("tg:") && senderID != "tg:0"
+        default:
+            return false
+        }
+    }
+
+    /// Mirrors `bots.BotMessage.ResolveTrigger` in Go, including legacy `**[Label]**` stripping.
+    public func resolvedTrigger() -> (kind: String, label: String, body: String) {
+        let trimmedLabel = triggerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !triggerKind.isEmpty || !trimmedLabel.isEmpty {
+            var resolvedKind = triggerKind
+            var resolvedLabel = trimmedLabel
+            if resolvedKind.isEmpty {
+                resolvedKind = id.hasPrefix("look-") ? "look_around" : "automation"
+            }
+            if resolvedKind == "look_around", resolvedLabel.caseInsensitiveCompare("Look around") == .orderedSame {
+                resolvedLabel = ""
+            }
+            return (resolvedKind, resolvedLabel, text)
+        }
+        guard kind.isEmpty || kind == "assistant" else {
+            return ("", "", text)
+        }
+        let isAuto = id.hasPrefix("auto-")
+        let isLook = id.hasPrefix("look-")
+        guard isAuto || isLook else {
+            return ("", "", text)
+        }
+        let trimmed = text.drop(while: { $0 == "\r" || $0 == "\n" })
+        guard trimmed.hasPrefix("**[") else {
+            return ("", "", text)
+        }
+        let rest = trimmed.dropFirst(3)
+        guard let endRange = rest.range(of: "]**"), endRange.lowerBound > rest.startIndex else {
+            return ("", "", text)
+        }
+        let rawLabel = String(rest[..<endRange.lowerBound])
+        guard !rawLabel.contains("\n"), !rawLabel.contains("\r") else {
+            return ("", "", text)
+        }
+        let after = rest[endRange.upperBound...]
+        if let first = after.first, first != "\n", first != "\r" {
+            return ("", "", text)
+        }
+        let cleanLabel = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = String(after.drop(while: { $0 == "\r" || $0 == "\n" }))
+        if isLook {
+            let finalLabel = cleanLabel.caseInsensitiveCompare("Look around") == .orderedSame ? "" : cleanLabel
+            return ("look_around", finalLabel, body)
+        }
+        return ("automation", cleanLabel, body)
+    }
+
     public init(
         id: String = UUID().uuidString,
         kind: String,
+        triggerKind: String = "",
+        triggerLabel: String = "",
         sender: String = "",
+        senderID: String = "",
         botID: String = "",
         channel: String = "",
+        authStatus: String = "",
         text: String,
         thinking: String = "",
         toolCalls: [BotToolCall] = [],
         durationMS: Int64 = 0,
         streaming: Bool = false,
         failed: Bool = false,
+        connectorID: String = "",
         connectorKind: String = "",
         offerStatus: String = "",
         createBotOffer: BotCreateOffer? = nil,
@@ -345,15 +496,20 @@ public struct BotMessage: Identifiable, Hashable, Codable, Sendable {
     ) {
         self.id = id
         self.kind = kind
+        self.triggerKind = triggerKind
+        self.triggerLabel = triggerLabel
         self.sender = sender
+        self.senderID = senderID
         self.botID = botID
         self.channel = channel
+        self.authStatus = authStatus
         self.text = text
         self.thinking = thinking
         self.toolCalls = toolCalls
         self.durationMS = durationMS
         self.streaming = streaming
         self.failed = failed
+        self.connectorID = connectorID
         self.connectorKind = connectorKind
         self.offerStatus = offerStatus
         self.createBotOffer = createBotOffer
@@ -463,6 +619,9 @@ public struct BotGoal: Identifiable, Hashable, Codable, Sendable {
     public var helper: String
     public var runID: String
     public var error: String
+    public var skill: String
+    public var ask: String
+    public var answer: String
     public var journal: [BotGoalEntry]
 
     public init(
@@ -472,6 +631,9 @@ public struct BotGoal: Identifiable, Hashable, Codable, Sendable {
         helper: String = "",
         runID: String = "",
         error: String = "",
+        skill: String = "",
+        ask: String = "",
+        answer: String = "",
         journal: [BotGoalEntry] = []
     ) {
         self.id = id
@@ -480,6 +642,9 @@ public struct BotGoal: Identifiable, Hashable, Codable, Sendable {
         self.helper = helper
         self.runID = runID
         self.error = error
+        self.skill = skill
+        self.ask = ask
+        self.answer = answer
         self.journal = journal
     }
 }
@@ -552,6 +717,30 @@ public struct BotModel: Identifiable, Hashable, Codable, Sendable {
 
     public var latestTimeText: String {
         chats.first?.messages.last(where: { !$0.timeText.isEmpty })?.timeText ?? updatedAtText
+    }
+
+    /// Mirrors `bots.CheckSender` for checking whether a blocked sender has already been granted access.
+    public func isSenderAllowed(channel: String, senderID: String, senderName: String = "") -> Bool {
+        let wantID = senderID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let wantName = senderName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let wantChan = channel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !wantID.isEmpty || !wantName.isEmpty else { return false }
+        for u in whoCanAsk {
+            if !u.channel.isEmpty && u.channel.lowercased() != wantChan { continue }
+            if wantChan == "telegram" || wantChan == "feishu" {
+                let rawID = senderID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let legacy = u.channel.isEmpty && u.role.lowercased() != "owner" && rawID == u.name &&
+                    ((wantChan == "feishu" && rawID.hasPrefix("ou_")) || (wantChan == "telegram" && rawID.hasPrefix("tg:")))
+                let bareTg = wantChan == "telegram" && wantID.hasPrefix("tg:") &&
+                    (u.id.lowercased() == String(wantID.dropFirst(3)) || u.name.lowercased() == String(wantID.dropFirst(3)))
+                if u.id.lowercased() == wantID || legacy || bareTg { return true }
+            } else {
+                if (!wantID.isEmpty && u.id.lowercased() == wantID) || (!wantName.isEmpty && u.name.lowercased() == wantName) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     public init(
@@ -640,6 +829,8 @@ public struct BotsSnapshot: Sendable {
     public var bots: [BotModel]
     public var groups: [BotGroup]
     public var goals: [String: BotGoalBoard]
+    public var modes: [String: [BotPermissionOption]]
+    public var connectorStatus: [String: String]
     public var activeRuns: [String]
     public var repos: [String]
 
@@ -647,12 +838,16 @@ public struct BotsSnapshot: Sendable {
         bots: [BotModel] = [],
         groups: [BotGroup] = [],
         goals: [String: BotGoalBoard] = [:],
+        modes: [String: [BotPermissionOption]] = [:],
+        connectorStatus: [String: String] = [:],
         activeRuns: [String] = [],
         repos: [String] = []
     ) {
         self.bots = bots
         self.groups = groups
         self.goals = goals
+        self.modes = modes
+        self.connectorStatus = connectorStatus
         self.activeRuns = activeRuns
         self.repos = repos
     }

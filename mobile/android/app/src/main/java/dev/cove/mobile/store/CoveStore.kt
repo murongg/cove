@@ -36,6 +36,8 @@ data class CoveUiState(
     val bots: List<BotModel> = emptyList(),
     val botGroups: List<BotGroup> = emptyList(),
     val botGoals: Map<String, BotGoalBoard> = emptyMap(),
+    val botModes: Map<String, List<BotPermissionOption>> = emptyMap(),
+    val botConnectorStatus: Map<String, String> = emptyMap(),
     val botActiveRuns: List<String> = emptyList(),
     val botRepos: List<String> = emptyList(),
     val botsSupported: Boolean = true,
@@ -172,6 +174,35 @@ data class CoveUiState(
     fun botGroup(id: String): BotGroup? = botGroups.firstOrNull { it.id == id }
     fun goalBoard(botId: String): BotGoalBoard = botGoals[botId] ?: BotGoalBoard()
 
+    fun permissionOptions(bot: BotModel, l10n: CoveL10n): List<BotPermissionOption> {
+        val native = botModes["${bot.id}::${bot.provider}"]
+        if (!native.isNullOrEmpty()) return native
+        return listOf(
+            BotPermissionOption("Ask for approval", l10n.t("bots.perm.ask")),
+            BotPermissionOption("Accept edits", l10n.t("bots.perm.acceptEdits")),
+            BotPermissionOption("Approve for me", l10n.t("bots.perm.approveForMe")),
+            BotPermissionOption("Full access", l10n.t("bots.perm.fullAccess"), danger = true)
+        )
+    }
+
+    fun permissionDisplayLabel(option: BotPermissionOption, l10n: CoveL10n): String {
+        if (option.label.isNotEmpty()) return option.label
+        if (option.labelKey.isNotEmpty()) {
+            val localized = l10n.t(option.labelKey)
+            if (localized != option.labelKey) return localized
+        }
+        return when (option.id) {
+            "Ask for approval" -> l10n.t("bots.perm.ask")
+            "Accept edits" -> l10n.t("bots.perm.acceptEdits")
+            "Approve for me" -> l10n.t("bots.perm.approveForMe")
+            "Full access" -> l10n.t("bots.perm.fullAccess")
+            else -> option.id
+        }
+    }
+
+    fun connectorStatusMessage(botId: String, kind: String): String? =
+        botConnectorStatus["$botId:$kind"]?.trim()?.ifEmpty { null }
+
     fun isBotRunning(bot: BotModel): Boolean {
         if (bot.paused) return false
         val chatPrefix = "chat:${bot.id}:"
@@ -197,7 +228,7 @@ class CoveStore(
     internal var client: CoveBackendClient? = null,
     private val prefs: CovePrefsStore = InMemoryPrefsStore(),
     internal val authenticator: CoveBiometricAuthenticator,
-    private val notifier: CoveNotifier = NoOpNotifier(),
+    internal val notifier: CoveNotifier = NoOpNotifier(),
     private val updater: CoveAppUpdater = CoveAppUpdater(),
     private val appVersion: String = "0.1.0",
     private val updatesDirProvider: () -> java.io.File = { java.io.File(System.getProperty("java.io.tmpdir"), "cove-updates") },
@@ -213,6 +244,8 @@ class CoveStore(
     internal var botsSseJob: Job? = null
     internal var botsSseSyncJob: Job? = null
     @Volatile internal var pendingBotsSseRefresh: Boolean = false
+    internal var knownPendingBotItemIds: Set<String> = emptySet()
+    internal var hasLoadedBotsSnapshotOnce: Boolean = false
     private var toastJob: Job? = null
     private var lastEventSeq: Long = 0L
 

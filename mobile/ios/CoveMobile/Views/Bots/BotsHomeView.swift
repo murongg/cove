@@ -279,7 +279,7 @@ public struct BotsHomeView: View {
                         microTag(l10n.tf("bots.channelsCount", ["count": "\(bot.enabledChannelCount)"]), tone: .muted)
                     }
                     if !bot.workers.isEmpty {
-                        microTag("\(bot.workers.count) Worker", tone: .muted)
+                        microTag(l10n.tf("bots.workersBadge", ["count": "\(bot.workers.count)"]), tone: .muted)
                     }
                     if !board.goals.isEmpty {
                         microTag(l10n.tf("bots.goalsBudgetShort", ["used": "\(board.used)", "limit": "\(board.limit)"]), tone: .muted)

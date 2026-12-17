@@ -30,7 +30,7 @@ private class SyntheticBotsBackend : CoveBackendClient {
                 provider = "claude",
                 allowedRepos = listOf("demo-repo"),
                 connectors = listOf(BotConnector("feishu", true, "#ops")),
-                automations = listOf(BotAutomation("au-1", "Schedule", "Daily summary", "", "09:00", true)),
+                automations = listOf(BotAutomation("au-1", "Schedule", "Daily summary", "", "09:00", enabled = true)),
                 items = listOf(
                     BotItem(
                         id = "item-1",
@@ -332,5 +332,134 @@ class BotsUnitTests {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun triggerResolutionAndBlockedSenderRulesMatchGoBackend() {
+        val explicit = BotMessage(id = "m1", kind = "assistant", triggerKind = "automation", triggerLabel = "Morning digest", text = "All green")
+        val r1 = explicit.resolvedTrigger()
+        assertEquals("automation", r1.kind)
+        assertEquals("Morning digest", r1.label)
+        assertEquals("All green", r1.body)
+
+        val legacyAuto = BotMessage(id = "auto-1", kind = "assistant", text = "**[CI Watch]**\n\nBuild passed.")
+        val r2 = legacyAuto.resolvedTrigger()
+        assertEquals("automation", r2.kind)
+        assertEquals("CI Watch", r2.label)
+        assertEquals("Build passed.", r2.body)
+
+        val legacyLook = BotMessage(id = "look-1", kind = "assistant", text = "**[Look around]**\n\nNo new alerts.")
+        val r3 = legacyLook.resolvedTrigger()
+        assertEquals("look_around", r3.kind)
+        assertEquals("", r3.label)
+        assertEquals("No new alerts.", r3.body)
+
+        assertTrue(BotMessage(id = "b1", kind = "blocked", senderId = "tg:42", text = "hi", connectorKind = "telegram").canApproveSender)
+        assertFalse(BotMessage(id = "b2", kind = "blocked", senderId = "tg:0", text = "hi", connectorKind = "telegram").canApproveSender)
+        assertFalse(BotMessage(id = "b3", kind = "blocked", senderId = "hook-1", text = "hi", connectorKind = "webhook").canApproveSender)
+
+        val bot = BotModel(
+            id = "bot-1",
+            name = "Alpha",
+            slug = "alpha",
+            whoCanAsk = listOf(BotAllowedUser("42", "42", "Member", "Telegram", "telegram"))
+        )
+        assertTrue(bot.isSenderAllowed("telegram", "tg:42"))
+        assertFalse(bot.isSenderAllowed("feishu", "ou_999"))
+    }
+
+    @Test
+    fun liveClientDecodesV040WireFieldsAndCallsNewEndpoints() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(baseUrl, "tok-1", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "modes": {"b1::opencode": [{"ID": "plan", "Label": "Plan Mode", "Danger": false}]},
+                      "connector_status": {"b1:telegram": "connection error"},
+                      "bots": [{
+                        "id": "b1", "name": "Whale", "slug": "whale", "provider": "opencode",
+                        "automations": [{"id": "a1", "trigger": "Schedule", "title": "Ping", "schedule": "0 9 * * *", "silent_when_ok": true, "enabled": true}],
+                        "chats": [{"id": "c1", "title": "Home", "messages": [
+                          {"id": "m1", "kind": "assistant", "trigger_kind": "automation", "trigger_label": "Ping", "text": "Done", "tool_calls": [{"id": "tc1", "label": "Bash", "command": "exit 1", "done": true, "failed": true}]},
+                          {"id": "m2", "kind": "offer_create_bot", "text": "Create helper", "create_bot_offer": {"name": "Helper", "purpose": "QA", "avatar": "owl"}}
+                        ]}]
+                      }],
+                      "goals": {"b1": {"mode": "suggest", "limit": 6, "goals": [{"id": "g1", "objective": "Watch", "status": "active", "skill": "Check logs first"}]}},
+                      "groups": []
+                    }
+                    """.trimIndent()
+                )
+            )
+            val snap = client.fetchBotsSnapshot()
+            assertEquals("Plan Mode", snap.modes["b1::opencode"]?.firstOrNull()?.label)
+            assertEquals("connection error", snap.connectorStatus["b1:telegram"])
+            assertTrue(snap.bots[0].automations.first().silentWhenOK)
+            assertTrue(snap.bots[0].chats[0].messages[0].toolCalls.first().failed)
+            assertEquals("Helper", snap.bots[0].chats[0].messages[1].createBotOffer?.name)
+            assertEquals("Check logs first", snap.goals["b1"]?.goals?.firstOrNull()?.skill)
+            server.takeRequest()
+
+            repeat(5) { server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}""")) }
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"a2","trigger":"Schedule","title":"Nightly","schedule":"0 0 * * *","silent_when_ok":true,"enabled":true}"""))
+
+            client.allowBlockedBotSender("b1", "blk-1")
+            client.addBotAllowedUser("b1", BotAllowedUser("tg:9", "SynthUser", "Member", "Telegram", "telegram"))
+            client.keepOnlyBotOwner("b1")
+            client.updateBotMemory("b1", "mem-1", "Updated fact")
+            client.deleteBotAutomation("b1", "a2")
+            client.addBotAutomation("b1", BotAutomationDraft("Nightly", "Check", schedule = "0 0 * * *", silentWhenOK = true))
+
+            assertEquals("/api/v1/bots/b1/allow-blocked", server.takeRequest().path)
+            assertEquals("/api/v1/bots/b1/allowed-users", server.takeRequest().path)
+            assertEquals("/api/v1/bots/b1/keep-only-owner", server.takeRequest().path)
+            assertEquals("/api/v1/bots/b1/memory/mem-1", server.takeRequest().path)
+            assertEquals("/api/v1/bots/b1/automations/a2", server.takeRequest().path)
+            assertEquals("/api/v1/bots/b1/automations", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun storeNotifiesOnNewlyArrivedBotNeedsYouItem() = runTest {
+        val notified = mutableListOf<Pair<String, String>>()
+        val fakeNotifier = object : CoveNotifier {
+            override fun hasPermission() = true
+            override fun notify(id: Int, title: String, body: String, threadId: String?) {
+                notified += title to body
+            }
+        }
+        val backend = SyntheticBotsBackend()
+        val store = CoveStore(
+            client = backend,
+            authenticator = StubBiometrics(),
+            notifier = fakeNotifier,
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+
+        // Initial snapshot populates baseline without spamming notifications
+        store.refreshBotsSnapshot(silent = true)
+        assertTrue(notified.isEmpty())
+
+        // Subsequent SSE refresh with a newly arrived Needs You item triggers local notification
+        val newItem = BotItem(id = "item-2", num = 8, botId = "bot-1", status = "needs_you", kind = "approval", title = "Deploy staging")
+        backend.snapshot = backend.snapshot.copy(
+            bots = backend.snapshot.bots.map { b ->
+                if (b.id != "bot-1") b else b.copy(items = b.items + newItem)
+            }
+        )
+        store.refreshBotsSnapshot(silent = true)
+        assertEquals(1, notified.size)
+        assertTrue(notified[0].first.contains("Alpha Bot"))
+        assertEquals("Deploy staging", notified[0].second)
     }
 }

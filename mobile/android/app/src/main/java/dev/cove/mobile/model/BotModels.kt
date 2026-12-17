@@ -67,14 +67,37 @@ data class BotItem(
         get() = status == "needs_you" && resolved.isEmpty()
 }
 
+data class BotPermissionOption(
+    val id: String,
+    val label: String = "",
+    val description: String = "",
+    val labelKey: String = "",
+    val descKey: String = "",
+    val danger: Boolean = false,
+    val current: Boolean = false
+)
+
 data class BotAutomation(
     val id: String,
     val trigger: String,
     val title: String,
     val prompt: String = "",
     val schedule: String,
+    val cronExpr: String = "",
+    val precheck: String = "",
+    val silentWhenOK: Boolean = false,
     val enabled: Boolean,
     val lastRun: String = ""
+)
+
+data class BotAutomationDraft(
+    val title: String,
+    val prompt: String,
+    val trigger: String = "Schedule",
+    val schedule: String = "",
+    val cronExpr: String = "",
+    val precheck: String = "",
+    val silentWhenOK: Boolean = false
 )
 
 data class BotActivityEntry(
@@ -137,23 +160,47 @@ data class BotToolCall(
     val id: String = UUID.randomUUID().toString(),
     val label: String,
     val command: String = "",
-    val done: Boolean = false
+    val done: Boolean = false,
+    val failed: Boolean = false
+)
+
+data class BotCreateOffer(
+    val name: String,
+    val purpose: String = "",
+    val templateId: String = "",
+    val provider: String = "",
+    val model: String = "",
+    val avatar: String = "",
+    val allowedRepos: List<String> = emptyList(),
+    val createdBotId: String = ""
+)
+
+data class BotResolvedTrigger(
+    val kind: String,
+    val label: String,
+    val body: String
 )
 
 data class BotMessage(
     val id: String = UUID.randomUUID().toString(),
     val kind: String, // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
+    val triggerKind: String = "",
+    val triggerLabel: String = "",
     val sender: String = "",
+    val senderId: String = "",
     val botId: String = "",
     val channel: String = "",
+    val authStatus: String = "",
     val text: String,
     val thinking: String = "",
     val toolCalls: List<BotToolCall> = emptyList(),
     val durationMs: Long = 0L,
     val streaming: Boolean = false,
     val failed: Boolean = false,
+    val connectorId: String = "",
     val connectorKind: String = "",
     val offerStatus: String = "",
+    val createBotOffer: BotCreateOffer? = null,
     val workerRef: String = "",
     val itemRef: String = "",
     val timeText: String = ""
@@ -164,6 +211,50 @@ data class BotMessage(
             durationMs < 1000L -> "${durationMs}ms"
             else -> String.format("%.1fs", durationMs / 1000.0)
         }
+
+    val resolvedOfferKind: String
+        get() = connectorKind.ifEmpty { connectorId.trim().lowercase() }
+
+    /** Mirrors `bots.BotMessage.CanApproveSender` in Go. */
+    val canApproveSender: Boolean
+        get() {
+            if (kind != "blocked" || senderId.isEmpty() || senderId == "owner" || senderId == "stranger") return false
+            return when (connectorKind.lowercase()) {
+                "feishu" -> true
+                "telegram" -> senderId.startsWith("tg:") && senderId != "tg:0"
+                else -> false
+            }
+        }
+
+    /** Mirrors `bots.BotMessage.ResolveTrigger` in Go, including legacy `**[Label]**` stripping. */
+    fun resolvedTrigger(): BotResolvedTrigger {
+        val trimmedLabel = triggerLabel.trim()
+        if (triggerKind.isNotEmpty() || trimmedLabel.isNotEmpty()) {
+            val k = triggerKind.ifEmpty { if (id.startsWith("look-")) "look_around" else "automation" }
+            val lbl = if (k == "look_around" && trimmedLabel.equals("Look around", ignoreCase = true)) "" else trimmedLabel
+            return BotResolvedTrigger(k, lbl, text)
+        }
+        if (kind.isNotEmpty() && kind != "assistant") return BotResolvedTrigger("", "", text)
+        val isAuto = id.startsWith("auto-")
+        val isLook = id.startsWith("look-")
+        if (!isAuto && !isLook) return BotResolvedTrigger("", "", text)
+        val trimmed = text.trimStart('\r', '\n')
+        if (!trimmed.startsWith("**[")) return BotResolvedTrigger("", "", text)
+        val rest = trimmed.removePrefix("**[")
+        val end = rest.indexOf("]**")
+        if (end <= 0) return BotResolvedTrigger("", "", text)
+        val rawLabel = rest.substring(0, end)
+        if ('\n' in rawLabel || '\r' in rawLabel) return BotResolvedTrigger("", "", text)
+        val after = rest.substring(end + 3)
+        if (after.isNotEmpty() && after[0] != '\n' && after[0] != '\r') return BotResolvedTrigger("", "", text)
+        val cleanLabel = rawLabel.trim()
+        val body = after.trimStart('\r', '\n')
+        return if (isLook) {
+            BotResolvedTrigger("look_around", if (cleanLabel.equals("Look around", ignoreCase = true)) "" else cleanLabel, body)
+        } else {
+            BotResolvedTrigger("automation", cleanLabel, body)
+        }
+    }
 }
 
 data class BotChat(
@@ -208,6 +299,9 @@ data class BotGoal(
     val helper: String = "",
     val runId: String = "",
     val error: String = "",
+    val skill: String = "",
+    val ask: String = "",
+    val answer: String = "",
     val journal: List<BotGoalEntry> = emptyList()
 )
 
@@ -261,6 +355,30 @@ data class BotModel(
 
     val latestTimeText: String
         get() = chats.firstOrNull()?.messages?.lastOrNull { it.timeText.isNotEmpty() }?.timeText ?: updatedAtText
+
+    /** Mirrors `bots.CheckSender` in Go. */
+    fun isSenderAllowed(channel: String, senderId: String, senderName: String = ""): Boolean {
+        val wantId = senderId.trim().lowercase()
+        val wantName = senderName.trim().lowercase()
+        val wantChan = channel.trim().lowercase()
+        if (wantId.isEmpty() && wantName.isEmpty()) return false
+        for (u in whoCanAsk) {
+            if (u.channel.isNotEmpty() && !u.channel.equals(wantChan, ignoreCase = true)) continue
+            if (wantChan == "telegram" || wantChan == "feishu") {
+                val rawId = senderId.trim()
+                val legacy = u.channel.isEmpty() && !u.role.equals("owner", ignoreCase = true) && rawId == u.name &&
+                    ((wantChan == "feishu" && rawId.startsWith("ou_")) || (wantChan == "telegram" && rawId.startsWith("tg:")))
+                val bareTg = wantChan == "telegram" && wantId.startsWith("tg:") &&
+                    (u.id.equals(wantId.removePrefix("tg:"), ignoreCase = true) || u.name.equals(wantId.removePrefix("tg:"), ignoreCase = true))
+                if (u.id.equals(wantId, ignoreCase = true) || legacy || bareTg) return true
+            } else {
+                if ((wantId.isNotEmpty() && u.id.equals(wantId, ignoreCase = true)) ||
+                    (wantName.isNotEmpty() && u.name.equals(wantName, ignoreCase = true))
+                ) return true
+            }
+        }
+        return false
+    }
 }
 
 data class BotGroup(
@@ -276,6 +394,8 @@ data class BotsSnapshot(
     val bots: List<BotModel> = emptyList(),
     val groups: List<BotGroup> = emptyList(),
     val goals: Map<String, BotGoalBoard> = emptyMap(),
+    val modes: Map<String, List<BotPermissionOption>> = emptyMap(),
+    val connectorStatus: Map<String, String> = emptyMap(),
     val activeRuns: List<String> = emptyList(),
     val repos: List<String> = emptyList()
 )

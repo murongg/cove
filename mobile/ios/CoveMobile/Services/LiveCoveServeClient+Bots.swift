@@ -188,6 +188,26 @@ extension LiveCoveServeClient {
         _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/goals"), body: body)
     }
 
+    public func addBotAutomation(botID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
+        var body: [String: Any] = [
+            "title": draft.title,
+            "prompt": draft.prompt,
+            "trigger": draft.trigger,
+            "schedule": draft.schedule,
+            "enabled": true,
+            "silent_when_ok": draft.silentWhenOK
+        ]
+        if !draft.cronExpr.isEmpty { body["cron"] = draft.cronExpr }
+        if !draft.precheck.isEmpty { body["precheck"] = draft.precheck }
+        let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/automations"), body: body)
+        return try Self.makeDecoder().decode(BotAutomationDTO.self, from: data).toDomain()
+    }
+
+    public func deleteBotAutomation(botID: String, autoID: String) async throws {
+        let escapedAuto = autoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? autoID
+        _ = try await send(method: "DELETE", path: botEndpoint(botID, suffix: "/automations/\(escapedAuto)"), body: nil)
+    }
+
     public func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool {
         let escapedAuto = autoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? autoID
         let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/automations/\(escapedAuto)/toggle"), body: [:])
@@ -203,6 +223,11 @@ extension LiveCoveServeClient {
     public func addBotMemory(botID: String, fact: String) async throws -> BotMemoryEntry {
         let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/memory"), body: ["fact": fact])
         return try Self.makeDecoder().decode(BotMemoryEntryDTO.self, from: data).toDomain()
+    }
+
+    public func updateBotMemory(botID: String, memID: String, fact: String) async throws {
+        let escapedMem = memID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? memID
+        _ = try await send(method: "PATCH", path: botEndpoint(botID, suffix: "/memory/\(escapedMem)"), body: ["fact": fact])
     }
 
     public func forgetBotMemory(botID: String, memID: String) async throws {
@@ -236,6 +261,33 @@ extension LiveCoveServeClient {
     public func removeBotConnector(botID: String, kind: String) async throws {
         let escapedKind = kind.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? kind
         _ = try await send(method: "DELETE", path: botEndpoint(botID, suffix: "/connectors/\(escapedKind)"), body: nil)
+    }
+
+    public func allowBlockedBotSender(botID: String, messageID: String) async throws {
+        _ = try await send(
+            method: "POST",
+            path: botEndpoint(botID, suffix: "/allow-blocked"),
+            body: ["message_id": messageID]
+        )
+    }
+
+    public func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws {
+        var body: [String: Any] = [
+            "id": user.id,
+            "name": user.name,
+            "role": user.role.isEmpty ? "Member" : user.role,
+            "source": user.source.isEmpty ? "Channels" : user.source
+        ]
+        if !user.channel.isEmpty { body["channel"] = user.channel }
+        _ = try await send(
+            method: "POST",
+            path: botEndpoint(botID, suffix: "/allowed-users"),
+            body: body
+        )
+    }
+
+    public func keepOnlyBotOwner(botID: String) async throws {
+        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/keep-only-owner"), body: [:])
     }
 
     public func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup {
@@ -335,12 +387,38 @@ private struct BotItemDTO: Decodable {
     }
 }
 
+private struct BotPermissionOptionDTO: Decodable {
+    // Go's agent.PermissionOption omits json struct tags, so keys are PascalCase.
+    let ID: String?
+    let Label: String?
+    let Description: String?
+    let LabelKey: String?
+    let DescKey: String?
+    let Danger: Bool?
+    let Current: Bool?
+
+    func toDomain() -> BotPermissionOption {
+        BotPermissionOption(
+            id: ID ?? "",
+            label: Label ?? "",
+            description: Description ?? "",
+            labelKey: LabelKey ?? "",
+            descKey: DescKey ?? "",
+            danger: Danger ?? false,
+            current: Current ?? false
+        )
+    }
+}
+
 private struct BotAutomationDTO: Decodable {
     let id: String?
     let trigger: String?
     let title: String?
     let prompt: String?
     let schedule: String?
+    let cron: String?
+    let precheck: String?
+    let silent_when_ok: Bool?
     let enabled: Bool?
     let last_run: String?
 
@@ -351,6 +429,9 @@ private struct BotAutomationDTO: Decodable {
             title: title ?? "",
             prompt: prompt ?? "",
             schedule: schedule ?? "",
+            cronExpr: cron ?? "",
+            precheck: precheck ?? "",
+            silentWhenOK: silent_when_ok ?? false,
             enabled: enabled ?? false,
             lastRun: last_run ?? ""
         )
@@ -398,12 +479,20 @@ private struct BotConnectorDTO: Decodable {
 }
 
 private struct BotToolCallDTO: Decodable {
+    let id: String?
     let label: String?
     let command: String?
     let done: Bool?
+    let failed: Bool?
 
     func toDomain(index: Int) -> BotToolCall {
-        BotToolCall(id: "tc-\(index)-\(label ?? "")", label: label ?? "", command: command ?? "", done: done ?? false)
+        BotToolCall(
+            id: (id?.isEmpty == false ? id! : "tc-\(index)-\(label ?? "")"),
+            label: label ?? "",
+            command: command ?? "",
+            done: done ?? false,
+            failed: failed ?? false
+        )
     }
 }
 
@@ -434,15 +523,20 @@ private struct BotCreateOfferDTO: Decodable {
 private struct WireBotMessageDTO: Decodable {
     let id: String?
     let kind: String?
+    let trigger_kind: String?
+    let trigger_label: String?
     let sender: String?
+    let sender_id: String?
     let bot_id: String?
     let channel: String?
+    let auth_status: String?
     let text: String?
     let thinking: String?
     let tool_calls: [BotToolCallDTO]?
     let duration_ms: Int64?
     let streaming: Bool?
     let failed: Bool?
+    let connector_id: String?
     let connector_kind: String?
     let offer_status: String?
     let create_bot_offer: BotCreateOfferDTO?
@@ -454,15 +548,20 @@ private struct WireBotMessageDTO: Decodable {
         BotMessage(
             id: id ?? UUID().uuidString,
             kind: kind ?? "assistant",
+            triggerKind: trigger_kind ?? "",
+            triggerLabel: trigger_label ?? "",
             sender: sender ?? "",
+            senderID: sender_id ?? "",
             botID: bot_id ?? "",
             channel: channel ?? "",
+            authStatus: auth_status ?? "",
             text: text ?? "",
             thinking: thinking ?? "",
             toolCalls: (tool_calls ?? []).enumerated().map { $0.element.toDomain(index: $0.offset) },
             durationMS: duration_ms ?? 0,
             streaming: streaming ?? false,
             failed: failed ?? false,
+            connectorID: connector_id ?? "",
             connectorKind: connector_kind ?? "",
             offerStatus: offer_status ?? "",
             createBotOffer: create_bot_offer?.toDomain(),
@@ -555,6 +654,9 @@ private struct BotGoalDTO: Decodable {
     let helper: String?
     let run_id: String?
     let error: String?
+    let skill: String?
+    let ask: String?
+    let answer: String?
     let journal: [BotGoalEntryDTO]?
 
     func toDomain() -> BotGoal {
@@ -565,6 +667,9 @@ private struct BotGoalDTO: Decodable {
             helper: helper ?? "",
             runID: run_id ?? "",
             error: error ?? "",
+            skill: skill ?? "",
+            ask: ask ?? "",
+            answer: answer ?? "",
             journal: (journal ?? []).enumerated().map { $0.element.toDomain(index: $0.offset) }
         )
     }
@@ -669,7 +774,9 @@ private struct WireBotGroupDTO: Decodable {
 }
 
 private struct BotsSnapshotDTO: Decodable {
+    let modes: [String: [BotPermissionOptionDTO]]?
     let goals: [String: BotGoalBoardDTO]?
+    let connector_status: [String: String]?
     let bots: [WireBotDTO]?
     let groups: [WireBotGroupDTO]?
     let active_runs: [String]?
@@ -680,10 +787,16 @@ private struct BotsSnapshotDTO: Decodable {
         for (k, v) in goals ?? [:] {
             goalMap[k] = v.toDomain()
         }
+        var modeMap: [String: [BotPermissionOption]] = [:]
+        for (k, v) in modes ?? [:] {
+            modeMap[k] = v.map { $0.toDomain() }.filter { !$0.id.isEmpty }
+        }
         return BotsSnapshot(
             bots: (bots ?? []).map { $0.toDomain() },
             groups: (groups ?? []).map { $0.toDomain() },
             goals: goalMap,
+            modes: modeMap,
+            connectorStatus: connector_status ?? [:],
             activeRuns: active_runs ?? [],
             repos: repos ?? []
         )

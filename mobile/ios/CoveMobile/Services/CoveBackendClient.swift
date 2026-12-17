@@ -56,14 +56,20 @@ public protocol CoveBackendClient: Sendable {
     func cancelBotWorker(botID: String, workerID: String) async throws
     func resolveBotItem(botID: String, itemID: String, decision: String) async throws
     func changeBotGoal(botID: String, change: BotGoalChange) async throws
+    func addBotAutomation(botID: String, draft: BotAutomationDraft) async throws -> BotAutomation
+    func deleteBotAutomation(botID: String, autoID: String) async throws
     func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool
     func runBotAutomation(botID: String, autoID: String) async throws
     func addBotMemory(botID: String, fact: String) async throws -> BotMemoryEntry
+    func updateBotMemory(botID: String, memID: String, fact: String) async throws
     func forgetBotMemory(botID: String, memID: String) async throws
     func tidyBotMemory(botID: String) async throws
     func undoBotMemoryTidy(botID: String) async throws
     func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws
     func removeBotConnector(botID: String, kind: String) async throws
+    func allowBlockedBotSender(botID: String, messageID: String) async throws
+    func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws
+    func keepOnlyBotOwner(botID: String) async throws
     func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup
     func deleteBotGroup(id: String) async throws
     func sendBotGroupMessage(groupID: String, text: String) async throws
@@ -94,14 +100,22 @@ public extension CoveBackendClient {
     func cancelBotWorker(botID: String, workerID: String) async throws {}
     func resolveBotItem(botID: String, itemID: String, decision: String) async throws {}
     func changeBotGoal(botID: String, change: BotGoalChange) async throws {}
+    func addBotAutomation(botID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
+        BotAutomation(id: UUID().uuidString, trigger: draft.trigger, title: draft.title, prompt: draft.prompt, schedule: draft.schedule, cronExpr: draft.cronExpr, precheck: draft.precheck, silentWhenOK: draft.silentWhenOK, enabled: true)
+    }
+    func deleteBotAutomation(botID: String, autoID: String) async throws {}
     func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool { true }
     func runBotAutomation(botID: String, autoID: String) async throws {}
     func addBotMemory(botID: String, fact: String) async throws -> BotMemoryEntry { BotMemoryEntry(id: UUID().uuidString, date: "today", fact: fact) }
+    func updateBotMemory(botID: String, memID: String, fact: String) async throws {}
     func forgetBotMemory(botID: String, memID: String) async throws {}
     func tidyBotMemory(botID: String) async throws {}
     func undoBotMemoryTidy(botID: String) async throws {}
     func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws {}
     func removeBotConnector(botID: String, kind: String) async throws {}
+    func allowBlockedBotSender(botID: String, messageID: String) async throws {}
+    func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws {}
+    func keepOnlyBotOwner(botID: String) async throws {}
     func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup {
         BotGroup(id: UUID().uuidString, name: name, memberBotIDs: memberBotIDs, replyMode: routingMode)
     }

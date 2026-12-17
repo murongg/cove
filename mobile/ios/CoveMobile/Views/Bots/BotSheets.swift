@@ -240,9 +240,30 @@ public struct CreateBotSheet: View {
                     // Provider
                     VStack(alignment: .leading, spacing: 6) {
                         fieldLabel(l10n.t("bots.providerLabel"))
-                        let providers = Array(store.enabledAgents.prefix(4).map(\.provider))
+                        let providers = store.enabledAgents.map(\.provider)
                         let choices = providers.isEmpty ? [AgentProvider.claude, .codex, .antigravity] : providers
-                        CoveSegmented(options: choices, selection: $provider) { $0.displayName }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(choices, id: \.self) { choice in
+                                    let selected = provider == choice
+                                    Button {
+                                        provider = choice
+                                    } label: {
+                                        Text(choice.displayName)
+                                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                            .foregroundStyle(selected ? pal.primaryText : pal.textSecondary)
+                                            .padding(.horizontal, 12)
+                                            .frame(height: 32)
+                                            .background(
+                                                Capsule()
+                                                    .fill(selected ? pal.primaryBg : pal.surface)
+                                                    .overlay(Capsule().strokeBorder(selected ? Color.clear : pal.border, lineWidth: 1))
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
                     }
 
                     // Allowed repos
@@ -306,6 +327,10 @@ public struct CreateBotSheet: View {
         .onAppear {
             if let firstRepo = store.availableBotRepos.first {
                 selectedRepos.insert(firstRepo)
+            }
+            let choices = store.enabledAgents.map(\.provider)
+            if !choices.isEmpty && !choices.contains(provider) {
+                provider = choices[0]
             }
         }
     }
@@ -485,16 +510,27 @@ public struct DispatchWorkerSheet: View {
                 }
             }
 
-            TextEditor(text: $prompt)
-                .font(.system(size: 14))
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 100)
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(pal.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
-                )
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $prompt)
+                    .font(.system(size: 14))
+                    .foregroundStyle(pal.text)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 100)
+                    .padding(10)
+                if prompt.isEmpty {
+                    Text(l10n.t("bots.workerComposerPlaceholder"))
+                        .font(.system(size: 14))
+                        .foregroundStyle(pal.textMuted)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 18)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(pal.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+            )
 
             let canSubmit = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button {
@@ -537,16 +573,27 @@ public struct NewBotGoalSheet: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(pal.text)
 
-            TextEditor(text: $objective)
-                .font(.system(size: 14))
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 100)
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(pal.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
-                )
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $objective)
+                    .font(.system(size: 14))
+                    .foregroundStyle(pal.text)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 100)
+                    .padding(10)
+                if objective.isEmpty {
+                    Text(l10n.t("bots.goalPlaceholder"))
+                        .font(.system(size: 14))
+                        .foregroundStyle(pal.textMuted)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 18)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(pal.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+            )
 
             let canSubmit = !objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button {
@@ -591,16 +638,27 @@ public struct AddBotMemorySheet: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(pal.text)
 
-            TextEditor(text: $fact)
-                .font(.system(size: 14))
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 100)
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(pal.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
-                )
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $fact)
+                    .font(.system(size: 14))
+                    .foregroundStyle(pal.text)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 100)
+                    .padding(10)
+                if fact.isEmpty {
+                    Text(l10n.t("bots.memoryPlaceholder"))
+                        .font(.system(size: 14))
+                        .foregroundStyle(pal.textMuted)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 18)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(pal.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+            )
 
             let canSubmit = !fact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button {
@@ -609,6 +667,272 @@ public struct AddBotMemorySheet: View {
                 Task { await store.addBotMemory(botID: bot.id, fact: f) }
             } label: {
                 Text(l10n.t("bots.addMemorySubmit"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(pal.primaryText)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(pal.primaryBg.opacity(canSubmit ? 1 : 0.4)))
+            }
+            .disabled(!canSubmit)
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .background(pal.stage.ignoresSafeArea())
+    }
+}
+
+public struct EditBotMemorySheet: View {
+    @Bindable var store: CoveStore
+    public let bot: BotModel
+    public let entry: BotMemoryEntry
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
+
+    @State private var fact: String
+
+    public init(store: CoveStore, bot: BotModel, entry: BotMemoryEntry) {
+        self.store = store
+        self.bot = bot
+        self.entry = entry
+        _fact = State(initialValue: entry.fact)
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l10n.t("bots.editMemory"))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(pal.text)
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $fact)
+                    .font(.system(size: 14))
+                    .foregroundStyle(pal.text)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 100)
+                    .padding(10)
+                if fact.isEmpty {
+                    Text(l10n.t("bots.memoryPlaceholder"))
+                        .font(.system(size: 14))
+                        .foregroundStyle(pal.textMuted)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 18)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(pal.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+            )
+
+            let canSubmit = !fact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            Button {
+                let f = fact
+                dismiss()
+                Task { await store.updateBotMemory(botID: bot.id, memID: entry.id, fact: f) }
+            } label: {
+                Text(l10n.t("bots.saveToHost"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(pal.primaryText)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(pal.primaryBg.opacity(canSubmit ? 1 : 0.4)))
+            }
+            .disabled(!canSubmit)
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .background(pal.stage.ignoresSafeArea())
+    }
+}
+
+public struct NewBotAutomationSheet: View {
+    @Bindable var store: CoveStore
+    public let bot: BotModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
+
+    @State private var title: String = ""
+    @State private var schedule: String = "0 9 * * 1-5"
+    @State private var prompt: String = ""
+    @State private var silentWhenOK: Bool = true
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l10n.t("bots.newAutomation"))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(pal.text)
+
+            TextField(l10n.t("bots.autoTitlePlaceholder"), text: $title)
+                .font(.system(size: 14))
+                .foregroundStyle(pal.text)
+                .padding(.horizontal, 12)
+                .frame(height: 42)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                )
+
+            TextField(l10n.t("bots.autoSchedulePlaceholder"), text: $schedule)
+                .font(.system(size: 13.5, design: .monospaced))
+                .foregroundStyle(pal.text)
+                .padding(.horizontal, 12)
+                .frame(height: 42)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                )
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $prompt)
+                    .font(.system(size: 14))
+                    .foregroundStyle(pal.text)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 88)
+                    .padding(10)
+                if prompt.isEmpty {
+                    Text(l10n.t("bots.autoPromptPlaceholder"))
+                        .font(.system(size: 14))
+                        .foregroundStyle(pal.textMuted)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 18)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(pal.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+            )
+
+            Toggle(isOn: $silentWhenOK) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l10n.t("bots.silentWhenOKTitle"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                    Text(l10n.t("bots.silentWhenOKDesc"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(pal.textMuted)
+                }
+            }
+            .tint(pal.primaryBg)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(pal.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+            )
+
+            let canSubmit = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            Button {
+                let draft = BotAutomationDraft(
+                    title: title,
+                    prompt: prompt,
+                    trigger: "Schedule",
+                    schedule: schedule,
+                    cronExpr: schedule,
+                    silentWhenOK: silentWhenOK
+                )
+                dismiss()
+                Task { await store.addBotAutomation(botID: bot.id, draft: draft) }
+            } label: {
+                Text(l10n.t("bots.createSubmit"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(pal.primaryText)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(pal.primaryBg.opacity(canSubmit ? 1 : 0.4)))
+            }
+            .disabled(!canSubmit)
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .background(pal.stage.ignoresSafeArea())
+    }
+}
+
+public struct AddBotAllowedUserSheet: View {
+    @Bindable var store: CoveStore
+    public let bot: BotModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
+
+    @State private var name: String = ""
+    @State private var userID: String = ""
+    @State private var channel: String = ""
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l10n.t("bots.addCallerTitle"))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(pal.text)
+
+            TextField(l10n.t("bots.callerNamePlaceholder"), text: $name)
+                .font(.system(size: 14))
+                .foregroundStyle(pal.text)
+                .padding(.horizontal, 12)
+                .frame(height: 42)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                )
+
+            TextField(l10n.t("bots.callerIDPlaceholder"), text: $userID)
+                .font(.system(size: 13.5, design: .monospaced))
+                .foregroundStyle(pal.text)
+                .padding(.horizontal, 12)
+                .frame(height: 42)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                )
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(["", "telegram", "feishu", "slack", "discord"], id: \.self) { ch in
+                        let selected = channel == ch
+                        let label = ch.isEmpty ? l10n.t("bots.allChannels") : ch.capitalized
+                        Button {
+                            channel = ch
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? pal.primaryText : pal.textSecondary)
+                                .padding(.horizontal, 11)
+                                .frame(height: 30)
+                                .background(
+                                    Capsule()
+                                        .fill(selected ? pal.primaryBg : pal.surface)
+                                        .overlay(Capsule().strokeBorder(selected ? Color.clear : pal.border, lineWidth: 1))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            let canSubmit = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            Button {
+                let n = name
+                let uid = userID
+                let ch = channel
+                dismiss()
+                Task { await store.addBotAllowedUser(botID: bot.id, name: n, userID: uid, channel: ch) }
+            } label: {
+                Text(l10n.t("bots.addCallerSubmit"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(pal.primaryText)
                     .frame(maxWidth: .infinity)

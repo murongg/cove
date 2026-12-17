@@ -1,12 +1,15 @@
 package dev.cove.mobile.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +39,7 @@ import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BotGroupDetailScreen(
     store: CoveStore,
@@ -42,12 +48,21 @@ fun BotGroupDetailScreen(
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val group = state.botGroup(groupId)
+    val listState = rememberLazyListState()
 
     var draftText by remember(groupId) { mutableStateOf("") }
     var showMentionPicker by remember(groupId) { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+
+    LaunchedEffect(groupId, group?.messages?.size) {
+        val count = group?.messages?.size ?: 0
+        if (count > 0) {
+            listState.animateScrollToItem(count - 1)
+        }
+    }
 
     if (group == null) {
         Box(Modifier.fillMaxSize().background(pal.background), contentAlignment = Alignment.Center) {
@@ -142,6 +157,7 @@ fun BotGroupDetailScreen(
 
         // Messages
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -155,6 +171,13 @@ fun BotGroupDetailScreen(
                                 .clip(RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp))
                                 .background(pal.surfaceMuted)
                                 .border(1.dp, pal.borderSubtle, RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        clipboard.setText(AnnotatedString(msg.text))
+                                        store.showToast(l10n.t("bots.copied"), "")
+                                    }
+                                )
                                 .padding(horizontal = 13.dp, vertical = 10.dp)
                         ) {
                             Text(msg.text, fontSize = 14.sp, color = pal.text)
@@ -162,7 +185,20 @@ fun BotGroupDetailScreen(
                     }
                 } else {
                     val senderBot = state.bot(msg.botId) ?: members.firstOrNull()
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    if (msg.text.isNotEmpty()) {
+                                        clipboard.setText(AnnotatedString(msg.text))
+                                        store.showToast(l10n.t("bots.copied"), "")
+                                    }
+                                }
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             if (senderBot != null) {
                                 BotMascotAvatar(avatarSpec = senderBot.avatar, size = 24.dp)
@@ -184,6 +220,17 @@ fun BotGroupDetailScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = pal.textMuted)
                                 Text(l10n.t("detail.working"), fontSize = 12.5.sp, color = pal.textMuted)
+                            }
+                        } else if (msg.failed) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(pal.dangerBg)
+                                    .border(1.dp, pal.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .padding(10.dp)
+                            ) {
+                                Text(msg.text, fontSize = 13.5.sp, color = pal.danger)
                             }
                         } else {
                             CoveMarkdownView(markdown = msg.text)

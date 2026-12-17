@@ -1,8 +1,10 @@
 package dev.cove.mobile.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,8 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -217,7 +218,9 @@ fun BotsHomeScreen(
                                     BotListRow(
                                         bot = bot,
                                         state = state,
-                                        onClick = { store.openBot(bot.id, BotDetailTab.CHAT) }
+                                        onClick = { store.openBot(bot.id, BotDetailTab.CHAT) },
+                                        onTogglePause = { scope.launch { store.toggleBotPause(bot.id) } },
+                                        onDelete = { scope.launch { store.deleteBot(bot.id) } }
                                     )
                                     if (idx < filtered.lastIndex) {
                                         HorizontalDivider(
@@ -341,17 +344,22 @@ fun BotsHomeScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BotListRow(
     bot: BotModel,
     state: CoveUiState,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onTogglePause: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val running = state.isBotRunning(bot)
     val pendingCount = bot.pendingItems.size
     val board = state.goalBoard(bot.id)
+    var showMenu by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val dotColor = when {
         bot.paused -> pal.borderStrong
         pendingCount > 0 -> pal.warning
@@ -359,14 +367,18 @@ private fun BotListRow(
         else -> pal.borderStrong
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { showMenu = true }
+                )
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         BotMascotAvatar(
             avatarSpec = bot.avatar,
             size = 44.dp,
@@ -426,7 +438,7 @@ private fun BotListRow(
                     BotMicroTag(l10n.tf("bots.channelsCount", mapOf("count" to "${bot.enabledChannelCount}")))
                 }
                 if (bot.workers.isNotEmpty()) {
-                    BotMicroTag("${bot.workers.size} Worker")
+                    BotMicroTag(l10n.tf("bots.workersBadge", mapOf("count" to "${bot.workers.size}")))
                 }
                 if (board.goals.isNotEmpty()) {
                     BotMicroTag(l10n.tf("bots.goalsBudgetShort", mapOf("used" to "${board.used}", "limit" to "${board.limit}")))
@@ -451,6 +463,44 @@ private fun BotListRow(
         } else {
             Icon(Icons.Rounded.ChevronRight, null, tint = pal.textMuted, modifier = Modifier.size(18.dp))
         }
+        }
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+            containerColor = pal.surface
+        ) {
+            DropdownMenuItem(
+                text = { Text(l10n.t(if (bot.paused) "bots.resume" else "bots.pause"), color = pal.text) },
+                onClick = {
+                    showMenu = false
+                    onTogglePause()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(l10n.t("bots.deleteBot"), color = pal.danger) },
+                onClick = {
+                    showMenu = false
+                    confirmDelete = true
+                }
+            )
+        }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = pal.surface,
+            title = { Text(l10n.tf("bots.deleteConfirmTitle", mapOf("name" to bot.name)), color = pal.text) },
+            text = { Text(l10n.t("bots.deleteConfirmDesc"), color = pal.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }) { Text(l10n.t("bots.deleteBot"), color = pal.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text(l10n.t("common.cancel"), color = pal.textSecondary) }
+            }
+        )
     }
 }
 

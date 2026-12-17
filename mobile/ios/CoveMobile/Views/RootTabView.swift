@@ -115,38 +115,40 @@ public struct RootTabView: View {
                                 store.activeTab = tab
                             }
                         } label: {
-                            ZStack(alignment: .topTrailing) {
-                                VStack(spacing: 3) {
+                            let badgeCount: Int = switch tab {
+                            case .inbox: store.totalInboxPendingCount
+                            case .bots: store.allPendingBotItems.count
+                            case .projects, .host: 0
+                            }
+                            VStack(spacing: 3) {
+                                ZStack(alignment: .topTrailing) {
                                     Image(systemName: isActive ? activeIcon(for: tab) : tab.iconName)
                                         .font(.system(size: 18, weight: isActive ? .semibold : .regular))
-                                    Text(tab.localizedTitle(l10n))
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                                .foregroundStyle(isActive ? pal.text : pal.textMuted)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 48)
-                                .background {
-                                    if isActive {
-                                        Capsule()
-                                            .fill(pal.surfaceMuted)
-                                            .matchedGeometryEffect(id: "dock-pill", in: dockNamespace)
+                                    if badgeCount > 0 {
+                                        Text("\(badgeCount)")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(minWidth: 15, minHeight: 15)
+                                            .padding(.horizontal, 3)
+                                            .background(Capsule().fill(pal.warning))
+                                            .offset(x: 9, y: -5)
+                                            .transition(.scale(scale: 0.85).combined(with: .opacity))
                                     }
                                 }
-
-                                let badgeCount: Int = switch tab {
-                                case .inbox: store.totalInboxPendingCount
-                                case .bots: store.allPendingBotItems.count
-                                case .projects, .host: 0
-                                }
-                                if badgeCount > 0 {
-                                    Text("\(badgeCount)")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(minWidth: 16, minHeight: 16)
-                                        .padding(.horizontal, 3)
-                                        .background(Capsule().fill(pal.warning))
-                                        .offset(x: -10, y: 4)
-                                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                                Text(tab.localizedTitle(l10n))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .padding(.horizontal, 2)
+                            }
+                            .foregroundStyle(isActive ? pal.text : pal.textMuted)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background {
+                                if isActive {
+                                    Capsule()
+                                        .fill(pal.surfaceMuted)
+                                        .matchedGeometryEffect(id: "dock-pill", in: dockNamespace)
                                 }
                             }
                         }

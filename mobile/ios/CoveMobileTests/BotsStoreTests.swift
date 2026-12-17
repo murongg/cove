@@ -249,6 +249,7 @@ private final class MockBotsURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+@Suite(.serialized)
 struct BotsStoreTests {
     @Test func avatarSpecParseAndEncode() {
         let plain = BotAvatarSpec.parse("owl")
@@ -425,5 +426,102 @@ struct BotsStoreTests {
         await #expect(throws: CoveRemoteError.self) {
             _ = try await client.fetchBotsSnapshot()
         }
+    }
+
+    @Test func triggerResolutionAndBlockedSenderRulesMatchGoBackend() {
+        let explicit = BotMessage(id: "m1", kind: "assistant", triggerKind: "automation", triggerLabel: "Morning digest", text: "All green")
+        let r1 = explicit.resolvedTrigger()
+        #expect(r1.kind == "automation")
+        #expect(r1.label == "Morning digest")
+        #expect(r1.body == "All green")
+
+        let legacyAuto = BotMessage(id: "auto-1", kind: "assistant", text: "**[CI Watch]**\n\nBuild passed.")
+        let r2 = legacyAuto.resolvedTrigger()
+        #expect(r2.kind == "automation")
+        #expect(r2.label == "CI Watch")
+        #expect(r2.body == "Build passed.")
+
+        let legacyLook = BotMessage(id: "look-1", kind: "assistant", text: "**[Look around]**\n\nNo new alerts.")
+        let r3 = legacyLook.resolvedTrigger()
+        #expect(r3.kind == "look_around")
+        #expect(r3.label == "")
+        #expect(r3.body == "No new alerts.")
+
+        let blockedTg = BotMessage(id: "b1", kind: "blocked", senderID: "tg:42", text: "hi", connectorKind: "telegram")
+        #expect(blockedTg.canApproveSender)
+        let blockedZero = BotMessage(id: "b2", kind: "blocked", senderID: "tg:0", text: "hi", connectorKind: "telegram")
+        #expect(!blockedZero.canApproveSender)
+        let blockedWebhook = BotMessage(id: "b3", kind: "blocked", senderID: "hook-1", text: "hi", connectorKind: "webhook")
+        #expect(!blockedWebhook.canApproveSender)
+
+        let bot = BotModel(
+            id: "bot-1",
+            name: "Alpha",
+            slug: "alpha",
+            whoCanAsk: [BotAllowedUser(id: "42", name: "42", role: "Member", source: "Telegram", channel: "telegram")]
+        )
+        #expect(bot.isSenderAllowed(channel: "telegram", senderID: "tg:42"))
+        #expect(!bot.isSenderAllowed(channel: "feishu", senderID: "ou_999"))
+    }
+
+    @Test func liveClientDecodesV040WireFieldsAndCallsNewEndpoints() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockBotsURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let creds = PairedHostCredentials(baseURL: "http://127.0.0.1:8420", token: "tok", deviceID: "dev1", hostName: "Synth")
+        let client = try LiveCoveServeClient(credentials: creds, session: session)
+
+        var seenPaths: [String] = []
+        MockBotsURLProtocol.handler = { req in
+            let path = "\(req.httpMethod ?? "GET") \(req.url?.path ?? "")"
+            seenPaths.append(path)
+            if path == "GET /api/v1/bots/snapshot" {
+                let json = """
+                {
+                  "modes": {"b1::opencode": [{"ID": "plan", "Label": "Plan Mode", "Danger": false}]},
+                  "connector_status": {"b1:telegram": "connection error"},
+                  "bots": [{
+                    "id": "b1", "name": "Whale", "slug": "whale", "provider": "opencode",
+                    "automations": [{"id": "a1", "trigger": "Schedule", "title": "Ping", "schedule": "0 9 * * *", "silent_when_ok": true, "enabled": true}],
+                    "chats": [{"id": "c1", "title": "Home", "messages": [
+                      {"id": "m1", "kind": "assistant", "trigger_kind": "automation", "trigger_label": "Ping", "text": "Done", "tool_calls": [{"id": "tc1", "label": "Bash", "command": "exit 1", "done": true, "failed": true}]},
+                      {"id": "m2", "kind": "offer_create_bot", "text": "Create helper", "create_bot_offer": {"name": "Helper", "purpose": "QA", "avatar": "owl"}}
+                    ]}]
+                  }],
+                  "goals": {"b1": {"mode": "suggest", "limit": 6, "goals": [{"id": "g1", "objective": "Watch", "status": "active", "skill": "Check logs first"}]}},
+                  "groups": []
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            if path == "POST /api/v1/bots/b1/automations" {
+                return (201, Data("""
+                {"id":"a2","trigger":"Schedule","title":"Nightly","schedule":"0 0 * * *","silent_when_ok":true,"enabled":true}
+                """.utf8))
+            }
+            return (200, Data("{\"ok\":true}".utf8))
+        }
+
+        let snap = try await client.fetchBotsSnapshot()
+        #expect(snap.modes["b1::opencode"]?.first?.label == "Plan Mode")
+        #expect(snap.connectorStatus["b1:telegram"] == "connection error")
+        #expect(snap.bots[0].automations.first?.silentWhenOK == true)
+        #expect(snap.bots[0].chats[0].messages[0].toolCalls.first?.failed == true)
+        #expect(snap.bots[0].chats[0].messages[1].createBotOffer?.name == "Helper")
+        #expect(snap.goals["b1"]?.goals.first?.skill == "Check logs first")
+
+        try await client.allowBlockedBotSender(botID: "b1", messageID: "blk-1")
+        try await client.addBotAllowedUser(botID: "b1", user: BotAllowedUser(id: "tg:9", name: "SynthUser", role: "Member", source: "Telegram", channel: "telegram"))
+        try await client.keepOnlyBotOwner(botID: "b1")
+        try await client.updateBotMemory(botID: "b1", memID: "mem-1", fact: "Updated fact")
+        _ = try await client.addBotAutomation(botID: "b1", draft: BotAutomationDraft(title: "Nightly", prompt: "Check", schedule: "0 0 * * *", silentWhenOK: true))
+        try await client.deleteBotAutomation(botID: "b1", autoID: "a2")
+
+        #expect(seenPaths.contains("POST /api/v1/bots/b1/allow-blocked"))
+        #expect(seenPaths.contains("POST /api/v1/bots/b1/allowed-users"))
+        #expect(seenPaths.contains("POST /api/v1/bots/b1/keep-only-owner"))
+        #expect(seenPaths.contains("PATCH /api/v1/bots/b1/memory/mem-1"))
+        #expect(seenPaths.contains("POST /api/v1/bots/b1/automations"))
+        #expect(seenPaths.contains("DELETE /api/v1/bots/b1/automations/a2"))
     }
 }

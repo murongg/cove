@@ -73,14 +73,30 @@ interface CoveBackendClient {
     suspend fun cancelBotWorker(botId: String, workerId: String) {}
     suspend fun resolveBotItem(botId: String, itemId: String, decision: String) {}
     suspend fun changeBotGoal(botId: String, change: BotGoalChange) {}
+    suspend fun addBotAutomation(botId: String, draft: BotAutomationDraft): BotAutomation = BotAutomation(
+        id = java.util.UUID.randomUUID().toString(),
+        trigger = draft.trigger,
+        title = draft.title,
+        prompt = draft.prompt,
+        schedule = draft.schedule,
+        cronExpr = draft.cronExpr,
+        precheck = draft.precheck,
+        silentWhenOK = draft.silentWhenOK,
+        enabled = true
+    )
+    suspend fun deleteBotAutomation(botId: String, autoId: String) {}
     suspend fun toggleBotAutomation(botId: String, autoId: String): Boolean = true
     suspend fun runBotAutomation(botId: String, autoId: String) {}
     suspend fun addBotMemory(botId: String, fact: String): BotMemoryEntry = BotMemoryEntry(java.util.UUID.randomUUID().toString(), "today", fact)
+    suspend fun updateBotMemory(botId: String, memId: String, fact: String) {}
     suspend fun forgetBotMemory(botId: String, memId: String) {}
     suspend fun tidyBotMemory(botId: String) {}
     suspend fun undoBotMemoryTidy(botId: String) {}
     suspend fun configureBotConnector(botId: String, connector: BotConnector, secret: String = "") {}
     suspend fun removeBotConnector(botId: String, kind: String) {}
+    suspend fun allowBlockedBotSender(botId: String, messageId: String) {}
+    suspend fun addBotAllowedUser(botId: String, user: BotAllowedUser) {}
+    suspend fun keepOnlyBotOwner(botId: String) {}
     suspend fun createBotGroup(name: String, memberBotIds: List<String>, routingMode: String): BotGroup = BotGroup(
         id = java.util.UUID.randomUUID().toString(),
         name = name,
