@@ -1147,6 +1147,61 @@ func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("interleaved-worklog-and-wire-roundtrip", func(t *testing.T) {
+		r := scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventThinking, Text: "Inspecting "},
+			{Kind: agent.EventThinking, Text: "repo files."},
+			{Kind: agent.EventToolStart, ToolID: "tc-1", ToolLabel: "Read", ToolCommand: "main.go"},
+			{Kind: agent.EventToolEnd, ToolID: "tc-1"},
+			{Kind: agent.EventThinking, Text: "Running tests now."},
+			{Kind: agent.EventToolStart, ToolID: "tc-2", ToolLabel: "Bash", ToolCommand: "go test ./..."},
+			{Kind: agent.EventToolEnd, ToolID: "tc-2"},
+			{Kind: agent.EventText, Text: "Done."},
+			{Kind: agent.EventDone},
+		}}
+		h := newBotsHub(mgr, r)
+		msg := bots.BotMessage{ID: "rm-wl-1", Kind: "assistant", Streaming: true}
+		done := make(chan bool, 1)
+		h.streamRemoteBotTurn("mock-interleaved", agent.RunRequest{Provider: agent.ProviderClaude}, "", "", "", nil,
+			func(f func(*bots.BotMessage), _ bool) { f(&msg) },
+			func(failed bool) { done <- failed },
+		)
+		if failed := <-done; failed {
+			t.Fatal("expected interleaved turn to succeed")
+		}
+
+		// Verify wire BotsSnapshot JSON round-trip preserves exact chronological order.
+		snap := BotsSnapshot{
+			Bots: []*bots.Bot{{
+				ID:   "b-wire",
+				Name: "WireBot",
+				Chats: []bots.BotChat{{
+					ID:       "ch-wire",
+					Title:    "Home",
+					Messages: []bots.BotMessage{msg},
+				}},
+			}},
+		}
+		raw, err := json.Marshal(snap)
+		if err != nil {
+			t.Fatalf("Marshal BotsSnapshot: %v", err)
+		}
+		var decoded BotsSnapshot
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("Unmarshal BotsSnapshot: %v", err)
+		}
+		got := decoded.Bots[0].Chats[0].Messages[0].ResolvedWorklog()
+		if len(got) != 4 {
+			t.Fatalf("len(ResolvedWorklog) = %d, want 4: %+v", len(got), got)
+		}
+		if got[0].Kind != bots.WorklogKindThinking || got[0].Text != "Inspecting repo files." ||
+			got[1].Kind != bots.WorklogKindTool || got[1].Tool.ID != "tc-1" || !got[1].Tool.Done ||
+			got[2].Kind != bots.WorklogKindThinking || got[2].Text != "Running tests now." ||
+			got[3].Kind != bots.WorklogKindTool || got[3].Tool.ID != "tc-2" || !got[3].Tool.Done {
+			t.Fatalf("interleaved wire worklog mismatch: %+v", got)
+		}
+	})
+
 	t.Run("status-only-compact", func(t *testing.T) {
 		r := scriptBotRunner{events: []agent.Event{
 			{Kind: agent.EventStatus, StatusKey: "chat.statusContextCompacted"},

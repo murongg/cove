@@ -1752,8 +1752,7 @@ func (h *botsHub) streamRemoteBotTurn(
 				}
 			case agent.EventThinking:
 				if thinkBuf.Apply(ev) {
-					snap := thinkBuf.String()
-					onUpdate(func(m *bots.BotMessage) { m.Thinking = snap }, false)
+					onUpdate(func(m *bots.BotMessage) { m.ApplyThinking(ev) }, false)
 				}
 			case agent.EventText:
 				if textBuf.Apply(ev) {

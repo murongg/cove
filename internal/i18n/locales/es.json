@@ -1726,6 +1726,7 @@
   "bots.worklog.workedWithTools": "Trabajó {duration} · {count} llamadas a herramientas",
   "bots.worklog.toolsOnly": "{count} llamadas a herramientas",
   "bots.worklog.thought": "Ver razonamiento",
+  "bots.worklog.collapse": "Contraer",
   "bots.createOffer.header": "Crear nuevo Bot",
   "bots.createOffer.defaultName": "Asistente",
   "bots.createOffer.reposHint": "Repositorios: {repos}",

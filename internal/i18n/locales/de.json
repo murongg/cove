@@ -1726,6 +1726,7 @@
   "bots.worklog.workedWithTools": "{duration} gearbeitet · {count} Tool-Aufrufe",
   "bots.worklog.toolsOnly": "{count} Tool-Aufrufe",
   "bots.worklog.thought": "Gedankengang anzeigen",
+  "bots.worklog.collapse": "Einklappen",
   "bots.createOffer.header": "Neuen Bot erstellen",
   "bots.createOffer.defaultName": "Assistent",
   "bots.createOffer.reposHint": "Repositories: {repos}",

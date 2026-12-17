@@ -1726,6 +1726,7 @@
   "bots.worklog.workedWithTools": "{duration} 作業 · ツール呼び出し {count} 回",
   "bots.worklog.toolsOnly": "ツール呼び出し {count} 回",
   "bots.worklog.thought": "思考プロセスを表示",
+  "bots.worklog.collapse": "折りたたむ",
   "bots.createOffer.header": "新しい Bot を作成",
   "bots.createOffer.defaultName": "アシスタント",
   "bots.createOffer.reposHint": "リポジトリ: {repos}",

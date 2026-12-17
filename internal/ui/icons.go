@@ -26,6 +26,7 @@ type iconSet struct {
 	unreadDot    *ui.SVG
 	hand         *ui.SVG
 	chevronD     *ui.SVG
+	chevronUp    *ui.SVG
 	chevronL     *ui.SVG
 	chevronR     *ui.SVG
 	chevronsOut  *ui.SVG
@@ -114,6 +115,7 @@ func loadIcons() iconSet {
 		check:        loadSVG("lucide/check"),
 		hand:         loadSVG("lucide/hand"),
 		chevronD:     loadSVG("lucide/chevron-down"),
+		chevronUp:    loadSVG("lucide/chevron-up"),
 		chevronL:     loadSVG("lucide/chevron-left"),
 		chevronR:     loadSVG("lucide/chevron-right"),
 		chevronsOut:  loadSVG("lucide/chevrons-up-down"),

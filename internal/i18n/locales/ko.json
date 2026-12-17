@@ -1726,6 +1726,7 @@
   "bots.worklog.workedWithTools": "{duration} 작업 · 도구 호출 {count}회",
   "bots.worklog.toolsOnly": "도구 호출 {count}회",
   "bots.worklog.thought": "추론 과정 보기",
+  "bots.worklog.collapse": "접기",
   "bots.createOffer.header": "새 Bot 만들기",
   "bots.createOffer.defaultName": "어시스턴트",
   "bots.createOffer.reposHint": "저장소: {repos}",

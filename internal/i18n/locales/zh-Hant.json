@@ -1726,6 +1726,7 @@
   "bots.worklog.workedWithTools": "工作了 {duration} · {count} 次工具呼叫",
   "bots.worklog.toolsOnly": "{count} 次工具呼叫",
   "bots.worklog.thought": "檢視思考過程",
+  "bots.worklog.collapse": "收合",
   "bots.createOffer.header": "建議新建 Bot",
   "bots.createOffer.defaultName": "助手",
   "bots.createOffer.reposHint": "關聯倉庫：{repos}",

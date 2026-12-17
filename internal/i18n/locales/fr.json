@@ -1726,6 +1726,7 @@
   "bots.worklog.workedWithTools": "A travaillé {duration} · {count} appels d'outils",
   "bots.worklog.toolsOnly": "{count} appels d'outils",
   "bots.worklog.thought": "Voir le raisonnement",
+  "bots.worklog.collapse": "Replier",
   "bots.createOffer.header": "Créer un nouveau Bot",
   "bots.createOffer.defaultName": "Assistant",
   "bots.createOffer.reposHint": "Dépôts : {repos}",

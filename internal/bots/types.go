@@ -253,6 +253,35 @@ type BotToolCall struct {
 	Failed  bool   `json:"failed,omitempty"`
 }
 
+// BotWorklogKind distinguishes chronological entries inside BotMessage.Worklog.
+type BotWorklogKind string
+
+const (
+	WorklogKindThinking BotWorklogKind = "thinking"
+	WorklogKindTool     BotWorklogKind = "tool"
+)
+
+// BotWorklogItem records one thinking segment or tool-call reference in the
+// exact chronological order observed during streaming. Tool entries reference
+// BotMessage.ToolCalls by ToolIndex so in-place updates to ToolCalls (command
+// refinements, Done/Failed transitions) stay reflected without duplicating tool
+// payloads; legacy Thinking and ToolCalls remain populated alongside Worklog
+// for older persisted messages, mobile/remote clients, and snapshot diffing.
+type BotWorklogItem struct {
+	Kind      BotWorklogKind `json:"kind"`
+	BlockID   string         `json:"block_id,omitempty"`
+	Text      string         `json:"text,omitempty"`
+	ToolIndex int            `json:"tool_index,omitempty"`
+	ToolID    string         `json:"tool_id,omitempty"`
+}
+
+// BotWorklogEntry is a resolved chronological entry ready for UI rendering.
+type BotWorklogEntry struct {
+	Kind BotWorklogKind
+	Text string
+	Tool BotToolCall
+}
+
 // CreateBotOffer holds the proposal payload for an inline "offer_create_bot" card.
 type CreateBotOffer struct {
 	Name         string   `json:"name"`
@@ -277,30 +306,31 @@ const MessageKindContextReset = "context_reset"
 
 // BotMessage is a persisted turn inside a BotChat or BotGroup.
 type BotMessage struct {
-	ID             string          `json:"id"`
-	Kind           string          `json:"kind"` // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot" | "context_reset"
-	TriggerKind    string          `json:"trigger_kind,omitempty"`
-	TriggerLabel   string          `json:"trigger_label,omitempty"`
-	Sender         string          `json:"sender,omitempty"`
-	SenderID       string          `json:"sender_id,omitempty"`
-	BotID          string          `json:"bot_id,omitempty"`
-	Channel        string          `json:"channel,omitempty"`
-	AuthStatus     string          `json:"auth_status,omitempty"`
-	Text           string          `json:"text"`
-	Thinking       string          `json:"thinking,omitempty"`
-	Tools          []string        `json:"tools,omitempty"`
-	ToolCalls      []BotToolCall   `json:"tool_calls,omitempty"`
-	DurationMS     int64           `json:"duration_ms,omitempty"`
-	Attachments    []string        `json:"attachments,omitempty"`
-	Streaming      bool            `json:"-"`
-	Failed         bool            `json:"failed,omitempty"`
-	ConnectorID    string          `json:"connector_id,omitempty"`
-	ConnectorKind  ConnectorKind   `json:"connector_kind,omitempty"` // for Kind == "offer_connect"
-	OfferStatus    string          `json:"offer_status,omitempty"`   // "pending" | "dismissed" | "connected" | "created"
-	CreateBotOffer *CreateBotOffer `json:"create_bot_offer,omitempty"`
-	WorkerRef      string          `json:"worker_ref,omitempty"`
-	ItemRef        string          `json:"item_ref,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
+	ID             string           `json:"id"`
+	Kind           string           `json:"kind"` // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot" | "context_reset"
+	TriggerKind    string           `json:"trigger_kind,omitempty"`
+	TriggerLabel   string           `json:"trigger_label,omitempty"`
+	Sender         string           `json:"sender,omitempty"`
+	SenderID       string           `json:"sender_id,omitempty"`
+	BotID          string           `json:"bot_id,omitempty"`
+	Channel        string           `json:"channel,omitempty"`
+	AuthStatus     string           `json:"auth_status,omitempty"`
+	Text           string           `json:"text"`
+	Thinking       string           `json:"thinking,omitempty"`
+	Tools          []string         `json:"tools,omitempty"`
+	ToolCalls      []BotToolCall    `json:"tool_calls,omitempty"`
+	Worklog        []BotWorklogItem `json:"worklog,omitempty"`
+	DurationMS     int64            `json:"duration_ms,omitempty"`
+	Attachments    []string         `json:"attachments,omitempty"`
+	Streaming      bool             `json:"-"`
+	Failed         bool             `json:"failed,omitempty"`
+	ConnectorID    string           `json:"connector_id,omitempty"`
+	ConnectorKind  ConnectorKind    `json:"connector_kind,omitempty"` // for Kind == "offer_connect"
+	OfferStatus    string           `json:"offer_status,omitempty"`   // "pending" | "dismissed" | "connected" | "created"
+	CreateBotOffer *CreateBotOffer  `json:"create_bot_offer,omitempty"`
+	WorkerRef      string           `json:"worker_ref,omitempty"`
+	ItemRef        string           `json:"item_ref,omitempty"`
+	CreatedAt      time.Time        `json:"created_at"`
 }
 
 // ResolveTrigger returns the background trigger kind, display label (empty when
@@ -435,6 +465,131 @@ func (m *BotMessage) findToolCallIndex(toolID string, fallbackLastRunning bool) 
 	return -1
 }
 
+func (m *BotMessage) seedWorklogFromLegacy() {
+	if len(m.Worklog) > 0 {
+		return
+	}
+	if strings.TrimSpace(m.Thinking) != "" {
+		m.Worklog = append(m.Worklog, BotWorklogItem{
+			Kind: WorklogKindThinking,
+			Text: m.Thinking,
+		})
+	}
+	for i, tc := range m.ToolCalls {
+		m.Worklog = append(m.Worklog, BotWorklogItem{
+			Kind:      WorklogKindTool,
+			ToolIndex: i,
+			ToolID:    tc.ID,
+		})
+	}
+}
+
+func (m *BotMessage) syncThinkingFromWorklog() {
+	var sb strings.Builder
+	endsInNewline := false
+	for _, item := range m.Worklog {
+		if item.Kind != WorklogKindThinking || item.Text == "" {
+			continue
+		}
+		if sb.Len() > 0 && !endsInNewline && !strings.HasPrefix(item.Text, "\n") {
+			sb.WriteString("\n\n")
+		}
+		sb.WriteString(item.Text)
+		endsInNewline = strings.HasSuffix(item.Text, "\n")
+	}
+	m.Thinking = sb.String()
+}
+
+// AppendThinking appends an unkeyed thinking delta to the chronological worklog.
+// Consecutive thinking chunks coalesce into the trailing thinking segment; when
+// thinking arrives after a tool call, a new thinking segment is appended so the
+// interleaved timeline preserves exact execution order.
+func (m *BotMessage) AppendThinking(delta string) {
+	m.ApplyThinking(agent.Event{Kind: agent.EventThinking, Text: delta})
+}
+
+// ApplyThinking applies a streamed thinking event (append-only delta or keyed
+// ReplaceBlock correction such as Pi snapshots) to both Worklog and legacy
+// Thinking, reporting whether the worklog changed.
+func (m *BotMessage) ApplyThinking(ev agent.Event) bool {
+	if ev.Text == "" && !ev.ReplaceBlock {
+		return false
+	}
+	if ev.BlockID == "" && ev.ReplaceBlock {
+		// Unkeyed replacement resets all accumulated thinking segments while
+		// preserving any recorded tool calls in place.
+		if len(m.Worklog) == 0 && len(m.ToolCalls) > 0 {
+			m.seedWorklogFromLegacy()
+		}
+		m.Worklog = slices.DeleteFunc(m.Worklog, func(item BotWorklogItem) bool {
+			return item.Kind == WorklogKindThinking
+		})
+		if ev.Text != "" {
+			m.Worklog = append(m.Worklog, BotWorklogItem{
+				Kind: WorklogKindThinking,
+				Text: ev.Text,
+			})
+		}
+		if len(m.Worklog) == 0 {
+			m.Worklog = nil
+		}
+		m.syncThinkingFromWorklog()
+		return true
+	}
+
+	if len(m.Worklog) == 0 && (strings.TrimSpace(m.Thinking) != "" || len(m.ToolCalls) > 0) {
+		m.seedWorklogFromLegacy()
+	}
+
+	if ev.BlockID != "" {
+		// Update an existing keyed thinking block in place so late provider
+		// snapshot corrections stay at their original chronological position.
+		for i := range m.Worklog {
+			if m.Worklog[i].Kind == WorklogKindThinking && m.Worklog[i].BlockID == ev.BlockID {
+				if ev.ReplaceBlock {
+					if ev.Text == "" {
+						m.Worklog = slices.Delete(m.Worklog, i, i+1)
+						if len(m.Worklog) == 0 {
+							m.Worklog = nil
+						}
+					} else {
+						m.Worklog[i].Text = ev.Text
+					}
+				} else {
+					m.Worklog[i].Text += ev.Text
+				}
+				m.syncThinkingFromWorklog()
+				return true
+			}
+		}
+		if ev.Text == "" {
+			return false
+		}
+		m.Worklog = append(m.Worklog, BotWorklogItem{
+			Kind:    WorklogKindThinking,
+			BlockID: ev.BlockID,
+			Text:    ev.Text,
+		})
+		m.syncThinkingFromWorklog()
+		return true
+	}
+
+	if len(m.Worklog) > 0 {
+		last := &m.Worklog[len(m.Worklog)-1]
+		if last.Kind == WorklogKindThinking && last.BlockID == "" {
+			last.Text += ev.Text
+			m.syncThinkingFromWorklog()
+			return true
+		}
+	}
+	m.Worklog = append(m.Worklog, BotWorklogItem{
+		Kind: WorklogKindThinking,
+		Text: ev.Text,
+	})
+	m.syncThinkingFromWorklog()
+	return true
+}
+
 // ApplyToolStart records or updates a tool execution in the message worklog.
 // When ev.ToolID is non-empty, repeated start events for the same call (e.g.
 // Pi's proposal -> args -> execution lifecycle) update the existing row in
@@ -460,10 +615,19 @@ func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn 
 		return
 	}
 	cmd := strings.TrimSpace(ev.ToolCommand)
+	if len(m.Worklog) == 0 && (strings.TrimSpace(m.Thinking) != "" || len(m.ToolCalls) > 0) {
+		m.seedWorklogFromLegacy()
+	}
+	idx := len(m.ToolCalls)
 	m.ToolCalls = append(m.ToolCalls, BotToolCall{
 		ID:      ev.ToolID,
 		Label:   label,
 		Command: cmd,
+	})
+	m.Worklog = append(m.Worklog, BotWorklogItem{
+		Kind:      WorklogKindTool,
+		ToolIndex: idx,
+		ToolID:    ev.ToolID,
 	})
 	if syncDisplay && displayFn != nil {
 		m.Tools = append(m.Tools, displayFn(label, cmd))
@@ -508,7 +672,8 @@ func (m *BotMessage) ApplyToolEnd(ev agent.Event, syncDisplay bool, displayFn fu
 }
 
 // DiscardTool removes a proposed tool call that never executed from ToolCalls
-// (and from Tools when kept 1:1 with ToolCalls).
+// (and from Tools when kept 1:1 with ToolCalls) as well as Worklog, reindexing
+// subsequent tool references so chronological entries stay aligned.
 func (m *BotMessage) DiscardTool(toolID string) {
 	if toolID == "" {
 		return
@@ -519,9 +684,99 @@ func (m *BotMessage) DiscardTool(toolID string) {
 				m.Tools = slices.Delete(m.Tools, i, i+1)
 			}
 			m.ToolCalls = slices.Delete(m.ToolCalls, i, i+1)
+			if len(m.Worklog) > 0 {
+				kept := m.Worklog[:0]
+				for _, item := range m.Worklog {
+					if item.Kind == WorklogKindTool {
+						if item.ToolIndex == i || (item.ToolID != "" && item.ToolID == toolID) {
+							continue
+						}
+						if item.ToolIndex > i {
+							item.ToolIndex--
+						}
+					}
+					kept = append(kept, item)
+				}
+				if len(kept) == 0 {
+					m.Worklog = nil
+				} else {
+					m.Worklog = kept
+				}
+			}
 			return
 		}
 	}
+}
+
+// ResolvedWorklog returns the chronological sequence of thinking segments and
+// tool calls for rendering. Legacy persisted messages or synthetic fixtures
+// without Worklog fall back cleanly to Thinking followed by ToolCalls/Tools.
+func (m BotMessage) ResolvedWorklog() []BotWorklogEntry {
+	calls := m.ToolCalls
+	if len(calls) == 0 && len(m.Tools) > 0 {
+		calls = make([]BotToolCall, 0, len(m.Tools))
+		for _, raw := range m.Tools {
+			calls = append(calls, BotToolCall{Label: raw, Done: !m.Streaming})
+		}
+	}
+	if len(m.Worklog) == 0 {
+		var entries []BotWorklogEntry
+		if trimmed := strings.TrimSpace(m.Thinking); trimmed != "" {
+			entries = append(entries, BotWorklogEntry{
+				Kind: WorklogKindThinking,
+				Text: trimmed,
+			})
+		}
+		for _, tc := range calls {
+			entries = append(entries, BotWorklogEntry{
+				Kind: WorklogKindTool,
+				Tool: tc,
+			})
+		}
+		return entries
+	}
+
+	entries := make([]BotWorklogEntry, 0, len(m.Worklog))
+	seenTools := make([]bool, len(calls))
+	for _, item := range m.Worklog {
+		switch item.Kind {
+		case WorklogKindThinking:
+			if trimmed := strings.TrimSpace(item.Text); trimmed != "" {
+				entries = append(entries, BotWorklogEntry{
+					Kind: WorklogKindThinking,
+					Text: trimmed,
+				})
+			}
+		case WorklogKindTool:
+			idx := item.ToolIndex
+			if (idx < 0 || idx >= len(calls)) && item.ToolID != "" {
+				idx = -1
+				for j := range calls {
+					if calls[j].ID == item.ToolID {
+						idx = j
+						break
+					}
+				}
+			}
+			if idx >= 0 && idx < len(calls) && !seenTools[idx] {
+				seenTools[idx] = true
+				entries = append(entries, BotWorklogEntry{
+					Kind: WorklogKindTool,
+					Tool: calls[idx],
+				})
+			}
+		}
+	}
+	// Preserve any tool calls appended outside ApplyToolStart without losing them.
+	for i, tc := range calls {
+		if !seenTools[i] {
+			entries = append(entries, BotWorklogEntry{
+				Kind: WorklogKindTool,
+				Tool: tc,
+			})
+		}
+	}
+	return entries
 }
 
 // BotWorker links an isolated Git worktree execution to a Bot and one of its chats.

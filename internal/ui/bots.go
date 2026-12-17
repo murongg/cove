@@ -1297,9 +1297,8 @@ type botAssistantBodySnapshot struct {
 }
 
 type botWorklogBodySnapshot struct {
-	thinking     string
-	streaming    bool
-	toolCallsKey string
+	streaming  bool
+	entriesKey string
 }
 
 func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir string) botAssistantBodySnapshot {
@@ -1311,7 +1310,7 @@ func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir s
 		bodyText:    bodyText,
 		streaming:   m.Streaming,
 		failed:      m.Failed,
-		hasActivity: len(m.ToolCalls) > 0 || len(m.Tools) > 0 || strings.TrimSpace(m.Thinking) != "",
+		hasActivity: len(m.ToolCalls) > 0 || len(m.Tools) > 0 || len(m.Worklog) > 0 || strings.TrimSpace(m.Thinking) != "",
 		workerRef:   m.WorkerRef,
 		itemRef:     m.ItemRef,
 	}
@@ -1346,15 +1345,19 @@ func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir s
 }
 
 func snapshotBotWorklogBody(m bots.BotMessage) botWorklogBodySnapshot {
-	calls := worklogToolCalls(m)
-	var tcParts []string
-	for _, tc := range calls {
-		tcParts = append(tcParts, fmt.Sprintf("%s|%s|%s|%v|%v", tc.ID, tc.Label, tc.Command, tc.Done, tc.Failed))
+	entries := m.ResolvedWorklog()
+	parts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Kind == bots.WorklogKindThinking {
+			parts = append(parts, "T|"+entry.Text)
+		} else {
+			tc := entry.Tool
+			parts = append(parts, fmt.Sprintf("C|%s|%s|%s|%v|%v", tc.ID, tc.Label, tc.Command, tc.Done, tc.Failed))
+		}
 	}
 	return botWorklogBodySnapshot{
-		thinking:     m.Thinking,
-		streaming:    m.Streaming,
-		toolCallsKey: strings.Join(tcParts, "\x00"),
+		streaming:  m.Streaming,
+		entriesKey: strings.Join(parts, "\x00"),
 	}
 }
 
@@ -1375,6 +1378,7 @@ type botMsgSnapshot struct {
 	failed          bool
 	toolsKey        string
 	toolCallsKey    string
+	worklogKey      string
 	durationMS      int64
 	worklogExpanded bool
 	attachmentsKey  string
@@ -1411,6 +1415,7 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 		failed:          m.Failed,
 		toolsKey:        strings.Join(m.Tools, "\x00"),
 		toolCallsKey:    strings.Join(tcParts, "\x00"),
+		worklogKey:      snapshotBotWorklogBody(m).entriesKey,
 		durationMS:      m.DurationMS,
 		worklogExpanded: st.expandedWorklog[m.ID],
 		attachmentsKey:  strings.Join(m.Attachments, "\x00"),
@@ -2074,7 +2079,7 @@ func (a *App) renderBotAssistantBody(pal components.Palette, b *bots.Bot, m bots
 	_, _, bodyText := m.ResolveTrigger(a.botMessageText(m))
 	m.Text = bodyText
 	waiting := a.bots.questions[m.ID] != nil
-	if m.Streaming && !waiting && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
+	if m.Streaming && !waiting && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && len(m.Worklog) == 0 && strings.TrimSpace(m.Thinking) == "" {
 		ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Padding(2, 0)).Children(func() {
 			ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 			ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -2509,6 +2514,14 @@ func worklogToolCalls(m bots.BotMessage) []bots.BotToolCall {
 func (a *App) botWorklogSummary(m bots.BotMessage) (bool, string) {
 	calls := worklogToolCalls(m)
 	hasThinking := strings.TrimSpace(m.Thinking) != ""
+	if !hasThinking {
+		for _, item := range m.Worklog {
+			if item.Kind == bots.WorklogKindThinking && strings.TrimSpace(item.Text) != "" {
+				hasThinking = true
+				break
+			}
+		}
+	}
 	if len(calls) == 0 && !hasThinking && m.DurationMS == 0 {
 		return false, ""
 	}
@@ -2584,33 +2597,60 @@ func formatBotWorklogLine(tc bots.BotToolCall) string {
 }
 
 func (a *App) renderBotWorklogBodyContent(pal components.Palette, m bots.BotMessage) {
-	calls := worklogToolCalls(m)
-	hasThinking := strings.TrimSpace(m.Thinking) != ""
+	entries := m.ResolvedWorklog()
+	if len(entries) == 0 {
+		return
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		if hasThinking {
-			ui.Text(strings.TrimSpace(m.Thinking)).Selectable().Style(
-				s.FontSize(11.5), s.TextColor(pal.TextSecondary),
-			)
-		}
-		for i, tc := range calls {
-			dotColor := pal.Success
-			if tc.Failed {
-				dotColor = pal.Danger
-			} else if !tc.Done && m.Streaming {
-				dotColor = pal.Warning
+		for i, entry := range entries {
+			switch entry.Kind {
+			case bots.WorklogKindThinking:
+				ui.Text(entry.Text).Key(fmt.Sprintf("wl-think-%s-%d", m.ID, i)).Selectable().Style(
+					s.FontSize(11.5), s.TextColor(pal.TextSecondary),
+				)
+			case bots.WorklogKindTool:
+				tc := entry.Tool
+				dotColor := pal.Success
+				if tc.Failed {
+					dotColor = pal.Danger
+				} else if !tc.Done && m.Streaming {
+					dotColor = pal.Warning
+				}
+				line := formatBotWorklogLine(tc)
+				ui.Row().Key(fmt.Sprintf("wl-step-%s-%d", m.ID, i)).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(7)).Children(func() {
+					ui.Box().Style(
+						s.Width(5), s.Height(5), s.Radius(components.RadiusPill),
+						s.Background(dotColor), s.Margin(5, 0, 0, 0), s.NoShrink(true),
+					)
+					ui.Text(line).Selectable().Style(
+						s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary),
+						s.Grow(1), s.MinWidth(0),
+					)
+				})
 			}
-			line := formatBotWorklogLine(tc)
-			ui.Row().Key(fmt.Sprintf("wl-step-%s-%d", m.ID, i)).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(7)).Children(func() {
-				ui.Box().Style(
-					s.Width(5), s.Height(5), s.Radius(components.RadiusPill),
-					s.Background(dotColor), s.Margin(5, 0, 0, 0), s.NoShrink(true),
-				)
-				ui.Text(line).Selectable().Style(
-					s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary),
-					s.Grow(1), s.MinWidth(0),
-				)
-			})
 		}
+	})
+}
+
+func renderBotWorklogBottomCollapse[V ui.StringValue](pal components.Palette, msgID string, label V, onToggle func()) {
+	// Use pal.Border rather than pal.BorderSubtle inside SurfaceMuted because
+	// Dark mode's SurfaceMuted and BorderSubtle share the same OKLCH luminance.
+	ui.Column().Key("worklog-footer-"+msgID).Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(pal.Border))
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center)).Children(func() {
+			btn := ui.ButtonBase().Key("worklog-collapse-bottom-"+msgID).Label(label).Style(
+				s.Padding(3, 8, 3, 2), s.Radius(7), s.Align(s.Center), s.Gap(5),
+				s.Cursor(s.CursorPointer), s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
+			).OnClick(func() {
+				if onToggle != nil {
+					onToggle()
+				}
+			})
+			btn.Children(func() {
+				ui.Icon(icons.chevronUp).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+				ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			})
+		})
 	})
 }
 
@@ -2654,6 +2694,10 @@ func (a *App) renderBotWorklogReactive(
 		_, text := a.botWorklogSummary(m)
 		return text
 	})
+	collapseLabel := ui.NewMemo(func() string {
+		_ = a.sig.locale.Get()
+		return a.t("bots.worklog.collapse")
+	})
 
 	ui.Show(hasWorklog, func() {
 		ui.Column().Key("worklog-"+msgID).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
@@ -2679,7 +2723,7 @@ func (a *App) renderBotWorklogReactive(
 			})
 
 			ui.Show(expanded, func() {
-				components.Inset(pal).Key("worklog-body-"+msgID).Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(10)).Children(func() {
+				components.Inset(pal).Key("worklog-body-"+msgID).Style(s.Width(s.Fill), s.Padding(8, 12, 6, 12), s.Radius(10), s.Gap(8)).Children(func() {
 					ui.DynamicOn(func() botWorklogBodySnapshot {
 						trackRev()
 						m, ok := lookupMsg()
@@ -2694,6 +2738,9 @@ func (a *App) renderBotWorklogReactive(
 						}
 						a.renderBotWorklogBodyContent(pal, m)
 					})
+					// Mount the bottom collapse control outside the per-delta DynamicOn so
+					// hovering it stays stable while streaming worklog entries arrive.
+					renderBotWorklogBottomCollapse(pal, msgID, collapseLabel, onToggle)
 				})
 			})
 		})
@@ -2721,19 +2768,20 @@ func (a *App) renderBotWorklogWithState(pal components.Palette, m bots.BotMessag
 		return
 	}
 	expanded := expandedMap[m.ID]
+	toggleFn := func() {
+		if expandedMap != nil {
+			expandedMap[m.ID] = !expandedMap[m.ID]
+		}
+		if onToggle != nil {
+			onToggle()
+		}
+	}
 
 	ui.Column().Key("worklog-"+m.ID).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
 		toggle := ui.ButtonBase().Key("worklog-toggle-"+m.ID).Label(summary).Style(
 			s.Padding(3, 8, 3, 2), s.Radius(7), s.Align(s.Center), s.Gap(6),
 			s.Cursor(s.CursorPointer), s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
-		).OnClick(func() {
-			if expandedMap != nil {
-				expandedMap[m.ID] = !expandedMap[m.ID]
-			}
-			if onToggle != nil {
-				onToggle()
-			}
-		})
+		).OnClick(toggleFn)
 		toggle.Children(func() {
 			if m.Streaming {
 				ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
@@ -2745,8 +2793,9 @@ func (a *App) renderBotWorklogWithState(pal components.Palette, m bots.BotMessag
 		})
 
 		if expanded {
-			components.Inset(pal).Key("worklog-body-"+m.ID).Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(10)).Children(func() {
+			components.Inset(pal).Key("worklog-body-"+m.ID).Style(s.Width(s.Fill), s.Padding(8, 12, 6, 12), s.Radius(10), s.Gap(8)).Children(func() {
 				a.renderBotWorklogBodyContent(pal, m)
+				renderBotWorklogBottomCollapse(pal, m.ID, a.t("bots.worklog.collapse"), toggleFn)
 			})
 		}
 	})

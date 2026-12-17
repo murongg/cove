@@ -964,6 +964,15 @@ func TestBotsP0P1WorklogNotificationsAttachmentsChatsOffersAndModals(t *testing.
 				savePNG(t, filepath.Join(dir, "bots-p0p1-stage-"+tc.name+".png"), tt.Image())
 			}
 
+			// Collapse the expanded worklog from its bottom control so the inline offer card below is unobstructed.
+			if err := tt.Click(a.t("bots.worklog.collapse")); err != nil {
+				t.Fatalf("collapse worklog from bottom: %v", err)
+			}
+			tt.Frame()
+			if a.bots.expandedWorklog[wlMsg.ID] {
+				t.Fatalf("expected worklog collapsed after clicking bottom collapse")
+			}
+
 			// 4. Inline Create-Bot Offer card creates QA Bot in 1 click.
 			if err := tt.Click(a.tf("bots.createOffer.createBtn", map[string]any{"name": "QA Bot"})); err != nil {
 				t.Fatalf("click inline Create QA Bot: %v", err)
