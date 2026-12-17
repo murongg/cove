@@ -558,12 +558,15 @@ internal fun CoveMarkdownView(
                             else -> baseFontSize
                         }
                         val weight = if (block.level <= 2) FontWeight.Bold else FontWeight.SemiBold
+                        val styledHeading = remember(block.text, pal, size, weight) {
+                            buildInlineMarkdown(block.text, pal, size, weight)
+                        }
                         Column(
                             modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
-                                text = buildInlineMarkdown(block.text, pal, size, weight),
+                                text = styledHeading,
                                 lineHeight = (size.value + 6f).sp
                             )
                             if (block.level <= 2 && !compact) {
@@ -575,8 +578,11 @@ internal fun CoveMarkdownView(
                     is CoveMarkdownBlock.Image -> preview(block.image)
 
                     is CoveMarkdownBlock.Paragraph -> {
+                        val styledParagraph = remember(block.text, pal, baseFontSize) {
+                            buildInlineMarkdown(block.text, pal, baseFontSize)
+                        }
                         Text(
-                            text = buildInlineMarkdown(block.text, pal, baseFontSize),
+                            text = styledParagraph,
                             lineHeight = (baseFontSize.value + 6.5f).sp
                         )
                     }
@@ -603,8 +609,12 @@ internal fun CoveMarkdownView(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 block.lines.filter { it.isNotEmpty() }.forEach { qLine ->
+                                    val quoteSize = (baseFontSize.value - 0.5f).sp
+                                    val styledQuote = remember(qLine, pal, quoteSize) {
+                                        buildInlineMarkdown(qLine, pal, quoteSize, baseColor = pal.textSecondary)
+                                    }
                                     Text(
-                                        text = buildInlineMarkdown(qLine, pal, (baseFontSize.value - 0.5f).sp, baseColor = pal.textSecondary),
+                                        text = styledQuote,
                                         lineHeight = (baseFontSize.value + 5f).sp
                                     )
                                 }
@@ -636,13 +646,12 @@ internal fun CoveMarkdownView(
                                                 .background(if (item.indent == 0) pal.textSecondary else pal.textMuted)
                                         )
                                     }
+                                    val itemColor = if (item.checked == true) pal.textMuted else pal.text
+                                    val styledItem = remember(item.text, pal, baseFontSize, itemColor) {
+                                        buildInlineMarkdown(item.text, pal, baseFontSize, baseColor = itemColor)
+                                    }
                                     Text(
-                                        text = buildInlineMarkdown(
-                                            item.text,
-                                            pal,
-                                            baseFontSize,
-                                            baseColor = if (item.checked == true) pal.textMuted else pal.text
-                                        ),
+                                        text = styledItem,
                                         textDecoration = if (item.checked == true) TextDecoration.LineThrough else null,
                                         lineHeight = (baseFontSize.value + 5.5f).sp,
                                         modifier = Modifier.weight(1f)
@@ -669,8 +678,11 @@ internal fun CoveMarkdownView(
                                         modifier = Modifier.widthIn(min = 20.dp),
                                         textAlign = TextAlign.End
                                     )
+                                    val styledOrdered = remember(item.text, pal, baseFontSize) {
+                                        buildInlineMarkdown(item.text, pal, baseFontSize)
+                                    }
                                     Text(
-                                        text = buildInlineMarkdown(item.text, pal, baseFontSize),
+                                        text = styledOrdered,
                                         lineHeight = (baseFontSize.value + 5.5f).sp,
                                         modifier = Modifier.weight(1f)
                                     )
@@ -764,8 +776,11 @@ private fun CoveCodeBlockCard(language: String, code: String) {
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
+            val highlighted = remember(code, language, pal) {
+                CoveSyntaxHighlighter.highlight(code, language, pal)
+            }
             Text(
-                text = CoveSyntaxHighlighter.highlight(code, language, pal),
+                text = highlighted,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 lineHeight = 17.sp

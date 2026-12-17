@@ -62,9 +62,23 @@ public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
 @Observable
 public final class CoveStore {
     var client: (any CoveBackendClient)?
+    let imageCache = ChatImageCache()
 
     func fetchMessageImage(threadID: String, messageID: String, image: ChatImage) async throws -> Data? {
         try await (client as? LiveCoveServeClient)?.fetchMessageImage(threadID: threadID, messageID: messageID, image: image)
+    }
+
+    func cachedMessageImage(threadID: String, messageID: String, image: ChatImage) -> UIImage? {
+        let key = ChatImageCache.cacheKey(threadID: threadID, messageID: messageID, image: image)
+        return imageCache.cachedImage(forKey: key)
+    }
+
+    func loadMessageImage(threadID: String, messageID: String, image: ChatImage) async -> UIImage? {
+        guard let live = client as? LiveCoveServeClient else { return nil }
+        let key = ChatImageCache.cacheKey(threadID: threadID, messageID: messageID, image: image)
+        return await imageCache.loadImage(forKey: key) {
+            try await live.fetchMessageImage(threadID: threadID, messageID: messageID, image: image)
+        }
     }
 
     var liveClient: LiveCoveServeClient?
@@ -306,6 +320,9 @@ public final class CoveStore {
     }
 
     private func attachLiveClient(_ live: LiveCoveServeClient) {
+        if liveClient?.credentials.baseURL != live.credentials.baseURL {
+            imageCache.clear()
+        }
         liveClient = live
         client = live
         isLiveMode = true
@@ -1151,6 +1168,7 @@ public final class CoveStore {
         pendingSSEAckThreadIDs.removeAll()
         liveClient = nil
         client = nil
+        imageCache.clear()
         isLiveMode = false
         lastEventSeq = 0
         CoveKeychainStore.clear()

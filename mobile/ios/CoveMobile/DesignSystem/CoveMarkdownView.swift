@@ -386,12 +386,29 @@ public enum CoveMarkdownParser {
 public struct CoveMarkdownView: View {
     public let markdown: String
     private var parsed: [CoveMarkdownBlock]?
+    private var imageCache: ChatImageCache?
+    private var imageCacheKey: ((ChatImage) -> String)?
+    private var loadCachedImage: ((ChatImage) async -> UIImage?)?
     private var loadImage: ((ChatImage) async throws -> Data?)?
 
     init(blocks: [CoveMarkdownBlock], compact: Bool, loadImage: @escaping (ChatImage) async throws -> Data?) {
         self.init("", baseFontSize: compact ? 14 : 14.5, compact: compact)
         self.parsed = blocks
         self.loadImage = loadImage
+    }
+
+    init(
+        blocks: [CoveMarkdownBlock],
+        compact: Bool,
+        cache: ChatImageCache,
+        cacheKey: @escaping (ChatImage) -> String,
+        loadImage: @escaping (ChatImage) async -> UIImage?
+    ) {
+        self.init("", baseFontSize: compact ? 14 : 14.5, compact: compact)
+        self.parsed = blocks
+        self.imageCache = cache
+        self.imageCacheKey = cacheKey
+        self.loadCachedImage = loadImage
     }
 
     public var baseFontSize: CGFloat
@@ -434,7 +451,17 @@ public struct CoveMarkdownView: View {
             .padding(.top, level <= 2 ? 4 : 2)
 
         case .image(let image):
-            ChatImagePreview(image: image) { try await loadImage?(image) }
+            if let imageCache, let imageCacheKey, let loadCachedImage {
+                ChatImagePreview(
+                    image: image,
+                    cacheKey: imageCacheKey(image),
+                    cache: imageCache
+                ) {
+                    await loadCachedImage(image)
+                }
+            } else {
+                ChatImagePreview(image: image) { try await loadImage?(image) }
+            }
 
         case .paragraph(let text):
             Text(styledInline(text, fontSize: baseFontSize))
@@ -618,6 +645,12 @@ public struct CoveMarkdownView: View {
     /// Parses inline Markdown (`**bold**`, `*italic*`, `~~strike~~`, `[link](url)`, `` `code` ``)
     /// and applies Cove's typography + subtle inline-code pill tint.
     private func styledInline(_ raw: String, fontSize: CGFloat, weight: Font.Weight = .regular) -> AttributedString {
+        let weightTag = weight == .bold ? "b" : (weight == .semibold ? "sb" : "r")
+        let cacheKey = "\(pal.isDark ? "d" : "l")|\(fontSize)|\(weightTag)|\(raw)" as NSString
+        if let cached = CoveMarkdownTextCache.inline.object(forKey: cacheKey) {
+            return cached.value
+        }
+
         var attr: AttributedString
         if let parsed = try? AttributedString(
             markdown: raw,
@@ -650,8 +683,35 @@ public struct CoveMarkdownView: View {
                 attr[range].underlineStyle = .single
             }
         }
+        CoveMarkdownTextCache.inline.setObject(BoxedAttributedString(attr), forKey: cacheKey)
         return attr
     }
+}
+
+private final class BoxedAttributedString: NSObject, @unchecked Sendable {
+    let value: AttributedString
+    init(_ value: AttributedString) { self.value = value }
+}
+
+private final class SendableAttributedCache: @unchecked Sendable {
+    private let cache = NSCache<NSString, BoxedAttributedString>()
+
+    init(countLimit: Int) {
+        cache.countLimit = countLimit
+    }
+
+    func object(forKey key: NSString) -> BoxedAttributedString? {
+        cache.object(forKey: key)
+    }
+
+    func setObject(_ obj: BoxedAttributedString, forKey key: NSString) {
+        cache.setObject(obj, forKey: key)
+    }
+}
+
+private enum CoveMarkdownTextCache {
+    static let inline = SendableAttributedCache(countLimit: 256)
+    static let code = SendableAttributedCache(countLimit: 64)
 }
 
 // MARK: - Copyable Syntax-Highlighted Code Block Card
@@ -740,9 +800,14 @@ public enum CoveSyntaxHighlighter {
     ]
 
     public static func highlight(_ code: String, language: String, palette pal: CovePalette) -> AttributedString {
+        let normLang = normalizeLang(language)
+        let cacheKey = "\(pal.isDark ? "d" : "l")|\(normLang)|\(code)" as NSString
+        if let cached = CoveMarkdownTextCache.code.object(forKey: cacheKey) {
+            return cached.value
+        }
+
         let lines = code.components(separatedBy: "\n")
         var result = AttributedString()
-        let normLang = normalizeLang(language)
 
         for (idx, line) in lines.enumerated() {
             result.append(highlightLine(line, normLang: normLang, palette: pal))
@@ -750,6 +815,7 @@ public enum CoveSyntaxHighlighter {
                 result.append(AttributedString("\n"))
             }
         }
+        CoveMarkdownTextCache.code.setObject(BoxedAttributedString(result), forKey: cacheKey)
         return result
     }
 
