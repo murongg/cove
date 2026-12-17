@@ -5,6 +5,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/core"
 )
 
 // bots.Bot intentionally marks sidecar-backed slices/files (Chats, Workers,
@@ -55,6 +56,7 @@ type wireBotsSnapshot struct {
 	HostName        string                              `json:"host_name,omitempty"`
 	Version         string                              `json:"version,omitempty"`
 	Repos           []string                            `json:"repos,omitempty"`
+	Agents          []core.AgentInfo                    `json:"agents,omitempty"`
 }
 
 func toWireMessages(msgs []bots.BotMessage) []wireBotMessage {
@@ -147,6 +149,7 @@ func (s BotsSnapshot) MarshalJSON() ([]byte, error) {
 		HostName:        s.HostName,
 		Version:         s.Version,
 		Repos:           s.Repos,
+		Agents:          s.Agents,
 	}
 	if len(s.Bots) > 0 {
 		ws.Bots = make([]*wireBot, len(s.Bots))
@@ -175,6 +178,7 @@ func (s *BotsSnapshot) UnmarshalJSON(data []byte) error {
 		ActiveRuns:      ws.ActiveRuns,
 		HostName:        ws.HostName,
 		Version:         ws.Version,
+		Agents:          ws.Agents,
 	}
 	// Older servers only send names, so two identical entries cannot be distinguished.
 	counts := make(map[string]int)

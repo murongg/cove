@@ -13,6 +13,7 @@ import (
 
 	"cove/internal/bots"
 	"cove/internal/components"
+	"cove/internal/core"
 	"cove/internal/remote"
 
 	s "github.com/egoist/mygo/style"
@@ -127,7 +128,7 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			createAvatar:      "penguin",
 			createName:        ui.NewSignal(""),
 			createPurpose:     ui.NewSignal(""),
-			createProv:        "claude",
+			createProv:        "",
 			createLinkedRepos: map[string]bool{},
 			autoOpen:          ui.NewSignal(false),
 			autoMode:          "weekdays",
@@ -186,6 +187,8 @@ func (r *remoteWorkspace) connectBots(ctx context.Context, h remote.Host) {
 				rb.unsupported = false
 				rb.errText = ""
 				rb.applySnapshot(snap)
+				r.syncRemoteBotCreateProvider()
+				bumpSig(rb.rev)
 			})
 			err = h.WatchBots(ctx, func(kind string) {
 				r.post(ctx, func() {
@@ -247,6 +250,8 @@ func (r *remoteWorkspace) refreshBots() {
 				rb.unsupported = false
 				rb.errText = ""
 				rb.applySnapshot(snap)
+				r.syncRemoteBotCreateProvider()
+				bumpSig(rb.rev)
 			} else if errors.Is(err, remote.ErrBotsUnsupported) {
 				rb.loaded = true
 				rb.unsupported = true
@@ -555,10 +560,63 @@ func (r *remoteWorkspace) renderRemoteBotsUnsupported(pal components.Palette) {
 	})
 }
 
-func (rb *remoteBotsState) openCreateBot() {
+func (r *remoteWorkspace) remoteBotAgentCatalog() ([]core.AgentInfo, bool) {
+	if r == nil {
+		return nil, false
+	}
+	if r.bots != nil && len(r.bots.snap.Agents) > 0 {
+		return r.bots.snap.Agents, true
+	}
+	// Backward compatibility: older cove-serve hosts omit Agents from
+	// /api/v1/bots/snapshot, so fall back to /api/v1/snapshot.
+	if len(r.snapshot.Agents) > 0 {
+		return r.snapshot.Agents, true
+	}
+	if r.bots != nil && r.bots.loaded && r.started {
+		return nil, true
+	}
+	return nil, false
+}
+
+func (r *remoteWorkspace) remoteBotSelectableAgents() ([]modelOption, bool) {
+	catalog, known := r.remoteBotAgentCatalog()
+	if !known {
+		return nil, false
+	}
+	return remoteBotAgentsFromCatalog(catalog), true
+}
+
+func (r *remoteWorkspace) syncRemoteBotCreateProvider() {
+	if r == nil || r.bots == nil {
+		return
+	}
+	rb := r.bots
+	agents, known := r.remoteBotSelectableAgents()
+	if !known {
+		return
+	}
+	for _, ag := range agents {
+		if string(ag.Provider) == rb.createProv {
+			return
+		}
+	}
+	if len(agents) > 0 {
+		rb.createProv = string(agents[0].Provider)
+	} else {
+		rb.createProv = ""
+	}
+}
+
+func (r *remoteWorkspace) openCreateBot() {
+	rb := r.ensureBots()
 	rb.createName.Set("")
 	rb.createPurpose.Set("")
+	rb.createAvatarPick = false
+	rb.createProvPick = false
+	rb.createRepoPick = false
 	clear(rb.createLinkedRepos)
+	rb.createProv = ""
+	r.syncRemoteBotCreateProvider()
 	rb.createOpen.Set(true)
 	bumpSig(rb.rev)
 }
@@ -575,7 +633,7 @@ func (r *remoteWorkspace) renderRemoteBotsEmpty(pal components.Palette, rb *remo
 		ui.Text(a.t("bots.remote.emptySubtitle")).Style(
 			s.MaxWidth(440), s.FontSize(12), s.TextColor(pal.TextSecondary), s.TextAlign(s.Center),
 		)
-		components.PrimaryButton(pal, a.t("bots.createFirst"), icons.plus).Key("rb-empty-create").OnClick(rb.openCreateBot)
+		components.PrimaryButton(pal, a.t("bots.createFirst"), icons.plus).Key("rb-empty-create").OnClick(r.openCreateBot)
 	})
 }
 
@@ -592,7 +650,7 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 		).Children(func() {
 			ui.Text(a.t("bots.title")).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-				components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("rb-new-bot").OnClick(rb.openCreateBot)
+				components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("rb-new-bot").OnClick(r.openCreateBot)
 				components.IconButton(pal, a.t("bots.menu.newGroup"), icons.chatIcon, false).Key("rb-new-grp").Tooltip(a.t("bots.menu.newGroup")).OnClick(func() {
 					rb.groupName.Set("")
 					rb.groupMembers = map[string]bool{}
@@ -1920,6 +1978,16 @@ func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb 
 				rb.createOpen.Set(false)
 			}
 			submitCreate := func() {
+				r.syncRemoteBotCreateProvider()
+				_, agentsKnown := r.remoteBotSelectableAgents()
+				if strings.TrimSpace(rb.createProv) == "" {
+					if !agentsKnown {
+						a.showToast(a.t("hosts.connecting"))
+					} else {
+						a.showToast(a.t("hosts.noAgent"))
+					}
+					return
+				}
 				name := strings.TrimSpace(rb.createName.Peek())
 				if name == "" {
 					name = a.t("bots.defaultBotName")
@@ -2017,8 +2085,24 @@ func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb 
 					})
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 						ui.Text(a.t("bots.modal.agentLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						r.syncRemoteBotCreateProvider()
+						agents, agentsKnown := r.remoteBotSelectableAgents()
+						provLabel := ""
+						if rb.createProv != "" {
+							provLabel = providerDisplayName(Provider(rb.createProv))
+							for _, ag := range agents {
+								if string(ag.Provider) == rb.createProv && ag.Name != "" {
+									provLabel = ag.Name
+									break
+								}
+							}
+						} else if !agentsKnown {
+							provLabel = a.t("hosts.connecting")
+						} else {
+							provLabel = a.t("cli.noAvailableAgent")
+						}
 						var pvBtn ui.Element
-						pvBtn = ui.ButtonBase().Key("rb-cr-pv-dd").Label(rb.createProv).Style(
+						pvBtn = ui.ButtonBase().Key("rb-cr-pv-dd").Label(provLabel).Style(
 							s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
 							s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
 							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
@@ -2034,8 +2118,17 @@ func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb 
 						})
 						pvBtn.Children(func() {
 							ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
-								renderProviderIcon(Provider(rb.createProv), 15, pal)
-								ui.Text(rb.createProv).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true))
+								textColor := pal.Text
+								if rb.createProv == "" && !agentsKnown {
+									ui.Spinner().Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+									textColor = pal.TextMuted
+								} else if rb.createProv == "" {
+									ui.Icon(icons.bot).Style(s.FontSize(13), s.TextColor(pal.TextMuted), s.NoShrink(true))
+									textColor = pal.TextMuted
+								} else {
+									renderProviderIcon(Provider(rb.createProv), 15, pal)
+								}
+								ui.Text(provLabel).Style(s.FontSize(12), s.TextColor(textColor), s.SingleLine(true))
 							})
 							ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
 						})
@@ -2157,13 +2250,13 @@ func (r *remoteWorkspace) renderRemoteCreateProvPopover(pal components.Palette, 
 			rb.createProvPick = false
 			bumpSig(rb.rev)
 		}
-		agents := a.botSelectableAgents()
+		agents, agentsKnown := r.remoteBotSelectableAgents()
 		const (
 			cardW float32 = 220
 			gap   float32 = 6
 			pad   float32 = 12
 		)
-		estH := float32(min(len(agents), 6)*36 + 16)
+		estH := float32(max(min(len(agents), 6), 1)*36 + 16)
 		winBounds := a.currentWinBounds()
 		anchor := rb.createProvAnchor
 		rawX, rawY := anchor.X, anchor.Y+anchor.H+gap
@@ -2181,6 +2274,19 @@ func (r *remoteWorkspace) renderRemoteCreateProvPopover(pal components.Palette, 
 				components.MenuBackdrop("rb-cr-pv-pop-backdrop", 120, dismiss).Label("Dismiss remote agent picker")
 				card := components.MenuCard(pal, "rb-cr-pv-pop-card", px, py, cardW, 121)
 				card.Style(s.Padding(6), s.Gap(2)).Children(func() {
+					if !agentsKnown {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(8, 6), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+							ui.Text(a.t("hosts.connecting")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+						return
+					}
+					if len(agents) == 0 {
+						ui.Box().Style(s.Width(s.Fill), s.Padding(8, 6)).Children(func() {
+							ui.Text(a.t("hosts.noAgent")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+						return
+					}
 					ui.ScrollView().Key("rb-cr-pv-scroll").Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 							for _, ag := range agents {

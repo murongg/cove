@@ -250,6 +250,7 @@ func (r *remoteWorkspace) fetch(stream context.Context) {
 func (r *remoteWorkspace) applySnapshot(s core.Snapshot) {
 	catalogChanged := !reflect.DeepEqual(r.snapshot.Repos, s.Repos) || !reflect.DeepEqual(r.snapshot.Agents, s.Agents)
 	r.snapshot = s
+	firstStart := !r.started
 	if catalogChanged {
 		bumpSig(r.catalog)
 	}
@@ -261,6 +262,10 @@ func (r *remoteWorkspace) applySnapshot(s core.Snapshot) {
 		}
 		r.tabs = []string{r.active}
 		bumpSig(r.layout)
+	}
+	if (catalogChanged || firstStart) && r.bots != nil {
+		r.syncRemoteBotCreateProvider()
+		bumpSig(r.bots.rev)
 	}
 	valid := func(id string) bool {
 		return id == "" || slices.ContainsFunc(s.Threads, func(th core.Thread) bool { return th.ID == id })

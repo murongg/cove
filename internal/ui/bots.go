@@ -15,6 +15,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
+	"cove/internal/core"
 	"cove/internal/git"
 
 	s "github.com/egoist/mygo/style"
@@ -127,27 +128,32 @@ type botsUIState struct {
 	createGroupMode    int // 0 @mention, 1 coordinator
 
 	// Modals.
-	createOpen         *ui.Signal[bool]
-	createTplID        string
-	createAvatar       string
-	createAvatarPick   bool
-	createAvatarAnchor ui.Rect
-	createName         *ui.Signal[string]
-	createPurpose      *ui.Signal[string]
-	createRemoteRepos  []Repo
-	createRepoRev      uint64
-	createHostPick     bool
-	createHostAnchor   ui.Rect
-	createHostURL      string
-	createProv         Provider
-	createModel        string
-	createEffort       string
-	createServiceTier  string
-	createPermIdx      int
-	createLinkedRepos  map[string]bool
-	createRepoPick     bool
-	createRepoAnchor   ui.Rect
-	createRepoQuery    *ui.Signal[string]
+	createOpen                *ui.Signal[bool]
+	createTplID               string
+	createAvatar              string
+	createAvatarPick          bool
+	createAvatarAnchor        ui.Rect
+	createName                *ui.Signal[string]
+	createPurpose             *ui.Signal[string]
+	createRemoteRepos         []Repo
+	createRemoteAgents        []core.AgentInfo
+	createRemoteAgentsLoaded  bool
+	createRemoteAgentsLoading bool
+	createRemoteAgentsErr     string
+	createRepoToastOnErr      bool
+	createRepoRev             uint64
+	createHostPick            bool
+	createHostAnchor          ui.Rect
+	createHostURL             string
+	createProv                Provider
+	createModel               string
+	createEffort              string
+	createServiceTier         string
+	createPermIdx             int
+	createLinkedRepos         map[string]bool
+	createRepoPick            bool
+	createRepoAnchor          ui.Rect
+	createRepoQuery           *ui.Signal[string]
 
 	templatesOpen   *ui.Signal[bool]
 	tplSearch       *ui.Signal[string]

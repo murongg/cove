@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -720,6 +722,367 @@ func TestRemoteBotTriggerHeaders(t *testing.T) {
 			}
 			if !tester.HasText("Synthetic remote digest body.") || !tester.HasText("Synthetic remote idle check.") {
 				t.Fatalf("expected clean remote bodies, got %q", tester.Texts())
+			}
+		})
+	}
+}
+
+func TestCreateBotAgentsFollowHost(t *testing.T) {
+	hostA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/bots/snapshot" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(remote.BotsSnapshot{
+			HostName: "Remote Host A",
+			Repos:    []string{"remote-a-repo"},
+			Agents: []core.AgentInfo{
+				{
+					ID:        "claude",
+					Name:      "Claude",
+					Label:     "Claude Code",
+					Enabled:   true,
+					Installed: true,
+					Models: []core.ModelOption{
+						{ID: "remote-claude-pro", Label: "Remote Claude Pro"},
+					},
+				},
+				{
+					ID:        "codex",
+					Name:      "Codex",
+					Label:     "Codex CLI",
+					Enabled:   true,
+					Installed: true,
+					Models: []core.ModelOption{
+						{ID: "remote-gpt-5", Label: "Remote GPT-5"},
+					},
+				},
+				{ID: "opencode", Name: "OpenCode", Enabled: true, Installed: false},
+				{ID: "pi", Name: "Pi", Enabled: false, Installed: true},
+			},
+		})
+	}))
+	defer hostA.Close()
+
+	// Legacy host B omits Agents from /api/v1/bots/snapshot and only exposes them on /api/v1/snapshot.
+	hostB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/bots/snapshot":
+			_, _ = w.Write([]byte(`{"host_name":"Legacy Host B","repos":["legacy-repo"]}`))
+		case "/api/v1/snapshot":
+			_ = json.NewEncoder(w).Encode(core.Snapshot{
+				Host: core.HostInfo{Name: "Legacy Host B"},
+				Agents: []core.AgentInfo{
+					{ID: "claude", Name: "Claude", Enabled: true, Installed: false},
+					{
+						ID:        "codex",
+						Name:      "Codex",
+						Label:     "Codex CLI",
+						Enabled:   true,
+						Installed: true,
+						Models: []core.ModelOption{
+							{ID: "legacy-codex-model", Label: "Legacy Codex Model"},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hostB.Close()
+
+	hostEmpty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/bots/snapshot" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(remote.BotsSnapshot{
+			HostName: "Empty Host C",
+			Agents: []core.AgentInfo{
+				{ID: "claude", Name: "Claude", Enabled: true, Installed: false},
+				{ID: "codex", Name: "Codex", Enabled: false, Installed: true},
+			},
+		})
+	}))
+	defer hostEmpty.Close()
+
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			// Local host has Claude, Codex, OpenCode, and Pi installed & enabled.
+			a.EnabledAgents = map[Provider]bool{
+				ProviderClaude:   true,
+				ProviderCodex:    true,
+				ProviderOpenCode: true,
+				ProviderPi:       true,
+			}
+			a.CLIStatus = map[agent.Provider]agent.CLIStatus{
+				agent.ProviderClaude:   {Installed: true},
+				agent.ProviderCodex:    {Installed: true},
+				agent.ProviderOpenCode: {Installed: true},
+				agent.ProviderPi:       {Installed: true},
+			}
+			a.hosts.saved = []remote.Host{
+				{Name: "Remote Host A", URL: hostA.URL},
+				{Name: "Legacy Host B", URL: hostB.URL},
+				{Name: "Empty Host C", URL: hostEmpty.URL},
+			}
+			a.setActivePage("bots")
+			a.openCreateBotModal()
+			tt.Advance(250 * time.Millisecond)
+
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatalf("click %q: %v (texts=%q)", label, err, tt.Texts())
+				}
+				tt.Frame()
+			}
+
+			// 1. Local host selected: Agent picker lists local installed agents including OpenCode & Pi.
+			localProvLbl := a.botAgentModelDisplay(a.bots.createProv, a.bots.createModel, a.bots.createEffort)
+			click(localProvLbl)
+			if _, ok := tt.Find("OpenCode ›"); !ok {
+				t.Fatalf("expected OpenCode in local agent picker, texts=%q", tt.Texts())
+			}
+			if _, ok := tt.Find("Pi ›"); !ok {
+				t.Fatalf("expected Pi in local agent picker, texts=%q", tt.Texts())
+			}
+			a.closeModelPicker()
+			tt.Frame()
+
+			// Pre-select local-only OpenCode + synthetic local model before switching to Remote Host A.
+			a.bots.createProv = ProviderOpenCode
+			a.bots.createModel = "local-opencode-only"
+			a.bots.createEffort = "high"
+			a.markBots()
+			tt.Frame()
+
+			// 2. Switch Computer dropdown to Remote Host A -> auto-reselects Claude, clears stale model, lists ONLY Claude & Codex.
+			click(localHostLabel(a))
+			click("Remote Host A")
+			frameUntil(t, tt, "remote host A agents loaded", func() bool {
+				return a.bots.createHostURL == hostA.URL && a.bots.createProv == ProviderClaude && a.bots.createModel == ""
+			})
+			if a.bots.createEffort != "" {
+				t.Fatalf("expected stale local effort cleared on host switch, got %q", a.bots.createEffort)
+			}
+
+			click(providerDisplayName(ProviderClaude))
+			if !a.ModelPicker.Open || !a.ModelPicker.ForBots {
+				t.Fatal("expected bot model picker open for Remote Host A")
+			}
+			if _, ok := tt.Find("Claude ›"); !ok {
+				t.Fatalf("expected Claude in Remote Host A agent picker, texts=%q", tt.Texts())
+			}
+			if _, ok := tt.Find("Codex ›"); !ok {
+				t.Fatalf("expected Codex in Remote Host A agent picker, texts=%q", tt.Texts())
+			}
+			if _, ok := tt.Find("OpenCode ›"); ok {
+				t.Fatalf("unexpected local-only OpenCode in Remote Host A agent picker, texts=%q", tt.Texts())
+			}
+			if _, ok := tt.Find("Pi ›"); ok {
+				t.Fatalf("unexpected disabled Pi in Remote Host A agent picker, texts=%q", tt.Texts())
+			}
+			if !tt.HasText("Remote Claude Pro") {
+				t.Fatalf("expected Remote Host A model list to show Remote Claude Pro, texts=%q", tt.Texts())
+			}
+			a.closeModelPicker()
+			tt.Frame()
+
+			// 3. Switch Computer dropdown to Legacy Host B -> falls back to /api/v1/snapshot and selects Codex.
+			click("Remote Host A")
+			click("Legacy Host B")
+			frameUntil(t, tt, "legacy host B agents loaded via /api/v1/snapshot fallback", func() bool {
+				return a.bots.createHostURL == hostB.URL && a.bots.createProv == ProviderCodex && a.bots.createModel == ""
+			})
+			click(providerDisplayName(ProviderCodex))
+			if !tt.HasText("Legacy Codex Model") {
+				t.Fatalf("expected Legacy Host B model list to show Legacy Codex Model, texts=%q", tt.Texts())
+			}
+			if _, ok := tt.Find("Claude ›"); ok {
+				t.Fatalf("unexpected unavailable Claude in Legacy Host B picker, texts=%q", tt.Texts())
+			}
+			if _, ok := tt.Find("OpenCode ›"); ok {
+				t.Fatalf("unexpected local-only OpenCode in Legacy Host B picker, texts=%q", tt.Texts())
+			}
+			a.closeModelPicker()
+			tt.Frame()
+
+			// 4. Switch Computer dropdown to Empty Host C -> shows empty state, no local fallback.
+			click("Legacy Host B")
+			click("Empty Host C")
+			frameUntil(t, tt, "empty host C agents loaded", func() bool {
+				return a.bots.createHostURL == hostEmpty.URL && a.bots.createProv == "" && tt.HasText(a.t("cli.noAvailableAgent"))
+			})
+			click(a.t("cli.noAvailableAgent"))
+			if !tt.HasText(a.t("hosts.noAgent")) {
+				t.Fatalf("expected hosts.noAgent inside picker for Empty Host C, texts=%q", tt.Texts())
+			}
+			if _, ok := tt.Find("Claude ›"); ok {
+				t.Fatalf("Empty Host C picker fell back to local agents, texts=%q", tt.Texts())
+			}
+			a.closeModelPicker()
+			tt.Frame()
+
+			// 5. Switch back to Local host -> restores local agents.
+			click("Empty Host C")
+			click(localHostLabel(a))
+			if a.bots.createHostURL != "" || a.bots.createProv == "" {
+				t.Fatalf("expected local host restored with local provider, url=%q prov=%q", a.bots.createHostURL, a.bots.createProv)
+			}
+		})
+	}
+}
+
+func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			defer app.Close()
+
+			// Local host has Claude, OpenCode, and Pi installed & enabled.
+			app.EnabledAgents = map[Provider]bool{
+				ProviderClaude:   true,
+				ProviderOpenCode: true,
+				ProviderPi:       true,
+			}
+			app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+				agent.ProviderClaude:   {Installed: true},
+				agent.ProviderOpenCode: {Installed: true},
+				agent.ProviderPi:       {Installed: true},
+			}
+
+			// Case 1: BotsSnapshot includes remote Agents (only Codex & Kimi enabled+installed).
+			r := attachSyntheticRemoteBots(app, remote.BotsSnapshot{
+				HostName: "Remote Lab",
+				Agents: []core.AgentInfo{
+					{ID: "claude", Name: "Claude", Enabled: true, Installed: false},
+					{ID: "codex", Name: "Codex", Enabled: true, Installed: true},
+					{ID: "opencode", Name: "OpenCode", Enabled: false, Installed: true},
+					{ID: "kimi", Name: "Kimi", Enabled: true, Installed: true},
+				},
+			})
+			tester.Frame()
+
+			if err := tester.Click(app.t("bots.createFirst")); err != nil {
+				t.Fatalf("open remote create modal: %v", err)
+			}
+			tester.Advance(250 * time.Millisecond)
+
+			if r.bots.createProv != "codex" {
+				t.Fatalf("expected remote create modal default provider = %q, got %q", "codex", r.bots.createProv)
+			}
+			if err := tester.Click(providerDisplayName(ProviderCodex)); err != nil {
+				t.Fatalf("open remote create agent popover: %v (texts=%q)", err, tester.Texts())
+			}
+			tester.Frame()
+			if _, ok := tester.Find("Codex"); !ok {
+				t.Fatalf("expected Codex in remote agent popover, texts=%q", tester.Texts())
+			}
+			if _, ok := tester.Find("Kimi"); !ok {
+				t.Fatalf("expected Kimi in remote agent popover, texts=%q", tester.Texts())
+			}
+			if _, ok := tester.Find("Claude"); ok {
+				t.Fatalf("unexpected uninstalled Claude in remote agent popover, texts=%q", tester.Texts())
+			}
+			if _, ok := tester.Find("OpenCode"); ok {
+				t.Fatalf("unexpected local/disabled OpenCode in remote agent popover, texts=%q", tester.Texts())
+			}
+			if _, ok := tester.Find("Pi"); ok {
+				t.Fatalf("unexpected local-only Pi in remote agent popover, texts=%q", tester.Texts())
+			}
+			if err := tester.Click("Kimi"); err != nil {
+				t.Fatalf("select Kimi in remote agent popover: %v", err)
+			}
+			tester.Frame()
+			if r.bots.createProv != "kimi" {
+				t.Fatalf("expected createProv=kimi after click, got %q", r.bots.createProv)
+			}
+			if err := tester.Click(app.t("common.cancel")); err != nil {
+				t.Fatalf("close remote create modal: %v", err)
+			}
+			tester.Advance(250 * time.Millisecond)
+
+			// Case 2: Older cove-serve omits Agents in BotsSnapshot -> falls back to r.snapshot.Agents.
+			r.snapshot = core.Snapshot{
+				Host: core.HostInfo{Name: "Legacy Remote"},
+				Agents: []core.AgentInfo{
+					{ID: "claude", Name: "Claude", Enabled: true, Installed: false},
+					{ID: "codex", Name: "Codex", Enabled: true, Installed: true},
+				},
+			}
+			r.started = true
+			r.bots.applySnapshot(remote.BotsSnapshot{HostName: "Legacy Remote"})
+			tester.Frame()
+
+			if err := tester.Click(app.t("bots.createFirst")); err != nil {
+				t.Fatalf("reopen remote create modal (legacy fallback): %v", err)
+			}
+			tester.Advance(250 * time.Millisecond)
+			if r.bots.createProv != "codex" {
+				t.Fatalf("expected legacy fallback provider = %q, got %q", "codex", r.bots.createProv)
+			}
+			if err := tester.Click(providerDisplayName(ProviderCodex)); err != nil {
+				t.Fatalf("open legacy remote agent popover: %v", err)
+			}
+			tester.Frame()
+			if _, ok := tester.Find("OpenCode"); ok {
+				t.Fatalf("legacy fallback popover leaked local OpenCode, texts=%q", tester.Texts())
+			}
+			if _, ok := tester.Find("Pi"); ok {
+				t.Fatalf("legacy fallback popover leaked local Pi, texts=%q", tester.Texts())
+			}
+			tester.Key(0, ui.KeyEscape)
+			tester.Frame()
+			if err := tester.Click(app.t("common.cancel")); err != nil {
+				t.Fatalf("close legacy remote create modal: %v", err)
+			}
+			tester.Advance(250 * time.Millisecond)
+
+			// Case 3: Remote host has 0 enabled+installed agents -> shows noAgent state, never local fallback.
+			r.snapshot = core.Snapshot{Host: core.HostInfo{Name: "Empty Remote"}}
+			r.bots.applySnapshot(remote.BotsSnapshot{
+				HostName: "Empty Remote",
+				Agents: []core.AgentInfo{
+					{ID: "claude", Name: "Claude", Enabled: true, Installed: false},
+				},
+			})
+			tester.Frame()
+
+			if err := tester.Click(app.t("bots.createFirst")); err != nil {
+				t.Fatalf("reopen remote create modal (empty agents): %v", err)
+			}
+			tester.Advance(250 * time.Millisecond)
+			if r.bots.createProv != "" {
+				t.Fatalf("expected empty createProv when remote host has no available agents, got %q", r.bots.createProv)
+			}
+			if err := tester.Click(app.t("cli.noAvailableAgent")); err != nil {
+				t.Fatalf("click empty remote agent button: %v (texts=%q)", err, tester.Texts())
+			}
+			tester.Frame()
+			if !tester.HasText(app.t("hosts.noAgent")) {
+				t.Fatalf("expected hosts.noAgent in empty remote popover, texts=%q", tester.Texts())
+			}
+			if _, ok := tester.Find("OpenCode"); ok {
+				t.Fatalf("empty remote popover leaked local OpenCode, texts=%q", tester.Texts())
 			}
 		})
 	}

@@ -1189,3 +1189,91 @@ func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
 		}
 	})
 }
+
+type syntheticCatalogBackend struct {
+	WorkspaceBackend
+	snap core.Snapshot
+}
+
+func (b syntheticCatalogBackend) Snapshot() core.Snapshot {
+	return b.snap
+}
+
+func TestRemoteBotsSnapshotIncludesAgents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgr, err := bots.NewManager(filepath.Join(t.TempDir(), "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	wantAgents := []core.AgentInfo{
+		{
+			ID:        "claude",
+			Name:      "Claude",
+			Label:     "Claude Code",
+			Enabled:   true,
+			Installed: false,
+		},
+		{
+			ID:        "codex",
+			Name:      "Codex",
+			Label:     "Codex CLI",
+			Enabled:   true,
+			Installed: true,
+			Models: []core.ModelOption{
+				{ID: "gpt-5.4", Label: "GPT-5.4", DefaultEffort: "high", Efforts: []string{"low", "high"}},
+			},
+		},
+		{
+			ID:        "opencode",
+			Name:      "OpenCode",
+			Label:     "OpenCode",
+			Enabled:   false,
+			Installed: true,
+		},
+	}
+	srv := NewServer(syntheticCatalogBackend{
+		snap: core.Snapshot{
+			Host:   core.HostInfo{Name: "Remote Studio", Version: "v0.99.0"},
+			Repos:  []core.Repo{{ID: "r1", Name: "sample-repo", Path: "/mock/sample-repo"}},
+			Agents: wantAgents,
+		},
+	}, auth)
+	srv.SetBots(mgr, nil)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Synthetic Desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("BotsSnapshot: %v", err)
+	}
+	if len(snap.Agents) != len(wantAgents) {
+		t.Fatalf("len(snap.Agents) = %d, want %d (%+v)", len(snap.Agents), len(wantAgents), snap.Agents)
+	}
+	for i, want := range wantAgents {
+		got := snap.Agents[i]
+		if got.ID != want.ID || got.Enabled != want.Enabled || got.Installed != want.Installed || len(got.Models) != len(want.Models) {
+			t.Fatalf("snap.Agents[%d] = %+v, want %+v", i, got, want)
+		}
+	}
+
+	// Omitting provider defaults to the first enabled+installed agent on this host (codex).
+	created, err := h.CreateBot(ctx, bots.CreateBotInput{Name: "Auto Agent Bot"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	if created.Provider != "codex" {
+		t.Fatalf("default created bot provider = %q, want %q", created.Provider, "codex")
+	}
+}

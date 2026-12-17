@@ -154,7 +154,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		released:        make(chan struct{}),
 	}
 	if botsMgr != nil && hub != nil {
-		hub.repoResolver = h.workspaceRepos
+		hub.catalogResolver = h.workspaceCatalog
 		hub.forwardApproval = h.forwardBotApproval
 		botsMgr.SetWorkerLauncher(func(botID, chatID, repoName, prompt string) (bots.BotWorker, error) {
 			botsMgr.SyncWorkspace()
@@ -455,15 +455,16 @@ type botApprovalForwardPayload struct {
 	Allow          bool   `json:"allow"`
 }
 
-// workspaceRepos returns active workspace repositories whether the resident owns
-// the headless engine or an attached desktop owns the workspace over yamux.
-func (h *resident) workspaceRepos(ctx context.Context) []core.Repo {
+// workspaceCatalog returns active workspace repositories and agent availability
+// whether the resident owns the headless engine or an attached desktop owns the workspace over yamux.
+func (h *resident) workspaceCatalog(ctx context.Context) ([]core.Repo, []core.AgentInfo) {
 	h.transition.Lock()
 	eng := h.engine
 	client := h.workspaceClient
 	h.transition.Unlock()
 	if eng != nil {
-		return eng.Snapshot().Repos
+		snap := eng.Snapshot()
+		return snap.Repos, snap.Agents
 	}
 	if client != nil {
 		reqCtx := ctx
@@ -480,7 +481,7 @@ func (h *resident) workspaceRepos(ctx context.Context) []core.Repo {
 				if resp.StatusCode == http.StatusOK {
 					var snap core.Snapshot
 					if json.NewDecoder(resp.Body).Decode(&snap) == nil {
-						return snap.Repos
+						return snap.Repos, snap.Agents
 					}
 				}
 			}
@@ -504,10 +505,10 @@ func (h *resident) workspaceRepos(ctx context.Context) []core.Repo {
 					SubRepos:   slices.Clone(r.SubRepos),
 				})
 			}
-			return repos
+			return repos, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (h *resident) forwardBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool {

@@ -14,6 +14,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
+	"cove/internal/core"
 	"cove/internal/git"
 	"cove/internal/remote"
 
@@ -38,7 +39,159 @@ func (a *App) botSelectableAgents() []modelOption {
 	return availableModels
 }
 
+// remoteBotAgentsFromCatalog filters a remote host's agent catalog down to
+// agents that are both enabled and installed on that host, preserving known
+// Cove display metadata while keeping any newer remote-only provider IDs.
+func remoteBotAgentsFromCatalog(catalog []core.AgentInfo) []modelOption {
+	if len(catalog) == 0 {
+		return nil
+	}
+	byID := make(map[Provider]modelOption, len(availableModels))
+	for _, opt := range availableModels {
+		byID[opt.Provider] = opt
+	}
+	seen := make(map[Provider]bool, len(catalog))
+	out := make([]modelOption, 0, len(catalog))
+	for _, ag := range catalog {
+		if !ag.Enabled || !ag.Installed {
+			continue
+		}
+		rawID := strings.TrimSpace(ag.ID)
+		if rawID == "" {
+			continue
+		}
+		prov := Provider(parseBotProvider(rawID))
+		if seen[prov] {
+			continue
+		}
+		if opt, ok := byID[prov]; ok {
+			out = append(out, opt)
+		} else {
+			name := strings.TrimSpace(ag.Name)
+			if name == "" {
+				name = rawID
+			}
+			label := strings.TrimSpace(ag.Label)
+			if label == "" {
+				label = name
+			}
+			out = append(out, modelOption{
+				Provider: prov,
+				Name:     name,
+				Label:    label,
+			})
+		}
+		seen[prov] = true
+	}
+	return out
+}
+
+func modelChoicesFromRemote(prov Provider, opts []core.ModelOption) []agent.ModelChoice {
+	if len(opts) == 0 {
+		return nil
+	}
+	defaults := agent.DefaultModels(agent.Provider(prov))
+	byID := make(map[string]agent.ModelChoice, len(defaults))
+	for _, d := range defaults {
+		byID[d.ID] = d
+	}
+	out := make([]agent.ModelChoice, 0, len(opts))
+	for _, m := range opts {
+		ch := agent.ModelChoice{
+			ID:            m.ID,
+			Label:         m.Label,
+			DefaultEffort: m.DefaultEffort,
+		}
+		if ch.Label == "" && ch.ID != "" {
+			ch.Label = ch.ID
+		}
+		if len(m.Efforts) > 0 {
+			ch.Efforts = make([]agent.EffortOption, 0, len(m.Efforts))
+			for _, lvl := range m.Efforts {
+				if strings.TrimSpace(lvl) != "" {
+					ch.Efforts = append(ch.Efforts, agent.EffortOption{Level: lvl, Label: lvl})
+				}
+			}
+		}
+		if def, ok := byID[m.ID]; ok {
+			ch.IconKind = def.IconKind
+			ch.ServiceTiers = def.ServiceTiers
+			ch.ConfiguredTier = def.ConfiguredTier
+			if len(ch.Efforts) > 0 && len(def.Efforts) > 0 {
+				effByLvl := make(map[string]agent.EffortOption, len(def.Efforts))
+				for _, ef := range def.Efforts {
+					effByLvl[ef.Level] = ef
+				}
+				for i := range ch.Efforts {
+					if dEff, ok := effByLvl[ch.Efforts[i].Level]; ok {
+						ch.Efforts[i].Label = dEff.Label
+					}
+				}
+			}
+		}
+		out = append(out, ch)
+	}
+	return out
+}
+
+func (a *App) createBotSelectableAgents(st *botsUIState) ([]modelOption, bool) {
+	if st == nil || st.createHostURL == "" {
+		return a.botSelectableAgents(), true
+	}
+	if !st.createRemoteAgentsLoaded {
+		return nil, false
+	}
+	return remoteBotAgentsFromCatalog(st.createRemoteAgents), true
+}
+
+func (a *App) createBotModelsForProvider(st *botsUIState, prov Provider) []agent.ModelChoice {
+	if prov == "" {
+		return nil
+	}
+	if st == nil || st.createHostURL == "" {
+		return a.modelsForWorkspace(prov, "")
+	}
+	for _, ag := range st.createRemoteAgents {
+		if strings.TrimSpace(ag.ID) == "" {
+			continue
+		}
+		if Provider(parseBotProvider(ag.ID)) == prov {
+			if list := modelChoicesFromRemote(prov, ag.Models); len(list) > 0 {
+				return list
+			}
+			break
+		}
+	}
+	return agent.DefaultModels(agent.Provider(prov))
+}
+
+func (a *App) syncCreateBotRemoteAgent(st *botsUIState) {
+	if st == nil || st.createHostURL == "" || !st.createRemoteAgentsLoaded {
+		return
+	}
+	agents := remoteBotAgentsFromCatalog(st.createRemoteAgents)
+	for _, opt := range agents {
+		if opt.Provider == st.createProv {
+			return
+		}
+	}
+	// Reset model/effort/tier whenever switching away from an unavailable provider
+	// so stale local or previous-host model IDs never leak into the new host.
+	st.createModel = ""
+	st.createEffort = ""
+	st.createServiceTier = ""
+	if len(agents) > 0 {
+		st.createProv = agents[0].Provider
+	} else {
+		st.createProv = ""
+	}
+}
+
 func (a *App) ensureCreateBotAgentDefaults(st *botsUIState) {
+	if st != nil && st.createHostURL != "" {
+		a.syncCreateBotRemoteAgent(st)
+		return
+	}
 	agents := a.botSelectableAgents()
 	valid := false
 	for _, opt := range agents {
@@ -54,6 +207,30 @@ func (a *App) ensureCreateBotAgentDefaults(st *botsUIState) {
 		st.createEffort = a.defaultEffortFor(st.createProv)
 		st.createServiceTier = ""
 	}
+}
+
+func (a *App) createBotAgentModelDisplay(st *botsUIState) string {
+	if st != nil && st.createHostURL != "" {
+		if st.createRemoteAgentsLoading {
+			return a.t("hosts.connecting")
+		}
+		if st.createProv == "" {
+			return a.t("cli.noAvailableAgent")
+		}
+		name := providerDisplayName(st.createProv)
+		if strings.TrimSpace(st.createModel) == "" {
+			return name
+		}
+		baseLbl, effLbl := a.modelDisplayLabelFromChoices(a.createBotModelsForProvider(st, st.createProv), st.createModel, st.createEffort)
+		if effLbl != "" {
+			return name + " · " + baseLbl + " · " + effLbl
+		}
+		if baseLbl != "" {
+			return name + " · " + baseLbl
+		}
+		return name + " · " + st.createModel
+	}
+	return a.botAgentModelDisplay(st.createProv, st.createModel, st.createEffort)
 }
 
 func (a *App) botAgentModelDisplay(prov Provider, modelID, effort string) string {
@@ -81,6 +258,11 @@ func (st *botsUIState) resetCreateHost(url string) {
 	st.createRepoQuery = ui.NewSignal("")
 	clear(st.createLinkedRepos)
 	st.createRemoteRepos = nil
+	st.createRemoteAgents = nil
+	st.createRemoteAgentsLoaded = false
+	st.createRemoteAgentsLoading = false
+	st.createRemoteAgentsErr = ""
+	st.createRepoToastOnErr = false
 	st.createRepoRev++
 }
 
@@ -119,26 +301,114 @@ func (a *App) localBotProjects(grants []string) []Repo {
 	return projects
 }
 
-func (a *App) loadCreateBotProjects(st *botsUIState, host remote.Host) {
+func (a *App) selectCreateBotHost(st *botsUIState, host *remote.Host) {
+	if a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "create" {
+		a.closeModelPicker()
+	}
+	if host == nil || host.URL == "" {
+		if st.createHostURL != "" {
+			st.resetCreateHost("")
+			st.createProv = ""
+			st.createModel = ""
+			st.createEffort = ""
+			st.createServiceTier = ""
+			a.ensureCreateBotAgentDefaults(st)
+		}
+		st.createHostPick = false
+		a.markBots()
+		return
+	}
+	if st.createHostURL != host.URL {
+		st.resetCreateHost(host.URL)
+		// Clear model/effort/tier immediately so local or previous-host values
+		// never persist across hosts.
+		st.createModel = ""
+		st.createEffort = ""
+		st.createServiceTier = ""
+		if sess := a.hosts.sessions[host.URL]; sess != nil && sess.host == *host {
+			if sess.bots != nil && len(sess.bots.snap.Agents) > 0 {
+				st.createRemoteAgents = slices.Clone(sess.bots.snap.Agents)
+				st.createRemoteAgentsLoaded = true
+			} else if len(sess.snapshot.Agents) > 0 {
+				st.createRemoteAgents = slices.Clone(sess.snapshot.Agents)
+				st.createRemoteAgentsLoaded = true
+			}
+			if sess.bots != nil && sess.bots.loaded {
+				st.createRemoteRepos = make([]Repo, 0, len(sess.bots.snap.Repos))
+				for _, name := range sess.bots.snap.Repos {
+					st.createRemoteRepos = append(st.createRemoteRepos, Repo{Name: name})
+				}
+			}
+		}
+		if st.createRemoteAgentsLoaded {
+			a.syncCreateBotRemoteAgent(st)
+		} else {
+			// Avoid showing a local-only agent while the remote host's catalog loads.
+			st.createProv = ""
+		}
+		a.loadCreateBotRemoteMetadata(st, *host, false)
+	}
+	st.createHostPick = false
+	a.markBots()
+}
+
+func (a *App) loadCreateBotRemoteMetadata(st *botsUIState, host remote.Host, showErrToast bool) {
 	// The same host can be selected again after switching away or reopening the form.
 	st.createRepoRev++
 	generation := st.createRepoRev
+	st.createRemoteAgentsLoading = !st.createRemoteAgentsLoaded
+	st.createRemoteAgentsErr = ""
+	st.createRepoToastOnErr = showErrToast
+	baseCtx := a.lifecycleContext()
 	go func() {
-		snap, err := host.BotsSnapshot(context.Background())
+		ctx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+		defer cancel()
+		snap, err := host.BotsSnapshot(ctx)
+		agents := snap.Agents
+		var agentsErr error
+		if err == nil && len(agents) == 0 {
+			// Backward compatibility: older cove-serve hosts omit Agents from
+			// /api/v1/bots/snapshot, so fall back to /api/v1/snapshot.
+			wsSnap, wsErr := host.Snapshot(ctx)
+			if wsErr == nil {
+				agents = wsSnap.Agents
+			} else {
+				agentsErr = wsErr
+			}
+		}
 		a.postOnUI(func() {
 			if !st.createOpen.Peek() || st.createRepoRev != generation {
 				return
 			}
+			st.createRemoteAgentsLoading = false
 			if err != nil {
 				st.createRepoPick = false
-				a.showToast(err.Error())
+				if !st.createRemoteAgentsLoaded {
+					st.createRemoteAgentsErr = err.Error()
+				}
+				if st.createRepoToastOnErr {
+					a.showToast(err.Error())
+				}
 			} else {
 				st.createRemoteRepos = make([]Repo, 0, len(snap.Repos))
 				for _, name := range snap.Repos {
 					st.createRemoteRepos = append(st.createRemoteRepos, Repo{Name: name})
 				}
+				if len(agents) > 0 || agentsErr == nil {
+					st.createRemoteAgents = slices.Clone(agents)
+					st.createRemoteAgentsLoaded = true
+					st.createRemoteAgentsErr = ""
+					a.syncCreateBotRemoteAgent(st)
+				} else if !st.createRemoteAgentsLoaded {
+					st.createRemoteAgents = nil
+					st.createRemoteAgentsErr = agentsErr.Error()
+				}
 			}
+			st.createRepoToastOnErr = false
 			a.markBots()
+			if a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "create" {
+				a.markOverlays()
+			}
 		})
 	}()
 }
@@ -1086,12 +1356,25 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 				}
 			}
 			a.ensureCreateBotAgentDefaults(st)
-			curAgentLabel := a.botAgentModelDisplay(st.createProv, st.createModel, st.createEffort)
+			curAgentLabel := a.createBotAgentModelDisplay(st)
 
 			projects := a.createBotProjects(st)
 			submitCreate := func() {
 				prov := string(st.createProv)
-				if strings.TrimSpace(prov) == "" {
+				if selectedRemoteHost != nil {
+					if st.createRemoteAgentsLoading {
+						a.showToast(a.t("hosts.connecting"))
+						return
+					}
+					if strings.TrimSpace(prov) == "" {
+						if st.createRemoteAgentsErr != "" {
+							a.showToast(st.createRemoteAgentsErr)
+						} else {
+							a.showToast(a.t("hosts.noAgent"))
+						}
+						return
+					}
+				} else if strings.TrimSpace(prov) == "" {
 					prov = "claude"
 				}
 				var allowedRepos []string
@@ -1295,8 +1578,17 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 						})
 						provBtn.Children(func() {
 							ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-								renderProviderIcon(st.createProv, 15, pal)
-								ui.Text(curAgentLabel).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+								textColor := pal.Text
+								if selectedRemoteHost != nil && st.createRemoteAgentsLoading {
+									ui.Spinner().Style(s.FontSize(13), s.TextColor(pal.TextMuted))
+									textColor = pal.TextMuted
+								} else if st.createProv == "" {
+									ui.Icon(icons.bot).Style(s.FontSize(13), s.TextColor(pal.TextMuted), s.NoShrink(true))
+									textColor = pal.TextMuted
+								} else {
+									renderProviderIcon(st.createProv, 15, pal)
+								}
+								ui.Text(curAgentLabel).Style(s.FontSize(12), s.TextColor(textColor), s.SingleLine(true), s.MinWidth(0))
 							})
 							ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
 						})
@@ -1326,7 +1618,11 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 						if st.createRepoPick {
 							st.createRepoAnchor = linkBtn.Bounds()
 							if selectedRemoteHost != nil && st.createRemoteRepos == nil {
-								a.loadCreateBotProjects(st, *selectedRemoteHost)
+								if st.createRemoteAgentsLoading {
+									st.createRepoToastOnErr = true
+								} else {
+									a.loadCreateBotRemoteMetadata(st, *selectedRemoteHost, true)
+								}
 							}
 						}
 						a.markBots()
@@ -1521,11 +1817,7 @@ func (a *App) renderCreateBotHostPopover(pal components.Palette, st *botsUIState
 						})
 					}
 					renderRow("create-bot-host-local", localLbl, "", icons.terminal, st.createHostURL == "", func() {
-						if st.createHostURL != "" {
-							st.resetCreateHost("")
-						}
-						st.createHostPick = false
-						a.markBots()
+						a.selectCreateBotHost(st, nil)
 					})
 					for idx, hItem := range a.hosts.saved {
 						h := hItem
@@ -1534,11 +1826,7 @@ func (a *App) renderCreateBotHostPopover(pal components.Palette, st *botsUIState
 							lbl = h.URL
 						}
 						renderRow(fmt.Sprintf("create-bot-host-remote-%d", idx), lbl, h.URL, icons.globe, st.createHostURL == h.URL, func() {
-							if st.createHostURL != h.URL {
-								st.resetCreateHost(h.URL)
-							}
-							st.createHostPick = false
-							a.markBots()
+							a.selectCreateBotHost(st, &h)
 						})
 					}
 					components.Divider(pal)

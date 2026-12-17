@@ -31,6 +31,7 @@ type BotsSnapshot struct {
 	HostName        string                              `json:"host_name,omitempty"`
 	Version         string                              `json:"version,omitempty"`
 	Repos           []string                            `json:"repos,omitempty"`
+	Agents          []core.AgentInfo                    `json:"agents,omitempty"`
 }
 
 // BotAllowBlockedInput approves a previously blocked channel sender on a remote Bot.
@@ -100,7 +101,7 @@ type botsHub struct {
 	modes           map[string][]agent.PermissionOption
 	mgr             *bots.Manager
 	runner          agent.Runner
-	repoResolver    func(context.Context) []core.Repo
+	catalogResolver func(context.Context) ([]core.Repo, []core.AgentInfo)
 	forwardApproval func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 
 	mu        sync.Mutex
@@ -271,15 +272,21 @@ func (h *botsHub) resolveApproval(itemID string, allow bool) bool {
 	return false
 }
 
-func (h *botsHub) resolveWorkspaceRepos(ctx context.Context, eng WorkspaceBackend) []core.Repo {
+func (h *botsHub) resolveWorkspaceCatalog(ctx context.Context, eng WorkspaceBackend) ([]core.Repo, []core.AgentInfo) {
 	if eng != nil {
-		return eng.Snapshot().Repos
+		snap := eng.Snapshot()
+		return snap.Repos, snap.Agents
 	}
 	// When Desktop is attached, Server.engine is nil; delegate to resident's yamux/prefs resolver.
-	if h != nil && h.repoResolver != nil {
-		return h.repoResolver(ctx)
+	if h != nil && h.catalogResolver != nil {
+		return h.catalogResolver(ctx)
 	}
-	return nil
+	return nil, nil
+}
+
+func (h *botsHub) resolveWorkspaceRepos(ctx context.Context, eng WorkspaceBackend) []core.Repo {
+	repos, _ := h.resolveWorkspaceCatalog(ctx, eng)
+	return repos
 }
 
 func (h *botsHub) activeRunKeys() []string {
@@ -355,8 +362,9 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 		return
 	}
 	host, _ := s.identity()
+	repos, agents := bh.resolveWorkspaceCatalog(r.Context(), s.engine)
 	var repoNames []string
-	if repos := bh.resolveWorkspaceRepos(r.Context(), s.engine); len(repos) > 0 {
+	if len(repos) > 0 {
 		names := make(bots.RepoNames)
 		for _, repo := range repos {
 			names.Add(repo.Name)
@@ -395,6 +403,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 		HostName:        host.Name,
 		Version:         host.Version,
 		Repos:           repoNames,
+		Agents:          agents,
 	})
 }
 
@@ -448,6 +457,15 @@ func (s *Server) handleCreateBot(w http.ResponseWriter, r *http.Request, _ Paire
 	}
 	if strings.TrimSpace(in.OwnerName) == "" {
 		in.OwnerName = "Owner"
+	}
+	if strings.TrimSpace(in.Provider) == "" {
+		_, agents := bh.resolveWorkspaceCatalog(r.Context(), s.engine)
+		for _, ag := range agents {
+			if ag.Enabled && ag.Installed && strings.TrimSpace(ag.ID) != "" {
+				in.Provider = strings.TrimSpace(ag.ID)
+				break
+			}
+		}
 	}
 	b, err := bh.mgr.CreateBot(in)
 	if err != nil {

@@ -107,13 +107,15 @@ type desktopBotApprovalCall struct {
 type desktopAttachedTestBackend struct {
 	WorkspaceBackend
 	repos     []core.Repo
+	agents    []core.AgentInfo
 	onResolve func(desktopBotApprovalCall) bool
 }
 
 func (b *desktopAttachedTestBackend) Snapshot() core.Snapshot {
 	return core.Snapshot{
-		Host:  core.HostInfo{Name: "desktop-attached", Version: "dev"},
-		Repos: b.repos,
+		Host:   core.HostInfo{Name: "desktop-attached", Version: "dev"},
+		Repos:  b.repos,
+		Agents: b.agents,
 	}
 }
 
@@ -216,6 +218,10 @@ func TestResidentDesktopAttachedBotsReposAndWorker(t *testing.T) {
 			{ID: "r-dup-1", Name: "dup", Path: dupOne},
 			{ID: "r-dup-2", Name: "dup", Path: dupTwo},
 		},
+		agents: []core.AgentInfo{
+			{ID: "claude", Name: "Claude", Enabled: true, Installed: true},
+			{ID: "codex", Name: "Codex", Enabled: true, Installed: false},
+		},
 	})
 
 	// Create a bot from a peer manager (simulating Desktop or CLI) without syncing resident manually.
@@ -246,6 +252,9 @@ func TestResidentDesktopAttachedBotsReposAndWorker(t *testing.T) {
 	wantRepos := []string{"broken-repo", "alpha-repo", dupOne, dupTwo}
 	if !slices.Equal(snap.Repos, wantRepos) {
 		t.Fatalf("BotsSnapshot.Repos = %v, want %v", snap.Repos, wantRepos)
+	}
+	if len(snap.Agents) != 2 || snap.Agents[0].ID != "claude" || !snap.Agents[0].Installed || snap.Agents[1].ID != "codex" || snap.Agents[1].Installed {
+		t.Fatalf("BotsSnapshot.Agents = %+v, want claude(installed) and codex(not installed)", snap.Agents)
 	}
 	if len(snap.Bots) != 1 || snap.Bots[0].ID != peerBot.ID {
 		t.Fatalf("BotsSnapshot.Bots did not sync peer-created bot: %+v", snap.Bots)
