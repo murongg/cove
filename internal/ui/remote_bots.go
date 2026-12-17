@@ -868,7 +868,7 @@ func (r *remoteWorkspace) renderRemoteBotTranscript(pal components.Palette, rb *
 					})
 				})
 			})
-		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(18, 24, 24, 24), s.Gap(14)).EstimatedRowHeight(96)
+		}).RowStyle(s.Width(s.Fill)).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(18, 24, 24, 24), s.Gap(14)).EstimatedRowHeight(96)
 		list.FollowEnd().Key("rb-scroll-" + scrollKey).TrackScroll(scrollSt)
 		ui.Effect(func() {
 			rb.rev.Get()

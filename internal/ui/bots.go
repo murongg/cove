@@ -1377,6 +1377,10 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 	scrollSt := a.botScrollState(scrollKey)
 	wrap := ui.Box().Key("bots-scroll-wrap-"+scrollKey).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 	wrap.Children(func() {
+		// Pin each virtual row to the list viewport width so mygo measures row
+		// heights at v.rowWidth() rather than expanding narrow panes to wide
+		// min-content tokens (e.g. expanded worklog commands/code blocks), which
+		// otherwise under-measures row height and causes messages to overlap.
 		list := ui.List(idsFn, func(id string) string {
 			return id
 		}, func(id string, _ ui.ListRow) {
@@ -1385,7 +1389,7 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 					rowFn(id)
 				})
 			})
-		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(18, 24, 24, 24), s.Gap(14)).EstimatedRowHeight(96)
+		}).RowStyle(s.Width(s.Fill)).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(18, 24, 24, 24), s.Gap(14)).EstimatedRowHeight(96)
 		list.FollowEnd().Key("bots-scroll-" + scrollKey).TrackScroll(scrollSt)
 		if ui.Untrack(func() bool { return scrollSt.Y() < scrollSt.MaxY() }) {
 			list.HoldPlace()
