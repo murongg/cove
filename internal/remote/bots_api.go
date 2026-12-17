@@ -25,6 +25,7 @@ type BotsSnapshot struct {
 	Modes           map[string][]agent.PermissionOption `json:"modes,omitempty"`
 	Goals           map[string]bots.GoalBoard           `json:"goals,omitempty"`
 	ConnectorStatus map[string]string                   `json:"connector_status,omitempty"`
+	DistillStatus   map[string]bots.DistillStatus       `json:"distill_status,omitempty"`
 	Bots            []*bots.Bot                         `json:"bots"`
 	Groups          []bots.BotGroup                     `json:"groups"`
 	ActiveRuns      []string                            `json:"active_runs,omitempty"`
@@ -46,16 +47,18 @@ type BotAllowBlockedInput struct {
 
 // BotPatchInput updates non-secret metadata and settings on a remote Bot.
 type BotPatchInput struct {
-	Soul           *string   `json:"soul,omitempty"`
-	Heartbeat      *string   `json:"heartbeat,omitempty"`
-	Provider       *string   `json:"provider,omitempty"`
-	Model          *string   `json:"model,omitempty"`
-	Effort         *string   `json:"effort,omitempty"`
-	ServiceTier    *string   `json:"service_tier,omitempty"`
-	PermissionMode *string   `json:"permission_mode,omitempty"`
-	Avatar         *string   `json:"avatar,omitempty"`
-	AllowedRepos   *[]string `json:"allowed_repos,omitempty"`
-	ToggleUpkeep   *string   `json:"toggle_upkeep,omitempty"` // "tidy_up"|"look_around"|"auto_memory"
+	Soul            *string   `json:"soul,omitempty"`
+	Heartbeat       *string   `json:"heartbeat,omitempty"`
+	Provider        *string   `json:"provider,omitempty"`
+	Model           *string   `json:"model,omitempty"`
+	Effort          *string   `json:"effort,omitempty"`
+	ServiceTier     *string   `json:"service_tier,omitempty"`
+	PermissionMode  *string   `json:"permission_mode,omitempty"`
+	Avatar          *string   `json:"avatar,omitempty"`
+	AllowedRepos    *[]string `json:"allowed_repos,omitempty"`
+	ToggleUpkeep    *string   `json:"toggle_upkeep,omitempty"` // "tidy_up"|"look_around"|"auto_memory"
+	DistillProvider *string   `json:"distill_provider,omitempty"`
+	DistillModel    *string   `json:"distill_model,omitempty"`
 }
 
 // BotMessageInput posts a user turn to a remote Bot chat, worker, or group.
@@ -398,6 +401,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 		Bots:            botsList,
 		Goals:           bh.mgr.GoalBoards(),
 		ConnectorStatus: connStatus,
+		DistillStatus:   bh.mgr.DistillStatuses(),
 		Groups:          bh.mgr.Groups(),
 		ActiveRuns:      bh.activeRunKeys(),
 		HostName:        host.Name,
@@ -584,6 +588,20 @@ func (s *Server) handlePatchBot(w http.ResponseWriter, r *http.Request, _ Paired
 	}
 	if in.ToggleUpkeep != nil {
 		if err := bh.mgr.ToggleUpkeep(b.ID, *in.ToggleUpkeep); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if in.DistillProvider != nil || in.DistillModel != nil {
+		dp := b.DistillProvider
+		dm := b.DistillModel
+		if in.DistillProvider != nil {
+			dp = *in.DistillProvider
+		}
+		if in.DistillModel != nil {
+			dm = *in.DistillModel
+		}
+		if err := bh.mgr.SetDistillModel(b.ID, dp, dm); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}

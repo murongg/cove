@@ -80,6 +80,7 @@ type Manager struct {
 	onNeedsYou       func(bot *Bot, item BotItem)
 	distillBusy      map[string]bool
 	lastDistillAt    map[string]time.Time
+	distillStatus    map[string]DistillStatus
 	feishuDedupMu    sync.Mutex
 	feishuSeenEvents map[string]time.Time
 }
@@ -864,6 +865,27 @@ func (m *Manager) SetAgentAndModel(botID, provider, model, effort, serviceTier s
 			bot.Workers[i].SessionID = ""
 		}
 	}
+	err := m.store.SaveBot(bot)
+	m.endEdit()
+	if err == nil {
+		m.notifyChange()
+	}
+	return err
+}
+
+// SetDistillModel updates the optional provider and model used for background
+// memory distillation. Passing empty provider and model restores "follow bot model".
+func (m *Manager) SetDistillModel(botID, provider, model string) error {
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
+	bot := m.findBotLocked(botID)
+	if bot == nil {
+		m.endEdit()
+		return errors.New("bot not found")
+	}
+	bot.DistillProvider = strings.TrimSpace(provider)
+	bot.DistillModel = strings.TrimSpace(model)
 	err := m.store.SaveBot(bot)
 	m.endEdit()
 	if err == nil {
@@ -3352,6 +3374,7 @@ func (m *Manager) DeleteBot(botID string) error {
 	}
 	m.cancelGoalsLocked(id)
 	delete(m.goals, id)
+	delete(m.distillStatus, id)
 	m.bots = slices.Delete(m.bots, idx, idx+1)
 
 	groupsChanged := false
@@ -3611,13 +3634,23 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 		return errors.New("bot not found")
 	}
 	found := false
+	now := time.Now().UTC()
 	for i := range bot.Chats {
 		if bot.Chats[i].ID == chatID {
 			bot.Chats[i].SessionID = ""
 			if clearMessages {
 				bot.Chats[i].Messages = nil
+			} else if msgs := bot.Chats[i].Messages; len(msgs) > 0 && msgs[len(msgs)-1].Kind != MessageKindContextReset {
+				// Persist a single boundary marker between old and new context turns;
+				// skip empty chats and avoid stacking duplicate consecutive dividers.
+				bot.Chats[i].Messages = append(msgs, BotMessage{
+					ID:        "ctx-" + newID(),
+					Kind:      MessageKindContextReset,
+					BotID:     bot.ID,
+					CreatedAt: now,
+				})
 			}
-			bot.Chats[i].UpdatedAt = time.Now().UTC()
+			bot.Chats[i].UpdatedAt = now
 			found = true
 			break
 		}

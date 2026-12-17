@@ -100,6 +100,57 @@ func (m *Manager) releaseDistillSlot(botID string) {
 	m.mu.Unlock()
 }
 
+// DistillStatus returns the latest background memory distillation state for botID.
+func (m *Manager) DistillStatus(botID string) DistillStatus {
+	if m == nil || botID == "" {
+		return DistillStatus{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if st, ok := m.distillStatus[botID]; ok {
+		return st
+	}
+	if b := m.findBotLocked(botID); b != nil {
+		return m.distillStatus[b.ID]
+	}
+	return DistillStatus{}
+}
+
+// DistillStatuses returns a shallow copy of all non-idle per-bot distillation statuses.
+func (m *Manager) DistillStatuses() map[string]DistillStatus {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.distillStatus) == 0 {
+		return nil
+	}
+	out := make(map[string]DistillStatus, len(m.distillStatus))
+	for k, v := range m.distillStatus {
+		if v.State != DistillStateIdle {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (m *Manager) setDistillStatus(botID string, st DistillStatus) {
+	if m == nil || botID == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.distillStatus == nil {
+		m.distillStatus = map[string]DistillStatus{}
+	}
+	m.distillStatus[botID] = st
+	m.mu.Unlock()
+	m.notifyChange()
+}
+
 // ScheduleAutoDistill triggers an asynchronous, per-chat throttled LLM memory
 // distillation pass after a completed chat turn when AutoMemory is enabled.
 func (m *Manager) ScheduleAutoDistill(botID, chatID string) {
@@ -207,31 +258,80 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 	}
 	defer m.releaseDistillSlot(botCopy.ID)
 
+	distillProv, distillModel, distillEffort, distillTier := botCopy.EffectiveDistillTarget()
+	execBot := botCopy
+	execBot.Provider = distillProv
+	execBot.Model = distillModel
+	execBot.Effort = distillEffort
+	execBot.ServiceTier = distillTier
+
+	startedAt := time.Now().UTC()
+	m.setDistillStatus(botCopy.ID, DistillStatus{
+		State:     DistillStateRunning,
+		ChatID:    chat.ID,
+		Provider:  distillProv,
+		Model:     distillModel,
+		StartedAt: startedAt,
+	})
+	reportDone := func(addedCount, forgottenCount int) {
+		m.setDistillStatus(botCopy.ID, DistillStatus{
+			State:      DistillStateDone,
+			ChatID:     chat.ID,
+			Provider:   distillProv,
+			Model:      distillModel,
+			StartedAt:  startedAt,
+			FinishedAt: time.Now().UTC(),
+			Added:      addedCount,
+			Forgotten:  forgottenCount,
+		})
+	}
+	reportErr := func(err error) {
+		msg := ""
+		if err != nil {
+			msg = strings.TrimSpace(err.Error())
+		}
+		m.setDistillStatus(botCopy.ID, DistillStatus{
+			State:      DistillStateError,
+			ChatID:     chat.ID,
+			Provider:   distillProv,
+			Model:      distillModel,
+			StartedAt:  startedAt,
+			FinishedAt: time.Now().UTC(),
+			Error:      msg,
+		})
+	}
+
 	prompt := buildMemoryDistillPrompt(botCopy.Memories, pending)
 	workDir := m.store.BotDir(botCopy.Slug)
 	_ = os.MkdirAll(workDir, 0o700)
-	out, execErr := exec(ctx, &botCopy, prompt, workDir)
+	out, execErr := exec(ctx, &execBot, prompt, workDir)
 	if execErr != nil {
+		reportErr(execErr)
 		return 0, 0, execErr
 	}
 	jsonPayload := extractJSONObject(out)
 	if jsonPayload == "" {
 		// Advance cursor even on empty/no-op text so we don't re-run endlessly on chatter.
 		m.markChatDistilled(botCopy.ID, chat.ID, lastMsgID)
+		reportDone(0, 0)
 		return 0, 0, nil
 	}
 	var parsed distillDeltaResponse
 	if jErr := json.Unmarshal([]byte(jsonPayload), &parsed); jErr != nil {
-		return 0, 0, fmt.Errorf("parse distill json: %w", jErr)
+		parseErr := fmt.Errorf("parse distill json: %w", jErr)
+		reportErr(parseErr)
+		return 0, 0, parseErr
 	}
 
 	today := time.Now().Format("2006-01-02")
 	if err := m.beginEdit(botID); err != nil {
+		reportErr(err)
 		return 0, 0, err
 	}
 	live := m.findBotLocked(botCopy.ID)
 	if live == nil {
 		m.endEdit()
+		reportDone(0, 0)
 		return 0, 0, nil
 	}
 	forgetSet := make(map[string]bool, len(parsed.Forget))
@@ -288,6 +388,7 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 	m.endEdit()
 
 	if saveErr != nil {
+		reportErr(saveErr)
 		return 0, 0, saveErr
 	}
 	if added > 0 || forgotten > 0 {
@@ -296,8 +397,8 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 			Summary: fmt.Sprintf("Distilled memory from chat (+%d added, -%d superseded)", added, forgotten),
 			Status:  "ok",
 		})
-		m.notifyChange()
 	}
+	reportDone(added, forgotten)
 	return added, forgotten, nil
 }
 
@@ -399,10 +500,16 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 
 	if exec != nil && (len(exactDeduped) >= 2 || len(recentMsgs) >= 2) && m.acquireDistillSlot(botCopy.ID) {
 		defer m.releaseDistillSlot(botCopy.ID)
+		distillProv, distillModel, distillEffort, distillTier := botCopy.EffectiveDistillTarget()
+		execBot := botCopy
+		execBot.Provider = distillProv
+		execBot.Model = distillModel
+		execBot.Effort = distillEffort
+		execBot.ServiceTier = distillTier
 		prompt := buildSemanticTidyPrompt(exactDeduped, recentMsgs)
 		workDir := m.store.BotDir(botCopy.Slug)
 		_ = os.MkdirAll(workDir, 0o700)
-		if out, execErr := exec(ctx, &botCopy, prompt, workDir); execErr == nil {
+		if out, execErr := exec(ctx, &execBot, prompt, workDir); execErr == nil {
 			if payload := extractJSONObject(out); payload != "" {
 				var parsed semanticTidyResponse
 				if json.Unmarshal([]byte(payload), &parsed) == nil {

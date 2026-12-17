@@ -589,6 +589,9 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 				components.SettingRow(pal, a.t("bots.autoMemoryTitle"), a.t("bots.autoMemoryDesc"), func() {
 					components.Switch(pal, "sw-automem-"+b.ID, autoMemSig, a.t("bots.autoMemoryTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "auto_memory") })
 				})
+				a.renderBotDistillSettingsAndStatus(pal, "bots-", b, mgr.DistillStatus(b.ID), func(prov, model string) {
+					_ = mgr.SetDistillModel(b.ID, prov, model)
+				})
 				components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
 					components.Switch(pal, "sw-tidy-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "tidy_up") })
 				})
@@ -639,6 +642,188 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 			})
 		})
 	})
+}
+
+func (a *App) botDistillTargetDisplay(provStr, modelID string) string {
+	prov := Provider(parseBotProvider(provStr))
+	return a.botAgentModelDisplay(prov, strings.TrimSpace(modelID), "")
+}
+
+func (a *App) botDistillStatusLabel(st bots.DistillStatus) string {
+	modelLbl := a.botDistillTargetDisplay(st.Provider, st.Model)
+	switch st.State {
+	case bots.DistillStateRunning:
+		return a.tf("bots.distill.statusRunning", map[string]any{"model": modelLbl})
+	case bots.DistillStateDone:
+		switch {
+		case st.Added > 0 && st.Forgotten > 0:
+			return a.tf("bots.distill.statusDoneChanged", map[string]any{"added": st.Added, "forgotten": st.Forgotten, "model": modelLbl})
+		case st.Added > 0:
+			return a.tf("bots.distill.statusDoneAdded", map[string]any{"added": st.Added, "model": modelLbl})
+		case st.Forgotten > 0:
+			return a.tf("bots.distill.statusDoneForgotten", map[string]any{"forgotten": st.Forgotten, "model": modelLbl})
+		default:
+			return a.tf("bots.distill.statusDoneNoChange", map[string]any{"model": modelLbl})
+		}
+	case bots.DistillStateError:
+		return a.tf("bots.distill.statusError", map[string]any{"model": modelLbl, "err": truncateRunes(strings.TrimSpace(st.Error), 96)})
+	default:
+		return ""
+	}
+}
+
+func (a *App) renderBotDistillChatStrip(
+	pal components.Palette,
+	keyPrefix string,
+	b *bots.Bot,
+	chatID string,
+	status bots.DistillStatus,
+	dismissedAt time.Time,
+	onOpenMemory func(),
+	onDismiss func(time.Time),
+) {
+	if b == nil || status.State == bots.DistillStateIdle {
+		return
+	}
+	if status.ChatID != "" && chatID != "" && status.ChatID != chatID {
+		return
+	}
+	stamp := status.FinishedAt
+	if stamp.IsZero() {
+		stamp = status.StartedAt
+	}
+	if status.State != bots.DistillStateRunning && !dismissedAt.IsZero() && !stamp.After(dismissedAt) {
+		return
+	}
+
+	bg := pal.SurfaceMuted
+	textCol := pal.TextSecondary
+	if status.State == bots.DistillStateError {
+		bg = pal.DangerBg
+		textCol = pal.Danger
+	}
+	label := a.botDistillStatusLabel(status)
+
+	ui.Row().Key(keyPrefix+"distill-strip-"+b.ID).Style(
+		s.Width(s.Fill), s.Padding(6, 16), s.Background(bg),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
+	).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0)).Children(func() {
+			switch status.State {
+			case bots.DistillStateRunning:
+				ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+			case bots.DistillStateDone:
+				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
+			case bots.DistillStateError:
+				ui.Icon(icons.alertCircle).Style(s.FontSize(12), s.TextColor(pal.Danger), s.NoShrink(true))
+			}
+			ui.Text(label).Style(s.FontSize(11.5), s.TextColor(textCol), s.SingleLine(true), s.MinWidth(0))
+			if status.State != bots.DistillStateRunning && !status.FinishedAt.IsZero() {
+				ui.Text(status.FinishedAt.Local().Format("15:04")).Style(
+					s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.FontFeatures(components.TabularNums),
+					s.TextColor(pal.TextMuted), s.NoShrink(true),
+				)
+			}
+		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+			if onOpenMemory != nil {
+				components.GhostButton(pal, a.t("bots.distill.viewMemory"), nil, pal.TextSecondary, false).
+					Key(keyPrefix + "distill-open-mem-" + b.ID).
+					OnClick(onOpenMemory)
+			}
+			if status.State != bots.DistillStateRunning && onDismiss != nil {
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).
+					Key(keyPrefix + "distill-dismiss-" + b.ID).
+					OnClick(func() {
+						ts := stamp
+						if ts.IsZero() {
+							ts = time.Now().UTC()
+						}
+						onDismiss(ts)
+					})
+			}
+		})
+	})
+}
+
+func (a *App) renderBotDistillSettingsAndStatus(
+	pal components.Palette,
+	keyPrefix string,
+	b *bots.Bot,
+	status bots.DistillStatus,
+	onSelectModel func(prov, model string),
+) {
+	if b == nil {
+		return
+	}
+	effProvStr, effModel, _, _ := b.EffectiveDistillTarget()
+	effProv := Provider(parseBotProvider(effProvStr))
+	effLabel := a.botDistillTargetDisplay(effProvStr, effModel)
+	isFollow := strings.TrimSpace(b.DistillProvider) == "" && strings.TrimSpace(b.DistillModel) == ""
+
+	desc := a.tf("bots.distill.modelCustomDesc", map[string]any{"model": effLabel})
+	btnLabel := effLabel
+	if isFollow {
+		desc = a.tf("bots.distill.modelFollowDesc", map[string]any{"model": effLabel})
+		btnLabel = a.t("bots.distill.followBot")
+	}
+
+	components.SettingRow(pal, a.t("bots.distill.modelTitle"), desc, func() {
+		var mdlBtn ui.Element
+		active := a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "distill" && a.ModelPicker.BotID == b.ID
+		bg := pal.Surface
+		borderCol := pal.Border
+		if active {
+			bg = pal.SurfaceActive
+			borderCol = pal.BorderStrong
+		}
+		mdlBtn = ui.ButtonBase().Key(keyPrefix+"distill-model-"+b.ID).Label(btnLabel).Tooltip(effLabel).Style(
+			s.MaxWidth(168), s.Padding(5, 9), s.Radius(8),
+			s.Background(bg), s.BorderWidth(1), s.BorderColor(borderCol),
+			s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+		).OnClick(func() {
+			a.openBotDistillModelPicker(b, mdlBtn.Bounds(), onSelectModel)
+		})
+		mdlBtn.Children(func() {
+			renderProviderIcon(effProv, 13, pal)
+			ui.Text(btnLabel).Style(s.FontSize(11.5), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+			ui.Icon(icons.chevronD).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
+		})
+	})
+
+	if status.State != bots.DistillStateIdle {
+		ui.Box().Key(keyPrefix+"distill-insp-status-"+b.ID).Style(
+			s.Width(s.Fill), s.Padding(8, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+		).Children(func() {
+			components.Inset(pal).Style(s.Width(s.Fill), s.Padding(7, 10)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
+						switch status.State {
+						case bots.DistillStateRunning:
+							ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+						case bots.DistillStateDone:
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
+						case bots.DistillStateError:
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(pal.Danger), s.NoShrink(true))
+						}
+						col := pal.TextSecondary
+						if status.State == bots.DistillStateError {
+							col = pal.Danger
+						}
+						ui.Text(a.botDistillStatusLabel(status)).Style(s.FontSize(11), s.TextColor(col), s.MinWidth(0))
+					})
+					if status.State != bots.DistillStateRunning && !status.FinishedAt.IsZero() {
+						ui.Text(status.FinishedAt.Local().Format("15:04")).Style(
+							s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums),
+							s.TextColor(pal.TextMuted), s.NoShrink(true),
+						)
+					}
+				})
+			})
+		})
+	}
 }
 
 func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {

@@ -120,6 +120,7 @@ type botsUIState struct {
 	unreadChats         map[string]int
 	composerAttachments []Attachment
 	tidyBusy            bool
+	distillDismissed    map[string]time.Time
 
 	// Create Group modal state.
 	createGroupOpen    *ui.Signal[bool]
@@ -1697,6 +1698,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 					Tooltip(a.t("bots.resetContext")).
 					OnClick(func() {
 						if chat != nil && mgr.ResetChatSession(curBot.ID, chat.ID, false) == nil {
+							a.requestBotScrollBottom(scrollKey)
 							a.showToast(a.t("bots.toastContextReset"))
 						}
 					})
@@ -1722,6 +1724,24 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 				})
 			})
 		}
+
+		distillSt := mgr.DistillStatus(curBot.ID)
+		var dismissedAt time.Time
+		if st.distillDismissed != nil {
+			dismissedAt = st.distillDismissed[curBot.ID]
+		}
+		a.renderBotDistillChatStrip(pal, "bots-", curBot, chatID, distillSt, dismissedAt, func() {
+			st.inspectorOpen = true
+			st.inspectorTab.Set(botInspMemory)
+			st.memoryFileTab.Set(botMemMemory)
+			a.markBots()
+		}, func(ts time.Time) {
+			if st.distillDismissed == nil {
+				st.distillDismissed = map[string]time.Time{}
+			}
+			st.distillDismissed[curBot.ID] = ts
+			a.markBots()
+		})
 	})
 
 	// Follow-end transcript list: keeps scroll position stable while streaming.
@@ -1961,7 +1981,7 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 			return "__missing"
 		}
 		switch m.Kind {
-		case "origin", "blocked", "offer_connect", "offer_create_bot", "user":
+		case bots.MessageKindContextReset, "origin", "blocked", "offer_connect", "offer_create_bot", "user":
 			return m.Kind
 		default:
 			return "assistant"
@@ -2118,8 +2138,35 @@ func (a *App) renderBotAssistantBody(pal components.Palette, b *bots.Bot, m bots
 	}
 }
 
+func (a *App) renderBotContextResetDivider(pal components.Palette, keyPrefix string, m bots.BotMessage) {
+	ui.Row().Key(keyPrefix+"ctx-reset-"+m.ID).Style(
+		s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Padding(6, 0),
+	).Children(func() {
+		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
+		ui.Row().Style(
+			s.Align(s.Center), s.Gap(5), s.Padding(3, 10),
+			s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted),
+			s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true),
+		).Children(func() {
+			ui.Icon(icons.refresh).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
+			ui.Text(a.t("bots.contextResetDivider")).Style(
+				s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true),
+			)
+			if !m.CreatedAt.IsZero() {
+				ui.Text("·").Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+				ui.Text(m.CreatedAt.Local().Format("15:04")).Style(
+					s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.FontFeatures(components.TabularNums),
+					s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true),
+				)
+			}
+		})
+		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
+	})
+}
 func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {
 	switch m.Kind {
+	case bots.MessageKindContextReset:
+		a.renderBotContextResetDivider(pal, "bot-", m)
 	case "origin":
 		components.Inset(pal).Style(s.Padding(8, 12)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {

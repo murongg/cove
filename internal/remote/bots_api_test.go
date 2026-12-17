@@ -1277,3 +1277,110 @@ func TestRemoteBotsSnapshotIncludesAgents(t *testing.T) {
 		t.Fatalf("default created bot provider = %q, want %q", created.Provider, "codex")
 	}
 }
+
+func TestRemoteBotsResetDividerDistillModelAndStatus(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "preferences.json"),
+		HostName:  "Remote Distill Host",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(bots.CreateBotInput{
+		Name:      "RemoteDistillBot",
+		Provider:  "claude",
+		Model:     "claude-sonnet-4-6",
+		OwnerName: "Owner",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatID := bot.Chats[0].ID
+	_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: "Use tabs in Go files."})
+	_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{Kind: "assistant", BotID: bot.ID, Text: "Noted."})
+
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, nil)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Client")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Patch distill provider & model via PATCH /api/v1/bots/{id}.
+	dp, dm := "codex", "gpt-5.4-mini"
+	patched, err := h.PatchBot(ctx, bot.ID, BotPatchInput{
+		DistillProvider: &dp,
+		DistillModel:    &dm,
+	})
+	if err != nil {
+		t.Fatalf("PatchBot(distill): %v", err)
+	}
+	if patched.DistillProvider != "codex" || patched.DistillModel != "gpt-5.4-mini" {
+		t.Fatalf("patched distill config = (%q, %q), want (codex, gpt-5.4-mini)", patched.DistillProvider, patched.DistillModel)
+	}
+
+	// 2. Run distillation and verify DistillStatus round-trips in BotsSnapshot.
+	mgr.SetExecutor(func(_ context.Context, execBot *bots.Bot, _, _ string) (string, error) {
+		if execBot.Provider != "codex" || execBot.Model != "gpt-5.4-mini" {
+			t.Errorf("executor received (%q, %q), want (codex, gpt-5.4-mini)", execBot.Provider, execBot.Model)
+		}
+		return `{"add": ["Use tabs in Go files"], "forget": []}`, nil
+	})
+	if added, _, err := mgr.DistillChatMemories(ctx, bot.ID, chatID); err != nil || added != 1 {
+		t.Fatalf("DistillChatMemories: added=%d err=%v", added, err)
+	}
+
+	// 3. Reset session context remotely and verify context_reset divider + DistillStatus in snapshot.
+	if err := h.ResetBotChat(ctx, bot.ID, chatID); err != nil {
+		t.Fatalf("ResetBotChat: %v", err)
+	}
+	snap, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("BotsSnapshot: %v", err)
+	}
+	if len(snap.Bots) != 1 {
+		t.Fatalf("expected 1 bot in snapshot, got %d", len(snap.Bots))
+	}
+	msgs := snap.Bots[0].Chats[0].Messages
+	if len(msgs) == 0 || msgs[len(msgs)-1].Kind != bots.MessageKindContextReset {
+		t.Fatalf("expected context_reset divider in remote snapshot messages, got %+v", msgs)
+	}
+	if snap.Bots[0].DistillProvider != "codex" || snap.Bots[0].DistillModel != "gpt-5.4-mini" {
+		t.Fatalf("snapshot distill config = (%q, %q)", snap.Bots[0].DistillProvider, snap.Bots[0].DistillModel)
+	}
+	ds := snap.DistillStatus[bot.ID]
+	if ds.State != bots.DistillStateDone || ds.Provider != "codex" || ds.Model != "gpt-5.4-mini" || ds.Added != 1 {
+		t.Fatalf("unexpected remote DistillStatus: %+v", ds)
+	}
+
+	// 4. Clear distill model back to follow bot model.
+	empty := ""
+	cleared, err := h.PatchBot(ctx, bot.ID, BotPatchInput{
+		DistillProvider: &empty,
+		DistillModel:    &empty,
+	})
+	if err != nil {
+		t.Fatalf("PatchBot(clear distill): %v", err)
+	}
+	if cleared.DistillProvider != "" || cleared.DistillModel != "" {
+		t.Fatalf("expected cleared distill config, got (%q, %q)", cleared.DistillProvider, cleared.DistillModel)
+	}
+}

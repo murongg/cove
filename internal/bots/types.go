@@ -66,36 +66,87 @@ const (
 // Bot is the persistent metadata for one named bot stored in bot.json.
 // Secrets are never stored in Bot; they live strictly in SecretStore.
 type Bot struct {
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Slug           string            `json:"slug"`
-	Avatar         string            `json:"avatar,omitempty"` // mascot ID e.g. "whale", "penguin", "crab"
-	Host           string            `json:"host,omitempty"`   // e.g. "local" or remote host name
-	Purpose        string            `json:"purpose,omitempty"`
-	Paused         bool              `json:"paused,omitempty"`
-	Provider       string            `json:"provider"`
-	Model          string            `json:"model,omitempty"`
-	Effort         string            `json:"effort,omitempty"`
-	ServiceTier    string            `json:"service_tier,omitempty"`
-	PermissionMode string            `json:"permission_mode"`
-	AllowedRepos   []string          `json:"allowed_repos,omitempty"`
-	Abilities      []string          `json:"abilities,omitempty"`
-	TidyUp         bool              `json:"tidy_up"`
-	LookAround     bool              `json:"look_around"`
-	AutoMemory     bool              `json:"auto_memory"`
-	WhoCanAsk      []AllowedUser     `json:"who_can_ask,omitempty"`
-	CreatedAt      time.Time         `json:"created_at"`
-	UpdatedAt      time.Time         `json:"updated_at"`
-	SecretsStorage string            `json:"secrets"` // Always "os_keychain_only"
-	Connectors     []ConnectorConfig `json:"-"`
-	Automations    []Automation      `json:"-"`
-	Items          []BotItem         `json:"-"`
-	Chats          []BotChat         `json:"-"`
-	Workers        []BotWorker       `json:"-"`
-	Memories       []MemoryEntry     `json:"-"`
-	Activity       []ActivityEntry   `json:"-"`
-	Soul           string            `json:"-"`
-	Heartbeat      string            `json:"-"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Slug            string            `json:"slug"`
+	Avatar          string            `json:"avatar,omitempty"` // mascot ID e.g. "whale", "penguin", "crab"
+	Host            string            `json:"host,omitempty"`   // e.g. "local" or remote host name
+	Purpose         string            `json:"purpose,omitempty"`
+	Paused          bool              `json:"paused,omitempty"`
+	Provider        string            `json:"provider"`
+	Model           string            `json:"model,omitempty"`
+	Effort          string            `json:"effort,omitempty"`
+	ServiceTier     string            `json:"service_tier,omitempty"`
+	PermissionMode  string            `json:"permission_mode"`
+	AllowedRepos    []string          `json:"allowed_repos,omitempty"`
+	Abilities       []string          `json:"abilities,omitempty"`
+	TidyUp          bool              `json:"tidy_up"`
+	LookAround      bool              `json:"look_around"`
+	AutoMemory      bool              `json:"auto_memory"`
+	DistillProvider string            `json:"distill_provider,omitempty"`
+	DistillModel    string            `json:"distill_model,omitempty"`
+	WhoCanAsk       []AllowedUser     `json:"who_can_ask,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	SecretsStorage  string            `json:"secrets"` // Always "os_keychain_only"
+	Connectors      []ConnectorConfig `json:"-"`
+	Automations     []Automation      `json:"-"`
+	Items           []BotItem         `json:"-"`
+	Chats           []BotChat         `json:"-"`
+	Workers         []BotWorker       `json:"-"`
+	Memories        []MemoryEntry     `json:"-"`
+	Activity        []ActivityEntry   `json:"-"`
+	Soul            string            `json:"-"`
+	Heartbeat       string            `json:"-"`
+}
+
+// EffectiveDistillTarget returns the provider, model, effort, and service tier
+// used for background memory distillation and semantic tidy-up.
+// When neither DistillProvider nor DistillModel is set, it follows the bot's own model.
+func (b *Bot) EffectiveDistillTarget() (provider, model, effort, serviceTier string) {
+	if b == nil {
+		return "", "", "", ""
+	}
+	dp := strings.TrimSpace(b.DistillProvider)
+	dm := strings.TrimSpace(b.DistillModel)
+	if dp == "" && dm == "" {
+		return strings.TrimSpace(b.Provider), strings.TrimSpace(b.Model), strings.TrimSpace(b.Effort), strings.TrimSpace(b.ServiceTier)
+	}
+	prov := dp
+	if prov == "" {
+		prov = strings.TrimSpace(b.Provider)
+	}
+	// Preserve the bot's effort/service tier only when the override resolves to
+	// the exact same provider and model; otherwise clear them so lighter models
+	// (e.g. Haiku/mini) do not inherit incompatible thinking-effort flags.
+	if strings.EqualFold(prov, strings.TrimSpace(b.Provider)) && dm == strings.TrimSpace(b.Model) {
+		return prov, dm, strings.TrimSpace(b.Effort), strings.TrimSpace(b.ServiceTier)
+	}
+	return prov, dm, "", ""
+}
+
+// DistillState describes the lifecycle of a bot's background memory distillation.
+type DistillState string
+
+const (
+	DistillStateIdle    DistillState = ""
+	DistillStateRunning DistillState = "running"
+	DistillStateDone    DistillState = "done"
+	DistillStateError   DistillState = "error"
+)
+
+// DistillStatus tracks live and most-recent background memory distillation state
+// for one Bot so local and remote UIs can surface progress, model used, and result.
+type DistillStatus struct {
+	State      DistillState `json:"state,omitempty"`
+	ChatID     string       `json:"chat_id,omitempty"`
+	Provider   string       `json:"provider,omitempty"`
+	Model      string       `json:"model,omitempty"`
+	StartedAt  time.Time    `json:"started_at,omitempty"`
+	FinishedAt time.Time    `json:"finished_at,omitempty"`
+	Added      int          `json:"added,omitempty"`
+	Forgotten  int          `json:"forgotten,omitempty"`
+	Error      string       `json:"error,omitempty"`
 }
 
 // AllowedUser represents one authorized caller in WhoCanAsk.
@@ -220,10 +271,14 @@ const (
 	TriggerLookAround = "look_around"
 )
 
+// MessageKindContextReset marks the persistent boundary between old and new
+// conversation context inserted by ResetChatSession when preserving transcript history.
+const MessageKindContextReset = "context_reset"
+
 // BotMessage is a persisted turn inside a BotChat or BotGroup.
 type BotMessage struct {
 	ID             string          `json:"id"`
-	Kind           string          `json:"kind"` // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
+	Kind           string          `json:"kind"` // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot" | "context_reset"
 	TriggerKind    string          `json:"trigger_kind,omitempty"`
 	TriggerLabel   string          `json:"trigger_label,omitempty"`
 	Sender         string          `json:"sender,omitempty"`

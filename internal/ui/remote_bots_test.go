@@ -1087,3 +1087,145 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			if app.CLIStatus == nil {
+				app.CLIStatus = map[agent.Provider]agent.CLIStatus{}
+			}
+			app.CLIStatus[agent.ProviderClaude] = agent.CLIStatus{Installed: true}
+			app.CLIStatus[agent.ProviderCodex] = agent.CLIStatus{Installed: true}
+			app.EnabledAgents[ProviderClaude] = true
+			app.EnabledAgents[ProviderCodex] = true
+
+			tmp := t.TempDir()
+			eng, err := core.NewEngine(core.Options{
+				PrefsPath: filepath.Join(tmp, "prefs.json"),
+				HostName:  "Lab Studio",
+				Version:   "v0.99.0",
+				HookPort:  "0",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer eng.Close()
+
+			mgr, err := bots.NewManager(filepath.Join(tmp, "remote-bots"), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			remoteBot, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:      "Remote Distill",
+				Avatar:    "whale",
+				Provider:  "claude",
+				Model:     "claude-sonnet-4-6",
+				OwnerName: "Owner",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chatID := remoteBot.Chats[0].ID
+			_, _ = mgr.AppendChatMessage(remoteBot.ID, chatID, bots.BotMessage{
+				Kind:   "user",
+				Sender: "Owner",
+				Text:   "Old remote context message.",
+			})
+			_, _ = mgr.AppendChatMessage(remoteBot.ID, chatID, bots.BotMessage{
+				Kind:  "assistant",
+				BotID: remoteBot.ID,
+				Text:  "Old remote reply.",
+			})
+			mgr.SetExecutor(func(_ context.Context, _ *bots.Bot, _, _ string) (string, error) {
+				return `{"add": ["Keep remote CI fast"], "forget": []}`, nil
+			})
+			if _, _, err := mgr.DistillChatMemories(context.Background(), remoteBot.ID, chatID); err != nil {
+				t.Fatalf("DistillChatMemories: %v", err)
+			}
+			if err := mgr.ResetChatSession(remoteBot.ID, chatID, false); err != nil {
+				t.Fatalf("ResetChatSession: %v", err)
+			}
+			_, _ = mgr.AppendChatMessage(remoteBot.ID, chatID, bots.BotMessage{
+				Kind:   "user",
+				Sender: "Owner",
+				Text:   "New remote context message.",
+			})
+
+			auth, err := remote.NewAuthStore("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := auth.CreatePairingCode(5 * time.Minute)
+			srv := remote.NewServer(eng, auth)
+			srv.SetBots(mgr, fakeRemoteBotRunner{})
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+			defer app.Close()
+
+			host, err := remote.PairHost(context.Background(), ts.URL, code, "Desktop Test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.switchHost(host)
+			tester.Frame()
+			if err := tester.Click(app.t("bots.title")); err != nil {
+				t.Fatalf("click nav bots: %v", err)
+			}
+			r := app.remoteWorkspace()
+			frameUntil(t, tester, "remote bot snapshot loaded", func() bool {
+				return r != nil && r.bots != nil && len(r.bots.snap.Bots) == 1
+			})
+
+			r.bots.inspectorOpen = true
+			r.bots.inspectorTab.Set(botInspMemory)
+			r.bots.memoryFileTab.Set(botMemMemory)
+			tester.Frame()
+
+			if !tester.HasText(app.t("bots.contextResetDivider")) {
+				t.Fatalf("expected remote context reset divider %q, got %q", app.t("bots.contextResetDivider"), tester.Texts())
+			}
+			wantDone := app.botDistillStatusLabel(r.bots.snap.DistillStatus[remoteBot.ID])
+			if !tester.HasText(wantDone) {
+				t.Fatalf("expected remote distill status %q, got %q", wantDone, tester.Texts())
+			}
+			if !tester.HasText(app.t("bots.distill.modelTitle")) {
+				t.Fatalf("expected remote distill model setting %q", app.t("bots.distill.modelTitle"))
+			}
+
+			// Open remote distillation model picker and select an alternate Claude model.
+			inspScroll := r.bots.scrollState("insp:" + remoteBot.ID)
+			inspScroll.ScrollTo(0, 600)
+			tester.Frame()
+			if err := tester.Click(app.t("bots.distill.followBot")); err != nil {
+				t.Fatalf("click remote distill model button: %v", err)
+			}
+			tester.Frame()
+			choices := app.modelsForWorkspace(ProviderClaude, "")
+			var pick agent.ModelChoice
+			for _, c := range choices {
+				if c.ID != "" && c.ID != "claude-sonnet-4-6" {
+					pick = c
+					break
+				}
+			}
+			if pick.ID == "" {
+				t.Fatalf("no alternate Claude model choice: %+v", choices)
+			}
+			if err := tester.Click(pick.Label); err != nil {
+				t.Fatalf("click remote distill choice %q: %v", pick.Label, err)
+			}
+			frameUntil(t, tester, "remote distill model patched", func() bool {
+				b := mgr.BotByID(remoteBot.ID)
+				return b != nil && b.DistillProvider == "claude" && b.DistillModel == pick.ID
+			})
+		})
+	}
+}

@@ -3619,3 +3619,216 @@ func TestBotTriggerHeadersLocalAndLegacy(t *testing.T) {
 		})
 	}
 }
+
+func TestBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			// Mark Claude and Codex installed & enabled so the two-pane picker renders cleanly.
+			if a.CLIStatus == nil {
+				a.CLIStatus = map[agent.Provider]agent.CLIStatus{}
+			}
+			a.CLIStatus[agent.ProviderClaude] = agent.CLIStatus{Installed: true}
+			a.CLIStatus[agent.ProviderCodex] = agent.CLIStatus{Installed: true}
+			a.EnabledAgents[ProviderClaude] = true
+			a.EnabledAgents[ProviderCodex] = true
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			a.InitBotsManager(mgr)
+			bot, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:      "Release Mate",
+				Provider:  "claude",
+				Model:     "claude-sonnet-4-6",
+				OwnerName: "Owner",
+			})
+			if err != nil {
+				t.Fatalf("CreateBot: %v", err)
+			}
+			chatID := bot.Chats[0].ID
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				Kind:   "user",
+				Sender: "Owner · Cove",
+				Text:   "Always run CGO_ENABLED=0 go test ./... before tagging.",
+			})
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				Kind:  "assistant",
+				BotID: bot.ID,
+				Text:  "Understood — I will verify with `CGO_ENABLED=0 go test ./...` before any tag.",
+			})
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			mgr.SetExecutor(func(_ context.Context, _ *bots.Bot, _, _ string) (string, error) {
+				close(started)
+				<-release
+				return `{"add": ["Always run CGO_ENABLED=0 go test ./... before tagging"], "forget": []}`, nil
+			})
+
+			a.openBotChat(bot.ID, chatID)
+			st := a.ensureBotsState()
+			st.inspectorOpen = true
+			st.inspectorTab.Set(botInspMemory)
+			st.memoryFileTab.Set(botMemMemory)
+			tt.Frame()
+
+			// Click "Reset session context" in the chat subheader.
+			if err := tt.Click(a.t("bots.resetContext")); err != nil {
+				t.Fatalf("click reset context: %v", err)
+			}
+			tt.Frame()
+
+			// Wait for background distillation to start and enter Running state.
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for background memory distillation to start")
+			}
+			frameUntil(t, tt, "distill running status", func() bool {
+				return tt.HasText(a.t("bots.contextResetDivider")) &&
+					mgr.DistillStatus(bot.ID).State == bots.DistillStateRunning
+			})
+			tt.Frame()
+
+			// Add a new-context exchange below the divider so old vs new context is visually clear.
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				Kind:   "user",
+				Sender: "Owner · Cove",
+				Text:   "Let's start a fresh task: review the updater proxy fix.",
+			})
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				Kind:  "assistant",
+				BotID: bot.ID,
+				Text:  "Ready in the new context. Share the diff or branch when ready.",
+			})
+			tt.Frame()
+
+			wantRunning := a.botDistillStatusLabel(mgr.DistillStatus(bot.ID))
+			if !tt.HasText(wantRunning) {
+				t.Fatalf("expected running distill status %q in UI, got %q", wantRunning, tt.Texts())
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot_distill_running_"+tc.name+".png"), tt.Image())
+			}
+
+			// Release executor and verify Done status appears in both chat strip and Memory inspector.
+			close(release)
+			frameUntil(t, tt, "distill done status", func() bool {
+				return mgr.DistillStatus(bot.ID).State == bots.DistillStateDone
+			})
+			tt.Frame()
+			wantDone := a.botDistillStatusLabel(mgr.DistillStatus(bot.ID))
+			if !tt.HasText(wantDone) {
+				t.Fatalf("expected done distill status %q in UI, got %q", wantDone, tt.Texts())
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot_context_reset_and_distill_done_"+tc.name+".png"), tt.Image())
+			}
+
+			// Dismissing the chat strip hides it from the chat stage while the Memory inspector still shows the last run.
+			if err := tt.Click(a.t("common.close")); err != nil {
+				t.Fatalf("click dismiss distill strip: %v", err)
+			}
+			tt.Frame()
+			if tt.HasText(a.t("bots.distill.viewMemory")) {
+				t.Fatalf("expected chat distill strip to dismiss after clicking close")
+			}
+			if !tt.HasText(wantDone) {
+				t.Fatalf("expected Memory inspector distill status %q to remain visible after dismissing chat strip", wantDone)
+			}
+
+			// Clicking reset a second time immediately after new messages appends one divider,
+			// and clicking a third time consecutively does NOT duplicate it.
+			before := len(mgr.BotByID(bot.ID).Chats[0].Messages)
+			if err := tt.Click(a.t("bots.resetContext")); err != nil {
+				t.Fatalf("second reset click: %v", err)
+			}
+			tt.Frame()
+			if got := len(mgr.BotByID(bot.ID).Chats[0].Messages); got != before+1 {
+				t.Fatalf("expected 1 new divider after new messages, got %d -> %d", before, got)
+			}
+			if err := tt.Click(a.t("bots.resetContext")); err != nil {
+				t.Fatalf("third consecutive reset click: %v", err)
+			}
+			tt.Frame()
+			if got := len(mgr.BotByID(bot.ID).Chats[0].Messages); got != before+1 {
+				t.Fatalf("expected consecutive reset not to duplicate divider, got %d", got)
+			}
+
+			// Scroll the Memory inspector to ensure the Distillation model row is in view, then open the picker.
+			if !tt.HasText(a.t("bots.distill.modelTitle")) {
+				t.Fatalf("expected distillation model setting title %q", a.t("bots.distill.modelTitle"))
+			}
+			if !tt.HasText(a.t("bots.distill.followBot")) {
+				t.Fatalf("expected default follow-bot label %q", a.t("bots.distill.followBot"))
+			}
+
+			inspScroll := a.botScrollState("insp:" + bot.ID)
+			inspScroll.ScrollTo(0, 600)
+			tt.Frame()
+
+			if err := tt.Click(a.t("bots.distill.followBot")); err != nil {
+				t.Fatalf("click distill model picker button: %v", err)
+			}
+			tt.Frame()
+			if !a.ModelPicker.Open || !a.ModelPicker.ForBots || a.ModelPicker.BotTarget != "distill" {
+				t.Fatalf("expected distill model picker open, got %+v", a.ModelPicker)
+			}
+			followOpt := a.tf("bots.distill.followBotOption", map[string]any{
+				"model": a.botAgentModelDisplay(ProviderClaude, "claude-sonnet-4-6", ""),
+			})
+			if !tt.HasText(followOpt) {
+				t.Fatalf("expected follow-bot option %q in picker, got %q", followOpt, tt.Texts())
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot_distill_model_picker_"+tc.name+".png"), tt.Image())
+			}
+
+			// Pick a Claude model choice from the list (e.g. Claude Haiku) and verify persistence.
+			choices := a.modelsForWorkspace(ProviderClaude, "")
+			var pick agent.ModelChoice
+			for _, c := range choices {
+				if c.ID != "" && c.ID != "claude-sonnet-4-6" {
+					pick = c
+					break
+				}
+			}
+			if pick.ID == "" {
+				t.Fatalf("no alternate Claude model choice available: %+v", choices)
+			}
+			if err := tt.Click(pick.Label); err != nil {
+				t.Fatalf("click distill model choice %q: %v", pick.Label, err)
+			}
+			tt.Frame()
+			updated := mgr.BotByID(bot.ID)
+			if updated.DistillProvider != "claude" || updated.DistillModel != pick.ID {
+				t.Fatalf("expected distill model (claude, %q), got (%q, %q)", pick.ID, updated.DistillProvider, updated.DistillModel)
+			}
+			// Re-open picker and switch back to Follow bot model.
+			effLbl := a.botDistillTargetDisplay(updated.DistillProvider, updated.DistillModel)
+			if err := tt.Click(effLbl); err != nil {
+				t.Fatalf("re-open distill model picker (%q): %v", effLbl, err)
+			}
+			tt.Frame()
+			if err := tt.Click(followOpt); err != nil {
+				t.Fatalf("click follow-bot option %q: %v", followOpt, err)
+			}
+			tt.Frame()
+			resetBot := mgr.BotByID(bot.ID)
+			if resetBot.DistillProvider != "" || resetBot.DistillModel != "" {
+				t.Fatalf("expected cleared distill config after clicking follow-bot, got (%q, %q)", resetBot.DistillProvider, resetBot.DistillModel)
+			}
+		})
+	}
+}

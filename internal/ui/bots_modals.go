@@ -1252,6 +1252,7 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 				components.MenuItem(pal, "chat-ctx-reset", icons.refresh, a.t("bots.resetContext"), "", nil).OnClick(func() {
 					a.closeBotContextMenu()
 					if mgr.ResetChatSession(botID, chatID, false) == nil {
+						a.requestBotScrollBottom("chat:" + botID + ":" + chatID)
 						a.showToast(a.t("bots.toastContextReset"))
 					}
 				})

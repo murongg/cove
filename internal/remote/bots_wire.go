@@ -50,6 +50,7 @@ type wireBotsSnapshot struct {
 	Modes           map[string][]agent.PermissionOption `json:"modes,omitempty"`
 	Goals           map[string]bots.GoalBoard           `json:"goals,omitempty"`
 	ConnectorStatus map[string]string                   `json:"connector_status,omitempty"`
+	DistillStatus   map[string]bots.DistillStatus       `json:"distill_status,omitempty"`
 	Bots            []*wireBot                          `json:"bots"`
 	Groups          []wireBotGroup                      `json:"groups"`
 	ActiveRuns      []string                            `json:"active_runs,omitempty"`
@@ -145,6 +146,7 @@ func (s BotsSnapshot) MarshalJSON() ([]byte, error) {
 		Modes:           s.Modes,
 		Goals:           s.Goals,
 		ConnectorStatus: s.ConnectorStatus,
+		DistillStatus:   s.DistillStatus,
 		ActiveRuns:      s.ActiveRuns,
 		HostName:        s.HostName,
 		Version:         s.Version,
@@ -175,6 +177,7 @@ func (s *BotsSnapshot) UnmarshalJSON(data []byte) error {
 		Modes:           ws.Modes,
 		Goals:           ws.Goals,
 		ConnectorStatus: ws.ConnectorStatus,
+		DistillStatus:   ws.DistillStatus,
 		ActiveRuns:      ws.ActiveRuns,
 		HostName:        ws.HostName,
 		Version:         ws.Version,

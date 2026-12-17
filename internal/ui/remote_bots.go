@@ -44,24 +44,25 @@ type remoteBotsState struct {
 	inspectorTab  *ui.Signal[int]
 	memoryFileTab *ui.Signal[int]
 
-	composerDraft   *ui.Signal[string]
-	soulDraft       *ui.Signal[string]
-	soulDraftBot    string
-	hbDraft         *ui.Signal[string]
-	hbDraftBot      string
-	newUserDraft    *ui.Signal[string]
-	memory          botMemoryState
-	tidyBusy        bool
-	scrollStates    map[string]*ui.ScrollState
-	transcriptHold  func()
-	forceScroll     map[string]bool
-	expandedWorklog map[string]bool
-	diffWorkerID    string
-	diffFiles       []*DiffFile
-	diffSelected    int
-	diffLayout      *ui.Signal[int]
-	diffLoading     bool
-	diffRequestSeq  int
+	composerDraft    *ui.Signal[string]
+	soulDraft        *ui.Signal[string]
+	soulDraftBot     string
+	hbDraft          *ui.Signal[string]
+	hbDraftBot       string
+	newUserDraft     *ui.Signal[string]
+	memory           botMemoryState
+	tidyBusy         bool
+	distillDismissed map[string]time.Time
+	scrollStates     map[string]*ui.ScrollState
+	transcriptHold   func()
+	forceScroll      map[string]bool
+	expandedWorklog  map[string]bool
+	diffWorkerID     string
+	diffFiles        []*DiffFile
+	diffSelected     int
+	diffLayout       *ui.Signal[int]
+	diffLoading      bool
+	diffRequestSeq   int
 
 	// Remote modals & floating popovers
 	createOpen         *ui.Signal[bool]
@@ -980,7 +981,7 @@ func (r *remoteWorkspace) renderRemoteBotMessageRow(pal components.Palette, rb *
 			return "__missing"
 		}
 		switch m.Kind {
-		case "origin", "blocked", "user":
+		case bots.MessageKindContextReset, "origin", "blocked", "user":
 			return m.Kind
 		default:
 			return "assistant"
@@ -1156,6 +1157,8 @@ func (r *remoteWorkspace) renderRemoteBotAssistantBody(pal components.Palette, r
 func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *remoteBotsState, b *bots.Bot, m bots.BotMessage) {
 	a := r.app
 	switch m.Kind {
+	case bots.MessageKindContextReset:
+		a.renderBotContextResetDivider(pal, "rb-", m)
 	case "origin":
 		components.Inset(pal).Key("rb-orig-" + m.ID).Style(s.Padding(8, 12)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
@@ -1301,11 +1304,33 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 					if ch == nil {
 						return
 					}
+					rb.forceScroll[scrollKey] = true
 					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 						return h.ResetBotChat(ctx, b.ID, ch.ID)
 					}, func() { a.showToast(a.t("bots.toastContextReset")) })
 				})
 			})
+		})
+
+		curChatID := chatID
+		if ch != nil {
+			curChatID = ch.ID
+		}
+		var dismissedAt time.Time
+		if rb.distillDismissed != nil {
+			dismissedAt = rb.distillDismissed[b.ID]
+		}
+		a.renderBotDistillChatStrip(pal, "rb-", b, curChatID, rb.snap.DistillStatus[b.ID], dismissedAt, func() {
+			rb.inspectorOpen = true
+			rb.inspectorTab.Set(botInspMemory)
+			rb.memoryFileTab.Set(botMemMemory)
+			bumpSig(rb.rev)
+		}, func(ts time.Time) {
+			if rb.distillDismissed == nil {
+				rb.distillDismissed = map[string]time.Time{}
+			}
+			rb.distillDismissed[b.ID] = ts
+			bumpSig(rb.rev)
 		})
 	})
 
@@ -1867,6 +1892,16 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 			ui.Column().Style(s.Width(s.Fill)).Children(func() {
 				components.SettingRow(pal, a.t("bots.autoMemoryTitle"), a.t("bots.autoMemoryDesc"), func() {
 					components.Switch(pal, "rb-sw-am-"+b.ID, autoSig, a.t("bots.autoMemoryTitle"), func(bool) { toggleUpkeep("auto_memory") })
+				})
+				a.renderBotDistillSettingsAndStatus(pal, "rb-", b, rb.snap.DistillStatus[b.ID], func(prov, model string) {
+					dp, dm := prov, model
+					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+						_, err := h.PatchBot(ctx, botID, remote.BotPatchInput{
+							DistillProvider: &dp,
+							DistillModel:    &dm,
+						})
+						return err
+					}, nil)
 				})
 				components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
 					components.Switch(pal, "rb-sw-td-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { toggleUpkeep("tidy_up") })

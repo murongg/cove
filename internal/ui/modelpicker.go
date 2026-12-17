@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/components"
 
 	s "github.com/egoist/mygo/style"
@@ -16,22 +17,28 @@ import (
 // cascading Thinking-effort submenu. In an active chat a provider change
 // remains local to the composer until the next message is sent.
 type ModelPickerState struct {
-	Open        bool
-	ForSettings bool
-	ForBots     bool
-	BotTarget   string // "create" or "bot"
-	BotID       string
-	PaneID      string
-	TabID       string
-	IsBlankTab  bool
-	Provider    Provider
-	Anchor      ui.Rect
-	SubmenuIdx  int     // Index in choices whose Thinking-effort side card is open (-1 = none)
-	SubmenuTopY float32 // Vertical alignment anchor for the floating Thinking-effort card
-	CustomDraft string
-	workDir     string
-	customSig   *ui.Signal[string]
-	submenuRev  *ui.Signal[int]
+	Open           bool
+	ForSettings    bool
+	ForBots        bool
+	BotTarget      string // "create", "bot", or "distill"
+	BotID          string
+	DistillBotProv Provider
+	DistillBotMdl  string
+	DistillCurProv Provider
+	DistillCurMdl  string
+	DistillFollow  bool
+	DistillOnPick  func(prov, model string)
+	PaneID         string
+	TabID          string
+	IsBlankTab     bool
+	Provider       Provider
+	Anchor         ui.Rect
+	SubmenuIdx     int     // Index in choices whose Thinking-effort side card is open (-1 = none)
+	SubmenuTopY    float32 // Vertical alignment anchor for the floating Thinking-effort card
+	CustomDraft    string
+	workDir        string
+	customSig      *ui.Signal[string]
+	submenuRev     *ui.Signal[int]
 
 	handoffSearch *ui.Signal[string] // Non-nil while browsing agents for a new chat.
 }
@@ -732,7 +739,59 @@ func (a *App) closeModelPicker() {
 	a.ModelPicker.ForBots = false
 	a.ModelPicker.BotTarget = ""
 	a.ModelPicker.BotID = ""
+	a.ModelPicker.DistillBotProv = ""
+	a.ModelPicker.DistillBotMdl = ""
+	a.ModelPicker.DistillCurProv = ""
+	a.ModelPicker.DistillCurMdl = ""
+	a.ModelPicker.DistillFollow = false
+	a.ModelPicker.DistillOnPick = nil
 	a.ModelPicker.SubmenuIdx = -1
+	a.markOverlays()
+}
+
+func (a *App) openBotDistillModelPicker(b *bots.Bot, anchor ui.Rect, onPick func(prov, model string)) {
+	if b == nil {
+		return
+	}
+	a.closeTabContextMenu()
+	a.closeQuotaPopover()
+	a.SimplePicker.Open = false
+	if a.bots != nil {
+		a.bots.newMenuOpen = false
+		a.bots.ctxMenuKind = ""
+	}
+	if a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "distill" && a.ModelPicker.BotID == b.ID {
+		a.closeModelPicker()
+		return
+	}
+	botProv := Provider(parseBotProvider(b.Provider))
+	dp := strings.TrimSpace(b.DistillProvider)
+	dm := strings.TrimSpace(b.DistillModel)
+	follow := dp == "" && dm == ""
+	curProv := botProv
+	if dp != "" {
+		curProv = Provider(parseBotProvider(dp))
+	}
+	if curProv == "" {
+		agents := a.botSelectableAgents()
+		curProv = a.preferredAgent(agents).Provider
+	}
+	a.ModelPicker = ModelPickerState{
+		Open:           true,
+		ForBots:        true,
+		BotTarget:      "distill",
+		BotID:          b.ID,
+		Provider:       curProv,
+		Anchor:         anchor,
+		SubmenuIdx:     -1,
+		DistillBotProv: botProv,
+		DistillBotMdl:  strings.TrimSpace(b.Model),
+		DistillCurProv: curProv,
+		DistillCurMdl:  dm,
+		DistillFollow:  follow,
+		DistillOnPick:  onPick,
+	}
+	a.refreshWorkspaceModelsAsync(curProv, "")
 	a.markOverlays()
 }
 
@@ -1459,6 +1518,12 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 	}
 
 	curSelection := func() (Provider, string, string, string) {
+		if a.ModelPicker.BotTarget == "distill" {
+			if a.ModelPicker.DistillFollow {
+				return "", "", "", ""
+			}
+			return a.ModelPicker.DistillCurProv, a.ModelPicker.DistillCurMdl, "", ""
+		}
 		if a.ModelPicker.BotTarget == "bot" {
 			if mgr := a.ensureBotsManager(); mgr != nil {
 				if b := mgr.BotByID(a.ModelPicker.BotID); b != nil {
@@ -1473,6 +1538,15 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 	applyBotModel := func(prov Provider, modelID, effort, serviceTier string, keepTier bool) {
 		modelID = strings.TrimSpace(modelID)
 		effort = strings.TrimSpace(effort)
+		if a.ModelPicker.BotTarget == "distill" {
+			cb := a.ModelPicker.DistillOnPick
+			a.closeModelPicker()
+			if cb != nil {
+				cb(string(prov), modelID)
+			}
+			a.markBots()
+			return
+		}
 		prevProv, prevModel, _, prevTier := curSelection()
 		tier := strings.TrimSpace(serviceTier)
 		if keepTier {
@@ -1549,6 +1623,17 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 		choices := a.modelsForWorkspace(prov, "")
 		if len(choices) == 0 {
 			choices = []agent.ModelChoice{{ID: "", Label: a.t("model.default")}}
+		}
+		if a.ModelPicker.BotTarget == "distill" {
+			// Background distillation does not expose per-model thinking effort submenus;
+			// strip Efforts on a shallow copy so every row is a direct single-click pick.
+			flat := make([]agent.ModelChoice, len(choices))
+			copy(flat, choices)
+			for i := range flat {
+				flat[i].Efforts = nil
+				flat[i].DefaultEffort = ""
+			}
+			choices = flat
 		}
 		return prov, choices
 	}
@@ -1628,6 +1713,42 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 							}
 						})
 
+						if a.ModelPicker.BotTarget == "distill" {
+							followModelLbl := a.botAgentModelDisplay(a.ModelPicker.DistillBotProv, a.ModelPicker.DistillBotMdl, "")
+							followLbl := a.tf("bots.distill.followBotOption", map[string]any{"model": followModelLbl})
+							followAttrs := []s.Attr{
+								s.Width(s.Fill),
+								s.Padding(7, 10),
+								s.Radius(9),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+								s.Gap(8),
+								s.Cursor(s.CursorPointer),
+							}
+							if a.ModelPicker.DistillFollow {
+								followAttrs = append(followAttrs, s.Background(pal.SurfaceMuted))
+							} else {
+								followAttrs = append(followAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+							}
+							ui.ButtonBase().Key("bot-distill-follow").Label(followLbl).Style(followAttrs...).OnClick(func() {
+								cb := a.ModelPicker.DistillOnPick
+								a.closeModelPicker()
+								if cb != nil {
+									cb("", "")
+								}
+								a.markBots()
+							}).Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+									renderProviderIcon(a.ModelPicker.DistillBotProv, 13, pal)
+									ui.Text(followLbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+								})
+								if a.ModelPicker.DistillFollow {
+									ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success), s.NoShrink(true))
+								}
+							})
+							components.MenuDivider(pal)
+						}
+
 						a.renderCustomModelRow(pal, "bot-mdl-", func(customID string) {
 							applyBotModel(viewingProv, customID, "", "", false)
 						})
@@ -1641,7 +1762,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 							applyBotModel(viewingProv, modelID, effort, "", true)
 						})
 
-						if viewingProv == activeProv {
+						if a.ModelPicker.BotTarget != "distill" && viewingProv == activeProv {
 							model := speedModel(choices, activeModelID)
 							a.renderSpeedChoices(pal, "bot-speed-"+string(viewingProv), model.ServiceTiers, model.ConfiguredTier, activeTier, func(value string) {
 								applyBotModel(activeProv, activeModelID, activeEffort, value, false)
