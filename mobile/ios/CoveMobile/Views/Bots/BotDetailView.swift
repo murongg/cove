@@ -485,11 +485,7 @@ public struct BotDetailView: View {
             let isConnected = !kind.isEmpty && bot.connectors.contains(where: { $0.kind.caseInsensitiveCompare(kind) == .orderedSame && $0.enabled })
             if msg.offerStatus == "dismissed" && !isConnected {
                 HStack(spacing: 8) {
-                    Text(conn.shortMonogram)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(pal.textSecondary)
-                        .frame(width: 24, height: 24)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.surface))
+                    BotConnectorIconView(kind: conn.kind, size: 24)
                     Text(l10n.tf("bots.offerDismissed", ["name": conn.displayName]))
                         .font(.system(size: 12))
                         .foregroundStyle(pal.textMuted)
@@ -501,11 +497,7 @@ public struct BotDetailView: View {
             } else {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(alignment: .top, spacing: 10) {
-                        Text(conn.shortMonogram)
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                            .foregroundStyle(pal.text)
-                            .frame(width: 34, height: 34)
-                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(pal.surfaceMuted))
+                        BotConnectorIconView(kind: conn.kind, size: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(l10n.t("bots.offerConnectHeader"))
                                 .font(.system(size: 10.5, weight: .semibold))
@@ -1339,15 +1331,7 @@ public struct BotDetailView: View {
                         return lo.contains("err") || lo.contains("fail") || lo.contains("disconnect") || lo.contains("denied") || lo.contains("invalid")
                     } ?? false
                     HStack(spacing: 11) {
-                        Text(conn.shortMonogram)
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                            .foregroundStyle(pal.text)
-                            .frame(width: 34, height: 34)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(pal.surfaceMuted)
-                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(pal.borderSubtle, lineWidth: 1))
-                            )
+                        BotConnectorIconView(kind: conn.kind, size: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(conn.displayName)
                                 .font(.system(size: 13.5, weight: .semibold))
@@ -1570,6 +1554,7 @@ public struct BotDetailView: View {
                             Text(repo)
                                 .font(.system(size: 12, weight: on ? .semibold : .medium))
                                 .foregroundStyle(on ? pal.text : pal.textSecondary)
+                                .lineLimit(1)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -1583,6 +1568,7 @@ public struct BotDetailView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(13)
         .background(surfaceCard)
 

@@ -1,6 +1,7 @@
 package dev.cove.mobile.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,12 +22,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cove.mobile.R
 import dev.cove.mobile.model.BotAvatarSpec
 import dev.cove.mobile.model.BotItem
 import dev.cove.mobile.model.BotModel
@@ -405,5 +409,69 @@ private fun DrawScope.drawCoveMascot(mascotId: String) {
             drawCircle(Color.White, 1.1f * s, pt(37.5f, 34.5f))
             drawRoundRect(Color(0xFF93C5FD), topLeft = pt(25f, 50f), size = Size(14f * s, 3.2f * s), cornerRadius = CornerRadius(1.6f * s))
         }
+    }
+}
+
+private data class ConnectorTileSpec(
+    val drawableRes: Int,
+    val tileBgHex: String,
+    val insetRatio: Float
+)
+
+private val connectorTileSpecs = mapOf(
+    "github" to ConnectorTileSpec(R.drawable.ic_connector_github, "#FFFFFF", 0.16f),
+    "vercel" to ConnectorTileSpec(R.drawable.ic_connector_vercel, "#09090B", 0.22f),
+    "cloudflare" to ConnectorTileSpec(R.drawable.ic_connector_cloudflare, "#FFFFFF", 0.12f),
+    "supabase" to ConnectorTileSpec(R.drawable.ic_connector_supabase, "#16221C", 0.19f),
+    "neon" to ConnectorTileSpec(R.drawable.ic_connector_neon, "#0C1714", 0.19f),
+    "netlify" to ConnectorTileSpec(R.drawable.ic_connector_netlify, "#FFFFFF", 0.17f),
+    "gitlab" to ConnectorTileSpec(R.drawable.ic_connector_gitlab, "#FFFFFF", 0.15f),
+    "context7" to ConnectorTileSpec(R.drawable.ic_connector_context7, "#052E23", 0.18f),
+    "slack" to ConnectorTileSpec(R.drawable.ic_connector_slack, "#FFFFFF", 0.17f),
+    "sentry" to ConnectorTileSpec(R.drawable.ic_connector_sentry, "#FFFFFF", 0.17f),
+    "datadog" to ConnectorTileSpec(R.drawable.ic_connector_datadog, "#FFFFFF", 0.14f),
+    "posthog" to ConnectorTileSpec(R.drawable.ic_connector_posthog, "#FFFFFF", 0.12f),
+    "linear" to ConnectorTileSpec(R.drawable.ic_connector_linear, "#FFFFFF", 0.17f),
+    "atlassian" to ConnectorTileSpec(R.drawable.ic_connector_atlassian, "#FFFFFF", 0.18f),
+    "notion" to ConnectorTileSpec(R.drawable.ic_connector_notion, "#FFFFFF", 0.16f),
+    "clickup" to ConnectorTileSpec(R.drawable.ic_connector_clickup, "#FFFFFF", 0.17f),
+    "feishu" to ConnectorTileSpec(R.drawable.ic_connector_feishu, "#FFFFFF", 0.15f),
+    "telegram" to ConnectorTileSpec(R.drawable.ic_connector_telegram, "#FFFFFF", 0.12f),
+    "discord" to ConnectorTileSpec(R.drawable.ic_connector_discord, "#FFFFFF", 0.16f),
+    "google" to ConnectorTileSpec(R.drawable.ic_connector_google, "#FFFFFF", 0.18f),
+    "intercom" to ConnectorTileSpec(R.drawable.ic_connector_intercom, "#1F8DED", 0.20f),
+    "zendesk" to ConnectorTileSpec(R.drawable.ic_connector_zendesk, "#03363D", 0.21f),
+    "composio" to ConnectorTileSpec(R.drawable.ic_connector_composio, "#0F172A", 0.18f),
+    "webhook" to ConnectorTileSpec(R.drawable.ic_connector_webhook, "#1E293B", 0.20f),
+    "mcp" to ConnectorTileSpec(R.drawable.ic_connector_mcp, "#18181B", 0.19f)
+)
+
+/** Official rounded connector brand icon matching desktop `renderBotAppIcon` in `internal/ui/bots_avatars.go`. */
+@Composable
+fun BotConnectorIcon(
+    kind: String,
+    size: Dp = 36.dp,
+    modifier: Modifier = Modifier
+) {
+    val pal = LocalCovePalette.current
+    val spec = connectorTileSpecs[kind.trim().lowercase()] ?: connectorTileSpecs.getValue("mcp")
+    val shape = RoundedCornerShape(size * 0.26f)
+    val rawInner = size * (1f - 2f * spec.insetRatio)
+    val inner = if (rawInner < 10.dp) size * 0.7f else rawInner
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(parseHexColor(spec.tileBgHex))
+            .border(1.dp, pal.borderSubtle, shape),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = spec.drawableRes),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(inner)
+        )
     }
 }

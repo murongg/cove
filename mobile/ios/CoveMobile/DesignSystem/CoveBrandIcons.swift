@@ -193,3 +193,77 @@ private struct ConditionalPulse: ViewModifier {
         }
     }
 }
+
+/// Official rounded connector brand icon matching desktop `renderBotAppIcon` in
+/// `internal/ui/bots_avatars.go` verbatim (all 25 official SVGs + tile backgrounds + inset ratios).
+public struct BotConnectorIconView: View {
+    public let kind: String
+    public var size: CGFloat = 34
+
+    @Environment(\.covePalette) private var pal
+
+    public init(kind: String, size: CGFloat = 34) {
+        self.kind = kind
+        self.size = size
+    }
+
+    private struct Spec {
+        let assetName: String
+        let tileBgHex: String
+        let insetRatio: CGFloat
+    }
+
+    private static let specs: [String: Spec] = [
+        "github":     Spec(assetName: "connector-github",     tileBgHex: "#FFFFFF", insetRatio: 0.16),
+        "vercel":     Spec(assetName: "connector-vercel",     tileBgHex: "#09090B", insetRatio: 0.22),
+        "cloudflare": Spec(assetName: "connector-cloudflare", tileBgHex: "#FFFFFF", insetRatio: 0.12),
+        "supabase":   Spec(assetName: "connector-supabase",   tileBgHex: "#16221C", insetRatio: 0.19),
+        "neon":       Spec(assetName: "connector-neon",       tileBgHex: "#0C1714", insetRatio: 0.19),
+        "netlify":    Spec(assetName: "connector-netlify",    tileBgHex: "#FFFFFF", insetRatio: 0.17),
+        "gitlab":     Spec(assetName: "connector-gitlab",     tileBgHex: "#FFFFFF", insetRatio: 0.15),
+        "context7":   Spec(assetName: "connector-context7",   tileBgHex: "#052E23", insetRatio: 0.18),
+        "slack":      Spec(assetName: "connector-slack",      tileBgHex: "#FFFFFF", insetRatio: 0.17),
+        "sentry":     Spec(assetName: "connector-sentry",     tileBgHex: "#FFFFFF", insetRatio: 0.17),
+        "datadog":    Spec(assetName: "connector-datadog",    tileBgHex: "#FFFFFF", insetRatio: 0.14),
+        "posthog":    Spec(assetName: "connector-posthog",    tileBgHex: "#FFFFFF", insetRatio: 0.12),
+        "linear":     Spec(assetName: "connector-linear",     tileBgHex: "#FFFFFF", insetRatio: 0.17),
+        "atlassian":  Spec(assetName: "connector-atlassian",  tileBgHex: "#FFFFFF", insetRatio: 0.18),
+        "notion":     Spec(assetName: "connector-notion",     tileBgHex: "#FFFFFF", insetRatio: 0.16),
+        "clickup":    Spec(assetName: "connector-clickup",    tileBgHex: "#FFFFFF", insetRatio: 0.17),
+        "feishu":     Spec(assetName: "connector-feishu",     tileBgHex: "#FFFFFF", insetRatio: 0.15),
+        "telegram":   Spec(assetName: "connector-telegram",   tileBgHex: "#FFFFFF", insetRatio: 0.12),
+        "discord":    Spec(assetName: "connector-discord",    tileBgHex: "#FFFFFF", insetRatio: 0.16),
+        "google":     Spec(assetName: "connector-google",     tileBgHex: "#FFFFFF", insetRatio: 0.18),
+        "intercom":   Spec(assetName: "connector-intercom",   tileBgHex: "#1F8DED", insetRatio: 0.20),
+        "zendesk":    Spec(assetName: "connector-zendesk",    tileBgHex: "#03363D", insetRatio: 0.21),
+        "composio":   Spec(assetName: "connector-composio",   tileBgHex: "#0F172A", insetRatio: 0.18),
+        "webhook":    Spec(assetName: "connector-webhook",    tileBgHex: "#1E293B", insetRatio: 0.20),
+        "mcp":        Spec(assetName: "connector-mcp",        tileBgHex: "#18181B", insetRatio: 0.19)
+    ]
+
+    public var body: some View {
+        let key = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let spec = Self.specs[key] ?? Self.specs["mcp"]!
+        let radius = size * 0.26
+        let rawInner = size * (1 - 2 * spec.insetRatio)
+        let inner = rawInner < 10 ? size * 0.7 : rawInner
+
+        ZStack {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(Color(hexString: spec.tileBgHex) ?? .white)
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(pal.borderSubtle, lineWidth: 1)
+                )
+
+            Image(spec.assetName)
+                .resizable()
+                .renderingMode(.original)
+                .scaledToFit()
+                .frame(width: inner, height: inner)
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}

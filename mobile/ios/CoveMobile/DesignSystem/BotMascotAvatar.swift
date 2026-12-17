@@ -81,7 +81,7 @@ public struct BotAvatarSpec: Equatable, Sendable {
     }
 }
 
-private extension Color {
+extension Color {
     init?(hexString: String) {
         let cleaned = hexString.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
         guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else { return nil }

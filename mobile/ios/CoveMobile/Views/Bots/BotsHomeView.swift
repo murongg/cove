@@ -593,36 +593,49 @@ public struct BotFlowWrap: Layout {
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
+        let childProposal = maxWidth.isFinite ? ProposedViewSize(width: maxWidth, height: nil) : .unspecified
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
+        var maxRowWidth: CGFloat = 0
         for sub in subviews {
-            let size = sub.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > maxWidth {
+            let raw = sub.sizeThatFits(childProposal)
+            let w = maxWidth.isFinite ? min(raw.width, maxWidth) : raw.width
+            let h = raw.height
+            if x > 0 && x + w > maxWidth {
                 x = 0
                 y += rowHeight + spacing
                 rowHeight = 0
             }
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            let rightEdge = x + w
+            maxRowWidth = max(maxRowWidth, rightEdge)
+            x = rightEdge + spacing
+            rowHeight = max(rowHeight, h)
         }
-        return CGSize(width: min(maxWidth, x), height: y + rowHeight)
+        // Return the proposed width when finite so parent cards never shrink to the last row's width
+        // and cause extra wrapping/overflow during placeSubviews.
+        let finalWidth = maxWidth.isFinite ? maxWidth : maxRowWidth
+        return CGSize(width: finalWidth, height: y + rowHeight)
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        let childProposal = ProposedViewSize(width: maxWidth, height: nil)
         var x = bounds.minX
         var y = bounds.minY
         var rowHeight: CGFloat = 0
         for sub in subviews {
-            let size = sub.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
+            let raw = sub.sizeThatFits(childProposal)
+            let w = min(raw.width, maxWidth)
+            let h = raw.height
+            if x > bounds.minX && x + w > bounds.maxX + 0.5 {
                 x = bounds.minX
                 y += rowHeight + spacing
                 rowHeight = 0
             }
-            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: h))
+            x += w + spacing
+            rowHeight = max(rowHeight, h)
         }
     }
 }

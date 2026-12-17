@@ -840,15 +840,7 @@ fun BotDetailScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(34.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(pal.surfaceMuted),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(conn.shortMonogram, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = pal.text)
-                                                }
+                                                BotConnectorIcon(kind = conn.kind, size = 36.dp)
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(conn.displayName, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
                                                     if (conn.target.isNotEmpty()) {
@@ -1327,7 +1319,7 @@ private fun BotChatMessageRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(conn.shortMonogram, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = pal.textSecondary)
+                    BotConnectorIcon(kind = conn.kind, size = 24.dp)
                     Text(l10n.tf("bots.offerDismissed", mapOf("name" to conn.displayName)), fontSize = 12.sp, color = pal.textMuted)
                 }
             } else {
@@ -1342,12 +1334,7 @@ private fun BotChatMessageRow(
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(pal.surfaceMuted),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(conn.shortMonogram, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = pal.text)
-                        }
+                        BotConnectorIcon(kind = conn.kind, size = 36.dp)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(l10n.t("bots.offerConnectHeader"), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = pal.textMuted)
                             Text(conn.displayName, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
