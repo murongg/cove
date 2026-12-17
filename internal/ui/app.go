@@ -76,20 +76,20 @@ type App struct {
 	FontPicker        FontPickerState
 
 	// Online software updater state, version metadata, and test hooks.
-	AppVersion             string
-	Updater                *updater.Client
-	Update                 UpdateState
-	DisableAutoUpdate      bool
-	SkippedVersion         string
+	AppVersion              string
+	Updater                 *updater.Client
+	Update                  UpdateState
+	DisableAutoUpdate       bool
+	SkippedVersion          string
 	stageUpdateFunc         func(archivePath, version, execPath string) (*updater.StagedUpdate, error)
 	applyUpdateFunc         func(*updater.StagedUpdate) error
 	checkResidentUpdateFunc func(context.Context) (remote.SyncStatus, error)
 	quitAppFunc             func()
 	closeOnce               sync.Once
-	openURLFunc            func(string)
-	probeConnectorCLIsFunc func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
-	attachmentDir          string
-	pickFilesFunc          func() ([]string, error)
+	openURLFunc             func(string)
+	probeConnectorCLIsFunc  func(context.Context, bots.ConnectorKind) []bots.ConnectorCLIStatus
+	attachmentDir           string
+	pickFilesFunc           func() ([]string, error)
 
 	// OnLocaleChanged notifies the desktop host (e.g. main.go menu bar) when
 	// the active UI locale changes from anywhere in the UI.
