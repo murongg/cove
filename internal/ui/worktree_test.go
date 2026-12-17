@@ -315,3 +315,86 @@ func TestAddLocalRepoErrorToastClassification(t *testing.T) {
 		t.Fatalf("unexpected generic git error toast: %q", other)
 	}
 }
+
+func TestExistingWorktreePickerShowsDetachedWorktreeLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locale string
+		dark   bool
+	}{
+		{"light-en", "en", false},
+		{"dark-zh", "zh-Hans", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			defer app.Close()
+			app.Repos = []Repo{{ID: "repo", Path: "/mock/project", Name: "Example", BaseBranch: "main"}}
+			app.Threads = []*Thread{{
+				ID:           "wt-detached",
+				RepoID:       "repo",
+				Title:        "Detached session",
+				Branch:       "",
+				BaseBranch:   "main",
+				WorktreePath: "/mock/jj-checkout",
+				Workspace:    WorkspaceWorktree,
+				Status:       StatusReady,
+			}}
+			app.resetChatPanes()
+			tab := app.openBlankTab(app.focusedPane())
+			tab.NewRepoIdx = 0
+			tab.NewSessionMode = NewSessionExistingWorktree
+			app.syncExistingWorktreeTarget(tab, app.Repos[0])
+			app.Sync()
+			tester.Frame()
+
+			opts := app.existingWorktreesForRepo("repo")
+			if len(opts) != 1 || opts[0].ShortBranch != "jj-checkout" {
+				t.Fatalf("existingWorktreesForRepo = %+v, want single option labeled jj-checkout", opts)
+			}
+			if tester.HasText(app.t("blank.noExistingWorktrees")) {
+				t.Fatalf("detached worktree pill fell back to empty state %q", app.t("blank.noExistingWorktrees"))
+			}
+			if !tester.HasExactText("jj-checkout ▾") {
+				t.Fatalf("expected detached worktree pill %q to be visible", "jj-checkout ▾")
+			}
+
+			// Open existing-worktree picker and verify the option row has a visible label.
+			if err := tester.Click("jj-checkout ▾"); err != nil {
+				t.Fatalf("click detached worktree pill: %v", err)
+			}
+			tester.Frame()
+			if !app.SimplePicker.Open || app.SimplePicker.Kind != "worktree" {
+				t.Fatalf("expected worktree picker to open, got %+v", app.SimplePicker)
+			}
+			if !tester.HasExactText("jj-checkout") {
+				t.Fatalf("expected picker row labeled %q", "jj-checkout")
+			}
+
+			// Custom sidebar worktree rename must also appear in both picker and pill.
+			key := worktreeGroupKey(app.Threads[0])
+			app.WorktreeNames = map[string]string{key: "Custom JJ"}
+			app.Sync()
+			tester.Frame()
+			if !tester.HasExactText("Custom JJ ▾") {
+				t.Fatalf("expected renamed detached worktree pill %q", "Custom JJ ▾")
+			}
+			if !tester.HasExactText("Custom JJ") {
+				t.Fatalf("expected renamed detached worktree picker row %q", "Custom JJ")
+			}
+
+			// Starting a session in this detached worktree must not invent a random branch name.
+			app.SimplePicker.Open = false
+			tab.NewPrompt = "inspect detached workspace"
+			app.createThreadInTab(app.focusedPane(), tab)
+			app.Sync()
+			tester.Frame()
+			created := app.activeThread()
+			if created == nil || created.WorktreePath != "/mock/jj-checkout" {
+				t.Fatalf("unexpected created thread: %+v", created)
+			}
+			if created.Branch != "" {
+				t.Fatalf("expected detached worktree session to keep empty Branch, got %q", created.Branch)
+			}
+		})
+	}
+}

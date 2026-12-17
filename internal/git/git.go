@@ -76,7 +76,11 @@ func ListWorktrees(ctx context.Context, repoRoot string) ([]WorktreeInfo, error)
 		// Skip the main repository checkout; only surface isolated task worktrees.
 		if canon != canonicalRoot {
 			if curBranch == "" {
-				curBranch = filepath.Base(curPath)
+				if label := JJWorkspaceLabel(ctx, curPath); label != "" {
+					curBranch = label
+				} else {
+					curBranch = filepath.Base(curPath)
+				}
 			}
 			res = append(res, WorktreeInfo{Path: curPath, Branch: curBranch})
 		}
