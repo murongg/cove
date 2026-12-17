@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,8 +26,18 @@ func (a *App) renderBotSplit(content func(), current func() *bots.Bot, inspector
 	// Only visibility changes should rebuild the split, never streaming updates.
 	ui.Show(func() bool { return current() != nil }, func() {
 		ui.Split(a.sig.botPanelWidth, center, func() {
-			ui.Dynamic(func() {
+			// Key the inspector by bot ID so streaming chunks and resident refreshes
+			// update sections in place without remounting the ScrollView or file editors.
+			ui.DynamicOn(func() string {
 				if b := current(); b != nil {
+					return b.ID
+				}
+				return ""
+			}, func(botID string) {
+				if botID == "" {
+					return
+				}
+				if b := ui.Untrack(current); b != nil {
 					inspector(b)
 				}
 			})
@@ -38,49 +49,75 @@ func (a *App) renderBotSplit(content func(), current func() *bots.Bot, inspector
 
 func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 	st := a.ensureBotsState()
-	needsCount := botNeedsCount(b)
+	botID := b.ID
+	inspScroll := a.botScrollState("insp:" + botID)
+	ui.Watch(st.inspectorTab.Get, func(tab, prev int) {
+		if tab != prev {
+			inspScroll.ScrollTo(0, 0)
+		}
+	})
 
-	ui.Column().Key("bot-inspector-"+b.ID).Style(
+	ui.Column().Key("bot-inspector-"+botID).Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(pal.Background), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
 		// 5-Tab Segmented Bar
 		ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
-			homeLbl := a.t("bots.insp.home")
-			if needsCount > 0 {
-				homeLbl = fmt.Sprintf("%s %d", homeLbl, needsCount)
-			}
-			components.Segmented(pal, st.inspectorTab, true,
-				homeLbl,
-				a.t("bots.insp.connectors"),
-				a.t("bots.insp.memory"),
-				a.t("bots.insp.security"),
-				a.t("bots.insp.diff"),
-			)
+			ui.DynamicOn(func() string {
+				a.sig.botsRev.Get()
+				needsCount := 0
+				if cur := st.mgr.BotByID(botID); cur != nil {
+					needsCount = botNeedsCount(cur)
+				}
+				return fmt.Sprintf("%s:%d", a.sig.locale.Get(), needsCount)
+			}, func(_ string) {
+				needsCount := 0
+				if cur := st.mgr.BotByID(botID); cur != nil {
+					needsCount = botNeedsCount(cur)
+				}
+				homeLbl := a.t("bots.insp.home")
+				if needsCount > 0 {
+					homeLbl = fmt.Sprintf("%s %d", homeLbl, needsCount)
+				}
+				components.Segmented(pal, st.inspectorTab, true,
+					homeLbl,
+					a.t("bots.insp.connectors"),
+					a.t("bots.insp.memory"),
+					a.t("bots.insp.security"),
+					a.t("bots.insp.diff"),
+				)
+			})
 		})
 
-		// Tab Body
-		ui.ScrollView().Key("bot-insp-scroll-"+b.ID).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(12, 14)).Children(func() {
+		// Tab Body — keep the outer ScrollView stably mounted and TrackScroll-backed
+		// so botsRev refreshes preserve the user's reading position.
+		ui.ScrollView().Key("bot-insp-scroll-"+botID).TrackScroll(inspScroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(12, 14)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
-				ui.Dynamic(func() {
-					a.sig.botsRev.Get()
-					// A resident refresh replaces the bot snapshot while the inspector stays mounted.
-					b := st.mgr.BotByID(b.ID)
-					if b == nil {
+				ui.DynamicOn(func() string {
+					return fmt.Sprintf("%s:%d", a.sig.locale.Get(), st.inspectorTab.Get())
+				}, func(_ string) {
+					if st.inspectorTab.Peek() == botInspMemory {
+						a.renderBotInspMemory(pal, botID)
 						return
 					}
-					switch st.inspectorTab.Get() {
-					case botInspConnectors:
-						a.renderBotInspConnectors(pal, b)
-					case botInspMemory:
-						a.renderBotInspMemory(pal, b)
-					case botInspSecurity:
-						a.renderBotInspSecurity(pal, b)
-					case botInspDiff:
-						a.renderBotInspDiff(pal, b)
-					default:
-						a.renderBotInspHome(pal, b)
-					}
+					ui.Dynamic(func() {
+						a.sig.botsRev.Get()
+						// A resident refresh replaces the bot snapshot while the inspector stays mounted.
+						cur := st.mgr.BotByID(botID)
+						if cur == nil {
+							return
+						}
+						switch st.inspectorTab.Peek() {
+						case botInspConnectors:
+							a.renderBotInspConnectors(pal, cur)
+						case botInspSecurity:
+							a.renderBotInspSecurity(pal, cur)
+						case botInspDiff:
+							a.renderBotInspDiff(pal, cur)
+						default:
+							a.renderBotInspHome(pal, cur)
+						}
+					})
 				})
 			})
 		})
@@ -92,8 +129,10 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 		).Children(func() {
 			dir := st.mgr.Store().BotDir(b.Slug)
 			ui.Text(shortenLocalDisplayPath(dir, "")).Tooltip(dir).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
-			components.SecondaryButton(pal, a.t("bots.simulateShort"), nil).Key("insp-foot-sim").OnClick(func() {
-				a.openSimInboundModal()
+			ui.DynamicOn(a.sig.locale.Get, func(_ string) {
+				components.SecondaryButton(pal, a.t("bots.simulateShort"), nil).Key("insp-foot-sim").OnClick(func() {
+					a.openSimInboundModal()
+				})
 			})
 		})
 	})
@@ -424,61 +463,103 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 	}
 }
 
-func (a *App) renderBotInspMemory(pal components.Palette, b *bots.Bot) {
+func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 	st := a.ensureBotsState()
 	mgr := a.ensureBotsManager()
 
 	components.CompactSegmented(pal, st.memoryFileTab, "SOUL", "MEMORY", "HEARTBEAT", "AGENTS", "JSON")
 
-	switch st.memoryFileTab.Get() {
-	case botMemSoul, botMemHeartbeat:
-		key, name, draft, stored, update := "soul-editor-", "SOUL.md", st.soulDraft, b.Soul, mgr.UpdateSoul
-		if st.memoryFileTab.Peek() == botMemHeartbeat {
-			key, name, draft, stored, update = "hb-editor-", "HEARTBEAT.md", st.heartbeatDraft, b.Heartbeat, mgr.UpdateHeartbeat
-		}
-		a.renderBotFile(pal, key+b.ID, name, draft, stored, func(value string, done func()) {
-			if err := update(b.ID, value); err != nil {
-				a.showToast(err.Error())
-				return
-			}
-			done()
-		})
-	case botMemMemory:
-		a.renderBotMemories(pal, &st.memory, b.ID, mgr.MemoryEntries(b.ID), func(change memoryChange, done func(error)) {
-			go func() {
-				var err error
-				switch {
-				case change.forget:
-					err = mgr.ForgetMemory(b.ID, change.ID)
-				case change.ID != "":
-					err = mgr.UpdateMemory(b.ID, change.ID, change.Fact)
-				default:
-					_, err = mgr.AddMemory(b.ID, change.Fact)
+	// Mount file editors outside botsRev so chat streaming and resident refreshes
+	// never remount SOUL.md / HEARTBEAT.md / AGENTS.md / bot.json or reset their scroll.
+	ui.DynamicOn(st.memoryFileTab.Get, func(tab int) {
+		switch tab {
+		case botMemSoul, botMemHeartbeat:
+			key, name, draft, update := "soul-editor-", "SOUL.md", st.soulDraft, mgr.UpdateSoul
+			storedFn := func() string {
+				a.sig.botsRev.Get()
+				if cur := mgr.BotByID(botID); cur != nil {
+					return cur.Soul
 				}
-				a.postOnUI(func() { done(err) })
-			}()
-		})
-	case botMemAgents:
-		managed := bots.RenderManagedAgentsMD(b, mgr.Store().BotDir(b.Slug))
-		a.renderBotFile(pal, "agents-view-"+b.ID, "AGENTS.md", nil, managed, nil)
-	default:
-		raw, _ := json.MarshalIndent(b, "", "  ")
-		a.renderBotFile(pal, "json-view-"+b.ID, "bot.json", nil, string(raw), nil)
-	}
-
-	// Abilities (SKILL.md) + Upkeep switches
-	ui.Text(a.tf("bots.insp.abilities", map[string]any{"count": len(b.Abilities)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
-	if len(b.Abilities) > 0 {
-		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-			for _, abItem := range b.Abilities {
-				ab := abItem
-				components.RemovableChip(pal, "rm-ab-"+b.ID+"-"+ab, ab, icons.closeX).OnClick(func() {
-					_ = mgr.RemoveAbility(b.ID, ab)
-					a.showToast(a.tf("bots.toastAbilityRemoved", map[string]any{"name": ab}))
-				})
+				return ""
 			}
-		})
-	}
+			if tab == botMemHeartbeat {
+				key, name, draft, update = "hb-editor-", "HEARTBEAT.md", st.heartbeatDraft, mgr.UpdateHeartbeat
+				storedFn = func() string {
+					a.sig.botsRev.Get()
+					if cur := mgr.BotByID(botID); cur != nil {
+						return cur.Heartbeat
+					}
+					return ""
+				}
+			}
+			a.renderBotReactiveFile(pal, key+botID, name, draft, storedFn, func(value string, done func()) {
+				if err := update(botID, value); err != nil {
+					a.showToast(err.Error())
+					return
+				}
+				done()
+			})
+		case botMemMemory:
+			entriesMemo := ui.NewMemoFunc(func() []bots.MemoryEntry {
+				a.sig.botsRev.Get()
+				return mgr.MemoryEntries(botID)
+			}, slices.Equal)
+			ui.Dynamic(func() {
+				a.renderBotMemories(pal, &st.memory, botID, entriesMemo.Get(), func(change memoryChange, done func(error)) {
+					go func() {
+						var err error
+						switch {
+						case change.forget:
+							err = mgr.ForgetMemory(botID, change.ID)
+						case change.ID != "":
+							err = mgr.UpdateMemory(botID, change.ID, change.Fact)
+						default:
+							_, err = mgr.AddMemory(botID, change.Fact)
+						}
+						a.postOnUI(func() { done(err) })
+					}()
+				})
+			})
+		case botMemAgents:
+			a.renderBotReactiveFile(pal, "agents-view-"+botID, "AGENTS.md", nil, func() string {
+				a.sig.botsRev.Get()
+				if cur := mgr.BotByID(botID); cur != nil {
+					return bots.RenderManagedAgentsMD(cur, mgr.Store().BotDir(cur.Slug))
+				}
+				return ""
+			}, nil)
+		default:
+			a.renderBotReactiveFile(pal, "json-view-"+botID, "bot.json", nil, func() string {
+				a.sig.botsRev.Get()
+				if cur := mgr.BotByID(botID); cur != nil {
+					raw, _ := json.MarshalIndent(cur, "", "  ")
+					return string(raw)
+				}
+				return ""
+			}, nil)
+		}
+	})
+
+	// Abilities (SKILL.md)
+	ui.Dynamic(func() {
+		a.sig.botsRev.Get()
+		b := mgr.BotByID(botID)
+		if b == nil {
+			return
+		}
+		ui.Text(a.tf("bots.insp.abilities", map[string]any{"count": len(b.Abilities)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+		if len(b.Abilities) > 0 {
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, abItem := range b.Abilities {
+					ab := abItem
+					components.RemovableChip(pal, "rm-ab-"+b.ID+"-"+ab, ab, icons.closeX).OnClick(func() {
+						_ = mgr.RemoveAbility(b.ID, ab)
+						a.showToast(a.tf("bots.toastAbilityRemoved", map[string]any{"name": ab}))
+					})
+				}
+			})
+		}
+	})
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		components.TextField(pal, "add-ab-input", st.newAbilityDraft, a.t("bots.addAbilityPlaceholder")).Style(s.Grow(1))
 		components.SecondaryButton(pal, a.t("bots.add"), nil).Key("add-ab-btn").OnClick(func() {
@@ -487,68 +568,75 @@ func (a *App) renderBotInspMemory(pal components.Palette, b *bots.Bot) {
 				return
 			}
 			st.newAbilityDraft.Set("")
-			if err := mgr.AddAbility(b.ID, name, ""); err == nil {
+			if err := mgr.AddAbility(botID, name, ""); err == nil {
 				a.showToast(a.tf("bots.toastAbilityAdded", map[string]any{"name": name}))
 			}
 		})
 	})
 
-	tidySig := ui.NewSignal(b.TidyUp)
-	lookSig := ui.NewSignal(b.LookAround)
-	autoMemSig := ui.NewSignal(b.AutoMemory)
-	components.Card(pal).Style(s.Padding(4, 12)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			components.SettingRow(pal, a.t("bots.autoMemoryTitle"), a.t("bots.autoMemoryDesc"), func() {
-				components.Switch(pal, "sw-automem-"+b.ID, autoMemSig, a.t("bots.autoMemoryTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "auto_memory") })
-			})
-			components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
-				components.Switch(pal, "sw-tidy-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "tidy_up") })
-			})
-			components.SettingRow(pal, a.t("bots.lookAroundTitle"), a.t("bots.lookAroundDesc"), func() {
-				components.Switch(pal, "sw-look-"+b.ID, lookSig, a.t("bots.lookAroundTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "look_around") })
+	// Upkeep switches + Tidy buttons
+	ui.Dynamic(func() {
+		a.sig.botsRev.Get()
+		b := mgr.BotByID(botID)
+		if b == nil {
+			return
+		}
+		tidySig := ui.NewSignal(b.TidyUp)
+		lookSig := ui.NewSignal(b.LookAround)
+		autoMemSig := ui.NewSignal(b.AutoMemory)
+		components.Card(pal).Style(s.Padding(4, 12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				components.SettingRow(pal, a.t("bots.autoMemoryTitle"), a.t("bots.autoMemoryDesc"), func() {
+					components.Switch(pal, "sw-automem-"+b.ID, autoMemSig, a.t("bots.autoMemoryTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "auto_memory") })
+				})
+				components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
+					components.Switch(pal, "sw-tidy-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "tidy_up") })
+				})
+				components.SettingRow(pal, a.t("bots.lookAroundTitle"), a.t("bots.lookAroundDesc"), func() {
+					components.Switch(pal, "sw-look-"+b.ID, lookSig, a.t("bots.lookAroundTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "look_around") })
+				})
 			})
 		})
-	})
-	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-		if st.tidyBusy {
-			ui.Row().Key("btn-run-tidy-busy").Style(s.Padding(6, 12), s.Radius(components.RadiusControl), s.Background(pal.SurfaceMuted), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
-				ui.Text(a.t("bots.tidyingUp")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
-			})
-		} else {
-			components.SecondaryButton(pal, a.t("bots.runTidyUp"), nil).Key("btn-run-tidy").OnClick(func() {
-				if a.Runner == nil {
-					removed, _ := mgr.TidyUpBotMemory(b.ID)
-					a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": removed}))
-					return
-				}
-				st.tidyBusy = true
-				botID := b.ID
-				a.markBots()
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-					defer cancel()
-					res, err := mgr.TidyUpBotMemoryWithContext(ctx, botID)
-					a.postOnUI(func() {
-						st.tidyBusy = false
-						if err != nil {
-							a.showToast(err.Error())
-						} else if res.UsedLLM {
-							a.showToast(a.tf("bots.toastTidySemantic", map[string]any{"before": res.BeforeCount, "after": res.AfterCount}))
-						} else {
-							a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": res.Removed}))
-						}
-						a.markBots()
-					})
-				}()
-			})
-		}
-		components.GhostButton(pal, a.t("bots.undoTidyUp"), nil, pal.TextSecondary, false).Key("btn-undo-tidy").OnClick(func() {
-			if err := mgr.UndoTidyUp(b.ID); err != nil {
-				a.showToast(a.t("bots.toastNoUndo"))
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			if st.tidyBusy {
+				ui.Row().Key("btn-run-tidy-busy").Style(s.Padding(6, 12), s.Radius(components.RadiusControl), s.Background(pal.SurfaceMuted), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+					ui.Text(a.t("bots.tidyingUp")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+				})
 			} else {
-				a.showToast(a.t("bots.toastUndoDone"))
+				components.SecondaryButton(pal, a.t("bots.runTidyUp"), nil).Key("btn-run-tidy").OnClick(func() {
+					if a.Runner == nil {
+						removed, _ := mgr.TidyUpBotMemory(b.ID)
+						a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": removed}))
+						return
+					}
+					st.tidyBusy = true
+					a.markBots()
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+						defer cancel()
+						res, err := mgr.TidyUpBotMemoryWithContext(ctx, botID)
+						a.postOnUI(func() {
+							st.tidyBusy = false
+							if err != nil {
+								a.showToast(err.Error())
+							} else if res.UsedLLM {
+								a.showToast(a.tf("bots.toastTidySemantic", map[string]any{"before": res.BeforeCount, "after": res.AfterCount}))
+							} else {
+								a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": res.Removed}))
+							}
+							a.markBots()
+						})
+					}()
+				})
 			}
+			components.GhostButton(pal, a.t("bots.undoTidyUp"), nil, pal.TextSecondary, false).Key("btn-undo-tidy").OnClick(func() {
+				if err := mgr.UndoTidyUp(b.ID); err != nil {
+					a.showToast(a.t("bots.toastNoUndo"))
+				} else {
+					a.showToast(a.t("bots.toastUndoDone"))
+				}
+			})
 		})
 	})
 }

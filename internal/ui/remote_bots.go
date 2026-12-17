@@ -52,6 +52,7 @@ type remoteBotsState struct {
 	memory          botMemoryState
 	tidyBusy        bool
 	scrollStates    map[string]*ui.ScrollState
+	transcriptHold  func()
 	forceScroll     map[string]bool
 	expandedWorklog map[string]bool
 	diffWorkerID    string
@@ -845,7 +846,10 @@ func (r *remoteWorkspace) renderRemoteBotTranscript(pal components.Palette, rb *
 	a := r.app
 	scrollSt := rb.scrollState(scrollKey)
 	ui.Box().Key("rb-scroll-wrap-"+scrollKey).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		list := ui.List(func() []string {
+		// Memoize the row ID list with slices.Equal so streaming chunks that mutate
+		// an existing row never mark the virtual list stale and wipe measured heights
+		// (which would cause upward wheel scrolls to snap back to the bottom).
+		idsMemo := ui.NewMemoFunc(func() []string {
 			rb.rev.Get()
 			msgs := msgsFn()
 			ids := make([]string, len(msgs))
@@ -853,7 +857,8 @@ func (r *remoteWorkspace) renderRemoteBotTranscript(pal components.Palette, rb *
 				ids[i] = m.ID
 			}
 			return ids
-		}, func(id string) string { return id }, func(msgID string, _ ui.ListRow) {
+		}, slices.Equal)
+		list := ui.List(idsMemo.Get, func(id string) string { return id }, func(msgID string, _ ui.ListRow) {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740)).Children(func() {
 					ui.Dynamic(func() {
@@ -870,6 +875,13 @@ func (r *remoteWorkspace) renderRemoteBotTranscript(pal components.Palette, rb *
 			})
 		}).RowStyle(s.Width(s.Fill)).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(18, 24, 24, 24), s.Gap(14)).EstimatedRowHeight(96)
 		list.FollowEnd().Key("rb-scroll-" + scrollKey).TrackScroll(scrollSt)
+		if ui.Untrack(func() bool { return scrollSt.Y() < scrollSt.MaxY() }) {
+			list.HoldPlace()
+		}
+		rb.transcriptHold = list.HoldPlace
+		ui.OnCleanup(func() {
+			rb.transcriptHold = nil
+		})
 		ui.Effect(func() {
 			rb.rev.Get()
 			if rb.forceScroll[scrollKey] {
@@ -960,7 +972,12 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 			a.renderBotTriggerHeader(pal, "rb", m, triggerKind, triggerLabel)
 			// Keep remote worklog disclosure isolated from local bots state and bump
 			// rb.rev so this remote transcript row re-renders on click.
-			a.renderBotWorklogWithState(pal, m, rb.expandedWorklog, func() { bumpSig(rb.rev) })
+			a.renderBotWorklogWithState(pal, m, rb.expandedWorklog, func() {
+				if rb.transcriptHold != nil {
+					rb.transcriptHold()
+				}
+				bumpSig(rb.rev)
+			})
 			m.Text = bodyText
 			if m.Streaming && strings.TrimSpace(m.Text) == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
@@ -1305,35 +1322,67 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 
 func (r *remoteWorkspace) renderRemoteBotInspector(pal components.Palette, rb *remoteBotsState, b *bots.Bot) {
 	a := r.app
-	needs := botNeedsCount(b)
-	homeLbl := a.t("bots.insp.home")
-	if needs > 0 {
-		homeLbl = fmt.Sprintf("%s %d", homeLbl, needs)
-	}
+	botID := b.ID
+	inspScroll := rb.scrollState("insp:" + botID)
+	ui.Watch(rb.inspectorTab.Get, func(tab, prev int) {
+		if tab != prev {
+			inspScroll.ScrollTo(0, 0)
+		}
+	})
 
-	ui.Column().Key("rb-insp-"+b.ID).Style(
+	ui.Column().Key("rb-insp-"+botID).Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(pal.Background), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
-			components.Segmented(pal, rb.inspectorTab, true,
-				homeLbl, a.t("bots.insp.connectors"), a.t("bots.insp.memory"), a.t("bots.insp.security"), a.t("bots.insp.diff"),
-			)
-		})
-		ui.ScrollView().Key("rb-insp-scroll-"+b.ID).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(12)).Children(func() {
-				switch rb.inspectorTab.Get() {
-				case botInspHome:
-					r.renderRemoteInspHome(pal, rb, b)
-				case botInspConnectors:
-					r.renderRemoteInspConnectors(pal, rb, b)
-				case botInspMemory:
-					r.renderRemoteInspMemory(pal, rb, b)
-				case botInspSecurity:
-					r.renderRemoteInspSecurity(pal, rb, b)
-				default:
-					r.renderRemoteInspDiff(pal, rb, b)
+			ui.DynamicOn(func() string {
+				rb.rev.Get()
+				needs := 0
+				if cur := rb.botByID(botID); cur != nil {
+					needs = botNeedsCount(cur)
 				}
+				return fmt.Sprintf("%s:%d", a.sig.locale.Get(), needs)
+			}, func(_ string) {
+				needs := 0
+				if cur := rb.botByID(botID); cur != nil {
+					needs = botNeedsCount(cur)
+				}
+				homeLbl := a.t("bots.insp.home")
+				if needs > 0 {
+					homeLbl = fmt.Sprintf("%s %d", homeLbl, needs)
+				}
+				components.Segmented(pal, rb.inspectorTab, true,
+					homeLbl, a.t("bots.insp.connectors"), a.t("bots.insp.memory"), a.t("bots.insp.security"), a.t("bots.insp.diff"),
+				)
+			})
+		})
+		ui.ScrollView().Key("rb-insp-scroll-"+botID).TrackScroll(inspScroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(12)).Children(func() {
+				ui.DynamicOn(func() string {
+					return fmt.Sprintf("%s:%d", a.sig.locale.Get(), rb.inspectorTab.Get())
+				}, func(_ string) {
+					if rb.inspectorTab.Peek() == botInspMemory {
+						r.renderRemoteInspMemory(pal, rb, botID)
+						return
+					}
+					ui.Dynamic(func() {
+						rb.rev.Get()
+						cur := rb.botByID(botID)
+						if cur == nil {
+							return
+						}
+						switch rb.inspectorTab.Peek() {
+						case botInspHome:
+							r.renderRemoteInspHome(pal, rb, cur)
+						case botInspConnectors:
+							r.renderRemoteInspConnectors(pal, rb, cur)
+						case botInspSecurity:
+							r.renderRemoteInspSecurity(pal, rb, cur)
+						default:
+							r.renderRemoteInspDiff(pal, rb, cur)
+						}
+					})
+				})
 			})
 		})
 	})
@@ -1512,102 +1561,134 @@ func remoteConnectorState(statuses map[string]string, b *bots.Bot, c bots.Connec
 	}
 }
 
-func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *remoteBotsState, b *bots.Bot) {
+func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *remoteBotsState, botID string) {
 	a := r.app
 	components.CompactSegmented(pal, rb.memoryFileTab, "SOUL", "MEMORY", "HEARTBEAT")
-	switch rb.memoryFileTab.Get() {
-	case botMemSoul, botMemHeartbeat:
-		heartbeat := rb.memoryFileTab.Peek() == botMemHeartbeat
-		key, name, draft, stored := "rb-soul-", "SOUL.md", rb.soulDraft, b.Soul
-		if heartbeat {
-			key, name, draft, stored = "rb-hb-", "HEARTBEAT.md", rb.hbDraft, b.Heartbeat
-		}
-		a.renderBotFile(pal, key+b.ID, name, draft, stored, func(value string, done func()) {
-			patch := remote.BotPatchInput{Soul: &value}
-			if heartbeat {
-				patch = remote.BotPatchInput{Heartbeat: &value}
-			}
-			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-				_, err := h.PatchBot(ctx, b.ID, patch)
-				return err
-			}, done)
-		})
-	case botMemMemory:
-		a.renderBotMemories(pal, &rb.memory, b.ID, b.Memories, func(change memoryChange, done func(error)) {
-			ctx, h := r.ctx, r.host
-			go func() {
-				var err error
-				switch {
-				case change.forget:
-					err = h.ForgetBotMemory(ctx, b.ID, change.ID)
-				case change.ID != "":
-					err = h.UpdateBotMemory(ctx, b.ID, change.ID, change.Fact)
-				default:
-					_, err = h.AddBotMemory(ctx, b.ID, change.Fact)
+	ui.DynamicOn(rb.memoryFileTab.Get, func(tab int) {
+		switch tab {
+		case botMemSoul, botMemHeartbeat:
+			heartbeat := tab == botMemHeartbeat
+			key, name, draft := "rb-soul-", "SOUL.md", rb.soulDraft
+			storedFn := func() string {
+				rb.rev.Get()
+				if cur := rb.botByID(botID); cur != nil {
+					return cur.Soul
 				}
-				r.post(ctx, func() {
-					done(err)
-					if err == nil {
-						r.refreshBots()
+				return ""
+			}
+			if heartbeat {
+				key, name, draft = "rb-hb-", "HEARTBEAT.md", rb.hbDraft
+				storedFn = func() string {
+					rb.rev.Get()
+					if cur := rb.botByID(botID); cur != nil {
+						return cur.Heartbeat
 					}
+					return ""
+				}
+			}
+			a.renderBotReactiveFile(pal, key+botID, name, draft, storedFn, func(value string, done func()) {
+				patch := remote.BotPatchInput{Soul: &value}
+				if heartbeat {
+					patch = remote.BotPatchInput{Heartbeat: &value}
+				}
+				r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+					_, err := h.PatchBot(ctx, botID, patch)
+					return err
+				}, done)
+			})
+		case botMemMemory:
+			entriesMemo := ui.NewMemoFunc(func() []bots.MemoryEntry {
+				rb.rev.Get()
+				if cur := rb.botByID(botID); cur != nil {
+					return cur.Memories
+				}
+				return nil
+			}, slices.Equal)
+			ui.Dynamic(func() {
+				a.renderBotMemories(pal, &rb.memory, botID, entriesMemo.Get(), func(change memoryChange, done func(error)) {
+					ctx, h := r.ctx, r.host
+					go func() {
+						var err error
+						switch {
+						case change.forget:
+							err = h.ForgetBotMemory(ctx, botID, change.ID)
+						case change.ID != "":
+							err = h.UpdateBotMemory(ctx, botID, change.ID, change.Fact)
+						default:
+							_, err = h.AddBotMemory(ctx, botID, change.Fact)
+						}
+						r.post(ctx, func() {
+							done(err)
+							if err == nil {
+								r.refreshBots()
+							}
+						})
+					}()
 				})
-			}()
-		})
-	}
-
-	autoSig := ui.NewSignal(b.AutoMemory)
-	tidySig := ui.NewSignal(b.TidyUp)
-	lookSig := ui.NewSignal(b.LookAround)
-	toggleUpkeep := func(key string) {
-		k := key
-		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-			_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{ToggleUpkeep: &k})
-			return err
-		}, nil)
-	}
-	components.Card(pal).Style(s.Padding(4, 12)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			components.SettingRow(pal, a.t("bots.autoMemoryTitle"), a.t("bots.autoMemoryDesc"), func() {
-				components.Switch(pal, "rb-sw-am-"+b.ID, autoSig, a.t("bots.autoMemoryTitle"), func(bool) { toggleUpkeep("auto_memory") })
 			})
-			components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
-				components.Switch(pal, "rb-sw-td-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { toggleUpkeep("tidy_up") })
-			})
-			components.SettingRow(pal, a.t("bots.lookAroundTitle"), a.t("bots.lookAroundDesc"), func() {
-				components.Switch(pal, "rb-sw-lk-"+b.ID, lookSig, a.t("bots.lookAroundTitle"), func(bool) { toggleUpkeep("look_around") })
-			})
-		})
+		}
 	})
 
-	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-		if rb.tidyBusy {
-			ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
-			ui.Text(a.t("bots.tidyingUp")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
-		} else {
-			components.SecondaryButton(pal, a.t("bots.runTidyUp"), nil).Key("rb-run-tidy").OnClick(func() {
-				rb.tidyBusy = true
-				bumpSig(rb.rev)
-				r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-					res, err := h.TidyUpBotMemory(ctx, b.ID)
-					r.post(ctx, func() {
-						rb.tidyBusy = false
-						if err == nil {
-							if res.UsedLLM {
-								a.showToast(a.tf("bots.toastTidySemantic", map[string]any{"before": res.BeforeCount, "after": res.AfterCount}))
-							} else {
-								a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": res.Removed}))
-							}
-						}
-						bumpSig(rb.rev)
-					})
-					return err
-				}, nil)
-			})
+	ui.Dynamic(func() {
+		rb.rev.Get()
+		b := rb.botByID(botID)
+		if b == nil {
+			return
 		}
-		components.GhostButton(pal, a.t("bots.undoTidyUp"), nil, pal.TextSecondary, false).Key("rb-undo-tidy").OnClick(func() {
+		autoSig := ui.NewSignal(b.AutoMemory)
+		tidySig := ui.NewSignal(b.TidyUp)
+		lookSig := ui.NewSignal(b.LookAround)
+		toggleUpkeep := func(key string) {
+			k := key
 			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-				return h.UndoBotMemoryTidyUp(ctx, b.ID)
-			}, func() { a.showToast(a.t("bots.toastUndoDone")) })
+				_, err := h.PatchBot(ctx, botID, remote.BotPatchInput{ToggleUpkeep: &k})
+				return err
+			}, nil)
+		}
+		components.Card(pal).Style(s.Padding(4, 12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				components.SettingRow(pal, a.t("bots.autoMemoryTitle"), a.t("bots.autoMemoryDesc"), func() {
+					components.Switch(pal, "rb-sw-am-"+b.ID, autoSig, a.t("bots.autoMemoryTitle"), func(bool) { toggleUpkeep("auto_memory") })
+				})
+				components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
+					components.Switch(pal, "rb-sw-td-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { toggleUpkeep("tidy_up") })
+				})
+				components.SettingRow(pal, a.t("bots.lookAroundTitle"), a.t("bots.lookAroundDesc"), func() {
+					components.Switch(pal, "rb-sw-lk-"+b.ID, lookSig, a.t("bots.lookAroundTitle"), func(bool) { toggleUpkeep("look_around") })
+				})
+			})
+		})
+
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			if rb.tidyBusy {
+				ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+				ui.Text(a.t("bots.tidyingUp")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+			} else {
+				components.SecondaryButton(pal, a.t("bots.runTidyUp"), nil).Key("rb-run-tidy").OnClick(func() {
+					rb.tidyBusy = true
+					bumpSig(rb.rev)
+					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+						res, err := h.TidyUpBotMemory(ctx, botID)
+						r.post(ctx, func() {
+							rb.tidyBusy = false
+							if err == nil {
+								if res.UsedLLM {
+									a.showToast(a.tf("bots.toastTidySemantic", map[string]any{"before": res.BeforeCount, "after": res.AfterCount}))
+								} else {
+									a.showToast(a.tf("bots.toastTidyDone", map[string]any{"count": res.Removed}))
+								}
+							}
+							bumpSig(rb.rev)
+						})
+						return err
+					}, nil)
+				})
+			}
+			components.GhostButton(pal, a.t("bots.undoTidyUp"), nil, pal.TextSecondary, false).Key("rb-undo-tidy").OnClick(func() {
+				r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+					return h.UndoBotMemoryTidyUp(ctx, botID)
+				}, func() { a.showToast(a.t("bots.toastUndoDone")) })
+			})
 		})
 	})
 }

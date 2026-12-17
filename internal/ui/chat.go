@@ -138,10 +138,13 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 								return
 							}
 							// The list owns scrolling so it only builds messages near the viewport.
-							list := ui.List(func() []*Message {
+							// Memoize the slice snapshot with slices.Equal so streaming chunks into
+							// an existing message do not mark ui.List stale and clear measured heights.
+							msgItems := ui.NewMemoFunc(func() []*Message {
 								a.trackChat(&t.outputRev)
-								return t.Messages
-							}, func(m *Message) string {
+								return slices.Clone(t.Messages)
+							}, slices.Equal)
+							list := ui.List(msgItems, func(m *Message) string {
 								return m.ID
 							}, func(msg *Message, _ ui.ListRow) {
 								ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
