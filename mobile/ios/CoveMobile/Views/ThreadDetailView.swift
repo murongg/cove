@@ -173,7 +173,7 @@ public struct ThreadDetailView: View {
 
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(thread.messages) { turn in
                         if turn.role == .user {
                             userBubble(turn, threadID: thread.id)
@@ -300,8 +300,15 @@ public struct ThreadDetailView: View {
     }
 
     private func prose(_ blocks: [CoveMarkdownBlock], turn: ChatTurn, threadID: String) -> some View {
-        CoveMarkdownView(blocks: blocks, compact: turn.role == .user) { image in
-            try await store.fetchMessageImage(threadID: threadID, messageID: turn.id, image: image)
+        CoveMarkdownView(
+            blocks: blocks,
+            compact: turn.role == .user,
+            cache: store.imageCache,
+            cacheKey: { image in
+                ChatImageCache.cacheKey(threadID: threadID, messageID: turn.id, image: image)
+            }
+        ) { image in
+            await store.loadMessageImage(threadID: threadID, messageID: turn.id, image: image)
         }
     }
 
@@ -311,8 +318,12 @@ public struct ThreadDetailView: View {
             return nil
         })
         return ForEach((turn.images ?? []).filter { !placed.contains($0.id) }) { image in
-            ChatImagePreview(image: image) {
-                try await store.fetchMessageImage(threadID: threadID, messageID: turn.id, image: image)
+            ChatImagePreview(
+                image: image,
+                cacheKey: ChatImageCache.cacheKey(threadID: threadID, messageID: turn.id, image: image),
+                cache: store.imageCache
+            ) {
+                await store.loadMessageImage(threadID: threadID, messageID: turn.id, image: image)
             }
         }
     }
@@ -1236,49 +1247,69 @@ private struct AgentQuestionCard: View {
 
 struct ChatImagePreview: View {
     let image: ChatImage
-    let load: () async throws -> Data?
-    @State private var preview: CGImage?
+    private let cacheKey: String?
+    private let cache: ChatImageCache?
+    private let loadPreview: () async -> UIImage?
+    @State private var preview: UIImage?
+    @State private var loadedKey: String?
     @State private var visible = false
 
+    init(image: ChatImage, cacheKey: String, cache: ChatImageCache, load: @escaping () async -> UIImage?) {
+        self.image = image
+        self.cacheKey = cacheKey
+        self.cache = cache
+        self.loadPreview = load
+    }
+
+    init(image: ChatImage, load: @escaping () async throws -> Data?) {
+        self.image = image
+        self.cacheKey = nil
+        self.cache = nil
+        self.loadPreview = {
+            guard let data = try? await load(), !Task.isCancelled else { return nil }
+            // Decode off the main actor so standalone previews also avoid stalling scroll frames.
+            return await Task.detached(priority: .userInitiated) {
+                ChatImageCache.decodeThumbnail(data: data)
+            }.value
+        }
+    }
+
     var body: some View {
-        let target = visible ? image : nil
+        let effectiveKey = cacheKey ?? image.id
+        let localPreview = (loadedKey == effectiveKey) ? preview : nil
+        let displayed = localPreview ?? cacheKey.flatMap { cache?.cachedImage(forKey: $0) }
+        let target = (displayed == nil && visible) ? effectiveKey : nil
         // An empty alt leaves Group without a view to observe, so loading never starts.
         ZStack(alignment: .leading) {
             Color.clear
-            if let preview {
-                Image(preview, scale: 1, label: Text(verbatim: image.alt))
+            if let displayed {
+                Image(uiImage: displayed)
                     .resizable()
                     .scaledToFit()
                     .clipShape(.rect(cornerRadius: 10))
+                    .accessibilityLabel(Text(verbatim: image.alt))
             } else if !image.alt.isEmpty {
                 Text(verbatim: image.alt)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
-        // Keep the visibility target stable while the preview loads or is released.
+        // Keep the visibility target stable while the preview loads; retain decoded thumbnails
+        // in ChatImageCache instead of discarding and re-decoding them on every scroll pass.
         .frame(maxWidth: 480)
         .frame(height: 180, alignment: .leading)
-        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .task(id: target) {
-            // Use the visibility snapshot for this task, even if a new frame has already appeared.
-            guard target != nil else {
-                preview = nil
-                return
+        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+            // Skip state churn once the decoded image is cached so scrolling stays zero-allocation.
+            guard displayed == nil else { return }
+            if visible != isVisible {
+                visible = isVisible
             }
-            do {
-                guard let data = try await load(),
-                      let source = CGImageSourceCreateWithData(data as CFData, nil) else { return }
-                let options = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 1440
-                ] as CFDictionary
-                let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
-                try Task.checkCancellation()
-                preview = thumbnail
-            } catch {
-                // Keep the image description visible when a preview is unavailable.
+        }
+        .task(id: target) {
+            guard let target else { return }
+            if let loaded = await loadPreview(), !Task.isCancelled {
+                loadedKey = target
+                preview = loaded
             }
         }
     }

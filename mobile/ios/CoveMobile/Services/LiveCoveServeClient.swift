@@ -228,18 +228,26 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         let limit = 10 * 1024 * 1024
         if let url = image.url {
             guard url.scheme == "https" else { throw URLError(.unsupportedURL) }
-            let (bytes, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: 20))
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  response.expectedContentLength <= Int64(limit),
-                  response.mimeType?.hasPrefix("image/") == true else {
-                throw URLError(.badServerResponse)
+            // Read in native network chunks via delegate rather than byte-by-byte AsyncBytes
+            // while still aborting immediately if MIME or byte count violates our bounds.
+            let delegate = BoundedImageDelegate(limit: limit)
+            do {
+                let (data, response) = try await session.data(
+                    for: URLRequest(url: url, timeoutInterval: 20),
+                    delegate: delegate
+                )
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                      response.mimeType?.hasPrefix("image/") == true else {
+                    throw URLError(.badServerResponse)
+                }
+                guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+                return data
+            } catch {
+                if let rejected = delegate.rejectionError {
+                    throw rejected
+                }
+                throw error
             }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
-                data.append(byte)
-            }
-            return data
         }
         let path = "api/v1/threads/\(threadID)/messages/\(messageID)/images/\(image.id)"
         let data = try await send(method: "GET", path: path, body: nil)
@@ -499,6 +507,58 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
 
     public static func makeDecoder() -> JSONDecoder {
         JSONDecoder()
+    }
+}
+
+private final class BoundedImageDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    private let lock = NSLock()
+    private var received = 0
+    private var rejection: URLError.Code?
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    var rejectionError: URLError? {
+        lock.lock()
+        defer { lock.unlock() }
+        return rejection.map { URLError($0) }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              response.mimeType?.hasPrefix("image/") == true else {
+            lock.lock()
+            rejection = .badServerResponse
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        if response.expectedContentLength > Int64(limit) {
+            lock.lock()
+            rejection = .dataLengthExceedsMaximum
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        received += data.count
+        let exceeded = received > limit
+        if exceeded { rejection = .dataLengthExceedsMaximum }
+        lock.unlock()
+        if exceeded {
+            dataTask.cancel()
+        }
     }
 }
 

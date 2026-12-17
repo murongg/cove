@@ -1,6 +1,7 @@
 package dev.cove.mobile.store
 
 import android.os.Build
+import androidx.compose.ui.graphics.ImageBitmap
 import dev.cove.mobile.data.*
 import dev.cove.mobile.i18n.CoveL10n
 import dev.cove.mobile.model.*
@@ -140,8 +141,25 @@ class CoveStore(
     private val l10nFactory: (AppLanguage) -> CoveL10n,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) {
+    internal val imageCache = BoundedImageCache<ImageBitmap> { bitmap ->
+        (bitmap.width * bitmap.height * 4).coerceAtLeast(1)
+    }
+
     internal suspend fun fetchMessageImage(threadID: String, messageID: String, image: ChatImage): ByteArray? =
         (client as? LiveCoveServeClient)?.fetchMessageImage(threadID, messageID, image)
+
+    internal fun cachedMessageImage(threadID: String, messageID: String, image: ChatImage): ImageBitmap? =
+        imageCache.get(chatImageCacheKey(threadID, messageID, image))
+
+    internal suspend fun loadMessageImage(threadID: String, messageID: String, image: ChatImage): ImageBitmap? {
+        val key = chatImageCacheKey(threadID, messageID, image)
+        return imageCache.getOrLoad(key) {
+            val bytes = fetchMessageImage(threadID, messageID, image) ?: return@getOrLoad null
+            withContext(Dispatchers.Default) {
+                decodeChatImageBitmap(bytes)
+            }
+        }
+    }
 
     private var liveClient: LiveCoveServeClient? = null
     private var sseJob: Job? = null
@@ -190,6 +208,9 @@ class CoveStore(
     }
 
     private fun attachLiveClient(live: LiveCoveServeClient) {
+        if (liveClient?.credentials?.baseURL != live.credentials.baseURL) {
+            imageCache.clear()
+        }
         liveClient = live
         client = live
         _state.update { it.copy(isLiveMode = true) }
@@ -929,6 +950,7 @@ class CoveStore(
         sseSyncJob?.cancel(); sseSyncJob = null
         liveClient = null
         client = null
+        imageCache.clear()
         lastEventSeq = 0L
         pendingAckThreadIds.clear()
         notifiedApprovalIds.clear()

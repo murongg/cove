@@ -42,10 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -371,33 +370,52 @@ private fun ChatBody(
 private fun MessageImage(image: ChatImage, turn: ChatTurn, threadID: String, store: CoveStore) {
     val pal = LocalCovePalette.current
     key(image.id) {
-        val preview by produceState<ImageBitmap?>(null, threadID, turn.id, image) {
-            value = null
-            try {
-                val bytes = store.fetchMessageImage(threadID, turn.id, image) ?: return@produceState
-                value = withContext(Dispatchers.Default) {
-                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                    val longestSide = maxOf(options.outWidth, options.outHeight)
-                    options.inSampleSize = 1
-                    while (longestSide / options.inSampleSize > 1440) {
-                        options.inSampleSize *= 2
-                    }
-                    options.inJustDecodeBounds = false
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
-                }
-            } catch (_: IOException) {
-                // Keep the image description visible when a preview is unavailable.
+        val initial = remember(threadID, turn.id, image) {
+            store.cachedMessageImage(threadID, turn.id, image)
+        }
+        var bitmap by remember(threadID, turn.id, image) { mutableStateOf(initial) }
+        var failed by remember(threadID, turn.id, image) { mutableStateOf(false) }
+
+        LaunchedEffect(threadID, turn.id, image) {
+            if (bitmap != null) return@LaunchedEffect
+            val loaded = store.loadMessageImage(threadID, turn.id, image)
+            if (loaded != null) {
+                bitmap = loaded
+            } else {
+                failed = true
             }
         }
-        val bitmap = preview
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = image.alt.takeIf { it.isNotEmpty() },
-                modifier = Modifier.widthIn(max = 480.dp).heightIn(max = 300.dp)
-                    .clip(RoundedCornerShape(10.dp))
-            )
+
+        val resolved = bitmap
+        if (resolved != null) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .height(180.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Image(
+                    bitmap = resolved,
+                    contentDescription = image.alt.takeIf { it.isNotEmpty() },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .widthIn(max = 480.dp)
+                        .heightIn(max = 180.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+            }
+        } else if (!failed) {
+            // Reserve the same vertical height while loading so LazyColumn never jumps mid-scroll.
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .height(180.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (image.alt.isNotEmpty()) {
+                    Text(image.alt, fontSize = 12.sp, color = pal.textMuted)
+                }
+            }
         } else if (image.alt.isNotEmpty()) {
             Text(image.alt, fontSize = 12.sp, color = pal.textMuted)
         }
@@ -406,8 +424,11 @@ private fun MessageImage(image: ChatImage, turn: ChatTurn, threadID: String, sto
 
 @Composable
 private fun RemainingImages(turn: ChatTurn, threadID: String, store: CoveStore, blocks: List<CoveMarkdownBlock>) {
-    val placed = blocks.filterIsInstance<CoveMarkdownBlock.Image>().map { it.image.id }.toSet()
-    turn.images.filterNot { it.id in placed }.forEach { MessageImage(it, turn, threadID, store) }
+    val remaining = remember(turn.images, blocks) {
+        val placed = blocks.filterIsInstance<CoveMarkdownBlock.Image>().map { it.image.id }.toSet()
+        turn.images.filterNot { it.id in placed }
+    }
+    remaining.forEach { MessageImage(it, turn, threadID, store) }
 }
 
 @Composable
