@@ -162,7 +162,11 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			}
 			changed := r.RemoteHost != info.RemoteHost || r.RemoteSlug != info.RemoteSlug ||
 				r.NonGit != !info.IsGit || !slices.Equal(r.SubRepos, subRels)
-			r.Name, r.BaseBranch, r.Branches = info.Name, info.BaseBranch, info.Branches
+			// Scans refresh Git metadata. The saved name may come from an import or a user.
+			if r.Name == "" {
+				r.Name = info.Name
+			}
+			r.BaseBranch, r.Branches = info.BaseBranch, info.Branches
 			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
 			r.NonGit, r.SubRepos = !info.IsGit, subRels
 			if info.IsGit && a.reconcileWorktrees(repo.ID, paths, wts) {
@@ -229,9 +233,80 @@ type modelCatalogKey struct {
 }
 
 type modelCatalog struct {
-	status  agent.CLIStatus
-	models  []agent.ModelChoice
-	loading bool
+	modes         []agent.PermissionOption
+	checkingModes bool
+	status        agent.CLIStatus
+	models        []agent.ModelChoice
+	loading       bool
+}
+
+func (a *App) workspaceCatalog(key modelCatalogKey, status agent.CLIStatus) *modelCatalog {
+	if a.modelCatalogs == nil {
+		a.modelCatalogs = make(map[modelCatalogKey]*modelCatalog)
+	}
+	catalog := a.modelCatalogs[key]
+	if catalog == nil || catalog.status != status {
+		catalog = &modelCatalog{status: status}
+		a.modelCatalogs[key] = catalog
+	}
+	return catalog
+}
+
+func (a *App) refreshWorkspaceModes(prov Provider, workDir string) {
+	status := a.CLIStatus[agent.Provider(prov)]
+	if !status.Installed || status.InWSL() {
+		return
+	}
+	key := modelCatalogKey{prov, workDir}
+	catalog := a.workspaceCatalog(key, status)
+	if catalog.checkingModes || len(catalog.modes) > 0 {
+		return
+	}
+	catalog.checkingModes = true
+	ctx := a.lifecycleContext()
+	if workDir == "" {
+		workDir = a.effectiveWorkDir(nil)
+	}
+	go func() {
+		modes, err := agent.FetchWorkspaceModes(ctx, agent.Provider(prov), status.Path, workDir)
+		a.runOnUI(func() {
+			catalog.checkingModes = false
+			if a.CLIStatus[agent.Provider(prov)] != status || a.modelCatalogs[key] != catalog {
+				return
+			}
+			// A live session may have supplied a newer catalog while the probe ran.
+			if err == nil && len(catalog.modes) == 0 && len(modes) > 0 {
+				catalog.modes = modes
+				a.publishWorkspaceModesUpdated(prov, key.workDir, "")
+			}
+			if a.bots != nil && a.bots.permPickerOpen {
+				a.markBots()
+			}
+			a.markChat()
+			a.markOverlays()
+		})
+	}()
+}
+
+// publishWorkspaceModesUpdated notifies remote clients whenever a workspace's
+// advertised ACP modes arrive, so thread.permissions refreshes immediately
+// without waiting for another turn or manual reload.
+func (a *App) publishWorkspaceModesUpdated(prov Provider, workDir, extraThreadID string) {
+	sentExtra := extraThreadID == ""
+	for _, th := range a.Threads {
+		if th == nil || th.Provider != prov {
+			continue
+		}
+		if a.effectiveWorkDir(th) == workDir {
+			if th.ID == extraThreadID {
+				sentExtra = true
+			}
+			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+		}
+	}
+	if !sentExtra {
+		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": extraThreadID})
+	}
 }
 
 // RefreshModelCatalogs starts the provider-wide probes once a window can apply their results.
@@ -261,14 +336,7 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 		workDir = ""
 	}
 	key := modelCatalogKey{p, workDir}
-	if a.modelCatalogs == nil {
-		a.modelCatalogs = make(map[modelCatalogKey]*modelCatalog)
-	}
-	catalog := a.modelCatalogs[key]
-	if catalog == nil || catalog.status != status {
-		catalog = &modelCatalog{status: status}
-		a.modelCatalogs[key] = catalog
-	}
+	catalog := a.workspaceCatalog(key, status)
 	if catalog.loading {
 		return
 	}
@@ -700,7 +768,9 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 	subRels := repoSubRepoRels(info)
 	for i, existing := range a.Repos {
 		if existing.Path == info.Root {
-			a.Repos[i].Name = info.Name
+			if a.Repos[i].Name == "" {
+				a.Repos[i].Name = info.Name
+			}
 			a.Repos[i].BaseBranch = info.BaseBranch
 			a.Repos[i].Branches = info.Branches
 			a.Repos[i].NonGit = !info.IsGit
@@ -1430,6 +1500,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 			a.markThreadUnreadAuto(th, true, false)
 		} else {
+			if ev.QuestionRequest != nil {
+				// Decline an empty-question responder instead of dropping it
+				// silently so the provider RPC never hangs waiting for a reply.
+				ev.QuestionRequest.Reply(nil)
+			}
 			for _, card := range msg.LiveQuestions {
 				if card.Responder != nil && !card.Responder.Pending() && !card.Submitted {
 					a.applyQuestionDecision(th, card, nil, true)
@@ -2309,7 +2384,14 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 
 func (a *App) handleHookEvent(ev agent.HookEvent) {
 	a.postOnUI(func() {
-		if strings.HasPrefix(ev.ThreadID, "bot::") || strings.HasPrefix(ev.ThreadID, "bot-wk::") {
+		resolveDeny := func() {
+			// Blocking PreToolUse?wait=1 hooks wait until ResolveApproval is called;
+			// resolve denial on any early return so the HTTP request never deadlocks.
+			if ev.Blocking && ev.ApprovalID != "" && a.HookServer != nil {
+				a.HookServer.ResolveApproval(ev.ApprovalID, false)
+			}
+		}
+		if strings.HasPrefix(ev.ThreadID, "bot::") || strings.HasPrefix(ev.ThreadID, "bot-wk::") || strings.HasPrefix(ev.ThreadID, "bot-grp::") {
 			a.handleBotHookPreToolUse(ev)
 			return
 		}
@@ -2325,12 +2407,14 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 					}
 				}
 			}
+			resolveDeny()
 			return
 		}
 		if th == nil {
 			th = a.activeThread()
 		}
 		if th == nil {
+			resolveDeny()
 			return
 		}
 		locale := a.currentLocaleTag()
@@ -2524,6 +2608,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	a.closeBackgroundThread(th)
 	th.cacheGeneration = rand.Text()
 
+	dir := a.effectiveWorkDir(th)
 	req := agent.RunRequest{
 		Provider:     agent.Provider(th.Provider),
 		WorktreePath: expandHome(th.WorktreePath),
@@ -2533,6 +2618,9 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		ServiceTier:  th.ServiceTier,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
+	}
+	if catalog := a.modeCatalog(th.Provider, dir); catalog != nil && len(catalog.modes) > 0 {
+		req.WorkspaceModes = append([]agent.PermissionOption(nil), catalog.modes...)
 	}
 
 	// Show the command preview while the background launch resolves any
@@ -2557,7 +2645,6 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			"COVE_THREAD_ID="+th.ID,
 		)
 	}
-	dir := a.effectiveWorkDir(th)
 	cli := a.CLIStatus[req.Provider]
 	if cli.InWSL() {
 		req.WorktreePath = dir

@@ -11,7 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -86,6 +89,8 @@ func (wh *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (wh *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) {
+	// Sync peer edits (Desktop/CLI) before lookup so newly created bots and rotated hooks are visible immediately.
+	wh.manager.SyncWorkspace()
 	slug := SanitizeSlug(r.PathValue("slug"))
 	hookID := strings.TrimSpace(r.PathValue("hookID"))
 	bot := wh.manager.BotBySlug(slug)
@@ -183,6 +188,8 @@ func (wh *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) 
 // handleFeishuEvent supports Feishu URL verification challenges and direct HTTP
 // event callbacks (e.g. via Tailscale Funnel or Relay) in addition to local WebSocket.
 func (wh *WebhookHandler) handleFeishuEvent(w http.ResponseWriter, r *http.Request) {
+	// Sync peer edits (Desktop/CLI) before lookup so newly configured Feishu connectors are visible immediately.
+	wh.manager.SyncWorkspace()
 	slug := SanitizeSlug(r.PathValue("slug"))
 	bot := wh.manager.BotBySlug(slug)
 	if bot == nil {
@@ -221,10 +228,28 @@ func (wh *WebhookHandler) handleFeishuEvent(w http.ResponseWriter, r *http.Reque
 	}
 	if env.Header.EventType == "im.message.receive_v1" && len(env.Event) > 0 {
 		appID := conn.Settings["app_id"]
-		appSecret, _ := wh.manager.secrets.Get(conn.SecretRef)
+		// Unlike the authenticated WebSocket, an HTTP forwarder must prove
+		// the event came from a trusted source before we can grant sender IDs.
+		appSecret, err := wh.manager.secrets.Get(conn.SecretRef)
+		if err != nil || !VerifyWebhookSignature(appSecret, body, r.Header.Get(WebhookSignatureHeader)) {
+			http.Error(w, "invalid signature", http.StatusForbidden)
+			return
+		}
 		fc := NewFeishuConnector(wh.manager, bot.ID, appID, appSecret, conn.Settings["api_base"])
-		if _, err := fc.HandleEventPayload(r.Context(), env.Event, ""); errors.Is(err, ErrUnauthorizedSender) {
-			http.Error(w, "sender unauthorized", http.StatusForbidden)
+		if _, err := fc.HandleEventPayload(r.Context(), env.Event, ""); err != nil {
+			if errors.Is(err, ErrUnauthorizedSender) {
+				http.Error(w, "sender unauthorized", http.StatusForbidden)
+				return
+			}
+			log.Printf("bots: feishu webhook event failed for %s: %v", bot.Slug, err)
+			if !errors.Is(err, ErrReplyDelivery) {
+				_ = wh.manager.recordActivity(bot.Slug, ActivityEntry{
+					Trigger: "Feishu Webhook",
+					Summary: fmt.Sprintf("Failed to process Feishu webhook event: %v", err),
+					Status:  "error",
+				})
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 	}
@@ -290,7 +315,10 @@ func (tc *TelegramConnector) Start(ctx context.Context) error {
 			if runCtx.Err() != nil {
 				return
 			}
-			_, _ = tc.PollOnce(runCtx)
+			_, err := tc.PollOnce(runCtx)
+			if runCtx.Err() == nil {
+				tc.manager.Connectors().report(tc.botID, tc, err)
+			}
 			select {
 			case <-runCtx.Done():
 				return
@@ -338,16 +366,27 @@ type telegramUpdatesResp struct {
 	} `json:"result"`
 }
 
+func redactToken(err error, token string) error {
+	if err == nil || token == "" {
+		return err
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, token) {
+		return err
+	}
+	return errors.New(strings.ReplaceAll(msg, token, "[REDACTED]"))
+}
+
 // PollOnce executes one getUpdates round-trip and processes all returned text messages.
 func (tc *TelegramConnector) PollOnce(ctx context.Context) (int, error) {
 	url := fmt.Sprintf("%s/bot%s/getUpdates?timeout=1&offset=%d", tc.apiBase, tc.token, tc.offset)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, err
+		return 0, redactToken(err, tc.token)
 	}
 	resp, err := tc.client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, redactToken(err, tc.token)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -357,12 +396,19 @@ func (tc *TelegramConnector) PollOnce(ctx context.Context) (int, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
 		return 0, err
 	}
-	processed := 0
-	for _, upd := range parsed.Result {
-		if upd.UpdateID >= tc.offset {
-			tc.offset = upd.UpdateID + 1
+	if !parsed.OK {
+		return 0, errors.New("telegram getUpdates rejected")
+	}
+	advance := func(updateID int64) {
+		if updateID >= tc.offset {
+			tc.offset = updateID + 1
 		}
-		if upd.Message == nil || strings.TrimSpace(upd.Message.Text) == "" {
+	}
+	processed := 0
+	var deliveryErr error
+	for _, upd := range parsed.Result {
+		if upd.Message == nil || upd.Message.From.ID <= 0 || strings.TrimSpace(upd.Message.Text) == "" {
+			advance(upd.UpdateID)
 			continue
 		}
 		chatID := upd.Message.Chat.ID
@@ -375,7 +421,7 @@ func (tc *TelegramConnector) PollOnce(ctx context.Context) (int, error) {
 		if upd.Message.Chat.Title != "" {
 			chLabel = "Telegram · " + upd.Message.Chat.Title
 		}
-		_, _ = tc.manager.HandleInbound(ctx, InboundEvent{
+		_, err := tc.manager.HandleInbound(ctx, InboundEvent{
 			BotID:        tc.botID,
 			Connector:    ConnectorTelegram,
 			ChannelLabel: chLabel,
@@ -387,9 +433,37 @@ func (tc *TelegramConnector) PollOnce(ctx context.Context) (int, error) {
 				return tc.SendMessage(rCtx, chatID, reply)
 			},
 		})
-		processed++
+		switch {
+		case err == nil:
+			advance(upd.UpdateID)
+			processed++
+		case errors.Is(err, ErrUnauthorizedSender):
+			// Advance past blocked senders so unauthorized messages never loop infinitely.
+			advance(upd.UpdateID)
+			processed++
+		case errors.Is(err, ErrBotPaused), errors.Is(err, ErrConnectorDisabled):
+			advance(upd.UpdateID)
+			log.Printf("bots: telegram update skipped for %s: %v", tc.botID, err)
+		case errors.Is(err, ErrReplyDelivery):
+			// Message was already accepted and saved in Cove; advance offset to avoid duplicate runs,
+			// while still surfacing the delivery error to the supervisor.
+			advance(upd.UpdateID)
+			processed++
+			deliveryErr = redactToken(err, tc.token)
+		default:
+			// Hold tc.offset on unexpected transient failures before persistence so Telegram
+			// redelivers this update on the next poll.
+			safeErr := redactToken(err, tc.token)
+			log.Printf("bots: telegram update %d failed for %s: %v", upd.UpdateID, tc.botID, safeErr)
+			_ = tc.manager.recordActivityByBotID(tc.botID, ActivityEntry{
+				Trigger: chLabel,
+				Summary: fmt.Sprintf("Failed to process Telegram update %d: %v", upd.UpdateID, safeErr),
+				Status:  "error",
+			})
+			return processed, safeErr
+		}
 	}
-	return processed, nil
+	return processed, deliveryErr
 }
 
 // SendMessage posts a reply back to a Telegram chat.
@@ -401,16 +475,41 @@ func (tc *TelegramConnector) SendMessage(ctx context.Context, chatID int64, text
 	url := fmt.Sprintf("%s/bot%s/sendMessage", tc.apiBase, tc.token)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return redactToken(err, tc.token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := tc.client.Do(req)
 	if err != nil {
-		return err
+		return redactToken(err, tc.token)
 	}
 	defer resp.Body.Close()
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode >= 300 {
+		var parsed struct {
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(respBody, &parsed) == nil && strings.TrimSpace(parsed.Description) != "" {
+			return fmt.Errorf("telegram sendMessage status %d: %s", resp.StatusCode, parsed.Description)
+		}
 		return fmt.Errorf("telegram sendMessage status %d", resp.StatusCode)
+	}
+	if readErr != nil {
+		return fmt.Errorf("telegram sendMessage read response: %w", readErr)
+	}
+	if len(bytes.TrimSpace(respBody)) > 0 {
+		var parsed struct {
+			OK          bool   `json:"ok"`
+			Description string `json:"description"`
+		}
+		if err := json.Unmarshal(respBody, &parsed); err != nil {
+			return fmt.Errorf("telegram sendMessage invalid json: %w", err)
+		}
+		if !parsed.OK {
+			if strings.TrimSpace(parsed.Description) != "" {
+				return fmt.Errorf("telegram sendMessage failed: %s", parsed.Description)
+			}
+			return errors.New("telegram sendMessage rejected")
+		}
 	}
 	return nil
 }
@@ -560,6 +659,9 @@ func (fc *FeishuConnector) runWSLoop(ctx context.Context) {
 		}
 		wsURL, err := fc.FetchWSEndpoint(ctx)
 		if err != nil {
+			if ctx.Err() == nil {
+				fc.manager.Connectors().report(fc.botID, fc, err)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -570,6 +672,7 @@ func (fc *FeishuConnector) runWSLoop(ctx context.Context) {
 		}
 		backoff = 2 * time.Second
 		if err := fc.serveWSConn(ctx, wsURL); err != nil && ctx.Err() == nil {
+			fc.manager.Connectors().report(fc.botID, fc, err)
 			select {
 			case <-ctx.Done():
 				return
@@ -584,11 +687,12 @@ func (fc *FeishuConnector) serveWSConn(ctx context.Context, wsURL string) error 
 	if err != nil {
 		return err
 	}
-	ws, err := websocket.DialConfig(cfg)
+	ws, err := cfg.DialContext(ctx)
 	if err != nil {
 		return err
 	}
 	defer ws.Close()
+	fc.manager.Connectors().report(fc.botID, fc, nil)
 
 	stopClose := context.AfterFunc(ctx, func() { _ = ws.Close() })
 	defer stopClose()
@@ -619,14 +723,30 @@ func (fc *FeishuConnector) handleWSDataPayload(ctx context.Context, payload []by
 		} `json:"header"`
 		Event json.RawMessage `json:"event"`
 	}
-	if json.Unmarshal(payload, &env) != nil {
+	if err := json.Unmarshal(payload, &env); err != nil {
+		log.Printf("bots: feishu ws payload decode failed for %s: %v", fc.botID, err)
+		_ = fc.manager.recordActivityByBotID(fc.botID, ActivityEntry{
+			Trigger: "Feishu WebSocket",
+			Summary: fmt.Sprintf("Failed to decode Feishu WebSocket payload: %v", err),
+			Status:  "error",
+		})
 		return
 	}
 	if env.Header.EventType == "im.message.receive_v1" && len(env.Event) > 0 {
 		go func(raw json.RawMessage) {
 			runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			defer cancel()
-			_, _ = fc.HandleEventPayload(runCtx, raw, "")
+			if _, err := fc.HandleEventPayload(runCtx, raw, ""); err != nil {
+				log.Printf("bots: feishu ws event failed for %s: %v", fc.botID, err)
+				// ErrUnauthorizedSender and ErrReplyDelivery already record Activity entries.
+				if !errors.Is(err, ErrUnauthorizedSender) && !errors.Is(err, ErrReplyDelivery) {
+					_ = fc.manager.recordActivityByBotID(fc.botID, ActivityEntry{
+						Trigger: "Feishu WebSocket",
+						Summary: fmt.Sprintf("Failed to handle Feishu event: %v", err),
+						Status:  "error",
+					})
+				}
+			}
 		}(env.Event)
 	}
 }
@@ -796,6 +916,15 @@ func (fc *FeishuConnector) HandleEventPayload(ctx context.Context, raw []byte, s
 	if senderID == "" {
 		senderID = ev.Sender.SenderID.UserID
 	}
+	if strings.TrimSpace(senderID) == "" || senderID == "owner" {
+		log.Printf("bots: rejected feishu event for %s with invalid sender_id %q", fc.botID, senderID)
+		_ = fc.manager.recordActivityByBotID(fc.botID, ActivityEntry{
+			Trigger: "Feishu",
+			Summary: fmt.Sprintf("Rejected Feishu event with missing or reserved sender_id %q", senderID),
+			Status:  "warn",
+		})
+		return InboundResult{}, ErrUnauthorizedSender
+	}
 	if senderDisplayName == "" {
 		senderDisplayName = senderID
 	}
@@ -837,8 +966,33 @@ func (fc *FeishuConnector) SendTextMessage(ctx context.Context, chatID, text str
 		return err
 	}
 	defer resp.Body.Close()
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode >= 300 {
+		var parsed struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		}
+		if json.Unmarshal(respBody, &parsed) == nil && parsed.Code != 0 {
+			return fmt.Errorf("feishu send message status %d (%d): %s", resp.StatusCode, parsed.Code, parsed.Msg)
+		}
 		return fmt.Errorf("feishu send message status %d", resp.StatusCode)
+	}
+	if readErr != nil {
+		return fmt.Errorf("feishu send message read response: %w", readErr)
+	}
+	if len(bytes.TrimSpace(respBody)) > 0 {
+		var parsed struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		}
+		if err := json.Unmarshal(respBody, &parsed); err != nil {
+			return fmt.Errorf("feishu send message invalid json: %w", err)
+		}
+		// Feishu Open API frequently returns HTTP 200 with a non-zero JSON code for
+		// permission, rate-limit, or invalid chat_id errors; fail explicitly when code != 0.
+		if parsed.Code != 0 {
+			return fmt.Errorf("feishu send message failed (%d): %s", parsed.Code, parsed.Msg)
+		}
 	}
 	return nil
 }
@@ -867,11 +1021,13 @@ type runningConnector struct {
 // ConnectorSupervisor reconciles active Telegram Long-Polling and Feishu local
 // WebSocket clients against Manager's enabled connectors and SecretStore.
 type ConnectorSupervisor struct {
-	mu      sync.Mutex
-	manager *Manager
-	ctx     context.Context
-	cancel  context.CancelFunc
-	active  map[string]runningConnector // key: botID + ":" + kind
+	reconcile sync.Mutex
+	status    map[string]string
+	mu        sync.Mutex
+	manager   *Manager
+	ctx       context.Context
+	cancel    context.CancelFunc
+	active    map[string]runningConnector // key: botID + ":" + kind
 }
 
 // NewConnectorSupervisor constructs a supervisor bound to Manager.
@@ -879,6 +1035,7 @@ func NewConnectorSupervisor(mgr *Manager) *ConnectorSupervisor {
 	return &ConnectorSupervisor{
 		manager: mgr,
 		active:  make(map[string]runningConnector),
+		status:  make(map[string]string),
 	}
 }
 
@@ -896,12 +1053,15 @@ func (cs *ConnectorSupervisor) Start(ctx context.Context) {
 
 // Stop terminates all running Telegram and Feishu connector loops cleanly.
 func (cs *ConnectorSupervisor) Stop() {
+	cs.reconcile.Lock()
+	defer cs.reconcile.Unlock()
 	cs.mu.Lock()
 	cancel := cs.cancel
 	cs.cancel = nil
 	cs.ctx = nil
 	old := cs.active
 	cs.active = make(map[string]runningConnector)
+	clear(cs.status)
 	cs.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -918,8 +1078,71 @@ func (cs *ConnectorSupervisor) ActiveCount() int {
 	return len(cs.active)
 }
 
+// Status contains transport state only. Never send signatures or raw errors (which can contain tokens).
+func (cs *ConnectorSupervisor) Status() map[string]string {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return maps.Clone(cs.status)
+}
+
+// ApplyResidentStatus shares the resident's transport state with the desktop
+// and its loopback CLI. A local supervisor always owns its own state.
+func (cs *ConnectorSupervisor) ApplyResidentStatus(status map[string]string) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.ctx != nil || maps.Equal(cs.status, status) {
+		return false
+	}
+	cs.status = maps.Clone(status)
+	return true
+}
+
+func liveChannel(kind ConnectorKind) bool {
+	return kind == ConnectorTelegram || kind == ConnectorFeishu
+}
+
+// State returns an empty string for services without a persistent transport.
+func (cs *ConnectorSupervisor) State(b *Bot, c ConnectorConfig) string {
+	if !liveChannel(c.Kind) {
+		return ""
+	}
+	if b.Paused || !c.Enabled {
+		return "paused"
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if state := cs.status[b.ID+":"+string(c.Kind)]; state != "" {
+		return state
+	}
+	return "offline"
+}
+
+func (cs *ConnectorSupervisor) Connected(b *Bot, kind ConnectorKind) bool {
+	c, ok := findConnector(b, kind)
+	return ok && c.Enabled && (!liveChannel(kind) || cs.State(b, c) == "connected")
+}
+
+func (cs *ConnectorSupervisor) report(id string, conn Connector, err error) {
+	key := id + ":" + string(conn.Kind())
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.active[key].conn != conn {
+		return
+	}
+	state := "connected"
+	if err != nil {
+		state = "retrying"
+	}
+	if cs.status[key] != state {
+		log.Printf("bots: connector %s %s", key, state)
+		cs.status[key] = state
+	}
+}
+
 // Reconcile starts newly enabled connectors and stops paused, deleted, or changed ones.
 func (cs *ConnectorSupervisor) Reconcile() {
+	cs.reconcile.Lock()
+	defer cs.reconcile.Unlock()
 	cs.mu.Lock()
 	runCtx := cs.ctx
 	if runCtx == nil || cs.manager == nil {
@@ -933,10 +1156,16 @@ func (cs *ConnectorSupervisor) Reconcile() {
 		build func() Connector
 	}{}
 
-	for _, b := range cs.manager.Bots() {
-		if b.Paused {
-			continue
+	status := map[string]string{}
+	cs.manager.mu.RLock()
+	var configs []Bot
+	for _, b := range cs.manager.bots {
+		if !b.Paused {
+			configs = append(configs, Bot{ID: b.ID, Connectors: slices.Clone(b.Connectors)})
 		}
+	}
+	cs.manager.mu.RUnlock()
+	for _, b := range configs {
 		for _, c := range b.Connectors {
 			if !c.Enabled {
 				continue
@@ -946,6 +1175,7 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			case ConnectorTelegram:
 				tok, err := cs.manager.secrets.Get(c.SecretRef)
 				if err != nil || strings.TrimSpace(tok) == "" {
+					status[key] = "missingSecret"
 					continue
 				}
 				apiBase := c.Settings["api_base"]
@@ -962,7 +1192,12 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			case ConnectorFeishu:
 				sec, err := cs.manager.secrets.Get(c.SecretRef)
 				appID := strings.TrimSpace(c.Settings["app_id"])
-				if err != nil || strings.TrimSpace(sec) == "" || appID == "" {
+				if err != nil || strings.TrimSpace(sec) == "" {
+					status[key] = "missingSecret"
+					continue
+				}
+				if appID == "" {
+					status[key] = "missingAppID"
 					continue
 				}
 				apiBase := c.Settings["api_base"]
@@ -999,8 +1234,15 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			delete(cs.active, k)
 		}
 	}
+	for k, state := range status {
+		if cs.status[k] != state {
+			log.Printf("bots: connector %s %s", k, state)
+		}
+	}
 	for k, want := range desired {
+		status[k] = cs.status[k]
 		if _, ok := cs.active[k]; !ok {
+			status[k] = "connecting"
 			conn := want.build()
 			cs.active[k] = runningConnector{sig: want.sig, conn: conn}
 			toStart = append(toStart, struct {
@@ -1010,12 +1252,19 @@ func (cs *ConnectorSupervisor) Reconcile() {
 			}{key: k, sig: want.sig, conn: conn})
 		}
 	}
+	cs.status = status
 	cs.mu.Unlock()
 
 	for _, c := range toStop {
 		_ = c.Stop()
 	}
 	for _, s := range toStart {
-		_ = s.conn.Start(runCtx)
+		if err := s.conn.Start(runCtx); err != nil {
+			log.Printf("bots: connector %s failed to start", s.key)
+			cs.mu.Lock()
+			delete(cs.active, s.key)
+			cs.status[s.key] = "failed"
+			cs.mu.Unlock()
+		}
 	}
 }

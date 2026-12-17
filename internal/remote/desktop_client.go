@@ -187,6 +187,20 @@ func (c *DesktopClient) CloseThread(id string) {
 	_ = checkDesktopResponse(response, err)
 }
 
+// ResolveBotApproval notifies the resident daemon that the desktop UI resolved
+// a Needs-You approval item whose blocking agent run lives in the resident.
+func (c *DesktopClient) ResolveBotApproval(ctx context.Context, botID, itemID string, allow bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	body := struct {
+		BotID  string `json:"bot_id"`
+		ItemID string `json:"item_id"`
+		Allow  bool   `json:"allow"`
+	}{BotID: botID, ItemID: itemID, Allow: allow}
+	response, err := c.request(ctx, http.MethodPost, "/bots/resolve-approval", body)
+	return checkDesktopResponse(response, err)
+}
+
 func (c *DesktopClient) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {

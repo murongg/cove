@@ -206,3 +206,89 @@ esac
 	runner.CloseThread("mock-thread")
 	run(runner, "mock-session", "mock-session", "plan", models[2].ID)
 }
+
+func TestMiMoCodeWorkspaceModes(t *testing.T) {
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_modes")
+	pool := newACPSessionPool()
+	defer pool.CloseAll()
+	req := RunRequest{Provider: ProviderMiMoCode, WorktreePath: t.TempDir(), Prompt: "Sample"}
+	for _, tc := range []struct {
+		mode PermissionMode
+		want string
+	}{
+		{ModeMiMoCodeBuild, "configured"}, {"mimocode:Sample-X", "Sample-X"}, {ModePlan, ""},
+	} {
+		req.Mode = tc.mode
+		cfg := miMoCodeACPConfig(req, nil)
+		cfg.Args = []string{"-test.run=^TestHelperACPServer$"}
+		events := make(chan Event, 32)
+		h, err := startACPWithPool(t.Context(), pool, os.Args[0], cfg, req, func(e Event) { events <- e })
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-h.Done()
+		close(events)
+		var reply, failure string
+		var modes []PermissionOption
+		for e := range events {
+			switch e.Kind {
+			case EventText:
+				reply += e.Text
+			case EventError:
+				failure = e.Err
+			case EventSessionConfig:
+				modes = e.SessionConfig.Modes
+			}
+		}
+		if reply != tc.want || (tc.mode == ModePlan && !strings.Contains(failure, "plan")) || (tc.want != "" && (failure != "" || len(modes) != 3)) {
+			t.Errorf("mode %q got reply=%q error=%q choices=%v", tc.mode, reply, failure, modes)
+		}
+		req.ThreadID = "mock"
+	}
+	req.Mode = "mimocode:Sample-X"
+	spec, err := BuildInteractiveCommand(req, false)
+	if err != nil || !slices.Contains(spec.Command, "Sample-X") {
+		t.Fatalf("TUI args %v: %v", spec.Command, err)
+	}
+}
+
+func TestMiMoCodeInteractiveAgentGuard(t *testing.T) {
+	modes := []PermissionOption{
+		{ID: "configured", Label: "Configured", Current: true},
+		{ID: "Sample-X", Label: "Sample X"},
+	}
+	for _, tc := range []struct {
+		name      string
+		mode      PermissionMode
+		available []PermissionOption
+		wantAgent string
+	}{
+		{"unknown_catalog_preserves_build", ModeMiMoCodeBuild, nil, "build"},
+		{"unknown_catalog_preserves_custom", "mimocode:Sample-X", nil, "Sample-X"},
+		{"hidden_build_omits_flag", ModeMiMoCodeBuild, modes, ""},
+		{"present_custom_passes_flag", "mimocode:Sample-X", modes, "Sample-X"},
+		{"case_insensitive_custom_resolves", "mimocode:sample-x", modes, "Sample-X"},
+		{"absent_custom_omits_flag", "mimocode:deleted", modes, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, err := BuildInteractiveCommand(RunRequest{
+				Provider:       ProviderMiMoCode,
+				SessionID:      "mock-session",
+				Model:          "example/mock",
+				Mode:           tc.mode,
+				WorkspaceModes: tc.available,
+			}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"mimo", "--session", "mock-session", "--model", "example/mock"}
+			if tc.wantAgent != "" {
+				want = append(want, "--agent", tc.wantAgent)
+			}
+			if !slices.Equal(spec.Command, want) {
+				t.Fatalf("command = %v, want %v", spec.Command, want)
+			}
+		})
+	}
+}

@@ -34,9 +34,9 @@ case "$prompt" in *'"data":"bW9jaw=="'*'"mimeType":"image/png"'*) ;; *) exit 3 ;
 printf '%s\n' '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
 printf '%s\n' '{"type":"agent_end","willRetry":true}'
 printf '%s\n' '{"type":"extension_ui_request","id":"ignored","method":"notify","message":"Mock"}'
-printf '%s\n' '{"type":"extension_ui_request","id":"choice","method":"select","title":"Color?","options":["Amber","Blue (Recommended)"]}'
+printf '%s\n' '{"type":"extension_ui_request","id":"choice","method":"select","title":"Color?","options":["1. Amber","2. Blue (Recommended)"]}'
 IFS= read -r response
-case "$response" in *'"id":"choice"'*'"type":"extension_ui_response"'*'"value":"Blue (Recommended)"'*) ;; *) exit 4 ;; esac
+case "$response" in *'"id":"choice"'*'"type":"extension_ui_response"'*'"value":"2. Blue (Recommended)"'*) ;; *) exit 4 ;; esac
 printf '%s\n' '{"type":"extension_ui_request","id":42,"method":"confirm","title":"Include labels?","message":"Mock detail"}'
 IFS= read -r response
 case "$response" in *'"confirmed":false'*'"id":42'*) ;; *) exit 5 ;; esac
@@ -97,6 +97,9 @@ if IFS= read -r extra; then exit 9; fi
 			case "Color?", "Include labels?\nMock detail":
 				if !q.HasOther || len(q.Options) != 2 || e.QuestionRequest.Reply([]QuestionAnswer{{Other: "invalid"}}) {
 					t.Fatalf("invalid choice handling: %+v", q)
+				}
+				if q.Prompt == "Color?" && (q.Options[0].Label != "Amber" || q.Options[1].Label != "Blue" || !q.Options[1].Recommended) {
+					t.Fatalf("unexpected numbered labels: %+v", q.Options)
 				}
 				answer = []QuestionAnswer{{Selected: []int{1}}}
 			case "Note?":
@@ -422,4 +425,70 @@ printf '%s\n' '{"type":"response","command":"compact","success":true,"data":{}}'
 	if !asked || !completed {
 		t.Fatalf("asked %t completed %t", asked, completed)
 	}
+}
+
+func TestPiSelectPreservesNonSequentialLabels(t *testing.T) {
+	for _, labels := range [][]string{{"1. Start"}, {"1. Start", "Finish"}, {"1. Start", "3. Finish"}, {"1. Start", "2. "}} {
+		for i, option := range piSelectOptions(labels) {
+			if option.Label != strings.TrimSpace(labels[i]) {
+				t.Errorf("labels %q: option %d changed to %q", labels, i, option.Label)
+			}
+		}
+	}
+}
+
+func TestPiDialogTimeoutEmitsWithdrawal(t *testing.T) {
+	t.Run("timeout-emits-withdrawal", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		events := make(chan Event, 4)
+		var out strings.Builder
+		raw := []byte(`{"type":"extension_ui_request","method":"confirm","id":"mock-timeout","title":"Proceed?","timeout":25}`)
+		handlePiDialog(ctx, &out, raw, func(ev Event) { events <- ev })
+
+		var first Event
+		select {
+		case first = <-events:
+		case <-ctx.Done():
+			t.Fatal("missing initial question event")
+		}
+		if first.Kind != EventQuestions || len(first.Questions) != 1 || first.QuestionRequest == nil || !first.QuestionRequest.Pending() {
+			t.Fatalf("unexpected initial event: %+v", first)
+		}
+
+		var withdraw Event
+		select {
+		case withdraw = <-events:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for withdrawal EventQuestions")
+		}
+		if withdraw.Kind != EventQuestions || len(withdraw.Questions) != 0 || withdraw.QuestionRequest != nil {
+			t.Fatalf("unexpected withdrawal event: %+v", withdraw)
+		}
+		if first.QuestionRequest.Pending() {
+			t.Fatal("expired dialog responder must no longer be pending")
+		}
+		if first.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}}) {
+			t.Fatal("late reply after timeout must be rejected")
+		}
+	})
+
+	t.Run("answered-before-timeout-does-not-withdraw", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		events := make(chan Event, 4)
+		var out strings.Builder
+		raw := []byte(`{"type":"extension_ui_request","method":"confirm","id":"mock-reply","title":"Proceed?","timeout":40}`)
+		handlePiDialog(ctx, &out, raw, func(ev Event) { events <- ev })
+
+		first := <-events
+		if !first.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}}) {
+			t.Fatal("expected reply before timeout to succeed")
+		}
+		select {
+		case extra := <-events:
+			t.Fatalf("unexpected withdrawal after answer: %+v", extra)
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
 }

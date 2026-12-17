@@ -64,11 +64,14 @@ func startAntigravityACPWithArgsAndPool(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
+	mode := antigravityACPModeID(req)
 	return startACPWithPool(ctx, pool, binPath, acpConfig{
 		Label:          "agy acp",
 		ProviderName:   "Antigravity",
 		Args:           args,
-		ModeID:         antigravityACPModeID(req),
+		ModeID:         mode,
+		ModePerTurn:    mode == "plan",
+		ResolveMode:    resolveACPMode("agy acp", req, onEvent),
 		FormatToolCall: formatAgyToolCall,
 		PreTurnHook: func(sessionID string) any {
 			return maxAgyTranscriptStep(sessionID)

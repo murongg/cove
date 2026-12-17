@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/websocket"
 )
 
 func TestStoreLifecycleAndMemoryTidyUndo(t *testing.T) {
@@ -245,6 +247,12 @@ func TestTelegramAndFeishuConnectorsWithHTTPTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{Kind: ConnectorTelegram, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{Kind: ConnectorFeishu, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
 	_ = mgr.AddAllowedUser(bot.ID, AllowedUser{ID: "tg:777", Name: "alex_tg", Role: "Owner", Source: "Telegram"})
 	_ = mgr.AddAllowedUser(bot.ID, AllowedUser{ID: "ou_feishu_1", Name: "Alex", Role: "Owner", Source: "Feishu"})
 
@@ -388,6 +396,9 @@ func TestCronSchedulerItemsReassignWorkersAndGroups(t *testing.T) {
 	}
 
 	// Worker Move to chat.
+	if _, err := mgr.ConfigureConnector(scout.ID, ConnectorConfig{Kind: ConnectorFeishu, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
 	inRes, err := mgr.HandleInbound(context.Background(), InboundEvent{
 		BotID:        scout.ID,
 		Connector:    ConnectorFeishu,
@@ -542,6 +553,9 @@ func TestLiveExecutorAutomationsLookAroundInboundAndSupervisor(t *testing.T) {
 	})
 
 	// Inbound event must wrap untrusted external data and return the executor reply via ReplyFunc.
+	if _, err := mgr.ConfigureConnector(scout.ID, ConnectorConfig{Kind: ConnectorWebhook, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
 	var replied string
 	res, err := mgr.HandleInbound(context.Background(), InboundEvent{
 		BotID:        scout.ID,
@@ -1441,5 +1455,876 @@ func TestComposioUsesXAPIKeyHeader(t *testing.T) {
 	hdrs, _ := servers[0]["headers"].(map[string]string)
 	if hdrs["x-api-key"] != "comp_synthetic_key_123" || hdrs["Authorization"] != "" {
 		t.Fatalf("expected Composio x-api-key header without Bearer, got %+v", hdrs)
+	}
+}
+
+func TestSharedBotUpdates(t *testing.T) {
+	root := t.TempDir()
+	desktop, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := desktop.CreateBot(CreateBotInput{Name: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := desktop.ConfigureConnector(bot.ID, ConnectorConfig{Kind: ConnectorFeishu, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	resident, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := InboundEvent{BotID: bot.ID, Connector: ConnectorFeishu, ChannelLabel: "Feishu", SenderID: "ou_mock", SenderName: "ou_mock", ExternalKey: "feishu:mock"}
+	if _, err := resident.HandleInbound(t.Context(), ev); !errors.Is(err, ErrUnauthorizedSender) {
+		t.Fatal(err)
+	}
+	if err = desktop.AddAllowedUser(bot.ID, AllowedUser{ID: ev.SenderID, Channel: "feishu", Name: "mock"}); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := desktop.Store().LoadBot(bot.Slug)
+	if err != nil || len(disk.Chats[0].Messages) != 2 {
+		t.Fatal("lost blocked message", err)
+	}
+	if _, err := resident.HandleInbound(t.Context(), ev); err != nil {
+		t.Fatal("stale allowlist", err)
+	}
+	desktop.SyncAllSidecars()
+	if len(desktop.BotByID(bot.ID).Chats) != 2 {
+		t.Fatal("desktop missed inbound chat")
+	}
+	if _, err := desktop.KeepOnlyOwner(bot.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resident.HandleInbound(t.Context(), ev); !errors.Is(err, ErrUnauthorizedSender) {
+		t.Fatal("ignored revocation", err)
+	}
+}
+
+func TestChannelIdentity(t *testing.T) {
+	bot := &Bot{WhoCanAsk: []AllowedUser{{ID: "owner", Name: "Owner", Role: "Owner"}, {ID: "tg:123", Name: "mock", Channel: "telegram", Role: "Member"}}}
+	for _, tc := range []struct{ kind, id, name string }{{"telegram", "tg:456", "Owner"}, {"telegram", "tg:456", "mock"}, {"feishu", "tg:123", "mock"}, {"", "tg:123", "mock"}} {
+		if _, ok := CheckSender(bot, tc.kind, tc.id, tc.name); ok {
+			t.Errorf("granted access to %+v", tc)
+		}
+	}
+	if _, ok := CheckSender(bot, "telegram", "tg:123", "changed"); !ok {
+		t.Fatal("sender rename revoked identity")
+	}
+}
+
+func TestWorkspaceBotsDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "preferences.json")
+	t.Setenv("COVE_BOTS_DIR", "")
+	if got := WorkspaceDir(path); got != filepath.Join(dir, "bots") {
+		t.Fatal(got)
+	}
+	old := filepath.Join(dir, "background", "bots")
+	legacy, err := NewManager(old, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.CreateBot(CreateBotInput{Name: "Legacy"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := WorkspaceDir(path); got != old {
+		t.Fatal("lost existing resident data", got)
+	}
+	t.Setenv("COVE_BOTS_DIR", filepath.Join(dir, "custom"))
+	if got := WorkspaceDir(path); got != filepath.Join(dir, "custom") {
+		t.Fatal(got)
+	}
+}
+
+func TestConnectorHealth(t *testing.T) {
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := m.Connectors()
+	mgr.Start(t.Context())
+	defer mgr.Stop()
+	for _, k := range []ConnectorKind{ConnectorFeishu, ConnectorTelegram} {
+		if _, err := m.ConfigureConnector(b.ID, ConnectorConfig{Kind: k, Enabled: true}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := mgr.Status()[b.ID+":"+string(k)]; got != "missingSecret" {
+			t.Fatal(got)
+		}
+	}
+	if _, err := m.ConfigureConnector(b.ID, ConnectorConfig{Kind: ConnectorFeishu, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Status()[b.ID+":feishu"]; got != "missingAppID" {
+		t.Fatal(got)
+	}
+}
+
+func TestSharedStreamingAndDelivery(t *testing.T) {
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := b.Chats[0].ID
+	msg, err := m.AppendChatMessage(b.ID, home, BotMessage{Kind: "assistant", Streaming: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewManager(m.Store().Root(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.UpdateChatMessage(b.ID, home, msg.ID, func(msg *BotMessage) { msg.Text = "draft" }, false); err != nil {
+		t.Fatal(err)
+	}
+	updates := 0
+	m.SetOnDelivery(func(*Bot, string, string, string) { updates++ })
+	if _, err = peer.AppendChatMessage(b.ID, home, BotMessage{ID: "auto-mock", Kind: "assistant", Text: "synthetic result"}); err != nil {
+		t.Fatal(err)
+	}
+	m.SyncWorkspace()
+	m.SyncWorkspace()
+	msgs := m.BotByID(b.ID).Chats[0].Messages
+	if len(msgs) != 3 || msgs[1].Text != "draft" || !msgs[1].Streaming || updates != 1 {
+		t.Fatalf("stream or delivery lost: messages=%d deliveries=%d", len(msgs), updates)
+	}
+}
+
+func TestFeishuCallbackCannotImpersonateSender(t *testing.T) {
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.ConfigureConnector(b.ID, ConnectorConfig{Kind: ConnectorFeishu, Enabled: true, Settings: map[string]string{"app_id": "synthetic", "api_base": "http://127.0.0.1:1"}}, "test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"header":{"event_type":"im.message.receive_v1"},"event":{"sender":{"sender_id":{"open_id":"ou_synthetic"}},"message":{"chat_id":"synthetic","content":"synthetic"}}}`
+	rec := httptest.NewRecorder()
+	m.WebhookHandler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/bots/"+b.Slug+"/feishu", strings.NewReader(raw)))
+	if rec.Code != http.StatusForbidden || len(b.Chats) != 1 || len(b.Chats[0].Messages) != 1 {
+		t.Fatal("accepted unsigned Feishu request", rec.Code)
+	}
+	req := httptest.NewRequest("POST", "/api/bots/"+b.Slug+"/feishu", strings.NewReader(raw))
+	req.Header.Set(WebhookSignatureHeader, SignWebhookPayload("test-secret", []byte(raw)))
+	m.WebhookHandler().ServeHTTP(httptest.NewRecorder(), req)
+	if len(b.Chats[0].Messages) != 2 || b.Chats[0].Messages[1].SenderID != "ou_synthetic" {
+		t.Fatal("authenticated callback missed allowlist")
+	}
+}
+
+func TestSharedGoalNoticeSurvivesEdit(t *testing.T) {
+	m, id := goalFixture(t)
+	goalChange(t, m, id, GoalChange{Action: "create", Objective: "synthetic"})
+	peer, err := NewManager(m.Store().Root(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetGoalExecutor(func(context.Context, *Bot, string, string) (string, error) {
+		return `{"plan":"check","progress":"result","done":true}`, nil
+	})
+	goalTick(m, time.Date(2030, 5, 2, 8, 0, 0, 0, time.UTC))
+	if _, err := peer.CreateChat(id, "Synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := peer.Store().LoadBot(id)
+	if err != nil || len(disk.Chats[0].Messages) != 2 {
+		t.Fatal("lost goal notice", err)
+	}
+}
+
+func TestSandboxedBotSidecarEdit(t *testing.T) {
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(m.Store().Root(), ".workspace.lock")
+	if err := os.Chmod(lock, 0400); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(lock, 0600)
+	c := botCLIClient{botsDir: m.Store().Root()}
+	peer, err := c.openLocalManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.AddAutomation(b.ID, Automation{Title: "Synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncAllSidecars() || len(m.BotByID(b.ID).Automations) != 1 {
+		t.Fatal("missed CLI sidecar")
+	}
+}
+
+func TestTelegramApprovalRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(t.TempDir(), "mock-import")
+	if err := os.Mkdir(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	desktop, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := desktop.ImportFromDir("orca", src, "Owner", "mock", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := desktop.ConfigureConnector(b.ID, ConnectorConfig{Kind: ConnectorTelegram, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	resident, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			fmt.Fprint(w, `{"ok":true,"result":[{"update_id":123,"message":{"from":{"id":123,"username":"Owner"},"chat":{"id":456},"text":"synthetic"}}]}`)
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			replies.Add(1)
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			t.Error("unexpected method")
+		}
+	}))
+	defer server.Close()
+	conn := NewTelegramConnector(resident, b.ID, "test", server.URL)
+	poll := func() {
+		t.Helper()
+		if n, err := conn.PollOnce(t.Context()); err != nil || n != 1 {
+			t.Fatalf("poll: %d %v", n, err)
+		}
+		desktop.SyncWorkspace()
+	}
+	poll()
+	home := desktop.BotByID(b.ID).Chats[0]
+	blocked := home.Messages[len(home.Messages)-1]
+	if blocked.Kind != "blocked" || blocked.SenderID != "tg:123" || replies.Load() != 0 {
+		t.Fatal("unapproved sender reached bot")
+	}
+	for range 2 {
+		if err := desktop.AllowBlockedSender(b.ID, blocked.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if replies.Load() != 0 || len(desktop.BotByID(b.ID).WhoCanAsk) != 2 {
+		t.Fatal("approval replayed input or duplicated grants")
+	}
+	poll()
+	if replies.Load() != 1 || len(desktop.BotByID(b.ID).Chats) != 2 {
+		t.Fatal("approved reply missing")
+	}
+	if _, err := desktop.KeepOnlyOwner(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	if replies.Load() != 1 {
+		t.Fatal("replied after revocation")
+	}
+}
+
+func TestWorkspaceParallelEdits(t *testing.T) {
+	m, id := goalFixture(t)
+	peer, err := NewManager(m.Store().Root(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := m.BotByID(id).Chats[0].ID
+	done := make(chan error, 2)
+	for _, mgr := range []*Manager{m, peer} {
+		go func() {
+			for range 5 {
+				if _, err := mgr.AppendChatMessage(id, home, BotMessage{Kind: "user", Text: "synthetic"}); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	saved, err := m.Store().LoadBot(id)
+	if err != nil || len(saved.Chats[0].Messages) != 11 {
+		t.Fatal("parallel append lost", err)
+	}
+}
+
+func TestFeishuWebSocketApproval(t *testing.T) {
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := make(chan struct{}, 1)
+	proceed := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback/ws/endpoint", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"code":0,"data":{"URL":"ws://%s/events"}}`, r.Host)
+	})
+	mux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"code":0,"tenant_access_token":"test-token","expire":600}`)
+	})
+	mux.HandleFunc("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"code":0}`)
+		replies <- struct{}{}
+	})
+	mux.Handle("/events", websocket.Handler(func(ws *websocket.Conn) {
+		for i := range 2 {
+			if i == 1 {
+				select {
+				case <-proceed:
+				case <-ctx.Done():
+					return
+				}
+			}
+			body := fmt.Sprintf(`{"header":{"event_type":"im.message.receive_v1"},"event":{"sender":{"sender_id":{"open_id":"ou_synthetic"}},"message":{"message_id":"mock%d","chat_id":"oc_mock","content":"test"}}}`, i)
+			if websocket.Message.Send(ws, encodeFeishuAckFrame(feishuPBFrame{SeqID: uint64(i + 1)}, body)) != nil {
+				return
+			}
+		}
+		<-ctx.Done()
+	}))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	_, err = m.ConfigureConnector(b.ID, ConnectorConfig{Kind: ConnectorFeishu, Enabled: true, Settings: map[string]string{"app_id": "synthetic", "api_base": srv.URL}}, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewManager(m.Store().Root(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := make(chan struct{}, 2)
+	m.SetOnChange(func() { changes <- struct{}{} })
+	m.Connectors().Start(ctx)
+	defer m.Connectors().Stop()
+	select {
+	case <-changes:
+	case <-ctx.Done():
+		t.Fatal("missing event")
+	}
+	if m.Connectors().Status()[b.ID+":feishu"] != "connected" {
+		t.Fatal("socket not connected")
+	}
+	peer.SyncWorkspace()
+	home := peer.BotByID(b.ID).Chats[0]
+	if err := peer.AllowBlockedSender(b.ID, home.Messages[len(home.Messages)-1].ID); err != nil {
+		t.Fatal(err)
+	}
+	close(proceed)
+	select {
+	case <-replies:
+	case <-ctx.Done():
+		t.Fatal("missing reply")
+	}
+	select {
+	case <-changes:
+	case <-ctx.Done():
+		t.Fatal("reply not saved")
+	}
+	peer.SyncWorkspace()
+	if len(peer.BotByID(b.ID).Chats) != 2 {
+		t.Fatal("missing external chat")
+	}
+}
+
+func TestSandboxedChangesBeforeDesktopSave(t *testing.T) {
+	m, id := goalFixture(t)
+	peer, err := newManager(m.Store().Root(), m.Secrets(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.AddAutomation(id, Automation{Title: "Synthetic rule"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.AddMemory(id, "Synthetic fact"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.CreateItem(id, BotItem{Title: "Synthetic item"}); err != nil {
+		t.Fatal(err)
+	}
+	// A full save can run before the next periodic sidecar sync.
+	if _, err := m.TogglePause(id); err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.Store().LoadBot(m.BotByID(id).Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.Paused || len(b.Automations) != 1 || len(b.Items) != 1 || !strings.Contains(FormatMemoryMarkdown(b.Memories), "Synthetic fact") {
+		t.Fatal("desktop save lost changes from sandbox")
+	}
+}
+
+func TestRemovedTelegramDuringPoll(t *testing.T) {
+	desktop, id := goalFixture(t)
+	if _, err := desktop.ConfigureConnector(id, ConnectorConfig{Kind: ConnectorTelegram, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktop.AddAllowedUser(id, AllowedUser{ID: "tg:123", Name: "mock", Channel: "telegram", Role: "Member"}); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewManager(desktop.Store().Root(), desktop.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer.SetExecutor(func(context.Context, *Bot, string, string) (string, error) {
+		t.Error("ran model after disconnect")
+		return "mock", nil
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/getUpdates") {
+			t.Error("sent reply after disconnect")
+			return
+		}
+		if err := desktop.RemoveConnector(id, ConnectorTelegram); err != nil {
+			t.Error(err)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"result":[{"update_id":123,"message":{"from":{"id":123},"chat":{"id":456},"text":"synthetic"}}]}`)
+	}))
+	defer srv.Close()
+	conn := NewTelegramConnector(peer, id, "synthetic", srv.URL)
+	if _, err := conn.PollOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := peer.BotByID(id); len(b.Connectors) != 0 || len(b.Chats) != 1 {
+		t.Fatal("stale update created a chat")
+	}
+}
+
+func TestAutomationChangedDuringPoll(t *testing.T) {
+	for _, action := range []string{"pause", "disable"} {
+		t.Run(action, func(t *testing.T) {
+			desktop, id := goalFixture(t)
+			au, err := desktop.AddAutomation(id, Automation{Title: "Synthetic", Enabled: true, EventSource: EventGitHubCIFailed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer, err := NewManager(desktop.Store().Root(), desktop.Secrets())
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer.Scheduler().SetEventPoller(func(context.Context, *Bot, Automation) ([]ExternalTriggerEvent, error) {
+				if action == "pause" {
+					_, err = desktop.TogglePause(id)
+				} else {
+					_, err = desktop.ToggleAutomation(id, au.ID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return []ExternalTriggerEvent{{ID: "synthetic", Summary: "mock"}}, nil
+			})
+			n := peer.Scheduler().EvaluateAt(time.Now())
+			rule := peer.BotByID(id).Automations[0]
+			if n != 0 || !rule.LastRunAt.IsZero() || len(rule.SeenEvents) != 0 {
+				t.Fatalf("stale poll triggered %d, seen %v", n, rule.SeenEvents)
+			}
+			if _, err := peer.RunAutomation(id, au.ID, true); err != nil {
+				t.Fatalf("manual run: %v", err)
+			}
+		})
+	}
+}
+
+func TestChannelRemovedDuringReply(t *testing.T) {
+	m, id := goalFixture(t)
+	if _, err := m.ConfigureConnector(id, ConnectorConfig{Kind: ConnectorTelegram, Enabled: true}, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AddAllowedUser(id, AllowedUser{ID: "tg:123", Channel: "telegram", Name: "mock", Role: "Member"}); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewManager(m.Store().Root(), m.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	m.SetExecutor(func(context.Context, *Bot, string, string) (string, error) {
+		called = true
+		if err := peer.RemoveConnector(id, ConnectorTelegram); err != nil {
+			t.Fatal(err)
+		}
+		return "mock", nil
+	})
+	_, _ = m.HandleInbound(t.Context(), InboundEvent{BotID: id, Connector: ConnectorTelegram, SenderID: "tg:123", ExternalKey: "tg:123", Text: "synthetic", ReplyFunc: func(context.Context, string) error {
+		t.Error("reply sent to a removed connector")
+		return nil
+	}})
+	if !called {
+		t.Fatal("active channel was ignored")
+	}
+}
+
+func TestWebhookHandlerSyncsPeerCreatedBot(t *testing.T) {
+	root := t.TempDir()
+	secrets := NewMemorySecretStore()
+	resident, err := NewManager(root, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewManager(root, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := peer.CreateBot(CreateBotInput{Name: "Peer Webhook Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whCfg, err := peer.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:    ConnectorWebhook,
+		Enabled: true,
+	}, "peer-webhook-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorFeishu,
+		Enabled:  true,
+		Settings: map[string]string{"app_id": "cli_synthetic"},
+	}, "peer-feishu-secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resident has not manually called SyncWorkspace(); WebhookHandler must sync
+	// before routing both generic webhooks and Feishu HTTP callbacks.
+	body := []byte(`{"text":"peer synthetic webhook"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/bots/"+bot.Slug+"/hooks/"+whCfg.HookID, bytes.NewReader(body))
+	req.Header.Set(WebhookSignatureHeader, SignWebhookPayload("peer-webhook-secret", body))
+	rec := httptest.NewRecorder()
+	resident.WebhookHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("webhook status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Also verify Feishu HTTP callback sees peer-configured connector immediately.
+	peer2, err := peer.CreateBot(CreateBotInput{Name: "Peer Feishu Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.ConfigureConnector(peer2.ID, ConnectorConfig{
+		Kind:     ConnectorFeishu,
+		Enabled:  true,
+		Settings: map[string]string{"app_id": "cli_synthetic2"},
+	}, "peer-feishu-secret-2"); err != nil {
+		t.Fatal(err)
+	}
+	fReq := httptest.NewRequest(http.MethodPost, "/api/bots/"+peer2.Slug+"/feishu", strings.NewReader(`{"challenge":"synthetic-challenge"}`))
+	fRec := httptest.NewRecorder()
+	resident.WebhookHandler().ServeHTTP(fRec, fReq)
+	if fRec.Code != http.StatusOK || !strings.Contains(fRec.Body.String(), "synthetic-challenge") {
+		t.Fatalf("feishu status=%d body=%s", fRec.Code, fRec.Body.String())
+	}
+}
+
+func TestRotateWebhookSecretPersistsSecretRefAndBumpsRevision(t *testing.T) {
+	root := t.TempDir()
+	secrets := NewMemorySecretStore()
+	mgr, err := NewManager(root, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "Rotate Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whCfg, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:    ConnectorWebhook,
+		Enabled: true,
+	}, "initial-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a legacy/imported connectors.json with an empty SecretRef.
+	rawPath := filepath.Join(mgr.Store().BotDir(bot.Slug), connectorsFileName)
+	legacyConns := []ConnectorConfig{{
+		Kind:      ConnectorWebhook,
+		Enabled:   true,
+		HookID:    whCfg.HookID,
+		Target:    whCfg.Target,
+		SecretRef: "",
+	}}
+	raw, err := json.MarshalIndent(legacyConns, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rawPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewManager(root, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revBefore := mgr.Revision()
+	newSec, err := mgr.RotateWebhookSecret(bot.ID)
+	if err != nil {
+		t.Fatalf("RotateWebhookSecret: %v", err)
+	}
+	if newSec == "" {
+		t.Fatal("expected non-empty rotated secret")
+	}
+	if mgr.Revision() == revBefore {
+		t.Fatal("RotateWebhookSecret did not bump workspace revision")
+	}
+	if !peer.SyncWorkspace() {
+		t.Fatal("peer SyncWorkspace did not observe rotated secret revision bump")
+	}
+	peerBot := peer.BotByID(bot.ID)
+	if peerBot == nil {
+		t.Fatal("peer missing bot")
+	}
+	conn, ok := findConnector(peerBot, ConnectorWebhook)
+	if !ok || conn.SecretRef == "" {
+		t.Fatalf("expected persisted SecretRef on disk, got %+v", conn)
+	}
+	stored, err := secrets.Get(conn.SecretRef)
+	if err != nil || stored != newSec {
+		t.Fatalf("stored secret = %q (%v), want %q", stored, err, newSec)
+	}
+	body := []byte(`{"text":"after rotate"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/bots/"+bot.Slug+"/hooks/"+whCfg.HookID, bytes.NewReader(body))
+	req.Header.Set(WebhookSignatureHeader, SignWebhookPayload(newSec, body))
+	rec := httptest.NewRecorder()
+	peer.WebhookHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("rotated webhook failed on peer: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRecordActivityBumpsWorkspaceRevision(t *testing.T) {
+	root := t.TempDir()
+	resident, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := resident.CreateBot(CreateBotInput{Name: "Activity Bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desktop, err := NewManager(root, NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	revBefore := resident.Revision()
+	if err := resident.recordActivity(bot.Slug, ActivityEntry{
+		Trigger: "Synthetic trigger",
+		Summary: "Resident logged activity",
+		Status:  "ok",
+	}); err != nil {
+		t.Fatalf("recordActivity: %v", err)
+	}
+	if resident.Revision() == revBefore {
+		t.Fatal("recordActivity did not bump workspace revision")
+	}
+	if !desktop.SyncWorkspace() {
+		t.Fatal("desktop SyncWorkspace did not detect resident-logged activity")
+	}
+	got := desktop.BotByID(bot.ID)
+	if got == nil || len(got.Activity) == 0 || got.Activity[0].Summary != "Resident logged activity" {
+		t.Fatalf("desktop did not load new activity: %+v", got.Activity)
+	}
+}
+
+func TestBotMessageResolveTrigger(t *testing.T) {
+	cases := []struct {
+		name      string
+		msg       BotMessage
+		text      string
+		wantKind  string
+		wantLabel string
+		wantBody  string
+	}{
+		{
+			name:      "structured automation preserves clean text",
+			msg:       BotMessage{ID: "auto-1", Kind: "assistant", TriggerKind: TriggerAutomation, TriggerLabel: "Daily digest"},
+			text:      "Summary body",
+			wantKind:  TriggerAutomation,
+			wantLabel: "Daily digest",
+			wantBody:  "Summary body",
+		},
+		{
+			name:      "structured look around keeps empty label for localization",
+			msg:       BotMessage{ID: "look-1", Kind: "assistant", TriggerKind: TriggerLookAround},
+			text:      "One open review needs a look.",
+			wantKind:  TriggerLookAround,
+			wantLabel: "",
+			wantBody:  "One open review needs a look.",
+		},
+		{
+			name:      "legacy persisted automation strips bracketed prefix",
+			msg:       BotMessage{ID: "auto-legacy", Kind: "assistant"},
+			text:      "**[Inbox summary]**\n\nChecked synthetic items.",
+			wantKind:  TriggerAutomation,
+			wantLabel: "Inbox summary",
+			wantBody:  "Checked synthetic items.",
+		},
+		{
+			name:      "legacy persisted look around strips bracketed prefix and clears English label",
+			msg:       BotMessage{ID: "look-legacy", Kind: "assistant"},
+			text:      "**[Look around]**\r\n\r\nPending follow-up found.",
+			wantKind:  TriggerLookAround,
+			wantLabel: "",
+			wantBody:  "Pending follow-up found.",
+		},
+		{
+			name:      "normal assistant message starting with bold brackets stays untouched",
+			msg:       BotMessage{ID: "msg-normal", Kind: "assistant"},
+			text:      "**[Note]**\n\nIntentional markdown heading.",
+			wantKind:  "",
+			wantLabel: "",
+			wantBody:  "**[Note]**\n\nIntentional markdown heading.",
+		},
+		{
+			name:      "multiline bold bracket prefix is not treated as trigger header",
+			msg:       BotMessage{ID: "auto-multiline", Kind: "assistant"},
+			text:      "**[Line one\nLine two]**\n\nBody.",
+			wantKind:  "",
+			wantLabel: "",
+			wantBody:  "**[Line one\nLine two]**\n\nBody.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, label, body := tc.msg.ResolveTrigger(tc.text)
+			if kind != tc.wantKind || label != tc.wantLabel || body != tc.wantBody {
+				t.Fatalf("ResolveTrigger = (%q, %q, %q), want (%q, %q, %q)", kind, label, body, tc.wantKind, tc.wantLabel, tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestAutomationAndLookAroundStructuredTrigger(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "TriggerBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string, 2)
+	mgr.SetExecutor(func(_ context.Context, _ *Bot, prompt, _ string) (string, error) {
+		done <- prompt
+		return "Synthetic findings body.", nil
+	})
+
+	au, err := mgr.AddAutomation(bot.ID, Automation{
+		Trigger:  "Schedule",
+		CronExpr: "0 9 * * *",
+		Title:    "Morning brief",
+		Prompt:   "Check synthetic status",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.RunAutomation(bot.ID, au.ID, true); err != nil {
+		t.Fatalf("RunAutomation: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for automation executor")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var autoMsg *BotMessage
+	for time.Now().Before(deadline) {
+		b := mgr.BotByID(bot.ID)
+		if b != nil && len(b.Chats) > 0 {
+			for i := range b.Chats[0].Messages {
+				m := &b.Chats[0].Messages[i]
+				if strings.HasPrefix(m.ID, "auto-") && !m.Streaming {
+					autoMsg = m
+					break
+				}
+			}
+		}
+		if autoMsg != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if autoMsg == nil {
+		t.Fatal("expected completed automation message in Home Chat")
+	}
+	if autoMsg.TriggerKind != TriggerAutomation || autoMsg.TriggerLabel != "Morning brief" {
+		t.Fatalf("automation trigger = (%q, %q), want (%q, %q)", autoMsg.TriggerKind, autoMsg.TriggerLabel, TriggerAutomation, "Morning brief")
+	}
+	if autoMsg.Text != "Synthetic findings body." {
+		t.Fatalf("automation text = %q, want clean body without markdown brackets", autoMsg.Text)
+	}
+
+	if err := mgr.UpdateHeartbeat(bot.ID, "- Check open items"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ToggleUpkeep(bot.ID, "look_around"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RunLookAround(bot.ID); err != nil {
+		t.Fatalf("RunLookAround: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for look-around executor")
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	var lookMsg *BotMessage
+	for time.Now().Before(deadline) {
+		b := mgr.BotByID(bot.ID)
+		if b != nil && len(b.Chats) > 0 {
+			for i := range b.Chats[0].Messages {
+				m := &b.Chats[0].Messages[i]
+				if strings.HasPrefix(m.ID, "look-") {
+					lookMsg = m
+					break
+				}
+			}
+		}
+		if lookMsg != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if lookMsg == nil {
+		t.Fatal("expected look-around message in Home Chat")
+	}
+	if lookMsg.TriggerKind != TriggerLookAround || lookMsg.TriggerLabel != "" {
+		t.Fatalf("look-around trigger = (%q, %q), want (%q, %q)", lookMsg.TriggerKind, lookMsg.TriggerLabel, TriggerLookAround, "")
+	}
+	if lookMsg.Text != "Synthetic findings body." {
+		t.Fatalf("look-around text = %q, want clean body without markdown brackets", lookMsg.Text)
 	}
 }

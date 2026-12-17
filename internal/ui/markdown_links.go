@@ -683,12 +683,7 @@ func (a *App) currentRenderRepo() *Repo {
 	return a.repoByID(th.RepoID)
 }
 
-// resolveMarkdownReference implements markdown.Options.Resolve so GitHub/GitLab
-// issue and PR references (e.g. owner/repo#25 or #42 inside a GitHub/GitLab
-// repository) become clickable links. @mentions are intentionally left unlinked
-// because coding chats frequently contain @decorators, @file citations, and
-// scoped packages like @types/node.
-func (a *App) resolveMarkdownReference(in parser.Inline) (string, bool) {
+func resolveGitHubReference(in parser.Inline, defaultRepoSlug string) (string, bool) {
 	if in.Kind != parser.Reference {
 		return "", false
 	}
@@ -707,11 +702,35 @@ func (a *App) resolveMarkdownReference(in parser.Inline) (string, bool) {
 		}
 		return "https://github.com/" + repoSlug + "/issues/" + numStr, true
 	}
+	defaultRepoSlug = strings.TrimSpace(defaultRepoSlug)
+	if defaultRepoSlug == "" {
+		return "", false
+	}
+	return "https://github.com/" + defaultRepoSlug + "/issues/" + numStr, true
+}
+
+// resolveMarkdownReference implements markdown.Options.Resolve so GitHub/GitLab
+// issue and PR references (e.g. owner/repo#25 or #42 inside a GitHub/GitLab
+// repository) become clickable links. @mentions are intentionally left unlinked
+// because coding chats frequently contain @decorators, @file citations, and
+// scoped packages like @types/node.
+func (a *App) resolveMarkdownReference(in parser.Inline) (string, bool) {
+	if in.Kind != parser.Reference {
+		return "", false
+	}
+	repoSlug, num := in.Ref()
+	if num <= 0 {
+		return "", false
+	}
+	if repoSlug != "" {
+		return resolveGitHubReference(in, "")
+	}
 
 	repo := a.currentRenderRepo()
 	if repo == nil || repo.RemoteSlug == "" {
 		return "", false
 	}
+	numStr := strconv.Itoa(num)
 	switch repo.RemoteHost {
 	case "github.com":
 		return "https://github.com/" + repo.RemoteSlug + "/issues/" + numStr, true
@@ -722,12 +741,19 @@ func (a *App) resolveMarkdownReference(in parser.Inline) (string, bool) {
 	}
 }
 
-func (a *App) linkIconSVG(dest string) *ui.SVG {
+func (a *App) webLinkIconSVG(dest string) *ui.SVG {
 	if isGitHubURL(dest) {
 		return icons.github
 	}
 	if isGitLabURL(dest) {
 		return icons.gitlab
+	}
+	return nil
+}
+
+func (a *App) linkIconSVG(dest string) *ui.SVG {
+	if svg := a.webLinkIconSVG(dest); svg != nil {
+		return svg
 	}
 	s := cleanMarkdownDest(dest)
 	if strings.HasPrefix(strings.ToLower(s), "file://") {
@@ -748,13 +774,7 @@ func (a *App) linkIconSVG(dest string) *ui.SVG {
 	return nil
 }
 
-// markdownLinkIcon implements markdown.Options.LinkIcon so GitHub, GitLab, and
-// local file links show crisp inline icons aligned to the text baseline.
-// Because each icon lives inside the link via mygo's InlineObject, clicking it
-// opens the target, line wrapping keeps it attached to the link label, and
-// copying omits it.
-func (a *App) markdownLinkIcon(dest string, size float32) (markdown.InlineObject, bool) {
-	svg := a.linkIconSVG(dest)
+func (a *App) makeLinkIcon(svg *ui.SVG, size float32) (markdown.InlineObject, bool) {
 	if svg == nil {
 		return markdown.InlineObject{}, false
 	}
@@ -771,6 +791,15 @@ func (a *App) markdownLinkIcon(dest string, size float32) (markdown.InlineObject
 	}, true
 }
 
+// markdownLinkIcon implements markdown.Options.LinkIcon so GitHub, GitLab, and
+// local file links show crisp inline icons aligned to the text baseline.
+// Because each icon lives inside the link via mygo's InlineObject, clicking it
+// opens the target, line wrapping keeps it attached to the link label, and
+// copying omits it.
+func (a *App) markdownLinkIcon(dest string, size float32) (markdown.InlineObject, bool) {
+	return a.makeLinkIcon(a.linkIconSVG(dest), size)
+}
+
 func (a *App) writeClipboardText(s string) {
 	if c := ui.Current(); c != nil {
 		c.WriteClipboard(s)
@@ -781,31 +810,74 @@ func (a *App) writeClipboardText(s string) {
 	}
 }
 
+// cloneMarkdownOptions copies all exported markdown.Options fields into a fresh
+// struct without value-copying the embedded non-copyable sync.Map image cache.
+func cloneMarkdownOptions(base *markdown.Options) *markdown.Options {
+	if base == nil {
+		return &markdown.Options{}
+	}
+	return &markdown.Options{
+		Theme:          base.Theme,
+		Extensions:     base.Extensions,
+		OnLink:         base.OnLink,
+		LinkMenu:       base.LinkMenu,
+		Preview:        base.Preview,
+		LinkIcon:       base.LinkIcon,
+		LinkColor:      base.LinkColor,
+		OnTask:         base.OnTask,
+		Resolve:        base.Resolve,
+		CodeLink:       base.CodeLink,
+		Anchor:         base.Anchor,
+		AnchorBlock:    base.AnchorBlock,
+		LoadImage:      base.LoadImage,
+		Block:          base.Block,
+		Code:           base.Code,
+		CodeBlock:      base.CodeBlock,
+		WrapCode:       base.WrapCode,
+		HTML:           base.HTML,
+		Math:           base.Math,
+		InlineMath:     base.InlineMath,
+		Reveal:         base.Reveal,
+		ShareSelection: base.ShareSelection,
+	}
+}
+
 // A link click can occur after another pane has become active. Keep the
 // originating thread with the retained Markdown view for relative file links.
 func (a *App) markdownLinkOptions(base *markdown.Options, pane *ChatPane, th *Thread) *markdown.Options {
 	// Markdown options own a mutable image cache. Copy the chat configuration
 	// into a fresh instance so each view can retain its own link callbacks.
-	opts := &markdown.Options{
-		Theme:      base.Theme,
-		Extensions: base.Extensions,
-		Preview:    base.Preview,
-		LinkIcon:   base.LinkIcon,
-		Resolve:    base.Resolve,
-		CodeLink:   base.CodeLink,
-		LoadImage:  base.LoadImage,
-		Block:      base.Block,
-		Code:       base.Code,
-		CodeBlock:  base.CodeBlock,
-		HTML:       base.HTML,
-		Math:       base.Math,
-		InlineMath: base.InlineMath,
-	}
+	opts := cloneMarkdownOptions(base)
 	opts.OnLink = func(dest string) { a.openMarkdownLinkFrom(pane, th, dest) }
 	opts.LinkMenu = func(m *ui.Menu, dest string) { a.buildMarkdownLinkMenuFrom(m, pane, th, dest) }
+	// Preview, LinkIcon, Resolve, HTML, and Block can all run on later frames
+	// (hover tooltips, layout/paint passes, or markdown.Stream updates) after
+	// renderMessage/renderBotMarkdown has restored the outer render context.
+	if preview := base.Preview; preview != nil {
+		opts.Preview = func(dest string) func(tip ui.Element) {
+			defer a.bindRenderMarkdownContext(pane, th, base)()
+			return preview(dest)
+		}
+	}
+	if linkIcon := base.LinkIcon; linkIcon != nil {
+		opts.LinkIcon = func(dest string, size float32) (markdown.InlineObject, bool) {
+			defer a.bindRenderMarkdownContext(pane, th, base)()
+			return linkIcon(dest, size)
+		}
+	}
+	if resolve := base.Resolve; resolve != nil {
+		opts.Resolve = func(in parser.Inline) (string, bool) {
+			defer a.bindRenderMarkdownContext(pane, th, base)()
+			return resolve(in)
+		}
+	}
+	if html := base.HTML; html != nil {
+		opts.HTML = func(raw string) {
+			defer a.bindRenderMarkdownContext(pane, th, base)()
+			html(raw)
+		}
+	}
 	if block := base.Block; block != nil {
-		// Stream can build new blocks on later frames, after renderMessage
-		// has restored the previous thread and focus has moved to another pane.
 		opts.Block = func(d *parser.Document, i int) bool {
 			defer a.bindRenderMarkdownContext(pane, th, base)()
 			return block(d, i)
@@ -814,7 +886,51 @@ func (a *App) markdownLinkOptions(base *markdown.Options, pane *ChatPane, th *Th
 	if base.CodeLink != nil && th != nil {
 		opts.CodeLink = func(code string) (string, bool) { return resolveCodeLinkAt(code, th.WorktreePath) }
 	}
+	if base.LoadImage != nil && th != nil {
+		// LoadImage runs on mygo's background goroutine; capture WorktreePath
+		// up front so it never reads UI-thread render state off-thread.
+		worktree := th.WorktreePath
+		opts.LoadImage = func(rawURL string) (ui.ImageSource, error) {
+			return a.loadMarkdownImageAt(rawURL, worktree)
+		}
+	}
 	return opts
+}
+
+// remoteMarkdownOptions builds Markdown options for remote host prose.
+// Remote content must never inspect the local filesystem or fall back to the
+// hidden local workspace's active thread/repo for file links, images, previews,
+// code links, HTML details blocks, or bare #N references.
+func (a *App) remoteMarkdownOptions() *markdown.Options {
+	return &markdown.Options{
+		Theme:      a.MarkdownOpts.Theme,
+		Extensions: a.MarkdownOpts.Extensions,
+		Code:       a.MarkdownOpts.Code,
+		CodeBlock:  a.MarkdownOpts.CodeBlock,
+		Math:       a.MarkdownOpts.Math,
+		InlineMath: a.MarkdownOpts.InlineMath,
+		OnLink: func(rawURL string) {
+			dest := cleanMarkdownDest(rawURL)
+			lower := strings.ToLower(dest)
+			if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+				a.openExternalURL(dest)
+			}
+		},
+		LinkMenu: func(m *ui.Menu, rawURL string) {
+			dest := cleanMarkdownDest(rawURL)
+			lower := strings.ToLower(dest)
+			if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+				m.Item(a.t("link.openInBrowser")).OnClick(func() {
+					a.openExternalURL(dest)
+				})
+				m.Item(a.t("link.copyURL")).OnClick(func() {
+					a.writeClipboardText(dest)
+				})
+				m.Separator()
+				m.EditItems()
+			}
+		},
+	}
 }
 
 // buildMarkdownLinkMenu implements markdown.Options.LinkMenu, giving web links
@@ -836,25 +952,25 @@ func (a *App) buildMarkdownLinkMenuFrom(m *ui.Menu, pane *ChatPane, th *Thread, 
 	}
 	localPath, line, col := parseLocalFileRef(dest, worktree)
 	isLocal := false
-	canPreview := false
+	textFile := false
 	if localPath != "" {
 		isLocal = strings.HasPrefix(lower, "file://")
 		if st, err := os.Stat(localPath); err == nil && !st.IsDir() {
 			isLocal = true
-			canPreview = th != nil && st.Mode().IsRegular() &&
+			textFile = st.Mode().IsRegular() &&
 				!isSupportedImageExt(localPath) && !isExternalDocumentExt(localPath)
 		}
 	}
 
 	if isLocal {
 		openLabel := a.t("link.openFile")
-		if canPreview {
+		if textFile && a.canPreviewFileLink(th) {
 			openLabel = a.t("link.previewInPanel")
 		}
 		m.Item(openLabel).OnClick(func() {
 			a.openMarkdownLinkFrom(pane, th, dest)
 		})
-		if canPreview && (line > 0 || isEditableCodeExt(localPath)) {
+		if textFile && (line > 0 || isEditableCodeExt(localPath)) {
 			m.Item(a.t("link.openInEditor")).OnClick(func() {
 				a.openLocalFileInEditor(localPath, line, col)
 			})

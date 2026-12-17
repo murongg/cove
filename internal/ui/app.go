@@ -173,6 +173,7 @@ type App struct {
 
 	// One-way external workspace sync (Orca / T3 Code -> Cove).
 	ExternalSyncOnStartup       bool
+	ExternalSyncSkipOrcaFolders bool
 	ExternalSyncIncludeArchived bool
 	ExternalSyncOrcaPath        string
 	ExternalSyncT3CodePath      string
@@ -195,6 +196,7 @@ type App struct {
 	ProjectsSectionCollapsed bool
 	ChatsSectionCollapsed    bool
 	RepoCollapsed            map[string]bool
+	WorktreeNames            map[string]string
 	WorktreeCardCollapsed    map[string]bool // Collapses a worktree node and its nested agent sessions
 
 	// Diff panel selection, file previews kept separate from changed files,
@@ -399,6 +401,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	// Bulk actions can update these maps before any worktree row has rendered.
 	a.RepoCollapsed = make(map[string]bool, len(p.Sidebar.CollapsedRepos))
 	maps.Copy(a.RepoCollapsed, p.Sidebar.CollapsedRepos)
+	a.WorktreeNames = maps.Clone(p.Sidebar.WorktreeNames)
 	a.WorktreeCardCollapsed = make(map[string]bool, len(p.Sidebar.CollapsedWorktrees))
 	maps.Copy(a.WorktreeCardCollapsed, p.Sidebar.CollapsedWorktrees)
 	a.DiffLayout = p.DiffLayout
@@ -428,6 +431,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.RelayURL = strings.TrimSpace(p.RelayURL)
 	a.RelayHostID = strings.TrimSpace(p.RelayHostID)
 	a.ExternalSyncOnStartup = p.ExternalSyncOnStartup
+	a.ExternalSyncSkipOrcaFolders = p.ExternalSyncSkipOrcaFolders
 	a.ExternalSyncIncludeArchived = p.ExternalSyncIncludeArchived
 	a.ExternalSyncOrcaPath = strings.TrimSpace(p.ExternalSyncOrcaPath)
 	a.ExternalSyncT3CodePath = strings.TrimSpace(p.ExternalSyncT3CodePath)
@@ -1247,8 +1251,14 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			continue
 		}
 		activeIDs[th.ID] = true
-		if len(a.WorktreeCardCollapsed) > 0 && !th.isQuickChat() {
+		if !th.isQuickChat() && (len(a.WorktreeCardCollapsed) > 0 || len(a.WorktreeNames) > 0) {
 			key := worktreeGroupKey(th)
+			if name := a.WorktreeNames[key]; name != "" {
+				if sidebar.WorktreeNames == nil {
+					sidebar.WorktreeNames = make(map[string]string)
+				}
+				sidebar.WorktreeNames[key] = name
+			}
 			if a.WorktreeCardCollapsed[key] {
 				if sidebar.CollapsedWorktrees == nil {
 					sidebar.CollapsedWorktrees = make(map[string]bool)
@@ -1386,6 +1396,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		RelayURL:                    strings.TrimSpace(a.RelayURL),
 		RelayHostID:                 strings.TrimSpace(a.RelayHostID),
 		ExternalSyncOnStartup:       a.ExternalSyncOnStartup,
+		ExternalSyncSkipOrcaFolders: a.ExternalSyncSkipOrcaFolders,
 		ExternalSyncIncludeArchived: a.ExternalSyncIncludeArchived,
 		ExternalSyncOrcaPath:        strings.TrimSpace(a.ExternalSyncOrcaPath),
 		ExternalSyncT3CodePath:      strings.TrimSpace(a.ExternalSyncT3CodePath),
@@ -1472,20 +1483,15 @@ func (a *App) DisableLiveTerminal() {
 
 // NewTab opens a blank "New Chat" tab in the currently focused chat pane.
 func (a *App) NewTab() {
-	if a.ShowSettings && a.remoteWorkspace() != nil {
+	// Keep native menu accelerators and global shortcuts consistent across
+	// Settings, Onboarding, and non-workspace pages (including remote-bots).
+	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.selectTab("")
 		return
 	}
-	if a.ShowOnboarding {
-		return
-	}
-	if a.ShowSettings {
-		a.closeSettings()
-	}
-	a.activePage = ""
 	a.openBlankTab(a.focusedPane())
 	a.markTabs()
 }
@@ -1668,14 +1674,11 @@ func (a *App) ToggleCommandPalette() {
 
 // CloseActiveTab closes the active tab in the focused pane when in Workspace mode.
 func (a *App) CloseActiveTab() {
-	if a.ShowSettings && a.remoteWorkspace() != nil {
+	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.closeTab(r.active)
-		return
-	}
-	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
 	p := a.focusedPane()
@@ -1742,20 +1745,14 @@ func (a *App) hasBlockingOverlayOpen() bool {
 	return false
 }
 
-// ToggleSidebar toggles the sidebar on the current page (Workspace, Inbox, or Agents).
+// ToggleSidebar toggles the sidebar on the current page (Workspace, Bots, Inbox, or Agents).
 func (a *App) ToggleSidebar() {
-	if a.ShowSettings && a.remoteWorkspace() != nil {
+	if a.ShowOnboarding || a.ShowSettings {
 		return
 	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.hidden.Set(!r.hidden.Peek())
 		return
-	}
-	if a.ShowOnboarding {
-		return
-	}
-	if a.ShowSettings {
-		a.closeSettings()
 	}
 	switch a.activePage {
 	case "bots":
@@ -1780,43 +1777,44 @@ func (a *App) ToggleSidebar() {
 	a.markScreen()
 }
 
-// ToggleDiffPanel returns to the workspace and toggles the changes inspector.
+// ToggleDiffPanel toggles the right-hand inspector for the active page
+// (Changes inspector on Workspace, or Bots inspector on local/remote Bots).
 func (a *App) ToggleDiffPanel() {
-	if a.ShowSettings && a.remoteWorkspace() != nil {
+	if a.ShowOnboarding || a.ShowSettings {
 		return
 	}
 	if r := a.remoteWorkspace(); r != nil {
+		if a.activePage == "bots" {
+			r.toggleBotsInspector()
+			return
+		}
+		if a.activePage != "" {
+			return
+		}
 		r.toggleDiff()
 		return
 	}
-	if a.ShowOnboarding {
+	if a.activePage == "bots" {
+		a.toggleBotsInspector()
 		return
 	}
-	if a.ShowSettings {
-		a.closeSettings()
+	if a.activePage != "" {
+		return
 	}
-	a.activePage = ""
 	a.toggleDiffPanel()
 	a.markScreen()
 	a.markDiff()
 }
 
-// ToggleSplit toggles side-by-side 2-pane chat mode.
+// ToggleSplit toggles side-by-side 2-pane chat mode when on a workspace page.
 func (a *App) ToggleSplit() {
-	if a.ShowSettings && a.remoteWorkspace() != nil {
+	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
 	if r := a.remoteWorkspace(); r != nil {
 		r.toggleSplit()
 		return
 	}
-	if a.ShowOnboarding {
-		return
-	}
-	if a.ShowSettings {
-		a.closeSettings()
-	}
-	a.activePage = ""
 	a.toggleSplitPane()
 	a.markPanes()
 }
@@ -2293,57 +2291,13 @@ func (a *App) View() {
 		}
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
-		if a.ShowOnboarding || a.ShowSettings {
-			return
-		}
-		a.ToggleSidebar()
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
-		if a.ShowOnboarding || a.ShowSettings {
-			return
-		}
-		if r := a.remoteWorkspace(); r != nil {
-			if a.activePage == "bots" {
-				r.toggleBotsInspector()
-				return
-			}
-			a.ToggleDiffPanel()
-			return
-		}
-		if a.activePage == "bots" {
-			a.toggleBotsInspector()
-			return
-		}
-		if a.activePage != "" {
-			return
-		}
-		a.ToggleDiffPanel()
-	})
-	openNewTab := func() {
-		if a.ShowOnboarding || a.ShowSettings || (a.activePage != "" && a.remoteWorkspace() == nil) {
-			return
-		}
-		a.NewTab()
-	}
-	ui.Shortcut(ui.Cmd, ui.KeyT, openNewTab)
-	ui.Shortcut(ui.Cmd, ui.KeyN, openNewTab)
+	ui.Shortcut(ui.Cmd, ui.KeyB, a.ToggleSidebar)
+	ui.Shortcut(ui.Cmd, ui.KeyD, a.ToggleDiffPanel)
+	ui.Shortcut(ui.Cmd, ui.KeyT, a.NewTab)
+	ui.Shortcut(ui.Cmd, ui.KeyN, a.NewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyW, a.CloseActiveTab)
 	ui.Shortcut(ui.Cmd, ui.KeyR, a.RenameActiveTab)
-	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
-		if a.ShowSettings {
-			return
-		}
-		if r := a.remoteWorkspace(); r != nil {
-			r.toggleSplit()
-			return
-		}
-		if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
-			return
-		}
-		a.toggleSplitPane()
-		a.markPanes()
-	})
+	ui.Shortcut(ui.Cmd, ui.KeyBackslash, a.ToggleSplit)
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
 		if a.remoteWorkspace() != nil {
 			return
@@ -2368,16 +2322,13 @@ func (a *App) View() {
 	for i, key := range tabNumKeys {
 		idx := i
 		ui.Shortcut(ui.Cmd, key, func() {
-			if a.ShowSettings {
+			if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 				return
 			}
 			if r := a.remoteWorkspace(); r != nil {
 				if len(r.tabs) > 0 {
 					r.selectTab(r.tabs[min(idx, len(r.tabs)-1)])
 				}
-				return
-			}
-			if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 				return
 			}
 			p := a.focusedPane()
@@ -2669,7 +2620,7 @@ func (a *App) recordNav(entry string) {
 func (a *App) navEntryValid(entry string) bool {
 	if strings.HasPrefix(entry, navPagePrefix) {
 		page := strings.TrimPrefix(entry, navPagePrefix)
-		return page == "" || page == "agents" || page == "inbox"
+		return page == "" || page == "agents" || page == "inbox" || page == "bots"
 	}
 	return a.threadByID(entry) != nil
 }
@@ -4207,6 +4158,7 @@ func (a *App) forgetWorktree(id string) {
 		removedIDs = append(removedIDs, th.ID)
 	}
 	delete(a.WorktreeCardCollapsed, targetKey)
+	delete(a.WorktreeNames, targetKey)
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
 		return x.isWorktree() && threadWorktreeKey(x) == targetKey
 	})

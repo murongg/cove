@@ -32,6 +32,7 @@ func (a *App) externalSyncOptions() extsync.Options {
 	return extsync.Options{
 		OrcaDataDir:     strings.TrimSpace(a.ExternalSyncOrcaPath),
 		T3CodeHome:      strings.TrimSpace(a.ExternalSyncT3CodePath),
+		SkipOrcaFolders: a.ExternalSyncSkipOrcaFolders,
 		IncludeArchived: a.ExternalSyncIncludeArchived,
 	}
 }

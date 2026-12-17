@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -140,6 +142,27 @@ type piDialog struct {
 	Timeout     int64           `json:"timeout"`
 }
 
+// Some Pi extensions number every option. Cove renders its own numbers,
+// but Pi needs the original string back to identify the selected option.
+func piSelectOptions(labels []string) []QuestionOption {
+	numbered := len(labels) > 1
+	for i, label := range labels {
+		text, ok := strings.CutPrefix(label, strconv.Itoa(i+1)+". ")
+		if !ok || strings.TrimSpace(text) == "" {
+			numbered = false
+			break
+		}
+	}
+	options := make([]QuestionOption, len(labels))
+	for i, label := range labels {
+		if numbered {
+			_, label, _ = strings.Cut(label, ". ")
+		}
+		options[i] = buildQuestionOption(i+1, label)
+	}
+	return options
+}
+
 func handlePiDialog(ctx context.Context, stdin io.Writer, raw []byte, emit func(Event)) {
 	var d piDialog
 	err := json.Unmarshal(raw, &d)
@@ -169,9 +192,7 @@ func handlePiDialog(ctx context.Context, stdin io.Writer, raw []byte, emit func(
 			send(cancelled)
 			return
 		}
-		for i, label := range d.Options {
-			item.Options = append(item.Options, buildQuestionOption(i+1, label))
-		}
+		item.Options = piSelectOptions(d.Options)
 		item.HasOther = true
 	case "confirm":
 		item.Options = yesNoOptions()
@@ -202,9 +223,16 @@ func handlePiDialog(ctx context.Context, stdin io.Writer, raw []byte, emit func(
 		}
 		return map[string]any{"value": d.Options[idx]}, true
 	}, send)
+	emit(Event{Kind: EventQuestions, Questions: []QuestionItem{item}, QuestionRequest: reply})
 	if d.Timeout > 0 {
-		timer := time.AfterFunc(time.Duration(d.Timeout)*time.Millisecond, reply.cancel)
+		timer := time.AfterFunc(time.Duration(d.Timeout)*time.Millisecond, func() {
+			// Atomically claim expiration only while still pending so we never
+			// race with a user reply or emit a withdrawal after the turn ends.
+			if reply.Pending() && reply.closed.CompareAndSwap(false, true) {
+				reply.cancel()
+				emit(Event{Kind: EventQuestions})
+			}
+		})
 		context.AfterFunc(reply.ctx, func() { timer.Stop() })
 	}
-	emit(Event{Kind: EventQuestions, Questions: []QuestionItem{item}, QuestionRequest: reply})
 }

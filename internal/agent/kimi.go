@@ -74,11 +74,14 @@ func startKimiACPWithArgsAndPool(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
+	mode := kimiACPModeID(req)
 	return startACPWithPool(ctx, pool, binPath, acpConfig{
 		Label:          "kimi acp",
 		ProviderName:   "Kimi Code",
 		Args:           args,
-		ModeID:         kimiACPModeID(req),
+		ModeID:         mode,
+		ModePerTurn:    mode == "plan",
+		ResolveMode:    resolveACPMode("kimi acp", req, onEvent),
 		SendAddDirs:    true,
 		FormatToolCall: formatToolCall,
 	}, req, onEvent)

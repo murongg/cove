@@ -549,6 +549,13 @@ func (a *App) renderMarkdownHTMLBlock(rawHTML string) {
 	// 2. Interactive <details><summary>...</summary>...</details>
 	if det, ok := diagram.ParseHTMLDetails(rawHTML); ok {
 		expanded := ui.NewSignal(det.DefaultOpen)
+		pane := a.renderingPane
+		th := a.renderingThread
+		workDir := a.renderingWorktreePath
+		baseOpts := a.renderingMDOpts
+		if baseOpts == nil {
+			baseOpts = &a.MarkdownOpts
+		}
 		pal := components.AdaptivePalette()
 		summary := det.Summary
 		if summary == "" || summary == "Details" {
@@ -599,26 +606,35 @@ func (a *App) renderMarkdownHTMLBlock(rawHTML string) {
 					if strings.TrimSpace(det.Body) == "" {
 						return
 					}
-					// Build a fresh Options struct instead of value-copying a.MarkdownOpts
-					// because markdown.Options embeds a non-copyable sync.Map image cache.
-					nestedOpts := &markdown.Options{
-						Theme:          a.MarkdownOpts.Theme,
-						Extensions:     a.MarkdownOpts.Extensions,
-						OnLink:         a.MarkdownOpts.OnLink,
-						LinkMenu:       a.MarkdownOpts.LinkMenu,
-						Preview:        a.MarkdownOpts.Preview,
-						LinkIcon:       a.MarkdownOpts.LinkIcon,
-						Resolve:        a.MarkdownOpts.Resolve,
-						CodeLink:       a.MarkdownOpts.CodeLink,
-						LoadImage:      a.MarkdownOpts.LoadImage,
-						Block:          a.MarkdownOpts.Block,
-						Code:           a.MarkdownOpts.Code,
-						CodeBlock:      a.MarkdownOpts.CodeBlock,
-						HTML:           a.MarkdownOpts.HTML,
-						Math:           a.MarkdownOpts.Math,
-						InlineMath:     a.MarkdownOpts.InlineMath,
-						ShareSelection: true,
+					// <details> expands lazily on a later frame after the outer message
+					// render has restored renderingThread/renderingWorktreePath. Rebind
+					// the captured context so links, code spans, images, and #refs inside
+					// the body never fall back to the active workspace thread.
+					var nestedOpts *markdown.Options
+					boundThread := th
+					if boundThread == nil && workDir != "" {
+						boundThread = &Thread{WorktreePath: workDir}
 					}
+					if boundThread != nil {
+						if workDir != "" && boundThread.WorktreePath != workDir {
+							cp := *boundThread
+							cp.WorktreePath = workDir
+							boundThread = &cp
+						}
+						nestedOpts = a.markdownLinkOptions(baseOpts, pane, boundThread)
+					} else {
+						// Preserve isolated options (such as release notes) when no
+						// workspace thread was bound to the outer Markdown view.
+						nestedOpts = cloneMarkdownOptions(baseOpts)
+						if html := baseOpts.HTML; html != nil {
+							nestedOpts.HTML = func(raw string) {
+								defer a.bindRenderMarkdownContext(pane, nil, baseOpts)()
+								html(raw)
+							}
+						}
+					}
+					nestedOpts.ShareSelection = true
+					defer a.bindRenderMarkdownContext(pane, boundThread, baseOpts)()
 					components.Divider(pal)
 					ui.Column().Key("html-details-body").
 						Style(s.Padding(10, 14, 12, 14)).

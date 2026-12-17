@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -140,17 +141,59 @@ func (m *Manager) EnsureCLIShim() string {
 	if runtime.GOOS == "windows" {
 		shim := filepath.Join(binDir, "cove.cmd")
 		body := fmt.Sprintf("@echo off\r\n\"%s\" %%*\r\n", exe)
-		_ = os.WriteFile(shim, []byte(body), 0o700)
+		if err := writeExecutableAtomic(shim, []byte(body)); err != nil {
+			return ""
+		}
 		return binDir
 	}
 	shim := filepath.Join(binDir, "cove")
 	escaped := strings.ReplaceAll(exe, "'", "'\"'\"'")
 	body := fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\"\n", escaped)
-	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
+	if err := writeExecutableAtomic(shim, []byte(body)); err != nil {
 		return ""
 	}
-	_ = os.Chmod(shim, 0o700)
 	return binDir
+}
+
+// writeExecutableAtomic replaces path via same-directory temp file + rename so
+// concurrent Desktop and Resident turns never truncate an executing CLI shim
+// (ETXTBSY). Skips rewriting when the existing shim already matches.
+func writeExecutableAtomic(path string, data []byte) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		if info, statErr := os.Stat(path); statErr == nil && info.Mode().Perm() == 0o755 {
+			return nil
+		}
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".cove-shim-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // ControlEnv builds the environment overlay injected into Bot CLI agent runs so
@@ -361,17 +404,18 @@ func (cs *ControlServer) handleAutomations(w http.ResponseWriter, r *http.Reques
 
 	case r.Method == http.MethodPatch && autoID != "" && action == "":
 		var patch struct {
-			Title       *string    `json:"title,omitempty"`
-			Prompt      *string    `json:"prompt,omitempty"`
-			Trigger     *string    `json:"trigger,omitempty"`
-			CronExpr    *string    `json:"cron,omitempty"`
-			Schedule    *string    `json:"schedule,omitempty"`
-			Once        *bool      `json:"once,omitempty"`
-			RunAt       *time.Time `json:"run_at,omitempty"`
-			EventSource *string    `json:"event_source,omitempty"`
-			EventFilter *string    `json:"event_filter,omitempty"`
-			Precheck    *string    `json:"precheck,omitempty"`
-			Enabled     *bool      `json:"enabled,omitempty"`
+			Title        *string    `json:"title,omitempty"`
+			Prompt       *string    `json:"prompt,omitempty"`
+			Trigger      *string    `json:"trigger,omitempty"`
+			CronExpr     *string    `json:"cron,omitempty"`
+			Schedule     *string    `json:"schedule,omitempty"`
+			Once         *bool      `json:"once,omitempty"`
+			RunAt        *time.Time `json:"run_at,omitempty"`
+			EventSource  *string    `json:"event_source,omitempty"`
+			EventFilter  *string    `json:"event_filter,omitempty"`
+			Precheck     *string    `json:"precheck,omitempty"`
+			SilentWhenOK *bool      `json:"silent_when_ok,omitempty"`
+			Enabled      *bool      `json:"enabled,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 			writeControlError(w, http.StatusBadRequest, "invalid json: "+err.Error())
@@ -407,6 +451,9 @@ func (cs *ControlServer) handleAutomations(w http.ResponseWriter, r *http.Reques
 			}
 			if patch.Precheck != nil {
 				au.Precheck = *patch.Precheck
+			}
+			if patch.SilentWhenOK != nil {
+				au.SilentWhenOK = *patch.SilentWhenOK
 			}
 			if patch.Enabled != nil {
 				au.Enabled = *patch.Enabled
@@ -609,29 +656,12 @@ func (cs *ControlServer) handleConnectors(w http.ResponseWriter, r *http.Request
 		return
 	}
 	type connectorStatus struct {
-		Kind      ConnectorKind     `json:"kind"`
-		Enabled   bool              `json:"enabled"`
-		HasSecret bool              `json:"has_secret"`
-		URL       string            `json:"url,omitempty"`
-		Name      string            `json:"name,omitempty"`
-		Settings  map[string]string `json:"settings,omitempty"`
+		connectorView
+		Settings map[string]string `json:"settings,omitempty"`
 	}
 	out := make([]connectorStatus, 0, len(b.Connectors))
 	for _, c := range b.Connectors {
-		hasSec := false
-		if c.SecretRef != "" {
-			if raw, err := cs.mgr.Secrets().Get(c.SecretRef); err == nil && strings.TrimSpace(raw) != "" {
-				hasSec = true
-			}
-		}
-		out = append(out, connectorStatus{
-			Kind:      c.Kind,
-			Enabled:   c.Enabled,
-			HasSecret: hasSec,
-			URL:       c.Settings["url"],
-			Name:      c.Settings["name"],
-			Settings:  c.Settings,
-		})
+		out = append(out, connectorStatus{cs.mgr.connectorView(b, c), c.Settings})
 	}
 	writeControlJSON(w, http.StatusOK, out)
 }

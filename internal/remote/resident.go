@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,8 +13,10 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -21,6 +25,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/config"
 	"cove/internal/core"
+	"cove/internal/i18n"
 	"cove/internal/process"
 )
 
@@ -28,22 +33,25 @@ import (
 // Only one workspace writer is admitted. Switches cancel SSE streams and drain
 // requests before the next writer loads the persisted workspace.
 type resident struct {
-	managed bool
-	opts    core.Options
-	auth    *AuthStore
-	client  *DesktopClient
-	private *http.Server
-	lock    *os.File
-	runs    *desktopRuns
-	botsMgr *bots.Manager
-	botsHub *botsHub
+	managed         bool
+	opts            core.Options
+	auth            *AuthStore
+	client          *DesktopClient
+	private         *http.Server
+	lock            *os.File
+	runs            *desktopRuns
+	botsMgr         *bots.Manager
+	botsHub         *botsHub
+	botsDesktopOnly bool
+	botsRunning     atomic.Bool
 
-	stopRequested chan struct{}
-	transition    sync.Mutex
-	closed        bool
-	session       *yamux.Session
-	released      chan struct{}
-	engine        *core.Engine
+	stopRequested   chan struct{}
+	transition      sync.Mutex
+	closed          bool
+	session         *yamux.Session
+	workspaceClient *http.Client
+	released        chan struct{}
+	engine          *core.Engine
 
 	mu      sync.RWMutex
 	ctx     context.Context
@@ -90,11 +98,12 @@ func listenPrivate(dir string) (net.Listener, error) {
 }
 
 type startup struct {
-	threads  []config.SavedThread
-	addr     string
-	manual   bool
-	repos    []string
-	settings SyncSettings
+	botsDesktopOnly bool
+	threads         []config.SavedThread
+	addr            string
+	manual          bool
+	repos           []string
+	settings        SyncSettings
 }
 
 func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock *os.File, init startup) (*resident, error) {
@@ -115,47 +124,54 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	opts.Journal = runJournal{client}
 	var botsMgr *bots.Manager
 	var hub *botsHub
-	botsDir := strings.TrimSpace(os.Getenv("COVE_BOTS_DIR"))
-	if botsDir == "" {
-		botsDir = filepath.Join(client.root, "bots")
-	}
+	botsDir := bots.WorkspaceDir(opts.PrefsPath)
 	if bm, bmErr := bots.NewManager(botsDir, nil); bmErr == nil {
 		botsMgr = bm
+		if len(bm.Bots()) == 0 {
+			log.Printf("bots: no registered bots in %s", botsDir)
+		}
 		if runner != nil {
 			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr))
 			botsMgr.SetGoalExecutor(bots.NewGoalExecutor(runner))
 		}
 		_, _ = botsMgr.StartControlServer()
-		botsMgr.Scheduler().Start(context.Background())
-		botsMgr.Connectors().Start(context.Background())
 		hub = newBotsHub(botsMgr, runner)
 	} else {
 		log.Printf("bots runtime unavailable: %v", bmErr)
 	}
 	h := &resident{
-		stopRequested: make(chan struct{}),
-		opts:          opts,
-		managed:       !init.manual,
-		auth:          auth,
-		lock:          lock,
-		runs:          runs,
-		botsMgr:       botsMgr,
-		botsHub:       hub,
-		client:        client,
-		released:      make(chan struct{}),
+		stopRequested:   make(chan struct{}),
+		opts:            opts,
+		managed:         !init.manual,
+		auth:            auth,
+		lock:            lock,
+		runs:            runs,
+		botsMgr:         botsMgr,
+		botsHub:         hub,
+		botsDesktopOnly: init.botsDesktopOnly,
+		client:          client,
+		released:        make(chan struct{}),
 	}
 	if botsMgr != nil && hub != nil {
+		hub.repoResolver = h.workspaceRepos
+		hub.forwardApproval = h.forwardBotApproval
 		botsMgr.SetWorkerLauncher(func(botID, chatID, repoName, prompt string) (bots.BotWorker, error) {
+			botsMgr.SyncWorkspace()
 			b := botsMgr.BotByID(botID)
 			if b == nil {
 				return bots.BotWorker{}, errors.New("bot not found")
 			}
 			h.transition.Lock()
-			eng := h.engine
+			// Avoid boxing a typed-nil (*core.Engine)(nil) into a non-nil WorkspaceBackend interface.
+			var eng WorkspaceBackend
+			if h.engine != nil {
+				eng = h.engine
+			}
 			h.transition.Unlock()
 			return hub.launchWorker(eng, b, chatID, repoName, prompt)
 		})
 	}
+	h.runBots(!h.botsDesktopOnly)
 	close(h.released)
 	h.network.addr = init.addr
 	h.network.manual = init.manual && init.settings.RelayURL != ""
@@ -164,6 +180,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	runs.mux.HandleFunc("POST /workspace", h.attach)
 	runs.mux.HandleFunc("POST /sync", h.syncSettings)
 	runs.mux.HandleFunc("GET /sync", h.status)
+	runs.mux.HandleFunc("POST /bots/resolve-approval", h.resolveBotApproval)
 	h.private = &http.Server{Handler: runs, ReadHeaderTimeout: 5 * time.Second}
 	h.transition.Lock()
 	go h.private.Serve(ln)
@@ -188,6 +205,21 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		return nil, err
 	}
 	return h, nil
+}
+
+// Only the resident owns transports and schedules, including while the UI is attached.
+func (h *resident) runBots(on bool) {
+	if h.botsMgr == nil || h.botsRunning.Swap(on) == on {
+		return
+	}
+	if on {
+		h.botsMgr.SyncWorkspace()
+		h.botsMgr.Scheduler().Start(context.Background())
+		h.botsMgr.Connectors().Start(context.Background())
+	} else {
+		h.botsMgr.Connectors().Stop()
+		h.botsMgr.Scheduler().Stop()
+	}
 }
 
 func (h *resident) load() error {
@@ -226,6 +258,10 @@ func (h *resident) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Route Bot inbound webhooks directly (authenticated via per-hook HMAC-SHA256)
 	// so webhooks stay reachable even while desktop attaches or detaches.
 	if h.botsMgr != nil && strings.HasPrefix(r.URL.Path, "/api/bots/") {
+		if !h.botsRunning.Load() {
+			http.Error(w, "bots paused", http.StatusServiceUnavailable)
+			return
+		}
 		h.botsMgr.WebhookHandler().ServeHTTP(w, r)
 		return
 	}
@@ -257,8 +293,7 @@ func (h *resident) close() {
 	}
 	if h.botsMgr != nil {
 		h.botsMgr.StopControlServer()
-		h.botsMgr.Connectors().Stop()
-		h.botsMgr.Scheduler().Stop()
+		h.runBots(false)
 	}
 	h.runs.close()
 	h.client.http.CloseIdleConnections()
@@ -303,10 +338,14 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	h.runBots(true)
 	h.released = make(chan struct{})
 	session := h.session
 	go h.serveStorage(session)
 	transport := sessionTransport(session)
+	// Reuse the authenticated yamux transport for internal resident -> desktop queries
+	// (workspace repos and cross-process bot approval forwarding) while h.engine == nil.
+	h.workspaceClient = &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(p *httputil.ProxyRequest) {
@@ -327,7 +366,9 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 		defer h.transition.Unlock()
 		defer close(h.released)
 		h.session = nil
+		h.workspaceClient = nil
 		if !h.closed {
+			h.runBots(!h.botsDesktopOnly)
 			h.drain()
 			if err := h.load(); err != nil {
 				log.Printf("restore workspace: %v", err)
@@ -385,8 +426,147 @@ func (l *DesktopLease) Serve(backend WorkspaceBackend) {
 	s.workspaceRoutes(mux, func(next authedHandler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) { next(w, r, PairedDevice{}) }
 	})
+	// Private yamux-only route (never registered on public Server mux) so Resident
+	// can unblock Desktop-owned bot tool approvals resolved via mobile/remote API.
+	mux.HandleFunc("POST /internal/bots/resolve-approval", func(w http.ResponseWriter, r *http.Request) {
+		var body botApprovalForwardPayload
+		if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.ItemID) == "" {
+			writeJSONError(w, http.StatusBadRequest, "item_id is required")
+			return
+		}
+		resolved := false
+		if bb, ok := backend.(botApprovalBackend); ok {
+			resolved = bb.ResolveBotApproval(r.Context(), body.BotID, body.ItemID, body.HookApprovalID, body.Allow)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"resolved": resolved})
+	})
 	l.server.Handler = mux
 	go l.server.Serve(l.session)
+}
+
+type botApprovalForwardPayload struct {
+	BotID          string `json:"bot_id"`
+	ItemID         string `json:"item_id"`
+	HookApprovalID string `json:"hook_approval_id"`
+	Allow          bool   `json:"allow"`
+}
+
+// workspaceRepos returns active workspace repositories whether the resident owns
+// the headless engine or an attached desktop owns the workspace over yamux.
+func (h *resident) workspaceRepos(ctx context.Context) []core.Repo {
+	h.transition.Lock()
+	eng := h.engine
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if eng != nil {
+		return eng.Snapshot().Repos
+	}
+	if client != nil {
+		reqCtx := ctx
+		if reqCtx == nil {
+			reqCtx = context.Background()
+		}
+		reqCtx, cancel := context.WithTimeout(reqCtx, 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://workspace/api/v1/snapshot", nil)
+		if err == nil {
+			resp, err := client.Do(req)
+			if err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					var snap core.Snapshot
+					if json.NewDecoder(resp.Body).Decode(&snap) == nil {
+						return snap.Repos
+					}
+				}
+			}
+		}
+	}
+	// Fallback to persisted preferences when Desktop has attached its lease but has not
+	// started Serve() yet or is mid-transition.
+	if h.opts.PrefsPath != "" {
+		if prefs, err := config.Load(h.opts.PrefsPath); err == nil {
+			repos := make([]core.Repo, 0, len(prefs.Repos))
+			for _, r := range prefs.Repos {
+				if strings.TrimSpace(r.Path) == "" {
+					continue
+				}
+				repos = append(repos, core.Repo{
+					ID:         r.ID,
+					Name:       r.Name,
+					Path:       r.Path,
+					BaseBranch: r.BaseBranch,
+					NonGit:     r.NonGit,
+					SubRepos:   slices.Clone(r.SubRepos),
+				})
+			}
+			return repos
+		}
+	}
+	return nil
+}
+
+func (h *resident) forwardBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool {
+	h.transition.Lock()
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if client == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	data, err := json.Marshal(botApprovalForwardPayload{
+		BotID:          botID,
+		ItemID:         itemID,
+		HookApprovalID: hookApprovalID,
+		Allow:          allow,
+	})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://workspace/internal/bots/resolve-approval", bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var out struct {
+		Resolved bool `json:"resolved"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return false
+	}
+	return out.Resolved
+}
+
+func (h *resident) resolveBotApproval(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BotID  string `json:"bot_id"`
+		ItemID string `json:"item_id"`
+		Allow  bool   `json:"allow"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.ItemID) == "" {
+		writeJSONError(w, http.StatusBadRequest, "item_id is required")
+		return
+	}
+	if h.botsMgr != nil {
+		h.botsMgr.SyncWorkspace()
+	}
+	resolved := false
+	if h.botsHub != nil {
+		resolved = h.botsHub.resolveApproval(strings.TrimSpace(body.ItemID), body.Allow)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"resolved": resolved})
 }
 
 func (l *DesktopLease) Close() {
@@ -428,24 +608,52 @@ func (c *DesktopClient) stop(ctx context.Context) error {
 	return checkDesktopResponse(resp, err)
 }
 
+// parseResidentBotProvider mirrors desktop parseBotProvider so persisted
+// display names (e.g. "Codex CLI", "Claude Code", "agy") resolve to their
+// canonical provider IDs instead of falling back to Claude defaults.
 func parseResidentBotProvider(raw string) agent.Provider {
-	prov := agent.Provider(strings.ToLower(strings.TrimSpace(raw)))
-	if prov == "" {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	switch low {
+	case "", "claude", "claude code":
 		return agent.ProviderClaude
-	}
-	return prov
-}
-
-func parseResidentBotMode(prov agent.Provider, raw string) agent.PermissionMode {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "accept edits":
-		return agent.NormalizePermissionMode(prov, agent.ModeClaudeAcceptEdits)
-	case "approve for me":
-		return agent.NormalizePermissionMode(prov, agent.ModeAuto)
-	case "full access":
-		return agent.NormalizePermissionMode(prov, agent.ModeClaudeBypass)
+	case "codex", "codex cli":
+		return agent.ProviderCodex
+	case "antigravity", "agy":
+		return agent.ProviderAntigravity
+	case "opencode":
+		return agent.ProviderOpenCode
+	case "hermes":
+		return agent.ProviderHermes
+	case "zcode":
+		return agent.ProviderZCode
+	case "pi":
+		return agent.ProviderPi
+	case "grok", "grok build":
+		return agent.ProviderGrok
+	case "mimo", "mimocode", "mimo code", "mimo-code":
+		return agent.ProviderMiMoCode
+	case "kimi", "kimi code", "kimi-code", "kimicode":
+		return agent.ProviderKimi
+	case "dsh", "deepseek", "deepseek harness", "deepseek-harness":
+		return agent.ProviderDSH
+	case "droid", "factory", "factory droid", "factory-droid", "factorydroid":
+		return agent.ProviderDroid
+	case "ohmypi", "oh-my-pi", "oh my pi", "omp":
+		return agent.ProviderOhMyPi
+	case "codebuddy", "codebuddy-code", "cbc":
+		return agent.ProviderCodeBuddy
+	case "cursor", "cursor-agent", "cursor agent":
+		return agent.ProviderCursor
+	case "copilot", "github copilot", "github copilot cli", "github-copilot":
+		return agent.ProviderCopilot
+	case "qwen", "qwen code", "qwen-code", "qwencode":
+		return agent.ProviderQwen
+	case "kiro", "kiro-cli", "kiro cli":
+		return agent.ProviderKiro
+	case "cline":
+		return agent.ProviderCline
 	default:
-		return agent.NormalizePermissionMode(prov, agent.ModeAsk)
+		return agent.Provider(low)
 	}
 }
 
@@ -457,7 +665,7 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 			return "", errors.New("agent runner unavailable")
 		}
 		prov := parseResidentBotProvider(bot.Provider)
-		mode := parseResidentBotMode(prov, bot.PermissionMode)
+		mode := bots.ParsePermissionMode(prov, bot.PermissionMode)
 		var sb strings.Builder
 		sb.WriteString("You are acting as a persistent Cove Bot.\n")
 		if strings.TrimSpace(bot.Soul) != "" {
@@ -486,13 +694,14 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 		}
 		sb.WriteString("\nCurrent local time: ")
 		sb.WriteString(time.Now().Format(time.RFC3339))
-		sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` and `cove bot` CLI commands.\n")
+		sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` (pass `--silent` on create/edit for checks that should stay quiet when OK) and `cove bot` CLI commands.\n")
 		sb.WriteString("\nTask:\n")
 		sb.WriteString(prompt)
 
 		var outMu sync.Mutex
-		var outBuf strings.Builder
+		var outBuf agent.FinalTextCollector
 		var lastErr string
+		var outcome agent.TurnOutcome
 		var mcpServers []map[string]any
 		var ctrlEnv []string
 		if mgr != nil {
@@ -521,12 +730,16 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 			outMu.Lock()
 			defer outMu.Unlock()
 			switch ev.Kind {
+			case agent.EventQuestions:
+				if ev.QuestionRequest != nil {
+					ev.QuestionRequest.Reply(nil)
+				}
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
 				if apID == "" {
 					return
 				}
-				allow := isSafeBotControlApproval(ev) || normMode == agent.ModeClaudeBypass || normMode == agent.ModeAuto
+				allow := isSafeBotControlApproval(ev) || bots.AutoAllowsApprovals(bot.PermissionMode, prov, normMode)
 				go func(id string, ok bool) {
 					<-handleReady
 					if handleRef != nil {
@@ -537,11 +750,27 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 						handleRef.ResolveApproval(id, dec)
 					}
 				}(apID, allow)
-			case agent.EventText:
-				outBuf.WriteString(ev.Text)
+			case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
+				outBuf.Apply(ev)
+			case agent.EventGoalFallback:
+				lastErr = i18n.T("en", "goal.tuiOnly")
+				outcome = agent.TurnFailed
 			case agent.EventError:
-				if strings.TrimSpace(ev.Err) != "" {
-					lastErr = ev.Err
+				msg := strings.TrimSpace(ev.Err)
+				if msg == "" {
+					msg = strings.TrimSpace(ev.Text)
+				}
+				if msg != "" {
+					lastErr = msg
+				} else if lastErr == "" {
+					lastErr = "agent error"
+				}
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
+			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
 				}
 			}
 		})
@@ -562,9 +791,15 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 		outMu.Lock()
 		text := strings.TrimSpace(outBuf.String())
 		errStr := lastErr
+		doneOutcome := outcome
 		outMu.Unlock()
-		if text == "" && errStr != "" {
+		// Fail even if partial text arrived before the error or terminal outcome
+		// so unattended callers never treat truncated output as success.
+		if errStr != "" {
 			return "", errors.New(errStr)
+		}
+		if doneOutcome != "" {
+			return "", fmt.Errorf("bot turn %s", doneOutcome)
 		}
 		return text, nil
 	}

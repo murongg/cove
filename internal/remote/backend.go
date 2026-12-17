@@ -37,6 +37,12 @@ type queueBackend interface {
 	UpdateQueue(ctx context.Context, threadID, messageID, action string) (bool, error)
 }
 
+// botApprovalBackend is implemented by the attached desktop workspace so the
+// resident can unblock desktop-owned Bot tool approvals resolved remotely.
+type botApprovalBackend interface {
+	ResolveBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
+}
+
 var _ WorkspaceBackend = (*core.Engine)(nil)
 
 // DefaultAuthPath returns the shared paired-devices store path used by both

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -57,6 +58,11 @@ type Manager struct {
 	goalWG           sync.WaitGroup
 	goalExecutor     AgentExecutor
 	mu               sync.RWMutex
+	editLock         *os.File
+	readOnlyRoot     bool
+	revision         string
+	reconcilePending bool
+	deliveries       []delivery
 	store            *Store
 	secrets          SecretStore
 	bots             []*Bot
@@ -75,8 +81,12 @@ type Manager struct {
 	lastDistillAt    map[string]time.Time
 }
 
-// NewManager loads all Bots & Groups from storeDir (creating ~/.cove/bots if needed).
+// NewManager loads all Bots & Groups from storeDir.
 func NewManager(storeDir string, secrets SecretStore) (*Manager, error) {
+	return newManager(storeDir, secrets, false)
+}
+
+func newManager(storeDir string, secrets SecretStore, readOnlyRoot bool) (*Manager, error) {
 	st, err := NewStore(storeDir)
 	if err != nil {
 		return nil, err
@@ -85,9 +95,10 @@ func NewManager(storeDir string, secrets SecretStore) (*Manager, error) {
 		secrets = NewLocalSecretStore(st.Root())
 	}
 	m := &Manager{
-		goalRuns: make(map[string]*goalRun),
-		store:    st,
-		secrets:  secrets,
+		readOnlyRoot: readOnlyRoot,
+		goalRuns:     make(map[string]*goalRun),
+		store:        st,
+		secrets:      secrets,
 	}
 	if err := m.Reload(); err != nil {
 		return nil, err
@@ -229,6 +240,21 @@ func (m *Manager) WebhookHandler() *WebhookHandler { return m.webhooks }
 
 // Reload refreshes bots and groups from disk.
 func (m *Manager) Reload() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, rev, err := m.lockWorkspace()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err = m.reloadLocked(); err != nil {
+		return err
+	}
+	m.revision = rev
+	return nil
+}
+
+func (m *Manager) reloadLocked() error {
 	reg, err := m.store.LoadRegistry()
 	if err != nil {
 		return err
@@ -237,7 +263,8 @@ func (m *Manager) Reload() error {
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
+	m.restoreStreams(loaded, reg.Groups)
+	m.collectDeliveries(loaded)
 	m.bots = loaded
 	m.goals = make(map[string]GoalBoard)
 	for _, b := range loaded {
@@ -252,7 +279,6 @@ func (m *Manager) Reload() error {
 	} else {
 		m.sharedConnectors = map[ConnectorKind]SharedConnectorProfile{}
 	}
-	m.mu.Unlock()
 	return nil
 }
 
@@ -341,7 +367,9 @@ func (m *Manager) CreateBot(in CreateBotInput) (*Bot, error) {
 	}
 	baseSlug := SanitizeSlug(name)
 	slug := baseSlug
-	m.mu.RLock()
+	if err := m.beginEdit(); err != nil {
+		return nil, err
+	}
 	exists := func(s string) bool {
 		for _, b := range m.bots {
 			if b.Slug == s {
@@ -353,7 +381,6 @@ func (m *Manager) CreateBot(in CreateBotInput) (*Bot, error) {
 	if exists(slug) {
 		slug = baseSlug + "-" + newID()[:4]
 	}
-	m.mu.RUnlock()
 
 	provider := strings.TrimSpace(in.Provider)
 	if provider == "" {
@@ -437,7 +464,7 @@ func (m *Manager) CreateBot(in CreateBotInput) (*Bot, error) {
 			{
 				ID:   "mem-init",
 				Date: now.Format("2006-01-02"),
-				Fact: fmt.Sprintf("Initialized bot home at ~/.cove/bots/%s/", slug),
+				Fact: fmt.Sprintf("Initialized bot home at %s", m.store.BotDir(slug)),
 			},
 		},
 		Soul:      soul,
@@ -462,41 +489,46 @@ func (m *Manager) CreateBot(in CreateBotInput) (*Bot, error) {
 	}
 
 	if err := m.store.SaveBot(bot); err != nil {
+		m.endEdit()
 		return nil, err
 	}
 	_ = m.store.AppendActivity(bot.Slug, ActivityEntry{
 		Trigger: "Created",
-		Summary: fmt.Sprintf("Initialized %s (%s) in ~/.cove/bots/%s/", bot.Name, bot.Provider, bot.Slug),
+		Summary: fmt.Sprintf("Initialized %s (%s) in %s", bot.Name, bot.Provider, m.store.BotDir(bot.Slug)),
 		Status:  "ok",
 	})
 	bot.Activity = m.store.loadActivityLocked(m.store.BotDir(bot.Slug), 50)
 
-	m.mu.Lock()
 	m.bots = append(m.bots, bot)
-	m.mu.Unlock()
+	m.endEdit()
 	m.notifyChange()
 	return bot, nil
 }
 
 // ImportFromDir imports a bot read-only from Orca or OpenClaw and registers it in Manager.
 func (m *Manager) ImportFromDir(source, dir, ownerName, provider, model string) (*Bot, ImportCandidate, error) {
+	if err := m.beginEdit(); err != nil {
+		return nil, ImportCandidate{}, err
+	}
 	bot, cand, err := ImportBotFromDir(m.store, source, dir, ownerName, provider, model)
 	if err != nil {
+		m.endEdit()
 		return nil, cand, err
 	}
-	m.mu.Lock()
 	m.bots = append(m.bots, bot)
-	m.mu.Unlock()
+	m.endEdit()
 	m.notifyChange()
 	return bot, cand, nil
 }
 
 // UpdateSoul saves a bot's SOUL.md atomically.
 func (m *Manager) UpdateSoul(botID, soul string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	previous := bot.Soul
@@ -505,7 +537,7 @@ func (m *Manager) UpdateSoul(botID, soul string) error {
 	if err != nil {
 		bot.Soul = previous
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -514,10 +546,12 @@ func (m *Manager) UpdateSoul(botID, soul string) error {
 
 // UpdateHeartbeat saves a bot's HEARTBEAT.md atomically.
 func (m *Manager) UpdateHeartbeat(botID, hb string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	previous := bot.Heartbeat
@@ -526,7 +560,7 @@ func (m *Manager) UpdateHeartbeat(botID, hb string) error {
 	if err != nil {
 		bot.Heartbeat = previous
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -589,10 +623,12 @@ func (m *Manager) ForgetMemory(botID, memID string) error {
 }
 
 func (m *Manager) changeMemory(botID string, change func([]MemoryEntry) ([]MemoryEntry, error)) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	// Publish the new list only after the atomic file replacement succeeds.
@@ -603,7 +639,7 @@ func (m *Manager) changeMemory(botID string, change func([]MemoryEntry) ([]Memor
 	if err == nil {
 		bot.Memories = entries
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -618,10 +654,12 @@ func (m *Manager) ForgetMemoryByFact(botID, factOrID string) (int, error) {
 		return 0, errors.New("fact or memory id is required")
 	}
 	needleLower := strings.ToLower(needle)
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return 0, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return 0, errors.New("bot not found")
 	}
 	before := len(bot.Memories)
@@ -636,7 +674,7 @@ func (m *Manager) ForgetMemoryByFact(botID, factOrID string) (int, error) {
 	if removed > 0 {
 		err = m.store.SaveBotMemory(bot)
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil && removed > 0 {
 		m.notifyChange()
 	}
@@ -656,29 +694,33 @@ func (m *Manager) TidyUpBotMemory(botID string) (int, error) {
 
 // UndoTidyUp restores MEMORY.md from the most recent tidy-up snapshot.
 func (m *Manager) UndoTidyUp(botID string) error {
-	bot := m.BotByID(botID)
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
+	bot := m.findBotLocked(botID)
 	if bot == nil {
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	entries, err := m.store.UndoTidyUp(bot.Slug)
 	if err != nil {
+		m.endEdit()
 		return err
 	}
-	m.mu.Lock()
-	if b := m.findBotLocked(botID); b != nil {
-		b.Memories = entries
-	}
-	m.mu.Unlock()
+	bot.Memories = entries
+	m.endEdit()
 	m.notifyChange()
 	return nil
 }
 
 // TogglePause pauses or resumes a bot.
 func (m *Manager) TogglePause(botID string) (bool, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return false, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, errors.New("bot not found")
 	}
 	bot.Paused = !bot.Paused
@@ -687,7 +729,7 @@ func (m *Manager) TogglePause(botID string) (bool, error) {
 		m.cancelGoalsLocked(bot.ID)
 	}
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.reconcileConnectors()
 		m.notifyChange()
@@ -697,15 +739,17 @@ func (m *Manager) TogglePause(botID string) (bool, error) {
 
 // SetPermissionMode updates a bot's permission guardrail.
 func (m *Manager) SetPermissionMode(botID, mode string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	bot.PermissionMode = mode
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -714,10 +758,12 @@ func (m *Manager) SetPermissionMode(botID, mode string) error {
 
 // SetAllowedRepos updates the list of repository names this Bot is authorized to access.
 func (m *Manager) SetAllowedRepos(botID string, repos []string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	clean := make([]string, 0, len(repos))
@@ -732,7 +778,7 @@ func (m *Manager) SetAllowedRepos(botID string, repos []string) error {
 	}
 	bot.AllowedRepos = clean
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -746,14 +792,16 @@ func (m *Manager) AddAbility(botID, name, instructions string) error {
 		return errors.New("empty ability name")
 	}
 	slug := SanitizeSlug(name)
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	err := m.store.addAbility(bot, name, slug, instructions)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -763,10 +811,12 @@ func (m *Manager) AddAbility(botID, name, instructions string) error {
 // RemoveAbility removes a skill tag and deletes its abilities/<slug>/ directory.
 func (m *Manager) RemoveAbility(botID, name string) error {
 	slug := SanitizeSlug(name)
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	bot.Abilities = slices.DeleteFunc(bot.Abilities, func(v string) bool {
@@ -774,7 +824,7 @@ func (m *Manager) RemoveAbility(botID, name string) error {
 	})
 	_ = os.RemoveAll(filepath.Join(m.store.BotDir(bot.Slug), "abilities", slug))
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -784,10 +834,12 @@ func (m *Manager) RemoveAbility(botID, name string) error {
 // SetAgentAndModel updates a bot's provider, model, thinking effort, and speed tier.
 // If the provider changes, existing CLI session IDs are cleared so the next turn starts cleanly.
 func (m *Manager) SetAgentAndModel(botID, provider, model, effort, serviceTier string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	provider = strings.TrimSpace(provider)
@@ -810,7 +862,7 @@ func (m *Manager) SetAgentAndModel(botID, provider, model, effort, serviceTier s
 		}
 	}
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -819,10 +871,12 @@ func (m *Manager) SetAgentAndModel(botID, provider, model, effort, serviceTier s
 
 // ToggleUpkeep toggles TidyUp, LookAround, or AutoMemory on a bot.
 func (m *Manager) ToggleUpkeep(botID, field string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	switch field {
@@ -834,7 +888,7 @@ func (m *Manager) ToggleUpkeep(botID, field string) error {
 		bot.AutoMemory = !bot.AutoMemory
 	}
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -852,10 +906,12 @@ func (m *Manager) ExtractAndSaveAutoMemories(botID, rawText string) (string, []M
 		return rawText, nil
 	}
 	cleaned := strings.TrimSpace(rememberTagRe.ReplaceAllString(rawText, ""))
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return cleaned, nil
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil || !bot.AutoMemory {
-		m.mu.Unlock()
+		m.endEdit()
 		return cleaned, nil
 	}
 	existing := make(map[string]bool, len(bot.Memories))
@@ -886,7 +942,7 @@ func (m *Manager) ExtractAndSaveAutoMemories(botID, rawText string) (string, []M
 	if len(added) > 0 {
 		err = m.store.SaveBotMemory(bot)
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil && len(added) > 0 {
 		m.notifyChange()
 	}
@@ -895,21 +951,57 @@ func (m *Manager) ExtractAndSaveAutoMemories(botID, rawText string) (string, []M
 
 // AddAllowedUser appends a caller to WhoCanAsk.
 func (m *Manager) AddAllowedUser(botID string, user AllowedUser) error {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
+	return m.addAllowedUserLocked(bot, user)
+}
+
+func (m *Manager) addAllowedUserLocked(bot *Bot, user AllowedUser) error {
+	user.ID = strings.TrimSpace(user.ID)
+	user.Name = strings.TrimSpace(user.Name)
+	user.Channel = strings.TrimSpace(user.Channel)
 	if user.ID == "" {
-		user.ID = SanitizeSlug(user.Name)
+		switch {
+		case strings.HasPrefix(user.Name, "ou_"):
+			user.ID, user.Channel = user.Name, string(ConnectorFeishu)
+		case strings.HasPrefix(user.Name, "tg:"):
+			user.ID, user.Channel = user.Name, string(ConnectorTelegram)
+		default:
+			// Preserve raw platform IDs (Feishu user_id, bare numeric Telegram ID, @username)
+			// verbatim instead of lowercasing/hyphenating with SanitizeSlug, because CheckSender
+			// compares platform IDs directly.
+			user.ID = user.Name
+		}
+	}
+	if user.ID == "" {
+		m.endEdit()
+		return errors.New("allowed user id or name is required")
+	}
+	if user.Name == "" {
+		user.Name = user.ID
 	}
 	if user.Role == "" {
 		user.Role = "Member"
 	}
+	for _, old := range bot.WhoCanAsk {
+		if old.ID == user.ID && old.Channel == user.Channel {
+			m.endEdit()
+			return nil
+		}
+	}
+	previous := bot.WhoCanAsk
 	bot.WhoCanAsk = append(bot.WhoCanAsk, user)
-	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	err := m.store.saveAllowlist(bot)
+	if err != nil {
+		bot.WhoCanAsk = previous
+	}
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -918,15 +1010,21 @@ func (m *Manager) AddAllowedUser(botID string, user AllowedUser) error {
 
 // KeepOnlyOwner revokes all non-owner entries in WhoCanAsk.
 func (m *Manager) KeepOnlyOwner(botID string) (int, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return 0, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return 0, errors.New("bot not found")
 	}
+	previous := bot.WhoCanAsk
 	removed := KeepOnlyOwner(bot)
-	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	err := m.store.saveAllowlist(bot)
+	if err != nil {
+		bot.WhoCanAsk = previous
+	}
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -935,14 +1033,17 @@ func (m *Manager) KeepOnlyOwner(botID string) (int, error) {
 
 // CreateItem creates a structured BotItem (e.g. Needs you approval/decision).
 func (m *Manager) CreateItem(botID string, item BotItem) (BotItem, error) {
-	num, err := m.store.NextItemNumber()
-	if err != nil {
+	if err := m.beginEdit(botID); err != nil {
 		return BotItem{}, err
 	}
-	m.mu.Lock()
+	num, err := m.store.NextItemNumber()
+	if err != nil {
+		m.endEdit()
+		return BotItem{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotItem{}, errors.New("bot not found")
 	}
 	now := time.Now().UTC()
@@ -962,7 +1063,7 @@ func (m *Manager) CreateItem(botID string, item BotItem) (BotItem, error) {
 	bot.Items = append([]BotItem{item}, bot.Items...)
 	botCopy := *bot
 	err = m.store.SaveBotItems(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 		m.notifyNeedsYou(&botCopy, item)
@@ -976,10 +1077,12 @@ func (m *Manager) ResolveItem(botID, itemID, answer string) (BotItem, error) {
 	if answer == "" {
 		return BotItem{}, errors.New("empty decision")
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return BotItem{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotItem{}, errors.New("bot not found")
 	}
 	var resolved BotItem
@@ -995,7 +1098,7 @@ func (m *Manager) ResolveItem(botID, itemID, answer string) (BotItem, error) {
 		}
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotItem{}, errors.New("item not found")
 	}
 	if resolved.ChatID != "" {
@@ -1014,7 +1117,7 @@ func (m *Manager) ResolveItem(botID, itemID, answer string) (BotItem, error) {
 	}
 	err := m.store.SaveBot(bot)
 	slug := bot.Slug
-	m.mu.Unlock()
+	m.endEdit()
 	if err != nil {
 		return BotItem{}, err
 	}
@@ -1030,10 +1133,12 @@ func (m *Manager) ResolveItem(botID, itemID, answer string) (BotItem, error) {
 // ReassignItem transfers an item to another Bot (waking it up with a handoff message)
 // or to "Me" (silently without waking any bot).
 func (m *Manager) ReassignItem(fromBotID, itemID, targetBotOrMe string) (wokeTarget bool, err error) {
-	m.mu.Lock()
+	if err := m.beginEdit(fromBotID, targetBotOrMe); err != nil {
+		return false, err
+	}
 	src := m.findBotLocked(fromBotID)
 	if src == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, errors.New("source bot not found")
 	}
 	idx := -1
@@ -1044,7 +1149,7 @@ func (m *Manager) ReassignItem(fromBotID, itemID, targetBotOrMe string) (wokeTar
 		}
 	}
 	if idx < 0 {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, errors.New("item not found")
 	}
 	it := src.Items[idx]
@@ -1053,7 +1158,7 @@ func (m *Manager) ReassignItem(fromBotID, itemID, targetBotOrMe string) (wokeTar
 		src.Items[idx].Assignee = "Me"
 		src.Items[idx].UpdatedAt = time.Now().UTC()
 		err = m.store.SaveBot(src)
-		m.mu.Unlock()
+		m.endEdit()
 		if err == nil {
 			m.notifyChange()
 		}
@@ -1062,11 +1167,11 @@ func (m *Manager) ReassignItem(fromBotID, itemID, targetBotOrMe string) (wokeTar
 
 	dst := m.findBotLocked(targetBotOrMe)
 	if dst == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, fmt.Errorf("target bot not found: %s", targetBotOrMe)
 	}
 	if dst.ID == src.ID {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, nil
 	}
 	// Move item from src to dst and post a wake-up handoff message in dst's Home Chat.
@@ -1086,16 +1191,16 @@ func (m *Manager) ReassignItem(fromBotID, itemID, targetBotOrMe string) (wokeTar
 		})
 	}
 	if err = m.store.SaveBot(src); err != nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, err
 	}
 	if err = m.store.SaveBot(dst); err != nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, err
 	}
 	dstSlug := dst.Slug
 	srcName := src.Name
-	m.mu.Unlock()
+	m.endEdit()
 
 	_ = m.recordActivity(dstSlug, ActivityEntry{
 		Trigger: fmt.Sprintf("Handoff from %s", srcName),
@@ -1143,11 +1248,21 @@ func (m *Manager) ConfigureConnectorWithEndpointSecrets(botID string, cfg Connec
 
 // ConfigureConnector enables/updates a connector and stores any provided secret strictly in SecretStore.
 func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretValue string) (ConnectorConfig, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return ConnectorConfig{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return ConnectorConfig{}, errors.New("bot not found")
+	}
+	if prev, ok := findConnector(bot, cfg.Kind); ok {
+		if cfg.HookID == "" && prev.HookID != "" {
+			cfg.HookID = prev.HookID
+		}
+		if cfg.SecretRef == "" && prev.SecretRef != "" {
+			cfg.SecretRef = prev.SecretRef
+		}
 	}
 	if cfg.Kind == ConnectorWebhook && cfg.HookID == "" {
 		cfg.HookID = "hk_" + newID()[:8]
@@ -1168,13 +1283,14 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 	}
 	if strings.TrimSpace(secretValue) != "" {
 		if err := m.secrets.Set(cfg.SecretRef, strings.TrimSpace(secretValue)); err != nil {
-			m.mu.Unlock()
+			m.endEdit()
 			return ConnectorConfig{}, fmt.Errorf("store connector secret: %w", err)
 		}
 	}
 	if cfg.Kind == ConnectorWebhook && cfg.Target == "" {
 		cfg.Target = fmt.Sprintf("/api/bots/%s/hooks/%s", bot.Slug, cfg.HookID)
 	}
+	prevConnectors := slices.Clone(bot.Connectors)
 	replaced := false
 	for i := range bot.Connectors {
 		if bot.Connectors[i].Kind == cfg.Kind {
@@ -1186,10 +1302,13 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 	if !replaced {
 		bot.Connectors = append(bot.Connectors, cfg)
 	}
-	if cfg.Enabled {
+	if cfg.Enabled && !liveChannel(cfg.Kind) {
 		markOfferCardsConnectedLocked(bot, cfg.Kind)
 	}
 	err := m.store.SaveBot(bot)
+	if err != nil {
+		bot.Connectors = prevConnectors
+	}
 	if err == nil && cfg.Enabled && IsReusableConnectorKind(cfg.Kind) {
 		isCLIMode := IsCLIConnector(cfg)
 		hasCred := strings.TrimSpace(secretValue) != "" || cfg.Kind == ConnectorContext7 || cfg.Settings["auth"] == "none" || isCLIMode
@@ -1212,7 +1331,7 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 			_ = m.saveRegistryLocked()
 		}
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.reconcileConnectors()
 		m.notifyChange()
@@ -1293,15 +1412,17 @@ func (m *Manager) reusableConnectorLocked(kind ConnectorKind) (SharedConnectorPr
 // AttachSharedConnector attaches an already signed-in / configured host-level
 // connector to botID in 1 click without repeating browser OAuth or token entry.
 func (m *Manager) AttachSharedConnector(botID string, kind ConnectorKind) (ConnectorConfig, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return ConnectorConfig{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return ConnectorConfig{}, errors.New("bot not found")
 	}
 	prof, ok := m.reusableConnectorLocked(kind)
 	if !ok {
-		m.mu.Unlock()
+		m.endEdit()
 		return ConnectorConfig{}, fmt.Errorf("no saved credentials found for %s", kind)
 	}
 	sharedRef := sharedConnectorSecretRef(kind)
@@ -1344,7 +1465,7 @@ func (m *Manager) AttachSharedConnector(botID string, kind ConnectorKind) (Conne
 	if err == nil {
 		_ = m.saveRegistryLocked()
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.reconcileConnectors()
 		m.notifyChange()
@@ -1360,7 +1481,7 @@ func markOfferCardsConnectedLocked(bot *Bot, kind ConnectorKind) bool {
 	for ci := range bot.Chats {
 		for mi := range bot.Chats[ci].Messages {
 			msg := &bot.Chats[ci].Messages[mi]
-			if msg.Kind == "offer_connect" && msg.ConnectorKind == kind && msg.OfferStatus != "connected" {
+			if msg.Kind == "offer_connect" && msg.OfferKind() == kind && msg.OfferStatus != "connected" {
 				msg.OfferStatus = "connected"
 				changed = true
 			}
@@ -1370,24 +1491,24 @@ func markOfferCardsConnectedLocked(bot *Bot, kind ConnectorKind) bool {
 }
 
 // OfferConnector inserts an inline "Connect Service" card into chatID (or the bot's
-// Home Chat when chatID is empty). If the bot already has kind enabled, it returns
+// Home Chat when chatID is empty). If the bot is already connected, it returns
 // alreadyConnected=true and inserts no card. Pending duplicate offers for the same
 // service in the same chat are updated in place instead of spamming cards.
 func (m *Manager) OfferConnector(botID, chatID string, kind ConnectorKind, reason string) (BotMessage, bool, error) {
 	if kind == "" {
 		return BotMessage{}, false, errors.New("connector kind is required")
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return BotMessage{}, false, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotMessage{}, false, errors.New("bot not found")
 	}
-	for _, c := range bot.Connectors {
-		if c.Kind == kind && c.Enabled {
-			m.mu.Unlock()
-			return BotMessage{}, true, nil
-		}
+	if m.connectors.Connected(bot, kind) {
+		m.endEdit()
+		return BotMessage{}, true, nil
 	}
 	if len(bot.Chats) == 0 {
 		bot.Chats = []BotChat{{ID: "home", Title: "Home Chat", Origin: "Home", UpdatedAt: time.Now().UTC()}}
@@ -1405,13 +1526,14 @@ func (m *Manager) OfferConnector(botID, chatID string, kind ConnectorKind, reaso
 	// Deduplicate an existing pending card for the same service in the same chat.
 	for i := len(bot.Chats[chatIdx].Messages) - 1; i >= 0; i-- {
 		existing := &bot.Chats[chatIdx].Messages[i]
-		if existing.Kind == "offer_connect" && existing.ConnectorKind == kind && (existing.OfferStatus == "" || existing.OfferStatus == "pending") {
+		if existing.Kind == "offer_connect" && existing.OfferKind() == kind && (existing.OfferStatus == "" || existing.OfferStatus == "pending" || (liveChannel(kind) && existing.OfferStatus == "connected")) {
+			existing.OfferStatus = "pending"
 			if reason != "" {
 				existing.Text = reason
 			}
 			msgCopy := *existing
 			err := m.store.SaveBotChats(bot)
-			m.mu.Unlock()
+			m.endEdit()
 			if err == nil {
 				m.notifyChange()
 			}
@@ -1438,7 +1560,7 @@ func (m *Manager) OfferConnector(botID, chatID string, kind ConnectorKind, reaso
 	bot.Chats[chatIdx].Messages = msgs
 	bot.Chats[chatIdx].UpdatedAt = msg.CreatedAt
 	err := m.store.SaveBotChats(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -1448,10 +1570,12 @@ func (m *Manager) OfferConnector(botID, chatID string, kind ConnectorKind, reaso
 // UpdateOfferConnectStatus updates an inline offer_connect card's status
 // ("dismissed", "pending", or "connected") and persists chats.json.
 func (m *Manager) UpdateOfferConnectStatus(botID, chatID, msgID, status string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	found := false
@@ -1472,11 +1596,11 @@ func (m *Manager) UpdateOfferConnectStatus(botID, chatID, msgID, status string) 
 		}
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("offer card not found")
 	}
 	err := m.store.SaveBotChats(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -1485,17 +1609,19 @@ func (m *Manager) UpdateOfferConnectStatus(botID, chatID, msgID, status string) 
 
 // RemoveConnector deletes a configured connector from a bot and reconciles live loops.
 func (m *Manager) RemoveConnector(botID string, kind ConnectorKind) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	bot.Connectors = slices.DeleteFunc(bot.Connectors, func(c ConnectorConfig) bool {
 		return c.Kind == kind
 	})
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.reconcileConnectors()
 		m.notifyChange()
@@ -1538,12 +1664,14 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		m.mu.RUnlock()
 		return nil
 	}
+	botSlug := bot.Slug
 	conns := slices.Clone(bot.Connectors)
 	m.mu.RUnlock()
 
 	defaults := map[ConnectorKind]string{}
 	presetIDByURL := map[ConnectorKind]map[string]string{}
 	authHeaderByKind := map[ConnectorKind]string{}
+	authModeByKind := map[ConnectorKind]ConnectorAuthMode{}
 	for _, meta := range ConnectorCatalog() {
 		if meta.DefaultMCPURL != "" {
 			defaults[meta.Kind] = meta.DefaultMCPURL
@@ -1551,6 +1679,7 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		if meta.AuthHeader != "" {
 			authHeaderByKind[meta.Kind] = meta.AuthHeader
 		}
+		authModeByKind[meta.Kind] = meta.AuthMode
 		if len(meta.MCPPresets) > 0 {
 			pm := map[string]string{}
 			for _, p := range meta.MCPPresets {
@@ -1558,6 +1687,17 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 			}
 			presetIDByURL[meta.Kind] = pm
 		}
+	}
+
+	recordMCPWarn := func(connName, summary string) {
+		log.Printf("bots: mcp %s (%s): %s", connName, botSlug, summary)
+		// Do not call notifyChange here: ResolveMCPServers runs on the agent startup path
+		// and emitting change broadcasts could re-trigger workspace refreshes in a loop.
+		_ = m.recordActivity(botSlug, ActivityEntry{
+			Trigger: "MCP · " + connName,
+			Summary: summary,
+			Status:  "warn",
+		})
 	}
 
 	var servers []map[string]any
@@ -1589,7 +1729,12 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 				entry["args"] = splitCommandArgs(rawArgs)
 			}
 			if c.SecretRef != "" && m.secrets != nil {
-				if rawEnv, err := m.secrets.Get(c.SecretRef); err == nil && strings.TrimSpace(rawEnv) != "" {
+				rawEnv, err := m.secrets.Get(c.SecretRef)
+				if err != nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						recordMCPWarn(name, fmt.Sprintf("Failed to read MCP stdio credentials for %s: %v", name, err))
+					}
+				} else if strings.TrimSpace(rawEnv) != "" {
 					if envMap := parseMCPStdioEnv(rawEnv); len(envMap) > 0 {
 						entry["env"] = envMap
 					}
@@ -1610,19 +1755,30 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		var endpointSecrets map[string]string
 		var isOAuth bool
 		if c.SecretRef != "" && m.secrets != nil {
-			if rawSec, err := m.secrets.Get(c.SecretRef); err == nil && strings.TrimSpace(rawSec) != "" {
+			noAuth := c.Settings["auth"] == "none" || authModeByKind[c.Kind] == ConnectorAuthNone
+			rawSec, err := m.secrets.Get(c.SecretRef)
+			if err != nil {
+				if !noAuth || !errors.Is(err, os.ErrNotExist) {
+					recordMCPWarn(name, fmt.Sprintf("Unable to read MCP credentials for %s: %v", name, err))
+				}
+			} else if strings.TrimSpace(rawSec) != "" {
 				defTok, epToks, oauthTok := ParseStoredMCPSecretBundle(rawSec)
 				if oauthTok != nil {
 					isOAuth = true
 					if !oauthTok.ExpiresAt.IsZero() && time.Now().UTC().Add(60*time.Second).After(oauthTok.ExpiresAt) && oauthTok.RefreshToken != "" {
 						refCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-						if refreshed, rErr := RefreshMCPOAuthToken(refCtx, nil, *oauthTok); rErr == nil && refreshed.AccessToken != "" {
+						refreshed, rErr := RefreshMCPOAuthToken(refCtx, nil, *oauthTok)
+						cancel()
+						if rErr != nil {
+							recordMCPWarn(name, fmt.Sprintf("MCP OAuth token refresh failed for %s: %v", name, rErr))
+						} else if refreshed.AccessToken != "" {
 							defTok = refreshed.AccessToken
 							if rawRef, mErr := json.Marshal(refreshed); mErr == nil {
-								_ = m.secrets.Set(c.SecretRef, string(rawRef))
+								if sErr := m.secrets.Set(c.SecretRef, string(rawRef)); sErr != nil {
+									recordMCPWarn(name, fmt.Sprintf("Failed to store refreshed MCP OAuth token for %s: %v", name, sErr))
+								}
 							}
 						}
-						cancel()
 					}
 				}
 				defaultSecret = strings.TrimSpace(defTok)
@@ -1803,28 +1959,46 @@ func (m *Manager) ConnectLocalCLIConnector(ctx context.Context, botID string, ki
 
 // RotateWebhookSecret generates a new HMAC-SHA256 signing secret in SecretStore.
 func (m *Manager) RotateWebhookSecret(botID string) (string, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return "", err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return "", errors.New("bot not found")
 	}
-	conn, ok := findConnector(bot, ConnectorWebhook)
-	if !ok {
-		m.mu.Unlock()
+	idx := -1
+	for i := range bot.Connectors {
+		if bot.Connectors[i].Kind == ConnectorWebhook {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.endEdit()
 		return "", errors.New("webhook connector not configured")
 	}
-	ref := conn.SecretRef
+	ref := bot.Connectors[idx].SecretRef
+	needSave := false
 	if ref == "" {
+		// Persist the generated SecretRef so peers and WebhookHandler resolve the rotated secret from connectors.json.
 		ref = fmt.Sprintf("bot/%s/connector/%s", bot.Slug, ConnectorWebhook)
+		bot.Connectors[idx].SecretRef = ref
+		needSave = true
 	}
 	newSec := GenerateSecret()
 	if err := m.secrets.Set(ref, newSec); err != nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return "", err
 	}
+	if needSave {
+		if err := m.store.SaveBot(bot); err != nil {
+			m.endEdit()
+			return "", err
+		}
+	}
 	slug := bot.Slug
-	m.mu.Unlock()
+	m.endEdit()
 	_ = m.recordActivity(slug, ActivityEntry{
 		Trigger: "Webhook security",
 		Summary: "Rotated HMAC-SHA256 signing secret in OS Keychain",
@@ -1836,10 +2010,12 @@ func (m *Manager) RotateWebhookSecret(botID string) (string, error) {
 
 // ToggleAutomation enables or pauses one automation rule.
 func (m *Manager) ToggleAutomation(botID, autoID string) (bool, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return false, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, errors.New("bot not found")
 	}
 	enabled := false
@@ -1853,11 +2029,11 @@ func (m *Manager) ToggleAutomation(botID, autoID string) (bool, error) {
 		}
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return false, errors.New("automation not found")
 	}
 	err := m.store.SaveBotAutomations(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -1866,10 +2042,12 @@ func (m *Manager) ToggleAutomation(botID, autoID string) (bool, error) {
 
 // AddAutomation appends a new scheduled or event automation to a bot.
 func (m *Manager) AddAutomation(botID string, auto Automation) (Automation, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return Automation{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return Automation{}, errors.New("bot not found")
 	}
 	if auto.ID == "" {
@@ -1884,7 +2062,7 @@ func (m *Manager) AddAutomation(botID string, auto Automation) (Automation, erro
 	}
 	bot.Automations = append([]Automation{auto}, bot.Automations...)
 	err := m.store.SaveBotAutomations(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -1893,10 +2071,12 @@ func (m *Manager) AddAutomation(botID string, auto Automation) (Automation, erro
 
 // UpdateAutomation edits an existing automation rule in place and persists it.
 func (m *Manager) UpdateAutomation(botID, autoID string, mutate func(*Automation)) (Automation, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return Automation{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return Automation{}, errors.New("bot not found")
 	}
 	var updated Automation
@@ -1912,11 +2092,11 @@ func (m *Manager) UpdateAutomation(botID, autoID string, mutate func(*Automation
 		}
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return Automation{}, errors.New("automation not found")
 	}
 	err := m.store.SaveBotAutomations(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -1925,20 +2105,22 @@ func (m *Manager) UpdateAutomation(botID, autoID string, mutate func(*Automation
 
 // DeleteAutomation removes an automation rule by ID.
 func (m *Manager) DeleteAutomation(botID, autoID string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	before := len(bot.Automations)
 	bot.Automations = slices.DeleteFunc(bot.Automations, func(a Automation) bool { return a.ID == autoID })
 	if len(bot.Automations) == before {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("automation not found")
 	}
 	err := m.store.SaveBotAutomations(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -1963,13 +2145,14 @@ func (m *Manager) SyncBotSidecars(botID string) bool {
 // SyncAllSidecars refreshes sidecar files across all loaded bots so the background
 // Scheduler and UI stay in sync even when a sandboxed agent writes directly to disk.
 func (m *Manager) SyncAllSidecars() bool {
+	refreshed := m.SyncWorkspace()
 	m.mu.RLock()
 	slugs := make([]string, 0, len(m.bots))
 	for _, b := range m.bots {
 		slugs = append(slugs, b.Slug)
 	}
 	m.mu.RUnlock()
-	changed := false
+	changed := refreshed
 	for _, slug := range slugs {
 		if m.syncSlugSidecars(slug) {
 			changed = true
@@ -1988,13 +2171,9 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 			}
 		}
 	}
-	autos, mems, items, ok := m.store.LoadBotSidecars(slug)
-	if !ok {
-		return changed
-	}
+	m.mu.Lock()
 	var notices []BotMessage
 	var home string
-	m.mu.Lock()
 	bot := m.findBotLocked(slug)
 	if bot != nil {
 		if m.syncGoalsLocked(bot) {
@@ -2006,16 +2185,7 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 			notices = m.store.syncGoalNotices(bot)
 			changed = changed || len(notices) > 0
 		}
-		if !automationsEqual(bot.Automations, autos) {
-			bot.Automations = autos
-			changed = true
-		}
-		if !memoriesEqual(bot.Memories, mems) {
-			bot.Memories = mems
-			changed = true
-		}
-		if !itemsEqual(bot.Items, items) {
-			bot.Items = items
+		if refreshed, err := m.store.refreshSidecars(bot); err == nil && refreshed {
 			changed = true
 		}
 	}
@@ -2027,46 +2197,6 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 		m.notifyChange()
 	}
 	return changed
-}
-
-func automationsEqual(a, b []Automation) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].ID != b[i].ID || a[i].Title != b[i].Title || a[i].CronExpr != b[i].CronExpr ||
-			a[i].Once != b[i].Once || !a[i].RunAt.Equal(b[i].RunAt) || a[i].Enabled != b[i].Enabled ||
-			a[i].Prompt != b[i].Prompt || a[i].Precheck != b[i].Precheck || a[i].Schedule != b[i].Schedule ||
-			a[i].LastRun != b[i].LastRun {
-			return false
-		}
-	}
-	return true
-}
-
-func memoriesEqual(a, b []MemoryEntry) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func itemsEqual(a, b []BotItem) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].ID != b[i].ID || a[i].Status != b[i].Status || a[i].Resolved != b[i].Resolved ||
-			a[i].Title != b[i].Title || a[i].Detail != b[i].Detail {
-			return false
-		}
-	}
-	return true
 }
 
 func runPrecheckCommand(ctx context.Context, cmdStr, workDir string) error {
@@ -2082,6 +2212,45 @@ func runPrecheckCommand(ctx context.Context, cmdStr, workDir string) error {
 	return cmd.Run()
 }
 
+// SilentReplyToken is the explicit sentinel an unattended bot run returns when
+// nothing requires user attention and no chat message or notification should be sent.
+const SilentReplyToken = "NO_REPLY"
+
+func stripSilentTokenDecorators(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.Trim(s, "`*_\"'“”‘’[]()<>")
+	s = strings.TrimRight(s, ".!。！:：")
+	return strings.TrimSpace(s)
+}
+
+// IsSilentReply reports whether an unattended Look-around or silent automation
+// response indicates "nothing to report" and should stay silent in Home Chat.
+func IsSilentReply(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return true
+	}
+	norm := stripSilentTokenDecorators(trimmed)
+	if strings.EqualFold(norm, SilentReplyToken) ||
+		strings.EqualFold(norm, "HEARTBEAT_OK") ||
+		strings.EqualFold(norm, "OK") {
+		return true
+	}
+	// Belt-and-suspenders: if a provider failed to emit tool events and a brief
+	// narration line precedes a standalone explicit sentinel line, treat it as silent.
+	// Plain "OK" is intentionally excluded here so real alerts ending in "OK" are never dropped.
+	lines := strings.Split(trimmed, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		last := stripSilentTokenDecorators(line)
+		return strings.EqualFold(last, SilentReplyToken) || strings.EqualFold(last, "HEARTBEAT_OK")
+	}
+	return false
+}
+
 // RunAutomation executes an automation (manual RunNow or scheduled tick) and logs activity.
 func (m *Manager) RunAutomation(botID, autoID string, manual bool) (ActivityEntry, error) {
 	return m.RunAutomationWithContext(botID, autoID, manual, "")
@@ -2090,33 +2259,44 @@ func (m *Manager) RunAutomation(botID, autoID string, manual bool) (ActivityEntr
 // RunAutomationWithContext executes an automation with optional extra event context
 // (e.g. a newly observed GitHub PR or Linear issue) and notifies desktop listeners.
 func (m *Manager) RunAutomationWithContext(botID, autoID string, manual bool, extraContext string) (ActivityEntry, error) {
-	m.mu.Lock()
+	return m.runAutomation(botID, autoID, manual, extraContext, nil)
+}
+
+// Return with the workspace locked so the launch and its bookkeeping use the same rule.
+func (m *Manager) beginAutomation(botID, autoID string, manual bool) (*Bot, *Automation, error) {
+	if err := m.beginEdit(botID); err != nil {
+		return nil, nil, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
-		return ActivityEntry{}, errors.New("bot not found")
+		m.endEdit()
+		return nil, nil, errors.New("bot not found")
 	}
-	var target *Automation
-	for i := range bot.Automations {
-		if bot.Automations[i].ID == autoID {
-			target = &bot.Automations[i]
-			break
-		}
+	idx := slices.IndexFunc(bot.Automations, func(a Automation) bool { return a.ID == autoID })
+	if idx < 0 {
+		m.endEdit()
+		return nil, nil, errors.New("automation not found")
 	}
-	if target == nil {
-		m.mu.Unlock()
-		return ActivityEntry{}, errors.New("automation not found")
+	target := &bot.Automations[idx]
+	if !manual && (bot.Paused || !target.Enabled) {
+		m.endEdit()
+		return nil, nil, errors.New("bot paused or automation disabled")
+	}
+	return bot, target, nil
+}
+
+func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext string, seenEvents []string) (ActivityEntry, error) {
+	bot, target, err := m.beginAutomation(botID, autoID, manual)
+	if err != nil {
+		return ActivityEntry{}, err
 	}
 	precheck := strings.TrimSpace(target.Precheck)
-	slug := bot.Slug
-	label := target.Title
-	m.mu.Unlock()
-
+	slug, label := bot.Slug, target.Title
 	workDir := m.store.BotDir(slug)
-	_ = os.MkdirAll(workDir, 0o700)
 
 	// Optional cheap shell precheck gate: non-zero exit skips LLM invocation without burning tokens.
 	if !manual && precheck != "" {
+		m.endEdit()
 		preCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		preErr := runPrecheckCommand(preCtx, precheck, workDir)
 		cancel()
@@ -2133,24 +2313,15 @@ func (m *Manager) RunAutomationWithContext(botID, autoID string, manual bool, ex
 			m.notifyChange()
 			return entry, nil
 		}
-	}
-
-	m.mu.Lock()
-	bot = m.findBotLocked(botID)
-	if bot == nil {
-		m.mu.Unlock()
-		return ActivityEntry{}, errors.New("bot not found")
-	}
-	target = nil
-	for i := range bot.Automations {
-		if bot.Automations[i].ID == autoID {
-			target = &bot.Automations[i]
-			break
+		// A precheck may take a minute. The owner can pause the bot while it runs.
+		bot, target, err = m.beginAutomation(botID, autoID, manual)
+		if err != nil {
+			return ActivityEntry{}, err
 		}
 	}
-	if target == nil {
-		m.mu.Unlock()
-		return ActivityEntry{}, errors.New("automation not found")
+	// A cancelled poll must not consume events that can run after resume.
+	if seenEvents != nil {
+		target.SeenEvents = seenEvents
 	}
 	now := time.Now().UTC()
 	target.LastRunAt = now
@@ -2160,6 +2331,7 @@ func (m *Manager) RunAutomationWithContext(botID, autoID string, manual bool, ex
 		target.LastRun = now.Format("15:04")
 	}
 	label = target.Title
+	silentWhenOK := target.SilentWhenOK
 	prompt := strings.TrimSpace(target.Prompt)
 	if prompt == "" {
 		prompt = label
@@ -2174,20 +2346,24 @@ func (m *Manager) RunAutomationWithContext(botID, autoID string, manual bool, ex
 	}
 	execFn := m.executor
 	var msgID string
-	if execFn != nil && homeChatID != "" {
+	// Silent automations must not pre-insert a placeholder bubble in Home Chat;
+	// only append a message after the run confirms actionable output or an error.
+	if execFn != nil && homeChatID != "" && !silentWhenOK {
 		msg := BotMessage{
-			ID:        "auto-" + newID(),
-			Kind:      "assistant",
-			BotID:     bot.ID,
-			Streaming: true,
-			CreatedAt: now,
+			ID:           "auto-" + newID(),
+			Kind:         "assistant",
+			TriggerKind:  TriggerAutomation,
+			TriggerLabel: label,
+			BotID:        bot.ID,
+			Streaming:    true,
+			CreatedAt:    now,
 		}
 		msgID = msg.ID
 		bot.Chats[0].Messages = append(bot.Chats[0].Messages, msg)
 		bot.Chats[0].UpdatedAt = now
 	}
-	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	err = m.store.SaveBot(bot)
+	m.endEdit()
 	if err != nil {
 		return ActivityEntry{}, err
 	}
@@ -2200,10 +2376,27 @@ func (m *Manager) RunAutomationWithContext(botID, autoID string, manual bool, ex
 		if strings.TrimSpace(extraContext) != "" {
 			fullPrompt = fmt.Sprintf("Event-triggered automation [%s]:\n%s\n\n%s", label, strings.TrimSpace(extraContext), prompt)
 		}
-		go func(bSnap Bot, bID, cID, mID, trigLabel, pText, wDir string) {
+		if silentWhenOK {
+			fullPrompt += "\n\nSilent mode is enabled: do not emit pre-tool narration or routine status updates. Only reply if there is something actionable or abnormal to report; otherwise reply with exactly " + SilentReplyToken + "."
+		}
+		go func(bSnap Bot, bID, cID, mID, trigLabel, pText, wDir string, silent bool) {
 			runCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			out, runErr := execFn(runCtx, &bSnap, pText, wDir)
+			if runErr == nil {
+				// Strip and persist <remember> tags before evaluating silence so saving
+				// a memory during a quiet check does not force a chat notification.
+				out, _ = m.ExtractAndSaveAutoMemories(bID, out)
+				if silent && IsSilentReply(out) {
+					_ = m.recordActivity(bSnap.Slug, ActivityEntry{
+						Trigger: prefix + " · " + trigLabel,
+						Summary: fmt.Sprintf("Silent · automation %q found nothing to report.", trigLabel),
+						Status:  "ok",
+					})
+					m.notifyChange()
+					return
+				}
+			}
 			status := "ok"
 			summary := fmt.Sprintf("Completed automation %q via %s.", trigLabel, bSnap.Provider)
 			if runErr != nil {
@@ -2215,14 +2408,27 @@ func (m *Manager) RunAutomationWithContext(botID, autoID string, manual bool, ex
 			} else if strings.TrimSpace(out) == "" {
 				out = summary
 			}
-			out, _ = m.ExtractAndSaveAutoMemories(bID, out)
-			finalText := fmt.Sprintf("**[%s]**\n\n%s", trigLabel, strings.TrimSpace(out))
-			if cID != "" && mID != "" {
-				_ = m.UpdateChatMessage(bID, cID, mID, func(bm *BotMessage) {
-					bm.Streaming = false
-					bm.Failed = runErr != nil
-					bm.Text = finalText
-				}, true)
+			finalText := strings.TrimSpace(out)
+			if cID != "" {
+				if mID != "" {
+					_ = m.UpdateChatMessage(bID, cID, mID, func(bm *BotMessage) {
+						bm.Streaming = false
+						bm.Failed = runErr != nil
+						bm.TriggerKind = TriggerAutomation
+						bm.TriggerLabel = trigLabel
+						bm.Text = finalText
+					}, true)
+				} else {
+					_, _ = m.AppendChatMessage(bID, cID, BotMessage{
+						ID:           "auto-" + newID(),
+						Kind:         "assistant",
+						TriggerKind:  TriggerAutomation,
+						TriggerLabel: trigLabel,
+						BotID:        bID,
+						Failed:       runErr != nil,
+						Text:         finalText,
+					})
+				}
 			}
 			_ = m.recordActivity(bSnap.Slug, ActivityEntry{
 				Trigger: prefix + " · " + trigLabel,
@@ -2231,7 +2437,7 @@ func (m *Manager) RunAutomationWithContext(botID, autoID string, manual bool, ex
 			})
 			m.notifyDelivery(&bSnap, cID, bSnap.Name+" · "+trigLabel, strings.TrimSpace(out))
 			m.notifyChange()
-		}(botCopy, botCopy.ID, homeChatID, msgID, label, fullPrompt, workDir)
+		}(botCopy, botCopy.ID, homeChatID, msgID, label, fullPrompt, workDir, silentWhenOK)
 		entry := ActivityEntry{
 			ID:      "act-" + newID(),
 			Time:    now,
@@ -2283,20 +2489,25 @@ func (m *Manager) RunLookAround(botID string) error {
 	go func() {
 		runCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		out, err := exec(runCtx, &botCopy, "Idle Look-around checklist (HEARTBEAT.md). Only report actionable items; if nothing needs attention, reply concisely with OK.\n\n"+hb, workDir)
+		out, err := exec(runCtx, &botCopy, "Idle Look-around checklist (HEARTBEAT.md). Only report actionable items; do not emit pre-tool narration or status updates. If nothing needs attention, reply with exactly "+SilentReplyToken+".\n\n"+hb, workDir)
 		status := "ok"
-		summary := "Completed Look-around check"
+		summary := "Silent · nothing needed attention"
 		if err != nil {
 			status = "warn"
 			summary = fmt.Sprintf("Look-around error: %v", err)
-		} else if trimmed := strings.TrimSpace(out); trimmed != "" && !strings.EqualFold(trimmed, "OK") && homeChatID != "" {
-			_, _ = m.AppendChatMessage(botCopy.ID, homeChatID, BotMessage{
-				Kind:  "assistant",
-				BotID: botCopy.ID,
-				Text:  "**[Look around]**\n\n" + trimmed,
-			})
-			m.notifyDelivery(&botCopy, homeChatID, botCopy.Name+" · Look around", trimmed)
-			summary = "Reported Look-around findings to Home Chat"
+		} else {
+			out, _ = m.ExtractAndSaveAutoMemories(botCopy.ID, out)
+			if trimmed := strings.TrimSpace(out); !IsSilentReply(trimmed) && homeChatID != "" {
+				_, _ = m.AppendChatMessage(botCopy.ID, homeChatID, BotMessage{
+					ID:          "look-" + newID(),
+					Kind:        "assistant",
+					TriggerKind: TriggerLookAround,
+					BotID:       botCopy.ID,
+					Text:        trimmed,
+				})
+				m.notifyDelivery(&botCopy, homeChatID, botCopy.Name+" · Look around", trimmed)
+				summary = "Reported Look-around findings to Home Chat"
+			}
 		}
 		_ = m.recordActivity(botCopy.Slug, ActivityEntry{
 			Trigger: "Look around",
@@ -2310,10 +2521,12 @@ func (m *Manager) RunLookAround(botID string) error {
 
 // RegisterWorker attaches an isolated Git worktree worker under a specific bot chat.
 func (m *Manager) RegisterWorker(botID string, worker BotWorker) (BotWorker, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return BotWorker{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotWorker{}, errors.New("bot not found")
 	}
 	if worker.ID == "" {
@@ -2329,7 +2542,7 @@ func (m *Manager) RegisterWorker(botID string, worker BotWorker) (BotWorker, err
 	worker.UpdatedAt = time.Now().UTC()
 	bot.Workers = append([]BotWorker{worker}, bot.Workers...)
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2338,10 +2551,12 @@ func (m *Manager) RegisterWorker(botID string, worker BotWorker) (BotWorker, err
 
 // MoveWorkerToChat reassigns a Worktree Worker to another chat under the same Bot ("Move to chat…").
 func (m *Manager) MoveWorkerToChat(botID, workerID, targetChatID string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	chatExists := false
@@ -2352,7 +2567,7 @@ func (m *Manager) MoveWorkerToChat(botID, workerID, targetChatID string) error {
 		}
 	}
 	if !chatExists {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("target chat not found")
 	}
 	moved := false
@@ -2365,11 +2580,11 @@ func (m *Manager) MoveWorkerToChat(botID, workerID, targetChatID string) error {
 		}
 	}
 	if !moved {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("worker not found")
 	}
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2378,10 +2593,12 @@ func (m *Manager) MoveWorkerToChat(botID, workerID, targetChatID string) error {
 
 // AppendChatMessage persists a message onto a bot's chat lane.
 func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMessage, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return BotMessage{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotMessage{}, errors.New("bot not found")
 	}
 	if msg.ID == "" {
@@ -2401,13 +2618,13 @@ func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMe
 		idx = 0
 	}
 	if idx < 0 {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotMessage{}, errors.New("chat not found")
 	}
 	bot.Chats[idx].Messages = append(bot.Chats[idx].Messages, msg)
 	bot.Chats[idx].UpdatedAt = msg.CreatedAt
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2416,10 +2633,16 @@ func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMe
 
 // UpdateChatMessage mutates a streamed chat message in place and optionally persists to disk.
 func (m *Manager) UpdateChatMessage(botID, chatID, msgID string, mutate func(*BotMessage), persist bool) error {
-	m.mu.Lock()
+	if persist {
+		if err := m.beginEdit(); err != nil {
+			return err
+		}
+	} else {
+		m.mu.Lock()
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	found := false
@@ -2438,14 +2661,14 @@ func (m *Manager) UpdateChatMessage(botID, chatID, msgID string, mutate func(*Bo
 		break
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("message not found")
 	}
 	var err error
 	if persist {
 		err = m.store.SaveBotChats(bot)
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2458,30 +2681,34 @@ func (m *Manager) SetChatSessionID(botID, chatID, sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	for ci := range bot.Chats {
 		if bot.Chats[ci].ID == chatID {
 			bot.Chats[ci].SessionID = sessionID
 			err := m.store.SaveBot(bot)
-			m.mu.Unlock()
+			m.endEdit()
 			return err
 		}
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	return nil
 }
 
 // AppendWorkerMessage appends a Step-in message to a worktree worker transcript.
 func (m *Manager) AppendWorkerMessage(botID, workerID string, msg BotMessage) (BotMessage, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return BotMessage{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotMessage{}, errors.New("bot not found")
 	}
 	if msg.ID == "" {
@@ -2500,11 +2727,11 @@ func (m *Manager) AppendWorkerMessage(botID, workerID string, msg BotMessage) (B
 		}
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotMessage{}, errors.New("worker not found")
 	}
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2513,10 +2740,16 @@ func (m *Manager) AppendWorkerMessage(botID, workerID string, msg BotMessage) (B
 
 // UpdateWorkerMessage mutates a streamed worker message in place.
 func (m *Manager) UpdateWorkerMessage(botID, workerID, msgID string, mutate func(*BotMessage), persist bool) error {
-	m.mu.Lock()
+	if persist {
+		if err := m.beginEdit(); err != nil {
+			return err
+		}
+	} else {
+		m.mu.Lock()
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	found := false
@@ -2535,14 +2768,14 @@ func (m *Manager) UpdateWorkerMessage(botID, workerID, msgID string, mutate func
 		break
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("worker message not found")
 	}
 	var err error
 	if persist {
 		err = m.store.SaveBotWorkers(bot)
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2555,30 +2788,34 @@ func (m *Manager) SetWorkerSessionID(botID, workerID, sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	for wi := range bot.Workers {
 		if bot.Workers[wi].ID == workerID {
 			bot.Workers[wi].SessionID = sessionID
 			err := m.store.SaveBot(bot)
-			m.mu.Unlock()
+			m.endEdit()
 			return err
 		}
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	return nil
 }
 
 // UpdateWorkerStatus updates a worktree worker's status and diff summary counters.
 func (m *Manager) UpdateWorkerStatus(botID, workerID, status string, added, removed, filesCount int) error {
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	found := false
@@ -2596,11 +2833,11 @@ func (m *Manager) UpdateWorkerStatus(botID, workerID, status string, added, remo
 		}
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("worker not found")
 	}
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2609,7 +2846,9 @@ func (m *Manager) UpdateWorkerStatus(botID, workerID, status string, added, remo
 
 // AppendGroupMessage appends a message to a BotGroup and persists registry.json.
 func (m *Manager) AppendGroupMessage(groupID string, msg BotMessage) (BotMessage, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return BotMessage{}, err
+	}
 	idx := -1
 	for i := range m.groups {
 		if m.groups[i].ID == groupID {
@@ -2618,7 +2857,7 @@ func (m *Manager) AppendGroupMessage(groupID string, msg BotMessage) (BotMessage
 		}
 	}
 	if idx < 0 {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotMessage{}, errors.New("group not found")
 	}
 	if msg.ID == "" {
@@ -2630,7 +2869,7 @@ func (m *Manager) AppendGroupMessage(groupID string, msg BotMessage) (BotMessage
 	m.groups[idx].Messages = append(m.groups[idx].Messages, msg)
 	m.groups[idx].UpdatedAt = msg.CreatedAt
 	err := m.saveGroupsLocked()
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2639,7 +2878,13 @@ func (m *Manager) AppendGroupMessage(groupID string, msg BotMessage) (BotMessage
 
 // UpdateGroupMessage mutates a streamed message inside a BotGroup.
 func (m *Manager) UpdateGroupMessage(groupID, msgID string, mutate func(*BotMessage), persist bool) error {
-	m.mu.Lock()
+	if persist {
+		if err := m.beginEdit(); err != nil {
+			return err
+		}
+	} else {
+		m.mu.Lock()
+	}
 	found := false
 	for gi := range m.groups {
 		if m.groups[gi].ID != groupID {
@@ -2656,14 +2901,14 @@ func (m *Manager) UpdateGroupMessage(groupID, msgID string, mutate func(*BotMess
 		break
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("group message not found")
 	}
 	var err error
 	if persist {
 		err = m.saveGroupsLocked()
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2751,34 +2996,56 @@ func (m *Manager) ResolveGroupResponders(groupID, text string) []*Bot {
 // HandleInbound validates WhoCanAsk, fences untrusted external data, routes the
 // event into an existing or newly created external chat lane, and optionally replies.
 func (m *Manager) HandleInbound(ctx context.Context, ev InboundEvent) (InboundResult, error) {
-	m.mu.Lock()
+	return m.handleInbound(ctx, ev, false)
+}
+
+// SimulateInbound lets the desktop preview routing before a channel is configured.
+func (m *Manager) SimulateInbound(ctx context.Context, ev InboundEvent) (InboundResult, error) {
+	ev.ReplyFunc = nil
+	return m.handleInbound(ctx, ev, true)
+}
+
+func (m *Manager) handleInbound(ctx context.Context, ev InboundEvent, simulation bool) (InboundResult, error) {
+	if err := m.beginEdit(); err != nil {
+		return InboundResult{}, err
+	}
 	bot := m.findBotLocked(ev.BotID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return InboundResult{}, errors.New("bot not found")
 	}
 	if bot.Paused {
-		m.mu.Unlock()
-		return InboundResult{}, errors.New("bot is paused")
+		m.endEdit()
+		return InboundResult{}, ErrBotPaused
 	}
 
+	// Polls and webhook requests may outlive their connector.
+	if cfg, ok := findConnector(bot, ev.Connector); !simulation && (!ok || !cfg.Enabled) {
+		m.endEdit()
+		return InboundResult{}, ErrConnectorDisabled
+	}
 	caller, allowed := CheckSender(bot, string(ev.Connector), ev.SenderID, ev.SenderName)
 	now := time.Now().UTC()
 	if !allowed {
 		// Record hard block in Home Chat and Activity log; never invoke the model.
 		if len(bot.Chats) > 0 {
 			bot.Chats[0].Messages = append(bot.Chats[0].Messages, BotMessage{
-				ID:        "blk-" + newID(),
-				Kind:      "blocked",
-				Channel:   ev.ChannelLabel,
-				Sender:    ev.SenderName,
-				Text:      fmt.Sprintf("Blocked request from %q via %s (not in Who can ask allowlist).", ev.SenderName, ev.ChannelLabel),
-				CreatedAt: now,
+				ID:            "blk-" + newID(),
+				Kind:          "blocked",
+				SenderID:      ev.SenderID,
+				ConnectorKind: ev.Connector,
+				Channel:       ev.ChannelLabel,
+				Sender:        ev.SenderName,
+				Text:          fmt.Sprintf("Blocked request from %q via %s (not in Who can ask allowlist).", ev.SenderName, ev.ChannelLabel),
+				CreatedAt:     now,
 			})
 		}
-		_ = m.store.SaveBot(bot)
+		if err := m.store.SaveBotChats(bot); err != nil {
+			m.endEdit()
+			return InboundResult{}, err
+		}
 		slug := bot.Slug
-		m.mu.Unlock()
+		m.endEdit()
 		_ = m.recordActivity(slug, ActivityEntry{
 			Trigger: ev.ChannelLabel,
 			Summary: fmt.Sprintf("WhoCanAsk hard-blocked caller %q", ev.SenderName),
@@ -2853,8 +3120,8 @@ func (m *Manager) HandleInbound(ctx context.Context, ev InboundEvent) (InboundRe
 	bot.Chats[chatIdx].UpdatedAt = now
 	chatID := bot.Chats[chatIdx].ID
 	slug := bot.Slug
-	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	err := m.store.SaveBotChats(bot)
+	m.endEdit()
 	if err != nil {
 		return InboundResult{}, err
 	}
@@ -2871,11 +3138,13 @@ func (m *Manager) HandleInbound(ctx context.Context, ev InboundEvent) (InboundRe
 		} else if strings.TrimSpace(out) != "" {
 			replyText = strings.TrimSpace(out)
 		}
-		_ = m.UpdateChatMessage(botCopy.ID, chatID, replyMsg.ID, func(bm *BotMessage) {
+		if err := m.UpdateChatMessage(botCopy.ID, chatID, replyMsg.ID, func(bm *BotMessage) {
 			bm.Streaming = false
 			bm.Failed = runErr != nil
 			bm.Text = replyText
-		}, true)
+		}, true); err != nil {
+			return InboundResult{}, err
+		}
 		m.notifyDelivery(&botCopy, chatID, fmt.Sprintf("%s · %s", botCopy.Name, ev.ChannelLabel), replyText)
 	}
 
@@ -2884,8 +3153,28 @@ func (m *Manager) HandleInbound(ctx context.Context, ev InboundEvent) (InboundRe
 		Summary: fmt.Sprintf("Accepted inbound message from %s (%s)", caller.Name, caller.Role),
 		Status:  "ok",
 	})
-	if ev.ReplyFunc != nil {
-		_ = ev.ReplyFunc(ctx, replyText)
+	var deliveryErr error
+	if ev.ReplyFunc != nil && ctx.Err() == nil {
+		// Persisting the completed reply above reloads peer changes made during inference.
+		m.mu.RLock()
+		current := m.findBotLocked(ev.BotID)
+		cfg, ok := findConnector(current, ev.Connector)
+		send := ok && cfg.Enabled && !current.Paused && current.CreatedAt.Equal(botCopy.CreatedAt)
+		if send {
+			_, send = CheckSender(current, string(ev.Connector), ev.SenderID, ev.SenderName)
+		}
+		m.mu.RUnlock()
+		if send {
+			if rErr := ev.ReplyFunc(ctx, replyText); rErr != nil {
+				deliveryErr = fmt.Errorf("%w: %w", ErrReplyDelivery, rErr)
+				log.Printf("bots: reply delivery failed for %s via %s: %v", slug, ev.ChannelLabel, rErr)
+				_ = m.recordActivity(slug, ActivityEntry{
+					Trigger: ev.ChannelLabel,
+					Summary: fmt.Sprintf("Failed to deliver reply to %s: %v", caller.Name, rErr),
+					Status:  "error",
+				})
+			}
+		}
 	}
 	m.notifyChange()
 	return InboundResult{
@@ -2893,7 +3182,7 @@ func (m *Manager) HandleInbound(ctx context.Context, ev InboundEvent) (InboundRe
 		ChatID:    chatID,
 		MessageID: replyMsg.ID,
 		ReplyText: replyText,
-	}, nil
+	}, deliveryErr
 }
 
 // CreateGroup creates a multi-bot collaborative room persisted in registry.json.
@@ -2923,10 +3212,12 @@ func (m *Manager) CreateGroup(name string, memberBotIDs []string, replyMode stri
 			},
 		},
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return BotGroup{}, err
+	}
 	m.groups = append(m.groups, grp)
 	err := m.saveGroupsLocked()
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -2941,7 +3232,9 @@ func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string,
 	if text == "" {
 		return nil, errors.New("empty group message")
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return nil, err
+	}
 	idx := -1
 	for i := range m.groups {
 		if m.groups[i].ID == groupID {
@@ -2950,7 +3243,7 @@ func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string,
 		}
 	}
 	if idx < 0 {
-		m.mu.Unlock()
+		m.endEdit()
 		return nil, errors.New("group not found")
 	}
 	g := &m.groups[idx]
@@ -2993,7 +3286,7 @@ func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string,
 	}
 	g.UpdatedAt = time.Now().UTC()
 	err := m.saveGroupsLocked()
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -3002,25 +3295,29 @@ func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string,
 
 // SetGroupReplyMode switches a group between "mention" and a coordinator bot ID.
 func (m *Manager) SetGroupReplyMode(groupID, mode string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	for i := range m.groups {
 		if m.groups[i].ID == groupID {
 			m.groups[i].ReplyMode = mode
 			err := m.saveGroupsLocked()
-			m.mu.Unlock()
+			m.endEdit()
 			if err == nil {
 				m.notifyChange()
 			}
 			return err
 		}
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	return errors.New("group not found")
 }
 
 // DeleteBot removes a bot from disk and memory, and prunes it from any BotGroup memberships.
 func (m *Manager) DeleteBot(botID string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	idx := -1
 	var target *Bot
 	for i, b := range m.bots {
@@ -3031,13 +3328,13 @@ func (m *Manager) DeleteBot(botID string) error {
 		}
 	}
 	if idx < 0 || target == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	slug := target.Slug
 	id := target.ID
 	if err := m.store.DeleteBot(slug); err != nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return err
 	}
 	m.cancelGoalsLocked(id)
@@ -3062,7 +3359,7 @@ func (m *Manager) DeleteBot(botID string) error {
 	if groupsChanged {
 		saveErr = m.saveGroupsLocked()
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	if saveErr != nil {
 		return saveErr
 	}
@@ -3073,7 +3370,9 @@ func (m *Manager) DeleteBot(botID string) error {
 
 // DeleteGroup deletes a multi-bot group from registry.json without deleting its member bots.
 func (m *Manager) DeleteGroup(groupID string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	idx := -1
 	for i := range m.groups {
 		if m.groups[i].ID == groupID {
@@ -3082,12 +3381,12 @@ func (m *Manager) DeleteGroup(groupID string) error {
 		}
 	}
 	if idx < 0 {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("group not found")
 	}
 	m.groups = slices.Delete(m.groups, idx, idx+1)
 	err := m.saveGroupsLocked()
-	m.mu.Unlock()
+	m.endEdit()
 	if err != nil {
 		return err
 	}
@@ -3116,6 +3415,23 @@ func (m *Manager) saveRegistryLocked() error {
 	return m.store.SaveRegistry(reg)
 }
 
+func (m *Manager) recordActivityByBotID(botID string, entry ActivityEntry) error {
+	m.mu.RLock()
+	b := m.findBotLocked(botID)
+	slug := ""
+	if b != nil {
+		slug = b.Slug
+	}
+	m.mu.RUnlock()
+	if slug == "" {
+		return nil
+	}
+	return m.recordActivity(slug, entry)
+}
+
+// recordActivity appends to activity.jsonl under beginEdit so the workspace
+// revision bumps and peer managers (e.g. Desktop) observe resident-logged activity.
+// Callers must NOT hold m.mu or editLock.
 func (m *Manager) recordActivity(slug string, entry ActivityEntry) error {
 	if entry.ID == "" {
 		entry.ID = "act-" + newID()
@@ -3123,17 +3439,19 @@ func (m *Manager) recordActivity(slug string, entry ActivityEntry) error {
 	if entry.Time.IsZero() {
 		entry.Time = time.Now().UTC()
 	}
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
+	defer m.endEdit()
 	if err := m.store.AppendActivity(slug, entry); err != nil {
 		return err
 	}
-	m.mu.Lock()
 	if b := m.findBotLocked(slug); b != nil {
 		b.Activity = append([]ActivityEntry{entry}, b.Activity...)
 		if len(b.Activity) > 50 {
 			b.Activity = b.Activity[:50]
 		}
 	}
-	m.mu.Unlock()
 	return nil
 }
 
@@ -3176,10 +3494,12 @@ func firstOrEmpty(ss []string) string {
 
 // CreateChat opens a new independent chat thread under botID.
 func (m *Manager) CreateChat(botID, title string) (BotChat, error) {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return BotChat{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotChat{}, errors.New("bot not found")
 	}
 	title = strings.TrimSpace(title)
@@ -3194,7 +3514,7 @@ func (m *Manager) CreateChat(botID, title string) (BotChat, error) {
 	}
 	bot.Chats = append(bot.Chats, ch)
 	err := m.store.SaveBotChats(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -3207,10 +3527,12 @@ func (m *Manager) RenameChat(botID, chatID, title string) error {
 	if title == "" {
 		return errors.New("chat title is required")
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	found := false
@@ -3223,11 +3545,11 @@ func (m *Manager) RenameChat(botID, chatID, title string) error {
 		}
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("chat not found")
 	}
 	err := m.store.SaveBotChats(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -3236,10 +3558,12 @@ func (m *Manager) RenameChat(botID, chatID, title string) error {
 
 // DeleteChat removes a secondary chat thread from botID (Home Chat at index 0 is preserved).
 func (m *Manager) DeleteChat(botID, chatID string) error {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	idx := -1
@@ -3250,12 +3574,12 @@ func (m *Manager) DeleteChat(botID, chatID string) error {
 		}
 	}
 	if idx <= 0 {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("cannot delete primary home chat")
 	}
 	bot.Chats = slices.Delete(bot.Chats, idx, idx+1)
 	err := m.store.SaveBotChats(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -3265,10 +3589,12 @@ func (m *Manager) DeleteChat(botID, chatID string) error {
 // ResetChatSession clears the CLI resume SessionID (and optionally messages when clearMessages is true)
 // so the next turn begins a fresh context window with updated SOUL.md, MEMORY.md, and MCP servers.
 func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) error {
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	found := false
@@ -3284,11 +3610,11 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 		}
 	}
 	if !found {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("chat not found")
 	}
 	err := m.store.SaveBotChats(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 		if !clearMessages {
@@ -3370,10 +3696,12 @@ func (m *Manager) OfferCreateBot(botID, chatID string, offer CreateBotOffer) (Bo
 	if offer.Purpose == "" {
 		return BotMessage{}, errors.New("proposed bot --purpose is required")
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return BotMessage{}, err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return BotMessage{}, errors.New("bot not found")
 	}
 	if offer.Provider == "" {
@@ -3421,7 +3749,7 @@ func (m *Manager) OfferCreateBot(botID, chatID string, offer CreateBotOffer) (Bo
 	bot.Chats[chatIdx].Messages = msgs
 	bot.Chats[chatIdx].UpdatedAt = msg.CreatedAt
 	err := m.store.SaveBotChats(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -3470,7 +3798,9 @@ func (m *Manager) AcceptCreateBotOffer(botID, chatID, msgID, ownerName string) (
 	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(); err != nil {
+		return created, err
+	}
 	if b := m.findBotLocked(botID); b != nil {
 		for ci := range b.Chats {
 			for mi := range b.Chats[ci].Messages {
@@ -3485,7 +3815,7 @@ func (m *Manager) AcceptCreateBotOffer(botID, chatID, msgID, ownerName string) (
 		}
 		_ = m.store.SaveBotChats(b)
 	}
-	m.mu.Unlock()
+	m.endEdit()
 	m.notifyChange()
 	return created, nil
 }
@@ -3504,15 +3834,17 @@ func (m *Manager) UpdateAvatar(botID, avatarSpec string) error {
 		}
 		return nil
 	}
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return errors.New("bot not found")
 	}
 	bot.Avatar = spec
 	err := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if err == nil {
 		m.notifyChange()
 	}
@@ -3544,21 +3876,23 @@ func (m *Manager) SetBotAvatarFile(botID, srcPath string) (string, error) {
 		return "", err
 	}
 
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return "", err
+	}
 	bot := m.findBotLocked(botID)
 	if bot == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return "", errors.New("bot not found")
 	}
 	dir := m.store.BotDir(bot.Slug)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return "", err
 	}
 	// Include a short unique suffix so image caches immediately pick up replacements.
 	dst := filepath.Join(dir, "avatar-"+newID()[:6]+ext)
 	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return "", err
 	}
 	// Best-effort cleanup of previous managed avatar-* files in this bot folder.
@@ -3572,7 +3906,7 @@ func (m *Manager) SetBotAvatarFile(botID, srcPath string) (string, error) {
 	spec := "file:" + dst
 	bot.Avatar = spec
 	saveErr := m.store.SaveBot(bot)
-	m.mu.Unlock()
+	m.endEdit()
 	if saveErr != nil {
 		return "", saveErr
 	}

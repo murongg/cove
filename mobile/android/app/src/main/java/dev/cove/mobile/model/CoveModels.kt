@@ -367,6 +367,7 @@ data class AgentThread(
     val model: String,
     val effort: String = "",
     val hostPermissionMode: String? = null,
+    val permissions: List<PermissionMode>? = null,
     val status: ThreadStatus,
     val timeLabel: String,
     val added: Int,

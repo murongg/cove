@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -735,5 +736,167 @@ func TestUnavailableSessionKeepsDraft(t *testing.T) {
 	}
 	if !tester.HasText("未检测到 Claude CLI") {
 		t.Fatal("expected the composer to name the missing CLI")
+	}
+}
+
+func TestWorkspaceAgentModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell launcher")
+	}
+	for _, prov := range []Provider{ProviderOpenCode, ProviderMiMoCode} {
+		t.Run(string(prov), func(t *testing.T) {
+			mockCLIPath(t, prov)
+			workDir := t.TempDir()
+			t.Setenv("MOCK_ACP_DIR", workDir)
+			script := `#!/bin/sh
+[ "$*" = acp ] && [ . -ef "$MOCK_ACP_DIR" ] || exit 64
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r session
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id":"agent","category":"mode","currentValue":"yolo","options":[{"value":"yolo","name":"Sample Agent","description":"Synthetic mode"},{"value":"plan","name":"Review"}]}]}}'
+`
+			if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), agent.BinaryName(agent.Provider(prov))), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, locale := range []string{"en", "zh-Hans"} {
+				t.Run(locale, func(t *testing.T) {
+					app, tester := newHeadlessApp(locale != "en", locale)
+					defer app.Close()
+					app.RefreshCLIStatus()
+					th := app.activeThread()
+					th.Provider, th.Mode, th.WorktreePath = prov, agent.ModeOpenCodeBuild, workDir
+					app.Sync()
+					tester.Frame()
+					if err := tester.Click(app.t("perm.opencode.build") + " ▾"); err != nil {
+						t.Fatal(err)
+					}
+					frameUntil(t, tester, "workspace mode discovery", func() bool { return tester.HasText("Synthetic mode") })
+					if tester.HasText(app.t("perm.opencode.buildDesc")) || !tester.HasText("Review") || !tester.HasText("Sample Agent ▾") {
+						t.Fatal("picker does not reflect workspace modes")
+					}
+					if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+						tester.Advance(260 * time.Millisecond)
+						savePNG(t, filepath.Join(dir, string(prov)+"-modes-"+locale+".png"), tester.Image())
+					}
+					if err := tester.Click("Sample Agent"); err != nil {
+						t.Fatal(err)
+					}
+					if th.Mode != agent.PermissionMode(string(prov)+":yolo") || app.defaultModeFor(prov) != th.Mode {
+						t.Fatalf("selection = %q, default = %q", th.Mode, app.defaultModeFor(prov))
+					}
+					if prov == ProviderMiMoCode {
+						if tester.HasText(app.t("perm.opencode.allowAll")) {
+							t.Fatal("unexpected OpenCode override")
+						}
+						return
+					}
+					if err := tester.Click("Sample Agent ▾"); err != nil {
+						t.Fatal(err)
+					}
+					if err := tester.Click(app.t("perm.opencode.allowAll")); err != nil {
+						t.Fatal(err)
+					}
+					if th.Mode != "opencode-auto:yolo" {
+						t.Fatalf("explicit permission override = %q", th.Mode)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOpenCodeSessionModes(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	th := app.activeThread()
+	th.Provider, th.Mode, th.WorktreePath = ProviderOpenCode, "opencode:missing", t.TempDir()
+	app.applySessionConfig(th, &Message{}, &agent.SessionConfig{
+		Mode:  "custom",
+		Modes: []agent.PermissionOption{{ID: "custom", Label: "Live agent"}},
+	})
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Live agent ▾"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("Live agent") || th.Mode != "opencode:missing" {
+		t.Fatal("live fallback overwrote saved agent")
+	}
+	if label, _ := app.composerMode(ProviderOpenCode, th.Mode, t.TempDir(), ""); label != "missing" {
+		t.Fatal("mode leaked into another workspace")
+	}
+}
+
+func TestOpenCodeMissingPlanLabel(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	dir := t.TempDir()
+	catalog := app.workspaceCatalog(modelCatalogKey{ProviderOpenCode, dir}, agent.CLIStatus{})
+	catalog.modes = []agent.PermissionOption{{ID: "build", Label: "Writable", Current: true}}
+	if label, _ := app.composerMode(ProviderOpenCode, agent.ModePlan, dir, "build"); label != app.t("perm.opencode.plan") {
+		t.Errorf("read-only selection shown as %q", label)
+	}
+}
+
+func TestACPCLIComposerModeFallbackAndDynamic(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	dir := t.TempDir()
+	if label, _ := app.composerMode(ProviderCline, agent.ModeAsk, dir, ""); label != app.t("model.default") {
+		t.Fatalf("empty catalog default label = %q, want %q", label, app.t("model.default"))
+	}
+	if label, _ := app.composerMode(ProviderCline, agent.ModePlan, dir, ""); label != app.t("perm.cli.plan") {
+		t.Fatalf("empty catalog plan label = %q, want %q", label, app.t("perm.cli.plan"))
+	}
+	catalog := app.workspaceCatalog(modelCatalogKey{ProviderCline, dir}, agent.CLIStatus{})
+	catalog.modes = []agent.PermissionOption{
+		{ID: "act", Label: "Act", Current: true},
+		{ID: "plan", Label: "Plan"},
+	}
+	if label, _ := app.composerMode(ProviderCline, agent.ModeAsk, dir, ""); label != "Act" {
+		t.Fatalf("dynamic default label = %q, want Act", label)
+	}
+	if label, _ := app.composerMode(ProviderCline, agent.WorkspaceMode(agent.ProviderCline, "act", false), dir, ""); label != "Act" {
+		t.Fatalf("dynamic act label = %q, want Act", label)
+	}
+	if label, _ := app.composerMode(ProviderCline, agent.ModePlan, dir, ""); label != "Plan" {
+		t.Fatalf("dynamic plan label = %q, want Plan", label)
+	}
+	// Missing plan mode must never be labeled as writable Act.
+	catalog.modes = []agent.PermissionOption{{ID: "act", Label: "Act", Current: true}}
+	if label, _ := app.composerMode(ProviderCline, agent.ModePlan, dir, "act"); label != app.t("perm.opencode.plan") {
+		t.Fatalf("missing plan label = %q, want %q", label, app.t("perm.opencode.plan"))
+	}
+}
+
+func TestMiMoCodeTUIGuardsHiddenAgent(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	defer app.Close()
+	dir := t.TempDir()
+	th := app.activeThread()
+	th.Provider = ProviderMiMoCode
+	th.WorktreePath = dir
+	catalog := app.workspaceCatalog(modelCatalogKey{ProviderMiMoCode, dir}, agent.CLIStatus{})
+	catalog.modes = []agent.PermissionOption{
+		{ID: "configured", Label: "Configured", Current: true},
+		{ID: "Sample-X", Label: "Sample X"},
+	}
+
+	th.Mode = agent.ModeMiMoCodeBuild
+	app.ensureAgentTUI(th, true)
+	if strings.Contains(th.AgentTermCmd, "--agent") {
+		t.Fatalf("hidden build must omit --agent, got %q", th.AgentTermCmd)
+	}
+
+	th.Mode = "mimocode:deleted"
+	app.ensureAgentTUI(th, true)
+	if strings.Contains(th.AgentTermCmd, "--agent") {
+		t.Fatalf("absent custom agent must omit --agent, got %q", th.AgentTermCmd)
+	}
+
+	th.Mode = "mimocode:Sample-X"
+	app.ensureAgentTUI(th, true)
+	if !strings.Contains(th.AgentTermCmd, "--agent Sample-X") {
+		t.Fatalf("known custom agent should pass --agent Sample-X, got %q", th.AgentTermCmd)
 	}
 }

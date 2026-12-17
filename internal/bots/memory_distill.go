@@ -226,10 +226,12 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 	}
 
 	today := time.Now().Format("2006-01-02")
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return 0, 0, err
+	}
 	live := m.findBotLocked(botCopy.ID)
 	if live == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return 0, 0, nil
 	}
 	forgetSet := make(map[string]bool, len(parsed.Forget))
@@ -283,7 +285,7 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 	}
 	_ = m.store.SaveBotChats(live)
 	slug := live.Slug
-	m.mu.Unlock()
+	m.endEdit()
 
 	if saveErr != nil {
 		return 0, 0, saveErr
@@ -303,8 +305,10 @@ func (m *Manager) markChatDistilled(botID, chatID, lastMsgID string) {
 	if lastMsgID == "" {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	if err := m.beginEdit(); err != nil {
+		return
+	}
+	defer m.endEdit()
 	if live := m.findBotLocked(botID); live != nil {
 		for i := range live.Chats {
 			if live.Chats[i].ID == chatID {
@@ -342,11 +346,6 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 	botCopy.Memories = slices.Clone(bot.Memories)
 	botCopy.Chats = slices.Clone(bot.Chats)
 	m.mu.RUnlock()
-
-	// Always snapshot MEMORY.md before mutating so UndoTidyUp restores the exact prior state.
-	if err := m.store.SnapshotMemoryForUndo(botCopy.Slug); err != nil {
-		return TidyUpResult{}, err
-	}
 
 	beforeCount := len(botCopy.Memories)
 	exactDeduped := make([]MemoryEntry, 0, len(botCopy.Memories))
@@ -445,11 +444,22 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 		}
 	}
 
-	m.mu.Lock()
+	if err := m.beginEdit(botID); err != nil {
+		return TidyUpResult{}, err
+	}
 	live := m.findBotLocked(botCopy.ID)
 	if live == nil {
-		m.mu.Unlock()
+		m.endEdit()
 		return TidyUpResult{}, errors.New("bot not found")
+	}
+	// Consolidation replaces the whole file. Never overwrite edits made during inference.
+	if !live.CreatedAt.Equal(botCopy.CreatedAt) || FormatMemoryMarkdown(live.Memories) != FormatMemoryMarkdown(botCopy.Memories) {
+		m.endEdit()
+		return TidyUpResult{}, errors.New("bot memory changed during tidy-up")
+	}
+	if err := m.store.SnapshotMemoryForUndo(live.Slug); err != nil {
+		m.endEdit()
+		return TidyUpResult{}, err
 	}
 	live.Memories = finalEntries
 	if usedLLM && len(latestByChat) > 0 {
@@ -462,7 +472,7 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 	}
 	saveErr := m.store.SaveBotMemory(live)
 	slug := live.Slug
-	m.mu.Unlock()
+	m.endEdit()
 	if saveErr != nil {
 		return TidyUpResult{}, saveErr
 	}

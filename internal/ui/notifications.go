@@ -80,7 +80,13 @@ func (a *App) HandleNotificationClick(id string) {
 		a.runOnUI(func() {
 			a.ShowSettings = false
 			a.ShowOnboarding = false
+			// Switch to the local Bots page before disconnecting the remote
+			// host so switchHost does not clear unread state on local workspace tabs.
 			a.openBotChat(botID, chatID)
+			if a.remoteWorkspace() != nil {
+				a.switchHost(remote.Host{})
+			}
+			a.Sync()
 			if a.Win != nil {
 				a.Win.Focus()
 			}

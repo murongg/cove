@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,19 +14,33 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 // BotsSnapshot is the authenticated remote Bots state returned by
 // GET /api/v1/bots/snapshot. Secrets are never included (OS Keychain only).
 type BotsSnapshot struct {
-	Goals      map[string]bots.GoalBoard `json:"goals,omitempty"`
-	Bots       []*bots.Bot               `json:"bots"`
-	Groups     []bots.BotGroup           `json:"groups"`
-	ActiveRuns []string                  `json:"active_runs,omitempty"`
-	HostName   string                    `json:"host_name,omitempty"`
-	Version    string                    `json:"version,omitempty"`
-	Repos      []string                  `json:"repos,omitempty"`
+	Modes           map[string][]agent.PermissionOption `json:"modes,omitempty"`
+	Goals           map[string]bots.GoalBoard           `json:"goals,omitempty"`
+	ConnectorStatus map[string]string                   `json:"connector_status,omitempty"`
+	Bots            []*bots.Bot                         `json:"bots"`
+	Groups          []bots.BotGroup                     `json:"groups"`
+	ActiveRuns      []string                            `json:"active_runs,omitempty"`
+	HostName        string                              `json:"host_name,omitempty"`
+	Version         string                              `json:"version,omitempty"`
+	Repos           []string                            `json:"repos,omitempty"`
+}
+
+// BotAllowBlockedInput approves a previously blocked channel sender on a remote Bot.
+// When MessageID is provided, the host resolves the original blocked message under
+// the workspace lock via Manager.AllowBlockedSender.
+type BotAllowBlockedInput struct {
+	MessageID string `json:"message_id,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	SenderID  string `json:"sender_id,omitempty"`
+	Label     string `json:"label,omitempty"`
 }
 
 // BotPatchInput updates non-secret metadata and settings on a remote Bot.
@@ -74,11 +89,19 @@ type runEntry struct {
 	cancel context.CancelFunc
 }
 
+// A worker can advertise a different catalog from its parent Bot.
+func BotModeKey(botID, workerID string, provider agent.Provider) string {
+	return botID + ":" + workerID + ":" + string(provider)
+}
+
 // botsHub coordinates remote Bot REST handlers, live CLI streaming runs,
 // and SSE invalidation broadcasts for Server.
 type botsHub struct {
-	mgr    *bots.Manager
-	runner agent.Runner
+	modes           map[string][]agent.PermissionOption
+	mgr             *bots.Manager
+	runner          agent.Runner
+	repoResolver    func(context.Context) []core.Repo
+	forwardApproval func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 
 	mu        sync.Mutex
 	nextRunID uint64
@@ -89,6 +112,7 @@ type botsHub struct {
 
 func newBotsHub(mgr *bots.Manager, runner agent.Runner) *botsHub {
 	h := &botsHub{
+		modes:     make(map[string][]agent.PermissionOption),
 		mgr:       mgr,
 		runner:    runner,
 		runs:      map[string]runEntry{},
@@ -223,9 +247,18 @@ func (h *botsHub) registerApproval(itemID string, resolve func(bool)) {
 	h.mu.Unlock()
 }
 
-func (h *botsHub) resolveApproval(itemID string, allow bool) {
+func (h *botsHub) unregisterApproval(itemID string) {
 	if h == nil || itemID == "" {
 		return
+	}
+	h.mu.Lock()
+	delete(h.approvals, itemID)
+	h.mu.Unlock()
+}
+
+func (h *botsHub) resolveApproval(itemID string, allow bool) bool {
+	if h == nil || itemID == "" {
+		return false
 	}
 	h.mu.Lock()
 	fn := h.approvals[itemID]
@@ -233,7 +266,20 @@ func (h *botsHub) resolveApproval(itemID string, allow bool) {
 	h.mu.Unlock()
 	if fn != nil {
 		fn(allow)
+		return true
 	}
+	return false
+}
+
+func (h *botsHub) resolveWorkspaceRepos(ctx context.Context, eng WorkspaceBackend) []core.Repo {
+	if eng != nil {
+		return eng.Snapshot().Repos
+	}
+	// When Desktop is attached, Server.engine is nil; delegate to resident's yamux/prefs resolver.
+	if h != nil && h.repoResolver != nil {
+		return h.repoResolver(ctx)
+	}
+	return nil
 }
 
 func (h *botsHub) activeRunKeys() []string {
@@ -284,6 +330,9 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/bots/{id}/connectors", s.requireAuth(s.handleConfigureBotConnector))
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/connectors/{kind}", s.requireAuth(s.handleRemoveBotConnector))
+	mux.HandleFunc("POST /api/v1/bots/{id}/allow-blocked", s.requireAuth(s.handleAllowBlockedBotSender))
+	mux.HandleFunc("POST /api/v1/bots/{id}/allowed-users", s.requireAuth(s.handleAddBotAllowedUser))
+	mux.HandleFunc("POST /api/v1/bots/{id}/keep-only-owner", s.requireAuth(s.handleKeepOnlyBotOwner))
 
 	mux.HandleFunc("POST /api/v1/bots/groups", s.requireAuth(s.handleCreateBotGroup))
 	mux.HandleFunc("DELETE /api/v1/bots/groups/{id}", s.requireAuth(s.handleDeleteBotGroup))
@@ -295,36 +344,57 @@ func (s *Server) requireBots(w http.ResponseWriter) *botsHub {
 		writeJSONError(w, http.StatusNotImplemented, "bots runtime is not enabled on this host")
 		return nil
 	}
+	// Pull peer edits (Desktop/CLI) before serving reads or mutations so remote API never returns stale bot state.
+	s.bots.mgr.SyncWorkspace()
 	return s.bots
 }
 
-func (s *Server) handleBotsSnapshot(w http.ResponseWriter, _ *http.Request, _ PairedDevice) {
+func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	bh := s.requireBots(w)
 	if bh == nil {
 		return
 	}
 	host, _ := s.identity()
 	var repoNames []string
-	if s.engine != nil {
-		snap := s.engine.Snapshot()
+	if repos := bh.resolveWorkspaceRepos(r.Context(), s.engine); len(repos) > 0 {
 		names := make(bots.RepoNames)
-		for _, r := range snap.Repos {
-			names.Add(r.Name)
+		for _, repo := range repos {
+			names.Add(repo.Name)
 		}
-		for _, r := range snap.Repos {
-			if ref := names.Ref(r.Name, r.Path); strings.TrimSpace(ref) != "" {
+		for _, repo := range repos {
+			if ref := names.Ref(repo.Name, repo.Path); strings.TrimSpace(ref) != "" {
 				repoNames = append(repoNames, ref)
 			}
 		}
 	}
+	bh.mu.Lock()
+	modes := maps.Clone(bh.modes)
+	bh.mu.Unlock()
+	botsList := bh.mgr.Bots()
+	var connStatus map[string]string
+	if cs := bh.mgr.Connectors(); cs != nil {
+		connStatus = cs.Status()
+		for _, b := range botsList {
+			for _, c := range b.Connectors {
+				if st := cs.State(b, c); st != "" {
+					if connStatus == nil {
+						connStatus = map[string]string{}
+					}
+					connStatus[b.ID+":"+string(c.Kind)] = st
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, BotsSnapshot{
-		Bots:       bh.mgr.Bots(),
-		Goals:      bh.mgr.GoalBoards(),
-		Groups:     bh.mgr.Groups(),
-		ActiveRuns: bh.activeRunKeys(),
-		HostName:   host.Name,
-		Version:    host.Version,
-		Repos:      repoNames,
+		Modes:           modes,
+		Bots:            botsList,
+		Goals:           bh.mgr.GoalBoards(),
+		ConnectorStatus: connStatus,
+		Groups:          bh.mgr.Groups(),
+		ActiveRuns:      bh.activeRunKeys(),
+		HostName:        host.Name,
+		Version:         host.Version,
+		Repos:           repoNames,
 	})
 }
 
@@ -403,6 +473,13 @@ func (s *Server) handleDeleteBot(w http.ResponseWriter, r *http.Request, _ Paire
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	bh.mu.Lock()
+	for key := range bh.modes {
+		if strings.HasPrefix(key, id+":") {
+			delete(bh.modes, key)
+		}
+	}
+	bh.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -582,7 +659,7 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.Text)), "/worker ") {
 		task := strings.TrimSpace(strings.TrimSpace(in.Text)[len("/worker "):])
 		if task != "" {
-			wk, wErr := s.launchRemoteBotWorker(bh, b, chatID, "", task)
+			wk, wErr := s.launchRemoteBotWorker(r.Context(), bh, b, chatID, "", task)
 			if wErr != nil {
 				writeJSONError(w, http.StatusInternalServerError, wErr.Error())
 				return
@@ -634,7 +711,7 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 		Model:        strings.TrimSpace(b.Model),
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseResidentBotMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot::" + b.ID + "::" + chatID,
 		MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 		Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
@@ -683,7 +760,7 @@ func (s *Server) handleDispatchBotWorker(w http.ResponseWriter, r *http.Request,
 	if chatID == "" && len(b.Chats) > 0 {
 		chatID = b.Chats[0].ID
 	}
-	wk, err := s.launchRemoteBotWorker(bh, b, chatID, strings.TrimSpace(in.Repo), strings.TrimSpace(in.Prompt))
+	wk, err := s.launchRemoteBotWorker(r.Context(), bh, b, chatID, strings.TrimSpace(in.Repo), strings.TrimSpace(in.Prompt))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -691,30 +768,38 @@ func (s *Server) handleDispatchBotWorker(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusCreated, wk)
 }
 
-func (s *Server) launchRemoteBotWorker(bh *botsHub, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
-	return bh.launchWorker(s.engine, b, chatID, preferredRepo, prompt)
+func (s *Server) launchRemoteBotWorker(ctx context.Context, bh *botsHub, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
+	return bh.launchWorkerWithContext(ctx, s.engine, b, chatID, preferredRepo, prompt)
 }
 
 func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
-	repoName := preferredRepo
-	repoPath := ""
-	if repoName == "" && len(b.AllowedRepos) > 0 {
-		repoName = b.AllowedRepos[0]
+	return bh.launchWorkerWithContext(context.Background(), eng, b, chatID, preferredRepo, prompt)
+}
+
+func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBackend, b *bots.Bot, chatID, preferredRepo, prompt string) (bots.BotWorker, error) {
+	requested := strings.TrimSpace(preferredRepo)
+	if requested == "" && len(b.AllowedRepos) > 0 {
+		requested = strings.TrimSpace(b.AllowedRepos[0])
 	}
-	byPath := filepath.IsAbs(repoName)
-	if eng != nil {
-		snap := eng.Snapshot()
-		for _, r := range snap.Repos {
-			if strings.EqualFold(r.Name, repoName) || (repoName != "" && r.Path == repoName) {
-				repoName = r.Name
-				repoPath = r.Path
-				break
-			}
-			if !byPath && repoPath == "" {
-				repoName = r.Name
-				repoPath = r.Path
-			}
+	repoName := requested
+	repoPath := ""
+	byPath := filepath.IsAbs(requested)
+	var fallbackName, fallbackPath string
+	// Match against requested separately from fallback so a non-matching first repo never clobbers repoName.
+	for _, r := range bh.resolveWorkspaceRepos(ctx, eng) {
+		if (byPath && r.Path == requested) || (!byPath && requested != "" && strings.EqualFold(r.Name, requested)) {
+			repoName = r.Name
+			repoPath = r.Path
+			break
 		}
+		if !byPath && fallbackPath == "" {
+			fallbackName = r.Name
+			fallbackPath = r.Path
+		}
+	}
+	if repoPath == "" && !byPath && requested == "" && fallbackPath != "" {
+		repoName = fallbackName
+		repoPath = fallbackPath
 	}
 	// Fallback: if AllowedRepos / preferredRepo directly points to a local git repo path.
 	if repoPath == "" && repoName != "" {
@@ -732,9 +817,19 @@ func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, prefe
 	branch := fmt.Sprintf("bot/%s-%d", b.Slug, time.Now().Unix()%10000)
 	wtPath := filepath.Join(bh.mgr.Store().BotDir(b.Slug), "worktrees", strings.ReplaceAll(branch, "/", "-"))
 	if repoPath != "" {
-		if finalBranch, finalWt, _, err := git.CreateWorktree(context.Background(), repoPath, wtPath, branch, "", false); err == nil && finalWt != "" {
-			branch = finalBranch
-			wtPath = finalWt
+		// Only require git.CreateWorktree when repoPath is a real git checkout; surface errors instead of
+		// silently dropping the worker into an empty non-git directory.
+		if st, statErr := os.Stat(filepath.Join(repoPath, ".git")); statErr == nil && (st.IsDir() || st.Mode().IsRegular()) {
+			finalBranch, finalWt, _, err := git.CreateWorktree(context.Background(), repoPath, wtPath, branch, "", false)
+			if err != nil {
+				return bots.BotWorker{}, fmt.Errorf("create worktree: %w", err)
+			}
+			if finalBranch != "" {
+				branch = finalBranch
+			}
+			if finalWt != "" {
+				wtPath = finalWt
+			}
 		}
 	}
 	wk, err := bh.mgr.RegisterWorker(b.ID, bots.BotWorker{
@@ -775,7 +870,7 @@ func (bh *botsHub) launchWorker(eng WorkspaceBackend, b *bots.Bot, chatID, prefe
 				Model:        strings.TrimSpace(b.Model),
 				Effort:       strings.TrimSpace(b.Effort),
 				ServiceTier:  strings.TrimSpace(b.ServiceTier),
-				Mode:         parseResidentBotMode(prov, b.PermissionMode),
+				Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 				ThreadID:     "bot-wk::" + b.ID + "::" + wk.ID,
 				MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 				Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
@@ -931,7 +1026,7 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		Model:        strings.TrimSpace(b.Model),
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseResidentBotMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
 		MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 		Environment:  bh.mgr.ControlEnv(b.ID, wk.ChatID, nil),
@@ -987,7 +1082,14 @@ func (s *Server) handleResolveBotItem(w http.ResponseWriter, r *http.Request, _ 
 		!strings.Contains(lower, "cancel") &&
 		!strings.Contains(lower, "拒绝") &&
 		!strings.Contains(lower, "取消")
-	bh.resolveApproval(itemID, approved)
+	if !bh.resolveApproval(itemID, approved) {
+		// Item belongs to a Desktop-owned bot run; forward over the live desktop backend or yamux bridge.
+		if bb, ok := s.engine.(botApprovalBackend); ok {
+			bb.ResolveBotApproval(r.Context(), r.PathValue("id"), itemID, item.HookApprovalID, approved)
+		} else if bh.forwardApproval != nil {
+			bh.forwardApproval(r.Context(), r.PathValue("id"), itemID, item.HookApprovalID, approved)
+		}
+	}
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -1044,6 +1146,7 @@ func (s *Server) handleUpdateBotAutomation(w http.ResponseWriter, r *http.Reques
 			dst.Prompt = au.Prompt
 		}
 		dst.Precheck = au.Precheck
+		dst.SilentWhenOK = au.SilentWhenOK
 		if strings.TrimSpace(au.Trigger) != "" {
 			dst.Trigger = au.Trigger
 		}
@@ -1197,6 +1300,88 @@ func (s *Server) handleRemoveBotConnector(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"removed": kind})
 }
 
+func (s *Server) handleAllowBlockedBotSender(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	var in BotAllowBlockedInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	botID := r.PathValue("id")
+	if msgID := strings.TrimSpace(in.MessageID); msgID != "" {
+		if err := bh.mgr.AllowBlockedSender(botID, msgID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	senderID := strings.TrimSpace(in.SenderID)
+	channel := strings.TrimSpace(in.Channel)
+	if senderID == "" || senderID == "owner" || senderID == "stranger" || channel == "" {
+		writeJSONError(w, http.StatusBadRequest, "message_id or valid channel and sender_id are required")
+		return
+	}
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = senderID
+	}
+	if err := bh.mgr.AddAllowedUser(botID, bots.AllowedUser{
+		ID:      senderID,
+		Name:    label,
+		Role:    "Member",
+		Channel: channel,
+		Source:  channel,
+	}); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAddBotAllowedUser(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	var in bots.AllowedUser
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if strings.TrimSpace(in.ID) == "" && strings.TrimSpace(in.Name) == "" {
+		writeJSONError(w, http.StatusBadRequest, "id or name is required")
+		return
+	}
+	if strings.TrimSpace(in.Role) == "" {
+		in.Role = "Member"
+	}
+	if strings.TrimSpace(in.Source) == "" {
+		in.Source = "Channels"
+	}
+	if err := bh.mgr.AddAllowedUser(r.PathValue("id"), in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleKeepOnlyBotOwner(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	removed, err := bh.mgr.KeepOnlyOwner(r.PathValue("id"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
+}
+
 func (s *Server) handleCreateBotGroup(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	bh := s.requireBots(w)
 	if bh == nil {
@@ -1286,7 +1471,7 @@ func (s *Server) handleSendBotGroupMessage(w http.ResponseWriter, r *http.Reques
 			Model:        strings.TrimSpace(b.Model),
 			Effort:       strings.TrimSpace(b.Effort),
 			ServiceTier:  strings.TrimSpace(b.ServiceTier),
-			Mode:         parseResidentBotMode(prov, b.PermissionMode),
+			Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 			ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
 			MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 			Environment:  bh.mgr.ControlEnv(b.ID, "", nil),
@@ -1330,6 +1515,50 @@ func isSafeBotControlApproval(ev agent.Event) bool {
 		!strings.Contains(trimmed, "$(")
 }
 
+// formatRemoteBotApprovalCard builds the Needs-You card title and detail from
+// real EventApproval producer fields (ApprovalHeadline, ApprovalNote, ApprovalParams)
+// with fallbacks for legacy/synthetic ToolLabel/ToolCommand/ToolDetail/Text fields.
+func formatRemoteBotApprovalCard(ev agent.Event) (title, detail string) {
+	title = strings.TrimSpace(ev.ApprovalHeadline)
+	if title == "" {
+		title = strings.TrimSpace(ev.ToolLabel)
+	}
+	if title == "" {
+		title = strings.TrimSpace(ev.ToolCommand)
+	}
+	if title == "" {
+		title = strings.TrimSpace(ev.Text)
+	}
+	if title == "" {
+		title = "Approve tool call"
+	}
+
+	var detailParts []string
+	if cmd := strings.TrimSpace(ev.ToolCommand); cmd != "" {
+		detailParts = append(detailParts, cmd)
+	} else if td := strings.TrimSpace(ev.ToolDetail); td != "" {
+		detailParts = append(detailParts, td)
+	}
+	if len(detailParts) == 0 {
+		for _, p := range ev.ApprovalParams {
+			v := strings.TrimSpace(p.Value)
+			if v == "" {
+				continue
+			}
+			k := strings.TrimSpace(p.Key)
+			if k != "" {
+				detailParts = append(detailParts, k+": "+v)
+			} else {
+				detailParts = append(detailParts, v)
+			}
+		}
+	}
+	if note := strings.TrimSpace(ev.ApprovalNote); note != "" && note != title {
+		detailParts = append(detailParts, note)
+	}
+	return title, strings.Join(detailParts, "\n")
+}
+
 func (h *botsHub) streamRemoteBotTurn(
 	runKey string,
 	req agent.RunRequest,
@@ -1342,6 +1571,12 @@ func (h *botsHub) streamRemoteBotTurn(
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
 	runID := h.setRun(runKey, cancel)
+	rawPerm := ""
+	if h.mgr != nil && botID != "" {
+		if b := h.mgr.BotByID(botID); b != nil {
+			rawPerm = b.PermissionMode
+		}
+	}
 
 	go func() {
 		defer func() {
@@ -1350,7 +1585,8 @@ func (h *botsHub) streamRemoteBotTurn(
 		}()
 
 		var mu sync.Mutex
-		var textBuf, thinkBuf strings.Builder
+		var textBuf, thinkBuf agent.TextBuffer
+		var lastStatus string
 		var failed bool
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
@@ -1365,6 +1601,9 @@ func (h *botsHub) streamRemoteBotTurn(
 					m.DurationMS = elapsedMS
 					for i := range m.ToolCalls {
 						m.ToolCalls[i].Done = true
+					}
+					if strings.TrimSpace(m.Text) == "" && !m.Failed && lastStatus != "" {
+						m.Text = lastStatus
 					}
 					finalText = m.Text
 					if m.Failed {
@@ -1391,12 +1630,17 @@ func (h *botsHub) streamRemoteBotTurn(
 			mu.Lock()
 			defer mu.Unlock()
 			switch ev.Kind {
+			case agent.EventQuestions:
+				// Remote bot clients can approve tools but have no questionnaire reply endpoint.
+				if ev.QuestionRequest != nil {
+					ev.QuestionRequest.Reply(nil)
+				}
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
 				if apID == "" {
 					return
 				}
-				autoAllow := isSafeBotControlApproval(ev) || req.Mode == agent.ModeClaudeBypass || req.Mode == agent.ModeAuto
+				autoAllow := isSafeBotControlApproval(ev) || bots.AutoAllowsApprovals(rawPerm, req.Provider, req.Mode)
 				if autoAllow {
 					go func(id string) {
 						<-handleReady
@@ -1408,18 +1652,19 @@ func (h *botsHub) streamRemoteBotTurn(
 				}
 				// Surface a blocking Needs-You approval card in the remote Bot's inbox
 				// so the desktop/mobile user can approve or deny the tool call live.
-				title := strings.TrimSpace(ev.ToolLabel)
-				if title == "" {
-					title = strings.TrimSpace(ev.Text)
-				}
-				if title == "" {
-					title = "Approve tool call"
-				}
-				detail := strings.TrimSpace(ev.ToolCommand)
-				if detail == "" {
-					detail = strings.TrimSpace(ev.ToolDetail)
-				}
+				// Pre-register the callback under a pre-generated ID before CreateItem
+				// writes to disk so a fast peer resolution cannot miss registration.
+				title, detail := formatRemoteBotApprovalCard(ev)
+				itemID := "item-" + randomTokenHex(8)
+				ch := make(chan bool, 1)
+				h.registerApproval(itemID, func(allow bool) {
+					select {
+					case ch <- allow:
+					default:
+					}
+				})
 				item, iErr := h.mgr.CreateItem(botID, bots.BotItem{
+					ID:          itemID,
 					Kind:        bots.ItemKindApproval,
 					Status:      bots.ItemNeedsYou,
 					Title:       title,
@@ -1429,6 +1674,7 @@ func (h *botsHub) streamRemoteBotTurn(
 					Suggestions: []string{"Approve", "Deny"},
 				})
 				if iErr != nil {
+					h.unregisterApproval(itemID)
 					go func(id string) {
 						<-handleReady
 						if handleRef != nil {
@@ -1437,13 +1683,6 @@ func (h *botsHub) streamRemoteBotTurn(
 					}(apID)
 					return
 				}
-				ch := make(chan bool, 1)
-				h.registerApproval(item.ID, func(allow bool) {
-					select {
-					case ch <- allow:
-					default:
-					}
-				})
 				go func(id, itID string) {
 					<-handleReady
 					allow := false
@@ -1460,6 +1699,13 @@ func (h *botsHub) streamRemoteBotTurn(
 						handleRef.ResolveApproval(id, dec)
 					}
 				}(apID, item.ID)
+			case agent.EventSessionConfig:
+				if ev.SessionConfig != nil && len(ev.SessionConfig.Modes) > 0 && agent.UsesWorkspaceModes(req.Provider) {
+					h.mu.Lock()
+					h.modes[BotModeKey(botID, workerID, req.Provider)] = ev.SessionConfig.Modes
+					h.mu.Unlock()
+					h.broadcast()
+				}
 			case agent.EventSession:
 				sid := strings.TrimSpace(ev.SessionID)
 				if sid == "" {
@@ -1469,36 +1715,46 @@ func (h *botsHub) streamRemoteBotTurn(
 					onSession(sid)
 				}
 			case agent.EventThinking:
-				if ev.Text != "" {
-					thinkBuf.WriteString(ev.Text)
+				if thinkBuf.Apply(ev) {
 					snap := thinkBuf.String()
 					onUpdate(func(m *bots.BotMessage) { m.Thinking = snap }, false)
 				}
 			case agent.EventText:
-				if ev.Text != "" {
-					textBuf.WriteString(ev.Text)
+				if textBuf.Apply(ev) {
 					snap := textBuf.String()
 					onUpdate(func(m *bots.BotMessage) { m.Text = snap }, false)
 				}
 			case agent.EventToolStart:
-				label := strings.TrimSpace(ev.ToolLabel)
-				if label == "" {
-					label = strings.TrimSpace(ev.ToolKind)
-				}
-				cmd := strings.TrimSpace(ev.ToolCommand)
-				if label != "" {
-					onUpdate(func(m *bots.BotMessage) {
-						m.ToolCalls = append(m.ToolCalls, bots.BotToolCall{Label: label, Command: cmd})
-					}, false)
-				}
+				onUpdate(func(m *bots.BotMessage) {
+					m.ApplyToolStart(ev, false, nil)
+				}, false)
 			case agent.EventToolEnd:
 				onUpdate(func(m *bots.BotMessage) {
-					for i := len(m.ToolCalls) - 1; i >= 0; i-- {
-						if !m.ToolCalls[i].Done {
-							m.ToolCalls[i].Done = true
-							break
-						}
+					m.ApplyToolEnd(ev)
+				}, false)
+			case agent.EventToolDiscard:
+				onUpdate(func(m *bots.BotMessage) {
+					m.DiscardTool(ev.ToolID)
+				}, false)
+			case agent.EventStatus:
+				label := strings.TrimSpace(ev.Text)
+				if ev.StatusKey != "" {
+					label = strings.TrimSpace(i18n.Tf("en", ev.StatusKey, ev.StatusArgs))
+				}
+				if label != "" {
+					lastStatus = label
+					// Show status text directly while no assistant prose has streamed
+					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
+					if textBuf.Len() == 0 && !failed {
+						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
 					}
+				}
+			case agent.EventGoalFallback:
+				failed = true
+				fallback := i18n.T("en", "goal.tuiOnly")
+				onUpdate(func(m *bots.BotMessage) {
+					m.Failed = true
+					m.Text = fallback
 				}, false)
 			case agent.EventError:
 				errMsg := strings.TrimSpace(ev.Err)
@@ -1517,6 +1773,9 @@ func (h *botsHub) streamRemoteBotTurn(
 					}, false)
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					failed = true
+				}
 				finish()
 			}
 		})

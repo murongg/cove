@@ -1601,6 +1601,14 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							if model.Provider == "" {
 								return
 							}
+							workDir := repo.Path
+							switch effectiveMode {
+							case NewSessionQuick:
+								workDir = ""
+							case NewSessionExistingWorktree:
+								workDir = tab.TargetWorktreePath
+							}
+							workDir = expandHome(workDir)
 							modelWrap := ui.Box().Key("blank-mdl-" + tab.ID)
 							modelWrap.Children(func() {
 								active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
@@ -1608,21 +1616,13 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 									Key("blank-mdl-btn-" + tab.ID).
 									OnClick(func() {
 										a.focusPane(pane)
-										workDir := repo.Path
-										switch effectiveMode {
-										case NewSessionQuick:
-											workDir = ""
-										case NewSessionExistingWorktree:
-											workDir = tab.TargetWorktreePath
-										}
-										a.openModelPicker(pane, tab, true, model.Provider, expandHome(workDir), modelWrap.Bounds())
+										a.openModelPicker(pane, tab, true, model.Provider, workDir, modelWrap.Bounds())
 									})
 							})
 							if !compact {
-								modeOpt := a.permissionModeOption(model.Provider, tab.NewMode)
-								modeLbl := a.t(modeOpt.LabelKey)
+								modeLbl, danger := a.composerMode(model.Provider, tab.NewMode, workDir, "")
 								modeCol := pal.TextMuted
-								if modeOpt.Danger {
+								if danger {
 									modeCol = pal.Danger
 								}
 								modeWrap := ui.Box().Key("blank-mode-perm-" + tab.ID)
@@ -1632,7 +1632,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 										Key("blank-mode-btn-" + tab.ID).
 										OnClick(func() {
 											a.focusPane(pane)
-											a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
+											a.openModePicker(pane, tab, model.Provider, workDir, modeWrap.Bounds())
 										})
 								})
 							}
@@ -1854,7 +1854,9 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				).
 				Children(func() {
 					if len(m.Attachments) > 0 {
-						a.renderAttachmentStrip(pal, "msg-att-"+m.ID, m.Attachments, false, nil)
+						a.renderAttachmentStripWithLightbox(pal, "msg-att-"+m.ID, m.Attachments, false, nil, func() []string {
+							return collectThreadImages(t)
+						})
 					}
 					if strings.TrimSpace(m.Text) != "" {
 						wt := ""
@@ -4322,10 +4324,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										})
 								})
 								if !compact {
-									modeOpt := a.permissionModeOption(prov, mode)
-									modeLbl := a.t(modeOpt.LabelKey)
+									modeLbl, danger := a.composerMode(prov, mode, a.effectiveWorkDir(t), t.SessionMode)
 									modeCol := pal.TextMuted
-									if modeOpt.Danger {
+									if danger {
 										modeCol = pal.Danger
 									}
 									modeWrap := ui.Box().Key("comp-mode-" + tab.ID)
@@ -4335,7 +4336,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 											Key("comp-mode-btn-" + tab.ID).
 											OnClick(func() {
 												a.focusPane(pane)
-												a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
+												a.openModePicker(pane, tab, prov, a.effectiveWorkDir(t), modeWrap.Bounds())
 											})
 									})
 									if a.threadHasGitDiffs(t) {

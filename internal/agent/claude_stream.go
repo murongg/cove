@@ -316,7 +316,11 @@ func startClaudeStreamWithArgs(
 
 			go func(reqID string, rawIn, suggestions json.RawMessage, decCh chan ApprovalDecision) {
 				select {
-				case decision := <-decCh:
+				case decision, ok := <-decCh:
+					if !ok {
+						// Cancelled by control_cancel_request; do not emit a stale control_response.
+						return
+					}
 					var respBody map[string]any
 					if decision == ApprovalDeny {
 						respBody = map[string]any{
@@ -384,15 +388,29 @@ func startClaudeStreamWithArgs(
 							handleControlRequest(cr)
 							return
 						case "control_cancel_request":
+							var cancelledQuestion bool
 							questionMu.Lock()
 							for id, question := range pendingQuestions {
 								if question.requestID == cr.RequestID {
 									question.reply.cancel()
 									delete(pendingQuestions, id)
+									cancelledQuestion = true
 								}
 							}
 							questionMu.Unlock()
-							emit(Event{Kind: EventQuestions})
+							// Also cancel matching pending tool approvals so their waiter
+							// goroutine exits and late UI clicks cannot send stale responses.
+							permMu.Lock()
+							for id, perm := range pendingPerms {
+								if perm.requestID == cr.RequestID {
+									delete(pendingPerms, id)
+									close(perm.ch)
+								}
+							}
+							permMu.Unlock()
+							if cancelledQuestion {
+								emit(Event{Kind: EventQuestions})
+							}
 							return
 						}
 					}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/components"
 	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
@@ -130,6 +131,8 @@ func TestSidebarPinProject(t *testing.T) {
 			}
 			prefs.Threads = []config.SavedThread{
 				{ID: "th-1", Title: "Nested session", RepoID: "c", Workspace: "main", Branch: "main", WorktreePath: prefs.Repos[2].Path},
+				{ID: "th-2", Title: "Unpinned repo session", RepoID: "a", Workspace: "main", Branch: "main", WorktreePath: prefs.Repos[0].Path},
+				{ID: "th-pin", Title: "Pinned quick chat", Workspace: "quick", Pinned: true},
 			}
 			open := func() (*App, *ui.Tester) {
 				app := NewApp()
@@ -156,18 +159,76 @@ func TestSidebarPinProject(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			checkOrder("Mock A", "Mock B", "Mock C", "Nested session")
+			secPinned := app.t("sidebar.togglePinnedSection")
+			secProjects := app.t("sidebar.toggleProjectsSection")
+			secChats := app.t("sidebar.toggleChatsSection")
+
+			checkOrder(secPinned, "Pinned quick chat", secProjects, "Mock A", "Unpinned repo session", "Mock B", "Mock C", "Nested session", secChats)
+
+			// Pinning a project while Pinned is collapsed should expand Pinned and move the project into it.
+			click(secPinned)
+			if !app.PinnedSectionCollapsed {
+				t.Fatal("expected Pinned section collapsed")
+			}
 			if err := tester.RightClick("Mock C"); err != nil {
 				t.Fatal(err)
 			}
 			click(app.t("sidebar.pinRepo"))
-			checkOrder("Mock C", "Nested session", "Mock A", "Mock B")
+			if app.PinnedSectionCollapsed {
+				t.Fatal("pinning a project should expand a collapsed Pinned section")
+			}
+			checkOrder(secPinned, "Pinned quick chat", "Mock C", "Nested session", secProjects, "Mock A", "Unpinned repo session", "Mock B", secChats)
 			if app.Threads[0].Pinned || app.Repos[0].ID != "a" {
 				t.Fatal("pinning a project changed session pins or the underlying project order")
 			}
+
+			// Collapsing the Projects section or folding its tree must not hide or fold pinned projects.
+			click(app.t("sidebar.collapseProjects"))
+			if !tester.HasText("Nested session") || tester.HasText("Unpinned repo session") {
+				t.Fatal("collapsing Projects tree should only fold unpinned projects")
+			}
+			click(app.t("sidebar.expandProjects"))
+			if !tester.HasText("Unpinned repo session") {
+				t.Fatal("expanding Projects tree should restore unpinned project sessions")
+			}
+			click(secProjects)
+			if !tester.HasText("Mock C") || !tester.HasText("Nested session") || tester.HasText("Mock A") {
+				t.Fatal("collapsing Projects section should keep pinned projects and their sessions visible")
+			}
+			click(secProjects)
+
+			// Collapsing Pinned hides pinned projects and surfaces unread threads inside them.
+			app.setThreadUnread(app.threadByID("th-1"), true)
+			click(secPinned)
+			rows, snap := app.buildSidebarRows(components.NewPalette(app.ThemeMode == 2))
+			for _, row := range rows {
+				if row.key == "repo-c" || row.key == "sess-th-1" || row.key == "pin-th-pin" {
+					t.Fatalf("collapsing Pinned section should hide %q", row.key)
+				}
+			}
+			if !rows[0].unread || len(snap.sectionThreads["Pinned"]) != 2 {
+				t.Fatalf("collapsed Pinned section should track unread threads inside pinned projects, got unread=%v threads=%d", rows[0].unread, len(snap.sectionThreads["Pinned"]))
+			}
+			app.setThreadUnread(app.threadByID("th-1"), false)
+			click(secPinned)
+
+			// Pinning a second project places it in Pinned in original repo order.
 			click(app.tf("sidebar.repoOptions", map[string]any{"name": "Mock B"}))
 			click(app.t("sidebar.pinRepo"))
-			checkOrder("Mock B", "Mock C", "Nested session", "Mock A")
+			checkOrder(secPinned, "Pinned quick chat", "Mock B", "Mock C", "Nested session", secProjects, "Mock A", "Unpinned repo session", secChats)
+
+			// Pinning the last remaining project shows the all-projects-pinned empty state under Projects.
+			click(app.tf("sidebar.repoOptions", map[string]any{"name": "Mock A"}))
+			click(app.t("sidebar.pinRepo"))
+			checkOrder(secPinned, "Pinned quick chat", "Mock A", "Mock B", "Mock C", "Nested session", secProjects, secChats)
+			if !tester.HasText(app.t("sidebar.allProjectsPinned")) || tester.HasText(app.t("sidebar.emptyReposTitle")) {
+				t.Fatal("expected Projects section to show all-projects-pinned hint when every project is pinned")
+			}
+			if err := tester.RightClick("Mock A"); err != nil {
+				t.Fatal(err)
+			}
+			click(app.t("sidebar.unpinRepo"))
+			checkOrder(secPinned, "Pinned quick chat", "Mock B", "Mock C", "Nested session", secProjects, "Mock A", secChats)
 
 			app.Close()
 			var err error
@@ -176,7 +237,7 @@ func TestSidebarPinProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			app, tester = open()
-			checkOrder("Mock B", "Mock C", "Nested session", "Mock A")
+			checkOrder(secPinned, "Pinned quick chat", "Mock B", "Mock C", "Nested session", secProjects, "Mock A", secChats)
 			for _, name := range []string{"Mock C", "Mock B"} {
 				if err := tester.RightClick(name); err != nil {
 					t.Fatal(err)
@@ -187,7 +248,7 @@ func TestSidebarPinProject(t *testing.T) {
 				}
 				click(app.t("sidebar.unpinRepo"))
 			}
-			checkOrder("Mock A", "Mock B", "Mock C", "Nested session")
+			checkOrder(secPinned, "Pinned quick chat", secProjects, "Mock A", "Mock B", "Mock C", "Nested session", secChats)
 		})
 	}
 }
@@ -698,5 +759,31 @@ func TestSidebarWorktreeAndRepoRowFullHitArea(t *testing.T) {
 	}
 	if !app.NewWorktree.Open {
 		t.Fatalf("expected New Worktree modal open after clicking '+' button")
+	}
+}
+
+func TestProjectDisplayName(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.LocaleOverride = "en"
+	dir := t.TempDir()
+	app.Repos = []Repo{{ID: "example", Path: dir, Name: "Imported", NonGit: true}}
+	app.Threads = nil
+	if r, err := app.AddLocalRepo(dir); err != nil || r.Name != "Imported" {
+		t.Errorf("refresh: %+v %v", r, err)
+	}
+	tester := ui.NewTester(app.View, 1200, 840)
+	if err := tester.RightClick(app.Repos[0].Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Rename"); err != nil {
+		t.Fatal(err)
+	}
+	app.sig.renameDraft.Set("Chosen")
+	if err := tester.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := app.AddLocalRepo(dir); err != nil || r.Name != "Chosen" {
+		t.Fatalf("after rename: %+v %v", r, err)
 	}
 }

@@ -11,12 +11,15 @@ const (
 	miMoCodeDrainLimit  = time.Second
 )
 
-func miMoCodeACPConfig(req RunRequest) acpConfig {
+func miMoCodeACPConfig(req RunRequest, onEvent func(Event)) acpConfig {
+	mode, _ := WorkspaceSelection(ProviderMiMoCode, req.Mode)
 	return acpConfig{
 		Label:          "mimo acp",
 		ProviderName:   "MiMo Code",
 		Args:           []string{"acp"},
-		ModeID:         string(NormalizePermissionMode(ProviderMiMoCode, req.Mode)),
+		ModeID:         mode,
+		ModePerTurn:    mode == "plan",
+		ResolveMode:    workspaceModeResolver("mimo acp", onEvent),
 		FormatToolCall: formatToolCall,
 	}
 }

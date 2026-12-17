@@ -42,8 +42,8 @@ func resolveDroidACPMode(sessRes acpSessionResult, desired string) string {
 		}
 	}
 	// If the server explicitly advertised a mode catalog that doesn't include any
-	// alias for desired, leave the server's active mode untouched rather than
-	// failing session startup on an unrecognized modeId.
+	// alias for desired, return "" so writable modes keep the server's active mode
+	// while read-only spec/plan requests fail closed in configureACPSession.
 	return ""
 }
 
@@ -114,11 +114,13 @@ func startDroidACPWithArgsAndPool(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
+	mode := droidACPModeID(req)
 	return startACPWithPool(ctx, pool, binPath, acpConfig{
 		Label:          "droid exec --output-format acp",
 		ProviderName:   "Factory Droid",
 		Args:           args,
-		ModeID:         droidACPModeID(req),
+		ModeID:         mode,
+		ModePerTurn:    mode == "spec",
 		ResolveMode:    resolveDroidACPMode,
 		FormatToolCall: formatToolCall,
 	}, req, onEvent)

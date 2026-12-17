@@ -564,6 +564,22 @@ struct CoveStoreTests {
         #expect(CoveL10n(language: .ja).t("tab.inbox") == "受信トレイ")
     }
 
+    @Test func composerUsesThreadModes() throws {
+        let suite = "cove.test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = CoveStore(defaults: defaults)
+        var thread = try #require(SyntheticBackendClient().snapshot.threads.first)
+        thread.provider = .opencode
+        let mode = PermissionMode(nativeID: "opencode:yolo", label: "Sample")
+        thread.permissions = [mode]
+        store.selectComposerPermission(mode, for: thread)
+        #expect(store.composerPermission(for: thread) == mode)
+        thread.permissions = [.planOnly]
+        #expect(store.composerPermission(for: thread) == .host)
+        #expect(store.permissionSelection(for: .opencode) == .host)
+    }
+
     @Test func newTaskRestoresSelectionsAndFallsBackWhenUnavailable() throws {
         let suiteName = "cove.test.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

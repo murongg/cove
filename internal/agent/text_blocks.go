@@ -126,3 +126,75 @@ func (b TextBlocks) EndAt(id string) int {
 func compareTextBlockID(block textBlock, id string) int {
 	return strings.Compare(block.id, id)
 }
+
+// TextBuffer tracks streamed text or thinking output across both append-only
+// deltas (BlockID == "") and keyed snapshot replacements (BlockID != "" or
+// ReplaceBlock == true, including empty retry resets).
+type TextBuffer struct {
+	blocks TextBlocks
+	text   string
+}
+
+// Apply incorporates ev into the buffer and reports whether the accumulated
+// text changed.
+func (b *TextBuffer) Apply(ev Event) bool {
+	if ev.Text == "" && !ev.ReplaceBlock {
+		return false
+	}
+	var next string
+	if ev.BlockID == "" && ev.ReplaceBlock {
+		// An unkeyed replacement resets the whole buffer instead of leaving
+		// stale keyed blocks behind.
+		b.blocks = nil
+		if ev.Text != "" {
+			next = b.blocks.Apply("", ev)
+		}
+	} else {
+		next = b.blocks.Apply(b.text, ev)
+	}
+	if next == b.text {
+		return false
+	}
+	b.text = next
+	return true
+}
+
+func (b *TextBuffer) String() string { return b.text }
+func (b *TextBuffer) Len() int       { return len(b.text) }
+
+// FinalTextCollector isolates a turn's final assistant reply from pre-tool
+// narration ("I will check...") emitted before tool calls in multi-step runs.
+// Unattended bot runs (Look-around heartbeats, silent automations) need only
+// the post-tool answer so pre-tool commentary never leaks into chat or defeats
+// silent-reply detection.
+type FinalTextCollector struct {
+	all       TextBuffer
+	afterTool TextBuffer
+	sawTool   bool
+}
+
+// Apply processes stream events, resetting the post-tool buffer whenever a tool
+// call starts or finishes so only text emitted after the final tool call is kept.
+func (c *FinalTextCollector) Apply(ev Event) {
+	switch ev.Kind {
+	case EventToolStart, EventToolEnd:
+		// Reset on both start and end: providers like Pi can emit a final
+		// snapshot for the pre-tool message between proposed tool start and
+		// tool_execution_end, and resetting on end discards that stale narration.
+		c.sawTool = true
+		c.afterTool = TextBuffer{}
+	case EventText:
+		c.all.Apply(ev)
+		if c.sawTool {
+			c.afterTool.Apply(ev)
+		}
+	}
+}
+
+// String returns the trimmed final assistant reply.
+func (c *FinalTextCollector) String() string {
+	if c.sawTool {
+		return strings.TrimSpace(c.afterTool.String())
+	}
+	return strings.TrimSpace(c.all.String())
+}

@@ -12,9 +12,11 @@ import (
 )
 
 type residentDesktop struct {
-	client *remote.DesktopClient
-	lease  *remote.DesktopLease
-	save   func(config.WorkspaceUpdate) error
+	botChanges      chan struct{}
+	lastBotRevision string
+	client          *remote.DesktopClient
+	lease           *remote.DesktopLease
+	save            func(config.WorkspaceUpdate) error
 }
 
 // ConnectResident runs before creating a window. Load only after the daemon
@@ -30,7 +32,7 @@ func (a *App) ConnectResident(ctx context.Context, path, executable string) erro
 		lease.Close()
 		return err
 	}
-	a.resident = &residentDesktop{client: client, lease: lease, save: lease.Save}
+	a.resident = &residentDesktop{botChanges: make(chan struct{}, 1), client: client, lease: lease, save: lease.Save}
 	a.EnableBackgroundRuns(client)
 	a.ApplyPreferences(path, prefs)
 	return nil
@@ -41,6 +43,7 @@ func (a *App) ConnectResident(ctx context.Context, path, executable string) erro
 func (a *App) StartResidentWorkspace() {
 	d := a.resident
 	d.lease.Serve(&desktopRemoteAdapter{app: a})
+	mgr := a.ensureBotsManager()
 	ctx := a.background.ctx
 	a.updateResidentSync(a.MobileSyncEnabled)
 	go func() {
@@ -58,14 +61,18 @@ func (a *App) StartResidentWorkspace() {
 				}
 				return
 			case <-ticker.C:
-				info, err := d.client.Sync(ctx, nil)
-				if err == nil {
-					a.postOnUI(func() {
-						if ctx.Err() == nil {
-							a.applyResidentStatus(info)
-						}
-					})
-				}
+			case <-d.botChanges:
+			}
+			info, err := d.client.Sync(ctx, nil)
+			if mgr != nil {
+				mgr.SyncAllSidecars()
+			}
+			if err == nil {
+				a.postOnUI(func() {
+					if ctx.Err() == nil {
+						a.applyResidentStatus(info)
+					}
+				})
 			}
 		}
 	}()
@@ -100,6 +107,9 @@ func (a *App) updateResidentSync(pair bool) {
 }
 
 func (a *App) applyResidentStatus(info remote.SyncStatus) {
+	if a.resident != nil && a.bots != nil && a.bots.mgr != nil && a.bots.mgr.Connectors().ApplyResidentStatus(info.ConnectorStatus) {
+		a.markBots()
+	}
 	a.remote.mu.Lock()
 	if info.Addr == a.remote.listenAddr && info.Devices == a.remote.devices && info.PairCode == "" && info.Relay == a.remote.relayStatus {
 		a.remote.mu.Unlock()

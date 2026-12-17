@@ -47,6 +47,7 @@ func (h *resident) serveStorage(session *yamux.Session) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		h.botsDesktopOnly = !batch.Index.BotsResidentOn()
 		if runner, ok := h.runs.runner.(interface{ SetPreventSleep(bool) }); ok {
 			runner.SetPreventSleep(batch.Index.PreventSleep)
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,25 @@ func (r *botActiveRuns) resolveApproval(key string, allow bool) bool {
 	return false
 }
 
+// isSafeBotCommandString reports whether a shell command string is a single,
+// unchained `cove automations ...` or `cove bot ...` self-management CLI call.
+func isSafeBotCommandString(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if !strings.HasPrefix(cmd, "cove automations ") && !strings.HasPrefix(cmd, "cove bot ") {
+		return false
+	}
+	// Strip a harmless trailing stderr-to-stdout redirect that CLIs like Claude
+	// commonly append (`cove automations create ... 2>&1`) before rejecting shell chaining.
+	cmd = strings.TrimSpace(strings.TrimSuffix(cmd, "2>&1"))
+	// Reject shell chaining/subshell injection so untrusted input cannot piggyback extra commands.
+	for _, bad := range []string{"&&", "||", ";", "|", "`", "$(", "\n", "\r", ">", "<"} {
+		if strings.Contains(cmd, bad) {
+			return false
+		}
+	}
+	return true
+}
+
 // isSafeBotCLICommand reports whether a bidirectional tool approval request is a
 // single, unchained `cove automations ...` or `cove bot ...` self-management CLI call.
 func isSafeBotCLICommand(ev agent.Event) bool {
@@ -58,19 +78,7 @@ func isSafeBotCLICommand(ev agent.Event) bool {
 	if cmd == "" {
 		cmd = strings.TrimSpace(ev.ApprovalHeadline)
 	}
-	if !strings.HasPrefix(cmd, "cove automations ") && !strings.HasPrefix(cmd, "cove bot ") {
-		return false
-	}
-	// Strip a harmless trailing stderr-to-stdout redirect that CLIs like Claude
-	// commonly append (`cove automations create ... 2>&1`) before rejecting shell chaining.
-	cmd = strings.TrimSpace(strings.TrimSuffix(cmd, "2>&1"))
-	// Reject shell chaining/subshell injection so untrusted input cannot piggyback extra commands.
-	for _, bad := range []string{"&&", "||", ";", "|", "`", "$(", "\n", "\r", ">", "<"} {
-		if strings.Contains(cmd, bad) {
-			return false
-		}
-	}
-	return true
+	return isSafeBotCommandString(cmd)
 }
 
 func (r *botActiveRuns) set(key string, cancel context.CancelFunc) {
@@ -85,10 +93,15 @@ func (r *botActiveRuns) set(key string, cancel context.CancelFunc) {
 	r.cancels[key] = cancel
 }
 
-func (r *botActiveRuns) clear(key string) {
+func (r *botActiveRuns) clear(key string, ctx context.Context) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// A cancelled run may already have been replaced under the same key.
+	if ctx.Err() != nil {
+		return false
+	}
 	delete(r.cancels, key)
+	return true
 }
 
 func (r *botActiveRuns) cancel(key string) bool {
@@ -156,6 +169,8 @@ func parseBotProvider(raw string) agent.Provider {
 		return agent.ProviderCodex
 	case "antigravity", "agy":
 		return agent.ProviderAntigravity
+	case "mimo", "mimocode", "mimo code":
+		return agent.ProviderMiMoCode
 	case "opencode":
 		return agent.ProviderOpenCode
 	case "hermes":
@@ -185,19 +200,6 @@ func parseBotProvider(raw string) agent.Provider {
 			return agent.Provider(strings.ToLower(strings.TrimSpace(raw)))
 		}
 		return agent.ProviderClaude
-	}
-}
-
-func parseBotPermissionMode(prov agent.Provider, raw string) agent.PermissionMode {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "accept edits":
-		return agent.NormalizePermissionMode(prov, agent.ModeClaudeAcceptEdits)
-	case "approve for me":
-		return agent.NormalizePermissionMode(prov, agent.ModeAuto)
-	case "full access":
-		return agent.NormalizePermissionMode(prov, agent.ModeClaudeBypass)
-	default:
-		return agent.NormalizePermissionMode(prov, agent.ModeAsk)
 	}
 }
 
@@ -240,10 +242,10 @@ func buildBotTurnPrompt(b *bots.Bot, locale, userText string, isFirstTurn bool) 
 <cove_bot_cli>
 You have the local ` + "`cove`" + ` CLI available in your shell (pre-configured for this bot via COVE_BOT_ID / COVE_BOT_API).
 Use these commands whenever the owner asks to create/manage schedules, event triggers, reminders, memory, decision cards, worktree tasks, MCP tools, or collaborating bots—never hand-edit automations.json or MEMORY.md:
-- Recurring schedule: cove automations create --name "<title>" --trigger "daily|weekdays|weekly|hourly|<5-field cron>" [--time HH:MM] [--day 0-6] [--precheck "<shell cmd>"] --prompt "<task>"
-- One-shot reminder: cove automations create --name "<title>" --once --by "+10m|<RFC3339|YYYY-MM-DD HH:MM>" --prompt "<task>"
-- Local event trigger: cove automations create --name "<title>" --on "github.review_requested|github.ci_failed|linear.assigned" [--filter "owner/repo"] --prompt "<task>"
-- Manage schedules: cove automations list | edit --id <id> ... | toggle --id <id> | remove --id <id> | run --id <id>
+- Recurring schedule: cove automations create --name "<title>" --trigger "daily|weekdays|weekly|hourly|<5-field cron>" [--time HH:MM] [--day 0-6] [--precheck "<shell cmd>"] [--silent] --prompt "<task>"
+- One-shot reminder: cove automations create --name "<title>" --once --by "+10m|<RFC3339|YYYY-MM-DD HH:MM>" [--silent] --prompt "<task>"
+- Local event trigger: cove automations create --name "<title>" --on "github.review_requested|github.ci_failed|linear.assigned" [--filter "owner/repo"] [--silent] --prompt "<task>"
+- Manage schedules: cove automations list | edit --id <id> [--silent|--no-silent] ... | toggle --id <id> | remove --id <id> | run --id <id> (use --silent for monitoring/polling checks that should stay quiet in Home Chat when nothing requires attention)
 - Memory: cove bot memory add --fact "<fact>" | list | forget --fact "<words>"
 - Needs-you card: cove bot item create --title "<question>" [--detail "<context>"] [--options "Approve,Deny"] | list | reassign --id <id> --to <bot-slug|me>
 - Isolated git worktree worker: cove bot worker create [--repo <repo>] --prompt "<coding task>" | list
@@ -267,26 +269,55 @@ Use these commands whenever the owner asks to create/manage schedules, event tri
 }
 
 func (a *App) runBotStream(
-	runKey string,
+	runKey, msgID, permMode string,
 	req agent.RunRequest,
 	onSession func(string),
+	followUp func(sessionID, answer string),
 	onUpdate func(mutate func(*bots.BotMessage), persist bool),
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
-	a.ensureBotsState().runs.set(runKey, cancel)
+	st := a.ensureBotsState()
+	st.runs.set(runKey, cancel)
+	questions := &botQuestions{}
 	a.markBots()
 
 	go func() {
-		defer func() {
-			cancel()
-			a.ensureBotsState().runs.clear(runKey)
-			a.postOnUI(func() { a.markBots() })
-		}()
-
 		var textMu sync.Mutex
-		var textBuf strings.Builder
-		var thinkBuf strings.Builder
-		var finished bool
+		var textBuf, thinkBuf agent.TextBuffer
+		var lastStatus string
+		var finished, failed bool
+		var finishOnce sync.Once
+		sessionID := req.SessionID
+		defer func() {
+			textMu.Lock()
+			ok, sid := finished && !failed, sessionID
+			textMu.Unlock()
+			a.postOnUI(func() {
+				defer cancel()
+				defer a.markBots()
+				// Release this slot and dispatch its queued answer in one UI callback.
+				if !st.runs.clear(runKey, ctx) || !ok {
+					delete(st.questions, msgID)
+					return
+				}
+				questions.cards = slices.DeleteFunc(questions.cards, func(card *QuestionCardState) bool { return !card.ReplyAsMessage })
+				if len(questions.cards) == 0 {
+					delete(st.questions, msgID)
+				}
+				questions.send = func(text string) bool {
+					if st.runs.isRunning(runKey) {
+						a.showToast(a.t("status.running"))
+						return false
+					}
+					followUp(sid, text)
+					return true
+				}
+				if len(questions.queued) > 0 {
+					questions.send(strings.Join(questions.queued, "\n\n"))
+					questions.queued = nil
+				}
+			})
+		}()
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
 		handleReady := make(chan struct{})
@@ -295,12 +326,38 @@ func (a *App) runBotStream(
 			textMu.Lock()
 			defer textMu.Unlock()
 			switch ev.Kind {
+			case agent.EventQuestions:
+				if ev.QuestionRequest != nil && len(ev.Questions) == 0 {
+					ev.QuestionRequest.Reply(nil)
+					return
+				}
+				end := textBuf.Len()
+				a.postOnUI(func() {
+					// A withdrawal carries no new items but still invalidates the transcript row.
+					defer a.markBots()
+					if len(ev.Questions) == 0 {
+						return
+					}
+					card := newQuestionCardState(ev.Questions, true)
+					card.ID = a.nextID("bot-question")
+					switch {
+					case ev.AsyncQuestionID != "":
+						card.ReplyAsMessage = true
+						card.SourceText, card.SourceEnd = ev.Text, end
+					case ev.QuestionRequest != nil && ev.QuestionRequest.Pending():
+						card.Responder = ev.QuestionRequest
+					default:
+						return
+					}
+					questions.cards = append(questions.cards, card)
+					st.questions[msgID] = questions
+				})
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
 				if apID == "" {
 					return
 				}
-				autoAllow := isSafeBotCLICommand(ev) || req.Mode == agent.ModeClaudeBypass || req.Mode == agent.ModeAuto
+				autoAllow := isSafeBotCLICommand(ev) || bots.AutoAllowsApprovals(permMode, req.Provider, req.Mode)
 				if autoAllow {
 					go func(id string) {
 						<-handleReady
@@ -323,55 +380,74 @@ func (a *App) runBotStream(
 						}
 					}(apID, allow)
 				})
+			case agent.EventSessionConfig:
+				if ev.SessionConfig != nil && len(ev.SessionConfig.Modes) > 0 && agent.UsesWorkspaceModes(req.Provider) {
+					a.postOnUI(func() {
+						key := modelCatalogKey{Provider(req.Provider), req.WorktreePath}
+						a.workspaceCatalog(key, a.CLIStatus[req.Provider]).modes = ev.SessionConfig.Modes
+						a.markBots()
+					})
+				}
 			case agent.EventSession:
 				sid := strings.TrimSpace(ev.SessionID)
 				if sid == "" {
 					sid = strings.TrimSpace(ev.Text)
 				}
-				if sid != "" && onSession != nil {
-					onSession(sid)
+				if sid != "" {
+					sessionID = sid
+					if onSession != nil {
+						onSession(sid)
+					}
 				}
 			case agent.EventThinking:
-				if ev.Text != "" {
-					thinkBuf.WriteString(ev.Text)
+				if thinkBuf.Apply(ev) {
 					snap := thinkBuf.String()
 					onUpdate(func(m *bots.BotMessage) { m.Thinking = snap }, false)
 				}
 			case agent.EventText:
-				if ev.Text != "" {
-					textBuf.WriteString(ev.Text)
+				if textBuf.Apply(ev) {
 					snap := textBuf.String()
 					onUpdate(func(m *bots.BotMessage) { m.Text = snap }, false)
 				}
 			case agent.EventToolStart:
-				label := strings.TrimSpace(ev.ToolLabel)
-				if label == "" {
-					label = strings.TrimSpace(ev.ToolKind)
-				}
-				cmd := strings.TrimSpace(ev.ToolCommand)
-				display := label
-				if cmd != "" {
-					display = label + ": " + truncateRunes(cmd, 48)
-				}
-				if label != "" {
-					onUpdate(func(m *bots.BotMessage) {
-						m.Tools = append(m.Tools, display)
-						m.ToolCalls = append(m.ToolCalls, bots.BotToolCall{
-							Label:   label,
-							Command: cmd,
-						})
-					}, false)
-				}
+				onUpdate(func(m *bots.BotMessage) {
+					m.ApplyToolStart(ev, true, func(label, cmd string) string {
+						if cmd != "" {
+							return label + ": " + truncateRunes(cmd, 48)
+						}
+						return label
+					})
+				}, false)
 			case agent.EventToolEnd:
 				onUpdate(func(m *bots.BotMessage) {
-					for i := len(m.ToolCalls) - 1; i >= 0; i-- {
-						if !m.ToolCalls[i].Done {
-							m.ToolCalls[i].Done = true
-							break
-						}
+					m.ApplyToolEnd(ev)
+				}, false)
+			case agent.EventToolDiscard:
+				onUpdate(func(m *bots.BotMessage) {
+					m.DiscardTool(ev.ToolID)
+				}, false)
+			case agent.EventStatus:
+				label := strings.TrimSpace(ev.Text)
+				if ev.StatusKey != "" {
+					label = strings.TrimSpace(a.tf(ev.StatusKey, ev.StatusArgs))
+				}
+				if label != "" {
+					lastStatus = label
+					// Surface status notices when no assistant text has arrived yet
+					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
+					if textBuf.Len() == 0 && !failed {
+						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
 					}
+				}
+			case agent.EventGoalFallback:
+				failed = true
+				fallback := a.t("goal.tuiOnly")
+				onUpdate(func(m *bots.BotMessage) {
+					m.Failed = true
+					m.Text = fallback
 				}, false)
 			case agent.EventError:
+				failed = true
 				errMsg := strings.TrimSpace(ev.Err)
 				if errMsg == "" {
 					errMsg = strings.TrimSpace(ev.Text)
@@ -388,40 +464,51 @@ func (a *App) runBotStream(
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
 				finished = true
-				emptyTxt := a.t("bots.runEmptyOutput")
-				elapsedMS := time.Since(startedAt).Milliseconds()
-				var finalBotID, finalText string
-				onUpdate(func(m *bots.BotMessage) {
-					m.Streaming = false
-					m.DurationMS = elapsedMS
-					for i := range m.ToolCalls {
-						m.ToolCalls[i].Done = true
-					}
-					if strings.TrimSpace(m.Text) == "" && !m.Failed {
-						m.Text = emptyTxt
-					}
-					finalBotID = m.BotID
-					finalText = m.Text
-				}, true)
-				if mgr := a.ensureBotsManager(); mgr != nil {
-					var addedInline []bots.MemoryEntry
-					if finalBotID != "" && finalText != "" {
-						var cleaned string
-						cleaned, addedInline = mgr.ExtractAndSaveAutoMemories(finalBotID, finalText)
-						if cleaned != finalText && cleaned != "" {
-							onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
+				failed = failed || ev.Outcome != ""
+				// Providers like Claude stream-json emit both EventTurnCompleted
+				// and EventDone; run persistence, <remember> extraction, and
+				// auto-distill scheduling once per turn so the second event
+				// never triggers a redundant distillation pass.
+				finishOnce.Do(func() {
+					emptyTxt := a.t("bots.runEmptyOutput")
+					elapsedMS := time.Since(startedAt).Milliseconds()
+					var finalBotID, finalText string
+					onUpdate(func(m *bots.BotMessage) {
+						m.Streaming = false
+						m.DurationMS = elapsedMS
+						for i := range m.ToolCalls {
+							m.ToolCalls[i].Done = true
+						}
+						if strings.TrimSpace(m.Text) == "" && !m.Failed {
+							if lastStatus != "" {
+								m.Text = lastStatus
+							} else {
+								m.Text = emptyTxt
+							}
+						}
+						finalBotID = m.BotID
+						finalText = m.Text
+					}, true)
+					if mgr := a.ensureBotsManager(); mgr != nil {
+						var addedInline []bots.MemoryEntry
+						if finalBotID != "" && finalText != "" {
+							var cleaned string
+							cleaned, addedInline = mgr.ExtractAndSaveAutoMemories(finalBotID, finalText)
+							if cleaned != finalText && cleaned != "" {
+								onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
+							}
+						}
+						mgr.SyncAllSidecars()
+						// If the turn did not already emit <remember> tags and belongs to a Bot chat,
+						// trigger a throttled background LLM memory distillation pass.
+						if len(addedInline) == 0 && strings.HasPrefix(req.ThreadID, "bot::") {
+							parts := strings.SplitN(req.ThreadID, "::", 3)
+							if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
+								mgr.ScheduleAutoDistill(parts[1], parts[2])
+							}
 						}
 					}
-					mgr.SyncAllSidecars()
-					// If the turn did not already emit <remember> tags and belongs to a Bot chat,
-					// trigger a throttled background LLM memory distillation pass.
-					if len(addedInline) == 0 && strings.HasPrefix(req.ThreadID, "bot::") {
-						parts := strings.SplitN(req.ThreadID, "::", 3)
-						if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
-							mgr.ScheduleAutoDistill(parts[1], parts[2])
-						}
-					}
-				}
+				})
 			}
 		})
 		if startErr != nil {
@@ -556,7 +643,7 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseBotPermissionMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot::" + b.ID + "::" + chatID,
 		MCPServers:   mgr.ResolveMCPServers(b.ID),
 		Environment:  mgr.ControlEnv(b.ID, chatID, nil),
@@ -569,9 +656,21 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 	botID := b.ID
 	msgID := assistantMsg.ID
 	a.runBotStream(
-		runKey,
+		runKey, msgID, b.PermissionMode,
 		req,
 		func(sid string) { _ = mgr.SetChatSessionID(botID, chatID, sid) },
+		func(sid, answer string) {
+			current := mgr.BotByID(botID)
+			if current == nil || current.Paused || parseBotProvider(current.Provider) != prov {
+				return
+			}
+			for _, ch := range current.Chats {
+				if ch.ID == chatID && ch.SessionID == sid {
+					a.startBotChatTurn(current, chatID, answer)
+					return
+				}
+			}
+		},
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateChatMessage(botID, chatID, msgID, mutate, persist)
 		},
@@ -635,7 +734,7 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         parseBotPermissionMode(prov, b.PermissionMode),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
 		MCPServers:   mgr.ResolveMCPServers(b.ID),
 		Environment:  mgr.ControlEnv(b.ID, wk.ChatID, nil),
@@ -648,9 +747,21 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 	botID := b.ID
 	msgID := assistantMsg.ID
 	a.runBotStream(
-		runKey,
+		runKey, msgID, b.PermissionMode,
 		req,
 		func(sid string) { _ = mgr.SetWorkerSessionID(botID, workerID, sid) },
+		func(sid, answer string) {
+			current := mgr.BotByID(botID)
+			if current == nil || current.Paused || parseBotProvider(current.Provider) != prov {
+				return
+			}
+			for _, wk := range current.Workers {
+				if wk.ID == workerID && wk.SessionID == sid {
+					a.startBotWorkerTurn(current, workerID, answer)
+					return
+				}
+			}
+		},
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateWorkerMessage(botID, workerID, msgID, mutate, persist)
 		},
@@ -674,47 +785,65 @@ func (a *App) startBotGroupTurn(groupID, userText string) {
 		Text:   userText,
 	})
 	responders := mgr.ResolveGroupResponders(groupID, userText)
-	for _, responder := range responders {
-		b := responder
-		msg, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{
-			Kind:      "assistant",
-			BotID:     b.ID,
-			Streaming: true,
-		})
-		if err != nil {
-			continue
-		}
-		workDir := mgr.Store().BotDir(b.Slug)
-		_ = os.MkdirAll(workDir, 0o700)
-		prov := parseBotProvider(b.Provider)
-		model := strings.TrimSpace(b.Model)
-		if model == "" && a.DefaultModels != nil {
-			model = a.DefaultModels[Provider(prov)]
-		}
-		req := agent.RunRequest{
-			Provider:     prov,
-			WorktreePath: workDir,
-			Prompt:       buildBotTurnPrompt(b, a.lang(), userText, true),
-			Model:        model,
-			Effort:       strings.TrimSpace(b.Effort),
-			ServiceTier:  strings.TrimSpace(b.ServiceTier),
-			Mode:         parseBotPermissionMode(prov, b.PermissionMode),
-			ThreadID:     "bot-grp-" + groupID + "-" + b.ID,
-			MCPServers:   mgr.ResolveMCPServers(b.ID),
-			Environment:  mgr.ControlEnv(b.ID, "", nil),
-		}
-		runKey := a.botRunKey(botViewGroup, groupID+":"+b.ID)
-		msgID := msg.ID
-		a.runBotStream(
-			runKey,
-			req,
-			nil,
-			func(mutate func(*bots.BotMessage), persist bool) {
-				_ = mgr.UpdateGroupMessage(groupID, msgID, mutate, persist)
-			},
-		)
+	for _, b := range responders {
+		a.startBotGroupReply(mgr, groupID, b, userText, "")
 	}
 	a.markBots()
+}
+
+func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string) {
+	msg, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{
+		Kind:      "assistant",
+		BotID:     b.ID,
+		Streaming: true,
+	})
+	if err != nil {
+		return
+	}
+	workDir := mgr.Store().BotDir(b.Slug)
+	_ = os.MkdirAll(workDir, 0o700)
+	prov := parseBotProvider(b.Provider)
+	model := strings.TrimSpace(b.Model)
+	if model == "" && a.DefaultModels != nil {
+		model = a.DefaultModels[Provider(prov)]
+	}
+	req := agent.RunRequest{
+		Provider:     prov,
+		WorktreePath: workDir,
+		Prompt:       buildBotTurnPrompt(b, a.lang(), userText, sessionID == ""),
+		SessionID:    sessionID,
+		Model:        model,
+		Effort:       strings.TrimSpace(b.Effort),
+		ServiceTier:  strings.TrimSpace(b.ServiceTier),
+		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
+		ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
+		MCPServers:   mgr.ResolveMCPServers(b.ID),
+		Environment:  mgr.ControlEnv(b.ID, "", nil),
+	}
+	if a.HookServer != nil {
+		req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
+	}
+	botID := b.ID
+	runKey := a.botRunKey(botViewGroup, groupID+":"+botID)
+	msgID := msg.ID
+	a.runBotStream(
+		runKey, msgID, b.PermissionMode,
+		req,
+		nil,
+		func(sid, answer string) {
+			current, group := mgr.BotByID(botID), mgr.GroupByID(groupID)
+			if current == nil || current.Paused || parseBotProvider(current.Provider) != prov || group == nil || !slices.Contains(group.MemberBotIDs, botID) {
+				return
+			}
+			// A question in a group belongs to the speaking bot, even when its answer mentions another member.
+			if _, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: answer}); err == nil {
+				a.startBotGroupReply(mgr, groupID, current, answer, sid)
+			}
+		},
+		func(mutate func(*bots.BotMessage), persist bool) {
+			_ = mgr.UpdateGroupMessage(groupID, msgID, mutate, persist)
+		},
+	)
 }
 
 // newDesktopBotExecutor returns a live AgentExecutor for Automations, Look-around
@@ -741,7 +870,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 			Model:        model,
 			Effort:       strings.TrimSpace(b.Effort),
 			ServiceTier:  strings.TrimSpace(b.ServiceTier),
-			Mode:         parseBotPermissionMode(prov, b.PermissionMode),
+			Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 			ThreadID:     "bot::" + b.ID + "::auto",
 			MCPServers:   mgr.ResolveMCPServers(b.ID),
 			Environment:  mgr.ControlEnv(b.ID, homeChatID, nil),
@@ -750,20 +879,25 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 			req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
 		}
 		var outMu sync.Mutex
-		var outBuf strings.Builder
+		var outBuf agent.FinalTextCollector
 		var lastErr string
+		var outcome agent.TurnOutcome
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
 			switch ev.Kind {
+			case agent.EventQuestions:
+				if ev.QuestionRequest != nil {
+					ev.QuestionRequest.Reply(nil)
+				}
 			case agent.EventApproval:
 				apID := strings.TrimSpace(ev.ApprovalID)
 				if apID == "" {
 					return
 				}
-				allow := isSafeBotCLICommand(ev) || req.Mode == agent.ModeClaudeBypass || req.Mode == agent.ModeAuto
+				allow := isSafeBotCLICommand(ev) || bots.AutoAllowsApprovals(b.PermissionMode, req.Provider, req.Mode)
 				go func(id string, ok bool) {
 					<-handleReady
 					if handleRef != nil {
@@ -774,11 +908,27 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 						handleRef.ResolveApproval(id, dec)
 					}
 				}(apID, allow)
-			case agent.EventText:
-				outBuf.WriteString(ev.Text)
+			case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
+				outBuf.Apply(ev)
+			case agent.EventGoalFallback:
+				lastErr = a.t("goal.tuiOnly")
+				outcome = agent.TurnFailed
 			case agent.EventError:
-				if strings.TrimSpace(ev.Err) != "" {
-					lastErr = ev.Err
+				msg := strings.TrimSpace(ev.Err)
+				if msg == "" {
+					msg = strings.TrimSpace(ev.Text)
+				}
+				if msg != "" {
+					lastErr = msg
+				} else if lastErr == "" {
+					lastErr = "agent error"
+				}
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
+			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
 				}
 			}
 		})
@@ -799,11 +949,94 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 		outMu.Lock()
 		text := strings.TrimSpace(outBuf.String())
 		errStr := lastErr
+		doneOutcome := outcome
 		outMu.Unlock()
-		if text == "" && errStr != "" {
+		// Fail even if partial text arrived before the error or terminal outcome
+		// so unattended callers never treat truncated output as success.
+		if errStr != "" {
 			return "", fmt.Errorf("%s", errStr)
 		}
+		if doneOutcome != "" {
+			return "", fmt.Errorf("bot turn %s", doneOutcome)
+		}
 		return text, nil
+	}
+}
+
+type botApprovalTarget struct {
+	kindPrefix string
+	botID      string
+	chatID     string
+	workerID   string
+	groupID    string
+	unattended bool
+}
+
+// parseBotApprovalTarget unpacks Cove's bot thread ID formats:
+//   - "bot::<botID>::<chatID>" (or chatID == "auto" for unattended desktop jobs)
+//   - "bot-wk::<botID>::<workerID>"
+//   - "bot-grp::<groupID>::<botID>" (note groupID precedes botID, matching remote/bots_api.go)
+func parseBotApprovalTarget(threadID string) (botApprovalTarget, bool) {
+	parts := strings.SplitN(threadID, "::", 3)
+	if len(parts) < 3 {
+		return botApprovalTarget{}, false
+	}
+	prefix, p1, p2 := parts[0], strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+	if p1 == "" || p2 == "" {
+		return botApprovalTarget{}, false
+	}
+	switch prefix {
+	case "bot":
+		if p2 == "auto" {
+			return botApprovalTarget{kindPrefix: prefix, botID: p1, unattended: true}, true
+		}
+		return botApprovalTarget{kindPrefix: prefix, botID: p1, chatID: p2}, true
+	case "bot-wk":
+		return botApprovalTarget{kindPrefix: prefix, botID: p1, workerID: p2}, true
+	case "bot-grp":
+		return botApprovalTarget{kindPrefix: prefix, groupID: p1, botID: p2}, true
+	default:
+		return botApprovalTarget{}, false
+	}
+}
+
+func resolveBotApprovalContext(mgr *bots.Manager, b *bots.Bot, target botApprovalTarget, originSuffix string) (chatID, workerID, groupID, origin string) {
+	chatID = target.chatID
+	workerID = target.workerID
+	groupID = target.groupID
+	origin = b.Name + " · " + originSuffix
+	switch target.kindPrefix {
+	case "bot-wk":
+		for _, w := range b.Workers {
+			if w.ID == workerID {
+				chatID = w.ChatID
+				break
+			}
+		}
+	case "bot-grp":
+		if g := mgr.GroupByID(groupID); g != nil && strings.TrimSpace(g.Name) != "" {
+			origin = b.Name + " · #" + g.Name + " · " + originSuffix
+		}
+	}
+	if chatID == "" && len(b.Chats) > 0 {
+		chatID = b.Chats[0].ID
+	}
+	return chatID, workerID, groupID, origin
+}
+
+func appendBotApprovalMessage(mgr *bots.Manager, b *bots.Bot, groupID, chatID, text, itemID string) {
+	msg := bots.BotMessage{
+		Kind:    "assistant",
+		BotID:   b.ID,
+		Text:    text,
+		ItemRef: itemID,
+	}
+	if groupID != "" && mgr.GroupByID(groupID) != nil {
+		_, _ = mgr.AppendGroupMessage(groupID, msg)
+		return
+	}
+	if chatID != "" {
+		_, _ = mgr.AppendChatMessage(b.ID, chatID, msg)
 	}
 }
 
@@ -815,18 +1048,20 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 		resolve(false)
 		return
 	}
-	parts := strings.SplitN(threadID, "::", 3)
-	if len(parts) < 3 {
+	target, ok := parseBotApprovalTarget(threadID)
+	if !ok {
 		resolve(false)
 		return
 	}
-	kindPrefix, botID, targetID := parts[0], parts[1], parts[2]
-	b := mgr.BotByID(botID)
+	b := mgr.BotByID(target.botID)
 	if b == nil {
 		resolve(false)
 		return
 	}
 	headline := strings.TrimSpace(ev.ApprovalHeadline)
+	if headline == "" {
+		headline = strings.TrimSpace(ev.ToolLabel)
+	}
 	if headline == "" {
 		headline = strings.TrimSpace(ev.ToolCommand)
 	}
@@ -842,44 +1077,28 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 			}
 		}
 	}
-	chatID := targetID
-	workerID := ""
-	if kindPrefix == "bot-wk" {
-		workerID = targetID
-		for _, w := range b.Workers {
-			if w.ID == workerID {
-				chatID = w.ChatID
-				break
-			}
-		}
+	if detail == "" {
+		detail = strings.TrimSpace(ev.ApprovalNote)
 	}
-	if chatID == "" && len(b.Chats) > 0 {
-		chatID = b.Chats[0].ID
-	}
+	chatID, workerID, groupID, origin := resolveBotApprovalContext(mgr, b, target, "Tool approval")
 	streamKey := "stream:" + ev.ApprovalID
 	a.ensureBotsState().runs.setApproval(streamKey, resolve)
+	promptTitle := a.tf("bots.hook.promptTitle", map[string]any{"headline": headline})
 	it, err := mgr.CreateItem(b.ID, bots.BotItem{
 		Kind:           bots.ItemKindApproval,
-		Title:          a.tf("bots.hook.promptTitle", map[string]any{"headline": headline}),
+		Title:          promptTitle,
 		Detail:         detail,
-		Origin:         b.Name + " · Tool approval",
+		Origin:         origin,
 		HookApprovalID: streamKey,
 		ChatID:         chatID,
 		WorkerID:       workerID,
 		Suggestions:    []string{a.t("bots.hook.allow"), a.t("bots.hook.deny")},
 	})
 	if err != nil {
-		resolve(false)
+		a.ensureBotsState().runs.resolveApproval(streamKey, false)
 		return
 	}
-	if chatID != "" {
-		_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-			Kind:    "assistant",
-			BotID:   b.ID,
-			Text:    a.tf("bots.hook.promptTitle", map[string]any{"headline": headline}),
-			ItemRef: it.ID,
-		})
-	}
+	appendBotApprovalMessage(mgr, b, groupID, chatID, promptTitle, it.ID)
 	a.postOnUI(func() {
 		a.markSidebar()
 		a.markBots()
@@ -890,67 +1109,102 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 // CLI turn into a structured BotItem ("Needs you") card in the Bot chat, Inspector,
 // and unified Inbox.
 func (a *App) handleBotHookPreToolUse(ev agent.HookEvent) {
+	resolveHook := func(allow bool) {
+		// Blocking PreToolUse?wait=1 HTTP requests wait until ResolveApproval is
+		// invoked; always resolve on early returns so the hook call never deadlocks.
+		if ev.Blocking && ev.ApprovalID != "" && a.HookServer != nil {
+			a.HookServer.ResolveApproval(ev.ApprovalID, allow)
+		}
+	}
 	if !strings.EqualFold(ev.EventName, "pretooluse") {
+		resolveHook(false)
 		return
 	}
 	mgr := a.ensureBotsManager()
 	if mgr == nil {
+		resolveHook(false)
 		return
 	}
-	parts := strings.SplitN(ev.ThreadID, "::", 3)
-	if len(parts) < 3 {
+	target, ok := parseBotApprovalTarget(ev.ThreadID)
+	if !ok {
+		resolveHook(false)
 		return
 	}
-	kindPrefix, botID, targetID := parts[0], parts[1], parts[2]
-	b := mgr.BotByID(botID)
+	b := mgr.BotByID(target.botID)
 	if b == nil {
+		resolveHook(false)
+		return
+	}
+	if target.unattended {
+		// Unattended desktop bot jobs (automations, heartbeats, inbound connectors)
+		// have no interactive chat UI to click Allow/Deny; apply the non-interactive
+		// policy immediately so blocking PreToolUse hooks never hang.
+		prov := parseBotProvider(b.Provider)
+		mode := bots.ParsePermissionMode(prov, b.PermissionMode)
+		allow := isSafeBotCommandString(ev.Command) || bots.AutoAllowsApprovals(b.PermissionMode, prov, mode)
+		resolveHook(allow)
 		return
 	}
 	headline := strings.TrimSpace(ev.Command)
 	if headline == "" {
 		headline = "Tool · " + strings.TrimSpace(ev.ToolName)
 	}
-	chatID := targetID
-	workerID := ""
-	if kindPrefix == "bot-wk" {
-		workerID = targetID
-		for _, w := range b.Workers {
-			if w.ID == workerID {
-				chatID = w.ChatID
-				break
-			}
-		}
-	}
-	if chatID == "" && len(b.Chats) > 0 {
-		chatID = b.Chats[0].ID
-	}
+	chatID, workerID, groupID, origin := resolveBotApprovalContext(mgr, b, target, "Hook PreToolUse")
+	promptTitle := a.tf("bots.hook.promptTitle", map[string]any{"headline": headline})
 	it, err := mgr.CreateItem(b.ID, bots.BotItem{
 		Kind:           bots.ItemKindApproval,
-		Title:          a.tf("bots.hook.promptTitle", map[string]any{"headline": headline}),
+		Title:          promptTitle,
 		Detail:         strings.TrimSpace(ev.Command),
-		Origin:         b.Name + " · Hook PreToolUse",
+		Origin:         origin,
 		HookApprovalID: ev.ApprovalID,
 		ChatID:         chatID,
 		WorkerID:       workerID,
 		Suggestions:    []string{a.t("bots.hook.allow"), a.t("bots.hook.deny")},
 	})
 	if err != nil {
+		resolveHook(false)
 		return
 	}
-	if chatID != "" {
-		_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-			Kind:    "assistant",
-			BotID:   b.ID,
-			Text:    a.tf("bots.hook.promptTitle", map[string]any{"headline": headline}),
-			ItemRef: it.ID,
-		})
-	}
+	appendBotApprovalMessage(mgr, b, groupID, chatID, promptTitle, it.ID)
 	a.markSidebar()
 	a.markBots()
 }
 
+func isBotItemDenied(choice string, extraDenyLabels ...string) bool {
+	trimmed := strings.TrimSpace(choice)
+	for _, label := range extraDenyLabels {
+		if label != "" && strings.EqualFold(trimmed, label) {
+			return true
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "deny") ||
+		strings.Contains(lower, "decline") ||
+		strings.Contains(lower, "reject") ||
+		strings.Contains(lower, "cancel") ||
+		strings.Contains(lower, "拒绝") ||
+		strings.Contains(lower, "取消")
+}
+
+func (a *App) resolveLocalBotApproval(hookApprovalID string, allow bool) bool {
+	if hookApprovalID == "" {
+		return false
+	}
+	if strings.HasPrefix(hookApprovalID, "stream:") {
+		if a.bots == nil {
+			return false
+		}
+		return a.bots.runs.resolveApproval(hookApprovalID, allow)
+	}
+	if a.HookServer != nil {
+		return a.HookServer.ResolveApproval(hookApprovalID, allow)
+	}
+	return false
+}
+
 // resolveBotItem resolves a Needs-You item and executes any bound side effects:
-// unblocking a waiting HookServer PreToolUse approval, or running real git push + gh pr create.
+// unblocking a waiting HookServer PreToolUse approval, forwarding Resident-owned
+// approvals over core.sock, or running real git push + gh pr create.
 func (a *App) resolveBotItem(b *bots.Bot, it bots.BotItem, choice string) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil || b == nil {
@@ -962,16 +1216,15 @@ func (a *App) resolveBotItem(b *bots.Bot, it bots.BotItem, choice string) {
 	}
 	a.showToast(a.tf("bots.toastResolved", map[string]any{"num": it.Num, "answer": choice}))
 
-	// 1. Unblock any waiting CLI PreToolUse hook or bidirectional stream EventApproval.
-	if it.HookApprovalID != "" {
-		denied := strings.EqualFold(choice, a.t("bots.hook.deny")) ||
-			strings.EqualFold(choice, a.t("bots.actionDeny")) ||
-			strings.Contains(strings.ToLower(choice), "deny")
-		if strings.HasPrefix(it.HookApprovalID, "stream:") {
-			a.ensureBotsState().runs.resolveApproval(it.HookApprovalID, !denied)
-		} else if a.HookServer != nil {
-			a.HookServer.ResolveApproval(it.HookApprovalID, !denied)
-		}
+	// 1. Unblock any waiting CLI PreToolUse hook, bidirectional stream EventApproval,
+	// or a Resident-owned approval whose callback lives in the background daemon.
+	allow := !isBotItemDenied(choice, a.t("bots.hook.deny"), a.t("bots.actionDeny"))
+	if !a.resolveLocalBotApproval(it.HookApprovalID, allow) && a.resident != nil && a.resident.client != nil {
+		client := a.resident.client
+		botID, itemID := b.ID, it.ID
+		go func() {
+			_ = client.ResolveBotApproval(context.Background(), botID, itemID, allow)
+		}()
 	}
 
 	// 2. Execute real git push & PR creation when approving a Worktree Worker push item.

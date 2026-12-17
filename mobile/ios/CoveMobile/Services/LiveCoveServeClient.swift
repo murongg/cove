@@ -817,6 +817,7 @@ private struct ThreadDTO: Decodable {
     let model_id: String?
     let effort: String?
     let permission_mode: String?
+    let permissions: [PermissionOptionDTO]?
     let status: String
     let updated_at: String?
     let added: Int
@@ -849,6 +850,7 @@ private struct ThreadDTO: Decodable {
             modelID: model_id ?? "",
             effort: effort ?? "",
             hostPermissionMode: permission_mode,
+            permissions: permissions?.map { $0.toDomain() },
             status: st,
             timeLabel: relTime.isEmpty ? "刚刚" : relTime,
             added: added,

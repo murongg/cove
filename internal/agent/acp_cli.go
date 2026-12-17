@@ -18,28 +18,34 @@ const (
 )
 
 func acpCLIConfig(req RunRequest) acpConfig {
+	return acpCLIConfigWithEvents(req, nil)
+}
+
+func acpCLIConfigWithEvents(req RunRequest, onEvent func(Event)) acpConfig {
 	var cfg acpConfig
 	switch req.Provider {
 	case ProviderCopilot:
-		return acpConfig{Label: "copilot --acp", ProviderName: "GitHub Copilot CLI", Args: []string{"--acp"}}
+		cfg = acpConfig{Label: "copilot --acp", ProviderName: "GitHub Copilot CLI", Args: []string{"--acp"}}
 	case ProviderQwen:
-		return acpConfig{Label: "qwen --acp", ProviderName: "Qwen Code", Args: []string{"--acp"}}
+		cfg = acpConfig{Label: "qwen --acp", ProviderName: "Qwen Code", Args: []string{"--acp"}}
 	case ProviderKiro:
-		return acpConfig{Label: "kiro-cli acp", ProviderName: "Kiro", Args: []string{"acp"}}
+		cfg = acpConfig{Label: "kiro-cli acp", ProviderName: "Kiro", Args: []string{"acp"}}
 	case ProviderCline:
 		// Keep ACP and the terminal on the same local session store.
-		return acpConfig{
+		cfg = acpConfig{
 			Label: "cline --acp", ProviderName: "Cline", Args: []string{"--acp"},
 			ExtraEnv: []string{"CLINE_SESSION_BACKEND_MODE=local"}, ModePerTurn: true,
 		}
 	case ProviderCursor:
 		// Cursor's "ask" is a read-only mode, not the CLI default.
-		return acpConfig{
+		cfg = acpConfig{
 			Label: "cursor-agent acp", ProviderName: "Cursor Agent",
 			Args:        []string{"--disable-auto-update", "acp"},
 			ModeID:      string(NormalizePermissionMode(req.Provider, req.Mode)),
 			ModePerTurn: true,
 		}
+		cfg.ResolveMode = resolveACPMode(cfg.Label, req, onEvent)
+		return cfg
 	case ProviderOhMyPi:
 		cfg = acpConfig{Label: "omp acp", ProviderName: "Oh My Pi", Args: []string{"acp"}, FormatToolCall: formatToolCall}
 	case ProviderCodeBuddy:
@@ -47,10 +53,20 @@ func acpCLIConfig(req RunRequest) acpConfig {
 	default:
 		return acpConfig{}
 	}
+	if UsesWorkspaceModes(req.Provider) {
+		mode, _ := WorkspaceSelection(req.Provider, req.Mode)
+		cfg.ModeID = mode
+		if mode != "" {
+			cfg.ModePerTurn = true
+		}
+		cfg.ResolveMode = workspaceModeResolver(cfg.Label, onEvent)
+		return cfg
+	}
 	if mode := NormalizePermissionMode(req.Provider, req.Mode); mode != ModeAsk {
 		cfg.ModeID = string(mode)
 		cfg.ModePerTurn = true
 	}
+	cfg.ResolveMode = resolveACPMode(cfg.Label, req, onEvent)
 	return cfg
 }
 

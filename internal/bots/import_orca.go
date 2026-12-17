@@ -33,9 +33,23 @@ type ImportCandidate struct {
 	SkippedSecrets  []string `json:"skipped_secrets,omitempty"`
 }
 
+// ExpandHomePath expands a leading "~" or "~/" using os.UserHomeDir.
+func ExpandHomePath(raw string) string {
+	dir := strings.TrimSpace(raw)
+	if dir == "~" || strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			if dir == "~" {
+				return home
+			}
+			return filepath.Join(home, dir[2:])
+		}
+	}
+	return dir
+}
+
 // DiscoverOrcaBots scans ~/.orca/bots (or customDir) strictly read-only.
 func DiscoverOrcaBots(customDir string) []ImportCandidate {
-	dir := strings.TrimSpace(customDir)
+	dir := ExpandHomePath(customDir)
 	if dir == "" {
 		dir = DefaultOrcaBotsDir()
 	}

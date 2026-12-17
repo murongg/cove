@@ -122,6 +122,10 @@ func PullOrca(ctx context.Context, opts Options) Snapshot {
 			snap.Repos = append(snap.Repos, r)
 			repoByID[r.ExternalID] = r
 		}
+		// Folder sessions resolve through the same index as their projects.
+		if opts.SkipOrcaFolders {
+			folders = nil
+		}
 		for _, f := range folders {
 			snap.Repos = append(snap.Repos, f)
 			folderByID[f.ExternalID] = f

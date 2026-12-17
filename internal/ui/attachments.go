@@ -477,9 +477,25 @@ func cloneAttachments(atts []Attachment) []Attachment {
 	return out
 }
 
+func attachmentImagePaths(atts []Attachment) []string {
+	var imgs []string
+	for _, item := range atts {
+		if item.IsImage && strings.TrimSpace(item.Path) != "" {
+			imgs = append(imgs, item.Path)
+		}
+	}
+	return imgs
+}
+
 // renderAttachmentStrip renders compact image thumbnail pills and file chips
-// inside a composer (removable) or user message bubble (read-only).
+// inside a composer (removable) or message bubble (read-only). Without an
+// explicit lightbox provider, image clicks stay scoped to this strip's own
+// images so Bot chats and composers never leak activeThread images.
 func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, atts []Attachment, removable bool, onRemove func(string)) {
+	a.renderAttachmentStripWithLightbox(pal, keyPrefix, atts, removable, onRemove, nil)
+}
+
+func (a *App) renderAttachmentStripWithLightbox(pal components.Palette, keyPrefix string, atts []Attachment, removable bool, onRemove func(string), lightboxImages func() []string) {
 	if len(atts) == 0 {
 		return
 	}
@@ -497,17 +513,9 @@ func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, at
 					style.BorderColor(pal.BorderSubtle),
 				)
 			chip.Children(func() {
-				thumb := att.Thumb
-				if att.IsImage && thumb == nil && att.Path != "" {
-					entry := a.loadCachedImage(att.Path)
-					entry.mu.Lock()
-					thumb = entry.src
-					entry.mu.Unlock()
-				}
-
-				renderContent := func() {
-					if att.IsImage && thumb != nil {
-						src := thumb
+				renderThumb := func(src ui.ImageSource) {
+					if att.IsImage && src != nil {
+						imgSrc := src
 						ui.Box().Style(
 							style.Width(26),
 							style.Height(26),
@@ -517,27 +525,50 @@ func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, at
 							style.BorderColor(pal.BorderSubtle),
 							style.NoShrink(true),
 						).Children(func() {
-							ui.Image(func() ui.ImageSource { return src }).Style(style.Width(26), style.Height(26))
+							ui.Image(func() ui.ImageSource { return imgSrc }).Style(style.Width(26), style.Height(26))
+						})
+						return
+					}
+					_, _, isCode := changedFileDirAndExt(att.Name)
+					ic := icons.file
+					if att.IsDir {
+						ic = icons.folder
+					} else if isCode {
+						ic = icons.fileCode
+					}
+					ui.Box().Style(
+						style.Width(24),
+						style.Height(24),
+						style.Radius(6),
+						style.Background(pal.Surface),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.NoShrink(true),
+					).Children(func() {
+						ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+					})
+				}
+
+				renderContent := func() {
+					if att.IsImage && att.Thumb == nil && att.Path != "" {
+						// Persisted attachments decode asynchronously after mount;
+						// subscribe to chatRev/botsRev so the thumbnail swaps in from
+						// its placeholder icon without rebuilding the whole message row.
+						ui.Dynamic(func() {
+							if a.sig.chatRev != nil {
+								_ = a.sig.chatRev.Get()
+							}
+							if a.sig.botsRev != nil {
+								_ = a.sig.botsRev.Get()
+							}
+							entry := a.loadCachedImage(att.Path)
+							entry.mu.Lock()
+							src := entry.src
+							entry.mu.Unlock()
+							renderThumb(src)
 						})
 					} else {
-						_, _, isCode := changedFileDirAndExt(att.Name)
-						ic := icons.file
-						if att.IsDir {
-							ic = icons.folder
-						} else if isCode {
-							ic = icons.fileCode
-						}
-						ui.Box().Style(
-							style.Width(24),
-							style.Height(24),
-							style.Radius(6),
-							style.Background(pal.Surface),
-							style.Align(style.Center),
-							style.Justify(style.Center),
-							style.NoShrink(true),
-						).Children(func() {
-							ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
-						})
+						renderThumb(att.Thumb)
 					}
 
 					ui.Column().Style(style.Gap(1)).Children(func() {
@@ -553,17 +584,13 @@ func (a *App) renderAttachmentStrip(pal components.Palette, keyPrefix string, at
 						Label(att.Name).
 						Style(style.Gap(7), style.Align(style.Center), style.Cursor(style.CursorPointer)).
 						OnClick(func() {
-							if removable {
-								var composerImgs []string
-								for _, aItem := range atts {
-									if aItem.IsImage && strings.TrimSpace(aItem.Path) != "" {
-										composerImgs = append(composerImgs, aItem.Path)
-									}
-								}
-								a.openImageLightboxWithList(composerImgs, att.Path)
+							var imgs []string
+							if !removable && lightboxImages != nil {
+								imgs = lightboxImages()
 							} else {
-								a.openImageLightbox(att.Path)
+								imgs = attachmentImagePaths(atts)
 							}
+							a.openImageLightboxWithList(imgs, att.Path)
 							a.markOverlays()
 						})
 					previewBtn.Children(renderContent)

@@ -123,6 +123,7 @@ type ServiceTier struct {
 }
 
 type SessionConfig struct {
+	Modes         []PermissionOption
 	ServiceTiers  []ServiceTier
 	CurrentTier   string
 	Mode          PermissionMode
@@ -271,6 +272,10 @@ type RunRequest struct {
 	SessionCacheGeneration string `json:"session_cache_generation,omitempty"` // A new generation reloads the same provider session in a fresh process.
 
 	ContextWindow string // Explicit CodeBuddy context-window option, when advertised.
+
+	// WorkspaceModes carries already-discovered ACP modes so interactive CLI
+	// launches avoid passing hidden or workspace-absent --agent IDs.
+	WorkspaceModes []PermissionOption `json:"-"`
 
 	wsl *wslRun
 }
@@ -643,7 +648,7 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 	}
 
 	if supportsACPCLISessions(req.Provider) {
-		return startACPWithPool(ctx, pool, binPath, acpCLIConfig(req), req, onEvent)
+		return startACPWithPool(ctx, pool, binPath, acpCLIConfigWithEvents(req, onEvent), req, onEvent)
 	}
 	switch req.Provider {
 	case ProviderAntigravity:
@@ -651,7 +656,7 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 	case ProviderOpenCode:
 		return startOpenCodeACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderMiMoCode:
-		return startACPWithPool(ctx, pool, binPath, miMoCodeACPConfig(req), req, onEvent)
+		return startACPWithPool(ctx, pool, binPath, miMoCodeACPConfig(req, onEvent), req, onEvent)
 	case ProviderHermes:
 		return startHermesACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderZCode:

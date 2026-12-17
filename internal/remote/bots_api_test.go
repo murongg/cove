@@ -16,6 +16,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/core"
+	"cove/internal/i18n"
 )
 
 func TestRemoteBotsAuthAndUnsupported(t *testing.T) {
@@ -266,24 +267,29 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 		t.Fatalf("expected item to be closed after resolve, got %+v", b.Items)
 	}
 
-	// 6. Automations CRUD + Toggle + Run.
+	// 6. Automations CRUD + Toggle + Run (including SilentWhenOK round-trip).
 	au, err := h.AddBotAutomation(ctx, created.ID, bots.Automation{
-		Title:    "Morning Digest",
-		Trigger:  "Schedule",
-		CronExpr: "0 9 * * 1-5",
-		Schedule: "Weekdays 09:00",
-		Prompt:   "Summarize open PRs",
-		Enabled:  false,
+		Title:        "Morning Digest",
+		Trigger:      "Schedule",
+		CronExpr:     "0 9 * * 1-5",
+		Schedule:     "Weekdays 09:00",
+		Prompt:       "Summarize open PRs",
+		SilentWhenOK: true,
+		Enabled:      false,
 	})
 	if err != nil {
 		t.Fatalf("AddBotAutomation: %v", err)
+	}
+	if !au.SilentWhenOK {
+		t.Fatalf("AddBotAutomation lost SilentWhenOK: %+v", au)
 	}
 	en, err := h.ToggleBotAutomation(ctx, created.ID, au.ID)
 	if err != nil || !en {
 		t.Fatalf("ToggleBotAutomation: enabled=%v err=%v", en, err)
 	}
 	au.Title = "Updated Digest"
-	if updated, err := h.UpdateBotAutomation(ctx, created.ID, au.ID, au); err != nil || updated.Title != "Updated Digest" {
+	au.SilentWhenOK = false
+	if updated, err := h.UpdateBotAutomation(ctx, created.ID, au.ID, au); err != nil || updated.Title != "Updated Digest" || updated.SilentWhenOK {
 		t.Fatalf("UpdateBotAutomation: %+v err=%v", updated, err)
 	}
 	if err := h.RunBotAutomation(ctx, created.ID, au.ID); err != nil {
@@ -622,4 +628,564 @@ func TestBotProjectsFromLegacyHost(t *testing.T) {
 	if !slices.Equal(snap.Repos, []string{"other"}) {
 		t.Fatalf("ambiguous names from older host: %v", snap.Repos)
 	}
+}
+
+type botQuestionRunner struct{ declined bool }
+
+func (r *botQuestionRunner) Pending() bool { return !r.declined }
+func (r *botQuestionRunner) Reply(answers []agent.QuestionAnswer) bool {
+	r.declined = answers == nil
+	return r.declined
+}
+func (r *botQuestionRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	emit(agent.Event{Kind: agent.EventQuestions, Questions: []agent.QuestionItem{{Prompt: "Mock question"}}, QuestionRequest: r})
+	done := make(chan struct{})
+	close(done)
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestRemoteBotsDeclineQuestions(t *testing.T) {
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &botQuestionRunner{}
+	_, err = newResidentBotExecutor(r, mgr)(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
+	if err != nil || !r.declined {
+		t.Errorf("resident bot left question pending: %v", err)
+	}
+	r.declined = false
+	h := newBotsHub(mgr, r)
+	done := make(chan struct{})
+	h.streamRemoteBotTurn("mock", agent.RunRequest{Provider: agent.ProviderPi}, "mock", "chat", "", nil,
+		func(f func(*bots.BotMessage), _ bool) { f(&bots.BotMessage{}) },
+		func(bool) { close(done) },
+	)
+	<-done
+	if !r.declined {
+		t.Fatal("remote bot left question pending")
+	}
+}
+
+func TestResidentWorkspaceModes(t *testing.T) {
+	if got := bots.ParsePermissionMode(agent.ProviderMiMoCode, "mimocode:Sample-X"); got != "mimocode:Sample-X" {
+		t.Errorf("custom mode=%q", got)
+	}
+	if got := bots.ParsePermissionMode(agent.ProviderOpenCode, "plan"); got != "plan" {
+		t.Errorf("plan mode=%q", got)
+	}
+	if got := bots.ParsePermissionMode(agent.ProviderOpenCode, "yolo"); got == agent.ModeOpenCodeAllowAll {
+		t.Fatal("raw mode enabled unrestricted permissions")
+	}
+}
+
+func TestBotModeSnapshot(t *testing.T) {
+	key := BotModeKey("sample", "worker", agent.ProviderMiMoCode)
+	data, err := json.Marshal(BotsSnapshot{Modes: map[string][]agent.PermissionOption{key: {{ID: "yolo", Label: "Sample mode"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap BotsSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if modes := snap.Modes[key]; len(modes) != 1 || modes[0].ID != "yolo" || modes[0].Label != "Sample mode" {
+		t.Fatalf("modes=%v", snap.Modes)
+	}
+	if snap.Modes[BotModeKey("sample", "", agent.ProviderMiMoCode)] != nil || snap.Modes[BotModeKey("sample", "worker", agent.ProviderOpenCode)] != nil {
+		t.Fatal("cross-workspace modes")
+	}
+}
+
+func TestRemoteBotApprovalPopulatesRealProducerFields(t *testing.T) {
+	mgr, err := bots.NewManager(filepath.Join(t.TempDir(), "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{
+		Name:           "Guard",
+		Provider:       "claude",
+		PermissionMode: "Ask for approval",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decCh := make(chan agent.ApprovalDecision, 1)
+	doneCh := make(chan struct{})
+	r := &approvalFuncRunner{
+		onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			resolved := make(chan agent.ApprovalDecision, 1)
+			handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+				resolved <- dec
+				return true
+			})
+			go func() {
+				defer close(done)
+				onEvent(agent.Event{
+					Kind:             agent.EventApproval,
+					ApprovalID:       "ap-real",
+					ApprovalHeadline: "Run git push origin feat/synthetic",
+					ApprovalNote:     "Push commits to remote branch",
+					ApprovalParams: []agent.ApprovalParam{
+						{Key: "Tool", Value: "Bash"},
+						{Key: "Command", Value: "git push origin feat/synthetic"},
+					},
+				})
+				select {
+				case dec := <-resolved:
+					decCh <- dec
+				case <-ctx.Done():
+				}
+			}()
+			return handle, nil
+		},
+	}
+
+	h := newBotsHub(mgr, r)
+	req := agent.RunRequest{
+		Provider: agent.ProviderClaude,
+		Mode:     bots.ParsePermissionMode(agent.ProviderClaude, b.PermissionMode),
+		ThreadID: "bot::" + b.ID + "::" + b.Chats[0].ID,
+	}
+	h.streamRemoteBotTurn("chat:"+b.ID, req, b.ID, b.Chats[0].ID, "", nil,
+		func(mutate func(*bots.BotMessage), _ bool) { mutate(&bots.BotMessage{}) },
+		func(bool) { close(doneCh) },
+	)
+
+	var item bots.BotItem
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := mgr.BotByID(b.ID)
+		if cur != nil && len(cur.Items) > 0 {
+			item = cur.Items[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if item.ID == "" {
+		t.Fatal("expected Needs-You approval item")
+	}
+	if item.Title != "Run git push origin feat/synthetic" {
+		t.Fatalf("item.Title = %q, want %q", item.Title, "Run git push origin feat/synthetic")
+	}
+	if !strings.Contains(item.Detail, "Command: git push origin feat/synthetic") || !strings.Contains(item.Detail, "Push commits to remote branch") {
+		t.Fatalf("item.Detail = %q, want command param and approval note", item.Detail)
+	}
+
+	h.resolveApproval(item.ID, true)
+	select {
+	case dec := <-decCh:
+		if dec != agent.ApprovalAllowOnce {
+			t.Fatalf("decision = %v, want ApprovalAllowOnce", dec)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for approval decision")
+	}
+	<-doneCh
+}
+
+func TestRemoteBotAutoAllowsNonClaudeModesAndRejectsCustomOpenCodeYolo(t *testing.T) {
+	mgr, err := bots.NewManager(filepath.Join(t.TempDir(), "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	providers := []string{"codex", "opencode", "hermes", "zcode", "droid", "kimi", "antigravity"}
+	for _, provName := range providers {
+		for _, perm := range []string{"Full access", "Approve for me"} {
+			t.Run(provName+"/"+perm, func(t *testing.T) {
+				b, err := mgr.CreateBot(bots.CreateBotInput{
+					Name:           "Auto-" + provName,
+					Provider:       provName,
+					PermissionMode: perm,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var gotDec agent.ApprovalDecision
+				decReady := make(chan struct{})
+				doneCh := make(chan struct{})
+				r := &approvalFuncRunner{
+					onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+						done := make(chan struct{})
+						resolved := make(chan agent.ApprovalDecision, 1)
+						handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+							resolved <- dec
+							return true
+						})
+						go func() {
+							defer close(done)
+							onEvent(agent.Event{
+								Kind:             agent.EventApproval,
+								ApprovalID:       "ap-auto",
+								ApprovalHeadline: "Run rm -rf ./dist",
+								ApprovalParams:   []agent.ApprovalParam{{Key: "Command", Value: "rm -rf ./dist"}},
+							})
+							select {
+							case gotDec = <-resolved:
+								close(decReady)
+							case <-ctx.Done():
+							}
+						}()
+						return handle, nil
+					},
+				}
+
+				h := newBotsHub(mgr, r)
+				prov := parseResidentBotProvider(b.Provider)
+				req := agent.RunRequest{
+					Provider: prov,
+					Mode:     bots.ParsePermissionMode(prov, b.PermissionMode),
+					ThreadID: "bot::" + b.ID + "::" + b.Chats[0].ID,
+				}
+				h.streamRemoteBotTurn("chat:"+b.ID, req, b.ID, b.Chats[0].ID, "", nil,
+					func(mutate func(*bots.BotMessage), _ bool) { mutate(&bots.BotMessage{}) },
+					func(bool) { close(doneCh) },
+				)
+				select {
+				case <-decReady:
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s (%s) stalled on approval card instead of auto-allowing", provName, perm)
+				}
+				<-doneCh
+				if gotDec != agent.ApprovalAllowOnce {
+					t.Fatalf("%s (%s) decision = %v, want ApprovalAllowOnce", provName, perm, gotDec)
+				}
+				if len(mgr.BotByID(b.ID).Items) != 0 {
+					t.Fatalf("%s (%s) unexpectedly created Needs-You item", provName, perm)
+				}
+			})
+		}
+	}
+
+	// Custom OpenCode agent named "opencode:yolo" MUST NOT auto-allow.
+	t.Run("opencode/opencode:yolo-does-not-auto-allow", func(t *testing.T) {
+		b, err := mgr.CreateBot(bots.CreateBotInput{
+			Name:           "CustomOC",
+			Provider:       "opencode",
+			PermissionMode: "opencode:yolo",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doneCh := make(chan struct{})
+		resolvedCh := make(chan agent.ApprovalDecision, 1)
+		r := &approvalFuncRunner{
+			onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+				done := make(chan struct{})
+				internal := make(chan agent.ApprovalDecision, 1)
+				handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+					internal <- dec
+					return true
+				})
+				go func() {
+					defer close(done)
+					onEvent(agent.Event{
+						Kind:             agent.EventApproval,
+						ApprovalID:       "ap-custom",
+						ApprovalHeadline: "Run rm -rf ./dist",
+					})
+					select {
+					case dec := <-internal:
+						resolvedCh <- dec
+					case <-ctx.Done():
+					}
+				}()
+				return handle, nil
+			},
+		}
+
+		h := newBotsHub(mgr, r)
+		req := agent.RunRequest{
+			Provider: agent.ProviderOpenCode,
+			Mode:     bots.ParsePermissionMode(agent.ProviderOpenCode, b.PermissionMode),
+			ThreadID: "bot::" + b.ID + "::" + b.Chats[0].ID,
+		}
+		h.streamRemoteBotTurn("chat:"+b.ID, req, b.ID, b.Chats[0].ID, "", nil,
+			func(mutate func(*bots.BotMessage), _ bool) { mutate(&bots.BotMessage{}) },
+			func(bool) { close(doneCh) },
+		)
+
+		var itemID string
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			cur := mgr.BotByID(b.ID)
+			if cur != nil && len(cur.Items) > 0 {
+				itemID = cur.Items[0].ID
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if itemID == "" {
+			t.Fatal("opencode:yolo auto-allowed instead of creating Needs-You item")
+		}
+		h.resolveApproval(itemID, false)
+		select {
+		case dec := <-resolvedCh:
+			if dec != agent.ApprovalDeny {
+				t.Fatalf("decision = %v, want ApprovalDeny", dec)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for denial")
+		}
+		<-doneCh
+	})
+}
+
+type approvalFuncRunner struct {
+	onStart func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error)
+}
+
+func (r *approvalFuncRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	return r.onStart(ctx, req, onEvent)
+}
+
+func TestParseResidentBotProvider(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want agent.Provider
+	}{
+		{"", agent.ProviderClaude},
+		{"Claude", agent.ProviderClaude},
+		{"Claude Code", agent.ProviderClaude},
+		{"Codex", agent.ProviderCodex},
+		{"Codex CLI", agent.ProviderCodex},
+		{"agy", agent.ProviderAntigravity},
+		{"Antigravity", agent.ProviderAntigravity},
+		{"MiMo Code", agent.ProviderMiMoCode},
+		{"mimo", agent.ProviderMiMoCode},
+		{"Grok Build", agent.ProviderGrok},
+		{"Kimi Code", agent.ProviderKimi},
+		{"DeepSeek Harness", agent.ProviderDSH},
+		{"Factory Droid", agent.ProviderDroid},
+		{"Oh My Pi", agent.ProviderOhMyPi},
+		{"omp", agent.ProviderOhMyPi},
+		{"CodeBuddy", agent.ProviderCodeBuddy},
+		{"Cursor Agent", agent.ProviderCursor},
+		{"GitHub Copilot CLI", agent.ProviderCopilot},
+		{"Qwen Code", agent.ProviderQwen},
+		{"Kiro CLI", agent.ProviderKiro},
+		{"Cline", agent.ProviderCline},
+	}
+	for _, tc := range cases {
+		if got := parseResidentBotProvider(tc.raw); got != tc.want {
+			t.Errorf("parseResidentBotProvider(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestRemoteBotsConnectorStatusAndAuthRecovery(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "prefs.json"),
+		HostName:  "Remote Auth Host",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Guardian", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConfigureConnector(bot.ID, bots.ConnectorConfig{Kind: bots.ConnectorFeishu, Enabled: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Connectors().ApplyResidentStatus(map[string]string{bot.ID + ":feishu": "missingSecret"})
+
+	// Record a blocked inbound message on Feishu.
+	if _, err := mgr.HandleInbound(ctx, bots.InboundEvent{
+		BotID:        bot.ID,
+		Connector:    bots.ConnectorFeishu,
+		ChannelLabel: "Feishu · oc_1",
+		ExternalKey:  "feishu:oc_1",
+		SenderID:     "ou_remote_guest",
+		SenderName:   "Guest",
+		Text:         "hello",
+	}); !errors.Is(err, bots.ErrUnauthorizedSender) {
+		t.Fatalf("expected ErrUnauthorizedSender, got %v", err)
+	}
+	home := mgr.BotByID(bot.ID).Chats[0]
+	blocked := home.Messages[len(home.Messages)-1]
+
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, nil)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Client")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. BotsSnapshot exposes ConnectorStatus.
+	snap, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("BotsSnapshot: %v", err)
+	}
+	if got := snap.ConnectorStatus[bot.ID+":feishu"]; got != "missingSecret" {
+		t.Fatalf("ConnectorStatus[%s:feishu] = %q, want missingSecret", bot.ID, got)
+	}
+
+	// 2. Approve blocked sender via POST /api/v1/bots/{id}/allow-blocked.
+	if err := h.AllowBlockedBotSender(ctx, bot.ID, BotAllowBlockedInput{
+		MessageID: blocked.ID,
+		Channel:   string(bots.ConnectorFeishu),
+		SenderID:  blocked.SenderID,
+		Label:     blocked.Sender,
+	}); err != nil {
+		t.Fatalf("AllowBlockedBotSender: %v", err)
+	}
+	if _, ok := bots.CheckSender(mgr.BotByID(bot.ID), "feishu", "ou_remote_guest", ""); !ok {
+		t.Fatal("blocked sender was not added to WhoCanAsk")
+	}
+
+	// 3. Add manual allowed user via POST /api/v1/bots/{id}/allowed-users (raw ID preserved).
+	if err := h.AddBotAllowedUser(ctx, bot.ID, bots.AllowedUser{Name: "Feishu_User_77", Role: "Member", Source: "Channels"}); err != nil {
+		t.Fatalf("AddBotAllowedUser: %v", err)
+	}
+	if _, ok := bots.CheckSender(mgr.BotByID(bot.ID), "feishu", "Feishu_User_77", ""); !ok {
+		t.Fatal("manual Feishu user_id was not authorized")
+	}
+
+	// 4. Keep only owner via POST /api/v1/bots/{id}/keep-only-owner.
+	removed, err := h.KeepOnlyBotOwner(ctx, bot.ID)
+	if err != nil {
+		t.Fatalf("KeepOnlyBotOwner: %v", err)
+	}
+	if removed != 2 {
+		t.Fatalf("expected 2 non-owner entries removed, got %d", removed)
+	}
+	if len(mgr.BotByID(bot.ID).WhoCanAsk) != 1 {
+		t.Fatalf("expected only Owner remaining, got %+v", mgr.BotByID(bot.ID).WhoCanAsk)
+	}
+}
+
+type scriptBotRunner struct {
+	events []agent.Event
+}
+
+func (r scriptBotRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, ev := range r.events {
+			emit(ev)
+		}
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestRemoteBotStreamBlocksToolsStatusAndGoalFallback(t *testing.T) {
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitTwo := 2
+
+	t.Run("blocks-tools-discard-and-exit-failure", func(t *testing.T) {
+		r := scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventThinking, BlockID: "t-1", Text: "draft thought"},
+			{Kind: agent.EventThinking, BlockID: "t-1", Text: "corrected thought", ReplaceBlock: true},
+			{Kind: agent.EventText, BlockID: "b-1", Text: "partial retry text"},
+			{Kind: agent.EventText, BlockID: "b-1", Text: "", ReplaceBlock: true},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "hello "},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "world"},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "clean final", ReplaceBlock: true},
+			// Pi emits 3 EventToolStart frames for the same ToolID.
+			{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command"},
+			{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command", ToolCommand: "go test"},
+			{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command", ToolCommand: "go test"},
+			// Second parallel tool + discarded third tool.
+			{Kind: agent.EventToolStart, ToolID: "call-2", ToolLabel: "Read file", ToolCommand: "main.go"},
+			{Kind: agent.EventToolStart, ToolID: "call-3", ToolLabel: "Proposed"},
+			{Kind: agent.EventToolDiscard, ToolID: "call-3"},
+			// First tool finishes with non-zero exit code before second tool finishes.
+			{Kind: agent.EventToolEnd, ToolID: "call-1", ToolExitCode: &exitTwo},
+			{Kind: agent.EventToolEnd, ToolID: "call-2"},
+			{Kind: agent.EventDone},
+		}}
+		h := newBotsHub(mgr, r)
+		var msg bots.BotMessage
+		done := make(chan bool, 1)
+		h.streamRemoteBotTurn("mock-blocks", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
+			func(f func(*bots.BotMessage), _ bool) { f(&msg) },
+			func(failed bool) { done <- failed },
+		)
+		if failed := <-done; failed {
+			t.Fatal("expected turn to succeed")
+		}
+		if msg.Thinking != "corrected thought" {
+			t.Fatalf("Thinking = %q, want %q", msg.Thinking, "corrected thought")
+		}
+		if msg.Text != "clean final" {
+			t.Fatalf("Text = %q, want %q", msg.Text, "clean final")
+		}
+		if len(msg.ToolCalls) != 2 {
+			t.Fatalf("len(ToolCalls) = %d, want 2: %+v", len(msg.ToolCalls), msg.ToolCalls)
+		}
+		if msg.ToolCalls[0].ID != "call-1" || msg.ToolCalls[0].Command != "go test" || !msg.ToolCalls[0].Done || !msg.ToolCalls[0].Failed {
+			t.Fatalf("ToolCalls[0] = %+v", msg.ToolCalls[0])
+		}
+		if msg.ToolCalls[1].ID != "call-2" || !msg.ToolCalls[1].Done || msg.ToolCalls[1].Failed {
+			t.Fatalf("ToolCalls[1] = %+v", msg.ToolCalls[1])
+		}
+	})
+
+	t.Run("status-only-compact", func(t *testing.T) {
+		r := scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventStatus, StatusKey: "chat.statusContextCompacted"},
+			{Kind: agent.EventDone},
+		}}
+		h := newBotsHub(mgr, r)
+		var msg bots.BotMessage
+		done := make(chan bool, 1)
+		h.streamRemoteBotTurn("mock-compact", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
+			func(f func(*bots.BotMessage), _ bool) { f(&msg) },
+			func(failed bool) { done <- failed },
+		)
+		if failed := <-done; failed {
+			t.Fatal("expected compact status turn to succeed")
+		}
+		want := i18n.T("en", "chat.statusContextCompacted")
+		if msg.Text != want {
+			t.Fatalf("Text = %q, want %q", msg.Text, want)
+		}
+	})
+
+	t.Run("goal-fallback", func(t *testing.T) {
+		r := scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventGoalFallback, Text: "/goal synthetic"},
+			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
+		}}
+		h := newBotsHub(mgr, r)
+		var msg bots.BotMessage
+		done := make(chan bool, 1)
+		h.streamRemoteBotTurn("mock-goal", agent.RunRequest{Provider: agent.ProviderPi}, "", "", "", nil,
+			func(f func(*bots.BotMessage), _ bool) { f(&msg) },
+			func(failed bool) { done <- failed },
+		)
+		if failed := <-done; !failed {
+			t.Fatal("expected goal fallback turn to report failed=true")
+		}
+		want := i18n.T("en", "goal.tuiOnly")
+		if !msg.Failed || msg.Text != want {
+			t.Fatalf("msg = %+v, want Failed=true Text=%q", msg, want)
+		}
+	})
 }

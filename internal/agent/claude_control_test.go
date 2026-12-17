@@ -99,3 +99,102 @@ func testClaudePrint(t *testing.T, includeImage bool) {
 		t.Fatalf("reply = %q", text)
 	}
 }
+
+func TestClaudeControlCancelApprovalWire(t *testing.T) {
+	if os.Getenv("COVE_TEST_CLAUDE_CANCEL_PERM") != "1" {
+		return
+	}
+	input := json.NewDecoder(os.Stdin)
+	var first json.RawMessage
+	if input.Decode(&first) != nil {
+		os.Exit(91)
+	}
+	// Send a can_use_tool approval request, cancel it, then send a second request
+	// so the turn remains active while the parent attempts a late ResolveApproval on req-perm-1.
+	_, _ = os.Stdout.WriteString(`{"type":"control_request","request_id":"req-perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu-1","input":{"command":"echo first"}}}` + "\n")
+	_, _ = os.Stdout.WriteString(`{"type":"control_cancel_request","request_id":"req-perm-1"}` + "\n")
+	_, _ = os.Stdout.WriteString(`{"type":"control_request","request_id":"req-perm-2","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu-2","input":{"command":"echo second"}}}` + "\n")
+
+	for {
+		var msg struct {
+			Type     string `json:"type"`
+			Response struct {
+				RequestID string `json:"request_id"`
+			} `json:"response"`
+		}
+		if err := input.Decode(&msg); err != nil {
+			os.Exit(93)
+		}
+		if msg.Type == "control_response" {
+			if msg.Response.RequestID == "req-perm-1" {
+				os.Exit(95)
+			}
+			if msg.Response.RequestID == "req-perm-2" {
+				_, _ = os.Stdout.WriteString(`{"type":"result","subtype":"success","result":"Cancelled cleanly"}` + "\n")
+				break
+			}
+		}
+	}
+	var extra json.RawMessage
+	for input.Decode(&extra) == nil {
+	}
+	os.Exit(0)
+}
+
+func TestClaudeControlCancelRequestCancelsPendingApproval(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Setenv("COVE_TEST_CLAUDE_CANCEL_PERM", "1")
+
+	approvalIDs := make(chan string, 4)
+	events := make(chan Event, 16)
+	req := RunRequest{Provider: ProviderClaude, Prompt: "Synthetic prompt", WorktreePath: t.TempDir()}
+	handle, err := startClaudeStreamWithArgs(ctx, os.Args[0], []string{"-test.run=^TestClaudeControlCancelApprovalWire$"}, req, func(ev Event) {
+		if ev.Kind == EventApproval {
+			approvalIDs <- ev.ApprovalID
+		}
+		events <- ev
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Cancel()
+
+	var firstID, secondID string
+	for _, dst := range []*string{&firstID, &secondID} {
+		select {
+		case *dst = <-approvalIDs:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for EventApproval")
+		}
+	}
+
+	// By the time req-perm-2 arrives, control_cancel_request for req-perm-1 has already
+	// been processed on stdout while the turn is still live.
+	if handle.ResolveApproval(firstID, ApprovalAllowOnce) {
+		t.Fatalf("ResolveApproval(%q) returned true after control_cancel_request", firstID)
+	}
+	if !handle.ResolveApproval(secondID, ApprovalAllowOnce) {
+		t.Fatalf("ResolveApproval(%q) returned false for live approval", secondID)
+	}
+
+	select {
+	case <-handle.Done():
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for handle.Done()")
+	}
+	close(events)
+
+	var gotText string
+	for ev := range events {
+		if ev.Kind == EventError {
+			t.Fatalf("unexpected error (e.g. stale control_response): %s", ev.Err)
+		}
+		if ev.Kind == EventText {
+			gotText += ev.Text
+		}
+	}
+	if gotText != "Cancelled cleanly" {
+		t.Fatalf("text = %q, want %q", gotText, "Cancelled cleanly")
+	}
+}

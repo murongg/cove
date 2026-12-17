@@ -43,21 +43,23 @@ type remoteBotsState struct {
 	inspectorTab  *ui.Signal[int]
 	memoryFileTab *ui.Signal[int]
 
-	composerDraft  *ui.Signal[string]
-	soulDraft      *ui.Signal[string]
-	soulDraftBot   string
-	hbDraft        *ui.Signal[string]
-	hbDraftBot     string
-	memory         botMemoryState
-	tidyBusy       bool
-	scrollStates   map[string]*ui.ScrollState
-	forceScroll    map[string]bool
-	diffWorkerID   string
-	diffFiles      []*DiffFile
-	diffSelected   int
-	diffLayout     *ui.Signal[int]
-	diffLoading    bool
-	diffRequestSeq int
+	composerDraft   *ui.Signal[string]
+	soulDraft       *ui.Signal[string]
+	soulDraftBot    string
+	hbDraft         *ui.Signal[string]
+	hbDraftBot      string
+	newUserDraft    *ui.Signal[string]
+	memory          botMemoryState
+	tidyBusy        bool
+	scrollStates    map[string]*ui.ScrollState
+	forceScroll     map[string]bool
+	expandedWorklog map[string]bool
+	diffWorkerID    string
+	diffFiles       []*DiffFile
+	diffSelected    int
+	diffLayout      *ui.Signal[int]
+	diffLoading     bool
+	diffRequestSeq  int
 
 	// Remote modals & floating popovers
 	createOpen         *ui.Signal[bool]
@@ -76,16 +78,17 @@ type remoteBotsState struct {
 	permPickBotID  string
 	permPickAnchor ui.Rect
 
-	autoOpen        *ui.Signal[bool]
-	autoMode        string
-	autoEventSource string
-	autoEventFilter *ui.Signal[string]
-	autoTitle       *ui.Signal[string]
-	autoTime        *ui.Signal[string]
-	autoCron        *ui.Signal[string]
-	autoOnceBy      *ui.Signal[string]
-	autoPrecheck    *ui.Signal[string]
-	autoPrompt      *ui.Signal[string]
+	autoOpen         *ui.Signal[bool]
+	autoMode         string
+	autoEventSource  string
+	autoEventFilter  *ui.Signal[string]
+	autoTitle        *ui.Signal[string]
+	autoTime         *ui.Signal[string]
+	autoCron         *ui.Signal[string]
+	autoOnceBy       *ui.Signal[string]
+	autoPrecheck     *ui.Signal[string]
+	autoSilentWhenOK *ui.Signal[bool]
+	autoPrompt       *ui.Signal[string]
 
 	groupOpen    *ui.Signal[bool]
 	groupName    *ui.Signal[string]
@@ -114,8 +117,10 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			composerDraft:     ui.NewSignal(""),
 			soulDraft:         ui.NewSignal(""),
 			hbDraft:           ui.NewSignal(""),
+			newUserDraft:      ui.NewSignal(""),
 			scrollStates:      map[string]*ui.ScrollState{},
 			forceScroll:       map[string]bool{},
+			expandedWorklog:   map[string]bool{},
 			diffLayout:        ui.NewSignal(0),
 			createOpen:        ui.NewSignal(false),
 			createAvatar:      "penguin",
@@ -132,6 +137,7 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			autoCron:          ui.NewSignal("0 9 * * 1-5"),
 			autoOnceBy:        ui.NewSignal("+30m"),
 			autoPrecheck:      ui.NewSignal(""),
+			autoSilentWhenOK:  ui.NewSignal(false),
 			autoPrompt:        ui.NewSignal(""),
 			groupOpen:         ui.NewSignal(false),
 			groupName:         ui.NewSignal(""),
@@ -879,6 +885,50 @@ func (r *remoteWorkspace) renderRemoteBotTranscript(pal components.Palette, rb *
 func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *remoteBotsState, b *bots.Bot, m bots.BotMessage) {
 	a := r.app
 	switch m.Kind {
+	case "origin":
+		components.Inset(pal).Key("rb-orig-" + m.ID).Style(s.Padding(8, 12)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					components.Badge(pal.Surface, pal.Text, m.Channel)
+					ui.Text(fmt.Sprintf("%s · %s", m.Sender, m.AuthStatus)).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+				})
+			})
+		})
+	case "blocked":
+		ui.Row().Key("rb-blk-"+m.ID).Style(
+			s.Width(s.Fill), s.Padding(10, 14), s.Radius(14), s.Background(pal.DangerBg),
+			s.BorderWidth(1), s.BorderColor(pal.Danger), s.Gap(8), s.Align(s.Start),
+		).Children(func() {
+			ui.Icon(icons.shield).Style(s.FontSize(14), s.TextColor(pal.Danger), s.NoShrink(true))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+				ui.Text(a.t("bots.blockedTitle")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger))
+				if !m.CanApproveSender() {
+					ui.Text(m.Text).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+					return
+				}
+				ui.Text(a.botConnectorName(m.ConnectorKind)+" · "+m.SenderID).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+				if b != nil {
+					if _, ok := bots.CheckSender(b, string(m.ConnectorKind), m.SenderID, m.Sender); ok {
+						ui.Text(a.t("bots.senderAllowed")).Style(s.FontSize(12), s.TextColor(pal.Success))
+					} else {
+						msg := m
+						botID := b.ID
+						ui.Row().Style(s.Padding(4, 0, 0, 0)).Children(func() {
+							components.SecondaryButton(pal, a.t("bots.allowSender"), nil).Key("rb-allow-" + botID + "-" + msg.ID).OnClick(func() {
+								r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+									return h.AllowBlockedBotSender(ctx, botID, remote.BotAllowBlockedInput{
+										MessageID: msg.ID,
+										Channel:   string(msg.ConnectorKind),
+										SenderID:  msg.SenderID,
+										Label:     msg.Sender,
+									})
+								}, nil)
+							})
+						})
+					}
+				}
+			})
+		})
 	case "user":
 		ui.Column().Key("rb-umsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Align(s.End), s.Gap(3)).Children(func() {
 			if m.Sender != "" {
@@ -903,7 +953,15 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 					})
 				}
 			}
-			a.renderBotWorklog(pal, m)
+			if rb.expandedWorklog == nil {
+				rb.expandedWorklog = map[string]bool{}
+			}
+			triggerKind, triggerLabel, bodyText := m.ResolveTrigger(m.Text)
+			a.renderBotTriggerHeader(pal, "rb", m, triggerKind, triggerLabel)
+			// Keep remote worklog disclosure isolated from local bots state and bump
+			// rb.rev so this remote transcript row re-renders on click.
+			a.renderBotWorklogWithState(pal, m, rb.expandedWorklog, func() { bumpSig(rb.rev) })
+			m.Text = bodyText
 			if m.Streaming && strings.TrimSpace(m.Text) == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
 					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -914,7 +972,9 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 				if m.Failed {
 					ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 				} else {
-					markdown.View(m.Text, &a.MarkdownOpts).Style(s.FontWeight(components.WeightRegular))
+					// Remote Markdown must never resolve host paths or bare #N references
+					// against the local filesystem or hidden local workspace.
+					markdown.View(m.Text, a.remoteMarkdownOptions()).Style(s.FontWeight(components.WeightRegular))
 				}
 			}
 			if !m.Streaming && strings.TrimSpace(m.Text) != "" {
@@ -1340,6 +1400,7 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 		components.GhostButton(pal, "+ "+a.t("bots.new"), nil, pal.TextSecondary, false).Key("rb-auto-new").OnClick(func() {
 			rb.autoTitle.Set("")
 			rb.autoPrompt.Set("")
+			rb.autoSilentWhenOK.Set(false)
 			rb.autoOpen.Set(true)
 			bumpSig(rb.rev)
 		})
@@ -1351,7 +1412,11 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text(au.Title).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					ui.Text(au.Schedule).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					meta := au.Schedule
+					if au.SilentWhenOK {
+						meta += " · " + a.t("bots.auto.silentBadge")
+					}
+					ui.Text(meta).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 					components.GhostButton(pal, a.t("bots.insp.runNow"), nil, pal.TextSecondary, false).Key("rb-au-run-" + au.ID).OnClick(func() {
@@ -1400,21 +1465,50 @@ func (r *remoteWorkspace) renderRemoteInspConnectors(pal components.Palette, rb 
 	for _, cItem := range b.Connectors {
 		cn := cItem
 		components.Card(pal).Key("rb-cn-" + string(cn.Kind)).Style(s.Padding(9, 12)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
-					renderBotAppIcon(pal, cn.Kind, 28)
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-						ui.Text(a.botConnectorName(cn.Kind)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-						ui.Text(cn.Target).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+						renderBotAppIcon(pal, cn.Kind, 28)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+							ui.Text(a.botConnectorName(cn.Kind)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+							if strings.TrimSpace(cn.Target) != "" {
+								ui.Text(cn.Target).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							}
+						})
+					})
+					components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("rb-cn-rm-" + string(cn.Kind)).OnClick(func() {
+						r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+							return h.RemoveBotConnector(ctx, b.ID, cn.Kind)
+						}, nil)
 					})
 				})
-				components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("rb-cn-rm-" + string(cn.Kind)).OnClick(func() {
-					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-						return h.RemoveBotConnector(ctx, b.ID, cn.Kind)
-					}, nil)
-				})
+				if state := remoteConnectorState(rb.snap.ConnectorStatus, b, cn); state != "" {
+					bg, fg := pal.SurfaceMuted, pal.TextMuted
+					switch state {
+					case "connected":
+						bg, fg = pal.SuccessBg, pal.Success
+					case "missingSecret", "missingAppID", "failed", "retrying":
+						bg, fg = pal.WarningBg, pal.Warning
+					}
+					ui.Row().Key("rb-cn-st-" + b.ID + "-" + string(cn.Kind)).Style(s.Align(s.Center)).Children(func() {
+						components.Badge(bg, fg, a.t("bots.connection."+state))
+					})
+				}
 			})
 		})
+	}
+}
+
+func remoteConnectorState(statuses map[string]string, b *bots.Bot, c bots.ConnectorConfig) string {
+	if b == nil {
+		return ""
+	}
+	state := statuses[b.ID+":"+string(c.Kind)]
+	switch state {
+	case "connected", "connecting", "offline", "paused", "retrying", "failed", "missingSecret", "missingAppID":
+		return state
+	default:
+		return ""
 	}
 }
 
@@ -1550,6 +1644,51 @@ func (r *remoteWorkspace) renderRemoteInspSecurity(pal components.Palette, rb *r
 		})
 	})
 
+	// Who can ask + Keep only me
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+		ui.Text(a.t("bots.insp.whoCanAsk")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+		components.GhostButton(pal, a.t("bots.keepOnlyMe"), nil, pal.Danger, false).Key("rb-btn-keep-only-me").OnClick(func() {
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				_, err := h.KeepOnlyBotOwner(ctx, b.ID)
+				return err
+			}, func() { a.showToast(a.t("bots.toastKeepOnlyMe")) })
+		})
+	})
+	components.Card(pal).Style(s.Padding(10, 12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			for i, u := range b.WhoCanAsk {
+				ui.Row().Key(fmt.Sprintf("rb-who-%d-%s-%s", i, u.Channel, u.ID)).Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					label := a.botSenderLabel(u.Name)
+					if strings.TrimSpace(u.Source) != "" {
+						label += " · " + u.Source
+					}
+					ui.Text(label).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+					if strings.EqualFold(u.Role, "owner") {
+						components.Badge(pal.SuccessBg, pal.Success, a.botRoleLabel(u.Role))
+					} else {
+						components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botRoleLabel(u.Role))
+					}
+				})
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				components.TextField(pal, "rb-who-add-input", rb.newUserDraft, a.t("bots.addCallerPlaceholder")).Style(s.Grow(1))
+				components.SecondaryButton(pal, a.t("bots.add"), nil).Key("rb-who-add-btn").OnClick(func() {
+					name := strings.TrimSpace(rb.newUserDraft.Peek())
+					if name == "" {
+						return
+					}
+					rb.newUserDraft.Set("")
+					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+						return h.AddBotAllowedUser(ctx, b.ID, bots.AllowedUser{Name: name, Role: "Member", Source: "Channels"})
+					}, nil)
+				})
+			})
+			components.Inset(pal).Style(s.Padding(8, 10)).Children(func() {
+				ui.Text(a.t("bots.whoCanAskHint")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+			})
+		})
+	})
+
 	ui.Row().Style(s.Gap(8)).Children(func() {
 		lbl, icon := a.t("bots.pauseTitle"), icons.pause
 		if b.Paused {
@@ -1671,85 +1810,19 @@ func (r *remoteWorkspace) renderRemotePermPopover(pal components.Palette, rb *re
 			rb.permPickBotID = ""
 			bumpSig(rb.rev)
 		}
-		choices := []struct {
-			canonical string
-			descKey   string
-			danger    bool
-		}{
-			{"Ask for approval", "bots.perm.askDesc", false},
-			{"Accept edits", "bots.perm.acceptEditsDesc", false},
-			{"Approve for me", "bots.perm.approveForMeDesc", false},
-			{"Full Access", "bots.perm.fullAccessDesc", true},
+		prov := parseBotProvider(b.Provider)
+		workerID := ""
+		if rb.viewKind == botViewWorker {
+			workerID = rb.activeWkID
 		}
-		const (
-			cardW float32 = 280
-			estH  float32 = 250
-			gap   float32 = 6
-			pad   float32 = 12
-		)
-		winBounds := a.currentWinBounds()
-		anchor := rb.permPickAnchor
-		rawX := anchor.X
-		if anchor.W > 0 && winBounds.W > 0 && rawX+cardW+pad > winBounds.W {
-			rawX = anchor.X + anchor.W - cardW
-		}
-		rawY := anchor.Y + anchor.H + gap
-		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
-			rawY = anchor.Y - gap - estH
-		}
-		px, py := components.ClampPosition(rawX, rawY, cardW, estH, pad, winBounds)
-
-		ui.Overlay(func() {
-			layer := ui.Box().Key("rb-perm-pop-layer").Modal().
-				OverlayShortcut(0, ui.KeyEscape, dismiss).
-				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(115))
-			layer.Children(func() {
-				components.MenuBackdrop("rb-perm-pop-backdrop", 115, dismiss).Label("Dismiss permission picker")
-				card := components.MenuCard(pal, "rb-perm-pop-card", px, py, cardW, 116)
-				card.Style(s.Padding(8), s.Gap(4)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6, 4, 6), s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.Icon(icons.shield).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						ui.Text(a.t("bots.permissionMode")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
-					})
-					for _, ch := range choices {
-						opt := ch
-						selected := strings.EqualFold(b.PermissionMode, opt.canonical)
-						lbl := a.botPermissionLabel(opt.canonical)
-						desc := a.t(opt.descKey)
-						row := ui.ButtonBase().Key("rb-perm-opt-"+opt.canonical).Label(lbl).Style(
-							s.Width(s.Fill), s.Padding(8, 10), s.Radius(9),
-							s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8),
-							s.Cursor(s.CursorPointer), components.HoverTransition,
-						).OnClick(func() {
-							mode := opt.canonical
-							rb.permPickBotID = ""
-							bumpSig(rb.rev)
-							r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-								_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{PermissionMode: &mode})
-								return err
-							}, nil)
-						})
-						if selected {
-							row.Style(s.Background(pal.SurfaceActive))
-						} else {
-							row.Style(s.Background(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
-						}
-						row.Children(func() {
-							ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(2)).Children(func() {
-								titleColor := pal.Text
-								if opt.danger {
-									titleColor = pal.Danger
-								}
-								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleColor))
-								ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-							})
-							if selected {
-								ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(pal.Success), s.NoShrink(true))
-							}
-						})
-					}
-				})
-			})
+		modes := rb.snap.Modes[remote.BotModeKey(b.ID, workerID, prov)]
+		choices, curMode := a.botPermChoices(prov, b.PermissionMode, modes)
+		a.renderBotPermissionMenu(pal, rb.permPickAnchor, choices, curMode, dismiss, func(opt botPermChoice) {
+			dismiss()
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				_, err := h.PatchBot(ctx, b.ID, remote.BotPatchInput{PermissionMode: &opt.canonical})
+				return err
+			}, nil)
 		})
 	})
 }
@@ -2200,6 +2273,7 @@ func (r *remoteWorkspace) renderRemoteAutomationModal(pal components.Palette, rb
 					components.TextField(pal, "rb-au-time", rb.autoTime, "09:00")
 				}
 				a.renderBotPrompt(pal, "rb-au-prompt", rb.autoPrompt, "bots.auto.promptLabel", "bots.auto.promptPlaceholder")
+				a.renderAutoSilentToggle(pal, "rb-au-silent", rb.autoSilentWhenOK)
 			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
@@ -2216,7 +2290,7 @@ func (r *remoteWorkspace) renderRemoteAutomationModal(pal components.Palette, rb
 					if prompt == "" {
 						prompt = title
 					}
-					au := bots.Automation{Title: title, Prompt: prompt, Precheck: strings.TrimSpace(rb.autoPrecheck.Peek()), Enabled: true}
+					au := bots.Automation{Title: title, Prompt: prompt, Precheck: strings.TrimSpace(rb.autoPrecheck.Peek()), SilentWhenOK: rb.autoSilentWhenOK.Peek(), Enabled: true}
 					switch rb.autoMode {
 					case "event":
 						src, lbl, _ := bots.NormalizeEventSource(rb.autoEventSource)

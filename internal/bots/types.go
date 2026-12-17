@@ -7,8 +7,11 @@ package bots
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"cove/internal/agent"
 )
 
 // ItemStatus tracks the lifecycle of a structured bot work item.
@@ -135,23 +138,24 @@ type BotItem struct {
 
 // Automation represents a scheduled, one-shot, or event-driven routine for a Bot.
 type Automation struct {
-	ID          string    `json:"id"`
-	Trigger     string    `json:"trigger"` // e.g. "Schedule", "Once", "Event", "Webhook", "GitHub", "Linear"
-	CronExpr    string    `json:"cron,omitempty"`
-	Once        bool      `json:"once,omitempty"`
-	RunAt       time.Time `json:"run_at,omitempty"`
-	EventSource string    `json:"event_source,omitempty"` // "github.review_requested" | "github.ci_failed" | "linear.assigned"
-	EventFilter string    `json:"event_filter,omitempty"` // optional repo (owner/name) or team filter
-	SeenEvents  []string  `json:"seen_events,omitempty"`  // ring buffer of already-processed external event IDs
-	LastPollAt  time.Time `json:"last_poll_at,omitempty"`
-	Precheck    string    `json:"precheck,omitempty"`
-	HookID      string    `json:"hook_id,omitempty"`
-	Title       string    `json:"title"`
-	Prompt      string    `json:"prompt,omitempty"`
-	Schedule    string    `json:"schedule"`
-	Enabled     bool      `json:"enabled"`
-	LastRun     string    `json:"last_run,omitempty"`
-	LastRunAt   time.Time `json:"last_run_at,omitempty"`
+	ID           string    `json:"id"`
+	Trigger      string    `json:"trigger"` // e.g. "Schedule", "Once", "Event", "Webhook", "GitHub", "Linear"
+	CronExpr     string    `json:"cron,omitempty"`
+	Once         bool      `json:"once,omitempty"`
+	RunAt        time.Time `json:"run_at,omitempty"`
+	EventSource  string    `json:"event_source,omitempty"` // "github.review_requested" | "github.ci_failed" | "linear.assigned"
+	EventFilter  string    `json:"event_filter,omitempty"` // optional repo (owner/name) or team filter
+	SeenEvents   []string  `json:"seen_events,omitempty"`  // ring buffer of already-processed external event IDs
+	LastPollAt   time.Time `json:"last_poll_at,omitempty"`
+	Precheck     string    `json:"precheck,omitempty"`
+	SilentWhenOK bool      `json:"silent_when_ok,omitempty"` // Suppress Home Chat message & delivery when nothing needs attention
+	HookID       string    `json:"hook_id,omitempty"`
+	Title        string    `json:"title"`
+	Prompt       string    `json:"prompt,omitempty"`
+	Schedule     string    `json:"schedule"`
+	Enabled      bool      `json:"enabled"`
+	LastRun      string    `json:"last_run,omitempty"`
+	LastRunAt    time.Time `json:"last_run_at,omitempty"`
 }
 
 // ActivityEntry records one background execution, webhook call, or heartbeat scan.
@@ -191,9 +195,11 @@ type BotChat struct {
 
 // BotToolCall captures one structured tool execution inside a BotMessage worklog.
 type BotToolCall struct {
+	ID      string `json:"id,omitempty"`
 	Label   string `json:"label"`
 	Command string `json:"command,omitempty"`
 	Done    bool   `json:"done,omitempty"`
+	Failed  bool   `json:"failed,omitempty"`
 }
 
 // CreateBotOffer holds the proposal payload for an inline "offer_create_bot" card.
@@ -208,11 +214,20 @@ type CreateBotOffer struct {
 	CreatedBotID string   `json:"created_bot_id,omitempty"`
 }
 
+// TriggerKind values identify background triggers that produced an assistant BotMessage.
+const (
+	TriggerAutomation = "automation"
+	TriggerLookAround = "look_around"
+)
+
 // BotMessage is a persisted turn inside a BotChat or BotGroup.
 type BotMessage struct {
 	ID             string          `json:"id"`
 	Kind           string          `json:"kind"` // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
+	TriggerKind    string          `json:"trigger_kind,omitempty"`
+	TriggerLabel   string          `json:"trigger_label,omitempty"`
 	Sender         string          `json:"sender,omitempty"`
+	SenderID       string          `json:"sender_id,omitempty"`
 	BotID          string          `json:"bot_id,omitempty"`
 	Channel        string          `json:"channel,omitempty"`
 	AuthStatus     string          `json:"auth_status,omitempty"`
@@ -231,6 +246,156 @@ type BotMessage struct {
 	WorkerRef      string          `json:"worker_ref,omitempty"`
 	ItemRef        string          `json:"item_ref,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
+}
+
+// ResolveTrigger returns the background trigger kind, display label (empty when
+// the UI should supply a localized default such as Look around), and body text
+// with any legacy "**[Label]**\n\n" prefix stripped.
+func (m BotMessage) ResolveTrigger(text string) (kind, label, body string) {
+	if m.TriggerKind != "" || strings.TrimSpace(m.TriggerLabel) != "" {
+		kind = m.TriggerKind
+		label = strings.TrimSpace(m.TriggerLabel)
+		if kind == "" {
+			if strings.HasPrefix(m.ID, "look-") {
+				kind = TriggerLookAround
+			} else {
+				kind = TriggerAutomation
+			}
+		}
+		if kind == TriggerLookAround && strings.EqualFold(label, "Look around") {
+			label = ""
+		}
+		return kind, label, text
+	}
+	// Legacy persisted automation ("auto-*") and Look-around ("look-*") messages
+	// embedded "**[Label]**\n\n" directly at the top of Text. Restrict fallback
+	// parsing to those ID prefixes so ordinary assistant Markdown is never altered.
+	if m.Kind != "" && m.Kind != "assistant" {
+		return "", "", text
+	}
+	isAuto := strings.HasPrefix(m.ID, "auto-")
+	isLook := strings.HasPrefix(m.ID, "look-")
+	if !isAuto && !isLook {
+		return "", "", text
+	}
+	trimmed := strings.TrimLeft(text, "\r\n")
+	if !strings.HasPrefix(trimmed, "**[") {
+		return "", "", text
+	}
+	rest := trimmed[len("**["):]
+	end := strings.Index(rest, "]**")
+	if end <= 0 {
+		return "", "", text
+	}
+	rawLabel := rest[:end]
+	if strings.ContainsAny(rawLabel, "\r\n") {
+		return "", "", text
+	}
+	after := rest[end+len("]**"):]
+	if after != "" && after[0] != '\n' && after[0] != '\r' {
+		return "", "", text
+	}
+	rawLabel = strings.TrimSpace(rawLabel)
+	body = strings.TrimLeft(after, "\r\n")
+	if isLook {
+		if strings.EqualFold(rawLabel, "Look around") {
+			rawLabel = ""
+		}
+		return TriggerLookAround, rawLabel, body
+	}
+	return TriggerAutomation, rawLabel, body
+}
+
+// OfferKind also resolves imported cards that only stored connector_id.
+func (m BotMessage) OfferKind() ConnectorKind {
+	if m.ConnectorKind != "" {
+		return m.ConnectorKind
+	}
+	kind, _ := NormalizeConnectorKind(m.ConnectorID)
+	return kind
+}
+
+// ApplyToolStart records or updates a tool execution in the message worklog.
+// When ev.ToolID is non-empty, repeated start events for the same call (e.g.
+// Pi's proposal -> args -> execution lifecycle) update the existing row in
+// place instead of appending duplicates. When syncDisplay is true, Tools is
+// updated in lockstep with ToolCalls.
+func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn func(label, cmd string) string) {
+	label := strings.TrimSpace(ev.ToolLabel)
+	if label == "" {
+		label = strings.TrimSpace(ev.ToolKind)
+	}
+	cmd := strings.TrimSpace(ev.ToolCommand)
+	if ev.ToolID != "" {
+		for i := range m.ToolCalls {
+			if m.ToolCalls[i].ID == ev.ToolID {
+				if label != "" {
+					m.ToolCalls[i].Label = label
+				}
+				if cmd != "" {
+					m.ToolCalls[i].Command = cmd
+				}
+				m.ToolCalls[i].Done = false
+				m.ToolCalls[i].Failed = false
+				if syncDisplay && i < len(m.Tools) && displayFn != nil {
+					m.Tools[i] = displayFn(m.ToolCalls[i].Label, m.ToolCalls[i].Command)
+				}
+				return
+			}
+		}
+	}
+	if label == "" {
+		return
+	}
+	m.ToolCalls = append(m.ToolCalls, BotToolCall{
+		ID:      ev.ToolID,
+		Label:   label,
+		Command: cmd,
+	})
+	if syncDisplay && displayFn != nil {
+		m.Tools = append(m.Tools, displayFn(label, cmd))
+	}
+}
+
+// ApplyToolEnd marks the matching tool call done and preserves failure state.
+// Matches by ev.ToolID when non-empty, falling back to the last unfinished row
+// only when ev.ToolID is empty.
+func (m *BotMessage) ApplyToolEnd(ev agent.Event) {
+	failed := ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0)
+	if ev.ToolID != "" {
+		for i := range m.ToolCalls {
+			if m.ToolCalls[i].ID == ev.ToolID {
+				m.ToolCalls[i].Done = true
+				m.ToolCalls[i].Failed = failed
+				return
+			}
+		}
+		return
+	}
+	for i := len(m.ToolCalls) - 1; i >= 0; i-- {
+		if !m.ToolCalls[i].Done {
+			m.ToolCalls[i].Done = true
+			m.ToolCalls[i].Failed = failed
+			return
+		}
+	}
+}
+
+// DiscardTool removes a proposed tool call that never executed from ToolCalls
+// (and from Tools when kept 1:1 with ToolCalls).
+func (m *BotMessage) DiscardTool(toolID string) {
+	if toolID == "" {
+		return
+	}
+	for i := range m.ToolCalls {
+		if m.ToolCalls[i].ID == toolID {
+			if len(m.Tools) == len(m.ToolCalls) {
+				m.Tools = slices.Delete(m.Tools, i, i+1)
+			}
+			m.ToolCalls = slices.Delete(m.ToolCalls, i, i+1)
+			return
+		}
+	}
 }
 
 // BotWorker links an isolated Git worktree execution to a Bot and one of its chats.

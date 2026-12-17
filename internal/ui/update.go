@@ -19,6 +19,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 // UpdatePhase tracks the lifecycle of Cove's in-app online updater.
@@ -462,8 +463,9 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 							if notes == "" {
 								ui.Text(a.t("update.noNotes")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 							} else {
-								defer a.bindRenderMarkdownContext(nil, nil, &a.ReasoningMDOpts)()
-								markdown.View(formatMarkdownGitHubLinks(notes), &a.ReasoningMDOpts)
+								opts := a.releaseNotesMarkdownOptions()
+								defer a.bindRenderMarkdownContext(nil, nil, opts)()
+								markdown.View(formatMarkdownGitHubLinks(notes), opts)
 							}
 						})
 					})
@@ -588,6 +590,70 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 			}
 		})
 	})
+}
+
+func (a *App) releaseNotesRepoSlug() string {
+	repo := strings.TrimSpace(a.updaterClient().Repo)
+	if repo == "" {
+		repo = updater.DefaultRepo
+	}
+	return repo
+}
+
+// releaseNotesMarkdownOptions isolates release notes from the active workspace
+// thread so backtick filenames, relative links, and bare #123 references never
+// resolve against or open files from an unrelated local repository.
+func (a *App) releaseNotesMarkdownOptions() *markdown.Options {
+	repoSlug := a.releaseNotesRepoSlug()
+	opts := &markdown.Options{
+		Theme:      a.ReasoningMDOpts.Theme,
+		Extensions: a.ReasoningMDOpts.Extensions,
+		OnLink: func(rawURL string) {
+			dest := cleanMarkdownDest(rawURL)
+			lower := strings.ToLower(dest)
+			if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+				a.openExternalURL(dest)
+			}
+		},
+		LinkMenu: func(m *ui.Menu, rawURL string) {
+			dest := cleanMarkdownDest(rawURL)
+			lower := strings.ToLower(dest)
+			if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+				m.Item(a.t("link.openInBrowser")).OnClick(func() {
+					a.openExternalURL(dest)
+				})
+				m.Item(a.t("link.copyURL")).OnClick(func() {
+					a.writeClipboardText(dest)
+				})
+				m.Separator()
+				m.EditItems()
+			}
+		},
+		LinkIcon: func(dest string, size float32) (markdown.InlineObject, bool) {
+			return a.makeLinkIcon(a.webLinkIconSVG(dest), size)
+		},
+		Resolve: func(in parser.Inline) (string, bool) {
+			return resolveGitHubReference(in, repoSlug)
+		},
+		LoadImage: func(rawURL string) (ui.ImageSource, error) {
+			s := cleanMarkdownDest(rawURL)
+			if !isRemoteOrDataImageURL(s) {
+				return nil, os.ErrNotExist
+			}
+			return a.loadMarkdownImageAt(s, "")
+		},
+		Code:       a.ReasoningMDOpts.Code,
+		CodeBlock:  a.ReasoningMDOpts.CodeBlock,
+		Math:       a.ReasoningMDOpts.Math,
+		InlineMath: a.ReasoningMDOpts.InlineMath,
+	}
+	if a.ReasoningMDOpts.HTML != nil {
+		opts.HTML = func(raw string) {
+			defer a.bindRenderMarkdownContext(nil, nil, opts)()
+			a.ReasoningMDOpts.HTML(raw)
+		}
+	}
+	return opts
 }
 
 func formatByteSize(n int64) string {

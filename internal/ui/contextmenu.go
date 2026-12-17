@@ -257,7 +257,7 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 }
 
 func (a *App) renderRenameModal(pal components.Palette) {
-	components.Modal(pal, a.sig.renameOpen, 360, a.t("rename.title"), func() {
+	components.Modal(pal, a.sig.renameOpen, 360, a.t("menu.rename"), func() {
 		submitRename := func() {
 			a.RenameTab.Draft = strings.TrimSpace(a.sig.renameDraft.Peek())
 			a.commitRenameTab()

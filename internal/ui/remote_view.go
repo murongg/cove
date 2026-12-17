@@ -394,7 +394,14 @@ func (r *remoteWorkspace) composerTools(p components.Palette, id string, compact
 					label = th.Provider
 				}
 				brandGhostButton(p, label+" ▾", provider, false).Disabled(true).Style(s.Disabled(s.Opacity(0.45))).Tooltip(hint)
-				components.GhostButton(p, a.permissionModeLabel(provider, th.PermissionMode)+" ▾", icons.shield, p.TextMuted, false).Disabled(true).Tooltip(hint)
+				modeLabel, _ := a.composerMode(provider, th.PermissionMode, "", "")
+				for _, choice := range th.Permissions {
+					if choice.ID == th.PermissionMode {
+						modeLabel = choice.Label
+						break
+					}
+				}
+				components.GhostButton(p, modeLabel+" ▾", icons.shield, p.TextMuted, false).Disabled(true).Tooltip(hint)
 				components.GhostButton(p, "@git-diff", nil, p.TextMuted, false).Disabled(true).Tooltip(hint)
 			})
 		})

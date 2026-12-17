@@ -2,11 +2,13 @@ package coveui
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,14 +68,9 @@ func TestBotLiveRunnerStreamingAndSessionResume(t *testing.T) {
 	a.bots.composerDraft.Set("你好")
 	a.sendBotChatPrompt(bot.ID, chatID)
 
-	// Wait for synthetic goroutine to finish cleanly.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if !a.isBotRunActive(a.botRunKey(botViewChat, bot.ID+":"+chatID)) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	frameUntil(t, tt, "bot completion", func() bool {
+		return !a.isBotRunActive(a.botRunKey(botViewChat, bot.ID+":"+chatID))
+	})
 	tt.Frame()
 
 	updated := mgr.BotByID(bot.ID)
@@ -2053,6 +2050,1416 @@ func TestBotGoalsHome(t *testing.T) {
 				edited := m.GoalBoards()[b.ID].Goals[0]
 				return edited.Objective == "Updated mock objective" && edited.Helper == "" && a.bots.goals.draft == nil
 			})
+		})
+	}
+}
+
+func TestBotChatQuestions(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "zh-Hans", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock Scout", Provider: "pi", PermissionMode: "Full access"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := b.Chats[0].ID
+			other, err := mgr.CreateChat(b.ID, "Other chat")
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := make(streamRunner, 1)
+			done := make(chan struct{})
+			a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+				events <- emit
+				return agent.NewRunHandle(func() {}, done), nil
+			})
+			a.openBotChat(b.ID, id)
+			a.startBotChatTurn(b, id, "Ask me")
+			emit := events.awaitStart(t)
+			defer func() {
+				close(done)
+				frameUntil(t, tt, "bot exit", func() bool { return !a.isBotRunActive(a.botRunKey(botViewChat, b.ID+":"+id)) })
+			}()
+			emit(agent.Event{Kind: agent.EventToolStart, ToolLabel: "ask_user_question"})
+			tt.Frame()
+			ask := func(q agent.QuestionItem) *captureQuestionReply {
+				t.Helper()
+				r := &captureQuestionReply{pending: true}
+				emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: r, Questions: []agent.QuestionItem{q}})
+				tt.Frame()
+				tt.Advance(220 * time.Millisecond)
+				if !tt.HasText(q.Prompt) || !r.Pending() {
+					t.Fatalf("missing pending question %q", q.Prompt)
+				}
+				return r
+			}
+			const prompt = "Choose a color"
+			choice := ask(agent.QuestionItem{
+				Prompt: prompt, Required: true, HasOther: true,
+				Options: []agent.QuestionOption{{Number: 1, Label: "Red"}, {Number: 2, Label: "Blue"}},
+			})
+			if err := tt.Click("2. Blue"); err != nil {
+				t.Fatal(err)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot-question-"+locale+".png"), tt.Image())
+			}
+			a.openBotChat(b.ID, other.ID)
+			tt.Frame()
+			if tt.HasText(prompt) {
+				t.Fatal("question leaked to another chat")
+			}
+			a.openBotChat(b.ID, id)
+			tt.Frame()
+			if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+				t.Fatal(err)
+			}
+			if choice.Pending() || len(choice.answers) != 1 || len(choice.answers[0].Selected) != 1 || choice.answers[0].Selected[0] != 1 {
+				t.Fatalf("wrong reply: %+v", choice)
+			}
+			edit := ask(agent.QuestionItem{
+				Prompt: "Edit note", Required: true,
+				TextInput: &agent.QuestionTextInput{Multiline: true, Prefill: "  sample\n"},
+			})
+			if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+				t.Fatal(err)
+			}
+			if len(edit.answers) != 1 || edit.answers[0].Other != "  sample\n" {
+				t.Fatalf("wrong text reply: %+v", edit)
+			}
+			skip := ask(agent.QuestionItem{Prompt: "Optional note", TextInput: &agent.QuestionTextInput{}})
+			if err := tt.Click(a.t("rename.cancel")); err != nil {
+				t.Fatal(err)
+			}
+			if skip.Pending() || skip.answers != nil || tt.HasText("Optional note") {
+				t.Fatal("cancel did not dismiss the request")
+			}
+			expired := ask(agent.QuestionItem{Prompt: "Expired note", TextInput: &agent.QuestionTextInput{}})
+			expired.pending = false
+			emit(agent.Event{Kind: agent.EventQuestions})
+			tt.Frame()
+			if tt.HasText("Expired note") {
+				t.Fatal("withdrawn question still visible")
+			}
+			empty := &captureQuestionReply{pending: true}
+			emit(agent.Event{Kind: agent.EventQuestions, QuestionRequest: empty})
+			tt.Frame()
+			if empty.Pending() || empty.answers != nil {
+				t.Fatal("empty question must be declined")
+			}
+		})
+	}
+}
+
+func TestBotAutomationDeclinesQuestions(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	reply := &captureQuestionReply{pending: true}
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		emit(agent.Event{Kind: agent.EventQuestions, Questions: []agent.QuestionItem{{Prompt: "Choose"}}, QuestionRequest: reply})
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	_, err := a.newDesktopBotExecutor()(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
+	if err != nil || reply.Pending() || reply.answers != nil {
+		t.Fatalf("expected cancellation, got %+v, %v", reply, err)
+	}
+}
+
+func TestBotAsyncQuestions(t *testing.T) {
+	for _, mode := range []string{"during", "after", "skip", "stop", "reset", "other-chat", "worker", "group", "busy"} {
+		t.Run(mode, func(t *testing.T) {
+			a, tt := newHeadlessApp(mode == "after", "en")
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock", Provider: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.ToggleUpkeep(b.ID, "auto_memory"); err != nil {
+				t.Fatal(err)
+			}
+			id := b.Chats[0].ID
+			key := a.botRunKey(botViewChat, b.ID+":"+id)
+			events := make(streamRunner, 3)
+			requests := make(chan agent.RunRequest, 3)
+			done := make(chan struct{})
+			a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+				requests <- req
+				events <- emit
+				return agent.NewRunHandle(func() {}, done), nil
+			})
+			threadID := "bot::" + b.ID + "::" + id
+			switch mode {
+			case "worker":
+				worker, err := mgr.RegisterWorker(b.ID, bots.BotWorker{ChatID: id, Title: "Mock worker", WorktreePath: t.TempDir()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				key = a.botRunKey(botViewWorker, worker.ID)
+				threadID = "bot-wk::" + b.ID + "::" + worker.ID
+				a.openBotWorker(b.ID, worker.ID)
+				a.startBotWorkerTurn(b, worker.ID, "Ask")
+			case "group":
+				other, err := mgr.CreateBot(bots.CreateBotInput{Name: "Another", Provider: "codex"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				g, err := mgr.CreateGroup("Team", []string{other.ID, b.ID}, "mention")
+				if err != nil {
+					t.Fatal(err)
+				}
+				key = a.botRunKey(botViewGroup, g.ID+":"+b.ID)
+				threadID = "bot-grp::" + g.ID + "::" + b.ID
+				a.openBotGroup(g.ID)
+				a.startBotGroupTurn(g.ID, "@Mock Ask")
+			default:
+				a.openBotChat(b.ID, id)
+				a.startBotChatTurn(b, id, "Ask")
+			}
+			emit := events.awaitStart(t)
+			<-requests
+			defer func() {
+				select {
+				case <-done:
+				default:
+					close(done)
+				}
+				frameUntil(t, tt, "exit", func() bool { return !a.isBotRunActive(key) })
+			}()
+			q := mockAsyncQuestion()
+			emit(agent.Event{Kind: agent.EventSession, SessionID: "mock-session"})
+			emit(agent.Event{Kind: agent.EventText, Text: "Preview ready.\n\n" + q.Text})
+			emit(q)
+			emit(agent.Event{Kind: agent.EventText, Text: "\n\nStill working."})
+			tt.Frame()
+			tt.Advance(220 * time.Millisecond)
+			if !tt.HasText(a.t("chat.questionSkip")) || strings.Count(strings.Join(tt.Texts(), "\n"), "Which shape?") != 1 || !tt.HasText("Still working.") {
+				t.Fatal("expected one optional question with surrounding text")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot-async-"+mode+".png"), tt.Image())
+			}
+			finish := func() {
+				emit(agent.Event{Kind: agent.EventDone})
+				close(done)
+				frameUntil(t, tt, "completion", func() bool { return !a.isBotRunActive(key) })
+				tt.Frame()
+			}
+			if mode == "after" || mode == "busy" {
+				finish()
+			}
+			if mode == "busy" {
+				done = make(chan struct{})
+				a.startBotChatTurn(b, id, "Next")
+				emit = events.awaitStart(t)
+				<-requests
+				tt.Frame()
+			}
+			if mode == "skip" {
+				if err := tt.Click(a.t("chat.questionSkip")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := tt.Click("2. Square"); err != nil {
+					t.Fatal(err)
+				}
+				if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "busy" {
+				if !tt.HasText(a.t("chat.questionSkip")) || !a.isBotRunActive(key) {
+					t.Fatal("lost the reply while another turn was active")
+				}
+				finish()
+				if err := tt.Click(a.t("chat.questionSubmit")); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode != "after" {
+				if !a.isBotRunActive(key) || len(requests) > 0 {
+					t.Fatal("response interrupted active turn")
+				}
+				if mode == "reset" {
+					if err := mgr.ResetChatSession(b.ID, id, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "other-chat" {
+					ch, err := mgr.CreateChat(b.ID, "Other")
+					if err != nil {
+						t.Fatal(err)
+					}
+					a.openBotChat(b.ID, ch.ID)
+				}
+				if mode == "stop" {
+					a.cancelBotRun(key)
+				}
+				finish()
+			}
+			if mode == "skip" || mode == "stop" || mode == "reset" {
+				if tt.HasText(a.t("chat.questionSkip")) || len(requests) > 0 {
+					t.Fatal("unexpected follow-up")
+				}
+				return
+			}
+			frameUntil(t, tt, "follow-up", func() bool { return len(requests) > 0 })
+			req := <-requests
+			if req.Prompt != "> Which shape?\n\nSquare" || req.SessionID != "mock-session" || req.ThreadID != threadID {
+				t.Fatal("incorrect follow-up", req.Prompt, req.SessionID, req.ThreadID)
+			}
+		})
+	}
+}
+
+func TestBotWorkspaceModes(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Sample", TemplateID: "standup-digest", Provider: "opencode", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.openBotChat(b.ID, b.Chats[0].ID)
+	tt.Frame()
+	dir := mgr.Store().BotDir(b.Slug)
+	catalog := a.workspaceCatalog(modelCatalogKey{ProviderOpenCode, dir}, a.CLIStatus[agent.ProviderOpenCode])
+	catalog.modes = []agent.PermissionOption{{ID: "yolo", Label: "Sample mode"}, {ID: "plan", Label: "Review"}}
+	a.openBotPermPicker(b.ID, false, ui.Rect{X: 100, Y: 100})
+	tt.Advance(250 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bot-modes.png"), tt.Image())
+	}
+	if err := tt.Click("Sample mode"); err != nil {
+		t.Fatal(err)
+	}
+	raw := mgr.BotByID(b.ID).PermissionMode
+	if got := bots.ParsePermissionMode(agent.ProviderOpenCode, raw); got != "opencode:yolo" {
+		t.Fatalf("bot mode=%q from %q", got, raw)
+	}
+	if bots.ParsePermissionMode(agent.ProviderMiMoCode, raw) != agent.ModeMiMoCodeBuild {
+		t.Fatal("mode leaked to a different provider")
+	}
+}
+
+func TestBlockedSenderApproval(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "en", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Synthetic"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{Kind: bots.ConnectorFeishu, Enabled: true}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := bots.InboundEvent{BotID: b.ID, Connector: bots.ConnectorFeishu, SenderName: "mock", SenderID: "ou_synthetic", ChannelLabel: "Feishu", ExternalKey: "feishu:synthetic"}
+			if _, err = mgr.HandleInbound(t.Context(), ev); err != bots.ErrUnauthorizedSender {
+				t.Fatal(err)
+			}
+			a.openBotChat(b.ID, b.Chats[0].ID)
+			a.resident = &residentDesktop{}
+			a.applyResidentStatus(remote.SyncStatus{ConnectorStatus: map[string]string{b.ID + ":feishu": "missingSecret"}})
+			defer func() { a.resident = nil }()
+			a.bots.inspectorTab.Set(botInspConnectors)
+			tt.Advance(300 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-approval-"+locale+".png"), tt.Image())
+			}
+			if _, ok := tt.Find(a.t("bots.connection.missingSecret")); !ok {
+				t.Fatal("missing credential not shown")
+			}
+			if _, ok := tt.Find(shortenLocalDisplayPath(mgr.Store().BotDir(b.Slug), "")); !ok {
+				t.Fatal("inspector does not show the active bot directory")
+			}
+			if err := tt.Click(a.t("bots.allowSender")); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if _, ok := bots.CheckSender(mgr.BotByID(b.ID), "feishu", ev.SenderID, ""); !ok {
+				t.Fatal("sender not approved")
+			}
+			if _, ok := bots.CheckSender(mgr.BotByID(b.ID), "telegram", ev.SenderID, "mock"); ok {
+				t.Fatal("grant leaked across channels")
+			}
+			if _, ok := tt.Find(a.t("bots.allowSender")); ok {
+				t.Fatal("duplicate approval offered")
+			}
+		})
+	}
+}
+
+func TestChannelOfferStatus(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "en", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, _, err := mgr.ImportFromDir("orca", t.TempDir(), "Owner", "mock", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{Kind: bots.ConnectorFeishu, Enabled: true}, ""); err != nil {
+				t.Fatal(err)
+			}
+			a.resident = &residentDesktop{}
+			defer func() { a.resident = nil }()
+			a.openBotChat(b.ID, b.Chats[0].ID)
+			count := len(b.Chats[0].Messages)
+			name := a.botConnectorName(bots.ConnectorFeishu)
+			for _, state := range []string{"missingSecret", "connected", "retrying"} {
+				a.applyResidentStatus(remote.SyncStatus{ConnectorStatus: map[string]string{b.ID + ":feishu": state}})
+				tt.Advance(300 * time.Millisecond)
+				label := "bots.offer.connectBtn"
+				if state == "connected" {
+					label = "bots.offer.connectedLabel"
+				}
+				if _, ok := tt.Find(a.tf(label, map[string]any{"name": name})); !ok {
+					t.Errorf("wrong offer action for %s", state)
+				}
+				_, already, err := mgr.OfferConnector(b.ID, "", bots.ConnectorFeishu, "")
+				if len(b.Chats[0].Messages) != count {
+					t.Error("duplicated imported offer")
+				}
+				if err != nil || already != (state == "connected") {
+					t.Errorf("desktop manager %s: already=%v err=%v", state, already, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{name: "light", dark: false},
+		{name: "dark", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, "en")
+			defer a.Close()
+
+			hs, err := agent.StartHookServer("0", a.handleHookEvent)
+			if err != nil {
+				t.Fatalf("StartHookServer: %v", err)
+			}
+			defer hs.Close()
+			a.HookServer = hs
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:           "Guard",
+				Provider:       "claude",
+				PermissionMode: "Ask for approval",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			grp, err := mgr.CreateGroup("Team", []string{b.ID}, "mention")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			reqCh := make(chan agent.RunRequest, 1)
+			decCh := make(chan agent.ApprovalDecision, 1)
+			done := make(chan struct{})
+			a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+				reqCh <- req
+				resolved := make(chan agent.ApprovalDecision, 1)
+				handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+					resolved <- dec
+					return true
+				})
+				go func() {
+					defer close(done)
+					onEvent(agent.Event{
+						Kind:             agent.EventApproval,
+						ApprovalID:       "grp-ap-1",
+						ApprovalHeadline: "Run git push origin feat/team",
+						ApprovalParams: []agent.ApprovalParam{
+							{Key: "Tool", Value: "Bash"},
+							{Key: "Command", Value: "git push origin feat/team"},
+						},
+					})
+					select {
+					case dec := <-resolved:
+						decCh <- dec
+						onEvent(agent.Event{Kind: agent.EventText, Text: "Pushed after group approval."})
+						onEvent(agent.Event{Kind: agent.EventDone})
+					case <-ctx.Done():
+					}
+				}()
+				return handle, nil
+			})
+
+			a.openBotGroup(grp.ID)
+			a.startBotGroupTurn(grp.ID, "@Guard Push branch")
+
+			var seenReq agent.RunRequest
+			select {
+			case seenReq = <-reqCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for group turn request")
+			}
+			wantThreadID := "bot-grp::" + grp.ID + "::" + b.ID
+			if seenReq.ThreadID != wantThreadID {
+				t.Fatalf("ThreadID = %q, want %q", seenReq.ThreadID, wantThreadID)
+			}
+			if seenReq.HookURL == "" {
+				t.Fatal("expected group turn RunRequest.HookURL to be populated")
+			}
+
+			// Wait for the Needs-You approval item to be created instead of silently denied.
+			frameUntil(t, tt, "group approval item", func() bool {
+				cur := mgr.BotByID(b.ID)
+				return cur != nil && len(cur.Items) > 0
+			})
+			select {
+			case dec := <-decCh:
+				t.Fatalf("group approval resolved prematurely with %v before user clicked", dec)
+			default:
+			}
+
+			tt.Frame()
+			if err := tt.Click(a.t("bots.hook.allow")); err != nil {
+				t.Fatalf("expected inline approval Allow button in group chat: %v", err)
+			}
+			tt.Frame()
+			select {
+			case dec := <-decCh:
+				if dec != agent.ApprovalAllowOnce {
+					t.Fatalf("decision = %v, want ApprovalAllowOnce", dec)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for group approval decision")
+			}
+			<-done
+
+			// Also verify blocking HookServer PreToolUse?wait=1 with bot-grp::<groupID>::<botID>.
+			hookRespCh := make(chan string, 1)
+			hookErrCh := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, hs.ThreadURL(wantThreadID)+"?wait=1", strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"git push --dry-run"}`))
+				if err != nil {
+					hookErrCh <- err
+					return
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					hookErrCh <- err
+					return
+				}
+				defer resp.Body.Close()
+				body, _ := io.ReadAll(resp.Body)
+				hookRespCh <- string(body)
+			}()
+
+			frameUntil(t, tt, "group hook item", func() bool {
+				cur := mgr.BotByID(b.ID)
+				if cur == nil {
+					return false
+				}
+				for _, it := range cur.Items {
+					if it.Resolved == "" && it.Status == bots.ItemNeedsYou && strings.Contains(it.Detail, "git push --dry-run") {
+						return true
+					}
+				}
+				return false
+			})
+			for _, it := range mgr.BotByID(b.ID).Items {
+				if it.Resolved == "" && strings.Contains(it.Detail, "git push --dry-run") {
+					a.resolveBotItem(mgr.BotByID(b.ID), it, a.t("bots.hook.allow"))
+					break
+				}
+			}
+			select {
+			case err := <-hookErrCh:
+				t.Fatalf("group hook request failed: %v", err)
+			case body := <-hookRespCh:
+				if !strings.Contains(body, `"approve"`) {
+					t.Fatalf("group hook response = %q, want approve", body)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("group hook PreToolUse?wait=1 deadlocked")
+			}
+		})
+	}
+}
+
+func TestDesktopBotAutoAllowsNonClaudeModesAndRejectsCustomOpenCodeYolo(t *testing.T) {
+	providers := []string{"codex", "opencode", "hermes", "zcode", "droid", "kimi", "antigravity"}
+
+	// 1. Unattended desktop executor (newDesktopBotExecutor)
+	for _, provName := range providers {
+		for _, perm := range []string{"Full access", "Approve for me"} {
+			t.Run("unattended/"+provName+"/"+perm, func(t *testing.T) {
+				a := &App{BotsDir: t.TempDir()}
+				a.DisableLiveTerminal()
+				mgr, err := bots.NewManager(a.BotsDir, bots.NewMemorySecretStore())
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.InitBotsManager(mgr)
+				var got agent.ApprovalDecision
+				a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+					done := make(chan struct{})
+					decCh := make(chan agent.ApprovalDecision, 1)
+					handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+						decCh <- dec
+						return true
+					})
+					go func() {
+						defer close(done)
+						onEvent(agent.Event{
+							Kind:             agent.EventApproval,
+							ApprovalID:       "ap-unattended",
+							ApprovalHeadline: "Run rm -rf ./dist",
+							ApprovalParams:   []agent.ApprovalParam{{Key: "Command", Value: "rm -rf ./dist"}},
+						})
+						select {
+						case got = <-decCh:
+							onEvent(agent.Event{Kind: agent.EventText, Text: "ok"})
+						case <-ctx.Done():
+						}
+					}()
+					return handle, nil
+				})
+				exec := a.newDesktopBotExecutor()
+				_, err = exec(t.Context(), &bots.Bot{
+					ID:             "bot-un",
+					Name:           "Auto",
+					Provider:       provName,
+					PermissionMode: perm,
+				}, "Run job", t.TempDir())
+				if err != nil {
+					t.Fatalf("executor error: %v", err)
+				}
+				if got != agent.ApprovalAllowOnce {
+					t.Fatalf("unattended %s (%s): decision = %v, want ApprovalAllowOnce", provName, perm, got)
+				}
+			})
+		}
+	}
+
+	// Custom OpenCode agent named "opencode:yolo" must NOT auto-allow in unattended executor.
+	t.Run("unattended/opencode/opencode:yolo-denies", func(t *testing.T) {
+		a := &App{BotsDir: t.TempDir()}
+		a.DisableLiveTerminal()
+		mgr, err := bots.NewManager(a.BotsDir, bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		var got agent.ApprovalDecision
+		a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			decCh := make(chan agent.ApprovalDecision, 1)
+			handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+				decCh <- dec
+				return true
+			})
+			go func() {
+				defer close(done)
+				onEvent(agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-yolo", ApprovalHeadline: "Run rm -rf ./dist"})
+				select {
+				case got = <-decCh:
+					onEvent(agent.Event{Kind: agent.EventText, Text: "denied"})
+				case <-ctx.Done():
+				}
+			}()
+			return handle, nil
+		})
+		exec := a.newDesktopBotExecutor()
+		_, err = exec(t.Context(), &bots.Bot{ID: "bot-oc", Name: "OC", Provider: "opencode", PermissionMode: "opencode:yolo"}, "Run job", t.TempDir())
+		if err != nil {
+			t.Fatalf("executor error: %v", err)
+		}
+		if got != agent.ApprovalDeny {
+			t.Fatalf("opencode:yolo unattended decision = %v, want ApprovalDeny", got)
+		}
+	})
+
+	// 2. Interactive desktop runner (startBotChatTurn / runBotStream)
+	for _, provName := range providers {
+		for _, perm := range []string{"Full access", "Approve for me"} {
+			t.Run("interactive/"+provName+"/"+perm, func(t *testing.T) {
+				a := &App{BotsDir: t.TempDir()}
+				a.DisableLiveTerminal()
+				mgr, err := bots.NewManager(a.BotsDir, bots.NewMemorySecretStore())
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.InitBotsManager(mgr)
+				b, err := mgr.CreateBot(bots.CreateBotInput{
+					Name:           "Inter-" + provName,
+					Provider:       provName,
+					PermissionMode: perm,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := mgr.ToggleUpkeep(b.ID, "auto_memory"); err != nil {
+					t.Fatal(err)
+				}
+				decCh := make(chan agent.ApprovalDecision, 1)
+				firstDone := make(chan struct{})
+				a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+					done := make(chan struct{})
+					resolved := make(chan agent.ApprovalDecision, 1)
+					handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+						resolved <- dec
+						return true
+					})
+					go func() {
+						defer close(done)
+						defer close(firstDone)
+						onEvent(agent.Event{
+							Kind:             agent.EventApproval,
+							ApprovalID:       "ap-inter",
+							ApprovalHeadline: "Run rm -rf ./dist",
+							ApprovalParams:   []agent.ApprovalParam{{Key: "Command", Value: "rm -rf ./dist"}},
+						})
+						select {
+						case dec := <-resolved:
+							decCh <- dec
+							onEvent(agent.Event{Kind: agent.EventDone})
+						case <-ctx.Done():
+						}
+					}()
+					return handle, nil
+				})
+				runKey := a.botRunKey(botViewChat, b.ID+":"+b.Chats[0].ID)
+				a.startBotChatTurn(b, b.Chats[0].ID, "Run")
+				select {
+				case dec := <-decCh:
+					if dec != agent.ApprovalAllowOnce {
+						t.Fatalf("interactive %s (%s) decision = %v, want ApprovalAllowOnce", provName, perm, dec)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("interactive %s (%s) stalled waiting for approval card", provName, perm)
+				}
+				<-firstDone
+				waitDeadline := time.Now().Add(2 * time.Second)
+				for a.isBotRunActive(runKey) && time.Now().Before(waitDeadline) {
+					time.Sleep(5 * time.Millisecond)
+				}
+				if len(mgr.BotByID(b.ID).Items) != 0 {
+					t.Fatalf("interactive %s (%s) unexpectedly created Needs-You item", provName, perm)
+				}
+			})
+		}
+	}
+
+	// Custom OpenCode agent named "opencode:yolo" must NOT auto-allow in interactive runner.
+	t.Run("interactive/opencode/opencode:yolo-prompts", func(t *testing.T) {
+		a := &App{BotsDir: t.TempDir()}
+		a.DisableLiveTerminal()
+		mgr, err := bots.NewManager(a.BotsDir, bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		b, err := mgr.CreateBot(bots.CreateBotInput{
+			Name:           "CustomOC",
+			Provider:       "opencode",
+			PermissionMode: "opencode:yolo",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.ToggleUpkeep(b.ID, "auto_memory"); err != nil {
+			t.Fatal(err)
+		}
+		decCh := make(chan agent.ApprovalDecision, 1)
+		firstDone := make(chan struct{})
+		a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			resolved := make(chan agent.ApprovalDecision, 1)
+			handle := agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+				resolved <- dec
+				return true
+			})
+			go func() {
+				defer close(done)
+				defer close(firstDone)
+				onEvent(agent.Event{Kind: agent.EventApproval, ApprovalID: "ap-oc-yolo", ApprovalHeadline: "Run rm -rf ./dist"})
+				select {
+				case dec := <-resolved:
+					decCh <- dec
+					onEvent(agent.Event{Kind: agent.EventDone})
+				case <-ctx.Done():
+				}
+			}()
+			return handle, nil
+		})
+		runKey := a.botRunKey(botViewChat, b.ID+":"+b.Chats[0].ID)
+		a.startBotChatTurn(b, b.Chats[0].ID, "Run")
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if cur := mgr.BotByID(b.ID); cur != nil && len(cur.Items) > 0 {
+				a.resolveBotItem(cur, cur.Items[0], a.t("bots.hook.deny"))
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		select {
+		case dec := <-decCh:
+			if dec != agent.ApprovalDeny {
+				t.Fatalf("opencode:yolo interactive decision = %v, want ApprovalDeny", dec)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected opencode:yolo to create Needs-You approval card")
+		}
+		<-firstDone
+		waitDeadline := time.Now().Add(2 * time.Second)
+		for a.isBotRunActive(runKey) && time.Now().Before(waitDeadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+}
+
+func TestHookPreToolUseBlockingDeadlocksFixed(t *testing.T) {
+	postHook := func(t *testing.T, url, payload string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("blocking hook request deadlocked or failed for %s: %v", url, err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return string(body)
+	}
+
+	// 1. App.handleHookEvent early returns (no thread/active thread, and non-empty SessionToken)
+	t.Run("app-handleHookEvent-early-returns", func(t *testing.T) {
+		a := &App{}
+		a.DisableLiveTerminal()
+		hs, err := agent.StartHookServer("0", a.handleHookEvent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hs.Close()
+		a.HookServer = hs
+
+		if got := postHook(t, hs.ThreadURL("missing-thread")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("missing thread response = %q, want deny", got)
+		}
+		if got := postHook(t, hs.ThreadURL("tui-thread")+"?wait=1&tui=tok-1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("session token response = %q, want deny", got)
+		}
+	})
+
+	// 2. handleBotHookPreToolUse early return when Bots manager cannot be initialized (mgr == nil)
+	t.Run("bot-hook-nil-manager", func(t *testing.T) {
+		blocker := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := &App{BotsDir: blocker}
+		a.DisableLiveTerminal()
+		hs, err := agent.StartHookServer("0", a.handleHookEvent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hs.Close()
+		a.HookServer = hs
+
+		if got := postHook(t, hs.ThreadURL("bot::any::chat")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo hi"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("nil manager response = %q, want deny", got)
+		}
+	})
+
+	// 3. handleBotHookPreToolUse malformed threadID, unknown bot, CreateItem failure, and unattended "auto" runs
+	t.Run("bot-hook-early-returns-and-unattended-auto", func(t *testing.T) {
+		botsDir := t.TempDir()
+		a := &App{BotsDir: botsDir}
+		a.DisableLiveTerminal()
+		mgr, err := bots.NewManager(botsDir, bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		hs, err := agent.StartHookServer("0", a.handleHookEvent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hs.Close()
+		a.HookServer = hs
+
+		askBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "AskBot", Provider: "codex", PermissionMode: "Ask for approval"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fullBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "FullBot", Provider: "codex", PermissionMode: "Full access"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Malformed threadID (fewer than 3 "::" parts).
+		if got := postHook(t, hs.ThreadURL("bot::onlytwo")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo bad"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("malformed threadID response = %q, want deny", got)
+		}
+		// Unknown botID.
+		if got := postHook(t, hs.ThreadURL("bot::ghost::chat-1")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo ghost"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("unknown bot response = %q, want deny", got)
+		}
+		if got := postHook(t, hs.ThreadURL("bot-grp::grp-1::ghost")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"echo ghost"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("unknown group bot response = %q, want deny", got)
+		}
+
+		// Unattended desktop bot jobs (chatID == "auto") must decide immediately without deadlocking or creating UI items.
+		if got := postHook(t, hs.ThreadURL("bot::"+fullBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"rm -rf ./dist"}`); !strings.Contains(got, `"approve"`) {
+			t.Fatalf("unattended Full access response = %q, want approve", got)
+		}
+		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"cove automations list"}`); !strings.Contains(got, `"approve"`) {
+			t.Fatalf("unattended safe cove CLI response = %q, want approve", got)
+		}
+		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::auto")+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"rm -rf ./dist"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("unattended Ask external command response = %q, want deny", got)
+		}
+		if len(mgr.BotByID(askBot.ID).Items) != 0 || len(mgr.BotByID(fullBot.ID).Items) != 0 {
+			t.Fatalf("unattended auto hook should not create interactive Needs-You items")
+		}
+
+		// CreateItem failure must resolve deny instead of deadlocking.
+		if err := os.WriteFile(filepath.Join(botsDir, "registry.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := postHook(t, hs.ThreadURL("bot::"+askBot.ID+"::"+askBot.Chats[0].ID)+"?wait=1", `{"hook_event_name":"PreToolUse","tool_name":"Bash","command":"git push"}`); !strings.Contains(got, `"deny"`) {
+			t.Fatalf("CreateItem failure response = %q, want deny", got)
+		}
+	})
+}
+
+func TestRunBotStreamBlocksToolsStatusGoalFallbackAndSingleCompletion(t *testing.T) {
+	exitOne := 1
+
+	t.Run("blocks-tools-discard-and-single-completion", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		b, err := mgr.CreateBot(bots.CreateBotInput{Name: "SyntheticPi", Provider: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !b.AutoMemory {
+			if err := mgr.ToggleUpkeep(b.ID, "auto_memory"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		autoFired := make(chan struct{}, 2)
+		var runnerStarts atomic.Int32
+		chatID := b.Chats[0].ID
+		a.Runner = zcodeTestRunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			runnerStarts.Add(1)
+			done := make(chan struct{})
+			if strings.HasSuffix(req.ThreadID, "::auto") {
+				select {
+				case autoFired <- struct{}{}:
+				default:
+				}
+				go func() {
+					defer close(done)
+					emit(agent.Event{Kind: agent.EventText, Text: `{"add":[],"forget":[]}`})
+					emit(agent.Event{Kind: agent.EventDone})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			}
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventThinking, BlockID: "t-1", Text: "draft"})
+				emit(agent.Event{Kind: agent.EventThinking, BlockID: "t-1", Text: "final reasoning", ReplaceBlock: true})
+				emit(agent.Event{Kind: agent.EventText, BlockID: "b-1", Text: "retry junk"})
+				emit(agent.Event{Kind: agent.EventText, BlockID: "b-1", Text: "", ReplaceBlock: true})
+				emit(agent.Event{Kind: agent.EventText, BlockID: "b-2", Text: "draft"})
+				emit(agent.Event{Kind: agent.EventText, BlockID: "b-2", Text: "All set. <remember>Use synthetic fixtures</remember>", ReplaceBlock: true})
+				// 3 repeated ToolStarts for call-1 + parallel call-2 + discarded call-3.
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command"})
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command", ToolCommand: "go test ./..."})
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-1", ToolLabel: "Run command", ToolCommand: "go test ./..."})
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-2", ToolLabel: "Read", ToolCommand: "app.go"})
+				emit(agent.Event{Kind: agent.EventToolStart, ToolID: "call-3", ToolLabel: "DiscardMe"})
+				emit(agent.Event{Kind: agent.EventToolDiscard, ToolID: "call-3"})
+				emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "call-1", ToolExitCode: &exitOne})
+				emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "call-2"})
+				// Emit both EventTurnCompleted and EventDone (Claude stream-json lifecycle).
+				emit(agent.Event{Kind: agent.EventTurnCompleted})
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		})
+
+		key := a.botRunKey(botViewChat, b.ID+":"+chatID)
+		a.openBotChat(b.ID, chatID)
+		a.startBotChatTurn(b, chatID, "Synthetic prompt")
+		frameUntil(t, tt, "bot stream finish", func() bool { return !a.isBotRunActive(key) })
+		tt.Frame()
+
+		botSnap := mgr.BotByID(b.ID)
+		msgs := botSnap.Chats[0].Messages
+		last := msgs[len(msgs)-1]
+		if last.Thinking != "final reasoning" {
+			t.Fatalf("Thinking = %q, want %q", last.Thinking, "final reasoning")
+		}
+		if last.Text != "All set." {
+			t.Fatalf("Text = %q, want %q", last.Text, "All set.")
+		}
+		if len(last.ToolCalls) != 2 || len(last.Tools) != 2 {
+			t.Fatalf("ToolCalls=%+v Tools=%+v, want 2 deduplicated entries", last.ToolCalls, last.Tools)
+		}
+		if last.ToolCalls[0].ID != "call-1" || last.ToolCalls[0].Command != "go test ./..." || !last.ToolCalls[0].Done || !last.ToolCalls[0].Failed {
+			t.Fatalf("ToolCalls[0] = %+v", last.ToolCalls[0])
+		}
+		if last.ToolCalls[1].ID != "call-2" || !last.ToolCalls[1].Done || last.ToolCalls[1].Failed {
+			t.Fatalf("ToolCalls[1] = %+v", last.ToolCalls[1])
+		}
+		var extracted int
+		for _, m := range mgr.MemoryEntries(b.ID) {
+			if m.Fact == "Use synthetic fixtures" {
+				extracted++
+			}
+		}
+		if extracted != 1 {
+			t.Fatalf("extracted memory count = %d (all=%+v), want 1", extracted, mgr.MemoryEntries(b.ID))
+		}
+		if got := runnerStarts.Load(); got != 1 {
+			t.Fatalf("runnerStarts = %d after turn with inline <remember>, want 1 (no spurious auto-distill)", got)
+		}
+		// ScheduleAutoDistill enforces a 90s per-chat cooldown synchronously; if
+		// runBotStream had spuriously called it on EventDone, this explicit call
+		// would be throttled instead of firing the auto executor immediately.
+		mgr.ScheduleAutoDistill(b.ID, chatID)
+		select {
+		case <-autoFired:
+		case <-time.After(2 * time.Second):
+			t.Fatal("ScheduleAutoDistill cooldown was already consumed by a spurious completion pass")
+		}
+		// Wait for the background distillation pass to finish persisting
+		// LastDistilledMsgID before t.TempDir() cleanup removes the bot dir.
+		frameUntil(t, tt, "auto distill persistence", func() bool {
+			cur := mgr.BotByID(b.ID)
+			return cur != nil && len(cur.Chats) > 0 && cur.Chats[0].LastDistilledMsgID == last.ID
+		})
+		if got := runnerStarts.Load(); got != 2 {
+			t.Fatalf("runnerStarts = %d, want 2 (chat turn + explicit post-turn distill)", got)
+		}
+	})
+
+	t.Run("status-only-compact", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		b, err := mgr.CreateBot(bots.CreateBotInput{Name: "CompactBot", Provider: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatID := b.Chats[0].ID
+		a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventStatus, StatusKey: "chat.statusContextCompacted"})
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		})
+		key := a.botRunKey(botViewChat, b.ID+":"+chatID)
+		a.openBotChat(b.ID, chatID)
+		a.startBotChatTurn(b, chatID, "/compact")
+		frameUntil(t, tt, "compact finish", func() bool { return !a.isBotRunActive(key) })
+
+		msgs := mgr.BotByID(b.ID).Chats[0].Messages
+		last := msgs[len(msgs)-1]
+		if want := a.t("chat.statusContextCompacted"); last.Text != want {
+			t.Fatalf("Text = %q, want %q (must not fall back to No output)", last.Text, want)
+		}
+	})
+
+	t.Run("goal-fallback", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		b, err := mgr.CreateBot(bots.CreateBotInput{Name: "GoalBot", Provider: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatID := b.Chats[0].ID
+		a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventGoalFallback, Text: "/goal synthetic"})
+				emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		})
+		key := a.botRunKey(botViewChat, b.ID+":"+chatID)
+		a.openBotChat(b.ID, chatID)
+		a.startBotChatTurn(b, chatID, "/goal synthetic")
+		frameUntil(t, tt, "goal fallback finish", func() bool { return !a.isBotRunActive(key) })
+
+		msgs := mgr.BotByID(b.ID).Chats[0].Messages
+		last := msgs[len(msgs)-1]
+		if want := a.t("goal.tuiOnly"); !last.Failed || last.Text != want {
+			t.Fatalf("last = %+v, want Failed=true Text=%q", last, want)
+		}
+	})
+}
+
+func TestDesktopBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
+	runExec := func(t *testing.T, events []agent.Event) (string, error) {
+		t.Helper()
+		a, _ := newHeadlessApp(false, "en")
+		defer a.Close()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.InitBotsManager(mgr)
+		a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for _, ev := range events {
+					emit(ev)
+				}
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		})
+		return a.newDesktopBotExecutor()(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "synthetic", t.TempDir())
+	}
+
+	t.Run("replace-block-and-retry-clear", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, BlockID: "b-1", Text: "partial"},
+			{Kind: agent.EventText, BlockID: "b-1", Text: "", ReplaceBlock: true},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "draft"},
+			{Kind: agent.EventText, BlockID: "b-2", Text: "verified output", ReplaceBlock: true},
+			{Kind: agent.EventDone},
+		})
+		if err != nil || out != "verified output" {
+			t.Fatalf("got (%q, %v), want (%q, nil)", out, err, "verified output")
+		}
+	})
+
+	t.Run("error-after-partial-text-returns-error", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "partial before failure"},
+			{Kind: agent.EventError, Err: "provider crashed"},
+			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
+		})
+		if err == nil || !strings.Contains(err.Error(), "provider crashed") || out != "" {
+			t.Fatalf("got (%q, %v), want error", out, err)
+		}
+	})
+
+	t.Run("error-text-fallback-after-partial-text", func(t *testing.T) {
+		_, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "partial"},
+			{Kind: agent.EventError, Text: "synthetic text error"},
+			{Kind: agent.EventDone},
+		})
+		if err == nil || !strings.Contains(err.Error(), "synthetic text error") {
+			t.Fatalf("got %v, want synthetic text error", err)
+		}
+	})
+
+	t.Run("outcome-after-partial-text-returns-error", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "partial truncated"},
+			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
+		})
+		if err == nil || !strings.Contains(err.Error(), string(agent.TurnFailed)) || out != "" {
+			t.Fatalf("got (%q, %v), want TurnFailed error", out, err)
+		}
+	})
+
+	t.Run("drops-pre-tool-narration-before-ok", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "I will verify pending items and drafts first."},
+			{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "shell"},
+			{Kind: agent.EventToolEnd, ToolID: "t1"},
+			{Kind: agent.EventText, Text: "OK"},
+			{Kind: agent.EventDone},
+		})
+		if err != nil || out != "OK" {
+			t.Fatalf("got (%q, %v), want (%q, nil)", out, err, "OK")
+		}
+	})
+
+	t.Run("drops-pre-tool-narration-when-post-tool-empty", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "Checking inbox with verify workflow."},
+			{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "mcp"},
+			{Kind: agent.EventToolEnd, ToolID: "t1"},
+			{Kind: agent.EventDone},
+		})
+		if err != nil || out != "" {
+			t.Fatalf("got (%q, %v), want (\"\", nil)", out, err)
+		}
+	})
+}
+
+func TestAutomationModalSilentToggleAndPromptDocs(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-zh", false, "zh-Hans"},
+		{"dark-en", true, "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Watcher", Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Verify buildBotTurnPrompt advertises --silent so agents can configure it autonomously.
+			turnPrompt := buildBotTurnPrompt(bot, tc.locale, "create a quiet monitor", true)
+			if !strings.Contains(turnPrompt, "--silent") {
+				t.Fatalf("buildBotTurnPrompt missing --silent CLI flag documentation")
+			}
+
+			a.setActivePage("bots")
+			a.openBotChat(bot.ID, bot.Chats[0].ID)
+			tt.Frame()
+
+			// Open create automation modal via inspector button.
+			a.openAutomationModal(nil)
+			tt.Frame()
+			if a.bots.autoSilentWhenOK.Peek() {
+				t.Fatalf("expected silent toggle to default to false on create")
+			}
+
+			// Fill title + prompt and toggle "Stay silent when OK" ON.
+			a.bots.autoTitle.Set("Inbox Watch")
+			a.bots.autoPrompt.Set("Check urgent emails and report only actionable items")
+			if err := tt.Click(a.t("bots.auto.silentLabel")); err != nil {
+				t.Fatalf("click silent switch %q: %v", a.t("bots.auto.silentLabel"), err)
+			}
+			tt.Frame()
+			if !a.bots.autoSilentWhenOK.Peek() {
+				t.Fatalf("expected silent toggle to be true after click")
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tt.Advance(400 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "automation-silent-modal-"+tc.name+".png"), tt.Image())
+			}
+
+			// Save and verify SilentWhenOK=true persisted.
+			if err := tt.Click(a.t("bots.auto.saveBtn")); err != nil {
+				t.Fatalf("click saveBtn: %v", err)
+			}
+			tt.Frame()
+			saved := mgr.BotByID(bot.ID).Automations
+			if len(saved) != 1 || !saved[0].SilentWhenOK {
+				t.Fatalf("expected saved automation with SilentWhenOK=true, got %+v", saved)
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tt.Advance(400 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "automation-silent-inspector-"+tc.name+".png"), tt.Image())
+			}
+
+			// Re-open edit modal and verify SilentWhenOK=true loads, then toggle OFF and save.
+			cp := saved[0]
+			a.openAutomationModal(&cp)
+			tt.Frame()
+			if !a.bots.autoSilentWhenOK.Peek() {
+				t.Fatalf("expected edit modal to load SilentWhenOK=true")
+			}
+			if err := tt.Click(a.t("bots.auto.silentLabel")); err != nil {
+				t.Fatalf("toggle silent switch off: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.auto.saveBtn")); err != nil {
+				t.Fatalf("save edited automation: %v", err)
+			}
+			tt.Frame()
+			afterEdit := mgr.BotByID(bot.ID).Automations
+			if len(afterEdit) != 1 || afterEdit[0].SilentWhenOK {
+				t.Fatalf("expected edited automation with SilentWhenOK=false, got %+v", afterEdit)
+			}
+		})
+	}
+}
+
+func TestApplyAgentEventDeclinesEmptyQuestionRequest(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := &Thread{ID: "mock-thread", Status: StatusRunning}
+	msg := &Message{ID: "mock-msg"}
+	empty := &captureQuestionReply{pending: true}
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventQuestions, QuestionRequest: empty}, nil, false)
+	if empty.Pending() || empty.answers != nil {
+		t.Fatalf("empty QuestionRequest was not declined: pending=%v answers=%v", empty.Pending(), empty.answers)
+	}
+}
+
+func TestBotTriggerHeadersLocalAndLegacy(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name           string
+		dark           bool
+		locale         string
+		wantLookAround string
+	}{
+		{"light-en", false, "en", "Look around"},
+		{"dark-zh", true, "zh-Hans", "定期巡检"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			a.InitBotsManager(mgr)
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "DigestBot", Provider: "claude", OwnerName: "Owner"})
+			if err != nil {
+				t.Fatalf("CreateBot: %v", err)
+			}
+			chatID := bot.Chats[0].ID
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				ID:        "msg-plain-1",
+				Kind:      "assistant",
+				BotID:     bot.ID,
+				Text:      "Synthetic regular assistant update before background runs.",
+				CreatedAt: now.Add(-15 * time.Minute),
+			})
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				ID:        "auto-legacy-1",
+				Kind:      "assistant",
+				BotID:     bot.ID,
+				Text:      "**[Daily digest]**\n\nSynthetic digest summary body.",
+				CreatedAt: now.Add(-10 * time.Minute),
+			})
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				ID:        "look-legacy-1",
+				Kind:      "assistant",
+				BotID:     bot.ID,
+				Text:      "**[Look around]**\n\nSynthetic idle check finding.",
+				CreatedAt: now.Add(-5 * time.Minute),
+			})
+			_, _ = mgr.AppendChatMessage(bot.ID, chatID, bots.BotMessage{
+				ID:           "auto-stream-1",
+				Kind:         "assistant",
+				TriggerKind:  bots.TriggerAutomation,
+				TriggerLabel: "Nightly check",
+				BotID:        bot.ID,
+				Streaming:    true,
+				CreatedAt:    now,
+			})
+
+			a.openBotChat(bot.ID, chatID)
+			tt.Frame()
+
+			if !tt.HasText("Daily digest") {
+				t.Fatalf("expected automation pill label 'Daily digest', got %q", tt.Texts())
+			}
+			if tt.HasText("[Daily digest]") {
+				t.Fatalf("legacy bracketed '[Daily digest]' should not render in transcript")
+			}
+			if !tt.HasText(tc.wantLookAround) {
+				t.Fatalf("expected localized Look-around pill %q, got %q", tc.wantLookAround, tt.Texts())
+			}
+			if tt.HasText("[Look around]") {
+				t.Fatalf("legacy bracketed '[Look around]' should not render in transcript")
+			}
+			if !tt.HasText("Nightly check") {
+				t.Fatalf("expected streaming automation pill 'Nightly check', got %q", tt.Texts())
+			}
+			if !tt.HasText("Synthetic digest summary body.") || !tt.HasText("Synthetic idle check finding.") {
+				t.Fatalf("expected clean response bodies to render, got %q", tt.Texts())
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot_trigger_headers_"+tc.name+".png"), tt.Image())
+			}
+
+			// Copy action on a legacy automation message must copy only the clean body.
+			copyChat, err := mgr.CreateChat(bot.ID, "Copy check")
+			if err != nil {
+				t.Fatalf("CreateChat: %v", err)
+			}
+			_, _ = mgr.AppendChatMessage(bot.ID, copyChat.ID, bots.BotMessage{
+				ID:        "auto-copy-1",
+				Kind:      "assistant",
+				BotID:     bot.ID,
+				Text:      "**[Daily digest]**\n\nSynthetic digest summary body.",
+				CreatedAt: now,
+			})
+			a.openBotChat(bot.ID, copyChat.ID)
+			tt.Frame()
+			tt.SetClipboard("")
+			if err := tt.Click(a.t("chat.copyResponse")); err != nil {
+				t.Fatalf("click copy response: %v", err)
+			}
+			if got := tt.Clipboard(); got != "Synthetic digest summary body." {
+				t.Fatalf("copied text = %q, want clean body without brackets", got)
+			}
 		})
 	}
 }

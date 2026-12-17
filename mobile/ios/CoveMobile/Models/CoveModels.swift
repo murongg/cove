@@ -479,6 +479,7 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var modelID: String = ""
     public var effort: String = ""
     public var hostPermissionMode: String? = nil
+    public var permissions: [PermissionMode]? = nil
     public var status: ThreadStatus
     public var timeLabel: String
     public var added: Int

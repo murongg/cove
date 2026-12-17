@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/config"
 
@@ -599,6 +600,96 @@ func TestMarkdownFileLinksPreviewTextAndOpenBinaryExternally(t *testing.T) {
 	}
 }
 
+func TestBotFileLinksUseMessageWorkdirWithoutOpeningChatPreview(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		defer app.Close()
+		app.ShowDiff = false
+		app.activeThread().WorktreePath = t.TempDir()
+		mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.InitBotsManager(mgr)
+		bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Example", Provider: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		home, worktree := mgr.Store().BotDir(bot.Slug), t.TempDir()
+		for _, dir := range []string{home, worktree, app.activeThread().WorktreePath} {
+			if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("example\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		msg := bots.BotMessage{ID: "msg-example", Kind: "assistant", BotID: bot.ID, Text: "[Notes](notes.txt#L1)"}
+		chatID := bot.Chats[0].ID
+		if _, err := mgr.AppendChatMessage(bot.ID, chatID, msg); err != nil {
+			t.Fatal(err)
+		}
+		worker, err := mgr.RegisterWorker(bot.ID, bots.BotWorker{WorktreePath: worktree, Messages: []bots.BotMessage{msg}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		group, err := mgr.CreateGroup("Example group", []string{bot.ID}, "mention")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.AppendGroupMessage(group.ID, msg); err != nil {
+			t.Fatal(err)
+		}
+
+		var opened []string
+		app.openURLFunc = func(path string) { opened = append(opened, path) }
+		link := trackMarkdownLink(app, "notes.txt#L1")
+		check := func(dir string) {
+			t.Helper()
+			*link = ui.Rect{}
+			tester.Frame()
+			if link.W == 0 {
+				t.Fatal("missing file link")
+			}
+			point := markdownIconCenter(app, *link)
+			tester.RightClickAt(point)
+			menu := tester.Menu()
+			if slices.Contains(menu, app.t("link.previewInPanel")) || !slices.Contains(menu, app.t("link.openInEditor")) {
+				t.Fatalf("unexpected bot file menu: %v", menu)
+			}
+			if err := tester.ChooseMenuItem(app.t("link.openFile")); err != nil {
+				t.Fatal(err)
+			}
+			tester.ClickAt(point)
+			want := filepath.Join(dir, "notes.txt")
+			if !slices.Equal(opened, []string{want, want}) || app.ShowDiff || app.PreviewFile != nil {
+				t.Fatalf("expected both clicks to open %q externally, got %v, panel=%v", want, opened, app.ShowDiff)
+			}
+			opened = nil
+		}
+		app.openBotChat(bot.ID, chatID)
+		check(home)
+		app.openBotWorker(bot.ID, worker.ID)
+		check(worktree)
+		app.openBotGroup(group.ID)
+		check(home)
+	}
+}
+
+func trackMarkdownLink(app *App, dest string) *ui.Rect {
+	var linkRect ui.Rect
+	icon := app.MarkdownOpts.LinkIcon
+	app.MarkdownOpts.LinkIcon = func(url string, size float32) (markdown.InlineObject, bool) {
+		obj, ok := icon(url, size)
+		if ok && url == dest {
+			draw := obj.Draw
+			obj.Draw = func(p *ui.Painter, rect ui.Rect) {
+				linkRect = rect
+				draw(p, rect)
+			}
+		}
+		return obj, ok
+	}
+	return &linkRect
+}
+
 func TestMarkdownFileLinkUsesItsPaneWorktree(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	first, second := app.Threads[0], app.Threads[1]
@@ -614,19 +705,7 @@ func TestMarkdownFileLinkUsesItsPaneWorktree(t *testing.T) {
 	app.openEditorFileFunc = func(_ int, path string, _, _ int) {
 		t.Errorf("file link launched an external editor for %q", path)
 	}
-	var linkRect ui.Rect
-	icon := app.MarkdownOpts.LinkIcon
-	app.MarkdownOpts.LinkIcon = func(dest string, size float32) (markdown.InlineObject, bool) {
-		obj, ok := icon(dest, size)
-		if ok && dest == "notes.txt" {
-			draw := obj.Draw
-			obj.Draw = func(p *ui.Painter, rect ui.Rect) {
-				linkRect = rect
-				draw(p, rect)
-			}
-		}
-		return obj, ok
-	}
+	linkRect := trackMarkdownLink(app, "notes.txt")
 	first.Messages = []*Message{{ID: "m-file-link", Text: "[Example notes](notes.txt)"}}
 	second.Messages = nil
 	left := app.focusedPane()
@@ -638,7 +717,7 @@ func TestMarkdownFileLinkUsesItsPaneWorktree(t *testing.T) {
 		t.Fatalf("expected the second pane focused with the first pane link visible, got thread=%s link=%+v", app.activeThread().ID, linkRect)
 	}
 
-	tester.ClickAt(markdownIconCenter(app, linkRect))
+	tester.ClickAt(markdownIconCenter(app, *linkRect))
 	pf := app.activePreviewFile()
 	if app.focusedPane() != left || app.activeThread() != first || pf == nil || pf.PanelDiff.New.String() != "text from the first worktree\n" {
 		t.Fatalf("expected preview from the clicked pane, got thread=%s file=%+v", app.activeThread().ID, pf)

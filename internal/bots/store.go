@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/config"
 )
 
 const (
@@ -33,16 +36,13 @@ const (
 	tidyUndoRelPath       = "memory/.tidy-undo/MEMORY.md"
 )
 
-// DefaultBotsDir returns COVE_BOTS_DIR when set, otherwise ~/.cove/bots.
+// DefaultBotsDir resolves the same preferences and legacy workspace as the desktop.
 func DefaultBotsDir() string {
-	if envDir := strings.TrimSpace(os.Getenv("COVE_BOTS_DIR")); envDir != "" {
-		return envDir
+	if path, err := config.DefaultPath(); err == nil {
+		return WorkspaceDir(path)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return filepath.Join(".", ".cove", "bots")
-	}
-	return filepath.Join(home, ".cove", "bots")
+	home, _ := os.UserHomeDir()
+	return WorkspaceDir(filepath.Join(home, ".cove", "preferences.json"))
 }
 
 // Store persists Bots, Groups, Markdown memory files, and run logs atomically on disk.
@@ -227,18 +227,45 @@ func (s *Store) SaveBotItems(bot *Bot) error {
 
 // LoadBotSidecars reads automations.json, MEMORY.md, and items.json for slug.
 func (s *Store) LoadBotSidecars(slug string) (autos []Automation, mems []MemoryEntry, items []BotItem, ok bool) {
+	b := &Bot{Slug: slug}
+	_, err := s.refreshSidecars(b)
+	return b.Automations, b.Memories, b.Items, err == nil
+}
+
+func (s *Store) refreshSidecars(b *Bot) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	dir := s.BotDir(SanitizeSlug(slug))
-	if _, err := os.Stat(dir); err != nil {
-		return nil, nil, nil, false
+	dir := s.BotDir(b.Slug)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return false, err
 	}
-	_ = readJSONIfExists(filepath.Join(dir, automationsFileName), &autos)
-	if raw, err := os.ReadFile(filepath.Join(dir, memoryFileName)); err == nil {
-		mems = ParseMemoryMarkdown(string(raw))
+	// Windows can report every child as missing when a file occupies the bot directory.
+	if !info.IsDir() {
+		return false, fmt.Errorf("bot path is not a directory: %s", dir)
 	}
-	_ = readJSONIfExists(filepath.Join(dir, itemsFileName), &items)
-	return autos, mems, items, true
+	var autos []Automation
+	var items []BotItem
+	if err := readJSONIfExists(filepath.Join(dir, automationsFileName), &autos); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if err := readJSONIfExists(filepath.Join(dir, itemsFileName), &items); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, memoryFileName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	changed := !reflect.DeepEqual(b.Automations, autos) || !reflect.DeepEqual(b.Items, items)
+	if changed {
+		b.Automations, b.Items = autos, items
+	}
+	// Markdown stores dates and facts only. Keep live IDs while the text is unchanged.
+	if string(raw) != FormatMemoryMarkdown(b.Memories) {
+		b.Memories = ParseMemoryMarkdown(string(raw))
+		changed = true
+	}
+	return changed, nil
 }
 
 // QueuePendingOffer appends a connector offer into <botDir>/.pending-offers.json
@@ -607,9 +634,10 @@ func RenderManagedAgentsMD(bot *Bot, homeDir string) string {
 	b.WriteString("\n## Cove Bot CLI Commands\n")
 	b.WriteString("Use the `cove` CLI (pre-configured via environment variables for this bot) instead of hand-editing JSON or MEMORY.md:\n")
 	b.WriteString("- Schedules & one-shot reminders:\n")
-	b.WriteString("  - `cove automations create --name \"...\" --trigger \"daily|weekdays|weekly|hourly|<5-field cron>\" [--time HH:MM] [--day 0-6] [--precheck \"<shell cmd>\"] --prompt \"...\"`\n")
-	b.WriteString("  - `cove automations create --name \"...\" --once --by \"+10m|<RFC3339|YYYY-MM-DD HH:MM>\" --prompt \"...\"`\n")
-	b.WriteString("  - `cove automations list | edit --id <id> ... | toggle --id <id> | remove --id <id> | run --id <id>`\n")
+	b.WriteString("  - `cove automations create --name \"...\" --trigger \"daily|weekdays|weekly|hourly|<5-field cron>\" [--time HH:MM] [--day 0-6] [--precheck \"<shell cmd>\"] [--silent] --prompt \"...\"`\n")
+	b.WriteString("  - `cove automations create --name \"...\" --once --by \"+10m|<RFC3339|YYYY-MM-DD HH:MM>\" [--silent] --prompt \"...\"`\n")
+	b.WriteString("  - `cove automations list | edit --id <id> [--silent|--no-silent] ... | toggle --id <id> | remove --id <id> | run --id <id>`\n")
+	b.WriteString("  - Use `--silent` for monitoring/polling checks that should stay quiet in Home Chat when nothing requires attention (reply `NO_REPLY` with no pre-tool narration when OK).\n")
 	b.WriteString("- Durable memory:\n")
 	b.WriteString("  - `cove bot memory add --fact \"...\"`\n")
 	b.WriteString("  - `cove bot memory list`\n")
@@ -625,7 +653,7 @@ func RenderManagedAgentsMD(bot *Bot, homeDir string) string {
 	b.WriteString("  - `cove bot connectors --offer <github|vercel|linear|notion|slack|...> [--reason \"...\"]` (shows an inline Connect card in chat when a service is not connected yet)\n")
 	b.WriteString("  - `cove bot tools list | add --url \"https://...\" [--name \"...\"] | add --command \"npx\" --args \"...\" [--name \"...\"] | rm --kind <kind>`\n")
 	b.WriteString("- Event-driven triggers & bot collaboration:\n")
-	b.WriteString("  - `cove automations create --name \"...\" --on \"github.review_requested|github.ci_failed|linear.assigned\" [--filter \"owner/repo\"] --prompt \"...\"`\n")
+	b.WriteString("  - `cove automations create --name \"...\" --on \"github.review_requested|github.ci_failed|linear.assigned\" [--filter \"owner/repo\"] [--silent] --prompt \"...\"`\n")
 	b.WriteString("  - `cove bot list` | `cove bot ask --to <bot-slug> --prompt \"...\"` | `cove bot create --offer --name \"...\" --purpose \"...\"`\n")
 	b.WriteString("- Durable preferences learned during chat may be tagged with `<remember>fact</remember>` (auto-saved to MEMORY.md and hidden from reply text).\n")
 	b.WriteString("\n[Managed by Cove — CLAUDE.md points to @AGENTS.md]\n")
@@ -750,4 +778,20 @@ func newID() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+func (s *Store) saveAllowlist(bot *Bot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.currentMeta(bot)
+	if err != nil {
+		return err
+	}
+	current.WhoCanAsk = bot.WhoCanAsk
+	current.UpdatedAt = time.Now().UTC()
+	if err := writeJSONAtomic(filepath.Join(s.BotDir(bot.Slug), botMetaFileName), current); err != nil {
+		return err
+	}
+	bot.UpdatedAt = current.UpdatedAt
+	return nil
 }

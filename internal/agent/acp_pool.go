@@ -192,6 +192,7 @@ type acpPersistentWorker struct {
 
 	commands acpCommandSet
 	session  atomic.Pointer[acpSessionResult]
+	modeMu   sync.Mutex
 	lastMode string
 	canSteer bool
 
@@ -626,10 +627,8 @@ func startACPWithPool(
 
 			switch upd.SessionUpdate {
 			case "current_mode_update", "config_option_update":
-				if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes {
-					if snapshot := worker.updateSessionConfig(env.SessionID, upd); snapshot != nil {
-						emit(snapshot.configEvent(req.Provider))
-					}
+				if snapshot := worker.updateSessionConfig(env.SessionID, upd); snapshot != nil {
+					emit(snapshot.configEvent(req.Provider))
 				}
 			case "agent_thought_chunk":
 				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
@@ -720,14 +719,17 @@ func startACPWithPool(
 			permSeq++
 			apID := fmt.Sprintf("acp-ap-%d", permSeq)
 			ch := make(chan string, 1)
-			pendingPerms[apID] = &acpPendingPerm{options: p.Options, ch: ch}
+			pendingPerms[apID] = &acpPendingPerm{requestID: normalizeRPCID(rawID), options: p.Options, ch: ch}
 			permMu.Unlock()
 
 			emit(buildACPApprovalEvent(apID, cfg.ProviderName, p, req.WorktreePath))
 
 			go func(idCopy json.RawMessage) {
 				select {
-				case optID := <-ch:
+				case optID, ok := <-ch:
+					if !ok {
+						return
+					}
 					if optID != "" {
 						_ = worker.writeJSON(map[string]any{
 							"jsonrpc": "2.0",
@@ -758,6 +760,9 @@ func startACPWithPool(
 			if msg.Method == "session/request_permission" {
 				handlePerm(msg.ID, msg.Params)
 				return true
+			}
+			if msg.Method == "$/cancel_request" {
+				cancelACPPendingPerms(&permMu, pendingPerms, msg.Params)
 			}
 			return questions.handle(req.Provider, msg)
 		}, func(line string) {
@@ -803,30 +808,36 @@ func startACPWithPool(
 				if err != nil {
 					return err
 				}
-				worker.session.Store(&session)
-				worker.lastMode = ""
+				worker.storeSession(&session)
 			}
 			session = worker.session.Load()
 			sid := session.SessionID
 			targetMode := cfg.ModeID
 			var modes []acpAvailableCommand
 			if req.Provider == ProviderCline {
-				modes, targetMode, req.Prompt = clineModeCommands(*session, req.Prompt)
+				var cmdMode string
+				modes, cmdMode, req.Prompt = clineModeCommands(*session, req.Prompt)
+				// Only override the picker-selected mode when the prompt invoked /act or /plan;
+				// keep req.Mode aligned so read-only enforcement matches the turn's requested mode.
+				if cmdMode != "" {
+					targetMode = cmdMode
+					req.Mode = WorkspaceMode(ProviderCline, cmdMode, false)
+				}
 			}
 			if cfg.ResolveMode != nil {
 				targetMode = cfg.ResolveMode(*session, targetMode)
 			}
 			mode := targetMode
-			if !cfg.ModePerTurn && mode == worker.lastMode {
+			// Never skip re-applying read-only plan/spec modes on pooled turns because
+			// an ACP CLI can silently exit plan/spec mode during a turn without notifying us.
+			if !cfg.ModePerTurn && !acpRequiresReadOnlyMode(req.Provider, req.Mode) && mode == worker.getLastMode() {
 				mode = ""
 			}
 			configured := *session
 			if err := configureACPSession(initCtx, worker.callRPC, &configured, cfg.Label, mode, req); err != nil {
 				return err
 			}
-			// A live notification received during setup may be newer than the setup snapshot.
-			worker.session.CompareAndSwap(session, &configured)
-			worker.lastMode = targetMode
+			worker.commitSessionSetup(session, &configured)
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
 			goals.bind(sid, emit)
@@ -834,7 +845,7 @@ func startACPWithPool(
 			if !worker.commands.prepareGoal(initCtx, &req, emit) {
 				return runCtx.Err()
 			}
-			if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes {
+			if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes || UsesWorkspaceModes(req.Provider) {
 				emit(worker.session.Load().configEvent(req.Provider))
 			}
 

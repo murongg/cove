@@ -99,7 +99,13 @@ func runFixtureACPServer() {
 			lastAddDirs = newP.AdditionalDirectories
 			sid = "acp-sess-101"
 			var configOptions []map[string]any
-			if scenario == "advertised_effort" {
+			if scenario == "opencode_modes" {
+				lastModeID = "configured"
+				configOptions = []map[string]any{{
+					"id": "mode", "category": "mode", "currentValue": lastModeID,
+					"options": []map[string]string{{"value": "configured"}, {"value": "Sample-X"}, {"value": "yolo"}},
+				}}
+			} else if scenario == "advertised_effort" {
 				configOptions = []map[string]any{{"id": "synthetic-effort", "category": "thought_level"}}
 			} else if scenario == "mimocode" || scenario == "fixture_cli_modes" {
 				configOptions = mimoOptions
@@ -204,6 +210,10 @@ func runFixtureACPServer() {
 			})
 
 		case "session/set_mode":
+			if scenario == "opencode_modes" {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "mode not found"}})
+				continue
+			}
 			var p struct {
 				ModeID string `json:"modeId"`
 			}
@@ -260,7 +270,7 @@ func runFixtureACPServer() {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/prompt":
-			if scenario == "fixture_cli_modes" {
+			if scenario == "fixture_cli_modes" || scenario == "opencode_modes" {
 				write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
 					"sessionId": sid,
 					"update": map[string]any{

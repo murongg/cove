@@ -51,11 +51,8 @@ type acpSessionResult struct {
 	SessionID     string                 `json:"sessionId"`
 	ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
 	Modes         struct {
-		CurrentModeID  PermissionMode `json:"currentModeId"`
-		AvailableModes []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"availableModes"`
+		CurrentModeID  PermissionMode          `json:"currentModeId"`
+		AvailableModes []acpConfigSelectOption `json:"availableModes"`
 	} `json:"modes"`
 	Models *struct {
 		AvailableModels []struct {
@@ -91,7 +88,21 @@ func (r acpSessionResult) configID(category string) string {
 	return r.configOptionByCategory(category).ID
 }
 
+func (o acpConfigOptionEntry) isBoolean() bool {
+	if strings.EqualFold(strings.TrimSpace(o.Type), "boolean") {
+		return true
+	}
+	var b bool
+	return len(o.CurrentValue) > 0 && json.Unmarshal(o.CurrentValue, &b) == nil
+}
+
 func (o acpConfigOptionEntry) acceptsValue(val string) bool {
+	// A missing option (zero struct) or boolean toggle must never accept string values;
+	// otherwise callers mistake absent options for valid selections and fall through
+	// into fallback configId guesses.
+	if o.ID == "" || o.isBoolean() {
+		return false
+	}
 	opts := o.allOptions()
 	if len(opts) == 0 {
 		return true
@@ -102,6 +113,35 @@ func (o acpConfigOptionEntry) acceptsValue(val string) bool {
 		}
 	}
 	return false
+}
+
+func (r acpSessionResult) effortConfigOption(provider Provider) acpConfigOptionEntry {
+	if provider == ProviderCursor {
+		return cursorEffortOption(r.ConfigOptions)
+	}
+	// A server can advertise both a boolean thinking toggle and a select effort
+	// option under thought_level; skip boolean toggles so string efforts never fail -32602.
+	var fallback acpConfigOptionEntry
+	for _, opt := range r.ConfigOptions {
+		if opt.Category != "thought_level" || opt.ID == "" || opt.isBoolean() {
+			continue
+		}
+		if len(opt.allOptions()) > 0 {
+			return opt
+		}
+		if fallback.ID == "" {
+			fallback = opt
+		}
+	}
+	if fallback.ID != "" {
+		return fallback
+	}
+	for _, opt := range r.ConfigOptions {
+		if (opt.ID == "thought_level" || opt.ID == "reasoning_effort") && !opt.isBoolean() {
+			return opt
+		}
+	}
+	return acpConfigOptionEntry{}
 }
 
 func (r acpSessionResult) availableModeIDs() []string {
@@ -122,7 +162,7 @@ func (r acpSessionResult) availableModeIDs() []string {
 		add(m.ID)
 	}
 	for _, opt := range r.ConfigOptions {
-		if opt.Category != "mode" {
+		if opt.Category != "mode" && opt.ID != "mode" {
 			continue
 		}
 		for _, choice := range opt.allOptions() {
@@ -263,8 +303,37 @@ type acpToolTracker struct {
 }
 
 type acpPendingPerm struct {
-	options []acpPermissionOption
-	ch      chan string
+	requestID string
+	options   []acpPermissionOption
+	ch        chan string
+}
+
+func normalizeRPCID(raw json.RawMessage) string {
+	return strings.TrimSpace(string(raw))
+}
+
+// cancelACPPendingPerms unblocks and removes any pending permission request
+// matching a $/cancel_request notification so waiter goroutines do not leak
+// and late UI clicks cannot write stale JSON-RPC responses.
+func cancelACPPendingPerms(permMu *sync.Mutex, pendingPerms map[string]*acpPendingPerm, rawParams json.RawMessage) {
+	var params struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if json.Unmarshal(rawParams, &params) != nil {
+		return
+	}
+	reqID := normalizeRPCID(params.RequestID)
+	if reqID == "" || reqID == "null" {
+		return
+	}
+	permMu.Lock()
+	for id, perm := range pendingPerms {
+		if perm.requestID == reqID {
+			delete(pendingPerms, id)
+			close(perm.ch)
+		}
+	}
+	permMu.Unlock()
 }
 
 // startACP runs any ACP-compatible local coding agent (`agy acp`, `opencode acp`,
@@ -327,6 +396,7 @@ func startACP(
 		pendingPerms    = map[string]*acpPendingPerm{}
 		sessionMu       sync.Mutex
 		sessionID       string
+		sessionState    atomic.Pointer[acpSessionResult]
 		suppressUpdates atomic.Bool
 		titles          sessionTitles
 		goals           acpGoals
@@ -526,6 +596,11 @@ func startACP(
 			}
 
 			switch upd.SessionUpdate {
+			case "current_mode_update", "config_option_update":
+				if _, snapshot := updateACPSessionConfig(&sessionState, env.SessionID, upd); snapshot != nil {
+					emit(snapshot.configEvent(req.Provider))
+				}
+
 			case "agent_thought_chunk":
 				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
 					emittedThought.Store(true)
@@ -850,7 +925,7 @@ func startACP(
 			permSeq++
 			apID := fmt.Sprintf("acp-ap-%d", permSeq)
 			ch := make(chan string, 1)
-			pendingPerms[apID] = &acpPendingPerm{options: p.Options, ch: ch}
+			pendingPerms[apID] = &acpPendingPerm{requestID: normalizeRPCID(rawID), options: p.Options, ch: ch}
 			permMu.Unlock()
 
 			ev := buildACPApprovalEvent(apID, cfg.ProviderName, p, req.WorktreePath)
@@ -860,7 +935,10 @@ func startACP(
 			// stdout scanner stays non-blocking and continues processing updates.
 			go func(idCopy json.RawMessage) {
 				select {
-				case optID := <-ch:
+				case optID, ok := <-ch:
+					if !ok {
+						return
+					}
 					if optID != "" {
 						_ = writeJSON(map[string]any{
 							"jsonrpc": "2.0",
@@ -923,6 +1001,7 @@ func startACP(
 						handleSessionUpdate(msg.Params)
 					case "$/cancel_request":
 						questionsHandler.cancel(msg.Params)
+						cancelACPPendingPerms(&permMu, pendingPerms, msg.Params)
 					}
 					if cfg.Notification != nil && !suppressUpdates.Load() {
 						sessionMu.Lock()
@@ -1043,6 +1122,8 @@ func startACP(
 			sessionMu.Lock()
 			sessionID = sid
 			sessionMu.Unlock()
+			initialSession := sessRes
+			sessionState.Store(&initialSession)
 
 			targetMode := cfg.ModeID
 			if cfg.ResolveMode != nil {
@@ -1051,6 +1132,9 @@ func startACP(
 			if err := configureACPSession(initCtx, callRPC, &sessRes, cfg.Label, targetMode, req); err != nil {
 				return err
 			}
+			configuredSession := sessRes
+			// A live notification received during setup may be newer than the setup snapshot.
+			sessionState.CompareAndSwap(&initialSession, &configuredSession)
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
 			goals.bind(sid, emit)
@@ -1058,8 +1142,8 @@ func startACP(
 			if !commands.prepareGoal(initCtx, &req, emit) {
 				return runCtx.Err()
 			}
-			if req.Provider == ProviderHermes {
-				emit(sessRes.configEvent(req.Provider))
+			if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes || UsesWorkspaceModes(req.Provider) {
+				emit(sessionState.Load().configEvent(req.Provider))
 			}
 
 			var preTurnState any
@@ -1402,8 +1486,97 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 	return session, nil
 }
 
+// requiredReadOnlyACPMode returns the canonical read-only mode label ("plan",
+// "spec", or Cursor's "ask") when req asks for a read-only planning/spec/ask
+// mode that must never silently fall back to a writable default.
+func requiredReadOnlyACPMode(req RunRequest) string {
+	if UsesWorkspaceModes(req.Provider) {
+		id, _ := WorkspaceSelection(req.Provider, req.Mode)
+		if strings.EqualFold(id, string(ModePlan)) {
+			return string(ModePlan)
+		}
+		return ""
+	}
+	norm := NormalizePermissionMode(req.Provider, req.Mode)
+	switch req.Provider {
+	case ProviderDroid:
+		if norm == ModeDroidSpec {
+			return "spec"
+		}
+	case ProviderAntigravity:
+		if norm == ModeAgyPlan {
+			return string(ModePlan)
+		}
+	case ProviderKimi:
+		if norm == ModeKimiPlan {
+			return string(ModePlan)
+		}
+	case ProviderCursor:
+		if norm == ModePlan {
+			return string(ModePlan)
+		}
+		// Cursor's "ask" is an explicit read-only mode distinct from its writable "agent" default.
+		if norm == ModeAsk {
+			return string(ModeAsk)
+		}
+	default:
+		if norm == ModePlan {
+			return string(ModePlan)
+		}
+	}
+	return ""
+}
+
+// acpRequiresReadOnlyMode reports whether the user requested a read-only
+// planning/spec/ask mode that must never silently fall back to a writable default.
+func acpRequiresReadOnlyMode(provider Provider, mode PermissionMode) bool {
+	return requiredReadOnlyACPMode(RunRequest{Provider: provider, Mode: mode}) != ""
+}
+
+// resolveACPMode reconciles a provider's hardcoded ACP mode ID against the
+// modes advertised by the server. When the server advertises modes and a
+// non-read-only mode is absent or renamed, it matches case-insensitively or
+// keeps the server's active mode instead of aborting every turn. Read-only
+// plan/spec/ask requests return "" without logging a fallback so configureACPSession
+// fails closed rather than silently inheriting a writable default.
+func resolveACPMode(label string, req RunRequest, onEvent func(Event)) func(acpSessionResult, string) string {
+	requiredReadOnly := requiredReadOnlyACPMode(req)
+	return func(sessRes acpSessionResult, desired string) string {
+		if desired == "" {
+			return ""
+		}
+		available := sessRes.availableModeIDs()
+		if len(available) == 0 {
+			return desired
+		}
+		for _, avail := range available {
+			if avail == desired {
+				return avail
+			}
+		}
+		for _, avail := range available {
+			if strings.EqualFold(avail, desired) {
+				return avail
+			}
+		}
+		if (requiredReadOnly == "" || !strings.EqualFold(desired, requiredReadOnly)) && onEvent != nil {
+			onEvent(Event{Kind: EventLog, Text: fmt.Sprintf("%s: mode %q unavailable, keeping current session mode", label, desired)})
+		}
+		return ""
+	}
+}
+
 func configureACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), sessRes *acpSessionResult, label, mode string, req RunRequest) error {
+	// A missing read-only mode must never inherit a writable session default.
+	requiredReadOnly := requiredReadOnlyACPMode(req)
+	if requiredReadOnly != "" && mode == "" {
+		if req.Provider == ProviderDroid {
+			return fmt.Errorf("%s: read-only spec/plan mode unavailable", label)
+		}
+		return fmt.Errorf("%s: read-only %s mode unavailable", label, requiredReadOnly)
+	}
 	sid := sessRes.SessionID
+	configOptionsKnown := len(sessRes.ConfigOptions) > 0
 	callSetup := func(method string, params map[string]any) error {
 		return callACPSetup(ctx, callRPC, method, params, nil)
 	}
@@ -1426,6 +1599,7 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		}
 		var changed acpSessionResult
 		if json.Unmarshal(resp.Result, &changed) == nil && changed.ConfigOptions != nil {
+			configOptionsKnown = true
 			sessRes.setConfigOptions(changed.ConfigOptions)
 		}
 		return nil
@@ -1440,7 +1614,15 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		// accepts mode; otherwise call session/set_mode directly.
 		modeOpt := sessRes.configOptionByCategory("mode")
 		if modeOpt.ID != "" && modeOpt.acceptsValue(mode) {
+			// Some servers acknowledge set_config_option with {} without echoing
+			// configOptions; set reportedMode beforehand so an echoed configOptions
+			// response still overrides it, and restore on error.
+			prevMode := sessRes.reportedMode
+			sessRes.reportedMode = PermissionMode(mode)
 			err = setConfig(modeOpt.ID, mode)
+			if err != nil {
+				sessRes.reportedMode = prevMode
+			}
 		} else {
 			err = callSetup("session/set_mode", map[string]any{
 				"sessionId": sid, "modeId": mode,
@@ -1503,20 +1685,15 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 			return fmt.Errorf("%s could not apply model %q: %w", label, model, err)
 		}
 	}
-	// OpenCode refreshes the allowed efforts when switching models. Keep its
-	// active level when a saved or inferred choice is absent from the new list.
-	if req.Provider == ProviderOpenCode && !sessRes.configOptionByCategory("thought_level").acceptsValue(effort) {
-		effort = ""
-	}
 	if effort != "" && !strings.HasSuffix(model, "-"+effort) && !strings.HasSuffix(model, "#"+effort) {
-		// Antigravity and Hermes use different configuration IDs for reasoning.
-		id := sessRes.configID("thought_level")
-		if req.Provider == ProviderCursor {
-			id = cursorEffortOption(sessRes.ConfigOptions).ID
-		}
-		if id != "" {
-			if err := setConfig(id, effort); err != nil {
-				return fmt.Errorf("%s could not apply reasoning effort: %w", label, err)
+		if configOptionsKnown || len(sessRes.ConfigOptions) > 0 {
+			// When the server advertised configOptions, treat that list as authoritative:
+			// skip reasoning effort if the active model omits thought_level, only offers
+			// a boolean toggle, or narrowed its select choices to exclude effort.
+			if opt := sessRes.effortConfigOption(req.Provider); opt.acceptsValue(effort) {
+				if err := setConfig(opt.ID, effort); err != nil {
+					return fmt.Errorf("%s could not apply reasoning effort: %w", label, err)
+				}
 			}
 		} else {
 			// When configOptions were omitted (e.g. standard session/load), try provider-appropriate IDs.
@@ -1560,6 +1737,10 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 				}
 			}
 		}
+	}
+	// Changing the model can also change the session's active mode.
+	if requiredReadOnly != "" && !strings.EqualFold(string(sessRes.reportedMode), mode) {
+		return fmt.Errorf("%s: expected read-only %s mode %q, got %q", label, requiredReadOnly, mode, sessRes.reportedMode)
 	}
 	return nil
 }

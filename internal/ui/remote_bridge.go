@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/git"
 	"cove/internal/remote"
@@ -1040,6 +1041,9 @@ func (d *desktopRemoteAdapter) convertThreadWithDiffsLocked(th *Thread, repoName
 		PRURL:          prURL,
 	}
 
+	if catalog := d.app.modeCatalog(th.Provider, d.app.effectiveWorkDir(th)); catalog != nil && len(catalog.modes) > 0 {
+		out.Permissions = core.ConvertPermissions(agent.WorkspacePermissions(agent.Provider(th.Provider), catalog.modes), d.app.t)
+	}
 	out.CanManageQueue = true
 	out.QueuedMessages = make([]core.Message, 0, len(th.Queue))
 	for _, msg := range th.Queue {
@@ -1990,6 +1994,33 @@ func (d *desktopRemoteAdapter) ResolveApproval(id, decision string) (core.Approv
 	}
 	d.app.publishRemoteEvent("approval.resolved", resolved)
 	return resolved, nil
+}
+
+// ResolveBotApproval unblocks a Desktop-owned Bot tool approval (stream or PreToolUse hook)
+// when resolved remotely via the Resident API, and refreshes Desktop's Bots manager/UI.
+func (d *desktopRemoteAdapter) ResolveBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool {
+	if d.app == nil {
+		return false
+	}
+	var resolved bool
+	var mgr *bots.Manager
+	_ = d.app.runOnUISync(ctx, true, func() {
+		resolved = d.app.resolveLocalBotApproval(hookApprovalID, allow)
+		if d.app.bots != nil {
+			mgr = d.app.bots.mgr
+		}
+		d.app.markSidebar()
+		d.app.markBots()
+	})
+	// Sync outside the UI frame so disk I/O never stalls rendering.
+	if mgr != nil {
+		mgr.SyncWorkspace()
+		d.app.postOnUI(func() {
+			d.app.markSidebar()
+			d.app.markBots()
+		})
+	}
+	return resolved
 }
 
 func (d *desktopRemoteAdapter) CommitAndPush(ctx context.Context, threadID, message string) (string, error) {

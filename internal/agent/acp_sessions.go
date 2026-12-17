@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 )
 
 type acpInitialization struct {
@@ -117,9 +118,52 @@ func (r acpSessionResult) hermesTiers() []ServiceTier {
 	return tiers
 }
 
+func (r acpSessionResult) activeMode() string {
+	return firstNonEmpty(string(r.reportedMode), r.configOption("mode").value(), string(r.Modes.CurrentModeID))
+}
+
+func (r acpSessionResult) applySessionUpdate(upd acpUpdate) (acpSessionResult, bool) {
+	next := r
+	switch upd.SessionUpdate {
+	case "current_mode_update":
+		if upd.CurrentModeID == "" {
+			return r, false
+		}
+		next.reportedMode = upd.CurrentModeID
+		return next, true
+	case "config_option_update":
+		if upd.ConfigOptions == nil {
+			return r, false
+		}
+		next.setConfigOptions(upd.ConfigOptions)
+		return next, true
+	default:
+		return r, false
+	}
+}
+
+func updateACPSessionConfig(state *atomic.Pointer[acpSessionResult], sessionID string, upd acpUpdate) (prev, next *acpSessionResult) {
+	for {
+		current := state.Load()
+		if current == nil || sessionID != current.SessionID {
+			return nil, nil
+		}
+		updated, changed := current.applySessionUpdate(upd)
+		if !changed {
+			return nil, nil
+		}
+		if state.CompareAndSwap(current, &updated) {
+			return current, &updated
+		}
+	}
+}
+
 func (r acpSessionResult) configEvent(provider Provider) Event {
-	mode := firstNonEmpty(string(r.reportedMode), r.configOption("mode").value(), string(r.Modes.CurrentModeID))
+	mode := r.activeMode()
 	config := &SessionConfig{Mode: PermissionMode(mode)}
+	if UsesWorkspaceModes(provider) {
+		config.Modes = r.workspaceModes()
+	}
 	if provider == ProviderHermes {
 		config.ServiceTiers = r.hermesTiers()
 		config.CurrentTier = r.configOption("service_tier").value()
@@ -131,27 +175,49 @@ func (r acpSessionResult) configEvent(provider Provider) Event {
 	return Event{Kind: EventSessionConfig, SessionID: r.SessionID, SessionConfig: config}
 }
 
+func (w *acpPersistentWorker) getLastMode() string {
+	w.modeMu.Lock()
+	defer w.modeMu.Unlock()
+	return w.lastMode
+}
+
+func (w *acpPersistentWorker) storeSession(session *acpSessionResult) {
+	w.modeMu.Lock()
+	w.session.Store(session)
+	w.lastMode = ""
+	w.modeMu.Unlock()
+}
+
+func (w *acpPersistentWorker) commitSessionSetup(expected, configured *acpSessionResult) {
+	w.modeMu.Lock()
+	defer w.modeMu.Unlock()
+	// A live notification received during setup may be newer than the setup snapshot.
+	// Hold modeMu across the CAS and lastMode update so concurrent mode updates from
+	// the stdout reader cannot be overwritten by a stale setup value.
+	if w.session.CompareAndSwap(expected, configured) {
+		w.lastMode = configured.activeMode()
+	} else if latest := w.session.Load(); latest != nil {
+		w.lastMode = latest.activeMode()
+	}
+}
+
 func (w *acpPersistentWorker) updateSessionConfig(sessionID string, upd acpUpdate) *acpSessionResult {
-	for {
-		current := w.session.Load()
-		if current == nil || sessionID != current.SessionID {
-			return nil
-		}
-		next := *current
-		switch upd.SessionUpdate {
-		case "current_mode_update":
-			if upd.CurrentModeID == "" {
-				return nil
-			}
-			next.reportedMode = upd.CurrentModeID
-		case "config_option_update":
-			if upd.ConfigOptions == nil {
-				return nil
-			}
-			next.setConfigOptions(upd.ConfigOptions)
-		}
-		if w.session.CompareAndSwap(current, &next) {
-			return &next
+	w.modeMu.Lock()
+	defer w.modeMu.Unlock()
+	_, next := updateACPSessionConfig(&w.session, sessionID, upd)
+	if next == nil {
+		return nil
+	}
+	// A mid-turn mode or config update can drift the server's active mode away
+	// from worker.lastMode. Record the newly reported mode (or invalidate if
+	// unspecified) so the next pooled turn re-applies the requested mode.
+	switch upd.SessionUpdate {
+	case "current_mode_update":
+		w.lastMode = string(upd.CurrentModeID)
+	case "config_option_update":
+		if opt := next.configOption("mode"); opt.ID != "" {
+			w.lastMode = opt.value()
 		}
 	}
+	return next
 }

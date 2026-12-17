@@ -474,6 +474,10 @@ func extractLinkedLocalImagesFromDoc(doc *parser.Document, worktreePath string) 
 // file:// URLs, ~/ and absolute/worktree-relative paths, data:image URIs, and
 // remote http(s) images.
 func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
+	return a.loadMarkdownImageAt(rawURL, a.currentRenderWorktreePath())
+}
+
+func (a *App) loadMarkdownImageAt(rawURL, worktree string) (ui.ImageSource, error) {
 	s := cleanMarkdownDest(rawURL)
 	if s == "" {
 		return nil, os.ErrNotExist
@@ -486,10 +490,6 @@ func (a *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		return ui.DecodeImage(data)
 	}
 
-	var worktree string
-	if th := a.activeThread(); th != nil {
-		worktree = th.WorktreePath
-	}
 	localPath := resolveLocalFilePath(s, worktree)
 	if localPath == "" {
 		return nil, os.ErrNotExist
@@ -555,6 +555,14 @@ func (a *App) currentRenderThread() *Thread {
 }
 
 func (a *App) currentRenderWorktreePath() string {
+	if a.renderingThread != nil {
+		// When a render context explicitly binds a thread (e.g. a quick chat or
+		// deleted bot with an empty WorktreePath), never fall through to activeThread.
+		if a.renderingWorktreePath != "" {
+			return a.renderingWorktreePath
+		}
+		return a.renderingThread.WorktreePath
+	}
 	if a.renderingWorktreePath != "" {
 		return a.renderingWorktreePath
 	}
@@ -1162,7 +1170,9 @@ func (a *App) renderMessageImageGalleryPaths(pal components.Palette, t *Thread, 
 						Label(baseName).
 						Style(style.Cursor(style.CursorPointer), style.Background(pal.SurfaceMuted)).
 						OnClick(func() {
-							a.openImageLightbox(imgPath)
+							// Scope gallery navigation to this message's thread so clicking
+							// from a non-focused split pane never pulls activeThread images.
+							a.openImageLightboxWithList(collectThreadImages(t), imgPath)
 							a.markOverlays()
 						})
 
@@ -1183,7 +1193,7 @@ func (a *App) renderMessageImageGalleryPaths(pal components.Palette, t *Thread, 
 							Label(baseName).
 							Style(style.Grow(1), style.MinWidth(0), style.Cursor(style.CursorPointer)).
 							OnClick(func() {
-								a.openImageLightbox(imgPath)
+								a.openImageLightboxWithList(collectThreadImages(t), imgPath)
 								a.markOverlays()
 							})
 						labelBtn.Children(func() {

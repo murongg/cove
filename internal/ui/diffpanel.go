@@ -2,6 +2,8 @@ package coveui
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"cove/internal/components"
 
@@ -12,6 +14,21 @@ import (
 )
 
 func diffPath(file *DiffFile) string { return file.Path }
+
+func markdownPreviewBaseDir(worktreePath, relPath string) string {
+	wt := strings.TrimSpace(worktreePath)
+	p := strings.TrimSpace(relPath)
+	if p != "" {
+		fp := filepath.FromSlash(p)
+		if filepath.IsAbs(fp) {
+			return filepath.Dir(filepath.Clean(fp))
+		}
+		if wt != "" {
+			return filepath.Dir(filepath.Join(expandHome(wt), fp))
+		}
+	}
+	return wt
+}
 
 func inspectorTitleBar() ui.Element {
 	bar := ui.Current().TitleBar()
@@ -296,11 +313,14 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				}
 				if a.isShowingMarkdownPreview(t, cur) {
 					rawMD := cur.PanelDiff.New.String()
-					prevThread, prevWT := a.renderingThread, a.renderingWorktreePath
-					a.renderingThread, a.renderingWorktreePath = t, t.WorktreePath
-					defer func() {
-						a.renderingThread, a.renderingWorktreePath = prevThread, prevWT
-					}()
+					baseDir := markdownPreviewBaseDir(t.WorktreePath, cur.Path)
+					// Resolve relative links, images, and code spans against the
+					// previewed Markdown file's directory while retaining Thread.ID
+					// and RepoID for preview display paths and #PR references.
+					previewThread := *t
+					previewThread.WorktreePath = baseDir
+					defer a.bindRenderMarkdownContext(nil, &previewThread, &a.MarkdownOpts)()
+					opts := a.markdownLinkOptions(&a.MarkdownOpts, nil, &previewThread)
 					ui.ScrollView().Key("diff-md-preview").Style(
 						s.Grow(1),
 						s.Width(s.Fill),
@@ -308,7 +328,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 						s.Padding(16, 20),
 						s.Background(pal.Surface),
 					).Children(func() {
-						markdown.View(formatMarkdownLinks(rawMD, t.WorktreePath, false), &a.MarkdownOpts).
+						markdown.View(formatMarkdownLinks(rawMD, baseDir, false), opts).
 							Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
 					})
 					return

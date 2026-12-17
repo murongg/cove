@@ -31,6 +31,7 @@ func (m *multiFlag) Set(v string) error {
 func RunServeCLI(args []string, version string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	status := fs.Bool("status", false, "Show the current Cove service without starting one")
+	prepareUpdate := fs.Bool("prepare-update", false, "Wait for an idle desktop-managed service to stop before replacing Cove")
 	shutdown := fs.Bool("stop", false, "Stop the local service if no desktop or agent is active")
 	desktopDir := fs.String("desktop-dir", "", "Serve local desktop agent tasks from a private directory")
 	addr := fs.String("addr", "0.0.0.0:8420", "Listen address (defaults to LAN 0.0.0.0:8420; use 127.0.0.1:8420 for loopback only)")
@@ -74,6 +75,11 @@ func RunServeCLI(args []string, version string) error {
 		return fmt.Errorf("invalid desktop directory")
 	}
 	client := NewDesktopClient(prefsPath, "")
+	if *prepareUpdate {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return client.prepareUpdate(ctx)
+	}
 	if *status || *shutdown || len(args) == 0 && client.ping(context.Background()) == nil {
 		if *shutdown {
 			return client.stop(context.Background())
@@ -190,7 +196,7 @@ func RunServeCLI(args []string, version string) error {
 		Version:       version,
 		HookPort:      *hookPort,
 		Notifier:      notifier,
-	}, auth, runner, lock, startup{threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
+	}, auth, runner, lock, startup{botsDesktopOnly: !prefs.BotsResidentOn(), threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
 	if err != nil {
 		return fmt.Errorf("init cove core engine: %w", err)
 	}
@@ -240,8 +246,28 @@ func RunServeCLI(args []string, version string) error {
 // RenderLaunchdPlist outputs a macOS LaunchAgent plist so `cove serve` runs
 // automatically on boot for an always-on Mac mini / Mac Studio host.
 func RenderLaunchdPlist(binaryPath, addr, hostName string) string {
+	return renderLaunchdPlist(binaryPath, addr, hostName, "/tmp/cove-serve.out.log", "/tmp/cove-serve.err.log", os.Getenv)
+}
+
+func renderLaunchdPlist(binaryPath, addr, hostName, outLogPath, errLogPath string, getenv func(string) string) string {
 	if binaryPath == "" {
 		binaryPath = "/usr/local/bin/cove"
+	}
+	var envBlock strings.Builder
+	for _, key := range launchAgentEnvKeys {
+		if val := getenv(key); val != "" {
+			if envBlock.Len() == 0 {
+				envBlock.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
+			}
+			envBlock.WriteString("    <key>")
+			envBlock.WriteString(escapeXML(key))
+			envBlock.WriteString("</key>\n    <string>")
+			envBlock.WriteString(escapeXML(val))
+			envBlock.WriteString("</string>\n")
+		}
+	}
+	if envBlock.Len() > 0 {
+		envBlock.WriteString("  </dict>\n")
 	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -258,17 +284,17 @@ func RenderLaunchdPlist(binaryPath, addr, hostName string) string {
     <string>--host-name</string>
     <string>%s</string>
   </array>
-  <key>RunAtLoad</key>
+%s  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/tmp/cove-serve.out.log</string>
+  <string>%s</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/cove-serve.err.log</string>
+  <string>%s</string>
 </dict>
 </plist>
-`, binaryPath, addr, hostName)
+`, escapeXML(binaryPath), escapeXML(addr), escapeXML(hostName), envBlock.String(), escapeXML(outLogPath), escapeXML(errLogPath))
 }
 
 // DefaultHostname returns the local machine's clean hostname for display in Cove Mobile.

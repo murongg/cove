@@ -269,6 +269,7 @@ type TabContextMenuState struct {
 
 // RenameTabState holds the open rename modal state triggered by "更改标题" / ⌘R.
 type RenameTabState struct {
+	Apply  func(string)
 	Open   bool
 	PaneID string
 	TabID  string
@@ -643,6 +644,13 @@ func (a *App) startRenameTab(locale string, p *ChatPane, tab *ChatTab) {
 
 func (a *App) commitRenameTab() {
 	if !a.RenameTab.Open {
+		return
+	}
+	if apply := a.RenameTab.Apply; apply != nil {
+		apply(a.RenameTab.Draft)
+		a.RenameTab = RenameTabState{}
+		a.savePreferences()
+		a.Sync()
 		return
 	}
 	_, _, tab := a.findPaneAndTab(a.RenameTab.PaneID, a.RenameTab.TabID)

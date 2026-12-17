@@ -172,6 +172,14 @@ func (q Questionnaire) reply(handle *agent.RunHandle, in AnswerQuestionInput) bo
 	return handle != nil && handle.ResolveUserInput(q.runnerID, agent.FormatQuestionReply(q.Items, in.Answers, "Other"))
 }
 
+func cancelPendingQuestions(questions []Questionnaire) {
+	for _, q := range questions {
+		if q.response != nil && q.response.Pending() {
+			q.response.Reply(nil)
+		}
+	}
+}
+
 func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.Event) {
 	if len(ev.Questions) > 0 && message.IsStreaming && ev.AsyncQuestionID != "" {
 		message.AddAsyncQuestion(fmt.Sprintf("%s-%s-async", message.ID, randomHex(8)), ev.Questions, ev.Text, len(message.Text))
@@ -186,6 +194,12 @@ func (e *Engine) applyQuestionLocked(thread *Thread, message *Message, ev agent.
 		message.Questions = append(message.Questions, question)
 		thread.Status = "waiting"
 		return
+	}
+	// Decline any unaccepted blocking responder (empty questions or a late
+	// question arriving after EventError stopped streaming) so the provider RPC
+	// never hangs waiting for a reply.
+	if ev.QuestionRequest != nil {
+		ev.QuestionRequest.Reply(nil)
 	}
 	pending := make([]Questionnaire, 0, len(message.Questions))
 	for _, q := range message.Questions {

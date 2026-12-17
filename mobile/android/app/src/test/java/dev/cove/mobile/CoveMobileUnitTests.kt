@@ -426,6 +426,19 @@ class CoveMobileUnitTests {
     }
 
     @Test
+    fun composerUsesThreadModes() = runTest {
+        val store = makeStore()
+        val mode = PermissionMode.native("opencode:yolo", "Sample")
+        val thread = SyntheticBackend().fetchSnapshot(false).threads.first().copy(
+            provider = AgentProvider.OPENCODE, permissions = listOf(mode)
+        )
+        store.selectComposerPermission(mode, thread)
+        assertEquals(mode, store.state.value.composerPermission(thread))
+        assertEquals(PermissionMode.HOST, store.state.value.composerPermission(thread.copy(permissions = listOf(PermissionMode.PLAN_ONLY))))
+        assertEquals(PermissionMode.HOST, store.state.value.permissionSelection(AgentProvider.OPENCODE))
+    }
+
+    @Test
     fun newTaskRestoresSelectionsAndFallsBackWhenUnavailable() = runTest {
         val prefs = InMemoryPrefsStore()
         val backend = SyntheticBackend()

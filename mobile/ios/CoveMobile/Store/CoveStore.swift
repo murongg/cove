@@ -902,20 +902,25 @@ public final class CoveStore {
         defaults.set(taskPermissions, forKey: Self.taskPermissionsKey)
     }
 
+    func composerChoices(for thread: AgentThread) -> [PermissionMode] {
+        if let modes = thread.permissions { return [.host] + modes }
+        return permissionChoices(for: thread.provider, legacy: true)
+    }
+
     func composerPermission(for thread: AgentThread) -> PermissionMode {
-        let choices = permissionChoices(for: thread.provider, legacy: true)
+        let choices = composerChoices(for: thread)
         if choices == PermissionMode.allCases { return permissionMode }
         let override = threadPermissionOverrides[thread.id]
         return choices.first { $0.rawValue == override } ?? .host
     }
 
     func selectComposerPermission(_ mode: PermissionMode, for thread: AgentThread) {
-        if permissionChoices(for: thread.provider, legacy: true) == PermissionMode.allCases {
+        if composerChoices(for: thread) == PermissionMode.allCases {
             permissionMode = mode
         } else {
             // A remembered default for new tasks must never override another existing thread.
             threadPermissionOverrides[thread.id] = mode == .host ? nil : mode.rawValue
-            rememberPermission(mode, for: thread.provider)
+            if thread.permissions == nil { rememberPermission(mode, for: thread.provider) }
         }
     }
 

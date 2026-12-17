@@ -66,9 +66,7 @@ func newBotCLIClient() *botCLIClient {
 		}
 	}
 	if dir == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			dir = filepath.Join(home, ".cove", "bots")
-		}
+		dir = DefaultBotsDir()
 	}
 	tok := strings.TrimSpace(os.Getenv("COVE_BOT_AUTH"))
 	if tok == "" {
@@ -149,7 +147,12 @@ func (c *botCLIClient) doAPI(method, path string, body any, out any) error {
 }
 
 func (c *botCLIClient) openLocalManager() (*Manager, error) {
-	return NewManager(c.botsDir, nil)
+	mgr, err := NewManager(c.botsDir, nil)
+	if errors.Is(err, os.ErrPermission) {
+		// A sandbox may only write sidecars inside one bot directory.
+		return newManager(c.botsDir, nil, true)
+	}
+	return mgr, err
 }
 
 func isSandboxOrConnectError(err error) bool {
@@ -238,7 +241,11 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 			} else if a.CronExpr != "" && extra == "" {
 				extra = a.CronExpr
 			}
-			fmt.Fprintf(stdout, "%s\t[%s]\t%s\t(%s)\n", a.ID, state, a.Title, extra)
+			flags := ""
+			if a.SilentWhenOK {
+				flags = " [silent]"
+			}
+			fmt.Fprintf(stdout, "%s\t[%s]%s\t%s\t(%s)\n", a.ID, state, flags, a.Title, extra)
 		}
 		return nil
 
@@ -257,6 +264,7 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 		onFlag := fs.String("on", "", "Local polling event trigger (github.review_requested|github.ci_failed|linear.assigned)")
 		filterFlag := fs.String("filter", "", "Optional owner/repo or Linear team filter for --on")
 		precheckFlag := fs.String("precheck", "", "Optional shell command; exit 0 proceeds, non-zero skips run")
+		silentFlag := fs.Bool("silent", false, "Stay silent when nothing requires attention (skip chat message and notifications)")
 		promptFlag := fs.String("prompt", "", "Task prompt executed when triggered")
 		disabledFlag := fs.Bool("disabled", false, "Create paused")
 		asJSON := fs.Bool("json", false, "Output JSON")
@@ -285,10 +293,11 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 			prompt = title
 		}
 		au := Automation{
-			Title:    title,
-			Prompt:   prompt,
-			Precheck: strings.TrimSpace(*precheckFlag),
-			Enabled:  !*disabledFlag,
+			Title:        title,
+			Prompt:       prompt,
+			Precheck:     strings.TrimSpace(*precheckFlag),
+			SilentWhenOK: *silentFlag,
+			Enabled:      !*disabledFlag,
 		}
 		trig := strings.TrimSpace(*triggerFlag)
 		if trig == "" {
@@ -355,6 +364,8 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 		onFlag := fs.String("on", "", "Convert to event trigger (github.review_requested, github.ci_failed, linear.assigned)")
 		filterFlag := fs.String("filter", "", "Event filter (e.g. owner/repo)")
 		precheckFlag := fs.String("precheck", "", "Updated precheck command")
+		silentFlag := fs.Bool("silent", false, "Stay silent when nothing requires attention")
+		noSilentFlag := fs.Bool("no-silent", false, "Always post result to Home Chat")
 		promptFlag := fs.String("prompt", "", "Updated prompt")
 		enabledFlag := fs.Bool("enabled", false, "Enable rule")
 		disabledFlag := fs.Bool("disabled", false, "Disable rule")
@@ -423,6 +434,17 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 		} else if *disabledFlag {
 			patch["enabled"] = false
 		}
+		silentSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "silent" {
+				silentSet = true
+			}
+		})
+		if *noSilentFlag {
+			patch["silent_when_ok"] = false
+		} else if silentSet {
+			patch["silent_when_ok"] = *silentFlag
+		}
 		var updated Automation
 		err = c.withAPIOrLocal(func() error {
 			return c.doAPI(http.MethodPatch, "/v1/bots/"+url.PathEscape(botKey)+"/automations/"+url.PathEscape(*idFlag), patch, &updated)
@@ -461,6 +483,9 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 				}
 				if v, ok := patch["enabled"].(bool); ok {
 					au.Enabled = v
+				}
+				if v, ok := patch["silent_when_ok"].(bool); ok {
+					au.SilentWhenOK = v
 				}
 			})
 			return uErr
@@ -1108,6 +1133,32 @@ func (c *botCLIClient) runBotWorker(args []string, stdout, stderr io.Writer) err
 	}
 }
 
+type connectorView struct {
+	Status    string        `json:"status,omitempty"`
+	Kind      ConnectorKind `json:"kind"`
+	Enabled   bool          `json:"enabled"`
+	HasSecret bool          `json:"has_secret"`
+	URL       string        `json:"url,omitempty"`
+	Name      string        `json:"name,omitempty"`
+}
+
+func (m *Manager) connectorView(b *Bot, c ConnectorConfig) connectorView {
+	v := connectorView{Kind: c.Kind, Enabled: c.Enabled, URL: c.Settings["url"], Name: c.Settings["name"], Status: m.connectors.State(b, c)}
+	if c.SecretRef != "" {
+		raw, err := m.secrets.Get(c.SecretRef)
+		v.HasSecret = err == nil && strings.TrimSpace(raw) != ""
+	}
+	// A standalone CLI can diagnose configuration but cannot confirm a connection.
+	if v.Status == "offline" {
+		if !v.HasSecret {
+			v.Status = "missingSecret"
+		} else if c.Kind == ConnectorFeishu && strings.TrimSpace(c.Settings["app_id"]) == "" {
+			v.Status = "missingAppID"
+		}
+	}
+	return v
+}
+
 func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("bot connectors", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -1147,12 +1198,10 @@ func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer)
 			if b == nil {
 				return errors.New("bot not found")
 			}
-			for _, cn := range b.Connectors {
-				if cn.Kind == kind && cn.Enabled {
-					res.Kind = kind
-					res.AlreadyConnected = true
-					return nil
-				}
+			if mgr.Connectors().Connected(b, kind) {
+				res.Kind = kind
+				res.AlreadyConnected = true
+				return nil
 			}
 			// Queue into .pending-offers.json inside the bot folder so sandboxed runs
 			// never race with the desktop's streaming chats.json persistence.
@@ -1181,14 +1230,7 @@ func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer)
 		return nil
 	}
 
-	type connView struct {
-		Kind      ConnectorKind `json:"kind"`
-		Enabled   bool          `json:"enabled"`
-		HasSecret bool          `json:"has_secret"`
-		URL       string        `json:"url,omitempty"`
-		Name      string        `json:"name,omitempty"`
-	}
-	var list []connView
+	var list []connectorView
 	err = c.withAPIOrLocal(func() error {
 		return c.doAPI(http.MethodGet, "/v1/bots/"+url.PathEscape(botKey)+"/connectors", nil, &list)
 	}, func(mgr *Manager) error {
@@ -1197,19 +1239,7 @@ func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer)
 			return errors.New("bot not found")
 		}
 		for _, cn := range b.Connectors {
-			hasSec := false
-			if cn.SecretRef != "" {
-				if raw, gErr := mgr.Secrets().Get(cn.SecretRef); gErr == nil && strings.TrimSpace(raw) != "" {
-					hasSec = true
-				}
-			}
-			list = append(list, connView{
-				Kind:      cn.Kind,
-				Enabled:   cn.Enabled,
-				HasSecret: hasSec,
-				URL:       cn.Settings["url"],
-				Name:      cn.Settings["name"],
-			})
+			list = append(list, mgr.connectorView(b, cn))
 		}
 		return nil
 	})
@@ -1227,6 +1257,9 @@ func (c *botCLIClient) runBotConnectors(args []string, stdout, stderr io.Writer)
 		auth := "no-auth"
 		if cn.HasSecret {
 			auth = "signed-in"
+		}
+		if cn.Status != "" {
+			auth = cn.Status
 		}
 		fmt.Fprintf(stdout, "%s\tenabled=%v\t%s\t%s\n", cn.Kind, cn.Enabled, auth, cn.URL)
 	}

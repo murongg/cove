@@ -243,11 +243,12 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 // SimplePickerState tracks the lightweight floating dropdown for selecting a
 // repository, branch, permission mode, or goal action on the composer bar.
 type SimplePickerState struct {
-	Open   bool
-	Kind   string // "repo", "branch", "worktree", "goal", or "mode"
-	PaneID string
-	TabID  string
-	Anchor ui.Rect
+	workDir string
+	Open    bool
+	Kind    string // "repo", "branch", "worktree", "goal", or "mode"
+	PaneID  string
+	TabID   string
+	Anchor  ui.Rect
 }
 
 // anchoredPopoverCard places a floating popover directly above anchor by
@@ -488,6 +489,67 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 	})
 }
 
+func (a *App) openModePicker(pane *ChatPane, tab *ChatTab, prov Provider, workDir string, anchor ui.Rect) {
+	a.openSimplePicker("mode", pane, tab, anchor)
+	a.SimplePicker.workDir = workDir
+	if agent.UsesWorkspaceModes(agent.Provider(prov)) {
+		a.refreshWorkspaceModes(prov, workDir)
+	}
+}
+
+func (a *App) modeCatalog(prov Provider, workDir string) *modelCatalog {
+	catalog := a.modelCatalogs[modelCatalogKey{prov, workDir}]
+	if catalog != nil && catalog.status == a.CLIStatus[agent.Provider(prov)] {
+		return catalog
+	}
+	return nil
+}
+
+// A saved agent can disappear between sessions. Match the runner's fallback
+// without overwriting the preference for workspaces where it still exists.
+func (c *modelCatalog) workspaceChoice(prov Provider, mode, sessionMode agent.PermissionMode) (agent.PermissionOption, bool) {
+	id, allow := agent.WorkspaceSelection(agent.Provider(prov), mode)
+	choice := agent.PermissionOption{ID: agent.PermissionMode(id), Label: id}
+	for _, opt := range c.modes {
+		if string(opt.ID) == id {
+			return opt, allow
+		}
+		if id != "plan" && (opt.ID == sessionMode || (sessionMode == "" && opt.Current)) {
+			choice = opt
+		}
+	}
+	return choice, allow
+}
+
+func (a *App) composerMode(prov Provider, mode agent.PermissionMode, workDir string, sessionMode agent.PermissionMode) (string, bool) {
+	opt := a.permissionModeOption(prov, mode)
+	if !agent.UsesWorkspaceModes(agent.Provider(prov)) {
+		return a.t(opt.LabelKey), opt.Danger
+	}
+	id, allow := agent.WorkspaceSelection(agent.Provider(prov), mode)
+	label := id
+	if catalog := a.modeCatalog(prov, workDir); catalog != nil && len(catalog.modes) > 0 {
+		choice, _ := catalog.workspaceChoice(prov, mode, sessionMode)
+		label = choice.Label
+		if choice.ID == agent.ModePlan && label == "plan" {
+			label = a.t("perm.opencode.plan")
+		}
+	} else if id == "plan" || id == "build" {
+		if prov == ProviderOpenCode || prov == ProviderMiMoCode {
+			label = a.permissionModeLabel(prov, agent.PermissionMode(id))
+		} else {
+			label = a.t("perm.cli.plan")
+		}
+	}
+	if label == "" {
+		label = a.t(opt.LabelKey)
+	}
+	if allow {
+		label += " · " + a.t("perm.opencode.allowAll")
+	}
+	return label, allow
+}
+
 func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winBounds ui.Rect) {
 	var prov Provider
 	var curMode agent.PermissionMode
@@ -507,7 +569,39 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 		curMode = agent.NormalizePermissionMode(agent.Provider(prov), tab.NewMode)
 	}
 
+	applyMode := func(mode agent.PermissionMode) {
+		if tab.pendingSwitch != nil {
+			tab.pendingSwitch.mode = mode
+		} else if boundThread != nil {
+			boundThread.Mode = mode
+		} else {
+			tab.NewMode = mode
+		}
+		if tab.pendingSwitch == nil {
+			a.rememberModeSelection(prov, mode, false)
+		}
+		a.savePreferences()
+		a.SimplePicker.Open = false
+		a.markChat()
+		a.markOverlays()
+	}
 	choices := agent.PermissionChoices(agent.Provider(prov))
+	var dynamic, checking, allow bool
+	var sessionMode agent.PermissionMode
+	if boundThread != nil && tab.pendingSwitch == nil {
+		sessionMode = boundThread.SessionMode
+	}
+	if agent.UsesWorkspaceModes(agent.Provider(prov)) {
+		if catalog := a.modeCatalog(prov, a.SimplePicker.workDir); catalog != nil {
+			dynamic = len(catalog.modes) > 0
+			checking = catalog.checkingModes && !dynamic
+			if dynamic {
+				choices = catalog.modes
+				choice, override := catalog.workspaceChoice(prov, curMode, sessionMode)
+				curMode, allow = choice.ID, override
+			}
+		}
+	}
 	const cardW float32 = 356
 
 	components.MenuBackdrop("simple-picker-backdrop", 80, func() {
@@ -522,11 +616,18 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 			ui.Text(a.tf("picker.selectModeFor", map[string]any{"agent": providerDisplayName(prov)})).
 				Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 		})
-		if boundThread != nil && tab.pendingSwitch == nil && boundThread.SessionMode != "" {
-			label := string(boundThread.SessionMode)
+		if checking {
+			ui.Text(a.t("settings.agents.checking")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+			return
+		}
+		if sessionMode != "" {
+			label := string(sessionMode)
 			for _, choice := range choices {
-				if choice.ID == boundThread.SessionMode {
-					label = a.t(choice.LabelKey)
+				if choice.ID == sessionMode {
+					label = choice.Label
+					if !dynamic {
+						label = a.t(choice.LabelKey)
+					}
 					break
 				}
 			}
@@ -539,8 +640,10 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 				for _, ch := range choices {
 					opt := ch
 					selected := opt.ID == curMode
-					lbl := a.t(opt.LabelKey)
-					desc := a.t(opt.DescKey)
+					lbl, desc := opt.Label, opt.Description
+					if !dynamic {
+						lbl, desc = a.t(opt.LabelKey), a.t(opt.DescKey)
+					}
 
 					rowAttrs := []s.Attr{
 						s.Width(s.Fill),
@@ -557,20 +660,11 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 						rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
 					}
 					row := ui.ButtonBase().Key("perm-" + string(prov) + "-" + string(opt.ID)).Label(lbl).Style(rowAttrs...).OnClick(func() {
-						if tab.pendingSwitch != nil {
-							tab.pendingSwitch.mode = opt.ID
-						} else if boundThread != nil {
-							boundThread.Mode = opt.ID
-						} else {
-							tab.NewMode = opt.ID
+						mode := opt.ID
+						if dynamic {
+							mode = agent.WorkspaceMode(agent.Provider(prov), string(opt.ID), allow)
 						}
-						if tab.pendingSwitch == nil {
-							a.rememberModeSelection(prov, opt.ID, false)
-						}
-						a.savePreferences()
-						a.SimplePicker.Open = false
-						a.markChat()
-						a.markOverlays()
+						applyMode(mode)
 					})
 					row.Children(func() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -579,10 +673,12 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 								if opt.Danger {
 									titleCol = pal.Danger
 								}
-								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleCol), s.SingleLine(true), s.NoShrink(true))
+								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(titleCol), s.SingleLine(true), s.MinWidth(0))
 								ui.Text(opt.FlagHint).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							})
-							ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+							if desc != "" {
+								ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+							}
 						})
 						if selected {
 							checkCol := pal.Success
@@ -595,6 +691,16 @@ func (a *App) renderModePickerPopover(pal components.Palette, tab *ChatTab, winB
 				}
 			})
 		})
+		if dynamic && prov == ProviderOpenCode {
+			label := a.t("perm.opencode.allowAll")
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(6, 10), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(label).Style(s.FontSize(12), s.TextColor(pal.Danger))
+					ui.Text(a.t("perm.opencode.allowAllDesc")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+				})
+				components.Switch(pal, "opencode-allow-all", ui.NewSignal(allow), label, func(enabled bool) { applyMode(agent.OpenCodeMode(string(curMode), enabled)) })
+			})
+		}
 	})
 }
 

@@ -41,6 +41,9 @@ func TestBotMemoryInspector(t *testing.T) {
 				id := "sample-" + strconv.Itoa(i)
 				b.Memories = append(b.Memories, bots.MemoryEntry{ID: id, Date: "2024-02-28", Fact: "示例记录 " + strconv.Itoa(i)})
 			}
+			if err := mgr.Store().SaveBotMemory(b); err != nil {
+				t.Fatal(err)
+			}
 			last := b.Memories[127].Fact
 			a.openBotChat(b.ID, "")
 			a.bots.inspectorTab.Set(botInspMemory)

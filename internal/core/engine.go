@@ -263,7 +263,9 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 	e.mu.Lock()
 	for i := range e.repos {
 		if filepath.Clean(e.repos[i].Path) == filepath.Clean(info.Root) {
-			e.repos[i].Name = info.Name
+			if e.repos[i].Name == "" {
+				e.repos[i].Name = info.Name
+			}
 			e.repos[i].BaseBranch = info.BaseBranch
 			e.repos[i].Branches = info.Branches
 			e.repos[i].NonGit = !info.IsGit
@@ -480,10 +482,17 @@ func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) [
 
 // ConvertPermissionChoices uses the same choices as the desktop composer.
 func ConvertPermissionChoices(provider agent.Provider, translate func(string) string) []PermissionOption {
-	choices := agent.PermissionChoices(provider)
+	return ConvertPermissions(agent.PermissionChoices(provider), translate)
+}
+
+func ConvertPermissions(choices []agent.PermissionOption, translate func(string) string) []PermissionOption {
 	out := make([]PermissionOption, 0, len(choices))
 	for _, choice := range choices {
-		out = append(out, PermissionOption{ID: choice.ID, Label: translate(choice.LabelKey)})
+		label := choice.Label
+		if choice.LabelKey != "" {
+			label = translate(choice.LabelKey)
+		}
+		out = append(out, PermissionOption{ID: choice.ID, Label: label})
 	}
 	return out
 }
@@ -1253,10 +1262,25 @@ func (e *Engine) CreatePR(ctx context.Context, threadID, title, body string) (PR
 // =========================================================================
 
 func (e *Engine) handleHookEvent(ev agent.HookEvent) {
-	switch ev.EventName {
-	case "PreToolUse":
-		e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command)
-	case "Stop":
+	resolveDeny := func() {
+		// Blocking PreToolUse?wait=1 HTTP requests wait until ResolveApproval is
+		// called; always resolve denial on early returns so the CLI hook never deadlocks.
+		if !ev.Blocking || ev.ApprovalID == "" {
+			return
+		}
+		e.mu.RLock()
+		hs := e.hookServer
+		e.mu.RUnlock()
+		if hs != nil {
+			hs.ResolveApproval(ev.ApprovalID, false)
+		}
+	}
+	switch {
+	case strings.EqualFold(ev.EventName, "PreToolUse"):
+		if !e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command) {
+			resolveDeny()
+		}
+	case strings.EqualFold(ev.EventName, "Stop"):
 		e.mu.Lock()
 		if th := e.findThreadLocked(ev.ThreadID); th != nil {
 			th.Status = "ready"
@@ -1279,10 +1303,12 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 				notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
 			}
 		}
+	default:
+		resolveDeny()
 	}
 }
 
-func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command string) {
+func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command string) bool {
 	if approvalID == "" {
 		approvalID = "appr-" + randomHex(4)
 	}
@@ -1291,9 +1317,13 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 	}
 
 	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return false
+	}
 	if run := e.activeRuns[threadID]; assistantID != "" && (run == nil || run.messageID != assistantID) {
 		e.mu.Unlock()
-		return
+		return false
 	}
 	th := e.findThreadLocked(threadID)
 	repoName, branch, relPath, provider := "cove", "main", ".", "claude"
@@ -1332,15 +1362,35 @@ func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, c
 	if notifier != nil {
 		notifier.OnApprovalRequested(apCopy, runCount, pendCount)
 	}
+	return true
 }
 
 func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	if ev.Kind == agent.EventApproval {
-		cmd := ev.ToolCommand
-		if cmd == "" {
-			cmd = ev.ApprovalHeadline
+		// Real stream/ACP producers populate ApprovalHeadline and ApprovalParams
+		// rather than ToolLabel/ToolCommand, so extract both before falling back.
+		toolName := strings.TrimSpace(ev.ToolLabel)
+		cmd := strings.TrimSpace(ev.ToolCommand)
+		for _, p := range ev.ApprovalParams {
+			k := strings.ToLower(strings.TrimSpace(p.Key))
+			v := strings.TrimSpace(p.Value)
+			if v == "" {
+				continue
+			}
+			if toolName == "" && k == "tool" {
+				toolName = v
+			}
+			if cmd == "" && (k == "command" || k == "cmd") {
+				cmd = v
+			}
 		}
-		e.registerApproval(threadID, assistantID, ev.ApprovalID, ev.ToolLabel, cmd)
+		if toolName == "" {
+			toolName = strings.TrimSpace(ev.ToolKind)
+		}
+		if cmd == "" {
+			cmd = strings.TrimSpace(ev.ApprovalHeadline)
+		}
+		e.registerApproval(threadID, assistantID, ev.ApprovalID, toolName, cmd)
 		return
 	}
 
@@ -1360,7 +1410,17 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	case agent.EventSession:
 		if ev.SessionID != "" && th.SessionID != ev.SessionID {
 			th.SessionID = ev.SessionID
+			th.Permissions = nil
 			e.persistLocked()
+		}
+	case agent.EventSessionConfig:
+		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
+			choices := agent.WorkspacePermissions(NormalizeProvider(th.Provider), ev.SessionConfig.Modes)
+			if len(choices) > 0 {
+				th.Permissions = ConvertPermissions(choices, func(key string) string { return i18n.T(e.prefs.Locale, key) })
+				pubKind = "thread.updated"
+				pubPayload = map[string]string{"thread_id": threadID}
+			}
 		}
 	case agent.EventSessionInfo:
 		if title := ev.TitleForSession(th.SessionID); title != "" && title != th.Title {
@@ -1429,10 +1489,22 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 			pubKind = "thread.updated"
 			pubPayload = map[string]string{"thread_id": threadID}
 		}
+	case agent.EventGoalFallback:
+		run.outcome = agent.TurnFailed
+		fallback := i18n.T(e.prefs.Locale, "goal.tuiOnly")
+		msg.Text = fallback
+		th.Snippet = truncate(fallback, 64)
+		pubKind = "message.delta"
+		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": fallback}
 	case agent.EventDone:
-		run.outcome = ev.Outcome
+		if ev.Outcome != "" || run.outcome == "" {
+			run.outcome = ev.Outcome
+		}
 	case agent.EventError:
 		msg.IsStreaming = false
+		// Decline any pending blocking question responders before clearing
+		// msg.Questions so provider RPCs never hang after an error.
+		cancelPendingQuestions(msg.Questions)
 		msg.Questions = nil
 		if ev.Err != "" {
 			if msg.Text != "" {
@@ -1470,6 +1542,11 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 		th.Status = "ready"
 	}
 	message.IsStreaming = false
+	for _, q := range message.Questions {
+		if (!q.Async || run.outcome != "" || advance) && q.response != nil && q.response.Pending() {
+			q.response.Reply(nil)
+		}
+	}
 	message.Questions = slices.DeleteFunc(slices.Clone(message.Questions), func(q Questionnaire) bool { return !q.Async || run.outcome != "" || advance })
 	th.UpdatedAt = time.Now().UTC()
 	if advance {
@@ -1830,6 +1907,7 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 		cp.Title = t.customTitle
 	}
 	cp.queue = nil
+	cp.Permissions = slices.Clone(t.Permissions)
 	// An empty array lets clients clear cached queues and distinguish older hosts.
 	cp.QueuedMessages = make([]Message, 0, len(t.queue))
 	for _, queued := range t.queue {

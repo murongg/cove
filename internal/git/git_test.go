@@ -145,6 +145,18 @@ func TestListWorktreesSkipsPrunableEntries(t *testing.T) {
 	}
 }
 
+func TestNestedRemoteKeepsLocalName(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	ctx := context.Background()
+	if _, err := runGit(ctx, dir, "remote", "add", "origin", "ssh://git@code.example.test/group/123/remote.git"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := InspectRepo(ctx, dir)
+	if err != nil || info.Name != filepath.Base(dir) || info.RemoteSlug != "group/123/remote" {
+		t.Fatalf("%+v %v", info, err)
+	}
+}
+
 func TestWorktreeLifecycleAndDiffs(t *testing.T) {
 	ctx := context.Background()
 	repoDir := initSyntheticRepo(t)
@@ -1071,5 +1083,27 @@ func TestReadDiffBlobsBatchesNormalMissingAndOversizedFiles(t *testing.T) {
 	}
 	if !strings.Contains(got["HEAD:big-last.txt"], "truncated") {
 		t.Fatalf("expected trailing oversized blob to be truncated without deadlock, got len=%d", len(got["HEAD:big-last.txt"]))
+	}
+}
+
+func TestSkipBroadWorkspaceScans(t *testing.T) {
+	envs := []string{"HOME", "TMPDIR"}
+	if runtime.GOOS == "windows" {
+		envs = []string{"USERPROFILE", "TMP"}
+	}
+	for _, env := range envs {
+		t.Run(env, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "project", ".git"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if len(DiscoverSubRepoRelPaths(dir)) != 1 {
+				t.Fatal("missing nested repo")
+			}
+			t.Setenv(env, dir)
+			if got := DiscoverSubRepoRelPaths(dir); len(got) != 0 {
+				t.Fatalf("scanned %s: %v", env, got)
+			}
+		})
 	}
 }

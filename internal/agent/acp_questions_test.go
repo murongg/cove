@@ -488,3 +488,107 @@ func TestParseACPFormMergesFreeFormCompanionFields(t *testing.T) {
 		}
 	})
 }
+
+func TestACPCancelPermWire(t *testing.T) {
+	if os.Getenv("COVE_ACP_CANCEL_PERM_WIRE") != "1" {
+		return
+	}
+	const envelope = `{"jsonrpc":"2.0",`
+	scan := bufio.NewScanner(os.Stdin)
+	var promptID json.RawMessage
+	for scan.Scan() {
+		var message acpMessage
+		if err := json.Unmarshal(scan.Bytes(), &message); err != nil {
+			os.Exit(91)
+		}
+		switch message.Method {
+		case "initialize":
+			fmt.Printf(envelope+"\"id\":%s,\"result\":{\"protocolVersion\":1}}\n", message.ID)
+		case "session/new":
+			fmt.Printf(envelope+"\"id\":%s,\"result\":{\"sessionId\":\"mock\"}}\n", message.ID)
+		case "session/prompt":
+			promptID = message.ID
+			// Issue a permission request, cancel it via $/cancel_request, then issue a second
+			// live permission request so the turn stays open while the parent tries to resolve perm-42.
+			fmt.Println(envelope + `"id":"perm-42","method":"session/request_permission","params":{"sessionId":"mock","toolCall":{"toolCallId":"tc-1","title":"Run first","kind":"execute"},"options":[{"optionId":"allow-once","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}`)
+			fmt.Println(envelope + `"method":"$/cancel_request","params":{"requestId":"perm-42"}}`)
+			fmt.Println(envelope + `"id":"perm-43","method":"session/request_permission","params":{"sessionId":"mock","toolCall":{"toolCallId":"tc-2","title":"Run second","kind":"execute"},"options":[{"optionId":"allow-once","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}`)
+		case "":
+			if string(message.ID) == `"perm-42"` {
+				os.Exit(96)
+			}
+			if string(message.ID) == `"perm-43"` {
+				fmt.Printf(envelope + "\"method\":\"session/update\",\"params\":{\"sessionId\":\"mock\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Permission cancelled\"}}}}\n")
+				fmt.Printf(envelope+"\"id\":%s,\"result\":{\"stopReason\":\"end_turn\"}}\n", promptID)
+			}
+		}
+	}
+	os.Exit(0)
+}
+
+func TestACPCancelRequestCancelsPendingApproval(t *testing.T) {
+	for _, runner := range []struct {
+		name string
+		pool *acpSessionPool
+	}{
+		{"single", nil},
+		{"pooled", newACPSessionPool()},
+	} {
+		t.Run(runner.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			if runner.pool != nil {
+				t.Cleanup(runner.pool.CloseAll)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			events := make(chan Event, 32)
+			handle, err := startACPWithPool(ctx, runner.pool, os.Args[0], acpConfig{
+				Args:     []string{"-test.run=^TestACPCancelPermWire$"},
+				ExtraEnv: []string{"COVE_ACP_CANCEL_PERM_WIRE=1"},
+			}, RunRequest{Provider: ProviderOpenCode, ThreadID: "mock-thread", Prompt: "Synthetic perm cancel", WorktreePath: workDir}, func(ev Event) {
+				events <- ev
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer handle.Cancel()
+
+			var firstID, secondID, text string
+			for {
+				select {
+				case ev := <-events:
+					switch ev.Kind {
+					case EventApproval:
+						if firstID == "" {
+							firstID = ev.ApprovalID
+						} else {
+							secondID = ev.ApprovalID
+							// By the time perm-43 arrives, $/cancel_request for perm-42 has already
+							// been processed while the turn is still live.
+							if handle.ResolveApproval(firstID, ApprovalAllowOnce) {
+								t.Fatalf("ResolveApproval(%q) returned true after $/cancel_request", firstID)
+							}
+							if !handle.ResolveApproval(secondID, ApprovalAllowOnce) {
+								t.Fatalf("ResolveApproval(%q) returned false for live approval", secondID)
+							}
+						}
+					case EventText:
+						text += ev.Text
+					case EventError:
+						t.Fatalf("unexpected error: %s", ev.Err)
+					case EventDone:
+						if firstID == "" || secondID == "" {
+							t.Fatalf("expected both approvals, got first=%q second=%q", firstID, secondID)
+						}
+						if text != "Permission cancelled" {
+							t.Fatalf("text = %q, want %q", text, "Permission cancelled")
+						}
+						return
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+		})
+	}
+}

@@ -158,3 +158,30 @@ func TestSemanticTidyUpWipeGuardProtectsMemories(t *testing.T) {
 		t.Fatalf("expected wipe guard to fall back to exact dedup preserving all 6 rules, got res=%+v len=%d", res, len(mgr.BotByID(b.ID).Memories))
 	}
 }
+
+func TestTidyPreservesConcurrentMemory(t *testing.T) {
+	m, id := goalFixture(t)
+	if _, err := m.AddMemory(id, "Synthetic first fact"); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := newManager(m.Store().Root(), m.Secrets(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetExecutor(func(context.Context, *Bot, string, string) (string, error) {
+		if _, err := peer.AddMemory(id, "Synthetic concurrent fact"); err != nil {
+			t.Fatal(err)
+		}
+		return `{"entries":[{"fact":"Synthetic merged fact"}]}`, nil
+	})
+	if _, err := m.TidyUpBotMemoryWithContext(t.Context(), id); err == nil {
+		t.Error("stale tidy result accepted")
+	}
+	disk, err := m.Store().LoadBot(m.BotByID(id).Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(FormatMemoryMarkdown(disk.Memories), "Synthetic concurrent fact") {
+		t.Fatal("concurrent memory lost")
+	}
+}

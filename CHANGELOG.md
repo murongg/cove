@@ -4,6 +4,57 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.40.0 (2026-12-17)
+
+Changes since `v0.39.0`.
+
+- feat(bots): add silent-when-OK automation toggle and strip pre-tool narration (#264)
+- feat(bots): render friendly trigger headers for automated turns (#263)
+- fix(sidebar): move pinned projects into the Pinned section (#262)
+
+## v0.39.0 (2026-12-16)
+
+Changes since `v0.38.1`.
+
+- fix(extsync): filter Orca folders and skip broad repository scans (#257)
+- fix(ui): label detached worktrees and persist custom names (#259)
+- fix(ui): preserve project names across repository scans (#258)
+- fix(updater): wait for the resident service before replacing Cove on macOS (#260)
+
+## v0.38.1 (2026-12-16)
+
+Changes since `v0.38.0`.
+
+- fix(agent): harden agent event lifecycle, bot streams, and cancellation hygiene (#253)
+- fix(ui): scope Markdown render context and Bot attachment lightbox/thumbnails (#256)
+- fix(bots): surface connector, scheduler, MCP errors and add remote auth recovery (#254)
+- fix(agent): harden ACP provider mode resolution, TUI guards, and remote sync (#247)
+- fix(bots): fix group approvals, provider auto-allow, card metadata, and hook deadlocks (#252)
+- fix(ui): isolate remote bots markdown, worklog toggle, and workspace shortcuts (#255)
+- fix(bots): bridge desktop-attached resident repos, approvals, and workspace sync (#248)
+- fix(agent): harden ACP reasoning effort validation and read-only mode safety (#246)
+- fix(bots): forward resident launchd env and lock secrets, shim, and scheduler lease (#245)
+
+## v0.38.0 (2026-12-16)
+
+Changes since `v0.37.0`.
+
+- fix(bots): sync resident channels and authorize imported bot senders (#243)
+- fix(bots): open file links from the correct working directory (#244)
+- fix(agent): preserve workspace modes across resumed and remote sessions (#242)
+- fix(bots): support live and asynchronous questions in bot chats (#238)
+- fix(agent): prevent OpenCode plan fallback to writable modes
+- fix(agent): use OpenCode modes advertised over ACP
+
+## v0.37.0 (2026-12-15)
+
+Changes since `v0.36.0`.
+
+- feat(bots): preview, search and edit long-term memories (#233)
+- fix(bots): use a maximize icon for the editor expand button (#232)
+- feat(settings): add an option to prevent sleep during agent tasks (#231)
+- fix(bots): make the right inspector resizable (#230)
+
 ## v0.36.0 (2026-12-15)
 
 Changes since `v0.35.0`.

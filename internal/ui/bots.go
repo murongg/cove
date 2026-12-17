@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/git"
@@ -45,10 +46,18 @@ const (
 	botMemJSON
 )
 
+type botQuestions struct {
+	cards  []*QuestionCardState
+	queued []string
+	send   func(string) bool
+}
+
 type botsUIState struct {
 	goals botGoalEditor
 	mgr   *bots.Manager
 	runs  botActiveRuns
+	// Live replies belong to the originating message and must never enter persisted bot history.
+	questions map[string]*botQuestions
 
 	// Navigation & selection state inside Bots view.
 	viewKind    botViewKind
@@ -193,18 +202,19 @@ type botsUIState struct {
 	deleteName string
 	deleteSlug string
 
-	autoOpen        *ui.Signal[bool]
-	autoEditID      string // empty = create, non-empty = edit
-	autoMode        string // "daily"|"weekdays"|"hourly"|"weekly"|"once"|"cron"|"event"
-	autoDay         int    // 0=Sun..6=Sat for weekly
-	autoEventSource string // "github.review_requested"|"github.ci_failed"|"linear.assigned"
-	autoEventFilter *ui.Signal[string]
-	autoTitle       *ui.Signal[string]
-	autoTime        *ui.Signal[string]
-	autoCron        *ui.Signal[string]
-	autoOnceBy      *ui.Signal[string]
-	autoPrecheck    *ui.Signal[string]
-	autoPrompt      *ui.Signal[string]
+	autoOpen         *ui.Signal[bool]
+	autoEditID       string // empty = create, non-empty = edit
+	autoMode         string // "daily"|"weekdays"|"hourly"|"weekly"|"once"|"cron"|"event"
+	autoDay          int    // 0=Sun..6=Sat for weekly
+	autoEventSource  string // "github.review_requested"|"github.ci_failed"|"linear.assigned"
+	autoEventFilter  *ui.Signal[string]
+	autoTitle        *ui.Signal[string]
+	autoTime         *ui.Signal[string]
+	autoCron         *ui.Signal[string]
+	autoOnceBy       *ui.Signal[string]
+	autoPrecheck     *ui.Signal[string]
+	autoSilentWhenOK *ui.Signal[bool]
+	autoPrompt       *ui.Signal[string]
 
 	// Avatar Studio state (shared by Create Bot inline customizer and Edit Bot Avatar modal).
 	avatarOpen      *ui.Signal[bool]
@@ -230,6 +240,7 @@ func (a *App) ensureBotsCollapsed() *ui.Signal[bool] {
 func (a *App) ensureBotsState() *botsUIState {
 	if a.bots == nil {
 		a.bots = &botsUIState{
+			questions:             make(map[string]*botQuestions),
 			editorOpen:            ui.NewSignal(false),
 			inspectorOpen:         true,
 			collapsed:             ui.NewSignal(false),
@@ -292,6 +303,7 @@ func (a *App) ensureBotsState() *botsUIState {
 			autoCron:              ui.NewSignal("0 9 * * 1-5"),
 			autoOnceBy:            ui.NewSignal("+30m"),
 			autoPrecheck:          ui.NewSignal(""),
+			autoSilentWhenOK:      ui.NewSignal(false),
 			autoPrompt:            ui.NewSignal(""),
 			avatarOpen:            ui.NewSignal(false),
 			avatarTab:             ui.NewSignal(0),
@@ -303,11 +315,8 @@ func (a *App) ensureBotsState() *botsUIState {
 	return a.bots
 }
 
-// ensureBotsRuntimeWired attaches the live desktop executor, loopback ControlServer
-// (for `cove automations|bot` CLI calls), and background Scheduler whenever a.Runner
-// is available. It is idempotent so calling it both from InitBotsManager and later
-// from EnableLiveRuntime (after the first frame already created st.mgr with Runner==nil)
-// guarantees COVE_BOT_API and Scheduler are always live.
+// The first frame may create the manager before the desktop runner is ready.
+// Only a standalone desktop needs a scheduler of its own.
 func (a *App) ensureBotsRuntimeWired(mgr *bots.Manager) {
 	if mgr == nil || a.Runner == nil {
 		return
@@ -317,7 +326,7 @@ func (a *App) ensureBotsRuntimeWired(mgr *bots.Manager) {
 	if mgr.ControlURL() == "" {
 		_, _ = mgr.StartControlServer()
 	}
-	if a.openTerminal != nil {
+	if a.openTerminal != nil && a.resident == nil {
 		// Ensure scheduled automations and one-shot reminders fire even when
 		// desktop is running standalone without a separate cove serve instance.
 		mgr.Scheduler().Start(context.Background())
@@ -339,6 +348,14 @@ func (a *App) InitBotsManager(mgr *bots.Manager) {
 		})
 		mgr.SetOnChange(func() {
 			a.postOnUI(func() {
+				rev := mgr.Revision()
+				if d := a.resident; d != nil && d.lastBotRevision != rev {
+					d.lastBotRevision = rev
+					select {
+					case d.botChanges <- struct{}{}:
+					default:
+					}
+				}
 				a.markBots()
 				a.markSidebar()
 			})
@@ -387,11 +404,7 @@ func (a *App) ensureBotsManager() *bots.Manager {
 	var secrets bots.SecretStore
 	if dir == "" {
 		if strings.TrimSpace(a.PrefsPath) != "" {
-			if envDir := strings.TrimSpace(os.Getenv("COVE_BOTS_DIR")); envDir != "" {
-				dir = envDir
-			} else {
-				dir = filepath.Join(filepath.Dir(a.PrefsPath), "bots")
-			}
+			dir = bots.WorkspaceDir(a.PrefsPath)
 		} else {
 			// Isolated temp dir when running headless tests without PrefsPath.
 			tmp, err := os.MkdirTemp("", "cove-bots-ephemeral-*")
@@ -835,7 +848,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 									continue
 								}
 								for _, c := range b.Connectors {
-									if c.Enabled {
+									if mgr.Connectors().Connected(b, c.Kind) {
 										connCount++
 									}
 								}
@@ -1085,7 +1098,7 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				if !b.Paused {
 					activeConns := 0
 					for _, c := range b.Connectors {
-						if c.Enabled {
+						if mgr.Connectors().Connected(b, c.Kind) {
 							activeConns++
 						}
 					}
@@ -1253,9 +1266,13 @@ func (a *App) botsCenterStageKey(mgr *bots.Manager) string {
 type botMsgSnapshot struct {
 	id              string
 	kind            string
+	triggerKind     string
+	triggerLabel    string
+	createdAt       int64
 	sender          string
 	channel         string
 	authStatus      string
+	senderAllowed   bool
 	botID           string
 	text            string
 	thinking        string
@@ -1274,17 +1291,21 @@ type botMsgSnapshot struct {
 	workerStat      string
 	itemRef         string
 	itemResolved    string
+	questionIDs     string
 }
 
 func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot {
 	st := a.ensureBotsState()
 	var tcParts []string
 	for _, tc := range m.ToolCalls {
-		tcParts = append(tcParts, fmt.Sprintf("%s|%s|%v", tc.Label, tc.Command, tc.Done))
+		tcParts = append(tcParts, fmt.Sprintf("%s|%s|%s|%v|%v", tc.ID, tc.Label, tc.Command, tc.Done, tc.Failed))
 	}
 	snap := botMsgSnapshot{
 		id:              m.ID,
 		kind:            m.Kind,
+		triggerKind:     m.TriggerKind,
+		triggerLabel:    m.TriggerLabel,
+		createdAt:       m.CreatedAt.UnixNano(),
 		sender:          m.Sender,
 		channel:         m.Channel,
 		authStatus:      m.AuthStatus,
@@ -1303,21 +1324,28 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 		workerRef:       m.WorkerRef,
 		itemRef:         m.ItemRef,
 	}
+	if q := st.questions[m.ID]; q != nil {
+		q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
+			return card.Submitted || card.Skipped || (!card.ReplyAsMessage && !card.Responder.Pending())
+		})
+		for _, card := range q.cards {
+			snap.questionIDs += card.ID + " "
+		}
+		if len(q.cards) == 0 {
+			delete(st.questions, m.ID)
+		}
+	}
+	if m.Kind == "blocked" {
+		_, snap.senderAllowed = bots.CheckSender(b, string(m.ConnectorKind), m.SenderID, m.Sender)
+	}
 	if m.Kind == "offer_create_bot" && m.CreateBotOffer != nil {
 		snap.createBotLive = fmt.Sprintf("%s:%s:%s:%s", m.OfferStatus, m.CreateBotOffer.Name, m.CreateBotOffer.Provider, m.CreateBotOffer.CreatedBotID)
 	}
 	if m.Kind == "offer_connect" {
 		mgr := a.ensureBotsManager()
-		isConn := false
-		if b != nil && m.ConnectorKind != "" {
-			for _, cn := range b.Connectors {
-				if cn.Kind == m.ConnectorKind && cn.Enabled {
-					isConn = true
-					break
-				}
-			}
-		}
-		hasShared := mgr != nil && m.ConnectorKind != "" && mgr.HasReusableConnector(m.ConnectorKind)
+		kind := m.OfferKind()
+		isConn := mgr != nil && mgr.Connectors().Connected(b, kind)
+		hasShared := mgr != nil && kind != "" && mgr.HasReusableConnector(kind)
 		isBusy := st.offerBusyMsgID == m.ID
 		snap.offerLive = fmt.Sprintf("%v:%v:%v", isConn, hasShared, isBusy)
 	}
@@ -1620,7 +1648,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 			}
 			for _, m := range chat.Messages {
 				if m.ID == msgID {
-					a.renderBotMessage(pal, curBot, m)
+					a.renderBotMessage(pal, curBot, m, "")
 					return
 				}
 			}
@@ -1762,7 +1790,70 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	})
 }
 
-func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage) {
+func (a *App) renderBotMarkdown(b *bots.Bot, workdir, text string) {
+	if workdir == "" && b != nil {
+		workdir = a.bots.mgr.Store().BotDir(b.Slug)
+	}
+	// Keep retained links and nested image blocks scoped to the sender, even after a tab switch.
+	source := &Thread{WorktreePath: workdir}
+	defer a.bindRenderMarkdownContext(nil, source, &a.MarkdownOpts)()
+	opts := a.markdownLinkOptions(&a.MarkdownOpts, nil, source)
+	markdown.View(text, opts).Style(s.FontWeight(components.WeightRegular))
+}
+
+func (a *App) botMessageText(m bots.BotMessage) string {
+	if q := a.bots.questions[m.ID]; q != nil {
+		msg := Message{LiveQuestions: q.cards}
+		return msg.withoutQuestionEcho(m.Text, len(m.Text))
+	}
+	return m.Text
+}
+
+func (q *botQuestions) reply(card *QuestionCardState, answers []agent.QuestionAnswer) bool {
+	if card.Submitted || card.Skipped {
+		return false
+	}
+	if !card.ReplyAsMessage {
+		return card.Responder.Reply(answers) || !card.Responder.Pending()
+	}
+	if answers == nil {
+		card.Skipped = true
+		return true
+	}
+	text := agent.FormatAsyncReply(card.Questions, answers)
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	// Queue until the turn finishes so an optional answer cannot interrupt a blocking request.
+	if q.send == nil {
+		q.queued = append(q.queued, text)
+	} else if !q.send(text) {
+		return false
+	}
+	card.Submitted = true
+	return true
+}
+
+func (a *App) renderBotQuestions(pal components.Palette, msgID string) {
+	q := a.bots.questions[msgID]
+	if q == nil {
+		return
+	}
+	for _, card := range q.cards {
+		reply := func(answers []agent.QuestionAnswer) {
+			if q.reply(card, answers) {
+				a.markBots()
+			}
+		}
+		a.questionForm(pal, "bot-"+msgID, card.ID, nil, card, true, questionActions{
+			focus:  func() {},
+			submit: func() { reply(card.questionAnswers()) },
+			cancel: func() { reply(nil) },
+		})
+	}
+}
+
+func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {
 	switch m.Kind {
 	case "origin":
 		components.Inset(pal).Style(s.Padding(8, 12)).Children(func() {
@@ -1781,7 +1872,20 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 			ui.Icon(icons.shield).Style(s.FontSize(14), s.TextColor(pal.Danger), s.NoShrink(true))
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Text(a.t("bots.blockedTitle")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger))
-				ui.Text(m.Text).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+				if !m.CanApproveSender() {
+					ui.Text(m.Text).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+					return
+				}
+				ui.Text(a.botConnectorName(m.ConnectorKind)+" · "+m.SenderID).Selectable().Style(s.FontSize(12), s.TextColor(pal.Text))
+				if _, ok := bots.CheckSender(b, string(m.ConnectorKind), m.SenderID, m.Sender); ok {
+					ui.Text(a.t("bots.senderAllowed")).Style(s.FontSize(12), s.TextColor(pal.Success))
+				} else {
+					components.SecondaryButton(pal, a.t("bots.allowSender"), nil).Key("allow-" + b.ID + "-" + m.ID).OnClick(func() {
+						if err := a.ensureBotsManager().AllowBlockedSender(b.ID, m.ID); err != nil {
+							a.showToast(a.t("bots.allowSenderFailed"))
+						}
+					})
+				}
 			})
 		})
 	case "offer_connect":
@@ -1810,8 +1914,12 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 		})
 	default:
 		ui.Column().Key("amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			triggerKind, triggerLabel, bodyText := m.ResolveTrigger(a.botMessageText(m))
+			a.renderBotTriggerHeader(pal, "bot", m, triggerKind, triggerLabel)
 			a.renderBotWorklog(pal, m)
-			if m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
+			m.Text = bodyText
+			waiting := a.bots.questions[m.ID] != nil
+			if m.Streaming && !waiting && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Padding(2, 0)).Children(func() {
 					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -1821,10 +1929,11 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 				if m.Failed {
 					ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 				} else {
-					markdown.View(m.Text, &a.MarkdownOpts).Style(s.FontWeight(components.WeightRegular))
+					a.renderBotMarkdown(b, workdir, m.Text)
 				}
 			}
-			if m.Streaming && strings.TrimSpace(m.Text) != "" {
+			a.renderBotQuestions(pal, m.ID)
+			if m.Streaming && !waiting && strings.TrimSpace(m.Text) != "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 					ui.Text(a.t("status.running")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
@@ -1879,12 +1988,7 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 func (a *App) renderInlineOfferConnectCard(pal components.Palette, b *bots.Bot, m bots.BotMessage) {
 	st := a.ensureBotsState()
 	mgr := a.ensureBotsManager()
-	kind := m.ConnectorKind
-	if kind == "" && m.ConnectorID != "" {
-		if k, ok := bots.NormalizeConnectorKind(m.ConnectorID); ok {
-			kind = k
-		}
-	}
+	kind := m.OfferKind()
 	var meta bots.ConnectorMeta
 	hasMeta := false
 	for _, item := range bots.ConnectorCatalog() {
@@ -1899,15 +2003,7 @@ func (a *App) renderInlineOfferConnectCard(pal components.Palette, b *bots.Bot, 
 		appName = a.botConnectorName(kind)
 	}
 
-	isConnected := m.OfferStatus == "connected"
-	if !isConnected && b != nil && kind != "" {
-		for _, cn := range b.Connectors {
-			if cn.Kind == kind && cn.Enabled {
-				isConnected = true
-				break
-			}
-		}
-	}
+	isConnected := mgr != nil && mgr.Connectors().Connected(b, kind)
 	isDismissed := !isConnected && m.OfferStatus == "dismissed"
 	hasShared := !isConnected && mgr != nil && kind != "" && mgr.HasReusableConnector(kind)
 	isBusy := st.offerBusyMsgID == m.ID
@@ -2153,6 +2249,14 @@ func isHookTelemetryTool(label string) bool {
 // renderBotWorklog displays a calm, Orca-style collapsible summary row ("Worked 12s · 2 tool calls ▸")
 // instead of overflowing horizontal tool badges, expanding into selectable thinking + tool trace on click.
 func (a *App) renderBotWorklog(pal components.Palette, m bots.BotMessage) {
+	st := a.ensureBotsState()
+	if st.expandedWorklog == nil {
+		st.expandedWorklog = map[string]bool{}
+	}
+	a.renderBotWorklogWithState(pal, m, st.expandedWorklog, a.markBots)
+}
+
+func (a *App) renderBotWorklogWithState(pal components.Palette, m bots.BotMessage, expandedMap map[string]bool, onToggle func()) {
 	calls := m.ToolCalls
 	if len(calls) == 0 && len(m.Tools) > 0 {
 		calls = make([]bots.BotToolCall, 0, len(m.Tools))
@@ -2197,19 +2301,19 @@ func (a *App) renderBotWorklog(pal components.Palette, m bots.BotMessage) {
 		}
 	}
 
-	st := a.ensureBotsState()
-	expanded := st.expandedWorklog[m.ID]
+	expanded := expandedMap[m.ID]
 
 	ui.Column().Key("worklog-"+m.ID).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
 		toggle := ui.ButtonBase().Key("worklog-toggle-"+m.ID).Label(summary).Style(
 			s.Padding(3, 8, 3, 2), s.Radius(7), s.Align(s.Center), s.Gap(6),
 			s.Cursor(s.CursorPointer), s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
 		).OnClick(func() {
-			if st.expandedWorklog == nil {
-				st.expandedWorklog = map[string]bool{}
+			if expandedMap != nil {
+				expandedMap[m.ID] = !expandedMap[m.ID]
 			}
-			st.expandedWorklog[m.ID] = !st.expandedWorklog[m.ID]
-			a.markBots()
+			if onToggle != nil {
+				onToggle()
+			}
 		})
 		toggle.Children(func() {
 			if m.Streaming {
@@ -2235,7 +2339,9 @@ func (a *App) renderBotWorklog(pal components.Palette, m bots.BotMessage) {
 					}
 					for i, tc := range calls {
 						dotColor := pal.Success
-						if !tc.Done && m.Streaming {
+						if tc.Failed {
+							dotColor = pal.Danger
+						} else if !tc.Done && m.Streaming {
 							dotColor = pal.Warning
 						}
 						line := tc.Label
@@ -2355,6 +2461,36 @@ func (a *App) renderInlineCreateBotOfferCard(pal components.Palette, b *bots.Bot
 				}
 			})
 		})
+	})
+}
+
+// renderBotTriggerHeader draws a calm metadata pill + hairline divider above
+// automated (scheduled/event) and Look-around assistant turns so consecutive
+// background runs stay visually separated and localized without raw Markdown tags.
+func (a *App) renderBotTriggerHeader(pal components.Palette, keyPrefix string, m bots.BotMessage, triggerKind, triggerLabel string) {
+	if triggerKind == "" {
+		return
+	}
+	var icon *ui.SVG
+	label := strings.TrimSpace(triggerLabel)
+	switch triggerKind {
+	case bots.TriggerLookAround:
+		icon = icons.refresh
+		if label == "" {
+			label = a.t("bots.trigger.lookAround")
+		}
+	default:
+		icon = icons.schedule
+		if label == "" {
+			label = a.t("bots.trigger.automation")
+		}
+	}
+	stamp := ""
+	if !m.CreatedAt.IsZero() {
+		stamp = quotaLocalTime(m.CreatedAt)
+	}
+	ui.Box().Key(keyPrefix+"-trig-"+m.ID).Style(s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
+		components.LabelledDivider(pal, "", icon, label, stamp)
 	})
 }
 
@@ -2572,7 +2708,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			}
 			for _, wm := range curWk.Messages {
 				if wm.ID == rowID {
-					a.renderBotMessage(pal, curBot, wm)
+					a.renderBotMessage(pal, curBot, wm, curWk.WorktreePath)
 					return
 				}
 			}
@@ -2709,7 +2845,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 			}
 			for _, m := range curGrp.Messages {
 				if m.ID == msgID {
-					return a.snapshotBotMessage(nil, m)
+					return a.snapshotBotMessage(mgr.BotByID(m.BotID), m)
 				}
 			}
 			return botMsgSnapshot{id: msgID}
@@ -2723,7 +2859,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					continue
 				}
 				if m.Kind == "user" {
-					a.renderBotMessage(pal, &bots.Bot{}, m)
+					a.renderBotMessage(pal, &bots.Bot{}, m, "")
 					return
 				}
 				mb := mgr.BotByID(m.BotID)
@@ -2750,7 +2886,8 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							}
 						})
 					})
-					if m.Streaming && strings.TrimSpace(m.Text) == "" {
+					m.Text = a.botMessageText(m)
+					if m.Streaming && st.questions[m.ID] == nil && strings.TrimSpace(m.Text) == "" {
 						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 0, 27)).Children(func() {
 							ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 							ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -2760,12 +2897,23 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							if m.Failed {
 								ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 							} else {
-								markdown.View(m.Text, &a.MarkdownOpts).Style(s.FontWeight(components.WeightRegular))
+								a.renderBotMarkdown(mb, "", m.Text)
 							}
 							if !m.Streaming {
 								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, false)
 							}
 						})
+					}
+					a.renderBotQuestions(pal, m.ID)
+					if mb != nil && m.ItemRef != "" {
+						for _, item := range mb.Items {
+							if item.ID == m.ItemRef {
+								ui.Box().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27)).Children(func() {
+									a.renderInlineBotItemCard(pal, mb, item)
+								})
+								break
+							}
+						}
 					}
 				})
 				return
