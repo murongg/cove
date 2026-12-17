@@ -147,7 +147,8 @@ public struct BotDetailView: View {
         let running = store.isBotRunning(bot)
         let pendingCount = bot.pendingItems.count
         let workCount = pendingCount + bot.workers.count
-        let dotColor: Color = bot.paused ? pal.borderStrong : (pendingCount > 0 ? pal.warning : (running ? pal.success : pal.borderStrong))
+        let isOffline = store.connectionState != .live
+        let dotColor: Color = (bot.paused || isOffline) ? pal.borderStrong : (pendingCount > 0 ? pal.warning : pal.success)
         let statusText = bot.paused ? l10n.t("bots.statusPaused") : (running ? l10n.t("bots.statusRunning") : l10n.t("bots.statusIdle"))
 
         return VStack(spacing: 10) {

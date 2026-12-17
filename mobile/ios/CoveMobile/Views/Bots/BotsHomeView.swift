@@ -237,7 +237,10 @@ public struct BotsHomeView: View {
         let running = store.isBotRunning(bot)
         let pendingCount = bot.pendingItems.count
         let board = store.goalBoard(for: bot.id)
-        let dotColor: Color = bot.paused ? pal.borderStrong : (pendingCount > 0 ? pal.warning : (running ? pal.success : pal.borderStrong))
+        // Match desktop presence semantics (`internal/ui/bots.go`): green = online/ready,
+        // amber = needs attention, grey = paused or host offline.
+        let isOffline = store.connectionState != .live
+        let dotColor: Color = (bot.paused || isOffline) ? pal.borderStrong : (pendingCount > 0 ? pal.warning : pal.success)
 
         return HStack(spacing: 12) {
             BotMascotAvatarView(avatarSpec: bot.avatar, size: 44, statusColor: dotColor, paused: bot.paused)

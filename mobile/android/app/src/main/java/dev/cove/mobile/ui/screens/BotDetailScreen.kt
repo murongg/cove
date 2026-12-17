@@ -98,11 +98,11 @@ fun BotDetailScreen(
 
     val running = state.isBotRunning(bot)
     val workCount = bot.pendingItems.size + bot.workers.size
+    val isOffline = state.connectionState != HostConnectionState.LIVE
     val statusDot = when {
-        bot.paused -> pal.borderStrong
+        bot.paused || isOffline -> pal.borderStrong
         bot.pendingItems.isNotEmpty() -> pal.warning
-        running -> pal.success
-        else -> pal.borderStrong
+        else -> pal.success
     }
     val statusText = when {
         bot.paused -> l10n.t("bots.statusPaused")

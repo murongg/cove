@@ -360,11 +360,13 @@ private fun BotListRow(
     val board = state.goalBoard(bot.id)
     var showMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // Match desktop presence semantics (`internal/ui/bots.go`): green = online/ready,
+    // amber = needs attention, grey = paused or host offline.
+    val isOffline = state.connectionState != HostConnectionState.LIVE
     val dotColor = when {
-        bot.paused -> pal.borderStrong
+        bot.paused || isOffline -> pal.borderStrong
         pendingCount > 0 -> pal.warning
-        running -> pal.success
-        else -> pal.borderStrong
+        else -> pal.success
     }
 
     Box {
