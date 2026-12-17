@@ -80,6 +80,8 @@ type Manager struct {
 	onNeedsYou       func(bot *Bot, item BotItem)
 	distillBusy      map[string]bool
 	lastDistillAt    map[string]time.Time
+	feishuDedupMu    sync.Mutex
+	feishuSeenEvents map[string]time.Time
 }
 
 // NewManager loads all Bots & Groups from storeDir.
