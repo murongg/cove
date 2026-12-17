@@ -202,18 +202,19 @@ type botsUIState struct {
 	deleteName string
 	deleteSlug string
 
-	autoOpen        *ui.Signal[bool]
-	autoEditID      string // empty = create, non-empty = edit
-	autoMode        string // "daily"|"weekdays"|"hourly"|"weekly"|"once"|"cron"|"event"
-	autoDay         int    // 0=Sun..6=Sat for weekly
-	autoEventSource string // "github.review_requested"|"github.ci_failed"|"linear.assigned"
-	autoEventFilter *ui.Signal[string]
-	autoTitle       *ui.Signal[string]
-	autoTime        *ui.Signal[string]
-	autoCron        *ui.Signal[string]
-	autoOnceBy      *ui.Signal[string]
-	autoPrecheck    *ui.Signal[string]
-	autoPrompt      *ui.Signal[string]
+	autoOpen         *ui.Signal[bool]
+	autoEditID       string // empty = create, non-empty = edit
+	autoMode         string // "daily"|"weekdays"|"hourly"|"weekly"|"once"|"cron"|"event"
+	autoDay          int    // 0=Sun..6=Sat for weekly
+	autoEventSource  string // "github.review_requested"|"github.ci_failed"|"linear.assigned"
+	autoEventFilter  *ui.Signal[string]
+	autoTitle        *ui.Signal[string]
+	autoTime         *ui.Signal[string]
+	autoCron         *ui.Signal[string]
+	autoOnceBy       *ui.Signal[string]
+	autoPrecheck     *ui.Signal[string]
+	autoSilentWhenOK *ui.Signal[bool]
+	autoPrompt       *ui.Signal[string]
 
 	// Avatar Studio state (shared by Create Bot inline customizer and Edit Bot Avatar modal).
 	avatarOpen      *ui.Signal[bool]
@@ -302,6 +303,7 @@ func (a *App) ensureBotsState() *botsUIState {
 			autoCron:              ui.NewSignal("0 9 * * 1-5"),
 			autoOnceBy:            ui.NewSignal("+30m"),
 			autoPrecheck:          ui.NewSignal(""),
+			autoSilentWhenOK:      ui.NewSignal(false),
 			autoPrompt:            ui.NewSignal(""),
 			avatarOpen:            ui.NewSignal(false),
 			avatarTab:             ui.NewSignal(0),

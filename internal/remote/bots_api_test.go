@@ -267,24 +267,29 @@ func TestRemoteBotsFullLifecycleAndSSE(t *testing.T) {
 		t.Fatalf("expected item to be closed after resolve, got %+v", b.Items)
 	}
 
-	// 6. Automations CRUD + Toggle + Run.
+	// 6. Automations CRUD + Toggle + Run (including SilentWhenOK round-trip).
 	au, err := h.AddBotAutomation(ctx, created.ID, bots.Automation{
-		Title:    "Morning Digest",
-		Trigger:  "Schedule",
-		CronExpr: "0 9 * * 1-5",
-		Schedule: "Weekdays 09:00",
-		Prompt:   "Summarize open PRs",
-		Enabled:  false,
+		Title:        "Morning Digest",
+		Trigger:      "Schedule",
+		CronExpr:     "0 9 * * 1-5",
+		Schedule:     "Weekdays 09:00",
+		Prompt:       "Summarize open PRs",
+		SilentWhenOK: true,
+		Enabled:      false,
 	})
 	if err != nil {
 		t.Fatalf("AddBotAutomation: %v", err)
+	}
+	if !au.SilentWhenOK {
+		t.Fatalf("AddBotAutomation lost SilentWhenOK: %+v", au)
 	}
 	en, err := h.ToggleBotAutomation(ctx, created.ID, au.ID)
 	if err != nil || !en {
 		t.Fatalf("ToggleBotAutomation: enabled=%v err=%v", en, err)
 	}
 	au.Title = "Updated Digest"
-	if updated, err := h.UpdateBotAutomation(ctx, created.ID, au.ID, au); err != nil || updated.Title != "Updated Digest" {
+	au.SilentWhenOK = false
+	if updated, err := h.UpdateBotAutomation(ctx, created.ID, au.ID, au); err != nil || updated.Title != "Updated Digest" || updated.SilentWhenOK {
 		t.Fatalf("UpdateBotAutomation: %+v err=%v", updated, err)
 	}
 	if err := h.RunBotAutomation(ctx, created.ID, au.ID); err != nil {

@@ -694,12 +694,12 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 		}
 		sb.WriteString("\nCurrent local time: ")
 		sb.WriteString(time.Now().Format(time.RFC3339))
-		sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` and `cove bot` CLI commands.\n")
+		sb.WriteString("\nYou may manage schedules, memory, needs-you items, worktree workers, and tools via the local `cove automations` (pass `--silent` on create/edit for checks that should stay quiet when OK) and `cove bot` CLI commands.\n")
 		sb.WriteString("\nTask:\n")
 		sb.WriteString(prompt)
 
 		var outMu sync.Mutex
-		var outBuf agent.TextBuffer
+		var outBuf agent.FinalTextCollector
 		var lastErr string
 		var outcome agent.TurnOutcome
 		var mcpServers []map[string]any
@@ -750,7 +750,7 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 						handleRef.ResolveApproval(id, dec)
 					}
 				}(apID, allow)
-			case agent.EventText:
+			case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
 				outBuf.Apply(ev)
 			case agent.EventGoalFallback:
 				lastErr = i18n.T("en", "goal.tuiOnly")

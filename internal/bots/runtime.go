@@ -2212,6 +2212,45 @@ func runPrecheckCommand(ctx context.Context, cmdStr, workDir string) error {
 	return cmd.Run()
 }
 
+// SilentReplyToken is the explicit sentinel an unattended bot run returns when
+// nothing requires user attention and no chat message or notification should be sent.
+const SilentReplyToken = "NO_REPLY"
+
+func stripSilentTokenDecorators(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.Trim(s, "`*_\"'“”‘’[]()<>")
+	s = strings.TrimRight(s, ".!。！:：")
+	return strings.TrimSpace(s)
+}
+
+// IsSilentReply reports whether an unattended Look-around or silent automation
+// response indicates "nothing to report" and should stay silent in Home Chat.
+func IsSilentReply(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return true
+	}
+	norm := stripSilentTokenDecorators(trimmed)
+	if strings.EqualFold(norm, SilentReplyToken) ||
+		strings.EqualFold(norm, "HEARTBEAT_OK") ||
+		strings.EqualFold(norm, "OK") {
+		return true
+	}
+	// Belt-and-suspenders: if a provider failed to emit tool events and a brief
+	// narration line precedes a standalone explicit sentinel line, treat it as silent.
+	// Plain "OK" is intentionally excluded here so real alerts ending in "OK" are never dropped.
+	lines := strings.Split(trimmed, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		last := stripSilentTokenDecorators(line)
+		return strings.EqualFold(last, SilentReplyToken) || strings.EqualFold(last, "HEARTBEAT_OK")
+	}
+	return false
+}
+
 // RunAutomation executes an automation (manual RunNow or scheduled tick) and logs activity.
 func (m *Manager) RunAutomation(botID, autoID string, manual bool) (ActivityEntry, error) {
 	return m.RunAutomationWithContext(botID, autoID, manual, "")
@@ -2292,6 +2331,7 @@ func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext 
 		target.LastRun = now.Format("15:04")
 	}
 	label = target.Title
+	silentWhenOK := target.SilentWhenOK
 	prompt := strings.TrimSpace(target.Prompt)
 	if prompt == "" {
 		prompt = label
@@ -2306,7 +2346,9 @@ func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext 
 	}
 	execFn := m.executor
 	var msgID string
-	if execFn != nil && homeChatID != "" {
+	// Silent automations must not pre-insert a placeholder bubble in Home Chat;
+	// only append a message after the run confirms actionable output or an error.
+	if execFn != nil && homeChatID != "" && !silentWhenOK {
 		msg := BotMessage{
 			ID:           "auto-" + newID(),
 			Kind:         "assistant",
@@ -2334,10 +2376,27 @@ func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext 
 		if strings.TrimSpace(extraContext) != "" {
 			fullPrompt = fmt.Sprintf("Event-triggered automation [%s]:\n%s\n\n%s", label, strings.TrimSpace(extraContext), prompt)
 		}
-		go func(bSnap Bot, bID, cID, mID, trigLabel, pText, wDir string) {
+		if silentWhenOK {
+			fullPrompt += "\n\nSilent mode is enabled: do not emit pre-tool narration or routine status updates. Only reply if there is something actionable or abnormal to report; otherwise reply with exactly " + SilentReplyToken + "."
+		}
+		go func(bSnap Bot, bID, cID, mID, trigLabel, pText, wDir string, silent bool) {
 			runCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			out, runErr := execFn(runCtx, &bSnap, pText, wDir)
+			if runErr == nil {
+				// Strip and persist <remember> tags before evaluating silence so saving
+				// a memory during a quiet check does not force a chat notification.
+				out, _ = m.ExtractAndSaveAutoMemories(bID, out)
+				if silent && IsSilentReply(out) {
+					_ = m.recordActivity(bSnap.Slug, ActivityEntry{
+						Trigger: prefix + " · " + trigLabel,
+						Summary: fmt.Sprintf("Silent · automation %q found nothing to report.", trigLabel),
+						Status:  "ok",
+					})
+					m.notifyChange()
+					return
+				}
+			}
 			status := "ok"
 			summary := fmt.Sprintf("Completed automation %q via %s.", trigLabel, bSnap.Provider)
 			if runErr != nil {
@@ -2349,16 +2408,27 @@ func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext 
 			} else if strings.TrimSpace(out) == "" {
 				out = summary
 			}
-			out, _ = m.ExtractAndSaveAutoMemories(bID, out)
 			finalText := strings.TrimSpace(out)
-			if cID != "" && mID != "" {
-				_ = m.UpdateChatMessage(bID, cID, mID, func(bm *BotMessage) {
-					bm.Streaming = false
-					bm.Failed = runErr != nil
-					bm.TriggerKind = TriggerAutomation
-					bm.TriggerLabel = trigLabel
-					bm.Text = finalText
-				}, true)
+			if cID != "" {
+				if mID != "" {
+					_ = m.UpdateChatMessage(bID, cID, mID, func(bm *BotMessage) {
+						bm.Streaming = false
+						bm.Failed = runErr != nil
+						bm.TriggerKind = TriggerAutomation
+						bm.TriggerLabel = trigLabel
+						bm.Text = finalText
+					}, true)
+				} else {
+					_, _ = m.AppendChatMessage(bID, cID, BotMessage{
+						ID:           "auto-" + newID(),
+						Kind:         "assistant",
+						TriggerKind:  TriggerAutomation,
+						TriggerLabel: trigLabel,
+						BotID:        bID,
+						Failed:       runErr != nil,
+						Text:         finalText,
+					})
+				}
 			}
 			_ = m.recordActivity(bSnap.Slug, ActivityEntry{
 				Trigger: prefix + " · " + trigLabel,
@@ -2367,7 +2437,7 @@ func (m *Manager) runAutomation(botID, autoID string, manual bool, extraContext 
 			})
 			m.notifyDelivery(&bSnap, cID, bSnap.Name+" · "+trigLabel, strings.TrimSpace(out))
 			m.notifyChange()
-		}(botCopy, botCopy.ID, homeChatID, msgID, label, fullPrompt, workDir)
+		}(botCopy, botCopy.ID, homeChatID, msgID, label, fullPrompt, workDir, silentWhenOK)
 		entry := ActivityEntry{
 			ID:      "act-" + newID(),
 			Time:    now,
@@ -2419,22 +2489,25 @@ func (m *Manager) RunLookAround(botID string) error {
 	go func() {
 		runCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		out, err := exec(runCtx, &botCopy, "Idle Look-around checklist (HEARTBEAT.md). Only report actionable items; if nothing needs attention, reply concisely with OK.\n\n"+hb, workDir)
+		out, err := exec(runCtx, &botCopy, "Idle Look-around checklist (HEARTBEAT.md). Only report actionable items; do not emit pre-tool narration or status updates. If nothing needs attention, reply with exactly "+SilentReplyToken+".\n\n"+hb, workDir)
 		status := "ok"
-		summary := "Completed Look-around check"
+		summary := "Silent · nothing needed attention"
 		if err != nil {
 			status = "warn"
 			summary = fmt.Sprintf("Look-around error: %v", err)
-		} else if trimmed := strings.TrimSpace(out); trimmed != "" && !strings.EqualFold(trimmed, "OK") && homeChatID != "" {
-			_, _ = m.AppendChatMessage(botCopy.ID, homeChatID, BotMessage{
-				ID:          "look-" + newID(),
-				Kind:        "assistant",
-				TriggerKind: TriggerLookAround,
-				BotID:       botCopy.ID,
-				Text:        trimmed,
-			})
-			m.notifyDelivery(&botCopy, homeChatID, botCopy.Name+" · Look around", trimmed)
-			summary = "Reported Look-around findings to Home Chat"
+		} else {
+			out, _ = m.ExtractAndSaveAutoMemories(botCopy.ID, out)
+			if trimmed := strings.TrimSpace(out); !IsSilentReply(trimmed) && homeChatID != "" {
+				_, _ = m.AppendChatMessage(botCopy.ID, homeChatID, BotMessage{
+					ID:          "look-" + newID(),
+					Kind:        "assistant",
+					TriggerKind: TriggerLookAround,
+					BotID:       botCopy.ID,
+					Text:        trimmed,
+				})
+				m.notifyDelivery(&botCopy, homeChatID, botCopy.Name+" · Look around", trimmed)
+				summary = "Reported Look-around findings to Home Chat"
+			}
 		}
 		_ = m.recordActivity(botCopy.Slug, ActivityEntry{
 			Trigger: "Look around",

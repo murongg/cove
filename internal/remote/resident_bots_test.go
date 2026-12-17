@@ -495,4 +495,31 @@ func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 			t.Fatalf("expected outcome error, got (%q, %v)", out, err)
 		}
 	})
+
+	t.Run("drops-pre-tool-narration-for-silent-replies", func(t *testing.T) {
+		execFn := newResidentBotExecutor(scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventText, Text: "I will verify pending items first."},
+			{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "shell"},
+			{Kind: agent.EventToolEnd, ToolID: "t1"},
+			{Kind: agent.EventText, Text: "OK"},
+			{Kind: agent.EventDone},
+		}}, mgr)
+		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
+		if err != nil || out != "OK" {
+			t.Fatalf("got (%q, %v), want (%q, nil)", out, err, "OK")
+		}
+	})
+
+	t.Run("drops-pre-tool-narration-when-no-post-tool-text", func(t *testing.T) {
+		execFn := newResidentBotExecutor(scriptBotRunner{events: []agent.Event{
+			{Kind: agent.EventText, Text: "Checking inbox with verify workflow."},
+			{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "mcp"},
+			{Kind: agent.EventToolEnd, ToolID: "t1"},
+			{Kind: agent.EventDone},
+		}}, mgr)
+		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
+		if err != nil || out != "" {
+			t.Fatalf("got (%q, %v), want (\"\", nil)", out, err)
+		}
+	})
 }

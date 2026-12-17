@@ -3225,6 +3225,124 @@ func TestDesktopBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 			t.Fatalf("got (%q, %v), want TurnFailed error", out, err)
 		}
 	})
+
+	t.Run("drops-pre-tool-narration-before-ok", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "I will verify pending items and drafts first."},
+			{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "shell"},
+			{Kind: agent.EventToolEnd, ToolID: "t1"},
+			{Kind: agent.EventText, Text: "OK"},
+			{Kind: agent.EventDone},
+		})
+		if err != nil || out != "OK" {
+			t.Fatalf("got (%q, %v), want (%q, nil)", out, err, "OK")
+		}
+	})
+
+	t.Run("drops-pre-tool-narration-when-post-tool-empty", func(t *testing.T) {
+		out, err := runExec(t, []agent.Event{
+			{Kind: agent.EventText, Text: "Checking inbox with verify workflow."},
+			{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "mcp"},
+			{Kind: agent.EventToolEnd, ToolID: "t1"},
+			{Kind: agent.EventDone},
+		})
+		if err != nil || out != "" {
+			t.Fatalf("got (%q, %v), want (\"\", nil)", out, err)
+		}
+	})
+}
+
+func TestAutomationModalSilentToggleAndPromptDocs(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-zh", false, "zh-Hans"},
+		{"dark-en", true, "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Watcher", Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Verify buildBotTurnPrompt advertises --silent so agents can configure it autonomously.
+			turnPrompt := buildBotTurnPrompt(bot, tc.locale, "create a quiet monitor", true)
+			if !strings.Contains(turnPrompt, "--silent") {
+				t.Fatalf("buildBotTurnPrompt missing --silent CLI flag documentation")
+			}
+
+			a.setActivePage("bots")
+			a.openBotChat(bot.ID, bot.Chats[0].ID)
+			tt.Frame()
+
+			// Open create automation modal via inspector button.
+			a.openAutomationModal(nil)
+			tt.Frame()
+			if a.bots.autoSilentWhenOK.Peek() {
+				t.Fatalf("expected silent toggle to default to false on create")
+			}
+
+			// Fill title + prompt and toggle "Stay silent when OK" ON.
+			a.bots.autoTitle.Set("Inbox Watch")
+			a.bots.autoPrompt.Set("Check urgent emails and report only actionable items")
+			if err := tt.Click(a.t("bots.auto.silentLabel")); err != nil {
+				t.Fatalf("click silent switch %q: %v", a.t("bots.auto.silentLabel"), err)
+			}
+			tt.Frame()
+			if !a.bots.autoSilentWhenOK.Peek() {
+				t.Fatalf("expected silent toggle to be true after click")
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tt.Advance(400 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "automation-silent-modal-"+tc.name+".png"), tt.Image())
+			}
+
+			// Save and verify SilentWhenOK=true persisted.
+			if err := tt.Click(a.t("bots.auto.saveBtn")); err != nil {
+				t.Fatalf("click saveBtn: %v", err)
+			}
+			tt.Frame()
+			saved := mgr.BotByID(bot.ID).Automations
+			if len(saved) != 1 || !saved[0].SilentWhenOK {
+				t.Fatalf("expected saved automation with SilentWhenOK=true, got %+v", saved)
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tt.Advance(400 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "automation-silent-inspector-"+tc.name+".png"), tt.Image())
+			}
+
+			// Re-open edit modal and verify SilentWhenOK=true loads, then toggle OFF and save.
+			cp := saved[0]
+			a.openAutomationModal(&cp)
+			tt.Frame()
+			if !a.bots.autoSilentWhenOK.Peek() {
+				t.Fatalf("expected edit modal to load SilentWhenOK=true")
+			}
+			if err := tt.Click(a.t("bots.auto.silentLabel")); err != nil {
+				t.Fatalf("toggle silent switch off: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("bots.auto.saveBtn")); err != nil {
+				t.Fatalf("save edited automation: %v", err)
+			}
+			tt.Frame()
+			afterEdit := mgr.BotByID(bot.ID).Automations
+			if len(afterEdit) != 1 || afterEdit[0].SilentWhenOK {
+				t.Fatalf("expected edited automation with SilentWhenOK=false, got %+v", afterEdit)
+			}
+		})
+	}
 }
 
 func TestApplyAgentEventDeclinesEmptyQuestionRequest(t *testing.T) {

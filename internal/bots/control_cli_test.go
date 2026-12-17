@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -752,5 +753,297 @@ func TestCLIChannelOffer(t *testing.T) {
 		if !strings.Contains(out.String(), `"status": "missingSecret"`) {
 			t.Errorf("missing status: %s", out.String())
 		}
+	}
+}
+
+func TestIsSilentReply(t *testing.T) {
+	silent := []string{
+		"",
+		"   \n\t  ",
+		"OK",
+		"ok",
+		"OK.",
+		"NO_REPLY",
+		"`NO_REPLY`",
+		"**NO_REPLY**",
+		"NO_REPLY.",
+		"HEARTBEAT_OK",
+		"Checked inbox.\nNO_REPLY",
+		"Checked inbox.\nHEARTBEAT_OK",
+	}
+	for _, s := range silent {
+		if !IsSilentReply(s) {
+			t.Errorf("IsSilentReply(%q) = false, want true", s)
+		}
+	}
+	loud := []string{
+		"Found 2 urgent emails requiring reply.",
+		"Deploy OK? Need approval.",
+		"Action required:\nOK",
+		"Reminder: mention NO_REPLY in docs.",
+	}
+	for _, s := range loud {
+		if IsSilentReply(s) {
+			t.Errorf("IsSilentReply(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestSilentAutomationAndLookAroundBehavior(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir, NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	b, err := mgr.CreateBot(CreateBotInput{Name: "Watcher", Provider: "claude"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	if err := mgr.ToggleUpkeep(b.ID, "look_around"); err != nil {
+		t.Fatalf("ToggleUpkeep: %v", err)
+	}
+
+	var replyMu sync.Mutex
+	nextReply := "NO_REPLY"
+	var nextErr error
+	var lastPrompt string
+	doneCh := make(chan struct{}, 16)
+	var deliveries []string
+	mgr.SetOnDelivery(func(_ *Bot, _ string, title, body string) {
+		replyMu.Lock()
+		deliveries = append(deliveries, title+"::"+body)
+		replyMu.Unlock()
+	})
+	mgr.SetExecutor(func(_ context.Context, _ *Bot, prompt, _ string) (string, error) {
+		replyMu.Lock()
+		lastPrompt = prompt
+		r, e := nextReply, nextErr
+		replyMu.Unlock()
+		return r, e
+	})
+	mgr.SetOnChange(func() {
+		select {
+		case doneCh <- struct{}{}:
+		default:
+		}
+	})
+
+	waitActivity := func(substr string) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			for _, act := range mgr.BotByID(b.ID).Activity {
+				if strings.Contains(act.Summary, substr) {
+					return
+				}
+			}
+			select {
+			case <-doneCh:
+			case <-deadline:
+				t.Fatalf("timed out waiting for activity containing %q; got %+v", substr, mgr.BotByID(b.ID).Activity)
+			}
+		}
+	}
+
+	initialMsgs := len(mgr.BotByID(b.ID).Chats[0].Messages)
+
+	// 1. SilentWhenOK automation with silent reply + auto-memory stays silent in Home Chat & delivery.
+	silentAu, err := mgr.AddAutomation(b.ID, Automation{
+		Trigger:      "Schedule",
+		CronExpr:     "*/15 * * * *",
+		Title:        "Inbox Watch",
+		Prompt:       "Check important mail",
+		SilentWhenOK: true,
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("AddAutomation silent: %v", err)
+	}
+	replyMu.Lock()
+	nextReply = "<remember>Last inbox check clean</remember>\nNO_REPLY"
+	nextErr = nil
+	replyMu.Unlock()
+	if _, err := mgr.RunAutomation(b.ID, silentAu.ID, false); err != nil {
+		t.Fatalf("RunAutomation silent: %v", err)
+	}
+	waitActivity(`Silent · automation "Inbox Watch"`)
+	if got := len(mgr.BotByID(b.ID).Chats[0].Messages); got != initialMsgs {
+		t.Fatalf("silent automation posted to Home Chat: got %d msgs, want %d", got, initialMsgs)
+	}
+	replyMu.Lock()
+	if len(deliveries) != 0 || !strings.Contains(lastPrompt, SilentReplyToken) {
+		t.Fatalf("unexpected deliveries=%v or prompt=%q", deliveries, lastPrompt)
+	}
+	replyMu.Unlock()
+	foundMem := false
+	for _, m := range mgr.BotByID(b.ID).Memories {
+		if strings.Contains(m.Fact, "Last inbox check clean") {
+			foundMem = true
+		}
+	}
+	if !foundMem {
+		t.Fatalf("expected auto-memory saved during silent run")
+	}
+
+	// 2. SilentWhenOK automation with actionable finding posts to Home Chat and notifies delivery.
+	replyMu.Lock()
+	nextReply = "Urgent email from billing requires approval."
+	nextErr = nil
+	replyMu.Unlock()
+	if _, err := mgr.RunAutomation(b.ID, silentAu.ID, false); err != nil {
+		t.Fatalf("RunAutomation finding: %v", err)
+	}
+	waitActivity(`Completed automation "Inbox Watch"`)
+	msgs := mgr.BotByID(b.ID).Chats[0].Messages
+	if len(msgs) != initialMsgs+1 ||
+		msgs[len(msgs)-1].TriggerKind != TriggerAutomation ||
+		msgs[len(msgs)-1].TriggerLabel != "Inbox Watch" ||
+		!strings.Contains(msgs[len(msgs)-1].Text, "Urgent email from billing") {
+		t.Fatalf("expected actionable finding in Home Chat with trigger header, got %+v", msgs)
+	}
+	replyMu.Lock()
+	if len(deliveries) != 1 {
+		t.Fatalf("expected 1 delivery for finding, got %v", deliveries)
+	}
+	replyMu.Unlock()
+
+	// 3. SilentWhenOK automation that fails still reports error to Home Chat.
+	replyMu.Lock()
+	nextReply = ""
+	nextErr = context.DeadlineExceeded
+	replyMu.Unlock()
+	if _, err := mgr.RunAutomation(b.ID, silentAu.ID, false); err != nil {
+		t.Fatalf("RunAutomation err: %v", err)
+	}
+	waitActivity(`Automation "Inbox Watch" failed`)
+	msgs = mgr.BotByID(b.ID).Chats[0].Messages
+	if len(msgs) != initialMsgs+2 || !msgs[len(msgs)-1].Failed {
+		t.Fatalf("expected failed message in Home Chat, got %+v", msgs)
+	}
+
+	// 4. Non-silent automation (SilentWhenOK=false) still posts even when reply is "OK".
+	loudAu, err := mgr.AddAutomation(b.ID, Automation{
+		Trigger:      "Schedule",
+		CronExpr:     "0 9 * * *",
+		Title:        "Daily Status",
+		Prompt:       "Report status",
+		SilentWhenOK: false,
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("AddAutomation loud: %v", err)
+	}
+	replyMu.Lock()
+	nextReply = "OK"
+	nextErr = nil
+	replyMu.Unlock()
+	if _, err := mgr.RunAutomation(b.ID, loudAu.ID, false); err != nil {
+		t.Fatalf("RunAutomation loud: %v", err)
+	}
+	waitActivity(`Completed automation "Daily Status"`)
+	msgs = mgr.BotByID(b.ID).Chats[0].Messages
+	if len(msgs) != initialMsgs+3 {
+		t.Fatalf("non-silent automation should post to Home Chat, got %d msgs", len(msgs))
+	}
+
+	// 5. LookAround stays silent on NO_REPLY / empty / OK. and records silent activity.
+	beforeLook := len(mgr.BotByID(b.ID).Chats[0].Messages)
+	replyMu.Lock()
+	nextReply = "<remember>Lookaround checked</remember>\nNO_REPLY"
+	nextErr = nil
+	deliveries = nil
+	replyMu.Unlock()
+	if err := mgr.RunLookAround(b.ID); err != nil {
+		t.Fatalf("RunLookAround: %v", err)
+	}
+	waitActivity("Silent · nothing needed attention")
+	if got := len(mgr.BotByID(b.ID).Chats[0].Messages); got != beforeLook {
+		t.Fatalf("LookAround posted to Home Chat when silent: got %d, want %d", got, beforeLook)
+	}
+	replyMu.Lock()
+	if len(deliveries) != 0 {
+		t.Fatalf("LookAround triggered delivery when silent: %v", deliveries)
+	}
+	replyMu.Unlock()
+}
+
+func TestCLISilentAutomationFlags(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir, NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "MailWatch", Provider: "claude"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	apiURL, err := mgr.StartControlServer()
+	if err != nil {
+		t.Fatalf("StartControlServer: %v", err)
+	}
+	defer mgr.StopControlServer()
+
+	t.Setenv("COVE_BOT_AUTH", mgr.ControlToken())
+	t.Setenv("COVE_BOT_ID", bot.ID)
+	t.Setenv("COVE_BOTS_DIR", dir)
+
+	for _, url := range []string{apiURL, ""} {
+		t.Setenv("COVE_BOT_API", url)
+		runCLI := func(args ...string) string {
+			t.Helper()
+			var out, errBuf bytes.Buffer
+			if err := RunCLI(args, &out, &errBuf); err != nil {
+				t.Fatalf("RunCLI(%v) via %q failed: %v (stderr=%s)", args, url, err, errBuf.String())
+			}
+			return out.String()
+		}
+
+		createdJSON := runCLI("automations", "create", "--name", "Silent Check", "--trigger", "hourly", "--silent", "--prompt", "Check inbox", "--json")
+		var created Automation
+		if err := json.Unmarshal([]byte(createdJSON), &created); err != nil {
+			t.Fatalf("decode created: %v", err)
+		}
+		if !created.SilentWhenOK {
+			t.Fatalf("expected SilentWhenOK=true via %q, got %+v", url, created)
+		}
+		if listOut := runCLI("automations", "list"); !strings.Contains(listOut, "[silent]") {
+			t.Fatalf("expected [silent] marker in list output: %s", listOut)
+		}
+
+		// Rename without touching silent flag must preserve SilentWhenOK=true.
+		editedJSON := runCLI("automations", "edit", "--id", created.ID, "--name", "Silent Check v2", "--json")
+		var edited Automation
+		if err := json.Unmarshal([]byte(editedJSON), &edited); err != nil {
+			t.Fatalf("decode edited: %v", err)
+		}
+		if !edited.SilentWhenOK || edited.Title != "Silent Check v2" {
+			t.Fatalf("rename should preserve SilentWhenOK=true, got %+v", edited)
+		}
+
+		// --no-silent disables it.
+		offJSON := runCLI("automations", "edit", "--id", created.ID, "--no-silent", "--json")
+		var off Automation
+		if err := json.Unmarshal([]byte(offJSON), &off); err != nil {
+			t.Fatalf("decode off: %v", err)
+		}
+		if off.SilentWhenOK {
+			t.Fatalf("expected --no-silent to disable SilentWhenOK, got %+v", off)
+		}
+
+		// --silent re-enables it.
+		onJSON := runCLI("automations", "edit", "--id", created.ID, "--silent", "--json")
+		var on Automation
+		if err := json.Unmarshal([]byte(onJSON), &on); err != nil {
+			t.Fatalf("decode on: %v", err)
+		}
+		if !on.SilentWhenOK {
+			t.Fatalf("expected --silent to re-enable SilentWhenOK, got %+v", on)
+		}
+		runCLI("automations", "remove", "--id", created.ID)
+	}
+
+	agentsMD := RenderManagedAgentsMD(bot, mgr.Store().BotDir(bot.Slug))
+	if !strings.Contains(agentsMD, "--silent") {
+		t.Fatalf("RenderManagedAgentsMD missing --silent docs")
 	}
 }

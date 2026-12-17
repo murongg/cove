@@ -265,6 +265,9 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 								ui.Text(au.Title).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 							})
 							meta := au.Schedule
+							if au.SilentWhenOK {
+								meta += " · " + a.t("bots.auto.silentBadge")
+							}
 							if au.LastRun != "" {
 								meta += " · " + au.LastRun
 							}

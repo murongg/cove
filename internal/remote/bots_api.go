@@ -1146,6 +1146,7 @@ func (s *Server) handleUpdateBotAutomation(w http.ResponseWriter, r *http.Reques
 			dst.Prompt = au.Prompt
 		}
 		dst.Precheck = au.Precheck
+		dst.SilentWhenOK = au.SilentWhenOK
 		if strings.TrimSpace(au.Trigger) != "" {
 			dst.Trigger = au.Trigger
 		}

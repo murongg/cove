@@ -260,11 +260,13 @@ func (a *App) openAutomationModal(existing *bots.Automation) {
 		st.autoCron.Set("0 9 * * 1-5")
 		st.autoOnceBy.Set("+30m")
 		st.autoPrecheck.Set("")
+		st.autoSilentWhenOK.Set(false)
 		st.autoPrompt.Set("")
 	} else {
 		st.autoEditID = existing.ID
 		st.autoTitle.Set(existing.Title)
 		st.autoPrecheck.Set(existing.Precheck)
+		st.autoSilentWhenOK.Set(existing.SilentWhenOK)
 		st.autoPrompt.Set(existing.Prompt)
 		st.autoEventSource = bots.EventGitHubReviewRequested
 		st.autoEventFilter.Set(existing.EventFilter)
@@ -428,6 +430,8 @@ func (a *App) renderAutomationModal(pal components.Palette, st *botsUIState) {
 				components.TextField(pal, "auto-modal-precheck", st.autoPrecheck, "gh pr list --json number -q .[0].number")
 
 				a.renderBotPrompt(pal, "auto-modal-prompt", st.autoPrompt, "bots.auto.promptLabel", "bots.auto.promptPlaceholder")
+
+				a.renderAutoSilentToggle(pal, "auto-modal-silent", st.autoSilentWhenOK)
 			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
@@ -462,10 +466,11 @@ func (a *App) renderAutomationModal(pal components.Palette, st *botsUIState) {
 						}
 						precheck := strings.TrimSpace(st.autoPrecheck.Peek())
 						au := bots.Automation{
-							Title:    name,
-							Prompt:   prompt,
-							Precheck: precheck,
-							Enabled:  true,
+							Title:        name,
+							Prompt:       prompt,
+							Precheck:     precheck,
+							SilentWhenOK: st.autoSilentWhenOK.Peek(),
+							Enabled:      true,
 						}
 						if st.autoMode == "event" {
 							src, label, ok := bots.NormalizeEventSource(st.autoEventSource)
@@ -509,6 +514,7 @@ func (a *App) renderAutomationModal(pal components.Palette, st *botsUIState) {
 								dst.Title = au.Title
 								dst.Prompt = au.Prompt
 								dst.Precheck = au.Precheck
+								dst.SilentWhenOK = au.SilentWhenOK
 								dst.Trigger = au.Trigger
 								dst.Once = au.Once
 								dst.RunAt = au.RunAt
@@ -533,6 +539,18 @@ func (a *App) renderAutomationModal(pal components.Palette, st *botsUIState) {
 					})
 				})
 			})
+		})
+	})
+}
+
+func (a *App) renderAutoSilentToggle(pal components.Palette, key string, sig *ui.Signal[bool]) {
+	components.Inset(pal).Style(s.Padding(9, 12)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(a.t("bots.auto.silentLabel")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+				ui.Text(a.t("bots.auto.silentDesc")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+			})
+			components.Switch(pal, key, sig, a.t("bots.auto.silentLabel"), nil)
 		})
 	})
 }

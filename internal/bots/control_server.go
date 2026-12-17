@@ -404,17 +404,18 @@ func (cs *ControlServer) handleAutomations(w http.ResponseWriter, r *http.Reques
 
 	case r.Method == http.MethodPatch && autoID != "" && action == "":
 		var patch struct {
-			Title       *string    `json:"title,omitempty"`
-			Prompt      *string    `json:"prompt,omitempty"`
-			Trigger     *string    `json:"trigger,omitempty"`
-			CronExpr    *string    `json:"cron,omitempty"`
-			Schedule    *string    `json:"schedule,omitempty"`
-			Once        *bool      `json:"once,omitempty"`
-			RunAt       *time.Time `json:"run_at,omitempty"`
-			EventSource *string    `json:"event_source,omitempty"`
-			EventFilter *string    `json:"event_filter,omitempty"`
-			Precheck    *string    `json:"precheck,omitempty"`
-			Enabled     *bool      `json:"enabled,omitempty"`
+			Title        *string    `json:"title,omitempty"`
+			Prompt       *string    `json:"prompt,omitempty"`
+			Trigger      *string    `json:"trigger,omitempty"`
+			CronExpr     *string    `json:"cron,omitempty"`
+			Schedule     *string    `json:"schedule,omitempty"`
+			Once         *bool      `json:"once,omitempty"`
+			RunAt        *time.Time `json:"run_at,omitempty"`
+			EventSource  *string    `json:"event_source,omitempty"`
+			EventFilter  *string    `json:"event_filter,omitempty"`
+			Precheck     *string    `json:"precheck,omitempty"`
+			SilentWhenOK *bool      `json:"silent_when_ok,omitempty"`
+			Enabled      *bool      `json:"enabled,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 			writeControlError(w, http.StatusBadRequest, "invalid json: "+err.Error())
@@ -450,6 +451,9 @@ func (cs *ControlServer) handleAutomations(w http.ResponseWriter, r *http.Reques
 			}
 			if patch.Precheck != nil {
 				au.Precheck = *patch.Precheck
+			}
+			if patch.SilentWhenOK != nil {
+				au.SilentWhenOK = *patch.SilentWhenOK
 			}
 			if patch.Enabled != nil {
 				au.Enabled = *patch.Enabled

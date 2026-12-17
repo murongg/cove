@@ -241,7 +241,11 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 			} else if a.CronExpr != "" && extra == "" {
 				extra = a.CronExpr
 			}
-			fmt.Fprintf(stdout, "%s\t[%s]\t%s\t(%s)\n", a.ID, state, a.Title, extra)
+			flags := ""
+			if a.SilentWhenOK {
+				flags = " [silent]"
+			}
+			fmt.Fprintf(stdout, "%s\t[%s]%s\t%s\t(%s)\n", a.ID, state, flags, a.Title, extra)
 		}
 		return nil
 
@@ -260,6 +264,7 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 		onFlag := fs.String("on", "", "Local polling event trigger (github.review_requested|github.ci_failed|linear.assigned)")
 		filterFlag := fs.String("filter", "", "Optional owner/repo or Linear team filter for --on")
 		precheckFlag := fs.String("precheck", "", "Optional shell command; exit 0 proceeds, non-zero skips run")
+		silentFlag := fs.Bool("silent", false, "Stay silent when nothing requires attention (skip chat message and notifications)")
 		promptFlag := fs.String("prompt", "", "Task prompt executed when triggered")
 		disabledFlag := fs.Bool("disabled", false, "Create paused")
 		asJSON := fs.Bool("json", false, "Output JSON")
@@ -288,10 +293,11 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 			prompt = title
 		}
 		au := Automation{
-			Title:    title,
-			Prompt:   prompt,
-			Precheck: strings.TrimSpace(*precheckFlag),
-			Enabled:  !*disabledFlag,
+			Title:        title,
+			Prompt:       prompt,
+			Precheck:     strings.TrimSpace(*precheckFlag),
+			SilentWhenOK: *silentFlag,
+			Enabled:      !*disabledFlag,
 		}
 		trig := strings.TrimSpace(*triggerFlag)
 		if trig == "" {
@@ -358,6 +364,8 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 		onFlag := fs.String("on", "", "Convert to event trigger (github.review_requested, github.ci_failed, linear.assigned)")
 		filterFlag := fs.String("filter", "", "Event filter (e.g. owner/repo)")
 		precheckFlag := fs.String("precheck", "", "Updated precheck command")
+		silentFlag := fs.Bool("silent", false, "Stay silent when nothing requires attention")
+		noSilentFlag := fs.Bool("no-silent", false, "Always post result to Home Chat")
 		promptFlag := fs.String("prompt", "", "Updated prompt")
 		enabledFlag := fs.Bool("enabled", false, "Enable rule")
 		disabledFlag := fs.Bool("disabled", false, "Disable rule")
@@ -426,6 +434,17 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 		} else if *disabledFlag {
 			patch["enabled"] = false
 		}
+		silentSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "silent" {
+				silentSet = true
+			}
+		})
+		if *noSilentFlag {
+			patch["silent_when_ok"] = false
+		} else if silentSet {
+			patch["silent_when_ok"] = *silentFlag
+		}
 		var updated Automation
 		err = c.withAPIOrLocal(func() error {
 			return c.doAPI(http.MethodPatch, "/v1/bots/"+url.PathEscape(botKey)+"/automations/"+url.PathEscape(*idFlag), patch, &updated)
@@ -464,6 +483,9 @@ func (c *botCLIClient) runAutomations(args []string, stdout, stderr io.Writer) e
 				}
 				if v, ok := patch["enabled"].(bool); ok {
 					au.Enabled = v
+				}
+				if v, ok := patch["silent_when_ok"].(bool); ok {
+					au.SilentWhenOK = v
 				}
 			})
 			return uErr

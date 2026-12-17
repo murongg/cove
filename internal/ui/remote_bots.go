@@ -78,16 +78,17 @@ type remoteBotsState struct {
 	permPickBotID  string
 	permPickAnchor ui.Rect
 
-	autoOpen        *ui.Signal[bool]
-	autoMode        string
-	autoEventSource string
-	autoEventFilter *ui.Signal[string]
-	autoTitle       *ui.Signal[string]
-	autoTime        *ui.Signal[string]
-	autoCron        *ui.Signal[string]
-	autoOnceBy      *ui.Signal[string]
-	autoPrecheck    *ui.Signal[string]
-	autoPrompt      *ui.Signal[string]
+	autoOpen         *ui.Signal[bool]
+	autoMode         string
+	autoEventSource  string
+	autoEventFilter  *ui.Signal[string]
+	autoTitle        *ui.Signal[string]
+	autoTime         *ui.Signal[string]
+	autoCron         *ui.Signal[string]
+	autoOnceBy       *ui.Signal[string]
+	autoPrecheck     *ui.Signal[string]
+	autoSilentWhenOK *ui.Signal[bool]
+	autoPrompt       *ui.Signal[string]
 
 	groupOpen    *ui.Signal[bool]
 	groupName    *ui.Signal[string]
@@ -136,6 +137,7 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			autoCron:          ui.NewSignal("0 9 * * 1-5"),
 			autoOnceBy:        ui.NewSignal("+30m"),
 			autoPrecheck:      ui.NewSignal(""),
+			autoSilentWhenOK:  ui.NewSignal(false),
 			autoPrompt:        ui.NewSignal(""),
 			groupOpen:         ui.NewSignal(false),
 			groupName:         ui.NewSignal(""),
@@ -1398,6 +1400,7 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 		components.GhostButton(pal, "+ "+a.t("bots.new"), nil, pal.TextSecondary, false).Key("rb-auto-new").OnClick(func() {
 			rb.autoTitle.Set("")
 			rb.autoPrompt.Set("")
+			rb.autoSilentWhenOK.Set(false)
 			rb.autoOpen.Set(true)
 			bumpSig(rb.rev)
 		})
@@ -1409,7 +1412,11 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text(au.Title).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					ui.Text(au.Schedule).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					meta := au.Schedule
+					if au.SilentWhenOK {
+						meta += " · " + a.t("bots.auto.silentBadge")
+					}
+					ui.Text(meta).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 					components.GhostButton(pal, a.t("bots.insp.runNow"), nil, pal.TextSecondary, false).Key("rb-au-run-" + au.ID).OnClick(func() {
@@ -2266,6 +2273,7 @@ func (r *remoteWorkspace) renderRemoteAutomationModal(pal components.Palette, rb
 					components.TextField(pal, "rb-au-time", rb.autoTime, "09:00")
 				}
 				a.renderBotPrompt(pal, "rb-au-prompt", rb.autoPrompt, "bots.auto.promptLabel", "bots.auto.promptPlaceholder")
+				a.renderAutoSilentToggle(pal, "rb-au-silent", rb.autoSilentWhenOK)
 			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
@@ -2282,7 +2290,7 @@ func (r *remoteWorkspace) renderRemoteAutomationModal(pal components.Palette, rb
 					if prompt == "" {
 						prompt = title
 					}
-					au := bots.Automation{Title: title, Prompt: prompt, Precheck: strings.TrimSpace(rb.autoPrecheck.Peek()), Enabled: true}
+					au := bots.Automation{Title: title, Prompt: prompt, Precheck: strings.TrimSpace(rb.autoPrecheck.Peek()), SilentWhenOK: rb.autoSilentWhenOK.Peek(), Enabled: true}
 					switch rb.autoMode {
 					case "event":
 						src, lbl, _ := bots.NormalizeEventSource(rb.autoEventSource)

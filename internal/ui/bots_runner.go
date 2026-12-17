@@ -242,10 +242,10 @@ func buildBotTurnPrompt(b *bots.Bot, locale, userText string, isFirstTurn bool) 
 <cove_bot_cli>
 You have the local ` + "`cove`" + ` CLI available in your shell (pre-configured for this bot via COVE_BOT_ID / COVE_BOT_API).
 Use these commands whenever the owner asks to create/manage schedules, event triggers, reminders, memory, decision cards, worktree tasks, MCP tools, or collaborating bots—never hand-edit automations.json or MEMORY.md:
-- Recurring schedule: cove automations create --name "<title>" --trigger "daily|weekdays|weekly|hourly|<5-field cron>" [--time HH:MM] [--day 0-6] [--precheck "<shell cmd>"] --prompt "<task>"
-- One-shot reminder: cove automations create --name "<title>" --once --by "+10m|<RFC3339|YYYY-MM-DD HH:MM>" --prompt "<task>"
-- Local event trigger: cove automations create --name "<title>" --on "github.review_requested|github.ci_failed|linear.assigned" [--filter "owner/repo"] --prompt "<task>"
-- Manage schedules: cove automations list | edit --id <id> ... | toggle --id <id> | remove --id <id> | run --id <id>
+- Recurring schedule: cove automations create --name "<title>" --trigger "daily|weekdays|weekly|hourly|<5-field cron>" [--time HH:MM] [--day 0-6] [--precheck "<shell cmd>"] [--silent] --prompt "<task>"
+- One-shot reminder: cove automations create --name "<title>" --once --by "+10m|<RFC3339|YYYY-MM-DD HH:MM>" [--silent] --prompt "<task>"
+- Local event trigger: cove automations create --name "<title>" --on "github.review_requested|github.ci_failed|linear.assigned" [--filter "owner/repo"] [--silent] --prompt "<task>"
+- Manage schedules: cove automations list | edit --id <id> [--silent|--no-silent] ... | toggle --id <id> | remove --id <id> | run --id <id> (use --silent for monitoring/polling checks that should stay quiet in Home Chat when nothing requires attention)
 - Memory: cove bot memory add --fact "<fact>" | list | forget --fact "<words>"
 - Needs-you card: cove bot item create --title "<question>" [--detail "<context>"] [--options "Approve,Deny"] | list | reassign --id <id> --to <bot-slug|me>
 - Isolated git worktree worker: cove bot worker create [--repo <repo>] --prompt "<coding task>" | list
@@ -879,7 +879,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 			req.HookURL = a.HookServer.ThreadURL(req.ThreadID)
 		}
 		var outMu sync.Mutex
-		var outBuf agent.TextBuffer
+		var outBuf agent.FinalTextCollector
 		var lastErr string
 		var outcome agent.TurnOutcome
 		var handleRef *agent.RunHandle
@@ -908,7 +908,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 						handleRef.ResolveApproval(id, dec)
 					}
 				}(apID, allow)
-			case agent.EventText:
+			case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
 				outBuf.Apply(ev)
 			case agent.EventGoalFallback:
 				lastErr = a.t("goal.tuiOnly")

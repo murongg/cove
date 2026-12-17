@@ -138,23 +138,24 @@ type BotItem struct {
 
 // Automation represents a scheduled, one-shot, or event-driven routine for a Bot.
 type Automation struct {
-	ID          string    `json:"id"`
-	Trigger     string    `json:"trigger"` // e.g. "Schedule", "Once", "Event", "Webhook", "GitHub", "Linear"
-	CronExpr    string    `json:"cron,omitempty"`
-	Once        bool      `json:"once,omitempty"`
-	RunAt       time.Time `json:"run_at,omitempty"`
-	EventSource string    `json:"event_source,omitempty"` // "github.review_requested" | "github.ci_failed" | "linear.assigned"
-	EventFilter string    `json:"event_filter,omitempty"` // optional repo (owner/name) or team filter
-	SeenEvents  []string  `json:"seen_events,omitempty"`  // ring buffer of already-processed external event IDs
-	LastPollAt  time.Time `json:"last_poll_at,omitempty"`
-	Precheck    string    `json:"precheck,omitempty"`
-	HookID      string    `json:"hook_id,omitempty"`
-	Title       string    `json:"title"`
-	Prompt      string    `json:"prompt,omitempty"`
-	Schedule    string    `json:"schedule"`
-	Enabled     bool      `json:"enabled"`
-	LastRun     string    `json:"last_run,omitempty"`
-	LastRunAt   time.Time `json:"last_run_at,omitempty"`
+	ID           string    `json:"id"`
+	Trigger      string    `json:"trigger"` // e.g. "Schedule", "Once", "Event", "Webhook", "GitHub", "Linear"
+	CronExpr     string    `json:"cron,omitempty"`
+	Once         bool      `json:"once,omitempty"`
+	RunAt        time.Time `json:"run_at,omitempty"`
+	EventSource  string    `json:"event_source,omitempty"` // "github.review_requested" | "github.ci_failed" | "linear.assigned"
+	EventFilter  string    `json:"event_filter,omitempty"` // optional repo (owner/name) or team filter
+	SeenEvents   []string  `json:"seen_events,omitempty"`  // ring buffer of already-processed external event IDs
+	LastPollAt   time.Time `json:"last_poll_at,omitempty"`
+	Precheck     string    `json:"precheck,omitempty"`
+	SilentWhenOK bool      `json:"silent_when_ok,omitempty"` // Suppress Home Chat message & delivery when nothing needs attention
+	HookID       string    `json:"hook_id,omitempty"`
+	Title        string    `json:"title"`
+	Prompt       string    `json:"prompt,omitempty"`
+	Schedule     string    `json:"schedule"`
+	Enabled      bool      `json:"enabled"`
+	LastRun      string    `json:"last_run,omitempty"`
+	LastRunAt    time.Time `json:"last_run_at,omitempty"`
 }
 
 // ActivityEntry records one background execution, webhook call, or heartbeat scan.
