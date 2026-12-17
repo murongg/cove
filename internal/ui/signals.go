@@ -101,6 +101,7 @@ type appSignals struct {
 	folderImportOpen        *ui.Signal[bool]
 	historyOpen             *ui.Signal[bool]
 	updateModalOpen         *ui.Signal[bool]
+	agentLogModalOpen       *ui.Signal[bool]
 	mobileQRModalOpen       *ui.Signal[bool]
 	tabMenuOpen             *ui.Signal[bool]
 	tabMenuSubmenu          *ui.Signal[bool]
@@ -196,6 +197,7 @@ func (a *App) ensureSignals() {
 	a.sig.folderImportOpen = ui.NewSignal(a.FolderImport.Open)
 	a.sig.historyOpen = ui.NewSignal(false)
 	a.sig.updateModalOpen = ui.NewSignal(a.Update.ModalOpen)
+	a.sig.agentLogModalOpen = ui.NewSignal(a.AgentLogModalProvider != "")
 	a.sig.mobileQRModalOpen = ui.NewSignal(a.MobileQRModalOpen)
 	a.sig.tabMenuOpen = ui.NewSignal(a.TabMenu.Open)
 	a.sig.tabMenuSubmenu = ui.NewSignal(a.TabMenu.ShowSplitSubmenu)
@@ -607,6 +609,7 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.newWorktreeModelSearch, a.NewWorktree.ModelSearch)
 	setIfDiff(a.sig.folderImportOpen, a.FolderImport.Open)
 	setIfDiff(a.sig.updateModalOpen, a.Update.ModalOpen)
+	setIfDiff(a.sig.agentLogModalOpen, a.AgentLogModalProvider != "")
 	setIfDiff(a.sig.mobileQRModalOpen, a.MobileQRModalOpen)
 	setIfDiff(a.sig.tabMenuOpen, a.TabMenu.Open)
 	setIfDiff(a.sig.tabMenuSubmenu, a.TabMenu.ShowSplitSubmenu)
@@ -864,6 +867,13 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 		}
 	})
 	ui.Effect(func() { a.Update.ModalOpen = a.sig.updateModalOpen.Get() })
+	// DialogBase flips agentLogModalOpen to false on Escape or backdrop click;
+	// mirror that back into AgentLogModalProvider so reopening and overlay guards stay consistent.
+	ui.Effect(func() {
+		if !a.sig.agentLogModalOpen.Get() && a.AgentLogModalProvider != "" {
+			a.AgentLogModalProvider = ""
+		}
+	})
 	ui.Effect(func() { a.MobileQRModalOpen = a.sig.mobileQRModalOpen.Get() })
 	ui.Effect(func() { a.TabMenu.ShowSplitSubmenu = a.sig.tabMenuSubmenu.Get() })
 	ui.Effect(func() { a.FontPicker.Query = a.sig.fontPickerSearch.Get() })

@@ -30,6 +30,7 @@ const (
 func (a *App) closeSettings() {
 	a.ShowSettings = false
 	a.LangPicker.Open = false
+	a.AgentLogModalProvider = ""
 	a.MobileQRModalOpen = false
 	a.closeFontPicker()
 	a.closeModelPicker()
@@ -1365,9 +1366,6 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 					})
 				}
 				a.renderAgentQuota(pal, m, installed)
-				if !inWSL {
-					a.renderSettingsAgentUpdateLogs(pal, prov, updEntry)
-				}
 			})
 		}
 	})
@@ -1455,28 +1453,7 @@ func (a *App) renderAgentInlineUpdateControls(pal components.Palette, m modelOpt
 		phase = entry.Phase
 	}
 
-	if entry != nil && len(entry.Logs) > 0 {
-		logLbl := a.t("settings.agents.showLogs")
-		if entry.LogsOpen {
-			logLbl = a.t("settings.agents.hideLogs")
-		}
-		logBtn := ui.ButtonBase().Key("agent-upd-logs-toggle-"+string(prov)).
-			Label(m.Name+" "+logLbl).
-			Style(
-				s.Padding(3, 7),
-				s.Radius(7),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(pal.SurfaceHover)),
-				components.HoverTransition,
-			).
-			OnClick(func() {
-				entry.LogsOpen = !entry.LogsOpen
-				a.markSettings()
-			})
-		logBtn.Children(func() {
-			ui.Text(logLbl).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-		})
-	}
+	a.renderAgentLogsButton(pal, m, entry)
 
 	if entry != nil && entry.ReleaseURL != "" && (phase == AgentUpdateAvailable || phase == AgentUpdateUpdated) {
 		notesBtn := ui.ButtonBase().Key("agent-upd-notes-"+string(prov)).
@@ -1637,28 +1614,7 @@ func (a *App) renderAgentInlineInstallControls(pal components.Palette, m modelOp
 		phase = entry.Phase
 	}
 
-	if entry != nil && len(entry.Logs) > 0 {
-		logLbl := a.t("settings.agents.showLogs")
-		if entry.LogsOpen {
-			logLbl = a.t("settings.agents.hideLogs")
-		}
-		logBtn := ui.ButtonBase().Key("agent-upd-logs-toggle-"+string(prov)).
-			Label(m.Name+" "+logLbl).
-			Style(
-				s.Padding(3, 7),
-				s.Radius(7),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(pal.SurfaceHover)),
-				components.HoverTransition,
-			).
-			OnClick(func() {
-				entry.LogsOpen = !entry.LogsOpen
-				a.markSettings()
-			})
-		logBtn.Children(func() {
-			ui.Text(logLbl).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-		})
-	}
+	a.renderAgentLogsButton(pal, m, entry)
 
 	if phase != AgentUpdateInstalling {
 		if installCmd := a.AgentInstallCommandPreview(prov); installCmd != "" {
@@ -1764,38 +1720,29 @@ func (a *App) renderAgentInlineInstallControls(pal components.Palette, m modelOp
 	}
 }
 
-func (a *App) renderSettingsAgentUpdateLogs(pal components.Palette, prov Provider, entry *AgentUpdateEntry) {
-	a.renderAgentUpdateLogs(pal, prov, entry, 44, pal.SurfaceMuted)
-}
-
-func (a *App) renderAgentUpdateLogs(pal components.Palette, prov Provider, entry *AgentUpdateEntry, padLeft float32, bg s.Color) {
-	if entry == nil {
+func (a *App) renderAgentLogsButton(pal components.Palette, m modelOption, entry *AgentUpdateEntry) {
+	if !agentUpdateHasLogs(entry) {
 		return
 	}
-	showError := entry.Phase == AgentUpdateError && entry.ErrorMsg != ""
-	showLogs := entry.LogsOpen && len(entry.Logs) > 0
-	if !showError && !showLogs {
-		return
-	}
-	ui.Box().Key("agent-upd-inset-wrap-"+string(prov)).Style(s.Width(s.Fill), s.Padding(0, 0, 0, padLeft)).Children(func() {
-		components.Inset(pal).Key("agent-upd-inset-"+string(prov)).Style(s.Width(s.Fill), s.Padding(7, 10), s.Background(bg)).Children(func() {
-			ui.ScrollView().Key("agent-upd-log-scroll-"+string(prov)).Style(s.MaxHeight(96), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-					if showError {
-						ui.Text(entry.ErrorMsg).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Danger))
-					}
-					if showLogs {
-						for i, line := range entry.Logs {
-							ui.Text(line).Key(fmt.Sprintf("log-%s-%d", prov, i)).Style(
-								s.Font(pal.EffectiveMonoFont()),
-								s.FontSize(11),
-								s.TextColor(pal.TextSecondary),
-							)
-						}
-					}
-				})
-			})
+	prov := m.Provider
+	logLbl := a.t("settings.agents.showLogs")
+	logBtn := ui.ButtonBase().Key("agent-upd-logs-open-"+string(prov)).
+		Label(m.Name+" "+logLbl).
+		Style(
+			s.Padding(3, 8),
+			s.Radius(7),
+			s.Gap(4),
+			s.Align(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(pal.SurfaceHover)),
+			components.HoverTransition,
+		).
+		OnClick(func() {
+			a.openAgentLogModal(prov)
 		})
+	logBtn.Children(func() {
+		ui.Icon(icons.terminal).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+		ui.Text(logLbl).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
 	})
 }
 
