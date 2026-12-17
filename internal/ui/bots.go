@@ -1268,6 +1268,89 @@ func (a *App) botsCenterStageKey(mgr *bots.Manager) string {
 	return "empty"
 }
 
+type botTriggerSnapshot struct {
+	locale       string
+	triggerKind  string
+	triggerLabel string
+	createdAt    int64
+}
+
+type botAssistantBodySnapshot struct {
+	locale       string
+	workdir      string
+	bodyText     string
+	streaming    bool
+	failed       bool
+	hasActivity  bool
+	questionIDs  string
+	workerRef    string
+	workerStat   string
+	itemRef      string
+	itemResolved string
+}
+
+type botWorklogBodySnapshot struct {
+	thinking     string
+	streaming    bool
+	toolCallsKey string
+}
+
+func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir string) botAssistantBodySnapshot {
+	st := a.ensureBotsState()
+	_, _, bodyText := m.ResolveTrigger(a.botMessageText(m))
+	snap := botAssistantBodySnapshot{
+		locale:      a.sig.locale.Get(),
+		workdir:     workdir,
+		bodyText:    bodyText,
+		streaming:   m.Streaming,
+		failed:      m.Failed,
+		hasActivity: len(m.ToolCalls) > 0 || len(m.Tools) > 0 || strings.TrimSpace(m.Thinking) != "",
+		workerRef:   m.WorkerRef,
+		itemRef:     m.ItemRef,
+	}
+	if q := st.questions[m.ID]; q != nil {
+		q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
+			return card.Submitted || card.Skipped || (!card.ReplyAsMessage && !card.Responder.Pending())
+		})
+		for _, card := range q.cards {
+			snap.questionIDs += card.ID + " "
+		}
+		if len(q.cards) == 0 {
+			delete(st.questions, m.ID)
+		}
+	}
+	if b != nil && m.WorkerRef != "" {
+		for _, wk := range b.Workers {
+			if wk.ID == m.WorkerRef {
+				snap.workerStat = fmt.Sprintf("%s:%s:%d:%d", wk.RepoName, wk.Branch, wk.Added, wk.Removed)
+				break
+			}
+		}
+	}
+	if b != nil && m.ItemRef != "" {
+		for _, it := range b.Items {
+			if it.ID == m.ItemRef {
+				snap.itemResolved = fmt.Sprintf("%s:%s:%s", it.Status, it.Resolved, it.Title)
+				break
+			}
+		}
+	}
+	return snap
+}
+
+func snapshotBotWorklogBody(m bots.BotMessage) botWorklogBodySnapshot {
+	calls := worklogToolCalls(m)
+	var tcParts []string
+	for _, tc := range calls {
+		tcParts = append(tcParts, fmt.Sprintf("%s|%s|%s|%v|%v", tc.ID, tc.Label, tc.Command, tc.Done, tc.Failed))
+	}
+	return botWorklogBodySnapshot{
+		thinking:     m.Thinking,
+		streaming:    m.Streaming,
+		toolCallsKey: strings.Join(tcParts, "\x00"),
+	}
+}
+
 type botMsgSnapshot struct {
 	id              string
 	kind            string
@@ -1648,29 +1731,17 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 		}
 		return ids
 	}, func(msgID string) {
-		ui.DynamicOn(func() botMsgSnapshot {
-			a.sig.botsRev.Get()
-			curBot, chat := lookupBotChat()
-			if chat == nil {
-				return botMsgSnapshot{id: msgID}
-			}
-			for _, m := range chat.Messages {
-				if m.ID == msgID {
-					return a.snapshotBotMessage(curBot, m)
-				}
-			}
-			return botMsgSnapshot{id: msgID}
-		}, func(_ botMsgSnapshot) {
+		a.renderBotMessageRow(pal, msgID, func() (*bots.Bot, bots.BotMessage, string, bool) {
 			curBot, chat := lookupBotChat()
 			if curBot == nil || chat == nil {
-				return
+				return nil, bots.BotMessage{}, "", false
 			}
 			for _, m := range chat.Messages {
 				if m.ID == msgID {
-					a.renderBotMessage(pal, curBot, m, "")
-					return
+					return curBot, m, "", true
 				}
 			}
+			return nil, bots.BotMessage{}, "", false
 		})
 	})
 
@@ -1872,6 +1943,175 @@ func (a *App) renderBotQuestions(pal components.Palette, msgID string) {
 	}
 }
 
+// renderBotMessageRow mounts a transcript row for msgID. Assistant messages
+// keep their outer column and collapsible worklog toggle ButtonBase mounted
+// across streaming deltas so hover highlight and HoverTransition stay stable
+// instead of flickering on every thinking/tool/text update.
+func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup func() (*bots.Bot, bots.BotMessage, string, bool)) {
+	kindMemo := ui.NewMemo(func() string {
+		a.sig.botsRev.Get()
+		_, m, _, ok := lookup()
+		if !ok {
+			return "__missing"
+		}
+		switch m.Kind {
+		case "origin", "blocked", "offer_connect", "offer_create_bot", "user":
+			return m.Kind
+		default:
+			return "assistant"
+		}
+	})
+
+	ui.DynamicOn(kindMemo.Get, func(kind string) {
+		if kind == "__missing" {
+			return
+		}
+		if kind != "assistant" {
+			ui.DynamicOn(func() botMsgSnapshot {
+				a.sig.botsRev.Get()
+				curBot, m, _, ok := lookup()
+				if !ok {
+					return botMsgSnapshot{id: msgID}
+				}
+				return a.snapshotBotMessage(curBot, m)
+			}, func(_ botMsgSnapshot) {
+				curBot, m, workdir, ok := lookup()
+				if !ok || curBot == nil {
+					return
+				}
+				a.renderBotMessage(pal, curBot, m, workdir)
+			})
+			return
+		}
+
+		// Keep the assistant row container and worklog toggle mounted outside the
+		// per-delta body DynamicOn so streaming updates never recreate the toggle.
+		ui.Column().Key("amsg-"+msgID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.DynamicOn(func() botTriggerSnapshot {
+				a.sig.botsRev.Get()
+				_, m, _, ok := lookup()
+				if !ok {
+					return botTriggerSnapshot{}
+				}
+				triggerKind, triggerLabel, _ := m.ResolveTrigger(a.botMessageText(m))
+				return botTriggerSnapshot{
+					locale:       a.sig.locale.Get(),
+					triggerKind:  triggerKind,
+					triggerLabel: triggerLabel,
+					createdAt:    m.CreatedAt.UnixNano(),
+				}
+			}, func(ts botTriggerSnapshot) {
+				_, m, _, ok := lookup()
+				if !ok {
+					return
+				}
+				a.renderBotTriggerHeader(pal, "bot", m, ts.triggerKind, ts.triggerLabel)
+			})
+
+			a.renderBotWorklogReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, bool) {
+				_, m, _, ok := lookup()
+				return m, ok
+			}, func() bool {
+				st := a.ensureBotsState()
+				return st.expandedWorklog != nil && st.expandedWorklog[msgID]
+			}, func() {
+				st := a.ensureBotsState()
+				if st.expandedWorklog == nil {
+					st.expandedWorklog = map[string]bool{}
+				}
+				st.expandedWorklog[msgID] = !st.expandedWorklog[msgID]
+				if st.transcriptHold != nil {
+					st.transcriptHold()
+				}
+				a.markBots()
+			})
+
+			ui.DynamicOn(func() botAssistantBodySnapshot {
+				a.sig.botsRev.Get()
+				curBot, m, workdir, ok := lookup()
+				if !ok || curBot == nil {
+					return botAssistantBodySnapshot{}
+				}
+				return a.snapshotBotAssistantBody(curBot, m, workdir)
+			}, func(_ botAssistantBodySnapshot) {
+				curBot, m, workdir, ok := lookup()
+				if !ok || curBot == nil {
+					return
+				}
+				a.renderBotAssistantBody(pal, curBot, m, workdir)
+			})
+		})
+	})
+}
+
+func (a *App) renderBotAssistantBody(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {
+	_, _, bodyText := m.ResolveTrigger(a.botMessageText(m))
+	m.Text = bodyText
+	waiting := a.bots.questions[m.ID] != nil
+	if m.Streaming && !waiting && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
+		ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Padding(2, 0)).Children(func() {
+			ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+			ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
+		})
+	}
+	if strings.TrimSpace(m.Text) != "" {
+		if m.Failed {
+			ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
+		} else {
+			a.renderBotMarkdown(b, workdir, m.Text)
+		}
+	}
+	a.renderBotQuestions(pal, m.ID)
+	if m.Streaming && !waiting && strings.TrimSpace(m.Text) != "" {
+		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+			ui.Text(a.t("status.running")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+		})
+	}
+	if !m.Streaming && strings.TrimSpace(m.Text) != "" {
+		a.renderBotMessageCopyAction(pal, "bot-msg-"+m.ID, m.Text, false)
+	}
+	if m.WorkerRef != "" {
+		for _, wk := range b.Workers {
+			if wk.ID != m.WorkerRef {
+				continue
+			}
+			w := wk
+			components.Card(pal).Style(s.Padding(10, 14)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+							ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+							ui.Text("Worker · "+w.ID).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+						})
+						ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
+							components.GhostButton(pal, a.t("bots.moveShort"), nil, pal.TextSecondary, false).Key("wkcard-move-" + m.ID + "-" + w.ID).OnClick(func() {
+								a.openMoveWorktreeModal(b.ID, w.ID)
+							})
+							components.SecondaryButton(pal, a.t("bots.stepIn"), nil).Key("wkcard-step-" + m.ID + "-" + w.ID).OnClick(func() {
+								a.openBotWorker(b.ID, w.ID)
+							})
+						})
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+						ui.Text(fmt.Sprintf("+%d -%d", w.Added, w.Removed)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
+					})
+				})
+			})
+			break
+		}
+	}
+	if m.ItemRef != "" {
+		for _, item := range b.Items {
+			if item.ID == m.ItemRef {
+				a.renderInlineBotItemCard(pal, b, item)
+				break
+			}
+		}
+	}
+}
+
 func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {
 	switch m.Kind {
 	case "origin":
@@ -1933,73 +2173,10 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 		})
 	default:
 		ui.Column().Key("amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			triggerKind, triggerLabel, bodyText := m.ResolveTrigger(a.botMessageText(m))
+			triggerKind, triggerLabel, _ := m.ResolveTrigger(a.botMessageText(m))
 			a.renderBotTriggerHeader(pal, "bot", m, triggerKind, triggerLabel)
 			a.renderBotWorklog(pal, m)
-			m.Text = bodyText
-			waiting := a.bots.questions[m.ID] != nil
-			if m.Streaming && !waiting && strings.TrimSpace(m.Text) == "" && len(m.ToolCalls) == 0 && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
-				ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Padding(2, 0)).Children(func() {
-					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
-				})
-			}
-			if strings.TrimSpace(m.Text) != "" {
-				if m.Failed {
-					ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
-				} else {
-					a.renderBotMarkdown(b, workdir, m.Text)
-				}
-			}
-			a.renderBotQuestions(pal, m.ID)
-			if m.Streaming && !waiting && strings.TrimSpace(m.Text) != "" {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-					ui.Text(a.t("status.running")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-				})
-			}
-			if !m.Streaming && strings.TrimSpace(m.Text) != "" {
-				a.renderBotMessageCopyAction(pal, "bot-msg-"+m.ID, m.Text, false)
-			}
-			if m.WorkerRef != "" {
-				for _, wk := range b.Workers {
-					if wk.ID != m.WorkerRef {
-						continue
-					}
-					w := wk
-					components.Card(pal).Style(s.Padding(10, 14)).Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-									ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
-									ui.Text("Worker · "+w.ID).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-								})
-								ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
-									components.GhostButton(pal, a.t("bots.moveShort"), nil, pal.TextSecondary, false).Key("wkcard-move-" + m.ID + "-" + w.ID).OnClick(func() {
-										a.openMoveWorktreeModal(b.ID, w.ID)
-									})
-									components.SecondaryButton(pal, a.t("bots.stepIn"), nil).Key("wkcard-step-" + m.ID + "-" + w.ID).OnClick(func() {
-										a.openBotWorker(b.ID, w.ID)
-									})
-								})
-							})
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-								ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
-								ui.Text(fmt.Sprintf("+%d -%d", w.Added, w.Removed)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
-							})
-						})
-					})
-					break
-				}
-			}
-			if m.ItemRef != "" {
-				for _, item := range b.Items {
-					if item.ID == m.ItemRef {
-						a.renderInlineBotItemCard(pal, b, item)
-						break
-					}
-				}
-			}
+			a.renderBotAssistantBody(pal, b, m, workdir)
 		})
 	}
 }
@@ -2265,6 +2442,174 @@ func isHookTelemetryTool(label string) bool {
 		strings.HasPrefix(low, "stop ·")
 }
 
+func worklogToolCalls(m bots.BotMessage) []bots.BotToolCall {
+	calls := m.ToolCalls
+	if len(calls) == 0 && len(m.Tools) > 0 {
+		calls = make([]bots.BotToolCall, 0, len(m.Tools))
+		for _, raw := range m.Tools {
+			calls = append(calls, bots.BotToolCall{Label: raw, Done: !m.Streaming})
+		}
+	}
+	return calls
+}
+
+func (a *App) botWorklogSummary(m bots.BotMessage) (bool, string) {
+	calls := worklogToolCalls(m)
+	hasThinking := strings.TrimSpace(m.Thinking) != ""
+	if len(calls) == 0 && !hasThinking && m.DurationMS == 0 {
+		return false, ""
+	}
+
+	// Count substantive tool calls (excluding noisy hook telemetry like SessionStart · ponytail).
+	toolCount := 0
+	for _, tc := range calls {
+		if !isHookTelemetryTool(tc.Label) {
+			toolCount++
+		}
+	}
+	if toolCount == 0 && len(calls) > 0 && !hasThinking && m.DurationMS == 0 {
+		toolCount = len(calls)
+	}
+
+	if m.Streaming {
+		if toolCount > 0 {
+			return true, a.tf("bots.worklog.workingWithTools", map[string]any{"count": toolCount})
+		}
+		return true, a.t("bots.worklog.working")
+	}
+	dur := formatWorklogDuration(m.DurationMS)
+	switch {
+	case m.DurationMS > 0 && toolCount > 0:
+		return true, a.tf("bots.worklog.workedWithTools", map[string]any{"duration": dur, "count": toolCount})
+	case toolCount > 0:
+		return true, a.tf("bots.worklog.toolsOnly", map[string]any{"count": toolCount})
+	case m.DurationMS > 0:
+		return true, a.tf("bots.worklog.worked", map[string]any{"duration": dur})
+	default:
+		return true, a.t("bots.worklog.thought")
+	}
+}
+
+func (a *App) renderBotWorklogBodyContent(pal components.Palette, m bots.BotMessage) {
+	calls := worklogToolCalls(m)
+	hasThinking := strings.TrimSpace(m.Thinking) != ""
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		if hasThinking {
+			ui.Text(strings.TrimSpace(m.Thinking)).Selectable().Style(
+				s.FontSize(11.5), s.TextColor(pal.TextSecondary),
+			)
+		}
+		for i, tc := range calls {
+			dotColor := pal.Success
+			if tc.Failed {
+				dotColor = pal.Danger
+			} else if !tc.Done && m.Streaming {
+				dotColor = pal.Warning
+			}
+			line := tc.Label
+			if strings.TrimSpace(tc.Command) != "" {
+				line = tc.Label + "  " + tc.Command
+			}
+			ui.Row().Key(fmt.Sprintf("wl-step-%s-%d", m.ID, i)).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(7)).Children(func() {
+				ui.Box().Style(
+					s.Width(5), s.Height(5), s.Radius(components.RadiusPill),
+					s.Background(dotColor), s.Margin(5, 0, 0, 0), s.NoShrink(true),
+				)
+				ui.Text(line).Selectable().Style(
+					s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary),
+					s.Grow(1), s.MinWidth(0),
+				)
+			})
+		}
+	})
+}
+
+// renderBotWorklogReactive mounts a collapsible worklog whose toggle ButtonBase
+// stays mounted across streaming thinking, tool-call, and text deltas.
+// trackRev subscribes memos/DynamicOn keys to the owning revision signal, while
+// lookupMsg reads the latest BotMessage snapshot without untracked signal reads.
+func (a *App) renderBotWorklogReactive(
+	pal components.Palette,
+	msgID string,
+	trackRev func(),
+	lookupMsg func() (bots.BotMessage, bool),
+	isExpanded func() bool,
+	onToggle func(),
+) {
+	hasWorklog := ui.NewMemo(func() bool {
+		trackRev()
+		m, ok := lookupMsg()
+		if !ok {
+			return false
+		}
+		show, _ := a.botWorklogSummary(m)
+		return show
+	})
+	streaming := ui.NewMemo(func() bool {
+		trackRev()
+		m, ok := lookupMsg()
+		return ok && m.Streaming
+	})
+	expanded := ui.NewMemo(func() bool {
+		trackRev()
+		return isExpanded()
+	})
+	summary := ui.NewMemo(func() string {
+		trackRev()
+		_ = a.sig.locale.Get()
+		m, ok := lookupMsg()
+		if !ok {
+			return ""
+		}
+		_, text := a.botWorklogSummary(m)
+		return text
+	})
+
+	ui.Show(hasWorklog, func() {
+		ui.Column().Key("worklog-"+msgID).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
+			// Keep toggle ButtonBase outside any per-delta DynamicOn rebuild: recreating
+			// the button resets its hover state and restarts the 130ms HoverTransition
+			// on every streaming chunk, causing rapid hover highlight flicker.
+			toggle := ui.ButtonBase().Key("worklog-toggle-"+msgID).Label(summary).Style(
+				s.Padding(3, 8, 3, 2), s.Radius(7), s.Align(s.Center), s.Gap(6),
+				s.Cursor(s.CursorPointer), s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
+			).OnClick(func() {
+				if onToggle != nil {
+					onToggle()
+				}
+			})
+			toggle.Children(func() {
+				ui.Show(streaming, func() {
+					ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+				}, func() {
+					ui.Icon(icons.sparkles).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+				})
+				ui.Text(summary).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+				components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted)
+			})
+
+			ui.Show(expanded, func() {
+				components.Inset(pal).Key("worklog-body-"+msgID).Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(10)).Children(func() {
+					ui.DynamicOn(func() botWorklogBodySnapshot {
+						trackRev()
+						m, ok := lookupMsg()
+						if !ok {
+							return botWorklogBodySnapshot{}
+						}
+						return snapshotBotWorklogBody(m)
+					}, func(_ botWorklogBodySnapshot) {
+						m, ok := lookupMsg()
+						if !ok {
+							return
+						}
+						a.renderBotWorklogBodyContent(pal, m)
+					})
+				})
+			})
+		})
+	})
+}
+
 // renderBotWorklog displays a calm, Orca-style collapsible summary row ("Worked 12s · 2 tool calls ▸")
 // instead of overflowing horizontal tool badges, expanding into selectable thinking + tool trace on click.
 func (a *App) renderBotWorklog(pal components.Palette, m bots.BotMessage) {
@@ -2281,50 +2626,10 @@ func (a *App) renderBotWorklog(pal components.Palette, m bots.BotMessage) {
 }
 
 func (a *App) renderBotWorklogWithState(pal components.Palette, m bots.BotMessage, expandedMap map[string]bool, onToggle func()) {
-	calls := m.ToolCalls
-	if len(calls) == 0 && len(m.Tools) > 0 {
-		calls = make([]bots.BotToolCall, 0, len(m.Tools))
-		for _, raw := range m.Tools {
-			calls = append(calls, bots.BotToolCall{Label: raw, Done: !m.Streaming})
-		}
-	}
-	hasThinking := strings.TrimSpace(m.Thinking) != ""
-	if len(calls) == 0 && !hasThinking && m.DurationMS == 0 {
+	show, summary := a.botWorklogSummary(m)
+	if !show {
 		return
 	}
-
-	// Count substantive tool calls (excluding noisy hook telemetry like SessionStart · ponytail).
-	toolCount := 0
-	for _, tc := range calls {
-		if !isHookTelemetryTool(tc.Label) {
-			toolCount++
-		}
-	}
-	if toolCount == 0 && len(calls) > 0 && !hasThinking && m.DurationMS == 0 {
-		toolCount = len(calls)
-	}
-
-	var summary string
-	if m.Streaming {
-		if toolCount > 0 {
-			summary = a.tf("bots.worklog.workingWithTools", map[string]any{"count": toolCount})
-		} else {
-			summary = a.t("bots.worklog.working")
-		}
-	} else {
-		dur := formatWorklogDuration(m.DurationMS)
-		switch {
-		case m.DurationMS > 0 && toolCount > 0:
-			summary = a.tf("bots.worklog.workedWithTools", map[string]any{"duration": dur, "count": toolCount})
-		case toolCount > 0:
-			summary = a.tf("bots.worklog.toolsOnly", map[string]any{"count": toolCount})
-		case m.DurationMS > 0:
-			summary = a.tf("bots.worklog.worked", map[string]any{"duration": dur})
-		default:
-			summary = a.t("bots.worklog.thought")
-		}
-	}
-
 	expanded := expandedMap[m.ID]
 
 	ui.Column().Key("worklog-"+m.ID).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
@@ -2346,44 +2651,12 @@ func (a *App) renderBotWorklogWithState(pal components.Palette, m bots.BotMessag
 				ui.Icon(icons.sparkles).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
 			}
 			ui.Text(summary).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
-			chev := icons.chevronR
-			if expanded {
-				chev = icons.chevronD
-			}
-			ui.Icon(chev).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+			components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted)
 		})
 
 		if expanded {
 			components.Inset(pal).Key("worklog-body-"+m.ID).Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(10)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					if hasThinking {
-						ui.Text(strings.TrimSpace(m.Thinking)).Selectable().Style(
-							s.FontSize(11.5), s.TextColor(pal.TextSecondary),
-						)
-					}
-					for i, tc := range calls {
-						dotColor := pal.Success
-						if tc.Failed {
-							dotColor = pal.Danger
-						} else if !tc.Done && m.Streaming {
-							dotColor = pal.Warning
-						}
-						line := tc.Label
-						if strings.TrimSpace(tc.Command) != "" {
-							line = tc.Label + "  " + tc.Command
-						}
-						ui.Row().Key(fmt.Sprintf("wl-step-%s-%d", m.ID, i)).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(7)).Children(func() {
-							ui.Box().Style(
-								s.Width(5), s.Height(5), s.Radius(components.RadiusPill),
-								s.Background(dotColor), s.Margin(5, 0, 0, 0), s.NoShrink(true),
-							)
-							ui.Text(line).Selectable().Style(
-								s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary),
-								s.Grow(1), s.MinWidth(0),
-							)
-						})
-					}
-				})
+				a.renderBotWorklogBodyContent(pal, m)
 			})
 		}
 	})
@@ -2713,29 +2986,17 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			})
 			return
 		}
-		ui.DynamicOn(func() botMsgSnapshot {
-			a.sig.botsRev.Get()
-			curBot, curWk := lookupWorker()
-			if curWk == nil {
-				return botMsgSnapshot{id: rowID}
-			}
-			for _, wm := range curWk.Messages {
-				if wm.ID == rowID {
-					return a.snapshotBotMessage(curBot, wm)
-				}
-			}
-			return botMsgSnapshot{id: rowID}
-		}, func(_ botMsgSnapshot) {
+		a.renderBotMessageRow(pal, rowID, func() (*bots.Bot, bots.BotMessage, string, bool) {
 			curBot, curWk := lookupWorker()
 			if curBot == nil || curWk == nil {
-				return
+				return nil, bots.BotMessage{}, "", false
 			}
 			for _, wm := range curWk.Messages {
 				if wm.ID == rowID {
-					a.renderBotMessage(pal, curBot, wm, curWk.WorktreePath)
-					return
+					return curBot, wm, curWk.WorktreePath, true
 				}
 			}
+			return nil, bots.BotMessage{}, "", false
 		})
 	})
 

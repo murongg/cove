@@ -861,15 +861,14 @@ func (r *remoteWorkspace) renderRemoteBotTranscript(pal components.Palette, rb *
 		list := ui.List(idsMemo.Get, func(id string) string { return id }, func(msgID string, _ ui.ListRow) {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740)).Children(func() {
-					ui.Dynamic(func() {
-						rb.rev.Get()
+					r.renderRemoteBotMessageRow(pal, rb, msgID, func() (*bots.Bot, bots.BotMessage, bool) {
 						b := botForRow()
 						for _, m := range msgsFn() {
 							if m.ID == msgID {
-								r.renderRemoteBotMessage(pal, rb, b, m)
-								return
+								return b, m, true
 							}
 						}
+						return b, bots.BotMessage{}, false
 					})
 				})
 			})
@@ -892,6 +891,208 @@ func (r *remoteWorkspace) renderRemoteBotTranscript(pal components.Palette, rb *
 		})
 	})
 	_ = a
+}
+
+type remoteBotSpeakerSnapshot struct {
+	show     bool
+	botID    string
+	name     string
+	avatar   string
+	provider string
+}
+
+type remoteBotBodySnapshot struct {
+	locale     string
+	bodyText   string
+	streaming  bool
+	failed     bool
+	workerRef  string
+	workerStat string
+}
+
+// renderRemoteBotMessageRow keeps remote assistant message containers and their
+// worklog toggle ButtonBase stably mounted across rb.rev streaming updates so
+// hovering the worklog label never flickers while a remote bot is working.
+func (r *remoteWorkspace) renderRemoteBotMessageRow(pal components.Palette, rb *remoteBotsState, msgID string, lookup func() (*bots.Bot, bots.BotMessage, bool)) {
+	a := r.app
+	kindMemo := ui.NewMemo(func() string {
+		rb.rev.Get()
+		_, m, ok := lookup()
+		if !ok {
+			return "__missing"
+		}
+		switch m.Kind {
+		case "origin", "blocked", "user":
+			return m.Kind
+		default:
+			return "assistant"
+		}
+	})
+
+	ui.DynamicOn(kindMemo.Get, func(kind string) {
+		if kind == "__missing" {
+			return
+		}
+		if kind != "assistant" {
+			ui.Dynamic(func() {
+				rb.rev.Get()
+				b, m, ok := lookup()
+				if !ok {
+					return
+				}
+				r.renderRemoteBotMessage(pal, rb, b, m)
+			})
+			return
+		}
+
+		// Keep rb-amsg container and worklog toggle outside per-delta body rebuilds.
+		ui.Column().Key("rb-amsg-"+msgID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.DynamicOn(func() remoteBotSpeakerSnapshot {
+				rb.rev.Get()
+				_, m, ok := lookup()
+				if !ok || rb.viewKind != botViewGroup || m.BotID == "" {
+					return remoteBotSpeakerSnapshot{}
+				}
+				sb := rb.botByID(m.BotID)
+				if sb == nil {
+					return remoteBotSpeakerSnapshot{}
+				}
+				return remoteBotSpeakerSnapshot{
+					show:     true,
+					botID:    sb.ID,
+					name:     sb.Name,
+					avatar:   sb.Avatar,
+					provider: sb.Provider,
+				}
+			}, func(sp remoteBotSpeakerSnapshot) {
+				if !sp.show {
+					return
+				}
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					a.renderBotAvatar(pal, sp.avatar, 20, nil)
+					ui.Text(sp.name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+					components.Badge(pal.SurfaceMuted, pal.TextMuted, sp.provider)
+				})
+			})
+
+			ui.DynamicOn(func() botTriggerSnapshot {
+				rb.rev.Get()
+				_, m, ok := lookup()
+				if !ok {
+					return botTriggerSnapshot{}
+				}
+				triggerKind, triggerLabel, _ := m.ResolveTrigger(m.Text)
+				return botTriggerSnapshot{
+					locale:       a.sig.locale.Get(),
+					triggerKind:  triggerKind,
+					triggerLabel: triggerLabel,
+					createdAt:    m.CreatedAt.UnixNano(),
+				}
+			}, func(ts botTriggerSnapshot) {
+				_, m, ok := lookup()
+				if !ok {
+					return
+				}
+				a.renderBotTriggerHeader(pal, "rb", m, ts.triggerKind, ts.triggerLabel)
+			})
+
+			// Keep remote worklog disclosure isolated from local bots state and mounted
+			// outside per-delta body rebuilds so hover highlight stays stable.
+			a.renderBotWorklogReactive(pal, msgID, func() { rb.rev.Get() }, func() (bots.BotMessage, bool) {
+				_, m, ok := lookup()
+				return m, ok
+			}, func() bool {
+				return rb.expandedWorklog != nil && rb.expandedWorklog[msgID]
+			}, func() {
+				if rb.expandedWorklog == nil {
+					rb.expandedWorklog = map[string]bool{}
+				}
+				rb.expandedWorklog[msgID] = !rb.expandedWorklog[msgID]
+				if rb.transcriptHold != nil {
+					rb.transcriptHold()
+				}
+				bumpSig(rb.rev)
+			})
+
+			ui.DynamicOn(func() remoteBotBodySnapshot {
+				rb.rev.Get()
+				b, m, ok := lookup()
+				if !ok {
+					return remoteBotBodySnapshot{}
+				}
+				_, _, bodyText := m.ResolveTrigger(m.Text)
+				snap := remoteBotBodySnapshot{
+					locale:    a.sig.locale.Get(),
+					bodyText:  bodyText,
+					streaming: m.Streaming,
+					failed:    m.Failed,
+					workerRef: m.WorkerRef,
+				}
+				if b != nil && m.WorkerRef != "" {
+					for _, wk := range b.Workers {
+						if wk.ID == m.WorkerRef {
+							snap.workerStat = wk.RepoName + ":" + wk.Branch
+							break
+						}
+					}
+				}
+				return snap
+			}, func(_ remoteBotBodySnapshot) {
+				b, m, ok := lookup()
+				if !ok {
+					return
+				}
+				r.renderRemoteBotAssistantBody(pal, rb, b, m)
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) renderRemoteBotAssistantBody(pal components.Palette, rb *remoteBotsState, b *bots.Bot, m bots.BotMessage) {
+	a := r.app
+	_, _, bodyText := m.ResolveTrigger(m.Text)
+	m.Text = bodyText
+	if m.Streaming && strings.TrimSpace(m.Text) == "" {
+		ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
+			ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+			ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+		})
+	}
+	if strings.TrimSpace(m.Text) != "" {
+		if m.Failed {
+			ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
+		} else {
+			// Remote Markdown must never resolve host paths or bare #N references
+			// against the local filesystem or hidden local workspace.
+			markdown.View(m.Text, a.remoteMarkdownOptions()).Style(s.FontWeight(components.WeightRegular))
+		}
+	}
+	if !m.Streaming && strings.TrimSpace(m.Text) != "" {
+		a.renderBotMessageCopyAction(pal, "rb-a-"+m.ID, m.Text, false)
+	}
+	if b != nil && m.WorkerRef != "" {
+		for _, wk := range b.Workers {
+			if wk.ID == m.WorkerRef {
+				w := wk
+				components.Card(pal).Style(s.Padding(10, 14)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+							ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+							ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11.5), s.TextColor(pal.Text), s.SingleLine(true))
+						})
+						components.SecondaryButton(pal, a.t("bots.stepIn"), nil).Key("rb-wk-step-" + m.ID).OnClick(func() {
+							rb.viewKind = botViewWorker
+							rb.activeBotID = b.ID
+							rb.activeWkID = w.ID
+							r.loadRemoteBotDiff(b.ID, w.ID)
+							bumpSig(rb.rev)
+						})
+					})
+				})
+				break
+			}
+		}
+	}
 }
 
 func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *remoteBotsState, b *bots.Bot, m bots.BotMessage) {
@@ -968,7 +1169,7 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 			if rb.expandedWorklog == nil {
 				rb.expandedWorklog = map[string]bool{}
 			}
-			triggerKind, triggerLabel, bodyText := m.ResolveTrigger(m.Text)
+			triggerKind, triggerLabel, _ := m.ResolveTrigger(m.Text)
 			a.renderBotTriggerHeader(pal, "rb", m, triggerKind, triggerLabel)
 			// Keep remote worklog disclosure isolated from local bots state and bump
 			// rb.rev so this remote transcript row re-renders on click.
@@ -978,48 +1179,7 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 				}
 				bumpSig(rb.rev)
 			})
-			m.Text = bodyText
-			if m.Streaming && strings.TrimSpace(m.Text) == "" {
-				ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
-					ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-				})
-			}
-			if strings.TrimSpace(m.Text) != "" {
-				if m.Failed {
-					ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
-				} else {
-					// Remote Markdown must never resolve host paths or bare #N references
-					// against the local filesystem or hidden local workspace.
-					markdown.View(m.Text, a.remoteMarkdownOptions()).Style(s.FontWeight(components.WeightRegular))
-				}
-			}
-			if !m.Streaming && strings.TrimSpace(m.Text) != "" {
-				a.renderBotMessageCopyAction(pal, "rb-a-"+m.ID, m.Text, false)
-			}
-			if b != nil && m.WorkerRef != "" {
-				for _, wk := range b.Workers {
-					if wk.ID == m.WorkerRef {
-						w := wk
-						components.Card(pal).Style(s.Padding(10, 14)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-									ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
-									ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11.5), s.TextColor(pal.Text), s.SingleLine(true))
-								})
-								components.SecondaryButton(pal, a.t("bots.stepIn"), nil).Key("rb-wk-step-" + m.ID).OnClick(func() {
-									rb.viewKind = botViewWorker
-									rb.activeBotID = b.ID
-									rb.activeWkID = w.ID
-									r.loadRemoteBotDiff(b.ID, w.ID)
-									bumpSig(rb.rev)
-								})
-							})
-						})
-						break
-					}
-				}
-			}
+			r.renderRemoteBotAssistantBody(pal, rb, b, m)
 		})
 	}
 }

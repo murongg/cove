@@ -1911,12 +1911,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		})
 
 		ui.Show(func() bool { return len(groups.Get()) > 0 }, func() {
-			ui.Dynamic(func() {
-				_ = a.sig.chatRev.Get()
-				_ = doneSig.Get()
-				_ = a.sig.locale.Get()
-				a.renderWorkStatus(pal, pane, t, m, false, nil)
-			})
+			a.renderWorkStatus(pal, pane, t, m, nil, nil, nil)
 		}, func() {
 			ui.Show(func() bool {
 				a.trackChat(&m.activityRev)
@@ -2481,38 +2476,31 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 		return len(items()) > 0 || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0)
 	})
 
-	ui.Column().Key("work-"+m.ID).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-		ui.Dynamic(func() {
-			_ = a.sig.chatRev.Get()
-			_ = m.ensureDoneSig().Get()
-			_ = a.sig.locale.Get()
-			var toggle func()
-			if canToggle.Get() {
-				toggle = func() {
-					if m.ThinkingLive {
-						m.WorkLiveCollapsed = !m.WorkLiveCollapsed
-					} else {
-						m.WorkOpen = !m.WorkOpen
-						if m.WorkOpen {
-							switch {
-							case hasTools.Peek():
-								m.Tools.Open = true
-							case hasInterleavedReasoning.Peek():
-								for _, item := range items() {
-									if item.Kind == "reasoning" {
-										item.Open = true
-									}
-								}
-							case m.Reasoning != nil:
-								m.Reasoning.Open = true
-							}
+	toggle := func() {
+		if m.ThinkingLive {
+			m.WorkLiveCollapsed = !m.WorkLiveCollapsed
+		} else {
+			m.WorkOpen = !m.WorkOpen
+			if m.WorkOpen {
+				switch {
+				case hasTools.Peek():
+					m.Tools.Open = true
+				case hasInterleavedReasoning.Peek():
+					for _, item := range items() {
+						if item.Kind == "reasoning" {
+							item.Open = true
 						}
 					}
-					a.markChatDisclosure(pane)
+				case m.Reasoning != nil:
+					m.Reasoning.Open = true
 				}
 			}
-			a.renderWorkStatus(pal, pane, t, m, expanded.Get(), toggle)
-		})
+		}
+		a.markChatDisclosure(pane)
+	}
+
+	ui.Column().Key("work-"+m.ID).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+		a.renderWorkStatus(pal, pane, t, m, expanded, canToggle, toggle)
 
 		ui.Show(expanded, func() {
 			ui.Show(hasTools, func() {
@@ -2538,46 +2526,67 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 	})
 }
 
-func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread, m *Message, expanded bool, toggle func()) {
+func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread, m *Message, expanded *ui.Memo[bool], canToggle *ui.Memo[bool], toggle func()) {
+	live := ui.NewMemo(func() bool {
+		a.trackChat(&m.activityRev)
+		_ = m.ensureDoneSig().Get()
+		trackRev(&t.turnRev)
+		return m.ThinkingLive
+	})
+	label := ui.NewMemo(func() string {
+		a.trackChat(&m.activityRev)
+		_ = m.ensureDoneSig().Get()
+		_ = a.sig.locale.Get()
+		trackRev(&t.turnRev)
+		if m.activityComplete && m.ThinkingLive && len(t.tasks) > 0 {
+			return a.t("chat.replyComplete")
+		}
+		if !m.ThinkingLive {
+			return a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
+		}
+		return a.t("chat.working")
+	})
+
 	ui.Row().Style(
 		style.Width(style.Fill), style.Padding(0, 0, 6, 0),
 		style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
-		label := a.t("chat.working")
-		trackRev(&t.turnRev)
-		if m.activityComplete && m.ThinkingLive && len(t.tasks) > 0 {
-			label = a.t("chat.replyComplete")
-		}
-		if !m.ThinkingLive {
-			label = a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
-		}
-		content := func() {
-			if m.ThinkingLive {
+		renderLabel := func() {
+			ui.Show(live, func() {
 				components.TextShimmer(pal, label, false, 12, 400)
-			} else {
+			}, func() {
 				ui.Text(label).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.MinWidth(0))
-			}
-			if toggle != nil {
-				components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted)
-			}
+			})
 		}
-		if toggle == nil {
-			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Padding(3, 6, 3, 2)).Children(content)
+		if toggle == nil || canToggle == nil {
+			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Padding(3, 6, 3, 2)).Children(renderLabel)
 		} else {
-			button := ui.ButtonBase().Key("work-hdr-"+m.ID).Style(
-				style.Grow(1), style.MinWidth(0), style.Justify(style.Start), style.Padding(3, 6, 3, 2),
-				style.Radius(6), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer),
-				style.Hover(style.Background(pal.SurfaceHover)), components.HoverTransition,
-			).Label(label)
-			button.Children(content)
-			button.OnClick(toggle)
+			// Keep work-hdr ButtonBase mounted across chatRev/turnRev/activityRev updates
+			// so hovering it during streaming never resets hover state or restarts
+			// its 130ms HoverTransition (and AnimatedChevron smoothly rotates on click).
+			ui.Show(canToggle, func() {
+				button := ui.ButtonBase().Key("work-hdr-"+m.ID).Style(
+					style.Grow(1), style.MinWidth(0), style.Justify(style.Start), style.Padding(3, 6, 3, 2),
+					style.Radius(6), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(pal.SurfaceHover)), components.HoverTransition,
+				).Label(label)
+				button.Children(func() {
+					renderLabel()
+					components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted)
+				})
+				button.OnClick(toggle)
+			}, func() {
+				ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Padding(3, 6, 3, 2)).Children(renderLabel)
+			})
 		}
-		if !m.ThinkingLive {
+		ui.Show(func() bool { return !live.Get() }, func() {
 			ui.Dynamic(func() {
+				_ = a.sig.chatRev.Get()
+				_ = a.sig.locale.Get()
 				trackRev(&t.turnRev)
 				a.renderCIResults(pal, pane, t, m)
 			})
-		}
+		})
 	})
 }
 
