@@ -208,7 +208,7 @@ func (a *App) renderMemoryList(p components.Palette, st *botMemoryState, matches
 					}
 					a.renderMemoryRow(p, st, m, false)
 				})
-			}).EstimatedRowHeight(48).Key("memory-list-"+st.botID).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+			}).RowStyle(s.Width(s.Fill)).EstimatedRowHeight(48).Key("memory-list-"+st.botID).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 		})
 	})
 }

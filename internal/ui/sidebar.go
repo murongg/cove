@@ -48,16 +48,7 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 		key := worktreeGroupKey(th)
 		g, ok := byKey[key]
 		if !ok {
-			shortBr := a.WorktreeNames[key]
-			if shortBr == "" {
-				shortBr = strings.TrimSpace(th.shortBranch())
-			}
-			if shortBr == "" {
-				shortBr = repo.Name
-				if !th.isMainRepo() && th.WorktreePath != "" {
-					shortBr = filepath.Base(th.WorktreePath)
-				}
-			}
+			shortBr := a.worktreeDisplayName(repo, th)
 			g = &worktreeGroup{
 				key:          key,
 				repo:         repo,
@@ -454,7 +445,11 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 			}
 			branch := ""
 			if prefix == "pin-" {
-				branch = th.shortBranch()
+				var repo Repo
+				if r := a.repoByID(th.RepoID); r != nil {
+					repo = *r
+				}
+				branch = a.worktreeDisplayName(repo, th)
 			}
 			showQuickRm := th.isQuickChat()
 			rows = append(rows, sidebarRow{

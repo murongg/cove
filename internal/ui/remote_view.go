@@ -214,7 +214,7 @@ func (r *remoteWorkspace) chat(p components.Palette, id string) {
 						}
 					})
 				})
-			}).EstimatedRowHeight(110).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(20, 22), s.Gap(18))
+			}).RowStyle(s.Width(s.Fill)).EstimatedRowHeight(110).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(20, 22), s.Gap(18))
 			list.FollowEnd().Key("remote-history-" + id)
 			ui.Dynamic(func() {
 				r.content.Get()

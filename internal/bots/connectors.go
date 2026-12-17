@@ -15,6 +15,8 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -213,6 +215,7 @@ func (wh *WebhookHandler) handleFeishuEvent(w http.ResponseWriter, r *http.Reque
 	var env struct {
 		Challenge string `json:"challenge"`
 		Header    struct {
+			EventID   string `json:"event_id"`
 			EventType string `json:"event_type"`
 		} `json:"header"`
 		Event json.RawMessage `json:"event"`
@@ -236,7 +239,7 @@ func (wh *WebhookHandler) handleFeishuEvent(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		fc := NewFeishuConnector(wh.manager, bot.ID, appID, appSecret, conn.Settings["api_base"])
-		if _, err := fc.HandleEventPayload(r.Context(), env.Event, ""); err != nil {
+		if _, err := fc.handleEventPayload(r.Context(), env.Header.EventID, env.Event, "", false); err != nil {
 			if errors.Is(err, ErrUnauthorizedSender) {
 				http.Error(w, "sender unauthorized", http.StatusForbidden)
 				return
@@ -707,7 +710,8 @@ func (fc *FeishuConnector) serveWSConn(ctx context.Context, wsURL string) error 
 		case 0: // Control frame (ping -> echo pong)
 			_ = websocket.Message.Send(ws, encodeFeishuPongFrame(frame))
 		case 1: // Data frame (event payload)
-			ack := encodeFeishuAckFrame(frame, `{"code":200}`)
+			start := time.Now()
+			ack := encodeFeishuAckFrameWithRT(frame, `{"code":200}`, time.Since(start))
 			_ = websocket.Message.Send(ws, ack)
 			if len(frame.Payload) > 0 {
 				fc.handleWSDataPayload(ctx, frame.Payload)
@@ -716,9 +720,85 @@ func (fc *FeishuConnector) serveWSConn(ctx context.Context, wsURL string) error 
 	}
 }
 
+const (
+	feishuDedupTTL        = 24 * time.Hour
+	feishuDedupMaxEntries = 4096
+)
+
+// claimFeishuEvent records non-empty eventID/messageID keys for a bot and
+// returns false if either key was already processed within feishuDedupTTL.
+// Storing dedup state on Manager (rather than FeishuConnector) ensures retries
+// across WS reconnects or stateless HTTP webhook requests never trigger extra runs.
+func (m *Manager) claimFeishuEvent(botID, eventID, messageID string) bool {
+	if m == nil {
+		return true
+	}
+	eventID = strings.TrimSpace(eventID)
+	messageID = strings.TrimSpace(messageID)
+	if eventID == "" && messageID == "" {
+		return true
+	}
+	now := time.Now()
+	evKey := ""
+	if eventID != "" {
+		evKey = botID + "\x00ev\x00" + eventID
+	}
+	msgKey := ""
+	if messageID != "" {
+		msgKey = botID + "\x00msg\x00" + messageID
+	}
+
+	m.feishuDedupMu.Lock()
+	defer m.feishuDedupMu.Unlock()
+	if m.feishuSeenEvents == nil {
+		m.feishuSeenEvents = make(map[string]time.Time)
+	}
+	if len(m.feishuSeenEvents) >= feishuDedupMaxEntries {
+		for k, ts := range m.feishuSeenEvents {
+			if now.Sub(ts) >= feishuDedupTTL {
+				delete(m.feishuSeenEvents, k)
+			}
+		}
+		// If still at capacity after TTL sweep, evict the oldest half.
+		if len(m.feishuSeenEvents) >= feishuDedupMaxEntries {
+			type entry struct {
+				k  string
+				ts time.Time
+			}
+			all := make([]entry, 0, len(m.feishuSeenEvents))
+			for k, ts := range m.feishuSeenEvents {
+				all = append(all, entry{k: k, ts: ts})
+			}
+			slices.SortFunc(all, func(a, b entry) int { return a.ts.Compare(b.ts) })
+			for _, e := range all[:len(all)/2] {
+				delete(m.feishuSeenEvents, e.k)
+			}
+		}
+	}
+	dup := false
+	if evKey != "" {
+		if ts, ok := m.feishuSeenEvents[evKey]; ok && now.Sub(ts) < feishuDedupTTL {
+			dup = true
+		}
+	}
+	if msgKey != "" {
+		if ts, ok := m.feishuSeenEvents[msgKey]; ok && now.Sub(ts) < feishuDedupTTL {
+			dup = true
+		}
+	}
+	if evKey != "" {
+		m.feishuSeenEvents[evKey] = now
+	}
+	if msgKey != "" {
+		m.feishuSeenEvents[msgKey] = now
+	}
+	return !dup
+}
+
 func (fc *FeishuConnector) handleWSDataPayload(ctx context.Context, payload []byte) {
 	var env struct {
 		Header struct {
+			EventID   string `json:"event_id"`
 			EventType string `json:"event_type"`
 		} `json:"header"`
 		Event json.RawMessage `json:"event"`
@@ -733,10 +813,21 @@ func (fc *FeishuConnector) handleWSDataPayload(ctx context.Context, payload []by
 		return
 	}
 	if env.Header.EventType == "im.message.receive_v1" && len(env.Event) > 0 {
-		go func(raw json.RawMessage) {
+		// Claim event_id + message_id synchronously on the WS read loop before
+		// spawning a goroutine so rapid retries during an in-flight turn cannot race.
+		var msgPeek struct {
+			Message struct {
+				MessageID string `json:"message_id"`
+			} `json:"message"`
+		}
+		_ = json.Unmarshal(env.Event, &msgPeek)
+		if !fc.manager.claimFeishuEvent(fc.botID, env.Header.EventID, msgPeek.Message.MessageID) {
+			return
+		}
+		go func(eventID string, raw json.RawMessage) {
 			runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			defer cancel()
-			if _, err := fc.HandleEventPayload(runCtx, raw, ""); err != nil {
+			if _, err := fc.handleEventPayload(runCtx, eventID, raw, "", true); err != nil {
 				log.Printf("bots: feishu ws event failed for %s: %v", fc.botID, err)
 				// ErrUnauthorizedSender and ErrReplyDelivery already record Activity entries.
 				if !errors.Is(err, ErrUnauthorizedSender) && !errors.Is(err, ErrReplyDelivery) {
@@ -747,18 +838,27 @@ func (fc *FeishuConnector) handleWSDataPayload(ctx context.Context, payload []by
 					})
 				}
 			}
-		}(env.Event)
+		}(env.Header.EventID, env.Event)
 	}
 }
 
 // Minimal pure-Go protobuf wire codec for Feishu pbbp2.Frame (zero external protobuf dependency).
+type feishuPBHeader struct {
+	Key   string
+	Value string
+}
+
 type feishuPBFrame struct {
-	SeqID   uint64
-	LogID   uint64
-	Service int32
-	Method  int32
-	Headers map[string]string
-	Payload []byte
+	SeqID           uint64
+	LogID           uint64
+	Service         int32
+	Method          int32
+	Headers         map[string]string
+	HeaderList      []feishuPBHeader
+	PayloadEncoding string
+	PayloadType     string
+	Payload         []byte
+	LogIDNew        string
 }
 
 func decodeFeishuFrame(b []byte) feishuPBFrame {
@@ -788,6 +888,11 @@ func decodeFeishuFrame(b []byte) feishuPBFrame {
 			case 4:
 				f.Method = int32(v)
 			}
+		case 1: // 64-bit
+			if len(b) < 8 {
+				return f
+			}
+			b = b[8:]
 		case 2: // length-delimited
 			l, m := binary.Uvarint(b)
 			if m <= 0 || uint64(len(b[m:])) < l {
@@ -800,10 +905,22 @@ func decodeFeishuFrame(b []byte) feishuPBFrame {
 				k, v := decodeFeishuHeader(chunk)
 				if k != "" {
 					f.Headers[k] = v
+					f.HeaderList = append(f.HeaderList, feishuPBHeader{Key: k, Value: v})
 				}
+			case 6:
+				f.PayloadEncoding = string(chunk)
+			case 7:
+				f.PayloadType = string(chunk)
 			case 8:
 				f.Payload = append([]byte(nil), chunk...)
+			case 9:
+				f.LogIDNew = string(chunk)
 			}
+		case 5: // 32-bit
+			if len(b) < 4 {
+				return f
+			}
+			b = b[4:]
 		default:
 			return f
 		}
@@ -849,26 +966,93 @@ func appendPBBytesField(dst []byte, fieldNum uint64, val []byte) []byte {
 	return append(dst, val...)
 }
 
+func appendFeishuPBHeader(dst []byte, key, value string) []byte {
+	var hdr []byte
+	hdr = appendPBBytesField(hdr, 1, []byte(key))
+	hdr = appendPBBytesField(hdr, 2, []byte(value))
+	return appendPBBytesField(dst, 5, hdr)
+}
+
+func feishuFrameHeaders(in feishuPBFrame) []feishuPBHeader {
+	if len(in.HeaderList) > 0 {
+		return in.HeaderList
+	}
+	if len(in.Headers) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(in.Headers))
+	for k := range in.Headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]feishuPBHeader, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, feishuPBHeader{Key: k, Value: in.Headers[k]})
+	}
+	return out
+}
+
 func encodeFeishuPongFrame(in feishuPBFrame) []byte {
 	var out []byte
 	out = appendPBVarintField(out, 1, in.SeqID)
 	out = appendPBVarintField(out, 2, in.LogID)
 	out = appendPBVarintField(out, 3, uint64(in.Service))
 	out = appendPBVarintField(out, 4, 0)
-	var hdr []byte
-	hdr = appendPBBytesField(hdr, 1, []byte("type"))
-	hdr = appendPBBytesField(hdr, 2, []byte("pong"))
-	out = appendPBBytesField(out, 5, hdr)
+	wroteType := false
+	for _, h := range feishuFrameHeaders(in) {
+		if h.Key == "type" {
+			out = appendFeishuPBHeader(out, "type", "pong")
+			wroteType = true
+			continue
+		}
+		out = appendFeishuPBHeader(out, h.Key, h.Value)
+	}
+	if !wroteType {
+		out = appendFeishuPBHeader(out, "type", "pong")
+	}
+	if in.LogIDNew != "" {
+		out = appendPBBytesField(out, 9, []byte(in.LogIDNew))
+	}
 	return out
 }
 
 func encodeFeishuAckFrame(in feishuPBFrame, jsonResp string) []byte {
+	return encodeFeishuAckFrameWithRT(in, jsonResp, 0)
+}
+
+// encodeFeishuAckFrameWithRT mirrors larksuite/oapi-sdk-go's handleDataFrame:
+// Feishu's WS gateway requires ACKs to echo the incoming frame headers (such as
+// instance_id, trace_id, message_id, type, sum, seq), LogIDNew, and a biz_rt
+// header; dropping headers causes the gateway to time out (~3.75s) and retry.
+func encodeFeishuAckFrameWithRT(in feishuPBFrame, jsonResp string, rt time.Duration) []byte {
 	var out []byte
 	out = appendPBVarintField(out, 1, in.SeqID)
 	out = appendPBVarintField(out, 2, in.LogID)
 	out = appendPBVarintField(out, 3, uint64(in.Service))
 	out = appendPBVarintField(out, 4, 1)
+	rtMS := strconv.FormatInt(max(rt.Milliseconds(), 0), 10)
+	wroteRT := false
+	for _, h := range feishuFrameHeaders(in) {
+		if h.Key == "biz_rt" {
+			out = appendFeishuPBHeader(out, "biz_rt", rtMS)
+			wroteRT = true
+			continue
+		}
+		out = appendFeishuPBHeader(out, h.Key, h.Value)
+	}
+	if !wroteRT {
+		out = appendFeishuPBHeader(out, "biz_rt", rtMS)
+	}
+	if in.PayloadEncoding != "" {
+		out = appendPBBytesField(out, 6, []byte(in.PayloadEncoding))
+	}
+	if in.PayloadType != "" {
+		out = appendPBBytesField(out, 7, []byte(in.PayloadType))
+	}
 	out = appendPBBytesField(out, 8, []byte(jsonResp))
+	if in.LogIDNew != "" {
+		out = appendPBBytesField(out, 9, []byte(in.LogIDNew))
+	}
 	return out
 }
 
@@ -901,9 +1085,16 @@ type FeishuMessageEvent struct {
 // HandleEventPayload parses a Feishu im.message.receive_v1 JSON event and routes it
 // through Manager.HandleInbound with an authenticated reply callback.
 func (fc *FeishuConnector) HandleEventPayload(ctx context.Context, raw []byte, senderDisplayName string) (InboundResult, error) {
+	return fc.handleEventPayload(ctx, "", raw, senderDisplayName, false)
+}
+
+func (fc *FeishuConnector) handleEventPayload(ctx context.Context, eventID string, raw []byte, senderDisplayName string, alreadyClaimed bool) (InboundResult, error) {
 	var ev FeishuMessageEvent
 	if err := json.Unmarshal(raw, &ev); err != nil {
 		return InboundResult{}, err
+	}
+	if !alreadyClaimed && !fc.manager.claimFeishuEvent(fc.botID, eventID, ev.Message.MessageID) {
+		return InboundResult{}, nil
 	}
 	text := ev.Message.Content
 	var contentObj struct {

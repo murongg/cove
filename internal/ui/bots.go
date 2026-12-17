@@ -110,8 +110,9 @@ type botsUIState struct {
 
 	// Per-transcript persistent ScrollState and snap-to-bottom flags so streaming
 	// chunks never reset scroll position back to the top.
-	scrollStates map[string]*ui.ScrollState
-	forceScroll  map[string]bool
+	scrollStates   map[string]*ui.ScrollState
+	forceScroll    map[string]bool
+	transcriptHold func()
 
 	// P0/P1 UI state: collapsible worklog, per-chat unread dots, composer attachments.
 	expandedWorklog     map[string]bool
@@ -1375,9 +1376,18 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, idsFn func() []string, rowFn func(id string)) {
 	st := a.ensureBotsState()
 	scrollSt := a.botScrollState(scrollKey)
+	// Memoize the ID slice with slices.Equal so streaming chunks and background
+	// botsRev ticks that only mutate existing rows do not mark ui.List stale and
+	// clear its measured row heights (which otherwise causes upward wheel scrolls
+	// inside a tall anchor row to advance anchor downward back to FollowEnd).
+	idsMemo := ui.NewMemoFunc(idsFn, slices.Equal)
 	wrap := ui.Box().Key("bots-scroll-wrap-"+scrollKey).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 	wrap.Children(func() {
-		list := ui.List(idsFn, func(id string) string {
+		// Pin each virtual row to the list viewport width so mygo measures row
+		// heights at v.rowWidth() rather than expanding narrow panes to wide
+		// min-content tokens (e.g. expanded worklog commands/code blocks), which
+		// otherwise under-measures row height and causes messages to overlap.
+		list := ui.List(idsMemo, func(id string) string {
 			return id
 		}, func(id string, _ ui.ListRow) {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
@@ -1385,8 +1395,13 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 					rowFn(id)
 				})
 			})
-		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(18, 24, 24, 24), s.Gap(14)).EstimatedRowHeight(96)
+		}).RowStyle(s.Width(s.Fill)).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(18, 24, 24, 24), s.Gap(14)).EstimatedRowHeight(96)
 		list.FollowEnd().Key("bots-scroll-" + scrollKey).TrackScroll(scrollSt)
+		hold := list.HoldPlace
+		st.transcriptHold = hold
+		ui.OnCleanup(func() {
+			st.transcriptHold = nil
+		})
 		if ui.Untrack(func() bool { return scrollSt.Y() < scrollSt.MaxY() }) {
 			list.HoldPlace()
 		}
@@ -2257,7 +2272,12 @@ func (a *App) renderBotWorklog(pal components.Palette, m bots.BotMessage) {
 	if st.expandedWorklog == nil {
 		st.expandedWorklog = map[string]bool{}
 	}
-	a.renderBotWorklogWithState(pal, m, st.expandedWorklog, a.markBots)
+	a.renderBotWorklogWithState(pal, m, st.expandedWorklog, func() {
+		if st.transcriptHold != nil {
+			st.transcriptHold()
+		}
+		a.markBots()
+	})
 }
 
 func (a *App) renderBotWorklogWithState(pal components.Palette, m bots.BotMessage, expandedMap map[string]bool, onToggle func()) {

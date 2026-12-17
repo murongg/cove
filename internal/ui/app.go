@@ -3270,9 +3270,53 @@ type existingWorktreeOption struct {
 	IsDemo       bool
 }
 
+// worktreeDisplayName resolves the human-readable label for a worktree or main
+// repo checkout: custom user rename > short Git/jj branch > directory basename
+// (for detached linked worktrees) > repository name.
+func (a *App) worktreeDisplayName(repo Repo, th *Thread) string {
+	if th == nil {
+		return repo.Name
+	}
+	key := worktreeGroupKey(th)
+	if name := strings.TrimSpace(a.WorktreeNames[key]); name != "" {
+		return name
+	}
+	if short := strings.TrimSpace(th.shortBranch()); short != "" {
+		return short
+	}
+	if !th.isMainRepo() && th.WorktreePath != "" {
+		return filepath.Base(filepath.Clean(th.WorktreePath))
+	}
+	return repo.Name
+}
+
+// existingWorktreeTargetLabel resolves the display label for a blank tab's
+// selected existing worktree, falling back to custom rename or directory
+// basename when the target checkout is on a detached HEAD (empty TargetBranch).
+func (a *App) existingWorktreeTargetLabel(tab *ChatTab) string {
+	if tab == nil || (tab.TargetWorktreePath == "" && tab.TargetBranch == "") {
+		return ""
+	}
+	key := normalizeWorktreeKey(tab.TargetRepoID, tab.TargetWorktreePath, tab.TargetBranch)
+	if name := strings.TrimSpace(a.WorktreeNames[key]); name != "" {
+		return name
+	}
+	if short := strings.TrimSpace(shortBranchName(tab.TargetBranch)); short != "" {
+		return short
+	}
+	if tab.TargetWorktreePath != "" {
+		return filepath.Base(filepath.Clean(tab.TargetWorktreePath))
+	}
+	return ""
+}
+
 func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
 	if repoID == "" {
 		return nil
+	}
+	var repo Repo
+	if r := a.repoByID(repoID); r != nil {
+		repo = *r
 	}
 	seen := map[string]bool{}
 	var out []existingWorktreeOption
@@ -3288,7 +3332,7 @@ func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
 		out = append(out, existingWorktreeOption{
 			RepoID:       repoID,
 			Branch:       th.Branch,
-			ShortBranch:  th.shortBranch(),
+			ShortBranch:  a.worktreeDisplayName(repo, th),
 			BaseBranch:   th.BaseBranch,
 			WorktreePath: th.WorktreePath,
 			IsDemo:       th.IsDemo,
@@ -3533,10 +3577,9 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		if targetRepoID == "" {
 			targetRepoID = repo.ID
 		}
+		// Preserve an empty branch when attaching to a detached-HEAD worktree so
+		// we do not invent a fake branch name that diverges from the checkout.
 		targetBranch := tab.TargetBranch
-		if targetBranch == "" {
-			targetBranch = branch
-		}
 		targetBase := tab.TargetBaseBranch
 		if targetBase == "" {
 			targetBase = base

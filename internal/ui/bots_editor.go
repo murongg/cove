@@ -16,12 +16,37 @@ type botEditor struct {
 }
 
 func (a *App) renderBotFile(pal components.Palette, key, name string, draft *ui.Signal[string], stored string, persist func(string, func())) {
+	a.renderBotReactiveFile(pal, key, name, draft, func() string { return stored }, persist)
+}
+
+// renderBotReactiveFile keeps a file editor or read-only viewer mounted across
+// store refreshes by syncing storedFn into signals instead of rebuilding the widget,
+// preserving internal TextArea scroll position and keyboard focus.
+func (a *App) renderBotReactiveFile(pal components.Palette, key, name string, draft *ui.Signal[string], storedFn func() string, persist func(string, func())) {
+	initial := ui.Untrack(storedFn)
 	e := botEditor{key: key, title: name, placeholder: "# " + name, draft: draft, persist: persist}
 	if draft == nil {
 		e.readOnly = true
-		e.draft = ui.NewSignal(stored)
+		e.draft = ui.NewSignal(initial)
+		ui.Effect(func() {
+			next := storedFn()
+			if next != e.draft.Peek() {
+				e.draft.Set(next)
+			}
+		})
 	} else {
-		e.saved = ui.NewSignal(stored)
+		e.saved = ui.NewSignal(initial)
+		ui.Effect(func() {
+			next := storedFn()
+			prevSaved := e.saved.Peek()
+			if next == prevSaved {
+				return
+			}
+			e.saved.Set(next)
+			if e.draft.Peek() == prevSaved {
+				e.draft.Set(next)
+			}
+		})
 	}
 	a.renderBotEditor(pal, e, false)
 }

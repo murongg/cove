@@ -138,10 +138,13 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 								return
 							}
 							// The list owns scrolling so it only builds messages near the viewport.
-							list := ui.List(func() []*Message {
+							// Memoize the slice snapshot with slices.Equal so streaming chunks into
+							// an existing message do not mark ui.List stale and clear measured heights.
+							msgItems := ui.NewMemoFunc(func() []*Message {
 								a.trackChat(&t.outputRev)
-								return t.Messages
-							}, func(m *Message) string {
+								return slices.Clone(t.Messages)
+							}, slices.Equal)
+							list := ui.List(msgItems, func(m *Message) string {
 								return m.ID
 							}, func(msg *Message, _ ui.ListRow) {
 								ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
@@ -149,7 +152,9 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 										a.renderMessage(pal, p, tab, t, msg)
 									})
 								})
-							}).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22, 32, 22), style.Gap(20)).EstimatedRowHeight(120)
+								// Pin each virtual row to the list viewport width so narrow split/diff
+								// panes measure row heights at the actual arrange width without overlap.
+							}).RowStyle(style.Width(style.Fill)).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22, 32, 22), style.Gap(20)).EstimatedRowHeight(120)
 							list.FollowEnd().Key("scroll-" + tab.ID).TrackScroll(st)
 							pane.chatList = list
 							ui.OnCleanup(func() {
@@ -1416,8 +1421,8 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						_, effectiveMode, repo, _ := resolveMode()
 						switch effectiveMode {
 						case NewSessionExistingWorktree:
-							if tab.TargetBranch != "" {
-								return a.tf("blank.placeholderExisting", map[string]any{"branch": shortBranchName(tab.TargetBranch)})
+							if lbl := a.existingWorktreeTargetLabel(tab); lbl != "" {
+								return a.tf("blank.placeholderExisting", map[string]any{"branch": lbl})
 							}
 						case NewSessionMainRepo:
 							if repo.NonGit {
@@ -1485,9 +1490,8 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					startLabel := a.t("blank.startWorktree")
 					switch effectiveMode {
 					case NewSessionExistingWorktree:
-						if tab.TargetBranch != "" {
-							shortTarget := shortBranchName(tab.TargetBranch)
-							startLabel = a.tf("blank.startSessionInWorktree", map[string]any{"branch": truncateRunes(shortTarget, 14)})
+						if lbl := a.existingWorktreeTargetLabel(tab); lbl != "" {
+							startLabel = a.tf("blank.startSessionInWorktree", map[string]any{"branch": truncateRunes(lbl, 14)})
 						} else {
 							startLabel = a.t("blank.startShort")
 						}
@@ -1563,8 +1567,8 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 										})
 								})
 								wtLabel := a.t("blank.noExistingWorktrees")
-								if tab.TargetBranch != "" {
-									wtLabel = truncateRunes(shortBranchName(tab.TargetBranch), 18)
+								if lbl := a.existingWorktreeTargetLabel(tab); lbl != "" {
+									wtLabel = truncateRunes(lbl, 18)
 								}
 								wtWrap := ui.Box().Key("blank-wt-" + tab.ID)
 								wtWrap.Children(func() {
@@ -1708,7 +1712,11 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 
 					// Title, workspace context badge, and subtitle.
 					ui.Column().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-						emptyTitle := a.tf("chat.emptyTitle", map[string]any{"branch": t.shortBranch()})
+						var threadRepo Repo
+						if r := a.repoByID(t.RepoID); r != nil {
+							threadRepo = *r
+						}
+						emptyTitle := a.tf("chat.emptyTitle", map[string]any{"branch": a.worktreeDisplayName(threadRepo, t)})
 						emptySubtitle := a.tf("chat.emptySubtitle", map[string]any{"agent": agentName})
 						switch {
 						case t.isQuickChat():
