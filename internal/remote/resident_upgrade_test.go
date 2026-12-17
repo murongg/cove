@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/core"
 )
 
@@ -164,4 +165,121 @@ func TestPrepareUpdateWaitsForManagedService(t *testing.T) {
 	if err := prepare(); err != nil {
 		t.Fatal("absent service blocked update", err)
 	}
+}
+
+func TestPrepareUpdateWaitsForDetachingDesktop(t *testing.T) {
+	path := shortPreferences(t)
+	t.Setenv("COVE_PREFS_PATH", path)
+	client := NewDesktopClient(path, "")
+	lock, err := acquireService(client.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := NewAuthStore("")
+	host, err := startResident(core.Options{PrefsPath: path, Version: "v1.0.0"}, auth, &approvalRunner{}, lock, startup{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-host.stopRequested:
+		case <-ctx.Done():
+		}
+		host.close()
+	}()
+	defer func() { cancel(); <-done }()
+
+	lease, err := client.Attach(ctx, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close the desktop lease shortly after prepareUpdate starts to reproduce
+	// the race where OLD_PID exits before the resident's detach goroutine clears h.session.
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		lease.Close()
+	}()
+	if err := RunServeCLI([]string{"--prepare-update"}, "v1.1.0"); err != nil {
+		t.Fatalf("prepare-update failed during desktop detach race: %v", err)
+	}
+	released, err := acquireService(client.root)
+	if err != nil {
+		t.Fatalf("service lock still held after prepare-update: %v", err)
+	}
+	released.Close()
+}
+
+func TestPrepareUpdateActiveRunsAndStopRuns(t *testing.T) {
+	path := shortPreferences(t)
+	t.Setenv("COVE_PREFS_PATH", path)
+	client := NewDesktopClient(path, "")
+	lock, err := acquireService(client.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := NewAuthStore("")
+	runner := &approvalRunner{ready: make(chan struct{})}
+	host, err := startResident(core.Options{PrefsPath: path, Version: "v1.0.0"}, auth, runner, lock, startup{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-host.stopRequested:
+		case <-ctx.Done():
+		}
+		host.close()
+	}()
+	defer func() { cancel(); <-done }()
+
+	runID := NewDesktopRunID()
+	if err := client.Start(ctx, runID, DesktopRunRequest{
+		RunRequest: agent.RunRequest{
+			Provider:     agent.ProviderCodex,
+			ThreadID:     "thread-busy",
+			WorktreePath: t.TempDir(),
+			Prompt:       "synthetic busy task",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-runner.ready:
+	case <-ctx.Done():
+		t.Fatal("active run did not start")
+	}
+
+	st, err := client.Sync(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ActiveRuns != 1 || st.Attached {
+		t.Fatalf("SyncStatus = %+v, want ActiveRuns=1 Attached=false", st)
+	}
+
+	// Without --stop-runs, prepare-update must refuse to stop the busy service.
+	if err := RunServeCLI([]string{"--prepare-update"}, "v1.1.0"); err == nil {
+		t.Fatal("prepare-update stopped service with active runs without --stop-runs")
+	}
+	if err := client.ping(ctx); err != nil {
+		t.Fatalf("busy service should remain healthy after rejected prepare-update: %v", err)
+	}
+
+	// With --stop-runs, prepare-update cancels active runs and stops the service cleanly.
+	if err := RunServeCLI([]string{"--prepare-update", "--stop-runs"}, "v1.1.0"); err != nil {
+		t.Fatalf("prepare-update --stop-runs failed: %v", err)
+	}
+	released, err := acquireService(client.root)
+	if err != nil {
+		t.Fatalf("service lock still held after --stop-runs: %v", err)
+	}
+	released.Close()
 }

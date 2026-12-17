@@ -47,7 +47,15 @@ func (c *DesktopClient) prepareWorkspace(ctx context.Context, version string) er
 }
 
 func (c *DesktopClient) requestUpgrade(ctx context.Context, version string) (bool, error) {
-	resp, err := c.request(ctx, http.MethodPost, "/upgrade?from="+url.QueryEscape(version), nil)
+	return c.requestUpgradeWithForce(ctx, version, false)
+}
+
+func (c *DesktopClient) requestUpgradeWithForce(ctx context.Context, version string, force bool) (bool, error) {
+	path := "/upgrade?from=" + url.QueryEscape(version)
+	if force {
+		path += "&force=1"
+	}
+	resp, err := c.request(ctx, http.MethodPost, path, nil)
 	if err != nil {
 		return false, err
 	}
@@ -82,25 +90,60 @@ func (c *DesktopClient) restart(ctx context.Context) error {
 }
 
 // prepareUpdate runs after desktop shutdown, while the original bundle still
-// exists. A busy or independently managed service must keep its executable.
-func (c *DesktopClient) prepareUpdate(ctx context.Context) error {
-	if lock, err := acquireService(c.root); err == nil {
-		return lock.Close()
-	}
-	st, err := c.Sync(ctx, nil)
-	if err != nil {
-		return err
-	}
-	stopped, err := c.requestUpgrade(ctx, st.ServiceVersion)
-	if err != nil {
-		return err
-	}
-	if !stopped {
-		return fmt.Errorf("Cove service is busy or managed externally")
-	}
-	// The upgrade acknowledgement precedes the final workspace flush.
-	ticker := time.NewTicker(100 * time.Millisecond)
+// exists. A busy (unless stopRuns is explicitly requested) or independently
+// managed service must keep its executable.
+func (c *DesktopClient) prepareUpdate(ctx context.Context, stopRuns bool) error {
+	// Wait briefly for the resident's async yamux detach goroutine to clear
+	// h.session after the desktop process exits; otherwise an immediate
+	// /upgrade call races with socket EOF and receives a spurious 409 Conflict.
+	detachDeadline := time.Now().Add(3 * time.Second)
+	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+
+	var lastErr error
+	for {
+		if lock, err := acquireService(c.root); err == nil {
+			return lock.Close()
+		}
+		st, err := c.Sync(ctx, nil)
+		if err != nil {
+			// The service may already be shutting down and closing its socket.
+			lastErr = err
+		} else {
+			if !st.DesktopManaged {
+				return fmt.Errorf("Cove service is managed externally")
+			}
+			if !stopRuns && st.ActiveRuns > 0 {
+				return fmt.Errorf("Cove service has %d active agent turns", st.ActiveRuns)
+			}
+			if !st.Attached {
+				stopped, err := c.requestUpgradeWithForce(ctx, st.ServiceVersion, stopRuns)
+				if err != nil {
+					lastErr = err
+				} else if stopped {
+					break
+				} else {
+					lastErr = fmt.Errorf("Cove service is busy or managed externally")
+				}
+			} else {
+				lastErr = fmt.Errorf("desktop session is still attached to Cove service")
+			}
+			if !time.Now().Before(detachDeadline) {
+				return lastErr
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if lastErr != nil {
+				return lastErr
+			}
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+
+	// The upgrade acknowledgement precedes the final workspace flush and
+	// active-run cancellation cleanup.
 	for {
 		if lock, err := acquireService(c.root); err == nil {
 			return lock.Close()

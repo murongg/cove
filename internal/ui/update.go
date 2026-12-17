@@ -13,6 +13,7 @@ import (
 
 	"cove/internal/components"
 	"cove/internal/process"
+	"cove/internal/remote"
 	"cove/internal/updater"
 
 	"github.com/egoist/mygo"
@@ -38,15 +39,18 @@ const (
 
 // UpdateState holds transient UI & download progress for in-app updates.
 type UpdateState struct {
-	ModalOpen    bool
-	Phase        UpdatePhase
-	NoReleaseYet bool
-	Release      *updater.Release
-	Staged       *updater.StagedUpdate
-	Downloaded   int64
-	Total        int64
-	ErrorMsg     string
-	cancel       context.CancelFunc
+	ModalOpen       bool
+	Phase           UpdatePhase
+	NoReleaseYet    bool
+	Release         *updater.Release
+	Staged          *updater.StagedUpdate
+	Downloaded      int64
+	Total           int64
+	ErrorMsg        string
+	Applying        bool
+	ActiveRuns      int
+	ExternalService bool
+	cancel          context.CancelFunc
 }
 
 func (a *App) currentAppVersion() string {
@@ -218,6 +222,10 @@ func (a *App) StartUpdateDownload() {
 			}
 			a.Update.Staged = staged
 			a.Update.Phase = UpdateReady
+			a.Update.Applying = false
+			a.Update.ActiveRuns = 0
+			a.Update.ExternalService = false
+			a.refreshUpdateReadiness()
 		})
 	}()
 }
@@ -236,11 +244,93 @@ func (a *App) CancelUpdateDownload() {
 	a.Update.Downloaded = 0
 }
 
+func (a *App) residentUpdateChecker() func(context.Context) (remote.SyncStatus, error) {
+	if a.checkResidentUpdateFunc != nil {
+		return a.checkResidentUpdateFunc
+	}
+	if a.Update.Staged != nil && a.Update.Staged.IsBundle && runtime.GOOS == "darwin" && a.resident != nil && a.resident.client != nil {
+		client := a.resident.client
+		return func(ctx context.Context) (remote.SyncStatus, error) {
+			return client.Sync(ctx, nil)
+		}
+	}
+	return nil
+}
+
+func (a *App) refreshUpdateReadiness() {
+	checkFn := a.residentUpdateChecker()
+	if checkFn == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		st, err := checkFn(ctx)
+		if err != nil {
+			return
+		}
+		a.runOnUI(func() {
+			if a.Update.Phase != UpdateReady || a.Update.Applying {
+				return
+			}
+			a.Update.ActiveRuns = st.ActiveRuns
+			a.Update.ExternalService = !st.DesktopManaged
+		})
+	}()
+}
+
 // ApplyStagedUpdate swaps the verified update into place and relaunches Cove.
 func (a *App) ApplyStagedUpdate() {
+	a.applyStagedUpdate(false)
+}
+
+func (a *App) applyStagedUpdate(stopRuns bool) {
+	if a.Update.Staged == nil || a.Update.Applying {
+		return
+	}
+	checkFn := a.residentUpdateChecker()
+	if checkFn == nil {
+		a.finishApplyStagedUpdate(stopRuns)
+		return
+	}
+
+	// Verify the macOS resident service before quitting so active turns or an
+	// external `cove serve` daemon surface in the modal instead of silently
+	// aborting the swap and reopening the previous version.
+	a.Update.Applying = true
+	a.markOverlays()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		st, err := checkFn(ctx)
+		a.runOnUI(func() {
+			a.Update.Applying = false
+			if a.Update.Staged == nil || a.Update.Phase != UpdateReady {
+				return
+			}
+			if err == nil {
+				if !st.DesktopManaged {
+					a.Update.ExternalService = true
+					a.Update.ActiveRuns = st.ActiveRuns
+					return
+				}
+				a.Update.ExternalService = false
+				if !stopRuns && st.ActiveRuns > 0 {
+					a.Update.ActiveRuns = st.ActiveRuns
+					return
+				}
+				a.Update.ActiveRuns = 0
+			}
+			a.finishApplyStagedUpdate(stopRuns)
+		})
+	}()
+}
+
+func (a *App) finishApplyStagedUpdate(stopRuns bool) {
 	if a.Update.Staged == nil {
 		return
 	}
+	a.Update.Staged.StopActiveRuns = stopRuns
 	applyFn := a.applyUpdateFunc
 	if applyFn == nil {
 		applyFn = updater.ApplyAndRelaunch
@@ -350,6 +440,9 @@ func (a *App) renderSidebarUpdatePill(pal components.Palette) {
 		}
 		btn := ui.ButtonBase().Key("sidebar-update-pill").Label(label).Style(btnAttrs...).OnClick(func() {
 			a.Update.ModalOpen = true
+			if a.Update.Phase == UpdateReady {
+				a.refreshUpdateReadiness()
+			}
 			a.markOverlays()
 		})
 		btn.Children(func() {
@@ -550,15 +643,54 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 						ui.Text(a.t("update.readyBody")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					})
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
-					components.SecondaryButton(pal, a.t("update.later"), nil).OnClick(func() {
-						a.Update.ModalOpen = false
-						a.markOverlays()
+				if a.Update.ExternalService || a.Update.ActiveRuns > 0 {
+					warnText := a.t("update.externalServiceWarning")
+					if !a.Update.ExternalService {
+						warnText = a.tf("update.busyWarning", map[string]any{"count": a.Update.ActiveRuns})
+					}
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(10, 12),
+						s.Gap(10),
+						s.Align(s.Start),
+						s.Radius(components.RadiusControl),
+						s.Background(pal.WarningBg),
+						s.BorderWidth(1),
+						s.BorderColor(pal.Warning.Alpha(0.32)),
+					).Children(func() {
+						ui.Icon(icons.alertCircle).Style(s.FontSize(14), s.TextColor(pal.Warning), s.Margin(2, 0, 0, 0), s.NoShrink(true))
+						ui.Text(warnText).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0))
 					})
-					components.PrimaryButton(pal, a.t("update.restartAndUpdate"), icons.refresh).OnClick(func() {
-						a.ApplyStagedUpdate()
-						a.markOverlays()
-					})
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+					if a.Update.Applying {
+						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(6, 4)).Children(func() {
+							ui.Spinner().Style(s.FontSize(13), s.TextColor(pal.TextSecondary))
+							ui.Text(a.t("update.preparing")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+						})
+					} else {
+						components.SecondaryButton(pal, a.t("update.later"), nil).OnClick(func() {
+							a.Update.ModalOpen = false
+							a.markOverlays()
+						})
+						switch {
+						case a.Update.ExternalService:
+							components.PrimaryButton(pal, a.t("update.retry"), icons.refresh).OnClick(func() {
+								a.ApplyStagedUpdate()
+								a.markOverlays()
+							})
+						case a.Update.ActiveRuns > 0:
+							components.PrimaryButton(pal, a.t("update.stopAndUpdate"), icons.refresh).OnClick(func() {
+								a.applyStagedUpdate(true)
+								a.markOverlays()
+							})
+						default:
+							components.PrimaryButton(pal, a.t("update.restartAndUpdate"), icons.refresh).OnClick(func() {
+								a.ApplyStagedUpdate()
+								a.markOverlays()
+							})
+						}
+					}
 				})
 
 			case UpdateError:

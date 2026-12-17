@@ -26,6 +26,8 @@ type SyncStatus struct {
 	ServiceVersion    string
 	WorkspaceProtocol int
 	DesktopManaged    bool
+	Attached          bool `json:",omitempty"`
+	ActiveRuns        int  `json:",omitempty"`
 	Addr, PairCode    string
 	Devices           int
 	Relay             RelayStatus
@@ -114,6 +116,8 @@ func (h *resident) info(pair bool) SyncStatus {
 		ServiceVersion:    h.opts.Version,
 		WorkspaceProtocol: workspaceProtocol,
 		DesktopManaged:    h.managed,
+		Attached:          h.attached.Load(),
+		ActiveRuns:        h.runs.activeCount(),
 		Devices:           len(h.auth.ListDevices()),
 		Relay:             RelayStatus{State: RelayDisconnected},
 	}

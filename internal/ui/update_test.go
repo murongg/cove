@@ -3,6 +3,7 @@ package coveui
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"cove/internal/config"
+	"cove/internal/remote"
 	"cove/internal/updater"
 
 	"github.com/egoist/mygo/ui"
@@ -223,5 +225,129 @@ func TestInAppUpdateSkipVersionAndUpToDate(t *testing.T) {
 	tester.Advance(260 * time.Millisecond)
 	if !tester.HasText("Cove is up to date") {
 		t.Fatalf("expected 'Cove is up to date' text in modal")
+	}
+}
+
+func TestInAppUpdatePreflightActiveRunsAndStopRuns(t *testing.T) {
+	_, client := buildTestReleaseServer(t, "v0.2.0", "- Bug fixes")
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	app.AppVersion = "v0.1.0"
+	app.Updater = client
+
+	var applied *updater.StagedUpdate
+	quitCalled := false
+	app.checkResidentUpdateFunc = func(context.Context) (remote.SyncStatus, error) {
+		return remote.SyncStatus{
+			ServiceVersion: "v0.1.0",
+			DesktopManaged: true,
+			ActiveRuns:     2,
+		}, nil
+	}
+	app.applyUpdateFunc = func(staged *updater.StagedUpdate) error {
+		applied = staged
+		return nil
+	}
+	app.quitAppFunc = func() {
+		quitCalled = true
+	}
+
+	app.Update.ModalOpen = true
+	app.Update.Phase = UpdateReady
+	app.Update.Staged = &updater.StagedUpdate{
+		Version:    "v0.2.0",
+		StageDir:   t.TempDir(),
+		NewPath:    "/tmp/Cove.app",
+		TargetPath: "/Applications/Cove.app",
+		IsBundle:   true,
+	}
+	app.Sync()
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+
+	// Clicking "重启并更新" with active background turns must NOT quit silently.
+	if err := tester.Click("重启并更新"); err != nil {
+		t.Fatalf("click 重启并更新: %v", err)
+	}
+	frameUntil(t, tester, "busy warning shown", func() bool {
+		return app.Update.ActiveRuns == 2 && !app.Update.Applying
+	})
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if applied != nil || quitCalled {
+		t.Fatalf("update proceeded while 2 runs were active: applied=%+v quit=%v", applied, quitCalled)
+	}
+	if !tester.HasText("停止任务并更新") {
+		t.Fatalf("expected stop-and-update confirmation button when runs are active")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-update-busy-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-update-busy-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Frame()
+	}
+
+	// Explicit confirmation passes StopActiveRuns=true and quits cleanly.
+	if err := tester.Click("停止任务并更新"); err != nil {
+		t.Fatalf("click 停止任务并更新: %v", err)
+	}
+	frameUntil(t, tester, "force update applied", func() bool {
+		return applied != nil && quitCalled
+	})
+	if !applied.StopActiveRuns {
+		t.Fatalf("expected StopActiveRuns=true after explicit confirmation, got %+v", applied)
+	}
+}
+
+func TestInAppUpdatePreflightExternalServiceBlocksRestart(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	app.AppVersion = "v0.1.0"
+
+	var applied *updater.StagedUpdate
+	quitCalled := false
+	app.checkResidentUpdateFunc = func(context.Context) (remote.SyncStatus, error) {
+		return remote.SyncStatus{
+			ServiceVersion: "v0.1.0",
+			DesktopManaged: false,
+		}, nil
+	}
+	app.applyUpdateFunc = func(staged *updater.StagedUpdate) error {
+		applied = staged
+		return nil
+	}
+	app.quitAppFunc = func() {
+		quitCalled = true
+	}
+
+	app.Update.ModalOpen = true
+	app.Update.Phase = UpdateReady
+	app.Update.Staged = &updater.StagedUpdate{
+		Version:    "v0.2.0",
+		StageDir:   t.TempDir(),
+		NewPath:    "/tmp/Cove.app",
+		TargetPath: "/Applications/Cove.app",
+		IsBundle:   true,
+	}
+	app.Sync()
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+
+	if err := tester.Click("Restart & Update"); err != nil {
+		t.Fatalf("click Restart & Update: %v", err)
+	}
+	frameUntil(t, tester, "external service warning shown", func() bool {
+		return app.Update.ExternalService && !app.Update.Applying
+	})
+	tester.Frame()
+	if applied != nil || quitCalled {
+		t.Fatalf("update proceeded while external service was running: applied=%+v quit=%v", applied, quitCalled)
+	}
+	if !tester.HasText("cove serve") {
+		t.Fatalf("expected external service guidance in update modal")
 	}
 }
