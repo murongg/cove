@@ -279,8 +279,15 @@ data class ChatImage(
     val id: String,
     val alt: String,
     val url: String? = null,
-    val markdown: String? = null
-)
+    val markdown: String? = null,
+    val width: Int = 0,
+    val height: Int = 0
+) {
+    val clampedAspectRatio: Float?
+        get() = if (width > 0 && height > 0) {
+            (width.toFloat() / height.toFloat()).coerceIn(0.35f, 3.5f)
+        } else null
+}
 
 data class ChatTurn(
     val id: String = UUID.randomUUID().toString(),

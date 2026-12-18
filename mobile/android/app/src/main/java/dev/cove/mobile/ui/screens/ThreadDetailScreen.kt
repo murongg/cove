@@ -386,12 +386,17 @@ private fun MessageImage(image: ChatImage, turn: ChatTurn, threadID: String, sto
             }
         }
 
+        val ratio = image.clampedAspectRatio
+        val slotModifier = if (ratio != null) {
+            Modifier.widthIn(max = 480.dp).heightIn(max = 280.dp).aspectRatio(ratio)
+        } else {
+            Modifier.widthIn(max = 480.dp).height(180.dp)
+        }
+
         val resolved = bitmap
         if (resolved != null) {
             Box(
-                modifier = Modifier
-                    .widthIn(max = 480.dp)
-                    .height(180.dp),
+                modifier = slotModifier,
                 contentAlignment = Alignment.CenterStart
             ) {
                 Image(
@@ -399,17 +404,14 @@ private fun MessageImage(image: ChatImage, turn: ChatTurn, threadID: String, sto
                     contentDescription = image.alt.takeIf { it.isNotEmpty() },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .widthIn(max = 480.dp)
-                        .heightIn(max = 180.dp)
+                        .fillMaxSize()
                         .clip(RoundedCornerShape(10.dp))
                 )
             }
         } else if (!failed) {
-            // Reserve the same vertical height while loading so LazyColumn never jumps mid-scroll.
+            // Reserve the same vertical height/aspect ratio while loading so LazyColumn never jumps mid-scroll.
             Box(
-                modifier = Modifier
-                    .widthIn(max = 480.dp)
-                    .height(180.dp),
+                modifier = slotModifier,
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (image.alt.isNotEmpty()) {
@@ -1118,28 +1120,47 @@ private fun readAttachment(resolver: ContentResolver, uri: Uri, photo: Boolean):
     if (!photo && mime?.startsWith("image/") != true) return PickedAttachment(filename, bytes, false)
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-    if (options.outMimeType in setOf("image/jpeg", "image/png", "image/gif", "image/webp")) {
+    if (options.outMimeType == "image/gif") {
+        return PickedAttachment(filename, bytes, true)
+    }
+    val maxUploadDim = 2048
+    val compressThresholdBytes = 1536 * 1024
+    val isWebCompatible = options.outMimeType in setOf("image/jpeg", "image/png", "image/webp")
+    val longestSide = maxOf(options.outWidth, options.outHeight)
+    val needsResize = longestSide > maxUploadDim
+    if (isWebCompatible && !needsResize && bytes.size <= compressThresholdBytes) {
         return PickedAttachment(filename, bytes, true)
     }
 
-    // Preserve orientation when converting HEIC and other picker formats to JPEG.
+    // Downsample and compress oversized photos or HEIC inputs into an orientation-correct JPEG.
     val bitmap = if (Build.VERSION.SDK_INT >= 28) {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.setTargetSampleSize(maxOf(1, (maxOf(info.size.width, info.size.height) + 2047) / 2048))
+            val srcMax = maxOf(info.size.width, info.size.height)
+            if (srcMax > maxUploadDim) {
+                val scale = maxUploadDim.toFloat() / srcMax.toFloat()
+                decoder.setTargetSize(
+                    maxOf(1, (info.size.width * scale).toInt()),
+                    maxOf(1, (info.size.height * scale).toInt())
+                )
+            }
         }
     } else {
         options.inJustDecodeBounds = false
         var sample = 1
-        while (maxOf(options.outWidth, options.outHeight) / sample > 2048) sample *= 2
+        while (maxOf(options.outWidth, options.outHeight) / sample > maxUploadDim) sample *= 2
         options.inSampleSize = sample
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: throw IOException()
     }
     val output = ByteArrayOutputStream()
     try {
-        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)) throw IOException()
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output)) throw IOException()
     } finally {
         bitmap.recycle()
     }
-    return PickedAttachment(filename.substringBeforeLast('.') + ".jpg", output.toByteArray(), true)
+    val compressed = output.toByteArray()
+    if (isWebCompatible && !needsResize && compressed.size >= bytes.size) {
+        return PickedAttachment(filename, bytes, true)
+    }
+    return PickedAttachment(filename.substringBeforeLast('.') + ".jpg", compressed, true)
 }

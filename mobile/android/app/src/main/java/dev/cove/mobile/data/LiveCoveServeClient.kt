@@ -21,6 +21,7 @@ import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -54,6 +55,7 @@ class LiveCoveServeClient(
 
     companion object {
         private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        private val octetMedia = "application/octet-stream".toMediaType()
         val json = Json {
             ignoreUnknownKeys = true
             coerceInputValues = true
@@ -184,7 +186,12 @@ class LiveCoveServeClient(
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
     }
 
-    internal suspend fun fetchMessageImage(threadID: String, messageID: String, image: ChatImage): ByteArray =
+    internal suspend fun fetchMessageImage(
+        threadID: String,
+        messageID: String,
+        image: ChatImage,
+        maxDimension: Int = DEFAULT_CHAT_IMAGE_MAX_PIXELS
+    ): ByteArray =
         suspendCancellableCoroutine { continuation ->
             val limit = 10L * 1024 * 1024
             val request = Request.Builder()
@@ -196,10 +203,14 @@ class LiveCoveServeClient(
                 }
                 request.url(url)
             } else {
-                request.url(baseUrl.newBuilder().addPathSegments("api/v1/threads")
+                val urlBuilder = baseUrl.newBuilder().addPathSegments("api/v1/threads")
                     .addPathSegment(threadID).addPathSegment("messages")
                     .addPathSegment(messageID).addPathSegment("images")
-                    .addPathSegment(image.id).build())
+                    .addPathSegment(image.id)
+                if (maxDimension > 0) {
+                    urlBuilder.addQueryParameter("w", maxDimension.toString())
+                }
+                request.url(urlBuilder.build())
                     .header("Authorization", "Bearer ${credentials.token}")
             }
             val call = httpClient.newCall(request.build())
@@ -275,23 +286,59 @@ class LiveCoveServeClient(
         val quoted = chips.filter { it.kind == ComposerChip.Kind.FILE && it.attachmentData == null }.map { it.label }
         val attachedSummary = if (chips.isEmpty()) "" else chips.joinToString(" · ") { it.summaryLabel }
         val attachments = chips.filter { it.attachmentData != null }
-        val payload = buildJsonObject {
+        val metadata = buildJsonObject {
             put("text", text)
             put("attached_summary", attachedSummary)
             put("quoted_files", buildJsonArray { quoted.forEach { add(JsonPrimitive(it)) } })
             put("permission_mode", mode.wireValue)
-            if (attachments.isNotEmpty()) put("attachments", buildJsonArray {
-                attachments.forEach { chip ->
-                    add(buildJsonObject {
-                        put("name", chip.label)
-                        put("data", java.util.Base64.getEncoder().encodeToString(checkNotNull(chip.attachmentData)))
-                    })
-                }
-            })
         }
-        val suffix = if (attachments.isEmpty()) "" else "/attachments"
-        send("POST", "api/v1/threads/$threadID/messages$suffix", emptyMap(), payload)
+        if (attachments.isEmpty()) {
+            send("POST", "api/v1/threads/$threadID/messages", emptyMap(), metadata)
+            return@withContext ""
+        }
+        try {
+            sendMultipartAttachments("api/v1/threads/$threadID/messages/attachments", metadata, attachments)
+        } catch (e: CoveRemoteException.HttpError) {
+            if (e.code != 400 || !e.body.contains("invalid attachment message", ignoreCase = true)) {
+                throw e
+            }
+            // Fall back to legacy JSON+Base64 when paired with an older cove-serve host.
+            val legacy = buildJsonObject {
+                put("text", text)
+                put("attached_summary", attachedSummary)
+                put("quoted_files", buildJsonArray { quoted.forEach { add(JsonPrimitive(it)) } })
+                put("permission_mode", mode.wireValue)
+                put("attachments", buildJsonArray {
+                    attachments.forEach { chip ->
+                        add(buildJsonObject {
+                            put("name", chip.label)
+                            put("data", java.util.Base64.getEncoder().encodeToString(checkNotNull(chip.attachmentData)))
+                        })
+                    }
+                })
+            }
+            send("POST", "api/v1/threads/$threadID/messages/attachments", emptyMap(), legacy)
+        }
         ""
+    }
+
+    private fun sendMultipartAttachments(path: String, metadata: JsonObject, attachments: List<ComposerChip>): String {
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("metadata", null, metadata.toString().toRequestBody(jsonMedia))
+        attachments.forEach { chip ->
+            val safeName = chip.label.replace('\\', '_').replace('"', '_').replace("\r", "").replace("\n", "")
+            multipart.addFormDataPart("file", safeName, checkNotNull(chip.attachmentData).toRequestBody(octetMedia))
+        }
+        val req = Request.Builder()
+            .url(baseUrl.newBuilder().addPathSegments(path.trimStart('/')).build())
+            .header("Authorization", "Bearer ${credentials.token}")
+            .post(multipart.build())
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val str = resp.body?.string().orEmpty()
+            validateResponse(resp.code, str)
+            return str
+        }
     }
 
     internal suspend fun updateQueue(threadId: String, messageId: String, action: QueueAction) {

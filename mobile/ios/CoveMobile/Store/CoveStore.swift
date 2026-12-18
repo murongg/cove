@@ -320,9 +320,7 @@ public final class CoveStore {
     }
 
     private func attachLiveClient(_ live: LiveCoveServeClient) {
-        if liveClient?.credentials.baseURL != live.credentials.baseURL {
-            imageCache.clear()
-        }
+        imageCache.setHostScope(live.credentials.baseURL)
         liveClient = live
         client = live
         isLiveMode = true

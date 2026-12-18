@@ -397,6 +397,29 @@ public struct ChatImage: Identifiable, Hashable, Codable, Sendable {
     public let alt: String
     public let url: URL?
     public let markdown: String?
+    public let width: Int?
+    public let height: Int?
+
+    public init(
+        id: String,
+        alt: String,
+        url: URL? = nil,
+        markdown: String? = nil,
+        width: Int? = nil,
+        height: Int? = nil
+    ) {
+        self.id = id
+        self.alt = alt
+        self.url = url
+        self.markdown = markdown
+        self.width = width
+        self.height = height
+    }
+
+    var clampedAspectRatio: CGFloat? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return min(max(CGFloat(width) / CGFloat(height), 0.35), 3.5)
+    }
 }
 
 public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ type Server struct {
 	engine    WorkspaceBackend
 	auth      *AuthStore
 	bots      *botsHub
+	thumbs    *imageThumbnailCache
 	handler   http.Handler
 }
 
@@ -46,6 +48,7 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	s := &Server{
 		engine: engine,
 		auth:   auth,
+		thumbs: newImageThumbnailCache(thumbnailCacheMaxBytes, thumbnailCacheMaxEntries),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
@@ -229,6 +232,7 @@ func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request, _ Paire
 	for i := range th.Messages {
 		message := &th.Messages[i]
 		for _, image := range messageImages(th, *message) {
+			populateImageDimensions(&image)
 			message.Images = append(message.Images, image.MessageImage)
 		}
 	}
@@ -326,6 +330,17 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, _ Pai
 
 func (s *Server) handleSendAttachmentMessage(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	defer r.Body.Close()
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if strings.EqualFold(mediaType, "multipart/form-data") {
+		in, err := decodeMultipartAttachmentMessage(w, r)
+		if err != nil || len(in.Attachments) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid attachment message")
+			return
+		}
+		s.sendMessage(w, r, r.PathValue("id"), in)
+		return
+	}
+	// Legacy JSON+Base64 path retained for older mobile clients.
 	// Allow base64 overhead and room for JSON metadata while bounding allocation.
 	body := http.MaxBytesReader(w, r.Body, 15<<20)
 	var in core.SendMessageInput
@@ -339,6 +354,67 @@ func (s *Server) handleSendAttachmentMessage(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.sendMessage(w, r, r.PathValue("id"), in)
+}
+
+func decodeMultipartAttachmentMessage(w http.ResponseWriter, r *http.Request) (core.SendMessageInput, error) {
+	const (
+		maxMultipartBodyBytes = 12 << 20
+		maxMetadataBytes      = 256 << 10
+		maxAttachmentCount    = 10
+		maxAttachmentBytes    = 10 << 20
+	)
+	r.Body = http.MaxBytesReader(w, r.Body, maxMultipartBodyBytes)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return core.SendMessageInput{}, err
+	}
+	var in core.SendMessageInput
+	var totalBytes int
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return core.SendMessageInput{}, err
+		}
+		switch part.FormName() {
+		case "metadata":
+			raw, readErr := io.ReadAll(io.LimitReader(part, maxMetadataBytes+1))
+			_ = part.Close()
+			if readErr != nil || len(raw) > maxMetadataBytes {
+				return core.SendMessageInput{}, errors.New("metadata too large")
+			}
+			var meta core.SendMessageInput
+			if err := json.Unmarshal(raw, &meta); err != nil {
+				return core.SendMessageInput{}, err
+			}
+			in.Text = meta.Text
+			in.AttachedSummary = meta.AttachedSummary
+			in.QuotedFiles = meta.QuotedFiles
+			in.PermissionMode = meta.PermissionMode
+		case "file":
+			if len(in.Attachments) >= maxAttachmentCount {
+				_ = part.Close()
+				return core.SendMessageInput{}, errors.New("too many attachments")
+			}
+			remaining := maxAttachmentBytes - totalBytes
+			data, readErr := io.ReadAll(io.LimitReader(part, int64(remaining)+1))
+			name := part.FileName()
+			_ = part.Close()
+			if readErr != nil || len(data) == 0 || len(data) > remaining {
+				return core.SendMessageInput{}, errors.New("attachment size invalid")
+			}
+			totalBytes += len(data)
+			in.Attachments = append(in.Attachments, core.AttachmentUpload{
+				Name: name,
+				Data: data,
+			})
+		default:
+			_ = part.Close()
+		}
+	}
+	return in, nil
 }
 
 func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id string, in core.SendMessageInput) {

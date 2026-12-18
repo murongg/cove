@@ -64,6 +64,8 @@ type MessageImage struct {
 	Alt      string `json:"alt"`
 	URL      string `json:"url,omitempty"`
 	Markdown string `json:"markdown,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
 }
 
 // Message represents one user or assistant turn in a thread transcript.

@@ -7,9 +7,13 @@ import dev.cove.mobile.model.ChatImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
 
 internal const val DEFAULT_CHAT_IMAGE_CACHE_BYTES = 48 * 1024 * 1024
 internal const val DEFAULT_CHAT_IMAGE_CACHE_ENTRIES = 80
+internal const val DEFAULT_CHAT_IMAGE_DISK_BYTES = 100L * 1024 * 1024
 internal const val DEFAULT_CHAT_IMAGE_MAX_PIXELS = 1080
 
 internal fun chatImageCacheKey(threadId: String, messageId: String, image: ChatImage): String {
@@ -38,6 +42,90 @@ internal fun decodeChatImageBitmap(bytes: ByteArray, maxPixelSize: Int = DEFAULT
     // Hint HWUI on the worker thread so first-frame draw in LazyColumn avoids texture upload stutter.
     bitmap.prepareToDraw()
     return bitmap.asImageBitmap()
+}
+
+/**
+ * Host-scoped private disk LRU cache for compact thumbnail bytes so cold app restarts
+ * and L1 memory evictions render historical chat images immediately with zero network traffic.
+ */
+internal class DiskImageCache(
+    private val baseDirProvider: () -> File?,
+    private val maxDiskBytes: Long = DEFAULT_CHAT_IMAGE_DISK_BYTES
+) {
+    private val lock = Any()
+    private var hostScope: String? = null
+
+    fun setHostScope(hostIdentifier: String) {
+        synchronized(lock) {
+            hostScope = sha256Hex(hostIdentifier)
+        }
+    }
+
+    fun read(key: String): ByteArray? {
+        val file = targetFile(key) ?: return null
+        if (!file.isFile) return null
+        return runCatching {
+            val bytes = file.readBytes()
+            if (bytes.isEmpty()) return null
+            file.setLastModified(System.currentTimeMillis())
+            bytes
+        }.getOrNull()
+    }
+
+    fun write(key: String, bytes: ByteArray) {
+        if (bytes.isEmpty() || bytes.size.toLong() > maxDiskBytes) return
+        val file = targetFile(key) ?: return
+        val dir = file.parentFile ?: return
+        synchronized(lock) {
+            runCatching {
+                dir.mkdirs()
+                val tmp = File(dir, "${UUID.randomUUID()}.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(file)) {
+                    file.writeBytes(bytes)
+                    tmp.delete()
+                }
+                pruneLocked(dir)
+            }
+        }
+    }
+
+    fun clear() {
+        val dir = activeDir() ?: return
+        synchronized(lock) {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun activeDir(): File? {
+        val base = baseDirProvider() ?: return null
+        val scope = synchronized(lock) { hostScope }
+        return if (scope != null) File(base, scope) else base
+    }
+
+    private fun targetFile(key: String): File? {
+        val dir = activeDir() ?: return null
+        return File(dir, "${sha256Hex(key)}.img")
+    }
+
+    private fun pruneLocked(dir: File) {
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".img") } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= maxDiskBytes) return
+        files.sortBy { it.lastModified() }
+        for (file in files) {
+            if (total <= maxDiskBytes) break
+            val size = file.length()
+            if (file.delete()) {
+                total -= size
+            }
+        }
+    }
+
+    private fun sha256Hex(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 }
 
 /**

@@ -1279,8 +1279,7 @@ struct ChatImagePreview: View {
         let localPreview = (loadedKey == effectiveKey) ? preview : nil
         let displayed = localPreview ?? cacheKey.flatMap { cache?.cachedImage(forKey: $0) }
         let target = (displayed == nil && visible) ? effectiveKey : nil
-        // An empty alt leaves Group without a view to observe, so loading never starts.
-        ZStack(alignment: .leading) {
+        let previewBox = ZStack(alignment: .leading) {
             Color.clear
             if let displayed {
                 Image(uiImage: displayed)
@@ -1294,10 +1293,19 @@ struct ChatImagePreview: View {
                     .foregroundStyle(.secondary)
             }
         }
-        // Keep the visibility target stable while the preview loads; retain decoded thumbnails
-        // in ChatImageCache instead of discarding and re-decoding them on every scroll pass.
-        .frame(maxWidth: 480)
-        .frame(height: 180, alignment: .leading)
+        // Keep the visibility target stable while the preview loads; use host-provided dimensions
+        // when available so aspect ratios match naturally with zero layout shift.
+        return Group {
+            if let ratio = image.clampedAspectRatio {
+                previewBox
+                    .aspectRatio(ratio, contentMode: .fit)
+                    .frame(maxWidth: 480, maxHeight: 280, alignment: .leading)
+            } else {
+                previewBox
+                    .frame(maxWidth: 480)
+                    .frame(height: 180, alignment: .leading)
+            }
+        }
         .onScrollVisibilityChange(threshold: 0.01) { isVisible in
             // Skip state churn once the decoded image is cached so scrolling stays zero-allocation.
             guard displayed == nil else { return }
@@ -1339,16 +1347,33 @@ private struct PickedAttachment: Transferable, Sendable {
             return Self(name: url.lastPathComponent, data: data, isImage: false)
         }
         let type = UTType(identifier as String)
-        if type == .jpeg || type == .png || type == .gif || type == .webP {
+        if type == .gif {
             return Self(name: url.lastPathComponent, data: data, isImage: true)
         }
-        // Photos may arrive as HEIC. Use a bounded, orientation-correct JPEG for the runner.
+        let maxUploadDimension = 2048
+        let compressThresholdBytes = 1536 * 1024
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let pixelWidth = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let pixelHeight = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let needsResize = max(pixelWidth, pixelHeight) > maxUploadDimension
+        let isWebCompatible = (type == .jpeg || type == .png || type == .webP)
+        if isWebCompatible && !needsResize && data.count <= compressThresholdBytes {
+            return Self(name: url.lastPathComponent, data: data, isImage: true)
+        }
+        // Downsample and re-encode oversized photos or HEIC inputs into an orientation-correct JPEG
+        // to cut upload bandwidth while preserving crisp detail for vision-capable coding agents.
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2048
-        ] as CFDictionary), let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.9) else {
+            kCGImageSourceThumbnailMaxPixelSize: maxUploadDimension
+        ] as CFDictionary), let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.85) else {
+            if isWebCompatible {
+                return Self(name: url.lastPathComponent, data: data, isImage: true)
+            }
             throw CocoaError(.fileReadCorruptFile)
+        }
+        if isWebCompatible && !needsResize && jpeg.count >= data.count {
+            return Self(name: url.lastPathComponent, data: data, isImage: true)
         }
         return Self(name: url.deletingPathExtension().lastPathComponent + ".jpg", data: jpeg, isImage: true)
     }

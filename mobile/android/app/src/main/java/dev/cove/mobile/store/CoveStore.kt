@@ -233,12 +233,14 @@ class CoveStore(
     private val updater: CoveAppUpdater = CoveAppUpdater(),
     private val appVersion: String = "0.1.0",
     private val updatesDirProvider: () -> java.io.File = { java.io.File(System.getProperty("java.io.tmpdir"), "cove-updates") },
+    private val imageCacheDirProvider: () -> java.io.File? = { null },
     private val l10nFactory: (AppLanguage) -> CoveL10n,
     internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) {
     internal val imageCache = BoundedImageCache<ImageBitmap> { bitmap ->
         (bitmap.width * bitmap.height * 4).coerceAtLeast(1)
     }
+    internal val diskImageCache = DiskImageCache(imageCacheDirProvider)
 
     internal suspend fun fetchMessageImage(threadID: String, messageID: String, image: ChatImage): ByteArray? =
         (client as? LiveCoveServeClient)?.fetchMessageImage(threadID, messageID, image)
@@ -249,10 +251,17 @@ class CoveStore(
     internal suspend fun loadMessageImage(threadID: String, messageID: String, image: ChatImage): ImageBitmap? {
         val key = chatImageCacheKey(threadID, messageID, image)
         return imageCache.getOrLoad(key) {
-            val bytes = fetchMessageImage(threadID, messageID, image) ?: return@getOrLoad null
-            withContext(Dispatchers.Default) {
-                decodeChatImageBitmap(bytes)
+            val diskBytes = withContext(Dispatchers.IO) { diskImageCache.read(key) }
+            if (diskBytes != null) {
+                val decoded = withContext(Dispatchers.Default) { decodeChatImageBitmap(diskBytes) }
+                if (decoded != null) return@getOrLoad decoded
             }
+            val bytes = fetchMessageImage(threadID, messageID, image) ?: return@getOrLoad null
+            val decoded = withContext(Dispatchers.Default) { decodeChatImageBitmap(bytes) }
+            if (decoded != null) {
+                withContext(Dispatchers.IO) { diskImageCache.write(key, bytes) }
+            }
+            decoded
         }
     }
 
@@ -312,6 +321,7 @@ class CoveStore(
         if (liveClient?.credentials?.baseURL != live.credentials.baseURL) {
             imageCache.clear()
         }
+        diskImageCache.setHostScope(live.credentials.baseURL)
         liveClient = live
         client = live
         _state.update { it.copy(isLiveMode = true, botsSupported = true) }
@@ -1062,6 +1072,7 @@ class CoveStore(
         liveClient = null
         client = null
         imageCache.clear()
+        diskImageCache.clear()
         lastEventSeq = 0L
         pendingAckThreadIds.clear()
         notifiedApprovalIds.clear()

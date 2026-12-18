@@ -226,7 +226,12 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return dto.toDomain()
     }
 
-    func fetchMessageImage(threadID: String, messageID: String, image: ChatImage) async throws -> Data {
+    func fetchMessageImage(
+        threadID: String,
+        messageID: String,
+        image: ChatImage,
+        maxDimension: Int = ChatImageCache.defaultMaxPixelSize
+    ) async throws -> Data {
         let limit = 10 * 1024 * 1024
         if let url = image.url {
             guard url.scheme == "https" else { throw URLError(.unsupportedURL) }
@@ -252,7 +257,8 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             }
         }
         let path = "api/v1/threads/\(threadID)/messages/\(messageID)/images/\(image.id)"
-        let data = try await send(method: "GET", path: path, body: nil)
+        let query = maxDimension > 0 ? [URLQueryItem(name: "w", value: String(maxDimension))] : []
+        let data = try await send(method: "GET", path: path, queryItems: query, body: nil)
         guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
         return data
     }
@@ -290,20 +296,73 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             ? ""
             : chips.map(\.summaryLabel).joined(separator: " · ")
 
-        let attachments = chips.compactMap { chip in
-            chip.attachmentData.map { ["name": chip.label, "data": $0.base64EncodedString()] }
+        let uploads: [(name: String, data: Data)] = chips.compactMap { chip in
+            chip.attachmentData.map { (chip.label, $0) }
         }
-        var body: [String: Any] = [
+        let metadata: [String: Any] = [
             "text": text,
             "attached_summary": attachedSummary,
             "quoted_files": quotedFiles,
             "permission_mode": mode.wireValue
         ]
-        if !attachments.isEmpty { body["attachments"] = attachments }
-        let suffix = attachments.isEmpty ? "" : "/attachments"
-        _ = try await send(method: "POST", path: "api/v1/threads/\(threadID)/messages\(suffix)", body: body)
-        // Live streaming updates arrive incrementally over SSE (`streamEvents`).
-        return ""
+        if uploads.isEmpty {
+            _ = try await send(method: "POST", path: "api/v1/threads/\(threadID)/messages", body: metadata)
+            // Live streaming updates arrive incrementally over SSE (`streamEvents`).
+            return ""
+        }
+        do {
+            _ = try await sendMultipartAttachments(
+                path: "api/v1/threads/\(threadID)/messages/attachments",
+                metadata: metadata,
+                uploads: uploads
+            )
+            return ""
+        } catch CoveRemoteError.httpError(400, let msg) where msg.localizedCaseInsensitiveContains("invalid attachment message") {
+            // Fall back to legacy JSON+Base64 when paired with an older cove-serve host.
+            var legacy = metadata
+            legacy["attachments"] = uploads.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
+            _ = try await send(method: "POST", path: "api/v1/threads/\(threadID)/messages/attachments", body: legacy)
+            return ""
+        }
+    }
+
+    private func sendMultipartAttachments(
+        path: String,
+        metadata: [String: Any],
+        uploads: [(name: String, data: Data)]
+    ) async throws -> Data {
+        let boundary = "CoveBoundary-\(UUID().uuidString)"
+        let metaBytes = try JSONSerialization.data(withJSONObject: metadata)
+        var payload = Data()
+        payload.append(Data("--\(boundary)\r\n".utf8))
+        payload.append(Data("Content-Disposition: form-data; name=\"metadata\"\r\n".utf8))
+        payload.append(Data("Content-Type: application/json\r\n\r\n".utf8))
+        payload.append(metaBytes)
+        payload.append(Data("\r\n".utf8))
+
+        for upload in uploads {
+            let safeName = upload.name
+                .replacingOccurrences(of: "\\", with: "_")
+                .replacingOccurrences(of: "\"", with: "_")
+                .replacingOccurrences(of: "\r", with: "")
+                .replacingOccurrences(of: "\n", with: "")
+            payload.append(Data("--\(boundary)\r\n".utf8))
+            payload.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
+            payload.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+            payload.append(upload.data)
+            payload.append(Data("\r\n".utf8))
+        }
+        payload.append(Data("--\(boundary)--\r\n".utf8))
+
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = payload
+        let (data, resp) = try await session.data(for: req)
+        try Self.validateHTTP(resp, data: data)
+        return data
     }
 
     func updateQueue(threadID: String, messageID: String, action: QueueAction) async throws {

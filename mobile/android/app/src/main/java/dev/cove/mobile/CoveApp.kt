@@ -29,6 +29,7 @@ class CoveApp : Application() {
             updater = updater,
             appVersion = BuildConfig.VERSION_NAME,
             updatesDirProvider = { File(cacheDir, "updates") },
+            imageCacheDirProvider = { File(cacheDir, "cove-chat-images") },
             l10nFactory = { lang -> CoveL10n.fromContext(this, lang) }
         )
     }
