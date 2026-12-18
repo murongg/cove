@@ -291,7 +291,7 @@ func parseZCodeQuota(data []byte) (Quota, error) {
 
 func parseZCodeQuotaAt(data []byte, now time.Time) (Quota, error) {
 	var reply struct {
-		Success bool   `json:"success"`
+		Success *bool  `json:"success"`
 		Code    int    `json:"code"`
 		Msg     string `json:"msg"`
 		Data    struct {
@@ -316,19 +316,25 @@ func parseZCodeQuotaAt(data []byte, now time.Time) (Quota, error) {
 	if reply.Code == 500 && zcodeNoPlanRe.MatchString(reply.Msg) {
 		return Quota{}, ErrQuotaNoPlan
 	}
-	if !reply.Success || (reply.Code != 0 && reply.Code != 200) {
+	// Some BigModel / Z.AI responses omit "success" when code is 200; treat nil as ok.
+	if (reply.Success != nil && !*reply.Success) || (reply.Code != 0 && reply.Code != 200) {
 		return Quota{}, ErrQuotaUnavailable
 	}
 	q := Quota{Plan: reply.Data.Plan}
 	multipliers := map[int]int{1: 1440, 3: 60, 5: 1, 6: quotaWeek}
 	for _, w := range reply.Data.Limits {
 		minutes := multipliers[w.Unit] * w.Number
+		var fallbackName string
 		switch w.Type {
-		case "TOKENS_LIMIT", "CREDIT_LIMIT":
+		case "TOKENS_LIMIT":
+			fallbackName = "Tokens"
+		case "CREDIT_LIMIT":
+			fallbackName = "Credits"
 		case "TIME_LIMIT":
-			// The Coding Plan API represents the monthly MCP quota as a one-minute window.
-			if w.Unit == 5 && w.Number == 1 {
-				minutes = quotaMonth
+			fallbackName = "MCP"
+			// The Coding Plan API represents the monthly MCP quota as unit=5, number=1.
+			if w.Unit == 5 && w.Number >= 1 {
+				minutes = quotaMonth * w.Number
 			}
 		default:
 			continue
@@ -352,7 +358,77 @@ func parseZCodeQuotaAt(data []byte, now time.Time) (Quota, error) {
 				reset = time.Time{}
 			}
 		}
-		q.addWindow("", minutes, used, reset)
+		name := ""
+		if minutes <= 0 {
+			name = fallbackName
+		}
+		q.addWindow(name, minutes, used, reset)
+	}
+	return q.reading()
+}
+
+func parseZCodeStartPlanQuota(data []byte) (Quota, error) {
+	type balanceBody struct {
+		Plans []struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"plans"`
+		Balances []struct {
+			Name           string   `json:"show_name"`
+			Meter          string   `json:"meter"`
+			TotalUnits     *float64 `json:"total_units"`
+			UsedUnits      *float64 `json:"used_units"`
+			RemainingUnits *float64 `json:"remaining_units"`
+			ExpiresAt      int64    `json:"expires_at"`
+		} `json:"balances"`
+	}
+	var envelope struct {
+		Code int             `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return Quota{}, err
+	}
+	if envelope.Code != 0 && envelope.Code != 200 {
+		return Quota{}, ErrQuotaUnavailable
+	}
+	var body balanceBody
+	raw := envelope.Data
+	if len(raw) == 0 || string(raw) == "null" {
+		raw = data
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return Quota{}, err
+	}
+	var q Quota
+	for _, p := range body.Plans {
+		if nm := strings.TrimSpace(p.Name); nm != "" {
+			q.Plan = nm
+			break
+		}
+	}
+	for _, b := range body.Balances {
+		if b.TotalUnits == nil || *b.TotalUnits <= 0 {
+			continue
+		}
+		var pct float64
+		switch {
+		case b.RemainingUnits != nil:
+			pct = (*b.TotalUnits - *b.RemainingUnits) / *b.TotalUnits * 100
+		case b.UsedUnits != nil:
+			pct = *b.UsedUnits / *b.TotalUnits * 100
+		default:
+			continue
+		}
+		var reset time.Time
+		if b.ExpiresAt > 0 {
+			if b.ExpiresAt > 10_000_000_000 {
+				reset = time.UnixMilli(b.ExpiresAt)
+			} else {
+				reset = time.Unix(b.ExpiresAt, 0)
+			}
+		}
+		q.addWindow(firstNonEmpty(strings.TrimSpace(b.Name), strings.TrimSpace(b.Meter), "Start Plan"), 0, &pct, reset)
 	}
 	return q.reading()
 }

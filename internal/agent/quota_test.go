@@ -846,3 +846,235 @@ func TestParseZCodeQuotaIgnoresAnomalousFiveHourReset(t *testing.T) {
 		t.Errorf("weekly reset = %v, want %v", q.Windows[2].ResetsAt, weeklyReset)
 	}
 }
+
+func encryptZCodeV2RawKey(t *testing.T, mode string, rawKey []byte, plaintext string, seed byte) string {
+	t.Helper()
+	fpSum := sha256.Sum256(rawKey)
+	fp := hex.EncodeToString(fpSum[:12])
+	block, err := aes.NewCipher(rawKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	nonce[0] = seed
+	sealed := gcm.Seal(nil, nonce, []byte(plaintext), nil)
+	ciphertext, tag := sealed[:len(plaintext)], sealed[len(plaintext):]
+	encode := base64.RawURLEncoding.EncodeToString
+	return "enc:v2:" + mode + ":" + fp + ":" + encode(nonce) + "." + encode(tag) + "." + encode(ciphertext)
+}
+
+func TestZCodeV2OSKeychainOAuthTeamAndProviderRules(t *testing.T) {
+	t.Run("decrypts enc:v2:os via OS keychain reader", func(t *testing.T) {
+		if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+			t.Skip("OS keyring CLI lookup only applies on darwin/linux")
+		}
+		dir := t.TempDir()
+		v2 := filepath.Join(dir, "v2")
+		if err := os.Mkdir(v2, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v2, "provider_config.json"),
+			[]byte(`{"schemaVersion":1,"config":{"defaultModelSelection":{"providerId":"account:bigmodel-individual-coding-plan"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rawKey := bytes.Repeat([]byte{0x42}, 32)
+		creds, _ := json.Marshal(map[string]string{
+			"oauth:bigmodel:access_token": encryptZCodeV2RawKey(t, "os", rawKey, "synthetic-oauth-tok", 3),
+		})
+		credPath := filepath.Join(v2, "credentials.json")
+		if err := os.WriteFile(credPath, creds, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		absCred, _ := filepath.Abs(credPath)
+		wantAccountSum := sha256.Sum256([]byte(filepath.Clean(absCred)))
+		wantAccount := hex.EncodeToString(wantAccountSum[:])
+
+		var gotAccount string
+		s := quotaSource{
+			getenv: func(string) string { return "" },
+			run: func(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
+				for i, a := range args {
+					if (a == "-a" || a == "username") && i+1 < len(args) {
+						gotAccount = args[i+1]
+					}
+				}
+				return []byte(base64.RawURLEncoding.EncodeToString(rawKey) + "\n"), nil
+			},
+		}
+		login, err := s.zcodeV2LoginCtx(t.Context(), dir)
+		if err != nil || !login.configured || login.host != "open.bigmodel.cn" || login.key != "synthetic-oauth-tok" || !login.isOAuth {
+			t.Fatalf("OS keychain OAuth login = %+v, err = %v", login, err)
+		}
+		if gotAccount != wantAccount {
+			t.Fatalf("keychain account = %q, want %q", gotAccount, wantAccount)
+		}
+	})
+
+	t.Run("supports team coding plan providerId and probes team first", func(t *testing.T) {
+		dir := t.TempDir()
+		v2 := filepath.Join(dir, "v2")
+		if err := os.Mkdir(v2, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v2, "provider_config.json"),
+			[]byte(`{"schemaVersion":1,"config":{"defaultModelSelection":{"providerId":"account:bigmodel-team-coding-plan"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		creds, _ := json.Marshal(map[string]string{
+			"oauth:bigmodel:access_token": "Bearer team-oauth-token",
+		})
+		if err := os.WriteFile(filepath.Join(v2, "credentials.json"), creds, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var paths []string
+		s := quotaSource{
+			getenv: func(k string) string {
+				if k == "ZCODE_HOME" {
+					return dir
+				}
+				return ""
+			},
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				paths = append(paths, r.URL.RequestURI())
+				w := httptest.NewRecorder()
+				switch r.URL.Path {
+				case zcodeCustomerInfoPath:
+					w.WriteString(`{"code":200,"data":{"organizations":[{"organizationId":"org-t","projects":[{"projectId":"proj-t","projectType":2}]}]}}`)
+				case zcodeUsagePath:
+					if r.URL.Query().Get("type") == "2" && r.Header.Get("bigmodel-organization") == "org-t" {
+						w.WriteString(`{"code":200,"data":{"level":"team-pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":27}]}}`)
+						return w.Result(), nil
+					}
+					w.WriteHeader(http.StatusNotFound)
+				}
+				return w.Result(), nil
+			})},
+		}
+		q, err := s.zcode(t.Context())
+		if err != nil || q.Plan != "team-pro" || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 27 {
+			t.Fatalf("team plan quota = %+v, err = %v", q, err)
+		}
+		if len(paths) < 2 || paths[0] != zcodeCustomerInfoPath {
+			t.Fatalf("expected team probe first, got paths=%v", paths)
+		}
+	})
+
+	t.Run("supports bigmodel-api providerRule with or without defaultModelSelection", func(t *testing.T) {
+		for _, withDefault := range []bool{true, false} {
+			dir := t.TempDir()
+			v2 := filepath.Join(dir, "v2")
+			if err := os.Mkdir(v2, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cfg := `{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"my-bm","templateId":"bigmodel-api","enabled":true,"config":{"access":{"type":"zhipu-coding-plan-api-key","apiKey":"rule-plan-key"}}}]}}}`
+			if withDefault {
+				cfg = `{"schemaVersion":1,"config":{"defaultModelSelection":{"providerId":"my-bm"},"providerConfigRules":{"providerRules":[{"providerId":"my-bm","templateId":"bigmodel-api","enabled":true,"config":{"access":{"type":"zhipu-coding-plan-api-key","apiKey":"rule-plan-key"}}}]}}}`
+			}
+			if err := os.WriteFile(filepath.Join(v2, "provider_config.json"), []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s := quotaSource{getenv: func(string) string { return "" }}
+			host, key, configured, err := s.zcodeV2Login(dir)
+			if err != nil || !configured || host != "open.bigmodel.cn" || key != "rule-plan-key" {
+				t.Fatalf("withDefault=%t: host=%q key=%q configured=%t err=%v", withDefault, host, key, configured, err)
+			}
+		}
+	})
+
+	t.Run("supports oauth-only credentials without defaultModelSelection and desktop dataBaseDir", func(t *testing.T) {
+		base := t.TempDir()
+		defaultHome := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(defaultHome, ".zcode", "v2"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		settingRaw, _ := json.Marshal(map[string]string{"dataBaseDir": base})
+		if err := os.WriteFile(filepath.Join(defaultHome, ".zcode", "v2", "setting.json"), settingRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(base, ".zcode", "v2"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		creds, _ := json.Marshal(map[string]string{
+			"oauth:active_provider":       "bigmodel",
+			"oauth:bigmodel:access_token": "oauth-only-tok",
+		})
+		if err := os.WriteFile(filepath.Join(base, ".zcode", "v2", "credentials.json"), creds, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var sawBearer bool
+		s := quotaSource{
+			home:   defaultHome,
+			getenv: func(string) string { return "" },
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if r.Header.Get("Authorization") == "oauth-only-tok" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return w.Result(), nil
+				}
+				if r.Header.Get("Authorization") == "Bearer oauth-only-tok" {
+					sawBearer = true
+					// Omit "success" field to verify code=200 responses without success parse cleanly.
+					w.WriteString(`{"code":200,"msg":"操作成功","data":{"level":"pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":18}]}}`)
+					return w.Result(), nil
+				}
+				w.WriteHeader(http.StatusForbidden)
+				return w.Result(), nil
+			})},
+		}
+		q, err := s.zcode(t.Context())
+		if err != nil || !sawBearer || q.Plan != "pro" || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 18 {
+			t.Fatalf("oauth-only + dataBaseDir quota = %+v, sawBearer=%t, err=%v", q, sawBearer, err)
+		}
+	})
+
+	t.Run("supports Start Plan billing balance endpoint via zcodejwttoken", func(t *testing.T) {
+		dir := t.TempDir()
+		v2 := filepath.Join(dir, "v2")
+		if err := os.Mkdir(v2, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v2, "provider_config.json"),
+			[]byte(`{"schemaVersion":1,"config":{"defaultModelSelection":{"providerId":"account:bigmodel-start-plan"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		creds, _ := json.Marshal(map[string]string{
+			"zcodejwttoken": "synthetic-start-jwt",
+		})
+		if err := os.WriteFile(filepath.Join(v2, "credentials.json"), creds, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := quotaSource{
+			getenv: func(k string) string {
+				if k == "ZCODE_HOME" {
+					return dir
+				}
+				return ""
+			},
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() != zcodeStartBalanceURL || r.Header.Get("Authorization") != "Bearer synthetic-start-jwt" {
+					t.Errorf("unexpected Start Plan request: %s auth=%q", r.URL.String(), r.Header.Get("Authorization"))
+				}
+				w := httptest.NewRecorder()
+				w.WriteString(`{"code":0,"data":{"plans":[{"name":"Start Plan"}],"balances":[{"show_name":"GLM-5.4","total_units":1000,"remaining_units":750,"expires_at":1800000000}]}}`)
+				return w.Result(), nil
+			})},
+		}
+		q, err := s.zcode(t.Context())
+		if err != nil || q.Plan != "Start Plan" || len(q.Windows) != 1 || q.Windows[0].Name != "GLM-5.4" || q.Windows[0].UsedPercent != 25 {
+			t.Fatalf("start plan quota = %+v, err = %v", q, err)
+		}
+	})
+
+	t.Run("parses BigModel quota without success field and falls back to label on unknown unit", func(t *testing.T) {
+		payload := `{"code":200,"msg":"操作成功","data":{"level":"pro","limits":[{"type":"TOKENS_LIMIT","unit":99,"number":1,"percentage":44}]}}`
+		q, err := parseZCodeQuota([]byte(payload))
+		if err != nil || q.Plan != "pro" || len(q.Windows) != 1 || q.Windows[0].Name != "Tokens" || q.Windows[0].UsedPercent != 44 {
+			t.Fatalf("parsed = %+v, err = %v", q, err)
+		}
+	})
+}
