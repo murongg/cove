@@ -89,8 +89,10 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 				sub = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
 			} else if repo != nil && repo.NonGit {
 				sub = a.t("sidebar.folderBadge")
+			} else if br := strings.TrimSpace(thread.shortBranch()); br != "" {
+				sub = a.tf("blank.mainDirPill", map[string]any{"branch": br})
 			} else {
-				sub = a.tf("blank.mainDirPill", map[string]any{"branch": thread.shortBranch()})
+				sub = a.t("blank.mainDirOnlyPill")
 			}
 			if repoName != "" {
 				sub = repoName + " · " + sub

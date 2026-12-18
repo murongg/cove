@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-const jjWorkspaceLabelTemplate = `local_bookmarks.map(|b| b.name()).join("\n") ++ "\x1f" ++ description.first_line()`
+const (
+	jjWorkspaceLabelTemplate  = `local_bookmarks.map(|b| b.name()).join("\n") ++ "\x1f" ++ description.first_line()`
+	jjWorkingBookmarkTemplate = `local_bookmarks.map(|b| b.name()).join("\n")`
+)
 
 // runJJ executes the local Jujutsu CLI and returns stdout. Overridden in tests.
 var runJJ = runJJExec
@@ -83,6 +86,87 @@ func parseJJWorkspaceLabel(out string) string {
 	for _, line := range strings.Split(descPart, "\n") {
 		if d := strings.TrimSpace(line); d != "" {
 			return d
+		}
+	}
+	return ""
+}
+
+// jjWorkingBookmark returns the nearest local bookmark ancestor of @ in a
+// Jujutsu colocated repository rooted at dir. It prefers the read-only jj CLI
+// when available and falls back to inspecting local Git branch refs along
+// HEAD's first-parent ancestry when jj is absent or fails to run.
+func jjWorkingBookmark(ctx context.Context, dir string) string {
+	dir = expandHome(dir)
+	if !hasJJMetadata(dir) {
+		return ""
+	}
+	// --ignore-working-copy ensures passive scans never snapshot or lock @.
+	out, err := runJJ(ctx, dir,
+		"--no-pager",
+		"--color=never",
+		"--ignore-working-copy",
+		"log",
+		"--no-graph",
+		"-r", "latest(ancestors(@) & bookmarks())",
+		"-T", jjWorkingBookmarkTemplate,
+	)
+	if err == nil {
+		return pickJJBookmark(ctx, dir, out)
+	}
+	return jjWorkingBookmarkGitFallback(ctx, dir)
+}
+
+func pickJJBookmark(ctx context.Context, dir, out string) string {
+	var first string
+	for _, line := range strings.Split(out, "\n") {
+		b := strings.TrimSpace(line)
+		if b == "" {
+			continue
+		}
+		if first == "" {
+			first = b
+		}
+		if branchExists(ctx, dir, b) {
+			return b
+		}
+	}
+	return first
+}
+
+func jjWorkingBookmarkGitFallback(ctx context.Context, dir string) string {
+	// Walk HEAD and its first-parent ancestry to find the nearest commit carrying
+	// a local branch ref, mirroring `latest(ancestors(@) & bookmarks())`.
+	// Uses for-each-ref over refs/heads rather than `git branch --points-at` so
+	// Git's synthetic "(HEAD detached at ...)" entry can never be returned.
+	refsOut, err := runGit(ctx, dir, "for-each-ref", "--format=%(objectname)\t%(refname:short)", "refs/heads")
+	if err != nil {
+		return ""
+	}
+	byCommit := map[string]string{}
+	for _, line := range strings.Split(refsOut, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		sha, branch, ok := strings.Cut(line, "\t")
+		if !ok || sha == "" || branch == "" {
+			continue
+		}
+		if _, exists := byCommit[sha]; !exists {
+			byCommit[sha] = branch
+		}
+	}
+	if len(byCommit) == 0 {
+		return ""
+	}
+	revOut, err := runGit(ctx, dir, "rev-list", "--first-parent", "--max-count=64", "HEAD")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(revOut, "\n") {
+		sha := strings.TrimSpace(line)
+		if b, ok := byCommit[sha]; ok {
+			return b
 		}
 	}
 	return ""

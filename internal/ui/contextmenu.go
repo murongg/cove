@@ -605,11 +605,18 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 						ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 						ui.Text(repo.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 					})
-					hintText := a.tf("newWorktree.mainDirHint", map[string]any{"branch": repo.BaseBranch})
-					if repo.isMultiRepo() {
+					var hintText string
+					switch {
+					case repo.isMultiRepo():
 						hintText = a.tf("newWorktree.multiRepoHint", map[string]any{"count": len(repo.SubRepos)})
-					} else if repo.NonGit {
+					case repo.NonGit:
 						hintText = a.t("newWorktree.folderHint")
+					default:
+						if br := repo.mainDirBranch(); br != "" {
+							hintText = a.tf("newWorktree.mainDirHint", map[string]any{"branch": br})
+						} else {
+							hintText = a.t("newWorktree.mainDirNoBranchHint")
+						}
 					}
 					ui.Text(hintText).Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary))
 				})

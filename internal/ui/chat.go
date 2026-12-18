@@ -828,7 +828,7 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					}
 					copyText := t.Branch
 					ariaLbl := "Copy branch " + t.Branch
-					if isNonGit {
+					if isNonGit || (t.isMainRepo() && strings.TrimSpace(t.Branch) == "") {
 						copyText = t.WorktreePath
 						ariaLbl = "Copy path " + t.WorktreePath
 					}
@@ -852,7 +852,11 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 								lbl = a.t("blank.folderPill")
 							}
 						} else if t.isMainRepo() {
-							lbl = a.tf("blank.mainDirPill", map[string]any{"branch": t.Branch})
+							if br := strings.TrimSpace(t.Branch); br != "" {
+								lbl = a.tf("blank.mainDirPill", map[string]any{"branch": br})
+							} else {
+								lbl = a.t("blank.mainDirOnlyPill")
+							}
 						}
 						if branchCopied {
 							ic = icons.check
@@ -1542,11 +1546,18 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
 										})
 								})
-								pillText := a.tf("blank.mainDirPill", map[string]any{"branch": repo.BaseBranch})
-								if repo.isMultiRepo() {
+								var pillText string
+								switch {
+								case repo.isMultiRepo():
 									pillText = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
-								} else if repo.NonGit {
+								case repo.NonGit:
 									pillText = a.t("blank.folderPill")
+								default:
+									if br := repo.mainDirBranch(); br != "" {
+										pillText = a.tf("blank.mainDirPill", map[string]any{"branch": br})
+									} else {
+										pillText = a.t("blank.mainDirOnlyPill")
+									}
 								}
 								ui.Row().
 									Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
@@ -1730,8 +1741,11 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 								} else {
 									emptySubtitle = a.tf("chat.emptySubtitleFolder", map[string]any{"agent": agentName})
 								}
+							} else if br := strings.TrimSpace(t.shortBranch()); br != "" {
+								emptyTitle = a.tf("chat.emptyTitleMainRepo", map[string]any{"repo": repoName, "branch": br})
+								emptySubtitle = a.tf("chat.emptySubtitleMainRepo", map[string]any{"agent": agentName})
 							} else {
-								emptyTitle = a.tf("chat.emptyTitleMainRepo", map[string]any{"repo": repoName, "branch": t.shortBranch()})
+								emptyTitle = a.tf("chat.emptyTitleFolder", map[string]any{"folder": repoName})
 								emptySubtitle = a.tf("chat.emptySubtitleMainRepo", map[string]any{"agent": agentName})
 							}
 						}

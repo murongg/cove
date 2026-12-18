@@ -34,15 +34,17 @@ var (
 // RepoInfo describes a validated local Git repository, a plain non-Git folder,
 // or a parent workspace directory containing multiple child Git repositories.
 type RepoInfo struct {
-	Root       string
-	Name       string
-	BaseBranch string
-	Branches   []string
-	RemoteHost string
-	RemoteSlug string
-	IsGit      bool
-	RelPath    string     // Slash-separated path relative to parent when listed in SubRepos
-	SubRepos   []RepoInfo // Discovered child Git repositories when IsGit is false
+	Root          string
+	Name          string
+	BaseBranch    string
+	CurrentBranch string
+	DetachedHead  bool
+	Branches      []string
+	RemoteHost    string
+	RemoteSlug    string
+	IsGit         bool
+	RelPath       string     // Slash-separated path relative to parent when listed in SubRepos
+	SubRepos      []RepoInfo // Discovered child Git repositories when IsGit is false
 }
 
 // WorktreeInfo describes one linked Git worktree returned by `git worktree list`.
@@ -137,17 +139,20 @@ func InspectRepo(ctx context.Context, dir string) (RepoInfo, error) {
 	}
 	root := strings.TrimSpace(rootOut)
 	remoteHost, remoteSlug := repoRemoteMeta(ctx, root)
-	base := detectBaseBranch(ctx, root)
+	currentBranch, detached := detectWorkingBranch(ctx, root)
+	base := detectBaseBranch(ctx, root, currentBranch, detached)
 	branches := listBranches(ctx, root, base)
 
 	return RepoInfo{
-		Root:       root,
-		Name:       filepath.Base(root),
-		BaseBranch: base,
-		Branches:   branches,
-		RemoteHost: remoteHost,
-		RemoteSlug: remoteSlug,
-		IsGit:      true,
+		Root:          root,
+		Name:          filepath.Base(root),
+		BaseBranch:    base,
+		CurrentBranch: currentBranch,
+		DetachedHead:  detached,
+		Branches:      branches,
+		RemoteHost:    remoteHost,
+		RemoteSlug:    remoteSlug,
+		IsGit:         true,
 	}, nil
 }
 
@@ -421,15 +426,43 @@ func ParseGitRemote(remote string) (host, slug string) {
 	return h, p
 }
 
-func detectBaseBranch(ctx context.Context, root string) string {
-	if out, err := runGit(ctx, root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
-		b := strings.TrimPrefix(strings.TrimSpace(out), "origin/")
-		if b != "" {
+// detectWorkingBranch returns the branch currently checked out in root and
+// whether Git HEAD is detached. For Jujutsu colocated repositories (where Git
+// HEAD is detached by design and .jj metadata exists), it resolves the nearest
+// local bookmark ancestor of @.
+func detectWorkingBranch(ctx context.Context, root string) (string, bool) {
+	if out, err := runGit(ctx, root, "branch", "--show-current"); err == nil {
+		if b := strings.TrimSpace(out); b != "" {
+			return b, false
+		}
+	}
+	// Fallback for unborn HEAD on older Git versions where --show-current may be empty.
+	if out, err := runGit(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+		if b := strings.TrimSpace(out); b != "" {
+			return b, false
+		}
+	}
+	if hasJJMetadata(root) {
+		if bm := jjWorkingBookmark(ctx, root); bm != "" {
+			return bm, true
+		}
+	}
+	return "", true
+}
+
+func detectBaseBranch(ctx context.Context, root, workingBranch string, detached bool) string {
+	// Prefer the actual working branch/bookmark over origin/HEAD so checkouts on
+	// non-default branches (or jj colocated bookmarks) are not misreported as a
+	// stale origin/HEAD. Detached bookmarks must exist as real Git branches before
+	// being used as a Git worktree base.
+	if b := strings.TrimSpace(workingBranch); b != "" {
+		if !detached || branchExists(ctx, root, b) {
 			return b
 		}
 	}
-	if out, err := runGit(ctx, root, "branch", "--show-current"); err == nil {
-		if b := strings.TrimSpace(out); b != "" {
+	if out, err := runGit(ctx, root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		b := strings.TrimPrefix(strings.TrimSpace(out), "origin/")
+		if b != "" {
 			return b
 		}
 	}
@@ -442,7 +475,9 @@ func detectBaseBranch(ctx context.Context, root string) string {
 }
 
 func listBranches(ctx context.Context, root, base string) []string {
-	out, err := runGit(ctx, root, "branch", "--format=%(refname:short)")
+	// Query refs/heads via for-each-ref instead of `git branch` so detached HEAD
+	// checkouts never inject a synthetic "(HEAD detached at ...)" entry.
+	out, err := runGit(ctx, root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
 	if err != nil {
 		return []string{base}
 	}

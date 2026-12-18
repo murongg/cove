@@ -829,3 +829,198 @@ func TestMultiRepoFolderImportModalBothFlows(t *testing.T) {
 		t.Fatalf("expected blank tab in NewSessionWorktree after importing Git repos, got %v", app.activeTab().NewSessionMode)
 	}
 }
+
+func initOriginMasterRepoForUI(t *testing.T, dir string) {
+	t.Helper()
+	remote := filepath.Join(t.TempDir(), "origin.git")
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitIn := func(cwd string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cwd
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, cwd, err, string(out))
+		}
+	}
+	runGitIn(remote, "init", "--bare", "-b", "master")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitIn(dir, "init", "-b", "master")
+	runGitIn(dir, "config", "user.name", "Test Bot")
+	runGitIn(dir, "config", "user.email", "bot@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitIn(dir, "add", ".")
+	runGitIn(dir, "commit", "-m", "init master")
+	runGitIn(dir, "remote", "add", "origin", remote)
+	runGitIn(dir, "push", "-u", "origin", "master")
+	runGitIn(dir, "remote", "set-head", "origin", "master")
+}
+
+func TestMainDirPillAndDefaultBaseBranch(t *testing.T) {
+	runGitIn := func(t *testing.T, cwd string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cwd
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	for _, tc := range []struct {
+		name         string
+		dark         bool
+		locale       string
+		wantOnlyPill string
+		wantModeBtn  string
+		wantStartBtn string
+	}{
+		{"light-en", false, "en", "Main directory", "Main Directory", "Start in main dir"},
+		{"dark-zh", true, "zh-Hans", "主目录", "主目录", "在主目录启动"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. Checked-out feature branch overrides origin/HEAD -> origin/master.
+			featureDir := filepath.Join(t.TempDir(), "feature-repo")
+			initOriginMasterRepoForUI(t, featureDir)
+			runGitIn(t, featureDir, "checkout", "-b", "feature/foo")
+
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			t.Cleanup(app.Close)
+			app.PrefsPath = filepath.Join(t.TempDir(), "prefs.json")
+			app.clearDemoData()
+			repo, err := app.AddLocalRepo(featureDir)
+			if err != nil {
+				t.Fatalf("AddLocalRepo(feature): %v", err)
+			}
+			if repo.CurrentBranch != "feature/foo" || repo.BaseBranch != "feature/foo" || repo.DetachedHead {
+				t.Fatalf("feature repo metadata = %+v, want CurrentBranch=BaseBranch=feature/foo DetachedHead=false", repo)
+			}
+
+			tab := app.openBlankTab(app.focusedPane())
+			tab.NewSessionMode = NewSessionMainRepo
+			app.Sync()
+			tester.Frame()
+
+			wantFeaturePill := i18n.Tf(tc.locale, "blank.mainDirPill", map[string]any{"branch": "feature/foo"})
+			staleMasterPill := i18n.Tf(tc.locale, "blank.mainDirPill", map[string]any{"branch": "master"})
+			if !tester.HasExactText(wantFeaturePill) {
+				t.Fatalf("expected main-dir pill %q", wantFeaturePill)
+			}
+			if tester.HasExactText(staleMasterPill) {
+				t.Fatalf("must not display stale origin/HEAD pill %q", staleMasterPill)
+			}
+
+			app.openNewWorktreeModal(*repo)
+			app.Sync()
+			tester.Frame()
+			if app.NewWorktree.BaseBranch != "feature/foo" {
+				t.Fatalf("NewWorktree.BaseBranch = %q, want feature/foo", app.NewWorktree.BaseBranch)
+			}
+			app.NewWorktree.Open = false
+			app.Sync()
+			tester.Frame()
+
+			// 2. Jujutsu colocated repo (detached HEAD + .jj) uses bookmark on HEAD/ancestor.
+			jjDir := filepath.Join(t.TempDir(), "jj-repo")
+			initOriginMasterRepoForUI(t, jjDir)
+			runGitIn(t, jjDir, "checkout", "-b", "feature/main-line")
+			if err := os.WriteFile(filepath.Join(jjDir, "jj.txt"), []byte("jj\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGitIn(t, jjDir, "add", ".")
+			runGitIn(t, jjDir, "commit", "-m", "jj bookmark commit")
+			runGitIn(t, jjDir, "checkout", "--detach", "HEAD")
+			if err := os.MkdirAll(filepath.Join(jjDir, ".jj"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			jjRepo, err := app.AddLocalRepo(jjDir)
+			if err != nil {
+				t.Fatalf("AddLocalRepo(jj): %v", err)
+			}
+			if jjRepo.CurrentBranch != "feature/main-line" || jjRepo.BaseBranch != "feature/main-line" || !jjRepo.DetachedHead {
+				t.Fatalf("jj repo metadata = %+v, want CurrentBranch=BaseBranch=feature/main-line DetachedHead=true", jjRepo)
+			}
+			tab = app.openBlankTab(app.focusedPane())
+			tab.NewRepoIdx = app.repoIndexByID(jjRepo.ID)
+			tab.NewSessionMode = NewSessionMainRepo
+			app.Sync()
+			tester.Frame()
+
+			wantJJPill := i18n.Tf(tc.locale, "blank.mainDirPill", map[string]any{"branch": "feature/main-line"})
+			if !tester.HasExactText(wantJJPill) {
+				t.Fatalf("expected jj main-dir pill %q", wantJJPill)
+			}
+			if got := app.preferredBaseBranch(*jjRepo); got != "feature/main-line" {
+				t.Fatalf("preferredBaseBranch(jjRepo) = %q, want feature/main-line", got)
+			}
+
+			// 3. Detached HEAD without .jj shows plain Main directory / 主目录 without a misleading branch.
+			detachedDir := filepath.Join(t.TempDir(), "detached-repo")
+			initOriginMasterRepoForUI(t, detachedDir)
+			runGitIn(t, detachedDir, "checkout", "--detach", "HEAD")
+			detachedRepo, err := app.AddLocalRepo(detachedDir)
+			if err != nil {
+				t.Fatalf("AddLocalRepo(detached): %v", err)
+			}
+			if detachedRepo.CurrentBranch != "" || !detachedRepo.DetachedHead || detachedRepo.BaseBranch != "master" {
+				t.Fatalf("detached repo metadata = %+v, want CurrentBranch=\"\" DetachedHead=true BaseBranch=master", detachedRepo)
+			}
+
+			tab = app.openBlankTab(app.focusedPane())
+			tab.NewRepoIdx = app.repoIndexByID(detachedRepo.ID)
+			tab.NewSessionMode = NewSessionMainRepo
+			app.Sync()
+			tester.Frame()
+
+			if !tester.HasExactText(tc.wantOnlyPill) {
+				t.Fatalf("expected plain main-dir pill %q for detached HEAD", tc.wantOnlyPill)
+			}
+			if tester.HasExactText(staleMasterPill) {
+				t.Fatalf("detached HEAD must not display misleading branch pill %q", staleMasterPill)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-detached-maindir-"+tc.name+".png"), tester.Image())
+			}
+
+			// New Worktree modal still defaults BaseBranch to master, while Main Directory hint omits branch.
+			app.openNewWorktreeModal(*detachedRepo)
+			app.Sync()
+			tester.Frame()
+			if app.NewWorktree.BaseBranch != "master" {
+				t.Fatalf("detached NewWorktree.BaseBranch = %q, want master", app.NewWorktree.BaseBranch)
+			}
+			if err := tester.Click(tc.wantModeBtn); err != nil {
+				t.Fatalf("click %s in modal: %v", tc.wantModeBtn, err)
+			}
+			wantNoBranchHint := i18n.T(tc.locale, "newWorktree.mainDirNoBranchHint")
+			if !tester.HasText(wantNoBranchHint) {
+				t.Fatalf("expected detached main-dir modal hint %q", wantNoBranchHint)
+			}
+			app.NewWorktree.Open = false
+			app.Sync()
+			tester.Frame()
+
+			// Launching a Main Directory session on a detached repo also avoids showing master in thread subheader.
+			tab.NewPrompt = "Inspect detached checkout"
+			app.Sync()
+			tester.Frame()
+			if err := tester.Click(tc.wantStartBtn); err != nil {
+				t.Fatalf("click %s: %v", tc.wantStartBtn, err)
+			}
+			th := app.activeThread()
+			if th == nil || !th.isMainRepo() || th.Branch != "" {
+				t.Fatalf("expected detached main-repo thread with empty Branch, got %+v", th)
+			}
+			if !tester.HasExactText(tc.wantOnlyPill) {
+				t.Fatalf("expected thread subheader pill %q for detached main-repo session", tc.wantOnlyPill)
+			}
+			if tester.HasExactText(staleMasterPill) {
+				t.Fatalf("detached thread subheader must not show misleading %q", staleMasterPill)
+			}
+		})
+	}
+}

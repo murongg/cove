@@ -1107,3 +1107,276 @@ func TestSkipBroadWorkspaceScans(t *testing.T) {
 		})
 	}
 }
+
+func setupOriginMasterRepo(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "origin.git")
+	repo := filepath.Join(tmp, "work")
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, remote, "init", "--bare", "-b", "master"); err != nil {
+		t.Fatalf("git init bare: %v", err)
+	}
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "master"},
+		{"config", "user.name", "Test Bot"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := runGit(ctx, repo, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "."},
+		{"commit", "-m", "init master"},
+		{"remote", "add", "origin", remote},
+		{"push", "-u", "origin", "master"},
+		{"remote", "set-head", "origin", "master"},
+	} {
+		if _, err := runGit(ctx, repo, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	return repo
+}
+
+func TestInspectRepoPrefersCurrentBranchOverOriginHead(t *testing.T) {
+	ctx := context.Background()
+	repo := setupOriginMasterRepo(t)
+
+	if _, err := runGit(ctx, repo, "checkout", "-b", "feature/foo"); err != nil {
+		t.Fatalf("checkout feature/foo: %v", err)
+	}
+
+	info, err := InspectRepo(ctx, repo)
+	if err != nil {
+		t.Fatalf("InspectRepo: %v", err)
+	}
+	if info.CurrentBranch != "feature/foo" {
+		t.Fatalf("CurrentBranch = %q, want %q", info.CurrentBranch, "feature/foo")
+	}
+	if info.DetachedHead {
+		t.Fatalf("expected DetachedHead=false on attached branch")
+	}
+	if info.BaseBranch != "feature/foo" {
+		t.Fatalf("BaseBranch = %q, want %q", info.BaseBranch, "feature/foo")
+	}
+	if len(info.Branches) == 0 || info.Branches[0] != "feature/foo" {
+		t.Fatalf("expected Branches[0] = feature/foo, got %v", info.Branches)
+	}
+}
+
+func TestInspectRepoDetachedHeadWithoutJJ(t *testing.T) {
+	ctx := context.Background()
+	repo := setupOriginMasterRepo(t)
+
+	if _, err := runGit(ctx, repo, "checkout", "-b", "feature/foo"); err != nil {
+		t.Fatalf("checkout feature/foo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "commit", "-m", "feature commit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "checkout", "--detach", "HEAD"); err != nil {
+		t.Fatalf("detach HEAD: %v", err)
+	}
+
+	info, err := InspectRepo(ctx, repo)
+	if err != nil {
+		t.Fatalf("InspectRepo: %v", err)
+	}
+	if info.CurrentBranch != "" {
+		t.Fatalf("CurrentBranch = %q, want empty for plain detached HEAD", info.CurrentBranch)
+	}
+	if !info.DetachedHead {
+		t.Fatalf("expected DetachedHead=true for detached HEAD")
+	}
+	if info.BaseBranch != "master" {
+		t.Fatalf("BaseBranch = %q, want %q (origin/HEAD fallback)", info.BaseBranch, "master")
+	}
+	for _, b := range info.Branches {
+		if strings.Contains(b, "HEAD detached") {
+			t.Fatalf("Branches must not include synthetic detached HEAD entry, got %v", info.Branches)
+		}
+	}
+}
+
+func TestInspectRepoJJColocatedBookmarksAndFallbacks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("jj CLI returns local bookmark matching git branch", func(t *testing.T) {
+		repo := setupOriginMasterRepo(t)
+		if _, err := runGit(ctx, repo, "checkout", "-b", "feature/main-line"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("a\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(ctx, repo, "add", "."); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(ctx, repo, "commit", "-m", "feature line"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(ctx, repo, "checkout", "--detach", "HEAD"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(repo, ".jj"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		origRunJJ := runJJ
+		t.Cleanup(func() { runJJ = origRunJJ })
+		runJJ = func(_ context.Context, _ string, args ...string) (string, error) {
+			joined := strings.Join(args, " ")
+			if !strings.Contains(joined, "--ignore-working-copy") || !strings.Contains(joined, "latest(ancestors(@) & bookmarks())") {
+				t.Errorf("unexpected jj args: %v", args)
+			}
+			return "feature/main-line\n", nil
+		}
+
+		info, err := InspectRepo(ctx, repo)
+		if err != nil {
+			t.Fatalf("InspectRepo: %v", err)
+		}
+		if info.CurrentBranch != "feature/main-line" {
+			t.Fatalf("CurrentBranch = %q, want feature/main-line", info.CurrentBranch)
+		}
+		if !info.DetachedHead {
+			t.Fatalf("expected DetachedHead=true in jj colocated repo")
+		}
+		if info.BaseBranch != "feature/main-line" {
+			t.Fatalf("BaseBranch = %q, want feature/main-line", info.BaseBranch)
+		}
+		if len(info.Branches) == 0 || info.Branches[0] != "feature/main-line" {
+			t.Fatalf("Branches[0] = %v, want feature/main-line first", info.Branches)
+		}
+	})
+
+	t.Run("jj CLI bookmark missing from git refs does not corrupt BaseBranch", func(t *testing.T) {
+		repo := setupOriginMasterRepo(t)
+		if _, err := runGit(ctx, repo, "checkout", "--detach", "HEAD"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(repo, ".jj"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		origRunJJ := runJJ
+		t.Cleanup(func() { runJJ = origRunJJ })
+		runJJ = func(_ context.Context, _ string, _ ...string) (string, error) {
+			return "jj-unexported-only\n", nil
+		}
+
+		info, err := InspectRepo(ctx, repo)
+		if err != nil {
+			t.Fatalf("InspectRepo: %v", err)
+		}
+		if info.CurrentBranch != "jj-unexported-only" {
+			t.Fatalf("CurrentBranch = %q, want jj-unexported-only", info.CurrentBranch)
+		}
+		if info.BaseBranch != "master" {
+			t.Fatalf("BaseBranch = %q, want master fallback when bookmark is not a git branch", info.BaseBranch)
+		}
+	})
+
+	t.Run("jj CLI succeeds with no bookmark leaves CurrentBranch empty", func(t *testing.T) {
+		repo := setupOriginMasterRepo(t)
+		if _, err := runGit(ctx, repo, "checkout", "--detach", "HEAD"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(repo, ".jj"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		origRunJJ := runJJ
+		t.Cleanup(func() { runJJ = origRunJJ })
+		runJJ = func(_ context.Context, _ string, _ ...string) (string, error) {
+			return "", nil
+		}
+
+		info, err := InspectRepo(ctx, repo)
+		if err != nil {
+			t.Fatalf("InspectRepo: %v", err)
+		}
+		if info.CurrentBranch != "" {
+			t.Fatalf("CurrentBranch = %q, want empty", info.CurrentBranch)
+		}
+		if !info.DetachedHead {
+			t.Fatalf("expected DetachedHead=true")
+		}
+		if info.BaseBranch != "master" {
+			t.Fatalf("BaseBranch = %q, want master", info.BaseBranch)
+		}
+	})
+
+	t.Run("pure-git fallback finds bookmark on HEAD and on nearest ancestor when jj is absent", func(t *testing.T) {
+		repo := setupOriginMasterRepo(t)
+		if _, err := runGit(ctx, repo, "checkout", "-b", "feature/main-line"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "step1.txt"), []byte("1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(ctx, repo, "add", "."); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(ctx, repo, "commit", "-m", "bookmark commit"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(ctx, repo, "checkout", "--detach", "HEAD"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(repo, ".jj"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		origRunJJ := runJJ
+		t.Cleanup(func() { runJJ = origRunJJ })
+		runJJ = func(_ context.Context, _ string, _ ...string) (string, error) {
+			return "", exec.ErrNotFound
+		}
+
+		// Case 1: HEAD directly points at the commit with local branch feature/main-line.
+		info, err := InspectRepo(ctx, repo)
+		if err != nil {
+			t.Fatalf("InspectRepo (at HEAD): %v", err)
+		}
+		if info.CurrentBranch != "feature/main-line" || info.BaseBranch != "feature/main-line" || !info.DetachedHead {
+			t.Fatalf("at-HEAD fallback = %+v, want CurrentBranch=BaseBranch=feature/main-line DetachedHead=true", info)
+		}
+
+		// Case 2: one unbookmarked commit above feature/main-line (detached HEAD~1 -> feature/main-line, HEAD~2 -> master).
+		if err := os.WriteFile(filepath.Join(repo, "step2.txt"), []byte("2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(ctx, repo, "add", "."); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(ctx, repo, "commit", "-m", "unbookmarked child"); err != nil {
+			t.Fatal(err)
+		}
+
+		info2, err := InspectRepo(ctx, repo)
+		if err != nil {
+			t.Fatalf("InspectRepo (ancestor): %v", err)
+		}
+		if info2.CurrentBranch != "feature/main-line" || info2.BaseBranch != "feature/main-line" || !info2.DetachedHead {
+			t.Fatalf("ancestor fallback = %+v, want CurrentBranch=BaseBranch=feature/main-line DetachedHead=true", info2)
+		}
+	})
+}

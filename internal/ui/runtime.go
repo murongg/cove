@@ -161,12 +161,14 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 				return
 			}
 			changed := r.RemoteHost != info.RemoteHost || r.RemoteSlug != info.RemoteSlug ||
-				r.NonGit != !info.IsGit || !slices.Equal(r.SubRepos, subRels)
+				r.NonGit != !info.IsGit || !slices.Equal(r.SubRepos, subRels) ||
+				r.BaseBranch != info.BaseBranch
 			// Scans refresh Git metadata. The saved name may come from an import or a user.
 			if r.Name == "" {
 				r.Name = info.Name
 			}
 			r.BaseBranch, r.Branches = info.BaseBranch, info.Branches
+			r.CurrentBranch, r.DetachedHead = info.CurrentBranch, info.DetachedHead
 			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
 			r.NonGit, r.SubRepos = !info.IsGit, subRels
 			if info.IsGit && a.reconcileWorktrees(repo.ID, paths, wts) {
@@ -183,7 +185,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 					RepoID:       repo.ID,
 					Title:        wt.Branch,
 					Branch:       wt.Branch,
-					BaseBranch:   repo.BaseBranch,
+					BaseBranch:   r.BaseBranch,
 					WorktreePath: wt.Path,
 					Provider:     defModel.Provider,
 					ModelLabel:   defModel.Label,
@@ -772,6 +774,8 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 				a.Repos[i].Name = info.Name
 			}
 			a.Repos[i].BaseBranch = info.BaseBranch
+			a.Repos[i].CurrentBranch = info.CurrentBranch
+			a.Repos[i].DetachedHead = info.DetachedHead
 			a.Repos[i].Branches = info.Branches
 			a.Repos[i].NonGit = !info.IsGit
 			a.Repos[i].SubRepos = subRels
@@ -783,16 +787,18 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 	}
 
 	repo := Repo{
-		ID:         a.nextID("repo"),
-		Name:       info.Name,
-		Path:       info.Root,
-		BaseBranch: info.BaseBranch,
-		Branches:   info.Branches,
-		NonGit:     !info.IsGit,
-		SubRepos:   subRels,
-		RemoteHost: info.RemoteHost,
-		RemoteSlug: info.RemoteSlug,
-		IsDemo:     false,
+		ID:            a.nextID("repo"),
+		Name:          info.Name,
+		Path:          info.Root,
+		BaseBranch:    info.BaseBranch,
+		CurrentBranch: info.CurrentBranch,
+		DetachedHead:  info.DetachedHead,
+		Branches:      info.Branches,
+		NonGit:        !info.IsGit,
+		SubRepos:      subRels,
+		RemoteHost:    info.RemoteHost,
+		RemoteSlug:    info.RemoteSlug,
+		IsDemo:        false,
 	}
 	a.Repos = append([]Repo{repo}, a.Repos...)
 	if allDemo {

@@ -85,6 +85,8 @@ type Repo struct {
 	Name           string
 	Path           string
 	BaseBranch     string
+	CurrentBranch  string
+	DetachedHead   bool
 	Branches       []string
 	NonGit         bool     // True when Path is not itself a Git repository
 	SubRepos       []string // Slash-separated relative paths of child Git repos when NonGit is true
@@ -103,6 +105,23 @@ func (r Repo) isGitRepo() bool {
 
 func (r Repo) isMultiRepo() bool {
 	return r.NonGit && len(r.SubRepos) > 0
+}
+
+// mainDirBranch returns the branch or Jujutsu bookmark currently checked out
+// in the repository's main directory. When a real repository has been scanned
+// on a detached HEAD with no detectable working branch/bookmark, it returns ""
+// rather than falling back to BaseBranch (which may be a stale origin/HEAD).
+func (r Repo) mainDirBranch() string {
+	if r.NonGit {
+		return ""
+	}
+	if b := strings.TrimSpace(r.CurrentBranch); b != "" {
+		return b
+	}
+	if r.DetachedHead {
+		return ""
+	}
+	return strings.TrimSpace(r.BaseBranch)
 }
 
 // DiffFile holds both a fit-content DiffState for inline chat review and a
