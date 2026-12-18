@@ -267,7 +267,15 @@ func (h Host) ConfigureBotConnector(ctx context.Context, botID string, cfg bots.
 }
 
 func (h Host) RemoveBotConnector(ctx context.Context, botID string, kind bots.ConnectorKind) error {
-	return h.doMethod(ctx, http.MethodDelete, botPath(botID)+"/connectors/"+url.PathEscape(string(kind)), nil, nil)
+	return h.RemoveBotConnectorByID(ctx, botID, kind, "")
+}
+
+func (h Host) RemoveBotConnectorByID(ctx context.Context, botID string, kind bots.ConnectorKind, id string) error {
+	path := botPath(botID) + "/connectors/" + url.PathEscape(string(kind))
+	if id = strings.TrimSpace(id); id != "" {
+		path += "?id=" + url.QueryEscape(id)
+	}
+	return h.doMethod(ctx, http.MethodDelete, path, nil, nil)
 }
 
 func (h Host) AllowBlockedBotSender(ctx context.Context, botID string, in BotAllowBlockedInput) error {

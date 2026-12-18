@@ -1484,3 +1484,77 @@ func TestRemoteBotsResetDividerDistillModelAndStatus(t *testing.T) {
 		t.Fatalf("expected cleared distill config, got (%q, %q)", cleared.DistillProvider, cleared.DistillModel)
 	}
 }
+
+func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "prefs.json"),
+		HostName:  "Remote MCP Host",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "RemoteMCP", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, nil)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Client")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.ConfigureBotConnector(ctx, bot.ID, bots.ConnectorConfig{
+		Kind:     bots.ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://one.example.test/mcp",
+		Settings: map[string]string{"name": "One", "url": "https://one.example.test/mcp"},
+	}, "sec_one"); err != nil {
+		t.Fatalf("configure mcp 1: %v", err)
+	}
+	if err := h.ConfigureBotConnector(ctx, bot.ID, bots.ConnectorConfig{
+		Kind:     bots.ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://two.example.test/mcp",
+		Settings: map[string]string{"name": "Two", "url": "https://two.example.test/mcp"},
+	}, "sec_two"); err != nil {
+		t.Fatalf("configure mcp 2: %v", err)
+	}
+
+	snap, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("BotsSnapshot: %v", err)
+	}
+	conns := snap.Bots[0].Connectors
+	if len(conns) != 2 || conns[0].ID == "" || conns[1].ID == "" || conns[0].ID == conns[1].ID {
+		t.Fatalf("expected 2 distinct custom MCP connectors in snapshot, got %+v", conns)
+	}
+
+	if err := h.RemoveBotConnectorByID(ctx, bot.ID, bots.ConnectorMCP, conns[0].ID); err != nil {
+		t.Fatalf("RemoveBotConnectorByID: %v", err)
+	}
+	snapAfter, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("BotsSnapshot after remove: %v", err)
+	}
+	if got := snapAfter.Bots[0].Connectors; len(got) != 1 || got[0].ID != conns[1].ID {
+		t.Fatalf("expected only second custom MCP to remain, got %+v", got)
+	}
+}

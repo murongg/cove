@@ -1963,5 +1963,6 @@
   "bots.apps.multiMCPTarget": "已啟用 {count} 個 MCP 服務",
   "bots.apps.cliSelectAtLeastOne": "請至少勾選一個本機 CLI",
   "bots.apps.mcpPerEndpointTokensLabel": "各端點獨立 API Key / Token（選填，留空則沿用下方共用 Token）",
-  "bots.apps.mcpPresetTokenPlaceholder": "獨立 Key / Token（或 Header: value）"
+  "bots.apps.mcpPresetTokenPlaceholder": "獨立 Key / Token（或 Header: value）",
+  "bots.apps.edit": "編輯"
 }

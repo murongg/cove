@@ -457,6 +457,7 @@ func (s *Store) loadBotLocked(slug string) (*Bot, error) {
 	_ = readJSONIfExists(filepath.Join(dir, itemsFileName), &bot.Items)
 	_ = readJSONIfExists(filepath.Join(dir, automationsFileName), &bot.Automations)
 	_ = readJSONIfExists(filepath.Join(dir, connectorsFileName), &bot.Connectors)
+	NormalizeConnectorIDs(bot.Connectors)
 	_ = readJSONIfExists(filepath.Join(dir, chatsFileName), &bot.Chats)
 	_ = readJSONIfExists(filepath.Join(dir, workersFileName), &bot.Workers)
 	bot.Activity = s.loadActivityLocked(dir, 50)

@@ -1052,3 +1052,70 @@ func TestCLISilentAutomationFlags(t *testing.T) {
 		t.Fatalf("RenderManagedAgentsMD missing --silent docs")
 	}
 }
+
+func TestMultipleCustomMCPViaCLIAndControlAPI(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir, NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "ToolBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	apiURL, err := mgr.StartControlServer()
+	if err != nil {
+		t.Fatalf("StartControlServer: %v", err)
+	}
+	defer mgr.StopControlServer()
+
+	t.Setenv("COVE_BOT_API", apiURL)
+	t.Setenv("COVE_BOT_AUTH", mgr.ControlToken())
+	t.Setenv("COVE_BOT_ID", bot.ID)
+
+	runCLI := func(args ...string) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if err := RunCLI(args, &out, &errBuf); err != nil {
+			t.Fatalf("RunCLI %v: %v (stderr=%s)", args, err, errBuf.String())
+		}
+		return out.String()
+	}
+
+	var first, second ConnectorConfig
+	if err := json.Unmarshal([]byte(runCLI("bot", "tools", "add", "--name", "Docs", "--url", "https://docs.example.test/mcp", "--token", "sec_1", "--json")), &first); err != nil {
+		t.Fatalf("decode first: %v", err)
+	}
+	if err := json.Unmarshal([]byte(runCLI("bot", "tools", "add", "--name", "LocalFS", "--command", "npx", "--args", "-y @mcp/fs /tmp", "--json")), &second); err != nil {
+		t.Fatalf("decode second: %v", err)
+	}
+	if first.ID == "" || second.ID == "" || first.ID == second.ID {
+		t.Fatalf("expected distinct IDs, got first=%+v second=%+v", first, second)
+	}
+
+	listOut := runCLI("bot", "tools", "list", "--json")
+	var listed []struct {
+		ID      string        `json:"id"`
+		Kind    ConnectorKind `json:"kind"`
+		Name    string        `json:"name"`
+		URL     string        `json:"url"`
+		Command string        `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(listOut), &listed); err != nil {
+		t.Fatalf("decode tools list: %v (%s)", err, listOut)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("expected 2 custom MCP tools, got %d (%+v)", len(listed), listed)
+	}
+
+	// Removing by --id deletes only the targeted custom MCP.
+	runCLI("bot", "tools", "rm", "--id", first.ID)
+	listAfter := runCLI("bot", "tools", "list", "--json")
+	listed = nil
+	if err := json.Unmarshal([]byte(listAfter), &listed); err != nil {
+		t.Fatalf("decode tools list after rm: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != second.ID || listed[0].Command != "npx" {
+		t.Fatalf("expected only second custom MCP to remain, got %+v", listed)
+	}
+}

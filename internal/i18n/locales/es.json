@@ -1963,5 +1963,6 @@
   "bots.apps.multiMCPTarget": "{count} servidores MCP habilitados",
   "bots.apps.cliSelectAtLeastOne": "Selecciona al menos una CLI local para habilitar",
   "bots.apps.mcpPerEndpointTokensLabel": "API key / token por servidor (opcional, déjalo vacío para reutilizar el token común)",
-  "bots.apps.mcpPresetTokenPlaceholder": "Clave / token individual (o Header: value)"
+  "bots.apps.mcpPresetTokenPlaceholder": "Clave / token individual (o Header: value)",
+  "bots.apps.edit": "Editar"
 }

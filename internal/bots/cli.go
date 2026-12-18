@@ -1134,6 +1134,7 @@ func (c *botCLIClient) runBotWorker(args []string, stdout, stderr io.Writer) err
 }
 
 type connectorView struct {
+	ID        string        `json:"id,omitempty"`
 	Status    string        `json:"status,omitempty"`
 	Kind      ConnectorKind `json:"kind"`
 	Enabled   bool          `json:"enabled"`
@@ -1143,7 +1144,7 @@ type connectorView struct {
 }
 
 func (m *Manager) connectorView(b *Bot, c ConnectorConfig) connectorView {
-	v := connectorView{Kind: c.Kind, Enabled: c.Enabled, URL: c.Settings["url"], Name: c.Settings["name"], Status: m.connectors.State(b, c)}
+	v := connectorView{ID: c.ID, Kind: c.Kind, Enabled: c.Enabled, URL: c.Settings["url"], Name: c.Settings["name"], Status: m.connectors.State(b, c)}
 	if c.SecretRef != "" {
 		raw, err := m.secrets.Get(c.SecretRef)
 		v.HasSecret = err == nil && strings.TrimSpace(raw) != ""
@@ -1285,9 +1286,11 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 			return err
 		}
 		type toolView struct {
+			ID      string        `json:"id,omitempty"`
 			Kind    ConnectorKind `json:"kind"`
 			Name    string        `json:"name"`
 			URL     string        `json:"url"`
+			Command string        `json:"command,omitempty"`
 			Enabled bool          `json:"enabled"`
 			HasAuth bool          `json:"has_auth"`
 		}
@@ -1308,7 +1311,7 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 					continue
 				}
 				u := cn.Settings["url"]
-				if u == "" {
+				if u == "" && strings.TrimSpace(cn.Settings["command"]) == "" {
 					for _, m := range ConnectorCatalog() {
 						if m.Kind == cn.Kind {
 							u = m.DefaultMCPURL
@@ -1322,7 +1325,7 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 						hasAuth = true
 					}
 				}
-				list = append(list, toolView{Kind: cn.Kind, Name: cn.Settings["name"], URL: u, Enabled: cn.Enabled, HasAuth: hasAuth})
+				list = append(list, toolView{ID: cn.ID, Kind: cn.Kind, Name: cn.Settings["name"], URL: u, Command: cn.Settings["command"], Enabled: cn.Enabled, HasAuth: hasAuth})
 			}
 		}
 		if err != nil {
@@ -1336,7 +1339,15 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 			return nil
 		}
 		for _, t := range list {
-			fmt.Fprintf(stdout, "%s\t%s\tauth=%v\n", t.Kind, t.URL, t.HasAuth)
+			ref := string(t.Kind)
+			if t.ID != "" {
+				ref = t.ID
+			}
+			target := t.URL
+			if target == "" {
+				target = t.Command
+			}
+			fmt.Fprintf(stdout, "%s\t%s\tauth=%v\n", ref, target, t.HasAuth)
 		}
 		return nil
 
@@ -1344,6 +1355,7 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 		fs := flag.NewFlagSet("bot tools add", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		botFlag := fs.String("bot", "", "Bot ID or slug")
+		idFlag := fs.String("id", "", "Existing custom MCP ID to update (omit to add a new custom MCP)")
 		kindFlag := fs.String("kind", string(ConnectorMCP), "Connector kind (default: mcp)")
 		nameFlag := fs.String("name", "", "Display name")
 		urlFlag := fs.String("url", "", "MCP server HTTP/SSE URL")
@@ -1364,6 +1376,7 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 		var cfg ConnectorConfig
 		err = c.withAPIOrLocal(func() error {
 			return c.doAPI(http.MethodPost, "/v1/bots/"+url.PathEscape(botKey)+"/tools", map[string]string{
+				"id":   strings.TrimSpace(*idFlag),
 				"kind": strings.TrimSpace(*kindFlag),
 				"name": strings.TrimSpace(*nameFlag),
 				"transport": func() string {
@@ -1382,19 +1395,24 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 			if strings.TrimSpace(*nameFlag) != "" {
 				settings["name"] = strings.TrimSpace(*nameFlag)
 			}
+			var target string
 			if strings.TrimSpace(*cmdFlag) != "" {
 				settings["transport"] = "stdio"
 				settings["command"] = strings.TrimSpace(*cmdFlag)
+				target = settings["command"]
 				if strings.TrimSpace(*argsFlag) != "" {
 					settings["args"] = strings.TrimSpace(*argsFlag)
 				}
 			} else {
 				settings["url"] = strings.TrimSpace(*urlFlag)
+				target = settings["url"]
 			}
 			var cErr error
 			cfg, cErr = mgr.ConfigureConnector(botKey, ConnectorConfig{
+				ID:       strings.TrimSpace(*idFlag),
 				Kind:     ConnectorKind(strings.TrimSpace(*kindFlag)),
 				Enabled:  true,
+				Target:   target,
 				Settings: settings,
 			}, strings.TrimSpace(*tokenFlag))
 			return cErr
@@ -1405,13 +1423,18 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 		if *asJSON {
 			return writePrettyJSON(stdout, cfg)
 		}
-		fmt.Fprintf(stdout, "Added MCP tool %s (%s)\n", cfg.Kind, cfg.Settings["url"])
+		target := cfg.Settings["url"]
+		if target == "" {
+			target = cfg.Settings["command"]
+		}
+		fmt.Fprintf(stdout, "Added MCP tool %s (%s)\n", cfg.Key(), target)
 		return nil
 
 	case "rm", "remove":
 		fs := flag.NewFlagSet("bot tools rm", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		botFlag := fs.String("bot", "", "Bot ID or slug")
+		idFlag := fs.String("id", "", "Specific custom MCP ID to remove")
 		kindFlag := fs.String("kind", "", "Connector kind to remove")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		if err := fs.Parse(rest); err != nil {
@@ -1421,25 +1444,35 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 		if err != nil {
 			return err
 		}
-		if strings.TrimSpace(*kindFlag) == "" {
-			return errors.New("--kind is required")
+		idVal := strings.TrimSpace(*idFlag)
+		kindVal := strings.TrimSpace(*kindFlag)
+		if idVal == "" && kindVal == "" {
+			return errors.New("--id or --kind is required")
+		}
+		ref := kindVal
+		if ref == "" {
+			ref = idVal
 		}
 		if c.useAPI() {
-			err = c.doAPI(http.MethodDelete, "/v1/bots/"+url.PathEscape(botKey)+"/tools/"+url.PathEscape(strings.TrimSpace(*kindFlag)), nil, nil)
+			path := "/v1/bots/" + url.PathEscape(botKey) + "/tools/" + url.PathEscape(ref)
+			if idVal != "" && kindVal != "" {
+				path += "?id=" + url.QueryEscape(idVal)
+			}
+			err = c.doAPI(http.MethodDelete, path, nil, nil)
 		} else {
 			mgr, mErr := c.openLocalManager()
 			if mErr != nil {
 				return mErr
 			}
-			err = mgr.RemoveConnector(botKey, ConnectorKind(strings.TrimSpace(*kindFlag)))
+			err = mgr.RemoveConnectorByID(botKey, ConnectorKind(kindVal), idVal)
 		}
 		if err != nil {
 			return err
 		}
 		if *asJSON {
-			return writePrettyJSON(stdout, map[string]any{"removed": *kindFlag})
+			return writePrettyJSON(stdout, map[string]any{"removed": ref, "id": idVal})
 		}
-		fmt.Fprintf(stdout, "Removed MCP tool %s\n", *kindFlag)
+		fmt.Fprintf(stdout, "Removed MCP tool %s\n", ref)
 		return nil
 
 	default:

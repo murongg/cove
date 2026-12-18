@@ -4118,3 +4118,148 @@ func TestBotStreamOpenCodeCodeModeExecuteWorklog(t *testing.T) {
 		})
 	}
 }
+
+func TestMultipleCustomMCPUIAddEditRemove(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			scout, err := mgr.CreateBot(bots.CreateBotInput{Name: "Scout", Provider: "claude", OwnerName: "Owner"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.bots.activeBotID = scout.ID
+			a.bots.inspectorOpen = true
+			a.bots.inspectorTab.Set(botInspConnectors)
+			tt.Frame()
+
+			// 1. Add first Custom MCP (HTTP).
+			a.openAddConnectorModal()
+			tt.Advance(250 * time.Millisecond)
+			if err := tt.Click(a.t("bots.apps.addByURL")); err != nil {
+				t.Fatalf("click addByURL #1: %v", err)
+			}
+			tt.Frame()
+			a.bots.connectorCustomName.Set("Internal Docs")
+			a.bots.connectorURL.Set("https://docs.example.test/mcp")
+			a.bots.connectorToken.Set("sec_docs")
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.connectSave")); err != nil {
+				t.Fatalf("save custom mcp #1: %v", err)
+			}
+			tt.Frame()
+
+			// Catalog renders the first custom MCP as its own individual item while keeping the template addable.
+			if err := tt.Click(a.t("bots.apps.cat.custom")); err != nil {
+				t.Fatalf("click custom category #1: %v", err)
+			}
+			tt.Frame()
+			if !tt.HasText("Internal Docs") || !tt.HasText("https://docs.example.test/mcp") {
+				t.Fatalf("expected Internal Docs as its own item in catalog, texts=%q", tt.Texts())
+			}
+
+			// 2. Add second Custom MCP (stdio) without overwriting the first.
+			if err := tt.Click(a.t("bots.apps.addByURL")); err != nil {
+				t.Fatalf("click addByURL #2: %v", err)
+			}
+			tt.Frame()
+			if a.bots.connectorEditingID != "" || a.bots.connectorURL.Peek() != "" || a.bots.connectorCustomName.Peek() != "" {
+				t.Fatalf("expected blank form for new custom MCP, editingID=%q name=%q url=%q",
+					a.bots.connectorEditingID, a.bots.connectorCustomName.Peek(), a.bots.connectorURL.Peek())
+			}
+			a.bots.connectorMCPTransport.Set(1)
+			a.bots.connectorCustomName.Set("Local FS")
+			a.bots.connectorMCPCmd.Set("npx")
+			a.bots.connectorMCPArgs.Set("-y @mcp/fs /tmp")
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.connectSave")); err != nil {
+				t.Fatalf("save custom mcp #2: %v", err)
+			}
+			tt.Frame()
+			if !tt.HasText("Internal Docs") || !tt.HasText("Local FS") || !tt.HasText("npx -y @mcp/fs /tmp") {
+				t.Fatalf("expected both custom MCPs as individual items in catalog, texts=%q", tt.Texts())
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-multi-mcp-catalog-"+tc.name+".png"), tt.Image())
+			}
+
+			// Clicking an individual custom MCP item in the catalog opens its edit drawer.
+			if err := tt.Click(a.t("bots.apps.addedBtn") + " Local FS"); err != nil {
+				t.Fatalf("click Local FS catalog item: %v", err)
+			}
+			tt.Frame()
+			if a.bots.connectorEditingID == "" || a.bots.connectorCustomName.Peek() != "Local FS" || a.bots.connectorMCPCmd.Peek() != "npx" {
+				t.Fatalf("expected catalog item click to open Local FS edit form, editingID=%q name=%q cmd=%q",
+					a.bots.connectorEditingID, a.bots.connectorCustomName.Peek(), a.bots.connectorMCPCmd.Peek())
+			}
+			if err := tt.Click(a.t("bots.apps.backToCatalog")); err != nil {
+				t.Fatalf("click back to catalog: %v", err)
+			}
+			tt.Frame()
+
+			a.bots.connectorOpen.Set(false)
+			tt.Advance(250 * time.Millisecond)
+
+			// Inspector renders both custom MCPs with distinct keys and custom display names.
+			conns := mgr.BotByID(scout.ID).Connectors
+			if len(conns) != 2 {
+				t.Fatalf("expected 2 custom MCP connectors, got %d (%+v)", len(conns), conns)
+			}
+			if !tt.HasText("Internal Docs") || !tt.HasText("Local FS") {
+				t.Fatalf("expected both custom MCP names in inspector, texts=%q", tt.Texts())
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-multi-mcp-"+tc.name+".png"), tt.Image())
+			}
+
+			// 3. Edit the first custom MCP from the inspector and verify in-place update.
+			if err := tt.Click(a.t("bots.apps.edit") + " Internal Docs"); err != nil {
+				t.Fatalf("click edit Internal Docs: %v", err)
+			}
+			tt.Advance(250 * time.Millisecond)
+			if a.bots.connectorEditingID != conns[0].ID || a.bots.connectorCustomName.Peek() != "Internal Docs" {
+				t.Fatalf("expected edit form prefilled for first custom MCP, editingID=%q name=%q",
+					a.bots.connectorEditingID, a.bots.connectorCustomName.Peek())
+			}
+			a.bots.connectorCustomName.Set("Docs v2")
+			tt.Frame()
+			if err := tt.Click(a.t("bots.apps.connectSave")); err != nil {
+				t.Fatalf("save edited custom mcp #1: %v", err)
+			}
+			tt.Frame()
+			a.bots.connectorOpen.Set(false)
+			tt.Frame()
+
+			connsAfterEdit := mgr.BotByID(scout.ID).Connectors
+			if len(connsAfterEdit) != 2 || connsAfterEdit[0].Settings["name"] != "Docs v2" {
+				t.Fatalf("expected in-place edit preserving 2 connectors, got %+v", connsAfterEdit)
+			}
+
+			// 4. Remove only the second custom MCP from the inspector.
+			if err := tt.Click(a.t("bots.apps.disconnect") + " Local FS"); err != nil {
+				t.Fatalf("click disconnect Local FS: %v", err)
+			}
+			tt.Frame()
+			connsAfterRemove := mgr.BotByID(scout.ID).Connectors
+			if len(connsAfterRemove) != 1 || connsAfterRemove[0].Settings["name"] != "Docs v2" {
+				t.Fatalf("expected only Docs v2 remaining after removing Local FS, got %+v", connsAfterRemove)
+			}
+		})
+	}
+}

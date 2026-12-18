@@ -1963,5 +1963,6 @@
   "bots.apps.multiMCPTarget": "MCP 엔드포인트 {count}개 활성화됨",
   "bots.apps.cliSelectAtLeastOne": "활성화할 로컬 CLI를 하나 이상 선택하세요",
   "bots.apps.mcpPerEndpointTokensLabel": "엔드포인트별 개별 API 키 / 토큰 (선택, 비워두면 아래 공용 토큰 사용)",
-  "bots.apps.mcpPresetTokenPlaceholder": "개별 키 / 토큰 (또는 Header: value)"
+  "bots.apps.mcpPresetTokenPlaceholder": "개별 키 / 토큰 (또는 Header: value)",
+  "bots.apps.edit": "편집"
 }

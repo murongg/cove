@@ -99,6 +99,7 @@ type remoteBotsState struct {
 
 	connOpen   *ui.Signal[bool]
 	connKind   bots.ConnectorKind
+	connEditID string
 	connURL    *ui.Signal[string]
 	connCmd    *ui.Signal[string]
 	connArgs   *ui.Signal[string]
@@ -1739,6 +1740,8 @@ func (r *remoteWorkspace) renderRemoteInspConnectors(pal components.Palette, rb 
 		ui.Text(a.t("bots.insp.connectors")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 		components.SecondaryButton(pal, a.t("bots.add"), icons.plus).Key("rb-add-conn").OnClick(func() {
 			rb.connKind = bots.ConnectorMCP
+			rb.connEditID = ""
+			rb.connMode.Set(0)
 			rb.connURL.Set("")
 			rb.connCmd.Set("")
 			rb.connArgs.Set("")
@@ -1756,22 +1759,47 @@ func (r *remoteWorkspace) renderRemoteInspConnectors(pal components.Palette, rb 
 	}
 	for _, cItem := range b.Connectors {
 		cn := cItem
-		components.Card(pal).Key("rb-cn-" + string(cn.Kind)).Style(s.Padding(9, 12)).Children(func() {
+		cKey := cn.Key()
+		dispName := cn.DisplayName(a.botConnectorName(cn.Kind))
+		components.Card(pal).Key("rb-cn-" + cKey).Style(s.Padding(9, 12)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
 						renderBotAppIcon(pal, cn.Kind, 28)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-							ui.Text(a.botConnectorName(cn.Kind)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+							ui.Text(dispName).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 							if strings.TrimSpace(cn.Target) != "" {
 								ui.Text(cn.Target).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							}
 						})
 					})
-					components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("rb-cn-rm-" + string(cn.Kind)).OnClick(func() {
-						r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-							return h.RemoveBotConnector(ctx, b.ID, cn.Kind)
-						}, nil)
+					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+						if cn.Kind == bots.ConnectorMCP {
+							components.IconButton(pal, a.t("bots.apps.edit")+" "+dispName, icons.edit, false).Key("rb-cn-edit-" + cKey).Tooltip(a.t("bots.apps.edit")).OnClick(func() {
+								rb.connKind = cn.Kind
+								rb.connEditID = cn.ID
+								rb.connName.Set(cn.Settings["name"])
+								rb.connToken.Set("")
+								if strings.EqualFold(strings.TrimSpace(cn.Settings["transport"]), "stdio") || strings.TrimSpace(cn.Settings["command"]) != "" {
+									rb.connMode.Set(1)
+									rb.connCmd.Set(cn.Settings["command"])
+									rb.connArgs.Set(cn.Settings["args"])
+									rb.connURL.Set("")
+								} else {
+									rb.connMode.Set(0)
+									rb.connURL.Set(cn.Settings["url"])
+									rb.connCmd.Set("")
+									rb.connArgs.Set("")
+								}
+								rb.connOpen.Set(true)
+								bumpSig(rb.rev)
+							})
+						}
+						components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("rb-cn-rm-" + cKey).OnClick(func() {
+							r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+								return h.RemoveBotConnectorByID(ctx, b.ID, cn.Kind, cn.ID)
+							}, nil)
+						})
 					})
 				})
 				if state := remoteConnectorState(rb.snap.ConnectorStatus, b, cn); state != "" {
@@ -1782,7 +1810,7 @@ func (r *remoteWorkspace) renderRemoteInspConnectors(pal components.Palette, rb 
 					case "missingSecret", "missingAppID", "failed", "retrying":
 						bg, fg = pal.WarningBg, pal.Warning
 					}
-					ui.Row().Key("rb-cn-st-" + b.ID + "-" + string(cn.Kind)).Style(s.Align(s.Center)).Children(func() {
+					ui.Row().Key("rb-cn-st-" + b.ID + "-" + cKey).Style(s.Align(s.Center)).Children(func() {
 						components.Badge(bg, fg, a.t("bots.connection."+state))
 					})
 				}
@@ -2788,7 +2816,10 @@ func (r *remoteWorkspace) renderRemoteConnectorModal(pal components.Palette, rb 
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				ui.Text(a.tf("bots.apps.title", map[string]any{"name": b.Name})).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
-				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("rb-cn-x").OnClick(func() { rb.connOpen.Set(false) })
+				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("rb-cn-x").OnClick(func() {
+					rb.connEditID = ""
+					rb.connOpen.Set(false)
+				})
 			})
 			for _, m := range bots.ConnectorCatalog() {
 				if m.Kind == bots.ConnectorMCP && m.SetupURL != "" {
@@ -2807,10 +2838,14 @@ func (r *remoteWorkspace) renderRemoteConnectorModal(pal components.Palette, rb 
 				components.TextField(pal, "rb-cn-tok", rb.connToken, "Bearer token / API key (Keychain)")
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("rb-cn-cancel").OnClick(func() { rb.connOpen.Set(false) })
+				components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("rb-cn-cancel").OnClick(func() {
+					rb.connEditID = ""
+					rb.connOpen.Set(false)
+				})
 				components.PrimaryButton(pal, a.t("bots.apps.connectSave"), icons.check).Key("rb-cn-save").OnClick(func() {
 					settings := map[string]string{}
-					if nm := strings.TrimSpace(rb.connName.Peek()); nm != "" {
+					nm := strings.TrimSpace(rb.connName.Peek())
+					if nm != "" {
 						settings["name"] = nm
 					}
 					target := ""
@@ -2823,16 +2858,23 @@ func (r *remoteWorkspace) renderRemoteConnectorModal(pal components.Palette, rb 
 						settings["url"] = strings.TrimSpace(rb.connURL.Peek())
 						target = settings["url"]
 					}
+					editID := rb.connEditID
+					toastName := a.botConnectorName(bots.ConnectorMCP)
+					if nm != "" {
+						toastName = nm
+					}
 					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 						return h.ConfigureBotConnector(ctx, b.ID, bots.ConnectorConfig{
+							ID:       editID,
 							Kind:     bots.ConnectorMCP,
 							Enabled:  true,
 							Target:   target,
 							Settings: settings,
 						}, rb.connToken.Peek())
 					}, func() {
+						rb.connEditID = ""
 						rb.connOpen.Set(false)
-						a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": a.botConnectorName(bots.ConnectorMCP)}))
+						a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": toastName}))
 					})
 				})
 			})

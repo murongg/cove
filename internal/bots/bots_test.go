@@ -2504,3 +2504,175 @@ func TestBotMessageApplyToolUpdateAndEnd(t *testing.T) {
 		}
 	})
 }
+
+func TestMultipleCustomMCPConnectorsLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	secrets := NewMemorySecretStore()
+	mgr, err := NewManager(dir, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "MultiMCP", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Add multiple Custom MCPs (HTTP + stdio + unnamed colliding names) with isolated secrets.
+	c1, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://docs.example.test/mcp",
+		Settings: map[string]string{"name": "docs-mcp", "url": "https://docs.example.test/mcp"},
+	}, "tok_alpha")
+	if err != nil {
+		t.Fatalf("configure mcp 1: %v", err)
+	}
+	c2, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://crm.example.test/mcp",
+		Settings: map[string]string{"name": "crm-mcp", "url": "https://crm.example.test/mcp"},
+	}, "tok_beta")
+	if err != nil {
+		t.Fatalf("configure mcp 2: %v", err)
+	}
+	c3, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "npx",
+		Settings: map[string]string{"transport": "stdio", "command": "npx", "args": "-y @mcp/fs /tmp"},
+	}, "API_KEY=gamma")
+	if err != nil {
+		t.Fatalf("configure mcp 3: %v", err)
+	}
+	c4, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://unnamed.example.test/mcp",
+		Settings: map[string]string{"url": "https://unnamed.example.test/mcp"},
+	}, "")
+	if err != nil {
+		t.Fatalf("configure mcp 4: %v", err)
+	}
+
+	if c1.ID == "" || c2.ID == "" || c3.ID == "" || c4.ID == "" {
+		t.Fatalf("expected non-empty unique IDs: %q %q %q %q", c1.ID, c2.ID, c3.ID, c4.ID)
+	}
+	if c1.ID == c2.ID || c1.SecretRef == c2.SecretRef || c2.SecretRef == c3.SecretRef {
+		t.Fatalf("expected isolated IDs and SecretRefs: c1=%+v c2=%+v c3=%+v", c1, c2, c3)
+	}
+
+	mcps := mgr.ResolveMCPServers(bot.ID)
+	if len(mcps) != 4 {
+		t.Fatalf("expected 4 resolved MCP servers, got %d (%+v)", len(mcps), mcps)
+	}
+	byName := map[string]map[string]any{}
+	for _, srv := range mcps {
+		nm, _ := srv["name"].(string)
+		if byName[nm] != nil {
+			t.Fatalf("duplicate resolved MCP server name %q in %+v", nm, mcps)
+		}
+		byName[nm] = srv
+	}
+	if hdrs, _ := byName["docs-mcp"]["headers"].(map[string]string); hdrs["Authorization"] != "Bearer tok_alpha" {
+		t.Fatalf("docs-mcp auth mismatch: %+v", byName["docs-mcp"])
+	}
+	if hdrs, _ := byName["crm-mcp"]["headers"].(map[string]string); hdrs["Authorization"] != "Bearer tok_beta" {
+		t.Fatalf("crm-mcp auth mismatch: %+v", byName["crm-mcp"])
+	}
+	if env, _ := byName["mcp"]["env"].(map[string]string); env["API_KEY"] != "gamma" {
+		t.Fatalf("stdio mcp env mismatch: %+v", byName["mcp"])
+	}
+	if byName["mcp-2"] == nil || byName["mcp-2"]["url"] != "https://unnamed.example.test/mcp" {
+		t.Fatalf("expected deduplicated second unnamed MCP server 'mcp-2', got %+v", mcps)
+	}
+
+	// 2. Edit c1 in place by ID without losing its secret or duplicating entries.
+	c1Edited, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		ID:       c1.ID,
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://docs-v2.example.test/mcp",
+		Settings: map[string]string{"name": "docs-v2", "url": "https://docs-v2.example.test/mcp"},
+	}, "")
+	if err != nil {
+		t.Fatalf("edit mcp 1: %v", err)
+	}
+	if c1Edited.ID != c1.ID || c1Edited.SecretRef != c1.SecretRef {
+		t.Fatalf("edit changed ID/SecretRef: got %+v, want %+v", c1Edited, c1)
+	}
+	if got := len(mgr.BotByID(bot.ID).Connectors); got != 4 {
+		t.Fatalf("expected 4 connectors after in-place edit, got %d", got)
+	}
+
+	// 3. Disabling c1 keeps Connected(bot, ConnectorMCP) true while ConnectedConfig reflects each entry.
+	c1Disabled := c1Edited
+	c1Disabled.Enabled = false
+	if _, err := mgr.ConfigureConnector(bot.ID, c1Disabled, ""); err != nil {
+		t.Fatalf("disable mcp 1: %v", err)
+	}
+	snap := mgr.BotByID(bot.ID)
+	if !mgr.Connectors().Connected(snap, ConnectorMCP) {
+		t.Fatalf("expected Connected(ConnectorMCP)=true when other custom MCPs remain enabled")
+	}
+	if mgr.Connectors().ConnectedConfig(snap, c1Disabled) || !mgr.Connectors().ConnectedConfig(snap, c2) {
+		t.Fatalf("unexpected ConnectedConfig states")
+	}
+	if got := len(mgr.ResolveMCPServers(bot.ID)); got != 3 {
+		t.Fatalf("expected 3 enabled MCP servers, got %d", got)
+	}
+
+	// 4. RemoveConnectorByID removes only c2 and leaves c1, c3, c4 intact.
+	if err := mgr.RemoveConnectorByID(bot.ID, ConnectorMCP, c2.ID); err != nil {
+		t.Fatalf("RemoveConnectorByID: %v", err)
+	}
+	if got := len(mgr.BotByID(bot.ID).Connectors); got != 3 {
+		t.Fatalf("expected 3 connectors after removing c2, got %d", got)
+	}
+	for _, cn := range mgr.BotByID(bot.ID).Connectors {
+		if cn.ID == c2.ID {
+			t.Fatalf("c2 still present after RemoveConnectorByID")
+		}
+	}
+
+	// 5. Legacy connectors.json without an id normalizes deterministically and coexists with newly added custom MCPs.
+	legacyDir := t.TempDir()
+	legacySecrets := NewMemorySecretStore()
+	legacyMgr, err := NewManager(legacyDir, legacySecrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyBot, err := legacyMgr.CreateBot(CreateBotInput{Name: "Legacy", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRef := "bot/" + legacyBot.Slug + "/connector/mcp"
+	_ = legacySecrets.Set(legacyRef, "legacy_secret")
+	legacyJSON := `[{"kind":"mcp","enabled":true,"target":"https://legacy.example.test/mcp","secret_ref":"` + legacyRef + `","settings":{"name":"legacy-mcp","url":"https://legacy.example.test/mcp"}}]`
+	if err := os.WriteFile(filepath.Join(legacyMgr.Store().BotDir(legacyBot.Slug), "connectors.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloadedMgr, err := NewManager(legacyDir, legacySecrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := reloadedMgr.BotByID(legacyBot.ID)
+	if len(reloaded.Connectors) != 1 || reloaded.Connectors[0].ID != "mcp" || reloaded.Connectors[0].SecretRef != legacyRef {
+		t.Fatalf("unexpected normalized legacy connector: %+v", reloaded.Connectors)
+	}
+	added, err := reloadedMgr.ConfigureConnector(legacyBot.ID, ConnectorConfig{
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://new.example.test/mcp",
+		Settings: map[string]string{"name": "new-mcp", "url": "https://new.example.test/mcp"},
+	}, "new_secret")
+	if err != nil {
+		t.Fatalf("add second custom MCP alongside legacy: %v", err)
+	}
+	if added.ID == "" || added.ID == "mcp" || added.SecretRef == legacyRef {
+		t.Fatalf("new custom MCP collided with legacy: %+v", added)
+	}
+	if len(reloadedMgr.ResolveMCPServers(legacyBot.ID)) != 2 {
+		t.Fatalf("expected legacy + new MCP servers both active, got %+v", reloadedMgr.ResolveMCPServers(legacyBot.ID))
+	}
+}

@@ -167,6 +167,7 @@ type botsUIState struct {
 	connectorSearch       *ui.Signal[string]
 	connectorCategory     string
 	connectorConfiguring  bots.ConnectorKind
+	connectorEditingID    string          // Non-empty when editing a specific multi-instance Custom MCP connector
 	connectorMode         *ui.Signal[int] // 0 = MCP / Token, 1 = Local CLI
 	connectorCLIBins      map[string]bool
 	connectorMCPPresets   map[string]bool
@@ -860,7 +861,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 									continue
 								}
 								for _, c := range b.Connectors {
-									if mgr.Connectors().Connected(b, c.Kind) {
+									if mgr.Connectors().ConnectedConfig(b, c) {
 										connCount++
 									}
 								}
@@ -1110,7 +1111,7 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				if !b.Paused {
 					activeConns := 0
 					for _, c := range b.Connectors {
-						if mgr.Connectors().Connected(b, c.Kind) {
+						if mgr.Connectors().ConnectedConfig(b, c) {
 							activeConns++
 						}
 					}
@@ -2305,12 +2306,7 @@ func (a *App) renderInlineOfferConnectCard(pal components.Palette, b *bots.Bot, 
 	openDrawerForKind := func() {
 		a.openAddConnectorModal()
 		if kind != "" && hasMeta {
-			st.connectorSelected = kind
-			st.connectorConfiguring = kind
-			st.connectorShowAdvanced = false
-			st.connectorURL.Set(meta.DefaultMCPURL)
-			st.connectorCustomName.Set(appName)
-			a.markBots()
+			a.prepareConnectorForm(st, b, meta, "")
 		}
 	}
 

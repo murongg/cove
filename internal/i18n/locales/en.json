@@ -1963,5 +1963,6 @@
   "bots.apps.multiMCPTarget": "{count} MCP endpoints enabled",
   "bots.apps.cliSelectAtLeastOne": "Select at least one local CLI to enable",
   "bots.apps.mcpPerEndpointTokensLabel": "Per-endpoint API key / token (optional, leave blank to reuse shared token below)",
-  "bots.apps.mcpPresetTokenPlaceholder": "Separate key / token (or Header: value)"
+  "bots.apps.mcpPresetTokenPlaceholder": "Separate key / token (or Header: value)",
+  "bots.apps.edit": "Edit"
 }

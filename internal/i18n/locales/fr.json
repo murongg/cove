@@ -1963,5 +1963,6 @@
   "bots.apps.multiMCPTarget": "{count} serveurs MCP activés",
   "bots.apps.cliSelectAtLeastOne": "Sélectionnez au moins une CLI locale à activer",
   "bots.apps.mcpPerEndpointTokensLabel": "Clé API / jeton par serveur (optionnel, laisser vide pour réutiliser le jeton commun)",
-  "bots.apps.mcpPresetTokenPlaceholder": "Clé / jeton dédié (ou Header: value)"
+  "bots.apps.mcpPresetTokenPlaceholder": "Clé / jeton dédié (ou Header: value)",
+  "bots.apps.edit": "Modifier"
 }

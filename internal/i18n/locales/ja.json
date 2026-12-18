@@ -1963,5 +1963,6 @@
   "bots.apps.multiMCPTarget": "{count} 件の MCP サービスが有効",
   "bots.apps.cliSelectAtLeastOne": "有効にするローカル CLI を 1 つ以上選択してください",
   "bots.apps.mcpPerEndpointTokensLabel": "エンドポイント別の API キー / トークン（任意・空欄なら下の共通トークンを使用）",
-  "bots.apps.mcpPresetTokenPlaceholder": "個別キー / トークン（または Header: value）"
+  "bots.apps.mcpPresetTokenPlaceholder": "個別キー / トークン（または Header: value）",
+  "bots.apps.edit": "編集"
 }

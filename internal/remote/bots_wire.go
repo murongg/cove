@@ -116,6 +116,7 @@ func (wb *wireBot) toBot() *bots.Bot {
 	}
 	b := wb.Bot
 	b.Connectors = wb.Connectors
+	bots.NormalizeConnectorIDs(b.Connectors)
 	b.Automations = wb.Automations
 	b.Items = wb.Items
 	if len(wb.Chats) > 0 {

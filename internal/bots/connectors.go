@@ -1308,9 +1308,20 @@ func (cs *ConnectorSupervisor) State(b *Bot, c ConnectorConfig) string {
 	return "offline"
 }
 
+func (cs *ConnectorSupervisor) ConnectedConfig(b *Bot, c ConnectorConfig) bool {
+	return b != nil && c.Enabled && (!liveChannel(c.Kind) || cs.State(b, c) == "connected")
+}
+
 func (cs *ConnectorSupervisor) Connected(b *Bot, kind ConnectorKind) bool {
-	c, ok := findConnector(b, kind)
-	return ok && c.Enabled && (!liveChannel(kind) || cs.State(b, c) == "connected")
+	if b == nil {
+		return false
+	}
+	for _, c := range b.Connectors {
+		if c.Kind == kind && cs.ConnectedConfig(b, c) {
+			return true
+		}
+	}
+	return false
 }
 
 func (cs *ConnectorSupervisor) report(id string, conn Connector, err error) {

@@ -676,9 +676,11 @@ func (cs *ControlServer) handleTools(w http.ResponseWriter, r *http.Request, bot
 		}
 		// Never return raw secret headers over the list endpoint; expose safe descriptors.
 		type toolInfo struct {
+			ID      string        `json:"id,omitempty"`
 			Kind    ConnectorKind `json:"kind"`
 			Name    string        `json:"name"`
 			URL     string        `json:"url"`
+			Command string        `json:"command,omitempty"`
 			Enabled bool          `json:"enabled"`
 			HasAuth bool          `json:"has_auth"`
 		}
@@ -688,7 +690,7 @@ func (cs *ControlServer) handleTools(w http.ResponseWriter, r *http.Request, bot
 				continue
 			}
 			u := strings.TrimSpace(c.Settings["url"])
-			if u == "" {
+			if u == "" && strings.TrimSpace(c.Settings["command"]) == "" {
 				for _, m := range ConnectorCatalog() {
 					if m.Kind == c.Kind {
 						u = m.DefaultMCPURL
@@ -707,9 +709,11 @@ func (cs *ControlServer) handleTools(w http.ResponseWriter, r *http.Request, bot
 				}
 			}
 			out = append(out, toolInfo{
+				ID:      c.ID,
 				Kind:    c.Kind,
 				Name:    name,
 				URL:     u,
+				Command: strings.TrimSpace(c.Settings["command"]),
 				Enabled: c.Enabled,
 				HasAuth: hasAuth,
 			})
@@ -718,6 +722,7 @@ func (cs *ControlServer) handleTools(w http.ResponseWriter, r *http.Request, bot
 
 	case r.Method == http.MethodPost && kindStr == "":
 		var req struct {
+			ID        string `json:"id"`
 			Kind      string `json:"kind"`
 			Name      string `json:"name"`
 			Transport string `json:"transport"`
@@ -738,6 +743,7 @@ func (cs *ControlServer) handleTools(w http.ResponseWriter, r *http.Request, bot
 		if strings.TrimSpace(req.Name) != "" {
 			settings["name"] = strings.TrimSpace(req.Name)
 		}
+		var target string
 		if strings.TrimSpace(req.Command) != "" || strings.EqualFold(strings.TrimSpace(req.Transport), "stdio") {
 			if strings.TrimSpace(req.Command) == "" {
 				writeControlError(w, http.StatusBadRequest, "command is required for stdio MCP")
@@ -745,6 +751,7 @@ func (cs *ControlServer) handleTools(w http.ResponseWriter, r *http.Request, bot
 			}
 			settings["transport"] = "stdio"
 			settings["command"] = strings.TrimSpace(req.Command)
+			target = settings["command"]
 			if strings.TrimSpace(req.Args) != "" {
 				settings["args"] = strings.TrimSpace(req.Args)
 			}
@@ -754,10 +761,13 @@ func (cs *ControlServer) handleTools(w http.ResponseWriter, r *http.Request, bot
 				return
 			}
 			settings["url"] = strings.TrimSpace(req.URL)
+			target = settings["url"]
 		}
 		cfg, err := cs.mgr.ConfigureConnector(botKey, ConnectorConfig{
+			ID:       strings.TrimSpace(req.ID),
 			Kind:     kind,
 			Enabled:  true,
+			Target:   target,
 			Settings: settings,
 		}, strings.TrimSpace(req.Token))
 		if err != nil {
@@ -767,11 +777,31 @@ func (cs *ControlServer) handleTools(w http.ResponseWriter, r *http.Request, bot
 		writeControlJSON(w, http.StatusCreated, cfg)
 
 	case r.Method == http.MethodDelete && kindStr != "":
-		if err := cs.mgr.RemoveConnector(botKey, ConnectorKind(kindStr)); err != nil {
+		connID := strings.TrimSpace(r.URL.Query().Get("id"))
+		var err error
+		if connID != "" {
+			err = cs.mgr.RemoveConnectorByID(botKey, ConnectorKind(kindStr), connID)
+		} else {
+			matchedByID := false
+			if b := cs.mgr.BotByID(botKey); b != nil {
+				for _, c := range b.Connectors {
+					if c.ID != "" && c.ID == kindStr {
+						matchedByID = true
+						break
+					}
+				}
+			}
+			if matchedByID {
+				err = cs.mgr.RemoveConnectorByID(botKey, "", kindStr)
+			} else {
+				err = cs.mgr.RemoveConnector(botKey, ConnectorKind(kindStr))
+			}
+		}
+		if err != nil {
 			writeControlError(w, http.StatusNotFound, err.Error())
 			return
 		}
-		writeControlJSON(w, http.StatusOK, map[string]any{"removed": kindStr})
+		writeControlJSON(w, http.StatusOK, map[string]any{"removed": kindStr, "id": connID})
 
 	default:
 		writeControlError(w, http.StatusMethodNotAllowed, "method not allowed")

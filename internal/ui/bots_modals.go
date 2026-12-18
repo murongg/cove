@@ -471,11 +471,144 @@ func (a *App) openAddConnectorModal() {
 	st.connectorSearch.Set("")
 	st.connectorCategory = ""
 	st.connectorConfiguring = ""
+	st.connectorEditingID = ""
 	st.connectorURL.Set("")
 	st.connectorCustomName.Set("")
 	st.connectorToken.Set("")
 	st.connectorAppID.Set("")
 	st.connectorOpen.Set(true)
+	a.markBots()
+}
+
+func (a *App) openEditConnectorModal(b *bots.Bot, c bots.ConnectorConfig) {
+	if b == nil {
+		return
+	}
+	st := a.ensureBotsState()
+	cancelConnectorOAuth(st)
+	st.connectorSearch.Set("")
+	st.connectorCategory = ""
+	st.connectorOpen.Set(true)
+	for _, meta := range bots.ConnectorCatalog() {
+		if meta.Kind == c.Kind {
+			a.prepareConnectorForm(st, b, meta, c.ID)
+			return
+		}
+	}
+	a.markBots()
+}
+
+func (a *App) prepareConnectorForm(st *botsUIState, b *bots.Bot, meta bots.ConnectorMeta, editingID string) {
+	cancelConnectorOAuth(st)
+	editingID = strings.TrimSpace(editingID)
+	st.connectorSelected = meta.Kind
+	st.connectorConfiguring = meta.Kind
+	st.connectorEditingID = editingID
+	st.connectorShowAdvanced = false
+	st.connectorCLIBusy = false
+	st.connectorMode.Set(0)
+	st.connectorCLIBins = map[string]bool{}
+	if len(meta.CLIs) > 0 {
+		st.connectorCLIBins[meta.CLIs[0].Binary] = true
+	}
+	st.connectorMCPPresets = map[string]bool{}
+	st.connectorPresetTokens = map[string]*ui.Signal[string]{}
+	for _, p := range meta.MCPPresets {
+		st.connectorPresetTokens[strings.TrimSpace(p.URL)] = ui.NewSignal("")
+	}
+	st.connectorToken.Set("")
+	st.connectorAppID.Set("")
+	if bots.IsMultiInstanceConnectorKind(meta.Kind) {
+		st.connectorCustomName.Set("")
+	} else {
+		st.connectorCustomName.Set(a.botConnectorName(meta.Kind))
+	}
+	st.connectorMCPTransport.Set(0)
+	st.connectorMCPCmd.Set("")
+	st.connectorMCPArgs.Set("")
+	defURL := meta.DefaultMCPURL
+	existingIsCLI := false
+
+	var existing bots.ConnectorConfig
+	hasExisting := false
+	if b != nil {
+		if bots.IsMultiInstanceConnectorKind(meta.Kind) {
+			// Only prefill an existing multi-instance Custom MCP when explicitly editing one;
+			// adding from the catalog or "+ Add by URL" always starts a fresh entry.
+			if editingID != "" {
+				for _, ec := range b.Connectors {
+					if ec.Kind == meta.Kind && ec.Key() == editingID {
+						existing = ec
+						hasExisting = true
+						break
+					}
+				}
+			}
+		} else {
+			for _, ec := range b.Connectors {
+				if ec.Kind == meta.Kind {
+					existing = ec
+					hasExisting = true
+					break
+				}
+			}
+		}
+	}
+
+	if hasExisting {
+		presetURLs := map[string]bool{}
+		for _, p := range meta.MCPPresets {
+			presetURLs[strings.TrimSpace(p.URL)] = true
+		}
+		var customURLs []string
+		for _, u := range bots.MCPURLsFromConfig(existing) {
+			if presetURLs[u] {
+				st.connectorMCPPresets[u] = true
+			} else {
+				customURLs = append(customURLs, u)
+			}
+		}
+		if len(customURLs) > 0 {
+			defURL = strings.Join(customURLs, ", ")
+		} else if len(st.connectorMCPPresets) > 0 {
+			defURL = ""
+		}
+		if aid := existing.Settings["app_id"]; aid != "" {
+			st.connectorAppID.Set(aid)
+		}
+		if nm := existing.Settings["name"]; nm != "" {
+			st.connectorCustomName.Set(nm)
+		}
+		if bots.IsCLIConnector(existing) && len(meta.CLIs) > 0 {
+			existingIsCLI = true
+			st.connectorMode.Set(1)
+			st.connectorCLIBins = map[string]bool{}
+			for _, bin := range bots.CLIBinariesFromConfig(existing) {
+				st.connectorCLIBins[bin] = true
+			}
+			if meta.AuthMode == bots.ConnectorAuthOAuth || meta.AuthMode == bots.ConnectorAuthLocalCLI {
+				st.connectorShowAdvanced = true
+			}
+		} else if strings.EqualFold(existing.Settings["transport"], "stdio") || strings.TrimSpace(existing.Settings["command"]) != "" {
+			st.connectorMCPTransport.Set(1)
+			st.connectorMCPCmd.Set(existing.Settings["command"])
+			st.connectorMCPArgs.Set(existing.Settings["args"])
+		}
+	} else if defURL != "" && len(meta.MCPPresets) > 0 {
+		// If the connector's default MCP URL is one of its presets (e.g. Cloudflare / Datadog US1),
+		// pre-check that preset instead of duplicating it into the custom URL field.
+		for _, p := range meta.MCPPresets {
+			if strings.TrimSpace(p.URL) == strings.TrimSpace(defURL) {
+				st.connectorMCPPresets[strings.TrimSpace(p.URL)] = true
+				defURL = ""
+				break
+			}
+		}
+	}
+	st.connectorURL.Set(defURL)
+	if len(meta.CLIs) > 0 {
+		a.probeConnectorCLIsAsync(meta.Kind, existingIsCLI)
+	}
 	a.markBots()
 }
 
@@ -2316,14 +2449,27 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 
 			enabledMap := map[bots.ConnectorKind]bots.ConnectorConfig{}
 			existingByKind := map[bots.ConnectorKind]bots.ConnectorConfig{}
+			existingByKey := map[string]bots.ConnectorConfig{}
+			var customMCPs []bots.ConnectorConfig
 			for _, ec := range b.Connectors {
 				existingByKind[ec.Kind] = ec
+				existingByKey[ec.Key()] = ec
+				if ec.Kind == bots.ConnectorMCP {
+					customMCPs = append(customMCPs, ec)
+				}
 				if ec.Enabled {
 					enabledMap[ec.Kind] = ec
 				}
 			}
 
 			catalog := bots.ConnectorCatalog()
+			var mcpMeta bots.ConnectorMeta
+			for _, m := range catalog {
+				if m.Kind == bots.ConnectorMCP {
+					mcpMeta = m
+					break
+				}
+			}
 			cats := []struct {
 				id       string
 				labelKey string
@@ -2340,6 +2486,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 			}
 
 			var filtered []bots.ConnectorMeta
+			var filteredMCPTemplate *bots.ConnectorMeta
 			for _, m := range catalog {
 				if st.connectorCategory != "" && m.Category != st.connectorCategory {
 					continue
@@ -2350,88 +2497,44 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 					!strings.Contains(strings.ToLower(name+" "+desc+" "+string(m.Kind)), q) {
 					continue
 				}
+				if m.Kind == bots.ConnectorMCP {
+					mc := m
+					filteredMCPTemplate = &mc
+					continue
+				}
 				filtered = append(filtered, m)
 			}
 
+			var filteredCustomMCPs []bots.ConnectorConfig
+			if st.connectorCategory == "" || st.connectorCategory == "custom" {
+				for _, ec := range customMCPs {
+					dispName := ec.DisplayName(a.botConnectorName(bots.ConnectorMCP))
+					sub := strings.TrimSpace(ec.Target)
+					if sub == "" {
+						sub = strings.TrimSpace(ec.Settings["url"])
+					}
+					if strings.EqualFold(strings.TrimSpace(ec.Settings["transport"]), "stdio") || strings.TrimSpace(ec.Settings["command"]) != "" {
+						cmd := strings.TrimSpace(ec.Settings["command"])
+						if args := strings.TrimSpace(ec.Settings["args"]); args != "" {
+							sub = cmd + " " + args
+						} else if cmd != "" {
+							sub = cmd
+						}
+					}
+					if q != "" && !strings.Contains(strings.ToLower(dispName+" "+sub+" mcp"), q) {
+						continue
+					}
+					filteredCustomMCPs = append(filteredCustomMCPs, ec)
+				}
+			}
+
+			totalGridItems := len(filtered) + len(filteredCustomMCPs)
+			if filteredMCPTemplate != nil {
+				totalGridItems++
+			}
+
 			startConfig := func(meta bots.ConnectorMeta) {
-				cancelConnectorOAuth(st)
-				st.connectorSelected = meta.Kind
-				st.connectorConfiguring = meta.Kind
-				st.connectorShowAdvanced = false
-				st.connectorCLIBusy = false
-				st.connectorMode.Set(0)
-				st.connectorCLIBins = map[string]bool{}
-				if len(meta.CLIs) > 0 {
-					st.connectorCLIBins[meta.CLIs[0].Binary] = true
-				}
-				st.connectorMCPPresets = map[string]bool{}
-				st.connectorPresetTokens = map[string]*ui.Signal[string]{}
-				for _, p := range meta.MCPPresets {
-					st.connectorPresetTokens[strings.TrimSpace(p.URL)] = ui.NewSignal("")
-				}
-				st.connectorToken.Set("")
-				st.connectorAppID.Set("")
-				st.connectorCustomName.Set(a.botConnectorName(meta.Kind))
-				st.connectorMCPTransport.Set(0)
-				st.connectorMCPCmd.Set("")
-				st.connectorMCPArgs.Set("")
-				defURL := meta.DefaultMCPURL
-				existingIsCLI := false
-				if existing, ok := existingByKind[meta.Kind]; ok {
-					presetURLs := map[string]bool{}
-					for _, p := range meta.MCPPresets {
-						presetURLs[strings.TrimSpace(p.URL)] = true
-					}
-					var customURLs []string
-					for _, u := range bots.MCPURLsFromConfig(existing) {
-						if presetURLs[u] {
-							st.connectorMCPPresets[u] = true
-						} else {
-							customURLs = append(customURLs, u)
-						}
-					}
-					if len(customURLs) > 0 {
-						defURL = strings.Join(customURLs, ", ")
-					} else if len(st.connectorMCPPresets) > 0 {
-						defURL = ""
-					}
-					if aid := existing.Settings["app_id"]; aid != "" {
-						st.connectorAppID.Set(aid)
-					}
-					if nm := existing.Settings["name"]; nm != "" {
-						st.connectorCustomName.Set(nm)
-					}
-					if bots.IsCLIConnector(existing) && len(meta.CLIs) > 0 {
-						existingIsCLI = true
-						st.connectorMode.Set(1)
-						st.connectorCLIBins = map[string]bool{}
-						for _, bin := range bots.CLIBinariesFromConfig(existing) {
-							st.connectorCLIBins[bin] = true
-						}
-						if meta.AuthMode == bots.ConnectorAuthOAuth || meta.AuthMode == bots.ConnectorAuthLocalCLI {
-							st.connectorShowAdvanced = true
-						}
-					} else if strings.EqualFold(existing.Settings["transport"], "stdio") || strings.TrimSpace(existing.Settings["command"]) != "" {
-						st.connectorMCPTransport.Set(1)
-						st.connectorMCPCmd.Set(existing.Settings["command"])
-						st.connectorMCPArgs.Set(existing.Settings["args"])
-					}
-				} else if defURL != "" && len(meta.MCPPresets) > 0 {
-					// If the connector's default MCP URL is one of its presets (e.g. Cloudflare / Datadog US1),
-					// pre-check that preset instead of duplicating it into the custom URL field.
-					for _, p := range meta.MCPPresets {
-						if strings.TrimSpace(p.URL) == strings.TrimSpace(defURL) {
-							st.connectorMCPPresets[strings.TrimSpace(p.URL)] = true
-							defURL = ""
-							break
-						}
-					}
-				}
-				st.connectorURL.Set(defURL)
-				if len(meta.CLIs) > 0 {
-					a.probeConnectorCLIsAsync(meta.Kind, existingIsCLI)
-				}
-				a.markBots()
+				a.prepareConnectorForm(st, b, meta, "")
 			}
 
 			// Header: "Add apps to {BotName}" + close X
@@ -2441,6 +2544,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 				)
 				components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("conn-close-x").OnClick(func() {
 					cancelConnectorOAuth(st)
+					st.connectorEditingID = ""
 					st.connectorOpen.Set(false)
 				})
 			})
@@ -2452,11 +2556,8 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 						components.SearchInput(pal, st.connectorSearch, a.t("bots.apps.searchPlaceholder"), icons.search).Key("conn-search-input")
 					})
 					components.SecondaryButton(pal, a.t("bots.apps.addByURL"), icons.plus).Key("conn-add-by-url").OnClick(func() {
-						for _, m := range catalog {
-							if m.Kind == bots.ConnectorMCP {
-								startConfig(m)
-								break
-							}
+						if mcpMeta.Kind != "" {
+							startConfig(mcpMeta)
 						}
 					})
 				})
@@ -2471,6 +2572,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 						).OnClick(func() {
 							st.connectorCategory = cat.id
 							st.connectorConfiguring = ""
+							st.connectorEditingID = ""
 							a.markBots()
 						})
 						fg := pal.TextSecondary
@@ -2487,77 +2589,143 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 				})
 
 				// Count header
-				ui.Text(a.tf("bots.apps.count", map[string]any{"count": len(filtered)})).Style(
+				ui.Text(a.tf("bots.apps.count", map[string]any{"count": totalGridItems})).Style(
 					s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted),
 				)
+
+				renderCatalogRow := func(m bots.ConnectorMeta) {
+					isMulti := bots.IsMultiInstanceConnectorKind(m.Kind)
+					_, isAdded := enabledMap[m.Kind]
+					if isMulti {
+						// Multi-instance Custom MCP template always stays addable; added instances render as their own rows.
+						isAdded = false
+					}
+					hasShared := !isAdded && !isMulti && mgr.HasReusableConnector(m.Kind)
+					name := a.botConnectorName(m.Kind)
+					desc := a.botConnectorDesc(m.Kind, m.Desc)
+					ui.Row().Key("app-row-"+string(m.Kind)).Style(
+						s.Width(s.Fill), s.Padding(8, 10), s.Radius(12),
+						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+						s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
+					).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.MinWidth(0)).Children(func() {
+							renderBotAppIcon(pal, m.Kind, 36)
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+									ui.Text(name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+									if hasShared && m.AuthMode != bots.ConnectorAuthNone {
+										components.Badge(pal.SuccessBg, pal.Success, a.t("bots.apps.savedBadge"))
+									}
+								})
+								ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							})
+						})
+						btnLbl := a.t("bots.apps.addBtn")
+						if isAdded {
+							btnLbl = a.t("bots.apps.addedBtn")
+						} else if !hasShared && (m.AuthMode == bots.ConnectorAuthOAuth || m.AuthMode == bots.ConnectorAuthLocalCLI) {
+							btnLbl = a.t("bots.apps.signInBtn")
+						}
+						btn := ui.ButtonBase().Key("app-add-"+string(m.Kind)).Label(btnLbl+" "+name).Style(
+							s.Padding(5, 13), s.Radius(components.RadiusPill), s.BorderWidth(1), s.NoShrink(true),
+							s.Align(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), components.HoverTransition,
+						).OnClick(func() {
+							// Reuse host-level already-authenticated credentials in 1 click without re-login.
+							if hasShared {
+								cancelConnectorOAuth(st)
+								st.connectorConfiguring = ""
+								st.connectorEditingID = ""
+								if _, err := mgr.AttachSharedConnector(b.ID, m.Kind); err == nil {
+									a.showToast(a.tf("bots.apps.reusedToast", map[string]any{"kind": name}))
+									a.markBots()
+									return
+								}
+							}
+							// Zero-auth MCP apps (e.g. Context7) connect in 1 click without a token form.
+							if !isAdded && m.AuthMode == bots.ConnectorAuthNone && m.DefaultMCPURL != "" {
+								cancelConnectorOAuth(st)
+								st.connectorConfiguring = ""
+								st.connectorEditingID = ""
+								if _, err := mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{
+									Kind:     m.Kind,
+									Enabled:  true,
+									Target:   m.DefaultMCPURL,
+									Settings: map[string]string{"url": m.DefaultMCPURL, "auth": "none"},
+								}, ""); err != nil {
+									a.showToast(err.Error())
+									a.markBots()
+									return
+								}
+								a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": name}))
+								a.markBots()
+								return
+							}
+							startConfig(m)
+						})
+						if isAdded {
+							btn.Style(s.Background(pal.SuccessBg), s.BorderColor(pal.Success))
+							btn.Children(func() {
+								ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
+								ui.Text(btnLbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Success), s.SingleLine(true))
+							})
+						} else {
+							btn.Style(s.Background(pal.Surface), s.BorderColor(pal.Border), s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)))
+							btn.Children(func() {
+								ui.Text(btnLbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+							})
+						}
+					})
+				}
 
 				// 2-Column App Grid (steady height so switching to detail view never jumps modal size)
 				ui.ScrollView().Key("conn-grid-scroll").Style(s.Width(s.Fill), s.Height(390)).Children(func() {
 					ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(2, s.Fr(1))), s.Gap(10), s.Padding(2, 4, 8, 2)).Children(func() {
 						for _, metaItem := range filtered {
-							m := metaItem
-							_, isAdded := enabledMap[m.Kind]
-							hasShared := !isAdded && mgr.HasReusableConnector(m.Kind)
-							name := a.botConnectorName(m.Kind)
-							desc := a.botConnectorDesc(m.Kind, m.Desc)
-							ui.Row().Key("app-row-"+string(m.Kind)).Style(
+							renderCatalogRow(metaItem)
+						}
+						// Render each configured Custom MCP as its own individual item in the grid.
+						for _, customItem := range filteredCustomMCPs {
+							ec := customItem
+							cKey := ec.Key()
+							dispName := ec.DisplayName(a.botConnectorName(bots.ConnectorMCP))
+							sub := strings.TrimSpace(ec.Target)
+							if sub == "" {
+								sub = strings.TrimSpace(ec.Settings["url"])
+							}
+							if strings.EqualFold(strings.TrimSpace(ec.Settings["transport"]), "stdio") || strings.TrimSpace(ec.Settings["command"]) != "" {
+								cmd := strings.TrimSpace(ec.Settings["command"])
+								if args := strings.TrimSpace(ec.Settings["args"]); args != "" {
+									sub = cmd + " " + args
+								} else if cmd != "" {
+									sub = cmd
+								}
+							}
+							if sub == "" {
+								sub = a.botConnectorDesc(bots.ConnectorMCP, mcpMeta.Desc)
+							}
+							btnLbl := a.t("bots.apps.edit")
+							if ec.Enabled {
+								btnLbl = a.t("bots.apps.addedBtn")
+							}
+							ui.Row().Key("app-row-mcp-"+cKey).Style(
 								s.Width(s.Fill), s.Padding(8, 10), s.Radius(12),
 								s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
 								s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
 							).Children(func() {
 								ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.MinWidth(0)).Children(func() {
-									renderBotAppIcon(pal, m.Kind, 36)
+									renderBotAppIcon(pal, bots.ConnectorMCP, 36)
 									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-										ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
-											ui.Text(name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-											if hasShared && m.AuthMode != bots.ConnectorAuthNone {
-												components.Badge(pal.SuccessBg, pal.Success, a.t("bots.apps.savedBadge"))
-											}
-										})
-										ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+										ui.Text(dispName).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+										ui.Text(sub).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 									})
 								})
-								btnLbl := a.t("bots.apps.addBtn")
-								if isAdded {
-									btnLbl = a.t("bots.apps.addedBtn")
-								} else if !hasShared && (m.AuthMode == bots.ConnectorAuthOAuth || m.AuthMode == bots.ConnectorAuthLocalCLI) {
-									btnLbl = a.t("bots.apps.signInBtn")
-								}
-								btn := ui.ButtonBase().Key("app-add-"+string(m.Kind)).Label(btnLbl+" "+name).Style(
+								btn := ui.ButtonBase().Key("app-edit-mcp-"+cKey).Label(btnLbl+" "+dispName).Style(
 									s.Padding(5, 13), s.Radius(components.RadiusPill), s.BorderWidth(1), s.NoShrink(true),
 									s.Align(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), components.HoverTransition,
 								).OnClick(func() {
-									// Reuse host-level already-authenticated credentials in 1 click without re-login.
-									if hasShared {
-										cancelConnectorOAuth(st)
-										st.connectorConfiguring = ""
-										if _, err := mgr.AttachSharedConnector(b.ID, m.Kind); err == nil {
-											a.showToast(a.tf("bots.apps.reusedToast", map[string]any{"kind": name}))
-											a.markBots()
-											return
-										}
-									}
-									// Zero-auth MCP apps (e.g. Context7) connect in 1 click without a token form.
-									if !isAdded && m.AuthMode == bots.ConnectorAuthNone && m.DefaultMCPURL != "" {
-										cancelConnectorOAuth(st)
-										st.connectorConfiguring = ""
-										if _, err := mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{
-											Kind:     m.Kind,
-											Enabled:  true,
-											Target:   m.DefaultMCPURL,
-											Settings: map[string]string{"url": m.DefaultMCPURL, "auth": "none"},
-										}, ""); err != nil {
-											a.showToast(err.Error())
-											a.markBots()
-											return
-										}
-										a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": name}))
-										a.markBots()
-										return
-									}
-									startConfig(m)
+									a.prepareConnectorForm(st, b, mcpMeta, ec.ID)
 								})
-								if isAdded {
+								if ec.Enabled {
 									btn.Style(s.Background(pal.SuccessBg), s.BorderColor(pal.Success))
 									btn.Children(func() {
 										ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
@@ -2571,6 +2739,9 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 								}
 							})
 						}
+						if filteredMCPTemplate != nil {
+							renderCatalogRow(*filteredMCPTemplate)
+						}
 					})
 				})
 				return
@@ -2581,6 +2752,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 				components.GhostButton(pal, a.t("bots.apps.backToCatalog"), icons.arrowLeft, pal.TextSecondary, false).Key("conn-back-catalog").OnClick(func() {
 					cancelConnectorOAuth(st)
 					st.connectorConfiguring = ""
+					st.connectorEditingID = ""
 					a.markBots()
 				})
 			})
@@ -2592,7 +2764,11 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 						break
 					}
 				}
+				isMultiConf := bots.IsMultiInstanceConnectorKind(confMeta.Kind)
 				_, isAdded := enabledMap[confMeta.Kind]
+				if isMultiConf {
+					_, isAdded = existingByKey[st.connectorEditingID]
+				}
 				isLocalOAuth := confMeta.AuthMode == bots.ConnectorAuthOAuth
 				isLocalCLI := confMeta.AuthMode == bots.ConnectorAuthLocalCLI
 				showManualFields := !isLocalOAuth && !isLocalCLI || st.connectorShowAdvanced
@@ -2606,6 +2782,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 					st.connectorOAuthBusy = true
 					botID := b.ID
 					kind := confMeta.Kind
+					editingID := st.connectorEditingID
 					mcpURL := strings.TrimSpace(st.connectorURL.Peek())
 					if mcpURL == "" {
 						for _, p := range confMeta.MCPPresets {
@@ -2619,7 +2796,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 					a.markBots()
 					go func() {
 						defer cancel()
-						_, err := mgr.AuthorizeMCPConnector(authCtx, botID, kind, mcpURL, customName, nil, nil)
+						_, err := mgr.AuthorizeMCPConnectorWithID(authCtx, botID, kind, editingID, mcpURL, customName, nil, nil)
 						a.postOnUI(func() {
 							st.connectorOAuthBusy = false
 							st.connectorOAuthCancel = nil
@@ -2629,7 +2806,12 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 								}
 							} else {
 								st.connectorConfiguring = ""
-								a.showToast(a.tf("bots.apps.oauthDone", map[string]any{"kind": a.botConnectorName(kind)}))
+								st.connectorEditingID = ""
+								toastName := a.botConnectorName(kind)
+								if kind == bots.ConnectorMCP && customName != "" {
+									toastName = customName
+								}
+								a.showToast(a.tf("bots.apps.oauthDone", map[string]any{"kind": toastName}))
 							}
 							a.markBots()
 						})
@@ -2679,6 +2861,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 							components.IconButton(pal, a.t("common.close"), icons.closeX, false).Key("conn-drawer-close").OnClick(func() {
 								cancelConnectorOAuth(st)
 								st.connectorConfiguring = ""
+								st.connectorEditingID = ""
 								a.markBots()
 							})
 						})
@@ -2767,12 +2950,13 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 								if isAdded {
 									components.GhostButton(pal, a.t("bots.apps.disconnect"), icons.trash, pal.Danger, false).Key("conn-drawer-remove").OnClick(func() {
-										if err := mgr.RemoveConnector(b.ID, confMeta.Kind); err != nil {
+										if err := mgr.RemoveConnectorByID(b.ID, confMeta.Kind, st.connectorEditingID); err != nil {
 											a.showToast(err.Error())
 											a.markBots()
 											return
 										}
 										st.connectorConfiguring = ""
+										st.connectorEditingID = ""
 										a.markBots()
 									})
 								}
@@ -2794,6 +2978,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 								components.SecondaryButton(pal, a.t("common.cancel"), nil).Key("conn-drawer-cancel").OnClick(func() {
 									cancelConnectorOAuth(st)
 									st.connectorConfiguring = ""
+									st.connectorEditingID = ""
 									a.markBots()
 								})
 								switch {
@@ -2842,12 +3027,26 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 									components.PrimaryButton(pal, a.t("bots.apps.connectSave"), icons.check).Key("conn-enable").OnClick(func() {
 										// Start from any existing connector config so HookID, SecretRef, and
 										// non-form Settings (such as custom api_base for Lark/Telegram) survive edits.
+										// For multi-instance Custom MCP, only inherit an existing entry when editing it.
 										cfg := bots.ConnectorConfig{
 											Kind:    confMeta.Kind,
 											Enabled: true,
 										}
 										settings := map[string]string{}
-										if prev, ok := existingByKind[confMeta.Kind]; ok {
+										if isMultiConf {
+											if st.connectorEditingID != "" {
+												if prev, ok := existingByKey[st.connectorEditingID]; ok {
+													cfg = prev
+													cfg.Kind = confMeta.Kind
+													cfg.Enabled = true
+													if len(prev.Settings) > 0 {
+														settings = maps.Clone(prev.Settings)
+													}
+												} else {
+													cfg.ID = st.connectorEditingID
+												}
+											}
+										} else if prev, ok := existingByKind[confMeta.Kind]; ok {
 											cfg = prev
 											cfg.Kind = confMeta.Kind
 											cfg.Enabled = true
@@ -2912,8 +3111,12 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 												delete(settings, "urls")
 											}
 										}
-										if nm := strings.TrimSpace(st.connectorCustomName.Peek()); nm != "" && confMeta.Kind == bots.ConnectorMCP {
-											settings["name"] = nm
+										if confMeta.Kind == bots.ConnectorMCP {
+											if nm := strings.TrimSpace(st.connectorCustomName.Peek()); nm != "" {
+												settings["name"] = nm
+											} else {
+												delete(settings, "name")
+											}
 										}
 										endpointTokens := map[string]string{}
 										for _, p := range confMeta.MCPPresets {
@@ -2935,7 +3138,9 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 											return
 										}
 										st.connectorConfiguring = ""
-										a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": a.botConnectorName(confMeta.Kind)}))
+										st.connectorEditingID = ""
+										toastName := cfg.DisplayName(a.botConnectorName(confMeta.Kind))
+										a.showToast(a.tf("bots.toastConnectorEnabled", map[string]any{"kind": toastName}))
 										a.markBots()
 									})
 								}

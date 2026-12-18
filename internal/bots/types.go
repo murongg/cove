@@ -8,6 +8,7 @@ package bots
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -221,6 +222,7 @@ type ActivityEntry struct {
 // ConnectorConfig holds non-secret settings for one Bot connector.
 // Tokens/secrets are referenced via SecretRef and stored in SecretStore.
 type ConnectorConfig struct {
+	ID        string            `json:"id,omitempty"` // Unique instance ID for multi-instance kinds (e.g. ConnectorMCP)
 	Kind      ConnectorKind     `json:"kind"`
 	Enabled   bool              `json:"enabled"`
 	Target    string            `json:"target,omitempty"`
@@ -228,6 +230,56 @@ type ConnectorConfig struct {
 	HookID    string            `json:"hook_id,omitempty"`
 	SecretRef string            `json:"secret_ref,omitempty"`
 	Settings  map[string]string `json:"settings,omitempty"` // non-secret metadata e.g. app_id, chat_id
+}
+
+// IsMultiInstanceConnectorKind reports whether a Bot may attach multiple
+// independent instances of kind (each with its own ID and SecretRef).
+func IsMultiInstanceConnectorKind(kind ConnectorKind) bool {
+	return kind == ConnectorMCP
+}
+
+// Key returns the stable per-bot identifier for this connector: its unique ID
+// when set, or its Kind for single-instance connectors.
+func (c ConnectorConfig) Key() string {
+	if id := strings.TrimSpace(c.ID); id != "" {
+		return id
+	}
+	return string(c.Kind)
+}
+
+// DisplayName returns the custom user-assigned name for Custom MCP connectors,
+// falling back to fallback when unset or for non-custom kinds.
+func (c ConnectorConfig) DisplayName(fallback string) string {
+	if c.Kind == ConnectorMCP {
+		if nm := strings.TrimSpace(c.Settings["name"]); nm != "" {
+			return nm
+		}
+	}
+	return fallback
+}
+
+// NormalizeConnectorIDs assigns deterministic fallback IDs in-place to legacy
+// multi-instance connectors loaded without an ID so Desktop and Resident agree
+// on their identity without mutating existing SecretRefs.
+func NormalizeConnectorIDs(conns []ConnectorConfig) {
+	used := map[string]bool{}
+	for _, c := range conns {
+		if id := strings.TrimSpace(c.ID); id != "" {
+			used[id] = true
+		}
+	}
+	for i := range conns {
+		if !IsMultiInstanceConnectorKind(conns[i].Kind) || strings.TrimSpace(conns[i].ID) != "" {
+			continue
+		}
+		base := string(conns[i].Kind)
+		cand := base
+		for n := 2; used[cand]; n++ {
+			cand = base + "_" + strconv.Itoa(n)
+		}
+		conns[i].ID = cand
+		used[cand] = true
+	}
 }
 
 // BotChat represents one conversation lane under a Bot (Home or external channel thread).

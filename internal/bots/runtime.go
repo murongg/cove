@@ -1236,6 +1236,50 @@ func (m *Manager) ReassignItem(fromBotID, itemID, targetBotOrMe string) (wokeTar
 	return true, nil
 }
 
+// findConnectorForConfig locates the existing connector entry that cfg updates.
+// For multi-instance kinds (e.g. ConnectorMCP), an empty cfg.ID intentionally
+// signals creating a brand-new instance rather than overwriting an existing one.
+func findConnectorForConfig(bot *Bot, cfg ConnectorConfig) (int, ConnectorConfig, bool) {
+	if bot == nil {
+		return -1, ConnectorConfig{}, false
+	}
+	if IsMultiInstanceConnectorKind(cfg.Kind) {
+		id := strings.TrimSpace(cfg.ID)
+		if id == "" {
+			return -1, ConnectorConfig{}, false
+		}
+		for i, existing := range bot.Connectors {
+			if existing.Kind == cfg.Kind && existing.Key() == id {
+				return i, existing, true
+			}
+		}
+		return -1, ConnectorConfig{}, false
+	}
+	for i, existing := range bot.Connectors {
+		if existing.Kind == cfg.Kind {
+			return i, existing, true
+		}
+	}
+	return -1, ConnectorConfig{}, false
+}
+
+func newConnectorInstanceID(bot *Bot, kind ConnectorKind) string {
+	used := map[string]bool{}
+	if bot != nil {
+		for _, c := range bot.Connectors {
+			if id := strings.TrimSpace(c.ID); id != "" {
+				used[id] = true
+			}
+		}
+	}
+	for {
+		cand := string(kind) + "_" + newID()[:8]
+		if !used[cand] {
+			return cand
+		}
+	}
+}
+
 // ConfigureConnectorWithEndpointSecrets configures cfg while merging an optional
 // shared default token and per-endpoint token overrides into SecretStore so previously
 // stored tokens for other active endpoints are preserved when editing.
@@ -1248,22 +1292,25 @@ func (m *Manager) ConfigureConnectorWithEndpointSecrets(botID string, cfg Connec
 	if bot := m.findBotLocked(botID); bot != nil && m.secrets != nil {
 		ref := cfg.SecretRef
 		if ref == "" {
-			for _, existing := range bot.Connectors {
-				if existing.Kind == cfg.Kind && existing.SecretRef != "" {
-					ref = existing.SecretRef
-					break
-				}
+			if _, existing, ok := findConnectorForConfig(bot, cfg); ok && existing.SecretRef != "" {
+				ref = existing.SecretRef
 			}
 		}
 		if ref == "" {
 			if IsReusableConnectorKind(cfg.Kind) {
 				ref = sharedConnectorSecretRef(cfg.Kind)
+			} else if IsMultiInstanceConnectorKind(cfg.Kind) {
+				if id := strings.TrimSpace(cfg.ID); id != "" {
+					ref = fmt.Sprintf("bot/%s/connector/%s/%s", bot.Slug, cfg.Kind, id)
+				}
 			} else {
 				ref = fmt.Sprintf("bot/%s/connector/%s", bot.Slug, cfg.Kind)
 			}
 		}
-		if raw, err := m.secrets.Get(ref); err == nil {
-			existingRaw = raw
+		if ref != "" {
+			if raw, err := m.secrets.Get(ref); err == nil {
+				existingRaw = raw
+			}
 		}
 	}
 	m.mu.RUnlock()
@@ -1281,7 +1328,12 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 		m.endEdit()
 		return ConnectorConfig{}, errors.New("bot not found")
 	}
-	if prev, ok := findConnector(bot, cfg.Kind); ok {
+	cfg.ID = strings.TrimSpace(cfg.ID)
+	existingIdx, prev, hasPrev := findConnectorForConfig(bot, cfg)
+	if IsMultiInstanceConnectorKind(cfg.Kind) && cfg.ID == "" {
+		cfg.ID = newConnectorInstanceID(bot, cfg.Kind)
+	}
+	if hasPrev {
 		if cfg.HookID == "" && prev.HookID != "" {
 			cfg.HookID = prev.HookID
 		}
@@ -1297,6 +1349,8 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 			// Share one SecretStore entry across all Bots for this catalog app so
 			// other Bots attach in 1 click and rotating OAuth refresh tokens stay in sync.
 			cfg.SecretRef = sharedConnectorSecretRef(cfg.Kind)
+		} else if IsMultiInstanceConnectorKind(cfg.Kind) {
+			cfg.SecretRef = fmt.Sprintf("bot/%s/connector/%s/%s", bot.Slug, cfg.Kind, cfg.ID)
 		} else {
 			cfg.SecretRef = fmt.Sprintf("bot/%s/connector/%s", bot.Slug, cfg.Kind)
 		}
@@ -1316,15 +1370,9 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 		cfg.Target = fmt.Sprintf("/api/bots/%s/hooks/%s", bot.Slug, cfg.HookID)
 	}
 	prevConnectors := slices.Clone(bot.Connectors)
-	replaced := false
-	for i := range bot.Connectors {
-		if bot.Connectors[i].Kind == cfg.Kind {
-			bot.Connectors[i] = cfg
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
+	if hasPrev {
+		bot.Connectors[existingIdx] = cfg
+	} else {
 		bot.Connectors = append(bot.Connectors, cfg)
 	}
 	if cfg.Enabled && !liveChannel(cfg.Kind) {
@@ -1632,8 +1680,14 @@ func (m *Manager) UpdateOfferConnectStatus(botID, chatID, msgID, status string) 
 	return err
 }
 
-// RemoveConnector deletes a configured connector from a bot and reconciles live loops.
+// RemoveConnector deletes all configured connectors of kind from a bot and reconciles live loops.
 func (m *Manager) RemoveConnector(botID string, kind ConnectorKind) error {
+	return m.RemoveConnectorByID(botID, kind, "")
+}
+
+// RemoveConnectorByID deletes one specific connector instance when id is non-empty,
+// or all connectors matching kind when id is empty.
+func (m *Manager) RemoveConnectorByID(botID string, kind ConnectorKind, id string) error {
 	if err := m.beginEdit(botID); err != nil {
 		return err
 	}
@@ -1642,7 +1696,14 @@ func (m *Manager) RemoveConnector(botID string, kind ConnectorKind) error {
 		m.endEdit()
 		return errors.New("bot not found")
 	}
+	id = strings.TrimSpace(id)
 	bot.Connectors = slices.DeleteFunc(bot.Connectors, func(c ConnectorConfig) bool {
+		if id != "" {
+			if kind != "" && c.Kind != kind {
+				return false
+			}
+			return c.Key() == id
+		}
 		return c.Kind == kind
 	})
 	err := m.store.SaveBot(bot)
@@ -1725,6 +1786,27 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		})
 	}
 
+	// Track server names across all connectors on the bot so multiple custom MCPs
+	// with empty or colliding names never overwrite each other in downstream CLI configs.
+	usedNames := map[string]bool{}
+	claimServerName := func(base string) string {
+		base = strings.TrimSpace(base)
+		if base == "" {
+			base = "mcp"
+		}
+		if !usedNames[base] {
+			usedNames[base] = true
+			return base
+		}
+		for n := 2; ; n++ {
+			cand := fmt.Sprintf("%s-%d", base, n)
+			if !usedNames[cand] {
+				usedNames[cand] = true
+				return cand
+			}
+		}
+	}
+
 	var servers []map[string]any
 	for _, c := range conns {
 		if !c.Enabled {
@@ -1745,8 +1827,9 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 			if cmd == "" {
 				continue
 			}
+			srvName := claimServerName(name)
 			entry := map[string]any{
-				"name":    name,
+				"name":    srvName,
 				"type":    "stdio",
 				"command": cmd,
 			}
@@ -1811,7 +1894,6 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 			}
 		}
 		authHeader := authHeaderByKind[c.Kind]
-		usedNames := map[string]bool{}
 		for i, mcpURL := range urls {
 			srvName := name
 			if pid := presetIDByURL[c.Kind][mcpURL]; pid != "" {
@@ -1819,10 +1901,7 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 			} else if len(urls) > 1 {
 				srvName = fmt.Sprintf("%s-%d", name, i+1)
 			}
-			if usedNames[srvName] {
-				srvName = fmt.Sprintf("%s-%d", srvName, i+1)
-			}
-			usedNames[srvName] = true
+			srvName = claimServerName(srvName)
 			entry := map[string]any{
 				"name": srvName,
 				"type": "http",
@@ -1913,6 +1992,12 @@ func parseMCPStdioEnv(raw string) map[string]string {
 // Registration login against mcpURL via an ephemeral 127.0.0.1 callback server,
 // stores the resulting token blob strictly in SecretStore, and enables the connector.
 func (m *Manager) AuthorizeMCPConnector(ctx context.Context, botID string, kind ConnectorKind, mcpURL, customName string, httpClient *http.Client, openBrowser func(string) error) (ConnectorConfig, error) {
+	return m.AuthorizeMCPConnectorWithID(ctx, botID, kind, "", mcpURL, customName, httpClient, openBrowser)
+}
+
+// AuthorizeMCPConnectorWithID is like AuthorizeMCPConnector, targeting a specific
+// connector instance ID when editing an existing multi-instance Custom MCP.
+func (m *Manager) AuthorizeMCPConnectorWithID(ctx context.Context, botID string, kind ConnectorKind, connectorID, mcpURL, customName string, httpClient *http.Client, openBrowser func(string) error) (ConnectorConfig, error) {
 	mcpURL = strings.TrimSpace(mcpURL)
 	if mcpURL == "" {
 		for _, meta := range ConnectorCatalog() {
@@ -1941,6 +2026,7 @@ func (m *Manager) AuthorizeMCPConnector(ctx context.Context, botID string, kind 
 		settings["name"] = strings.TrimSpace(customName)
 	}
 	return m.ConfigureConnector(botID, ConnectorConfig{
+		ID:       strings.TrimSpace(connectorID),
 		Kind:     kind,
 		Enabled:  true,
 		Target:   mcpURL,

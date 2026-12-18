@@ -384,11 +384,14 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 
 	for _, conn := range b.Connectors {
 		c := conn
+		cKey := c.Key()
 		meta := metaByKind[c.Kind]
-		name := a.botConnectorName(c.Kind)
+		name := c.DisplayName(a.botConnectorName(c.Kind))
 		transport := a.botConnectorTransport(c.Kind, meta.Transport)
 		if bots.IsCLIConnector(c) {
 			transport = a.tf("bots.apps.cliModeTarget", map[string]any{"bin": strings.Join(bots.CLIBinariesFromConfig(c), ", ")})
+		} else if c.Kind == bots.ConnectorMCP && (strings.EqualFold(strings.TrimSpace(c.Settings["transport"]), "stdio") || strings.TrimSpace(c.Settings["command"]) != "") {
+			transport = a.t("bots.apps.mcpStdio")
 		} else if urls := bots.MCPURLsFromConfig(c); len(urls) > 1 {
 			transport = a.tf("bots.apps.multiMCPTarget", map[string]any{"count": len(urls)})
 		}
@@ -396,7 +399,7 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 		how = strings.ReplaceAll(strings.ReplaceAll(how, "{slug}", b.Slug), "{name}", b.Name)
 		how = strings.ReplaceAll(how, "{hook_id}", c.HookID)
 		swSig := ui.NewSignal(c.Enabled)
-		components.Card(pal).Key("connector-" + b.ID + "-" + string(c.Kind)).Style(s.Padding(10, 12)).Children(func() {
+		components.Card(pal).Key("connector-" + b.ID + "-" + cKey).Style(s.Padding(10, 12)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -407,7 +410,7 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 						})
 					})
 					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-						components.Switch(pal, "conn-sw-"+string(c.Kind), swSig, name, func(on bool) {
+						components.Switch(pal, "conn-sw-"+cKey, swSig, name, func(on bool) {
 							prev := c.Enabled
 							c.Enabled = on
 							if _, err := mgr.ConfigureConnector(b.ID, c, ""); err != nil {
@@ -417,8 +420,11 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 								a.markBots()
 							}
 						})
-						components.IconButton(pal, a.t("bots.apps.disconnect"), icons.trash, false).Key("conn-rm-" + string(c.Kind)).OnClick(func() {
-							if err := mgr.RemoveConnector(b.ID, c.Kind); err != nil {
+						components.IconButton(pal, a.t("bots.apps.edit")+" "+name, icons.edit, false).Key("conn-edit-" + cKey).Tooltip(a.t("bots.apps.edit")).OnClick(func() {
+							a.openEditConnectorModal(b, c)
+						})
+						components.IconButton(pal, a.t("bots.apps.disconnect")+" "+name, icons.trash, false).Key("conn-rm-" + cKey).Tooltip(a.t("bots.apps.disconnect")).OnClick(func() {
+							if err := mgr.RemoveConnectorByID(b.ID, c.Kind, c.ID); err != nil {
 								a.showToast(err.Error())
 								a.markBots()
 							}

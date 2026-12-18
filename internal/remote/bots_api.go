@@ -1329,11 +1329,12 @@ func (s *Server) handleRemoveBotConnector(w http.ResponseWriter, r *http.Request
 		return
 	}
 	kind := bots.ConnectorKind(r.PathValue("kind"))
-	if err := bh.mgr.RemoveConnector(r.PathValue("id"), kind); err != nil {
+	connID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if err := bh.mgr.RemoveConnectorByID(r.PathValue("id"), kind, connID); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": kind})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": kind, "id": connID})
 }
 
 func (s *Server) handleAllowBlockedBotSender(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
