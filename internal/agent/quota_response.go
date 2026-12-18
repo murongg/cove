@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +26,13 @@ type QuotaWindow struct {
 	ResetsAt    time.Time
 }
 
-var ErrQuotaUnavailable = errors.New("account usage unavailable")
+var (
+	ErrQuotaUnavailable = errors.New("account usage unavailable")
+	ErrQuotaOSKeychain  = errors.New("account credentials locked in OS keychain")
+	ErrQuotaNoPlan      = errors.New("no coding plan active for account")
+)
+
+var zcodeNoPlanRe = regexp.MustCompile(`(?i)(不存在\s*coding\s*plan|no\s+coding\s+plan)`)
 
 const (
 	quotaFiveHours = 5 * 60
@@ -279,9 +286,14 @@ func parseHermesQuota(data []byte) (Quota, error) {
 }
 
 func parseZCodeQuota(data []byte) (Quota, error) {
+	return parseZCodeQuotaAt(data, time.Now())
+}
+
+func parseZCodeQuotaAt(data []byte, now time.Time) (Quota, error) {
 	var reply struct {
-		Success bool `json:"success"`
-		Code    int  `json:"code"`
+		Success bool   `json:"success"`
+		Code    int    `json:"code"`
+		Msg     string `json:"msg"`
 		Data    struct {
 			Plan   string `json:"level"`
 			Limits []struct {
@@ -298,6 +310,11 @@ func parseZCodeQuota(data []byte) (Quota, error) {
 	}
 	if err := json.Unmarshal(data, &reply); err != nil {
 		return Quota{}, err
+	}
+	// Personal endpoint returns code 500 with a "no coding plan" message for Team-only
+	// or non-Coding-Plan accounts; signal ErrQuotaNoPlan so zcodeWeb can probe Team plans.
+	if reply.Code == 500 && zcodeNoPlanRe.MatchString(reply.Msg) {
+		return Quota{}, ErrQuotaNoPlan
 	}
 	if !reply.Success || (reply.Code != 0 && reply.Code != 200) {
 		return Quota{}, ErrQuotaUnavailable
@@ -330,6 +347,10 @@ func parseZCodeQuota(data []byte) (Quota, error) {
 		var reset time.Time
 		if w.Reset > 0 {
 			reset = time.UnixMilli(w.Reset)
+			// Guard against anomalous far-future reset timestamps on the 5-hour window.
+			if minutes == quotaFiveHours && reset.After(now.Add(301*time.Minute)) {
+				reset = time.Time{}
+			}
 		}
 		q.addWindow("", minutes, used, reset)
 	}

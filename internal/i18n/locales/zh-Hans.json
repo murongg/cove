@@ -54,6 +54,8 @@
   "quota.refresh": "刷新额度",
   "quota.loading": "正在查询额度…",
   "quota.unavailable": "暂无可用额度",
+  "quota.keychainLocked": "凭据存于系统钥匙串，无法读取",
+  "quota.noPlan": "无可用 Coding Plan 套餐",
   "quota.failed": "无法刷新额度",
   "quota.retry": "{time} 后可重试",
   "quota.plan": "套餐 {plan}",

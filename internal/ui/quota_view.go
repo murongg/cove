@@ -189,6 +189,10 @@ func (a *App) quotaStatus(p Provider, entry *quotaEntry) string {
 		return a.tf("quota.retry", map[string]any{"time": quotaLocalTime(a.quota.retryAt[p])})
 	case entry == nil || entry.cancel != nil:
 		return a.t("quota.loading")
+	case errors.Is(entry.err, agent.ErrQuotaOSKeychain):
+		return a.t("quota.keychainLocked")
+	case errors.Is(entry.err, agent.ErrQuotaNoPlan):
+		return a.t("quota.noPlan")
 	case errors.Is(entry.err, agent.ErrQuotaUnavailable):
 		return a.t("quota.unavailable")
 	case entry.err != nil:

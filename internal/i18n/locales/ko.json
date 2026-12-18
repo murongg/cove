@@ -54,6 +54,8 @@
   "quota.refresh": "사용량 새로고침",
   "quota.loading": "사용량 확인 중…",
   "quota.unavailable": "사용량을 확인할 수 없음",
+  "quota.keychainLocked": "OS 키체인의 자격 증명을 읽을 수 없음",
+  "quota.noPlan": "활성 Coding Plan 요금제 없음",
   "quota.failed": "사용량을 새로고침할 수 없음",
   "quota.retry": "{time} 이후 다시 시도",
   "quota.plan": "요금제 {plan}",

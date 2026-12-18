@@ -18,13 +18,14 @@ import (
 )
 
 const (
-	maxQuotaResponse = 1024 * 1024
-	quotaHTTPTimeout = 10 * time.Second
-	codexUsageURL    = "https://chatgpt.com/backend-api/wham/usage"
-	claudeUsageURL   = "https://api.anthropic.com/api/oauth/usage"
-	openCodeUsageURL = "https://opencode.ai/zen/go/v1/usage"
-	grokUsageURL     = "https://cli-chat-proxy.grok.com/v1/billing"
-	zcodeUsagePath   = "/api/monitor/usage/quota/limit"
+	maxQuotaResponse      = 1024 * 1024
+	quotaHTTPTimeout      = 10 * time.Second
+	codexUsageURL         = "https://chatgpt.com/backend-api/wham/usage"
+	claudeUsageURL        = "https://api.anthropic.com/api/oauth/usage"
+	openCodeUsageURL      = "https://opencode.ai/zen/go/v1/usage"
+	grokUsageURL          = "https://cli-chat-proxy.grok.com/v1/billing"
+	zcodeUsagePath        = "/api/monitor/usage/quota/limit"
+	zcodeCustomerInfoPath = "/api/biz/customer/getCustomerInfo"
 )
 
 var (
@@ -141,16 +142,16 @@ func readQuotaBytes(r io.Reader) ([]byte, error) {
 	return raw, err
 }
 
-func (s quotaSource) fetch(ctx context.Context, url, token string, headers map[string]string, parse func([]byte) (Quota, error)) (Quota, error) {
+func (s quotaSource) fetchBytes(ctx context.Context, url, token string, headers map[string]string) ([]byte, error) {
 	if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n") {
-		return Quota{}, ErrQuotaUnavailable
+		return nil, ErrQuotaUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, quotaHTTPTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return Quota{}, errQuotaRead
+		return nil, errQuotaRead
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -162,24 +163,32 @@ func (s quotaSource) fetch(ctx context.Context, url, token string, headers map[s
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
-		return Quota{}, errQuotaRead
+		return nil, errQuotaRead
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return Quota{}, errQuotaAuth
+		return nil, errQuotaAuth
 	case http.StatusTooManyRequests:
-		return Quota{}, &QuotaRateLimit{RetryAt: quotaRetryAt(res.Header.Get("Retry-After"), time.Now())}
+		return nil, &QuotaRateLimit{RetryAt: quotaRetryAt(res.Header.Get("Retry-After"), time.Now())}
 	case http.StatusOK:
 	default:
-		return Quota{}, errQuotaRead
+		return nil, errQuotaRead
 	}
 	data, err := readQuotaBytes(res.Body)
 	if err != nil {
-		return Quota{}, errQuotaRead
+		return nil, errQuotaRead
+	}
+	return data, nil
+}
+
+func (s quotaSource) fetch(ctx context.Context, url, token string, headers map[string]string, parse func([]byte) (Quota, error)) (Quota, error) {
+	data, err := s.fetchBytes(ctx, url, token, headers)
+	if err != nil {
+		return Quota{}, err
 	}
 	q, err := parse(data)
-	if err != nil && !errors.Is(err, ErrQuotaUnavailable) {
+	if err != nil && !errors.Is(err, ErrQuotaUnavailable) && !errors.Is(err, ErrQuotaNoPlan) && !errors.Is(err, ErrQuotaOSKeychain) {
 		return Quota{}, errQuotaRead
 	}
 	return q, err

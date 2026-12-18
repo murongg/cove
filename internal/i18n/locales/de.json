@@ -54,6 +54,8 @@
   "quota.refresh": "Nutzung aktualisieren",
   "quota.loading": "Nutzung wird abgefragt…",
   "quota.unavailable": "Nutzung nicht verfügbar",
+  "quota.keychainLocked": "Zugangsdaten im System-Schlüsselbund",
+  "quota.noPlan": "Kein aktiver Coding Plan",
   "quota.failed": "Nutzung konnte nicht aktualisiert werden",
   "quota.retry": "Nach {time} erneut versuchen",
   "quota.plan": "Tarif {plan}",

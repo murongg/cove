@@ -302,15 +302,8 @@ func zcodeQuotaHost(base string) string {
 		return ""
 	}
 	switch u.Hostname() {
-	case "api.z.ai", "open.bigmodel.cn":
+	case "api.z.ai", "open.bigmodel.cn", "dev.bigmodel.cn":
 		return u.Hostname()
 	}
 	return ""
-}
-
-func (s quotaSource) zcodeWeb(ctx context.Context, host, key string) (Quota, error) {
-	if host == "" || strings.HasPrefix(strings.TrimSpace(key), "!") {
-		return Quota{}, ErrQuotaUnavailable
-	}
-	return s.fetch(ctx, "https://"+host+zcodeUsagePath, key, map[string]string{"Authorization": key}, parseZCodeQuota)
 }

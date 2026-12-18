@@ -54,6 +54,8 @@
   "quota.refresh": "Refresh usage",
   "quota.loading": "Checking usage…",
   "quota.unavailable": "Usage unavailable",
+  "quota.keychainLocked": "Credentials locked in OS keychain",
+  "quota.noPlan": "No active Coding Plan",
   "quota.failed": "Could not refresh usage",
   "quota.retry": "Try again after {time}",
   "quota.plan": "Plan {plan}",

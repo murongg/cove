@@ -7,12 +7,15 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -38,7 +41,7 @@ func TestQuotaResponses(t *testing.T) {
 		{"Antigravity", parseAntigravityQuota, `log line` + "\n" + `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Example pool","buckets":[{"window":"5h","remaining_fraction":0.75,"reset_time":"` + reset + `"}]}]}}}`, 25, 300, ""},
 		{"OpenCode Go", parseOpenCodeQuota, `{"usage":{"rolling":{"percent":25,"resetsAt":"` + reset + `"},"weekly":{"percent":41,"resetsAt":"` + reset + `"}}}`, 25, 300, ""},
 		{"Hermes", parseHermesQuota, `{"provider":"example-provider","plan":"test-plan","windows":[{"label":"Example window","used_percent":25,"resets_at":"` + reset + `"}]}`, 25, 0, "test-plan"},
-		{"ZCode", parseZCodeQuota, `{"success":true,"data":{"level":"test-plan","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"usage":200,"remaining":150,"nextResetTime":1893456000000}]}}`, 25, 300, "test-plan"},
+		{"ZCode", func(data []byte) (Quota, error) { return parseZCodeQuotaAt(data, wantReset.Add(-2*time.Hour)) }, `{"success":true,"data":{"level":"test-plan","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"usage":200,"remaining":150,"nextResetTime":1893456000000}]}}`, 25, 300, "test-plan"},
 		{"Grok", parseGrokQuota, `{"config":{"subscriptionTier":"test-plan","creditUsagePercent":25,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"` + reset + `"}}}`, 25, 10080, "test-plan"},
 	}
 	for _, tt := range tests {
@@ -304,13 +307,21 @@ func TestZCodeV2UsesSelectedCodingPlan(t *testing.T) {
 		}
 		return ""
 	}}
-	_, key, configured := source.zcodeV2Login(dir)
-	if key != "mock-plan-key" || !configured {
-		t.Fatal("the selected ZCode Coding Plan credential was not resolved")
+	_, key, configured, err := source.zcodeV2Login(dir)
+	if err != nil || key != "mock-plan-key" || !configured {
+		t.Fatalf("the selected ZCode Coding Plan credential was not resolved: key=%q configured=%t err=%v", key, configured, err)
 	}
 	write("provider_config.json", []byte(`{"schemaVersion":1,"config":{"defaultModelSelection":{"providerId":"example-custom"}}}`))
-	if _, key, configured := source.zcodeV2Login(dir); key != "" || !configured {
-		t.Fatal("custom provider incorrectly fell back to a Coding Plan account")
+	if _, key, configured, err := source.zcodeV2Login(dir); key != "" || !configured || !errors.Is(err, ErrQuotaNoPlan) {
+		t.Fatalf("custom provider = key:%q configured:%t err:%v, want ErrQuotaNoPlan", key, configured, err)
+	}
+	write("provider_config.json", []byte(`{"schemaVersion":0,"config":{"defaultModelSelection":{"providerId":"`+id+`"}}}`))
+	if _, key, configured, err := source.zcodeV2Login(dir); err != nil || key != "mock-plan-key" || !configured {
+		t.Fatalf("schemaVersion 0 should be accepted: key=%q configured=%t err=%v", key, configured, err)
+	}
+	write("provider_config.json", []byte(`{"schemaVersion":2,"config":{"defaultModelSelection":{"providerId":"`+id+`"}}}`))
+	if _, key, configured, err := source.zcodeV2Login(dir); key != "" || configured || err != nil {
+		t.Fatalf("unknown schemaVersion 2 should be ignored: key=%q configured=%t err=%v", key, configured, err)
 	}
 }
 
@@ -372,5 +383,466 @@ func TestQuotaHTTPDoesNotFollowRedirectsAndHonorsRetryAfter(t *testing.T) {
 	var limited *QuotaRateLimit
 	if !errors.As(err, &limited) || limited.RetryAt.Before(start.Add(90*time.Second)) || limited.RetryAt.After(time.Now().Add(90*time.Second)) {
 		t.Fatalf("rate limit = %+v, %v", limited, err)
+	}
+}
+
+func encryptZCodeV2(t *testing.T, mode, secret, plaintext string, seed byte) string {
+	t.Helper()
+	key := sha256.Sum256([]byte(secret))
+	fpSum := sha256.Sum256(key[:])
+	fp := hex.EncodeToString(fpSum[:])[:24]
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	nonce[0] = seed
+	sealed := gcm.Seal(nil, nonce, []byte(plaintext), nil)
+	ciphertext, tag := sealed[:len(plaintext)], sealed[len(plaintext):]
+	encode := base64.RawURLEncoding.EncodeToString
+	return "enc:v2:" + mode + ":" + fp + ":" + encode(nonce) + "." + encode(tag) + "." + encode(ciphertext)
+}
+
+func TestZCodeV2EnvAndOSCredentials(t *testing.T) {
+	const id = zcodeChinaPlan
+	secret32 := strings.Repeat("s", 32)
+	setup := func(t *testing.T, creds map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		v2 := filepath.Join(dir, "v2")
+		if err := os.Mkdir(v2, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v2, "provider_config.json"),
+			[]byte(`{"schemaVersion":1,"config":{"defaultModelSelection":{"providerId":"`+id+`"}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v2, "credentials.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	makeCreds := func(mode, secret string) map[string]string {
+		return map[string]string{
+			"account-provider:" + id + ":identity":                                        encryptZCodeV2(t, mode, secret, "test@example.test", 1),
+			"account-provider:coding-plan:" + id + ":account:test%40example.test:api-key": encryptZCodeV2(t, mode, secret, "mock-v2-key", 2),
+		}
+	}
+
+	t.Run("enc:v2:env via ZCODE_CREDENTIAL_SECRET", func(t *testing.T) {
+		dir := setup(t, makeCreds("env", secret32))
+		s := quotaSource{getenv: func(k string) string {
+			if k == "ZCODE_CREDENTIAL_SECRET" {
+				return secret32
+			}
+			return ""
+		}}
+		host, key, configured, err := s.zcodeV2Login(dir)
+		if err != nil || !configured || host != "open.bigmodel.cn" || key != "mock-v2-key" {
+			t.Fatalf("got host=%q key=%q configured=%t err=%v", host, key, configured, err)
+		}
+	})
+
+	t.Run("enc:v2:env via ZCODE_CREDENTIAL_SECRET_FILE preserves raw trailing newline", func(t *testing.T) {
+		secretWithNewline := secret32 + "\n"
+		dir := setup(t, makeCreds("env", secretWithNewline))
+		secretFile := filepath.Join(t.TempDir(), "custom-secret")
+		if err := os.WriteFile(secretFile, []byte(secretWithNewline), 0644); err != nil {
+			t.Fatal(err)
+		}
+		s := quotaSource{getenv: func(k string) string {
+			if k == "ZCODE_CREDENTIAL_SECRET_FILE" {
+				return secretFile
+			}
+			return ""
+		}}
+		_, key, configured, err := s.zcodeV2Login(dir)
+		if err != nil || !configured || key != "mock-v2-key" {
+			t.Fatalf("got key=%q configured=%t err=%v", key, configured, err)
+		}
+		// Credentials encrypted without the trailing newline must not match the file with a newline.
+		trimmedDir := setup(t, makeCreds("env", secret32))
+		if _, _, _, err := s.zcodeV2Login(trimmedDir); !errors.Is(err, errQuotaRead) {
+			t.Fatalf("mismatched newline err = %v, want errQuotaRead", err)
+		}
+	})
+
+	t.Run("enc:v2:env rejects conflicting secret env and file, and preserves raw env secret", func(t *testing.T) {
+		secretWithSpace := secret32 + " \n"
+		dir := setup(t, makeCreds("env", secretWithSpace))
+		sRaw := quotaSource{getenv: func(k string) string {
+			if k == "ZCODE_CREDENTIAL_SECRET" {
+				return secretWithSpace
+			}
+			return ""
+		}}
+		_, key, configured, err := sRaw.zcodeV2Login(dir)
+		if err != nil || !configured || key != "mock-v2-key" {
+			t.Fatalf("raw env secret failed: key=%q configured=%t err=%v", key, configured, err)
+		}
+
+		secretFile := filepath.Join(t.TempDir(), "conflict-secret")
+		if err := os.WriteFile(secretFile, []byte(secretWithSpace), 0600); err != nil {
+			t.Fatal(err)
+		}
+		sConflict := quotaSource{getenv: func(k string) string {
+			switch k {
+			case "ZCODE_CREDENTIAL_SECRET":
+				return secretWithSpace
+			case "ZCODE_CREDENTIAL_SECRET_FILE":
+				return secretFile
+			}
+			return ""
+		}}
+		if _, _, _, err := sConflict.zcodeV2Login(dir); !errors.Is(err, errQuotaRead) {
+			t.Fatalf("conflicting secret env + file err = %v, want errQuotaRead", err)
+		}
+	})
+
+	t.Run("enc:v2:env via default credential-secret file and permission/size checks", func(t *testing.T) {
+		dir := setup(t, makeCreds("env", secret32))
+		secretPath := filepath.Join(dir, "v2", "credential-secret")
+		if err := os.WriteFile(secretPath, []byte(secret32), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s := quotaSource{getenv: func(string) string { return "" }}
+		_, key, configured, err := s.zcodeV2Login(dir)
+		if err != nil || !configured || key != "mock-v2-key" {
+			t.Fatalf("valid default secret file failed: key=%q configured=%t err=%v", key, configured, err)
+		}
+
+		// Too short (<32 bytes) must be rejected.
+		if err := os.WriteFile(secretPath, []byte("short-secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := s.zcodeV2Login(dir); !errors.Is(err, errQuotaRead) {
+			t.Fatalf("short secret file err = %v, want errQuotaRead", err)
+		}
+
+		// Too long (>4096 bytes) must be rejected.
+		if err := os.WriteFile(secretPath, []byte(strings.Repeat("x", 4097)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := s.zcodeV2Login(dir); !errors.Is(err, errQuotaRead) {
+			t.Fatalf("oversized secret file err = %v, want errQuotaRead", err)
+		}
+
+		// Group/world-readable default file on non-Windows must be rejected.
+		if runtime.GOOS != "windows" {
+			if err := os.WriteFile(secretPath, []byte(secret32), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(secretPath, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := s.zcodeV2Login(dir); !errors.Is(err, errQuotaRead) {
+				t.Fatalf("world-readable default secret file err = %v, want errQuotaRead", err)
+			}
+		}
+	})
+
+	t.Run("enc:v2:env wrong fingerprint or malformed enc returns errQuotaRead", func(t *testing.T) {
+		dir := setup(t, makeCreds("env", secret32))
+		s := quotaSource{getenv: func(k string) string {
+			if k == "ZCODE_CREDENTIAL_SECRET" {
+				return strings.Repeat("w", 32)
+			}
+			return ""
+		}}
+		if _, _, _, err := s.zcodeV2Login(dir); !errors.Is(err, errQuotaRead) {
+			t.Fatalf("wrong secret err = %v, want errQuotaRead", err)
+		}
+
+		badDir := setup(t, map[string]string{
+			"account-provider:" + id + ":identity": "enc:v9:corrupt",
+		})
+		if _, _, _, err := s.zcodeV2Login(badDir); !errors.Is(err, errQuotaRead) {
+			t.Fatalf("malformed enc err = %v, want errQuotaRead", err)
+		}
+	})
+
+	t.Run("enc:v2:os returns ErrQuotaOSKeychain", func(t *testing.T) {
+		dir := setup(t, makeCreds("os", secret32))
+		s := quotaSource{getenv: func(string) string { return "" }}
+		_, key, configured, err := s.zcodeV2Login(dir)
+		if !configured || key != "" || !errors.Is(err, ErrQuotaOSKeychain) {
+			t.Fatalf("got key=%q configured=%t err=%v, want ErrQuotaOSKeychain", key, configured, err)
+		}
+	})
+
+	t.Run("env var overrides work when v2 returns ErrQuotaOSKeychain or ErrQuotaNoPlan", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			setupDir func(t *testing.T) string
+			envName  string
+			wantHost string
+			wantErr  error
+		}{
+			{
+				name:     "os keychain",
+				setupDir: func(t *testing.T) string { return setup(t, makeCreds("os", secret32)) },
+				envName:  "BIGMODEL_API_KEY",
+				wantHost: "open.bigmodel.cn",
+				wantErr:  ErrQuotaOSKeychain,
+			},
+			{
+				name: "no plan provider",
+				setupDir: func(t *testing.T) string {
+					dir := t.TempDir()
+					v2 := filepath.Join(dir, "v2")
+					if err := os.Mkdir(v2, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(v2, "provider_config.json"),
+						[]byte(`{"schemaVersion":1,"config":{"defaultModelSelection":{"providerId":"custom-provider"}}}`), 0600); err != nil {
+						t.Fatal(err)
+					}
+					return dir
+				},
+				envName:  "ZAI_CODING_PLAN_API_KEY",
+				wantHost: "api.z.ai",
+				wantErr:  ErrQuotaNoPlan,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := tc.setupDir(t)
+				// Without env var override, returns the specific sentinel error.
+				noEnv := quotaSource{
+					getenv: func(k string) string {
+						if k == "ZCODE_HOME" {
+							return dir
+						}
+						return ""
+					},
+				}
+				if _, err := noEnv.zcode(t.Context()); !errors.Is(err, tc.wantErr) {
+					t.Fatalf("without env override err = %v, want %v", err, tc.wantErr)
+				}
+
+				// With explicit env var override, fetches quota using the env key.
+				var gotHost string
+				withEnv := quotaSource{
+					getenv: func(k string) string {
+						switch k {
+						case "ZCODE_HOME":
+							return dir
+						case tc.envName:
+							return "override-key"
+						}
+						return ""
+					},
+					http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+						gotHost = r.URL.Host
+						w := httptest.NewRecorder()
+						w.WriteString(`{"success":true,"data":{"level":"pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":33}]}}`)
+						return w.Result(), nil
+					})},
+				}
+				q, err := withEnv.zcode(t.Context())
+				if err != nil || gotHost != tc.wantHost || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 33 {
+					t.Fatalf("with env override: host=%q q=%+v err=%v", gotHost, q, err)
+				}
+			})
+		}
+	})
+}
+
+func TestZCodeQuotaHostAndHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		url  string
+		want string
+	}{
+		{"https://api.z.ai/api/paas/v4", "api.z.ai"},
+		{"https://open.bigmodel.cn/api/paas/v4", "open.bigmodel.cn"},
+		{"https://dev.bigmodel.cn/api/paas/v4", "dev.bigmodel.cn"},
+		{"https://evil.example.test/api", ""},
+		{"http://dev.bigmodel.cn/api", ""},
+		{"https://dev.bigmodel.cn:8443/api", ""},
+	} {
+		if got := zcodeQuotaHost(tc.url); got != tc.want {
+			t.Errorf("zcodeQuotaHost(%q) = %q, want %q", tc.url, got, tc.want)
+		}
+	}
+
+	var gotAcceptLang, gotContentType, gotAuth string
+	s := quotaSource{
+		http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+			gotAcceptLang = r.Header.Get("Accept-Language")
+			gotContentType = r.Header.Get("Content-Type")
+			gotAuth = r.Header.Get("Authorization")
+			w := httptest.NewRecorder()
+			w.WriteString(`{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":15}]}}`)
+			return w.Result(), nil
+		})},
+	}
+	if _, err := s.zcodeWeb(t.Context(), "dev.bigmodel.cn", "mock-key"); err != nil {
+		t.Fatalf("zcodeWeb err = %v", err)
+	}
+	if gotAcceptLang != "en-US,en" || gotContentType != "application/json" || gotAuth != "mock-key" {
+		t.Fatalf("headers = Accept-Language:%q Content-Type:%q Authorization:%q", gotAcceptLang, gotContentType, gotAuth)
+	}
+}
+
+func TestZCodeTeamCodingPlanFallback(t *testing.T) {
+	t.Run("falls back to team coding plan and caps at 3 unique printable-ASCII targets", func(t *testing.T) {
+		var attempts []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "team-key" ||
+				r.Header.Get("Accept-Language") != "en-US,en" ||
+				r.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("missing required ZCode headers on %s: %v", r.URL.RequestURI(), r.Header)
+			}
+			switch r.URL.Path {
+			case zcodeUsagePath:
+				if r.URL.Query().Get("type") == "" {
+					_, _ = w.Write([]byte(`{"success":false,"code":500,"msg":"当前用户不存在Coding Plan"}`))
+					return
+				}
+				if r.URL.Query().Get("type") != "2" {
+					t.Errorf("unexpected type query: %q", r.URL.Query().Get("type"))
+				}
+				org := r.Header.Get("bigmodel-organization")
+				proj := r.Header.Get("bigmodel-project")
+				attempts = append(attempts, org+"/"+proj)
+				if org == "org-2" && proj == "proj-2" {
+					_, _ = w.Write([]byte(`{"success":true,"code":200,"data":{"level":"team-pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":42}]}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"success":false,"code":500,"msg":"User has no coding plan"}`))
+			case zcodeCustomerInfoPath:
+				_, _ = w.Write([]byte(`{
+					"success": true,
+					"code": 200,
+					"data": {
+						"organizations": [
+							{
+								"organizationId": "org-1",
+								"projects": [
+									{"projectId": "proj-personal", "projectType": 1},
+									{"projectId": "proj-1", "projectType": 2},
+									{"projectId": "proj-1", "projectType": "2"},
+									{"projectId": "bad\nproj", "projectType": 2},
+									{"projectId": "非ASCII", "projectType": 2}
+								]
+							},
+							{
+								"organizationId": "org-2",
+								"projects": [
+									{"projectId": "proj-2", "projectType": "2"}
+								]
+							}
+						]
+					}
+				}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		netClient := server.Client()
+		s := quotaSource{
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				local, err := http.NewRequestWithContext(r.Context(), r.Method, server.URL+r.URL.RequestURI(), nil)
+				if err != nil {
+					return nil, err
+				}
+				local.Header = r.Header.Clone()
+				return netClient.Transport.RoundTrip(local)
+			})},
+		}
+		q, err := s.zcodeWeb(t.Context(), "open.bigmodel.cn", "team-key")
+		if err != nil || q.Plan != "team-pro" || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 42 {
+			t.Fatalf("team quota = %+v, err = %v", q, err)
+		}
+		if !slices.Equal(attempts, []string{"org-1/proj-1", "org-2/proj-2"}) {
+			t.Fatalf("team attempts = %v, want [org-1/proj-1 org-2/proj-2]", attempts)
+		}
+	})
+
+	t.Run("caps team probes at 3 and returns ErrQuotaNoPlan when none succeed", func(t *testing.T) {
+		var attempts []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case zcodeUsagePath:
+				if r.URL.Query().Get("type") == "2" {
+					attempts = append(attempts, r.Header.Get("bigmodel-organization")+"/"+r.Header.Get("bigmodel-project"))
+				}
+				_, _ = w.Write([]byte(`{"success":false,"code":500,"msg":"No Coding Plan found"}`))
+			case zcodeCustomerInfoPath:
+				_, _ = w.Write([]byte(`{
+					"success": true,
+					"code": 200,
+					"data": {
+						"organizations": [{
+							"organizationId": "org-a",
+							"projects": [
+								{"projectId": "p1", "projectType": 2},
+								{"projectId": "p2", "projectType": "2"},
+								{"projectId": "p3", "projectType": 2},
+								{"projectId": "p4", "projectType": 2}
+							]
+						}]
+					}
+				}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		netClient := server.Client()
+		s := quotaSource{
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				local, err := http.NewRequestWithContext(r.Context(), r.Method, server.URL+r.URL.RequestURI(), nil)
+				if err != nil {
+					return nil, err
+				}
+				local.Header = r.Header.Clone()
+				return netClient.Transport.RoundTrip(local)
+			})},
+		}
+		if _, err := s.zcodeWeb(t.Context(), "open.bigmodel.cn", "team-key"); !errors.Is(err, ErrQuotaNoPlan) {
+			t.Fatalf("err = %v, want ErrQuotaNoPlan", err)
+		}
+		if len(attempts) != 3 {
+			t.Fatalf("team attempts = %v, want 3 capped attempts", attempts)
+		}
+	})
+}
+
+func TestParseZCodeQuotaIgnoresAnomalousFiveHourReset(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	validReset := now.Add(301 * time.Minute)
+	anomalousReset := now.Add(301*time.Minute + time.Second)
+	weeklyReset := now.Add(72 * time.Hour)
+
+	payload := fmt.Sprintf(`{"success":true,"data":{"level":"pro","limits":[
+		{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":20,"nextResetTime":%d},
+		{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":30,"nextResetTime":%d},
+		{"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":40,"nextResetTime":%d}
+	]}}`, validReset.UnixMilli(), anomalousReset.UnixMilli(), weeklyReset.UnixMilli())
+
+	q, err := parseZCodeQuotaAt([]byte(payload), now)
+	if err != nil || len(q.Windows) != 3 {
+		t.Fatalf("quota = %+v, err = %v", q, err)
+	}
+	if !q.Windows[0].ResetsAt.Equal(validReset) {
+		t.Errorf("valid 5h reset = %v, want %v", q.Windows[0].ResetsAt, validReset)
+	}
+	if !q.Windows[1].ResetsAt.IsZero() {
+		t.Errorf("anomalous 5h reset = %v, want zero time", q.Windows[1].ResetsAt)
+	}
+	if !q.Windows[2].ResetsAt.Equal(weeklyReset) {
+		t.Errorf("weekly reset = %v, want %v", q.Windows[2].ResetsAt, weeklyReset)
 	}
 }

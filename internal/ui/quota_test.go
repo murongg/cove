@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -399,5 +400,74 @@ func TestQuotaSummaryKeepsLongLabelsOnOneLine(t *testing.T) {
 	longName, longStatus := height("Example plan with a very long name that exceeds the width of the quota popover")
 	if longName > name+1 || longStatus > status+1 {
 		t.Errorf("summary heights grew from %v/%v to %v/%v", name, status, longName, longStatus)
+	}
+}
+
+func TestQuotaStatusDistinguishesKeychainAndNoPlan(t *testing.T) {
+	for _, tc := range []struct {
+		locale string
+		dark   bool
+	}{
+		{"en", false},
+		{"en", true},
+		{"zh-Hans", false},
+		{"zh-Hans", true},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			t.Cleanup(app.Close)
+			app.CLIStatus = agentQuotaTestCLIs()
+			app.quota.tracked = map[Provider]bool{ProviderZCode: true}
+
+			keychainStatus := app.quotaStatus(ProviderZCode, &quotaEntry{err: agent.ErrQuotaOSKeychain})
+			noPlanStatus := app.quotaStatus(ProviderZCode, &quotaEntry{err: agent.ErrQuotaNoPlan})
+			unavailStatus := app.quotaStatus(ProviderZCode, &quotaEntry{err: agent.ErrQuotaUnavailable})
+			failedStatus := app.quotaStatus(ProviderZCode, &quotaEntry{err: errors.New("read failed")})
+
+			if keychainStatus != app.t("quota.keychainLocked") || keychainStatus == unavailStatus || keychainStatus == failedStatus {
+				t.Fatalf("keychainStatus = %q, want distinct localized quota.keychainLocked", keychainStatus)
+			}
+			if noPlanStatus != app.t("quota.noPlan") || noPlanStatus == unavailStatus || noPlanStatus == failedStatus || noPlanStatus == keychainStatus {
+				t.Fatalf("noPlanStatus = %q, want distinct localized quota.noPlan", noPlanStatus)
+			}
+
+			// Render both states in Settings and in the 294px popover summary card.
+			baseline := func() float32 {
+				app.quota.entries = map[Provider]*quotaEntry{ProviderZCode: {err: agent.ErrQuotaUnavailable}}
+				tt := ui.NewTester(func() {
+					app.renderQuotaSummary(components.NewPalette(tc.dark), modelOption{Provider: ProviderZCode, Name: "ZCode"})
+				}, 294, 300)
+				rect, ok := tt.Find(unavailStatus)
+				if !ok {
+					t.Fatalf("popover missing baseline status %q", unavailStatus)
+				}
+				return rect.H
+			}()
+			for _, errCase := range []struct {
+				err  error
+				want string
+			}{
+				{agent.ErrQuotaOSKeychain, keychainStatus},
+				{agent.ErrQuotaNoPlan, noPlanStatus},
+			} {
+				app.quota.entries = map[Provider]*quotaEntry{ProviderZCode: {err: errCase.err}}
+				tt := ui.NewTester(func() {
+					app.renderQuotaSummary(components.NewPalette(tc.dark), modelOption{Provider: ProviderZCode, Name: "ZCode"})
+				}, 294, 300)
+				rect, ok := tt.Find(errCase.want)
+				if !ok {
+					t.Errorf("popover missing status %q", errCase.want)
+				} else if rect.H > baseline+1 {
+					t.Errorf("popover status %q wrapped to height %v > baseline %v", errCase.want, rect.H, baseline)
+				}
+				app.SettingsSection = settingsSecAgents
+				app.OpenSettings()
+				app.Sync()
+				tester.Frame()
+				if !tester.HasExactText(errCase.want) {
+					t.Errorf("settings view missing status %q", errCase.want)
+				}
+			}
+		})
 	}
 }

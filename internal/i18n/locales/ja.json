@@ -54,6 +54,8 @@
   "quota.refresh": "使用量を更新",
   "quota.loading": "使用量を確認中…",
   "quota.unavailable": "使用量を取得できません",
+  "quota.keychainLocked": "OSキーチェーンの認証情報を読めません",
+  "quota.noPlan": "有効なCoding Planがありません",
   "quota.failed": "使用量を更新できませんでした",
   "quota.retry": "{time} 以降に再試行",
   "quota.plan": "プラン {plan}",
