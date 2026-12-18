@@ -563,7 +563,7 @@ func startACP(
 			sem = SemanticizeToolCall(rawName, rawTitle, rawKind, rawIn, locPaths...)
 			execTool := sem.Action == ToolActionCommand || isExecTool(rawKind, name, rawTitle)
 			if execTool {
-				command = toolCommand(rawIn)
+				command = commandToolCommand(rawIn)
 			}
 			input = formatToolInput(rawIn)
 			// Preserve provider-specific formatting hooks (e.g. Hermes skill/memory)

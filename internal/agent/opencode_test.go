@@ -427,6 +427,144 @@ func TestOpenCodeACPToolParamsAndOutput(t *testing.T) {
 	}
 }
 
+func TestOpenCodeACPCodeModeExecute(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_codemode_execute")
+
+	for _, tc := range []struct {
+		name   string
+		pooled bool
+	}{
+		{name: "unpooled", pooled: false},
+		{name: "pooled", pooled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pool *acpSessionPool
+			req := RunRequest{
+				Provider:     ProviderOpenCode,
+				WorktreePath: t.TempDir(),
+				Prompt:       "Inspect workspace in Code Mode",
+				Mode:         ModeOpenCodeBuild,
+			}
+			if tc.pooled {
+				pool = newACPSessionPool()
+				defer pool.CloseAll()
+				req.ThreadID = "thread-cm-" + tc.name
+			}
+
+			var (
+				mu     sync.Mutex
+				events []Event
+			)
+			h, err := startOpenCodeACPWithArgsAndPool(
+				context.Background(),
+				pool,
+				exe,
+				[]string{"-test.run=^TestHelperACPServer$"},
+				req,
+				func(ev Event) {
+					mu.Lock()
+					events = append(events, ev)
+					mu.Unlock()
+				},
+			)
+			if err != nil {
+				t.Fatalf("startOpenCodeACPWithArgsAndPool: %v", err)
+			}
+			select {
+			case <-h.Done():
+			case <-time.After(10 * time.Second):
+				h.Cancel()
+				t.Fatal("timed out waiting for OpenCode ACP Code Mode turn")
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			var (
+				shellStart, shellUpdate, shellEnd *Event
+				jsStart, jsUpdate, jsEnd          *Event
+				directStart, directEnd            *Event
+			)
+			for i := range events {
+				ev := events[i]
+				if ev.Kind == EventError {
+					t.Fatalf("unexpected EventError: %s", ev.Err)
+				}
+				cp := ev
+				switch ev.ToolID {
+				case "call_cm_shell":
+					switch ev.Kind {
+					case EventToolStart:
+						shellStart = &cp
+					case EventToolUpdate:
+						shellUpdate = &cp
+					case EventToolEnd:
+						shellEnd = &cp
+					}
+				case "call_cm_js":
+					switch ev.Kind {
+					case EventToolStart:
+						jsStart = &cp
+					case EventToolUpdate:
+						jsUpdate = &cp
+					case EventToolEnd:
+						jsEnd = &cp
+					}
+				case "call_cm_direct":
+					switch ev.Kind {
+					case EventToolStart:
+						directStart = &cp
+					case EventToolEnd:
+						directEnd = &cp
+					}
+				}
+			}
+
+			if shellStart == nil || shellStart.ToolLabel != "Command" || shellStart.ToolCommand != "" {
+				t.Fatalf("unexpected shellStart: %+v", shellStart)
+			}
+			if shellUpdate == nil {
+				t.Fatal("expected EventToolUpdate when Code Mode rawInput arrives")
+			}
+			if shellUpdate.ToolCommand != "git status --short" || shellUpdate.ToolTarget != "git status --short" || shellUpdate.ToolLabel != "git status --short" {
+				t.Fatalf("unexpected shellUpdate: label=%q target=%q cmd=%q", shellUpdate.ToolLabel, shellUpdate.ToolTarget, shellUpdate.ToolCommand)
+			}
+			if shellEnd == nil || shellEnd.ToolCommand != "git status --short" || shellEnd.ToolTarget != "git status --short" || shellEnd.ToolLabel != "git status --short" {
+				t.Fatalf("unexpected shellEnd: %+v", shellEnd)
+			}
+
+			const (
+				wantJSCmd    = `const files = await tools.glob({ pattern: "**/*.go" }); console.log(files.length);`
+				wantJSTarget = `const files = await tools.glob({ pattern: "**/*.go" }); console.log(files.length…`
+			)
+			if jsStart == nil || jsStart.ToolLabel != "Command" || jsStart.ToolCommand != "" {
+				t.Fatalf("unexpected jsStart: %+v", jsStart)
+			}
+			if jsUpdate == nil {
+				t.Fatal("expected EventToolUpdate for non-shell Code Mode snippet")
+			}
+			if jsUpdate.ToolCommand != wantJSCmd || jsUpdate.ToolTarget != wantJSTarget || jsUpdate.ToolLabel != wantJSTarget {
+				t.Fatalf("unexpected jsUpdate: label=%q target=%q cmd=%q", jsUpdate.ToolLabel, jsUpdate.ToolTarget, jsUpdate.ToolCommand)
+			}
+			if jsEnd == nil || jsEnd.ToolCommand != wantJSCmd || jsEnd.ToolLabel != wantJSTarget {
+				t.Fatalf("unexpected jsEnd: %+v", jsEnd)
+			}
+
+			if directStart == nil || directStart.ToolCommand != "go vet ./..." || directStart.ToolTarget != "go vet ./..." || directStart.ToolLabel != "go vet ./..." {
+				t.Fatalf("unexpected directStart: %+v", directStart)
+			}
+			if directEnd == nil || directEnd.ToolCommand != "go vet ./..." || directEnd.ToolLabel != "go vet ./..." {
+				t.Fatalf("unexpected directEnd: %+v", directEnd)
+			}
+		})
+	}
+}
+
 func TestOpenCodeExplicitVariantsOverrideGuessedEfforts(t *testing.T) {
 	for _, raw := range []string{
 		"demo/think\ndemo/think#low\ndemo/think#high",

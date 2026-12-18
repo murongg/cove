@@ -525,6 +525,141 @@ func runFixtureACPServer() {
 				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
 				continue
 			}
+			if scenario == "opencode_codemode_execute" {
+				// 1. Code Mode execute starts with empty rawInput, then delivers a tools.shell JS snippet.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_cm_shell",
+							"title":         "execute",
+							"kind":          "execute",
+							"status":        "pending",
+							"rawInput":      map[string]any{},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_cm_shell",
+							"title":         "execute",
+							"kind":          "execute",
+							"status":        "in_progress",
+							"rawInput": map[string]any{
+								"code": "const r = await tools.shell({ command: \"git status --short\" });\nconsole.log(r);",
+							},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_cm_shell",
+							"status":        "completed",
+							"rawOutput": map[string]any{
+								"output":   "M internal/agent/tool_semantic.go",
+								"metadata": map[string]any{"exit": 0},
+							},
+						},
+					},
+				})
+				// 2. Code Mode execute without any shell call falls back to a concise single-line code summary.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_cm_js",
+							"title":         "execute",
+							"kind":          "execute",
+							"status":        "pending",
+							"rawInput":      map[string]any{},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_cm_js",
+							"title":         "execute",
+							"kind":          "execute",
+							"status":        "in_progress",
+							"rawInput": map[string]any{
+								"code": "\n  const files = await tools.glob({ pattern: \"**/*.go\" });\n  console.log(files.length);\n",
+							},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_cm_js",
+							"status":        "completed",
+							"rawOutput": map[string]any{
+								"output": "12",
+							},
+						},
+					},
+				})
+				// 3. Code Mode execute delivering rawInput immediately on tool_call.
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "call_cm_direct",
+							"title":         "execute",
+							"kind":          "execute",
+							"status":        "in_progress",
+							"rawInput": map[string]any{
+								"code": "await tools.bash({ command: 'go vet ./...' })",
+							},
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_cm_direct",
+							"status":        "completed",
+							"rawOutput": map[string]any{
+								"output":   "ok",
+								"metadata": map[string]any{"exit": 0},
+							},
+						},
+					},
+				})
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
 			if scenario == "opencode_tool_lifecycle" {
 				// 1. Shell tool starts pending with bare title "shell" and empty rawInput.
 				write(map[string]any{

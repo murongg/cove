@@ -1022,7 +1022,7 @@ func processACPToolUpdate(
 		sem := SemanticizeToolCall(rawName, rawTitle, rawKind, in, locPaths...)
 		var command string
 		if sem.Action == ToolActionCommand || strings.EqualFold(rawKind, "execute") {
-			command = toolCommand(in)
+			command = commandToolCommand(in)
 		}
 		input := formatToolInput(in)
 		if sem.Action == ToolActionTool && formatTool != nil {

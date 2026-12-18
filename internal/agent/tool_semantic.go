@@ -146,7 +146,7 @@ func SemanticizeToolCall(name, rawTitle, rawKind string, rawInput json.RawMessag
 	if name == "" && rawTitle != "" && strings.ContainsAny(rawTitle, " \t") {
 		parsed := ParseSemanticTool(classifyACPToolKind("", rawKind), rawTitle, "")
 		if parsed.Action == ToolActionCommand {
-			if cmd := toolCommand(rawInput); cmd != "" {
+			if cmd := commandToolCommand(rawInput); cmd != "" {
 				parsed.Target = truncateLine(UnwrapShellCommand(cmd), 80)
 			}
 			parsed.Summary = extractToolSummary(m)
@@ -157,7 +157,7 @@ func SemanticizeToolCall(name, rawTitle, rawKind string, rawInput json.RawMessag
 			return parsed
 		}
 		if strings.EqualFold(rawKind, "execute") {
-			cmd := UnwrapShellCommand(firstNonEmpty(toolCommand(rawInput), rawTitle))
+			cmd := UnwrapShellCommand(firstNonEmpty(commandToolCommand(rawInput), rawTitle))
 			sum := extractToolSummary(m)
 			st := SemanticTool{
 				Action:  ToolActionCommand,
@@ -220,7 +220,7 @@ func SemanticizeToolCall(name, rawTitle, rawKind string, rawInput json.RawMessag
 		}
 
 	case ToolActionCommand:
-		cmd := toolCommand(rawInput)
+		cmd := commandToolCommand(rawInput)
 		if cmd == "" && rawTitle != "" && !isBareCommandWord(rawTitle) {
 			cmd = rawTitle
 		}
@@ -832,4 +832,354 @@ func buildSemanticFallbackLabel(action ToolAction, target, summary, fallbackName
 		return verb + " " + target
 	}
 	return verb
+}
+
+// commandToolCommand returns the displayable command for command/execute tools.
+// Explicit CommandLine/command/cmd keys always take precedence. When absent,
+// OpenCode Code Mode's `code` JS snippet is inspected so `execute` tool calls
+// surface the invoked shell command(s) or a concise single-line snippet summary
+// instead of generic "Command". Non-command tools must keep using toolCommand
+// directly so an unrelated "code" argument is never treated as a shell command.
+func commandToolCommand(raw json.RawMessage) string {
+	if cmd := toolCommand(raw); cmd != "" {
+		return cmd
+	}
+	var input map[string]any
+	if json.Unmarshal(raw, &input) != nil {
+		return ""
+	}
+	code, ok := input["code"].(string)
+	if !ok || strings.TrimSpace(code) == "" {
+		return ""
+	}
+	return extractCodeModeCommand(code)
+}
+
+func extractCodeModeCommand(code string) string {
+	if cmds := extractCodeModeShellCommands(code); len(cmds) > 0 {
+		return strings.Join(cmds, " && ")
+	}
+	collapsed := strings.Join(strings.Fields(code), " ")
+	if collapsed == "" {
+		return ""
+	}
+	// Cap fallback JS snippet summaries so large Code Mode scripts remain
+	// readable in single-line worklogs while ToolDetail keeps the full code block.
+	return truncateLine(collapsed, 160)
+}
+
+func extractCodeModeShellCommands(src string) []string {
+	var cmds []string
+	var prevByte byte
+	for i := 0; i < len(src); {
+		if next := skipJSTrivia(src, i); next != i {
+			i = next
+			continue
+		}
+		ch := src[i]
+		if ch == '"' || ch == '\'' || ch == '`' {
+			_, end, _ := parseJSStringLiteral(src, i)
+			prevByte = ch
+			i = end
+			continue
+		}
+		if isJSIdentStart(ch) {
+			ident, next := readJSIdent(src, i)
+			if ident == "tools" && prevByte != '.' {
+				if cmd, after, ok := matchCodeModeShellCall(src, next); ok {
+					if cmd != "" {
+						cmds = append(cmds, cmd)
+					}
+					prevByte = ')'
+					i = after
+					continue
+				}
+			}
+			prevByte = src[next-1]
+			i = next
+			continue
+		}
+		prevByte = ch
+		i++
+	}
+	return cmds
+}
+
+func matchCodeModeShellCall(src string, pos int) (cmd string, after int, ok bool) {
+	i := skipJSTrivia(src, pos)
+	if i >= len(src) || src[i] != '.' {
+		return "", pos, false
+	}
+	i = skipJSTrivia(src, i+1)
+	if i >= len(src) || !isJSIdentStart(src[i]) {
+		return "", pos, false
+	}
+	method, i := readJSIdent(src, i)
+	if !isCodeModeShellMethod(method) {
+		return "", pos, false
+	}
+	i = skipJSTrivia(src, i)
+	if i >= len(src) || src[i] != '(' {
+		return "", pos, false
+	}
+	i = skipJSTrivia(src, i+1)
+	if i >= len(src) {
+		return "", pos, false
+	}
+	switch src[i] {
+	case '{':
+		extracted, next := extractCommandFromJSObject(src, i)
+		return extracted, next, true
+	case '"', '\'', '`':
+		val, end, litOK := parseJSStringLiteral(src, i)
+		// Require a terminating ')' or ',' so dynamic string concatenations
+		// like tools.shell("git show " + sha) fall back to the full snippet.
+		afterLit := skipJSTrivia(src, end)
+		if litOK && afterLit < len(src) && (src[afterLit] == ')' || src[afterLit] == ',') {
+			return normalizeExtractedCommand(val), end, true
+		}
+		return "", end, true
+	default:
+		return "", i, false
+	}
+}
+
+func extractCommandFromJSObject(src string, openBrace int) (cmd string, nextPos int) {
+	i := openBrace + 1
+	for i < len(src) {
+		i = skipJSTrivia(src, i)
+		if i >= len(src) {
+			return cmd, i
+		}
+		if src[i] == '}' {
+			return cmd, i + 1
+		}
+		if src[i] == ',' {
+			i++
+			continue
+		}
+		var key string
+		var keyOK bool
+		switch {
+		case src[i] == '"' || src[i] == '\'':
+			var end int
+			key, end, keyOK = parseJSStringLiteral(src, i)
+			i = end
+		case isJSIdentStart(src[i]):
+			key, i = readJSIdent(src, i)
+			keyOK = true
+		default:
+			i = skipJSValue(src, i)
+			continue
+		}
+		i = skipJSTrivia(src, i)
+		if i >= len(src) || src[i] != ':' {
+			// Handle shorthand object properties (e.g. `{ cwd, command: "ls" }`)
+			// without consuming the surrounding object terminator.
+			if i < len(src) && src[i] != ',' && src[i] != '}' {
+				i = skipJSValue(src, i)
+			}
+			continue
+		}
+		i = skipJSTrivia(src, i+1)
+		if cmd == "" && keyOK && isCodeModeCommandKey(key) && i < len(src) && (src[i] == '"' || src[i] == '\'' || src[i] == '`') {
+			val, end, litOK := parseJSStringLiteral(src, i)
+			afterLit := skipJSTrivia(src, end)
+			if litOK && afterLit < len(src) && (src[afterLit] == ',' || src[afterLit] == '}') {
+				cmd = normalizeExtractedCommand(val)
+				i = end
+				continue
+			}
+		}
+		i = skipJSValue(src, i)
+	}
+	return cmd, i
+}
+
+// parseJSStringLiteral parses a JS single-quoted, double-quoted, or backtick
+// string literal starting at src[start]. Template literals containing unescaped
+// `${...}` interpolations still advance past the closing backtick but return
+// ok=false so callers fall back to showing the surrounding code context.
+func parseJSStringLiteral(src string, start int) (val string, end int, ok bool) {
+	quote := src[start]
+	var b strings.Builder
+	interpolated := false
+	for i := start + 1; i < len(src); i++ {
+		ch := src[i]
+		if ch == '\\' && i+1 < len(src) {
+			i++
+			switch src[i] {
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case '\\', '"', '\'', '`', '$':
+				b.WriteByte(src[i])
+			case '\n':
+			case '\r':
+				if i+1 < len(src) && src[i+1] == '\n' {
+					i++
+				}
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(src[i])
+			}
+			continue
+		}
+		if quote == '`' && ch == '$' && i+1 < len(src) && src[i+1] == '{' {
+			interpolated = true
+			i = skipJSBalanced(src, i+1, '{', '}')
+			continue
+		}
+		if ch == quote {
+			return b.String(), i + 1, !interpolated
+		}
+		b.WriteByte(ch)
+	}
+	return "", len(src), false
+}
+
+func skipJSTrivia(src string, i int) int {
+	for i < len(src) {
+		switch src[i] {
+		case ' ', '\t', '\n', '\r':
+			i++
+		case '/':
+			if i+1 < len(src) && src[i+1] == '/' {
+				i += 2
+				for i < len(src) && src[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			if i+1 < len(src) && src[i+1] == '*' {
+				i += 2
+				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+					i++
+				}
+				if i+1 < len(src) {
+					i += 2
+				} else {
+					i = len(src)
+				}
+				continue
+			}
+			return i
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipJSValue(src string, i int) int {
+	depth := 0
+	for i < len(src) {
+		if next := skipJSTrivia(src, i); next != i {
+			i = next
+			continue
+		}
+		switch src[i] {
+		case '"', '\'', '`':
+			_, end, _ := parseJSStringLiteral(src, i)
+			i = end
+			continue
+		case '{', '[', '(':
+			depth++
+		case '}', ']', ')':
+			if depth == 0 && src[i] == '}' {
+				return i
+			}
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				return i
+			}
+		}
+		i++
+	}
+	return i
+}
+
+func skipJSBalanced(src string, openPos int, openCh, closeCh byte) int {
+	depth := 0
+	for i := openPos; i < len(src); {
+		if i > openPos {
+			if next := skipJSTrivia(src, i); next != i {
+				i = next
+				continue
+			}
+		}
+		switch src[i] {
+		case '"', '\'', '`':
+			_, end, _ := parseJSStringLiteral(src, i)
+			i = end
+			continue
+		case openCh:
+			depth++
+		case closeCh:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+		i++
+	}
+	return len(src) - 1
+}
+
+func isJSIdentStart(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '$'
+}
+
+func isJSIdentPart(ch byte) bool {
+	return isJSIdentStart(ch) || (ch >= '0' && ch <= '9')
+}
+
+func readJSIdent(src string, start int) (string, int) {
+	i := start
+	for i < len(src) && isJSIdentPart(src[i]) {
+		i++
+	}
+	return src[start:i], i
+}
+
+func isCodeModeShellMethod(name string) bool {
+	switch strings.ToLower(name) {
+	case "shell", "bash", "exec", "run_command", "terminal":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCodeModeCommandKey(key string) bool {
+	switch key {
+	case "command", "cmd", "CommandLine":
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeExtractedCommand keeps single-line shell commands verbatim (trimmed)
+// and collapses multi-line template commands into a single line so ToolCommand
+// stays aligned with truncateLine(ToolTarget) and bot worklog deduplication.
+func normalizeExtractedCommand(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || !strings.ContainsAny(s, "\r\n") {
+		return s
+	}
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	parts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	return strings.Join(parts, "; ")
 }

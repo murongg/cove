@@ -3964,3 +3964,143 @@ func TestOpenCodeBotWorklogUpdatesCommandLiveAndOnEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestBotStreamOpenCodeCodeModeExecuteWorklog(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"light", false},
+		{"dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, "en")
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.WaitBackgroundRuns()
+			a.InitBotsManager(mgr)
+			b, err := mgr.CreateBot(bots.CreateBotInput{Name: "CodeModeBot", Provider: "opencode", OwnerName: "Owner"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chatID := b.Chats[0].ID
+
+			stepStart := make(chan struct{})
+			stepUpdate := make(chan struct{})
+			stepFinish := make(chan struct{})
+
+			shellRaw := []byte(`{"code":"const r = await tools.shell({ command: \"git status --short\" });\nconsole.log(r);"}`)
+			jsRaw := []byte(`{"code":"\n  const files = await tools.glob({ pattern: \"**/*.go\" });\n  console.log(files.length);\n"}`)
+			const wantJSFull = `const files = await tools.glob({ pattern: "**/*.go" }); console.log(files.length);`
+			const wantJSTrunc = `const files = await tools.glob({ pattern: "**/*.go" }); console.log(files.length…`
+
+			a.Runner = zcodeTestRunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+				done := make(chan struct{})
+				if strings.HasSuffix(req.ThreadID, "::auto") {
+					go func() {
+						defer close(done)
+						emit(agent.Event{Kind: agent.EventText, Text: `{"add":[],"forget":[]}`})
+						emit(agent.Event{Kind: agent.EventDone})
+					}()
+					return agent.NewRunHandle(func() {}, done), nil
+				}
+				go func() {
+					defer close(done)
+					startSem := agent.SemanticizeToolCall("", "execute", "execute", []byte(`{}`))
+					emit(agent.Event{
+						Kind:       agent.EventToolStart,
+						ToolID:     "cm-1",
+						ToolKind:   startSem.Kind,
+						ToolAction: startSem.Action,
+						ToolTarget: startSem.Target,
+						ToolLabel:  startSem.Label,
+					})
+					close(stepStart)
+
+					<-stepUpdate
+					shellSem := agent.SemanticizeToolCall("", "execute", "execute", shellRaw)
+					emit(agent.Event{
+						Kind:        agent.EventToolUpdate,
+						ToolID:      "cm-1",
+						ToolKind:    shellSem.Kind,
+						ToolAction:  shellSem.Action,
+						ToolTarget:  shellSem.Target,
+						ToolLabel:   shellSem.Label,
+						ToolCommand: shellSem.Target,
+					})
+					emit(agent.Event{
+						Kind:       agent.EventToolStart,
+						ToolID:     "cm-2",
+						ToolKind:   startSem.Kind,
+						ToolAction: startSem.Action,
+						ToolTarget: startSem.Target,
+						ToolLabel:  startSem.Label,
+					})
+					jsSem := agent.SemanticizeToolCall("", "execute", "execute", jsRaw)
+					emit(agent.Event{
+						Kind:        agent.EventToolUpdate,
+						ToolID:      "cm-2",
+						ToolKind:    jsSem.Kind,
+						ToolAction:  jsSem.Action,
+						ToolTarget:  jsSem.Target,
+						ToolLabel:   jsSem.Label,
+						ToolCommand: wantJSFull,
+					})
+
+					<-stepFinish
+					emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "cm-1", ToolKind: shellSem.Kind, ToolAction: shellSem.Action, ToolTarget: shellSem.Target, ToolLabel: shellSem.Label, ToolCommand: shellSem.Target})
+					emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "cm-2", ToolKind: jsSem.Kind, ToolAction: jsSem.Action, ToolTarget: jsSem.Target, ToolLabel: jsSem.Label, ToolCommand: wantJSFull})
+					emit(agent.Event{Kind: agent.EventText, Text: "Code Mode inspection complete."})
+					emit(agent.Event{Kind: agent.EventDone})
+				}()
+				return agent.NewRunHandle(func() {}, done), nil
+			})
+
+			key := a.botRunKey(botViewChat, b.ID+":"+chatID)
+			a.openBotChat(b.ID, chatID)
+			a.startBotChatTurn(b, chatID, "Inspect repo with Code Mode")
+
+			<-stepStart
+			summary1 := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+			frameUntil(t, tt, "initial execute tool visible", func() bool {
+				return tt.HasText(summary1)
+			})
+			if err := tt.Click(summary1); err != nil {
+				t.Fatalf("click live worklog toggle %q: %v", summary1, err)
+			}
+			tt.Frame()
+			if !tt.HasText("Command") {
+				t.Fatalf("expected initial placeholder Command before rawInput arrives, texts=%q", tt.Texts())
+			}
+
+			close(stepUpdate)
+			frameUntil(t, tt, "live Code Mode updates render extracted command and JS summary", func() bool {
+				return tt.HasText("git status --short") && tt.HasText(wantJSFull)
+			})
+			if tt.HasText(wantJSTrunc + "  " + wantJSFull) {
+				t.Fatalf("expected truncated Code Mode label not to duplicate with full command, texts=%q", tt.Texts())
+			}
+
+			close(stepFinish)
+			frameUntil(t, tt, "code mode bot stream finish", func() bool { return !a.isBotRunActive(key) })
+			tt.Frame()
+
+			botSnap := mgr.BotByID(b.ID)
+			msgs := botSnap.Chats[0].Messages
+			last := msgs[len(msgs)-1]
+			if len(last.ToolCalls) != 2 {
+				t.Fatalf("ToolCalls = %+v, want 2 entries", last.ToolCalls)
+			}
+			if last.ToolCalls[0].Label != "git status --short" || last.ToolCalls[0].Command != "git status --short" {
+				t.Fatalf("ToolCalls[0] = %+v, want git status --short", last.ToolCalls[0])
+			}
+			if last.ToolCalls[1].Label != wantJSTrunc || last.ToolCalls[1].Command != wantJSFull {
+				t.Fatalf("ToolCalls[1] = %+v, want label=%q cmd=%q", last.ToolCalls[1], wantJSTrunc, wantJSFull)
+			}
+		})
+	}
+}

@@ -186,6 +186,103 @@ func TestSemanticizeToolCallProviders(t *testing.T) {
 			wantKind:   "file",
 			wantTarget: "internal/ui/app.go",
 		},
+		{
+			name:       "opencode codemode execute with empty input",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "",
+		},
+		{
+			name:       "opencode codemode execute double-quoted tools.shell",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{"code":"const r = await tools.shell({ command: \"git status --short\" });\nconsole.log(r);"}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "git status --short",
+		},
+		{
+			name:       "opencode codemode execute single-quoted tools.bash with escapes",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{"code":"await tools.bash({ command: 'echo \\'hello\\' && go test ./...' })"}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "echo 'hello' && go test ./...",
+		},
+		{
+			name:       "opencode codemode execute template literal tools.exec with escaped backticks",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{"code":"await tools.exec({ command: ` + "`echo \\\\`uname\\\\` && ls -la`" + ` })"}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "echo `uname` && ls -la",
+		},
+		{
+			name:       "opencode codemode execute multiple shell calls joined",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{"code":"await tools.shell({ command: \"git status\" });\nawait tools.bash({ command: 'git diff --stat' });"}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "git status && git diff --stat",
+		},
+		{
+			name:       "opencode codemode execute ignores nested object command and comments",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{"code":"// tools.shell({ command: \"rm -rf /\" })\nconst note = 'tools.shell({ command: \"fake\" })';\nawait tools.shell({ env: { command: \"nested\" }, \"command\": \"go vet ./...\" });"}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "go vet ./...",
+		},
+		{
+			name:       "opencode codemode execute falls back to single-line code summary",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{"code":"\n  const files = await tools.glob({ pattern: \"**/*.go\" });\n  console.log(files);\n"}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: `const files = await tools.glob({ pattern: "**/*.go" }); console.log(files);`,
+		},
+		{
+			name:       "opencode codemode execute interpolated template literal falls back to code summary",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{"code":"const dir = \"src\";\nawait tools.shell({ command: ` + "`ls ${dir}`" + ` });"}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "const dir = \"src\"; await tools.shell({ command: `ls ${dir}` });",
+		},
+		{
+			name:       "opencode codemode execute whitespace-only code stays empty target",
+			rawTitle:   "execute",
+			rawKind:    "execute",
+			rawInput:   `{"code":"   \n\t  "}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "",
+		},
+		{
+			name:       "normal bash prefers command over code field",
+			toolName:   "Bash",
+			rawInput:   `{"command":"go test ./...","code":"await tools.shell({ command: \"ignored\" })"}`,
+			wantAction: ToolActionCommand,
+			wantKind:   "command",
+			wantTarget: "go test ./...",
+		},
+		{
+			name:       "non-command tool with code field does not extract command",
+			toolName:   "custom_formatter",
+			rawInput:   `{"code":"await tools.shell({ command: \"git status\" })"}`,
+			wantAction: ToolActionTool,
+			wantKind:   "file",
+			wantTarget: "custom_formatter",
+		},
 	}
 
 	for _, tc := range cases {
@@ -271,5 +368,82 @@ func TestRecoverTruncatedPathFromDetail(t *testing.T) {
 
 	if got := RecoverTruncatedPath(trunc, "Showing lines 1-20 of 20\npackage coveui"); got != trunc {
 		t.Fatalf("expected unrecoverable path to stay unchanged, got %q", got)
+	}
+}
+
+func TestCommandToolCommand(t *testing.T) {
+	mustJSON := func(v any) json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	cases := []struct {
+		name string
+		raw  json.RawMessage
+		want string
+	}{
+		{
+			name: "explicit command takes precedence",
+			raw:  mustJSON(map[string]any{"command": "git status", "code": `await tools.shell({ command: "ignored" })`}),
+			want: "git status",
+		},
+		{
+			name: "direct string argument to tools.shell",
+			raw:  mustJSON(map[string]any{"code": `await tools.shell("pwd")`}),
+			want: "pwd",
+		},
+		{
+			name: "shorthand property before command key",
+			raw:  mustJSON(map[string]any{"code": `await tools.shell({ cwd, command: "git diff" })`}),
+			want: "git diff",
+		},
+		{
+			name: "multi-line static template literal normalized to single line",
+			raw:  mustJSON(map[string]any{"code": "await tools.exec({ command: `\n  git status\n  git diff --stat\n` })"}),
+			want: "git status; git diff --stat",
+		},
+		{
+			name: "dynamic string concatenation falls back to full snippet",
+			raw:  mustJSON(map[string]any{"code": `await tools.shell({ command: "git show " + sha })`}),
+			want: `await tools.shell({ command: "git show " + sha })`,
+		},
+		{
+			name: "dollar sign without brace inside template literal still extracts",
+			raw:  mustJSON(map[string]any{"code": "await tools.shell({ command: `echo $HOME` })"}),
+			want: "echo $HOME",
+		},
+		{
+			name: "url with double slash inside command string is preserved",
+			raw:  mustJSON(map[string]any{"code": `await tools.shell({ command: "curl -s https://example.com/api" /* fetch */ })`}),
+			want: "curl -s https://example.com/api",
+		},
+		{
+			name: "non-string code field is ignored",
+			raw:  mustJSON(map[string]any{"code": 42}),
+			want: "",
+		},
+		{
+			name: "long non-shell fallback snippet is capped at 160 runes",
+			raw:  mustJSON(map[string]any{"code": "const data = \"" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "\";"}),
+			want: "const data = \"" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdef…",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := commandToolCommand(tc.raw); got != tc.want {
+				t.Fatalf("commandToolCommand = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Ensure plain toolCommand remains strict to CommandLine/command/cmd for non-command callers.
+	codeOnly := mustJSON(map[string]any{"code": `await tools.shell({ command: "git status" })`})
+	if got := toolCommand(codeOnly); got != "" {
+		t.Fatalf("toolCommand should not read code field directly, got %q", got)
 	}
 }
