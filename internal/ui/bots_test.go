@@ -4313,14 +4313,21 @@ func TestStartBotChatTurnDoesNotBlockUIOnSlowMCPOAuthRefresh(t *testing.T) {
 	}
 
 	gotReq := make(chan agent.RunRequest, 1)
-	a := NewApp()
-	a.DisableLiveTerminal()
+	a, tt := newHeadlessApp(false, "en")
 	defer a.Close()
 	defer mgr.WaitBackgroundRuns()
 	a.InitBotsManager(mgr)
 	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
-		gotReq <- req
 		done := make(chan struct{})
+		if strings.HasSuffix(req.ThreadID, "::auto") {
+			go func() {
+				defer close(done)
+				emit(agent.Event{Kind: agent.EventText, Text: `{"add":[],"forget":[]}`})
+				emit(agent.Event{Kind: agent.EventDone})
+			}()
+			return agent.NewRunHandle(func() {}, done), nil
+		}
+		gotReq <- req
 		go func() {
 			defer close(done)
 			emit(agent.Event{Kind: agent.EventText, Text: "ok"})
@@ -4330,6 +4337,7 @@ func TestStartBotChatTurnDoesNotBlockUIOnSlowMCPOAuthRefresh(t *testing.T) {
 	})
 
 	chatID := b.Chats[0].ID
+	runKey := a.botRunKey(botViewChat, b.ID+":"+chatID)
 	returned := make(chan struct{})
 	go func() {
 		a.startBotChatTurn(mgr.BotByID(b.ID), chatID, "Hello async")
@@ -4374,6 +4382,10 @@ func TestStartBotChatTurnDoesNotBlockUIOnSlowMCPOAuthRefresh(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Runner.Start was not invoked after OAuth refresh completed")
 	}
+	// Drain runBotStream's final SaveBotChats & ScheduleAutoDistill before TempDir cleanup.
+	frameUntil(t, tt, "async mcp bot turn finishes", func() bool {
+		return !a.isBotRunActive(runKey)
+	})
 }
 
 func TestCancelBotRunAbortsInFlightMCPOAuthRefresh(t *testing.T) {
@@ -4419,8 +4431,7 @@ func TestCancelBotRunAbortsInFlightMCPOAuthRefresh(t *testing.T) {
 	}
 
 	var runnerCalled atomic.Bool
-	a := NewApp()
-	a.DisableLiveTerminal()
+	a, tt := newHeadlessApp(false, "en")
 	defer a.Close()
 	defer mgr.WaitBackgroundRuns()
 	a.InitBotsManager(mgr)
@@ -4448,6 +4459,11 @@ func TestCancelBotRunAbortsInFlightMCPOAuthRefresh(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancelling bot run did not cancel in-flight OAuth refresh request")
 	}
+	// Wait for the cancelled goroutine to finish persisting the stopped placeholder before TempDir cleanup.
+	frameUntil(t, tt, "cancelled placeholder finalized", func() bool {
+		msgs := mgr.BotByID(b.ID).Chats[0].Messages
+		return len(msgs) > 0 && !msgs[len(msgs)-1].Streaming
+	})
 	if runnerCalled.Load() {
 		t.Fatal("Runner.Start must not be invoked after cancelling during MCP preparation")
 	}
