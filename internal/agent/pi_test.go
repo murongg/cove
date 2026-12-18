@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -492,3 +493,208 @@ func TestPiDialogTimeoutEmitsWithdrawal(t *testing.T) {
 		}
 	})
 }
+
+func TestPiSelectCustomInputSentinel(t *testing.T) {
+	runDialog := func(t *testing.T, id string, options []string) (Event, <-chan map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"type":    "extension_ui_request",
+			"id":      id,
+			"method":  "select",
+			"title":   "Pick a color",
+			"options": options,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := make(chan Event, 2)
+		replies := make(chan map[string]any, 1)
+		writer := funcWriter(func(p []byte) (int, error) {
+			var payload map[string]any
+			if err := json.Unmarshal(p, &payload); err != nil {
+				t.Errorf("invalid response JSON %q: %v", string(p), err)
+			} else {
+				replies <- payload
+			}
+			return len(p), nil
+		})
+		handlePiDialog(t.Context(), writer, raw, func(ev Event) { events <- ev })
+		select {
+		case ev := <-events:
+			if ev.Kind != EventQuestions || len(ev.Questions) != 1 || ev.QuestionRequest == nil {
+				t.Fatalf("unexpected question event: %+v", ev)
+			}
+			return ev, replies
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for question event")
+			return Event{}, nil
+		}
+	}
+
+	t.Run("sentinel-variants-strip-and-enable-inline-other", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			options    []string
+			wantLabels []string
+		}{
+			{
+				name:       "numbered-dot-period",
+				options:    []string{"1. Amber", "2. Blue (Recommended)", "3. Type something."},
+				wantLabels: []string{"Amber", "Blue"},
+			},
+			{
+				name:       "single-numbered-option-with-numbered-sentinel",
+				options:    []string{"1. Amber", "2. Type something."},
+				wantLabels: []string{"Amber"},
+			},
+			{
+				name:       "numbered-options-with-unnumbered-sentinel",
+				options:    []string{"1. Amber", "2. Blue", "Type something."},
+				wantLabels: []string{"Amber", "Blue"},
+			},
+			{
+				name:       "unnumbered-period",
+				options:    []string{"Amber", "Blue", "Type something."},
+				wantLabels: []string{"Amber", "Blue"},
+			},
+			{
+				name:       "numbered-paren",
+				options:    []string{"1) Amber", "2) Blue", "3) Type something."},
+				wantLabels: []string{"1) Amber", "2) Blue"},
+			},
+			{
+				name:       "no-punctuation",
+				options:    []string{"Amber", "Type something"},
+				wantLabels: []string{"Amber"},
+			},
+			{
+				name:       "ascii-ellipsis",
+				options:    []string{"Amber", "Type something..."},
+				wantLabels: []string{"Amber"},
+			},
+			{
+				name:       "unicode-ellipsis",
+				options:    []string{"Amber", "Type something…"},
+				wantLabels: []string{"Amber"},
+			},
+			{
+				name:       "case-and-whitespace-insensitive",
+				options:    []string{"Amber", "  2.  TYPE SOMETHING.  "},
+				wantLabels: []string{"Amber"},
+			},
+			{
+				name:       "sole-option-unnumbered",
+				options:    []string{"Type something."},
+				wantLabels: nil,
+			},
+			{
+				name:       "sole-option-numbered",
+				options:    []string{"1. Type something."},
+				wantLabels: nil,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ev, replies := runDialog(t, "sent-"+tc.name, tc.options)
+				q := ev.Questions[0]
+				if q.HasOther {
+					t.Fatalf("HasOther = true, want false so Cove renders inline Other input")
+				}
+				var gotLabels []string
+				for _, opt := range q.Options {
+					gotLabels = append(gotLabels, opt.Label)
+				}
+				if !slices.Equal(gotLabels, tc.wantLabels) {
+					t.Fatalf("option labels = %q, want %q", gotLabels, tc.wantLabels)
+				}
+				// Reject invalid combinations before sending a valid custom answer.
+				if ev.QuestionRequest.Reply([]QuestionAnswer{{}}) {
+					t.Fatal("empty answer should be rejected")
+				}
+				if ev.QuestionRequest.Reply([]QuestionAnswer{{Other: "   \t "}}) {
+					t.Fatal("whitespace-only Other answer should be rejected")
+				}
+				if len(q.Options) > 0 {
+					if ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}, Other: "custom"}}) {
+						t.Fatal("both preset and Other should be rejected")
+					}
+					if ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{len(q.Options)}}}) {
+						t.Fatal("stripped sentinel index should be rejected")
+					}
+				} else if ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}}) {
+					t.Fatal("out-of-bounds preset selection on sole-sentinel dialog should be rejected")
+				}
+				if !ev.QuestionRequest.Reply([]QuestionAnswer{{Other: "  Crimson  "}}) {
+					t.Fatal("expected custom Other reply to succeed")
+				}
+				select {
+				case got := <-replies:
+					if got["type"] != "extension_ui_response" || got["id"] != "sent-"+tc.name || got["value"] != "Crimson" {
+						t.Fatalf("unexpected custom reply payload: %+v", got)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("timed out waiting for custom reply payload")
+				}
+			})
+		}
+	})
+
+	t.Run("preset-reply-keeps-original-option-index-and-string", func(t *testing.T) {
+		ev, replies := runDialog(t, "preset-1", []string{"1. Amber", "2. Blue (Recommended)", "3. Type something."})
+		if ev.Questions[0].HasOther || len(ev.Questions[0].Options) != 2 || !ev.Questions[0].Options[1].Recommended {
+			t.Fatalf("unexpected question item: %+v", ev.Questions[0])
+		}
+		if !ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{1}}}) {
+			t.Fatal("expected preset selection reply to succeed")
+		}
+		select {
+		case got := <-replies:
+			if got["value"] != "2. Blue (Recommended)" {
+				t.Fatalf("preset reply value = %#v, want %q", got["value"], "2. Blue (Recommended)")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for preset reply payload")
+		}
+	})
+
+	t.Run("non-sentinel-dialogs-keep-strict-preset-only-mode", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			options []string
+		}{
+			{"plain-options", []string{"1. Amber", "2. Blue"}},
+			{"non-trailing-sentinel", []string{"Type something.", "Amber", "Blue"}},
+			{"similar-phrase", []string{"Amber", "Type something else."}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ev, replies := runDialog(t, "strict-"+tc.name, tc.options)
+				q := ev.Questions[0]
+				if !q.HasOther {
+					t.Fatalf("HasOther = false, want true for non-sentinel select")
+				}
+				if len(q.Options) != len(tc.options) {
+					t.Fatalf("option count = %d, want %d", len(q.Options), len(tc.options))
+				}
+				if ev.QuestionRequest.Reply([]QuestionAnswer{{Other: "unexpected custom"}}) {
+					t.Fatal("custom Other answer must be rejected when no sentinel is present")
+				}
+				if !ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}}) {
+					t.Fatal("preset selection should still succeed")
+				}
+				select {
+				case got := <-replies:
+					if got["value"] != tc.options[0] {
+						t.Fatalf("preset reply value = %#v, want %q", got["value"], tc.options[0])
+					}
+				case <-time.After(time.Second):
+					t.Fatal("timed out waiting for strict reply payload")
+				}
+			})
+		}
+	})
+}
+
+type funcWriter func([]byte) (int, error)
+
+func (f funcWriter) Write(p []byte) (int, error) { return f(p) }

@@ -575,6 +575,61 @@ func TestPiEditorQuestion(t *testing.T) {
 	}
 }
 
+func TestPiSelectCustomOtherQuestion(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "en")
+		app.DisableLiveTerminal()
+		app.ShowDiff = false
+		th := app.activeThread()
+		th.Provider = ProviderPi
+		th.Status = StatusRunning
+		msg := &Message{ID: "mock-pi-other", ThinkingLive: true}
+		th.Messages = []*Message{msg}
+		reply := &captureQuestionReply{pending: true}
+		app.applyAgentEvent(th, msg, agent.Event{
+			Kind:            agent.EventQuestions,
+			QuestionRequest: reply,
+			Questions: []agent.QuestionItem{{
+				Prompt:   "Pick a target",
+				Required: true,
+				HasOther: false,
+				Options: []agent.QuestionOption{
+					{Number: 1, Label: "Staging"},
+					{Number: 2, Label: "Production"},
+				},
+			}},
+		}, nil, false)
+		app.Sync()
+		tester.Frame()
+		tester.Advance(220 * time.Millisecond)
+
+		// Selecting a preset first and then choosing Other must clear Selected
+		// and submit only the trimmed custom Other answer.
+		if err := tester.Click("1. Staging"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.Click(app.t("chat.questionOther")); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+		card := msg.LiveQuestions[0]
+		if card.canSubmit() {
+			t.Fatal("blank Other input must not be submittable")
+		}
+		card.Answers[0].ensureOtherSig().Set("  Canary  ")
+		tester.Frame()
+		if !card.canSubmit() {
+			t.Fatal("non-empty Other input should enable submit")
+		}
+		if err := tester.Click(app.t("chat.questionSubmit")); err != nil {
+			t.Fatal(err)
+		}
+		if reply.pending || len(reply.answers) != 1 || len(reply.answers[0].Selected) != 0 || reply.answers[0].Other != "Canary" {
+			t.Fatalf("unexpected submitted answer: pending=%v answers=%+v", reply.pending, reply.answers)
+		}
+	}
+}
+
 func TestACPQuestionToolEcho(t *testing.T) {
 	app, _ := newHeadlessApp(false, "en")
 	app.DisableLiveTerminal()

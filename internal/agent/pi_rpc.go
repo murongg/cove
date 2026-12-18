@@ -142,24 +142,63 @@ type piDialog struct {
 	Timeout     int64           `json:"timeout"`
 }
 
-// Some Pi extensions number every option. Cove renders its own numbers,
-// but Pi needs the original string back to identify the selected option.
-func piSelectOptions(labels []string) []QuestionOption {
-	numbered := len(labels) > 1
+// isPiCustomInputSentinel recognizes the trailing "Type something." option
+// appended by Pi extensions such as @juicesharp/rpiv-ask-user-question, which
+// treat any non-option string returned from ui.select() as a custom answer.
+func isPiCustomInputSentinel(label string) bool {
+	s := strings.TrimSpace(label)
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i > 0 && i < len(s) && (s[i] == '.' || s[i] == ')') {
+		s = strings.TrimSpace(s[i+1:])
+	}
+	switch strings.ToLower(s) {
+	case "type something", "type something.", "type something...", "type something…":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSequentiallyNumbered(labels []string) bool {
+	if len(labels) <= 1 {
+		return false
+	}
 	for i, label := range labels {
 		text, ok := strings.CutPrefix(label, strconv.Itoa(i+1)+". ")
 		if !ok || strings.TrimSpace(text) == "" {
-			numbered = false
-			break
+			return false
 		}
 	}
-	options := make([]QuestionOption, len(labels))
-	for i, label := range labels {
+	return true
+}
+
+// Some Pi extensions number every option. Cove renders its own numbers,
+// but Pi needs the original string back to identify the selected option.
+// When the trailing option is a "Type something" sentinel, strip it and report
+// allowOther=true so Cove renders its native inline Other input while keeping
+// indices 0..len(options)-1 aligned with d.Options.
+func parsePiSelectOptions(labels []string) ([]QuestionOption, bool) {
+	allowOther := len(labels) > 0 && isPiCustomInputSentinel(labels[len(labels)-1])
+	visible := labels
+	if allowOther {
+		visible = labels[:len(labels)-1]
+	}
+	numbered := isSequentiallyNumbered(visible) || (allowOther && isSequentiallyNumbered(labels))
+	options := make([]QuestionOption, len(visible))
+	for i, label := range visible {
 		if numbered {
 			_, label, _ = strings.Cut(label, ". ")
 		}
 		options[i] = buildQuestionOption(i+1, label)
 	}
+	return options, allowOther
+}
+
+func piSelectOptions(labels []string) []QuestionOption {
+	options, _ := parsePiSelectOptions(labels)
 	return options
 }
 
@@ -192,8 +231,11 @@ func handlePiDialog(ctx context.Context, stdin io.Writer, raw []byte, emit func(
 			send(cancelled)
 			return
 		}
-		item.Options = piSelectOptions(d.Options)
-		item.HasOther = true
+		options, allowOther := parsePiSelectOptions(d.Options)
+		item.Options = options
+		// Gate Cove's inline Other input on sentinel detection so generic Pi
+		// select dialogs that only accept preset choices never receive free text.
+		item.HasOther = !allowOther
 	case "confirm":
 		item.Options = yesNoOptions()
 		item.HasOther = true
@@ -213,6 +255,15 @@ func handlePiDialog(ctx context.Context, stdin io.Writer, raw []byte, emit func(
 		answer := answers[0]
 		if item.TextInput != nil {
 			return map[string]any{"value": answer.Other}, len(answer.Selected) == 0
+		}
+		// Only allow arbitrary text replies for select dialogs that advertised a
+		// custom-input sentinel (HasOther == false); generic select dialogs stay
+		// restricted to preset indices.
+		if d.Method == "select" && !item.HasOther && len(answer.Selected) == 0 {
+			if custom := strings.TrimSpace(answer.Other); custom != "" {
+				return map[string]any{"value": custom}, true
+			}
+			return nil, false
 		}
 		if len(answer.Selected) != 1 || answer.Selected[0] < 0 || answer.Selected[0] >= len(item.Options) || answer.Other != "" {
 			return nil, false
