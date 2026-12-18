@@ -173,3 +173,127 @@ func TestBotMessageWorklogLegacyFallback(t *testing.T) {
 		t.Fatalf("entries[2] = %+v", entries[2])
 	}
 }
+
+func TestBotStreamTrackerInterleavedTextOffsetsAndSemanticMetadata(t *testing.T) {
+	var m BotMessage
+	var tracker BotStreamTracker
+
+	// Phase 1: pre-text tools (offset 0) with rich semantic metadata.
+	tracker.ApplyToolStart(&m, agent.Event{
+		Kind:       agent.EventToolStart,
+		ToolID:     "tc-1",
+		ToolKind:   "file",
+		ToolAction: agent.ToolActionRead,
+		ToolTarget: "internal/bots/types.go",
+		ToolLabel:  "Read internal/bots/types.go",
+	}, true, func(label, cmd string) string { return label })
+	m.ApplyToolEnd(agent.Event{Kind: agent.EventToolEnd, ToolID: "tc-1"}, true, nil)
+
+	// Phase 2: intermediate narration arrives without trailing newline.
+	if !tracker.ApplyText(&m, agent.Event{Kind: agent.EventText, Text: "Checked current config."}) {
+		t.Fatal("expected first text delta to apply")
+	}
+	offsetAfterPhase2 := len(m.Text)
+
+	// Phase 3: thinking + command tool at offsetAfterPhase2.
+	if !tracker.ApplyThinking(&m, agent.Event{Kind: agent.EventThinking, Text: "Running tests now."}) {
+		t.Fatal("expected post-text thinking to apply")
+	}
+	tracker.ApplyToolStart(&m, agent.Event{
+		Kind:        agent.EventToolStart,
+		ToolID:      "tc-2",
+		ToolKind:    "command",
+		ToolAction:  agent.ToolActionCommand,
+		ToolLabel:   "Command",
+		ToolSummary: "Run bot unit tests",
+	}, true, func(label, cmd string) string { return label })
+	// Deferred command arrives on EventToolUpdate without wiping Action/Summary.
+	m.ApplyToolUpdate(agent.Event{
+		Kind:        agent.EventToolUpdate,
+		ToolID:      "tc-2",
+		ToolCommand: "go test ./internal/bots",
+	}, true, func(label, cmd string) string { return label + ": " + cmd })
+	m.ApplyToolEnd(agent.Event{Kind: agent.EventToolEnd, ToolID: "tc-2"}, true, nil)
+
+	// Phase 4: final reply arrives without leading newline; tracker separates paragraphs cleanly.
+	if !tracker.ApplyText(&m, agent.Event{Kind: agent.EventText, Text: "All checks passed."}) {
+		t.Fatal("expected second text delta to apply")
+	}
+	if m.Text != "Checked current config.\n\nAll checks passed." {
+		t.Fatalf("m.Text = %q, want paragraph break between phases", m.Text)
+	}
+
+	entries := m.ResolvedWorklog()
+	if len(entries) != 3 {
+		t.Fatalf("len(entries) = %d, want 3: %+v", len(entries), entries)
+	}
+	if entries[0].Kind != WorklogKindTool || entries[0].TextOffset != 0 ||
+		entries[0].Tool.Action != agent.ToolActionRead || entries[0].Tool.Target != "internal/bots/types.go" || entries[0].Tool.Kind != "file" {
+		t.Fatalf("entries[0] = %+v", entries[0])
+	}
+	if entries[1].Kind != WorklogKindThinking || entries[1].TextOffset != offsetAfterPhase2 || entries[1].Text != "Running tests now." {
+		t.Fatalf("entries[1] = %+v, want offset %d", entries[1], offsetAfterPhase2)
+	}
+	if entries[2].Kind != WorklogKindTool || entries[2].TextOffset != offsetAfterPhase2 ||
+		entries[2].Tool.Action != agent.ToolActionCommand || entries[2].Tool.Command != "go test ./internal/bots" || entries[2].Tool.Summary != "Run bot unit tests" {
+		t.Fatalf("entries[2] = %+v, want offset %d with preserved semantic fields", entries[2], offsetAfterPhase2)
+	}
+
+	// JSON round-trip preserves TextOffset and semantic tool metadata.
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var decoded BotMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	got := decoded.ResolvedWorklog()
+	if len(got) != 3 || got[0].TextOffset != 0 || got[1].TextOffset != offsetAfterPhase2 || got[2].TextOffset != offsetAfterPhase2 {
+		t.Fatalf("decoded offsets mismatch: %+v", got)
+	}
+	if got[0].Tool.Action != agent.ToolActionRead || got[2].Tool.Summary != "Run bot unit tests" {
+		t.Fatalf("decoded semantic tool metadata lost: %+v", got)
+	}
+}
+
+func TestBotStreamTrackerThinkingDoesNotCoalesceAcrossText(t *testing.T) {
+	var m BotMessage
+	var tracker BotStreamTracker
+
+	tracker.ApplyThinking(&m, agent.Event{Kind: agent.EventThinking, Text: "Thought before prose."})
+	tracker.ApplyText(&m, agent.Event{Kind: agent.EventText, Text: "First paragraph."})
+	afterFirst := len(m.Text)
+	tracker.ApplyThinking(&m, agent.Event{Kind: agent.EventThinking, Text: "Thought after prose."})
+
+	entries := m.ResolvedWorklog()
+	if len(entries) != 2 {
+		t.Fatalf("len(entries) = %d, want 2 separate thinking segments: %+v", len(entries), entries)
+	}
+	if entries[0].TextOffset != 0 || entries[0].Text != "Thought before prose." {
+		t.Fatalf("entries[0] = %+v", entries[0])
+	}
+	if entries[1].TextOffset != afterFirst || entries[1].Text != "Thought after prose." {
+		t.Fatalf("entries[1] = %+v, want offset %d", entries[1], afterFirst)
+	}
+}
+
+func TestBotStreamTrackerKeyedBlockReanchorsOffsets(t *testing.T) {
+	var m BotMessage
+	var tracker BotStreamTracker
+
+	tracker.ApplyText(&m, agent.Event{Kind: agent.EventText, BlockID: "b1", Text: "Draft"})
+	tracker.ApplyToolStart(&m, agent.Event{Kind: agent.EventToolStart, BlockID: "b2", ToolID: "tc-1", ToolLabel: "Read", ToolCommand: "a.go"}, false, nil)
+	// Later snapshot expands b1 before tc-1; tc-1's offset must shift to the new end of b1.
+	tracker.ApplyText(&m, agent.Event{Kind: agent.EventText, BlockID: "b1", Text: "Expanded first paragraph.", ReplaceBlock: true})
+	tracker.ApplyText(&m, agent.Event{Kind: agent.EventText, BlockID: "b3", Text: "Second paragraph."})
+
+	entries := m.ResolvedWorklog()
+	if len(entries) != 1 {
+		t.Fatalf("len(entries) = %d, want 1", len(entries))
+	}
+	wantOffset := len("Expanded first paragraph.")
+	if entries[0].TextOffset != wantOffset {
+		t.Fatalf("tc-1 TextOffset = %d, want %d (text=%q)", entries[0].TextOffset, wantOffset, m.Text)
+	}
+}

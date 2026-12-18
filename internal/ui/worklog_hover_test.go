@@ -62,7 +62,7 @@ func TestBotWorklogHoverStableDuringStreaming(t *testing.T) {
 			tt.Frame()
 			tt.Frame()
 
-			summary1 := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+			summary1 := a.t("chat.usingToolOne")
 			rect, ok := tt.Find(summary1)
 			if !ok {
 				t.Fatalf("expected worklog toggle %q to be visible, texts=%q", summary1, tt.Texts())
@@ -107,14 +107,10 @@ func TestBotWorklogHoverStableDuringStreaming(t *testing.T) {
 				a.markBots()
 				tt.Frame()
 
-				wantCount := 1
-				if s >= 2 {
-					wantCount = 2
-				}
-				curSummary := a.tf("bots.worklog.workingWithTools", map[string]any{"count": wantCount})
+				curSummary := a.t("chat.usingToolOne")
 				curRect, ok := tt.Find(curSummary)
 				if !ok {
-					t.Fatalf("step %d: expected toggle %q to remain visible", s, curSummary)
+					t.Fatalf("step %d: expected toggle %q to remain visible, texts=%q", s, curSummary, tt.Texts())
 				}
 				got := sampleToggleHoverPixel(tt, curRect)
 				if got != hovered {
@@ -130,7 +126,7 @@ func TestBotWorklogHoverStableDuringStreaming(t *testing.T) {
 			}
 
 			// Clicking while streaming must expand and collapse the worklog smoothly.
-			summary2 := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 2})
+			summary2 := a.t("chat.usingToolOne")
 			if err := tt.Click(summary2); err != nil {
 				t.Fatalf("expand streaming worklog: %v", err)
 			}
@@ -180,10 +176,10 @@ func TestBotWorklogHoverStableDuringStreaming(t *testing.T) {
 			}
 			a.markBots()
 			tt.Frame()
-			doneSummary := a.tf("bots.worklog.workedWithTools", map[string]any{"duration": "8s", "count": 2})
+			doneSummary := capitalizeLeadingASCII(a.t("chat.summaryReadFileOne") + a.t("chat.summarySep") + a.t("chat.summarySearchedOne"))
 			doneRect, ok := tt.Find(doneSummary)
 			if !ok {
-				t.Fatalf("expected completed worklog summary %q", doneSummary)
+				t.Fatalf("expected completed worklog summary %q, texts=%q", doneSummary, tt.Texts())
 			}
 			if got := sampleToggleHoverPixel(tt, doneRect); got != hovered {
 				t.Fatalf("completion transition flickered hover highlight: got %v, want %v", got, hovered)
@@ -239,7 +235,7 @@ func TestBotWorkerWorklogHoverStableDuringStreaming(t *testing.T) {
 			tt.Frame()
 			tt.Frame()
 
-			summary := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+			summary := a.t("chat.usingToolOne")
 			rect, ok := tt.Find(summary)
 			if !ok {
 				t.Fatalf("expected worker worklog toggle %q, texts=%q", summary, tt.Texts())
@@ -313,7 +309,7 @@ func TestRemoteBotWorklogHoverStableDuringStreaming(t *testing.T) {
 			tt.Frame()
 			tt.Frame()
 
-			summary1 := app.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+			summary1 := app.t("chat.usingToolOne")
 			rect, ok := tt.Find(summary1)
 			if !ok {
 				t.Fatalf("expected remote worklog toggle %q, texts=%q", summary1, tt.Texts())
@@ -344,14 +340,13 @@ func TestRemoteBotWorklogHoverStableDuringStreaming(t *testing.T) {
 				bumpSig(r.bots.rev)
 				tt.Frame()
 
-				wantCount := 1
+				curSummary := app.t("chat.usingToolOne")
 				if step >= 2 {
-					wantCount = 2
+					curSummary = app.tf("chat.usingTools", map[string]any{"count": 2})
 				}
-				curSummary := app.tf("bots.worklog.workingWithTools", map[string]any{"count": wantCount})
 				curRect, ok := tt.Find(curSummary)
 				if !ok {
-					t.Fatalf("step %d: remote toggle %q missing", step, curSummary)
+					t.Fatalf("step %d: remote toggle %q missing, texts=%q", step, curSummary, tt.Texts())
 				}
 				if got := sampleToggleHoverPixel(tt, curRect); got != hovered {
 					t.Fatalf("step %d: remote worklog hover flickered: got %v, want %v (unhovered %v)",
@@ -359,7 +354,7 @@ func TestRemoteBotWorklogHoverStableDuringStreaming(t *testing.T) {
 				}
 			}
 
-			summary2 := app.tf("bots.worklog.workingWithTools", map[string]any{"count": 2})
+			summary2 := app.tf("chat.usingTools", map[string]any{"count": 2})
 			if err := tt.Click(summary2); err != nil {
 				t.Fatalf("expand remote streaming worklog: %v", err)
 			}

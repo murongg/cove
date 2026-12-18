@@ -504,7 +504,7 @@ func TestRemoteBotsWorklogToggleExpandsAndCollapses(t *testing.T) {
 			})
 			tester.Frame()
 
-			summary := app.tf("bots.worklog.workedWithTools", map[string]any{"duration": "12s", "count": 1})
+			summary := capitalizeLeadingASCII(app.t("chat.summaryRanCmdOne"))
 			if !tester.HasText(summary) {
 				t.Fatalf("expected worklog summary %q to render, got %q", summary, tester.Texts())
 			}

@@ -1622,7 +1622,9 @@ func (h *botsHub) streamRemoteBotTurn(
 		}()
 
 		var mu sync.Mutex
-		var textBuf, thinkBuf agent.TextBuffer
+		var streamTracker bots.BotStreamTracker
+		var thinkBuf agent.TextBuffer
+		var textLen int
 		var lastStatus string
 		var failed bool
 		var handleRef *agent.RunHandle
@@ -1753,22 +1755,30 @@ func (h *botsHub) streamRemoteBotTurn(
 				}
 			case agent.EventThinking:
 				if thinkBuf.Apply(ev) {
-					onUpdate(func(m *bots.BotMessage) { m.ApplyThinking(ev) }, false)
+					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, false)
 				}
 			case agent.EventText:
-				if textBuf.Apply(ev) {
-					snap := textBuf.String()
-					onUpdate(func(m *bots.BotMessage) { m.Text = snap }, false)
+				if ev.Text == "" && !ev.ReplaceBlock {
+					break
 				}
+				onUpdate(func(m *bots.BotMessage) {
+					if textLen == 0 && lastStatus != "" && m.Text == lastStatus {
+						m.Text = ""
+					}
+					if streamTracker.ApplyText(m, ev) {
+						textLen = len(m.Text)
+					}
+				}, false)
 			case agent.EventToolStart:
 				onUpdate(func(m *bots.BotMessage) {
-					m.ApplyToolStart(ev, false, nil)
+					streamTracker.ApplyToolStart(m, ev, false, nil)
 				}, false)
 			case agent.EventToolUpdate:
 				// ACP providers like OpenCode deliver deferred tool arguments on
 				// tool_call_update; skip pure progress chunks with no label/command
-				// so remote snapshots do not broadcast unnecessarily.
-				if strings.TrimSpace(ev.ToolLabel) != "" || strings.TrimSpace(ev.ToolCommand) != "" {
+				// or semantic metadata so remote snapshots do not broadcast unnecessarily.
+				if strings.TrimSpace(ev.ToolLabel) != "" || strings.TrimSpace(ev.ToolCommand) != "" ||
+					ev.ToolAction != "" || strings.TrimSpace(ev.ToolTarget) != "" || strings.TrimSpace(ev.ToolSummary) != "" {
 					onUpdate(func(m *bots.BotMessage) {
 						m.ApplyToolUpdate(ev, false, nil)
 					}, false)
@@ -1790,7 +1800,7 @@ func (h *botsHub) streamRemoteBotTurn(
 					lastStatus = label
 					// Show status text directly while no assistant prose has streamed
 					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
-					if textBuf.Len() == 0 && !failed {
+					if textLen == 0 && !failed {
 						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
 					}
 				}

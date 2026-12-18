@@ -944,7 +944,7 @@ func TestBotsP0P1WorklogNotificationsAttachmentsChatsOffersAndModals(t *testing.
 			}
 
 			// 2. Collapsible worklog expands on click to show selectable thinking & tool calls.
-			worklogSummary := a.tf("bots.worklog.workedWithTools", map[string]any{"duration": "12s", "count": 2})
+			worklogSummary := capitalizeLeadingASCII(a.t("chat.summaryReadFileOne") + a.t("chat.summarySep") + a.t("chat.summaryRanCmdOne"))
 			if err := tt.Click(worklogSummary); err != nil {
 				t.Fatalf("click collapsible worklog %q: %v", worklogSummary, err)
 			}
@@ -3926,18 +3926,18 @@ func TestOpenCodeBotWorklogUpdatesCommandLiveAndOnEnd(t *testing.T) {
 
 			<-stepStart
 			frameUntil(t, tt, "initial tool start visible", func() bool {
-				summary := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+				summary := a.t("chat.usingToolOne")
 				return tt.HasText(summary)
 			})
 
 			// Expand the worklog while streaming so we verify live invalidation when EventToolUpdate arrives.
-			summary1 := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+			summary1 := a.t("chat.usingToolOne")
 			if err := tt.Click(summary1); err != nil {
 				t.Fatalf("click live worklog toggle %q: %v", summary1, err)
 			}
 			tt.Frame()
-			if !tt.HasText("Command") {
-				t.Fatalf("expected initial placeholder Command in expanded worklog, texts=%q", tt.Texts())
+			if !tt.HasText(a.t("tool.runningCommand") + " Command") {
+				t.Fatalf("expected initial placeholder command row in expanded worklog, texts=%q", tt.Texts())
 			}
 
 			// Release EventToolUpdate and verify the live worklog immediately updates to show actual commands.
@@ -4079,7 +4079,7 @@ func TestBotStreamOpenCodeCodeModeExecuteWorklog(t *testing.T) {
 			a.startBotChatTurn(b, chatID, "Inspect repo with Code Mode")
 
 			<-stepStart
-			summary1 := a.tf("bots.worklog.workingWithTools", map[string]any{"count": 1})
+			summary1 := a.t("chat.usingToolOne")
 			frameUntil(t, tt, "initial execute tool visible", func() bool {
 				return tt.HasText(summary1)
 			})
@@ -4087,13 +4087,14 @@ func TestBotStreamOpenCodeCodeModeExecuteWorklog(t *testing.T) {
 				t.Fatalf("click live worklog toggle %q: %v", summary1, err)
 			}
 			tt.Frame()
-			if !tt.HasText("Command") {
-				t.Fatalf("expected initial placeholder Command before rawInput arrives, texts=%q", tt.Texts())
+			if !tt.HasText(a.t("tool.runningCommandEmpty")) {
+				t.Fatalf("expected initial placeholder command row before rawInput arrives, texts=%q", tt.Texts())
 			}
 
 			close(stepUpdate)
 			frameUntil(t, tt, "live Code Mode updates render extracted command and JS summary", func() bool {
-				return tt.HasText("git status --short") && tt.HasText(wantJSFull)
+				return tt.HasText(a.t("tool.runningCommand")+" git status --short") &&
+					tt.HasText(a.t("tool.runningCommand")+" "+wantJSTrunc)
 			})
 			if tt.HasText(wantJSTrunc + "  " + wantJSFull) {
 				t.Fatalf("expected truncated Code Mode label not to duplicate with full command, texts=%q", tt.Texts())

@@ -283,7 +283,9 @@ func (a *App) runBotStream(
 
 	go func() {
 		var textMu sync.Mutex
-		var textBuf, thinkBuf agent.TextBuffer
+		var streamTracker bots.BotStreamTracker
+		var thinkBuf agent.TextBuffer
+		var textLen int
 		var lastStatus string
 		var finished, failed bool
 		var finishOnce sync.Once
@@ -331,7 +333,7 @@ func (a *App) runBotStream(
 					ev.QuestionRequest.Reply(nil)
 					return
 				}
-				end := textBuf.Len()
+				end := textLen
 				a.postOnUI(func() {
 					// A withdrawal carries no new items but still invalidates the transcript row.
 					defer a.markBots()
@@ -401,23 +403,31 @@ func (a *App) runBotStream(
 				}
 			case agent.EventThinking:
 				if thinkBuf.Apply(ev) {
-					onUpdate(func(m *bots.BotMessage) { m.ApplyThinking(ev) }, false)
+					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, false)
 				}
 			case agent.EventText:
-				if textBuf.Apply(ev) {
-					snap := textBuf.String()
-					onUpdate(func(m *bots.BotMessage) { m.Text = snap }, false)
+				if ev.Text == "" && !ev.ReplaceBlock {
+					break
 				}
+				onUpdate(func(m *bots.BotMessage) {
+					if textLen == 0 && lastStatus != "" && m.Text == lastStatus {
+						m.Text = ""
+					}
+					if streamTracker.ApplyText(m, ev) {
+						textLen = len(m.Text)
+					}
+				}, false)
 			case agent.EventToolStart:
 				onUpdate(func(m *bots.BotMessage) {
-					m.ApplyToolStart(ev, true, formatBotToolDisplay)
+					streamTracker.ApplyToolStart(m, ev, true, formatBotToolDisplay)
 				}, false)
 			case agent.EventToolUpdate:
 				// ACP providers like OpenCode emit initial tool_call with empty
 				// rawInput ("Command") and supply the actual command later on
 				// tool_call_update; skip pure stdout progress chunks that carry
-				// neither label nor command so streaming stays cheap.
-				if strings.TrimSpace(ev.ToolLabel) != "" || strings.TrimSpace(ev.ToolCommand) != "" {
+				// neither label/command nor semantic metadata so streaming stays cheap.
+				if strings.TrimSpace(ev.ToolLabel) != "" || strings.TrimSpace(ev.ToolCommand) != "" ||
+					ev.ToolAction != "" || strings.TrimSpace(ev.ToolTarget) != "" || strings.TrimSpace(ev.ToolSummary) != "" {
 					onUpdate(func(m *bots.BotMessage) {
 						m.ApplyToolUpdate(ev, true, formatBotToolDisplay)
 					}, false)
@@ -439,7 +449,7 @@ func (a *App) runBotStream(
 					lastStatus = label
 					// Surface status notices when no assistant text has arrived yet
 					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
-					if textBuf.Len() == 0 && !failed {
+					if textLen == 0 && !failed {
 						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
 					}
 				}

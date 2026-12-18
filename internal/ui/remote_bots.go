@@ -964,6 +964,7 @@ type remoteBotSpeakerSnapshot struct {
 type remoteBotBodySnapshot struct {
 	locale     string
 	bodyText   string
+	tailText   string
 	streaming  bool
 	failed     bool
 	workerRef  string
@@ -1056,22 +1057,35 @@ func (r *remoteWorkspace) renderRemoteBotMessageRow(pal components.Palette, rb *
 				a.renderBotTriggerHeader(pal, "rb", m, ts.triggerKind, ts.triggerLabel)
 			})
 
-			// Keep remote worklog disclosure isolated from local bots state and mounted
-			// outside per-delta body rebuilds so hover highlight stays stable.
-			a.renderBotWorklogReactive(pal, msgID, func() { rb.rev.Get() }, func() (bots.BotMessage, bool) {
+			a.renderBotWorkStatusReactive(pal, msgID, func() { rb.rev.Get() }, func() (bots.BotMessage, bool) {
 				_, m, ok := lookup()
 				return m, ok
-			}, func() bool {
-				return rb.expandedWorklog != nil && rb.expandedWorklog[msgID]
-			}, func() {
+			})
+
+			// Keep remote worklog disclosures isolated from local bots state and mounted
+			// outside per-delta body rebuilds so hover highlights stay stable.
+			a.renderBotTimelineGroupsReactive(pal, msgID, func() { rb.rev.Get() }, func() (bots.BotMessage, string, string, string, bool) {
+				_, m, ok := lookup()
+				if !ok {
+					return bots.BotMessage{}, "", "", "", false
+				}
+				_, _, bodyText := m.ResolveTrigger(m.Text)
+				return m, m.Text, bodyText, "", true
+			}, func(groupKey string, isFirst bool) bool {
+				return isBotWorklogGroupExpanded(rb.expandedWorklog, msgID, groupKey, isFirst)
+			}, func(groupKey string, isFirst bool) {
 				if rb.expandedWorklog == nil {
 					rb.expandedWorklog = map[string]bool{}
 				}
-				rb.expandedWorklog[msgID] = !rb.expandedWorklog[msgID]
+				toggleBotWorklogGroupExpanded(rb.expandedWorklog, msgID, groupKey, isFirst)
 				if rb.transcriptHold != nil {
 					rb.transcriptHold()
 				}
 				bumpSig(rb.rev)
+			}, func(prose, _ string) {
+				// Remote Markdown must never resolve host paths or bare #N references
+				// against the local filesystem or hidden local workspace.
+				markdown.View(prose, a.remoteMarkdownOptions()).Style(s.FontWeight(components.WeightRegular))
 			})
 
 			ui.DynamicOn(func() remoteBotBodySnapshot {
@@ -1081,9 +1095,11 @@ func (r *remoteWorkspace) renderRemoteBotMessageRow(pal components.Palette, rb *
 					return remoteBotBodySnapshot{}
 				}
 				_, _, bodyText := m.ResolveTrigger(m.Text)
+				tl := buildBotTimeline(m, m.Text, bodyText)
 				snap := remoteBotBodySnapshot{
 					locale:    a.sig.locale.Get(),
 					bodyText:  bodyText,
+					tailText:  tl.tail,
 					streaming: m.Streaming,
 					failed:    m.Failed,
 					workerRef: m.WorkerRef,
@@ -1097,38 +1113,30 @@ func (r *remoteWorkspace) renderRemoteBotMessageRow(pal components.Palette, rb *
 					}
 				}
 				return snap
-			}, func(_ remoteBotBodySnapshot) {
+			}, func(snap remoteBotBodySnapshot) {
 				b, m, ok := lookup()
 				if !ok {
 					return
 				}
-				r.renderRemoteBotAssistantBody(pal, rb, b, m)
+				r.renderRemoteBotAssistantTail(pal, rb, b, m, snap.bodyText, snap.tailText)
 			})
 		})
 	})
 }
 
-func (r *remoteWorkspace) renderRemoteBotAssistantBody(pal components.Palette, rb *remoteBotsState, b *bots.Bot, m bots.BotMessage) {
+func (r *remoteWorkspace) renderRemoteBotAssistantTail(pal components.Palette, rb *remoteBotsState, b *bots.Bot, m bots.BotMessage, fullBodyText, tailText string) {
 	a := r.app
-	_, _, bodyText := m.ResolveTrigger(m.Text)
-	m.Text = bodyText
-	if m.Streaming && strings.TrimSpace(m.Text) == "" {
-		ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
-			ui.Spinner().Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-			ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-		})
-	}
-	if strings.TrimSpace(m.Text) != "" {
+	if strings.TrimSpace(tailText) != "" {
 		if m.Failed {
-			ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
+			ui.Text(tailText).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
 		} else {
 			// Remote Markdown must never resolve host paths or bare #N references
 			// against the local filesystem or hidden local workspace.
-			markdown.View(m.Text, a.remoteMarkdownOptions()).Style(s.FontWeight(components.WeightRegular))
+			markdown.View(tailText, a.remoteMarkdownOptions()).Style(s.FontWeight(components.WeightRegular))
 		}
 	}
-	if !m.Streaming && strings.TrimSpace(m.Text) != "" {
-		a.renderBotMessageCopyAction(pal, "rb-a-"+m.ID, m.Text, false)
+	if !m.Streaming && strings.TrimSpace(fullBodyText) != "" {
+		a.renderBotMessageCopyAction(pal, "rb-a-"+m.ID, fullBodyText, false)
 	}
 	if b != nil && m.WorkerRef != "" {
 		for _, wk := range b.Workers {
@@ -1231,17 +1239,19 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 			if rb.expandedWorklog == nil {
 				rb.expandedWorklog = map[string]bool{}
 			}
-			triggerKind, triggerLabel, _ := m.ResolveTrigger(m.Text)
+			triggerKind, triggerLabel, bodyText := m.ResolveTrigger(m.Text)
 			a.renderBotTriggerHeader(pal, "rb", m, triggerKind, triggerLabel)
 			// Keep remote worklog disclosure isolated from local bots state and bump
 			// rb.rev so this remote transcript row re-renders on click.
-			a.renderBotWorklogWithState(pal, m, rb.expandedWorklog, func() {
+			tailText := a.renderBotTimelineStatic(pal, m, m.Text, bodyText, "", rb.expandedWorklog, func() {
 				if rb.transcriptHold != nil {
 					rb.transcriptHold()
 				}
 				bumpSig(rb.rev)
+			}, func(prose string) {
+				markdown.View(prose, a.remoteMarkdownOptions()).Style(s.FontWeight(components.WeightRegular))
 			})
-			r.renderRemoteBotAssistantBody(pal, rb, b, m)
+			r.renderRemoteBotAssistantTail(pal, rb, b, m, bodyText, tailText)
 		})
 	}
 }
