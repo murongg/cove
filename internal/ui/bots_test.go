@@ -1851,6 +1851,21 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 			a.openAddConnectorModal()
 			tt.Advance(260 * time.Millisecond)
 
+			waitCLIProbe := func() {
+				t.Helper()
+				// Drain the real background probe goroutine's postOnUI callback rather than
+				// relying on a fixed synthetic tt.Advance window that can lose races on Windows CI.
+				deadline := time.Now().Add(3 * time.Second)
+				for a.bots.connectorCLIProbeBusy && time.Now().Before(deadline) {
+					time.Sleep(2 * time.Millisecond)
+					tt.Frame()
+				}
+				if a.bots.connectorCLIProbeBusy {
+					t.Fatal("timed out waiting for connector CLI probe to settle")
+				}
+				tt.Frame()
+			}
+
 			// 1. Open Google Workspace -> verify official multi-MCP presets (Gmail, Calendar, Drive, etc.) can be multi-selected.
 			if err := tt.Click(a.t("bots.apps.cat.email")); err != nil {
 				t.Fatalf("click Email category: %v", err)
@@ -1859,8 +1874,7 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 			if err := tt.Click(a.t("bots.apps.addBtn") + " " + a.botConnectorName(bots.ConnectorGoogle)); err != nil {
 				t.Fatalf("click Add Google Workspace: %v", err)
 			}
-			// Let background probe postOnUI settle.
-			tt.Advance(80 * time.Millisecond)
+			waitCLIProbe()
 
 			for _, presetLabel := range []string{"Gmail", "Google Calendar", "Google Drive"} {
 				if err := tt.Click(presetLabel); err != nil {
@@ -1895,7 +1909,7 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 			if err := tt.Click(a.t("bots.apps.addedBtn") + " " + a.botConnectorName(bots.ConnectorGoogle)); err != nil {
 				t.Fatalf("re-open Google Workspace: %v", err)
 			}
-			tt.Advance(80 * time.Millisecond)
+			waitCLIProbe()
 			if err := tt.Click(a.t("bots.apps.modeCLI")); err != nil {
 				t.Fatalf("click Local CLI mode tab: %v", err)
 			}
@@ -1950,7 +1964,7 @@ func TestBotConnectorCLIModeUI(t *testing.T) {
 			if err := tt.Click(a.t("bots.apps.signInBtn") + " Vercel"); err != nil {
 				t.Fatalf("click Sign in Vercel: %v", err)
 			}
-			tt.Advance(80 * time.Millisecond)
+			waitCLIProbe()
 			if err := tt.Click(a.t("bots.apps.advancedToggleCLI")); err != nil {
 				t.Fatalf("click Manual URL / CLI mode on Vercel: %v", err)
 			}

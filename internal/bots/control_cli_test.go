@@ -836,6 +836,9 @@ func TestSilentAutomationAndLookAroundBehavior(t *testing.T) {
 		for {
 			for _, act := range mgr.BotByID(b.ID).Activity {
 				if strings.Contains(act.Summary, substr) {
+					// Drain trailing notifyDelivery/notifyChange calls in the same goroutine
+					// before the next test step resets deliveries or mutates nextReply.
+					mgr.WaitBackgroundRuns()
 					return
 				}
 			}
