@@ -2,6 +2,8 @@ package bots
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,36 +55,94 @@ type WorkerLauncher func(botID, chatID, repoName, prompt string) (BotWorker, err
 // Manager owns the in-memory & persisted state of all Bots, Groups, Items,
 // Automations, Security Guardrails, Secrets, Scheduler, Connectors, and WebhookHandler.
 type Manager struct {
-	goals            map[string]GoalBoard
-	goalRuns         map[string]*goalRun
-	goalWG           sync.WaitGroup
-	bgWG             sync.WaitGroup
-	goalExecutor     AgentExecutor
-	mu               sync.RWMutex
-	editLock         *os.File
-	readOnlyRoot     bool
-	revision         string
-	reconcilePending bool
-	deliveries       []delivery
-	store            *Store
-	secrets          SecretStore
-	bots             []*Bot
-	groups           []BotGroup
-	sharedConnectors map[ConnectorKind]SharedConnectorProfile
-	scheduler        *Scheduler
-	connectors       *ConnectorSupervisor
-	webhooks         *WebhookHandler
-	control          *ControlServer
-	executor         AgentExecutor
-	workerLauncher   WorkerLauncher
-	onChange         func()
-	onDelivery       func(bot *Bot, chatID, title, body string)
-	onNeedsYou       func(bot *Bot, item BotItem)
-	distillBusy      map[string]bool
-	lastDistillAt    map[string]time.Time
-	distillStatus    map[string]DistillStatus
-	feishuDedupMu    sync.Mutex
-	feishuSeenEvents map[string]time.Time
+	goals             map[string]GoalBoard
+	goalRuns          map[string]*goalRun
+	goalWG            sync.WaitGroup
+	bgWG              sync.WaitGroup
+	goalExecutor      AgentExecutor
+	mu                sync.RWMutex
+	editLock          *os.File
+	readOnlyRoot      bool
+	revision          string
+	reconcilePending  bool
+	deliveries        []delivery
+	store             *Store
+	secrets           SecretStore
+	bots              []*Bot
+	groups            []BotGroup
+	sharedConnectors  map[ConnectorKind]SharedConnectorProfile
+	scheduler         *Scheduler
+	connectors        *ConnectorSupervisor
+	webhooks          *WebhookHandler
+	control           *ControlServer
+	executor          AgentExecutor
+	workerLauncher    WorkerLauncher
+	onChange          func()
+	onDelivery        func(bot *Bot, chatID, title, body string)
+	onNeedsYou        func(bot *Bot, item BotItem)
+	distillBusy       map[string]bool
+	lastDistillAt     map[string]time.Time
+	distillStatus     map[string]DistillStatus
+	feishuDedupMu     sync.Mutex
+	feishuSeenEvents  map[string]time.Time
+	oauthRefreshMu    sync.Mutex
+	oauthRefreshLocks map[string]*sync.Mutex
+	oauthRefreshState map[string]oauthRefreshFailure
+}
+
+const mcpOAuthTransientBackoff = 60 * time.Second
+
+type oauthRefreshFailure struct {
+	tokenHash  string
+	permanent  bool
+	retryAfter time.Time
+}
+
+func mcpRefreshTokenHash(tok string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(tok)))
+	return hex.EncodeToString(sum[:])
+}
+
+// oauthRefreshLock returns a per-SecretRef mutex so concurrent bot turns,
+// automations, and look-arounds serialize OAuth 2.1 token refreshes instead of
+// racing on single-use rotating refresh tokens (which causes invalid_grant).
+func (m *Manager) oauthRefreshLock(secretRef string) *sync.Mutex {
+	m.oauthRefreshMu.Lock()
+	defer m.oauthRefreshMu.Unlock()
+	if m.oauthRefreshLocks == nil {
+		m.oauthRefreshLocks = make(map[string]*sync.Mutex)
+	}
+	lk := m.oauthRefreshLocks[secretRef]
+	if lk == nil {
+		lk = &sync.Mutex{}
+		m.oauthRefreshLocks[secretRef] = lk
+	}
+	return lk
+}
+
+func (m *Manager) getOAuthRefreshFailure(secretRef string) (oauthRefreshFailure, bool) {
+	m.oauthRefreshMu.Lock()
+	defer m.oauthRefreshMu.Unlock()
+	st, ok := m.oauthRefreshState[secretRef]
+	return st, ok
+}
+
+func (m *Manager) setOAuthRefreshFailure(secretRef string, st oauthRefreshFailure) {
+	m.oauthRefreshMu.Lock()
+	defer m.oauthRefreshMu.Unlock()
+	if m.oauthRefreshState == nil {
+		m.oauthRefreshState = make(map[string]oauthRefreshFailure)
+	}
+	m.oauthRefreshState[secretRef] = st
+}
+
+func (m *Manager) clearOAuthRefreshFailure(secretRef string) {
+	if secretRef == "" {
+		return
+	}
+	m.oauthRefreshMu.Lock()
+	delete(m.oauthRefreshState, secretRef)
+	m.oauthRefreshMu.Unlock()
 }
 
 // NewManager loads all Bots & Groups from storeDir.
@@ -1365,6 +1425,7 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 			m.endEdit()
 			return ConnectorConfig{}, fmt.Errorf("store connector secret: %w", err)
 		}
+		m.clearOAuthRefreshFailure(cfg.SecretRef)
 	}
 	if cfg.Kind == ConnectorWebhook && cfg.Target == "" {
 		cfg.Target = fmt.Sprintf("/api/bots/%s/hooks/%s", bot.Slug, cfg.HookID)
@@ -1503,6 +1564,7 @@ func (m *Manager) AttachSharedConnector(botID string, kind ConnectorKind) (Conne
 	if prof.SecretRef != "" && prof.SecretRef != sharedRef && m.secrets != nil {
 		if raw, err := m.secrets.Get(prof.SecretRef); err == nil && strings.TrimSpace(raw) != "" {
 			if err := m.secrets.Set(sharedRef, strings.TrimSpace(raw)); err == nil {
+				m.clearOAuthRefreshFailure(sharedRef)
 				prof.SecretRef = sharedRef
 			}
 		}
@@ -1744,6 +1806,18 @@ func MCPURLsFromConfig(cfg ConnectorConfig) []string {
 // apps attached to botID, resolving Bearer tokens from SecretStore at runtime so
 // credentials never touch bot.json or prompt text.
 func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
+	return m.ResolveMCPServersContext(context.Background(), botID)
+}
+
+// ResolveMCPServersContext resolves enabled MCP servers for botID while honoring
+// ctx cancellation for Keychain/OAuth work so interactive turns can abort cleanly.
+func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []map[string]any {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	m.mu.RLock()
 	bot := m.findBotLocked(botID)
 	if bot == nil {
@@ -1809,6 +1883,9 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 
 	var servers []map[string]any
 	for _, c := range conns {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if !c.Enabled {
 			continue
 		}
@@ -1862,6 +1939,7 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 		var defaultSecret string
 		var endpointSecrets map[string]string
 		var isOAuth bool
+		skipDeadOAuthServer := false
 		if c.SecretRef != "" && m.secrets != nil {
 			noAuth := c.Settings["auth"] == "none" || authModeByKind[c.Kind] == ConnectorAuthNone
 			rawSec, err := m.secrets.Get(c.SecretRef)
@@ -1873,25 +1951,72 @@ func (m *Manager) ResolveMCPServers(botID string) []map[string]any {
 				defTok, epToks, oauthTok := ParseStoredMCPSecretBundle(rawSec)
 				if oauthTok != nil {
 					isOAuth = true
-					if !oauthTok.ExpiresAt.IsZero() && time.Now().UTC().Add(60*time.Second).After(oauthTok.ExpiresAt) && oauthTok.RefreshToken != "" {
-						refCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-						refreshed, rErr := RefreshMCPOAuthToken(refCtx, nil, *oauthTok)
-						cancel()
-						if rErr != nil {
-							recordMCPWarn(name, fmt.Sprintf("MCP OAuth token refresh failed for %s: %v", name, rErr))
-						} else if refreshed.AccessToken != "" {
-							defTok = refreshed.AccessToken
-							if rawRef, mErr := json.Marshal(refreshed); mErr == nil {
-								if sErr := m.secrets.Set(c.SecretRef, string(rawRef)); sErr != nil {
-									recordMCPWarn(name, fmt.Sprintf("Failed to store refreshed MCP OAuth token for %s: %v", name, sErr))
+					now := time.Now().UTC()
+					if !oauthTok.ExpiresAt.IsZero() && now.Add(60*time.Second).After(oauthTok.ExpiresAt) && oauthTok.RefreshToken != "" {
+						// Serialize refreshes per SecretRef and re-read under lock so concurrent
+						// callers reuse a newly rotated token instead of burning a single-use
+						// refresh_token, and circuit-break permanent invalid_grant failures.
+						refLock := m.oauthRefreshLock(c.SecretRef)
+						refLock.Lock()
+						if ctx.Err() != nil {
+							refLock.Unlock()
+							return nil
+						}
+						if latestRaw, rErr := m.secrets.Get(c.SecretRef); rErr == nil && strings.TrimSpace(latestRaw) != "" {
+							latestDef, latestEp, latestOAuth := ParseStoredMCPSecretBundle(latestRaw)
+							if latestOAuth != nil {
+								defTok, epToks, oauthTok = latestDef, latestEp, latestOAuth
+							}
+						}
+						now = time.Now().UTC()
+						needsRefresh := oauthTok != nil && !oauthTok.ExpiresAt.IsZero() && now.Add(60*time.Second).After(oauthTok.ExpiresAt) && oauthTok.RefreshToken != ""
+						if needsRefresh {
+							tokHash := mcpRefreshTokenHash(oauthTok.RefreshToken)
+							failSt, hasFail := m.getOAuthRefreshFailure(c.SecretRef)
+							if hasFail && failSt.tokenHash == tokHash && (failSt.permanent || now.Before(failSt.retryAfter)) {
+								if failSt.permanent && now.After(oauthTok.ExpiresAt) {
+									skipDeadOAuthServer = true
+								}
+							} else {
+								refCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+								refreshed, rErr := RefreshMCPOAuthToken(refCtx, nil, *oauthTok)
+								cancel()
+								if rErr != nil {
+									if ctx.Err() != nil {
+										refLock.Unlock()
+										return nil
+									}
+									var exErr *MCPOAuthExchangeError
+									perm := errors.As(rErr, &exErr) && exErr.IsPermanent()
+									m.setOAuthRefreshFailure(c.SecretRef, oauthRefreshFailure{
+										tokenHash:  tokHash,
+										permanent:  perm,
+										retryAfter: time.Now().UTC().Add(mcpOAuthTransientBackoff),
+									})
+									recordMCPWarn(name, fmt.Sprintf("MCP OAuth token refresh failed for %s: %v", name, rErr))
+									if perm && time.Now().UTC().After(oauthTok.ExpiresAt) {
+										skipDeadOAuthServer = true
+									}
+								} else if refreshed.AccessToken != "" {
+									m.clearOAuthRefreshFailure(c.SecretRef)
+									defTok = refreshed.AccessToken
+									if rawRef, mErr := json.Marshal(refreshed); mErr == nil {
+										if sErr := m.secrets.Set(c.SecretRef, string(rawRef)); sErr != nil {
+											recordMCPWarn(name, fmt.Sprintf("Failed to store refreshed MCP OAuth token for %s: %v", name, sErr))
+										}
+									}
 								}
 							}
 						}
+						refLock.Unlock()
 					}
 				}
 				defaultSecret = strings.TrimSpace(defTok)
 				endpointSecrets = epToks
 			}
+		}
+		if skipDeadOAuthServer {
+			continue
 		}
 		authHeader := authHeaderByKind[c.Kind]
 		for i, mcpURL := range urls {
@@ -2714,7 +2839,10 @@ func (m *Manager) MoveWorkerToChat(botID, workerID, targetChatID string) error {
 
 // AppendChatMessage persists a message onto a bot's chat lane.
 func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMessage, error) {
-	if err := m.beginEdit(botID); err != nil {
+	// Persist only chats.json (matching UpdateChatMessage) so sending messages
+	// neither rewrites 11 unrelated files on the UI thread nor clobbers
+	// sandbox-written sidecars like automations.json.
+	if err := m.beginEdit(); err != nil {
 		return BotMessage{}, err
 	}
 	bot := m.findBotLocked(botID)
@@ -2744,7 +2872,7 @@ func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMe
 	}
 	bot.Chats[idx].Messages = append(bot.Chats[idx].Messages, msg)
 	bot.Chats[idx].UpdatedAt = msg.CreatedAt
-	err := m.store.SaveBot(bot)
+	err := m.store.SaveBotChats(bot)
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
@@ -2802,7 +2930,7 @@ func (m *Manager) SetChatSessionID(botID, chatID, sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
-	if err := m.beginEdit(botID); err != nil {
+	if err := m.beginEdit(); err != nil {
 		return err
 	}
 	bot := m.findBotLocked(botID)
@@ -2812,8 +2940,12 @@ func (m *Manager) SetChatSessionID(botID, chatID, sessionID string) error {
 	}
 	for ci := range bot.Chats {
 		if bot.Chats[ci].ID == chatID {
+			if bot.Chats[ci].SessionID == sessionID {
+				m.endEdit()
+				return nil
+			}
 			bot.Chats[ci].SessionID = sessionID
-			err := m.store.SaveBot(bot)
+			err := m.store.SaveBotChats(bot)
 			m.endEdit()
 			return err
 		}
@@ -2824,7 +2956,7 @@ func (m *Manager) SetChatSessionID(botID, chatID, sessionID string) error {
 
 // AppendWorkerMessage appends a Step-in message to a worktree worker transcript.
 func (m *Manager) AppendWorkerMessage(botID, workerID string, msg BotMessage) (BotMessage, error) {
-	if err := m.beginEdit(botID); err != nil {
+	if err := m.beginEdit(); err != nil {
 		return BotMessage{}, err
 	}
 	bot := m.findBotLocked(botID)
@@ -2851,7 +2983,7 @@ func (m *Manager) AppendWorkerMessage(botID, workerID string, msg BotMessage) (B
 		m.endEdit()
 		return BotMessage{}, errors.New("worker not found")
 	}
-	err := m.store.SaveBot(bot)
+	err := m.store.SaveBotWorkers(bot)
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
@@ -2909,7 +3041,7 @@ func (m *Manager) SetWorkerSessionID(botID, workerID, sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
-	if err := m.beginEdit(botID); err != nil {
+	if err := m.beginEdit(); err != nil {
 		return err
 	}
 	bot := m.findBotLocked(botID)
@@ -2919,8 +3051,12 @@ func (m *Manager) SetWorkerSessionID(botID, workerID, sessionID string) error {
 	}
 	for wi := range bot.Workers {
 		if bot.Workers[wi].ID == workerID {
+			if bot.Workers[wi].SessionID == sessionID {
+				m.endEdit()
+				return nil
+			}
 			bot.Workers[wi].SessionID = sessionID
-			err := m.store.SaveBot(bot)
+			err := m.store.SaveBotWorkers(bot)
 			m.endEdit()
 			return err
 		}

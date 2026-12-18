@@ -381,6 +381,28 @@ func RefreshMCPOAuthToken(ctx context.Context, client *http.Client, tok MCPOAuth
 	return refreshed, nil
 }
 
+// MCPOAuthExchangeError represents a non-2xx OAuth 2.1 token endpoint response.
+type MCPOAuthExchangeError struct {
+	StatusCode       int
+	OAuthError       string
+	ErrorDescription string
+	Body             string
+}
+
+func (e *MCPOAuthExchangeError) Error() string {
+	return fmt.Sprintf("token exchange failed (HTTP %d): %s", e.StatusCode, e.Body)
+}
+
+// IsPermanent reports whether RFC 6749 §5.2 indicates retrying the same
+// refresh_token cannot succeed until the user re-authorizes the connector.
+func (e *MCPOAuthExchangeError) IsPermanent() bool {
+	switch strings.ToLower(strings.TrimSpace(e.OAuthError)) {
+	case "invalid_grant", "invalid_client", "unauthorized_client", "invalid_scope":
+		return true
+	}
+	return false
+}
+
 func exchangeMCPOAuthToken(ctx context.Context, client *http.Client, tokenEndpoint, clientID, clientSecret string, form url.Values) (MCPOAuthToken, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -396,7 +418,20 @@ func exchangeMCPOAuthToken(ctx context.Context, client *http.Client, tokenEndpoi
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return MCPOAuthToken{}, fmt.Errorf("token exchange failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		body := strings.TrimSpace(string(raw))
+		exErr := &MCPOAuthExchangeError{
+			StatusCode: resp.StatusCode,
+			Body:       body,
+		}
+		var oauthErr struct {
+			Error            string `json:"error"`
+			ErrorDescription string `json:"error_description"`
+		}
+		if json.Unmarshal(raw, &oauthErr) == nil {
+			exErr.OAuthError = strings.TrimSpace(oauthErr.Error)
+			exErr.ErrorDescription = strings.TrimSpace(oauthErr.ErrorDescription)
+		}
+		return MCPOAuthToken{}, exErr
 	}
 	var wire struct {
 		AccessToken  string `json:"access_token"`

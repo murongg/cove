@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -563,4 +565,337 @@ func TestDiscoverOrcaBotsExpandsTilde(t *testing.T) {
 		t.Fatalf("expected tilde path to discover sample-bot, got %+v", cands)
 	}
 	_ = fmt.Sprintf("%v", cands)
+}
+
+func TestResolveMCPServersOAuthPermanentFailureCircuitBreaks(t *testing.T) {
+	var calls atomic.Int32
+	var reject atomic.Bool
+	reject.Store(true)
+
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if reject.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Invalid refresh token"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "fresh-access-2",
+			"refresh_token": "fresh-refresh-2",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	defer oauthSrv.Close()
+
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "CircuitBot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredTok, _ := json.Marshal(MCPOAuthToken{
+		AccessToken:   "expired-access",
+		RefreshToken:  "revoked-refresh",
+		TokenEndpoint: oauthSrv.URL + "/token",
+		ClientID:      "cove-test",
+		ExpiresAt:     time.Now().UTC().Add(-10 * time.Minute),
+	})
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorNotion,
+		Enabled:  true,
+		Settings: map[string]string{"url": "https://mcp.example.test/mcp", "auth": "oauth2.1"},
+	}, string(expiredTok)); err != nil {
+		t.Fatal(err)
+	}
+
+	// First call hits the token endpoint once, records a warn activity, and omits the dead expired server.
+	servers1 := mgr.ResolveMCPServers(bot.ID)
+	if calls.Load() != 1 {
+		t.Fatalf("first ResolveMCPServers calls = %d, want 1", calls.Load())
+	}
+	if len(servers1) != 0 {
+		t.Fatalf("expected expired permanently-failed OAuth server omitted, got %+v", servers1)
+	}
+	warnCount1 := len(mgr.BotByID(bot.ID).Activity)
+	if !hasActivity(mgr.BotByID(bot.ID), "warn", "invalid_grant") {
+		t.Fatalf("expected invalid_grant warn activity, got %+v", mgr.BotByID(bot.ID).Activity)
+	}
+
+	// Subsequent calls with the same revoked refresh token must circuit-break without network I/O or log spam.
+	servers2 := mgr.ResolveMCPServers(bot.ID)
+	if calls.Load() != 1 {
+		t.Fatalf("second ResolveMCPServers should circuit-break; calls = %d, want 1", calls.Load())
+	}
+	if len(servers2) != 0 {
+		t.Fatalf("expected expired permanently-failed OAuth server still omitted, got %+v", servers2)
+	}
+	if got := len(mgr.BotByID(bot.ID).Activity); got != warnCount1 {
+		t.Fatalf("expected no duplicate warn activity after circuit break, got %d vs %d", got, warnCount1)
+	}
+
+	// Re-authorizing with a new refresh token immediately clears the circuit breaker and refreshes cleanly.
+	reject.Store(false)
+	newTok, _ := json.Marshal(MCPOAuthToken{
+		AccessToken:   "short-lived-access",
+		RefreshToken:  "valid-refresh-new",
+		TokenEndpoint: oauthSrv.URL + "/token",
+		ClientID:      "cove-test",
+		ExpiresAt:     time.Now().UTC().Add(10 * time.Second),
+	})
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorNotion,
+		Enabled:  true,
+		Settings: map[string]string{"url": "https://mcp.example.test/mcp", "auth": "oauth2.1"},
+	}, string(newTok)); err != nil {
+		t.Fatal(err)
+	}
+	servers3 := mgr.ResolveMCPServers(bot.ID)
+	if calls.Load() != 2 {
+		t.Fatalf("expected refresh after re-authorization; calls = %d, want 2", calls.Load())
+	}
+	if len(servers3) != 1 {
+		t.Fatalf("expected 1 MCP server after re-auth, got %+v", servers3)
+	}
+	hdrs, _ := servers3[0]["headers"].(map[string]string)
+	if hdrs["Authorization"] != "Bearer fresh-access-2" {
+		t.Fatalf("expected refreshed bearer token, got %+v", hdrs)
+	}
+}
+
+func TestResolveMCPServersOAuthTransientFailureBackoff(t *testing.T) {
+	var calls atomic.Int32
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`service unavailable`))
+	}))
+	defer oauthSrv.Close()
+
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "BackoffBot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nearExpiryTok, _ := json.Marshal(MCPOAuthToken{
+		AccessToken:   "still-valid-access",
+		RefreshToken:  "refresh-1",
+		TokenEndpoint: oauthSrv.URL + "/token",
+		ClientID:      "cove-test",
+		ExpiresAt:     time.Now().UTC().Add(30 * time.Second),
+	})
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorNotion,
+		Enabled:  true,
+		Settings: map[string]string{"url": "https://mcp.example.test/mcp", "auth": "oauth2.1"},
+	}, string(nearExpiryTok)); err != nil {
+		t.Fatal(err)
+	}
+
+	servers1 := mgr.ResolveMCPServers(bot.ID)
+	if calls.Load() != 1 {
+		t.Fatalf("first calls = %d, want 1", calls.Load())
+	}
+	// Access token has not expired yet, so it should still be passed on transient refresh error.
+	if len(servers1) != 1 {
+		t.Fatalf("expected 1 MCP server while access token still valid, got %+v", servers1)
+	}
+	_ = mgr.ResolveMCPServers(bot.ID)
+	if calls.Load() != 1 {
+		t.Fatalf("expected transient failure backoff to skip immediate retry; calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestResolveMCPServersSerializesConcurrentOAuthRefresh(t *testing.T) {
+	var calls atomic.Int32
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(firstEntered)
+			<-releaseFirst
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "rotated-access-2",
+				"refresh_token": "rotated-refresh-2",
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+			})
+			return
+		}
+		// Simulate strict single-use rotating refresh tokens rejecting concurrent reuse.
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Refresh token already used"}`))
+	}))
+	defer oauthSrv.Close()
+
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "SerialBot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expTok, _ := json.Marshal(MCPOAuthToken{
+		AccessToken:   "old-access",
+		RefreshToken:  "single-use-refresh-1",
+		TokenEndpoint: oauthSrv.URL + "/token",
+		ClientID:      "cove-test",
+		ExpiresAt:     time.Now().UTC().Add(-1 * time.Minute),
+	})
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorNotion,
+		Enabled:  true,
+		Settings: map[string]string{"url": "https://mcp.example.test/mcp", "auth": "oauth2.1"},
+	}, string(expTok)); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	results := make([][]map[string]any, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		results[0] = mgr.ResolveMCPServers(bot.ID)
+	}()
+	<-firstEntered
+	go func() {
+		defer wg.Done()
+		results[1] = mgr.ResolveMCPServers(bot.ID)
+	}()
+	close(releaseFirst)
+	wg.Wait()
+
+	if calls.Load() != 1 {
+		t.Fatalf("expected concurrent OAuth refreshes to serialize into 1 HTTP call, got %d", calls.Load())
+	}
+	for i, servers := range results {
+		if len(servers) != 1 {
+			t.Fatalf("caller %d expected 1 server, got %+v", i, servers)
+		}
+		hdrs, _ := servers[0]["headers"].(map[string]string)
+		if hdrs["Authorization"] != "Bearer rotated-access-2" {
+			t.Fatalf("caller %d expected rotated token, got %+v", i, hdrs)
+		}
+	}
+}
+
+func TestResolveMCPServersContextCancelSkipsWarnAndBackoff(t *testing.T) {
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	stopSrv := make(chan struct{})
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if calls.Add(1) == 1 {
+			close(entered)
+			select {
+			case <-r.Context().Done():
+			case <-stopSrv:
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "recovered-access",
+			"refresh_token": "recovered-refresh",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	defer func() {
+		close(stopSrv)
+		oauthSrv.Close()
+	}()
+
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "CancelBot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expTok, _ := json.Marshal(MCPOAuthToken{
+		AccessToken:   "old-access",
+		RefreshToken:  "refresh-cancel",
+		TokenEndpoint: oauthSrv.URL + "/token",
+		ClientID:      "cove-test",
+		ExpiresAt:     time.Now().UTC().Add(-1 * time.Minute),
+	})
+	if _, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+		Kind:     ConnectorNotion,
+		Enabled:  true,
+		Settings: map[string]string{"url": "https://mcp.example.test/mcp", "auth": "oauth2.1"},
+	}, string(expTok)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = mgr.ResolveMCPServersContext(ctx, bot.ID)
+	}()
+	<-entered
+	cancel()
+	<-done
+
+	if hasActivity(mgr.BotByID(bot.ID), "warn", "oauth") {
+		t.Fatalf("cancelled refresh must not log warn activity, got %+v", mgr.BotByID(bot.ID).Activity)
+	}
+	// A subsequent non-cancelled call must still attempt refresh and succeed.
+	servers := mgr.ResolveMCPServersContext(context.Background(), bot.ID)
+	if calls.Load() != 2 || len(servers) != 1 {
+		t.Fatalf("expected recovery after cancel; calls=%d servers=%+v", calls.Load(), servers)
+	}
+}
+
+func TestAppendChatMessageOnlyPersistsChatsSidecar(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "FastSaveBot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := mgr.Store().BotDir(bot.Slug)
+	metaPath := filepath.Join(dir, "bot.json")
+	past := time.Now().Add(-1 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(metaPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an external sandboxed writer adding an automation without touching bot.json.
+	autoPath := filepath.Join(dir, "automations.json")
+	if err := os.WriteFile(autoPath, []byte(`[{"id":"au-ext","title":"External","enabled":true}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.AppendChatMessage(bot.ID, bot.Chats[0].ID, BotMessage{
+		Kind: "user",
+		Text: "Fast message",
+	}); err != nil {
+		t.Fatalf("AppendChatMessage: %v", err)
+	}
+
+	info, err := os.Stat(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("AppendChatMessage rewrote bot.json (mtime changed from %v to %v)", past, info.ModTime())
+	}
+	rawAuto, err := os.ReadFile(autoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawAuto), "au-ext") {
+		t.Fatalf("AppendChatMessage clobbered automations.json: %s", string(rawAuto))
+	}
 }

@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -4262,5 +4263,192 @@ func TestMultipleCustomMCPUIAddEditRemove(t *testing.T) {
 				t.Fatalf("expected only Docs v2 remaining after removing Local FS, got %+v", connsAfterRemove)
 			}
 		})
+	}
+}
+
+func TestStartBotChatTurnDoesNotBlockUIOnSlowMCPOAuthRefresh(t *testing.T) {
+	oauthEntered := make(chan struct{})
+	releaseOAuth := make(chan struct{})
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-oauthEntered:
+		default:
+			close(oauthEntered)
+		}
+		select {
+		case <-releaseOAuth:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "async-refreshed-tok",
+				"refresh_token": "async-refresh-2",
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+			})
+		case <-r.Context().Done():
+		}
+	}))
+	defer oauthSrv.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "AsyncMCPBot", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expTok, _ := json.Marshal(bots.MCPOAuthToken{
+		AccessToken:   "stale-tok",
+		RefreshToken:  "refresh-1",
+		TokenEndpoint: oauthSrv.URL + "/token",
+		ClientID:      "cove-test",
+		ExpiresAt:     time.Now().UTC().Add(-5 * time.Minute),
+	})
+	if _, err := mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{
+		Kind:     bots.ConnectorNotion,
+		Enabled:  true,
+		Settings: map[string]string{"url": "https://mcp.example.test/mcp", "auth": "oauth2.1"},
+	}, string(expTok)); err != nil {
+		t.Fatal(err)
+	}
+
+	gotReq := make(chan agent.RunRequest, 1)
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	defer mgr.WaitBackgroundRuns()
+	a.InitBotsManager(mgr)
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		gotReq <- req
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			emit(agent.Event{Kind: agent.EventText, Text: "ok"})
+			emit(agent.Event{Kind: agent.EventDone})
+		}()
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+
+	chatID := b.Chats[0].ID
+	returned := make(chan struct{})
+	go func() {
+		a.startBotChatTurn(mgr.BotByID(b.ID), chatID, "Hello async")
+		close(returned)
+	}()
+
+	// startBotChatTurn must return immediately without waiting for releaseOAuth.
+	select {
+	case <-returned:
+	case <-time.After(1 * time.Second):
+		close(releaseOAuth)
+		t.Fatal("startBotChatTurn blocked synchronously on slow MCP OAuth refresh")
+	}
+
+	// User message and streaming assistant placeholder are already appended immediately.
+	msgs := mgr.BotByID(b.ID).Chats[0].Messages
+	if len(msgs) < 2 || msgs[len(msgs)-2].Kind != "user" || !msgs[len(msgs)-1].Streaming {
+		t.Fatalf("expected user + streaming assistant messages immediately, got %+v", msgs)
+	}
+
+	// Wait until the background goroutine enters the OAuth refresh, then release it.
+	select {
+	case <-oauthEntered:
+	case <-time.After(2 * time.Second):
+		close(releaseOAuth)
+		t.Fatal("background stream did not trigger OAuth refresh")
+	}
+	close(releaseOAuth)
+
+	select {
+	case req := <-gotReq:
+		if len(req.MCPServers) != 1 {
+			t.Fatalf("expected 1 resolved MCP server in Runner.Start, got %+v", req.MCPServers)
+		}
+		hdrs, _ := req.MCPServers[0]["headers"].(map[string]string)
+		if hdrs["Authorization"] != "Bearer async-refreshed-tok" {
+			t.Fatalf("expected refreshed Authorization header, got %+v", hdrs)
+		}
+		if len(req.Environment) == 0 {
+			t.Fatal("expected ControlEnv populated in Runner.Start")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Runner.Start was not invoked after OAuth refresh completed")
+	}
+}
+
+func TestCancelBotRunAbortsInFlightMCPOAuthRefresh(t *testing.T) {
+	oauthEntered := make(chan struct{})
+	oauthCanceled := make(chan struct{})
+	stopSrv := make(chan struct{})
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Drain the POST body so net/http starts background EOF detection for r.Context().Done().
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(oauthEntered)
+		select {
+		case <-r.Context().Done():
+			close(oauthCanceled)
+		case <-stopSrv:
+		}
+	}))
+	defer func() {
+		close(stopSrv)
+		oauthSrv.Close()
+	}()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "CancelMCPBot", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expTok, _ := json.Marshal(bots.MCPOAuthToken{
+		AccessToken:   "stale-tok",
+		RefreshToken:  "refresh-cancel",
+		TokenEndpoint: oauthSrv.URL + "/token",
+		ClientID:      "cove-test",
+		ExpiresAt:     time.Now().UTC().Add(-5 * time.Minute),
+	})
+	if _, err := mgr.ConfigureConnector(b.ID, bots.ConnectorConfig{
+		Kind:     bots.ConnectorNotion,
+		Enabled:  true,
+		Settings: map[string]string{"url": "https://mcp.example.test/mcp", "auth": "oauth2.1"},
+	}, string(expTok)); err != nil {
+		t.Fatal(err)
+	}
+
+	var runnerCalled atomic.Bool
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	defer mgr.WaitBackgroundRuns()
+	a.InitBotsManager(mgr)
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+		runnerCalled.Store(true)
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+
+	chatID := b.Chats[0].ID
+	runKey := a.botRunKey(botViewChat, b.ID+":"+chatID)
+	a.startBotChatTurn(mgr.BotByID(b.ID), chatID, "Cancel me")
+
+	select {
+	case <-oauthEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background stream did not enter OAuth refresh")
+	}
+
+	a.cancelBotRun(runKey)
+
+	select {
+	case <-oauthCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelling bot run did not cancel in-flight OAuth refresh request")
+	}
+	if runnerCalled.Load() {
+		t.Fatal("Runner.Start must not be invoked after cancelling during MCP preparation")
 	}
 }
