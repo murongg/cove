@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/components"
+	"cove/internal/remote"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -79,6 +80,25 @@ func (a *App) inboxDotTone() string {
 			return "warning"
 		}
 	}
+	for _, rw := range a.hosts.sessions {
+		if rw == nil || !rw.online {
+			continue
+		}
+		rw.sidebarRev.Get()
+		for _, ap := range rw.snapshot.Approvals {
+			if ap.Decision == "" {
+				return "warning"
+			}
+		}
+		for _, th := range rw.snapshot.Threads {
+			if th.Status == "waiting" {
+				return "warning"
+			}
+			if th.Unread && tone == "" {
+				tone = "unread"
+			}
+		}
+	}
 	return tone
 }
 
@@ -86,6 +106,9 @@ type inboxItem struct {
 	key, title, subtitle, state string
 	updatedAt                   time.Time
 	thread                      *Thread
+	remoteHost                  remote.Host
+	remoteThreadID              string
+	remoteProvider              Provider
 	botID, botChatID            string
 }
 
@@ -176,6 +199,45 @@ func (a *App) inboxItems() []inboxItem {
 			updatedAt: th.activityTime(),
 			thread:    th,
 		})
+	}
+	// Include actionable items from all connected remote hosts (unified Inbox).
+	for _, rw := range a.hosts.sessions {
+		if rw == nil || !rw.online {
+			continue
+		}
+		rw.sidebarRev.Get()
+		approvalThreads := map[string]bool{}
+		for _, ap := range rw.snapshot.Approvals {
+			if ap.Decision == "" {
+				approvalThreads[ap.ThreadID] = true
+			}
+		}
+		for _, th := range rw.snapshot.Threads {
+			state := ""
+			switch {
+			case approvalThreads[th.ID]:
+				state = "authorize"
+			case th.Status == "waiting":
+				state = "input"
+			case th.Unread:
+				state = "unread"
+			}
+			if state == "" {
+				continue
+			}
+			title := firstNonEmpty(th.Title, th.Branch, th.RepoName, th.Provider)
+			sub := joinNotificationParts(rw.host.Name, th.RepoName, th.Branch)
+			items = append(items, inboxItem{
+				key:            "rchat-" + rw.host.URL + "-" + th.ID,
+				title:          title,
+				subtitle:       sub,
+				state:          state,
+				updatedAt:      th.UpdatedAt,
+				remoteHost:     rw.host,
+				remoteThreadID: th.ID,
+				remoteProvider: Provider(th.Provider),
+			})
+		}
 	}
 	slices.SortStableFunc(items, compareInboxItems)
 	return items
@@ -381,6 +443,10 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 		s.Width(s.Fill), s.Padding(15, 10), s.Align(s.Center), s.Gap(12), s.Radius(8), s.Cursor(s.CursorPointer),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle), s.Hover(s.Background(p.SurfaceHover)), s.Focused(s.Background(p.SurfaceHover)), components.HoverTransition,
 	).OnClick(func() {
+		if item.remoteThreadID != "" {
+			a.openRemoteTabInPane(a.focusedPane(), item.remoteHost, item.remoteThreadID)
+			return
+		}
 		if item.botID != "" {
 			a.openBotChat(item.botID, item.botChatID)
 			return
@@ -394,7 +460,9 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 		}
 	})
 	row.Children(func() {
-		if item.botID != "" {
+		if item.remoteThreadID != "" {
+			renderProviderIcon(item.remoteProvider, 17, p)
+		} else if item.botID != "" {
 			ui.Icon(icons.bot).Style(s.FontSize(17), s.TextColor(p.Text), s.NoShrink(true))
 		} else if item.thread != nil {
 			renderProviderIcon(item.thread.Provider, 17, p)

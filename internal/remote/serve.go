@@ -46,6 +46,7 @@ func RunServeCLI(args []string, version string) error {
 	apnsSandbox := fs.Bool("apns-sandbox", true, "Use APNs sandbox endpoint (true for Xcode debug builds)")
 	printLaunchd := fs.Bool("print-launchd", false, "Print a ready-to-use macOS launchd plist and exit")
 	noTailscale := fs.Bool("no-tailscale", false, "Do not auto-advertise the Tailscale address in the pairing QR (LAN only)")
+	pairScopes := fs.String("pair-scopes", "workspace", "Comma-separated scopes for the startup pairing code (workspace,terminal,admin)")
 	relayURL := fs.String("relay", os.Getenv("COVE_RELAY_URL"), "Self-hosted Cove relay server URL (e.g. https://cove.example.com)")
 	relaySecret := fs.String("relay-secret", os.Getenv("COVE_RELAY_SECRET"), "Shared secret for authenticating with the Cove relay server")
 	relayHostID := fs.String("relay-host-id", os.Getenv("COVE_RELAY_HOST_ID"), "Stable host ID registered on the relay server (auto-generated and persisted if empty)")
@@ -215,11 +216,11 @@ func RunServeCLI(args []string, version string) error {
 		return nil
 	}
 
-	pairCode := auth.CreatePairingCode(10 * time.Minute)
+	pairCode := auth.CreatePairingCodeWithScopes(10*time.Minute, strings.Split(*pairScopes, ","))
 	baseURL := AdvertisedBaseURL(advHost)
 	pairURI := fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(baseURL), url.QueryEscape(pairCode))
 
-	fmt.Printf("Cove headless daemon (%s) listening on http://%s\n", version, host.info(false).Addr)
+	fmt.Printf("Cove headless daemon (%s) listening on http://%s\n", version, host.info(false, nil).Addr)
 	if host.runs.hooks != nil {
 		fmt.Printf("Loopback HookServer: %s\n", host.runs.hooks.BaseURL())
 	}

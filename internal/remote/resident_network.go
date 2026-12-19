@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -16,6 +17,7 @@ import (
 type SyncSettings struct {
 	Enabled     bool
 	Pair        bool
+	PairScopes  []string `json:",omitempty"`
 	RelayURL    string
 	RelaySecret string
 	RelayHostID string
@@ -30,6 +32,7 @@ type SyncStatus struct {
 	ActiveRuns        int  `json:",omitempty"`
 	Addr, PairCode    string
 	Devices           int
+	PairedDevices     []PublicDevice `json:",omitempty"`
 	Relay             RelayStatus
 }
 
@@ -82,7 +85,11 @@ func (h *resident) configure(settings SyncSettings) error {
 		}()
 	}
 	settings.Pair = false
-	if n.settings == settings {
+	settings.PairScopes = nil
+	if n.settings.Enabled == settings.Enabled &&
+		n.settings.RelayURL == settings.RelayURL &&
+		n.settings.RelaySecret == settings.RelaySecret &&
+		n.settings.RelayHostID == settings.RelayHostID {
 		return nil
 	}
 	if n.tunnel != nil {
@@ -108,17 +115,19 @@ func (h *resident) configure(settings SyncSettings) error {
 	return nil
 }
 
-func (h *resident) info(pair bool) SyncStatus {
+func (h *resident) info(pair bool, pairScopes []string) SyncStatus {
 	n := &h.network
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	devs := h.auth.ListDevices()
 	st := SyncStatus{
 		ServiceVersion:    h.opts.Version,
 		WorkspaceProtocol: workspaceProtocol,
 		DesktopManaged:    h.managed,
 		Attached:          h.attached.Load(),
 		ActiveRuns:        h.runs.activeCount(),
-		Devices:           len(h.auth.ListDevices()),
+		Devices:           len(devs),
+		PairedDevices:     devs,
 		Relay:             RelayStatus{State: RelayDisconnected},
 	}
 	if h.botsMgr != nil {
@@ -127,7 +136,7 @@ func (h *resident) info(pair bool) SyncStatus {
 	if n.server != nil {
 		st.Addr = n.server.Addr
 		if pair {
-			st.PairCode = h.auth.CreatePairingCode(10 * time.Minute)
+			st.PairCode = h.auth.CreatePairingCodeWithScopes(10*time.Minute, pairScopes)
 		}
 	}
 	if n.tunnel != nil {
@@ -159,7 +168,7 @@ func (h *resident) syncSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.info(settings.Pair))
+	writeJSON(w, http.StatusOK, h.info(settings.Pair, settings.PairScopes))
 }
 
 func (h *resident) status(w http.ResponseWriter, _ *http.Request) {
@@ -170,7 +179,79 @@ func (h *resident) status(w http.ResponseWriter, _ *http.Request) {
 	if h.botsMgr != nil {
 		h.botsMgr.SyncWorkspace()
 	}
-	writeJSON(w, http.StatusOK, h.info(false))
+	writeJSON(w, http.StatusOK, h.info(false, nil))
+}
+
+func (h *resident) updateDeviceScopesLocal(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     string   `json:"id"`
+		Scopes []string `json:"scopes"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	dev, err := h.auth.UpdateDeviceScopes(body.ID, body.Scopes)
+	if errors.Is(err, ErrDeviceNotFound) {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if h.terminals != nil && !slices.Contains(dev.Scopes, ScopeTerminal) {
+		h.terminals.KickDevice(body.ID)
+	}
+	writeJSON(w, http.StatusOK, dev)
+}
+
+func (h *resident) revokeDeviceLocal(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	if !h.auth.RevokeDevice(body.ID) {
+		http.Error(w, "device not found", http.StatusNotFound)
+		return
+	}
+	if h.terminals != nil {
+		h.terminals.KickDevice(body.ID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (c *DesktopClient) UpdateDeviceScopes(ctx context.Context, id string, scopes []string) (PublicDevice, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := c.request(ctx, http.MethodPost, "/devices/scopes", map[string]any{"id": id, "scopes": scopes})
+	if err != nil {
+		return PublicDevice{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return PublicDevice{}, checkDesktopResponse(resp, nil)
+	}
+	defer resp.Body.Close()
+	var dev PublicDevice
+	err = json.NewDecoder(resp.Body).Decode(&dev)
+	return dev, err
+}
+
+func (c *DesktopClient) RevokeDevice(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := c.request(ctx, http.MethodPost, "/devices/revoke", map[string]any{"id": id})
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return checkDesktopResponse(resp, nil)
+	}
+	resp.Body.Close()
+	return nil
 }
 
 func (c *DesktopClient) Sync(ctx context.Context, settings *SyncSettings) (SyncStatus, error) {

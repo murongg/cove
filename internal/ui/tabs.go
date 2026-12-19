@@ -7,6 +7,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/git"
 	"cove/internal/i18n"
+	"cove/internal/remote"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -70,30 +71,33 @@ const (
 // ChatTab represents a single open tab inside a ChatPane. When ThreadID is
 // empty, the tab renders the "New Chat / Worktree" composer canvas.
 type ChatTab struct {
-	goalExpanded      bool
-	pendingSwitch     *handoffInput
-	edit              *messageEdit
-	ID                string
-	ThreadID          string
-	CustomTitle       string
-	Pinned            bool
-	ColorIdx          int
-	ComposerInput     string
-	ComposerCaret     int // >= 0 sets caret rune offset on next frame after Cmd+Enter newline
-	ComposerSelStart  int
-	ComposerSelEnd    int
-	ComposerLastLen   int
-	QuotedRefs        []string
-	Attachments       []Attachment
-	ShowTray          bool
-	TrayInput         string
-	ViewMode          int // 0 = Chat, 1 = Interactive TUI
-	ChatScroll        *ui.ScrollState
-	TrayScroll        *ui.ScrollState
-	LastTrayLines     int
-	ForceScrollBottom bool
-	questionTargets   map[*QuestionCardState]ui.Element
-	jumpQuestion      *QuestionCardState
+	goalExpanded       bool
+	pendingSwitch      *handoffInput
+	edit               *messageEdit
+	ID                 string
+	HostURL            string // Empty for local tabs; paired host URL for cross-host remote tabs
+	HostName           string
+	RemoteInspectorTab int // 0 = Changes, 1 = Files, 2 = PR/CI
+	ThreadID           string
+	CustomTitle        string
+	Pinned             bool
+	ColorIdx           int
+	ComposerInput      string
+	ComposerCaret      int // >= 0 sets caret rune offset on next frame after Cmd+Enter newline
+	ComposerSelStart   int
+	ComposerSelEnd     int
+	ComposerLastLen    int
+	QuotedRefs         []string
+	Attachments        []Attachment
+	ShowTray           bool
+	TrayInput          string
+	ViewMode           int // 0 = Chat, 1 = Interactive TUI
+	ChatScroll         *ui.ScrollState
+	TrayScroll         *ui.ScrollState
+	LastTrayLines      int
+	ForceScrollBottom  bool
+	questionTargets    map[*QuestionCardState]ui.Element
+	jumpQuestion       *QuestionCardState
 
 	// Per-tab draft state when ThreadID == "" (New Chat canvas).
 	NewSessionMode NewSessionMode
@@ -339,12 +343,24 @@ func (tab *ChatTab) bindThread(th *Thread) {
 	tab.CustomTitle = ""
 }
 
+func (t *ChatTab) isRemote() bool {
+	return t != nil && t.HostURL != ""
+}
+
 func (a *App) tabTitle(locale string, tab *ChatTab) string {
 	if tab == nil {
 		return i18n.T(locale, "tab.newChat")
 	}
 	if tab.CustomTitle != "" {
 		return tab.CustomTitle
+	}
+	if tab.HostURL != "" {
+		if rw := a.hosts.sessions[tab.HostURL]; rw != nil {
+			if title := rw.threadTitle(tab.ThreadID); title != "" {
+				return title
+			}
+		}
+		return i18n.T(locale, "tab.newChat")
 	}
 	if tab.ThreadID != "" {
 		if th := a.threadByID(tab.ThreadID); th != nil {
@@ -402,11 +418,15 @@ func (a *App) focusPane(p *ChatPane) {
 	}
 	a.FocusedPane = nextFocused
 	if tab := p.currentTab(); tab != nil && tab.ThreadID != "" {
-		a.ActiveThreadID = tab.ThreadID
-		a.ActiveFileIdx = 0
-		a.recordNav(tab.ThreadID)
-		if nextFocused != prevFocused {
-			a.setThreadUnread(a.threadByID(tab.ThreadID), false)
+		if tab.HostURL == "" {
+			a.ActiveThreadID = tab.ThreadID
+			a.ActiveFileIdx = 0
+			a.recordNav(tab.ThreadID)
+			if nextFocused != prevFocused {
+				a.setThreadUnread(a.threadByID(tab.ThreadID), false)
+			}
+		} else if rw := a.hosts.sessions[tab.HostURL]; rw != nil {
+			rw.onFocusThread(tab.ThreadID)
 		}
 	}
 	a.markTabs()
@@ -415,7 +435,54 @@ func (a *App) focusPane(p *ChatPane) {
 }
 
 func (p *ChatPane) threadTabIndex(threadID string) int {
-	return slices.IndexFunc(p.Tabs, func(tab *ChatTab) bool { return tab.ThreadID == threadID })
+	return slices.IndexFunc(p.Tabs, func(tab *ChatTab) bool { return tab.HostURL == "" && tab.ThreadID == threadID })
+}
+
+func (p *ChatPane) remoteTabIndex(hostURL, threadID string) int {
+	return slices.IndexFunc(p.Tabs, func(tab *ChatTab) bool { return tab.HostURL == hostURL && tab.ThreadID == threadID })
+}
+
+// openRemoteTabInPane opens or focuses a cross-host remote thread tab inside pane
+// without disrupting local tabs or other hosts' tabs in the same or split panes.
+func (a *App) openRemoteTabInPane(p *ChatPane, h remote.Host, threadID string) *ChatTab {
+	if p == nil {
+		p = a.focusedPane()
+	}
+	a.closeTransientMenus()
+	a.activePage = ""
+	a.FocusedPane = a.paneIndex(p)
+	rw := a.ensureRemoteSession(h)
+
+	if threadID != "" {
+		if i := p.remoteTabIndex(h.URL, threadID); i >= 0 {
+			p.ActiveTab = i
+			rw.onFocusThread(threadID)
+			a.Sync()
+			return p.Tabs[i]
+		}
+	}
+	if cur := p.currentTab(); cur != nil && cur.HostURL == h.URL && cur.ThreadID == "" && threadID != "" && cur.CustomTitle == "" {
+		cur.ThreadID = threadID
+		rw.onFocusThread(threadID)
+		a.Sync()
+		return cur
+	}
+	tab := a.newBlankTab()
+	tab.HostURL = h.URL
+	tab.HostName = h.Name
+	tab.ThreadID = threadID
+	p.Tabs = append(p.Tabs, tab)
+	p.ActiveTab = len(p.Tabs) - 1
+	if threadID != "" {
+		rw.onFocusThread(threadID)
+	}
+	a.Sync()
+	return tab
+}
+
+// openRemoteBlankTab opens a blank "New Chat" tab targeting host h in pane.
+func (a *App) openRemoteBlankTab(p *ChatPane, h remote.Host) *ChatTab {
+	return a.openRemoteTabInPane(p, h, "")
 }
 
 // openThreadInPane focuses an existing tab for threadID in pane, or replaces
@@ -434,7 +501,7 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 		a.Sync()
 		return
 	}
-	if cur := p.currentTab(); cur != nil && cur.ThreadID == "" && cur.NewPrompt == "" && cur.CustomTitle == "" {
+	if cur := p.currentTab(); cur != nil && cur.HostURL == "" && cur.ThreadID == "" && cur.NewPrompt == "" && cur.CustomTitle == "" {
 		cur.ThreadID = threadID
 		a.Sync()
 		return
@@ -521,6 +588,7 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 	if a.ActiveThreadID != "" && a.ActiveThreadID != prevThreadID {
 		a.setThreadUnread(a.threadByID(a.ActiveThreadID), false)
 	}
+	a.pruneIdleRemoteSessions()
 	a.Sync()
 }
 
@@ -542,6 +610,7 @@ func (a *App) closeOtherTabs(p *ChatPane, keepIdx int) {
 	}
 	p.Tabs = remaining
 	p.ActiveTab = newActive
+	a.pruneIdleRemoteSessions()
 	a.focusPane(p)
 }
 
@@ -655,13 +724,20 @@ func (a *App) commitRenameTab() {
 	}
 	_, _, tab := a.findPaneAndTab(a.RenameTab.PaneID, a.RenameTab.TabID)
 	if tab != nil {
-		if th := a.threadByID(tab.ThreadID); th != nil {
+		if tab.HostURL != "" {
+			if rw := a.hosts.sessions[tab.HostURL]; rw != nil && tab.ThreadID != "" {
+				rw.renameThread(tab.ThreadID, a.RenameTab.Draft)
+			} else {
+				tab.CustomTitle = a.RenameTab.Draft
+			}
+		} else if th := a.threadByID(tab.ThreadID); th != nil {
 			th.CustomTitle = a.RenameTab.Draft
 			a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+			a.savePreferences()
 		} else {
 			tab.CustomTitle = a.RenameTab.Draft
+			a.savePreferences()
 		}
-		a.savePreferences()
 	}
 	a.RenameTab.Open = false
 	a.markTabs()
@@ -670,7 +746,7 @@ func (a *App) commitRenameTab() {
 
 func (a *App) syncActiveThreadFromFocus() {
 	p := a.focusedPane()
-	if tab := p.currentTab(); tab != nil && tab.ThreadID != "" {
+	if tab := p.currentTab(); tab != nil && tab.ThreadID != "" && tab.HostURL == "" {
 		a.ActiveThreadID = tab.ThreadID
 		a.ActiveFileIdx = 0
 	}

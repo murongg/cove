@@ -37,13 +37,42 @@ type queueBackend interface {
 	UpdateQueue(ctx context.Context, threadID, messageID, action string) (bool, error)
 }
 
+// extendedWorkspaceBackend adds repo removal, existing worktree management,
+// workspace-confined file I/O, inline diff review notes, and PR/CI tracking.
+type extendedWorkspaceBackend interface {
+	RemoveRepo(ctx context.Context, repoID string) error
+	ListWorktrees(ctx context.Context, repoID string) ([]core.WorktreeEntry, error)
+	InspectWorktreeRemoval(ctx context.Context, threadID string) (core.WorktreeRemovalInfo, error)
+	ListThreadFiles(ctx context.Context, threadID, relDir string) ([]core.FileEntry, error)
+	ReadThreadFile(ctx context.Context, threadID, relPath string) (core.FileContent, error)
+	WriteThreadFile(ctx context.Context, threadID, relPath, content string) error
+	UpsertReviewNote(ctx context.Context, threadID string, note config.SavedReviewNote) ([]config.SavedReviewNote, error)
+	DeleteReviewNote(ctx context.Context, threadID, noteID string) ([]config.SavedReviewNote, error)
+	ThreadPR(ctx context.Context, threadID string, refresh bool) (core.PRDetails, error)
+	PRFailedRun(ctx context.Context, threadID, runID string, rerun bool) (string, error)
+}
+
+// hostAdminBackend exposes host settings, CLI agent management, and quota queries.
+type hostAdminBackend interface {
+	HostSettings(ctx context.Context) (core.HostSettings, error)
+	UpdateHostSettings(ctx context.Context, in core.HostSettingsUpdate) (core.HostSettings, error)
+	HostAgents(ctx context.Context) ([]core.HostAgentStatus, error)
+	HostAgentAction(ctx context.Context, provider, action string) (string, error)
+	HostQuota(ctx context.Context) ([]core.HostQuotaEntry, error)
+}
+
 // botApprovalBackend is implemented by the attached desktop workspace so the
 // resident can unblock desktop-owned Bot tool approvals resolved remotely.
 type botApprovalBackend interface {
 	ResolveBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 }
 
-var _ WorkspaceBackend = (*core.Engine)(nil)
+var (
+	_ WorkspaceBackend         = (*core.Engine)(nil)
+	_ queueBackend             = (*core.Engine)(nil)
+	_ extendedWorkspaceBackend = (*core.Engine)(nil)
+	_ hostAdminBackend         = (*core.Engine)(nil)
+)
 
 // DefaultAuthPath returns the shared paired-devices store path used by both
 // desktop Cove and headless `cove serve` so paired phones stay authenticated.

@@ -84,6 +84,12 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 				p := pane
 				tab := p.currentTab()
 				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					if tab != nil && tab.HostURL != "" {
+						if rw := a.remoteSessionForTab(tab); rw != nil {
+							rw.renderRemoteTabBody(pal, p, tab)
+							return
+						}
+					}
 					if tab == nil || tab.ThreadID == "" {
 						a.renderNewThreadCanvas(pal, p, tab)
 						return
@@ -504,7 +510,11 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneSize ui.R
 				ui.Icon(icons.plus).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
 			})
 			addBtn.OnClick(func() {
-				a.openBlankTab(pane)
+				if rw := a.remoteWorkspace(); rw != nil {
+					a.openRemoteBlankTab(pane, rw.host)
+				} else {
+					a.openBlankTab(pane)
+				}
 			})
 		})
 
@@ -526,7 +536,20 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneSize ui.R
 				// Keep a reachable tab strip when the top-right pane is narrow.
 				ui.Show(func() bool { return len(a.Panes) == 1 || paneSize.Get().Width-right >= 320 }, func() {
 					a.renderAppearanceButtons(pal)
-					if active := a.activeThread(); active != nil && a.threadHasGitDiffs(active) {
+					if rw, rtab := a.focusedRemoteTab(); rw != nil && rtab != nil && rtab.ThreadID != "" {
+						ui.Dynamic(func() {
+							rw.changes.Get()
+							lbl := a.t("diff.changes")
+							if a.ShowDiff || len(rw.files) > 0 {
+								lbl = a.tf("tab.diffCount", map[string]any{"count": len(rw.files)})
+							}
+							components.SecondaryButton(pal, lbl, nil).
+								Key("toggle-diff-btn").
+								OnClick(func() {
+									a.ToggleDiffPanel()
+								})
+						})
+					} else if active := a.activeThread(); active != nil && a.threadHasGitDiffs(active) {
 						ui.DynamicOn(func() int {
 							_ = a.sig.diffRev.Get()
 							trackRev(&active.filesRev)
@@ -552,10 +575,19 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 	if tab == nil {
 		return
 	}
-	th := a.threadByID(tab.ThreadID)
+	var th *Thread
+	var rw *remoteWorkspace
+	if tab.HostURL != "" {
+		rw = a.remoteSession(tab.HostURL)
+	} else {
+		th = a.threadByID(tab.ThreadID)
+	}
 	title := ui.NewMemo(func() string {
 		if th != nil {
 			trackRev(&th.sessionRev)
+		}
+		if rw != nil {
+			rw.content.Get()
 		}
 		return a.tabTitle(a.lang(), tab)
 	})
@@ -655,7 +687,24 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 			if accentColor != style.Transparent {
 				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(components.RadiusPill), style.Background(accentColor), style.NoShrink(true))
 			}
-			if th == nil {
+			if tab.HostURL != "" {
+				hostTag := firstNonEmpty(tab.HostName, tab.HostURL)
+				if rw != nil && rw.host.Name != "" {
+					hostTag = rw.host.Name
+				}
+				ui.Row().Tooltip(hostTag+" · "+tab.HostURL).Style(
+					style.Align(style.Center), style.Gap(3), style.Padding(1, 5),
+					style.Radius(components.RadiusPill), style.Background(pal.SurfaceMuted), style.NoShrink(true),
+				).Children(func() {
+					ui.Icon(icons.globe).Style(style.FontSize(10), style.TextColor(pal.TextMuted))
+					ui.Text(hostTag).Style(style.FontSize(10), style.TextColor(pal.TextSecondary), style.MaxWidth(56), style.SingleLine(true))
+				})
+				if rw != nil && tab.ThreadID != "" {
+					if prov := rw.threadProvider(tab.ThreadID); prov != "" {
+						renderProviderIcon(prov, 12, pal)
+					}
+				}
+			} else if th == nil {
 				ui.Icon(icons.chatIcon).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 			} else {
 				ui.Show(func() bool { return th.watchStatus() == StatusRunning }, func() {
@@ -689,7 +738,9 @@ func (a *App) renderSingleTab(pal components.Palette, pane *ChatPane, tab *ChatT
 		sel.OnClick(func() {
 			pane.ActiveTab = tabIdx
 			a.focusPane(pane)
-			a.setThreadUnread(a.threadByID(tab.ThreadID), false)
+			if tab.HostURL == "" {
+				a.setThreadUnread(a.threadByID(tab.ThreadID), false)
+			}
 		})
 		sel.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Kind != ui.PointerPress {

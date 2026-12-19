@@ -21,14 +21,62 @@ import (
 var (
 	ErrInvalidPairCode = errors.New("invalid or expired pairing code")
 	ErrUnauthorized    = errors.New("unauthorized")
+	ErrDeviceNotFound  = errors.New("device not found")
 )
 
-// PairedDevice records one authorized mobile client. Only the SHA-256 hash of
-// the issued bearer token is persisted on disk.
+const (
+	ScopeWorkspace = "workspace"
+	ScopeTerminal  = "terminal"
+	ScopeAdmin     = "admin"
+
+	DeviceKindMobile  = "mobile"
+	DeviceKindDesktop = "desktop"
+)
+
+// NormalizeScopes canonicalizes device permission scopes. Workspace access is
+// always included so legacy paired mobile clients keep working unchanged.
+func NormalizeScopes(raw []string) []string {
+	hasTerminal, hasAdmin := false, false
+	for _, s := range raw {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case ScopeTerminal:
+			hasTerminal = true
+		case ScopeAdmin:
+			hasAdmin = true
+		}
+	}
+	out := []string{ScopeWorkspace}
+	if hasTerminal {
+		out = append(out, ScopeTerminal)
+	}
+	if hasAdmin {
+		out = append(out, ScopeAdmin)
+	}
+	return out
+}
+
+// HasScope reports whether the paired device is granted the given scope.
+func (d PairedDevice) HasScope(scope string) bool {
+	target := strings.ToLower(strings.TrimSpace(scope))
+	if target == "" || target == ScopeWorkspace {
+		return true
+	}
+	for _, s := range d.Scopes {
+		if strings.EqualFold(strings.TrimSpace(s), target) {
+			return true
+		}
+	}
+	return false
+}
+
+// PairedDevice records one authorized remote client (mobile or desktop).
+// Only the SHA-256 hash of the issued bearer token is persisted on disk.
 type PairedDevice struct {
 	ID                    string    `json:"id"`
 	ClientID              string    `json:"client_id,omitempty"`
+	Kind                  string    `json:"kind,omitempty"`
 	Name                  string    `json:"name"`
+	Scopes                []string  `json:"scopes,omitempty"`
 	TokenHash             string    `json:"token_hash"`
 	APNSDeviceToken       string    `json:"apns_device_token,omitempty"`
 	LiveActivityPushToken string    `json:"live_activity_push_token,omitempty"`
@@ -39,7 +87,9 @@ type PairedDevice struct {
 // PublicDevice is the redacted device view returned over the API.
 type PublicDevice struct {
 	ID           string    `json:"id"`
+	Kind         string    `json:"kind,omitempty"`
 	Name         string    `json:"name"`
+	Scopes       []string  `json:"scopes"`
 	HasAPNS      bool      `json:"has_apns"`
 	HasLiveToken bool      `json:"has_live_token"`
 	PairedAt     time.Time `json:"paired_at"`
@@ -48,6 +98,7 @@ type PublicDevice struct {
 
 type pairingTicket struct {
 	code      string
+	scopes    []string
 	expiresAt time.Time
 }
 
@@ -87,6 +138,14 @@ func NewAuthStore(path string) (*AuthStore, error) {
 					continue
 				}
 				d.ClientID = strings.TrimSpace(d.ClientID)
+				d.Scopes = NormalizeScopes(d.Scopes)
+				if d.Kind == "" {
+					if strings.HasPrefix(d.ClientID, "desktop-") {
+						d.Kind = DeviceKindDesktop
+					} else {
+						d.Kind = DeviceKindMobile
+					}
+				}
 				if d.ClientID != "" {
 					if old := latest[d.ClientID]; old != nil {
 						changed = true
@@ -109,15 +168,26 @@ func NewAuthStore(path string) (*AuthStore, error) {
 	return s, nil
 }
 
-// CreatePairingCode generates a single-use random pairing code valid for ttl.
+// CreatePairingCode generates a single-use random pairing code valid for ttl
+// with workspace scope.
 func (s *AuthStore) CreatePairingCode(ttl time.Duration) string {
+	return s.CreatePairingCodeWithScopes(ttl, nil)
+}
+
+// CreatePairingCodeWithScopes generates a single-use pairing code granting
+// the specified scopes (always including ScopeWorkspace).
+func (s *AuthStore) CreatePairingCodeWithScopes(ttl time.Duration, scopes []string) string {
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
 	code := strings.ToUpper(randomTokenHex(4)) // 8 hex chars, easy to scan or type
 	s.mu.Lock()
 	s.pruneExpiredTicketsLocked(time.Now())
-	s.tickets[code] = pairingTicket{code: code, expiresAt: time.Now().Add(ttl)}
+	s.tickets[code] = pairingTicket{
+		code:      code,
+		scopes:    NormalizeScopes(scopes),
+		expiresAt: time.Now().Add(ttl),
+	}
 	s.mu.Unlock()
 	return code
 }
@@ -129,9 +199,15 @@ func (s *AuthStore) ExchangePairingCode(code, deviceName string) (PairedDevice, 
 }
 
 // ExchangePairingCodeForClient validates code and replaces any previous paired
-// record matching clientID so re-pairing the same physical phone never creates
+// record matching clientID so re-pairing the same physical device never creates
 // duplicate ghost entries.
 func (s *AuthStore) ExchangePairingCodeForClient(code, deviceName, clientID string) (PairedDevice, string, error) {
+	return s.ExchangePairingCodeWithKind(code, deviceName, clientID, "")
+}
+
+// ExchangePairingCodeWithKind exchanges a pairing code while recording device kind
+// ("mobile" or "desktop") and applying the pairing ticket's granted scopes.
+func (s *AuthStore) ExchangePairingCodeWithKind(code, deviceName, clientID, kind string) (PairedDevice, string, error) {
 	norm := strings.ToUpper(strings.TrimSpace(code))
 	now := time.Now().UTC()
 
@@ -147,11 +223,23 @@ func (s *AuthStore) ExchangePairingCodeForClient(code, deviceName, clientID stri
 
 	rawToken := "cove_" + randomTokenBase64(32)
 	name := strings.TrimSpace(deviceName)
+	cid := strings.TrimSpace(clientID)
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k != DeviceKindDesktop && k != DeviceKindMobile {
+		if strings.HasPrefix(cid, "desktop-") {
+			k = DeviceKindDesktop
+		} else {
+			k = DeviceKindMobile
+		}
+	}
 	if name == "" {
-		name = "iPhone"
+		if k == DeviceKindDesktop {
+			name = "Cove Desktop"
+		} else {
+			name = "iPhone"
+		}
 	}
 	previous := maps.Clone(s.devices)
-	cid := strings.TrimSpace(clientID)
 	if cid != "" {
 		for id, existing := range s.devices {
 			if existing.ClientID == cid {
@@ -162,7 +250,9 @@ func (s *AuthStore) ExchangePairingCodeForClient(code, deviceName, clientID stri
 	dev := &PairedDevice{
 		ID:         "dev-" + randomTokenHex(4),
 		ClientID:   cid,
+		Kind:       k,
 		Name:       name,
+		Scopes:     NormalizeScopes(tk.scopes),
 		TokenHash:  hashToken(rawToken),
 		PairedAt:   now,
 		LastSeenAt: now,
@@ -219,16 +309,48 @@ func (s *AuthStore) ListDevices() []PublicDevice {
 	defer s.mu.RUnlock()
 	out := make([]PublicDevice, 0, len(s.devices))
 	for _, d := range s.devices {
-		out = append(out, PublicDevice{
-			ID:           d.ID,
-			Name:         d.Name,
-			HasAPNS:      d.APNSDeviceToken != "",
-			HasLiveToken: d.LiveActivityPushToken != "",
-			PairedAt:     d.PairedAt,
-			LastSeenAt:   d.LastSeenAt,
-		})
+		out = append(out, d.Public())
 	}
 	return out
+}
+
+// Public returns the redacted API view of this paired device.
+func (d PairedDevice) Public() PublicDevice {
+	kind := d.Kind
+	if kind == "" {
+		if strings.HasPrefix(d.ClientID, "desktop-") {
+			kind = DeviceKindDesktop
+		} else {
+			kind = DeviceKindMobile
+		}
+	}
+	return PublicDevice{
+		ID:           d.ID,
+		Kind:         kind,
+		Name:         d.Name,
+		Scopes:       NormalizeScopes(d.Scopes),
+		HasAPNS:      d.APNSDeviceToken != "",
+		HasLiveToken: d.LiveActivityPushToken != "",
+		PairedAt:     d.PairedAt,
+		LastSeenAt:   d.LastSeenAt,
+	}
+}
+
+// UpdateDeviceScopes updates the granted scopes for deviceID and persists atomically.
+func (s *AuthStore) UpdateDeviceScopes(deviceID string, scopes []string) (PublicDevice, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.devices[deviceID]
+	if !ok {
+		return PublicDevice{}, ErrDeviceNotFound
+	}
+	prev := dev.Scopes
+	dev.Scopes = NormalizeScopes(scopes)
+	if err := s.persistLocked(); err != nil {
+		dev.Scopes = prev
+		return PublicDevice{}, err
+	}
+	return dev.Public(), nil
 }
 
 // SnapshotPushTargets returns a copy of all paired devices for push dispatch.

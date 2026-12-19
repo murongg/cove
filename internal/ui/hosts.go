@@ -40,6 +40,64 @@ func (a *App) loadHosts() {
 	p.saved = list
 }
 
+// renderSidebarHostSwitcher renders a compact monochrome pill strip at the top
+// of the sidebar so users can browse This Computer or any paired remote host
+// while keeping cross-host tabs open in the unified pane layout.
+func (a *App) renderSidebarHostSwitcher(pal components.Palette) {
+	ui.Dynamic(func() {
+		a.hosts.revision.Get()
+		cur := a.hosts.current.Get()
+		if len(a.hosts.saved) == 0 && cur == nil {
+			return
+		}
+		ui.ScrollView().Key("sidebar-host-switcher").Scrollbars(false).Style(
+			s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
+			s.Width(s.Fill), s.Padding(6, 8, 2, 8), s.NoShrink(true),
+		).Children(func() {
+			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+				renderPill := func(key, label, tip string, active, isRemote, online bool, onClick func()) {
+					bg, fg, border := pal.SurfaceMuted, pal.TextSecondary, s.Transparent
+					if active {
+						bg, fg, border = pal.Surface, pal.Text, pal.Border
+					}
+					ui.ButtonBase().Key(key).Label(label).Tooltip(tip).Style(
+						s.Padding(4, 9), s.Radius(components.RadiusPill),
+						s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+						s.Align(s.Center), s.Gap(5), s.NoShrink(true),
+						s.Hover(s.Background(pal.SurfaceHover)),
+					).OnClick(onClick).Children(func() {
+						if isRemote {
+							dot := pal.TextMuted
+							if online {
+								dot = pal.Success
+							}
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(dot), s.NoShrink(true))
+						} else {
+							ui.Icon(icons.logoMono).Style(s.FontSize(11), s.TextColor(fg))
+						}
+						ui.Text(label).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg), s.SingleLine(true), s.MaxWidth(100))
+					})
+				}
+				renderPill("host-sw-local", a.t("hosts.local"), a.t("hosts.local"), cur == nil, false, true, func() {
+					a.switchHost(remote.Host{})
+				})
+				for _, saved := range a.hosts.saved {
+					h := saved
+					rw := a.hosts.sessions[h.URL]
+					online := false
+					if rw != nil {
+						rw.status.Get()
+						online = rw.online
+					}
+					renderPill("host-sw-"+h.URL, h.Name, h.URL, cur != nil && cur.host.URL == h.URL, true, online, func() {
+						a.switchHost(h)
+					})
+				}
+			})
+		})
+	})
+}
+
 func (a *App) saveHosts(list []remote.Host) {
 	p := &a.hosts
 	p.saved = list

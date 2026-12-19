@@ -5,6 +5,7 @@ import (
 
 	"cove/internal/components"
 	"cove/internal/core"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -12,7 +13,6 @@ import (
 // Only the host knows how to interpret its worktree paths. Group by the
 // opaque path, without resolving it relative to this computer's home.
 func (r *remoteWorkspace) sidebarRows() []sidebarRow {
-	// Message deltas update chat details, but only snapshots change the list.
 	r.sidebarRev.Get()
 	query := strings.ToLower(strings.TrimSpace(r.query.Get()))
 	filter := r.filter.Get()
@@ -21,13 +21,16 @@ func (r *remoteWorkspace) sidebarRows() []sidebarRow {
 	for _, repo := range r.snapshot.Repos {
 		known[repo.ID] = true
 	}
-	var chats []core.Thread
+	var pinned, chats []core.Thread
 	for _, th := range r.snapshot.Threads {
 		if filter == 1 && th.Status != "waiting" || filter == 2 && th.Status != "running" {
 			continue
 		}
 		if !strings.Contains(strings.ToLower(th.Title+" "+th.RepoName+" "+th.Branch), query) {
 			continue
+		}
+		if th.Pinned {
+			pinned = append(pinned, th)
 		}
 		if !known[th.RepoID] || th.Workspace == "quick" {
 			chats = append(chats, th)
@@ -36,12 +39,12 @@ func (r *remoteWorkspace) sidebarRows() []sidebarRow {
 		}
 	}
 	var rows []sidebarRow
-	header := func(key, title string, kind sidebarRowKind, count int, repoID string) bool {
+	header := func(key, title string, kind sidebarRowKind, count int, repoID, wtPath string) bool {
 		folded := query == "" && r.folded[key]
-		rows = append(rows, sidebarRow{key: key, title: title, kind: kind, count: count, collapsed: folded, repoID: repoID})
+		rows = append(rows, sidebarRow{key: key, title: title, kind: kind, count: count, collapsed: folded, repoID: repoID, wtPath: wtPath})
 		return !folded
 	}
-	session := func(th core.Thread, kind sidebarRowKind) {
+	session := func(th core.Thread, kind sidebarRowKind, keyPrefix string) {
 		status := StatusReady
 		switch th.Status {
 		case "running":
@@ -49,16 +52,30 @@ func (r *remoteWorkspace) sidebarRows() []sidebarRow {
 		case "waiting":
 			status = StatusWaiting
 		}
-		rows = append(rows, sidebarRow{key: "thread-" + th.ID, kind: kind, id: th.ID, title: th.Title, provider: Provider(th.Provider), unread: th.Unread, status: status})
+		rows = append(rows, sidebarRow{
+			key:      keyPrefix + th.ID,
+			kind:     kind,
+			id:       th.ID,
+			title:    th.Title,
+			provider: Provider(th.Provider),
+			unread:   th.Unread,
+			status:   status,
+			repoID:   th.RepoID,
+			wtPath:   th.WorktreePath,
+		})
 	}
-	header("Pinned", "Pinned", sidebarRowSection, 0, "")
-	if header("Projects", "Projects", sidebarRowSection, len(r.snapshot.Repos), "") {
+	if header("Pinned", "Pinned", sidebarRowSection, len(pinned), "", "") {
+		for _, th := range pinned {
+			session(th, sidebarRowSession, "pinned-thread-")
+		}
+	}
+	if header("Projects", "Projects", sidebarRowSection, len(r.snapshot.Repos), "", "") {
 		for _, repo := range r.snapshot.Repos {
 			matches := byRepo[repo.ID]
 			if len(matches) == 0 && (query != "" || filter != 0) {
 				continue
 			}
-			if !header("repo-"+repo.ID, repo.Name, sidebarRowRepo, len(matches), repo.ID) {
+			if !header("repo-"+repo.ID, repo.Name, sidebarRowRepo, len(matches), repo.ID, "") {
 				continue
 			}
 			groups := map[string][]core.Thread{}
@@ -79,17 +96,17 @@ func (r *remoteWorkspace) sidebarRows() []sidebarRow {
 				if title == "" {
 					title = repo.Name
 				}
-				if header("worktree-"+repo.ID+"-"+key, title, sidebarRowWorktree, len(group), repo.ID) {
+				if header("worktree-"+repo.ID+"-"+key, title, sidebarRowWorktree, len(group), repo.ID, group[0].WorktreePath) {
 					for _, th := range group {
-						session(th, sidebarRowNestedSession)
+						session(th, sidebarRowNestedSession, "thread-")
 					}
 				}
 			}
 		}
 	}
-	if header("Chats", "Chats", sidebarRowSection, len(chats), "") {
+	if header("Chats", "Chats", sidebarRowSection, len(chats), "", "") {
 		for _, th := range chats {
-			session(th, sidebarRowSession)
+			session(th, sidebarRowSession, "thread-")
 		}
 	}
 	return rows
@@ -99,6 +116,15 @@ func (r *remoteWorkspace) sidebar(p components.Palette) {
 	a := r.app
 	open := ui.NewSignal(false)
 	r.repoDialog(p, open)
+	delWT := ui.NewSignal(false)
+	delTarget := ui.NewSignal("")
+	delLoading := ui.NewSignal(false)
+	delInfo := ui.NewSignal[*core.WorktreeRemovalInfo](nil)
+	ui.Dynamic(func() {
+		if tid := delTarget.Get(); tid != "" {
+			r.deleteWorktreeDialog(p, tid, delWT, delLoading, delInfo)
+		}
+	})
 	add := func() {
 		if r.writable() {
 			open.Set(true)
@@ -117,7 +143,7 @@ func (r *remoteWorkspace) sidebar(p components.Palette) {
 			case "Chats":
 				label, action = a.t("sidebar.newQuickChat"), func() { r.mode.Set(int(NewSessionQuick)); r.selectTab("") }
 			}
-			ui.Column().Key(row.key).Disabled(row.key == "Pinned").Style(s.Width(s.Fill), s.Padding(6, 0, 4, 0), s.Disabled(s.Opacity(0.48))).Children(func() {
+			ui.Column().Key(row.key).Style(s.Width(s.Fill), s.Padding(6, 0, 4, 0)).Children(func() {
 				a.renderSidebarSectionHeader(p, row.key, a.t("sidebar.section"+row.title), a.t("sidebar.toggle"+row.title+"Section"), row.count, row.collapsed, nil, label, action, toggle, nil)
 			})
 		case sidebarRowRepo, sidebarRowWorktree:
@@ -135,18 +161,50 @@ func (r *remoteWorkspace) sidebar(p components.Palette) {
 					ui.Textf("%d", row.count).Style(s.FontSize(10), s.TextColor(p.TextMuted))
 				})
 				if row.kind == sidebarRowRepo {
-					components.IconButton(p, a.tf("sidebar.removeRepo", map[string]any{"name": row.title}), icons.closeX, false).Style(s.Width(18), s.Height(18)).Disabled(true).Tooltip(a.t("hosts.unsupported"))
+					repoID := row.repoID
+					components.IconButton(p, a.tf("sidebar.removeRepo", map[string]any{"name": row.title}), icons.closeX, false).Style(s.Width(18), s.Height(18)).Disabled(r.disabled).OnClick(func() {
+						r.removeRepo(repoID)
+					})
 					components.IconButton(p, a.tf("sidebar.newWorktreeInRepo", map[string]any{"name": row.title}), icons.plus, false).Style(s.Width(18), s.Height(18)).OnClick(func() {
 						for _, repo := range r.snapshot.Repos {
-							if repo.ID == row.repoID {
+							if repo.ID == repoID {
 								r.startInRepo(repo)
 								return
 							}
 						}
 					})
 				} else {
-					components.IconButton(p, a.tf("sidebar.deleteWorktreeAction", map[string]any{"branch": row.title}), icons.trash, false).Style(s.Width(18), s.Height(18)).Disabled(true).Tooltip(a.t("hosts.unsupported"))
-					components.IconButton(p, a.tf("sidebar.newSessionInWorktree", map[string]any{"branch": row.title}), icons.plus, false).Style(s.Width(18), s.Height(18)).Disabled(true).Tooltip(a.t("hosts.unsupported"))
+					repoID, wtPath := row.repoID, row.wtPath
+					components.IconButton(p, a.tf("sidebar.deleteWorktreeAction", map[string]any{"branch": row.title}), icons.trash, false).Style(s.Width(18), s.Height(18)).Disabled(r.disabled).OnClick(func() {
+						for _, th := range r.snapshot.Threads {
+							if th.RepoID == repoID && th.WorktreePath == wtPath {
+								tid := th.ID
+								delTarget.Set(tid)
+								delInfo.Set(nil)
+								delLoading.Set(true)
+								delWT.Set(true)
+								h, ctx := r.host, r.ctx
+								go func() {
+									info, err := h.InspectWorktreeRemoval(ctx, tid)
+									r.post(ctx, func() {
+										delLoading.Set(false)
+										if err == nil {
+											delInfo.Set(&info)
+										}
+									})
+								}()
+								return
+							}
+						}
+					})
+					components.IconButton(p, a.tf("sidebar.newSessionInWorktree", map[string]any{"branch": row.title}), icons.plus, false).Style(s.Width(18), s.Height(18)).Disabled(r.disabled).OnClick(func() {
+						for _, repo := range r.snapshot.Repos {
+							if repo.ID == repoID {
+								r.startInExistingWorktree(repo, wtPath)
+								return
+							}
+						}
+					})
 				}
 			})
 		case sidebarRowSession, sidebarRowNestedSession:
@@ -154,10 +212,12 @@ func (r *remoteWorkspace) sidebar(p components.Palette) {
 			if row.kind == sidebarRowNestedSession {
 				indent = 28
 			}
+			rowID := row.id
 			ui.Row().Key(row.key).Style(s.Width(s.Fill), s.Padding(1, 0, 1, indent)).Children(func() {
-				ui.ButtonBase().Label(row.title).OnClick(func() { r.selectTab(row.id) }).Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(8), s.Align(s.Center), s.Gap(6), s.Hover(s.Background(p.SurfaceHover)), s.Dynamic(func() s.Attr {
+				ui.ButtonBase().Label(row.title).OnClick(func() { r.selectTab(rowID) }).Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(8), s.Align(s.Center), s.Gap(6), s.Hover(s.Background(p.SurfaceHover)), s.Dynamic(func() s.Attr {
 					r.layout.Get()
-					if r.active == row.id {
+					a.sig.tabsRev.Get()
+					if tab := a.activeTab(); tab != nil && tab.HostURL == r.host.URL && tab.ThreadID == rowID {
 						return s.Background(p.SurfaceActive)
 					}
 					return s.Background(s.Transparent)

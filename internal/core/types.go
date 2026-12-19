@@ -71,20 +71,21 @@ type MessageImage struct {
 // Message represents one user or assistant turn in a thread transcript.
 type Message struct {
 	saved             *config.SavedMessage
-	ID                string          `json:"id"`
-	Role              string          `json:"role"` // "user", "assistant"
-	Text              string          `json:"text"`
-	AttachedSummary   string          `json:"attached_summary,omitempty"`
-	ReasoningDuration string          `json:"reasoning_duration,omitempty"`
-	ReasoningSteps    []string        `json:"reasoning_steps,omitempty"`
-	PlanSteps         []PlanStep      `json:"plan_steps,omitempty"`
-	Tools             []ToolCall      `json:"tools,omitempty"`
-	Timeline          []TimelineEntry `json:"timeline,omitempty"`
-	IsStreaming       bool            `json:"is_streaming,omitempty"`
-	Questions         []Questionnaire `json:"questions,omitempty"`
-	ChangedFiles      []DiffFile      `json:"changed_files,omitempty"`
-	Images            []MessageImage  `json:"images,omitempty"`
-	ImageFiles        []string        `json:"-"` // Host-only attachment paths.
+	ID                string           `json:"id"`
+	Role              string           `json:"role"` // "user", "assistant"
+	Text              string           `json:"text"`
+	AttachedSummary   string           `json:"attached_summary,omitempty"`
+	ReasoningDuration string           `json:"reasoning_duration,omitempty"`
+	ReasoningSteps    []string         `json:"reasoning_steps,omitempty"`
+	PlanSteps         []PlanStep       `json:"plan_steps,omitempty"`
+	Tools             []ToolCall       `json:"tools,omitempty"`
+	Timeline          []TimelineEntry  `json:"timeline,omitempty"`
+	IsStreaming       bool             `json:"is_streaming,omitempty"`
+	Questions         []Questionnaire  `json:"questions,omitempty"`
+	ChangedFiles      []DiffFile       `json:"changed_files,omitempty"`
+	CI                []config.SavedCI `json:"ci,omitempty"`
+	Images            []MessageImage   `json:"images,omitempty"`
+	ImageFiles        []string         `json:"-"` // Host-only attachment paths.
 
 	savedQuestions   []byte // Preserve desktop history without reviving its RPC actions.
 	activities       []ToolCall
@@ -112,38 +113,42 @@ type DiffFile struct {
 
 // Thread is a live or persisted agent conversation attached to a worktree or repo.
 type Thread struct {
-	saved          *config.SavedThread
-	ID             string               `json:"id"`
-	RepoID         string               `json:"repo_id,omitempty"`
-	RepoName       string               `json:"repo_name"`
-	Title          string               `json:"title"`
-	Snippet        string               `json:"snippet"`
-	Branch         string               `json:"branch"`
-	BaseBranch     string               `json:"base_branch"`
-	WorktreePath   string               `json:"worktree_path,omitempty"`
-	Workspace      string               `json:"workspace,omitempty"` // "worktree", "main", "quick"
-	Provider       string               `json:"provider"`
-	Model          string               `json:"model"`
-	ModelID        string               `json:"model_id,omitempty"`
-	Effort         string               `json:"effort,omitempty"`
-	SessionID      string               `json:"session_id,omitempty"`
-	Unread         bool                 `json:"unread,omitempty"`
-	Status         string               `json:"status"` // "waiting", "running", "ready"
-	UpdatedAt      time.Time            `json:"updated_at"`
-	Added          int                  `json:"added"`
-	Deleted        int                  `json:"deleted"`
-	PRNumber       string               `json:"pr_number,omitempty"`
-	PRURL          string               `json:"pr_url,omitempty"`
-	Messages       []Message            `json:"messages,omitempty"`
-	CanManageQueue bool                 `json:"can_manage_queue,omitempty"`
-	QueuedMessages []Message            `json:"queued_messages"`
-	Diffs          []DiffFile           `json:"diffs,omitempty"`
-	PermissionMode agent.PermissionMode `json:"permission_mode,omitempty"`
-	Permissions    []PermissionOption   `json:"permissions,omitempty"`
-	customTitle    string
-	serviceTier    string
-	queue          []queuedMessage
-	reviewNotes    []config.SavedReviewNote
+	saved             *config.SavedThread
+	ID                string                   `json:"id"`
+	RepoID            string                   `json:"repo_id,omitempty"`
+	RepoName          string                   `json:"repo_name"`
+	Title             string                   `json:"title"`
+	CustomTitle       string                   `json:"custom_title,omitempty"`
+	Pinned            bool                     `json:"pinned,omitempty"`
+	Snippet           string                   `json:"snippet"`
+	Branch            string                   `json:"branch"`
+	BaseBranch        string                   `json:"base_branch"`
+	WorktreePath      string                   `json:"worktree_path,omitempty"`
+	Workspace         string                   `json:"workspace,omitempty"` // "worktree", "main", "quick"
+	Provider          string                   `json:"provider"`
+	Model             string                   `json:"model"`
+	ModelID           string                   `json:"model_id,omitempty"`
+	Effort            string                   `json:"effort,omitempty"`
+	SessionID         string                   `json:"session_id,omitempty"`
+	Unread            bool                     `json:"unread,omitempty"`
+	Status            string                   `json:"status"` // "waiting", "running", "ready"
+	UpdatedAt         time.Time                `json:"updated_at"`
+	Added             int                      `json:"added"`
+	Deleted           int                      `json:"deleted"`
+	PRNumber          string                   `json:"pr_number,omitempty"`
+	PRURL             string                   `json:"pr_url,omitempty"`
+	Messages          []Message                `json:"messages,omitempty"`
+	CanManageQueue    bool                     `json:"can_manage_queue,omitempty"`
+	QueuedMessages    []Message                `json:"queued_messages"`
+	Diffs             []DiffFile               `json:"diffs,omitempty"`
+	PermissionMode    agent.PermissionMode     `json:"permission_mode,omitempty"`
+	Permissions       []PermissionOption       `json:"permissions,omitempty"`
+	AvailableCommands []agent.SlashCommand     `json:"available_commands,omitempty"`
+	ReviewNotes       []config.SavedReviewNote `json:"review_notes,omitempty"`
+	customTitle       string
+	serviceTier       string
+	queue             []queuedMessage
+	reviewNotes       []config.SavedReviewNote
 }
 
 // Approval represents an interactive tool permission gate (PreToolUse hook or ACP).
@@ -223,7 +228,8 @@ type Event struct {
 type CreateThreadInput struct {
 	RepoName       string  `json:"repo_name,omitempty"`
 	RepoPath       string  `json:"repo_path,omitempty"`
-	WorkspaceMode  string  `json:"workspace_mode"` // "worktree", "main", or "quick"
+	WorkspaceMode  string  `json:"workspace_mode"` // "worktree", "existing", "main", or "quick"
+	WorktreePath   string  `json:"worktree_path,omitempty"`
 	BaseBranch     string  `json:"base_branch,omitempty"`
 	Provider       string  `json:"provider"`
 	Model          string  `json:"model,omitempty"`    // Legacy model field.
@@ -234,12 +240,16 @@ type CreateThreadInput struct {
 	PermissionMode string  `json:"permission_mode,omitempty"`
 }
 
-// UpdateThreadInput updates the model settings or the shared unread state.
+// UpdateThreadInput updates thread metadata, model settings, permission mode,
+// pin state, custom title, or shared unread state.
 type UpdateThreadInput struct {
-	Unread     *bool  `json:"unread,omitempty"`
-	ModelID    string `json:"model_id"`
-	ModelLabel string `json:"model_label,omitempty"`
-	Effort     string `json:"effort,omitempty"`
+	Unread         *bool   `json:"unread,omitempty"`
+	Pinned         *bool   `json:"pinned,omitempty"`
+	CustomTitle    *string `json:"custom_title,omitempty"`
+	PermissionMode *string `json:"permission_mode,omitempty"`
+	ModelID        string  `json:"model_id,omitempty"`
+	ModelLabel     string  `json:"model_label,omitempty"`
+	Effort         string  `json:"effort,omitempty"`
 }
 
 // SendMessageInput describes a follow-up prompt sent to an existing thread.

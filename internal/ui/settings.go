@@ -156,7 +156,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							it := item
 							components.NavItem(pal, "settings", it.key, it.icon, a.t(it.key), func() bool {
 								return a.sig.settingsSearch.Get() == "" && a.sig.settingsSection.Get() == it.id
-							}).Disabled(a.remoteWorkspace() != nil && it.id != settingsSecRemote).Style(s.Disabled(s.Opacity(0.45))).OnClick(func() {
+							}).Disabled(a.remoteWorkspace() != nil && it.id != settingsSecRemote && it.id != settingsSecGeneral && it.id != settingsSecAppearance).Style(s.Disabled(s.Opacity(0.45))).OnClick(func() {
 								a.SettingsSection = it.id
 								a.SettingsSearch = ""
 								a.LangPicker.Open = false
@@ -192,7 +192,13 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 
 							showSec := func(target int) bool {
 								if a.remoteWorkspace() != nil {
-									return target == settingsSecRemote
+									if q != "" {
+										return target == settingsSecRemote || target == settingsSecGeneral || target == settingsSecAppearance
+									}
+									if sec == settingsSecGeneral {
+										return target == settingsSecGeneral || target == settingsSecAppearance
+									}
+									return target == sec && (target == settingsSecRemote || target == settingsSecAppearance)
 								}
 								if q != "" {
 									return true
@@ -811,6 +817,7 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 							})
 						})
 						a.renderMobileSyncNetworkRow(pal, "set-mobile-net", false)
+						a.renderMobileSyncScopeAndDevices(pal)
 					})
 				})
 			} else if a.MobileSyncEnabled && a.RemoteError() != "" {
@@ -846,6 +853,9 @@ func (a *App) renderSettingsRemote(pal components.Palette, q string) bool {
 		renderSettingsSectionHeader(pal, a.t("settings.nav.remote"), a.t("settings.remote.subtitle"))
 		if showDevices {
 			a.renderHostSettings(pal)
+			if rw := a.remoteWorkspace(); rw != nil {
+				rw.renderRemoteHostSettingsSection(pal)
+			}
 		}
 		if !showSync {
 			return

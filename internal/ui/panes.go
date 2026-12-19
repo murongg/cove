@@ -93,7 +93,23 @@ func (a *App) splitPane(dst, newPane *ChatPane, dir SplitDirection) {
 
 func (a *App) splitFocusedPane() {
 	pane := a.focusedPane()
-	a.splitPane(pane, &ChatPane{ID: a.nextID("pane"), Tabs: []*ChatTab{a.newBlankTab()}}, SplitRight)
+	newTab := a.newBlankTab()
+	if cur := pane.currentTab(); cur != nil && cur.HostURL != "" {
+		newTab.HostURL = cur.HostURL
+		newTab.HostName = cur.HostName
+		if rw := a.remoteSession(cur.HostURL); rw != nil {
+			for _, th := range rw.snapshot.Threads {
+				if th.ID != cur.ThreadID {
+					newTab.ThreadID = th.ID
+					break
+				}
+			}
+			a.splitPane(pane, &ChatPane{ID: a.nextID("pane"), Tabs: []*ChatTab{newTab}}, SplitRight)
+			rw.refresh(false)
+			return
+		}
+	}
+	a.splitPane(pane, &ChatPane{ID: a.nextID("pane"), Tabs: []*ChatTab{newTab}}, SplitRight)
 }
 
 func (a *App) adjacentPane(pane *ChatPane) *ChatPane {
@@ -192,6 +208,9 @@ func (a *App) savePaneLayout(layout *paneLayout, threadIDs map[string]bool) *con
 	pane := layout.pane
 	saved := &config.SavedPane{Focused: a.paneIndex(pane) == a.FocusedPane}
 	for i, tab := range pane.Tabs {
+		if tab.HostURL != "" {
+			continue
+		}
 		if tab.ThreadID != "" && !threadIDs[tab.ThreadID] {
 			continue
 		}

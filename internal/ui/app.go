@@ -1492,7 +1492,8 @@ func (a *App) NewTab() {
 		return
 	}
 	if r := a.remoteWorkspace(); r != nil {
-		r.selectTab("")
+		a.openRemoteBlankTab(a.focusedPane(), r.host)
+		a.markTabs()
 		return
 	}
 	a.openBlankTab(a.focusedPane())
@@ -1680,10 +1681,6 @@ func (a *App) CloseActiveTab() {
 	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
-	if r := a.remoteWorkspace(); r != nil {
-		r.closeTab(r.active)
-		return
-	}
 	p := a.focusedPane()
 	a.closeTab(p, p.ActiveTab)
 	a.markPanes()
@@ -1691,7 +1688,7 @@ func (a *App) CloseActiveTab() {
 
 // RenameActiveTab opens the rename modal for the active tab in Workspace mode.
 func (a *App) RenameActiveTab() {
-	if a.remoteWorkspace() != nil || a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
 	p := a.focusedPane()
@@ -1701,12 +1698,26 @@ func (a *App) RenameActiveTab() {
 	}
 }
 
-// ToggleTerminalTray toggles the slide-up terminal tray for the active tab.
+// ToggleTerminalTray toggles the slide-up terminal tray for the active tab (local or remote).
 func (a *App) ToggleTerminalTray() {
-	if a.remoteWorkspace() != nil || a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
+	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
 		return
 	}
 	if tab := a.activeTab(); tab != nil {
+		if tab.HostURL != "" {
+			if tab.ThreadID == "" {
+				return
+			}
+			tab.ShowTray = !tab.ShowTray
+			tab.ensureShowTraySig().Set(tab.ShowTray)
+			if tab.ShowTray {
+				if rw := a.remoteSessionForTab(tab); rw != nil {
+					rw.ensureTerminal(tab.ThreadID, "shell", false)
+				}
+			}
+			a.markChat()
+			return
+		}
 		a.toggleTerminalTrayForTab(tab)
 		tab.ensureShowTraySig().Set(tab.ShowTray)
 		a.markChat()
@@ -1754,10 +1765,6 @@ func (a *App) ToggleSidebar() {
 	if a.ShowOnboarding || a.ShowSettings {
 		return
 	}
-	if r := a.remoteWorkspace(); r != nil {
-		r.hidden.Set(!r.hidden.Peek())
-		return
-	}
 	switch a.activePage {
 	case "bots":
 		sig := a.ensureBotsCollapsed()
@@ -1787,18 +1794,11 @@ func (a *App) ToggleDiffPanel() {
 	if a.ShowOnboarding || a.ShowSettings {
 		return
 	}
-	if r := a.remoteWorkspace(); r != nil {
-		if a.activePage == "bots" {
+	if a.activePage == "bots" {
+		if r := a.remoteWorkspace(); r != nil {
 			r.toggleBotsInspector()
 			return
 		}
-		if a.activePage != "" {
-			return
-		}
-		r.toggleDiff()
-		return
-	}
-	if a.activePage == "bots" {
 		a.toggleBotsInspector()
 		return
 	}
@@ -1806,6 +1806,12 @@ func (a *App) ToggleDiffPanel() {
 		return
 	}
 	a.toggleDiffPanel()
+	if a.ShowDiff {
+		if rw, rtab := a.focusedRemoteTab(); rw != nil && rtab != nil && rtab.ThreadID != "" {
+			rw.diff = true
+			rw.loadDiff()
+		}
+	}
 	a.markScreen()
 	a.markDiff()
 }
@@ -1813,10 +1819,6 @@ func (a *App) ToggleDiffPanel() {
 // ToggleSplit toggles side-by-side 2-pane chat mode when on a workspace page.
 func (a *App) ToggleSplit() {
 	if a.ShowOnboarding || a.ShowSettings || a.activePage != "" {
-		return
-	}
-	if r := a.remoteWorkspace(); r != nil {
-		r.toggleSplit()
 		return
 	}
 	a.toggleSplitPane()
@@ -1967,6 +1969,11 @@ func (a *App) closeLocked() {
 	for _, t := range a.Threads {
 		if !t.IsDemo && (t.AgentTerm != nil || t.cancelTUIStart != nil || t.tuiUsed) {
 			tuiThreads = append(tuiThreads, t)
+		}
+	}
+	for _, rw := range a.hosts.sessions {
+		if rw != nil {
+			rw.closeAllTerminals()
 		}
 	}
 	a.cancelLifecycle()
@@ -2387,10 +2394,16 @@ func (a *App) View() {
 			return "settings"
 		}
 		if a.hosts.current.Get() != nil {
-			if a.sig.activePage.Get() == "bots" {
+			switch a.sig.activePage.Get() {
+			case "bots":
 				return "remote-bots"
+			case "agents":
+				return "remote-agents"
+			case "inbox":
+				return "inbox"
+			default:
+				return ""
 			}
-			return "remote"
 		}
 		return a.sig.activePage.Get()
 	}
@@ -2412,14 +2425,14 @@ func (a *App) View() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
 							ui.DynamicOn(pageKey, func(page string) {
 								switch page {
-								case "remote":
-									if mode.remote != nil {
-										mode.remote.render(activePal)
-									}
-									return
 								case "remote-bots":
 									if mode.remote != nil {
 										mode.remote.renderBots(activePal)
+									}
+									return
+								case "remote-agents":
+									if mode.remote != nil {
+										mode.remote.renderAgentsPage(activePal)
 									}
 									return
 								case "settings":
@@ -2565,12 +2578,30 @@ func (a *App) renderToastViewport(pal components.Palette) {
 }
 
 func (a *App) renderMainArea(pal components.Palette) {
+	inspectorKey := func() string {
+		a.sig.tabsRev.Get()
+		a.sig.panesRev.Get()
+		if tab := a.activeTab(); tab != nil && tab.HostURL != "" {
+			return "remote:" + tab.HostURL + ":" + tab.ID + ":" + tab.ThreadID
+		}
+		return "local"
+	}
 	ui.Show(func() bool { return a.sig.showDiff.Get() },
 		func() {
 			ui.SplitPercent(a.sig.diffChatPct,
 				func() { a.renderChatPanes(pal) },
 				func() {
-					ui.Show(a.sig.showPR.Get, func() { a.renderPRPanel(pal) }, func() { a.renderDiffPanel(pal) })
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						ui.DynamicOn(inspectorKey, func(k string) {
+							if k != "local" {
+								if rw, rtab := a.focusedRemoteTab(); rw != nil && rtab != nil {
+									rw.renderUnifiedInspector(pal, rtab)
+									return
+								}
+							}
+							ui.Show(a.sig.showPR.Get, func() { a.renderPRPanel(pal) }, func() { a.renderDiffPanel(pal) })
+						})
+					})
 				},
 			).Reset(62).Style(style.Width(style.Fill), style.Height(style.Fill))
 		},

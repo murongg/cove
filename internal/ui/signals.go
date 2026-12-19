@@ -251,6 +251,9 @@ func (a *App) tabKey(p *ChatPane) string {
 	if tab == nil {
 		return p.ID + ":empty"
 	}
+	if tab.HostURL != "" {
+		return fmt.Sprintf("%s:remote:%s:%s:%s:%d", p.ID, tab.HostURL, tab.ID, tab.ThreadID, tab.ViewMode)
+	}
 	return fmt.Sprintf("%s:%s:%s:%t", p.ID, tab.ID, tab.ThreadID, tab.showTUI(a.threadByID(tab.ThreadID)))
 }
 

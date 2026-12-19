@@ -79,7 +79,11 @@ func (a *App) StartResidentWorkspace() {
 }
 
 func (a *App) updateResidentSync(pair bool) {
-	settings := remote.SyncSettings{Enabled: a.MobileSyncEnabled, Pair: pair}
+	settings := remote.SyncSettings{
+		Enabled:    a.MobileSyncEnabled,
+		Pair:       pair,
+		PairScopes: a.selectedPairScopes(),
+	}
 	if a.RelayEnabled && a.RelayURL != "" && a.RelaySecret != "" {
 		settings.RelayURL = a.RelayURL
 		settings.RelayHostID = a.RelayHostID
@@ -121,7 +125,7 @@ func (a *App) applyResidentStatus(info remote.SyncStatus) {
 		}
 	}
 	a.remote.mu.Lock()
-	if info.Addr == a.remote.listenAddr && info.Devices == a.remote.devices && info.PairCode == "" && info.Relay == a.remote.relayStatus {
+	if info.Addr == a.remote.listenAddr && info.Devices == a.remote.devices && len(info.PairedDevices) == len(a.remote.pairedDevices) && info.PairCode == "" && info.Relay == a.remote.relayStatus {
 		a.remote.mu.Unlock()
 		return
 	}
@@ -134,6 +138,7 @@ func (a *App) applyResidentStatus(info remote.SyncStatus) {
 		}
 	}
 	a.remote.devices = info.Devices
+	a.remote.pairedDevices = slices.Clone(info.PairedDevices)
 	a.remote.relayStatus = info.Relay
 	a.remote.relayErr = info.Relay.Err
 	a.remote.relayURL = info.Relay.PublicURL

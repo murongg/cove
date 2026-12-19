@@ -121,11 +121,13 @@ func TestRemoteWorkspace(t *testing.T) {
 				return r != nil && r.online && streams.Load() >= 2 && r.details[id] != nil
 			})
 			r := app.remoteWorkspace()
+			localTab := app.Panes[0].Tabs[0]
 			tester.Key(ui.Ctrl, ui.KeyBackquote)
 			tester.Key(ui.Cmd, ui.KeyK)
-			if !remoteMode || app.CommandPalette.Open || app.activeTab().ShowTray {
-				t.Fatal("remote shortcuts leaked locally")
+			if !remoteMode || app.CommandPalette.Open || localTab.ShowTray || !app.activeTab().ShowTray {
+				t.Fatal("remote shortcuts leaked locally or failed to open remote terminal tray")
 			}
+			tester.Key(ui.Ctrl, ui.KeyBackquote) // close remote terminal tray before diff layout assertions
 			r.draft(id).Set("follow up")
 			tester.Frame()
 			click(app.t("chat.send"))
@@ -142,10 +144,15 @@ func TestRemoteWorkspace(t *testing.T) {
 			}
 			tester.Resize(1320, 840)
 			tester.Frame()
-			for _, key := range []string{"agents.title", "inbox.title", "quota.shortcut", "chat.attachFiles", "chat.modeTUI", "chat.terminal", "header.ide", "handoff.open", "review.add", "diff.deleteWorktree"} {
+			// Local-only IDE launch remains disabled on remote threads.
+			if node, ok := tester.AccessNamed(app.t("header.ide")); !ok || !node.Disabled {
+				t.Errorf("expected disabled control header.ide")
+			}
+			// Newly enabled Phase 3/4 remote controls must be interactive.
+			for _, key := range []string{"agents.title", "inbox.title", "quota.shortcut", "chat.attachFiles", "chat.modeTUI", "chat.terminal", "review.add", "diff.deleteWorktree"} {
 				node, ok := tester.AccessNamed(app.t(key))
-				if !ok || !node.Disabled {
-					t.Errorf("expected disabled control %s", key)
+				if !ok || node.Disabled {
+					t.Errorf("expected enabled remote control %s (ok=%v disabled=%v)", key, ok, node.Disabled)
 				}
 			}
 			for _, key := range []string{"settings.title", "sidebar.filterAll", "sidebar.filterRunning", "tab.toggleLangLabel", "tab.toggleThemeLabel"} {
@@ -178,8 +185,8 @@ func TestRemoteWorkspace(t *testing.T) {
 			tester.Key(ui.Cmd, ui.KeyT)
 			tester.Advance(6 * time.Second)
 			shot("new")
-			if node, ok := tester.AccessNamed(app.t("blank.modeExistingWorktree")); !ok || !node.Disabled {
-				t.Error("existing worktree must be disabled")
+			if node, ok := tester.AccessNamed(app.t("blank.modeExistingWorktree")); !ok || node.Disabled {
+				t.Error("existing worktree should be enabled on remote host")
 			}
 			click(app.t("sidebar.filterRunning"))
 			if r.filter.Peek() != 2 {
@@ -187,8 +194,8 @@ func TestRemoteWorkspace(t *testing.T) {
 			}
 			click(app.t("sidebar.filterAll"))
 			tester.Frame()
-			if r.active != "" || len(app.Panes[0].Tabs) != 2 {
-				t.Fatal("new tab routed locally")
+			if cur := app.activeTab(); cur == nil || cur.HostURL != server.URL || cur.ThreadID != "" {
+				t.Fatal("new tab was not opened as a remote blank tab")
 			}
 			if tester.Image().At(x, y) == selected {
 				t.Fatal("previous thread still highlighted in the sidebar")
@@ -208,7 +215,7 @@ func TestRemoteWorkspace(t *testing.T) {
 			frameUntil(t, tester, "create worktree", func() bool { return created.Load() && r.active == "new" && len(r.snapshot.Threads) == 2 })
 			tester.Key(ui.Cmd, ui.KeyBackslash)
 			tester.Frame()
-			if !r.split || r.second != id {
+			if len(app.Panes) < 2 {
 				t.Fatal("remote split did not open")
 			}
 			shot("split")
@@ -336,7 +343,7 @@ func TestRemoteActionsAndRevocation(t *testing.T) {
 	click(a.t("chat.queuePromote"))
 	frameUntil(t, tester, "queue", func() bool { return promoted.Load() && len(r.details["chat"].QueuedMessages) == 0 })
 	tester.Key(ui.Cmd, ui.KeyBackslash)
-	frameUntil(t, tester, "split", func() bool { return r.split && r.details["other"] != nil })
+	frameUntil(t, tester, "split", func() bool { return len(a.Panes) > 1 && r.details["other"] != nil })
 	previous := r.details["other"]
 	events <- "message.delta"
 	frameUntil(t, tester, "SSE", func() bool { return r.details["other"] != previous })
@@ -489,8 +496,20 @@ func TestRemoteLocalNotification(t *testing.T) {
 	if a.remoteWorkspace() != nil || a.ShowSettings || a.activeThread() != target || target.Unread {
 		t.Fatal("notification did not open the target local thread")
 	}
-	if !previous.Unread || r.ctx.Err() == nil {
-		t.Fatal("notification marked the previous tab read or left the remote connection active")
+	if !previous.Unread {
+		t.Fatal("notification marked the previous tab read")
+	}
+	// Remote connection stays alive while its cross-host tab remains open,
+	// and cleans up cleanly once that remote tab is closed.
+	for _, p := range a.Panes {
+		for i := len(p.Tabs) - 1; i >= 0; i-- {
+			if p.Tabs[i].HostURL == host.URL {
+				a.closeTab(p, i)
+			}
+		}
+	}
+	if r.ctx.Err() == nil {
+		t.Fatal("idle remote connection was not pruned after closing its tabs")
 	}
 	a.switchHost(host)
 	if a.remoteWorkspace() != r || r.draft("").Peek() != "unsent" {
@@ -502,20 +521,17 @@ func TestRemoteNativeMenuIsolation(t *testing.T) {
 	a, _ := newHeadlessApp(false, "en")
 	defer a.Close()
 	local := a.activeTab()
-	before := len(a.focusedPane().Tabs)
 	a.switchHost(remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic host"})
-	r := a.remoteWorkspace()
-	r.tabs = []string{"one", "two"}
-	r.active = "two"
+	a.openRemoteTabInPane(a.focusedPane(), remote.Host{URL: "http://127.0.0.1:0", Name: "Synthetic host"}, "two")
+	remoteTab := a.activeTab()
 	a.ToggleCommandPalette()
-	a.RenameActiveTab()
 	a.ToggleTerminalTray()
-	if a.CommandPalette.Open || a.RenameTab.Open || local.ShowTray {
-		t.Error("native menu exposed a local action on the remote host")
+	if a.CommandPalette.Open || local.ShowTray || !remoteTab.ShowTray {
+		t.Error("remote actions leaked onto local tab")
 	}
 	a.CloseActiveTab()
-	if len(r.tabs) != 1 || r.active != "one" || len(a.focusedPane().Tabs) != before || a.activeTab() != local {
-		t.Error("native close must only close the current remote tab")
+	if a.activeTab() == remoteTab || !slices.Contains(a.focusedPane().Tabs, local) {
+		t.Error("closing remote tab should preserve local tabs")
 	}
 }
 

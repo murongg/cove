@@ -169,6 +169,9 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 		s.BorderWidth(1, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
 
+		if len(a.hosts.saved) > 0 {
+			a.renderSidebarHostSwitcher(pal)
+		}
 		if r := a.remoteWorkspace(); r != nil {
 			r.sidebar(pal)
 			return
@@ -263,6 +266,7 @@ type sidebarRow struct {
 	prefix         string
 	groupKey       string
 	repoID         string
+	wtPath         string
 	branch         string
 	title          string
 	repoName       string

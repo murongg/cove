@@ -27,16 +27,18 @@ import (
 // remoteSyncState holds the embedded LAN HTTP + SSE server so mobile clients
 // share live in-process state and real-time streaming updates with Desktop Cove.
 type remoteSyncState struct {
-	devices        int
-	mu             sync.RWMutex
-	bus            *core.EventBus
-	auth           *remote.AuthStore
-	handler        http.Handler
-	server         *http.Server
-	shutdownCancel context.CancelFunc
-	listener       net.Listener
-	listenAddr     string
-	lanURL         string
+	devices         int
+	pairedDevices   []remote.PublicDevice
+	pairScopePreset int // 0 = workspace, 1 = workspace+terminal, 2 = workspace+terminal+admin
+	mu              sync.RWMutex
+	bus             *core.EventBus
+	auth            *remote.AuthStore
+	handler         http.Handler
+	server          *http.Server
+	shutdownCancel  context.CancelFunc
+	listener        net.Listener
+	listenAddr      string
+	lanURL          string
 	// tailscaleURL is the detected tailnet base URL ("" when Tailscale is
 	// unavailable); relayURL is the active self-hosted relay base URL;
 	// pairingURL is whichever URL the pairing QR currently advertises.
@@ -330,7 +332,84 @@ func (a *App) RemotePairedDeviceCount() int {
 	return len(auth.ListDevices())
 }
 
-// RegenerateRemotePairingCode mints a fresh 10-minute one-time pairing code.
+// RemotePairedDevices returns the redacted list of devices paired with this host.
+func (a *App) RemotePairedDevices() []remote.PublicDevice {
+	if a.resident != nil {
+		a.remote.mu.RLock()
+		defer a.remote.mu.RUnlock()
+		return slices.Clone(a.remote.pairedDevices)
+	}
+	a.remote.mu.RLock()
+	auth := a.remote.auth
+	a.remote.mu.RUnlock()
+	if auth == nil {
+		return nil
+	}
+	return auth.ListDevices()
+}
+
+func (a *App) selectedPairScopes() []string {
+	a.remote.mu.RLock()
+	preset := a.remote.pairScopePreset
+	a.remote.mu.RUnlock()
+	switch preset {
+	case 1:
+		return []string{remote.ScopeWorkspace, remote.ScopeTerminal}
+	case 2:
+		return []string{remote.ScopeWorkspace, remote.ScopeTerminal, remote.ScopeAdmin}
+	default:
+		return []string{remote.ScopeWorkspace}
+	}
+}
+
+// SetRemoteDeviceScopes updates granted scopes (workspace/terminal/admin) for one paired device.
+func (a *App) SetRemoteDeviceScopes(deviceID string, scopes []string) {
+	if a.resident != nil {
+		d := a.resident
+		a.enqueuePersist(func() {
+			if _, err := d.client.UpdateDeviceScopes(context.Background(), deviceID, scopes); err == nil {
+				if info, sErr := d.client.Sync(context.Background(), nil); sErr == nil {
+					a.postOnUI(func() { a.applyResidentStatus(info) })
+				}
+			}
+		})
+		return
+	}
+	a.remote.mu.RLock()
+	auth := a.remote.auth
+	a.remote.mu.RUnlock()
+	if auth == nil {
+		return
+	}
+	_, _ = auth.UpdateDeviceScopes(deviceID, scopes)
+	a.markSettings()
+}
+
+// RevokeRemoteDevice revokes a paired device on this host.
+func (a *App) RevokeRemoteDevice(deviceID string) {
+	if a.resident != nil {
+		d := a.resident
+		a.enqueuePersist(func() {
+			if err := d.client.RevokeDevice(context.Background(), deviceID); err == nil {
+				if info, sErr := d.client.Sync(context.Background(), nil); sErr == nil {
+					a.postOnUI(func() { a.applyResidentStatus(info) })
+				}
+			}
+		})
+		return
+	}
+	a.remote.mu.RLock()
+	auth := a.remote.auth
+	a.remote.mu.RUnlock()
+	if auth == nil {
+		return
+	}
+	auth.RevokeDevice(deviceID)
+	a.markSettings()
+}
+
+// RegenerateRemotePairingCode mints a fresh 10-minute one-time pairing code
+// using the currently selected pairing scope preset.
 func (a *App) RegenerateRemotePairingCode() string {
 	if a.resident != nil {
 		a.updateResidentSync(true)
@@ -342,7 +421,7 @@ func (a *App) RegenerateRemotePairingCode() string {
 	if auth == nil {
 		return ""
 	}
-	code := auth.CreatePairingCode(10 * time.Minute)
+	code := auth.CreatePairingCodeWithScopes(10*time.Minute, a.selectedPairScopes())
 	a.setRemotePairing(code)
 	a.markSettings()
 	a.markOverlays()
@@ -1017,28 +1096,32 @@ func (d *desktopRemoteAdapter) convertThreadWithDiffsLocked(th *Thread, repoName
 	}
 
 	out := core.Thread{
-		Unread:         th.Unread,
-		ID:             th.ID,
-		RepoID:         th.RepoID,
-		RepoName:       repoName,
-		Title:          th.displayTitle(),
-		Snippet:        snippet,
-		Branch:         th.Branch,
-		BaseBranch:     th.BaseBranch,
-		WorktreePath:   th.WorktreePath,
-		Workspace:      ws,
-		Provider:       string(th.Provider),
-		Model:          model,
-		ModelID:        th.ModelID,
-		Effort:         th.Effort,
-		PermissionMode: agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode),
-		SessionID:      th.SessionID,
-		Status:         status,
-		UpdatedAt:      updatedAt,
-		Added:          added,
-		Deleted:        deleted,
-		PRNumber:       prNumber,
-		PRURL:          prURL,
+		Unread:            th.Unread,
+		ID:                th.ID,
+		RepoID:            th.RepoID,
+		RepoName:          repoName,
+		Title:             th.displayTitle(),
+		CustomTitle:       th.CustomTitle,
+		Pinned:            th.Pinned,
+		Snippet:           snippet,
+		Branch:            th.Branch,
+		BaseBranch:        th.BaseBranch,
+		WorktreePath:      th.WorktreePath,
+		Workspace:         ws,
+		Provider:          string(th.Provider),
+		Model:             model,
+		ModelID:           th.ModelID,
+		Effort:            th.Effort,
+		PermissionMode:    agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode),
+		AvailableCommands: slices.Clone(th.AvailableCommands),
+		ReviewNotes:       slices.Clone(th.ReviewNotes),
+		SessionID:         th.SessionID,
+		Status:            status,
+		UpdatedAt:         updatedAt,
+		Added:             added,
+		Deleted:           deleted,
+		PRNumber:          prNumber,
+		PRURL:             prURL,
 	}
 
 	if catalog := d.app.modeCatalog(th.Provider, d.app.effectiveWorkDir(th)); catalog != nil && len(catalog.modes) > 0 {
@@ -1549,6 +1632,19 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 			wsMode = WorkspaceMainRepo
 			wtPath = targetRepo.Path
 			branch = baseBranch
+		} else if mode == "existing" && strings.TrimSpace(in.WorktreePath) != "" {
+			wsMode = WorkspaceWorktree
+			absWT := expandHome(strings.TrimSpace(in.WorktreePath))
+			info, err := git.InspectRepo(ctx, absWT)
+			if err != nil {
+				return core.Thread{}, fmt.Errorf("inspect existing worktree: %w", err)
+			}
+			wtPath = info.Root
+			if info.CurrentBranch != "" {
+				branch = info.CurrentBranch
+			} else {
+				branch = baseBranch
+			}
 		} else {
 			wsMode = WorkspaceWorktree
 			var (
@@ -1653,26 +1749,41 @@ func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in c
 			return
 		}
 		found = true
+		metaOnly := false
 		if in.Unread != nil {
 			d.app.setThreadUnread(th, *in.Unread)
-			updated = d.convertThreadLocked(th, nil, false)
-			return
+			metaOnly = true
 		}
-		th.setModelID(strings.TrimSpace(in.ModelID))
-		if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
-			th.ModelLabel = lbl
-		} else if th.ModelID != "" {
-			th.ModelLabel = th.ModelID
-		} else {
-			for _, m := range availableModels {
-				if m.Provider == th.Provider {
-					th.ModelLabel = m.Label
-					break
+		if in.Pinned != nil {
+			th.Pinned = *in.Pinned
+			metaOnly = true
+		}
+		if in.CustomTitle != nil {
+			th.CustomTitle = strings.TrimSpace(*in.CustomTitle)
+			metaOnly = true
+		}
+		if in.PermissionMode != nil {
+			prov := agent.Provider(th.Provider)
+			th.Mode = agent.NormalizePermissionMode(prov, core.ParsePermissionMode(*in.PermissionMode))
+			metaOnly = true
+		}
+		if !metaOnly || in.ModelID != "" || in.ModelLabel != "" || in.Effort != "" {
+			th.setModelID(strings.TrimSpace(in.ModelID))
+			if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
+				th.ModelLabel = lbl
+			} else if th.ModelID != "" {
+				th.ModelLabel = th.ModelID
+			} else {
+				for _, m := range availableModels {
+					if m.Provider == th.Provider {
+						th.ModelLabel = m.Label
+						break
+					}
 				}
 			}
+			th.Effort = strings.TrimSpace(in.Effort)
+			d.app.rememberModelSelection(th.Provider, th.ModelID, th.Effort, true)
 		}
-		th.Effort = strings.TrimSpace(in.Effort)
-		d.app.rememberModelSelection(th.Provider, th.ModelID, th.Effort, true)
 		d.app.markChat()
 		d.app.markTabs()
 		d.app.markSidebar()

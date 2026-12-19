@@ -40,6 +40,8 @@ type resident struct {
 	private         *http.Server
 	lock            *os.File
 	runs            *desktopRuns
+	terminals       *TerminalManager
+	control         *controlTracker
 	botsMgr         *bots.Manager
 	botsHub         *botsHub
 	botsDesktopOnly bool
@@ -147,6 +149,8 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		auth:            auth,
 		lock:            lock,
 		runs:            runs,
+		terminals:       NewTerminalManager(),
+		control:         newControlTracker(),
 		botsMgr:         botsMgr,
 		botsHub:         hub,
 		botsDesktopOnly: init.botsDesktopOnly,
@@ -181,6 +185,8 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	runs.mux.HandleFunc("POST /workspace", h.attach)
 	runs.mux.HandleFunc("POST /sync", h.syncSettings)
 	runs.mux.HandleFunc("GET /sync", h.status)
+	runs.mux.HandleFunc("POST /devices/scopes", h.updateDeviceScopesLocal)
+	runs.mux.HandleFunc("POST /devices/revoke", h.revokeDeviceLocal)
 	runs.mux.HandleFunc("POST /bots/resolve-approval", h.resolveBotApproval)
 	h.private = &http.Server{Handler: runs, ReadHeaderTimeout: 5 * time.Second}
 	h.transition.Lock()
@@ -231,6 +237,9 @@ func (h *resident) load() error {
 	h.engine = eng
 	srv := NewServer(eng, h.auth)
 	srv.setBotsHub(h.botsHub)
+	h.terminals.ResolveCommand = srv.resolveTerminalCommand
+	srv.SetTerminals(h.terminals)
+	srv.setControlTracker(h.control)
 	h.install(srv)
 	return nil
 }
@@ -290,6 +299,9 @@ func (h *resident) close() {
 	h.transition.Unlock()
 	h.private.Close()
 	h.network.stop()
+	if h.terminals != nil {
+		h.terminals.CloseAll()
+	}
 	if h.botsHub != nil {
 		h.botsHub.cancelAll()
 	}
@@ -328,6 +340,9 @@ func (h *resident) attach(w http.ResponseWriter, r *http.Request) {
 	public := NewServer(nil, h.auth)
 	public.host = h.engine.Host()
 	public.setBotsHub(h.botsHub)
+	h.terminals.ResolveCommand = public.resolveTerminalCommand
+	public.SetTerminals(h.terminals)
+	public.setControlTracker(h.control)
 	h.drain()
 	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: cove-workspace\r\n%s: %s\r\n\r\n", desktopProtocolHeader, desktopProtocolVersion)
 	if err = rw.Flush(); err == nil {

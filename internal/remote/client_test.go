@@ -231,7 +231,7 @@ func TestWorkspaceClientWithHeadlessHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := host.Thread(ctx, th.ID)
-	if err != nil || got.CanManageQueue || len(got.Messages) == 0 || got.Messages[0].Text != "Example prompt" {
+	if err != nil || !got.CanManageQueue || len(got.Messages) == 0 || got.Messages[0].Text != "Example prompt" {
 		t.Fatalf("unexpected thread %v %v", got, err)
 	}
 	renewed, err := PairHost(ctx, srv.URL, auth.CreatePairingCode(0), "Example desktop", host)

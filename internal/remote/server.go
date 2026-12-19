@@ -25,8 +25,27 @@ type Server struct {
 	engine    WorkspaceBackend
 	auth      *AuthStore
 	bots      *botsHub
+	terminals *TerminalManager
+	control   *controlTracker
 	thumbs    *imageThumbnailCache
 	handler   http.Handler
+}
+
+// SetTerminals attaches a host-level TerminalManager (typically owned by resident
+// so interactive remote shells survive desktop attach/detach transitions).
+func (s *Server) SetTerminals(tm *TerminalManager) {
+	s.terminals = tm
+}
+
+// Terminals returns the active TerminalManager for this server.
+func (s *Server) Terminals() *TerminalManager {
+	return s.terminals
+}
+
+func (s *Server) setControlTracker(ct *controlTracker) {
+	if ct != nil {
+		s.control = ct
+	}
 }
 
 // SetBots attaches a Bots runtime manager and CLI runner so authenticated
@@ -46,16 +65,28 @@ func (s *Server) setBotsHub(h *botsHub) {
 // NewServer constructs an HTTP handler wiring /api/v1/* to backend and auth.
 func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	s := &Server{
-		engine: engine,
-		auth:   auth,
-		thumbs: newImageThumbnailCache(thumbnailCacheMaxBytes, thumbnailCacheMaxEntries),
+		engine:  engine,
+		auth:    auth,
+		control: newControlTracker(),
+		thumbs:  newImageThumbnailCache(thumbnailCacheMaxBytes, thumbnailCacheMaxEntries),
 	}
+	tm := NewTerminalManager()
+	tm.ResolveCommand = s.resolveTerminalCommand
+	s.terminals = tm
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("POST /api/v1/pair", s.handlePair)
+	mux.HandleFunc("GET /api/v1/auth/me", s.requireAuth(s.handleAuthMe))
 
 	s.workspaceRoutes(mux, func(next authedHandler) http.HandlerFunc {
 		return s.requireAuth(func(w http.ResponseWriter, r *http.Request, dev PairedDevice) {
+			if !s.checkRouteScope(w, r, dev) {
+				return
+			}
+			if !s.checkThreadControl(w, r, dev) {
+				return
+			}
 			if s.workspace != nil {
 				s.workspace.ServeHTTP(w, r)
 				return
@@ -63,8 +94,22 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 			next(w, r, dev)
 		})
 	})
+
+	// Multi-client thread control leases (daemon-resident across attach/detach).
+	mux.HandleFunc("GET /api/v1/control", s.requireAuth(s.handleListControls))
+	mux.HandleFunc("POST /api/v1/threads/{id}/control", s.requireAuth(s.handleTakeThreadControl))
+	mux.HandleFunc("DELETE /api/v1/threads/{id}/control", s.requireAuth(s.handleReleaseThreadControl))
+
+	// Interactive PTY terminals (gated by ScopeTerminal).
+	mux.HandleFunc("GET /api/v1/terminals", s.requireScope(ScopeTerminal, s.handleListTerminals))
+	mux.HandleFunc("POST /api/v1/terminals", s.requireScope(ScopeTerminal, s.handleCreateTerminal))
+	mux.HandleFunc("DELETE /api/v1/terminals/{id}", s.requireScope(ScopeTerminal, s.handleDeleteTerminal))
+	mux.HandleFunc("POST /api/v1/terminals/{id}/control", s.requireScope(ScopeTerminal, s.handleTerminalTakeControl))
+	mux.HandleFunc("GET /api/v1/terminals/{id}/ws", s.requireScope(ScopeTerminal, s.handleTerminalWS))
+
 	mux.HandleFunc("POST /api/v1/devices/push-tokens", s.requireAuth(s.handleRegisterPushTokens))
 	mux.HandleFunc("GET /api/v1/devices", s.requireAuth(s.handleListDevices))
+	mux.HandleFunc("PATCH /api/v1/devices/{id}/scopes", s.requireScope(ScopeAdmin, s.handleUpdateDeviceScopes))
 	mux.HandleFunc("DELETE /api/v1/devices/{id}", s.requireAuth(s.handleRevokeDevice))
 	s.registerBotsRoutes(mux)
 
@@ -77,13 +122,25 @@ func (s *Server) workspaceRoutes(mux *http.ServeMux, wrap func(authedHandler) ht
 	mux.HandleFunc("GET /api/v1/events", wrap(s.handleEventsSSE))
 	mux.HandleFunc("GET /api/v1/fs/list", wrap(s.handleListDir))
 	mux.HandleFunc("POST /api/v1/repos", wrap(s.handleRegisterRepo))
+	mux.HandleFunc("DELETE /api/v1/repos/{id}", wrap(s.handleRemoveRepo))
+	mux.HandleFunc("GET /api/v1/repos/{id}/worktrees", wrap(s.handleListWorktrees))
 	mux.HandleFunc("POST /api/v1/threads", wrap(s.handleCreateThread))
 	mux.HandleFunc("GET /api/v1/threads/{id}", wrap(s.handleGetThread))
 	mux.HandleFunc("PATCH /api/v1/threads/{id}", wrap(s.handleUpdateThread))
 	mux.HandleFunc("PUT /api/v1/threads/{id}/unread", wrap(s.handleUpdateThread))
 	mux.HandleFunc("DELETE /api/v1/threads/{id}", wrap(s.handleDeleteThread))
+	mux.HandleFunc("GET /api/v1/threads/{id}/worktree/inspect", wrap(s.handleInspectWorktreeRemoval))
 	mux.HandleFunc("GET /api/v1/threads/{id}/messages/{message}/images/{image}", wrap(s.handleMessageImage))
 	mux.HandleFunc("GET /api/v1/threads/{id}/diff", wrap(s.handleGetThreadDiff))
+	mux.HandleFunc("GET /api/v1/threads/{id}/files", wrap(s.handleListThreadFiles))
+	mux.HandleFunc("GET /api/v1/threads/{id}/file", wrap(s.handleReadThreadFile))
+	mux.HandleFunc("PUT /api/v1/threads/{id}/file", wrap(s.handleWriteThreadFile))
+	mux.HandleFunc("POST /api/v1/threads/{id}/review-notes", wrap(s.handleUpsertReviewNote))
+	mux.HandleFunc("DELETE /api/v1/threads/{id}/review-notes/{note}", wrap(s.handleDeleteReviewNote))
+	mux.HandleFunc("GET /api/v1/threads/{id}/pr", wrap(s.handleGetThreadPR))
+	mux.HandleFunc("POST /api/v1/threads/{id}/pr/refresh", wrap(s.handleRefreshThreadPR))
+	mux.HandleFunc("GET /api/v1/threads/{id}/pr/runs/{run}/logs", wrap(s.handlePRRunLogs))
+	mux.HandleFunc("POST /api/v1/threads/{id}/pr/runs/{run}/rerun", wrap(s.handlePRRunRerun))
 	mux.HandleFunc("POST /api/v1/threads/{id}/messages", wrap(s.handleSendMessage))
 	mux.HandleFunc("POST /api/v1/threads/{id}/messages/attachments", wrap(s.handleSendAttachmentMessage))
 	mux.HandleFunc("POST /api/v1/threads/{id}/queue/{message}/{action}", wrap(s.handleQueueAction))
@@ -92,6 +149,11 @@ func (s *Server) workspaceRoutes(mux *http.ServeMux, wrap func(authedHandler) ht
 	mux.HandleFunc("POST /api/v1/threads/{id}/git/pr", wrap(s.handleCreatePR))
 	mux.HandleFunc("POST /api/v1/threads/{id}/questions/{question}", wrap(s.handleAnswerQuestion))
 	mux.HandleFunc("POST /api/v1/approvals/{id}", wrap(s.handleResolveApproval))
+	mux.HandleFunc("GET /api/v1/host/settings", wrap(s.handleGetHostSettings))
+	mux.HandleFunc("PATCH /api/v1/host/settings", wrap(s.handleUpdateHostSettings))
+	mux.HandleFunc("GET /api/v1/host/agents", wrap(s.handleGetHostAgents))
+	mux.HandleFunc("POST /api/v1/host/agents/{id}/action", wrap(s.handleHostAgentAction))
+	mux.HandleFunc("GET /api/v1/host/quota", wrap(s.handleGetHostQuota))
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -149,12 +211,13 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		Code       string `json:"code"`
 		DeviceName string `json:"device_name"`
 		ClientID   string `json:"client_id"`
+		Kind       string `json:"kind"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	dev, token, err := s.auth.ExchangePairingCodeForClient(body.Code, body.DeviceName, body.ClientID)
+	dev, token, err := s.auth.ExchangePairingCodeWithKind(body.Code, body.DeviceName, body.ClientID, body.Kind)
 	if err == ErrInvalidPairCode {
 		writeJSONError(w, http.StatusUnauthorized, err.Error())
 		return
@@ -167,6 +230,8 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_id":   dev.ID,
 		"device_name": dev.Name,
+		"kind":        dev.Kind,
+		"scopes":      dev.Scopes,
 		"token":       token,
 		"host":        host,
 	})
@@ -569,8 +634,16 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request, _ Pai
 	writeJSON(w, http.StatusOK, map[string]any{"devices": s.auth.ListDevices()})
 }
 
-func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request, dev PairedDevice) {
 	id := r.PathValue("id")
+	// A non-admin device may only revoke itself; revoking another device requires admin scope.
+	if id != dev.ID && !dev.HasScope(ScopeAdmin) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":          "missing required scope: " + ScopeAdmin,
+			"required_scope": ScopeAdmin,
+		})
+		return
+	}
 	revoked, err := s.auth.revokeDevice(id)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "could not save revocation")
@@ -579,6 +652,9 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request, _ Pa
 	if !revoked {
 		writeJSONError(w, http.StatusNotFound, "device not found")
 		return
+	}
+	if s.terminals != nil {
+		s.terminals.KickDevice(id)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
