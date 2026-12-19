@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1557,4 +1558,189 @@ func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {
 	if got := snapAfter.Bots[0].Connectors; len(got) != 1 || got[0].ID != conns[1].ID {
 		t.Fatalf("expected only second custom MCP to remain, got %+v", got)
 	}
+}
+
+type remoteControllableTurn struct {
+	prompt    string
+	release   chan struct{}
+	cancelled chan struct{}
+	done      chan struct{}
+}
+
+type remoteQueueRunner struct {
+	started chan *remoteControllableTurn
+}
+
+func (r *remoteQueueRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	turn := &remoteControllableTurn{
+		prompt:    req.Prompt,
+		release:   make(chan struct{}),
+		cancelled: make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+	var cancelOnce sync.Once
+	cancelFn := func() {
+		cancelOnce.Do(func() { close(turn.cancelled) })
+	}
+	r.started <- turn
+	go func() {
+		defer close(turn.done)
+		select {
+		case <-turn.release:
+			onEvent(agent.Event{Kind: agent.EventText, Text: "Done: " + req.Prompt})
+			onEvent(agent.Event{Kind: agent.EventDone})
+		case <-turn.cancelled:
+			onEvent(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled})
+		case <-ctx.Done():
+			cancelFn()
+			onEvent(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled})
+		}
+	}()
+	return agent.NewRunHandle(cancelFn, turn.done), nil
+}
+
+func TestRemoteBotQueueAutoDrainSteerAndCancel(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "prefs.json"),
+		HostName:  "Remote Queue Host",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.WaitBackgroundRuns()
+
+	b1, err := mgr.CreateBot(bots.CreateBotInput{Name: "Remote Queue Bot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b1.AutoMemory {
+		_ = mgr.ToggleUpkeep(b1.ID, "auto_memory")
+	}
+	chatID := b1.Chats[0].ID
+
+	runner := &remoteQueueRunner{started: make(chan *remoteControllableTurn, 16)}
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, runner)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h, err := PairHost(ctx, ts.URL, code, "Queue Client")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitTurn := func() *remoteControllableTurn {
+		t.Helper()
+		select {
+		case turn := <-runner.started:
+			return turn
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for remote bot turn to start")
+			return nil
+		}
+	}
+
+	// 1. Start Turn 1, then send two follow-up prompts while running -> queued without cancelling Turn 1.
+	if err := h.SendBotChatMessage(ctx, b1.ID, chatID, "remote task 1"); err != nil {
+		t.Fatalf("send turn 1: %v", err)
+	}
+	turn1 := waitTurn()
+
+	if err := h.SendBotChatMessage(ctx, b1.ID, chatID, "remote task 2"); err != nil {
+		t.Fatalf("queue turn 2: %v", err)
+	}
+	if err := h.SendBotChatMessage(ctx, b1.ID, chatID, "remote task 3"); err != nil {
+		t.Fatalf("queue turn 3: %v", err)
+	}
+	select {
+	case <-turn1.cancelled:
+		t.Fatal("queuing remote messages must not cancel active turn1")
+	default:
+	}
+
+	chatKey := "chat:" + b1.ID + ":" + chatID
+	snap, err := h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	q := snap.Queues[chatKey]
+	if len(q) != 2 || q[0].Text != "remote task 2" || q[1].Text != "remote task 3" {
+		t.Fatalf("expected 2 queued remote messages, got %+v", q)
+	}
+
+	// 2. Reorder [task 2, task 3] -> [task 3, task 2].
+	if err := h.UpdateBotQueue(ctx, "move", BotQueueActionInput{Key: chatKey, FromIdx: 1, ToIdx: 0}); err != nil {
+		t.Fatalf("move queue: %v", err)
+	}
+	snap, err = h.BotsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot after move: %v", err)
+	}
+	q = snap.Queues[chatKey]
+	if len(q) != 2 || q[0].Text != "remote task 3" || q[1].Text != "remote task 2" {
+		t.Fatalf("expected reordered queue [task 3, task 2], got %+v", q)
+	}
+
+	// 3. Complete Turn 1 -> auto-drains "remote task 3".
+	close(turn1.release)
+	turn2 := waitTurn()
+	if !strings.Contains(turn2.prompt, "remote task 3") {
+		t.Fatalf("expected auto-drained turn2 'remote task 3', got %q", turn2.prompt)
+	}
+
+	// 4. Explicit cancel stops Turn 2 and preserves remaining queued "remote task 2".
+	if err := h.CancelBotChat(ctx, b1.ID, chatID); err != nil {
+		t.Fatalf("cancel turn 2: %v", err)
+	}
+	<-turn2.done
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err = h.BotsSnapshot(ctx)
+		if err == nil && !slices.Contains(snap.ActiveRuns, chatKey) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(snap.Queues[chatKey]) != 1 || snap.Queues[chatKey][0].Text != "remote task 2" {
+		t.Fatalf("expected CancelBotChat to preserve queued message, queues=%+v", snap.Queues)
+	}
+
+	// 5. Steer/send-now on remaining queued item starts Turn 3.
+	if err := h.UpdateBotQueue(ctx, "steer", BotQueueActionInput{Key: chatKey, ID: snap.Queues[chatKey][0].ID}); err != nil {
+		t.Fatalf("steer queued item: %v", err)
+	}
+	turn3 := waitTurn()
+	if !strings.Contains(turn3.prompt, "remote task 2") {
+		t.Fatalf("expected steered turn3 'remote task 2', got %q", turn3.prompt)
+	}
+
+	// 6. Direct steer from composer interrupts Turn 3 and starts Turn 4.
+	if err := h.SteerBotChatMessage(ctx, b1.ID, chatID, "remote urgent steer"); err != nil {
+		t.Fatalf("steer chat: %v", err)
+	}
+	select {
+	case <-turn3.cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected turn3 to be cancelled by steer")
+	}
+	turn4 := waitTurn()
+	if !strings.Contains(turn4.prompt, "remote urgent steer") {
+		t.Fatalf("expected turn4 'remote urgent steer', got %q", turn4.prompt)
+	}
+	close(turn4.release)
+	<-turn4.done
 }

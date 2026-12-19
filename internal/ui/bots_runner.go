@@ -16,9 +16,15 @@ import (
 	"cove/internal/git"
 )
 
+type botRunEntry struct {
+	id     uint64
+	cancel context.CancelFunc
+}
+
 type botActiveRuns struct {
 	mu        sync.Mutex
-	cancels   map[string]context.CancelFunc
+	nextID    uint64
+	cancels   map[string]botRunEntry
 	approvals map[string]func(bool)
 }
 
@@ -81,23 +87,30 @@ func isSafeBotCLICommand(ev agent.Event) bool {
 	return isSafeBotCommandString(cmd)
 }
 
-func (r *botActiveRuns) set(key string, cancel context.CancelFunc) {
+func (r *botActiveRuns) set(key string, cancel context.CancelFunc) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.cancels == nil {
-		r.cancels = make(map[string]context.CancelFunc)
+		r.cancels = make(map[string]botRunEntry)
 	}
-	if prev := r.cancels[key]; prev != nil {
-		prev()
+	if prev, ok := r.cancels[key]; ok && prev.cancel != nil {
+		prev.cancel()
 	}
-	r.cancels[key] = cancel
+	r.nextID++
+	id := r.nextID
+	r.cancels[key] = botRunEntry{id: id, cancel: cancel}
+	return id
 }
 
-func (r *botActiveRuns) clear(key string, ctx context.Context) bool {
+func (r *botActiveRuns) clear(key string, id uint64, ctx context.Context) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// A cancelled run may already have been replaced under the same key.
+	// A cancelled or steered run may already have been replaced under the same key.
 	if ctx.Err() != nil {
+		return false
+	}
+	cur, ok := r.cancels[key]
+	if !ok || cur.id != id {
 		return false
 	}
 	delete(r.cancels, key)
@@ -106,11 +119,11 @@ func (r *botActiveRuns) clear(key string, ctx context.Context) bool {
 
 func (r *botActiveRuns) cancel(key string) bool {
 	r.mu.Lock()
-	fn := r.cancels[key]
+	entry, ok := r.cancels[key]
 	delete(r.cancels, key)
 	r.mu.Unlock()
-	if fn != nil {
-		fn()
+	if ok && entry.cancel != nil {
+		entry.cancel()
 		return true
 	}
 	return false
@@ -129,9 +142,11 @@ func (r *botActiveRuns) cancelMatching(substr string) {
 	}
 	r.mu.Lock()
 	var toCancel []context.CancelFunc
-	for k, fn := range r.cancels {
+	for k, entry := range r.cancels {
 		if strings.Contains(k, substr) {
-			toCancel = append(toCancel, fn)
+			if entry.cancel != nil {
+				toCancel = append(toCancel, entry.cancel)
+			}
 			delete(r.cancels, k)
 		}
 	}
@@ -275,10 +290,11 @@ func (a *App) runBotStream(
 	onSession func(string),
 	followUp func(sessionID, answer string),
 	onUpdate func(mutate func(*bots.BotMessage), persist bool),
+	onDrain func(),
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
 	st := a.ensureBotsState()
-	st.runs.set(runKey, cancel)
+	runID := st.runs.set(runKey, cancel)
 	questions := &botQuestions{}
 	a.markBots()
 
@@ -298,8 +314,8 @@ func (a *App) runBotStream(
 			a.postOnUI(func() {
 				defer cancel()
 				defer a.markBots()
-				// Release this slot and dispatch its queued answer in one UI callback.
-				if !st.runs.clear(runKey, ctx) || !ok {
+				// Release this slot and dispatch its queued answer or next queued prompt in one UI callback.
+				if !st.runs.clear(runKey, runID, ctx) || !ok {
 					delete(st.questions, msgID)
 					return
 				}
@@ -318,6 +334,10 @@ func (a *App) runBotStream(
 				if len(questions.queued) > 0 {
 					questions.send(strings.Join(questions.queued, "\n\n"))
 					questions.queued = nil
+				}
+				// Only auto-drain user-queued follow-ups when no follow-up turn was already started above.
+				if onDrain != nil && !st.runs.isRunning(runKey) {
+					onDrain()
 				}
 			})
 		}()
@@ -708,6 +728,7 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateChatMessage(botID, chatID, msgID, mutate, persist)
 		},
+		func() { a.drainBotChatQueue(botID, chatID) },
 	)
 }
 
@@ -802,6 +823,7 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateWorkerMessage(botID, workerID, msgID, mutate, persist)
 		},
+		func() { a.drainBotWorkerQueue(botID, workerID) },
 	)
 }
 
@@ -882,6 +904,7 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = mgr.UpdateGroupMessage(groupID, msgID, mutate, persist)
 		},
+		func() { a.drainBotGroupQueue(groupID) },
 	)
 }
 

@@ -181,6 +181,10 @@ func (h Host) SendBotChatMessage(ctx context.Context, botID, chatID, text string
 	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/chats/"+url.PathEscape(chatID)+"/messages", BotMessageInput{Text: text}, nil)
 }
 
+func (h Host) SteerBotChatMessage(ctx context.Context, botID, chatID, text string) error {
+	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/chats/"+url.PathEscape(chatID)+"/messages", BotMessageInput{Text: text, Steer: true}, nil)
+}
+
 func (h Host) CancelBotChat(ctx context.Context, botID, chatID string) error {
 	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/chats/"+url.PathEscape(chatID)+"/cancel", struct{}{}, nil)
 }
@@ -200,6 +204,10 @@ func (h Host) BotWorkerDiff(ctx context.Context, botID, workerID string) ([]git.
 
 func (h Host) SendBotWorkerMessage(ctx context.Context, botID, workerID, text string) error {
 	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/workers/"+url.PathEscape(workerID)+"/messages", BotMessageInput{Text: text}, nil)
+}
+
+func (h Host) SteerBotWorkerMessage(ctx context.Context, botID, workerID, text string) error {
+	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/workers/"+url.PathEscape(workerID)+"/messages", BotMessageInput{Text: text, Steer: true}, nil)
 }
 
 func (h Host) CancelBotWorker(ctx context.Context, botID, workerID string) error {
@@ -305,4 +313,17 @@ func (h Host) DeleteBotGroup(ctx context.Context, groupID string) error {
 
 func (h Host) SendBotGroupMessage(ctx context.Context, groupID, text string) error {
 	return h.doMethod(ctx, http.MethodPost, "/bots/groups/"+url.PathEscape(groupID)+"/messages", BotMessageInput{Text: text}, nil)
+}
+
+func (h Host) SteerBotGroupMessage(ctx context.Context, groupID, text string) error {
+	return h.doMethod(ctx, http.MethodPost, "/bots/groups/"+url.PathEscape(groupID)+"/messages", BotMessageInput{Text: text, Steer: true}, nil)
+}
+
+func (h Host) CancelBotGroup(ctx context.Context, groupID string) error {
+	return h.doMethod(ctx, http.MethodPost, "/bots/groups/"+url.PathEscape(groupID)+"/cancel", struct{}{}, nil)
+}
+
+func (h Host) UpdateBotQueue(ctx context.Context, action string, in BotQueueActionInput) error {
+	in.Action = action
+	return h.doMethod(ctx, http.MethodPost, "/bots/queue", in, nil)
 }

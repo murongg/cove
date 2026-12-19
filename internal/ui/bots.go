@@ -59,6 +59,8 @@ type botsUIState struct {
 	runs  botActiveRuns
 	// Live replies belong to the originating message and must never enter persisted bot history.
 	questions map[string]*botQuestions
+	// Pending follow-up prompts waiting for an active bot chat, worker, or group turn to finish.
+	queues map[string][]QueuedMessage
 
 	// Navigation & selection state inside Bots view.
 	viewKind    botViewKind
@@ -252,6 +254,7 @@ func (a *App) ensureBotsState() *botsUIState {
 	if a.bots == nil {
 		a.bots = &botsUIState{
 			questions:             make(map[string]*botQuestions),
+			queues:                make(map[string][]QueuedMessage),
 			editorOpen:            ui.NewSignal(false),
 			inspectorOpen:         true,
 			collapsed:             ui.NewSignal(false),
@@ -667,6 +670,9 @@ func (a *App) deleteBotChat(botID, chatID string) {
 	if len(b.Chats) > 0 {
 		homeID = b.Chats[0].ID
 	}
+	runKey := a.botRunKey(botViewChat, botID+":"+chatID)
+	a.cancelBotRun(runKey)
+	a.clearBotQueue(runKey)
 	if err := mgr.DeleteChat(botID, chatID); err != nil {
 		a.showToast(err.Error())
 		return
@@ -728,7 +734,13 @@ func (a *App) confirmDeleteBotOrGroup() {
 
 	switch kind {
 	case "bot":
+		if existing := mgr.BotByID(id); existing != nil {
+			for _, w := range existing.Workers {
+				a.clearBotQueue(a.botRunKey(botViewWorker, w.ID))
+			}
+		}
 		st.runs.cancelMatching(id)
+		a.clearBotQueuesMatching(id)
 		if err := mgr.DeleteBot(id); err != nil {
 			a.showToast(err.Error())
 			return
@@ -760,6 +772,7 @@ func (a *App) confirmDeleteBotOrGroup() {
 		a.showToast(a.tf("bots.toastBotDeleted", map[string]any{"name": name}))
 	case "group":
 		st.runs.cancelMatching(id)
+		a.clearBotQueuesMatching(id)
 		if err := mgr.DeleteGroup(id); err != nil {
 			a.showToast(err.Error())
 			return
@@ -1775,7 +1788,22 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	// Pinned ComposerSurface (stays stably mounted while streaming so typing/focus never drops)
 	c := ui.Current()
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.MaxWidth(740)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
+			ui.Dynamic(func() {
+				a.sig.botsRev.Get()
+				_ = a.sig.locale.Get()
+				runKey := a.botRunKey(botViewChat, botID+":"+chatID)
+				a.renderBotQueueStrip(
+					pal,
+					runKey,
+					a.isBotRunActive(runKey),
+					func(idx int) { a.steerBotChatQueuedMessage(botID, chatID, idx) },
+					func(idx int) { a.editBotQueuedMessage(runKey, idx, true) },
+					func(idx int) { a.removeBotQueuedMessage(runKey, idx) },
+					func() { a.clearBotQueue(runKey) },
+					func(from, to int) { a.moveBotQueuedMessage(runKey, from, to) },
+				)
+			})
 			surface := components.ComposerSurface(pal)
 			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
@@ -1790,7 +1818,18 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 					})
 					area := ui.TextAreaBase(st.composerDraft)
 					area.
-						Placeholder(a.tf("bots.composerPlaceholder", map[string]any{"name": b.Name})).
+						Placeholder(func() string {
+							a.sig.botsRev.Get()
+							_ = a.sig.locale.Get()
+							if a.isBotRunActive(a.botRunKey(botViewChat, botID+":"+chatID)) {
+								return a.t("chat.composerPlaceholderRunning")
+							}
+							name := b.Name
+							if curBot, _ := lookupBotChat(); curBot != nil {
+								name = curBot.Name
+							}
+							return a.tf("bots.composerPlaceholder", map[string]any{"name": name})
+						}).
 						Lines(2, 5).
 						OnPaste(func(text string) bool {
 							return a.handleBotComposerPaste(c, text)
@@ -1802,6 +1841,10 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							if k.Mods == ui.Cmd {
 								selStart, selEnd := area.TextSelection()
 								area.ReplaceText(selStart, selEnd, "\n")
+								return true
+							}
+							if k.Mods == ui.Cmd|ui.Shift {
+								a.steerBotChatPrompt(botID, chatID)
 								return true
 							}
 							if k.Mods != 0 {
@@ -1821,7 +1864,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 							// Left controls: Agent/Model picker + Permission mode + Attach + Worker/Schedule icon actions
-							ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Wrap(true), s.MinWidth(0), s.Grow(1)).Children(func() {
 								botProv := Provider(parseBotProvider(curBot.Provider))
 								modelLbl := a.composerModelLabel(botProv, curBot.Model, curBot.Effort, false)
 								modelWrap := ui.Box().Key("bots-comp-mdl-" + curBot.ID)
@@ -1885,19 +1928,21 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 									})
 							})
 
-							// Right CTA: Keycap + PrimaryButton (identical to Cove main chat composer)
-							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+							// Right CTA: Keycap + PrimaryButton, or Steer/Queue/Stop while streaming
+							ui.Dynamic(func() {
+								a.sig.botsRev.Get()
+								_ = a.sig.locale.Get()
+								hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
 								runKey := a.botRunKey(botViewChat, curBot.ID+":"+chatID)
-								if a.isBotRunActive(runKey) {
-									components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).Key("bots-composer-stop").OnClick(func() {
-										a.cancelBotRun(runKey)
-									})
-								} else {
-									components.Keycap(pal, "↵", false)
-									components.PrimaryButton(pal, a.t("chat.send"), icons.send).Key("bots-composer-send").OnClick(func() {
-										a.sendBotChatPrompt(curBot.ID, chatID)
-									})
-								}
+								a.renderBotComposerCTA(
+									pal,
+									"bots-composer",
+									a.isBotRunActive(runKey),
+									hasDraft,
+									func() { a.sendBotChatPrompt(curBot.ID, chatID) },
+									func() { a.steerBotChatPrompt(curBot.ID, chatID) },
+									func() { a.cancelBotRun(runKey) },
+								)
 							})
 						})
 					})
@@ -2891,12 +2936,34 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 	})
 
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.MaxWidth(740)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
+			ui.Dynamic(func() {
+				a.sig.botsRev.Get()
+				_ = a.sig.locale.Get()
+				wkRunKey := a.botRunKey(botViewWorker, workerID)
+				a.renderBotQueueStrip(
+					pal,
+					wkRunKey,
+					a.isBotRunActive(wkRunKey),
+					func(idx int) { a.steerBotWorkerQueuedMessage(botID, workerID, idx) },
+					func(idx int) { a.editBotQueuedMessage(wkRunKey, idx, false) },
+					func(idx int) { a.removeBotQueuedMessage(wkRunKey, idx) },
+					func() { a.clearBotQueue(wkRunKey) },
+					func(from, to int) { a.moveBotQueuedMessage(wkRunKey, from, to) },
+				)
+			})
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
 					area := ui.TextAreaBase(st.composerDraft)
 					area.
-						Placeholder(a.tf("bots.workerPlaceholder", map[string]any{"id": workerID})).
+						Placeholder(func() string {
+							a.sig.botsRev.Get()
+							_ = a.sig.locale.Get()
+							if a.isBotRunActive(a.botRunKey(botViewWorker, workerID)) {
+								return a.t("chat.composerPlaceholderRunning")
+							}
+							return a.tf("bots.workerPlaceholder", map[string]any{"id": workerID})
+						}).
 						Lines(2, 5).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key != ui.KeyEnter {
@@ -2905,6 +2972,10 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 							if k.Mods == ui.Cmd {
 								selStart, selEnd := area.TextSelection()
 								area.ReplaceText(selStart, selEnd, "\n")
+								return true
+							}
+							if k.Mods == ui.Cmd|ui.Shift {
+								a.steerBotWorkerPrompt(botID, workerID)
 								return true
 							}
 							if k.Mods != 0 {
@@ -2927,18 +2998,20 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 								ui.Text(curWk.RepoName+"/"+curWk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 								ui.Text("· "+a.botPermissionLabel(curBot.PermissionMode)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 							})
-							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+							ui.Dynamic(func() {
+								a.sig.botsRev.Get()
+								_ = a.sig.locale.Get()
+								hasDraft := strings.TrimSpace(st.composerDraft.Get()) != ""
 								wkRunKey := a.botRunKey(botViewWorker, workerID)
-								if a.isBotRunActive(wkRunKey) {
-									components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).Key("bots-wk-stop").OnClick(func() {
-										a.cancelBotRun(wkRunKey)
-									})
-								} else {
-									components.Keycap(pal, "↵", false)
-									components.PrimaryButton(pal, a.t("chat.send"), icons.send).Key("bots-wk-send").OnClick(func() {
-										a.sendBotWorkerPrompt(botID, workerID)
-									})
-								}
+								a.renderBotComposerCTA(
+									pal,
+									"bots-wk",
+									a.isBotRunActive(wkRunKey),
+									hasDraft,
+									func() { a.sendBotWorkerPrompt(botID, workerID) },
+									func() { a.steerBotWorkerPrompt(botID, workerID) },
+									func() { a.cancelBotRun(wkRunKey) },
+								)
 							})
 						})
 					})
@@ -3099,6 +3172,22 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 	// Pinned Group Composer + floating above-composer @mention autocomplete popup
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
+			ui.Dynamic(func() {
+				a.sig.botsRev.Get()
+				_ = a.sig.locale.Get()
+				curGrp, _ := lookupGroup()
+				grpQueueKey := a.botRunKey(botViewGroup, groupID)
+				a.renderBotQueueStrip(
+					pal,
+					grpQueueKey,
+					a.isBotGroupActive(curGrp),
+					func(idx int) { a.steerBotGroupQueuedMessage(groupID, idx) },
+					func(idx int) { a.editBotQueuedMessage(grpQueueKey, idx, false) },
+					func(idx int) { a.removeBotQueuedMessage(grpQueueKey, idx) },
+					func() { a.clearBotQueue(grpQueueKey) },
+					func(from, to int) { a.moveBotQueuedMessage(grpQueueKey, from, to) },
+				)
+			})
 			// Above-composer @mention autocomplete card (opens automatically on '@' or when clicking '@ Mention')
 			ui.Dynamic(func() {
 				a.sig.botsRev.Get()
@@ -3113,7 +3202,19 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
 					area := ui.TextAreaBase(st.composerDraft)
 					area.
-						Placeholder(a.tf("bots.groupPlaceholder", map[string]any{"name": g.Name})).
+						Placeholder(func() string {
+							a.sig.botsRev.Get()
+							_ = a.sig.locale.Get()
+							curGrp, _ := lookupGroup()
+							if a.isBotGroupActive(curGrp) {
+								return a.t("chat.composerPlaceholderRunning")
+							}
+							name := g.Name
+							if curGrp != nil {
+								name = curGrp.Name
+							}
+							return a.tf("bots.groupPlaceholder", map[string]any{"name": name})
+						}).
 						Lines(2, 5).
 						OnTextKey(func(k ui.TextKey) bool {
 							_, mems := lookupGroup()
@@ -3126,6 +3227,11 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							if k.Mods == ui.Cmd {
 								selStart, selEnd := area.TextSelection()
 								area.ReplaceText(selStart, selEnd, "\n")
+								return true
+							}
+							if k.Mods == ui.Cmd|ui.Shift {
+								st.mentionForceOpen = false
+								a.steerBotGroupPrompt(groupID)
 								return true
 							}
 							if k.Mods != 0 {
@@ -3187,32 +3293,29 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 
 						ui.Dynamic(func() {
 							a.sig.botsRev.Get()
+							_ = a.sig.locale.Get()
+							hasDraft := strings.TrimSpace(st.composerDraft.Get()) != ""
 							curGrp, _ := lookupGroup()
 							if curGrp == nil {
 								return
 							}
-							anyStreaming := false
-							for _, mid := range curGrp.MemberBotIDs {
-								if a.isBotRunActive(a.botRunKey(botViewGroup, curGrp.ID+":"+mid)) {
-									anyStreaming = true
-									break
-								}
-							}
-							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-								if anyStreaming {
-									components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).Key("bots-grp-stop").OnClick(func() {
-										for _, mid := range curGrp.MemberBotIDs {
-											a.cancelBotRun(a.botRunKey(botViewGroup, curGrp.ID+":"+mid))
-										}
-									})
-								} else {
-									components.Keycap(pal, "↵", false)
-									components.PrimaryButton(pal, a.t("chat.send"), icons.send).Key("bots-grp-send").OnClick(func() {
-										st.mentionForceOpen = false
-										a.sendBotGroupPrompt(curGrp.ID)
-									})
-								}
-							})
+							a.renderBotComposerCTA(
+								pal,
+								"bots-grp",
+								a.isBotGroupActive(curGrp),
+								hasDraft,
+								func() {
+									st.mentionForceOpen = false
+									a.sendBotGroupPrompt(curGrp.ID)
+								},
+								func() {
+									st.mentionForceOpen = false
+									a.steerBotGroupPrompt(curGrp.ID)
+								},
+								func() {
+									a.cancelBotGroupRuns(curGrp)
+								},
+							)
 						})
 					})
 				})
@@ -3516,6 +3619,14 @@ func (a *App) sendBotChatPrompt(botID, chatID string) {
 			return
 		}
 	}
+	runKey := a.botRunKey(botViewChat, botID+":"+chatID)
+	if a.isBotRunActive(runKey) {
+		a.enqueueBotMessage(runKey, QueuedMessage{
+			Text:        txt,
+			Attachments: atts,
+		})
+		return
+	}
 	a.requestBotScrollBottom("chat:" + botID + ":" + chatID)
 	a.startBotChatTurnWithAttachments(b, chatID, txt, atts)
 }
@@ -3646,6 +3757,11 @@ func (a *App) sendBotWorkerPrompt(botID, workerID string) {
 	if b == nil {
 		return
 	}
+	wkRunKey := a.botRunKey(botViewWorker, workerID)
+	if a.isBotRunActive(wkRunKey) {
+		a.enqueueBotMessage(wkRunKey, QueuedMessage{Text: txt})
+		return
+	}
 	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
 	a.startBotWorkerTurn(b, workerID, txt)
 }
@@ -3661,6 +3777,10 @@ func (a *App) sendBotGroupPrompt(groupID string) {
 		return
 	}
 	st.composerDraft.Set("")
+	if g := mgr.GroupByID(groupID); a.isBotGroupActive(g) {
+		a.enqueueBotMessage(a.botRunKey(botViewGroup, groupID), QueuedMessage{Text: txt})
+		return
+	}
 	a.requestBotScrollBottom("grp:" + groupID)
 	a.startBotGroupTurn(groupID, txt)
 }

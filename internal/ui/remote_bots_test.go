@@ -1229,3 +1229,94 @@ func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteBotsQueueStripAndAutoDrain(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "prefs.json"),
+		HostName:  "Remote Queue UI Host",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.WaitBackgroundRuns()
+
+	remoteBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Remote Queue Bot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remoteBot.AutoMemory {
+		_ = mgr.ToggleUpkeep(remoteBot.ID, "auto_memory")
+	}
+
+	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
+	auth, err := remote.NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := remote.NewServer(eng, auth)
+	srv.SetBots(mgr, runner)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	defer app.Close()
+
+	host, err := remote.PairHost(context.Background(), ts.URL, code, "Desktop Queue Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.switchHost(host)
+	tester.Frame()
+	if err := tester.Click(app.t("bots.title")); err != nil {
+		t.Fatalf("click nav bots: %v", err)
+	}
+	r := app.remoteWorkspace()
+	frameUntil(t, tester, "remote bot snapshot loaded", func() bool {
+		return r != nil && r.bots != nil && len(r.bots.snap.Bots) == 1
+	})
+
+	rb := r.bots
+	chatKey := "chat:" + remoteBot.ID + ":" + remoteBot.Chats[0].ID
+
+	// 1. Start Turn 1 on the remote bot.
+	rb.composerDraft.Set("remote ui task 1")
+	tester.Frame()
+	if err := tester.Click("发送"); err != nil {
+		t.Fatalf("send remote turn 1: %v", err)
+	}
+	turn1 := waitTurnStart(t, tester, runner.started)
+	frameUntil(t, tester, "remote active run reflected", func() bool {
+		return rb.isRunActive(chatKey)
+	})
+
+	// 2. While Turn 1 is running, queue Turn 2 via the "排队" button.
+	rb.composerDraft.Set("remote ui task 2")
+	tester.Frame()
+	if err := tester.Click("排队"); err != nil {
+		t.Fatalf("queue remote turn 2: %v", err)
+	}
+	frameUntil(t, tester, "remote queue strip visible", func() bool {
+		return len(rb.snap.Queues[chatKey]) == 1 && tester.HasText("待发送队列 (1)") && tester.HasText("remote ui task 2")
+	})
+
+	// 3. Complete Turn 1 -> server auto-drains Turn 2.
+	close(turn1.release)
+	turn2 := waitTurnStart(t, tester, runner.started)
+	if !strings.Contains(turn2.prompt, "remote ui task 2") {
+		t.Fatalf("expected auto-drained remote turn2 'remote ui task 2', got %q", turn2.prompt)
+	}
+	close(turn2.release)
+	frameUntil(t, tester, "remote queue drained", func() bool {
+		return !rb.isRunActive(chatKey) && len(rb.snap.Queues[chatKey]) == 0
+	})
+}

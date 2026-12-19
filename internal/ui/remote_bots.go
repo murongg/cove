@@ -329,6 +329,83 @@ func (rb *remoteBotsState) isRunActive(key string) bool {
 	return slices.Contains(rb.snap.ActiveRuns, key)
 }
 
+func (rb *remoteBotsState) isGroupActive(groupID string) bool {
+	prefix := "grp:" + groupID + ":"
+	for _, k := range rb.snap.ActiveRuns {
+		if strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (rb *remoteBotsState) queueFor(key string) []QueuedMessage {
+	items := rb.snap.Queues[key]
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]QueuedMessage, len(items))
+	for i, it := range items {
+		out[i] = QueuedMessage{
+			ID:   it.ID,
+			Text: it.Text,
+		}
+	}
+	return out
+}
+
+func (r *remoteWorkspace) renderRemoteBotQueueStrip(pal components.Palette, rb *remoteBotsState, queueKey string, isRunning bool) {
+	items := rb.queueFor(queueKey)
+	if len(items) == 0 {
+		return
+	}
+	r.app.renderGenericQueueStrip(
+		pal,
+		"rb",
+		queueKey,
+		items,
+		isRunning,
+		func(idx int) {
+			if idx < 0 || idx >= len(items) {
+				return
+			}
+			id := items[idx].ID
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				return h.UpdateBotQueue(ctx, "steer", remote.BotQueueActionInput{Key: queueKey, ID: id})
+			}, nil)
+		},
+		func(idx int) {
+			if idx < 0 || idx >= len(items) {
+				return
+			}
+			qm := items[idx]
+			rb.composerDraft.Set(qm.Text)
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				return h.UpdateBotQueue(ctx, "remove", remote.BotQueueActionInput{Key: queueKey, ID: qm.ID})
+			}, nil)
+		},
+		func(idx int) {
+			if idx < 0 || idx >= len(items) {
+				return
+			}
+			id := items[idx].ID
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				return h.UpdateBotQueue(ctx, "remove", remote.BotQueueActionInput{Key: queueKey, ID: id})
+			}, nil)
+		},
+		func() {
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				return h.UpdateBotQueue(ctx, "clear", remote.BotQueueActionInput{Key: queueKey})
+			}, nil)
+		},
+		func(from, to int) {
+			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+				return h.UpdateBotQueue(ctx, "move", remote.BotQueueActionInput{Key: queueKey, FromIdx: from, ToIdx: to})
+			}, nil)
+		},
+	)
+}
+
 func (rb *remoteBotsState) scrollState(key string) *ui.ScrollState {
 	if sc, ok := rb.scrollStates[key]; ok && sc != nil {
 		return sc
@@ -1356,6 +1433,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 		return b
 	})
 
+	chatRunKey := "chat:" + botID + ":" + chatID
 	sendMsg := func() {
 		txt := strings.TrimSpace(rb.composerDraft.Peek())
 		if txt == "" {
@@ -1367,18 +1445,41 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 			return h.SendBotChatMessage(ctx, botID, chatID, txt)
 		}, nil)
 	}
+	steerMsg := func() {
+		txt := strings.TrimSpace(rb.composerDraft.Peek())
+		if txt == "" {
+			return
+		}
+		rb.composerDraft.Set("")
+		rb.forceScroll[scrollKey] = true
+		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+			return h.SteerBotChatMessage(ctx, botID, chatID, txt)
+		}, nil)
+	}
 
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.MaxWidth(740)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
+			ui.Dynamic(func() {
+				rb.rev.Get()
+				_ = a.sig.locale.Get()
+				r.renderRemoteBotQueueStrip(pal, rb, chatRunKey, rb.isRunActive(chatRunKey))
+			})
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
-					b, _ := lookup()
-					name := ""
-					if b != nil {
-						name = b.Name
-					}
 					area := ui.TextAreaBase(rb.composerDraft)
-					area.Placeholder(a.tf("bots.composerPlaceholder", map[string]any{"name": name})).
+					area.Placeholder(func() string {
+						rb.rev.Get()
+						_ = a.sig.locale.Get()
+						if rb.isRunActive(chatRunKey) {
+							return a.t("chat.composerPlaceholderRunning")
+						}
+						b, _ := lookup()
+						name := ""
+						if b != nil {
+							name = b.Name
+						}
+						return a.tf("bots.composerPlaceholder", map[string]any{"name": name})
+					}).
 						Lines(2, 5).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key != ui.KeyEnter {
@@ -1387,6 +1488,10 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 							if k.Mods == ui.Cmd {
 								st0, st1 := area.TextSelection()
 								area.ReplaceText(st0, st1, "\n")
+								return true
+							}
+							if k.Mods == ui.Cmd|ui.Shift {
+								steerMsg()
 								return true
 							}
 							if k.Mods != 0 {
@@ -1400,7 +1505,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 
 					ui.Dynamic(func() {
 						rb.rev.Get()
-						runKey := "chat:" + botID + ":" + chatID
+						_ = a.sig.locale.Get()
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 								components.IconButton(pal, a.t("bots.quickWorker"), icons.branch, false).Key("rb-quick-wk").Tooltip(a.t("bots.quickWorker")).OnClick(func() {
@@ -1417,17 +1522,23 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 								})
 								ui.Text(a.tf("bots.remote.runningOn", map[string]any{"host": r.hostLabel()})).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 							})
-							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-								if rb.isRunActive(runKey) {
-									components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).Key("rb-composer-stop").OnClick(func() {
+							ui.Dynamic(func() {
+								rb.rev.Get()
+								_ = a.sig.locale.Get()
+								hasDraft := strings.TrimSpace(rb.composerDraft.Get()) != ""
+								a.renderBotComposerCTA(
+									pal,
+									"rb-composer",
+									rb.isRunActive(chatRunKey),
+									hasDraft,
+									sendMsg,
+									steerMsg,
+									func() {
 										r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 											return h.CancelBotChat(ctx, botID, chatID)
 										}, nil)
-									})
-								} else {
-									components.Keycap(pal, "↵", false)
-									components.PrimaryButton(pal, a.t("chat.send"), icons.send).Key("rb-composer-send").OnClick(sendMsg)
-								}
+									},
+								)
 							})
 						})
 					})
@@ -1487,6 +1598,7 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 		return b
 	})
 
+	wkRunKey := "wk:" + workerID
 	sendStepIn := func() {
 		txt := strings.TrimSpace(rb.composerDraft.Peek())
 		if txt == "" {
@@ -1498,13 +1610,49 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 			return h.SendBotWorkerMessage(ctx, botID, workerID, txt)
 		}, nil)
 	}
+	steerStepIn := func() {
+		txt := strings.TrimSpace(rb.composerDraft.Peek())
+		if txt == "" {
+			return
+		}
+		rb.composerDraft.Set("")
+		rb.forceScroll[scrollKey] = true
+		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+			return h.SteerBotWorkerMessage(ctx, botID, workerID, txt)
+		}, nil)
+	}
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.MaxWidth(740)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
+			ui.Dynamic(func() {
+				rb.rev.Get()
+				_ = a.sig.locale.Get()
+				r.renderRemoteBotQueueStrip(pal, rb, wkRunKey, rb.isRunActive(wkRunKey))
+			})
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
-					ui.TextAreaBase(rb.composerDraft).Placeholder(a.t("bots.workerPlaceholder")).Lines(2, 4).
+					area := ui.TextAreaBase(rb.composerDraft)
+					area.Placeholder(func() string {
+						rb.rev.Get()
+						_ = a.sig.locale.Get()
+						if rb.isRunActive(wkRunKey) {
+							return a.t("chat.composerPlaceholderRunning")
+						}
+						return a.tf("bots.workerPlaceholder", map[string]any{"id": workerID})
+					}).Lines(2, 4).
 						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEnter && k.Mods == 0 {
+							if k.Key != ui.KeyEnter {
+								return false
+							}
+							if k.Mods == ui.Cmd {
+								st0, st1 := area.TextSelection()
+								area.ReplaceText(st0, st1, "\n")
+								return true
+							}
+							if k.Mods == ui.Cmd|ui.Shift {
+								steerStepIn()
+								return true
+							}
+							if k.Mods == 0 {
 								sendStepIn()
 								return true
 							}
@@ -1513,15 +1661,24 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 						Key("rb-wk-input").
 						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
-						if rb.isRunActive("wk:" + workerID) {
-							components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).Key("rb-wk-stop").OnClick(func() {
-								r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-									return h.CancelBotWorker(ctx, botID, workerID)
-								}, nil)
-							})
-						} else {
-							components.PrimaryButton(pal, a.t("chat.send"), icons.send).Key("rb-wk-send").OnClick(sendStepIn)
-						}
+						ui.Dynamic(func() {
+							rb.rev.Get()
+							_ = a.sig.locale.Get()
+							hasDraft := strings.TrimSpace(rb.composerDraft.Get()) != ""
+							a.renderBotComposerCTA(
+								pal,
+								"rb-wk",
+								rb.isRunActive(wkRunKey),
+								hasDraft,
+								sendStepIn,
+								steerStepIn,
+								func() {
+									r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+										return h.CancelBotWorker(ctx, botID, workerID)
+									}, nil)
+								},
+							)
+						})
 					})
 				})
 			})
@@ -1540,6 +1697,7 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 		return g.Messages
 	}, func() *bots.Bot { return nil })
 
+	grpQueueKey := "grp:" + groupID
 	sendGrp := func() {
 		txt := strings.TrimSpace(rb.composerDraft.Peek())
 		if txt == "" {
@@ -1551,13 +1709,53 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 			return h.SendBotGroupMessage(ctx, groupID, txt)
 		}, nil)
 	}
+	steerGrp := func() {
+		txt := strings.TrimSpace(rb.composerDraft.Peek())
+		if txt == "" {
+			return
+		}
+		rb.composerDraft.Set("")
+		rb.forceScroll[scrollKey] = true
+		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+			return h.SteerBotGroupMessage(ctx, groupID, txt)
+		}, nil)
+	}
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.MaxWidth(740)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
+			ui.Dynamic(func() {
+				rb.rev.Get()
+				_ = a.sig.locale.Get()
+				r.renderRemoteBotQueueStrip(pal, rb, grpQueueKey, rb.isGroupActive(groupID))
+			})
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
-					ui.TextAreaBase(rb.composerDraft).Placeholder(a.t("bots.groupPlaceholder")).Lines(2, 4).
+					area := ui.TextAreaBase(rb.composerDraft)
+					area.Placeholder(func() string {
+						rb.rev.Get()
+						_ = a.sig.locale.Get()
+						if rb.isGroupActive(groupID) {
+							return a.t("chat.composerPlaceholderRunning")
+						}
+						name := ""
+						if g := rb.groupByID(groupID); g != nil {
+							name = g.Name
+						}
+						return a.tf("bots.groupPlaceholder", map[string]any{"name": name})
+					}).Lines(2, 4).
 						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEnter && k.Mods == 0 {
+							if k.Key != ui.KeyEnter {
+								return false
+							}
+							if k.Mods == ui.Cmd {
+								st0, st1 := area.TextSelection()
+								area.ReplaceText(st0, st1, "\n")
+								return true
+							}
+							if k.Mods == ui.Cmd|ui.Shift {
+								steerGrp()
+								return true
+							}
+							if k.Mods == 0 {
 								sendGrp()
 								return true
 							}
@@ -1566,7 +1764,24 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 						Key("rb-grp-input").
 						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-						components.PrimaryButton(pal, a.t("chat.send"), icons.send).Key("rb-grp-send").OnClick(sendGrp)
+						ui.Dynamic(func() {
+							rb.rev.Get()
+							_ = a.sig.locale.Get()
+							hasDraft := strings.TrimSpace(rb.composerDraft.Get()) != ""
+							a.renderBotComposerCTA(
+								pal,
+								"rb-grp",
+								rb.isGroupActive(groupID),
+								hasDraft,
+								sendGrp,
+								steerGrp,
+								func() {
+									r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+										return h.CancelBotGroup(ctx, groupID)
+									}, nil)
+								},
+							)
+						})
 					})
 				})
 			})

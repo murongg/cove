@@ -29,6 +29,7 @@ type BotsSnapshot struct {
 	Bots            []*bots.Bot                         `json:"bots"`
 	Groups          []bots.BotGroup                     `json:"groups"`
 	ActiveRuns      []string                            `json:"active_runs,omitempty"`
+	Queues          map[string][]BotQueuedMessage       `json:"queues,omitempty"`
 	HostName        string                              `json:"host_name,omitempty"`
 	Version         string                              `json:"version,omitempty"`
 	Repos           []string                            `json:"repos,omitempty"`
@@ -65,6 +66,7 @@ type BotPatchInput struct {
 type BotMessageInput struct {
 	Text   string `json:"text"`
 	Sender string `json:"sender,omitempty"`
+	Steer  bool   `json:"steer,omitempty"`
 }
 
 // BotWorkerInput dispatches a new isolated Git worktree worker on the remote host.
@@ -107,11 +109,13 @@ type botsHub struct {
 	catalogResolver func(context.Context) ([]core.Repo, []core.AgentInfo)
 	forwardApproval func(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 
-	mu        sync.Mutex
-	nextRunID uint64
-	runs      map[string]runEntry
-	approvals map[string]func(bool)
-	subs      map[chan struct{}]struct{}
+	mu          sync.Mutex
+	nextRunID   uint64
+	nextQueueID uint64
+	runs        map[string]runEntry
+	queues      map[string][]BotQueuedMessage
+	approvals   map[string]func(bool)
+	subs        map[chan struct{}]struct{}
 }
 
 func newBotsHub(mgr *bots.Manager, runner agent.Runner) *botsHub {
@@ -120,6 +124,7 @@ func newBotsHub(mgr *bots.Manager, runner agent.Runner) *botsHub {
 		mgr:       mgr,
 		runner:    runner,
 		runs:      map[string]runEntry{},
+		queues:    map[string][]BotQueuedMessage{},
 		approvals: map[string]func(bool){},
 		subs:      map[chan struct{}]struct{}{},
 	}
@@ -168,14 +173,17 @@ func (h *botsHub) setRun(key string, cancel context.CancelFunc) uint64 {
 	return id
 }
 
-func (h *botsHub) clearRun(key string, id uint64) {
+func (h *botsHub) clearRun(key string, id uint64) bool {
 	h.mu.Lock()
 	// Only evict the entry if a newer run for the same key has not replaced it.
+	cleared := false
 	if cur, ok := h.runs[key]; ok && cur.id == id {
 		delete(h.runs, key)
+		cleared = true
 	}
 	h.mu.Unlock()
 	h.broadcast()
+	return cleared
 }
 
 func (h *botsHub) cancelRun(key string) bool {
@@ -347,6 +355,8 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bots/groups", s.requireAuth(s.handleCreateBotGroup))
 	mux.HandleFunc("DELETE /api/v1/bots/groups/{id}", s.requireAuth(s.handleDeleteBotGroup))
 	mux.HandleFunc("POST /api/v1/bots/groups/{id}/messages", s.requireAuth(s.handleSendBotGroupMessage))
+	mux.HandleFunc("POST /api/v1/bots/groups/{id}/cancel", s.requireAuth(s.handleCancelBotGroup))
+	mux.HandleFunc("POST /api/v1/bots/queue", s.requireAuth(s.handleBotQueueAction))
 }
 
 func (s *Server) requireBots(w http.ResponseWriter) *botsHub {
@@ -404,6 +414,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 		DistillStatus:   bh.mgr.DistillStatuses(),
 		Groups:          bh.mgr.Groups(),
 		ActiveRuns:      bh.activeRunKeys(),
+		Queues:          bh.snapshotQueues(),
 		HostName:        host.Name,
 		Version:         host.Version,
 		Repos:           repoNames,
@@ -488,9 +499,11 @@ func (s *Server) handleDeleteBot(w http.ResponseWriter, r *http.Request, _ Paire
 	if b := bh.mgr.BotByID(id); b != nil {
 		for _, wk := range b.Workers {
 			bh.cancelRun("wk:" + wk.ID)
+			bh.clearQueue("wk:" + wk.ID)
 		}
 	}
 	bh.cancelPrefix("chat:" + id + ":")
+	bh.clearQueuesPrefix("chat:" + id + ":")
 	if err := bh.mgr.DeleteBot(id); err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
@@ -634,6 +647,7 @@ func (s *Server) handleDeleteBotChat(w http.ResponseWriter, r *http.Request, _ P
 	botID := r.PathValue("id")
 	chatID := r.PathValue("chatID")
 	bh.cancelRun("chat:" + botID + ":" + chatID)
+	bh.clearQueue("chat:" + botID + ":" + chatID)
 	if err := bh.mgr.DeleteChat(botID, chatID); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -681,20 +695,20 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 	if chatID == "" && len(b.Chats) > 0 {
 		chatID = b.Chats[0].ID
 	}
-	_, err := bh.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-		Kind:   "user",
-		Sender: sender,
-		Text:   strings.TrimSpace(in.Text),
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	text := strings.TrimSpace(in.Text)
 
-	// Support `/worker <prompt>` shorthand remotely as well.
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.Text)), "/worker ") {
-		task := strings.TrimSpace(strings.TrimSpace(in.Text)[len("/worker "):])
+	// Support `/worker <prompt>` shorthand remotely as well (independent of active chat turn).
+	if strings.HasPrefix(strings.ToLower(text), "/worker ") {
+		task := strings.TrimSpace(text[len("/worker "):])
 		if task != "" {
+			if _, err := bh.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
+				Kind:   "user",
+				Sender: sender,
+				Text:   text,
+			}); err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			wk, wErr := s.launchRemoteBotWorker(r.Context(), bh, b, chatID, "", task)
 			if wErr != nil {
 				writeJSONError(w, http.StatusInternalServerError, wErr.Error())
@@ -705,67 +719,22 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	if bh.runner == nil {
-		// Deterministic offline/test reply when no CLI runner is configured.
-		rep, _ := bh.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-			Kind:  "assistant",
-			BotID: b.ID,
-			Text:  fmt.Sprintf("%s received your message on remote host.", b.Name),
-		})
-		writeJSON(w, http.StatusAccepted, map[string]any{"message": rep})
-		return
+	runKey := "chat:" + b.ID + ":" + chatID
+	if bh.runner != nil && bh.isRunActive(runKey) {
+		if !in.Steer {
+			qm, pos := bh.enqueue(runKey, text, sender)
+			writeJSON(w, http.StatusAccepted, map[string]any{"queued": qm, "position": pos})
+			return
+		}
+		bh.cancelRun(runKey)
 	}
 
-	sessionID := ""
-	for _, ch := range b.Chats {
-		if ch.ID == chatID {
-			sessionID = ch.SessionID
-			break
-		}
-	}
-	assistantMsg, err := bh.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-		Kind:      "assistant",
-		BotID:     b.ID,
-		Streaming: true,
-	})
+	msg, err := bh.startChatTurn(b, chatID, sender, text)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	workDir := bh.mgr.Store().BotDir(b.Slug)
-	_ = os.MkdirAll(workDir, 0o700)
-	prov := parseResidentBotProvider(b.Provider)
-	prompt := strings.TrimSpace(in.Text)
-	if sessionID == "" {
-		prompt = buildRemoteBotFirstTurnPrompt(b, prompt)
-	}
-	req := agent.RunRequest{
-		Provider:     prov,
-		WorktreePath: workDir,
-		Prompt:       prompt,
-		SessionID:    sessionID,
-		Model:        strings.TrimSpace(b.Model),
-		Effort:       strings.TrimSpace(b.Effort),
-		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-		ThreadID:     "bot::" + b.ID + "::" + chatID,
-		MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
-		Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
-	}
-	runKey := "chat:" + b.ID + ":" + chatID
-	bh.streamRemoteBotTurn(
-		runKey,
-		req,
-		b.ID,
-		chatID,
-		"",
-		func(sid string) { _ = bh.mgr.SetChatSessionID(b.ID, chatID, sid) },
-		func(mutate func(*bots.BotMessage), persist bool) {
-			_ = bh.mgr.UpdateChatMessage(b.ID, chatID, assistantMsg.ID, mutate, persist)
-		},
-		nil,
-	)
-	writeJSON(w, http.StatusAccepted, map[string]any{"message": assistantMsg})
+	writeJSON(w, http.StatusAccepted, map[string]any{"message": msg})
 }
 
 func (s *Server) handleCancelBotChat(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
@@ -911,7 +880,7 @@ func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBac
 				MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
 				Environment:  bh.mgr.ControlEnv(b.ID, chatID, nil),
 			}
-			bh.streamRemoteBotTurn(
+			bh.streamRemoteBotTurnWithDrain(
 				"wk:"+wk.ID,
 				req,
 				b.ID,
@@ -924,6 +893,7 @@ func (bh *botsHub) launchWorkerWithContext(ctx context.Context, eng WorkspaceBac
 				func(failed bool) {
 					bh.finalizeWorkerStatus(b.ID, wk.ID, wk.WorktreePath, failed)
 				},
+				func() { bh.drainWorkerQueue(b.ID, wk.ID) },
 			)
 		}
 	}
@@ -1014,11 +984,17 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	_, err := bh.mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
-		Kind:   "user",
-		Sender: "Owner · Step in",
-		Text:   strings.TrimSpace(in.Text),
-	})
+	text := strings.TrimSpace(in.Text)
+	runKey := "wk:" + workerID
+	if bh.runner != nil && bh.isRunActive(runKey) {
+		if !in.Steer {
+			qm, pos := bh.enqueue(runKey, text, "Owner · Step in")
+			writeJSON(w, http.StatusAccepted, map[string]any{"queued": qm, "position": pos})
+			return
+		}
+		bh.cancelRun(runKey)
+	}
+	assistantMsg, err := bh.startWorkerTurn(b, workerID, text)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1027,60 +1003,6 @@ func (s *Server) handleSendBotWorkerMessage(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 		return
 	}
-	var wk *bots.BotWorker
-	for i := range b.Workers {
-		if b.Workers[i].ID == workerID {
-			cp := b.Workers[i]
-			wk = &cp
-			break
-		}
-	}
-	if wk == nil {
-		writeJSONError(w, http.StatusNotFound, "worker not found")
-		return
-	}
-	assistantMsg, err := bh.mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
-		Kind:      "assistant",
-		BotID:     b.ID,
-		Streaming: true,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	workDir := wk.WorktreePath
-	if workDir == "" {
-		workDir = bh.mgr.Store().BotDir(b.Slug)
-	}
-	_ = os.MkdirAll(workDir, 0o700)
-	prov := parseResidentBotProvider(b.Provider)
-	req := agent.RunRequest{
-		Provider:     prov,
-		WorktreePath: workDir,
-		Prompt:       strings.TrimSpace(in.Text),
-		SessionID:    wk.SessionID,
-		Model:        strings.TrimSpace(b.Model),
-		Effort:       strings.TrimSpace(b.Effort),
-		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
-		MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
-		Environment:  bh.mgr.ControlEnv(b.ID, wk.ChatID, nil),
-	}
-	bh.streamRemoteBotTurn(
-		"wk:"+workerID,
-		req,
-		b.ID,
-		"",
-		workerID,
-		func(sid string) { _ = bh.mgr.SetWorkerSessionID(b.ID, workerID, sid) },
-		func(mutate func(*bots.BotMessage), persist bool) {
-			_ = bh.mgr.UpdateWorkerMessage(b.ID, workerID, assistantMsg.ID, mutate, persist)
-		},
-		func(failed bool) {
-			bh.finalizeWorkerStatus(b.ID, workerID, wk.WorktreePath, failed)
-		},
-	)
 	writeJSON(w, http.StatusAccepted, map[string]any{"message": assistantMsg})
 }
 
@@ -1444,6 +1366,7 @@ func (s *Server) handleDeleteBotGroup(w http.ResponseWriter, r *http.Request, _ 
 	}
 	grpID := r.PathValue("id")
 	bh.cancelPrefix("grp:" + grpID + ":")
+	bh.clearQueue("grp:" + grpID)
 	if err := bh.mgr.DeleteGroup(grpID); err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
@@ -1470,63 +1393,25 @@ func (s *Server) handleSendBotGroupMessage(w http.ResponseWriter, r *http.Reques
 			sender = "Owner"
 		}
 	}
-	if bh.runner == nil {
-		_, err := bh.mgr.RouteGroupMessage(groupID, sender, strings.TrimSpace(in.Text))
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+	text := strings.TrimSpace(in.Text)
+	if bh.runner != nil && bh.isGroupActive(groupID) {
+		if !in.Steer {
+			qm, pos := bh.enqueue("grp:"+groupID, text, sender)
+			writeJSON(w, http.StatusAccepted, map[string]any{"queued": qm, "position": pos})
 			return
 		}
-		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
-		return
+		bh.cancelPrefix("grp:" + groupID + ":")
 	}
-	if _, err := bh.mgr.AppendGroupMessage(groupID, bots.BotMessage{
-		Kind:   "user",
-		Sender: sender,
-		Text:   strings.TrimSpace(in.Text),
-	}); err != nil {
+	responders, err := bh.startGroupTurn(groupID, sender, text)
+	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	responders := bh.mgr.ResolveGroupResponders(groupID, strings.TrimSpace(in.Text))
-	for _, responder := range responders {
-		b := responder
-		msg, err := bh.mgr.AppendGroupMessage(groupID, bots.BotMessage{
-			Kind:      "assistant",
-			BotID:     b.ID,
-			Streaming: true,
-		})
-		if err != nil {
-			continue
-		}
-		workDir := bh.mgr.Store().BotDir(b.Slug)
-		_ = os.MkdirAll(workDir, 0o700)
-		prov := parseResidentBotProvider(b.Provider)
-		req := agent.RunRequest{
-			Provider:     prov,
-			WorktreePath: workDir,
-			Prompt:       buildRemoteBotFirstTurnPrompt(b, strings.TrimSpace(in.Text)),
-			Model:        strings.TrimSpace(b.Model),
-			Effort:       strings.TrimSpace(b.Effort),
-			ServiceTier:  strings.TrimSpace(b.ServiceTier),
-			Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-			ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
-			MCPServers:   bh.mgr.ResolveMCPServers(b.ID),
-			Environment:  bh.mgr.ControlEnv(b.ID, "", nil),
-		}
-		bh.streamRemoteBotTurn(
-			"grp:"+groupID+":"+b.ID,
-			req,
-			b.ID,
-			"",
-			"",
-			nil,
-			func(mutate func(*bots.BotMessage), persist bool) {
-				_ = bh.mgr.UpdateGroupMessage(groupID, msg.ID, mutate, persist)
-			},
-			nil,
-		)
+	if bh.runner == nil {
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"responders": len(responders)})
+	writeJSON(w, http.StatusAccepted, map[string]any{"responders": responders})
 }
 
 // isSafeBotControlApproval reports whether an EventApproval requests a single,
@@ -1606,6 +1491,20 @@ func (h *botsHub) streamRemoteBotTurn(
 	onUpdate func(mutate func(*bots.BotMessage), persist bool),
 	onDone func(failed bool),
 ) {
+	h.streamRemoteBotTurnWithDrain(runKey, req, botID, chatID, workerID, onSession, onUpdate, onDone, nil)
+}
+
+func (h *botsHub) streamRemoteBotTurnWithDrain(
+	runKey string,
+	req agent.RunRequest,
+	botID string,
+	chatID string,
+	workerID string,
+	onSession func(string),
+	onUpdate func(mutate func(*bots.BotMessage), persist bool),
+	onDone func(failed bool),
+	onDrain func(),
+) {
 	ctx, cancel := context.WithCancel(context.Background())
 	runID := h.setRun(runKey, cancel)
 	rawPerm := ""
@@ -1616,17 +1515,25 @@ func (h *botsHub) streamRemoteBotTurn(
 	}
 
 	go func() {
+		var mu sync.Mutex
+		var failed bool
 		defer func() {
+			mu.Lock()
+			turnFailed := failed
+			mu.Unlock()
+			cancelled := ctx.Err() != nil
 			cancel()
-			h.clearRun(runKey, runID)
+			cleared := h.clearRun(runKey, runID)
+			// Only auto-drain queued follow-ups after a clean completion when this run was not cancelled or replaced.
+			if cleared && !cancelled && !turnFailed && onDrain != nil {
+				onDrain()
+			}
 		}()
 
-		var mu sync.Mutex
 		var streamTracker bots.BotStreamTracker
 		var thinkBuf agent.TextBuffer
 		var textLen int
 		var lastStatus string
-		var failed bool
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
 		handleReady := make(chan struct{})
