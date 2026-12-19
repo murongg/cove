@@ -25,8 +25,11 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Proxy
+import java.security.MessageDigest
 import java.net.URLDecoder
 import java.time.Duration
 import java.time.Instant
@@ -235,6 +238,103 @@ class LiveCoveServeClient(
                 }
             })
         }
+
+    internal suspend fun downloadMessageFile(
+        threadID: String,
+        messageID: String,
+        file: ChatFile,
+        cacheDir: File
+    ): File = withContext(Dispatchers.IO) {
+        val maxBytes = 50L * 1024 * 1024
+        val hostDigest = MessageDigest.getInstance("SHA-256")
+            .digest(credentials.baseURL.toByteArray(Charsets.UTF_8))
+            .take(8)
+            .joinToString("") { "%02x".format(it) }
+        fun safeSeg(raw: String): String {
+            val cleaned = raw.trim().map { ch ->
+                if (ch.isISOControl() || ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') '_' else ch
+            }.joinToString("")
+            return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "file" else cleaned
+        }
+        val versionTag = safeSeg(file.version?.takeIf { it.isNotBlank() } ?: messageID)
+        val slotDir = File(File(File(cacheDir, "downloads"), hostDigest), "${safeSeg(threadID)}-${safeSeg(file.id)}-$versionTag")
+        val target = File(slotDir, safeSeg(file.name))
+        if (target.isFile && target.length() > 0L && (file.size == null || file.size <= 0L || target.length() == file.size)) {
+            return@withContext target
+        }
+
+        val url = baseUrl.newBuilder()
+            .addPathSegments("api/v1/threads")
+            .addPathSegment(threadID)
+            .addPathSegment("messages")
+            .addPathSegment(messageID)
+            .addPathSegment("files")
+            .addPathSegment(file.id)
+            .addQueryParameter("download", "1")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${credentials.token}")
+            .build()
+
+        val downloadClient = httpClient.newBuilder()
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+
+        suspendCancellableCoroutine { continuation ->
+            val call = downloadClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resumeWith(runCatching {
+                        response.use { res ->
+                            val body = res.body
+                            if (!res.isSuccessful || body == null) {
+                                throw IOException("File unavailable (${res.code})")
+                            }
+                            if (!slotDir.exists() && !slotDir.mkdirs()) {
+                                throw IOException("Could not create cache directory")
+                            }
+                            val tmp = File.createTempFile(".part-", ".tmp", slotDir)
+                            try {
+                                var total = 0L
+                                val buf = ByteArray(16 * 1024)
+                                body.byteStream().use { input ->
+                                    FileOutputStream(tmp).use { out ->
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n < 0) break
+                                            total += n
+                                            if (total > maxBytes) {
+                                                throw IOException("File exceeds 50 MiB limit")
+                                            }
+                                            out.write(buf, 0, n)
+                                        }
+                                    }
+                                }
+                                if (total <= 0L) {
+                                    throw IOException("Empty file")
+                                }
+                                if (target.exists()) target.delete()
+                                if (!tmp.renameTo(target)) {
+                                    tmp.copyTo(target, overwrite = true)
+                                    tmp.delete()
+                                }
+                                target
+                            } catch (e: Exception) {
+                                tmp.delete()
+                                throw e
+                            }
+                        }
+                    })
+                }
+            })
+        }
+    }
 
     override suspend fun fetchThreadDiffs(id: String): List<DiffFile> = withContext(Dispatchers.IO) {
         val body = send("GET", "api/v1/threads/$id/diff", emptyMap(), null)
@@ -747,6 +847,7 @@ private data class MessageDTO(
     val questions: List<AgentQuestionnaire>? = null,
     val timeline: List<TimelineEntryDTO>? = null,
     val images: List<ChatImage>? = null,
+    val files: List<ChatFile>? = null,
     @SerialName("changed_files") val changedFiles: List<DiffFileDTO>? = null
 ) {
     fun toDomain() = ChatTurn(
@@ -762,6 +863,7 @@ private data class MessageDTO(
         questions = questions.orEmpty(),
         timeline = timeline.orEmpty().mapNotNull { it.toDomain() },
         images = images.orEmpty(),
+        files = files.orEmpty(),
         changedFiles = changedFiles.orEmpty().map { it.toDomain() }
     )
 }

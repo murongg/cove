@@ -68,6 +68,18 @@ type MessageImage struct {
 	Height   int    `json:"height,omitempty"`
 }
 
+// MessageFile describes a downloadable local file referenced by or attached to a chat turn.
+type MessageFile struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Path     string   `json:"path,omitempty"`
+	Size     int64    `json:"size,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	MIMEType string   `json:"mime_type,omitempty"`
+	Links    []string `json:"links,omitempty"`
+	Attached bool     `json:"attached,omitempty"`
+}
+
 // Message represents one user or assistant turn in a thread transcript.
 type Message struct {
 	saved             *config.SavedMessage
@@ -86,6 +98,8 @@ type Message struct {
 	CI                []config.SavedCI `json:"ci,omitempty"`
 	Images            []MessageImage   `json:"images,omitempty"`
 	ImageFiles        []string         `json:"-"` // Host-only attachment paths.
+	Files             []MessageFile    `json:"files,omitempty"`
+	AttachmentFiles   []string         `json:"-"` // Host-only non-image attachment paths.
 
 	savedQuestions   []byte // Preserve desktop history without reviving its RPC actions.
 	activities       []ToolCall

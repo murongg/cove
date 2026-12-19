@@ -35,6 +35,10 @@ public struct ThreadDetailView: View {
     @State private var showFilePicker = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var loadingAttachment = false
+    @State private var previewFileItem: PreviewedFileItem?
+    @State private var shareFileItem: PreviewedFileItem?
+    @State private var downloadingFileIDs: Set<String> = []
+    @State private var fileErrorMessage: String?
     @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, threadID: String) {
@@ -73,6 +77,25 @@ public struct ThreadDetailView: View {
         }
         .enableNativePopGesture()
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $previewFileItem) { item in
+            CoveQuickLookPreview(url: item.url)
+                .ignoresSafeArea()
+        }
+        .sheet(item: $shareFileItem) { item in
+            CoveActivityShareSheet(url: item.url)
+                .presentationDetents([.medium, .large])
+        }
+        .alert(
+            l10n.t("file.download"),
+            isPresented: Binding(
+                get: { fileErrorMessage != nil },
+                set: { if !$0 { fileErrorMessage = nil } }
+            )
+        ) {
+            Button(l10n.t("common.ok"), role: .cancel) { fileErrorMessage = nil }
+        } message: {
+            Text(fileErrorMessage ?? "")
+        }
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhoto, matching: .images, preferredItemEncoding: .compatible)
         .onChange(of: selectedPhoto) { _, item in
             guard let item else { return }
@@ -306,9 +329,55 @@ public struct ThreadDetailView: View {
             cache: store.imageCache,
             cacheKey: { image in
                 ChatImageCache.cacheKey(threadID: threadID, messageID: turn.id, image: image)
+            },
+            onLinkTap: { url in
+                if let file = turn.matchFile(for: url) {
+                    openMessageFile(threadID: threadID, messageID: turn.id, file: file, shareOnly: false)
+                    return .handled
+                }
+                if let scheme = url.scheme?.lowercased(),
+                   scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "cove" {
+                    return .systemAction
+                }
+                return .discarded
             }
         ) { image in
             await store.loadMessageImage(threadID: threadID, messageID: turn.id, image: image)
+        }
+    }
+
+    @ViewBuilder
+    private func fileCards(_ turn: ChatTurn, threadID: String) -> some View {
+        let files = turn.cardFiles
+        if !files.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(files) { file in
+                    CoveChatFileCard(
+                        file: file,
+                        isDownloading: downloadingFileIDs.contains(file.id),
+                        onPreview: { openMessageFile(threadID: threadID, messageID: turn.id, file: file, shareOnly: false) },
+                        onDownload: { openMessageFile(threadID: threadID, messageID: turn.id, file: file, shareOnly: true) }
+                    )
+                }
+            }
+        }
+    }
+
+    private func openMessageFile(threadID: String, messageID: String, file: ChatFile, shareOnly: Bool) {
+        guard !downloadingFileIDs.contains(file.id) else { return }
+        downloadingFileIDs.insert(file.id)
+        Task {
+            defer { downloadingFileIDs.remove(file.id) }
+            do {
+                let localURL = try await store.downloadMessageFile(threadID: threadID, messageID: messageID, file: file)
+                if shareOnly {
+                    shareFileItem = PreviewedFileItem(url: localURL)
+                } else {
+                    previewFileItem = PreviewedFileItem(url: localURL)
+                }
+            } catch {
+                fileErrorMessage = l10n.tf("file.downloadFailed", ["name": file.name])
+            }
         }
     }
 
@@ -342,6 +411,7 @@ public struct ThreadDetailView: View {
                     prose(blocks, turn: turn, threadID: threadID)
                 }
                 remainingImages(turn, threadID: threadID, blocks: blocks)
+                fileCards(turn, threadID: threadID)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -549,6 +619,7 @@ public struct ThreadDetailView: View {
             }
 
             remainingImages(turn, threadID: thread.id, blocks: blocks + sections.values.flatMap { $0 })
+            fileCards(turn, threadID: thread.id)
 
             if let files = turn.changedFiles, !files.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {

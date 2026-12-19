@@ -2016,5 +2016,11 @@
   "remote.terminalViewOnly": "僅觀看",
   "remote.worktreeDetachedWarning": "目前處於分離頭指標狀態（Detached HEAD），刪除可能導致提交遺失。",
   "remote.worktreeDirtyWarning": "此 Worktree 包含 {count} 項未提交或被忽略的變更。",
-  "remote.worktreeUnmergedWarning": "目前分支有尚未合併至基準分支的提交。"
+  "remote.worktreeUnmergedWarning": "目前分支有尚未合併至基準分支的提交。",
+  "file.preview": "預覽",
+  "file.download": "下載",
+  "file.downloading": "下載中…",
+  "file.saveCopy": "另存新檔…",
+  "file.saveTitle": "儲存檔案",
+  "file.downloadFailed": "無法下載 {name}：{error}"
 }

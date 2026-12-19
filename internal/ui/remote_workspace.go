@@ -104,6 +104,7 @@ type remoteWorkspace struct {
 	stream                  context.Context
 	refreshing, dirty, full bool
 	writeCount              int
+	downloadingFiles        map[string]bool
 	bots                    *remoteBotsState
 }
 
@@ -179,6 +180,7 @@ func (a *App) ensureRemoteSession(h remote.Host) *remoteWorkspace {
 			quoted:           make(map[string][]string),
 			attachments:      make(map[string][]Attachment),
 			questions:        make(map[string]*QuestionCardState),
+			downloadingFiles: make(map[string]bool),
 			catalog:          ui.NewSignal(0),
 			layout:           ui.NewSignal(0),
 			content:          ui.NewSignal(0),

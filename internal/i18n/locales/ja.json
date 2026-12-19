@@ -2016,5 +2016,11 @@
   "remote.terminalViewOnly": "閲覧のみ",
   "remote.worktreeDetachedWarning": "HEAD がデタッチ状態です。削除するとコミットが失われる可能性があります。",
   "remote.worktreeDirtyWarning": "このワークツリーには {count} 件の未コミットまたは無視された変更があります。",
-  "remote.worktreeUnmergedWarning": "このブランチにはベースブランチに未マージのコミットがあります。"
+  "remote.worktreeUnmergedWarning": "このブランチにはベースブランチに未マージのコミットがあります。",
+  "file.preview": "プレビュー",
+  "file.download": "ダウンロード",
+  "file.downloading": "ダウンロード中…",
+  "file.saveCopy": "コピーを保存…",
+  "file.saveTitle": "ファイルを保存",
+  "file.downloadFailed": "{name} をダウンロードできませんでした：{error}"
 }

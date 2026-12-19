@@ -2016,5 +2016,11 @@
   "remote.terminalViewOnly": "View only",
   "remote.worktreeDetachedWarning": "HEAD is detached — commits may be lost if removed.",
   "remote.worktreeDirtyWarning": "This worktree has {count} uncommitted or ignored changes.",
-  "remote.worktreeUnmergedWarning": "This branch has commits not yet merged into the base branch."
+  "remote.worktreeUnmergedWarning": "This branch has commits not yet merged into the base branch.",
+  "file.preview": "Preview",
+  "file.download": "Download",
+  "file.downloading": "Downloading…",
+  "file.saveCopy": "Save Copy…",
+  "file.saveTitle": "Save File",
+  "file.downloadFailed": "Could not download {name}: {error}"
 }

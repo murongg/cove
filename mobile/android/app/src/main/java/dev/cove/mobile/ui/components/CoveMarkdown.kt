@@ -23,8 +23,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -453,7 +456,8 @@ fun buildInlineMarkdown(
     pal: CovePalette,
     baseSize: TextUnit,
     baseWeight: FontWeight = FontWeight.Normal,
-    baseColor: Color = pal.text
+    baseColor: Color = pal.text,
+    onLinkClick: ((String) -> Unit)? = null
 ): AnnotatedString = buildAnnotatedString {
     var cursor = 0
     for (m in inlineTokenRegex.findAll(text)) {
@@ -492,17 +496,27 @@ fun buildInlineMarkdown(
             }
             full.startsWith("[") -> {
                 val label = m.groups[5]?.value ?: full
-                val start = length
-                append(label)
-                addStyle(
-                    SpanStyle(
-                        color = pal.syntaxFunction,
-                        textDecoration = TextDecoration.Underline,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    start,
-                    length
+                val dest = m.groups[6]?.value?.trim().orEmpty()
+                val linkStyle = SpanStyle(
+                    color = pal.syntaxFunction,
+                    textDecoration = TextDecoration.Underline,
+                    fontWeight = FontWeight.Medium
                 )
+                if (dest.isNotEmpty() && onLinkClick != null) {
+                    pushLink(
+                        LinkAnnotation.Clickable(
+                            tag = dest,
+                            styles = TextLinkStyles(style = linkStyle),
+                            linkInteractionListener = { onLinkClick(dest) }
+                        )
+                    )
+                    append(label)
+                    pop()
+                } else {
+                    val start = length
+                    append(label)
+                    addStyle(linkStyle, start, length)
+                }
             }
             full.startsWith("*") -> {
                 val inner = full.drop(1).dropLast(1)
@@ -527,10 +541,18 @@ fun CoveMarkdownView(
     markdown: String,
     modifier: Modifier = Modifier,
     baseFontSize: TextUnit = 14.5.sp,
-    compact: Boolean = false
+    compact: Boolean = false,
+    onLinkClick: ((String) -> Unit)? = null
 ) {
+    val uriHandler = LocalUriHandler.current
+    val resolvedLinkClick = onLinkClick ?: { dest ->
+        val lower = dest.trim().lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")) {
+            runCatching { uriHandler.openUri(dest.trim()) }
+        }
+    }
     val blocks = remember(markdown) { CoveMarkdownParser.parse(markdown) }
-    CoveMarkdownView(blocks, modifier, baseFontSize, compact) {}
+    CoveMarkdownView(blocks, modifier, baseFontSize, compact, onLinkClick = resolvedLinkClick) {}
 }
 
 @Composable
@@ -539,9 +561,17 @@ internal fun CoveMarkdownView(
     modifier: Modifier = Modifier,
     baseFontSize: TextUnit = 14.5.sp,
     compact: Boolean = false,
+    onLinkClick: ((String) -> Unit)? = null,
     preview: @Composable (ChatImage) -> Unit
 ) {
     val pal = LocalCovePalette.current
+    val uriHandler = LocalUriHandler.current
+    val resolvedLinkClick = onLinkClick ?: { dest ->
+        val lower = dest.trim().lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")) {
+            runCatching { uriHandler.openUri(dest.trim()) }
+        }
+    }
 
     SelectionContainer {
         Column(
@@ -558,8 +588,8 @@ internal fun CoveMarkdownView(
                             else -> baseFontSize
                         }
                         val weight = if (block.level <= 2) FontWeight.Bold else FontWeight.SemiBold
-                        val styledHeading = remember(block.text, pal, size, weight) {
-                            buildInlineMarkdown(block.text, pal, size, weight)
+                        val styledHeading = remember(block.text, pal, size, weight, resolvedLinkClick) {
+                            buildInlineMarkdown(block.text, pal, size, weight, onLinkClick = resolvedLinkClick)
                         }
                         Column(
                             modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
@@ -578,8 +608,8 @@ internal fun CoveMarkdownView(
                     is CoveMarkdownBlock.Image -> preview(block.image)
 
                     is CoveMarkdownBlock.Paragraph -> {
-                        val styledParagraph = remember(block.text, pal, baseFontSize) {
-                            buildInlineMarkdown(block.text, pal, baseFontSize)
+                        val styledParagraph = remember(block.text, pal, baseFontSize, resolvedLinkClick) {
+                            buildInlineMarkdown(block.text, pal, baseFontSize, onLinkClick = resolvedLinkClick)
                         }
                         Text(
                             text = styledParagraph,
@@ -610,8 +640,8 @@ internal fun CoveMarkdownView(
                             ) {
                                 block.lines.filter { it.isNotEmpty() }.forEach { qLine ->
                                     val quoteSize = (baseFontSize.value - 0.5f).sp
-                                    val styledQuote = remember(qLine, pal, quoteSize) {
-                                        buildInlineMarkdown(qLine, pal, quoteSize, baseColor = pal.textSecondary)
+                                    val styledQuote = remember(qLine, pal, quoteSize, resolvedLinkClick) {
+                                        buildInlineMarkdown(qLine, pal, quoteSize, baseColor = pal.textSecondary, onLinkClick = resolvedLinkClick)
                                     }
                                     Text(
                                         text = styledQuote,
@@ -647,8 +677,8 @@ internal fun CoveMarkdownView(
                                         )
                                     }
                                     val itemColor = if (item.checked == true) pal.textMuted else pal.text
-                                    val styledItem = remember(item.text, pal, baseFontSize, itemColor) {
-                                        buildInlineMarkdown(item.text, pal, baseFontSize, baseColor = itemColor)
+                                    val styledItem = remember(item.text, pal, baseFontSize, itemColor, resolvedLinkClick) {
+                                        buildInlineMarkdown(item.text, pal, baseFontSize, baseColor = itemColor, onLinkClick = resolvedLinkClick)
                                     }
                                     Text(
                                         text = styledItem,
@@ -678,8 +708,8 @@ internal fun CoveMarkdownView(
                                         modifier = Modifier.widthIn(min = 20.dp),
                                         textAlign = TextAlign.End
                                     )
-                                    val styledOrdered = remember(item.text, pal, baseFontSize) {
-                                        buildInlineMarkdown(item.text, pal, baseFontSize)
+                                    val styledOrdered = remember(item.text, pal, baseFontSize, resolvedLinkClick) {
+                                        buildInlineMarkdown(item.text, pal, baseFontSize, onLinkClick = resolvedLinkClick)
                                     }
                                     Text(
                                         text = styledOrdered,
@@ -692,7 +722,7 @@ internal fun CoveMarkdownView(
                     }
 
                     is CoveMarkdownBlock.Table -> {
-                        MarkdownTableCard(block, pal)
+                        MarkdownTableCard(block, pal, resolvedLinkClick)
                     }
 
                     CoveMarkdownBlock.ThematicBreak -> {
@@ -790,7 +820,11 @@ private fun CoveCodeBlockCard(language: String, code: String) {
 }
 
 @Composable
-private fun MarkdownTableCard(table: CoveMarkdownBlock.Table, pal: CovePalette) {
+private fun MarkdownTableCard(
+    table: CoveMarkdownBlock.Table,
+    pal: CovePalette,
+    onLinkClick: ((String) -> Unit)? = null
+) {
     val colCount = maxOf(table.headers.size, table.alignments.size, table.rows.maxOfOrNull { it.size } ?: 0)
     if (colCount == 0) return
 
@@ -809,7 +843,7 @@ private fun MarkdownTableCard(table: CoveMarkdownBlock.Table, pal: CovePalette) 
                     val h = table.headers.getOrElse(c) { "" }
                     val align = table.alignments.getOrElse(c) { CoveMarkdownBlock.TableAlignment.LEADING }
                     Text(
-                        text = buildInlineMarkdown(h, pal, 12.5.sp, FontWeight.SemiBold),
+                        text = buildInlineMarkdown(h, pal, 12.5.sp, FontWeight.SemiBold, onLinkClick = onLinkClick),
                         textAlign = align.toTextAlign(),
                         modifier = Modifier
                             .width(124.dp)
@@ -828,7 +862,7 @@ private fun MarkdownTableCard(table: CoveMarkdownBlock.Table, pal: CovePalette) 
                         val v = row.getOrElse(c) { "" }
                         val align = table.alignments.getOrElse(c) { CoveMarkdownBlock.TableAlignment.LEADING }
                         Text(
-                            text = buildInlineMarkdown(v, pal, 12.5.sp, baseColor = pal.textSecondary),
+                            text = buildInlineMarkdown(v, pal, 12.5.sp, baseColor = pal.textSecondary, onLinkClick = onLinkClick),
                             textAlign = align.toTextAlign(),
                             modifier = Modifier
                                 .width(124.dp)

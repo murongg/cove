@@ -48,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -212,6 +213,8 @@ private fun ChatBody(
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -220,6 +223,67 @@ private fun ChatBody(
     val expandedReasoning = remember { mutableStateMapOf<String, Boolean>() }
     val expandedPlan = remember { mutableStateMapOf<String, Boolean>() }
     val expandedTools = remember(thread.id) { mutableStateMapOf<Triple<String, String?, String>, Boolean>() }
+    val downloadingFiles = remember(thread.id) { mutableStateMapOf<String, Boolean>() }
+    var previewedPdf by remember(thread.id) { mutableStateOf<PreviewedPdfFile?>(null) }
+
+    fun handleFileAction(messageID: String, file: ChatFile, saveOnly: Boolean) {
+        if (downloadingFiles[file.id] == true) return
+        downloadingFiles[file.id] = true
+        scope.launch {
+            try {
+                val localFile = store.downloadMessageFile(thread.id, messageID, file, context.cacheDir)
+                if (saveOnly) {
+                    val saved = saveFileToDownloads(context, localFile, file.name, file.mimeType)
+                    if (saved) {
+                        store.showToast(l10n.t("file.download"), l10n.tf("file.saved", mapOf("name" to file.name)))
+                    } else {
+                        shareDownloadedFile(context, localFile, file.mimeType)
+                    }
+                } else if (file.isPdf) {
+                    previewedPdf = PreviewedPdfFile(localFile, file.name, file.mimeType)
+                } else {
+                    openDownloadedFileExternal(context, localFile, file.mimeType)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                store.showToast(l10n.t("file.download"), l10n.tf("file.downloadFailed", mapOf("name" to file.name)))
+            } finally {
+                downloadingFiles.remove(file.id)
+            }
+        }
+    }
+
+    fun handleLinkClick(turn: ChatTurn, dest: String) {
+        val matched = turn.matchFile(dest)
+        if (matched != null) {
+            handleFileAction(turn.id, matched, saveOnly = false)
+            return
+        }
+        val lower = dest.trim().lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")) {
+            runCatching { uriHandler.openUri(dest.trim()) }
+        }
+    }
+
+    previewedPdf?.let { pdf ->
+        CovePdfPreviewDialog(
+            pdf = pdf,
+            onDismiss = { previewedPdf = null },
+            onSave = {
+                scope.launch {
+                    val saved = saveFileToDownloads(context, pdf.file, pdf.displayName, pdf.mimeType)
+                    if (saved) {
+                        store.showToast(l10n.t("file.download"), l10n.tf("file.saved", mapOf("name" to pdf.displayName)))
+                    } else {
+                        shareDownloadedFile(context, pdf.file, pdf.mimeType)
+                    }
+                }
+            },
+            onOpenExternal = { openDownloadedFileExternal(context, pdf.file, pdf.mimeType) },
+            onShare = { shareDownloadedFile(context, pdf.file, pdf.mimeType) }
+        )
+    }
 
     val lastAssistantId = thread.messages.lastOrNull { it.role == ChatTurn.Role.ASSISTANT }?.id
     val lastTurn = thread.messages.lastOrNull()
@@ -279,7 +343,15 @@ private fun ChatBody(
             ) {
                 items(thread.messages, key = { it.id }) { turn ->
                     if (turn.role == ChatTurn.Role.USER) {
-                        UserBubble(turn, thread.id, store)
+                        UserBubble(
+                            turn = turn,
+                            threadID = thread.id,
+                            store = store,
+                            downloadingFiles = downloadingFiles,
+                            onLinkClick = { dest -> handleLinkClick(turn, dest) },
+                            onPreviewFile = { file -> handleFileAction(turn.id, file, saveOnly = false) },
+                            onDownloadFile = { file -> handleFileAction(turn.id, file, saveOnly = true) }
+                        )
                     } else {
                         AssistantTurnCard(
                             turn = turn,
@@ -292,6 +364,10 @@ private fun ChatBody(
                             onTogglePlan = { expandedPlan[turn.id] = !(expandedPlan[turn.id] ?: false) },
                             expandedActivities = expandedActivities,
                             expandedTools = expandedTools,
+                            downloadingFiles = downloadingFiles,
+                            onLinkClick = { dest -> handleLinkClick(turn, dest) },
+                            onPreviewFile = { file -> handleFileAction(turn.id, file, saveOnly = false) },
+                            onDownloadFile = { file -> handleFileAction(turn.id, file, saveOnly = true) },
                             questionModifier = { questionId ->
                                 if (turn.id == lastTurn?.id && questionId == anchoredQuestionId) {
                                     Modifier.bringIntoViewRequester(questionRequester)
@@ -434,7 +510,15 @@ private fun RemainingImages(turn: ChatTurn, threadID: String, store: CoveStore, 
 }
 
 @Composable
-private fun UserBubble(turn: ChatTurn, threadID: String, store: CoveStore) {
+private fun UserBubble(
+    turn: ChatTurn,
+    threadID: String,
+    store: CoveStore,
+    downloadingFiles: Map<String, Boolean>,
+    onLinkClick: (String) -> Unit,
+    onPreviewFile: (ChatFile) -> Unit,
+    onDownloadFile: (ChatFile) -> Unit
+) {
     val pal = LocalCovePalette.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Spacer(Modifier.width(44.dp))
@@ -450,11 +534,21 @@ private fun UserBubble(turn: ChatTurn, threadID: String, store: CoveStore) {
             }
             val blocks = remember(turn.text, turn.images) { CoveMarkdownParser.parse(turn.text, turn.images) }
             if (blocks.isNotEmpty()) {
-                CoveMarkdownView(blocks, baseFontSize = 14.sp, compact = true) {
+                CoveMarkdownView(blocks, baseFontSize = 14.sp, compact = true, onLinkClick = onLinkClick) {
                     MessageImage(it, turn, threadID, store)
                 }
             }
             RemainingImages(turn, threadID, store, blocks)
+            turn.cardFiles.forEach { file ->
+                key(file.id) {
+                    CoveChatFileCard(
+                        file = file,
+                        isDownloading = downloadingFiles[file.id] == true,
+                        onPreview = { onPreviewFile(file) },
+                        onDownload = { onDownloadFile(file) }
+                    )
+                }
+            }
         }
     }
 }
@@ -471,6 +565,10 @@ private fun AssistantTurnCard(
     onTogglePlan: () -> Unit,
     expandedActivities: MutableMap<Pair<String, String>, Boolean>,
     expandedTools: MutableMap<Triple<String, String?, String>, Boolean>,
+    downloadingFiles: Map<String, Boolean>,
+    onLinkClick: (String) -> Unit,
+    onPreviewFile: (ChatFile) -> Unit,
+    onDownloadFile: (ChatFile) -> Unit,
     questionModifier: (String) -> Modifier,
     onAnswer: suspend (String, List<AgentQuestionAnswer>?) -> Unit,
     onReviewDiff: () -> Unit
@@ -592,7 +690,7 @@ private fun AssistantTurnCard(
                 key(entry.id) {
                     when (entry) {
                         is ChatTimelineEntry.Text -> if (entry.text.isNotBlank()) {
-                            CoveMarkdownView(sections.getValue(entry.id)) {
+                            CoveMarkdownView(sections.getValue(entry.id), onLinkClick = onLinkClick) {
                                 MessageImage(it, turn, thread.id, store)
                             }
                         }
@@ -622,10 +720,25 @@ private fun AssistantTurnCard(
             CoveMarkdownParser.parse(turn.assistantProse, turn.images)
         }
         if (blocks.isNotEmpty()) {
-            CoveMarkdownView(blocks) { MessageImage(it, turn, thread.id, store) }
+            CoveMarkdownView(blocks, onLinkClick = onLinkClick) { MessageImage(it, turn, thread.id, store) }
         }
 
         RemainingImages(turn, thread.id, store, blocks + sections.values.flatten())
+
+        if (turn.cardFiles.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                turn.cardFiles.forEach { file ->
+                    key(file.id) {
+                        CoveChatFileCard(
+                            file = file,
+                            isDownloading = downloadingFiles[file.id] == true,
+                            onPreview = { onPreviewFile(file) },
+                            onDownload = { onDownloadFile(file) }
+                        )
+                    }
+                }
+            }
+        }
 
         if (turn.changedFiles.isNotEmpty()) {
             Column(

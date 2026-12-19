@@ -579,19 +579,25 @@ func (a *App) renderAttachmentStripWithLightbox(pal components.Palette, keyPrefi
 					})
 				}
 
-				if att.IsImage && att.Path != "" {
+				if att.Path != "" {
+					attPath := att.Path
+					attIsImage := att.IsImage
 					previewBtn := ui.ButtonBase().Key("open-att-"+keyPrefix+"-"+att.ID).
 						Label(att.Name).
 						Style(style.Gap(7), style.Align(style.Center), style.Cursor(style.CursorPointer)).
 						OnClick(func() {
-							var imgs []string
-							if !removable && lightboxImages != nil {
-								imgs = lightboxImages()
-							} else {
-								imgs = attachmentImagePaths(atts)
+							if attIsImage {
+								var imgs []string
+								if !removable && lightboxImages != nil {
+									imgs = lightboxImages()
+								} else {
+									imgs = attachmentImagePaths(atts)
+								}
+								a.openImageLightboxWithList(imgs, attPath)
+								a.markOverlays()
+								return
 							}
-							a.openImageLightboxWithList(imgs, att.Path)
-							a.markOverlays()
+							a.openMarkdownLink(attPath)
 						})
 					previewBtn.Children(renderContent)
 				} else {

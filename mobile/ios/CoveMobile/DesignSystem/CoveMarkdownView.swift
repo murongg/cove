@@ -390,10 +390,17 @@ public struct CoveMarkdownView: View {
     private var imageCacheKey: ((ChatImage) -> String)?
     private var loadCachedImage: ((ChatImage) async -> UIImage?)?
     private var loadImage: ((ChatImage) async throws -> Data?)?
+    private var onLinkTap: ((URL) -> OpenURLAction.Result)?
 
-    init(blocks: [CoveMarkdownBlock], compact: Bool, loadImage: @escaping (ChatImage) async throws -> Data?) {
+    init(
+        blocks: [CoveMarkdownBlock],
+        compact: Bool,
+        onLinkTap: ((URL) -> OpenURLAction.Result)? = nil,
+        loadImage: @escaping (ChatImage) async throws -> Data?
+    ) {
         self.init("", baseFontSize: compact ? 14 : 14.5, compact: compact)
         self.parsed = blocks
+        self.onLinkTap = onLinkTap
         self.loadImage = loadImage
     }
 
@@ -402,12 +409,14 @@ public struct CoveMarkdownView: View {
         compact: Bool,
         cache: ChatImageCache,
         cacheKey: @escaping (ChatImage) -> String,
+        onLinkTap: ((URL) -> OpenURLAction.Result)? = nil,
         loadImage: @escaping (ChatImage) async -> UIImage?
     ) {
         self.init("", baseFontSize: compact ? 14 : 14.5, compact: compact)
         self.parsed = blocks
         self.imageCache = cache
         self.imageCacheKey = cacheKey
+        self.onLinkTap = onLinkTap
         self.loadCachedImage = loadImage
     }
 
@@ -424,12 +433,18 @@ public struct CoveMarkdownView: View {
 
     public var body: some View {
         let blocks = parsed ?? CoveMarkdownParser.parse(markdown)
-        VStack(alignment: .leading, spacing: compact ? 7 : 10) {
+        let content = VStack(alignment: .leading, spacing: compact ? 7 : 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 renderBlock(block)
             }
         }
         .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
+
+        if let onLinkTap {
+            content.environment(\.openURL, OpenURLAction(handler: onLinkTap))
+        } else {
+            content
+        }
     }
 
     @ViewBuilder
@@ -668,13 +683,13 @@ public struct CoveMarkdownView: View {
                     attr[range].font = .system(size: max(11.5, fontSize - 1.5), weight: .medium, design: .monospaced)
                     attr[range].backgroundColor = pal.codeBg
                     attr[range].foregroundColor = pal.text
-                    continue
+                } else {
+                    let isBold = intent.contains(.stronglyEmphasized) || weight == .bold || weight == .semibold
+                    let isItalic = intent.contains(.emphasized)
+                    var f: Font = .system(size: fontSize, weight: isBold ? .semibold : weight)
+                    if isItalic { f = f.italic() }
+                    attr[range].font = f
                 }
-                let isBold = intent.contains(.stronglyEmphasized) || weight == .bold || weight == .semibold
-                let isItalic = intent.contains(.emphasized)
-                var f: Font = .system(size: fontSize, weight: isBold ? .semibold : weight)
-                if isItalic { f = f.italic() }
-                attr[range].font = f
             } else {
                 attr[range].font = .system(size: fontSize, weight: weight)
             }

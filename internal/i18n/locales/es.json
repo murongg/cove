@@ -2016,5 +2016,11 @@
   "remote.terminalViewOnly": "Solo lectura",
   "remote.worktreeDetachedWarning": "HEAD está separado; los commits podrían perderse si se elimina.",
   "remote.worktreeDirtyWarning": "Este worktree tiene {count} cambios sin confirmar o ignorados.",
-  "remote.worktreeUnmergedWarning": "Esta rama tiene commits aún no fusionados en la rama base."
+  "remote.worktreeUnmergedWarning": "Esta rama tiene commits aún no fusionados en la rama base.",
+  "file.preview": "Vista previa",
+  "file.download": "Descargar",
+  "file.downloading": "Descargando…",
+  "file.saveCopy": "Guardar copia…",
+  "file.saveTitle": "Guardar archivo",
+  "file.downloadFailed": "No se pudo descargar {name}: {error}"
 }

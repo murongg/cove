@@ -209,6 +209,26 @@ func (h Host) Diffs(ctx context.Context, id string) ([]core.DiffFile, error) {
 	return result.Files, err
 }
 
+// DownloadMessageFile streams a host message file into dst with a bounded size limit.
+func (h Host) DownloadMessageFile(ctx context.Context, threadID, messageID, fileID string, dst io.Writer) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	path := threadPath(threadID) + "/messages/" + url.PathEscape(messageID) + "/files/" + url.PathEscape(fileID) + "?download=1"
+	body, err := h.open(ctx, path, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer body.Close()
+	n, err := io.Copy(dst, io.LimitReader(body, maxMessageFileBytes+1))
+	if err != nil {
+		return n, err
+	}
+	if n > maxMessageFileBytes {
+		return n, fmt.Errorf("file exceeds %d MiB limit", maxMessageFileBytes>>20)
+	}
+	return n, nil
+}
+
 func (h Host) CommitAndPush(ctx context.Context, id, message string) error {
 	return h.request(ctx, threadPath(id)+"/git/commit", map[string]string{"message": message}, nil)
 }

@@ -289,6 +289,88 @@ data class ChatImage(
         } else null
 }
 
+@Serializable
+data class ChatFile(
+    val id: String,
+    val name: String,
+    val path: String? = null,
+    val size: Long? = null,
+    val version: String? = null,
+    @SerialName("mime_type") val mimeType: String? = null,
+    val links: List<String> = emptyList(),
+    val attached: Boolean = false
+) {
+    val fileExtension: String
+        get() = name.substringAfterLast('.', "").lowercase()
+
+    val isDeliverableDocument: Boolean
+        get() = fileExtension in DELIVERABLE_EXTENSIONS
+
+    val isPdf: Boolean
+        get() = fileExtension == "pdf" || mimeType?.equals("application/pdf", ignoreCase = true) == true
+
+    fun formattedSize(): String? {
+        val bytes = size ?: return null
+        if (bytes <= 0L) return null
+        return when {
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        }
+    }
+
+    companion object {
+        private val DELIVERABLE_EXTENSIONS = setOf(
+            "pdf",
+            "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "csv", "tsv", "rtf", "epub",
+            "odt", "ods", "odp", "pages", "numbers", "key",
+            "zip", "tar", "gz", "tgz", "7z", "rar",
+            "mp3", "wav", "m4a", "flac", "ogg",
+            "mp4", "mov", "webm", "mkv",
+            "html", "htm",
+            "apk", "dmg", "pkg", "msi", "exe",
+            "ics", "vcf"
+        )
+
+        fun normalizeMatchKey(raw: String): String {
+            var s = raw.trim()
+            if (s.isEmpty()) return ""
+            if (s.startsWith("<") && s.endsWith(">") && s.length > 2) {
+                s = s.substring(1, s.length - 1).trim()
+            }
+            if (s.lowercase().startsWith("file://")) {
+                s = runCatching { java.net.URI(s).path }.getOrNull() ?: s.removePrefix("file://")
+            }
+            val hashIdx = s.indexOf('#')
+            if (hashIdx >= 0) s = s.substring(0, hashIdx)
+            val queryIdx = s.indexOf('?')
+            if (queryIdx >= 0) s = s.substring(0, queryIdx)
+            s = runCatching { java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrDefault(s)
+            s = stripColonLineSuffix(s)
+            s = s.replace('\\', '/')
+            while (s.startsWith("./")) {
+                s = s.removePrefix("./")
+            }
+            return s.trim()
+        }
+
+        private fun stripColonLineSuffix(input: String): String {
+            var cur = input
+            while (true) {
+                val idx = cur.lastIndexOf(':')
+                if (idx <= 1) return cur
+                val suffix = cur.substring(idx + 1)
+                val parts = suffix.split('-')
+                if (parts.isEmpty() || parts.size > 2 || parts.any { p -> p.isEmpty() || p.any { !it.isDigit() } }) {
+                    return cur
+                }
+                cur = cur.substring(0, idx)
+            }
+        }
+    }
+}
+
 data class ChatTurn(
     val id: String = UUID.randomUUID().toString(),
     val role: Role,
@@ -302,8 +384,38 @@ data class ChatTurn(
     val questions: List<AgentQuestionnaire> = emptyList(),
     val timeline: List<ChatTimelineEntry> = emptyList(),
     val images: List<ChatImage> = emptyList(),
+    val files: List<ChatFile> = emptyList(),
     val changedFiles: List<DiffFile> = emptyList()
 ) {
+    val cardFiles: List<ChatFile>
+        get() = files.filter { it.attached || it.isDeliverableDocument }.take(8)
+
+    fun matchFile(rawDest: String): ChatFile? {
+        if (files.isEmpty()) return null
+        val trimmed = rawDest.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#")) return null
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://") ||
+            lower.startsWith("mailto:") || lower.startsWith("cove://")
+        ) {
+            return null
+        }
+        files.firstOrNull { trimmed in it.links }?.let { return it }
+        val normDest = ChatFile.normalizeMatchKey(trimmed)
+        if (normDest.isEmpty()) return null
+        for (file in files) {
+            if (file.links.any { ChatFile.normalizeMatchKey(it) == normDest }) return file
+            val p = file.path
+            if (!p.isNullOrBlank()) {
+                val normPath = ChatFile.normalizeMatchKey(p)
+                if (normPath == normDest || (normPath.isNotEmpty() && normDest.endsWith("/$normPath"))) {
+                    return file
+                }
+            }
+            if (ChatFile.normalizeMatchKey(file.name) == normDest) return file
+        }
+        return null
+    }
     val assistantProse: String
         get() = if (timeline.isEmpty()) questions.firstOrNull()?.beforeText ?: text else ""
 

@@ -2125,6 +2125,21 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				}
 				a.renderMessageImageGalleryPaths(pal, t, m, paths)
 			})
+			linkedFiles := ui.NewMemoFunc(func() []string {
+				_ = textSig.Get()
+				wt := ""
+				if t != nil {
+					wt = t.WorktreePath
+				}
+				return extractLinkedLocalDeliverableFiles(displayMessageText(t, m), wt)
+			}, slices.Equal)
+			ui.Dynamic(func() {
+				paths := linkedFiles.Get()
+				if len(paths) == 0 {
+					return
+				}
+				a.renderLocalDeliverableFileCards(pal, pane, t, m, paths)
+			})
 
 			pending := m.pendingApproval()
 			for _, ap := range m.Approvals {

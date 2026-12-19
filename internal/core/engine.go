@@ -750,6 +750,8 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 	for _, attachment := range attachments {
 		if attachment.IsImage {
 			userMsg.ImageFiles = append(userMsg.ImageFiles, attachment.Path)
+		} else if attachment.Path != "" {
+			userMsg.AttachmentFiles = append(userMsg.AttachmentFiles, attachment.Path)
 		}
 	}
 	// Keep only staged paths in the queue so accepted uploads survive the request.
@@ -1729,6 +1731,8 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			for _, file := range q.Attachments {
 				if file.IsImage {
 					msg.ImageFiles = append(msg.ImageFiles, file.Path)
+				} else if file.Path != "" {
+					msg.AttachmentFiles = append(msg.AttachmentFiles, file.Path)
 				}
 			}
 			queue = append(queue, queuedMessage{message: msg, input: SendMessageInput{Text: q.Text, QuotedFiles: q.QuotedFiles, PermissionMode: q.PermissionMode, AttachedSummary: q.AttachedSummary}, attachments: q.Attachments})

@@ -975,6 +975,12 @@ func (a *App) buildMarkdownLinkMenuFrom(m *ui.Menu, pane *ChatPane, th *Thread, 
 				a.openLocalFileInEditor(localPath, line, col)
 			})
 		}
+		if st, err := os.Stat(localPath); err == nil && st.Mode().IsRegular() {
+			savePath := localPath
+			m.Item(a.t("file.saveCopy")).OnClick(func() {
+				a.saveLocalFileCopy(savePath)
+			})
+		}
 		m.Item(a.t("link.revealInFinder")).OnClick(func() {
 			a.revealLocalFile(localPath)
 		})

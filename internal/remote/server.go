@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,6 +132,7 @@ func (s *Server) workspaceRoutes(mux *http.ServeMux, wrap func(authedHandler) ht
 	mux.HandleFunc("DELETE /api/v1/threads/{id}", wrap(s.handleDeleteThread))
 	mux.HandleFunc("GET /api/v1/threads/{id}/worktree/inspect", wrap(s.handleInspectWorktreeRemoval))
 	mux.HandleFunc("GET /api/v1/threads/{id}/messages/{message}/images/{image}", wrap(s.handleMessageImage))
+	mux.HandleFunc("GET /api/v1/threads/{id}/messages/{message}/files/{file}", wrap(s.handleMessageFile))
 	mux.HandleFunc("GET /api/v1/threads/{id}/diff", wrap(s.handleGetThreadDiff))
 	mux.HandleFunc("GET /api/v1/threads/{id}/files", wrap(s.handleListThreadFiles))
 	mux.HandleFunc("GET /api/v1/threads/{id}/file", wrap(s.handleReadThreadFile))
@@ -294,11 +296,17 @@ func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request, _ Paire
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	th.Messages = slices.Clone(th.Messages)
 	for i := range th.Messages {
 		message := &th.Messages[i]
+		message.Images = nil
 		for _, image := range messageImages(th, *message) {
 			populateImageDimensions(&image)
 			message.Images = append(message.Images, image.MessageImage)
+		}
+		message.Files = nil
+		for _, file := range messageFiles(th, *message) {
+			message.Files = append(message.Files, file.MessageFile)
 		}
 	}
 	writeJSON(w, http.StatusOK, th)

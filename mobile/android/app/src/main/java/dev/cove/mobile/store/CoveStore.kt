@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 import java.util.UUID
 
 data class CoveUiState(
@@ -244,6 +245,16 @@ class CoveStore(
 
     internal suspend fun fetchMessageImage(threadID: String, messageID: String, image: ChatImage): ByteArray? =
         (client as? LiveCoveServeClient)?.fetchMessageImage(threadID, messageID, image)
+
+    internal suspend fun downloadMessageFile(
+        threadID: String,
+        messageID: String,
+        file: ChatFile,
+        cacheDir: File
+    ): File {
+        val live = client as? LiveCoveServeClient ?: throw java.io.IOException("File unavailable")
+        return live.downloadMessageFile(threadID, messageID, file, cacheDir)
+    }
 
     internal fun cachedMessageImage(threadID: String, messageID: String, image: ChatImage): ImageBitmap? =
         imageCache.get(chatImageCacheKey(threadID, messageID, image))

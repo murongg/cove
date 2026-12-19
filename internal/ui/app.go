@@ -226,6 +226,7 @@ type App struct {
 	renderingWorktreePath string
 	renderingMDOpts       *markdown.Options
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
+	saveFileDialogFunc    func(defaultName string) (string, error)
 	revealFileFunc        func(path string)
 	notifyFunc            func(mygo.NotificationOptions)
 	MarkdownOpts          markdown.Options

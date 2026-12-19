@@ -81,6 +81,13 @@ public final class CoveStore {
         }
     }
 
+    func downloadMessageFile(threadID: String, messageID: String, file: ChatFile) async throws -> URL {
+        guard let live = client as? LiveCoveServeClient else {
+            throw CoveRemoteError.httpError(404, "File unavailable")
+        }
+        return try await live.downloadMessageFile(threadID: threadID, messageID: messageID, file: file)
+    }
+
     var liveClient: LiveCoveServeClient?
     private let defaults: UserDefaults
     let authenticator: any CoveBiometricAuthenticator

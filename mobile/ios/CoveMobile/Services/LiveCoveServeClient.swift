@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Parsed SSE frame delivered by `GET /api/v1/events`.
@@ -261,6 +262,85 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         let data = try await send(method: "GET", path: path, queryItems: query, body: nil)
         guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
         return data
+    }
+
+    /// Streams a host message file to a host-scoped cache location preserving its
+    /// filename/extension so QuickLook and iOS Share Sheet display the exact file name.
+    func downloadMessageFile(
+        threadID: String,
+        messageID: String,
+        file: ChatFile,
+        cacheBaseDirectory: URL? = nil
+    ) async throws -> URL {
+        let maxBytes: Int64 = 50 * 1024 * 1024
+        let rootDir = cacheBaseDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let hostDigest = SHA256.hash(data: Data(credentials.baseURL.utf8))
+            .prefix(8)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let safeSegment: (String) -> String = { raw in
+            let cleaned = raw.unicodeScalars.map { scalar -> Character in
+                let c = Character(scalar)
+                if CharacterSet.controlCharacters.contains(scalar) || c == "/" || c == "\\" || c == ":" {
+                    return "_"
+                }
+                return c
+            }
+            let str = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
+            return str.isEmpty || str == "." || str == ".." ? "file" : str
+        }
+        let versionTag = safeSegment(file.version ?? messageID)
+        let slotDir = rootDir
+            .appendingPathComponent("CoveDownloadedFiles", isDirectory: true)
+            .appendingPathComponent(hostDigest, isDirectory: true)
+            .appendingPathComponent("\(safeSegment(threadID))-\(safeSegment(file.id))-\(versionTag)", isDirectory: true)
+        let targetURL = slotDir.appendingPathComponent(safeSegment(file.name), isDirectory: false)
+
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: targetURL.path),
+           let existingSize = attrs[.size] as? Int64,
+           existingSize > 0,
+           file.size == nil || existingSize == file.size {
+            return targetURL
+        }
+
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        let encThread = threadID.addingPercentEncoding(withAllowedCharacters: allowed) ?? threadID
+        let encMsg = messageID.addingPercentEncoding(withAllowedCharacters: allowed) ?? messageID
+        let encFile = file.id.addingPercentEncoding(withAllowedCharacters: allowed) ?? file.id
+        let filePath = "api/v1/threads/\(encThread)/messages/\(encMsg)/files/\(encFile)"
+        let rawURL = baseURL.appendingPathComponent(filePath)
+        let url: URL
+        if var comps = URLComponents(url: rawURL, resolvingAgainstBaseURL: false) {
+            comps.queryItems = [URLQueryItem(name: "download", value: "1")]
+            url = comps.url ?? rawURL
+        } else {
+            url = rawURL
+        }
+        var req = URLRequest(url: url, timeoutInterval: 120)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
+
+        let (tempURL, response) = try await session.download(for: req)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let errData = (try? Data(contentsOf: tempURL, options: .mappedIfSafe))?.prefix(4096) ?? Data()
+            try Self.validateHTTP(http, data: Data(errData))
+            throw URLError(.badServerResponse)
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let downloadedSize = (attrs[.size] as? Int64) ?? 0
+        guard downloadedSize > 0, downloadedSize <= maxBytes else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        try FileManager.default.createDirectory(at: slotDir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            try FileManager.default.removeItem(at: targetURL)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: targetURL)
+        return targetURL
     }
 
     public func fetchThreadDiffs(id: String) async throws -> [DiffFile] {
@@ -859,6 +939,7 @@ private struct MessageDTO: Decodable {
     let questions: [AgentQuestionnaire]?
     let timeline: [ChatTimelineEntryDTO]?
     let images: [ChatImage]?
+    let files: [ChatFile]?
     let changed_files: [DiffFileDTO]?
 
     func toDomain() -> ChatTurn {
@@ -875,6 +956,7 @@ private struct MessageDTO: Decodable {
             questions: questions,
             timeline: timeline?.compactMap { $0.toDomain() },
             images: images,
+            files: files,
             changedFiles: changed_files?.map { $0.toDomain() }
         )
     }

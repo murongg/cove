@@ -2016,5 +2016,11 @@
   "remote.terminalViewOnly": "Nur Ansicht",
   "remote.worktreeDetachedWarning": "HEAD ist losgelöst – Commits könnten beim Entfernen verloren gehen.",
   "remote.worktreeDirtyWarning": "Dieser Worktree enthält {count} nicht committete oder ignorierte Änderungen.",
-  "remote.worktreeUnmergedWarning": "Dieser Branch enthält Commits, die noch nicht in den Basis-Branch gemergt wurden."
+  "remote.worktreeUnmergedWarning": "Dieser Branch enthält Commits, die noch nicht in den Basis-Branch gemergt wurden.",
+  "file.preview": "Vorschau",
+  "file.download": "Herunterladen",
+  "file.downloading": "Wird heruntergeladen…",
+  "file.saveCopy": "Kopie speichern…",
+  "file.saveTitle": "Datei speichern",
+  "file.downloadFailed": "{name} konnte nicht heruntergeladen werden: {error}"
 }

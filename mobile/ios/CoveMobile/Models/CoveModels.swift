@@ -422,6 +422,124 @@ public struct ChatImage: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public struct ChatFile: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let name: String
+    public let path: String?
+    public let size: Int64?
+    public let version: String?
+    public let mimeType: String?
+    public let links: [String]?
+    public let attached: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, path, size, version
+        case mimeType = "mime_type"
+        case links, attached
+    }
+
+    public init(
+        id: String,
+        name: String,
+        path: String? = nil,
+        size: Int64? = nil,
+        version: String? = nil,
+        mimeType: String? = nil,
+        links: [String]? = nil,
+        attached: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.size = size
+        self.version = version
+        self.mimeType = mimeType
+        self.links = links
+        self.attached = attached
+    }
+
+    private static let deliverableExtensions: Set<String> = [
+        "pdf",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "csv", "tsv", "rtf", "epub",
+        "odt", "ods", "odp", "pages", "numbers", "key",
+        "zip", "tar", "gz", "tgz", "7z", "rar",
+        "mp3", "wav", "m4a", "flac", "ogg",
+        "mp4", "mov", "webm", "mkv",
+        "html", "htm",
+        "apk", "dmg", "pkg", "msi", "exe",
+        "ics", "vcf",
+    ]
+
+    public var fileExtension: String {
+        (name as NSString).pathExtension.lowercased()
+    }
+
+    public var isDeliverableDocument: Bool {
+        Self.deliverableExtensions.contains(fileExtension)
+    }
+
+    public var formattedSize: String? {
+        guard let size, size > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    public var symbolName: String {
+        switch fileExtension {
+        case "pdf": "doc.richtext"
+        case "xls", "xlsx", "csv", "tsv", "numbers", "ods": "tablecells"
+        case "ppt", "pptx", "key", "odp": "rectangle.stack"
+        case "zip", "tar", "gz", "tgz", "7z", "rar": "doc.zipper"
+        case "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic": "photo"
+        case "mp4", "mov", "webm", "mkv": "film"
+        case "mp3", "wav", "m4a", "flac", "ogg": "waveform"
+        default: "doc.text"
+        }
+    }
+
+    static func normalizeMatchKey(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        if s.hasPrefix("<"), s.hasSuffix(">"), s.count > 2 {
+            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if s.lowercased().hasPrefix("file://"), let parsed = URL(string: s) {
+            s = parsed.path
+        }
+        if let hash = s.firstIndex(of: "#") {
+            s = String(s[..<hash])
+        }
+        if let query = s.firstIndex(of: "?") {
+            s = String(s[..<query])
+        }
+        if let decoded = s.removingPercentEncoding {
+            s = decoded
+        }
+        s = stripColonLineSuffix(s)
+        s = s.replacingOccurrences(of: "\\", with: "/")
+        while s.hasPrefix("./") {
+            s = String(s.dropFirst(2))
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripColonLineSuffix(_ input: String) -> String {
+        var current = input
+        while let idx = current.lastIndex(of: ":") {
+            let offset = current.distance(from: current.startIndex, to: idx)
+            if offset <= 1 { break }
+            let suffix = String(current[current.index(after: idx)...])
+            let parts = suffix.split(separator: "-", omittingEmptySubsequences: false)
+            guard parts.count <= 2, !parts.isEmpty,
+                  parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else {
+                break
+            }
+            current = String(current[..<idx])
+        }
+        return current
+    }
+}
+
 public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public enum Role: String, Codable, Hashable, Sendable {
         case user
@@ -440,9 +558,61 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public var questions: [AgentQuestionnaire]?
     public var changedFiles: [DiffFile]?
     public var images: [ChatImage]?
+    public var files: [ChatFile]?
     public var timeline: [ChatTimelineEntry]?
 
     var assistantProse: String { questions?.first?.before_text ?? text }
+
+    public var cardFiles: [ChatFile] {
+        Array((files ?? []).filter { ($0.attached ?? false) || $0.isDeliverableDocument }.prefix(8))
+    }
+
+    public func matchFile(for url: URL) -> ChatFile? {
+        if let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "cove" {
+            return nil
+        }
+        if let hit = matchFile(for: url.absoluteString) {
+            return hit
+        }
+        if url.isFileURL {
+            return matchFile(for: url.path)
+        }
+        return matchFile(for: url.relativeString)
+    }
+
+    public func matchFile(for rawDest: String) -> ChatFile? {
+        guard let files, !files.isEmpty else { return nil }
+        let trimmed = rawDest.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return nil }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://")
+            || lower.hasPrefix("mailto:") || lower.hasPrefix("cove://") {
+            return nil
+        }
+        for file in files {
+            if let links = file.links, links.contains(trimmed) {
+                return file
+            }
+        }
+        let normDest = ChatFile.normalizeMatchKey(trimmed)
+        guard !normDest.isEmpty else { return nil }
+        for file in files {
+            if let links = file.links, links.contains(where: { ChatFile.normalizeMatchKey($0) == normDest }) {
+                return file
+            }
+            if let p = file.path {
+                let normPath = ChatFile.normalizeMatchKey(p)
+                if normPath == normDest || (!normPath.isEmpty && normDest.hasSuffix("/" + normPath)) {
+                    return file
+                }
+            }
+            if ChatFile.normalizeMatchKey(file.name) == normDest {
+                return file
+            }
+        }
+        return nil
+    }
 
     public init(
         id: String = UUID().uuidString,
@@ -457,6 +627,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         questions: [AgentQuestionnaire]? = nil,
         timeline: [ChatTimelineEntry]? = nil,
         images: [ChatImage]? = nil,
+        files: [ChatFile]? = nil,
         changedFiles: [DiffFile]? = nil
     ) {
         self.id = id
@@ -471,6 +642,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         self.questions = questions
         self.timeline = timeline
         self.images = images
+        self.files = files
         self.changedFiles = changedFiles
     }
 }

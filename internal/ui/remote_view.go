@@ -212,6 +212,7 @@ func (r *remoteWorkspace) renderRemoteMessage(p components.Palette, keyPrefix st
 					if strings.TrimSpace(m.Text) != "" {
 						ui.Text(m.Text).Style(s.MaxWidth(s.Percent(92)), s.Background(p.SurfaceMuted), s.Radius(16), s.Padding(11, 15), s.TextColor(p.Text), s.FontSize(13))
 					}
+					r.renderRemoteFileCards(p, msgKey, threadID, m)
 				})
 				return
 			}
@@ -305,15 +306,18 @@ func (r *remoteWorkspace) renderRemoteMessage(p components.Palette, keyPrefix st
 				})
 			}
 
-			// Assistant markdown body.
+			// Assistant markdown body (resolves file links through the host's scoped download API).
 			if m.Text != "" {
-				markdown.View(m.Text, nil).Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
+				markdown.View(m.Text, r.messageMarkdownOptions(threadID, m)).Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
 			}
 
 			// Inline images returned by the agent.
 			if len(m.Images) > 0 {
 				r.renderRemoteMessageImages(p, msgKey, threadID, m)
 			}
+
+			// Downloadable document/attachment cards.
+			r.renderRemoteFileCards(p, msgKey, threadID, m)
 
 			// Per-turn changed files chips (clicking opens remote File Browser).
 			if len(m.ChangedFiles) > 0 {

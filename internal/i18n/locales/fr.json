@@ -2016,5 +2016,11 @@
   "remote.terminalViewOnly": "Lecture seule",
   "remote.worktreeDetachedWarning": "HEAD est détaché ; des commits pourraient être perdus lors de la suppression.",
   "remote.worktreeDirtyWarning": "Ce worktree contient {count} modifications non validées ou ignorées.",
-  "remote.worktreeUnmergedWarning": "Cette branche contient des commits non encore fusionnés dans la branche de base."
+  "remote.worktreeUnmergedWarning": "Cette branche contient des commits non encore fusionnés dans la branche de base.",
+  "file.preview": "Aperçu",
+  "file.download": "Télécharger",
+  "file.downloading": "Téléchargement…",
+  "file.saveCopy": "Enregistrer une copie…",
+  "file.saveTitle": "Enregistrer le fichier",
+  "file.downloadFailed": "Impossible de télécharger {name} : {error}"
 }
