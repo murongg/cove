@@ -17,7 +17,7 @@
 
   <br />
 
-  <img src="assets/banner-v2.png" alt="Cove shows a code diff on desktop and the same test approval request on desktop and mobile" width="100%" />
+  <img src="assets/banner-v3.png" alt="Cove shows a code diff and test approval on desktop synced live with Cove Mobile" width="100%" />
 </div>
 
 ---
@@ -98,6 +98,8 @@ For other agents, click the **Goal mode** label to see this session’s goal com
 When a command is unavailable in chat, choose **Open in TUI**. The target in the terminal toolbar lets you insert a command for review. Press Enter to submit it yourself. Multiline goals are copied instead. Check the CLI’s command list first, especially for plugins and older versions.
 
 ### Long-term Bot goals
+
+<img src="assets/bots-showcase.png" alt="Cove Bots workspace on desktop and mobile with Feishu inbound routing, worktree worker approval, long-term goals, and scheduled automations" width="100%" />
 
 Open a Claude Code or Codex bot and choose **Home → Long-term goals → + Goal**. Try “Track changes to the libraries we use. Flag breaking changes with links to release notes.” Keep Cove or `cove serve` running on the host. Web research depends on the CLI and account.
 

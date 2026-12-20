@@ -17,7 +17,7 @@
 
   <br />
 
-  <img src="assets/banner-v2.png" alt="Cove 桌面端展示代码变更，桌面端与手机端同步显示运行测试的审批请求" width="100%" />
+  <img src="assets/banner-v3.png" alt="Cove 桌面端展示代码变更与权限审批，并与 Cove Mobile 实时同步" width="100%" />
 </div>
 
 ---
@@ -98,6 +98,8 @@ Grok Build 和 OpenCode（2.4.6 及以上，需提供目标元数据）也能实
 对话中无法执行命令时，可选择**在 TUI 中打开**。点击终端工具栏的靶心可插入命令，检查后自行按回车提交。多行目标可复制后手动粘贴。使用插件或旧版 CLI 时，请先确认终端命令列表中有对应命令。
 
 ### Bot 长期目标
+
+<img src="assets/bots-showcase.png" alt="Cove 桌面端与移动端 Bots 工作区，展示飞书消息接入、Worktree Worker 审批、长期目标与定时自动化" width="100%" />
 
 打开使用 Claude Code 或 Codex 的 Bot，选择 **Home → 长期目标 → ＋ 目标**。例如，“跟踪项目依赖的版本变化，遇到不兼容的改动时附上发布说明链接提醒我。”请保持主机上的 Cove 或 `cove serve` 运行。联网调研取决于 CLI 和账号支持。
 
