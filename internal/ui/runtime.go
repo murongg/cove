@@ -1925,6 +1925,9 @@ func (th *Thread) cancelTurn() {
 func (a *App) stopThreadRun(th *Thread, m *Message) {
 	if th.background != nil {
 		th.RunHandle.Cancel()
+		// Reflect the stopping state on this frame instead of waiting for the
+		// background service round-trip to emit EventDone.
+		a.syncThreadTurn(th)
 		return
 	}
 	if th.runningMessage != nil {
@@ -1942,6 +1945,7 @@ func (a *App) stopThreadRun(th *Thread, m *Message) {
 	if !th.IsDemo {
 		a.savePreferences()
 	}
+	a.syncThreadTurn(th)
 }
 
 // refreshThreadDiffsAsync re-reads Git status & diffs for a real worktree and

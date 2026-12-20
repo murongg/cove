@@ -4453,6 +4453,11 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 								goalDraft := agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Peek())
 								busy := isRunning && (goalDraft || !(hasDraft && t.monitoringTasks()))
 								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+									stopping := t.background != nil && t.background.stop.Load()
+									stopLabel := a.t("chat.stop")
+									if stopping {
+										stopLabel = a.t("chat.stopping")
+									}
 									if busy && hasDraft && cliInstalled {
 										submitLabel := a.t("chat.send")
 										if !codexGoalCommand(t, composerSig.Peek()) {
@@ -4472,22 +4477,26 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 												a.sendMessageInTab(pane, tab)
 												a.Sync()
 											})
-										components.IconButton(pal, a.t("chat.stop"), icons.stopSquare, false).
+										components.IconButton(pal, stopLabel, icons.stopSquare, false).
 											Key("comp-stop-icon-" + tab.ID).
+											Disabled(stopping).
 											OnClick(func() {
-												a.focusPane(pane)
+												if a.paneIndex(pane) != a.FocusedPane {
+													a.focusPane(pane)
+												}
 												a.stopThreadRun(t, liveMsg)
-												a.Sync()
 											})
 										return
 									}
 									if busy {
-										components.PrimaryButton(pal, a.t("chat.stop"), icons.stopSquare).
+										components.PrimaryButton(pal, stopLabel, icons.stopSquare).
 											Key("comp-stop-" + tab.ID).
+											Disabled(stopping).
 											OnClick(func() {
-												a.focusPane(pane)
+												if a.paneIndex(pane) != a.FocusedPane {
+													a.focusPane(pane)
+												}
 												a.stopThreadRun(t, liveMsg)
-												a.Sync()
 											})
 										return
 									}
