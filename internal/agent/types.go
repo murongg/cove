@@ -990,7 +990,7 @@ func truncateLine(s string, maxLen int) string {
 // (file reads, command stdout/stderr) while capping total rune count so huge
 // outputs never bloat UI layout or persisted preferences.
 func truncateBlock(s string, maxRunes int) string {
-	return ClipBlock(normalizeBlock(s), maxRunes)
+	return clipBlock(normalizeBlock(s), maxRunes)
 }
 
 func normalizeBlock(s string) string {
@@ -999,8 +999,7 @@ func normalizeBlock(s string) string {
 	return strings.TrimLeft(s, "\n")
 }
 
-// ClipBlock bounds a tool preview while preserving diagnostics at the end.
-func ClipBlock(s string, maxRunes int) string {
+func clipBlock(s string, maxRunes int) string {
 	if len(s) <= maxRunes {
 		return s
 	}

@@ -1033,10 +1033,6 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
 
 	startedAt := th.StartedAt
-	var promptMessage *Message
-	if i := slices.Index(th.Messages, msg); i > 0 && th.Messages[i-1].IsUser && th.Messages[i-1].checkpointTree == "" {
-		promptMessage = th.Messages[i-1]
-	}
 	captureBaseline := func(ctx context.Context) turnDiffBaseline {
 		baseline := turnDiffBaseline{StartedAt: startedAt}
 		if !isDemo && hasGitDiffs && wtPath != "" {
@@ -1050,9 +1046,6 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 					baseline.Valid = true
 				}
 			} else {
-				if promptMessage != nil {
-					a.captureCheckpoint(ctx, th, promptMessage, wtPath)
-				}
 				baseline.Head = git.HeadSHA(ctx, wtPath)
 				baseline.ReflogCount = git.HeadReflogCount(ctx, wtPath)
 				if changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch); err == nil {

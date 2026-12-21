@@ -13,7 +13,7 @@ type commandBuffer struct {
 }
 
 func (b *commandBuffer) append(delta string) {
-	b.preview = ClipBlock(b.preview+delta, 6000)
+	b.preview = clipBlock(b.preview+delta, 6000)
 	if b.clipped {
 		return
 	}
@@ -34,7 +34,7 @@ func (b *commandBuffer) output() string {
 
 func commandOutput(output string) (string, string) {
 	normalized := normalizeBlock(output)
-	preview := ClipBlock(normalized, 6000)
+	preview := clipBlock(normalized, 6000)
 	if len(output) <= maxCommandOutput && preview != normalized {
 		return preview, output
 	}

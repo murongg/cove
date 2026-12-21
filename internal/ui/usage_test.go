@@ -148,6 +148,9 @@ func TestUsagePersistsBeyondRecentHistory(t *testing.T) {
 		a.DisableLiveTerminal()
 		a.ApplyPreferences(path, p)
 		th = a.activeThread()
+		if len(th.Messages) != 60 || th.Messages[0].ID != "question-"+itoa(10+round) || th.Messages[59].ID != "reply-"+itoa(39+round) {
+			t.Fatalf("restart %d: want the latest 30 turns, got %d messages", round, len(th.Messages))
+		}
 		model := a.usageGroups(usageModel)
 		if model["model-0"].TotalTokens != 2000 || model["model-0"].CostUSD != 2.5 || model["model-1"].TotalTokens != 2000 || a.usageGroups(usageDate)["2026-01-01"].TotalTokens != 2000 || model["model-2"].TotalTokens != round*100 {
 			t.Errorf("after restart %d got %+v", round, model)

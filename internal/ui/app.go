@@ -27,7 +27,6 @@ import (
 	"cove/internal/extsync"
 	"cove/internal/git"
 	"cove/internal/i18n"
-	"cove/internal/process"
 	"cove/internal/remote"
 	"cove/internal/updater"
 
@@ -42,9 +41,6 @@ const defaultSidebarWidth = 260
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
-	restoreOpen      *ui.Signal[bool]
-	restore          *restorePreview
-	restoringDir     string
 	hosts            hostPicker
 	activePage       string
 	selectedAgent    *ui.Signal[Provider]
@@ -287,8 +283,8 @@ type App struct {
 	persistJobs     []persistJob
 	threadsPrune    bool
 
-	// Headless tests disable live port discovery and PTY creation.
-	portListeners         func(context.Context) (map[int]string, error)
+	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
+	// demand; tests disable both to stay deterministic and headless.
 	openTerminal          func(dir string, env []string) (*terminal.Terminal, error)
 	openAgentTerminal     func(dir string, command []string, env []string) (*terminal.Terminal, error)
 	history               historyImport
@@ -388,7 +384,6 @@ func NewApp() *App {
 		MobileSyncEnabled:     true,
 	}
 	a.chatLayout = &paneLayout{pane: a.Panes[0]}
-	a.portListeners = process.LocalListeners
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	a.loadSessionTranscript = agent.LoadSessionTranscript
@@ -597,8 +592,6 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				seenMsgIDs[msgID] = true
 				msg := &Message{
 					ID:               msgID,
-					checkpointTree:   sm.CheckpointTree,
-					undoTree:         sm.UndoTree,
 					HandoffFrom:      Provider(sm.HandoffFrom),
 					HandoffTo:        Provider(sm.HandoffTo),
 					autoHandoff:      sm.AutoHandoff,
@@ -894,55 +887,14 @@ func savedMessagesStart(th *Thread) int {
 	return start
 }
 
-func savedToolItems(m *Message, recent bool) []config.SavedToolItem {
-	var tools []config.SavedToolItem
-	if m.Tools != nil && len(m.Tools.Items) > 0 {
-		for _, it := range m.Tools.Items {
-			var images []string
-			if recent {
-				images = it.Images
-			}
-			tools = append(tools, config.SavedToolItem{
-				ID:         it.ID,
-				ParentID:   it.ParentID,
-				Kind:       it.Kind,
-				Action:     string(it.Action),
-				Target:     it.Target,
-				Summary:    it.Summary,
-				Command:    it.command,
-				Failed:     it.Failed,
-				Approval:   it.Approval,
-				Label:      it.Label,
-				HookName:   it.HookName,
-				Meta:       it.Meta,
-				Detail:     agent.ClipBlock(it.Detail, 6000),
-				Images:     images,
-				ExitCode:   it.ExitCode,
-				TextOffset: it.textOffset,
-			})
-		}
-	}
-	return tools
-}
-
 func buildSavedMessages(th *Thread) []config.SavedMessage {
 	if th == nil || len(th.Messages) == 0 {
 		return nil
 	}
 	start := savedMessagesStart(th)
-	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages))
-	// Keep older text searchable without keeping images, reasoning or other rich turn state.
-	for _, m := range th.Messages[:start] {
-		savedMsgs = append(savedMsgs, config.SavedMessage{
-			ID: m.ID, IsUser: m.IsUser, Text: m.Text, CreatedAt: m.CreatedAt,
-			HandoffFrom: string(m.HandoffFrom), HandoffTo: string(m.HandoffTo),
-			Tools: savedToolItems(m, false),
-		})
-	}
+	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages)-start)
 	for _, m := range th.Messages[start:] {
 		sm := config.SavedMessage{
-			CheckpointTree:   m.checkpointTree,
-			UndoTree:         m.undoTree,
 			ID:               m.ID,
 			HandoffFrom:      string(m.HandoffFrom),
 			HandoffTo:        string(m.HandoffTo),
@@ -998,7 +950,28 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			sm.ReasoningDuration = m.Reasoning.Duration
 			sm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
 		}
-		sm.Tools = savedToolItems(m, true)
+		if m.Tools != nil && len(m.Tools.Items) > 0 {
+			for _, it := range m.Tools.Items {
+				sm.Tools = append(sm.Tools, config.SavedToolItem{
+					ID:         it.ID,
+					ParentID:   it.ParentID,
+					Kind:       it.Kind,
+					Action:     string(it.Action),
+					Target:     it.Target,
+					Summary:    it.Summary,
+					Command:    it.command,
+					Failed:     it.Failed,
+					Approval:   it.Approval,
+					Label:      it.Label,
+					HookName:   it.HookName,
+					Meta:       it.Meta,
+					Detail:     truncateRunes(it.Detail, 6000),
+					Images:     it.Images,
+					ExitCode:   it.ExitCode,
+					TextOffset: it.textOffset,
+				})
+			}
+		}
 		savedMsgs = append(savedMsgs, sm)
 	}
 	// Store the summary with the same atomic write as the messages it excludes.
@@ -1065,16 +1038,16 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 		return 0
 	}
 	var h uint64 = 14695981039346656037
+	start := savedMessagesStart(th)
 	h = fnvMix64(h, uint64(len(th.Messages)))
-	for _, m := range th.Messages {
+	h = fnvMix64(h, uint64(start))
+	for _, m := range th.Messages[start:] {
 		if m == nil {
 			h = fnvMix64(h, 0xff)
 			continue
 		}
 		h = fnvMixStr(h, m.ID)
 		h = fnvMixStr(h, m.Text)
-		h = fnvMixStr(h, m.checkpointTree)
-		h = fnvMixStr(h, m.undoTree)
 		h = fnvMixStr(h, string(m.HandoffFrom))
 		h = fnvMixStr(h, string(m.HandoffTo))
 		if m.autoHandoff {
@@ -1181,7 +1154,8 @@ func threadMessagesFingerprint(th *Thread) string {
 		_, _ = h.Write([]byte(s))
 		_, _ = h.Write([]byte{0})
 	}
-	for _, m := range th.Messages {
+	start := savedMessagesStart(th)
+	for _, m := range th.Messages[start:] {
 		writeSep(m.ID)
 		if m.IsUser {
 			writeSep("u")
@@ -1189,8 +1163,6 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep("a")
 		}
 		writeSep(m.Text)
-		writeSep(m.checkpointTree)
-		writeSep(m.undoTree)
 		writeSep(string(m.HandoffFrom))
 		writeSep(string(m.HandoffTo))
 		if m.autoHandoff {
@@ -1252,7 +1224,7 @@ func threadMessagesFingerprint(th *Thread) string {
 					code = strconv.Itoa(*it.ExitCode)
 				}
 				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s:%d",
-					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, agent.ClipBlock(it.Detail, 6000), it.textOffset))
+					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000), it.textOffset))
 				writeSep(it.HookName)
 				for _, path := range it.Images {
 					writeSep("img:" + path)
@@ -1542,7 +1514,6 @@ func (a *App) OpenOnboarding() {
 // DisableLiveTerminal disables spawning real PTY subprocesses (useful in
 // headless tests where only the fallback log view should run).
 func (a *App) DisableLiveTerminal() {
-	a.portListeners = nil
 	a.openTerminal = nil
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil
@@ -1815,7 +1786,6 @@ func (a *App) hasBlockingOverlayOpen() bool {
 		a.RenameTab.Open ||
 		a.ConfirmDelete.Open ||
 		a.CommitModal.Open ||
-		(a.restoreOpen != nil && a.restoreOpen.Peek()) ||
 		a.NewWorktree.Open ||
 		a.FolderImport.Open ||
 		a.Update.ModalOpen ||
@@ -2553,7 +2523,6 @@ func (a *App) View() {
 			a.renderFontPickerPopover(activePal)
 			a.renderUpdateModal(activePal)
 			a.renderAgentLogModal(activePal)
-			a.renderRestore(activePal)
 			a.renderHistoryImport(activePal)
 			a.renderBotsModals(activePal)
 			a.renderImageLightbox(activePal)
@@ -2954,7 +2923,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 		a.Sync()
 		return
 	}
-	if t == nil || a.isRemovingWorktree(t) || a.isRestoring(t) || !a.checkAgentCLI(t.Provider) {
+	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
@@ -3033,7 +3002,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.focusPane(pane)
-	if t == nil || a.isRemovingWorktree(t) || a.isRestoring(t) || !a.checkAgentCLI(t.Provider) {
+	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	a.setThreadUnread(t, false)
@@ -3271,7 +3240,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	if t == nil {
 		return false
 	}
-	if a.isRemovingWorktree(t) || a.isRestoring(t) {
+	if a.isRemovingWorktree(t) {
 		a.toast(a.t("confirm.worktreeBusy"))
 		return false
 	}
