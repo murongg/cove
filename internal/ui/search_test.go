@@ -131,3 +131,45 @@ func TestSearchMoreMessages(t *testing.T) {
 		t.Fatal("stale result survived new query")
 	}
 }
+
+func TestSearchHistoryAfterRestart(t *testing.T) {
+	th := &Thread{ID: "history", Workspace: WorkspaceQuick}
+	for i := range 80 {
+		th.Messages = append(th.Messages, &Message{ID: itoa(i), IsUser: i%2 == 0, Text: "Build sample " + itoa(i)})
+	}
+	th.Messages[1].Tools = &ToolCallGroup{Items: []*ToolCallItem{{ID: "tool", Kind: "command", Detail: "build failed"}}}
+	th.Messages[79].Tools = &ToolCallGroup{Items: []*ToolCallItem{{ID: "other", Kind: "command", Detail: strings.Repeat("文", 7100) + "ERR_MOCK_END", fullOutput: "do not persist raw output"}}}
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	if err := config.Save(path, config.Preferences{Onboarded: true, Threads: []config.SavedThread{{ID: th.ID, Title: "Sample", Messages: buildSavedMessages(th)}}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ApplyPreferences("", p)
+	tt := ui.NewTester(a.View, 1320, 840)
+	for _, query := range []string{"Build sample 0", "build failed", "err_mock_end"} {
+		if len(searchMessages(t.Context(), a.searchFields(), query)) != 1 {
+			t.Errorf("lost search hit %q", query)
+		}
+	}
+	for _, key := range []string{"inbox.title", "board.title"} {
+		if err := tt.Click(a.t(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const label = "Build sample 34"
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Type(label)
+	frameUntil(t, tt, "search from board", func() bool { return tt.HasText(label) })
+	tt.Advance(time.Second)
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(time.Second)
+	if box, ok := tt.Find(label); !ok || !a.chatAreaBounds.Contains(box.Center()) || a.activePage != "" {
+		t.Errorf("expected match in view after leaving board, got %v", box)
+	}
+}

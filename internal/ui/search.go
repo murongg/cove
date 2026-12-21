@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -136,14 +135,14 @@ func (a *App) revealMessage(hit messageMatch) {
 		}
 		bumpSig(msg.activityRev)
 	}
+	// TrackScroll replays the old row after the first layout of a remounted chat.
+	if tab.quote.jump == nil {
+		tab.ChatScroll = nil
+	}
 	a.Sync()
-	// The destination's virtual list mounts after the tab switch.
 	a.uiCtx.Post(func() {
-		pane := a.focusedPane()
-		if pane.currentTab() == tab && tab.ThreadID == th.ID && pane.chatList != nil {
-			if index := slices.Index(th.Messages, msg); index >= 0 {
-				pane.chatList.ScrollTo(index, style.Start)
-			}
+		if a.activeTab() == tab && tab.ThreadID == th.ID && tab.quote.jump != nil {
+			tab.quote.jump(msg.ID)
 		}
 	})
 }

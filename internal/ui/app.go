@@ -880,12 +880,51 @@ func savedMessagesStart(th *Thread) int {
 	return start
 }
 
+func savedToolItems(m *Message, recent bool) []config.SavedToolItem {
+	var tools []config.SavedToolItem
+	if m.Tools != nil && len(m.Tools.Items) > 0 {
+		for _, it := range m.Tools.Items {
+			var images []string
+			if recent {
+				images = it.Images
+			}
+			tools = append(tools, config.SavedToolItem{
+				ID:         it.ID,
+				ParentID:   it.ParentID,
+				Kind:       it.Kind,
+				Action:     string(it.Action),
+				Target:     it.Target,
+				Summary:    it.Summary,
+				Command:    it.command,
+				Failed:     it.Failed,
+				Approval:   it.Approval,
+				Label:      it.Label,
+				HookName:   it.HookName,
+				Meta:       it.Meta,
+				Detail:     agent.ClipBlock(it.Detail, 6000),
+				Images:     images,
+				ExitCode:   it.ExitCode,
+				TextOffset: it.textOffset,
+			})
+		}
+	}
+	return tools
+}
+
 func buildSavedMessages(th *Thread) []config.SavedMessage {
 	if th == nil || len(th.Messages) == 0 {
 		return nil
 	}
 	start := savedMessagesStart(th)
-	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages)-start)
+	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages))
+	// Keep older text searchable without keeping images, reasoning or other rich turn state.
+	for _, m := range th.Messages[:start] {
+		savedMsgs = append(savedMsgs, config.SavedMessage{
+			ID: m.ID, IsUser: m.IsUser, Text: m.Text, CreatedAt: m.CreatedAt,
+			HandoffFrom: string(m.HandoffFrom), HandoffTo: string(m.HandoffTo),
+			Tools: savedToolItems(m, false),
+		})
+	}
 	for _, m := range th.Messages[start:] {
 		sm := config.SavedMessage{
 			ID:               m.ID,
@@ -938,28 +977,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			sm.ReasoningDuration = m.Reasoning.Duration
 			sm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
 		}
-		if m.Tools != nil && len(m.Tools.Items) > 0 {
-			for _, it := range m.Tools.Items {
-				sm.Tools = append(sm.Tools, config.SavedToolItem{
-					ID:         it.ID,
-					ParentID:   it.ParentID,
-					Kind:       it.Kind,
-					Action:     string(it.Action),
-					Target:     it.Target,
-					Summary:    it.Summary,
-					Command:    it.command,
-					Failed:     it.Failed,
-					Approval:   it.Approval,
-					Label:      it.Label,
-					HookName:   it.HookName,
-					Meta:       it.Meta,
-					Detail:     truncateRunes(it.Detail, 6000),
-					Images:     it.Images,
-					ExitCode:   it.ExitCode,
-					TextOffset: it.textOffset,
-				})
-			}
-		}
+		sm.Tools = savedToolItems(m, true)
 		savedMsgs = append(savedMsgs, sm)
 	}
 	return savedMsgs
@@ -1011,10 +1029,8 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 		return 0
 	}
 	var h uint64 = 14695981039346656037
-	start := savedMessagesStart(th)
 	h = fnvMix64(h, uint64(len(th.Messages)))
-	h = fnvMix64(h, uint64(start))
-	for _, m := range th.Messages[start:] {
+	for _, m := range th.Messages {
 		if m == nil {
 			h = fnvMix64(h, 0xff)
 			continue
@@ -1122,8 +1138,7 @@ func threadMessagesFingerprint(th *Thread) string {
 		_, _ = h.Write([]byte(s))
 		_, _ = h.Write([]byte{0})
 	}
-	start := savedMessagesStart(th)
-	for _, m := range th.Messages[start:] {
+	for _, m := range th.Messages {
 		writeSep(m.ID)
 		if m.IsUser {
 			writeSep("u")
@@ -1185,7 +1200,7 @@ func threadMessagesFingerprint(th *Thread) string {
 					code = strconv.Itoa(*it.ExitCode)
 				}
 				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s:%d",
-					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000), it.textOffset))
+					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, agent.ClipBlock(it.Detail, 6000), it.textOffset))
 				writeSep(it.HookName)
 				for _, path := range it.Images {
 					writeSep("img:" + path)
