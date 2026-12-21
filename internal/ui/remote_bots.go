@@ -45,6 +45,8 @@ type remoteBotsState struct {
 	memoryFileTab *ui.Signal[int]
 
 	composerDraft    *ui.Signal[string]
+	composerDraftKey string
+	composerDrafts   map[string]string
 	soulDraft        *ui.Signal[string]
 	soulDraftBot     string
 	hbDraft          *ui.Signal[string]
@@ -267,12 +269,134 @@ func (r *remoteWorkspace) refreshBots() {
 	}()
 }
 
+func (rb *remoteBotsState) currentComposerKey() string {
+	if rb == nil {
+		return ""
+	}
+	switch rb.viewKind {
+	case botViewGroup:
+		if rb.activeGrpID != "" {
+			return "grp:" + rb.activeGrpID
+		}
+	case botViewWorker:
+		if rb.activeBotID != "" && rb.activeWkID != "" {
+			return "wk:" + rb.activeBotID + ":" + rb.activeWkID
+		}
+	default:
+		if rb.activeBotID != "" && rb.activeChat != "" {
+			return "chat:" + rb.activeBotID + ":" + rb.activeChat
+		}
+	}
+	return ""
+}
+
+func (rb *remoteBotsState) captureComposerDraftKey() {
+	if rb == nil || rb.composerDraftKey != "" {
+		return
+	}
+	rb.composerDraftKey = rb.currentComposerKey()
+}
+
+func (rb *remoteBotsState) syncComposerDraft(targetKey string) {
+	if rb == nil || rb.composerDraft == nil {
+		return
+	}
+	if rb.composerDraftKey == targetKey {
+		return
+	}
+	if rb.composerDraftKey != "" {
+		if rb.composerDrafts == nil {
+			rb.composerDrafts = make(map[string]string)
+		}
+		if txt := rb.composerDraft.Peek(); txt != "" {
+			rb.composerDrafts[rb.composerDraftKey] = txt
+		} else {
+			delete(rb.composerDrafts, rb.composerDraftKey)
+		}
+	}
+	rb.composerDraftKey = targetKey
+	if targetKey != "" {
+		rb.composerDraft.Set(rb.composerDrafts[targetKey])
+	} else {
+		rb.composerDraft.Set("")
+	}
+}
+
+func (rb *remoteBotsState) clearComposerDraft(targetKey string) {
+	if rb == nil {
+		return
+	}
+	if targetKey != "" {
+		delete(rb.composerDrafts, targetKey)
+	}
+	if targetKey == "" || rb.composerDraftKey == targetKey || rb.currentComposerKey() == targetKey {
+		if rb.composerDraft != nil {
+			rb.composerDraft.Set("")
+		}
+	}
+}
+
+func (rb *remoteBotsState) deleteComposerDraft(key string) {
+	if rb == nil || key == "" {
+		return
+	}
+	delete(rb.composerDrafts, key)
+	if rb.composerDraftKey == key {
+		rb.composerDraftKey = ""
+		if rb.composerDraft != nil {
+			rb.composerDraft.Set("")
+		}
+	}
+}
+
+func (rb *remoteBotsState) deleteComposerDraftsByPrefix(prefix string) {
+	if rb == nil || prefix == "" {
+		return
+	}
+	for k := range rb.composerDrafts {
+		if strings.HasPrefix(k, prefix) {
+			delete(rb.composerDrafts, k)
+		}
+	}
+	if strings.HasPrefix(rb.composerDraftKey, prefix) {
+		rb.composerDraftKey = ""
+		if rb.composerDraft != nil {
+			rb.composerDraft.Set("")
+		}
+	}
+}
+
+func (rb *remoteBotsState) selectChat(botID, chatID string) {
+	rb.captureComposerDraftKey()
+	rb.viewKind = botViewChat
+	rb.activeBotID = botID
+	rb.activeChat = chatID
+	rb.syncComposerDraft(rb.currentComposerKey())
+}
+
+func (rb *remoteBotsState) selectWorker(botID, workerID string) {
+	rb.captureComposerDraftKey()
+	rb.viewKind = botViewWorker
+	rb.activeBotID = botID
+	rb.activeWkID = workerID
+	rb.syncComposerDraft(rb.currentComposerKey())
+}
+
+func (rb *remoteBotsState) selectGroup(groupID string) {
+	rb.captureComposerDraftKey()
+	rb.viewKind = botViewGroup
+	rb.activeGrpID = groupID
+	rb.syncComposerDraft(rb.currentComposerKey())
+}
+
 func (rb *remoteBotsState) applySnapshot(snap remote.BotsSnapshot) {
+	rb.captureComposerDraftKey()
 	rb.snap = snap
 	if len(snap.Bots) == 0 {
 		rb.activeBotID = ""
 		rb.activeChat = ""
 		rb.activeWkID = ""
+		rb.syncComposerDraft(rb.currentComposerKey())
 		bumpSig(rb.rev)
 		return
 	}
@@ -295,6 +419,11 @@ func (rb *remoteBotsState) applySnapshot(snap remote.BotsSnapshot) {
 		if !foundChat && len(cur.Chats) > 0 {
 			rb.activeChat = cur.Chats[0].ID
 		}
+	}
+	if rb.composerDraftKey == "" {
+		rb.composerDraftKey = rb.currentComposerKey()
+	} else {
+		rb.syncComposerDraft(rb.currentComposerKey())
 	}
 	if rb.soulDraftBot != cur.ID {
 		rb.soulDraftBot = cur.ID
@@ -789,8 +918,7 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 							btn := ui.ButtonBase().Key("rb-grp-"+g.ID).Group().Label(g.Name).Style(
 								s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
 							).OnClick(func() {
-								rb.viewKind = botViewGroup
-								rb.activeGrpID = g.ID
+								rb.selectGroup(g.ID)
 								bumpSig(rb.rev)
 							})
 							if active {
@@ -808,9 +936,11 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 									r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 										return h.DeleteBotGroup(ctx, g.ID)
 									}, func() {
+										rb.deleteComposerDraft("grp:" + g.ID)
 										if rb.activeGrpID == g.ID {
 											rb.viewKind = botViewChat
 											rb.activeGrpID = ""
+											rb.syncComposerDraft(rb.currentComposerKey())
 										}
 									})
 								})
@@ -851,9 +981,7 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 						row := ui.ButtonBase().Key("rb-bot-"+b.ID).Label(b.Name).Style(
 							s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
 						).OnClick(func() {
-							rb.viewKind = botViewChat
-							rb.activeBotID = b.ID
-							rb.activeChat = firstChat
+							rb.selectChat(b.ID, firstChat)
 							rb.soulDraftBot = b.ID
 							rb.soulDraft.Set(b.Soul)
 							rb.hbDraftBot = b.ID
@@ -888,9 +1016,7 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 									ch, err := h.CreateBotChat(ctx, b.ID, "")
 									if err == nil {
 										r.post(ctx, func() {
-											rb.viewKind = botViewChat
-											rb.activeBotID = b.ID
-											rb.activeChat = ch.ID
+											rb.selectChat(b.ID, ch.ID)
 											bumpSig(rb.rev)
 										})
 									}
@@ -908,9 +1034,7 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 								chBtn := ui.ButtonBase().Key("rb-ch-"+b.ID+"-"+ch.ID).Group().Label(ch.Title).Style(
 									s.Width(s.Fill), s.Padding(5, 8), s.Radius(8), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 								).OnClick(func() {
-									rb.viewKind = botViewChat
-									rb.activeBotID = b.ID
-									rb.activeChat = ch.ID
+									rb.selectChat(b.ID, ch.ID)
 									bumpSig(rb.rev)
 								})
 								if chActive {
@@ -929,8 +1053,9 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 											r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 												return h.DeleteBotChat(ctx, b.ID, ch.ID)
 											}, func() {
+												rb.deleteComposerDraft("chat:" + b.ID + ":" + ch.ID)
 												if rb.activeBotID == b.ID && rb.activeChat == ch.ID && len(b.Chats) > 0 {
-													rb.activeChat = b.Chats[0].ID
+													rb.selectChat(b.ID, b.Chats[0].ID)
 												}
 												a.showToast(a.t("bots.toastChatDeleted"))
 											})
@@ -951,9 +1076,7 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 									wkBtn := ui.ButtonBase().Key("rb-wk-"+b.ID+"-"+wk.ID).Label(wk.Branch).Style(
 										s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 									).OnClick(func() {
-										rb.viewKind = botViewWorker
-										rb.activeBotID = b.ID
-										rb.activeWkID = wk.ID
+										rb.selectWorker(b.ID, wk.ID)
 										r.loadRemoteBotDiff(b.ID, wk.ID)
 										bumpSig(rb.rev)
 									})
@@ -1246,9 +1369,7 @@ func (r *remoteWorkspace) renderRemoteBotAssistantTail(pal components.Palette, r
 							ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11.5), s.TextColor(pal.Text), s.SingleLine(true))
 						})
 						components.SecondaryButton(pal, a.t("bots.stepIn"), nil).Key("rb-wk-step-" + m.ID).OnClick(func() {
-							rb.viewKind = botViewWorker
-							rb.activeBotID = b.ID
-							rb.activeWkID = w.ID
+							rb.selectWorker(b.ID, w.ID)
 							r.loadRemoteBotDiff(b.ID, w.ID)
 							bumpSig(rb.rev)
 						})
@@ -1459,7 +1580,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 		if txt == "" {
 			return
 		}
-		rb.composerDraft.Set("")
+		rb.clearComposerDraft(scrollKey)
 		rb.forceScroll[scrollKey] = true
 		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 			return h.SendBotChatMessage(ctx, botID, chatID, txt)
@@ -1470,7 +1591,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 		if txt == "" {
 			return
 		}
-		rb.composerDraft.Set("")
+		rb.clearComposerDraft(scrollKey)
 		rb.forceScroll[scrollKey] = true
 		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 			return h.SteerBotChatMessage(ctx, botID, chatID, txt)
@@ -1534,7 +1655,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 										rb.composerDraft.Set("/worker ")
 										return
 									}
-									rb.composerDraft.Set("")
+									rb.clearComposerDraft(scrollKey)
 									r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 										_, err := h.DispatchBotWorker(ctx, botID, remote.BotWorkerInput{ChatID: chatID, Prompt: cur})
 										return err
@@ -1624,7 +1745,7 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 		if txt == "" {
 			return
 		}
-		rb.composerDraft.Set("")
+		rb.clearComposerDraft(scrollKey)
 		rb.forceScroll[scrollKey] = true
 		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 			return h.SendBotWorkerMessage(ctx, botID, workerID, txt)
@@ -1635,7 +1756,7 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 		if txt == "" {
 			return
 		}
-		rb.composerDraft.Set("")
+		rb.clearComposerDraft(scrollKey)
 		rb.forceScroll[scrollKey] = true
 		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 			return h.SteerBotWorkerMessage(ctx, botID, workerID, txt)
@@ -1723,7 +1844,7 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 		if txt == "" {
 			return
 		}
-		rb.composerDraft.Set("")
+		rb.clearComposerDraft(scrollKey)
 		rb.forceScroll[scrollKey] = true
 		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 			return h.SendBotGroupMessage(ctx, groupID, txt)
@@ -1734,7 +1855,7 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 		if txt == "" {
 			return
 		}
-		rb.composerDraft.Set("")
+		rb.clearComposerDraft(scrollKey)
 		rb.forceScroll[scrollKey] = true
 		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 			return h.SteerBotGroupMessage(ctx, groupID, txt)
@@ -2318,7 +2439,10 @@ func (r *remoteWorkspace) renderRemoteInspSecurity(pal components.Palette, rb *r
 			r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
 				return h.DeleteBot(ctx, b.ID)
 			}, func() {
+				rb.deleteComposerDraftsByPrefix("chat:" + b.ID + ":")
+				rb.deleteComposerDraftsByPrefix("wk:" + b.ID + ":")
 				rb.activeBotID = ""
+				rb.syncComposerDraft(rb.currentComposerKey())
 				bumpSig(rb.rev)
 			})
 		})
@@ -2486,11 +2610,11 @@ func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb 
 					created, err := h.CreateBot(ctx, in)
 					if err == nil && created != nil {
 						r.post(ctx, func() {
-							rb.activeBotID = created.ID
+							chatID := ""
 							if len(created.Chats) > 0 {
-								rb.activeChat = created.Chats[0].ID
+								chatID = created.Chats[0].ID
 							}
-							rb.viewKind = botViewChat
+							rb.selectChat(created.ID, chatID)
 							closeCreate()
 							a.showToast(a.tf("bots.toastCreated", map[string]any{"name": created.Name}))
 						})
@@ -3045,8 +3169,7 @@ func (r *remoteWorkspace) renderRemoteCreateGroupModal(pal components.Palette, r
 						if err == nil {
 							r.post(ctx, func() {
 								rb.groupOpen.Set(false)
-								rb.viewKind = botViewGroup
-								rb.activeGrpID = g.ID
+								rb.selectGroup(g.ID)
 							})
 						}
 						return err
