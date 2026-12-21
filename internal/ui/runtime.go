@@ -977,6 +977,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.AgentTermCmd = ""
 	th.AgentTermErr = ""
 
+	th.TaskDone = false
 	th.Status = StatusRunning
 	now := time.Now()
 	th.StartedAt = now

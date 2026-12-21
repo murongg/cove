@@ -164,9 +164,19 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 							}).RowStyle(style.Width(style.Fill)).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22, 32, 22), style.Gap(20)).EstimatedRowHeight(120)
 							list.FollowEnd().Key("scroll-" + tab.ID).TrackScroll(st)
 							pane.chatList = list
+							tab.quote.scroll = st
+							tab.quote.jump = func(id string) bool {
+								i := slices.IndexFunc(t.Messages, func(m *Message) bool { return m.ID == id })
+								if i < 0 {
+									return false
+								}
+								list.ScrollTo(i, style.Start)
+								return true
+							}
 							ui.OnCleanup(func() {
 								if pane.chatList == list {
 									pane.chatList = nil
+									tab.quote.jump = nil
 								}
 							})
 							// A remounted tab may be reading history, even at offset zero.
@@ -1971,6 +1981,23 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Box().Style(style.Grow(1), style.Height(1), style.Background(pal.Border))
 		})
 	}
+	sender := func() string {
+		if m.IsUser {
+			return a.t("chat.you")
+		}
+		// The next handoff records who authored the preceding replies.
+		provider := t.Provider
+		for _, later := range slices.Backward(t.Messages) {
+			if later == m {
+				break
+			}
+			if later.HandoffFrom != "" {
+				provider = later.HandoffFrom
+			}
+		}
+		return providerDisplayName(provider)
+	}
+	bindQuote := func(doc ui.Element) { a.quoteSelection(pal, doc, &tab.quote, m.ID, sender, m.CreatedAt) }
 	if m.IsUser {
 		ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Align(style.End)).Children(func() {
 			ui.Column().
@@ -1989,15 +2016,19 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 							return collectThreadImages(t)
 						})
 					}
-					if strings.TrimSpace(m.Text) != "" {
+					q, text := splitQuote(m.Text)
+					if q.id != "" {
+						a.renderQuote(pal, pane.ID+"-"+tab.ID+"-"+m.ID, &tab.quote, q, false)
+					}
+					if strings.TrimSpace(text) != "" {
 						wt := ""
 						if t != nil {
 							wt = t.WorktreePath
 						}
-						if md, ok := formatUserMessageLinksAsMarkdown(m.Text, wt); ok {
-							markdown.View(md, a.markdownLinkOptions(&a.UserMDOpts, pane, t))
+						if md, ok := formatUserMessageLinksAsMarkdown(text, wt); ok {
+							bindQuote(markdown.View(md, a.markdownLinkOptions(&a.UserMDOpts, pane, t)).Element)
 						} else {
-							ui.Text(m.Text).Selectable().Style(style.FontSize(13), style.TextColor(pal.Text))
+							bindQuote(selectableMessage(text, pal.Text))
 						}
 					}
 				})
@@ -2079,8 +2110,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Dynamic(func() {
 				if text := preceding.Get(); text != "" {
 					defer a.bindRenderThread(t)()
-					markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).
-						Style(style.FontWeight(components.WeightRegular))
+					bindQuote(markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular)))
 				}
 			})
 			if g.Peek().card != nil {
@@ -2137,6 +2167,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		body := markdown.Stream(func() string {
 			return m.formatDisplayMarkdown(tail.Get(), t.WorktreePath, !doneSig.Get())
 		}, doneSig, opts)
+		bindQuote(body.Element)
 		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return strings.TrimSpace(tail.Get()) == "" })
 
 		inlineQuestion := ui.NewMemo(func() bool {
@@ -2166,7 +2197,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular))
+				bindQuote(markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular)))
 			}
 			linkedImages := ui.NewMemoFunc(func() []string {
 				_ = textSig.Get()
@@ -4012,6 +4043,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 					})
 				})
 
+			a.renderTerminalPorts(pal, tab, t)
 			if t.Term != nil {
 				terminal.View(t.Term).Style(style.Grow(1), style.Width(style.Fill))
 				return
@@ -4340,6 +4372,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						})
 					})
 
+					a.renderQuoteDraft(pal, pane.ID+"-"+tab.ID, &tab.quote)
 					var area *ui.TextAreaElement
 					area = ui.TextAreaBase(a.goalEditorText(tab, t, composerSig)).
 						Placeholder(func() string {
@@ -4374,7 +4407,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							if a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
 								return true
 							}
-							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 {
+							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 && tab.quote.signal().Peek().id == "" {
 								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))
 							}
 							if k.Key != ui.KeyEnter {
@@ -4403,6 +4436,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							}
 							return true
 						})
+					tab.quote.area = area
 					ui.Watch(func() *messageEdit {
 						_ = a.sig.chatRev.Get()
 						return tab.edit
@@ -4414,7 +4448,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									return
 								}
 								area.Focus()
-								end := len([]rune(edit.target.Text))
+								end := len([]rune(tab.ComposerInput))
 								area.SetTextSelection(end, end)
 							})
 						}

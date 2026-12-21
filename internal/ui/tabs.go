@@ -88,6 +88,7 @@ type ChatTab struct {
 	ComposerSelEnd     int
 	ComposerLastLen    int
 	QuotedRefs         []string
+	quote              quoteComposer
 	Attachments        []Attachment
 	ShowTray           bool
 	TrayInput          string
