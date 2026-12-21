@@ -499,83 +499,91 @@ func (r *remoteWorkspace) renderBots(pal components.Palette) {
 	a := r.app
 	rb := r.ensureBots()
 
+	renderSidebar := func() {
+		r.renderRemoteBotsSidebar(pal, rb)
+	}
+	renderContent := func() {
+		ui.Column().Key("rb-content-col-"+r.host.URL).Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Background),
+		).Children(func() {
+			r.renderRemoteBotsTopBar(pal, rb)
+			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+				// Center Stage (Chat / Worker / Group / Unsupported / Empty)
+				a.renderBotSplit(func() {
+					stageKey := func() string {
+						rb.rev.Get()
+						if rb.unsupported {
+							return "unsupported"
+						}
+						if !rb.loaded {
+							return "loading"
+						}
+						if len(rb.snap.Bots) == 0 && len(rb.snap.Groups) == 0 {
+							return "empty"
+						}
+						switch rb.viewKind {
+						case botViewGroup:
+							if g := rb.groupByID(rb.activeGrpID); g != nil {
+								return "grp:" + g.ID
+							}
+						case botViewWorker:
+							if b := rb.botByID(rb.activeBotID); b != nil {
+								return "wk:" + b.ID + ":" + rb.activeWkID
+							}
+						}
+						if b := rb.botByID(rb.activeBotID); b != nil {
+							return "chat:" + b.ID + ":" + rb.activeChat
+						}
+						return "empty"
+					}
+					ui.DynamicOn(stageKey, func(_ string) {
+						switch {
+						case rb.unsupported:
+							r.renderRemoteBotsUnsupported(pal)
+						case !rb.loaded:
+							ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+								ui.Spinner().Style(s.FontSize(16), s.TextColor(pal.TextMuted))
+								ui.Text(a.t("bots.remote.connecting")).Style(s.FontSize(13), s.TextColor(pal.TextSecondary))
+							})
+						case len(rb.snap.Bots) == 0 && len(rb.snap.Groups) == 0:
+							r.renderRemoteBotsEmpty(pal, rb)
+						case rb.viewKind == botViewGroup:
+							if g := rb.groupByID(rb.activeGrpID); g != nil {
+								r.renderRemoteBotGroupStage(pal, rb, g.ID)
+								return
+							}
+							r.renderRemoteBotsEmpty(pal, rb)
+						case rb.viewKind == botViewWorker:
+							if b := rb.botByID(rb.activeBotID); b != nil {
+								r.renderRemoteBotWorkerStage(pal, rb, b.ID, rb.activeWkID)
+								return
+							}
+							r.renderRemoteBotsEmpty(pal, rb)
+						default:
+							if b := rb.botByID(rb.activeBotID); b != nil {
+								r.renderRemoteBotChatStage(pal, rb, b.ID, rb.activeChat)
+								return
+							}
+							r.renderRemoteBotsEmpty(pal, rb)
+						}
+					})
+				}, func() *bots.Bot {
+					rb.rev.Get()
+					if !rb.inspectorOpen || rb.unsupported || !rb.loaded {
+						return nil
+					}
+					return rb.botByID(rb.activeBotID)
+				}, func(b *bots.Bot) {
+					r.renderRemoteBotInspector(pal, rb, b)
+				})
+			})
+		})
+	}
+
 	ui.Row().Key("remote-bots-root-"+r.host.URL).Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Background),
 	).Children(func() {
-		// 1. Left Remote Bots Sidebar (respects Cmd+B r.hidden toggle)
-		ui.Show(func() bool { return !r.hidden.Get() }, func() {
-			r.renderRemoteBotsSidebar(pal, rb)
-		})
-
-		// 2. Center Stage (Chat / Worker / Group / Unsupported / Empty)
-		a.renderBotSplit(func() {
-			r.renderRemoteBotsTopBar(pal, rb)
-			stageKey := func() string {
-				rb.rev.Get()
-				if rb.unsupported {
-					return "unsupported"
-				}
-				if !rb.loaded {
-					return "loading"
-				}
-				if len(rb.snap.Bots) == 0 && len(rb.snap.Groups) == 0 {
-					return "empty"
-				}
-				switch rb.viewKind {
-				case botViewGroup:
-					if g := rb.groupByID(rb.activeGrpID); g != nil {
-						return "grp:" + g.ID
-					}
-				case botViewWorker:
-					if b := rb.botByID(rb.activeBotID); b != nil {
-						return "wk:" + b.ID + ":" + rb.activeWkID
-					}
-				}
-				if b := rb.botByID(rb.activeBotID); b != nil {
-					return "chat:" + b.ID + ":" + rb.activeChat
-				}
-				return "empty"
-			}
-			ui.DynamicOn(stageKey, func(_ string) {
-				switch {
-				case rb.unsupported:
-					r.renderRemoteBotsUnsupported(pal)
-				case !rb.loaded:
-					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
-						ui.Spinner().Style(s.FontSize(16), s.TextColor(pal.TextMuted))
-						ui.Text(a.t("bots.remote.connecting")).Style(s.FontSize(13), s.TextColor(pal.TextSecondary))
-					})
-				case len(rb.snap.Bots) == 0 && len(rb.snap.Groups) == 0:
-					r.renderRemoteBotsEmpty(pal, rb)
-				case rb.viewKind == botViewGroup:
-					if g := rb.groupByID(rb.activeGrpID); g != nil {
-						r.renderRemoteBotGroupStage(pal, rb, g.ID)
-						return
-					}
-					r.renderRemoteBotsEmpty(pal, rb)
-				case rb.viewKind == botViewWorker:
-					if b := rb.botByID(rb.activeBotID); b != nil {
-						r.renderRemoteBotWorkerStage(pal, rb, b.ID, rb.activeWkID)
-						return
-					}
-					r.renderRemoteBotsEmpty(pal, rb)
-				default:
-					if b := rb.botByID(rb.activeBotID); b != nil {
-						r.renderRemoteBotChatStage(pal, rb, b.ID, rb.activeChat)
-						return
-					}
-					r.renderRemoteBotsEmpty(pal, rb)
-				}
-			})
-		}, func() *bots.Bot {
-			rb.rev.Get()
-			if !rb.inspectorOpen || rb.unsupported || !rb.loaded {
-				return nil
-			}
-			return rb.botByID(rb.activeBotID)
-		}, func(b *bots.Bot) {
-			r.renderRemoteBotInspector(pal, rb, b)
-		})
+		a.renderResizableSidebarLayout(r.hidden, renderSidebar, renderContent)
 	})
 
 	// Remote Bots Modals & Floating Popovers
@@ -592,26 +600,27 @@ func (r *remoteWorkspace) renderBots(pal components.Palette) {
 func (r *remoteWorkspace) renderRemoteBotsTopBar(pal components.Palette, rb *remoteBotsState) {
 	a := r.app
 	ui.Row().DragWindow().Style(
-		s.Width(s.Fill), s.Height(panelHeaderHeight), s.Padding(0, 14),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
-		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
+		panelContentHeader(pal, r.hidden), s.Width(s.Fill),
 	).Children(func() {
+		ui.Show(r.hidden.Get, func() {
+			label := a.t("tab.toggleSidebarLabel")
+			components.IconButton(pal, label, icons.panelLeft, false).Key("rb-show-sb").Tooltip(label).OnClick(func() {
+				r.hidden.Set(false)
+			})
+			a.renderNavHistoryButtons(pal)
+		})
 		ui.Dynamic(func() {
 			rb.rev.Get()
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
-				if r.hidden.Get() {
-					components.IconButton(pal, a.t("app.menu.toggleSidebar"), icons.panelLeft, false).Key("rb-show-sb").OnClick(func() {
-						r.hidden.Set(false)
-					})
-				}
 				components.Badge(pal.SuccessBg, pal.Success, a.tf("bots.remote.hostBadge", map[string]any{"host": r.hostLabel()}))
 				if b := rb.botByID(rb.activeBotID); b != nil && rb.viewKind != botViewGroup {
-					ui.Text(b.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text(b.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 				} else if g := rb.groupByID(rb.activeGrpID); g != nil && rb.viewKind == botViewGroup {
-					ui.Text("# "+g.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+					ui.Text("# "+g.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 				}
 			})
 		})
+		ui.Box().Style(s.Grow(1))
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 			components.IconButton(pal, a.t("bots.diff.refresh"), icons.refresh, false).Key("rb-refresh").OnClick(func() {
 				r.refreshBots()
@@ -719,261 +728,272 @@ func (r *remoteWorkspace) renderRemoteBotsEmpty(pal components.Palette, rb *remo
 func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *remoteBotsState) {
 	a := r.app
 	ui.Column().Key("rb-sidebar").Style(
-		s.Width(268), s.NoShrink(true), s.Height(s.Fill),
-		s.Background(pal.Surface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle),
+		s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Stage),
+		components.SidePanelLeftTransition,
 	).Children(func() {
-		// Sidebar header
-		ui.Row().DragWindow().Style(
-			s.Width(s.Fill), s.Height(panelHeaderHeight), s.Padding(0, 12),
-			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6), s.NoShrink(true),
+		// Reserve the shared title-bar strip so macOS traffic lights never collide with the Bots heading.
+		a.renderSidebarTitleBar(pal, "rb-toggle-sb", func() { r.hidden.Set(!r.hidden.Peek()) })
+		ui.Column().Key("rb-sidebar-content").Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+			s.Background(pal.Background), s.Radius(14, 0, 0, 0),
+			s.BorderWidth(1, 1, 0, 1), s.BorderColor(pal.BorderSubtle),
 		).Children(func() {
-			ui.Text(a.t("bots.title")).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
-			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-				components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("rb-new-bot").OnClick(r.openCreateBot)
-				components.IconButton(pal, a.t("bots.menu.newGroup"), icons.chatIcon, false).Key("rb-new-grp").Tooltip(a.t("bots.menu.newGroup")).OnClick(func() {
-					rb.groupName.Set("")
-					rb.groupMembers = map[string]bool{}
-					for i, b := range rb.snap.Bots {
-						if i < 2 {
-							rb.groupMembers[b.ID] = true
+			// Page title + New actions
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(12, 12, 6, 16),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6), s.NoShrink(true),
+			).Children(func() {
+				ui.Text(a.t("bots.title")).Style(
+					s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading),
+					s.TextColor(pal.Text), s.SingleLine(true),
+				)
+				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+					components.SecondaryButton(pal, a.t("bots.new"), icons.plus).Key("rb-new-bot").OnClick(r.openCreateBot)
+					components.IconButton(pal, a.t("bots.menu.newGroup"), icons.chatIcon, false).Key("rb-new-grp").Tooltip(a.t("bots.menu.newGroup")).OnClick(func() {
+						rb.groupName.Set("")
+						rb.groupMembers = map[string]bool{}
+						for i, b := range rb.snap.Bots {
+							if i < 2 {
+								rb.groupMembers[b.ID] = true
+							}
 						}
-					}
-					rb.groupOpen.Set(true)
-					bumpSig(rb.rev)
-				})
-			})
-		})
-
-		ui.Column().Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), s.Gap(8), s.NoShrink(true)).Children(func() {
-			components.SearchInput(pal, rb.searchQuery, a.t("bots.searchPlaceholder"), icons.search).Key("rb-search")
-			components.Segmented(pal, rb.filterSeg, true, a.t("bots.filterAll"), a.t("bots.filterNeeds"), a.t("bots.filterRunning"))
-		})
-
-		ui.ScrollView().Key("rb-sb-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, 8, 12, 8)).Children(func() {
-			ui.Dynamic(func() {
-				rb.rev.Get()
-				q := strings.ToLower(strings.TrimSpace(rb.searchQuery.Get()))
-				filter := rb.filterSeg.Get()
-
-				// Groups section
-				if len(rb.snap.Groups) > 0 && filter == 0 {
-					ui.Row().Key("rb-sec-grps").Style(s.Width(s.Fill), s.Padding(6, 8, 4, 8), s.Justify(s.SpaceBetween)).Children(func() {
-						ui.Text(a.t("bots.sectionGroups")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
-						ui.Text(strconv.Itoa(len(rb.snap.Groups))).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-					})
-					for _, gItem := range rb.snap.Groups {
-						g := gItem
-						if q != "" && !strings.Contains(strings.ToLower(g.Name), q) {
-							continue
-						}
-						active := rb.viewKind == botViewGroup && rb.activeGrpID == g.ID
-						btn := ui.ButtonBase().Key("rb-grp-"+g.ID).Group().Label(g.Name).Style(
-							s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
-						).OnClick(func() {
-							rb.viewKind = botViewGroup
-							rb.activeGrpID = g.ID
-							bumpSig(rb.rev)
-						})
-						if active {
-							btn.Style(s.Background(pal.SurfaceActive))
-						} else {
-							btn.Style(s.Hover(s.Background(pal.SurfaceHover)))
-						}
-						btn.Children(func() {
-							ui.Icon(icons.chatIcon).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
-							ui.Text("# "+g.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-							del := ui.ButtonBase().Key("rb-grp-del-"+g.ID).Label(a.t("bots.deleteGroup")).Style(
-								s.Width(20), s.Height(20), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-								s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Background(pal.DangerBg)),
-							).OnClick(func() {
-								r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-									return h.DeleteBotGroup(ctx, g.ID)
-								}, func() {
-									if rb.activeGrpID == g.ID {
-										rb.viewKind = botViewChat
-										rb.activeGrpID = ""
-									}
-								})
-							})
-							del.Children(func() { ui.Icon(icons.closeX).Style(s.FontSize(11), s.TextColor(pal.TextMuted)) })
-						})
-					}
-				}
-
-				// Bots section
-				ui.Row().Key("rb-sec-bots").Style(s.Width(s.Fill), s.Padding(8, 8, 4, 8), s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Text(a.t("bots.sectionBots")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
-					ui.Text(strconv.Itoa(len(rb.snap.Bots))).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-				})
-				for _, bItem := range rb.snap.Bots {
-					b := bItem
-					needs := botNeedsCount(b)
-					hasRun := false
-					for _, w := range b.Workers {
-						if w.Status == "running" {
-							hasRun = true
-							break
-						}
-					}
-					if filter == 1 && needs == 0 {
-						continue
-					}
-					if filter == 2 && !hasRun {
-						continue
-					}
-					if q != "" && !strings.Contains(strings.ToLower(b.Name+" "+b.Slug), q) {
-						continue
-					}
-					firstChat := ""
-					if len(b.Chats) > 0 {
-						firstChat = b.Chats[0].ID
-					}
-					selected := rb.viewKind == botViewChat && rb.activeBotID == b.ID && rb.activeChat == firstChat
-					row := ui.ButtonBase().Key("rb-bot-"+b.ID).Label(b.Name).Style(
-						s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
-					).OnClick(func() {
-						rb.viewKind = botViewChat
-						rb.activeBotID = b.ID
-						rb.activeChat = firstChat
-						rb.soulDraftBot = b.ID
-						rb.soulDraft.Set(b.Soul)
-						rb.hbDraftBot = b.ID
-						rb.hbDraft.Set(b.Heartbeat)
+						rb.groupOpen.Set(true)
 						bumpSig(rb.rev)
 					})
-					if selected {
-						row.Style(s.Background(pal.SurfaceActive))
-					} else {
-						row.Style(s.Hover(s.Background(pal.SurfaceHover)))
-					}
-					row.Children(func() {
-						dot := pal.Success
-						if b.Paused {
-							dot = pal.TextMuted
-						} else if needs > 0 {
-							dot = pal.Warning
-						}
-						a.renderBotAvatar(pal, b.Avatar, 26, &dot)
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-								ui.Text(b.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-								ui.Text(b.Provider).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
-							})
-							ui.Text(r.hostLabel()).Style(s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
-						})
-						if needs > 0 {
-							components.Badge(pal.WarningBg, pal.Warning, strconv.Itoa(needs))
-						}
-						components.IconButton(pal, a.t("bots.newChat"), icons.plus, false).Key("rb-new-ch-" + b.ID).Tooltip(a.t("bots.newChat")).OnClick(func() {
-							r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-								ch, err := h.CreateBotChat(ctx, b.ID, "")
-								if err == nil {
-									r.post(ctx, func() {
-										rb.viewKind = botViewChat
-										rb.activeBotID = b.ID
-										rb.activeChat = ch.ID
-										bumpSig(rb.rev)
-									})
-								}
-								return err
-							}, nil)
-						})
-					})
+				})
+			})
 
-					// Nested Chats & Workers
-					ui.Column().Key("rb-ch-list-"+b.ID).Style(s.Width(s.Fill), s.Padding(2, 0, 6, 14), s.Gap(2)).Children(func() {
-						for ci, chItem := range b.Chats {
-							ch := chItem
-							isHome := ci == 0
-							chActive := rb.viewKind == botViewChat && rb.activeBotID == b.ID && rb.activeChat == ch.ID
-							chBtn := ui.ButtonBase().Key("rb-ch-"+b.ID+"-"+ch.ID).Group().Label(ch.Title).Style(
-								s.Width(s.Fill), s.Padding(5, 8), s.Radius(8), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
+			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 12, 8, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
+				components.SearchInput(pal, rb.searchQuery, a.t("bots.searchPlaceholder"), icons.search).Key("rb-search")
+				components.Segmented(pal, rb.filterSeg, true, a.t("bots.filterAll"), a.t("bots.filterNeeds"), a.t("bots.filterRunning"))
+			})
+
+			ui.ScrollView().Key("rb-sb-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(2, 8, 14, 8)).Children(func() {
+				ui.Dynamic(func() {
+					rb.rev.Get()
+					q := strings.ToLower(strings.TrimSpace(rb.searchQuery.Get()))
+					filter := rb.filterSeg.Get()
+
+					// Groups section
+					if len(rb.snap.Groups) > 0 && filter == 0 {
+						ui.Row().Key("rb-sec-grps").Style(s.Width(s.Fill), s.Padding(6, 8, 4, 8), s.Justify(s.SpaceBetween)).Children(func() {
+							ui.Text(a.t("bots.sectionGroups")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+							ui.Text(strconv.Itoa(len(rb.snap.Groups))).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+						})
+						for _, gItem := range rb.snap.Groups {
+							g := gItem
+							if q != "" && !strings.Contains(strings.ToLower(g.Name), q) {
+								continue
+							}
+							active := rb.viewKind == botViewGroup && rb.activeGrpID == g.ID
+							btn := ui.ButtonBase().Key("rb-grp-"+g.ID).Group().Label(g.Name).Style(
+								s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
 							).OnClick(func() {
-								rb.viewKind = botViewChat
-								rb.activeBotID = b.ID
-								rb.activeChat = ch.ID
+								rb.viewKind = botViewGroup
+								rb.activeGrpID = g.ID
 								bumpSig(rb.rev)
 							})
-							if chActive {
-								chBtn.Style(s.Background(pal.SurfaceActive))
+							if active {
+								btn.Style(s.Background(pal.SurfaceActive))
 							} else {
-								chBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
+								btn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 							}
-							chBtn.Children(func() {
-								components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
-								ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-								if !isHome {
-									delBtn := ui.ButtonBase().Key("rb-ch-del-"+b.ID+"-"+ch.ID).Label(a.t("bots.deleteChat")).Style(
-										s.Width(20), s.Height(20), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-										s.Hover(s.Background(pal.DangerBg)),
-									).OnClick(func() {
-										r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-											return h.DeleteBotChat(ctx, b.ID, ch.ID)
-										}, func() {
-											if rb.activeBotID == b.ID && rb.activeChat == ch.ID && len(b.Chats) > 0 {
-												rb.activeChat = b.Chats[0].ID
-											}
-											a.showToast(a.t("bots.toastChatDeleted"))
-										})
-									})
-									if !chActive {
-										delBtn.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)))
-									}
-									delBtn.Children(func() { ui.Icon(icons.closeX).Style(s.FontSize(11), s.TextColor(pal.TextMuted)) })
-								}
-							})
-
-							for _, wkItem := range b.Workers {
-								if wkItem.ChatID != ch.ID {
-									continue
-								}
-								wk := wkItem
-								wkActive := rb.viewKind == botViewWorker && rb.activeBotID == b.ID && rb.activeWkID == wk.ID
-								wkBtn := ui.ButtonBase().Key("rb-wk-"+b.ID+"-"+wk.ID).Label(wk.Branch).Style(
-									s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
+							btn.Children(func() {
+								ui.Icon(icons.chatIcon).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+								ui.Text("# "+g.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+								del := ui.ButtonBase().Key("rb-grp-del-"+g.ID).Label(a.t("bots.deleteGroup")).Style(
+									s.Width(20), s.Height(20), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+									s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Background(pal.DangerBg)),
 								).OnClick(func() {
-									rb.viewKind = botViewWorker
-									rb.activeBotID = b.ID
-									rb.activeWkID = wk.ID
-									r.loadRemoteBotDiff(b.ID, wk.ID)
-									bumpSig(rb.rev)
+									r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+										return h.DeleteBotGroup(ctx, g.ID)
+									}, func() {
+										if rb.activeGrpID == g.ID {
+											rb.viewKind = botViewChat
+											rb.activeGrpID = ""
+										}
+									})
 								})
-								if wkActive {
-									wkBtn.Style(s.Background(pal.SurfaceActive))
-								} else {
-									wkBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
-								}
-								wkBtn.Children(func() {
-									wkDot := pal.Success
-									if wk.Status == "running" {
-										wkDot = pal.Link
-									}
-									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(wkDot), s.NoShrink(true))
-									ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-								})
+								del.Children(func() { ui.Icon(icons.closeX).Style(s.FontSize(11), s.TextColor(pal.TextMuted)) })
+							})
+						}
+					}
+
+					// Bots section
+					ui.Row().Key("rb-sec-bots").Style(s.Width(s.Fill), s.Padding(8, 8, 4, 8), s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Text(a.t("bots.sectionBots")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+						ui.Text(strconv.Itoa(len(rb.snap.Bots))).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+					})
+					for _, bItem := range rb.snap.Bots {
+						b := bItem
+						needs := botNeedsCount(b)
+						hasRun := false
+						for _, w := range b.Workers {
+							if w.Status == "running" {
+								hasRun = true
+								break
 							}
 						}
-					})
-				}
-			})
-		})
+						if filter == 1 && needs == 0 {
+							continue
+						}
+						if filter == 2 && !hasRun {
+							continue
+						}
+						if q != "" && !strings.Contains(strings.ToLower(b.Name+" "+b.Slug), q) {
+							continue
+						}
+						firstChat := ""
+						if len(b.Chats) > 0 {
+							firstChat = b.Chats[0].ID
+						}
+						selected := rb.viewKind == botViewChat && rb.activeBotID == b.ID && rb.activeChat == firstChat
+						row := ui.ButtonBase().Key("rb-bot-"+b.ID).Label(b.Name).Style(
+							s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
+						).OnClick(func() {
+							rb.viewKind = botViewChat
+							rb.activeBotID = b.ID
+							rb.activeChat = firstChat
+							rb.soulDraftBot = b.ID
+							rb.soulDraft.Set(b.Soul)
+							rb.hbDraftBot = b.ID
+							rb.hbDraft.Set(b.Heartbeat)
+							bumpSig(rb.rev)
+						})
+						if selected {
+							row.Style(s.Background(pal.SurfaceActive))
+						} else {
+							row.Style(s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						row.Children(func() {
+							dot := pal.Success
+							if b.Paused {
+								dot = pal.TextMuted
+							} else if needs > 0 {
+								dot = pal.Warning
+							}
+							a.renderBotAvatar(pal, b.Avatar, 26, &dot)
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+									ui.Text(b.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+									ui.Text(b.Provider).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								})
+								ui.Text(r.hostLabel()).Style(s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
+							})
+							if needs > 0 {
+								components.Badge(pal.WarningBg, pal.Warning, strconv.Itoa(needs))
+							}
+							components.IconButton(pal, a.t("bots.newChat"), icons.plus, false).Key("rb-new-ch-" + b.ID).Tooltip(a.t("bots.newChat")).OnClick(func() {
+								r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+									ch, err := h.CreateBotChat(ctx, b.ID, "")
+									if err == nil {
+										r.post(ctx, func() {
+											rb.viewKind = botViewChat
+											rb.activeBotID = b.ID
+											rb.activeChat = ch.ID
+											bumpSig(rb.rev)
+										})
+									}
+									return err
+								}, nil)
+							})
+						})
 
-		// Footer status strip
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderSubtle),
-			s.Align(s.Center), s.Justify(s.SpaceBetween), s.NoShrink(true),
-		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
-				dot := pal.Success
-				if !r.online && (!rb.loaded || rb.unsupported) {
-					dot = pal.Warning
-				}
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(dot), s.NoShrink(true))
-				ui.Text(r.hostLabel()).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						// Nested Chats & Workers
+						ui.Column().Key("rb-ch-list-"+b.ID).Style(s.Width(s.Fill), s.Padding(2, 0, 6, 14), s.Gap(2)).Children(func() {
+							for ci, chItem := range b.Chats {
+								ch := chItem
+								isHome := ci == 0
+								chActive := rb.viewKind == botViewChat && rb.activeBotID == b.ID && rb.activeChat == ch.ID
+								chBtn := ui.ButtonBase().Key("rb-ch-"+b.ID+"-"+ch.ID).Group().Label(ch.Title).Style(
+									s.Width(s.Fill), s.Padding(5, 8), s.Radius(8), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
+								).OnClick(func() {
+									rb.viewKind = botViewChat
+									rb.activeBotID = b.ID
+									rb.activeChat = ch.ID
+									bumpSig(rb.rev)
+								})
+								if chActive {
+									chBtn.Style(s.Background(pal.SurfaceActive))
+								} else {
+									chBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								chBtn.Children(func() {
+									components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
+									ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+									if !isHome {
+										delBtn := ui.ButtonBase().Key("rb-ch-del-"+b.ID+"-"+ch.ID).Label(a.t("bots.deleteChat")).Style(
+											s.Width(20), s.Height(20), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(pal.DangerBg)),
+										).OnClick(func() {
+											r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+												return h.DeleteBotChat(ctx, b.ID, ch.ID)
+											}, func() {
+												if rb.activeBotID == b.ID && rb.activeChat == ch.ID && len(b.Chats) > 0 {
+													rb.activeChat = b.Chats[0].ID
+												}
+												a.showToast(a.t("bots.toastChatDeleted"))
+											})
+										})
+										if !chActive {
+											delBtn.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)))
+										}
+										delBtn.Children(func() { ui.Icon(icons.closeX).Style(s.FontSize(11), s.TextColor(pal.TextMuted)) })
+									}
+								})
+
+								for _, wkItem := range b.Workers {
+									if wkItem.ChatID != ch.ID {
+										continue
+									}
+									wk := wkItem
+									wkActive := rb.viewKind == botViewWorker && rb.activeBotID == b.ID && rb.activeWkID == wk.ID
+									wkBtn := ui.ButtonBase().Key("rb-wk-"+b.ID+"-"+wk.ID).Label(wk.Branch).Style(
+										s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
+									).OnClick(func() {
+										rb.viewKind = botViewWorker
+										rb.activeBotID = b.ID
+										rb.activeWkID = wk.ID
+										r.loadRemoteBotDiff(b.ID, wk.ID)
+										bumpSig(rb.rev)
+									})
+									if wkActive {
+										wkBtn.Style(s.Background(pal.SurfaceActive))
+									} else {
+										wkBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
+									}
+									wkBtn.Children(func() {
+										wkDot := pal.Success
+										if wk.Status == "running" {
+											wkDot = pal.Link
+										}
+										ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(wkDot), s.NoShrink(true))
+										ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+									})
+								}
+							}
+						})
+					}
+				})
 			})
-			components.GhostButton(pal, a.t("hosts.title"), nil, pal.TextSecondary, false).Key("rb-switch-host").OnClick(func() {
-				a.SettingsSection = settingsSecRemote
-				a.OpenSettings()
+
+			// Footer status strip
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderSubtle),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.NoShrink(true),
+			).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+					dot := pal.Success
+					if !r.online && (!rb.loaded || rb.unsupported) {
+						dot = pal.Warning
+					}
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(dot), s.NoShrink(true))
+					ui.Text(r.hostLabel()).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				})
+				components.GhostButton(pal, a.t("hosts.title"), nil, pal.TextSecondary, false).Key("rb-switch-host").OnClick(func() {
+					a.SettingsSection = settingsSecRemote
+					a.OpenSettings()
+				})
 			})
 		})
 	})

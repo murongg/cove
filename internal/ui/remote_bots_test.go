@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 	"encoding/json"
+	"image"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1319,4 +1320,107 @@ func TestRemoteBotsQueueStripAndAutoDrain(t *testing.T) {
 	frameUntil(t, tester, "remote queue drained", func() bool {
 		return !rb.isRunActive(chatKey) && len(rb.snap.Queues[chatKey]) == 0
 	})
+}
+
+func TestRemoteBotsTitleBarInsets(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+
+			bar := ui.TitleBar{Height: 40, Left: 78}
+			tester.SetTitleBar(bar)
+
+			tmp := t.TempDir()
+			eng, err := core.NewEngine(core.Options{
+				PrefsPath: filepath.Join(tmp, "prefs.json"),
+				HostName:  "Lab Studio",
+				Version:   "v0.99.0",
+				HookPort:  "0",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer eng.Close()
+
+			mgr, err := bots.NewManager(filepath.Join(tmp, "remote-bots"), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.WaitBackgroundRuns()
+
+			if _, err := mgr.CreateBot(bots.CreateBotInput{
+				Name:     "Remote Ops",
+				Provider: "claude",
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			auth, err := remote.NewAuthStore("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := auth.CreatePairingCode(5 * time.Minute)
+			srv := remote.NewServer(eng, auth)
+			srv.SetBots(mgr, fakeRemoteBotRunner{})
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+			// Close app before httptest.Server so SSE streams disconnect cleanly.
+			defer app.Close()
+
+			host, err := remote.PairHost(context.Background(), ts.URL, code, "Desktop TitleBar Test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.switchHost(host)
+			tester.Frame()
+			if err := tester.Click(app.t("bots.title")); err != nil {
+				t.Fatalf("click nav bots: %v", err)
+			}
+			r := app.remoteWorkspace()
+			frameUntil(t, tester, "remote bot snapshot loaded", func() bool {
+				return r != nil && r.bots != nil && len(r.bots.snap.Bots) == 1
+			})
+
+			checkStrip := func(state string) {
+				t.Helper()
+				img := tester.Image()
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "remote-bots-titlebar-"+tc.name+"-"+state+".png"), img.SubImage(image.Rect(0, 0, 580, 320)))
+				}
+				for x := 1; x < int(bar.Left); x++ {
+					if img.At(x, 20) != img.At(0, 20) {
+						t.Errorf("%s: traffic-light strip interrupted at x=%d", state, x)
+						break
+					}
+				}
+			}
+
+			checkStrip("expanded")
+			toggleLabel := app.t("tab.toggleSidebarLabel")
+			toggle, ok := tester.Find(toggleLabel)
+			if !ok || toggle.X < bar.Left {
+				t.Fatalf("expected expanded sidebar toggle clear of traffic lights (bar.Left=%.0f), found=%v rect=%v", bar.Left, ok, toggle)
+			}
+
+			if err := tester.Click(toggleLabel); err != nil {
+				t.Fatalf("collapse remote bots sidebar: %v", err)
+			}
+			tester.Advance(400 * time.Millisecond)
+			checkStrip("collapsed")
+			if !r.hidden.Peek() {
+				t.Fatalf("expected remote bots sidebar to collapse")
+			}
+			show, ok := tester.Find(toggleLabel)
+			if !ok || show.X < bar.Left || show.X > bar.Left+12 {
+				t.Fatalf("expected collapsed sidebar toggle next to window controls (bar.Left=%.0f), found=%v rect=%v", bar.Left, ok, show)
+			}
+		})
+	}
 }
