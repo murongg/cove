@@ -116,6 +116,8 @@ type botsUIState struct {
 	scrollStates   map[string]*ui.ScrollState
 	forceScroll    map[string]bool
 	transcriptHold func()
+	quote          quoteComposer
+	quoteChat      string
 
 	// P0/P1 UI state: collapsible worklog, per-chat unread dots, composer attachments.
 	expandedWorklog     map[string]bool
@@ -1503,8 +1505,22 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 		list.FollowEnd().Key("bots-scroll-" + scrollKey).TrackScroll(scrollSt)
 		hold := list.HoldPlace
 		st.transcriptHold = hold
+		if st.quoteChat != scrollKey {
+			st.quoteChat = scrollKey
+			st.quote = quoteComposer{}
+		}
+		st.quote.scroll = scrollSt
+		st.quote.jump = func(id string) bool {
+			i := slices.Index(idsMemo.Peek(), id)
+			if i < 0 {
+				return false
+			}
+			list.ScrollTo(i, s.Start)
+			return true
+		}
 		ui.OnCleanup(func() {
 			st.transcriptHold = nil
+			st.quote.jump = nil
 		})
 		if ui.Untrack(func() bool { return scrollSt.Y() < scrollSt.MaxY() }) {
 			list.HoldPlace()
@@ -1816,7 +1832,9 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							})
 						}
 					})
+					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
+					st.quote.area = area
 					area.
 						Placeholder(func() string {
 							a.sig.botsRev.Get()
@@ -1952,7 +1970,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 	})
 }
 
-func (a *App) renderBotMarkdown(b *bots.Bot, workdir, text string) {
+func (a *App) renderBotMarkdown(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir, text string) {
 	if workdir == "" && b != nil {
 		workdir = a.bots.mgr.Store().BotDir(b.Slug)
 	}
@@ -1960,7 +1978,12 @@ func (a *App) renderBotMarkdown(b *bots.Bot, workdir, text string) {
 	source := &Thread{WorktreePath: workdir}
 	defer a.bindRenderMarkdownContext(nil, source, &a.MarkdownOpts)()
 	opts := a.markdownLinkOptions(&a.MarkdownOpts, nil, source)
-	markdown.View(text, opts).Style(s.FontWeight(components.WeightRegular))
+	doc := markdown.View(text, opts).Style(s.FontWeight(components.WeightRegular))
+	sender := m.BotID
+	if b != nil {
+		sender = b.Name
+	}
+	a.botQuoteSelection(pal, doc, m, sender)
 }
 
 func (a *App) botMessageText(m bots.BotMessage) string {
@@ -2107,11 +2130,11 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 				}
 				a.markBots()
 			}, func(prose, workdir string) {
-				curBot, _, _, ok := lookup()
+				curBot, m, _, ok := lookup()
 				if !ok || curBot == nil {
 					return
 				}
-				a.renderBotMarkdown(curBot, workdir, prose)
+				a.renderBotMarkdown(pal, curBot, m, workdir, prose)
 			})
 
 			ui.DynamicOn(func() botAssistantBodySnapshot {
@@ -2135,9 +2158,9 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots.BotMessage, fullBodyText, tailText, workdir string) {
 	if strings.TrimSpace(tailText) != "" {
 		if m.Failed {
-			ui.Text(tailText).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
+			a.botQuoteSelection(pal, selectableMessage(tailText, pal.Danger), m, b.Name)
 		} else {
-			a.renderBotMarkdown(b, workdir, tailText)
+			a.renderBotMarkdown(pal, b, m, workdir, tailText)
 		}
 	}
 	a.renderBotQuestions(pal, m.ID)
@@ -2262,11 +2285,19 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 				})
 			}
 			if strings.TrimSpace(m.Text) != "" {
-				ui.Box().Style(
-					s.MaxWidth(s.Percent(82)), s.Padding(10, 14), s.Radius(18),
+				ui.Column().Style(
+					s.Gap(8), s.MaxWidth(s.Percent(82)), s.Padding(10, 14), s.Radius(18),
 					s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
 				).Children(func() {
-					ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Text))
+					q, text := splitQuote(m.Text)
+					if q.id != "" {
+						a.renderQuote(pal, "bot-"+m.ID, &a.bots.quote, q, false)
+					}
+					sender := a.botSenderLabel(m.Sender)
+					if sender == "" {
+						sender = a.t("chat.you")
+					}
+					a.botQuoteSelection(pal, selectableMessage(text, pal.Text), m, sender)
 				})
 				a.renderBotMessageCopyAction(pal, "bot-user-"+m.ID, m.Text, true)
 			}
@@ -2286,7 +2317,7 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 				}
 				a.markBots()
 			}, func(prose string) {
-				a.renderBotMarkdown(b, workdir, prose)
+				a.renderBotMarkdown(pal, b, m, workdir, prose)
 			})
 			a.renderBotAssistantTail(pal, b, m, bodyText, tailText, workdir)
 		})
@@ -2954,7 +2985,9 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			})
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
+					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
+					st.quote.area = area
 					area.
 						Placeholder(func() string {
 							a.sig.botsRev.Get()
@@ -3143,9 +3176,9 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					} else if strings.TrimSpace(m.Text) != "" {
 						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27), s.Gap(6)).Children(func() {
 							if m.Failed {
-								ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Danger))
+								a.botQuoteSelection(pal, selectableMessage(m.Text, pal.Danger), m, speakerName)
 							} else {
-								a.renderBotMarkdown(mb, "", m.Text)
+								a.renderBotMarkdown(pal, mb, m, "", m.Text)
 							}
 							if !m.Streaming {
 								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, false)
@@ -3200,7 +3233,9 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 
 			components.ComposerSurface(pal).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
+					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
+					st.quote.area = area
 					area.
 						Placeholder(func() string {
 							a.sig.botsRev.Get()
@@ -3606,6 +3641,7 @@ func (a *App) sendBotChatPrompt(botID, chatID string) {
 	if txt == "" && len(atts) == 0 {
 		return
 	}
+	txt = st.quote.take(txt)
 	st.composerDraft.Set("")
 	st.composerAttachments = nil
 	b := mgr.BotByID(botID)
@@ -3752,6 +3788,7 @@ func (a *App) sendBotWorkerPrompt(botID, workerID string) {
 	if txt == "" {
 		return
 	}
+	txt = st.quote.take(txt)
 	st.composerDraft.Set("")
 	b := mgr.BotByID(botID)
 	if b == nil {
@@ -3776,6 +3813,7 @@ func (a *App) sendBotGroupPrompt(groupID string) {
 	if txt == "" {
 		return
 	}
+	txt = st.quote.take(txt)
 	st.composerDraft.Set("")
 	if g := mgr.GroupByID(groupID); a.isBotGroupActive(g) {
 		a.enqueueBotMessage(a.botRunKey(botViewGroup, groupID), QueuedMessage{Text: txt})

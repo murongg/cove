@@ -4,6 +4,15 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.47.0 (2026-12-21)
+
+Changes since `v0.46.1`.
+
+- feat(ui): show local worktree ports and conflicts in the terminal (#320)
+- feat(inbox): organize local sessions on a task board (#314)
+- feat(chat): quote selected text in desktop agent and bot replies (#322)
+- feat(ui): recognize Feishu and common engineering platform links (#312)
+
 ## v0.46.1 (2026-12-20)
 
 Changes since `v0.46.0`.
