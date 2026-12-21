@@ -40,6 +40,9 @@ const defaultSidebarWidth = 260
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
+	restoreOpen      *ui.Signal[bool]
+	restore          *restorePreview
+	restoringDir     string
 	hosts            hostPicker
 	activePage       string
 	selectedAgent    *ui.Signal[Provider]
@@ -589,6 +592,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				seenMsgIDs[msgID] = true
 				msg := &Message{
 					ID:               msgID,
+					checkpointTree:   sm.CheckpointTree,
+					undoTree:         sm.UndoTree,
 					HandoffFrom:      Provider(sm.HandoffFrom),
 					HandoffTo:        Provider(sm.HandoffTo),
 					autoHandoff:      sm.AutoHandoff,
@@ -884,6 +889,8 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages)-start)
 	for _, m := range th.Messages[start:] {
 		sm := config.SavedMessage{
+			CheckpointTree:   m.checkpointTree,
+			UndoTree:         m.undoTree,
 			ID:               m.ID,
 			HandoffFrom:      string(m.HandoffFrom),
 			HandoffTo:        string(m.HandoffTo),
@@ -1016,6 +1023,8 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 		}
 		h = fnvMixStr(h, m.ID)
 		h = fnvMixStr(h, m.Text)
+		h = fnvMixStr(h, m.checkpointTree)
+		h = fnvMixStr(h, m.undoTree)
 		h = fnvMixStr(h, string(m.HandoffFrom))
 		h = fnvMixStr(h, string(m.HandoffTo))
 		if m.autoHandoff {
@@ -1126,6 +1135,8 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep("a")
 		}
 		writeSep(m.Text)
+		writeSep(m.checkpointTree)
+		writeSep(m.undoTree)
 		writeSep(string(m.HandoffFrom))
 		writeSep(string(m.HandoffTo))
 		if m.autoHandoff {
@@ -1741,6 +1752,7 @@ func (a *App) hasBlockingOverlayOpen() bool {
 		a.RenameTab.Open ||
 		a.ConfirmDelete.Open ||
 		a.CommitModal.Open ||
+		(a.restoreOpen != nil && a.restoreOpen.Peek()) ||
 		a.NewWorktree.Open ||
 		a.FolderImport.Open ||
 		a.Update.ModalOpen ||
@@ -2475,6 +2487,7 @@ func (a *App) View() {
 			a.renderFontPickerPopover(activePal)
 			a.renderUpdateModal(activePal)
 			a.renderAgentLogModal(activePal)
+			a.renderRestore(activePal)
 			a.renderHistoryImport(activePal)
 			a.renderBotsModals(activePal)
 			a.renderImageLightbox(activePal)
@@ -2873,7 +2886,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 		a.Sync()
 		return
 	}
-	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
+	if t == nil || a.isRemovingWorktree(t) || a.isRestoring(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
@@ -2951,7 +2964,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.focusPane(pane)
-	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
+	if t == nil || a.isRemovingWorktree(t) || a.isRestoring(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	a.setThreadUnread(t, false)
@@ -3185,7 +3198,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	if t == nil {
 		return
 	}
-	if a.isRemovingWorktree(t) {
+	if a.isRemovingWorktree(t) || a.isRestoring(t) {
 		a.toast(a.t("confirm.worktreeBusy"))
 		return
 	}

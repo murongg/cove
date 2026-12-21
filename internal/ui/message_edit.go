@@ -101,7 +101,7 @@ func (a *App) renderUserActions(pal components.Palette, pane *ChatPane, tab *Cha
 		_ = a.sig.locale.Get()
 		canEdit := tab.edit == nil && a.editableMessage(tab, t) == m
 		canCopy := strings.TrimSpace(m.Text) != ""
-		if !canEdit && !canCopy {
+		if !canEdit && !canCopy && m.checkpointTree == "" {
 			return
 		}
 		key := pane.ID + "-" + tab.ID + "-" + m.ID
@@ -115,6 +115,16 @@ func (a *App) renderUserActions(pal components.Palette, pane *ChatPane, tab *Cha
 			style.Hover(style.Opacity(1)),
 			components.HoverTransition,
 		).Children(func() {
+			if m.checkpointTree != "" {
+				components.IconButton(pal, a.t("chat.restorePreview"), icons.fileDiff, false).Key("restore-" + key).OnClick(func() {
+					a.previewRestore(t, m, m.checkpointTree, "chat.restorePreview")
+				})
+				if m.undoTree != "" {
+					components.IconButton(pal, a.t("chat.restoreUndo"), icons.refresh, false).Key("undo-restore-" + key).OnClick(func() {
+						a.previewRestore(t, m, m.undoTree, "chat.restoreUndo")
+					})
+				}
+			}
 			if canCopy {
 				copyKey := "copy-user-" + key
 				icon, label := icons.copyIcon, a.t("chat.copyMessage")

@@ -354,6 +354,8 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
+	checkpointTree     string
+	undoTree           string
 	HandoffFrom        Provider
 	HandoffTo          Provider
 	autoHandoff        bool
