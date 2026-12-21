@@ -1007,6 +1007,11 @@ func TestCreateThreadUsesSelectedModelForInitialPrompt(t *testing.T) {
 func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 	ctx := context.Background()
 	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	prefs := config.DefaultPreferences()
+	prefs.WorktreeRoot = t.TempDir()
+	if err := config.Save(prefsPath, prefs); err != nil {
+		t.Fatal(err)
+	}
 	eng, err := NewEngine(Options{PrefsPath: prefsPath, Runner: &fakeRunner{}})
 	if err != nil {
 		t.Fatal(err)
@@ -1027,7 +1032,7 @@ func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 	}
 	thPlain, err := eng.CreateThread(ctx, CreateThreadInput{
 		RepoName:      plainRepo.ID,
-		WorkspaceMode: "worktree", // should fall back to main for non-Git folders
+		WorkspaceMode: "worktree", // should fall back to main for plain non-Git folders
 		Provider:      "codex",
 		Prompt:        "Inspect folder",
 	})
@@ -1041,7 +1046,7 @@ func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 		t.Fatalf("expected empty diffs without error on plain folder, got diffs=%+v err=%v", diffs, err)
 	}
 
-	// 2. Multi-repo folder aggregates diffs from child repositories.
+	// 2. Multi-repo folder supports both main-dir aggregated diffs and isolated composite worktrees.
 	multiDir := filepath.Join(t.TempDir(), "multi-suite")
 	initTempGitRepo(t, filepath.Join(multiDir, "api"))
 	initTempGitRepo(t, filepath.Join(multiDir, "web"))
@@ -1052,26 +1057,74 @@ func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 	if !multiRepo.NonGit || len(multiRepo.SubRepos) != 2 {
 		t.Fatalf("expected multi-repo NonGit folder with 2 sub-repos, got %+v", multiRepo)
 	}
-	thMulti, err := eng.CreateThread(ctx, CreateThreadInput{
+	thMultiMain, err := eng.CreateThread(ctx, CreateThreadInput{
 		RepoName:      multiRepo.ID,
-		WorkspaceMode: "worktree",
+		WorkspaceMode: "main",
 		Provider:      "codex",
 	})
 	if err != nil {
-		t.Fatalf("CreateThread(multi): %v", err)
+		t.Fatalf("CreateThread(multi main): %v", err)
 	}
-	if thMulti.Workspace != "main" || thMulti.WorktreePath != multiRepo.Path {
-		t.Fatalf("expected multi-repo thread in main mode at %q, got %+v", multiRepo.Path, thMulti)
+	if thMultiMain.Workspace != "main" || thMultiMain.WorktreePath != multiRepo.Path {
+		t.Fatalf("expected multi-repo thread in main mode at %q, got %+v", multiRepo.Path, thMultiMain)
 	}
 	if err := os.WriteFile(filepath.Join(multiDir, "api", "README.md"), []byte("# demo\nchanged\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	diffs, err := eng.RefreshThreadDiffs(ctx, thMulti.ID)
+	diffs, err := eng.RefreshThreadDiffs(ctx, thMultiMain.ID)
 	if err != nil {
-		t.Fatalf("RefreshThreadDiffs(multi): %v", err)
+		t.Fatalf("RefreshThreadDiffs(multi main): %v", err)
 	}
 	if len(diffs) != 1 || diffs[0].Path != "api/README.md" {
 		t.Fatalf("expected aggregated api/README.md diff, got %+v", diffs)
+	}
+
+	// 3. Multi-repo composite worktree isolates changes, lists via ListWorktrees, and cleans up via DeleteThread.
+	thMultiWT, err := eng.CreateThread(ctx, CreateThreadInput{
+		RepoName:      multiRepo.ID,
+		WorkspaceMode: "worktree",
+		Provider:      "codex",
+		Prompt:        "Sync api and web schema",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread(multi worktree): %v", err)
+	}
+	if thMultiWT.Workspace != "worktree" || thMultiWT.WorktreePath == multiRepo.Path || !git.IsMultiRepoWorktree(thMultiWT.WorktreePath) {
+		t.Fatalf("expected isolated composite worktree, got %+v", thMultiWT)
+	}
+	wts, err := eng.ListWorktrees(ctx, multiRepo.ID)
+	wtStat, wtStatErr := os.Stat(thMultiWT.WorktreePath)
+	listStat := os.FileInfo(nil)
+	if len(wts) == 1 {
+		listStat, _ = os.Stat(wts[0].Path)
+	}
+	if err != nil || len(wts) != 1 || wtStatErr != nil || listStat == nil || !os.SameFile(wtStat, listStat) {
+		t.Fatalf("expected ListWorktrees to return composite worktree %q, got wts=%+v err=%v", thMultiWT.WorktreePath, wts, err)
+	}
+	wtDiffs, err := eng.RefreshThreadDiffs(ctx, thMultiWT.ID)
+	if err != nil || len(wtDiffs) != 0 {
+		t.Fatalf("composite worktree must be isolated from main-dir edits, got diffs=%+v err=%v", wtDiffs, err)
+	}
+	if err := os.WriteFile(filepath.Join(thMultiWT.WorktreePath, "web", "README.md"), []byte("# web\nisolated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtDiffs, err = eng.RefreshThreadDiffs(ctx, thMultiWT.ID)
+	if err != nil || len(wtDiffs) != 1 || wtDiffs[0].Path != "web/README.md" {
+		t.Fatalf("expected isolated web/README.md diff in composite worktree, got %+v err=%v", wtDiffs, err)
+	}
+	remInfo, err := eng.InspectWorktreeRemoval(ctx, thMultiWT.ID)
+	if err != nil || !remInfo.Dirty || remInfo.DirtyCount != 1 {
+		t.Fatalf("expected dirty removal inspection on composite worktree, got info=%+v err=%v", remInfo, err)
+	}
+	// Restore clean state and remove the composite worktree.
+	if err := os.WriteFile(filepath.Join(thMultiWT.WorktreePath, "web", "README.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.DeleteThread(ctx, thMultiWT.ID, true, false); err != nil {
+		t.Fatalf("DeleteThread(multi worktree): %v", err)
+	}
+	if _, err := os.Stat(thMultiWT.WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("expected composite worktree removed from disk, stat err=%v", err)
 	}
 }
 

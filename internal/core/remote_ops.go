@@ -125,10 +125,18 @@ func (e *Engine) ListWorktrees(ctx context.Context, repoID string) ([]WorktreeEn
 	if repo == nil {
 		return nil, ErrRepoNotFound
 	}
-	if repo.NonGit {
+	if !repo.SupportsWorktrees() {
 		return nil, nil
 	}
-	wts, err := git.ListWorktrees(ctx, repo.Path)
+	var (
+		wts []git.WorktreeInfo
+		err error
+	)
+	if repo.IsMultiRepo() {
+		wts, err = git.ListMultiRepoWorktrees(ctx, repo.Path, repo.SubRepos)
+	} else {
+		wts, err = git.ListWorktrees(ctx, repo.Path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -149,9 +157,13 @@ func (e *Engine) InspectWorktreeRemoval(ctx context.Context, threadID string) (W
 	}
 	wtPath, branch, base := th.WorktreePath, th.Branch, th.BaseBranch
 	repoRoot := ""
+	isMulti := false
+	var subRepos []string
 	for _, r := range e.repos {
 		if r.ID == th.RepoID || r.Name == th.RepoName {
 			repoRoot = r.Path
+			isMulti = r.IsMultiRepo()
+			subRepos = slices.Clone(r.SubRepos)
 			break
 		}
 	}
@@ -171,7 +183,15 @@ func (e *Engine) InspectWorktreeRemoval(ctx context.Context, threadID string) (W
 	if repoRoot == "" || wtPath == "" || repoRoot == wtPath {
 		return info, nil
 	}
-	rem, err := git.InspectWorktreeRemoval(ctx, repoRoot, wtPath, base)
+	var (
+		rem git.WorktreeRemoval
+		err error
+	)
+	if isMulti {
+		rem, err = git.InspectMultiRepoWorktreeRemoval(ctx, repoRoot, subRepos, wtPath)
+	} else {
+		rem, err = git.InspectWorktreeRemoval(ctx, repoRoot, wtPath, base)
+	}
 	if err != nil {
 		return info, err
 	}

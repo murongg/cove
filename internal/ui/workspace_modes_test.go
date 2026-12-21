@@ -750,7 +750,7 @@ func TestMultiRepoFolderImportModalBothFlows(t *testing.T) {
 		tester.Advance(400 * time.Millisecond)
 	}
 
-	// 2. Flow A: Open as single multi-repo workspace and verify aggregated diffs across child repos.
+	// 2. Flow A: Open as single multi-repo workspace (defaults to New Worktree) and switch to Main Dir to verify aggregated diffs.
 	if err := tester.Click("作为工作区打开"); err != nil {
 		t.Fatalf("click 作为工作区打开: %v", err)
 	}
@@ -760,8 +760,17 @@ func TestMultiRepoFolderImportModalBothFlows(t *testing.T) {
 	if len(app.Repos) != 1 || !app.Repos[0].isMultiRepo() || len(app.Repos[0].SubRepos) != 3 {
 		t.Fatalf("expected 1 multi-repo workspace with 3 SubRepos, got %+v", app.Repos)
 	}
+	if app.activeTab().NewSessionMode != NewSessionWorktree {
+		t.Fatalf("expected multi-repo workspace blank tab to default to NewSessionWorktree, got %v", app.activeTab().NewSessionMode)
+	}
 	if !tester.HasText("3 个仓库") {
 		t.Fatalf("expected 3 个仓库 badge on multi-repo blank canvas")
+	}
+	if err := tester.Click("主目录"); err != nil {
+		t.Fatalf("switch multi-repo blank canvas to 主目录: %v", err)
+	}
+	if app.activeTab().NewSessionMode != NewSessionMainRepo {
+		t.Fatalf("expected NewSessionMainRepo after clicking 主目录, got %v", app.activeTab().NewSessionMode)
 	}
 
 	app.activeTab().NewPrompt = "跨 api 与 web 同步字段"
@@ -1022,5 +1031,178 @@ func TestMainDirPillAndDefaultBaseBranch(t *testing.T) {
 				t.Fatalf("detached thread subheader must not show misleading %q", staleMasterPill)
 			}
 		})
+	}
+}
+
+func TestMultiRepoCompositeWorktreeLifecycle(t *testing.T) {
+	parentDir := filepath.Join(t.TempDir(), "suite-workspace")
+	initSynthGitRepo(t, filepath.Join(parentDir, "api"), "main")
+	initSynthGitRepo(t, filepath.Join(parentDir, "web"), "develop")
+	initSynthGitRepo(t, filepath.Join(parentDir, "services", "auth"), "main")
+	if err := os.WriteFile(filepath.Join(parentDir, "AGENTS.md"), []byte("# Workspace rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wtRoot := filepath.Join(t.TempDir(), "worktrees")
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+
+	runner := &captureRunner{
+		onStart: func(req agent.RunRequest) {
+			_ = os.WriteFile(filepath.Join(req.WorktreePath, "api", "README.md"), []byte("# repo\ncomposite-edit\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(req.WorktreePath, "web", "new.ts"), []byte("export const synced = true;\n"), 0o644)
+		},
+	}
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	t.Cleanup(app.Close)
+	app.PrefsPath = prefsPath
+	app.WorktreeRoot = wtRoot
+	app.Runner = runner
+	app.clearDemoData()
+	tester.Frame()
+
+	// 1. Open multi-repo parent folder as workspace -> defaults to NewSessionWorktree.
+	if err := app.OpenLocalFolder(parentDir); err != nil {
+		t.Fatalf("OpenLocalFolder(parentDir): %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("作为工作区打开"); err != nil {
+		t.Fatalf("click 作为工作区打开: %v", err)
+	}
+	tester.Frame()
+	if len(app.Repos) != 1 || !app.Repos[0].isMultiRepo() || !app.Repos[0].supportsWorktrees() {
+		t.Fatalf("expected 1 multi-repo workspace supporting worktrees, got %+v", app.Repos)
+	}
+	if app.activeTab().NewSessionMode != NewSessionWorktree {
+		t.Fatalf("expected blank tab in NewSessionWorktree, got %v", app.activeTab().NewSessionMode)
+	}
+	if !tester.HasText("新建 Worktree") || !tester.HasText("3 个仓库") {
+		t.Fatalf("expected multi-repo blank canvas to show worktree switcher and 3 个仓库 badge")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-multirepo-blank-worktree-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-multirepo-blank-worktree-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Advance(400 * time.Millisecond)
+	}
+
+	// 2. Open New Worktree modal for multi-repo workspace and create a standalone composite worktree.
+	repo := app.Repos[0]
+	app.openNewWorktreeModal(repo)
+	app.NewWorktree.BranchName = "feat/cross-modal"
+	app.sig.newWorktreeBranch.Set("feat/cross-modal")
+	app.Sync()
+	tester.Frame()
+
+	if app.NewWorktree.TargetMode != 0 {
+		t.Fatalf("expected multi-repo NewWorktree modal to default to TargetMode=0, got %d", app.NewWorktree.TargetMode)
+	}
+	wantModalHint := i18n.Tf("zh-Hans", "newWorktree.multiRepoWorktreeHint", map[string]any{"count": 3})
+	if !tester.HasText(wantModalHint) {
+		t.Fatalf("expected multi-repo worktree hint %q in NewWorktree modal", wantModalHint)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-multirepo-modal-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-multirepo-modal-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Advance(400 * time.Millisecond)
+	}
+
+	app.submitNewWorktreeModal(repo, false)
+	modalTh := app.activeThread()
+	if modalTh == nil || !modalTh.isWorktree() || modalTh.Branch != "feat/cross-modal" {
+		t.Fatalf("expected standalone composite worktree thread, got %+v", modalTh)
+	}
+	frameUntil(t, tester, "standalone composite worktree creation", func() bool {
+		return !modalTh.WorktreeCreating && git.IsMultiRepoWorktree(modalTh.WorktreePath)
+	})
+	if st, err := os.Lstat(filepath.Join(modalTh.WorktreePath, "AGENTS.md")); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected AGENTS.md symlinked into composite worktree, st=%v err=%v", st, err)
+	}
+
+	// 3. Launch a chat directly in a new composite worktree from a blank tab and verify isolated diffs.
+	blankTab := app.openBlankTab(app.focusedPane())
+	blankTab.NewRepoIdx = 0
+	blankTab.NewSessionMode = NewSessionWorktree
+	blankTab.NewPrompt = "跨仓库更新 API 和 Web"
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click(i18n.T("zh-Hans", "blank.startWorktree")); err != nil {
+		t.Fatalf("click startWorktree: %v", err)
+	}
+	chatTh := app.activeThread()
+	if chatTh == nil || !chatTh.isWorktree() || chatTh.WorktreePath == parentDir {
+		t.Fatalf("expected isolated composite worktree chat thread, got %+v", chatTh)
+	}
+	frameUntil(t, tester, "composite worktree turn and aggregated diffs", func() bool {
+		return chatTh.Status == StatusReady && chatTh.RunHandle == nil && len(chatTh.Files) == 2
+	})
+
+	// Main workspace remains clean while composite worktree has 2 isolated diffs.
+	mainChanges, err := git.MultiRepoStatusAndDiffs(context.Background(), parentDir, repo.SubRepos)
+	if err != nil || len(mainChanges) != 0 {
+		t.Fatalf("main workspace must remain untouched, got changes=%+v err=%v", mainChanges, err)
+	}
+	tester.Frame()
+	if err := tester.Click("Diff 2"); err != nil {
+		t.Fatalf("open Diff 2 panel on composite worktree: %v", err)
+	}
+	if !tester.HasText("api/README.md") || !tester.HasText("web/new.ts") {
+		t.Fatalf("expected prefixed multi-repo diff paths in composite worktree Diff panel")
+	}
+	if !tester.HasText(i18n.T("zh-Hans", "diff.deleteWorktree")) {
+		t.Fatalf("expected Delete Worktree action in composite worktree Diff footer")
+	}
+	if tester.HasText(i18n.T("zh-Hans", "diff.commitPush")) {
+		t.Fatalf("multi-repo composite worktree must hide single-repo Commit & Push button")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-multirepo-worktree-diff-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-multirepo-worktree-diff-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Advance(400 * time.Millisecond)
+	}
+
+	// 4. Delete the clean standalone composite worktree through ConfirmDelete modal and verify full cleanup.
+	modalWTPath := modalTh.WorktreePath
+	app.requestDeleteWorktree(modalTh)
+	app.Sync()
+	frameUntil(t, tester, "composite worktree removal inspection", func() bool {
+		return app.ConfirmDelete.Open && !app.ConfirmDelete.Checking
+	})
+	if app.ConfirmDelete.Err != nil || app.ConfirmDelete.Inspection.Uncommitted != 0 || app.ConfirmDelete.Inspection.Ignored != 0 {
+		t.Fatalf("expected clean composite worktree removal inspection, got err=%v insp=%+v", app.ConfirmDelete.Err, app.ConfirmDelete.Inspection)
+	}
+	app.confirmWorktreeRemoval(false)
+	frameUntil(t, tester, "composite worktree removal completion", func() bool {
+		return !app.ConfirmDelete.Open && !app.ConfirmDelete.Removing && app.threadByID(modalTh.ID) == nil
+	})
+	if _, err := os.Stat(modalWTPath); !os.IsNotExist(err) {
+		t.Fatalf("expected composite worktree dir removed on disk, stat err=%v", err)
+	}
+	// Verify remaining composite worktree is still discoverable via ListMultiRepoWorktrees.
+	remaining, err := git.ListMultiRepoWorktrees(context.Background(), parentDir, repo.SubRepos)
+	chatStat, chatStatErr := os.Stat(chatTh.WorktreePath)
+	remStat := os.FileInfo(nil)
+	if len(remaining) == 1 {
+		remStat, _ = os.Stat(remaining[0].Path)
+	}
+	if err != nil || len(remaining) != 1 || chatStatErr != nil || remStat == nil || !os.SameFile(chatStat, remStat) {
+		t.Fatalf("expected 1 remaining composite worktree (%q), got %+v err=%v", chatTh.WorktreePath, remaining, err)
 	}
 }

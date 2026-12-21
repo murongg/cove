@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -869,7 +870,8 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 						})
 				} else {
 					repo := a.repoByID(t.RepoID)
-					isNonGit := repo != nil && repo.NonGit
+					isPlainFolder := repo != nil && !repo.supportsWorktrees()
+					isMultiMain := repo != nil && repo.isMultiRepo() && t.isMainRepo()
 					branchKey := "branch-" + t.ID
 					branchCopied := a.isCopied(branchKey)
 					pillAttrs := []style.Attr{
@@ -890,7 +892,7 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					}
 					copyText := t.Branch
 					ariaLbl := "Copy branch " + t.Branch
-					if isNonGit || (t.isMainRepo() && strings.TrimSpace(t.Branch) == "") {
+					if isPlainFolder || isMultiMain || (t.isMainRepo() && strings.TrimSpace(t.Branch) == "") {
 						copyText = t.WorktreePath
 						ariaLbl = "Copy path " + t.WorktreePath
 					}
@@ -902,23 +904,23 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					}
 					branchPill.Children(func() {
 						ic := icons.branch
-						if t.isMainRepo() || isNonGit {
+						if t.isMainRepo() || isPlainFolder {
 							ic = icons.folder
 						}
 						fg := pal.TextMuted
 						lbl := t.Branch
-						if isNonGit {
-							if repo.isMultiRepo() {
-								lbl = repo.Name + " · " + a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
-							} else {
-								lbl = a.t("blank.folderPill")
-							}
+						if isMultiMain {
+							lbl = repo.Name + " · " + a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
+						} else if isPlainFolder {
+							lbl = a.t("blank.folderPill")
 						} else if t.isMainRepo() {
 							if br := strings.TrimSpace(t.Branch); br != "" {
 								lbl = a.tf("blank.mainDirPill", map[string]any{"branch": br})
 							} else {
 								lbl = a.t("blank.mainDirOnlyPill")
 							}
+						} else if strings.TrimSpace(lbl) == "" {
+							lbl = filepath.Base(filepath.Clean(t.WorktreePath))
 						}
 						if branchCopied {
 							ic = icons.check
@@ -1299,7 +1301,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 			effectiveMode = NewSessionQuick
 		} else {
 			repo = a.Repos[tab.NewRepoIdx%len(a.Repos)]
-			if repo.NonGit {
+			if !repo.supportsWorktrees() {
 				if effectiveMode != NewSessionQuick {
 					effectiveMode = NewSessionMainRepo
 				}
@@ -1309,8 +1311,10 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					effectiveMode = NewSessionExistingWorktree
 					tab.NewSessionMode = NewSessionExistingWorktree
 				}
-				bases := a.repoBranches(repo)
-				base = bases[tab.NewBranchIdx%len(bases)]
+				if !repo.NonGit {
+					bases := a.repoBranches(repo)
+					base = bases[tab.NewBranchIdx%len(bases)]
+				}
 				if effectiveMode == NewSessionExistingWorktree {
 					a.syncExistingWorktreeTarget(tab, repo)
 				}
@@ -1352,6 +1356,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					heroIcon := icons.chatIcon
 					titleText := a.t("blank.title")
 					subtitleText := a.t("blank.subtitle")
+					if effectiveMode == NewSessionWorktree && repo.isMultiRepo() {
+						subtitleText = a.tf("blank.subtitleMultiRepoWorktree", map[string]any{"count": len(repo.SubRepos)})
+					}
 					switch effectiveMode {
 					case NewSessionExistingWorktree:
 						heroIcon = icons.branch
@@ -1377,7 +1384,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 
 					ui.Column().Style(style.Width(style.Fill), style.MaxWidth(580), style.Gap(18), style.Padding(28, 0, 12, 0), style.Align(style.Center)).Children(func() {
 						renderNewChatHeading(pal, heroIcon, titleText, subtitleText)
-						if repo.NonGit {
+						if !repo.supportsWorktrees() {
 							segIdx := 0
 							if effectiveMode == NewSessionQuick {
 								segIdx = 1
@@ -1721,16 +1728,27 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 											a.openSimplePicker("repo", pane, tab, repoWrap.Bounds())
 										})
 								})
-								brWrap := ui.Box().Key("blank-br-" + tab.ID)
-								brWrap.Children(func() {
-									active := a.SimplePicker.Open && a.SimplePicker.Kind == "branch" && a.SimplePicker.TabID == tab.ID
-									components.GhostButton(pal, base+" ▾", icons.branch, pal.TextMuted, active).
-										Key("blank-br-btn-" + tab.ID).
-										OnClick(func() {
-											a.focusPane(pane)
-											a.openSimplePicker("branch", pane, tab, brWrap.Bounds())
+								if repo.isMultiRepo() {
+									ui.Row().
+										Key("blank-multirepo-wt-badge-"+tab.ID).
+										Style(style.Padding(4, 9), style.Gap(5), style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted), style.Align(style.Center)).
+										Children(func() {
+											ui.Icon(icons.branch).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+											ui.Text(a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})).
+												Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.Text), style.SingleLine(true))
 										})
-								})
+								} else {
+									brWrap := ui.Box().Key("blank-br-" + tab.ID)
+									brWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "branch" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, base+" ▾", icons.branch, pal.TextMuted, active).
+											Key("blank-br-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												a.openSimplePicker("branch", pane, tab, brWrap.Bounds())
+											})
+									})
+								}
 							}
 							if model.Provider == "" {
 								return

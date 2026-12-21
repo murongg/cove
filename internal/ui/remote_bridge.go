@@ -1622,7 +1622,7 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 		baseBranch = "main"
 	case targetRepo != nil:
 		repoID = targetRepo.ID
-		if targetRepo.NonGit {
+		if !targetRepo.supportsWorktrees() {
 			mode = "main"
 		}
 		baseBranch = strings.TrimSpace(in.BaseBranch)
@@ -1639,15 +1639,28 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 		} else if mode == "existing" && strings.TrimSpace(in.WorktreePath) != "" {
 			wsMode = WorkspaceWorktree
 			absWT := expandHome(strings.TrimSpace(in.WorktreePath))
-			info, err := git.InspectRepo(ctx, absWT)
-			if err != nil {
-				return core.Thread{}, fmt.Errorf("inspect existing worktree: %w", err)
-			}
-			wtPath = info.Root
-			if info.CurrentBranch != "" {
-				branch = info.CurrentBranch
+			if targetRepo.isMultiRepo() {
+				manifest, err := git.ReadMultiRepoWorktreeManifest(absWT)
+				if err != nil {
+					return core.Thread{}, fmt.Errorf("inspect existing composite worktree: %w", err)
+				}
+				wtPath = absWT
+				if manifest.Branch != "" {
+					branch = manifest.Branch
+				} else {
+					branch = baseBranch
+				}
 			} else {
-				branch = baseBranch
+				info, err := git.InspectRepo(ctx, absWT)
+				if err != nil {
+					return core.Thread{}, fmt.Errorf("inspect existing worktree: %w", err)
+				}
+				wtPath = info.Root
+				if info.CurrentBranch != "" {
+					branch = info.CurrentBranch
+				} else {
+					branch = baseBranch
+				}
 			}
 		} else {
 			wsMode = WorkspaceWorktree
@@ -1669,7 +1682,15 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 				return core.Thread{}, err
 			}
 			desiredBranch := "feat/" + slug
-			realBranch, realWT, _, err := git.CreateWorktree(ctx, targetRepo.Path, desiredWT, desiredBranch, baseBranch, runSetup)
+			var (
+				realBranch, realWT string
+				err                error
+			)
+			if targetRepo.isMultiRepo() {
+				realBranch, realWT, _, err = git.CreateMultiRepoWorktree(ctx, targetRepo.Path, targetRepo.SubRepos, desiredWT, desiredBranch, runSetup)
+			} else {
+				realBranch, realWT, _, err = git.CreateWorktree(ctx, targetRepo.Path, desiredWT, desiredBranch, baseBranch, runSetup)
+			}
 			if err != nil {
 				return core.Thread{}, err
 			}

@@ -107,6 +107,10 @@ func (r Repo) isMultiRepo() bool {
 	return r.NonGit && len(r.SubRepos) > 0
 }
 
+func (r Repo) supportsWorktrees() bool {
+	return !r.NonGit || r.isMultiRepo()
+}
+
 // mainDirBranch returns the branch or Jujutsu bookmark currently checked out
 // in the repository's main directory. When a real repository has been scanned
 // on a detached HEAD with no detectable working branch/bookmark, it returns ""

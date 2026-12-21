@@ -535,7 +535,7 @@ func (a *App) newBlankTab() *ChatTab {
 	mode := NewSessionWorktree
 	if len(a.Repos) == 0 {
 		mode = NewSessionQuick
-	} else if a.Repos[0].NonGit {
+	} else if !a.Repos[0].supportsWorktrees() {
 		mode = NewSessionMainRepo
 	}
 	tab := &ChatTab{

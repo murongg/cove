@@ -691,7 +691,7 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 			if !row.collapsed && row.groupCount == 0 {
 				emptyKey := "sidebar.noMatches"
 				if !row.searching && row.statusFilter == 0 {
-					if repo.NonGit {
+					if !repo.supportsWorktrees() {
 						emptyKey = "sidebar.emptyFolderSessions"
 					} else {
 						emptyKey = "sidebar.emptyWorktrees"
@@ -887,7 +887,7 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 			}
 
 			addWtLbl := a.tf("sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name})
-			if repo.NonGit {
+			if !repo.supportsWorktrees() {
 				addWtLbl = a.tf("sidebar.newSessionInFolder", map[string]any{"name": repo.Name})
 			}
 			addWtBtn := ui.ButtonBase().Key("add-wt-"+repo.ID).

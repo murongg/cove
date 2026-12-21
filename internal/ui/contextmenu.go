@@ -585,12 +585,8 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 					ui.Icon(icons.folder).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
 					ui.Text(repo.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				})
-				if repo.NonGit {
-					badgeLbl := a.t("sidebar.folderBadge")
-					if repo.isMultiRepo() {
-						badgeLbl = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)})
-					}
-					components.Badge(pal.SurfaceMuted, pal.TextMuted, badgeLbl)
+				if !repo.supportsWorktrees() {
+					components.Badge(pal.SurfaceMuted, pal.TextMuted, a.t("sidebar.folderBadge"))
 					return
 				}
 				modeSig := ui.NewSignal(a.NewWorktree.TargetMode)
@@ -616,7 +612,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 		ui.Show(func() bool {
 			a.sig.overlayRev.Get()
 			repo := a.repoByID(a.NewWorktree.RepoID)
-			return repo != nil && !repo.NonGit && a.NewWorktree.TargetMode == 0
+			return repo != nil && repo.supportsWorktrees() && a.NewWorktree.TargetMode == 0
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				ui.Text(a.t("newWorktree.branchLabel")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
@@ -653,7 +649,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 			}
 			prov := a.NewWorktree.Provider
 
-			if repo.NonGit || a.NewWorktree.TargetMode == 1 {
+			if !repo.supportsWorktrees() || a.NewWorktree.TargetMode == 1 {
 				components.Inset(pal).Style(s.Padding(10, 12), s.Gap(5)).Children(func() {
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.Icon(icons.folder).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
@@ -673,6 +669,18 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 						}
 					}
 					ui.Text(hintText).Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary))
+				})
+			} else if repo.isMultiRepo() {
+				components.Inset(pal).Style(s.Padding(10, 12), s.Gap(6)).Children(func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+							ui.Text(repo.Path).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+						})
+						components.Badge(pal.Surface, pal.TextSecondary, a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(repo.SubRepos)}))
+					})
+					ui.Text(a.tf("newWorktree.multiRepoWorktreeHint", map[string]any{"count": len(repo.SubRepos)})).
+						Style(s.FontSize(11.5), s.TextColor(pal.TextSecondary))
 				})
 			} else {
 				// Base branch trigger.

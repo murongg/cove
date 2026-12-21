@@ -563,8 +563,8 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		return Thread{}, ErrRepoNotFound
 	}
 
-	if targetRepo != nil && targetRepo.NonGit && workspaceMode == "worktree" {
-		// Non-Git and multi-repo parent folders cannot create Git worktrees; run directly in the directory.
+	if targetRepo != nil && !targetRepo.SupportsWorktrees() && workspaceMode == "worktree" {
+		// Plain non-Git folders cannot create Git worktrees; run directly in the directory.
 		workspaceMode = "main"
 	}
 
@@ -595,13 +595,24 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		repoName = targetRepo.Name
 		if workspaceMode == "existing" && strings.TrimSpace(in.WorktreePath) != "" {
 			wtPath := expandHomeDir(strings.TrimSpace(in.WorktreePath))
-			info, err := git.InspectRepo(ctx, wtPath)
-			if err != nil {
-				return Thread{}, fmt.Errorf("inspect existing worktree: %w", err)
-			}
-			worktreePath = info.Root
-			if info.CurrentBranch != "" {
-				branch = info.CurrentBranch
+			if targetRepo.IsMultiRepo() {
+				manifest, err := git.ReadMultiRepoWorktreeManifest(wtPath)
+				if err != nil {
+					return Thread{}, fmt.Errorf("inspect existing composite worktree: %w", err)
+				}
+				worktreePath = wtPath
+				if manifest.Branch != "" {
+					branch = manifest.Branch
+				}
+			} else {
+				info, err := git.InspectRepo(ctx, wtPath)
+				if err != nil {
+					return Thread{}, fmt.Errorf("inspect existing worktree: %w", err)
+				}
+				worktreePath = info.Root
+				if info.CurrentBranch != "" {
+					branch = info.CurrentBranch
+				}
 			}
 			workspaceMode = "worktree"
 		} else if workspaceMode == "worktree" {
@@ -611,7 +622,15 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 			}
 			desiredBranch := "feat/" + slug
 			desiredPath := filepath.Join(expandHomeDir(wtRoot), filepath.Base(targetRepo.Path), slug)
-			actualBranch, actualPath, _, err := git.CreateWorktree(ctx, targetRepo.Path, desiredPath, desiredBranch, baseBranch, runSetup)
+			var (
+				actualBranch, actualPath string
+				err                      error
+			)
+			if targetRepo.IsMultiRepo() {
+				actualBranch, actualPath, _, err = git.CreateMultiRepoWorktree(ctx, targetRepo.Path, targetRepo.SubRepos, desiredPath, desiredBranch, runSetup)
+			} else {
+				actualBranch, actualPath, _, err = git.CreateWorktree(ctx, targetRepo.Path, desiredPath, desiredBranch, baseBranch, runSetup)
+			}
 			if err != nil {
 				return Thread{}, fmt.Errorf("create worktree: %w", err)
 			}
@@ -999,10 +1018,14 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 	if removeWorktree && (th.Workspace == "" || th.Workspace == "worktree") {
 		var repoPath string
 		base := th.BaseBranch
+		isMulti := false
+		var subRepos []string
 		for _, r := range e.repos {
 			if r.ID == th.RepoID {
 				repoPath = r.Path
 				base = firstNonEmptyStr(base, r.BaseBranch)
+				isMulti = r.IsMultiRepo()
+				subRepos = slices.Clone(r.SubRepos)
 				break
 			}
 		}
@@ -1026,11 +1049,19 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 		e.mu.Unlock()
 		// A disconnected client must not interrupt Git between removing the
 		// checkout and the engine reconciling its saved sessions.
-		remove := git.RemoveWorktree
-		if discardIgnored {
-			remove = git.RemoveWorktreeIncludingIgnored
+		removeCtx := context.WithoutCancel(ctx)
+		var err error
+		if isMulti {
+			if discardIgnored {
+				_, err = git.RemoveMultiRepoWorktreeIncludingIgnored(removeCtx, repoPath, subRepos, path)
+			} else {
+				_, err = git.RemoveMultiRepoWorktree(removeCtx, repoPath, subRepos, path)
+			}
+		} else if discardIgnored {
+			_, err = git.RemoveWorktreeIncludingIgnored(removeCtx, repoPath, path, base)
+		} else {
+			_, err = git.RemoveWorktree(removeCtx, repoPath, path, base)
 		}
-		_, err := remove(context.WithoutCancel(ctx), repoPath, path, base)
 		e.mu.Lock()
 		delete(e.removingWorktrees, path)
 		if err != nil {

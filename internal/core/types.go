@@ -33,6 +33,16 @@ type Repo struct {
 	SubRepos   []string `json:"sub_repos,omitempty"`
 }
 
+// IsMultiRepo reports whether r is a non-Git parent workspace containing child Git repos.
+func (r Repo) IsMultiRepo() bool {
+	return r.NonGit && len(r.SubRepos) > 0
+}
+
+// SupportsWorktrees reports whether r can create isolated worktrees (single Git repo or multi-repo workspace).
+func (r Repo) SupportsWorktrees() bool {
+	return !r.NonGit || r.IsMultiRepo()
+}
+
 // PlanStep represents one checklist item inside an assistant turn.
 type PlanStep struct {
 	ID     string `json:"id"`

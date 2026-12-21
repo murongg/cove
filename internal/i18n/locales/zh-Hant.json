@@ -1102,6 +1102,8 @@
   "chat.emptySubtitleMultiRepo": "已連線包含 {count} 個子 Git 儲存庫的父資料夾，傳送訊息即可讓 {agent} 跨儲存庫協作。",
   "newWorktree.folderHint": "直接在本機資料夾中執行（非 Git 儲存庫，不建立 Worktree）。",
   "newWorktree.multiRepoHint": "直接在父資料夾中跨 {count} 個子 Git 儲存庫執行，Diff 面板彙整各儲存庫變更。",
+  "newWorktree.multiRepoWorktreeHint": "為全部 {count} 個子儲存庫分別基於各自目前分支建立隔離複合 Worktree，並映射父資料夾中的非儲存庫檔案。",
+  "blank.subtitleMultiRepoWorktree": "為 {count} 個子儲存庫並行建立隔離複合 Worktree，並執行所選本機 Agent",
   "reply.openedInFolder": "已將 {model} 直接連線至本機資料夾 {folder}。",
   "folderImport.title": "偵測到多個 Git 儲存庫",
   "folderImport.openAsWorkspace": "作為單一多儲存庫工作區開啟",

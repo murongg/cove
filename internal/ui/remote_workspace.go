@@ -939,7 +939,7 @@ func (r *remoteWorkspace) creation() (core.CreateThreadInput, bool) {
 			if in.RepoName == "" {
 				in.RepoName = repo.Name
 			}
-			if repo.NonGit && (in.WorkspaceMode == "worktree" || in.WorkspaceMode == "existing") {
+			if !repo.SupportsWorktrees() && (in.WorkspaceMode == "worktree" || in.WorkspaceMode == "existing") {
 				return in, false
 			}
 			if in.WorkspaceMode == "worktree" {

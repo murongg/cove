@@ -1102,6 +1102,8 @@
   "chat.emptySubtitleMultiRepo": "{count}개의 Git 저장소가 포함된 폴더에 연결되었습니다. {agent}와 여러 저장소를 함께 작업하세요.",
   "newWorktree.folderHint": "Git Worktree 없이 이 로컬 폴더에서 직접 실행합니다.",
   "newWorktree.multiRepoHint": "상위 폴더에서 {count}개 Git 저장소를 함께 실행하고 변경 사항을 통합 표시합니다.",
+  "newWorktree.multiRepoWorktreeHint": "{count}개 모든 하위 저장소에 대해 각 현재 브랜치에서 격리된 복합 Worktree를 생성합니다.",
+  "blank.subtitleMultiRepoWorktree": "{count}개 하위 저장소에 걸친 격리된 복합 Worktree를 생성하고 선택한 로컬 에이전트를 실행합니다",
   "reply.openedInFolder": "{model}을(를) {folder}에 직접 연결했습니다.",
   "folderImport.title": "여러 Git 저장소 발견됨",
   "folderImport.openAsWorkspace": "단일 워크스페이스로 열기",

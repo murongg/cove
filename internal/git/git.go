@@ -315,7 +315,12 @@ func MultiRepoStatusAndDiffs(ctx context.Context, workspaceRoot string, subRepoR
 		return nil, fmt.Errorf("workspace directory not found: %s", root)
 	}
 	rels := subRepoRels
-	if len(rels) == 0 {
+	if manifest, err := ReadMultiRepoWorktreeManifest(root); err == nil && len(manifest.SubRepos) > 0 {
+		rels = make([]string, 0, len(manifest.SubRepos))
+		for _, sub := range manifest.SubRepos {
+			rels = append(rels, sub.RelPath)
+		}
+	} else if len(rels) == 0 {
 		rels = DiscoverSubRepoRelPaths(root)
 	}
 	if len(rels) == 0 {
@@ -348,8 +353,19 @@ func MultiRepoFileDiffAgainstBase(ctx context.Context, workspaceRoot string, sub
 		return nil, nil
 	}
 	root := expandHome(workspaceRoot)
+	baseByRel := map[string]string{}
 	rels := subRepoRels
-	if len(rels) == 0 {
+	if manifest, err := ReadMultiRepoWorktreeManifest(root); err == nil && len(manifest.SubRepos) > 0 {
+		rels = make([]string, 0, len(manifest.SubRepos))
+		for _, sub := range manifest.SubRepos {
+			clean := strings.Trim(filepath.ToSlash(strings.TrimSpace(sub.RelPath)), "/")
+			if clean == "" {
+				continue
+			}
+			rels = append(rels, clean)
+			baseByRel[clean] = sub.BaseBranch
+		}
+	} else if len(rels) == 0 {
 		rels = DiscoverSubRepoRelPaths(root)
 	}
 	for _, rel := range rels {
@@ -362,7 +378,7 @@ func MultiRepoFileDiffAgainstBase(ctx context.Context, workspaceRoot string, sub
 			continue
 		}
 		inner := strings.TrimPrefix(target, prefix)
-		ch, err := FileDiffAgainstBase(ctx, filepath.Join(root, filepath.FromSlash(cleanRel)), "", inner)
+		ch, err := FileDiffAgainstBase(ctx, filepath.Join(root, filepath.FromSlash(cleanRel)), baseByRel[cleanRel], inner)
 		if err != nil || ch == nil {
 			return ch, err
 		}

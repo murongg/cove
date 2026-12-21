@@ -371,14 +371,18 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 								row := ui.ButtonBase().Key("pick-repo-" + repo.ID).Label(repo.Name).Style(rowAttrs...).OnClick(func() {
 									tab.NewRepoIdx = idx
 									pickedRepo := a.Repos[idx]
-									if pickedRepo.NonGit {
+									if !pickedRepo.supportsWorktrees() {
 										tab.NewBranchIdx = 0
 										if tab.NewSessionMode != NewSessionQuick {
 											tab.NewSessionMode = NewSessionMainRepo
 										}
 										tab.clearWorktreeTarget()
 									} else {
-										tab.NewBranchIdx = a.preferredBranchIndex(pickedRepo)
+										if pickedRepo.NonGit {
+											tab.NewBranchIdx = 0
+										} else {
+											tab.NewBranchIdx = a.preferredBranchIndex(pickedRepo)
+										}
 										if tab.NewSessionMode == NewSessionExistingWorktree {
 											tab.clearWorktreeTarget()
 											a.syncExistingWorktreeTarget(tab, pickedRepo)

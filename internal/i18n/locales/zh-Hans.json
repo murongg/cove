@@ -1102,6 +1102,8 @@
   "chat.emptySubtitleMultiRepo": "已连接包含 {count} 个子 Git 仓库的父目录，发消息即可让 {agent} 跨仓库协作并汇总 Diff。",
   "newWorktree.folderHint": "直接在本地文件夹中运行（非 Git 仓库，不创建 Worktree）。",
   "newWorktree.multiRepoHint": "直接在父目录中跨 {count} 个子 Git 仓库运行，Diff 面板聚合显示各仓库变更。",
+  "newWorktree.multiRepoWorktreeHint": "为全部 {count} 个子仓库分别基于各自当前分支创建隔离复合 Worktree，并映射父目录中的非仓库文件。",
+  "blank.subtitleMultiRepoWorktree": "为 {count} 个子仓库并行创建隔离复合 Worktree，并运行所选本机 Agent",
   "reply.openedInFolder": "已将 {model} 直接连接到本地目录 {folder}。",
   "folderImport.title": "检测到多个 Git 仓库",
   "folderImport.openAsWorkspace": "作为单个多仓库工作区打开",

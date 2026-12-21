@@ -53,10 +53,18 @@ func (d *desktopRemoteAdapter) ListWorktrees(ctx context.Context, repoID string)
 	if !found {
 		return nil, core.ErrRepoNotFound
 	}
-	if repo.NonGit {
+	if !repo.supportsWorktrees() {
 		return nil, nil
 	}
-	wts, err := git.ListWorktrees(ctx, repo.Path)
+	var (
+		wts []git.WorktreeInfo
+		err error
+	)
+	if repo.isMultiRepo() {
+		wts, err = git.ListMultiRepoWorktrees(ctx, repo.Path, repo.SubRepos)
+	} else {
+		wts, err = git.ListWorktrees(ctx, repo.Path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +82,8 @@ func (d *desktopRemoteAdapter) InspectWorktreeRemoval(ctx context.Context, threa
 		branch       string
 		base         string
 		repoRoot     string
+		isMulti      bool
+		subRepos     []string
 		busySiblings int
 	)
 	if err := d.app.runOnUISync(ctx, false, func() {
@@ -85,6 +95,8 @@ func (d *desktopRemoteAdapter) InspectWorktreeRemoval(ctx context.Context, threa
 		wtPath, branch, base = th.WorktreePath, th.Branch, th.BaseBranch
 		if r := d.app.repoByID(th.RepoID); r != nil {
 			repoRoot = r.Path
+			isMulti = r.isMultiRepo()
+			subRepos = slices.Clone(r.SubRepos)
 		}
 		for _, other := range d.app.Threads {
 			if other.ID != th.ID && other.WorktreePath == wtPath && (other.Status == StatusRunning || other.Status == StatusWaiting) {
@@ -105,7 +117,15 @@ func (d *desktopRemoteAdapter) InspectWorktreeRemoval(ctx context.Context, threa
 	if repoRoot == "" || wtPath == "" || repoRoot == wtPath {
 		return info, nil
 	}
-	rem, err := git.InspectWorktreeRemoval(ctx, repoRoot, wtPath, base)
+	var (
+		rem git.WorktreeRemoval
+		err error
+	)
+	if isMulti {
+		rem, err = git.InspectMultiRepoWorktreeRemoval(ctx, repoRoot, subRepos, wtPath)
+	} else {
+		rem, err = git.InspectWorktreeRemoval(ctx, repoRoot, wtPath, base)
+	}
 	if err != nil {
 		return info, err
 	}

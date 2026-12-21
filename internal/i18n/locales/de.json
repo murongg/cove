@@ -1102,6 +1102,8 @@
   "chat.emptySubtitleMultiRepo": "Mit diesem Ordner über {count} Git-Repositories verbunden. Schreibe {agent}, um repo-übergreifend zu arbeiten.",
   "newWorktree.folderHint": "Läuft direkt in diesem lokalen Ordner ohne Git-Worktrees.",
   "newWorktree.multiRepoHint": "Läuft im übergeordneten Ordner über {count} Git-Repositories mit zusammengefassten Diffs.",
+  "newWorktree.multiRepoWorktreeHint": "Erstellt ein isoliertes kombiniertes Worktree für alle {count} Unter-Repositories ab dem jeweiligen aktuellen Branch.",
+  "blank.subtitleMultiRepoWorktree": "Erstellt ein isoliertes kombiniertes Worktree für {count} Unter-Repositories und startet den ausgewählten lokalen Agenten",
   "reply.openedInFolder": "{model} direkt mit {folder} verbunden.",
   "folderImport.title": "Mehrere Git-Repositories gefunden",
   "folderImport.openAsWorkspace": "Als einzelnen Arbeitsbereich öffnen",

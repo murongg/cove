@@ -1102,6 +1102,8 @@
   "chat.emptySubtitleMultiRepo": "Conectado a esta carpeta con {count} repositorios Git. Escribe a {agent} para trabajar entre repositorios.",
   "newWorktree.folderHint": "Se ejecuta directamente en esta carpeta local sin worktrees de Git.",
   "newWorktree.multiRepoHint": "Se ejecuta en la carpeta padre abarcando {count} repositorios Git con diffs agregados.",
+  "newWorktree.multiRepoWorktreeHint": "Crea un worktree compuesto aislado para los {count} repositorios hijos desde la rama actual de cada uno.",
+  "blank.subtitleMultiRepoWorktree": "Crea un worktree compuesto aislado para {count} repositorios hijos y ejecuta el agente local seleccionado",
   "reply.openedInFolder": "{model} conectado directamente a {folder}.",
   "folderImport.title": "Se encontraron varios repositorios Git",
   "folderImport.openAsWorkspace": "Abrir como un único espacio de trabajo",

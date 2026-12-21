@@ -1102,6 +1102,8 @@
   "chat.emptySubtitleMultiRepo": "Connected to this folder across {count} Git repositories. Message {agent} to inspect, edit, or run commands.",
   "newWorktree.folderHint": "Runs directly inside this local folder without Git worktrees.",
   "newWorktree.multiRepoHint": "Runs in the parent folder across {count} Git repositories with aggregated diffs.",
+  "newWorktree.multiRepoWorktreeHint": "Creates an isolated composite worktree for all {count} child repositories from each repo’s current branch.",
+  "blank.subtitleMultiRepoWorktree": "Creates an isolated composite worktree across {count} child repositories and runs your selected local agent",
   "reply.openedInFolder": "Connected {model} directly to {folder}.",
   "folderImport.title": "Multiple Git Repositories Found",
   "folderImport.openAsWorkspace": "Open as single workspace",

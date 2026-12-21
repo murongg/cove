@@ -1102,6 +1102,8 @@
   "chat.emptySubtitleMultiRepo": "{count} 個の Git リポジトリを含む親フォルダに接続されています。{agent} で横断作業を行えます。",
   "newWorktree.folderHint": "Git Worktree を作成せず、このローカルフォルダ内で直接実行します。",
   "newWorktree.multiRepoHint": "親フォルダ内で {count} 個の Git リポジトリを横断実行し、差分を集約表示します。",
+  "newWorktree.multiRepoWorktreeHint": "{count} 個すべてのサブ リポジトリに対し、それぞれの現在のブランチから独立した複合 Worktree を作成します。",
+  "blank.subtitleMultiRepoWorktree": "{count} 個のサブ リポジトリにわたる独立した複合 Worktree を作成し、選択したローカルエージェントを実行します",
   "reply.openedInFolder": "{model} を {folder} に直接接続しました。",
   "folderImport.title": "複数の Git リポジトリを検出しました",
   "folderImport.openAsWorkspace": "単一のワークスペースとして開く",

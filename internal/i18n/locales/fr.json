@@ -1102,6 +1102,8 @@
   "chat.emptySubtitleMultiRepo": "Connecté à ce dossier couvrant {count} dépôts Git. Écrivez à {agent} pour travailler sur plusieurs dépôts.",
   "newWorktree.folderHint": "S’exécute directement dans ce dossier local sans worktree Git.",
   "newWorktree.multiRepoHint": "S’exécute dans le dossier parent sur {count} dépôts Git avec diffs agrégés.",
+  "newWorktree.multiRepoWorktreeHint": "Crée un worktree composite isolé pour les {count} dépôts enfants à partir de la branche courante de chacun.",
+  "blank.subtitleMultiRepoWorktree": "Crée un worktree composite isolé pour {count} dépôts enfants et exécute l’agent local sélectionné",
   "reply.openedInFolder": "{model} connecté directement à {folder}.",
   "folderImport.title": "Plusieurs dépôts Git détectés",
   "folderImport.openAsWorkspace": "Ouvrir comme espace unique",

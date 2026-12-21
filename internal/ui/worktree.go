@@ -119,10 +119,19 @@ func (a *App) inspectWorktreeRemoval(t *Thread) {
 		return
 	}
 	root, path, base := repo.Path, t.WorktreePath, worktreeBase(t, repo)
+	isMulti, subRepos := repo.isMultiRepo(), slices.Clone(repo.SubRepos)
 	request := a.nextID("delete")
 	state.request = request
 	go func() {
-		inspection, err := git.InspectWorktreeRemoval(context.Background(), root, path, base)
+		var (
+			inspection git.WorktreeRemoval
+			err        error
+		)
+		if isMulti {
+			inspection, err = git.InspectMultiRepoWorktreeRemoval(context.Background(), root, subRepos, path)
+		} else {
+			inspection, err = git.InspectWorktreeRemoval(context.Background(), root, path, base)
+		}
 		a.runOnUI(func() {
 			if a.ConfirmDelete.request != request {
 				return
@@ -180,13 +189,25 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 	}
 	a.removingWorktrees[key] = true
 	root, path, base := repo.Path, t.WorktreePath, worktreeBase(t, repo)
-	remove := git.RemoveWorktree
-	if discardIgnored {
-		remove = git.RemoveWorktreeIncludingIgnored
-	}
+	isMulti, subRepos := repo.isMultiRepo(), slices.Clone(repo.SubRepos)
 	go func() {
 		// Finish reconciling desktop state even if a remote caller disconnects.
-		result, err := remove(context.WithoutCancel(ctx), root, path, base)
+		removeCtx := context.WithoutCancel(ctx)
+		var (
+			result git.WorktreeRemoval
+			err    error
+		)
+		if isMulti {
+			if discardIgnored {
+				result, err = git.RemoveMultiRepoWorktreeIncludingIgnored(removeCtx, root, subRepos, path)
+			} else {
+				result, err = git.RemoveMultiRepoWorktree(removeCtx, root, subRepos, path)
+			}
+		} else if discardIgnored {
+			result, err = git.RemoveWorktreeIncludingIgnored(removeCtx, root, path, base)
+		} else {
+			result, err = git.RemoveWorktree(removeCtx, root, path, base)
+		}
 		a.runOnUI(func() {
 			delete(a.removingWorktrees, key)
 			// Keep sibling sessions and their history until Git removes the checkout.
