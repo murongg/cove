@@ -28,6 +28,7 @@ type paletteItem struct {
 	provider Provider
 	hasProv  bool
 	run      func()
+	keepOpen bool
 }
 
 // OpenCommandPalette opens the global Cmd+K command palette with fresh selection.
@@ -394,12 +395,35 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 func (a *App) renderCommandPalette(pal components.Palette) {
 	c := ui.Current()
 	ui.Show(func() bool { return a.sig.cmdPaletteOpen.Get() }, func() {
+		matches := a.messageResults()
+		const batch = 50
+		limit := ui.NewSignal(batch)
+		ui.Watch(a.sig.cmdPaletteQuery.Get, func(_, _ string) { limit.Set(batch) })
 		// Memoize filtered palette items across the results list, footer count,
 		// and keyboard shortcuts so each keystroke builds the list once.
 		paletteItems := ui.NewMemoFunc(func() []paletteItem {
 			a.CommandPalette.Query = a.sig.cmdPaletteQuery.Get()
 			a.sig.overlayRev.Get()
-			return a.buildCommandPaletteItems()
+			items := a.buildCommandPaletteItems()
+			hits := matches.Get()
+			group := a.t("cmdPalette.groupMessages")
+			for _, hit := range hits[:min(len(hits), limit.Get())] {
+				th := hit.thread
+				title, _ := sessionDisplayLabel(th, th.shortBranch())
+				items = append(items, paletteItem{
+					id:    "message-" + itoa(len(th.ID)) + "-" + th.ID + "-" + hit.message.ID,
+					group: group, label: hit.text, subtitle: title,
+					provider: th.Provider, hasProv: true,
+					run: func() { a.revealMessage(hit) },
+				})
+			}
+			if len(hits) > limit.Get() {
+				items = append(items, paletteItem{
+					id: "more-messages", group: group, label: a.t("cmdPalette.moreMessages"),
+					keepOpen: true, run: func() { limit.Set(limit.Peek() + batch) },
+				})
+			}
+			return items
 		}, func(x, y []paletteItem) bool {
 			if len(x) != len(y) {
 				return false
@@ -411,6 +435,14 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 			}
 			return true
 		})
+		runItem := func(item paletteItem) {
+			if !item.keepOpen {
+				a.closeCommandPalette()
+			}
+			if item.run != nil {
+				item.run()
+			}
+		}
 		runSelected := func() {
 			items := paletteItems.Get()
 			if len(items) == 0 {
@@ -423,11 +455,7 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 			if sel >= len(items) {
 				sel = len(items) - 1
 			}
-			fn := items[sel].run
-			a.closeCommandPalette()
-			if fn != nil {
-				fn()
-			}
+			runItem(items[sel])
 		}
 
 		ui.Overlay(func() {
@@ -529,7 +557,11 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 									items := paletteItems.Get()
 									if len(items) == 0 {
 										ui.Box().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-											ui.Text(a.t("cmdPalette.empty")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+											label := a.t("cmdPalette.empty")
+											if matches.Get() == nil {
+												label = a.t("tool.searching")
+											}
+											ui.Text(label).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 										})
 										return
 									}
@@ -583,12 +615,11 @@ func (a *App) renderCommandPalette(pal components.Palette) {
 												a.sig.cmdPaletteSelected.Set(i)
 											}
 										}).OnClick(func() {
-											fn := item.run
-											a.closeCommandPalette()
-											if fn != nil {
-												fn()
-											}
+											runItem(item)
 										})
+										if item.keepOpen {
+											row.KeepFocus()
+										}
 										row.Children(func() {
 											ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 												if item.hasProv {
