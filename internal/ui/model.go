@@ -356,6 +356,7 @@ type ApprovalCard struct {
 type Message struct {
 	checkpointTree     string
 	undoTree           string
+	CreatedAt          time.Time
 	HandoffFrom        Provider
 	HandoffTo          Provider
 	autoHandoff        bool
@@ -473,6 +474,7 @@ type Thread struct {
 	HandoffGoal       string
 	cacheGeneration   string
 	Unread            bool
+	TaskDone          bool
 	manualUnread      bool // Runtime-only: true when explicitly marked unread by the user.
 	ID                string
 	RepoID            string

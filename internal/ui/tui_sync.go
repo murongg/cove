@@ -265,6 +265,7 @@ func (a *App) mergeSessionTranscript(th *Thread, tr agent.SessionTranscript) boo
 			continue
 		}
 		th.Messages = append(th.Messages, msg)
+		th.TaskDone = false
 		changed = true
 	}
 	return changed

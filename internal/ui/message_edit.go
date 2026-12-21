@@ -44,9 +44,11 @@ func (a *App) beginMessageEdit(pane *ChatPane, tab *ChatTab, t *Thread, m *Messa
 	tab.edit = &messageEdit{
 		target:       m,
 		messageCount: len(t.Messages),
-		draft:        QueuedMessage{Text: tab.ComposerInput, QuotedRefs: tab.QuotedRefs, Attachments: tab.Attachments},
+		draft:        QueuedMessage{Text: tab.quote.take(tab.ComposerInput), QuotedRefs: tab.QuotedRefs, Attachments: tab.Attachments},
 	}
-	tab.ComposerInput, tab.QuotedRefs, tab.Attachments = m.Text, nil, cloneAttachments(m.Attachments)
+	q, body := splitQuote(m.Text)
+	tab.quote.signal().Set(q)
+	tab.ComposerInput, tab.QuotedRefs, tab.Attachments = body, nil, cloneAttachments(m.Attachments)
 	a.markChat()
 	return true
 }
@@ -54,7 +56,9 @@ func (a *App) beginMessageEdit(pane *ChatPane, tab *ChatTab, t *Thread, m *Messa
 func (a *App) finishMessageEdit(tab *ChatTab) {
 	draft := tab.edit.draft
 	tab.edit = nil
-	tab.ComposerInput, tab.QuotedRefs, tab.Attachments = draft.Text, draft.QuotedRefs, draft.Attachments
+	q, body := splitQuote(draft.Text)
+	tab.quote.signal().Set(q)
+	tab.ComposerInput, tab.QuotedRefs, tab.Attachments = body, draft.QuotedRefs, draft.Attachments
 	a.markChat()
 }
 
