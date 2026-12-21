@@ -201,6 +201,20 @@ func addJJWorkspace(ctx context.Context, root, dir, branch, base string) error {
 	if _, err := runGit(ctx, root, "check-ref-format", "--branch", branch); err != nil {
 		return err
 	}
+	// jj can create a bookmark even when Git cannot export it as a branch.
+	refs, err := runGit(ctx, root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin")
+	if err != nil {
+		return err
+	}
+	for ref := range strings.SplitSeq(refs, "\n") {
+		name, local := strings.CutPrefix(ref, "refs/heads/")
+		if !local {
+			name = strings.TrimPrefix(ref, "refs/remotes/origin/")
+		}
+		if strings.HasPrefix(branch, name+"/") || strings.HasPrefix(name, branch+"/") {
+			return fmt.Errorf("jj bookmark %q conflicts with Git ref %q", branch, ref)
+		}
+	}
 	rev := "root()"
 	if base != "" {
 		sha, err := runGit(ctx, root, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
@@ -227,6 +241,16 @@ func commitJJ(ctx context.Context, dir, branch, message string, push bool) (stri
 	current, err := writeJJ(ctx, dir, "log", "--no-graph", "-r", "@", "-T", `empty ++ "\x1f" ++ conflict ++ "\x1f" ++ local_bookmarks.map(|b| b.name()).join("\n")`)
 	if err != nil {
 		return "", false, err
+	}
+	// A colocated jj snapshot marks new files intent-to-add in Git. Files it
+	// skips (e.g. over snapshot.max-new-file-size) stay untracked even on success.
+	untracked, err := runGit(ctx, dir, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", false, err
+	}
+	if untracked != "" {
+		file, _, _ := strings.Cut(untracked, "\x00")
+		return "", false, fmt.Errorf("jj did not snapshot %q. Check jj status and track or ignore the file before committing", file)
 	}
 	fields := strings.Split(current, "\x1f")
 	if len(fields) != 3 || fields[1] != "false" || (fields[0] != "true" && fields[0] != "false") {

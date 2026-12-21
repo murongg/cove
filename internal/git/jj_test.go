@@ -173,6 +173,29 @@ func TestJJLifecycle(t *testing.T) {
 	if _, changed, err := CommitWithPushStatus(ctx, path, branch, "nothing", true); err != nil || changed {
 		t.Fatal("repeat push", err)
 	}
+	large := filepath.Join(path, "oversized")
+	if err := os.WriteFile(large, make([]byte, 2<<20), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := git(path, "rev-parse", "HEAD")
+	if _, _, err := CommitWithPushStatus(ctx, path, branch, "large only", false); err == nil || !strings.Contains(err.Error(), "oversized") {
+		t.Errorf("expected a skipped file error, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "sample"), []byte("three"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, pushed, err := CommitWithPushStatus(ctx, path, branch, "mixed", true); err == nil || pushed {
+		t.Errorf("partial push: %v, %v", pushed, err)
+	}
+	if git(path, "rev-parse", "HEAD") != before || git(remote, "rev-parse", branch) != before {
+		t.Error("committed or pushed a partial snapshot")
+	}
+	if err := os.WriteFile(filepath.Join(path, ".gitignore"), []byte("oversized\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, pushed, err := CommitWithPushStatus(ctx, path, branch, "ignore large file", true); err != nil || !pushed {
+		t.Fatal("push with ignored file", err)
+	}
 	if err := os.WriteFile(filepath.Join(path, "scratch"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -193,5 +216,17 @@ func TestJJLifecycle(t *testing.T) {
 	}
 	if !branchExists(ctx, root, branch) {
 		t.Fatal("unmerged bookmark removed")
+	}
+	git(root, "update-ref", "refs/remotes/origin/published", "main")
+	for _, name := range []string{"main/nested", "feat", "published/nested"} {
+		t.Run("ref collision "+name, func(t *testing.T) {
+			target := filepath.Join(tmp, "collision", name)
+			if _, _, _, err := CreateWorktree(ctx, root, target, name, "main", false); err == nil {
+				t.Errorf("accepted conflicting bookmark %q", name)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Error("created a workspace for a conflicting bookmark")
+			}
+		})
 	}
 }
