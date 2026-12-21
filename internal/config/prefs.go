@@ -52,6 +52,14 @@ type SavedPlanStep struct {
 	Status string `json:"status"`
 }
 
+// UsageTotal keeps only the billing dimensions of turns outside the recent history.
+type UsageTotal struct {
+	Day     string  `json:"day,omitempty"`
+	Model   string  `json:"model,omitempty"`
+	Tokens  int     `json:"tokens,omitempty"`
+	CostUSD float64 `json:"cost_usd,omitempty"`
+}
+
 type SavedUsage struct {
 	InputTokens    int     `json:"input_tokens,omitempty"`
 	OutputTokens   int     `json:"output_tokens,omitempty"`
@@ -117,6 +125,7 @@ type SavedMessage struct {
 	Tools             []SavedToolItem    `json:"tools,omitempty"`
 	TimelineRecorded  bool               `json:"timeline_recorded,omitempty"`
 	Plan              []SavedPlanStep    `json:"plan,omitempty"`
+	EarlierUsage      []UsageTotal       `json:"earlier_usage,omitempty"`
 	UsageCounter      string             `json:"usage_counter,omitempty"`
 	UsageBase         int                `json:"usage_base,omitempty"`
 	UsageDay          string             `json:"usage_day,omitempty"`

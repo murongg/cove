@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cove/internal/components"
+	"cove/internal/config"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -35,44 +36,70 @@ func (a *App) usageGroups(by int) map[string]MessageUsage {
 				project = firstNonEmpty(shortenHomeDisplay(repo.Path), repo.ID)
 			}
 		}
-		previous := 0
-		for _, m := range th.Messages {
-			if m == nil || m.IsUser || m.Usage == nil {
-				continue
-			}
-			u := m.Usage
-			tokens := u.TotalTokens
-			if tokens == 0 {
-				tokens = u.InputTokens + u.OutputTokens
-			}
-			// Codex app-server reports thread totals; exec reports just the turn and no context usage.
-			if m.usageCounter != "" || m.usageDay == "" && th.Provider == ProviderCodex && (u.ContextWindow > 0 || u.ContextUsed > 0) {
-				total := tokens
-				if m.usageDay != "" {
-					previous = m.usageBase
-				}
-				if total >= previous {
-					tokens -= previous
-				}
-				previous = total
-			}
-			if m.usageInherited || tokens <= 0 && u.CostUSD <= 0 {
-				continue
-			}
+		totals, _ := th.usageTotals(th.Messages)
+		for _, total := range totals {
 			key := project
 			switch by {
 			case usageModel:
-				key = firstNonEmpty(m.usageModel, "—")
+				key = firstNonEmpty(total.Model, "—")
 			case usageDate:
-				key = firstNonEmpty(m.usageDay, "—")
+				key = firstNonEmpty(total.Day, "—")
 			}
 			row := groups[key]
-			row.TotalTokens += tokens
-			row.CostUSD += u.CostUSD
+			row.TotalTokens += total.Tokens
+			row.CostUSD += total.CostUSD
 			groups[key] = row
 		}
 	}
 	return groups
+}
+
+// Start with the last restored totals. Saving the same live turns again must be idempotent.
+func (th *Thread) usageTotals(messages []*Message) ([]config.UsageTotal, int) {
+	if len(messages) == 0 {
+		return th.earlierUsage, 0
+	}
+	totals := slices.Clone(th.earlierUsage)
+	type key struct{ day, model string }
+	indices := make(map[key]int, len(totals))
+	for i, row := range totals {
+		indices[key{row.Day, row.Model}] = i
+	}
+	previous := 0
+	for _, m := range messages {
+		if m == nil || m.IsUser || m.Usage == nil {
+			continue
+		}
+		u := m.Usage
+		tokens := u.TotalTokens
+		if tokens == 0 {
+			tokens = u.InputTokens + u.OutputTokens
+		}
+		// Codex app-server reports thread totals; exec reports just the turn and no context usage.
+		if m.usageCounter != "" || m.usageDay == "" && th.Provider == ProviderCodex && (u.ContextWindow > 0 || u.ContextUsed > 0) {
+			total := tokens
+			if m.usageDay != "" || m.usageBase != 0 {
+				previous = m.usageBase
+			}
+			if total >= previous {
+				tokens -= previous
+			}
+			previous = total
+		}
+		if m.usageInherited || tokens <= 0 && u.CostUSD <= 0 {
+			continue
+		}
+		k := key{m.usageDay, m.usageModel}
+		i, ok := indices[k]
+		if !ok {
+			i = len(totals)
+			indices[k] = i
+			totals = append(totals, config.UsageTotal{Day: k.day, Model: k.model})
+		}
+		totals[i].Tokens += tokens
+		totals[i].CostUSD += u.CostUSD
+	}
+	return totals, previous
 }
 
 func (a *App) renderUsageHistory(p components.Palette) {

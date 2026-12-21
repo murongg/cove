@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 )
 
 func TestUsageBreakdown(t *testing.T) {
@@ -108,5 +109,64 @@ func TestUsageResumeLegacyCodex(t *testing.T) {
 	a.applyAgentEvent(th, reply, agent.Event{Kind: agent.EventUsage, Usage: &agent.UsageStats{TotalTokens: 160, ContextWindow: 1000}}, nil, false)
 	if n := a.usageGroups(usageModel)[providerDisplayName(ProviderCodex)].TotalTokens; n != 60 {
 		t.Fatalf("resumed usage %d", n)
+	}
+}
+
+func TestUsagePersistsBeyondRecentHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	a, _ := newHeadlessApp(false, "en")
+	a.PrefsPath = path
+	th := a.activeThread()
+	th.IsDemo = false
+	th.Workspace = WorkspaceQuick
+	th.WorktreePath = ""
+	th.Status = StatusReady
+	th.Provider = ProviderCodex
+	th.SessionID = "mock"
+	th.Messages = nil
+	a.Threads = []*Thread{th}
+	record := func(i int) {
+		th.ModelID = "model-" + itoa(i/20)
+		th.StartedAt = time.Date(2026, 1, 1+i/20, 10, 0, 0, 0, time.Local)
+		m := &Message{ID: "reply-" + itoa(i)}
+		th.Messages = append(th.Messages, &Message{ID: "question-" + itoa(i), IsUser: true, Text: "sample"}, m)
+		for _, n := range []int{100*i + 20, 100*i + 100} {
+			a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventUsage, Usage: &agent.UsageStats{TotalTokens: n, ContextWindow: 8000, CostUSD: 0.125}}, nil, false)
+		}
+	}
+	for i := range 40 {
+		record(i)
+	}
+	for round := range 3 {
+		a.SavePreferences()
+		a.Close()
+		p, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a = NewApp()
+		a.DisableLiveTerminal()
+		a.ApplyPreferences(path, p)
+		th = a.activeThread()
+		model := a.usageGroups(usageModel)
+		if model["model-0"].TotalTokens != 2000 || model["model-0"].CostUSD != 2.5 || model["model-1"].TotalTokens != 2000 || a.usageGroups(usageDate)["2026-01-01"].TotalTokens != 2000 || model["model-2"].TotalTokens != round*100 {
+			t.Errorf("after restart %d got %+v", round, model)
+		}
+		record(40 + round)
+	}
+	a.Close()
+}
+
+func TestUsageLegacyCounterAcrossTrim(t *testing.T) {
+	th := &Thread{ID: "mock", Provider: ProviderCodex}
+	for i := range 64 {
+		th.Messages = append(th.Messages, &Message{ID: itoa(i), Usage: &MessageUsage{TotalTokens: 100 * (i + 1), ContextWindow: 8000}})
+	}
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ApplyPreferences("", config.Preferences{Onboarded: true, Threads: []config.SavedThread{{ID: "mock", Provider: string(ProviderCodex), Messages: buildSavedMessages(th)}}})
+	if got := a.usageGroups(usageModel)["—"].TotalTokens; got != 6400 {
+		t.Fatalf("legacy counter counted %d tokens", got)
 	}
 }

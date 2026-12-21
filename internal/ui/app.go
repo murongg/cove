@@ -769,6 +769,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				}
 			}
 			if len(restoredMsgs) > 0 {
+				th.earlierUsage = st.Messages[0].EarlierUsage
 				if config.HasThreadMessagesFile(path, thID) {
 					th.savedMsgFP = threadMessagesFingerprint(th)
 					th.savedMsgQuickSig = threadMessagesQuickSig(th)
@@ -972,6 +973,21 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			}
 		}
 		savedMsgs = append(savedMsgs, sm)
+	}
+	// Store the summary with the same atomic write as the messages it excludes.
+	earlier, previous := th.usageTotals(th.Messages[:start])
+	savedMsgs[0].EarlierUsage = earlier
+	// Legacy Codex turns lack a per-turn baseline. Carry it across the cut once.
+	if previous > 0 && th.Provider == ProviderCodex {
+		for i, m := range savedMsgs {
+			if m.Usage == nil || m.IsUser {
+				continue
+			}
+			if m.UsageDay == "" && (m.Usage.ContextWindow > 0 || m.Usage.ContextUsed > 0) {
+				savedMsgs[i].UsageBase = previous
+			}
+			break
+		}
 	}
 	return savedMsgs
 }
