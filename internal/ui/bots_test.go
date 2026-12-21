@@ -4686,4 +4686,45 @@ func TestBotComposerDraftAndAttachmentsIsolatedAcrossViews(t *testing.T) {
 	if got := st.composerDraft.Peek(); got != "@all group draft" {
 		t.Fatalf("expected group draft preserved, got %q", got)
 	}
+
+	// End-to-end UI check matching issue #330 repro steps: click sidebar to switch
+	// between Bot Alpha and Bot Beta, focus composer, type real characters, switch,
+	// and press Enter — Bot Beta must not receive Bot Alpha's typed text.
+	st.clearComposerDraft("chat:" + botA.ID + ":" + chatA1)
+	st.clearComposerDraft("chat:" + botB.ID + ":" + chatB1)
+	a.openBotChat(botA.ID, chatA1)
+	tt.Frame()
+	placeholderA := a.tf("bots.composerPlaceholder", map[string]any{"name": botA.Name})
+	if err := tt.Click(placeholderA); err != nil {
+		t.Fatalf("focus Alpha composer %q: %v", placeholderA, err)
+	}
+	tt.Type("typed in alpha only")
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "typed in alpha only" {
+		t.Fatalf("expected typed draft in Alpha, got %q", got)
+	}
+	if err := tt.Click(botB.Name); err != nil {
+		t.Fatalf("click Bot Beta in sidebar: %v", err)
+	}
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected empty draft after clicking Bot Beta in sidebar, got %q", got)
+	}
+	placeholderB := a.tf("bots.composerPlaceholder", map[string]any{"name": botB.Name})
+	if err := tt.Click(placeholderB); err != nil {
+		t.Fatalf("focus Beta composer %q: %v", placeholderB, err)
+	}
+	betaMsgsBeforeEnter := len(mgr.BotByID(botB.ID).Chats[0].Messages)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := len(mgr.BotByID(botB.ID).Chats[0].Messages); got != betaMsgsBeforeEnter {
+		t.Fatalf("pressing Enter in Bot Beta unexpectedly sent a message (%d vs %d)", got, betaMsgsBeforeEnter)
+	}
+	if err := tt.Click(botA.Name); err != nil {
+		t.Fatalf("click Bot Alpha in sidebar: %v", err)
+	}
+	tt.Frame()
+	if got := st.composerDraft.Peek(); got != "typed in alpha only" {
+		t.Fatalf("expected Alpha typed draft restored after clicking back, got %q", got)
+	}
 }

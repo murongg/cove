@@ -1570,11 +1570,11 @@ func (a *App) renderCreateBotModal(pal components.Palette, st *botsUIState) {
 							a.setActivePage("bots")
 							if r := a.remoteWorkspace(); r != nil && created != nil {
 								rb := r.ensureBots()
-								rb.activeBotID = created.ID
+								chatID := ""
 								if len(created.Chats) > 0 {
-									rb.activeChat = created.Chats[0].ID
+									chatID = created.Chats[0].ID
 								}
-								rb.viewKind = botViewChat
+								rb.selectChat(created.ID, chatID)
 								r.refreshBots()
 							}
 							a.showToast(a.tf("bots.toastCreated", map[string]any{"name": botName}))
