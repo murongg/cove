@@ -354,6 +354,7 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
+	CreatedAt          time.Time
 	HandoffFrom        Provider
 	HandoffTo          Provider
 	autoHandoff        bool
@@ -476,6 +477,7 @@ type Thread struct {
 	HandoffGoal       string
 	cacheGeneration   string
 	Unread            bool
+	TaskDone          bool
 	manualUnread      bool // Runtime-only: true when explicitly marked unread by the user.
 	ID                string
 	RepoID            string
