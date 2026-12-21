@@ -92,7 +92,8 @@ The Factory symbol from the published favicon is cropped to the mark and tinted 
 
 Connector Brand Marks (brands/connectors/*.svg)
 - svgl (https://github.com/pheralb/svgl, MIT License): GitHub, Vercel, Cloudflare, Supabase, Neon, Netlify, GitLab, Upstash/Context7, Slack, Sentry, Datadog, PostHog, Linear, Atlassian, Notion, ClickUp, Telegram, Discord, Model Context Protocol.
-- Simple Icons (https://github.com/simple-icons/simple-icons, CC0 1.0): Intercom, Zendesk.
+- Simple Icons (https://github.com/simple-icons/simple-icons, CC0 1.0): Intercom, Zendesk, Figma, Jira, Confluence, Bitbucket, Gitee.
+- Ant Design Icons (https://github.com/ant-design/ant-design-icons, MIT License): Yuque, DingTalk.
 - SVG Logos / Gil Barbara (https://github.com/gilbarbara/logos, CC0 1.0): Google.
 - ByteDance IconPark (https://github.com/bytedance/IconPark, Apache-2.0): Lark / Feishu.
 - Lucide Icons (https://github.com/lucide-icons/lucide, ISC License): Webhook.

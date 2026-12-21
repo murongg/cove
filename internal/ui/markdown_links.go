@@ -260,15 +260,18 @@ func abbreviateGitLabURL(rawURL string) (string, bool) {
 	return "", false
 }
 
-// abbreviateWebURL shortens GitHub, GitLab, and overlong generic http(s) URLs.
-// Short generic URLs return ("", false) so readable addresses like go.dev/doc
-// stay unchanged.
+// abbreviateWebURL shortens GitHub, GitLab, recognized collaboration/doc
+// platform URLs, and overlong generic http(s) URLs. Short generic URLs return
+// ("", false) so readable addresses like go.dev/doc stay unchanged.
 func abbreviateWebURL(rawURL string) (string, bool) {
 	if isGitHubURL(rawURL) {
 		return abbreviateGitHubURL(rawURL)
 	}
 	if isGitLabURL(rawURL) {
 		return abbreviateGitLabURL(rawURL)
+	}
+	if short, ok := abbreviatePlatformWebURL(rawURL); ok {
+		return short, true
 	}
 	u, ok := parseWebHostURL(rawURL)
 	if !ok {
@@ -472,11 +475,11 @@ func trimURLTrailingPunct(raw string) string {
 	return raw[:end]
 }
 
-// formatMarkdownLinks rewrites bare GitHub, GitLab, file://, and long web URLs
-// (plus redundant links whose label repeats the raw URL) into compact Markdown
-// links for display. Parsing with mygo's Markdown parser guarantees code
-// blocks, inline code, custom link labels, and surrounding CJK punctuation stay
-// untouched.
+// formatMarkdownLinks rewrites bare GitHub, GitLab, Feishu/Lark doc, file://,
+// and long web URLs (plus redundant links whose label repeats the raw URL) into
+// compact Markdown links for display. Parsing with mygo's Markdown parser
+// guarantees code blocks, inline code, custom link labels, and surrounding CJK
+// punctuation stay untouched.
 func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
 	if !hasLinkCandidate(src) {
 		return src
@@ -747,6 +750,9 @@ func (a *App) webLinkIconSVG(dest string) *ui.SVG {
 	}
 	if isGitLabURL(dest) {
 		return icons.gitlab
+	}
+	if m, ok := matchPlatformWebURL(dest); ok {
+		return m.icon
 	}
 	return nil
 }

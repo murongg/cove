@@ -203,6 +203,196 @@ func TestAbbreviateGitLabAndLongWebURL(t *testing.T) {
 	}
 }
 
+func TestAbbreviateFeishuDocURL(t *testing.T) {
+	tests := []struct {
+		name      string
+		raw       string
+		want      string
+		ok        bool
+		wantIsDoc bool
+	}{
+		{
+			name:      "feishu docx with copy query",
+			raw:       "https://acme.feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv?from=from_copylink",
+			want:      "acme/docx/DoxcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu legacy docs",
+			raw:       "https://acme.feishu.cn/docs/doccn1234567890abcdef",
+			want:      "acme/docs/doccn1234567…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu wiki node with fragment",
+			raw:       "https://acme.feishu.cn/wiki/WikcnAbCdEfGhIjKlMnOpQr#block123",
+			want:      "acme/wiki/WikcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu wiki space",
+			raw:       "https://acme.feishu.cn/wiki/space/7123456789012345678",
+			want:      "acme/wiki/space/712345678901…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "larksuite sheets with query",
+			raw:       "https://demo.larksuite.com/sheets/ShtcnAbCdEfGhIjKlMn?sheet=aBcDeF",
+			want:      "demo/sheets/ShtcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "larkoffice base with table and view",
+			raw:       "https://example.larkoffice.com/base/BascnAbCdEfGhIjKlMn?table=tbl123&view=vew456",
+			want:      "example/base/BascnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu bitable alias",
+			raw:       "https://acme.feishu.cn/bitable/Bascn1234567890abcdef",
+			want:      "acme/base/Bascn1234567…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu mindnotes slides board minutes",
+			raw:       "https://team.feishu.net/mindnotes/BmncnAbCdEfGhIjKlMn",
+			want:      "team/mindnotes/BmncnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu slides",
+			raw:       "https://acme.feishu.cn/slides/SldcnAbCdEfGhIjKlMn",
+			want:      "acme/slides/SldcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu board",
+			raw:       "https://acme.feishu.cn/board/BrdcnAbCdEfGhIjKlMn",
+			want:      "acme/board/BrdcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu minutes",
+			raw:       "https://acme.feishu.cn/minutes/obcn1234567890abcdef",
+			want:      "acme/minutes/obcn12345678…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu drive folder and file",
+			raw:       "https://acme.feishu.cn/drive/folder/FldcnAbCdEfGhIjKlMn",
+			want:      "acme/folder/FldcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu drive file",
+			raw:       "https://acme.feishu.cn/drive/file/BoxcnAbCdEfGhIjKlMn",
+			want:      "acme/file/BoxcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu space legacy doc route",
+			raw:       "https://acme.feishu.cn/space/doc/doccnAbCdEfGhIjKlMn",
+			want:      "acme/docs/doccnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "feishu share base form",
+			raw:       "https://acme.feishu.cn/share/base/form/shrcnAbCdEfGhIjKlMn",
+			want:      "acme/form/shrcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "root feishu domain without tenant",
+			raw:       "https://feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv",
+			want:      "docx/DoxcnAbCdEfG…",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "short token kept intact",
+			raw:       "https://acme.feishu.cn/docx/Doxcn12345",
+			want:      "acme/docx/Doxcn12345",
+			ok:        true,
+			wantIsDoc: true,
+		},
+		{
+			name:      "open platform app console ignored",
+			raw:       "https://open.feishu.cn/app",
+			want:      "",
+			ok:        false,
+			wantIsDoc: false,
+		},
+		{
+			name:      "open platform api docs ignored",
+			raw:       "https://open.feishu.cn/document/server-docs/docs/docx-v1/document/get",
+			want:      "",
+			ok:        false,
+			wantIsDoc: false,
+		},
+		{
+			name:      "feishu download page ignored",
+			raw:       "https://www.feishu.cn/download",
+			want:      "",
+			ok:        false,
+			wantIsDoc: false,
+		},
+		{
+			name:      "feishu wiki settings page ignored",
+			raw:       "https://acme.feishu.cn/wiki/settings/7123456789012345678",
+			want:      "",
+			ok:        false,
+			wantIsDoc: false,
+		},
+		{
+			name:      "lookalike host rejected",
+			raw:       "https://evilfeishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv",
+			want:      "",
+			ok:        false,
+			wantIsDoc: false,
+		},
+		{
+			name:      "suffix spoof host rejected",
+			raw:       "https://feishu.cn.example.com/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv",
+			want:      "",
+			ok:        false,
+			wantIsDoc: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if gotIsDoc := isFeishuDocURL(tc.raw); gotIsDoc != tc.wantIsDoc {
+				t.Fatalf("isFeishuDocURL(%q) = %v, want %v", tc.raw, gotIsDoc, tc.wantIsDoc)
+			}
+			got, ok := abbreviateFeishuDocURL(tc.raw)
+			if ok != tc.ok || got != tc.want {
+				t.Fatalf("abbreviateFeishuDocURL(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+			}
+			if tc.ok {
+				webGot, webOK := abbreviateWebURL(tc.raw)
+				if !webOK || webGot != tc.want {
+					t.Fatalf("abbreviateWebURL(%q) = (%q, %v), want (%q, true)", tc.raw, webGot, webOK, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestAbbreviateLocalFileURL(t *testing.T) {
 	wt := t.TempDir()
 	codePath := filepath.Join(wt, "internal", "ui", "chat.go")
@@ -238,6 +428,9 @@ func TestFormatMarkdownLinks(t *testing.T) {
 		"- Angle: <https://github.com/acme/demo/issues/14>",
 		"- Redundant: [https://github.com/acme/demo/commit/db3dd8c999999](https://github.com/acme/demo/commit/db3dd8c999999)",
 		"- GitLab MR: https://gitlab.com/team/service/-/merge_requests/12",
+		"- Feishu doc: https://acme.feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv?from=from_copylink",
+		"- Feishu CJK: （https://acme.feishu.cn/wiki/WikcnAbCdEfGhIjKlMnOpQr）。",
+		"- Feishu custom: [架构方案](https://acme.feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv)",
 		"- Local file: " + fileURL,
 		"- Long docs: " + longDoc,
 		"- Short docs: https://go.dev/doc",
@@ -261,6 +454,9 @@ func TestFormatMarkdownLinks(t *testing.T) {
 		"- Angle: [acme/demo#14](https://github.com/acme/demo/issues/14)",
 		"- Redundant: [acme/demo@db3dd8c](https://github.com/acme/demo/commit/db3dd8c999999)",
 		"- GitLab MR: [team/service!12](https://gitlab.com/team/service/-/merge_requests/12)",
+		"- Feishu doc: [acme/docx/DoxcnAbCdEfG…](https://acme.feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv?from=from_copylink)",
+		"- Feishu CJK: （[acme/wiki/WikcnAbCdEfG…](https://acme.feishu.cn/wiki/WikcnAbCdEfGhIjKlMnOpQr)）。",
+		"- Feishu custom: [架构方案](https://acme.feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv)",
 		"- Local file: [internal/ui/chat.go#L88](" + fileURL + ")",
 		"- Long docs: [pkg.go.dev/…/ui/markdown#Options](" + longDoc + ")",
 		"- Short docs: https://go.dev/doc",
@@ -296,13 +492,16 @@ func TestFormatUserMessageLinksAsMarkdown(t *testing.T) {
 		t.Fatalf("expected plain user message without URLs to skip markdown conversion")
 	}
 
-	raw := "帮我看下 https://github.com/acme/demo/pull/25 里的 foo_bar_baz\n第二行 #1 不是标题"
+	raw := "帮我看下 https://github.com/acme/demo/pull/25 和 https://acme.feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv?from=from_copylink 里的 foo_bar_baz\n第二行 #1 不是标题"
 	got, ok := formatUserMessageLinksAsMarkdown(raw, wt)
 	if !ok {
 		t.Fatalf("expected user message with URL to format as markdown")
 	}
 	if !strings.Contains(got, "[acme/demo#25](https://github.com/acme/demo/pull/25)") {
 		t.Fatalf("expected abbreviated GitHub link in user message, got %q", got)
+	}
+	if !strings.Contains(got, "[acme/docx/DoxcnAbCdEfG…](https://acme.feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv?from=from_copylink)") {
+		t.Fatalf("expected abbreviated Feishu doc link in user message, got %q", got)
 	}
 	// Verify parsed plain text keeps foo_bar_baz and #1 intact without accidental emphasis/heading.
 	doc := parser.New(parser.Default)
@@ -383,16 +582,19 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 
 	rawGitHubURL := "https://github.com/acme/demo/pull/25"
 	rawGitLabURL := "https://gitlab.com/team/service/-/merge_requests/12"
+	rawFeishuURL := "https://acme.feishu.cn/docx/DoxcnAbCdEfGhIjKlMnOpQrStUv?from=from_copylink"
 	rawFileURL := "file://" + filepath.ToSlash(codeFile) + "#L72"
 	rawLongDoc := "https://pkg.go.dev/github.com/egoist/mygo/ui/markdown#Options"
 
-	rawUserMsg := "请帮我检查 " + rawGitHubURL + " 里的 foo_bar_baz"
+	rawUserMsg := "请帮我检查 " + rawGitHubURL + " 和 " + rawFeishuURL + " 里的 foo_bar_baz"
 	rawAssistantMsg := "已同步到最新的 `origin/main`，并完成相关修改：\n\n" +
 		"- **GitHub PR**: " + rawGitHubURL + "（关联 #42）\n" +
 		"- **GitLab MR**: " + rawGitLabURL + "\n" +
+		"- **飞书文档**: " + rawFeishuURL + "\n" +
 		"- **关键代码**: " + rawFileURL + "\n" +
 		"- **参考文档**: " + rawLongDoc + "\n" +
-		"- **自定义链接**: [查看变更](https://github.com/acme/demo/pull/25/files)\n"
+		"- **自定义链接**: [查看变更](https://github.com/acme/demo/pull/25/files)\n" +
+		"- **飞书自定义**: [需求评审文档](https://acme.feishu.cn/wiki/WikcnAbCdEfGhIjKlMnOpQr)\n"
 
 	for _, mode := range []struct {
 		name string
@@ -419,7 +621,7 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 			revealedPaths = append(revealedPaths, p)
 		}
 
-		var ghIconRect, fileIconRect ui.Rect
+		var ghIconRect, feishuIconRect, fileIconRect ui.Rect
 		baseLinkIcon := app.MarkdownOpts.LinkIcon
 		if baseLinkIcon == nil {
 			baseLinkIcon = app.markdownLinkIcon
@@ -435,6 +637,8 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 				case rawGitHubURL:
 					// Record the last painted rect (assistant message below user bubble).
 					ghIconRect = r
+				case rawFeishuURL:
+					feishuIconRect = r
 				case rawFileURL:
 					fileIconRect = r
 				}
@@ -461,27 +665,34 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 		for _, want := range []string{
 			"\uFFFC\u2060acme/demo#25",
 			"\uFFFC\u2060team/service!12",
+			"\uFFFC\u2060acme/docx/DoxcnAbCdEfG…",
 			"\uFFFC\u2060internal/app.go#L72",
 			"pkg.go.dev/…/ui/markdown#Options",
 			"\uFFFC\u2060查看变更",
+			"\uFFFC\u2060需求评审文档",
 			"foo_bar_baz",
 		} {
 			if !tester.HasText(want) {
 				t.Fatalf("%s: expected rendered text %q, got texts: %q", mode.name, want, tester.Texts())
 			}
 		}
-		if tester.HasText(rawGitHubURL) || tester.HasText(rawFileURL) {
+		if tester.HasText(rawGitHubURL) || tester.HasText(rawFeishuURL) || tester.HasText(rawFileURL) {
 			t.Fatalf("%s: raw URLs should be abbreviated in rendered view", mode.name)
 		}
-		if ghIconRect.W <= 0 || fileIconRect.W <= 0 {
-			t.Fatalf("%s: expected painted icons (gh=%+v, file=%+v)", mode.name, ghIconRect, fileIconRect)
+		if ghIconRect.W <= 0 || feishuIconRect.W <= 0 || fileIconRect.W <= 0 {
+			t.Fatalf("%s: expected painted icons (gh=%+v, feishu=%+v, file=%+v)", mode.name, ghIconRect, feishuIconRect, fileIconRect)
 		}
 
-		// 2. Clicking GitHub icon opens full PR URL.
+		// 2. Clicking GitHub and Feishu icons opens their full URLs.
 		openedURLs = nil
 		tester.ClickAt(markdownIconCenter(app, ghIconRect))
 		if len(openedURLs) != 1 || openedURLs[0] != rawGitHubURL {
 			t.Fatalf("%s: clicking GitHub icon opened %v, want [%q]", mode.name, openedURLs, rawGitHubURL)
+		}
+		openedURLs = nil
+		tester.ClickAt(markdownIconCenter(app, feishuIconRect))
+		if len(openedURLs) != 1 || openedURLs[0] != rawFeishuURL {
+			t.Fatalf("%s: clicking Feishu icon opened %v, want [%q]", mode.name, openedURLs, rawFeishuURL)
 		}
 
 		// Clicking the file link opens its contents at the referenced line.
@@ -501,7 +712,7 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 			savePNG(t, filepath.Join(dir, "file-link-preview-"+mode.name+".png"), tester.Image())
 		}
 
-		// 4. Right-clicking GitHub link shows web link context menu and copies full URL.
+		// 4. Right-clicking GitHub & Feishu links shows web link context menu and copies full URL.
 		tester.RightClickAt(markdownIconCenter(app, ghIconRect))
 		if !slices.Contains(tester.Menu(), "复制链接") || !slices.Contains(tester.Menu(), "在浏览器中打开") {
 			t.Fatalf("%s: unexpected GitHub link menu: %q", mode.name, tester.Menu())
@@ -511,6 +722,16 @@ func TestRichLinksIconsMenusRefsAndUserBubble(t *testing.T) {
 		}
 		if got := tester.Clipboard(); got != rawGitHubURL {
 			t.Fatalf("%s: link menu copy URL = %q, want %q", mode.name, got, rawGitHubURL)
+		}
+		tester.RightClickAt(markdownIconCenter(app, feishuIconRect))
+		if !slices.Contains(tester.Menu(), "复制链接") || !slices.Contains(tester.Menu(), "在浏览器中打开") {
+			t.Fatalf("%s: unexpected Feishu link menu: %q", mode.name, tester.Menu())
+		}
+		if err := tester.ChooseMenuItem("复制链接"); err != nil {
+			t.Fatalf("%s: choose Feishu 复制链接: %v", mode.name, err)
+		}
+		if got := tester.Clipboard(); got != rawFeishuURL {
+			t.Fatalf("%s: Feishu link menu copy URL = %q, want %q", mode.name, got, rawFeishuURL)
 		}
 
 		// 5. Right-clicking local file link shows file context menu and reveals/copies path.
