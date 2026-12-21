@@ -1821,6 +1821,7 @@ func TestCommitModalAndSingleSessionDelete(t *testing.T) {
 		t.Fatalf("expected commit modal open with default message and push=true, got %+v", app.CommitModal)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-commit-modal-zh.png"), tester.Image())
 	}
 
@@ -5806,5 +5807,67 @@ func TestDetachedWorktreeLabel(t *testing.T) {
 		if err != nil || saved.Sidebar.WorktreeNames[groups[0].key] != "Shared label" {
 			t.Fatalf("saved labels %v: %v", saved.Sidebar.WorktreeNames, err)
 		}
+	}
+}
+
+func TestCommitSelectedFiles(t *testing.T) {
+	app, tester := newHeadlessApp(true, "en")
+	dir := t.TempDir()
+	initSynthGitRepo(t, dir, "main")
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath, th.Branch = dir, "main"
+	defer func() { th.IsDemo = true }()
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("README.md", "staged")
+	runSyntheticGit(t, dir, "add", "README.md")
+	write("README.md", "unstaged")
+	for i := range 9 {
+		write(fmt.Sprintf("file-%d", i), "draft")
+	}
+	app.openCommitModal(th)
+	app.markOverlays()
+	tester.Frame()
+	frameUntil(t, tester, "commit files", func() bool { return tester.HasText("file-0") })
+	click := func(label string) {
+		t.Helper()
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click(app.t("commit.pushToggle"))
+	click(app.t("folderImport.deselectAll"))
+	tester.Key(0, ui.KeyEnter)
+	if !app.CommitModal.Open {
+		t.Fatal("empty selection submitted")
+	}
+	click(app.t("folderImport.selectAll"))
+	click(app.t("folderImport.deselectAll"))
+	for _, path := range []string{"file-0", "file-1", "file-2"} {
+		click(path)
+	}
+	if !tester.Checked("file-1") || tester.Checked("README.md") {
+		t.Fatal("checkboxes do not reflect the selection")
+	}
+	if shots := os.Getenv("COVE_SCREENSHOT_DIR"); shots != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(shots, "cove-commit-selected-en.png"), tester.Image())
+	}
+	write("late", "later edit")
+	click(app.t("commit.onlyCommit"))
+	frameUntil(t, tester, "remaining changes", func() bool { return len(th.Files) == 8 })
+	if got := runSyntheticGit(t, dir, "diff", "--name-only", "HEAD^", "HEAD"); got != "file-0\nfile-1\nfile-2" {
+		t.Fatalf("committed %q", got)
+	}
+	if got := runSyntheticGit(t, dir, "show", ":README.md"); got != "staged" {
+		t.Fatalf("excluded index entry changed to %q", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "README.md")); err != nil || string(got) != "unstaged" {
+		t.Fatalf("excluded working file changed to %q (%v)", got, err)
 	}
 }

@@ -1321,6 +1321,10 @@ func CommitWithPushStatus(ctx context.Context, worktreePath, branch, message str
 		committed = true
 	}
 
+	return finishCommit(ctx, wt, branch, push, committed)
+}
+
+func finishCommit(ctx context.Context, wt, branch string, push, committed bool) (string, bool, error) {
 	if !push {
 		if committed {
 			return "Committed to " + branch, false, nil

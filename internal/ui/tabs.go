@@ -282,12 +282,27 @@ type RenameTabState struct {
 
 // CommitModalState holds the editable Commit / Commit & Push confirmation modal.
 type CommitModalState struct {
-	Open      bool
-	ThreadID  string
-	Branch    string
-	FileCount int
-	Message   string
-	Push      bool
+	Open     bool
+	ThreadID string
+	Branch   string
+	Message  string
+	Push     bool
+	files    []git.CommitFile
+	selected map[git.CommitFile]bool
+	loading  bool
+	jj       bool
+	request  uint64
+}
+
+func (m *CommitModalState) canSubmit() bool {
+	return !m.loading && (m.jj || len(m.selected) > 0 || len(m.files) == 0 && m.Push)
+}
+
+func (m *CommitModalState) selectAll() {
+	m.selected = make(map[git.CommitFile]bool, len(m.files))
+	for _, f := range m.files {
+		m.selected[f] = true
+	}
 }
 
 // NewWorktreeModalState holds the modal for creating a standalone Git worktree

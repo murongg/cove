@@ -187,7 +187,7 @@ func TestCommitAndPushTracksInitiatingReply(t *testing.T) {
 	pr.HeadRefOID = runSyntheticGit(t, dir, "rev-parse", "HEAD")
 	a.prs.read = func(context.Context, string) (git.PullRequest, error) { return pr, nil }
 	a.prs.find = func(context.Context, string, string) (string, error) { return mockPRURL, nil }
-	a.commitAndPushThread(th, "fixture", true)
+	a.commitAndPushThread(th, CommitModalState{Message: "fixture", Push: true})
 	th.Messages = append(th.Messages, &Message{ID: "later", Text: "later reply"})
 	frameUntil(t, tester, "push recorded", func() bool { return len(msg.CI) == 1 && msg.CI[0].Result == "failed" })
 	if len(th.Messages[1].CI) != 0 {

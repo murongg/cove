@@ -5,6 +5,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/git"
 	"cove/internal/i18n"
 
 	s "github.com/egoist/mygo/style"
@@ -441,13 +442,14 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 
 func (a *App) renderCommitModal(pal components.Palette) {
 	components.Modal(pal, a.sig.commitOpen, 430, a.t("commit.title"), func() {
+		m := &a.CommitModal
 		submitCommit := func() {
-			th := a.threadByID(a.CommitModal.ThreadID)
-			msg := a.sig.commitMsg.Peek()
-			push := a.CommitModal.Push
-			a.CommitModal.Message = msg
-			a.CommitModal.Open = false
-			a.commitAndPushThread(th, msg, push)
+			if !m.Open || !m.canSubmit() {
+				return
+			}
+			m.Message = a.sig.commitMsg.Peek()
+			m.Open = false
+			a.commitAndPushThread(a.threadByID(m.ThreadID), *m)
 			a.Sync()
 		}
 
@@ -458,9 +460,31 @@ func (a *App) renderCommitModal(pal components.Palette) {
 					ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
 					ui.Text(a.CommitModal.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 				})
-				ui.Text(a.tf("commit.fileCount", map[string]any{"count": a.CommitModal.FileCount})).
-					Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
+				if m.loading {
+					ui.Text(a.t("hosts.loading")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+				} else if !m.jj {
+					ui.Text(a.tf("commit.selection", map[string]any{"count": len(m.selected), "total": len(m.files)})).
+						Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.FontFeatures(components.TabularNums), s.SingleLine(true), s.NoShrink(true))
+					if len(m.files) > 0 {
+						all := len(m.selected) == len(m.files)
+						label := a.t("folderImport.selectAll")
+						if all {
+							label = a.t("folderImport.deselectAll")
+						}
+						components.GhostButton(pal, label, nil, pal.TextSecondary, false).Key("commit-select-all").OnClick(func() {
+							if all {
+								clear(m.selected)
+							} else {
+								m.selectAll()
+							}
+							a.markOverlays()
+						})
+					}
+				}
 			})
+			if len(m.files) > 0 {
+				a.renderCommitFiles(pal)
+			}
 		})
 
 		components.TextField(pal, "commit-msg-input", a.sig.commitMsg, a.t("commit.placeholder")).
@@ -486,6 +510,9 @@ func (a *App) renderCommitModal(pal components.Palette) {
 			ctaLabel := a.t("commit.onlyCommit")
 			if a.CommitModal.Push {
 				ctaLabel = a.t("commit.commitAndPush")
+				if !m.loading && !m.jj && len(m.files) == 0 {
+					ctaLabel = a.t("commit.pushOnly")
+				}
 			}
 
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
@@ -493,10 +520,36 @@ func (a *App) renderCommitModal(pal components.Palette) {
 					a.CommitModal.Open = false
 					a.markOverlays()
 				})
-				components.PrimaryButton(pal, ctaLabel, nil).OnClick(submitCommit)
+				components.PrimaryButton(pal, ctaLabel, nil).Disabled(!m.canSubmit()).OnClick(submitCommit)
 			})
 		})
 	})
+}
+
+func (a *App) renderCommitFiles(pal components.Palette) {
+	m := &a.CommitModal
+	ui.List(func() []git.CommitFile { return m.files }, func(f git.CommitFile) string { return f.Status + f.Path }, func(f git.CommitFile, _ ui.ListRow) {
+		path := f.Path
+		if f.From != "" {
+			path = f.From + " → " + path
+		}
+		ui.ButtonBase().Key("commit-file-"+f.Status+f.Path).Role(ui.RoleCheckBox).Checked(m.selected[f]).
+			Label(path).Tooltip(path).Style(
+			s.Width(s.Fill), s.Height(30), s.Padding(4, 16, 4, 8), s.Gap(8), s.Align(s.Center), s.Radius(8),
+			s.Cursor(s.CursorPointer), s.Hover(s.Background(pal.SurfaceHover)),
+		).OnClick(func() {
+			if m.selected[f] {
+				delete(m.selected, f)
+			} else {
+				m.selected[f] = true
+			}
+			a.markOverlays()
+		}).Children(func() {
+			components.SelectionIndicator(pal, m.selected[f], true, icons.check)
+			ui.Text(path).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text))
+			ui.Text(strings.TrimSpace(f.Status)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+		})
+	}).RowHeight(30).Key("commit-files").Style(s.Height(min(180, float32(len(m.files))*30)), s.Width(s.Fill))
 }
 
 func (a *App) renderNewWorktreeModal(pal components.Palette) {

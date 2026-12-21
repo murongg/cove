@@ -2316,7 +2316,8 @@ func diffChangedPaths(before map[string]string, after []git.FileChange) []string
 	return changed
 }
 
-func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
+func (a *App) commitAndPushThread(th *Thread, modal CommitModalState) {
+	message, push := modal.Message, modal.Push
 	if th == nil || !a.threadCanCommit(th) {
 		return
 	}
@@ -2336,7 +2337,14 @@ func (a *App) commitAndPushThread(th *Thread, message string, push bool) {
 	branch := th.Branch
 	reply := th.latestReply()
 	go func() {
-		summary, pushed, err := git.CommitWithPushStatus(context.Background(), wt, branch, msg, push)
+		var summary string
+		var pushed bool
+		var err error
+		if modal.jj {
+			summary, pushed, err = git.CommitWithPushStatus(context.Background(), wt, branch, msg, push)
+		} else {
+			summary, pushed, err = git.CommitSelected(context.Background(), wt, branch, msg, push, modal.selected)
+		}
 		a.runOnUI(func() {
 			if err != nil {
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())

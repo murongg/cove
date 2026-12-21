@@ -3856,13 +3856,41 @@ func (a *App) openCommitModal(t *Thread) {
 		msg = "chore: update " + t.shortBranch()
 	}
 	a.CommitModal = CommitModalState{
-		Open:      true,
-		ThreadID:  t.ID,
-		Branch:    t.Branch,
-		FileCount: len(t.Files),
-		Message:   msg,
-		Push:      true,
+		Open:     true,
+		ThreadID: t.ID,
+		Branch:   t.Branch,
+		request:  a.CommitModal.request + 1,
+		Message:  msg,
+		Push:     true,
+		loading:  !t.IsDemo,
 	}
+	m := &a.CommitModal
+	if t.IsDemo {
+		for _, f := range t.Files {
+			m.files = append(m.files, git.CommitFile{Path: f.Path, Status: f.ChangeKind})
+		}
+		m.selectAll()
+		return
+	}
+	request, wt := m.request, t.WorktreePath
+	go func() {
+		files, err := git.CommitFiles(a.lifecycleContext(), wt)
+		a.postOnUI(func() {
+			if !m.Open || m.request != request {
+				return
+			}
+			m.loading = false
+			m.jj = errors.Is(err, git.ErrJJWorkspace)
+			if err != nil && !m.jj {
+				m.Open = false
+				a.toast(a.tf("toast.gitError", map[string]any{"err": err.Error()}))
+			} else {
+				m.files = files
+				m.selectAll()
+			}
+			a.markOverlays()
+		})
+	}()
 }
 
 func repoBranchMemoryKey(r Repo) string {
