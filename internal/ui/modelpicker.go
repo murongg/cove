@@ -1084,6 +1084,7 @@ func (a *App) forkThreadToNewTab(pane *ChatPane, src *Thread) *Thread {
 		if m.Usage != nil {
 			u := *m.Usage
 			cp.Usage = &u
+			cp.usageInherited = true
 		}
 		if len(m.PlanSteps) > 0 {
 			cp.PlanSteps = append([]PlanStep(nil), m.PlanSteps...)

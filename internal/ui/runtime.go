@@ -1521,6 +1521,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventUsage:
 		if ev.Usage != nil {
+			msg.recordUsageSource(th, ev.Usage.ContextWindow > 0 || ev.Usage.ContextUsed > 0)
 			ctxUsed := ev.Usage.ContextUsed
 			ctxWin := ev.Usage.ContextWindow
 			if ctxWin == 0 && th.Provider == ProviderCodeBuddy && th.ContextOptions != nil {

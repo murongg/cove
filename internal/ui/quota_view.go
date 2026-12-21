@@ -33,37 +33,45 @@ func (a *App) renderQuotaPopover(pal components.Palette, tips *components.Toolti
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		panel.Key("quota-popover").Style(components.MenuSurface(pal), components.PopoverUpTransition,
 			s.Width(320), s.Padding(12), s.Gap(12)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text(a.t("quota.title")).Style(s.Padding(0, 4), s.FontSize(14), s.FontWeight(components.WeightMedium),
-					s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
-
-				ui.Dynamic(func() {
-					a.sig.settingsRev.Get()
-					components.GhostButton(pal, a.t("quota.refresh"), icons.refresh, pal.TextSecondary, false).Key("quota-popover-refresh").Disabled(!a.canRefreshQuota()).OnClick(func() { a.refreshAgentQuotas(true) })
-				})
-			})
+			history := ui.NewSignal(false)
+			components.SecondaryButton(pal, a.t("usage.title"), icons.listChecks).Key("usage-history").OnClick(func() { history.Set(!history.Peek()) })
 			ui.Dynamic(func() {
-				// Quota polling and tracking changes invalidate the settings and this view.
-				a.sig.settingsRev.Get()
-				if len(a.quota.tracked) == 0 {
-					components.Inset(pal).Style(s.Padding(12), s.Gap(8)).Children(func() {
-						ui.Text(a.t("quota.empty")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
-						ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
-							components.SecondaryButton(pal, a.t("settings.nav.agents"), icons.settings).Key("quota-open-settings").OnClick(func() {
-								open.Set(false)
-								a.SettingsSection = settingsSecAgents
-								a.OpenSettings()
-							})
-						})
-					})
+				if history.Get() {
+					a.renderUsageHistory(pal)
 					return
 				}
-				ui.ScrollView().Key("quota-popover-list").Style(s.Width(s.Fill), s.MaxHeight(340), s.Gap(8)).Children(func() {
-					for _, model := range availableModels {
-						if a.quota.tracked[model.Provider] {
-							a.renderQuotaSummary(pal, model)
-						}
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(a.t("quota.title")).Style(s.Padding(0, 4), s.FontSize(14), s.FontWeight(components.WeightMedium),
+						s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+
+					ui.Dynamic(func() {
+						a.sig.settingsRev.Get()
+						components.GhostButton(pal, a.t("quota.refresh"), icons.refresh, pal.TextSecondary, false).Key("quota-popover-refresh").Disabled(!a.canRefreshQuota()).OnClick(func() { a.refreshAgentQuotas(true) })
+					})
+				})
+				ui.Dynamic(func() {
+					// Quota polling and tracking changes invalidate the settings and this view.
+					a.sig.settingsRev.Get()
+					if len(a.quota.tracked) == 0 {
+						components.Inset(pal).Style(s.Padding(12), s.Gap(8)).Children(func() {
+							ui.Text(a.t("quota.empty")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+							ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
+								components.SecondaryButton(pal, a.t("settings.nav.agents"), icons.settings).Key("quota-open-settings").OnClick(func() {
+									open.Set(false)
+									a.SettingsSection = settingsSecAgents
+									a.OpenSettings()
+								})
+							})
+						})
+						return
 					}
+					ui.ScrollView().Key("quota-popover-list").Style(s.Width(s.Fill), s.MaxHeight(340), s.Gap(8)).Children(func() {
+						for _, model := range availableModels {
+							if a.quota.tracked[model.Provider] {
+								a.renderQuotaSummary(pal, model)
+							}
+						}
+					})
 				})
 			})
 		})

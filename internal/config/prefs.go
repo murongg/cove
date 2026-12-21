@@ -116,6 +116,11 @@ type SavedMessage struct {
 	Tools             []SavedToolItem    `json:"tools,omitempty"`
 	TimelineRecorded  bool               `json:"timeline_recorded,omitempty"`
 	Plan              []SavedPlanStep    `json:"plan,omitempty"`
+	UsageCounter      string             `json:"usage_counter,omitempty"`
+	UsageBase         int                `json:"usage_base,omitempty"`
+	UsageDay          string             `json:"usage_day,omitempty"`
+	UsageModel        string             `json:"usage_model,omitempty"`
+	UsageInherited    bool               `json:"usage_inherited,omitempty"`
 	Usage             *SavedUsage        `json:"usage,omitempty"`
 	Questions         json.RawMessage    `json:"questions,omitempty"`
 	Approvals         []SavedApproval    `json:"approvals,omitempty"`

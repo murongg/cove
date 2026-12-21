@@ -374,6 +374,11 @@ type Message struct {
 	PlanOpen           bool
 	Questions          *QuestionCardState
 	LiveQuestions      []*QuestionCardState
+	usageCounter       string
+	usageBase          int
+	usageDay           string
+	usageModel         string
+	usageInherited     bool
 	Usage              *MessageUsage
 	Suggestions        []string
 	InlineDiff         *InlineDiffBlock

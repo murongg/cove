@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -597,6 +598,11 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					Text:             sm.Text,
 					WorkDuration:     sm.WorkDuration,
 					backgroundRun:    sm.BackgroundRun,
+					usageCounter:     sm.UsageCounter,
+					usageBase:        sm.UsageBase,
+					usageDay:         sm.UsageDay,
+					usageModel:       sm.UsageModel,
+					usageInherited:   sm.UsageInherited,
 					Usage:            (*MessageUsage)(sm.Usage),
 					CreatedPR:        (*PRBadge)(sm.CreatedPR),
 					CI:               slices.Clone(sm.CI),
@@ -894,6 +900,11 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			WorkDuration:     m.WorkDuration,
 			BackgroundRun:    m.backgroundRun,
 			Questions:        m.savedQuestions(),
+			UsageCounter:     m.usageCounter,
+			UsageBase:        m.usageBase,
+			UsageDay:         m.usageDay,
+			UsageModel:       m.usageModel,
+			UsageInherited:   m.usageInherited,
 			Usage:            (*config.SavedUsage)(m.Usage),
 			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
 			CI:               slices.Clone(m.CI),
@@ -1030,6 +1041,11 @@ func threadMessagesQuickSig(th *Thread) uint64 {
 			h = fnvMixStr(h, m.backgroundRun.ID)
 		}
 		if m.Usage != nil {
+			h = fnvMixStr(h, m.usageCounter)
+			h = fnvMix64(h, uint64(m.usageBase))
+			h = fnvMixStr(h, m.usageDay)
+			h = fnvMixStr(h, m.usageModel)
+			h = fnvMix64(h, math.Float64bits(m.Usage.CostUSD))
 			h = fnvMix64(h, uint64(m.Usage.TotalTokens))
 			h = fnvMix64(h, uint64(m.Usage.OutputTokens))
 		}
@@ -1143,6 +1159,13 @@ func threadMessagesFingerprint(th *Thread) string {
 			writeSep(m.backgroundRun.ID)
 		}
 		if m.Usage != nil {
+			writeSep(m.usageCounter)
+			writeSep(strconv.Itoa(m.usageBase))
+			writeSep(m.usageDay)
+			writeSep(m.usageModel)
+			if m.usageInherited {
+				writeSep("inherited")
+			}
 			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",
 				m.Usage.InputTokens, m.Usage.OutputTokens, m.Usage.CachedTokens, m.Usage.ThinkingTokens, m.Usage.TotalTokens, m.Usage.CostUSD))
 		}
