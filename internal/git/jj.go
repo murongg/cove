@@ -3,6 +3,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,9 +32,13 @@ func runJJExec(ctx context.Context, dir string, args ...string) (string, error) 
 	}
 	cmd := backgroundCommand(ctx, bin, args...)
 	cmd.Dir = dir
-	var stdout bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
+		if stderr.Len() > 0 {
+			return "", fmt.Errorf("jj: %s: %w", strings.TrimSpace(stderr.String()), err)
+		}
 		return "", err
 	}
 	return stdout.String(), nil
@@ -69,6 +74,12 @@ func JJWorkspaceLabel(ctx context.Context, dir string) string {
 	)
 	if err != nil {
 		return ""
+	}
+	if strings.HasPrefix(out, "\x1f") {
+		// After jj commit, the bookmark stays on the parent of the new working copy.
+		if name, err := jjWorkspaceName(ctx, dir); err == nil && branchExists(ctx, dir, name) && jjWorkingBookmark(ctx, dir) == name {
+			return name
+		}
 	}
 	return parseJJWorkspaceLabel(out)
 }
@@ -170,4 +181,91 @@ func jjWorkingBookmarkGitFallback(ctx context.Context, dir string) string {
 		}
 	}
 	return ""
+}
+
+func jjWorkspaceName(ctx context.Context, dir string) (string, error) {
+	name, err := runJJ(ctx, dir, "--ignore-working-copy", "workspace", "list", "-T", "if(current_workspace, name)")
+	if err == nil && name == "" {
+		return "", fmt.Errorf("missing jj workspace name")
+	}
+	return name, err
+}
+
+func writeJJ(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return runJJ(ctx, dir, append([]string{"--no-pager", "--color=never"}, args...)...)
+}
+
+func addJJWorkspace(ctx context.Context, root, dir, branch, base string) error {
+	if _, err := runGit(ctx, root, "check-ref-format", "--branch", branch); err != nil {
+		return err
+	}
+	rev := "root()"
+	if base != "" {
+		sha, err := runGit(ctx, root, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
+		if err != nil {
+			return err
+		}
+		rev = strings.TrimSpace(sha)
+	}
+	if _, err := writeJJ(ctx, root, "workspace", "add", "--colocate", "--name", branch, "-r", rev, "--", dir); err != nil {
+		return err
+	}
+	// Reserve the bookmark immediately so a second checkout cannot claim its name.
+	if _, err := writeJJ(ctx, dir, "bookmark", "create", "-r", "@", "--", branch); err != nil {
+		return fmt.Errorf("created jj workspace at %s but could not create bookmark: %w", dir, err)
+	}
+	return nil
+}
+
+func commitJJ(ctx context.Context, dir, branch, message string, push bool) (string, bool, error) {
+	if _, err := runGit(ctx, dir, "check-ref-format", "--branch", branch); err != nil {
+		return "", false, err
+	}
+	// Labels can be change descriptions. Never create or push a bookmark from a display fallback.
+	current, err := writeJJ(ctx, dir, "log", "--no-graph", "-r", "@", "-T", `empty ++ "\x1f" ++ conflict ++ "\x1f" ++ local_bookmarks.map(|b| b.name()).join("\n")`)
+	if err != nil {
+		return "", false, err
+	}
+	fields := strings.Split(current, "\x1f")
+	if len(fields) != 3 || fields[1] != "false" || (fields[0] != "true" && fields[0] != "false") {
+		return "", false, fmt.Errorf("unresolved or unreadable jj change")
+	}
+	bookmarks := fields[2]
+	if bookmarks == "" {
+		bookmarks, err = runJJ(ctx, dir, "--ignore-working-copy", "log", "--no-graph", "-r", "@-", "-T", jjWorkingBookmarkTemplate+` ++ "\n"`)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	if strings.TrimSuffix(bookmarks, "\n") != branch || branch == "" {
+		return "", false, fmt.Errorf("expected a single jj bookmark %q on @ or its parent", branch)
+	}
+	result := "Working tree clean"
+	if fields[0] == "false" {
+		if _, err := writeJJ(ctx, dir, "commit", "-m", message); err != nil {
+			return "", false, err
+		}
+		if _, err := writeJJ(ctx, dir, "bookmark", "set", "-r", "@-", "--", branch); err != nil {
+			return "", false, fmt.Errorf("jj committed the change but could not move bookmark %q: %w", branch, err)
+		}
+		result = "Committed to " + branch
+	}
+	if !push {
+		return result, false, nil
+	}
+	if _, err := runGit(ctx, dir, "remote", "get-url", "origin"); err != nil {
+		return result + " (no origin remote configured)", false, nil
+	}
+	ref := "refs/remotes/origin/" + branch
+	before, _ := runGit(ctx, dir, "rev-parse", "--verify", ref)
+	if _, err := writeJJ(ctx, dir, "git", "push", "--remote", "origin", "--bookmark", "exact:"+branch); err != nil {
+		return "", false, err
+	}
+	after, err := runGit(ctx, dir, "rev-parse", "--verify", ref)
+	if err != nil {
+		return "", false, err
+	}
+	return "Pushed to origin/" + branch, before != after, nil
 }

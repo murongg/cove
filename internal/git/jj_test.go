@@ -2,9 +2,12 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -109,5 +112,86 @@ func TestListWorktreesDetachedAndJujutsuLabels(t *testing.T) {
 		if got := byBase[dirBase]; got != wantLabel {
 			t.Fatalf("worktree %s label = %q, want %q (all=%v)", dirBase, got, wantLabel, byBase)
 		}
+	}
+}
+
+func TestJJLifecycle(t *testing.T) {
+	if _, err := exec.LookPath("jj"); err != nil {
+		t.Skip("requires jj 0.48+")
+	}
+	tmp := t.TempDir()
+	t.Setenv("JJ_USER", "Sample")
+	t.Setenv("JJ_EMAIL", "sample@example.test")
+	t.Setenv("JJ_CONFIG", filepath.Join(tmp, "config.toml"))
+	ctx := t.Context()
+	root := filepath.Join(tmp, "repo")
+	remote := filepath.Join(tmp, "remote")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		s, err := runGit(ctx, dir, args...)
+		if err != nil {
+			t.Fatal(args, err)
+		}
+		return strings.TrimSpace(s)
+	}
+	git(tmp, "init", "-b", "main", root)
+	git(tmp, "init", "--bare", remote)
+	git(root, "-c", "user.name=Sample", "-c", "user.email=sample@example.test", "commit", "--allow-empty", "-m", "base")
+	git(root, "remote", "add", "origin", remote)
+	if out, err := runJJ(ctx, root, "git", "init", "--colocate"); err != nil {
+		t.Fatal(out, err)
+	}
+	branch, path, _, err := CreateWorktree(ctx, root, filepath.Join(tmp, "checkout"), "feat/sample", "main", false)
+	if err != nil || !hasJJMetadata(path) {
+		t.Fatal("missing jj workspace", err)
+	}
+	git(root, "worktree", "lock", path)
+	if _, err := InspectWorktreeRemoval(ctx, root, path, "main"); err == nil {
+		t.Error("locked workspace eligible for removal")
+	}
+	git(root, "worktree", "unlock", path)
+	for _, body := range []string{"one", "two"} {
+		if err := os.WriteFile(filepath.Join(path, "sample"), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RemoveWorktree(ctx, root, path, "main"); !errors.Is(err, ErrWorktreeDirty) {
+			t.Fatal("dirty removal", err)
+		}
+		if _, _, err := CommitWithPushStatus(ctx, path, "main", "wrong target", true); err == nil {
+			t.Fatal("accepted unrelated bookmark")
+		}
+		if _, pushed, err := CommitWithPushStatus(ctx, path, branch, "sample change", true); err != nil || !pushed {
+			t.Fatal("push", err)
+		}
+		if got := git(remote, "show", "refs/heads/"+branch+":sample"); got != body {
+			t.Fatal(got)
+		}
+		if items, err := ListWorktrees(ctx, root); err != nil || len(items) != 1 || items[0].Branch != branch {
+			t.Fatal(items, err)
+		}
+	}
+	if _, changed, err := CommitWithPushStatus(ctx, path, branch, "nothing", true); err != nil || changed {
+		t.Fatal("repeat push", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "scratch"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git/info/exclude"), []byte("scratch\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveWorktree(ctx, root, path, "main"); !errors.Is(err, ErrWorktreeDirty) {
+		t.Fatal("ignored file lost", err)
+	}
+	if _, err := RemoveWorktreeIncludingIgnored(ctx, root, path, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("workspace retained", err)
+	}
+	if out, err := runJJ(ctx, root, "workspace", "list", "-T", "name"); err != nil || strings.Contains(out, branch) {
+		t.Fatal(out, err)
+	}
+	if !branchExists(ctx, root, branch) {
+		t.Fatal("unmerged bookmark removed")
 	}
 }

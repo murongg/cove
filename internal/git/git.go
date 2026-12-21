@@ -99,7 +99,9 @@ func ListWorktrees(ctx context.Context, repoRoot string) ([]WorktreeInfo, error)
 			curPath = strings.TrimPrefix(line, "worktree ")
 		} else if strings.HasPrefix(line, "branch ") {
 			ref := strings.TrimPrefix(line, "branch ")
-			curBranch = strings.TrimPrefix(ref, "refs/heads/")
+			if ref != "refs/jj/root" {
+				curBranch = strings.TrimPrefix(ref, "refs/heads/")
+			}
 		} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
 			// Git can still list a checkout after its parent directory was removed.
 			curPath, curBranch = "", ""
@@ -524,18 +526,24 @@ func CreateWorktree(ctx context.Context, repoRoot, worktreePath, branch, baseBra
 
 	startPoint := resolveStartPoint(ctx, root, baseBranch)
 	var logs []string
-	var args []string
-	if startPoint != "" {
-		args = []string{"worktree", "add", "-b", finalBranch, finalWt, startPoint}
+	if hasJJMetadata(root) {
+		logs = append(logs, "[worktree] jj workspace add --colocate --name "+finalBranch+" "+finalWt)
+		if err := addJJWorkspace(ctx, root, finalWt, finalBranch, startPoint); err != nil {
+			return finalBranch, finalWt, logs, err
+		}
 	} else {
-		// Unborn repository (no commits yet): create an orphan worktree explicitly.
-		args = []string{"worktree", "add", "--orphan", "-b", finalBranch, finalWt}
+		var args []string
+		if startPoint != "" {
+			args = []string{"worktree", "add", "-b", finalBranch, finalWt, startPoint}
+		} else {
+			// Unborn repository (no commits yet): create an orphan worktree explicitly.
+			args = []string{"worktree", "add", "--orphan", "-b", finalBranch, finalWt}
+		}
+		logs = append(logs, "[worktree] git "+strings.Join(args, " "))
+		if out, err := runGit(ctx, root, args...); err != nil {
+			return finalBranch, finalWt, logs, fmt.Errorf("git worktree add: %w (%s)", err, strings.TrimSpace(out))
+		}
 	}
-	logs = append(logs, "[worktree] git "+strings.Join(args, " "))
-	if out, err := runGit(ctx, root, args...); err != nil {
-		return finalBranch, finalWt, logs, fmt.Errorf("git worktree add: %w (%s)", err, strings.TrimSpace(out))
-	}
-
 	if runSetup {
 		// Symlink common untracked env files into the new worktree like Orca.
 		for _, envName := range []string{".env", ".env.local"} {
@@ -1305,6 +1313,9 @@ func CommitWithPushStatus(ctx context.Context, worktreePath, branch, message str
 	message = strings.TrimSpace(message)
 	if message == "" {
 		message = "chore: update " + branch
+	}
+	if hasJJMetadata(wt) {
+		return commitJJ(ctx, wt, branch, message, push)
 	}
 	if _, err := runGit(ctx, wt, "add", "-A"); err != nil {
 		return "", false, fmt.Errorf("git add: %w", err)
