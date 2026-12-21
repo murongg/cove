@@ -3,6 +3,7 @@ package coveui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestTurnCheckpoint(t *testing.T) {
 			frameUntil(t, tester, "checkpointed reply", func() bool { return th.Status == StatusReady && th.Messages[1].InlineDiff != nil })
 			check := func(want string) {
 				t.Helper()
-				if b, err := os.ReadFile(path); err != nil || string(b) != want {
+				if b, err := os.ReadFile(path); err != nil || strings.ReplaceAll(string(b), "\r\n", "\n") != want {
 					t.Fatalf("worktree = %q, %v", b, err)
 				}
 			}

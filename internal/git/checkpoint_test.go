@@ -21,7 +21,7 @@ func TestCheckpointRestoresWorktreeAndKeepsIndex(t *testing.T) {
 	check := func(path, want string) {
 		t.Helper()
 		got, err := os.ReadFile(filepath.Join(dir, path))
-		if err != nil || string(got) != want {
+		if err != nil || strings.ReplaceAll(string(got), "\r\n", "\n") != want {
 			t.Fatalf("%s = %q, %v", path, got, err)
 		}
 	}
@@ -140,7 +140,7 @@ func TestCheckpointCanRestoreCommittedEdit(t *testing.T) {
 	if err := plan.Apply(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "remove_me.txt")); err != nil || string(b) != "bye\n" || HeadSHA(ctx, dir) != head {
+	if b, err := os.ReadFile(filepath.Join(dir, "remove_me.txt")); err != nil || strings.ReplaceAll(string(b), "\r\n", "\n") != "bye\n" || HeadSHA(ctx, dir) != head {
 		t.Fatalf("unexpected state after committed edit: %q %v", b, err)
 	}
 }
