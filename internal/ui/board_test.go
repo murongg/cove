@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"cove/internal/agent"
 )
 
 func TestTaskBoard(t *testing.T) {
@@ -47,5 +49,21 @@ func TestTaskBoard(t *testing.T) {
 		if a.activeThread() != th || a.activePage != "" {
 			t.Fatal("board didn't open selected chat")
 		}
+	}
+}
+
+func TestBoardReopensOnNewTerminalTurn(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := &Thread{ID: "mock", TaskDone: true, Status: StatusReady}
+	tr := agent.SessionTranscript{Turns: []agent.SessionTurn{{IsUser: true, Text: "sample"}}}
+	a.mergeSessionTranscript(th, tr)
+	if th.TaskDone {
+		t.Fatal("new terminal turn left task marked done")
+	}
+	th.TaskDone = true
+	a.mergeSessionTranscript(th, tr)
+	if !th.TaskDone {
+		t.Fatal("unchanged sync reopened task")
 	}
 }
