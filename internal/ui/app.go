@@ -186,6 +186,7 @@ type App struct {
 
 	// Persistent Cove Bots state & preferences.
 	bots                   *botsUIState
+	expandedBotTools       map[string]bool
 	BotsDir                string
 	BotsResidentEnabled    bool
 	BotsMobilePushNeedsYou bool

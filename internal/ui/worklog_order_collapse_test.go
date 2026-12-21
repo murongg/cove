@@ -432,3 +432,128 @@ func TestBotStreamingInterleavedTimelineMatchesMainChat(t *testing.T) {
 		})
 	}
 }
+
+func TestBotWorklogToolRowExpandsOutputAndErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.WaitBackgroundRuns()
+
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Pi Worker Bot", Provider: "pi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chatID := bot.Chats[0].ID
+
+			var msg bots.BotMessage
+			msg.ID = "msg-tool-out-1"
+			msg.Kind = "assistant"
+			msg.BotID = bot.ID
+			msg.DurationMS = 3200
+			msg.Text = "Checked the files and ran tests."
+			msg.ApplyToolStart(agent.Event{
+				Kind:        agent.EventToolStart,
+				ToolID:      "pi-tc-1",
+				ToolKind:    "command",
+				ToolAction:  agent.ToolActionCommand,
+				ToolLabel:   "Bash",
+				ToolCommand: "grep -n TODO main.go",
+			}, true, formatBotToolDisplay)
+			msg.ApplyToolEnd(agent.Event{
+				Kind:       agent.EventToolEnd,
+				ToolID:     "pi-tc-1",
+				ToolDetail: "main.go:18: // TODO: handle retry backoff\nmain.go:42: // TODO: emit metric",
+			}, true, formatBotToolDisplay)
+
+			exitOne := 1
+			msg.ApplyToolStart(agent.Event{
+				Kind:        agent.EventToolStart,
+				ToolID:      "pi-tc-2",
+				ToolKind:    "command",
+				ToolAction:  agent.ToolActionCommand,
+				ToolLabel:   "Bash",
+				ToolCommand: "go test ./pkg/retry",
+			}, true, formatBotToolDisplay)
+			msg.ApplyToolEnd(agent.Event{
+				Kind:         agent.EventToolEnd,
+				ToolID:       "pi-tc-2",
+				ToolExitCode: &exitOne,
+				ToolError:    true,
+				ToolDetail:   "--- FAIL: TestRetryBackoff (0.01s)\nretry_test.go:27: expected 3 attempts, got 1",
+			}, true, formatBotToolDisplay)
+
+			if _, err := mgr.AppendChatMessage(bot.ID, chatID, msg); err != nil {
+				t.Fatal(err)
+			}
+
+			a.InitBotsManager(mgr)
+			a.openBotChat(bot.ID, chatID)
+			tt.Frame()
+			tt.Frame()
+
+			// Expand the worklog group first.
+			tl := buildBotTimeline(msg, msg.Text, msg.Text)
+			groupLabel := a.botActivityGroupLabel(tl.groups[0].entries, false)
+			if err := tt.Click(groupLabel); err != nil {
+				t.Fatalf("expand worklog group %q: %v", groupLabel, err)
+			}
+			tt.Frame()
+
+			// Output is collapsed by default until the tool row is clicked.
+			if tt.HasText("handle retry backoff") {
+				t.Fatalf("expected tool output to start collapsed before clicking tool row")
+			}
+
+			// Click the first tool row to reveal its stdout output.
+			item1 := botToolCallToItem(msg.ToolCalls[0], false, "tool-pi-tc-1")
+			disp1 := a.resolveToolDisplay(item1)
+			if err := tt.Click(disp1.AccessibleLabel); err != nil {
+				t.Fatalf("click first tool row %q: %v", disp1.AccessibleLabel, err)
+			}
+			tt.Frame()
+			if !tt.HasText("handle retry backoff") {
+				t.Fatalf("expected first tool output visible after clicking tool row, texts=%q", tt.Texts())
+			}
+
+			// Click the failed tool row to reveal its error output.
+			item2 := botToolCallToItem(msg.ToolCalls[1], false, "tool-pi-tc-2")
+			disp2 := a.resolveToolDisplay(item2)
+			if err := tt.Click(disp2.AccessibleLabel); err != nil {
+				t.Fatalf("click failed tool row %q: %v", disp2.AccessibleLabel, err)
+			}
+			tt.Frame()
+			if !tt.HasText("TestRetryBackoff") {
+				t.Fatalf("expected failed tool error output visible after clicking failed row, texts=%q", tt.Texts())
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bot-worklog-tool-output-"+tc.name+".png"), tt.Image())
+			}
+
+			// Clicking the first tool row again collapses its output while keeping the failed one open.
+			if err := tt.Click(disp1.AccessibleLabel); err != nil {
+				t.Fatalf("collapse first tool row %q: %v", disp1.AccessibleLabel, err)
+			}
+			tt.Frame()
+			if tt.HasText("handle retry backoff") {
+				t.Fatalf("expected first tool output hidden after toggling closed")
+			}
+			if !tt.HasText("TestRetryBackoff") {
+				t.Fatalf("expected failed tool output to remain open after closing first tool")
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package bots
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"cove/internal/agent"
@@ -295,5 +296,76 @@ func TestBotStreamTrackerKeyedBlockReanchorsOffsets(t *testing.T) {
 	wantOffset := len("Expanded first paragraph.")
 	if entries[0].TextOffset != wantOffset {
 		t.Fatalf("tc-1 TextOffset = %d, want %d (text=%q)", entries[0].TextOffset, wantOffset, m.Text)
+	}
+}
+
+func TestBotWorklogCapturesToolOutputAndImages(t *testing.T) {
+	var m BotMessage
+	m.ApplyToolStart(agent.Event{
+		Kind:        agent.EventToolStart,
+		ToolID:      "tc-1",
+		ToolKind:    "command",
+		ToolAction:  agent.ToolActionCommand,
+		ToolLabel:   "Bash",
+		ToolCommand: "grep -n TODO main.go",
+	}, false, nil)
+	if m.ApplyToolUpdate(agent.Event{
+		Kind:       agent.EventToolUpdate,
+		ToolID:     "tc-1",
+		ToolDetail: "main.go:10: // TODO: stream progress",
+	}, false, nil) {
+		t.Fatal("detail-only ApplyToolUpdate must not report header metadata changed")
+	}
+	// Completion with empty ToolDetail must preserve earlier output.
+	m.ApplyToolEnd(agent.Event{
+		Kind:   agent.EventToolEnd,
+		ToolID: "tc-1",
+	}, false, nil)
+	if got := m.ToolCalls[0].Output; got != "main.go:10: // TODO: stream progress" {
+		t.Fatalf("tc-1 Output = %q, want preserved update output", got)
+	}
+
+	// Completion with final output, images, and failure state replaces detail cleanly.
+	exitOne := 1
+	m.ApplyToolStart(agent.Event{
+		Kind:        agent.EventToolStart,
+		ToolID:      "tc-2",
+		ToolKind:    "command",
+		ToolAction:  agent.ToolActionCommand,
+		ToolLabel:   "Bash",
+		ToolCommand: "go test ./...",
+	}, false, nil)
+	huge := strings.Repeat("x", maxBotToolOutputRunes+500)
+	m.ApplyToolEnd(agent.Event{
+		Kind:         agent.EventToolEnd,
+		ToolID:       "tc-2",
+		ToolDetail:   huge,
+		ToolImages:   []string{"/tmp/shot-1.png"},
+		ToolExitCode: &exitOne,
+		ToolError:    true,
+	}, false, nil)
+
+	tc2 := m.ToolCalls[1]
+	if !tc2.Done || !tc2.Failed {
+		t.Fatalf("tc-2 Done/Failed = (%v, %v), want (true, true)", tc2.Done, tc2.Failed)
+	}
+	if !strings.HasSuffix(tc2.Output, "\n…") || len([]rune(tc2.Output)) > maxBotToolOutputRunes+2 {
+		t.Fatalf("expected truncated output with ellipsis, len=%d", len([]rune(tc2.Output)))
+	}
+	if len(tc2.Images) != 1 || tc2.Images[0] != "/tmp/shot-1.png" {
+		t.Fatalf("tc-2 Images = %v, want [/tmp/shot-1.png]", tc2.Images)
+	}
+
+	// JSON round-trip preserves Output and Images.
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded BotMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.ToolCalls[0].Output != m.ToolCalls[0].Output || decoded.ToolCalls[1].Output != tc2.Output || len(decoded.ToolCalls[1].Images) != 1 {
+		t.Fatalf("JSON round-trip lost tool output/images: %+v", decoded.ToolCalls)
 	}
 }

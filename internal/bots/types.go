@@ -305,8 +305,26 @@ type BotToolCall struct {
 	Action  agent.ToolAction `json:"action,omitempty"`
 	Target  string           `json:"target,omitempty"`
 	Summary string           `json:"summary,omitempty"`
+	Output  string           `json:"output,omitempty"`
+	Images  []string         `json:"images,omitempty"`
 	Done    bool             `json:"done,omitempty"`
 	Failed  bool             `json:"failed,omitempty"`
+}
+
+const maxBotToolOutputRunes = 8000
+
+// truncateBotToolOutput bounds persisted worklog tool output so long command
+// logs remain inspectable without bloating chat JSON storage.
+func truncateBotToolOutput(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxBotToolOutputRunes {
+		return s
+	}
+	return strings.TrimRight(string(runes[:maxBotToolOutputRunes]), " \t\r\n") + "\n…"
 }
 
 // BotWorklogKind distinguishes chronological entries inside BotMessage.Worklog.
@@ -527,6 +545,17 @@ func mergeBotToolMetadata(tc *BotToolCall, ev agent.Event) bool {
 	return changed
 }
 
+// mergeBotToolOutput captures bounded tool output and image paths without
+// erasing previously received output when a later event omits ToolDetail.
+func mergeBotToolOutput(tc *BotToolCall, ev agent.Event) {
+	if out := truncateBotToolOutput(ev.ToolDetail); out != "" {
+		tc.Output = out
+	}
+	if len(ev.ToolImages) > 0 && !slices.Equal(tc.Images, ev.ToolImages) {
+		tc.Images = slices.Clone(ev.ToolImages)
+	}
+}
+
 func (m *BotMessage) findToolCallIndex(toolID string, fallbackLastRunning bool) int {
 	if toolID != "" {
 		for i := range m.ToolCalls {
@@ -687,6 +716,7 @@ func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn 
 	if ev.ToolID != "" {
 		if idx := m.findToolCallIndex(ev.ToolID, false); idx >= 0 {
 			mergeBotToolMetadata(&m.ToolCalls[idx], ev)
+			mergeBotToolOutput(&m.ToolCalls[idx], ev)
 			m.ToolCalls[idx].Done = false
 			m.ToolCalls[idx].Failed = false
 			if syncDisplay && idx < len(m.Tools) && displayFn != nil {
@@ -715,6 +745,8 @@ func (m *BotMessage) ApplyToolStart(ev agent.Event, syncDisplay bool, displayFn 
 		Action:  ev.ToolAction,
 		Target:  strings.TrimSpace(ev.ToolTarget),
 		Summary: strings.TrimSpace(ev.ToolSummary),
+		Output:  truncateBotToolOutput(ev.ToolDetail),
+		Images:  slices.Clone(ev.ToolImages),
 	}
 	m.ToolCalls = append(m.ToolCalls, tc)
 	m.Worklog = append(m.Worklog, BotWorklogItem{
@@ -739,6 +771,9 @@ func (m *BotMessage) ApplyToolUpdate(ev agent.Event, syncDisplay bool, displayFn
 	if idx < 0 {
 		return false
 	}
+	// Persist tool output even on progress-only chunks, while keeping the return
+	// value scoped to header metadata changes so display/snapshot syncing stays cheap.
+	mergeBotToolOutput(&m.ToolCalls[idx], ev)
 	if !mergeBotToolMetadata(&m.ToolCalls[idx], ev) {
 		return false
 	}
@@ -759,6 +794,7 @@ func (m *BotMessage) ApplyToolEnd(ev agent.Event, syncDisplay bool, displayFn fu
 	}
 	failed := ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0)
 	metaChanged := mergeBotToolMetadata(&m.ToolCalls[idx], ev)
+	mergeBotToolOutput(&m.ToolCalls[idx], ev)
 	m.ToolCalls[idx].Done = true
 	m.ToolCalls[idx].Failed = failed
 	if metaChanged && syncDisplay && idx < len(m.Tools) && displayFn != nil {

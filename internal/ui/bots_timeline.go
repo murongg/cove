@@ -144,10 +144,42 @@ func buildBotTimeline(m bots.BotMessage, rawText, bodyText string) botTimeline {
 	}
 }
 
+func equalBotToolCall(x, y bots.BotToolCall) bool {
+	return x.ID == y.ID &&
+		x.Label == y.Label &&
+		x.Command == y.Command &&
+		x.Kind == y.Kind &&
+		x.Action == y.Action &&
+		x.Target == y.Target &&
+		x.Summary == y.Summary &&
+		x.Output == y.Output &&
+		x.Done == y.Done &&
+		x.Failed == y.Failed &&
+		slices.Equal(x.Images, y.Images)
+}
+
 func equalBotTimelineEntries(a, b []botTimelineEntry) bool {
 	return slices.EqualFunc(a, b, func(x, y botTimelineEntry) bool {
-		return x.id == y.id && x.kind == y.kind && x.text == y.text && x.textOffset == y.textOffset && x.tool == y.tool
+		return x.id == y.id && x.kind == y.kind && x.text == y.text && x.textOffset == y.textOffset && equalBotToolCall(x.tool, y.tool)
 	})
+}
+
+func (a *App) isBotToolExpanded(key string) bool {
+	return a != nil && a.expandedBotTools != nil && a.expandedBotTools[key]
+}
+
+func (a *App) setBotToolExpanded(key string, open bool) {
+	if a == nil || key == "" {
+		return
+	}
+	if a.expandedBotTools == nil {
+		a.expandedBotTools = make(map[string]bool)
+	}
+	if open {
+		a.expandedBotTools[key] = true
+	} else {
+		delete(a.expandedBotTools, key)
+	}
 }
 
 func equalBotActivityGroups(a, b []botActivityGroup) bool {
@@ -180,6 +212,8 @@ func botToolCallToItem(tc bots.BotToolCall, streaming bool, fallbackID string) *
 		Target:  tc.Target,
 		Summary: tc.Summary,
 		Label:   tc.Label,
+		Detail:  tc.Output,
+		Images:  tc.Images,
 		Running: !tc.Done && streaming,
 		Failed:  tc.Failed,
 	}
@@ -363,9 +397,12 @@ func (a *App) renderBotTimelineRailContent(pal components.Palette, msgID string,
 				if item.Failed {
 					icColor = pal.Danger
 				}
-				ui.Row().Key(fmt.Sprintf("wl-step-%s-%s-%d", msgID, entry.id, i)).Style(
-					s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(3, 6),
-				).Children(func() {
+				// Remote bot worklogs pass workdir == "" and must never resolve local image paths.
+				showImages := workdir != "" && len(item.Images) > 0
+				hasDetail := disp.ExpandedDetail != "" || showImages
+				rowKey := fmt.Sprintf("wl-step-%s-%s-%d", msgID, entry.id, i)
+
+				renderHeaderBody := func(openSig *ui.Signal[bool]) {
 					ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 						ui.Icon(ic).Style(s.FontSize(12), s.TextColor(icColor), s.NoShrink(true))
 						if item.Running {
@@ -420,13 +457,64 @@ func (a *App) renderBotTimelineRailContent(pal components.Palette, msgID string,
 							ui.Text(lbl).Style(lblAttrs...)
 						}
 					})
-					if item.Running {
-						ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
-					} else if item.Failed {
-						ui.Text(a.t("chat.toolFailed")).Style(
-							s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger), s.SingleLine(true), s.NoShrink(true),
-						)
-					}
+					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						if item.Running {
+							ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+						} else if item.Failed {
+							ui.Text(a.t("chat.toolFailed")).Style(
+								s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Danger), s.SingleLine(true), s.NoShrink(true),
+							)
+						}
+						if openSig != nil {
+							components.AnimatedChevron(icons.chevronR, openSig, 11, pal.TextMuted)
+						}
+					})
+				}
+
+				if !hasDetail {
+					ui.Row().Key(rowKey).Style(
+						s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(3, 6),
+					).Children(func() {
+						renderHeaderBody(nil)
+					})
+					continue
+				}
+
+				toolKey := msgID + "::" + entry.id
+				openSig := ui.NewSignal(a.isBotToolExpanded(toolKey))
+				detailText := disp.ExpandedDetail
+				images := item.Images
+				ui.Column().Key(rowKey).Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.ButtonBase().Key(rowKey+"-btn").Label(disp.AccessibleLabel).Style(
+						s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(3, 6),
+						s.Radius(7), s.Cursor(s.CursorPointer), s.Hover(s.Background(pal.SurfaceHover)),
+						components.HoverTransition,
+					).OnClick(func() {
+						next := !openSig.Peek()
+						a.setBotToolExpanded(toolKey, next)
+						openSig.Set(next)
+					}).Children(func() {
+						renderHeaderBody(openSig)
+					})
+					ui.Show(openSig, func() {
+						ui.Box().Key(rowKey+"-card").Style(s.Padding(4, 0, 8, 22), s.Width(s.Fill), components.DisclosureTransition).Children(func() {
+							ui.Box().Style(
+								s.Width(s.Fill), s.Radius(10), s.Background(pal.Stage),
+								s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.Overflow(s.Clip),
+							).Children(func() {
+								ui.ScrollView().Key(rowKey+"-out").Style(s.MaxHeight(220), s.Width(s.Fill), s.Padding(10, 12)).Children(func() {
+									if detailText != "" {
+										ui.Text(detailText).
+											Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.LineHeight(1.45), s.TextColor(pal.TextSecondary)).
+											Selectable()
+									}
+									if showImages {
+										a.renderToolImages(pal, images)
+									}
+								})
+							})
+						})
+					})
 				})
 			}
 		}
@@ -447,8 +535,8 @@ func snapshotBotTimelineEntries(entries []botTimelineEntry) string {
 			parts = append(parts, "T|"+entry.id+"|"+entry.text)
 		} else {
 			tc := entry.tool
-			parts = append(parts, fmt.Sprintf("C|%s|%s|%s|%s|%s|%s|%s|%v|%v",
-				tc.ID, tc.Label, tc.Command, tc.Kind, tc.Action, tc.Target, tc.Summary, tc.Done, tc.Failed))
+			parts = append(parts, fmt.Sprintf("C|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v",
+				tc.ID, tc.Label, tc.Command, tc.Kind, tc.Action, tc.Target, tc.Summary, tc.Output, strings.Join(tc.Images, ","), tc.Done, tc.Failed))
 		}
 	}
 	return strings.Join(parts, "\x00")
