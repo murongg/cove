@@ -84,6 +84,8 @@ type Bot struct {
 	TidyUp          bool              `json:"tidy_up"`
 	LookAround      bool              `json:"look_around"`
 	AutoMemory      bool              `json:"auto_memory"`
+	AutoResetMode   string            `json:"auto_reset_mode,omitempty"` // "off" | "idle_4h" | "idle_12h" | "daily"
+	LastTidyAt      time.Time         `json:"last_tidy_at,omitempty"`
 	DistillProvider string            `json:"distill_provider,omitempty"`
 	DistillModel    string            `json:"distill_model,omitempty"`
 	WhoCanAsk       []AllowedUser     `json:"who_can_ask,omitempty"`
@@ -99,6 +101,28 @@ type Bot struct {
 	Activity        []ActivityEntry   `json:"-"`
 	Soul            string            `json:"-"`
 	Heartbeat       string            `json:"-"`
+}
+
+// AutoResetMode values configure optional idle/daily context auto-reset for a Bot's chats.
+const (
+	AutoResetOff     = "off"
+	AutoResetIdle4h  = "idle_4h"
+	AutoResetIdle12h = "idle_12h"
+	AutoResetDaily   = "daily"
+)
+
+// NormalizeAutoResetMode returns a canonical AutoResetMode value, defaulting to AutoResetOff.
+func NormalizeAutoResetMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case AutoResetIdle4h:
+		return AutoResetIdle4h
+	case AutoResetIdle12h:
+		return AutoResetIdle12h
+	case AutoResetDaily:
+		return AutoResetDaily
+	default:
+		return AutoResetOff
+	}
 }
 
 // EffectiveDistillTarget returns the provider, model, effort, and service tier
@@ -292,8 +316,48 @@ type BotChat struct {
 	SessionID          string       `json:"session_id,omitempty"` // CLI agent session ID for multi-turn resume
 	ThreadID           string       `json:"thread_id,omitempty"`  // optional link to live coveui/core Thread
 	LastDistilledMsgID string       `json:"last_distilled_msg_id,omitempty"`
+	LastUserMsgAt      time.Time    `json:"last_user_msg_at,omitempty"`
+	HandoverSummary    string       `json:"handover_summary,omitempty"`
 	Messages           []BotMessage `json:"messages,omitempty"`
 	UpdatedAt          time.Time    `json:"updated_at"`
+}
+
+// EffectiveLastUserMsgAt returns the timestamp of the most recent real user message
+// in the chat, ignoring background automation/look-around deliveries or reset dividers.
+func (c BotChat) EffectiveLastUserMsgAt() time.Time {
+	if !c.LastUserMsgAt.IsZero() {
+		return c.LastUserMsgAt
+	}
+	for i := len(c.Messages) - 1; i >= 0; i-- {
+		if c.Messages[i].Kind == "user" && !c.Messages[i].CreatedAt.IsZero() {
+			return c.Messages[i].CreatedAt
+		}
+	}
+	return time.Time{}
+}
+
+// HasActiveContextSinceReset reports whether the chat contains at least one user
+// message after its most recent context-reset divider.
+func (c BotChat) HasActiveContextSinceReset() bool {
+	for i := len(c.Messages) - 1; i >= 0; i-- {
+		switch c.Messages[i].Kind {
+		case MessageKindContextReset:
+			return false
+		case "user":
+			return true
+		}
+	}
+	return false
+}
+
+// HasStreamingMessage reports whether any message in the chat is currently streaming.
+func (c BotChat) HasStreamingMessage() bool {
+	for _, msg := range c.Messages {
+		if msg.Streaming {
+			return true
+		}
+	}
+	return false
 }
 
 // BotToolCall captures one structured tool execution inside a BotMessage worklog.
@@ -357,10 +421,13 @@ type CreateBotOffer struct {
 	CreatedBotID string   `json:"created_bot_id,omitempty"`
 }
 
-// TriggerKind values identify background triggers that produced an assistant BotMessage.
+// TriggerKind values identify background triggers that produced an assistant BotMessage
+// or an automatic context-reset divider.
 const (
 	TriggerAutomation = "automation"
 	TriggerLookAround = "look_around"
+	TriggerIdleReset  = "idle_reset"
+	TriggerDailyReset = "daily_reset"
 )
 
 // MessageKindContextReset marks the persistent boundary between old and new

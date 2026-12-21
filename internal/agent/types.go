@@ -242,6 +242,8 @@ func (t *sessionTitles) bind(id, initial string, emit func(Event)) {
 // RunRequest describes one prompt turn to execute inside a worktree.
 type RunRequest struct {
 	GoalResearch bool  `json:",omitempty"` // Restrict unattended Bot research to native web tools.
+	Ephemeral    bool  `json:",omitempty"` // Do not persist CLI session history (e.g. background memory upkeep).
+	NoTools      bool  `json:",omitempty"` // Disable tools and MCP servers for pure text/JSON housekeeping turns.
 	SessionGoal  *Goal `json:",omitempty"` // Last snapshot for this session, never prompt text.
 	MonitorTasks bool  // Desktop can keep the provider attached and stop individual tasks.
 	Provider     Provider
@@ -672,8 +674,9 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 	case ProviderDroid:
 		return startDroidACPWithPool(ctx, pool, binPath, req, onEvent)
 	case ProviderCodex:
-		if req.GoalResearch {
-			// app-server merges MCP tables with user config, even with an empty override.
+		if req.GoalResearch || (req.SessionID == "" && (req.Ephemeral || req.NoTools)) {
+			// app-server merges MCP tables with user config and persists threads,
+			// so ephemeral/tool-free runs use one-shot `codex exec` over stdin.
 			return startSubprocess(ctx, binPath, buildCodexArgs(req), req, strings.NewReader(req.Prompt), newCodexParser(), onEvent)
 		}
 		return startCodexAppServer(ctx, binPath, req, onEvent)

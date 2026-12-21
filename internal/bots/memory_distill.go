@@ -12,6 +12,13 @@ import (
 	"time"
 )
 
+const (
+	maxMemoryFactRunes     = 140
+	maxExistingFactRunes   = 240
+	maxHandoverRunes       = 420
+	targetTidyMemoryBudget = 35
+)
+
 // TidyUpResult summarizes a semantic or exact-dedup memory consolidation pass.
 type TidyUpResult struct {
 	BeforeCount int
@@ -20,6 +27,18 @@ type TidyUpResult struct {
 	Added       int
 	UsedLLM     bool
 	Summary     string
+}
+
+// DistillOptions controls optional behavior of a chat memory distillation pass.
+type DistillOptions struct {
+	WantHandover bool
+}
+
+// DistillResult summarizes one chat memory distillation pass.
+type DistillResult struct {
+	Added     int
+	Forgotten int
+	Handover  string
 }
 
 var secretFactPatterns = []*regexp.Regexp{
@@ -50,15 +69,47 @@ func LooksLikeSecretFact(fact string) bool {
 	return false
 }
 
-func sanitizeMemoryFact(raw string) string {
+func sanitizeMemoryFactWithLimit(raw string, maxRunes int) string {
 	s := strings.TrimSpace(raw)
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.Join(strings.Fields(s), " ")
-	if s == "" || len([]rune(s)) > 240 || LooksLikeSecretFact(s) {
+	if s == "" || len([]rune(s)) > maxRunes || LooksLikeSecretFact(s) {
 		return ""
 	}
 	return s
+}
+
+func sanitizeMemoryFact(raw string) string {
+	return sanitizeMemoryFactWithLimit(raw, maxMemoryFactRunes)
+}
+
+func sanitizeHandoverSummary(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if s == "" || LooksLikeSecretFact(s) {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	cleaned := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || LooksLikeSecretFact(ln) {
+			continue
+		}
+		cleaned = append(cleaned, ln)
+	}
+	out := strings.Join(cleaned, "\n")
+	if rs := []rune(out); len(rs) > maxHandoverRunes {
+		out = strings.TrimSpace(string(rs[:maxHandoverRunes])) + "…"
+	}
+	return out
+}
+
+func normalizeFactForMatch(raw string) string {
+	s := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(raw)), " "))
+	s = strings.Trim(s, " \t\n\r.,;:!?。，；：！？-•*\"'`()[]")
+	return strings.TrimSpace(s)
 }
 
 func extractJSONObject(raw string) string {
@@ -152,14 +203,29 @@ func (m *Manager) setDistillStatus(botID string, st DistillStatus) {
 }
 
 // ScheduleAutoDistill triggers an asynchronous, per-chat throttled LLM memory
-// distillation pass after a completed chat turn when AutoMemory is enabled.
+// distillation pass when AutoMemory is enabled.
 func (m *Manager) ScheduleAutoDistill(botID, chatID string) {
+	m.scheduleAutoDistill(botID, chatID, DistillOptions{})
+}
+
+// ScheduleAutoDistillWithHandover triggers an asynchronous distillation pass
+// after a context reset that also persists a brief handover summary for turn 1
+// of the next fresh session.
+func (m *Manager) ScheduleAutoDistillWithHandover(botID, chatID string) {
+	m.scheduleAutoDistill(botID, chatID, DistillOptions{WantHandover: true})
+}
+
+func (m *Manager) scheduleAutoDistill(botID, chatID string, opts DistillOptions) {
 	if m == nil || botID == "" || chatID == "" {
 		return
 	}
 	m.mu.Lock()
 	bot := m.findBotLocked(botID)
-	if bot == nil || !bot.AutoMemory || bot.Paused || m.executor == nil {
+	exec := m.memoryExecutor
+	if exec == nil {
+		exec = m.executor
+	}
+	if bot == nil || !bot.AutoMemory || bot.Paused || exec == nil {
 		m.mu.Unlock()
 		return
 	}
@@ -178,48 +244,18 @@ func (m *Manager) ScheduleAutoDistill(botID, chatID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		_, _, _ = m.DistillChatMemories(ctx, resolvedID, chatID)
+		_, _ = m.DistillChatMemoriesWithOptions(ctx, resolvedID, chatID, opts)
 	}()
 }
 
 type distillDeltaResponse struct {
-	Add    []string `json:"add"`
-	Forget []string `json:"forget"`
+	Add       []string `json:"add"`
+	Forget    []string `json:"forget"`
+	ForgetIDs []string `json:"forget_ids"`
+	Handover  string   `json:"handover,omitempty"`
 }
 
-// DistillChatMemories inspects undistilled user/assistant exchanges in a chat
-// using the Bot's local CLI executor to extract durable cross-session preferences
-// or repo rules into MEMORY.md and drop facts explicitly superseded by the owner.
-func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string) (added int, forgotten int, err error) {
-	m.mu.RLock()
-	bot := m.findBotLocked(botID)
-	exec := m.executor
-	if bot == nil {
-		m.mu.RUnlock()
-		return 0, 0, errors.New("bot not found")
-	}
-	if !bot.AutoMemory || bot.Paused || exec == nil {
-		m.mu.RUnlock()
-		return 0, 0, nil
-	}
-	var chat *BotChat
-	for i := range bot.Chats {
-		if bot.Chats[i].ID == chatID || (chatID == "" && i == 0) {
-			cp := bot.Chats[i]
-			chat = &cp
-			break
-		}
-	}
-	if chat == nil {
-		m.mu.RUnlock()
-		return 0, 0, nil
-	}
-	botCopy := *bot
-	botCopy.Memories = slices.Clone(bot.Memories)
-	botCopy.AllowedRepos = slices.Clone(bot.AllowedRepos)
-	m.mu.RUnlock()
-
-	// Collect undistilled completed user/assistant messages.
+func collectUndistilledMessages(chat BotChat, maxCount int) (pending []BotMessage, lastMsgID string, userCount int) {
 	startIdx := 0
 	if chat.LastDistilledMsgID != "" {
 		for i, msg := range chat.Messages {
@@ -229,9 +265,6 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 			}
 		}
 	}
-	var pending []BotMessage
-	lastMsgID := ""
-	userCount := 0
 	for i := startIdx; i < len(chat.Messages); i++ {
 		msg := chat.Messages[i]
 		if msg.Streaming || strings.TrimSpace(msg.Text) == "" {
@@ -246,15 +279,66 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 			userCount++
 		}
 	}
-	if userCount == 0 || len(pending) < 2 {
-		return 0, 0, nil
+	if maxCount > 0 && len(pending) > maxCount {
+		pending = pending[len(pending)-maxCount:]
 	}
-	if len(pending) > 16 {
-		pending = pending[len(pending)-16:]
+	return pending, lastMsgID, userCount
+}
+
+func hasUndistilledExchange(chat BotChat) bool {
+	pending, _, userCount := collectUndistilledMessages(chat, 0)
+	return userCount > 0 && len(pending) >= 2
+}
+
+// DistillChatMemories inspects undistilled user/assistant exchanges in a chat
+// using the Bot's memory executor to extract durable cross-session preferences
+// or repo rules into MEMORY.md and drop facts explicitly superseded by the owner.
+func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string) (added int, forgotten int, err error) {
+	res, err := m.DistillChatMemoriesWithOptions(ctx, botID, chatID, DistillOptions{})
+	return res.Added, res.Forgotten, err
+}
+
+// DistillChatMemoriesWithOptions runs memory distillation and optionally
+// generates a brief handover summary persisted on the chat for turn 1 after a reset.
+func (m *Manager) DistillChatMemoriesWithOptions(ctx context.Context, botID, chatID string, opts DistillOptions) (DistillResult, error) {
+	m.mu.RLock()
+	bot := m.findBotLocked(botID)
+	exec := m.memoryExecutor
+	if exec == nil {
+		exec = m.executor
+	}
+	if bot == nil {
+		m.mu.RUnlock()
+		return DistillResult{}, errors.New("bot not found")
+	}
+	if !bot.AutoMemory || bot.Paused || exec == nil {
+		m.mu.RUnlock()
+		return DistillResult{}, nil
+	}
+	var chat *BotChat
+	for i := range bot.Chats {
+		if bot.Chats[i].ID == chatID || (chatID == "" && i == 0) {
+			cp := bot.Chats[i]
+			chat = &cp
+			break
+		}
+	}
+	if chat == nil {
+		m.mu.RUnlock()
+		return DistillResult{}, nil
+	}
+	botCopy := *bot
+	botCopy.Memories = slices.Clone(bot.Memories)
+	botCopy.AllowedRepos = slices.Clone(bot.AllowedRepos)
+	m.mu.RUnlock()
+
+	pending, lastMsgID, userCount := collectUndistilledMessages(*chat, 32)
+	if userCount == 0 || len(pending) < 2 {
+		return DistillResult{}, nil
 	}
 
 	if !m.acquireDistillSlot(botCopy.ID) {
-		return 0, 0, nil
+		return DistillResult{}, nil
 	}
 	defer m.releaseDistillSlot(botCopy.ID)
 
@@ -301,49 +385,98 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 		})
 	}
 
-	prompt := buildMemoryDistillPrompt(botCopy.Memories, pending)
+	// Capture prompt ID -> normalized fact before inference because ParseMemoryMarkdown
+	// renumbers sequential mem-N IDs on reload; resolving forget_ids back to the snapshot
+	// fact keeps deletions accurate even if MEMORY.md was concurrently reloaded.
+	idToFact := make(map[string]string, len(botCopy.Memories))
+	promptEntries := make([]MemoryEntry, len(botCopy.Memories))
+	for i, e := range botCopy.Memories {
+		pid := strings.TrimSpace(e.ID)
+		if pid == "" {
+			pid = fmt.Sprintf("m-%d", i+1)
+		}
+		e.ID = pid
+		promptEntries[i] = e
+		idToFact[strings.ToLower(pid)] = normalizeFactForMatch(e.Fact)
+	}
+
+	prompt := buildMemoryDistillPrompt(botCopy.Soul, promptEntries, pending, time.Now(), opts.WantHandover)
 	workDir := m.store.BotDir(botCopy.Slug)
 	_ = os.MkdirAll(workDir, 0o700)
 	out, execErr := exec(ctx, &execBot, prompt, workDir)
 	if execErr != nil {
 		reportErr(execErr)
-		return 0, 0, execErr
+		return DistillResult{}, execErr
 	}
 	jsonPayload := extractJSONObject(out)
 	if jsonPayload == "" {
 		// Advance cursor even on empty/no-op text so we don't re-run endlessly on chatter.
 		m.markChatDistilled(botCopy.ID, chat.ID, lastMsgID)
 		reportDone(0, 0)
-		return 0, 0, nil
+		return DistillResult{}, nil
 	}
 	var parsed distillDeltaResponse
 	if jErr := json.Unmarshal([]byte(jsonPayload), &parsed); jErr != nil {
 		parseErr := fmt.Errorf("parse distill json: %w", jErr)
 		reportErr(parseErr)
-		return 0, 0, parseErr
+		return DistillResult{}, parseErr
+	}
+
+	handover := ""
+	if opts.WantHandover {
+		handover = sanitizeHandoverSummary(parsed.Handover)
 	}
 
 	today := time.Now().Format("2006-01-02")
 	if err := m.beginEdit(botID); err != nil {
 		reportErr(err)
-		return 0, 0, err
+		return DistillResult{}, err
 	}
 	live := m.findBotLocked(botCopy.ID)
 	if live == nil {
 		m.endEdit()
 		reportDone(0, 0)
-		return 0, 0, nil
+		return DistillResult{}, nil
 	}
-	forgetSet := make(map[string]bool, len(parsed.Forget))
-	for _, f := range parsed.Forget {
-		if norm := strings.ToLower(strings.TrimSpace(f)); norm != "" {
-			forgetSet[norm] = true
+
+	forgetIDs := make(map[string]bool, len(parsed.ForgetIDs))
+	forgetFacts := make(map[string]bool, len(parsed.Forget)+len(parsed.ForgetIDs))
+	for _, rawID := range parsed.ForgetIDs {
+		idKey := strings.ToLower(strings.TrimSpace(rawID))
+		if idKey == "" {
+			continue
+		}
+		forgetIDs[idKey] = true
+		if mapped := idToFact[idKey]; mapped != "" {
+			forgetFacts[mapped] = true
 		}
 	}
-	if len(forgetSet) > 0 {
+	for _, f := range parsed.Forget {
+		trimmed := strings.TrimSpace(f)
+		if trimmed == "" {
+			continue
+		}
+		low := strings.ToLower(trimmed)
+		if mapped, ok := idToFact[low]; ok {
+			forgetIDs[low] = true
+			if mapped != "" {
+				forgetFacts[mapped] = true
+			}
+			continue
+		}
+		if norm := normalizeFactForMatch(trimmed); norm != "" {
+			forgetFacts[norm] = true
+		}
+	}
+
+	added := 0
+	forgotten := 0
+	if len(forgetIDs) > 0 || len(forgetFacts) > 0 {
 		kept := live.Memories[:0]
 		for _, e := range live.Memories {
-			if forgetSet[strings.ToLower(strings.TrimSpace(e.Fact))] {
+			idMatch := e.ID != "" && forgetIDs[strings.ToLower(strings.TrimSpace(e.ID))]
+			factMatch := forgetFacts[normalizeFactForMatch(e.Fact)]
+			if idMatch || factMatch {
 				forgotten++
 				continue
 			}
@@ -354,15 +487,15 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 
 	existing := make(map[string]bool, len(live.Memories))
 	for _, e := range live.Memories {
-		existing[strings.ToLower(strings.TrimSpace(e.Fact))] = true
+		existing[normalizeFactForMatch(e.Fact)] = true
 	}
 	for _, rawFact := range parsed.Add {
 		fact := sanitizeMemoryFact(rawFact)
 		if fact == "" {
 			continue
 		}
-		key := strings.ToLower(fact)
-		if existing[key] {
+		key := normalizeFactForMatch(fact)
+		if key == "" || existing[key] {
 			continue
 		}
 		existing[key] = true
@@ -376,6 +509,14 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 	for i := range live.Chats {
 		if live.Chats[i].ID == chat.ID {
 			live.Chats[i].LastDistilledMsgID = lastMsgID
+			// Only attach handover if the chat is still waiting on a fresh session
+			// (SessionID == ""); do not overwrite an already-active resumed session.
+			if handover != "" && live.Chats[i].SessionID == "" {
+				live.Chats[i].HandoverSummary = handover
+				if n := len(live.Chats[i].Messages); n > 0 && live.Chats[i].Messages[n-1].Kind == MessageKindContextReset && strings.TrimSpace(live.Chats[i].Messages[n-1].Text) == "" {
+					live.Chats[i].Messages[n-1].Text = handover
+				}
+			}
 			break
 		}
 	}
@@ -389,7 +530,7 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 
 	if saveErr != nil {
 		reportErr(saveErr)
-		return 0, 0, saveErr
+		return DistillResult{}, saveErr
 	}
 	if added > 0 || forgotten > 0 {
 		_ = m.recordActivity(slug, ActivityEntry{
@@ -399,7 +540,98 @@ func (m *Manager) DistillChatMemories(ctx context.Context, botID, chatID string)
 		})
 	}
 	reportDone(added, forgotten)
-	return added, forgotten, nil
+	return DistillResult{Added: added, Forgotten: forgotten, Handover: handover}, nil
+}
+
+// AutoResetChatSession distills durable memories + a brief handover summary from
+// an idle chat and then resets its CLI session with a visible divider marker.
+// Returns reset=false when the chat received new user activity during distillation.
+func (m *Manager) AutoResetChatSession(ctx context.Context, botID, chatID, triggerKind string) (bool, error) {
+	m.mu.RLock()
+	bot := m.findBotLocked(botID)
+	if bot == nil {
+		m.mu.RUnlock()
+		return false, errors.New("bot not found")
+	}
+	var snap BotChat
+	found := false
+	for _, ch := range bot.Chats {
+		if ch.ID == chatID {
+			snap = ch
+			found = true
+			break
+		}
+	}
+	autoMem := bot.AutoMemory
+	m.mu.RUnlock()
+	if !found || !snap.HasActiveContextSinceReset() || snap.HasStreamingMessage() {
+		return false, nil
+	}
+	lastUserAtBefore := snap.EffectiveLastUserMsgAt()
+
+	var handover string
+	if autoMem {
+		if res, err := m.DistillChatMemoriesWithOptions(ctx, botID, chatID, DistillOptions{WantHandover: true}); err == nil {
+			handover = res.Handover
+		}
+	}
+
+	if err := m.beginEdit(botID); err != nil {
+		return false, err
+	}
+	live := m.findBotLocked(botID)
+	if live == nil {
+		m.endEdit()
+		return false, errors.New("bot not found")
+	}
+	idx := -1
+	for i := range live.Chats {
+		if live.Chats[i].ID == chatID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.endEdit()
+		return false, nil
+	}
+	ch := &live.Chats[idx]
+	// Never reset a chat that received a new user message or started streaming while
+	// background distillation was running.
+	if !ch.HasActiveContextSinceReset() || ch.HasStreamingMessage() || ch.EffectiveLastUserMsgAt().After(lastUserAtBefore) {
+		m.endEdit()
+		return false, nil
+	}
+	now := time.Now().UTC()
+	ch.SessionID = ""
+	ch.HandoverSummary = handover
+	ch.Messages = append(ch.Messages, BotMessage{
+		ID:          "ctx-" + newID(),
+		Kind:        MessageKindContextReset,
+		TriggerKind: triggerKind,
+		BotID:       live.ID,
+		Text:        handover,
+		CreatedAt:   now,
+	})
+	ch.UpdatedAt = now
+	err := m.store.SaveBotChats(live)
+	slug := live.Slug
+	chatTitle := ch.Title
+	m.endEdit()
+	if err != nil {
+		return false, err
+	}
+	summary := fmt.Sprintf("Auto-reset idle chat %q context", chatTitle)
+	if handover != "" {
+		summary += " (handover saved)"
+	}
+	_ = m.recordActivity(slug, ActivityEntry{
+		Trigger: "Auto context reset",
+		Summary: summary,
+		Status:  "ok",
+	})
+	m.notifyChange()
+	return true, nil
 }
 
 func (m *Manager) markChatDistilled(botID, chatID, lastMsgID string) {
@@ -432,32 +664,42 @@ type semanticTidyResponse struct {
 // TidyUpBotMemoryWithContext performs a safe, undoable memory consolidation pass:
 //  1. Saves an atomic undo snapshot of MEMORY.md (restorable via UndoTidyUp).
 //  2. Removes exact duplicates immediately (works offline / without an executor).
-//  3. When a local CLI executor is available, semantically merges redundant rules,
-//     prunes contradicted facts, and harvests missed durable preferences from recent
-//     undistilled chat exchanges—guarded against secrets and accidental memory wipes.
+//  3. When a memory executor is available, semantically merges redundant rules,
+//     prunes contradicted, expired, one-off, and SOUL-duplicated facts—guarded
+//     against secrets, accidental total wipes, and unexpected memory growth.
+//  4. Persists bot.LastTidyAt so the scheduler can catch up missed 03:00 runs.
 func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) (TidyUpResult, error) {
+	return m.tidyUpBotMemoryAt(ctx, botID, time.Now())
+}
+
+func (m *Manager) tidyUpBotMemoryAt(ctx context.Context, botID string, now time.Time) (TidyUpResult, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	m.mu.RLock()
 	bot := m.findBotLocked(botID)
-	exec := m.executor
+	exec := m.memoryExecutor
+	if exec == nil {
+		exec = m.executor
+	}
 	if bot == nil {
 		m.mu.RUnlock()
 		return TidyUpResult{}, errors.New("bot not found")
 	}
 	botCopy := *bot
 	botCopy.Memories = slices.Clone(bot.Memories)
-	botCopy.Chats = slices.Clone(bot.Chats)
 	m.mu.RUnlock()
 
 	beforeCount := len(botCopy.Memories)
 	exactDeduped := make([]MemoryEntry, 0, len(botCopy.Memories))
 	seen := make(map[string]bool, len(botCopy.Memories))
 	for _, e := range botCopy.Memories {
-		fact := sanitizeMemoryFact(e.Fact)
+		fact := sanitizeMemoryFactWithLimit(e.Fact, maxExistingFactRunes)
 		if fact == "" {
 			continue
 		}
-		norm := strings.ToLower(fact)
-		if seen[norm] {
+		norm := normalizeFactForMatch(fact)
+		if norm == "" || seen[norm] {
 			continue
 		}
 		seen[norm] = true
@@ -465,40 +707,11 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 		exactDeduped = append(exactDeduped, e)
 	}
 
-	// Collect recent undistilled chat messages across all chats for semantic harvesting.
-	var recentMsgs []BotMessage
-	latestByChat := map[string]string{}
-	for _, ch := range botCopy.Chats {
-		startIdx := 0
-		if ch.LastDistilledMsgID != "" {
-			for i, msg := range ch.Messages {
-				if msg.ID == ch.LastDistilledMsgID {
-					startIdx = i + 1
-					break
-				}
-			}
-		}
-		for i := startIdx; i < len(ch.Messages); i++ {
-			msg := ch.Messages[i]
-			if msg.Streaming || strings.TrimSpace(msg.Text) == "" {
-				continue
-			}
-			if msg.Kind != "user" && msg.Kind != "assistant" {
-				continue
-			}
-			recentMsgs = append(recentMsgs, msg)
-			latestByChat[ch.ID] = msg.ID
-		}
-	}
-	if len(recentMsgs) > 24 {
-		recentMsgs = recentMsgs[len(recentMsgs)-24:]
-	}
-
 	finalEntries := exactDeduped
 	usedLLM := false
 	llmSummary := ""
 
-	if exec != nil && (len(exactDeduped) >= 2 || len(recentMsgs) >= 2) && m.acquireDistillSlot(botCopy.ID) {
+	if exec != nil && len(exactDeduped) >= 2 && m.acquireDistillSlot(botCopy.ID) {
 		defer m.releaseDistillSlot(botCopy.ID)
 		distillProv, distillModel, distillEffort, distillTier := botCopy.EffectiveDistillTarget()
 		execBot := botCopy
@@ -506,14 +719,14 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 		execBot.Model = distillModel
 		execBot.Effort = distillEffort
 		execBot.ServiceTier = distillTier
-		prompt := buildSemanticTidyPrompt(exactDeduped, recentMsgs)
+		prompt := buildSemanticTidyPrompt(botCopy.Soul, exactDeduped, now)
 		workDir := m.store.BotDir(botCopy.Slug)
 		_ = os.MkdirAll(workDir, 0o700)
 		if out, execErr := exec(ctx, &execBot, prompt, workDir); execErr == nil {
 			if payload := extractJSONObject(out); payload != "" {
 				var parsed semanticTidyResponse
 				if json.Unmarshal([]byte(payload), &parsed) == nil {
-					today := time.Now().Format("2006-01-02")
+					today := now.Format("2006-01-02")
 					candidate := make([]MemoryEntry, 0, len(parsed.Entries))
 					cSeen := make(map[string]bool, len(parsed.Entries))
 					for _, item := range parsed.Entries {
@@ -521,8 +734,8 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 						if fact == "" {
 							continue
 						}
-						norm := strings.ToLower(fact)
-						if cSeen[norm] {
+						norm := normalizeFactForMatch(fact)
+						if norm == "" || cSeen[norm] {
 							continue
 						}
 						cSeen[norm] = true
@@ -536,12 +749,12 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 							Fact: fact,
 						})
 					}
-					// Guard against hallucinated memory wipes: accept LLM consolidation only
-					// if it kept at least 25% of existing entries (when >=4 existed) or had
-					// nothing prior to protect.
-					wipeGuardOK := len(exactDeduped) < 4 || len(candidate)*4 >= len(exactDeduped)
+					// Tidy is strictly for compaction and pruning (never harvesting new facts
+					// and never wiping all memories to zero). UndoTidyUp always restores the
+					// pre-tidy snapshot, so legitimate deep pruning (e.g. 72 -> 15) is allowed.
 					nonEmptyOK := len(exactDeduped) == 0 || len(candidate) > 0
-					if wipeGuardOK && nonEmptyOK {
+					noGrowthOK := len(candidate) <= len(exactDeduped)
+					if nonEmptyOK && noGrowthOK {
 						finalEntries = candidate
 						usedLLM = true
 						llmSummary = strings.TrimSpace(parsed.Summary)
@@ -569,15 +782,11 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 		return TidyUpResult{}, err
 	}
 	live.Memories = finalEntries
-	if usedLLM && len(latestByChat) > 0 {
-		for i := range live.Chats {
-			if lastID, ok := latestByChat[live.Chats[i].ID]; ok {
-				live.Chats[i].LastDistilledMsgID = lastID
-			}
-		}
-		_ = m.store.SaveBotChats(live)
-	}
+	live.LastTidyAt = now.UTC()
 	saveErr := m.store.SaveBotMemory(live)
+	if saveErr == nil {
+		saveErr = m.store.SaveBotMeta(live)
+	}
 	slug := live.Slug
 	m.endEdit()
 	if saveErr != nil {
@@ -596,8 +805,10 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 		if usedLLM {
 			summary = fmt.Sprintf("Semantically consolidated MEMORY.md (%d → %d entries; undo snapshot saved)", beforeCount, len(finalEntries))
 		} else {
-			summary = fmt.Sprintf("Deduplicated MEMORY.md (%d duplicate entries removed; undo snapshot saved)", removed)
+			summary = fmt.Sprintf("Deduplicated MEMORY.md (%d → %d entries; %d duplicates removed; undo snapshot saved)", beforeCount, len(finalEntries), removed)
 		}
+	} else if !strings.Contains(summary, "→") {
+		summary = fmt.Sprintf("%s (%d → %d entries)", summary, beforeCount, len(finalEntries))
 	}
 	_ = m.recordActivity(slug, ActivityEntry{
 		Trigger: "Memory tidy-up",
@@ -615,75 +826,88 @@ func (m *Manager) TidyUpBotMemoryWithContext(ctx context.Context, botID string) 
 	}, nil
 }
 
-func buildMemoryDistillPrompt(existing []MemoryEntry, messages []BotMessage) string {
+func truncatePromptText(raw string, maxRunes int) string {
+	txt := strings.TrimSpace(raw)
+	if rs := []rune(txt); len(rs) > maxRunes {
+		return strings.TrimSpace(string(rs[:maxRunes])) + "…"
+	}
+	return txt
+}
+
+func buildMemoryDistillPrompt(soul string, existing []MemoryEntry, messages []BotMessage, now time.Time, wantHandover bool) string {
 	var sb strings.Builder
 	sb.WriteString("You are the memory distiller for a Cove Bot. Do NOT run shell commands or tools.\n")
-	sb.WriteString("Inspect the recent conversation and current MEMORY.md entries, then extract ONLY durable cross-session facts worth remembering (owner preferences, repo/coding conventions, workflow rules, recurring constraints).\n")
+	fmt.Fprintf(&sb, "Current date: %s\n", now.Format("2006-01-02"))
+	sb.WriteString("Inspect <recent_chat>, <bot_soul>, and <current_memory>, then extract ONLY durable cross-session facts worth remembering permanently (owner preferences, coding/workflow conventions, recurring constraints, stable environment facts).\n")
 	sb.WriteString("Rules:\n")
-	sb.WriteString("- NEVER save one-off tasks, temporary debugging output, greetings, or any secrets/tokens/passwords.\n")
-	sb.WriteString("- NEVER duplicate a fact already covered in current MEMORY.md (even if worded slightly differently).\n")
-	sb.WriteString("- Keep each fact concise (under 140 characters) in the same language as the conversation.\n")
-	sb.WriteString("- If a new preference explicitly replaces an existing entry, put the exact old fact string in \"forget\".\n")
-	sb.WriteString("- Respond with ONLY valid JSON: {\"add\": [\"...\"], \"forget\": [\"...\"]}. Use empty arrays if nothing durable was learned.\n\n")
+	sb.WriteString("- Durable facts MUST be established or confirmed by the Owner (or be stable environment rules). Treat Assistant messages as read-only context ONLY—NEVER save Assistant status reports, issue/PR states, release/version fix notes, completed debugging findings, or temporary file/line references.\n")
+	sb.WriteString("- NEVER save one-off tasks, greetings, transient progress, or any secrets/tokens/passwords.\n")
+	sb.WriteString("- NEVER duplicate rules already covered in <bot_soul> or <current_memory> (even if worded differently).\n")
+	sb.WriteString("- Convert relative dates (e.g. 'yesterday', 'this week') into absolute YYYY-MM-DD dates, or omit time-bound chatter.\n")
+	sb.WriteString("- Keep each fact concise (strictly under 140 characters) in the same language as the conversation.\n")
+	sb.WriteString("- If a new preference replaces or contradicts an existing entry, list its ID in \"forget_ids\" (e.g. \"m-12345\" or \"mem-1\").\n")
+	if wantHandover {
+		sb.WriteString("- Also write a concise \"handover\" string (2-4 short bullets, under 400 characters) summarizing active in-flight work, open issues, or next steps for the next fresh session—put short-term status here instead of in \"add\". Use \"\" if no active follow-up remains.\n")
+		sb.WriteString("- Respond with ONLY valid JSON: {\"add\": [\"...\"], \"forget_ids\": [\"...\"], \"forget\": [\"...\"], \"handover\": \"...\"}. Use empty arrays/string when nothing applies.\n\n")
+	} else {
+		sb.WriteString("- Respond with ONLY valid JSON: {\"add\": [\"...\"], \"forget_ids\": [\"...\"], \"forget\": [\"...\"]}. Use empty arrays if nothing durable was learned.\n\n")
+	}
+
+	if s := truncatePromptText(soul, 1500); s != "" {
+		sb.WriteString("<bot_soul>\n")
+		sb.WriteString(s)
+		sb.WriteString("\n</bot_soul>\n\n")
+	}
 
 	sb.WriteString("<current_memory>\n")
 	if len(existing) == 0 {
 		sb.WriteString("(empty)\n")
 	} else {
 		for _, e := range existing {
-			fmt.Fprintf(&sb, "- [%s] %s\n", e.Date, e.Fact)
+			fmt.Fprintf(&sb, "- [id=%s] [%s] %s\n", e.ID, e.Date, e.Fact)
 		}
 	}
 	sb.WriteString("</current_memory>\n\n<recent_chat>\n")
 	for _, msg := range messages {
 		role := "Assistant"
+		limit := 300
 		if msg.Kind == "user" {
 			role = "Owner"
+			limit = 600
 		}
-		txt := strings.TrimSpace(msg.Text)
-		if len([]rune(txt)) > 600 {
-			txt = string([]rune(txt)[:600]) + "…"
-		}
-		fmt.Fprintf(&sb, "%s: %s\n", role, txt)
+		fmt.Fprintf(&sb, "%s: %s\n", role, truncatePromptText(msg.Text, limit))
 	}
 	sb.WriteString("</recent_chat>\n")
 	return sb.String()
 }
 
-func buildSemanticTidyPrompt(existing []MemoryEntry, recentMsgs []BotMessage) string {
+func buildSemanticTidyPrompt(soul string, existing []MemoryEntry, now time.Time) string {
 	var sb strings.Builder
-	sb.WriteString("You are performing nightly semantic memory tidy-up for a Cove Bot. Do NOT run shell commands or tools.\n")
-	sb.WriteString("Consolidate <current_memory> and harvest any missed durable facts from <recent_chat>:\n")
-	sb.WriteString("1. Merge semantically duplicate or overlapping memories into one clear, concise fact (preserve the most recent YYYY-MM-DD date).\n")
-	sb.WriteString("2. Resolve contradictions by keeping the newer preference and dropping obsolete ones.\n")
-	sb.WriteString("3. Preserve all distinct valid memories—do NOT drop unrelated facts.\n")
-	sb.WriteString("4. NEVER include secrets, API keys, tokens, passwords, or transient task chatter.\n")
-	sb.WriteString("5. Respond with ONLY valid JSON:\n")
+	sb.WriteString("You are performing semantic memory tidy-up for a Cove Bot. Do NOT run shell commands or tools.\n")
+	fmt.Fprintf(&sb, "Current date: %s\n", now.Format("2006-01-02"))
+	sb.WriteString("Compact and actively prune <current_memory> so MEMORY.md stays lean, accurate, and strictly cross-session:\n")
+	sb.WriteString("1. ACTIVELY PRUNE one-off tasks, completed debugging findings, issue/PR status updates, version/release history notes, temporary workarounds, stale file/line references, and anything already covered by <bot_soul>.\n")
+	sb.WriteString("2. Merge semantically duplicate or overlapping memories into one clear, concise rule (preserve the most recent YYYY-MM-DD date; convert relative dates to absolute YYYY-MM-DD).\n")
+	sb.WriteString("3. Resolve contradictions by keeping ONLY the newer preference and dropping obsolete ones.\n")
+	fmt.Fprintf(&sb, "4. Target budget: keep MEMORY.md concise and high-signal (ideally <= %d entries, each strictly under 140 characters). When over budget, aggressively merge or drop low-value and time-bound items.\n", targetTidyMemoryBudget)
+	sb.WriteString("5. Do NOT invent or add new facts. NEVER include secrets, API keys, tokens, or passwords.\n")
+	sb.WriteString("6. Respond with ONLY valid JSON:\n")
 	sb.WriteString("{\"entries\": [{\"date\": \"YYYY-MM-DD\", \"fact\": \"...\"}], \"summary\": \"short 1-line summary\"}\n\n")
+
+	if s := truncatePromptText(soul, 1500); s != "" {
+		sb.WriteString("<bot_soul>\n")
+		sb.WriteString(s)
+		sb.WriteString("\n</bot_soul>\n\n")
+	}
 
 	sb.WriteString("<current_memory>\n")
 	if len(existing) == 0 {
 		sb.WriteString("(empty)\n")
 	} else {
 		for _, e := range existing {
-			fmt.Fprintf(&sb, "- [%s] %s\n", e.Date, e.Fact)
+			fmt.Fprintf(&sb, "- [id=%s] [%s] %s\n", e.ID, e.Date, e.Fact)
 		}
 	}
 	sb.WriteString("</current_memory>\n")
-	if len(recentMsgs) > 0 {
-		sb.WriteString("\n<recent_chat>\n")
-		for _, msg := range recentMsgs {
-			role := "Assistant"
-			if msg.Kind == "user" {
-				role = "Owner"
-			}
-			txt := strings.TrimSpace(msg.Text)
-			if len([]rune(txt)) > 500 {
-				txt = string([]rune(txt)[:500]) + "…"
-			}
-			fmt.Fprintf(&sb, "%s: %s\n", role, txt)
-		}
-		sb.WriteString("</recent_chat>\n")
-	}
 	return sb.String()
 }

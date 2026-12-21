@@ -19,6 +19,12 @@ func buildClaudeArgs(req RunRequest) []string {
 		"--forward-subagent-text",
 		"--prompt-suggestions",
 	}
+	if req.Ephemeral && req.SessionID == "" {
+		args = append(args, "--no-session-persistence")
+	}
+	if req.NoTools && !req.GoalResearch {
+		args = append(args, "--strict-mcp-config", "--tools", "")
+	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
 		if req.ForkSession {
@@ -57,6 +63,11 @@ func buildClaudeStreamArgs(req RunRequest) []string {
 	}
 	if req.GoalResearch {
 		args = append(args, "--restricted", "--strict-mcp-config", "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch")
+	} else if req.NoTools {
+		args = append(args, "--strict-mcp-config", "--tools", "")
+	}
+	if req.Ephemeral && req.SessionID == "" {
+		args = append(args, "--no-session-persistence")
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)

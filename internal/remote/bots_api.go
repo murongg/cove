@@ -58,6 +58,7 @@ type BotPatchInput struct {
 	Avatar          *string   `json:"avatar,omitempty"`
 	AllowedRepos    *[]string `json:"allowed_repos,omitempty"`
 	ToggleUpkeep    *string   `json:"toggle_upkeep,omitempty"` // "tidy_up"|"look_around"|"auto_memory"
+	AutoResetMode   *string   `json:"auto_reset_mode,omitempty"`
 	DistillProvider *string   `json:"distill_provider,omitempty"`
 	DistillModel    *string   `json:"distill_model,omitempty"`
 }
@@ -601,6 +602,12 @@ func (s *Server) handlePatchBot(w http.ResponseWriter, r *http.Request, _ Paired
 	}
 	if in.ToggleUpkeep != nil {
 		if err := bh.mgr.ToggleUpkeep(b.ID, *in.ToggleUpkeep); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if in.AutoResetMode != nil {
+		if err := bh.mgr.SetAutoResetMode(b.ID, *in.AutoResetMode); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -1557,13 +1564,12 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 					}
 				}, true)
 				if botID != "" && finalText != "" {
-					cleaned, added := h.mgr.ExtractAndSaveAutoMemories(botID, finalText)
+					cleaned, _ := h.mgr.ExtractAndSaveAutoMemories(botID, finalText)
 					if cleaned != finalText && cleaned != "" {
 						onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
 					}
-					if len(added) == 0 && chatID != "" {
-						h.mgr.ScheduleAutoDistill(botID, chatID)
-					}
+					// Automatic memory distillation runs on context reset and idle
+					// timeout (via Scheduler) rather than after every turn.
 				}
 				h.mgr.SyncAllSidecars()
 				if onDone != nil {
@@ -1769,7 +1775,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 	}()
 }
 
-func buildRemoteBotFirstTurnPrompt(b *bots.Bot, userText string) string {
+func buildRemoteBotFirstTurnPrompt(b *bots.Bot, userText string, handover ...string) string {
 	if b == nil {
 		return userText
 	}
@@ -1786,6 +1792,11 @@ func buildRemoteBotFirstTurnPrompt(b *bots.Bot, userText string) string {
 			fmt.Fprintf(&sb, "- [%s] %s\n", m.Date, m.Fact)
 		}
 		sb.WriteString("</bot_memory>\n")
+	}
+	if len(handover) > 0 && strings.TrimSpace(handover[0]) != "" {
+		sb.WriteString("\n<previous_session_handover>\n")
+		sb.WriteString(strings.TrimSpace(handover[0]))
+		sb.WriteString("\n</previous_session_handover>\n")
 	}
 	if len(b.AllowedRepos) > 0 {
 		sb.WriteString("\nAuthorized repositories: ")

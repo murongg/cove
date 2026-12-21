@@ -197,8 +197,10 @@ func ParseOneShotTime(raw string, now time.Time) (time.Time, error) {
 }
 
 const (
-	schedulerLeaseFile     = ".scheduler.lease.json"
-	schedulerLeaseLockFile = ".scheduler.lease.lock"
+	schedulerLeaseFile      = ".scheduler.lease.json"
+	schedulerLeaseLockFile  = ".scheduler.lease.lock"
+	defaultIdleDistillAfter = 4 * time.Hour
+	tidyFailureBackoff      = time.Hour
 )
 
 type schedulerLease struct {
@@ -212,15 +214,20 @@ type schedulerLease struct {
 // goroutine. A lightweight file lease coordinates Desktop and resident cove serve
 // so only one process triggers due automations at any time.
 type Scheduler struct {
-	mu          sync.Mutex
-	manager     *Manager
-	ownerID     string
-	interval    time.Duration
-	lastTick    map[string]int64  // key -> unix minute
-	lastErr     map[string]string // deduped rule error key -> last recorded error summary
-	eventPoller EventPoller
-	cancel      context.CancelFunc
-	done        chan struct{}
+	mu               sync.Mutex
+	manager          *Manager
+	ownerID          string
+	interval         time.Duration
+	idleDistillAfter time.Duration
+	lastTick         map[string]int64     // key -> unix minute
+	lastTidyDay      map[string]string    // botID -> YYYY-MM-DD of most recent scheduled/catch-up tidy attempt
+	tidyRetryAfter   map[string]time.Time // botID -> earliest retry after transient tidy failure
+	lastIdleDistill  map[string]string    // botID::chatID -> last undistilled message ID attempted
+	lastResetUserAt  map[string]int64     // botID::chatID -> unix nano of LastUserMsgAt already reset
+	lastErr          map[string]string    // deduped rule error key -> last recorded error summary
+	eventPoller      EventPoller
+	cancel           context.CancelFunc
+	done             chan struct{}
 }
 
 // NewScheduler creates a background cron scheduler bound to Manager.
@@ -229,12 +236,33 @@ func NewScheduler(mgr *Manager, interval time.Duration) *Scheduler {
 		interval = 30 * time.Second
 	}
 	return &Scheduler{
-		manager:  mgr,
-		ownerID:  fmt.Sprintf("pid-%d-%s", os.Getpid(), newID()[:6]),
-		interval: interval,
-		lastTick: make(map[string]int64),
-		lastErr:  make(map[string]string),
+		manager:          mgr,
+		ownerID:          fmt.Sprintf("pid-%d-%s", os.Getpid(), newID()[:6]),
+		interval:         interval,
+		idleDistillAfter: defaultIdleDistillAfter,
+		lastTick:         make(map[string]int64),
+		lastTidyDay:      make(map[string]string),
+		tidyRetryAfter:   make(map[string]time.Time),
+		lastIdleDistill:  make(map[string]string),
+		lastResetUserAt:  make(map[string]int64),
+		lastErr:          make(map[string]string),
 	}
+}
+
+func nightlyTidyDueAt(now time.Time) time.Time {
+	today03 := time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
+	if !now.Before(today03) {
+		return today03
+	}
+	return today03.AddDate(0, 0, -1)
+}
+
+func dailyResetDueAt(now time.Time) time.Time {
+	today04 := time.Date(now.Year(), now.Month(), now.Day(), 4, 0, 0, 0, now.Location())
+	if !now.Before(today04) {
+		return today04
+	}
+	return today04.AddDate(0, 0, -1)
 }
 
 func (sc *Scheduler) reportRuleError(slug, key, trigger, msg string) {
@@ -531,28 +559,143 @@ func (sc *Scheduler) EvaluateAt(now time.Time) int {
 			}
 		}
 
-		// Nightly Memory Tidy-up at 03:00 local time.
-		if b.TidyUp && now.Hour() == 3 && now.Minute() == 0 {
-			key := b.ID + "::nightly-tidy"
-			sc.mu.Lock()
-			already := sc.lastTick[key] == minuteKey
-			if !already {
-				sc.lastTick[key] = minuteKey
+		// Nightly Memory Tidy-up at 03:00 local time, with catch-up after missed runs
+		// (e.g. desktop app closed or laptop asleep across 03:00).
+		if b.TidyUp {
+			dueAt := nightlyTidyDueAt(now)
+			exactTick := now.Hour() == 3 && now.Minute() == 0
+			missedRun := len(b.Memories) >= 2 &&
+				!b.CreatedAt.IsZero() && b.CreatedAt.Before(dueAt) &&
+				b.LastTidyAt.Before(dueAt)
+			if exactTick || missedRun {
+				dayKey := dueAt.Format("2006-01-02")
+				key := b.ID + "::nightly-tidy"
+				sc.mu.Lock()
+				already := sc.lastTidyDay[key] == dayKey
+				if !already && now.Before(sc.tidyRetryAfter[b.ID]) {
+					already = true
+				}
+				if !already {
+					sc.lastTidyDay[key] = dayKey
+				}
+				sc.mu.Unlock()
+				if !already {
+					bid := b.ID
+					evalAt := now
+					// Run semantic tidy-up off the tick loop when a live executor is attached;
+					// stay synchronous in offline/test mode so deterministic assertions see results immediately.
+					if sc.manager.getMemoryExecutor() != nil {
+						go func() {
+							ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+							defer cancel()
+							if _, err := sc.manager.tidyUpBotMemoryAt(ctx, bid, evalAt); err != nil {
+								sc.mu.Lock()
+								delete(sc.lastTidyDay, key)
+								sc.tidyRetryAfter[bid] = evalAt.Add(tidyFailureBackoff)
+								sc.mu.Unlock()
+							}
+						}()
+					} else {
+						_, _ = sc.manager.tidyUpBotMemoryAt(context.Background(), bid, evalAt)
+					}
+					triggered++
+				}
 			}
-			sc.mu.Unlock()
-			if !already {
-				bid := b.ID
-				// Run semantic tidy-up off the tick loop when a live executor is attached;
-				// stay synchronous in offline/test mode so deterministic assertions see results immediately.
-				if sc.manager.getExecutor() != nil {
+		}
+
+		// Configurable idle / daily auto-reset: distill + handover before resetting stale chats.
+		autoResetChats := map[string]bool{}
+		if resetMode := NormalizeAutoResetMode(b.AutoResetMode); resetMode != AutoResetOff {
+			dailyBoundary := dailyResetDueAt(now)
+			for _, ch := range b.Chats {
+				if !ch.HasActiveContextSinceReset() || ch.HasStreamingMessage() {
+					continue
+				}
+				lastUserAt := ch.EffectiveLastUserMsgAt()
+				if lastUserAt.IsZero() {
+					continue
+				}
+				due := false
+				triggerKind := TriggerIdleReset
+				switch resetMode {
+				case AutoResetIdle4h:
+					due = now.Sub(lastUserAt) >= 4*time.Hour
+				case AutoResetIdle12h:
+					due = now.Sub(lastUserAt) >= 12*time.Hour
+				case AutoResetDaily:
+					due = lastUserAt.Before(dailyBoundary)
+					triggerKind = TriggerDailyReset
+				}
+				if !due {
+					continue
+				}
+				rKey := b.ID + "::" + ch.ID
+				stamp := lastUserAt.UnixNano()
+				sc.mu.Lock()
+				already := sc.lastResetUserAt[rKey] == stamp
+				if !already {
+					sc.lastResetUserAt[rKey] = stamp
+				}
+				sc.mu.Unlock()
+				if already {
+					continue
+				}
+				autoResetChats[ch.ID] = true
+				bid, cid, trig := b.ID, ch.ID, triggerKind
+				if b.AutoMemory && sc.manager.getMemoryExecutor() != nil {
 					go func() {
 						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 						defer cancel()
-						_, _ = sc.manager.TidyUpBotMemoryWithContext(ctx, bid)
+						_, _ = sc.manager.AutoResetChatSession(ctx, bid, cid, trig)
 					}()
 				} else {
-					_, _ = sc.manager.TidyUpBotMemory(bid)
+					_, _ = sc.manager.AutoResetChatSession(context.Background(), bid, cid, trig)
 				}
+				triggered++
+			}
+		}
+
+		// Idle auto-distill: extract durable memories once a chat has gone quiet
+		// (default 4h since the last real user message), instead of running on every turn.
+		if b.AutoMemory && sc.manager.getMemoryExecutor() != nil {
+			idleAfter := sc.idleDistillAfter
+			if idleAfter <= 0 {
+				idleAfter = defaultIdleDistillAfter
+			}
+			for _, ch := range b.Chats {
+				if autoResetChats[ch.ID] || ch.HasStreamingMessage() {
+					continue
+				}
+				pending, lastMsgID, userCount := collectUndistilledMessages(ch, 0)
+				if userCount == 0 || len(pending) < 2 || lastMsgID == "" {
+					continue
+				}
+				lastUserAt := ch.EffectiveLastUserMsgAt()
+				if lastUserAt.IsZero() || now.Sub(lastUserAt) < idleAfter {
+					continue
+				}
+				dKey := b.ID + "::" + ch.ID
+				sc.mu.Lock()
+				already := sc.lastIdleDistill[dKey] == lastMsgID
+				if !already {
+					sc.lastIdleDistill[dKey] = lastMsgID
+				}
+				sc.mu.Unlock()
+				if already {
+					continue
+				}
+				bid, cid := b.ID, ch.ID
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+					defer cancel()
+					if _, _, err := sc.manager.DistillChatMemories(ctx, bid, cid); err != nil {
+						sc.mu.Lock()
+						if sc.lastIdleDistill[dKey] == lastMsgID {
+							delete(sc.lastIdleDistill, dKey)
+						}
+						sc.mu.Unlock()
+					}
+				}()
 				triggered++
 			}
 		}

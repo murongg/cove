@@ -1484,6 +1484,20 @@ func TestRemoteBotsResetDividerDistillModelAndStatus(t *testing.T) {
 	if cleared.DistillProvider != "" || cleared.DistillModel != "" {
 		t.Fatalf("expected cleared distill config, got (%q, %q)", cleared.DistillProvider, cleared.DistillModel)
 	}
+
+	// 5. Patch AutoResetMode via PATCH /api/v1/bots/{id} and verify round-trip + handover injection.
+	resetMode := bots.AutoResetIdle12h
+	patchedReset, err := h.PatchBot(ctx, bot.ID, BotPatchInput{AutoResetMode: &resetMode})
+	if err != nil {
+		t.Fatalf("PatchBot(auto_reset_mode): %v", err)
+	}
+	if patchedReset.AutoResetMode != bots.AutoResetIdle12h {
+		t.Fatalf("AutoResetMode = %q, want %q", patchedReset.AutoResetMode, bots.AutoResetIdle12h)
+	}
+	firstPrompt := buildRemoteBotFirstTurnPrompt(patchedReset, "Continue where we left off", "- Finish reviewing synthetic PR #42")
+	if !strings.Contains(firstPrompt, "<previous_session_handover>") || !strings.Contains(firstPrompt, "Finish reviewing synthetic PR #42") {
+		t.Fatalf("remote first-turn prompt missing handover block: %s", firstPrompt)
+	}
 }
 
 func TestRemoteHostMultipleCustomMCPConnectors(t *testing.T) {

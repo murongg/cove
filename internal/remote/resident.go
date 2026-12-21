@@ -135,6 +135,7 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 		}
 		if runner != nil {
 			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr))
+			botsMgr.SetMemoryExecutor(newResidentMemoryExecutor(runner))
 			botsMgr.SetGoalExecutor(bots.NewGoalExecutor(runner))
 		}
 		_, _ = botsMgr.StartControlServer()
@@ -823,6 +824,98 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 		}
 		if doneOutcome != "" {
 			return "", fmt.Errorf("bot turn %s", doneOutcome)
+		}
+		return text, nil
+	}
+}
+
+// newResidentMemoryExecutor runs pure-text, ephemeral, tool-free background memory
+// distillation and tidy-up turns without attaching MCP servers or CLI boilerplate.
+func newResidentMemoryExecutor(runner agent.Runner) bots.AgentExecutor {
+	return func(ctx context.Context, bot *bots.Bot, prompt, workDir string) (string, error) {
+		if runner == nil || bot == nil {
+			return "", errors.New("agent runner unavailable")
+		}
+		prov := parseResidentBotProvider(bot.Provider)
+		var outMu sync.Mutex
+		var outBuf agent.FinalTextCollector
+		var lastErr string
+		var outcome agent.TurnOutcome
+		var handleRef *agent.RunHandle
+		handleReady := make(chan struct{})
+		handle, err := runner.Start(ctx, agent.RunRequest{
+			Provider:     prov,
+			WorktreePath: workDir,
+			Prompt:       prompt,
+			Model:        strings.TrimSpace(bot.Model),
+			Effort:       strings.TrimSpace(bot.Effort),
+			ServiceTier:  strings.TrimSpace(bot.ServiceTier),
+			Mode:         agent.NormalizePermissionMode(prov, agent.ModePlan),
+			ThreadID:     "bot-memory-" + bot.ID,
+			Ephemeral:    true,
+			NoTools:      true,
+		}, func(ev agent.Event) {
+			outMu.Lock()
+			defer outMu.Unlock()
+			switch ev.Kind {
+			case agent.EventQuestions:
+				if ev.QuestionRequest != nil {
+					ev.QuestionRequest.Reply(nil)
+				}
+			case agent.EventApproval:
+				if apID := strings.TrimSpace(ev.ApprovalID); apID != "" {
+					go func(id string) {
+						<-handleReady
+						if handleRef != nil {
+							handleRef.ResolveApproval(id, agent.ApprovalDeny)
+						}
+					}(apID)
+				}
+			case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
+				outBuf.Apply(ev)
+			case agent.EventError:
+				msg := strings.TrimSpace(ev.Err)
+				if msg == "" {
+					msg = strings.TrimSpace(ev.Text)
+				}
+				if msg != "" {
+					lastErr = msg
+				} else if lastErr == "" {
+					lastErr = "agent error"
+				}
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
+			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
+			}
+		})
+		if err != nil {
+			close(handleReady)
+			return "", err
+		}
+		handleRef = handle
+		close(handleReady)
+		defer handle.Cancel()
+		select {
+		case <-handle.Done():
+		case <-ctx.Done():
+			handle.Cancel()
+			<-handle.Done()
+			return "", ctx.Err()
+		}
+		outMu.Lock()
+		text := strings.TrimSpace(outBuf.String())
+		errStr := lastErr
+		doneOutcome := outcome
+		outMu.Unlock()
+		if errStr != "" {
+			return "", errors.New(errStr)
+		}
+		if doneOutcome != "" {
+			return "", fmt.Errorf("memory upkeep %s", doneOutcome)
 		}
 		return text, nil
 	}

@@ -76,6 +76,7 @@ type Manager struct {
 	webhooks          *WebhookHandler
 	control           *ControlServer
 	executor          AgentExecutor
+	memoryExecutor    AgentExecutor
 	workerLauncher    WorkerLauncher
 	onChange          func()
 	onDelivery        func(bot *Bot, chatID, title, body string)
@@ -184,6 +185,24 @@ func (m *Manager) SetExecutor(exec AgentExecutor) {
 func (m *Manager) getExecutor() AgentExecutor {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.executor
+}
+
+// SetMemoryExecutor attaches a lightweight, tool-free executor used exclusively
+// for background memory distillation and semantic tidy-up. When unset, memory
+// upkeep falls back to the general AgentExecutor.
+func (m *Manager) SetMemoryExecutor(exec AgentExecutor) {
+	m.mu.Lock()
+	m.memoryExecutor = exec
+	m.mu.Unlock()
+}
+
+func (m *Manager) getMemoryExecutor() AgentExecutor {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.memoryExecutor != nil {
+		return m.memoryExecutor
+	}
 	return m.executor
 }
 
@@ -947,6 +966,25 @@ func (m *Manager) SetDistillModel(botID, provider, model string) error {
 	bot.DistillProvider = strings.TrimSpace(provider)
 	bot.DistillModel = strings.TrimSpace(model)
 	err := m.store.SaveBot(bot)
+	m.endEdit()
+	if err == nil {
+		m.notifyChange()
+	}
+	return err
+}
+
+// SetAutoResetMode updates a bot's optional idle/daily context auto-reset policy.
+func (m *Manager) SetAutoResetMode(botID, mode string) error {
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
+	bot := m.findBotLocked(botID)
+	if bot == nil {
+		m.endEdit()
+		return errors.New("bot not found")
+	}
+	bot.AutoResetMode = NormalizeAutoResetMode(mode)
+	err := m.store.SaveBotMeta(bot)
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
@@ -2872,6 +2910,11 @@ func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMe
 	}
 	bot.Chats[idx].Messages = append(bot.Chats[idx].Messages, msg)
 	bot.Chats[idx].UpdatedAt = msg.CreatedAt
+	if msg.Kind == "user" {
+		// Track real user turns separately so background automations, look-around
+		// checks, and reset dividers never extend idle-distill or auto-reset timers.
+		bot.Chats[idx].LastUserMsgAt = msg.CreatedAt
+	}
 	err := m.store.SaveBotChats(bot)
 	m.endEdit()
 	if err == nil {
@@ -2945,6 +2988,9 @@ func (m *Manager) SetChatSessionID(botID, chatID, sessionID string) error {
 				return nil
 			}
 			bot.Chats[ci].SessionID = sessionID
+			// Once the fresh session has started and emitted its SessionID,
+			// the one-shot handover summary has been injected into turn 1.
+			bot.Chats[ci].HandoverSummary = ""
 			err := m.store.SaveBotChats(bot)
 			m.endEdit()
 			return err
@@ -3856,12 +3902,16 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 		return errors.New("bot not found")
 	}
 	found := false
+	insertedDivider := false
 	now := time.Now().UTC()
 	for i := range bot.Chats {
 		if bot.Chats[i].ID == chatID {
 			bot.Chats[i].SessionID = ""
 			if clearMessages {
 				bot.Chats[i].Messages = nil
+				bot.Chats[i].HandoverSummary = ""
+				bot.Chats[i].LastUserMsgAt = time.Time{}
+				bot.Chats[i].LastDistilledMsgID = ""
 			} else if msgs := bot.Chats[i].Messages; len(msgs) > 0 && msgs[len(msgs)-1].Kind != MessageKindContextReset {
 				// Persist a single boundary marker between old and new context turns;
 				// skip empty chats and avoid stacking duplicate consecutive dividers.
@@ -3871,6 +3921,7 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 					BotID:     bot.ID,
 					CreatedAt: now,
 				})
+				insertedDivider = true
 			}
 			bot.Chats[i].UpdatedAt = now
 			found = true
@@ -3885,10 +3936,11 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
-		if !clearMessages {
-			// Distill durable facts from the just-finished session in the background
-			// so resetting context never drops learned preferences.
-			m.ScheduleAutoDistill(botID, chatID)
+		if !clearMessages && insertedDivider {
+			// Distill durable facts and a brief handover summary from the just-finished
+			// session in the background so resetting context never drops learned preferences
+			// or active continuity.
+			m.ScheduleAutoDistillWithHandover(botID, chatID)
 		}
 	}
 	return err

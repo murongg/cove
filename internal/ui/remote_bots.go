@@ -2159,6 +2159,13 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 				components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
 					components.Switch(pal, "rb-sw-td-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { toggleUpkeep("tidy_up") })
 				})
+				a.renderBotAutoResetSetting(pal, "rb-", b, func(mode string) {
+					m := mode
+					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+						_, err := h.PatchBot(ctx, botID, remote.BotPatchInput{AutoResetMode: &m})
+						return err
+					}, nil)
+				})
 				components.SettingRow(pal, a.t("bots.lookAroundTitle"), a.t("bots.lookAroundDesc"), func() {
 					components.Switch(pal, "rb-sw-lk-"+b.ID, lookSig, a.t("bots.lookAroundTitle"), func(bool) { toggleUpkeep("look_around") })
 				})

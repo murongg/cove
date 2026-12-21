@@ -4468,3 +4468,89 @@ func TestCancelBotRunAbortsInFlightMCPOAuthRefresh(t *testing.T) {
 		t.Fatal("Runner.Start must not be invoked after cancelling during MCP preparation")
 	}
 }
+
+func TestBotAutoResetSettingHandoverAndNoPerTurnDistill(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "UpkeepBot", Provider: "claude", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.AutoMemory {
+		_ = mgr.ToggleUpkeep(b.ID, "auto_memory")
+	}
+	chatID := b.Chats[0].ID
+
+	// 1. A normal completed turn without <remember> must NOT fire per-turn auto-distill.
+	var starts atomic.Int32
+	var gotPrompt string
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		starts.Add(1)
+		gotPrompt = req.Prompt
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			emit(agent.Event{Kind: agent.EventSession, SessionID: "sess-upkeep-1"})
+			emit(agent.Event{Kind: agent.EventText, Text: "Plain reply with no remember tag."})
+			emit(agent.Event{Kind: agent.EventDone})
+		}()
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	a.ensureBotsRuntimeWired(mgr)
+	a.startBotChatTurn(mgr.BotByID(b.ID), chatID, "Hello bot")
+	runKey := a.botRunKey(botViewChat, b.ID+":"+chatID)
+	frameUntil(t, tt, "turn finishes", func() bool { return !a.isBotRunActive(runKey) })
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("runner starts = %d, want 1 (no per-turn auto-distill)", got)
+	}
+
+	// 2. Verify buildBotTurnPrompt injects previous-session handover on first turn.
+	promptWithHandover := buildBotTurnPrompt(mgr.BotByID(b.ID), "en", "What's next?", true, "- Continue synthetic migration")
+	if !strings.Contains(promptWithHandover, "<previous_session_handover>") || !strings.Contains(promptWithHandover, "Continue synthetic migration") {
+		t.Fatalf("expected handover block in first-turn prompt, got %s", promptWithHandover)
+	}
+	if strings.Contains(gotPrompt, "<previous_session_handover>") {
+		t.Fatalf("unexpected handover block on initial turn without handover")
+	}
+
+	// 3. Render auto-reset divider with handover + Upkeep inspector control in Light & Dark themes.
+	_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
+		Kind:        bots.MessageKindContextReset,
+		TriggerKind: bots.TriggerIdleReset,
+		BotID:       b.ID,
+		Text:        "- Continue synthetic migration",
+	})
+	a.openBotChat(b.ID, chatID)
+	st := a.ensureBotsState()
+	st.inspectorOpen = true
+	st.inspectorTab.Set(botInspMemory)
+	a.markBots()
+	tt.Frame()
+	a.botScrollState("insp:"+b.ID).ScrollTo(0, 700)
+	tt.Frame()
+
+	// Click the 12h auto-reset option and verify persistence.
+	if err := tt.Click(a.t("bots.autoResetIdle12h")); err != nil {
+		t.Fatalf("Click(autoResetIdle12h): %v", err)
+	}
+	tt.Frame()
+	if got := mgr.BotByID(b.ID).AutoResetMode; got != bots.AutoResetIdle12h {
+		t.Fatalf("AutoResetMode = %q after click, want %q", got, bots.AutoResetIdle12h)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-autoreset-light.png"), tt.Image())
+	}
+
+	// Verify Dark mode render stability with divider + handover + auto-reset controls.
+	a.ThemeMode = 2
+	a.markBots()
+	tt.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "bots-autoreset-dark.png"), tt.Image())
+	}
+}

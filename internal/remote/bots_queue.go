@@ -203,9 +203,11 @@ func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.
 		b = fresh
 	}
 	sessionID := ""
+	handover := ""
 	for _, ch := range b.Chats {
 		if ch.ID == chatID {
 			sessionID = ch.SessionID
+			handover = ch.HandoverSummary
 			break
 		}
 	}
@@ -222,7 +224,7 @@ func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.
 	prov := parseResidentBotProvider(b.Provider)
 	prompt := text
 	if sessionID == "" {
-		prompt = buildRemoteBotFirstTurnPrompt(b, prompt)
+		prompt = buildRemoteBotFirstTurnPrompt(b, prompt, handover)
 	}
 	req := agent.RunRequest{
 		Provider:     prov,

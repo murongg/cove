@@ -218,9 +218,10 @@ func parseBotProvider(raw string) agent.Provider {
 	}
 }
 
-// buildBotTurnPrompt injects the bot's SOUL.md, MEMORY.md, and allowed repo context
-// on the first turn of a fresh CLI session so every provider embodies the Bot identity.
-func buildBotTurnPrompt(b *bots.Bot, locale, userText string, isFirstTurn bool) string {
+// buildBotTurnPrompt injects the bot's SOUL.md, MEMORY.md, optional previous-session
+// handover summary, and allowed repo context on the first turn of a fresh CLI session
+// so every provider embodies the Bot identity.
+func buildBotTurnPrompt(b *bots.Bot, locale, userText string, isFirstTurn bool, handover ...string) string {
 	if !isFirstTurn || b == nil {
 		return userText
 	}
@@ -241,6 +242,11 @@ func buildBotTurnPrompt(b *bots.Bot, locale, userText string, isFirstTurn bool) 
 			sb.WriteByte('\n')
 		}
 		sb.WriteString("</bot_memory>\n")
+	}
+	if len(handover) > 0 && strings.TrimSpace(handover[0]) != "" {
+		sb.WriteString("\n<previous_session_handover>\n")
+		sb.WriteString(strings.TrimSpace(handover[0]))
+		sb.WriteString("\n</previous_session_handover>\n")
 	}
 	if len(b.AllowedRepos) > 0 {
 		sb.WriteString("\nAuthorized repositories: ")
@@ -542,23 +548,17 @@ func (a *App) runBotStream(
 						finalText = m.Text
 					}, true)
 					if mgr := a.ensureBotsManager(); mgr != nil {
-						var addedInline []bots.MemoryEntry
 						if finalBotID != "" && finalText != "" {
 							var cleaned string
-							cleaned, addedInline = mgr.ExtractAndSaveAutoMemories(finalBotID, finalText)
+							cleaned, _ = mgr.ExtractAndSaveAutoMemories(finalBotID, finalText)
 							if cleaned != finalText && cleaned != "" {
 								onUpdate(func(m *bots.BotMessage) { m.Text = cleaned }, true)
 							}
 						}
 						mgr.SyncAllSidecars()
-						// If the turn did not already emit <remember> tags and belongs to a Bot chat,
-						// trigger a throttled background LLM memory distillation pass.
-						if len(addedInline) == 0 && strings.HasPrefix(req.ThreadID, "bot::") {
-							parts := strings.SplitN(req.ThreadID, "::", 3)
-							if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
-								mgr.ScheduleAutoDistill(parts[1], parts[2])
-							}
-						}
+						// Automatic memory distillation intentionally runs on context reset
+						// and idle timeout (via Scheduler) rather than after every turn, so
+						// one-off mid-task chatter does not flood MEMORY.md.
 					}
 				})
 			}
@@ -662,9 +662,11 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 	}
 
 	sessionID := ""
+	handover := ""
 	for _, ch := range b.Chats {
 		if ch.ID == chatID {
 			sessionID = ch.SessionID
+			handover = ch.HandoverSummary
 			break
 		}
 	}
@@ -687,7 +689,7 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 	req := agent.RunRequest{
 		Provider:     prov,
 		WorktreePath: workDir,
-		Prompt:       buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == ""),
+		Prompt:       buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == "", handover),
 		SessionID:    sessionID,
 		Images:       imgPaths,
 		Files:        filePaths,
@@ -1022,6 +1024,104 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 		}
 		if doneOutcome != "" {
 			return "", fmt.Errorf("bot turn %s", doneOutcome)
+		}
+		return text, nil
+	}
+}
+
+// newDesktopMemoryExecutor returns a lightweight, ephemeral, tool-free AgentExecutor
+// for background memory distillation and semantic tidy-up. Unlike newDesktopBotExecutor,
+// it passes the JSON prompt verbatim without re-wrapping SOUL/CLI boilerplate or MCP servers.
+func (a *App) newDesktopMemoryExecutor() bots.AgentExecutor {
+	return func(ctx context.Context, b *bots.Bot, prompt, workDir string) (string, error) {
+		if a.Runner == nil || b == nil {
+			return "", fmt.Errorf("agent runner unavailable")
+		}
+		prov := parseBotProvider(b.Provider)
+		model := strings.TrimSpace(b.Model)
+		if model == "" && a.DefaultModels != nil {
+			model = a.DefaultModels[Provider(prov)]
+		}
+		req := agent.RunRequest{
+			Provider:     prov,
+			WorktreePath: workDir,
+			Prompt:       prompt,
+			Model:        model,
+			Effort:       strings.TrimSpace(b.Effort),
+			ServiceTier:  strings.TrimSpace(b.ServiceTier),
+			Mode:         agent.NormalizePermissionMode(prov, agent.ModePlan),
+			ThreadID:     "bot::" + b.ID + "::auto",
+			Ephemeral:    true,
+			NoTools:      true,
+		}
+		var outMu sync.Mutex
+		var outBuf agent.FinalTextCollector
+		var lastErr string
+		var outcome agent.TurnOutcome
+		var handleRef *agent.RunHandle
+		handleReady := make(chan struct{})
+		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
+			outMu.Lock()
+			defer outMu.Unlock()
+			switch ev.Kind {
+			case agent.EventQuestions:
+				if ev.QuestionRequest != nil {
+					ev.QuestionRequest.Reply(nil)
+				}
+			case agent.EventApproval:
+				if apID := strings.TrimSpace(ev.ApprovalID); apID != "" {
+					go func(id string) {
+						<-handleReady
+						if handleRef != nil {
+							handleRef.ResolveApproval(id, agent.ApprovalDeny)
+						}
+					}(apID)
+				}
+			case agent.EventText, agent.EventToolStart, agent.EventToolEnd:
+				outBuf.Apply(ev)
+			case agent.EventError:
+				msg := strings.TrimSpace(ev.Err)
+				if msg == "" {
+					msg = strings.TrimSpace(ev.Text)
+				}
+				if msg != "" {
+					lastErr = msg
+				} else if lastErr == "" {
+					lastErr = "agent error"
+				}
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
+			case agent.EventDone, agent.EventTurnCompleted:
+				if ev.Outcome != "" {
+					outcome = ev.Outcome
+				}
+			}
+		})
+		if err != nil {
+			close(handleReady)
+			return "", err
+		}
+		handleRef = handle
+		close(handleReady)
+		defer handle.Cancel()
+		select {
+		case <-handle.Done():
+		case <-ctx.Done():
+			handle.Cancel()
+			<-handle.Done()
+			return "", ctx.Err()
+		}
+		outMu.Lock()
+		text := strings.TrimSpace(outBuf.String())
+		errStr := lastErr
+		doneOutcome := outcome
+		outMu.Unlock()
+		if errStr != "" {
+			return "", fmt.Errorf("%s", errStr)
+		}
+		if doneOutcome != "" {
+			return "", fmt.Errorf("memory upkeep %s", doneOutcome)
 		}
 		return text, nil
 	}

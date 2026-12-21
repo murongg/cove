@@ -11,6 +11,20 @@ import (
 func buildCodexArgs(req RunRequest) []string {
 	if req.GoalResearch {
 		req = RunRequest{GoalResearch: true, WorktreePath: req.WorktreePath, Model: req.Model, Effort: req.Effort, Mode: ModeCodexReadOnly, WebSearch: true, Prompt: "-"}
+	} else if req.SessionID == "" && (req.Ephemeral || req.NoTools) {
+		mode := req.Mode
+		if req.NoTools {
+			mode = ModeCodexReadOnly
+		}
+		req = RunRequest{
+			Ephemeral:    req.Ephemeral,
+			NoTools:      req.NoTools,
+			WorktreePath: req.WorktreePath,
+			Model:        req.Model,
+			Effort:       req.Effort,
+			Mode:         mode,
+			Prompt:       "-",
+		}
 	}
 	if req.SessionID != "" {
 		subcmd := "resume"
@@ -71,6 +85,15 @@ func buildCodexArgs(req RunRequest) []string {
 		args = append(args, "--ignore-user-config", "--ephemeral",
 			"-c", "features.shell_tool=false", "-c", "features.multi_agent=false",
 			"-c", "features.apps=false", "-c", "features.plugins=false")
+	} else {
+		if req.NoTools {
+			args = append(args, "--ignore-user-config",
+				"-c", "features.shell_tool=false", "-c", "features.multi_agent=false",
+				"-c", "features.apps=false", "-c", "features.plugins=false")
+		}
+		if req.Ephemeral {
+			args = append(args, "--ephemeral")
+		}
 	}
 	if req.WorktreePath != "" {
 		args = append(args, "-C", req.WorktreePath)

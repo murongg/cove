@@ -340,6 +340,7 @@ func (a *App) ensureBotsRuntimeWired(mgr *bots.Manager) {
 		return
 	}
 	mgr.SetExecutor(a.newDesktopBotExecutor())
+	mgr.SetMemoryExecutor(a.newDesktopMemoryExecutor())
 	mgr.SetGoalExecutor(bots.NewGoalExecutor(a.Runner))
 	if mgr.ControlURL() == "" {
 		_, _ = mgr.StartControlServer()
@@ -2209,28 +2210,50 @@ func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots
 }
 
 func (a *App) renderBotContextResetDivider(pal components.Palette, keyPrefix string, m bots.BotMessage) {
-	ui.Row().Key(keyPrefix+"ctx-reset-"+m.ID).Style(
-		s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Padding(6, 0),
+	label := a.t("bots.contextResetDivider")
+	switch m.TriggerKind {
+	case bots.TriggerIdleReset:
+		label = a.t("bots.contextResetIdle")
+	case bots.TriggerDailyReset:
+		label = a.t("bots.contextResetDaily")
+	}
+	handover := strings.TrimSpace(m.Text)
+	ui.Column().Key(keyPrefix+"ctx-reset-"+m.ID).Style(
+		s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(6, 0),
 	).Children(func() {
-		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
-		ui.Row().Style(
-			s.Align(s.Center), s.Gap(5), s.Padding(3, 10),
-			s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted),
-			s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true),
-		).Children(func() {
-			ui.Icon(icons.refresh).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
-			ui.Text(a.t("bots.contextResetDivider")).Style(
-				s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true),
-			)
-			if !m.CreatedAt.IsZero() {
-				ui.Text("·").Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
-				ui.Text(m.CreatedAt.Local().Format("15:04")).Style(
-					s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.FontFeatures(components.TabularNums),
-					s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true),
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
+			ui.Row().Style(
+				s.Align(s.Center), s.Gap(5), s.Padding(3, 10),
+				s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted),
+				s.BorderWidth(1), s.BorderColor(pal.BorderSubtle), s.NoShrink(true),
+			).Children(func() {
+				ui.Icon(icons.refresh).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
+				ui.Text(label).Style(
+					s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true),
 				)
-			}
+				if !m.CreatedAt.IsZero() {
+					ui.Text("·").Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					ui.Text(m.CreatedAt.Local().Format("15:04")).Style(
+						s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.FontFeatures(components.TabularNums),
+						s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true),
+					)
+				}
+			})
+			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
 		})
-		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(pal.BorderSubtle))
+		if handover != "" {
+			components.Inset(pal).Style(s.Width(s.Fill), s.Padding(8, 12)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Text(a.t("bots.contextHandoverLabel")).Style(
+						s.FontSize(10.5), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted),
+					)
+					ui.Text(handover).Selectable().Style(
+						s.FontSize(11.5), s.TextColor(pal.TextSecondary), s.LineHeight(1.45),
+					)
+				})
+			})
+		}
 	})
 }
 func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {

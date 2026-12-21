@@ -601,6 +601,9 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 				components.SettingRow(pal, a.t("bots.tidyUpTitle"), a.t("bots.tidyUpDesc"), func() {
 					components.Switch(pal, "sw-tidy-"+b.ID, tidySig, a.t("bots.tidyUpTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "tidy_up") })
 				})
+				a.renderBotAutoResetSetting(pal, "bots-", b, func(mode string) {
+					_ = mgr.SetAutoResetMode(b.ID, mode)
+				})
 				components.SettingRow(pal, a.t("bots.lookAroundTitle"), a.t("bots.lookAroundDesc"), func() {
 					components.Switch(pal, "sw-look-"+b.ID, lookSig, a.t("bots.lookAroundTitle"), func(bool) { _ = mgr.ToggleUpkeep(b.ID, "look_around") })
 				})
@@ -830,6 +833,76 @@ func (a *App) renderBotDistillSettingsAndStatus(
 			})
 		})
 	}
+}
+
+func (a *App) renderBotAutoResetSetting(
+	pal components.Palette,
+	keyPrefix string,
+	b *bots.Bot,
+	onSelect func(mode string),
+) {
+	if b == nil {
+		return
+	}
+	cur := bots.NormalizeAutoResetMode(b.AutoResetMode)
+	opts := []struct {
+		mode  string
+		label string
+	}{
+		{bots.AutoResetOff, a.t("bots.autoResetOff")},
+		{bots.AutoResetIdle4h, a.t("bots.autoResetIdle4h")},
+		{bots.AutoResetIdle12h, a.t("bots.autoResetIdle12h")},
+		{bots.AutoResetDaily, a.t("bots.autoResetDaily")},
+	}
+	ui.Column().Key(keyPrefix+"autoreset-row-"+b.ID).Style(
+		s.Width(s.Fill), s.Padding(10, 0), s.Gap(8),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+	).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+			ui.Text(a.t("bots.autoResetTitle")).Style(
+				s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text),
+			)
+			ui.Text(a.t("bots.autoResetDesc")).Style(
+				s.FontSize(12), s.TextColor(pal.TextSecondary), s.LineHeight(1.4),
+			)
+		})
+		ui.Row().Style(
+			s.Width(s.Fill), s.Padding(3), s.Gap(2), s.Radius(11),
+			s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
+			s.Align(s.Center), s.Columns(s.Repeat(len(opts), s.Fr(1).MinContent())),
+		).Children(func() {
+			for _, item := range opts {
+				opt := item
+				active := cur == opt.mode
+				btnAttrs := []s.Attr{
+					s.Padding(4, 4), s.Radius(8), s.Justify(s.Center), s.Align(s.Center),
+					s.Cursor(s.CursorPointer), s.NoShrink(true),
+					components.HoverTransition,
+				}
+				if active {
+					btnAttrs = append(btnAttrs,
+						s.Background(pal.Surface),
+						s.BorderWidth(1), s.BorderColor(pal.Border),
+						s.TextColor(pal.Text),
+					)
+				} else {
+					btnAttrs = append(btnAttrs,
+						s.TextColor(pal.TextMuted),
+						s.Hover(s.Background(pal.SurfaceHover.Alpha(0.55)), s.TextColor(pal.Text)),
+					)
+				}
+				ui.ButtonBase().Key(keyPrefix + "autoreset-" + b.ID + "-" + opt.mode).Label(opt.label).Style(btnAttrs...).OnClick(func() {
+					if !active && onSelect != nil {
+						onSelect(opt.mode)
+					}
+				}).Children(func() {
+					ui.Text(opt.label).Style(
+						s.FontSize(11), s.FontWeight(components.WeightMedium), s.SingleLine(true),
+					)
+				})
+			}
+		})
+	})
 }
 
 func (a *App) renderBotInspSecurity(pal components.Palette, b *bots.Bot) {

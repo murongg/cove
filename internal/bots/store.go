@@ -210,6 +210,23 @@ func (s *Store) SaveBotMemory(bot *Bot) error {
 	return writeTextAtomic(filepath.Join(dir, memoryFileName), FormatMemoryMarkdown(bot.Memories))
 }
 
+// SaveBotMeta persists only bot.json inside the bot's own folder so metadata
+// updates (such as LastTidyAt or AutoResetMode) never rewrite unrelated sidecars.
+func (s *Store) SaveBotMeta(bot *Bot) error {
+	if bot == nil {
+		return errors.New("nil bot")
+	}
+	slug := botSlugOf(bot)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := s.BotDir(slug)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	bot.UpdatedAt = time.Now().UTC()
+	return writeJSONAtomic(filepath.Join(dir, botMetaFileName), bot)
+}
+
 // SaveBotItems persists only items.json inside the bot's own folder.
 func (s *Store) SaveBotItems(bot *Bot) error {
 	if bot == nil {
