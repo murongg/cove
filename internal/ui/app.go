@@ -595,6 +595,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					outcome:          agent.TurnOutcome(sm.Outcome),
 					IsUser:           sm.IsUser,
 					Text:             sm.Text,
+					CreatedAt:        sm.CreatedAt,
 					WorkDuration:     sm.WorkDuration,
 					backgroundRun:    sm.BackgroundRun,
 					Usage:            (*MessageUsage)(sm.Usage),
@@ -891,6 +892,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			Outcome:          string(m.outcome),
 			IsUser:           m.IsUser,
 			Text:             m.Text,
+			CreatedAt:        m.CreatedAt,
 			WorkDuration:     m.WorkDuration,
 			BackgroundRun:    m.backgroundRun,
 			Questions:        m.savedQuestions(),
@@ -2822,7 +2824,8 @@ func formatPromptDisplay(text string, refs []string) string {
 		return displayText
 	}
 	if displayText != "" {
-		return strings.Join(tags, " ") + " " + displayText
+		q, body := splitQuote(displayText)
+		return q.prompt(strings.Join(tags, " ") + " " + body)
 	}
 	return strings.Join(tags, " ")
 }
@@ -2832,11 +2835,11 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 		if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 			// A slow filesystem or a native picker may outlive the submitted draft.
 			text, refs, atts := tab.ComposerInput, slices.Clone(tab.QuotedRefs), slices.Clone(tab.Attachments)
-			edit, change := tab.edit, tab.pendingSwitch
+			edit, change, quote := tab.edit, tab.pendingSwitch, tab.quote.signal().Peek()
 			a.checkHistoryDir(th, func() {
 				current, _, mounted := a.findPaneAndTab(pane.ID, tab.ID)
 				if current != pane || mounted != tab || tab.ThreadID != th.ID || pane.currentTab() != tab ||
-					tab.ComposerInput != text || tab.edit != edit || tab.pendingSwitch != change ||
+					tab.ComposerInput != text || tab.edit != edit || tab.pendingSwitch != change || tab.quote.signal().Peek() != quote ||
 					!slices.Equal(refs, tab.QuotedRefs) || !slices.EqualFunc(atts, tab.Attachments, func(x, y Attachment) bool { return x.ID == y.ID && x.Path == y.Path }) {
 					return
 				}
@@ -2869,6 +2872,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 		tab.pendingSwitch = nil
 		tab.ComposerInput, tab.QuotedRefs, tab.Attachments = "", nil, nil
 		a.switchAgent(t, h)
+		text = tab.quote.take(text)
 		a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts, handoff: h})
 		a.Sync()
 		return
@@ -2878,7 +2882,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	}
 	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
 	if goalCommand {
-		if len(atts) > 0 || len(refs) > 0 {
+		if len(atts) > 0 || len(refs) > 0 || tab.quote.signal().Peek().id != "" {
 			a.toast(a.t("goal.textOnly"))
 			return
 		}
@@ -2890,9 +2894,10 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	}
 	a.setThreadUnread(t, false)
 	if tab.edit != nil {
-		a.sendMessageEdit(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
+		a.sendMessageEdit(tab, t, QueuedMessage{Text: tab.quote.signal().Peek().prompt(text), QuotedRefs: refs, Attachments: atts})
 		return
 	}
+	text = tab.quote.take(text)
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
@@ -2955,6 +2960,7 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.setThreadUnread(t, false)
+	text = tab.quote.take(text)
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
@@ -3034,7 +3040,9 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)
-	tab.ComposerInput = qm.Text
+	q, body := splitQuote(qm.Text)
+	tab.quote.signal().Set(q)
+	tab.ComposerInput = body
 	tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
 	tab.Attachments = cloneAttachments(qm.Attachments)
 	a.Sync()
@@ -3073,6 +3081,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 		userMessage := &Message{
 			ID:          id,
 			IsUser:      true,
+			CreatedAt:   time.Now(),
 			Text:        displayText,
 			Attachments: atts,
 		}
@@ -3083,7 +3092,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 			if liveMsg != nil {
 				liveMsg.finishStream()
 			}
-			nextReply := &Message{ID: a.nextID("msg-a"), ThinkingLive: true}
+			nextReply := &Message{ID: a.nextID("msg-a"), CreatedAt: time.Now(), ThinkingLive: true}
 			t.Messages = append(t.Messages, userMessage, nextReply)
 			t.runningMessage = nextReply
 			t.Status = StatusRunning
@@ -3219,6 +3228,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	user := &Message{
 		ID:          msg.ID,
 		IsUser:      true,
+		CreatedAt:   time.Now(),
 		Text:        displayText,
 		Attachments: atts,
 	}
@@ -3247,6 +3257,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		reply := &Message{
 			handoff:      msg.handoff,
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: true,
 		}
 		t.Messages = append(t.Messages, reply)
@@ -3269,7 +3280,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	}
 
 	t.Messages = append(t.Messages, &Message{
-		ID: a.nextID("msg-a"),
+		ID: a.nextID("msg-a"), CreatedAt: time.Now(),
 		Reasoning: &ReasoningBlock{
 			ID:       a.nextID("rs"),
 			Duration: "2s",
@@ -3461,6 +3472,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		a.rememberModeSelection(model.Provider, mode, !isDemo)
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: !isDemo && a.Runner != nil,
 		}
 		th := &Thread{
@@ -3477,7 +3489,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:     "0m 00s",
 			IsDemo:      isDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -3539,6 +3551,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: !repo.IsDemo && a.Runner != nil,
 		}
 		th := &Thread{
@@ -3559,7 +3572,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       repo.IsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -3620,6 +3633,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		}
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: !tab.TargetIsDemo && a.Runner != nil,
 		}
 		th := &Thread{
@@ -3640,7 +3654,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       tab.TargetIsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -3674,6 +3688,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		wt := a.computeWorktreePath(repo, slug)
 		reply := &Message{
 			ID:           a.nextID("msg-a"),
+			CreatedAt:    time.Now(),
 			ThinkingLive: true,
 		}
 		th := &Thread{
@@ -3694,7 +3709,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       false,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -3732,9 +3747,10 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			newDiffFile("handler.go", "internal/"+slug+"/handler.go", "A", "", draft),
 		},
 		Messages: []*Message{
-			{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
+			{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
 			{
 				ID:           a.nextID("msg-a"),
+				CreatedAt:    time.Now(),
 				ThinkingLive: true,
 				Text: a.tf("reply.startedWorktree", map[string]any{
 					"repo":   repo.Name,

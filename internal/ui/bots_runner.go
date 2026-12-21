@@ -843,7 +843,9 @@ func (a *App) startBotGroupTurn(groupID, userText string) {
 		Sender: "Owner",
 		Text:   userText,
 	})
-	responders := mgr.ResolveGroupResponders(groupID, userText)
+	// Only mentions in the reply should address group members.
+	_, reply := splitQuote(userText)
+	responders := mgr.ResolveGroupResponders(groupID, reply)
 	for _, b := range responders {
 		a.startBotGroupReply(mgr, groupID, b, userText, "")
 	}

@@ -84,7 +84,9 @@ func (a *App) editBotQueuedMessage(key string, idx int, restoreAttachments bool)
 	} else {
 		st.queues[key] = q
 	}
-	st.composerDraft.Set(qm.Text)
+	qte, body := splitQuote(qm.Text)
+	st.quote.signal().Set(qte)
+	st.composerDraft.Set(body)
 	if restoreAttachments {
 		st.composerAttachments = cloneAttachments(qm.Attachments)
 	}
@@ -172,6 +174,7 @@ func (a *App) steerBotChatPrompt(botID, chatID string) {
 	if txt == "" && len(atts) == 0 {
 		return
 	}
+	txt = st.quote.take(txt)
 	st.composerDraft.Set("")
 	st.composerAttachments = nil
 	b := mgr.BotByID(botID)
@@ -261,6 +264,7 @@ func (a *App) steerBotWorkerPrompt(botID, workerID string) {
 	if txt == "" {
 		return
 	}
+	txt = st.quote.take(txt)
 	st.composerDraft.Set("")
 	b := mgr.BotByID(botID)
 	if b == nil {
@@ -342,6 +346,7 @@ func (a *App) steerBotGroupPrompt(groupID string) {
 	if txt == "" {
 		return
 	}
+	txt = st.quote.take(txt)
 	st.composerDraft.Set("")
 	g := mgr.GroupByID(groupID)
 	if g == nil {
