@@ -159,3 +159,47 @@ func TestCheckpointCanRestoreCommittedEdit(t *testing.T) {
 		t.Fatalf("unexpected state after committed edit: %q %v", b, err)
 	}
 }
+
+func TestCheckpointRejectsRemovedIgnoreRuleBeforeWritingBlobs(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	ctx := t.Context()
+	ignore := filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(ignore, []byte(".env\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := Checkpoint(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ignore, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PreviewRestore(ctx, dir, target); err == nil {
+		t.Error("preview would delete a previously ignored file")
+	}
+	oid, err := runGit(ctx, dir, "hash-object", ".env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, dir, "cat-file", "-e", strings.TrimSpace(oid)); err == nil {
+		t.Error("stored previously ignored content")
+	}
+}
+
+func TestCheckpointRestoresOrdinaryModeNumber(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	target, err := Checkpoint(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hello.go"), []byte("const n = 160000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PreviewRestore(t.Context(), dir, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Apply(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

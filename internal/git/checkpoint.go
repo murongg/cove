@@ -14,6 +14,10 @@ import (
 // index keeps partially staged changes intact. Trees have no refs, so ordinary
 // Git garbage collection can expire checkpoints without polluting history.
 func Checkpoint(ctx context.Context, dir string) (string, error) {
+	return checkpoint(ctx, dir, "")
+}
+
+func checkpoint(ctx context.Context, dir, target string) (string, error) {
 	root, err := runGit(ctx, dir, "rev-parse", "--show-prefix", "--git-path", "index")
 	if err != nil {
 		return "", err
@@ -29,10 +33,14 @@ func Checkpoint(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	ignoreChanged := false
 	remaining := int64(64 << 20)
 	for name := range strings.SplitSeq(names, "\x00") {
 		if name == "" {
 			continue
+		}
+		if filepath.Base(name) == ".gitignore" {
+			ignoreChanged = true
 		}
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if os.IsNotExist(err) {
@@ -83,6 +91,19 @@ func Checkpoint(ctx context.Context, dir string) (string, error) {
 			return strings.TrimSpace(string(out)), "", err
 		})
 	}
+	// Old trees cannot distinguish a newly created file from one that was
+	// ignored. Compare the rules before storing any newly exposed contents.
+	if target != "" {
+		const rules = ":(glob)**/.gitignore"
+		if ignoreChanged {
+			if _, err := run("add", "-A", "--", rules); err != nil {
+				return "", err
+			}
+		}
+		if _, err := run("diff", "--cached", "--quiet", target, "--", rules); err != nil {
+			return "", ErrCheckpointChanged
+		}
+	}
 	if _, err := run("add", "-A"); err != nil {
 		return "", err
 	}
@@ -105,7 +126,7 @@ func PreviewRestore(ctx context.Context, dir, target string) (*RestorePlan, erro
 	if _, err := hex.DecodeString(target); err != nil || (len(target) != 40 && len(target) != 64) {
 		return nil, errors.New("invalid checkpoint")
 	}
-	before, err := Checkpoint(ctx, dir)
+	before, err := checkpoint(ctx, dir, target)
 	if err != nil {
 		return nil, err
 	}
@@ -142,8 +163,12 @@ func PreviewRestore(ctx context.Context, dir, target string) (*RestorePlan, erro
 	if err != nil {
 		return nil, err
 	}
-	if strings.Contains(p.patch, " 160000\n") {
-		return nil, errors.New("cannot restore submodules")
+	for line := range strings.SplitSeq(p.patch, "\n") {
+		if line == "new file mode 160000" || line == "deleted file mode 160000" ||
+			line == "old mode 160000" || line == "new mode 160000" ||
+			(strings.HasPrefix(line, "index ") && strings.HasSuffix(line, " 160000")) {
+			return nil, errors.New("cannot restore submodules")
+		}
 	}
 	if err := p.apply(ctx, "--check"); err != nil {
 		return nil, err
@@ -153,7 +178,7 @@ func PreviewRestore(ctx context.Context, dir, target string) (*RestorePlan, erro
 }
 
 func (p *RestorePlan) Apply(ctx context.Context) error {
-	current, err := Checkpoint(ctx, p.dir)
+	current, err := checkpoint(ctx, p.dir, p.Before)
 	if err != nil {
 		return err
 	}
