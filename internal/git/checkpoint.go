@@ -53,20 +53,26 @@ func Checkpoint(ctx context.Context, dir string) (string, error) {
 	if !filepath.IsAbs(index) {
 		index = filepath.Join(dir, index)
 	}
-	data, err := os.ReadFile(index)
-	if err != nil && !os.IsNotExist(err) {
-		return "", err
-	}
 	tmp, err := os.MkdirTemp("", "cove-checkpoint-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
 	private := filepath.Join(tmp, "index")
-	if data != nil {
+	if info, err := os.Stat(index); err == nil {
+		data, err := os.ReadFile(index)
+		if err != nil {
+			return "", err
+		}
 		if err := os.WriteFile(private, data, 0600); err != nil {
 			return "", err
 		}
+		// Git uses the index mtime to recheck same-size edits in the same clock tick.
+		if err := os.Chtimes(private, info.ModTime(), info.ModTime()); err != nil {
+			return "", err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
 	run := func(args ...string) (string, error) {
 		return withGitBinary(func(bin string) (string, string, error) {

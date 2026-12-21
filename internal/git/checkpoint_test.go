@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckpointRestoresWorktreeAndKeepsIndex(t *testing.T) {
@@ -26,11 +27,25 @@ func TestCheckpointRestoresWorktreeAndKeepsIndex(t *testing.T) {
 		}
 	}
 	write(".gitignore", ".env\n")
+	// Simulate a same-size edit within a coarse filesystem timestamp tick.
+	if _, err := runGit(ctx, dir, "config", "core.trustctime", "false"); err != nil {
+		t.Fatal(err)
+	}
+	tick := time.Unix(1700000000, 0)
+	stamp := func(name string) {
+		t.Helper()
+		if err := os.Chtimes(filepath.Join(dir, name), tick, tick); err != nil {
+			t.Fatal(err)
+		}
+	}
 	write("hello.go", "staged\n")
+	stamp("hello.go")
 	if _, err := runGit(ctx, dir, "add", "hello.go"); err != nil {
 		t.Fatal(err)
 	}
 	write("hello.go", "before\n")
+	stamp("hello.go")
+	stamp(".git/index")
 	write("draft note", "own draft")
 	target, err := Checkpoint(ctx, dir)
 	if err != nil {
