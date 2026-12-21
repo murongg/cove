@@ -143,6 +143,7 @@ type SavedGoal struct {
 type SavedThread struct {
 	Queue        []SavedPrompt     `json:"queue,omitempty"`
 	Goal         *SavedGoal        `json:"goal,omitempty"`
+	TaskDone     bool              `json:"task_done,omitempty"`
 	Unread       bool              `json:"unread,omitempty"`
 	ID           string            `json:"id"`
 	RepoID       string            `json:"repo_id,omitempty"`
