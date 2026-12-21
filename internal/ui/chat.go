@@ -166,8 +166,11 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 							list.FollowEnd().Key("scroll-" + tab.ID).TrackScroll(st)
 							pane.chatList = list
 							tab.quote.scroll = st
-							tab.quote.jump = func(id string) bool {
-								i := slices.IndexFunc(t.Messages, func(m *Message) bool { return m.ID == id })
+							tab.quote.jump = func(q messageQuote) bool {
+								if q.file {
+									return a.jumpToFileQuote(t, q.id)
+								}
+								i := slices.IndexFunc(t.Messages, func(m *Message) bool { return m.ID == q.id })
 								if i < 0 {
 									return false
 								}

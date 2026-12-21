@@ -1657,8 +1657,11 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 			st.quote = quoteComposer{}
 		}
 		st.quote.scroll = scrollSt
-		st.quote.jump = func(id string) bool {
-			i := slices.Index(idsMemo.Peek(), id)
+		st.quote.jump = func(q messageQuote) bool {
+			if q.file {
+				return false
+			}
+			i := slices.Index(idsMemo.Peek(), q.id)
 			if i < 0 {
 				return false
 			}

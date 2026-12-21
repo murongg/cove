@@ -150,8 +150,17 @@ func (a *App) renderReviewPanel(pal components.Palette) {
 				unresolved++
 			}
 		}
-		ui.Row().Key("review-toolbar").Style(s.Align(s.Center), s.Gap(4), s.Padding(4, 8), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
+		ui.Row().Key("review-toolbar").Style(s.Align(s.Center), s.Wrap(true), s.Gap(4), s.Padding(4, 8), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
 			if canSelect {
+				components.GhostButton(pal, a.t("chat.quote"), nil, pal.Text, false).Key("review-quote").OnClick(func() {
+					if r, ok := f.PanelDiff.SelectedLines(); ok {
+						if text, startLine, endLine, old, ok := extractDiffLines(f, r); ok {
+							a.quoteFileSelection(t, f.Path, text, startLine, endLine, old)
+						}
+					} else {
+						a.toast(a.t("review.selectLines"))
+					}
+				})
 				components.GhostButton(pal, a.t("review.add"), icons.chatIcon, pal.Text, false).Key("review-add").OnClick(func() {
 					if r, ok := f.PanelDiff.SelectedLines(); ok {
 						a.openReviewNote(t, f, r)
