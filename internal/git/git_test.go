@@ -1466,3 +1466,68 @@ func TestCommitSelectedRejectsRecreatedDeletion(t *testing.T) {
 		t.Fatal("committed a replacement file as a deletion")
 	}
 }
+
+func TestCommitSelectedFromSubdirectory(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	sub := filepath.Join(dir, "src")
+	if err := os.Mkdir(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{dir, sub} {
+		if err := os.WriteFile(filepath.Join(root, "hello.go"), []byte("edited"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runGit(t.Context(), dir, "add", "src/hello.go"); err != nil {
+		t.Fatal(err)
+	}
+	selected := map[CommitFile]bool{{Path: "hello.go", Status: " M"}: true}
+	if _, _, err := CommitSelected(t.Context(), sub, "main", "root only", false, selected); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := runGit(t.Context(), dir, "diff", "--name-only", "HEAD^", "HEAD"); err != nil || got != "hello.go\n" {
+		t.Fatalf("committed paths %q, %v", got, err)
+	}
+}
+
+func TestCommitSelectedRejectedHookPreservesIndex(t *testing.T) {
+	dir := initSyntheticRepo(t)
+	ctx := t.Context()
+	hooks := t.TempDir()
+	if _, err := runGit(ctx, dir, "config", "core.hooksPath", hooks); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	hello := filepath.Join(dir, "hello.go")
+	if err := os.WriteFile(hello, []byte("staged"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, dir, "add", "hello.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hello, []byte("unstaged"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := runGit(ctx, dir, "status", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := map[CommitFile]bool{{Path: ".env", Status: "??"}: true}
+	if _, _, err := CommitSelected(ctx, dir, "main", "rejected", false, selected); err == nil {
+		t.Fatal("commit should fail")
+	}
+	if after, err := runGit(ctx, dir, "status", "--porcelain"); err != nil || after != before {
+		t.Fatalf("status changed %q -> %q, %v", before, after, err)
+	}
+	if err := os.Remove(filepath.Join(hooks, "pre-commit")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CommitSelected(ctx, dir, "main", "retry", false, selected); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := runGit(ctx, dir, "show", ":hello.go"); err != nil || got != "staged" {
+		t.Fatalf("partial staging lost: %q, %v", got, err)
+	}
+}

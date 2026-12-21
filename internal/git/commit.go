@@ -55,6 +55,15 @@ func CommitFiles(ctx context.Context, worktreePath string) ([]CommitFile, error)
 // An empty selection permits only a push from an already clean worktree.
 func CommitSelected(ctx context.Context, worktreePath, branch, message string, push bool, selected map[CommitFile]bool) (string, bool, error) {
 	wt := expandHome(worktreePath)
+	if hasJJMetadata(wt) {
+		return "", false, ErrJJWorkspace
+	}
+	// Porcelain v1 reports root-relative paths even when invoked below the root.
+	root, err := runGit(ctx, wt, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", false, err
+	}
+	wt = strings.TrimSuffix(root, "\n")
 	files, err := CommitFiles(ctx, wt)
 	if err != nil {
 		return "", false, err
@@ -95,18 +104,81 @@ func CommitSelected(ctx context.Context, worktreePath, branch, message string, p
 	if matched == 0 || matched != len(selected) {
 		return "", false, errors.New("empty or outdated git file selection")
 	}
-	if len(untracked) != 0 {
-		if _, err := runGit(ctx, wt, append([]string{"--literal-pathspecs", "add", "-N", "--"}, untracked...)...); err != nil {
-			return "", false, fmt.Errorf("git add: %w", err)
-		}
-	}
 	message = strings.TrimSpace(message)
 	if message == "" {
 		message = "chore: update " + branch
 	}
 	args := []string{"--literal-pathspecs", "commit", "--only", "-m", message, "--"}
-	if _, err := runGit(ctx, wt, append(args, paths...)...); err != nil {
+	args = append(args, paths...)
+	if len(untracked) == 0 {
+		_, err = runGit(ctx, wt, args...)
+	} else {
+		err = commitWithNewFiles(ctx, wt, untracked, args)
+	}
+	if err != nil {
 		return "", false, fmt.Errorf("git commit: %w", err)
 	}
 	return finishCommit(ctx, wt, branch, push, true)
+}
+
+// Keep intent-to-add entries private until commit succeeds. Holding Git's
+// index lock prevents a concurrent git add from being lost on publication.
+func commitWithNewFiles(ctx context.Context, wt string, paths, args []string) error {
+	out, err := runGit(ctx, wt, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	index := strings.TrimSuffix(out, "\n")
+	if !filepath.IsAbs(index) {
+		index = filepath.Join(wt, index)
+	}
+	lock := index + ".lock"
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+	if err != nil {
+		return err
+	}
+	published := false
+	defer func() {
+		if !published {
+			os.Remove(lock)
+		}
+	}()
+	info, statErr := os.Stat(index)
+	if statErr == nil {
+		var data []byte
+		data, err = os.ReadFile(index)
+		if err == nil {
+			_, err = f.Write(data)
+		}
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	run := func(args ...string) error {
+		_, err := withGitBinary(func(bin string) (string, string, error) {
+			return runGitBinary(ctx, bin, wt, []string{"GIT_INDEX_FILE=" + lock}, args...)
+		})
+		return err
+	}
+	if os.IsNotExist(statErr) {
+		if err := run("read-tree", "--empty"); err != nil {
+			return err
+		}
+	} else if statErr != nil {
+		return statErr
+	} else if err := os.Chtimes(lock, info.ModTime(), info.ModTime()); err != nil {
+		// Git uses the index timestamp to detect same-size edits within one tick.
+		return err
+	}
+	if err := run(append([]string{"--literal-pathspecs", "add", "-N", "--"}, paths...)...); err != nil {
+		return err
+	}
+	if err := run(args...); err != nil {
+		return err
+	}
+	if err := os.Rename(lock, index); err != nil {
+		return fmt.Errorf("commit created but index update failed: %w", err)
+	}
+	published = true
+	return nil
 }

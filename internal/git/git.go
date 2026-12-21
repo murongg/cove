@@ -1530,10 +1530,10 @@ func gitCommandEnv() []string {
 	)
 }
 
-func runGitBinary(ctx context.Context, bin, dir string, args ...string) (string, string, error) {
+func runGitBinary(ctx context.Context, bin, dir string, env []string, args ...string) (string, string, error) {
 	cmd := backgroundCommand(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = gitCommandEnv()
+	cmd.Env = append(gitCommandEnv(), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -1557,7 +1557,7 @@ func formatGitExecError(err error, msg string) error {
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return withGitBinary(func(bin string) (string, string, error) {
-		return runGitBinary(ctx, bin, dir, args...)
+		return runGitBinary(ctx, bin, dir, nil, args...)
 	})
 }
 
