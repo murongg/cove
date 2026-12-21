@@ -803,6 +803,9 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 				folderCol = pal.Text
 			}
 			a.renderRepoAvatar(repo, folderCol)
+			if repoCollapsed {
+				ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, project.matched, repo.Name, false) })
+			}
 			ui.Show(repoUnread, func() {
 				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 			})
@@ -1169,9 +1172,11 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 				}, func(pr *PRBadge) {
 					a.renderSidebarPR(pal, "wt-", target, pr)
 				})
-				if cardCollapsed && len(g.threads) > 1 {
+				if cardCollapsed && len(g.threads) == 1 {
+					ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, g.threads, g.shortBranch, false) })
+				} else if cardCollapsed {
 					ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Padding(1, 5), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
-						ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, g.threads) })
+						ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, g.threads, g.shortBranch, true) })
 						ui.Textf("%d", len(g.threads)).Style(s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true))
 					})
 				}
@@ -1273,7 +1278,7 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 	})
 }
 
-func (a *App) renderAggregateStatusIcon(pal components.Palette, threads []*Thread) {
+func (a *App) renderAggregateStatusIcon(pal components.Palette, threads []*Thread, name string, countBadge bool) {
 	hasWaiting := false
 	hasRunning := false
 	for _, th := range threads {
@@ -1284,12 +1289,13 @@ func (a *App) renderAggregateStatusIcon(pal components.Palette, threads []*Threa
 			hasRunning = true
 		}
 	}
-	switch {
-	case hasWaiting:
+	if countBadge && hasWaiting {
 		ui.Box().Style(s.Width(7), s.Height(7), s.Radius(components.RadiusPill), s.Background(pal.Warning))
-	case hasRunning:
-		ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-	default:
+	}
+	if hasRunning {
+		status := a.t("status.running")
+		ui.Spinner().Label(name+" · "+status).Tooltip(status).Style(s.Width(11), s.Height(11), s.TextColor(pal.TextSecondary))
+	} else if countBadge && !hasWaiting {
 		ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
 	}
 }
@@ -1475,7 +1481,7 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 						ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 					}
 				case StatusRunning:
-					ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextMuted))
+					ui.Spinner().Style(s.Width(11), s.Height(11), s.TextColor(pal.TextMuted))
 					if unread {
 						ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 					}

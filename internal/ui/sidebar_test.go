@@ -32,9 +32,10 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 				{ID: "repo-2", Name: "Example Library", Path: "/tmp/example-library"},
 			}
 			app.Threads = []*Thread{
-				{ID: "main", RepoID: "repo-1", Title: "Synthetic main session", Branch: "main", WorktreePath: "/tmp/example-project", Workspace: WorkspaceMainRepo, IsDemo: true},
-				{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review", IsDemo: true},
-				{ID: "feature", RepoID: "repo-2", Title: "Synthetic feature session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", IsDemo: true},
+				{ID: "main", RepoID: "repo-1", Title: "Synthetic main session", Branch: "main", WorktreePath: "/tmp/example-project", Workspace: WorkspaceMainRepo, Status: StatusReady, IsDemo: true},
+				{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review", Status: StatusRunning, IsDemo: true},
+				{ID: "feature", RepoID: "repo-2", Title: "Synthetic feature session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", Status: StatusReady, IsDemo: true},
+				{ID: "second", RepoID: "repo-2", Title: "Synthetic second session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", Status: StatusWaiting, IsDemo: true},
 				{ID: "pinned", Title: "Synthetic pinned chat", Workspace: WorkspaceQuick, Pinned: true, IsDemo: true},
 				{ID: "quick", Title: "Synthetic quick chat", Workspace: WorkspaceQuick, IsDemo: true},
 			}
@@ -64,6 +65,12 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			}
 
 			projectName := map[string]any{"name": "Example Project"}
+			checkRunning := func(name string, want bool) {
+				t.Helper()
+				if _, got := tester.Find(name + " · " + app.t("status.running")); got != want {
+					t.Errorf("%q running indicator visible = %t, want %t", name, got, want)
+				}
+			}
 			worktreeName := map[string]any{"name": "review"}
 			collapseProjects := app.t("sidebar.collapseProjects")
 			expandProjects := app.t("sidebar.expandProjects")
@@ -79,9 +86,15 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			}
 
 			click(collapseWorktree)
+			checkRunning("review", true)
+			checkRunning("Example Project", false)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-sidebar-worktree-collapsed-"+tc.name+".png"), tester.Image())
+			}
 			checkVisible(false, "Synthetic review session")
 			checkVisible(true, "review", "Synthetic main session", "Synthetic feature session")
 			click(expandWorktree)
+			checkRunning("review", false)
 			checkVisible(true, "Synthetic review session")
 
 			click(collapseRepo)
@@ -91,11 +104,19 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			checkVisible(true, "Synthetic main session", "Synthetic review session")
 
 			click(collapseProjects)
+			checkRunning("Example Project", true)
+			checkRunning("Example Library", false)
 			checkVisible(false, "Synthetic main session", "Synthetic review session", "Synthetic feature session")
 			checkVisible(true, "Example Project", "Example Library", "Synthetic pinned chat", "Synthetic quick chat")
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "cove-sidebar-projects-collapsed-"+tc.name+".png"), tester.Image())
 			}
+
+			review := app.threadByID("review")
+			review.Status = StatusWaiting
+			app.syncThreadTurn(review)
+			tester.Frame()
+			checkRunning("Example Project", false)
 
 			click(app.t("sidebar.searchPlaceholder"))
 			tester.Type("synthetic feature")
@@ -107,6 +128,13 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			checkVisible(false, "Synthetic feature session")
 			click(expandProjects)
 			checkVisible(true, "Synthetic main session", "Synthetic review session", "Synthetic feature session")
+			click(app.tf("sidebar.collapseWorktreeSessions", map[string]any{"name": "example"}))
+			checkRunning("example", false)
+			feature := app.threadByID("feature")
+			feature.Status = StatusRunning
+			app.syncThreadTurn(feature)
+			tester.Frame()
+			checkRunning("example", true)
 			if got := app.activeTab().ThreadID; got != "" {
 				t.Errorf("sidebar actions changed the active tab to thread %q", got)
 			}
