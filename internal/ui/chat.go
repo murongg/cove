@@ -4012,6 +4012,7 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 					})
 				})
 
+			a.renderTerminalPorts(pal, tab, t)
 			if t.Term != nil {
 				terminal.View(t.Term).Style(style.Grow(1), style.Width(style.Fill))
 				return

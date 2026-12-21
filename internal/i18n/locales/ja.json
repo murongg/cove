@@ -323,6 +323,8 @@
   "chat.questionSubmit": "回答を送信",
   "chat.questionAnswered": "✓ 回答済み",
   "chat.questionProgress": "{answered} / {total} 選択済み",
+  "ports.conflict": "ポート {port} は使用中",
+  "ports.unavailable": "ポートを検出できません",
   "chat.terminal": "ターミナル",
   "chat.hideTray": "閉じる ⌃`",
   "chat.trayPlaceholder": "この Worktree でコマンドを実行（Enter で送信）…",

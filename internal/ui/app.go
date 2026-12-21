@@ -26,6 +26,7 @@ import (
 	"cove/internal/extsync"
 	"cove/internal/git"
 	"cove/internal/i18n"
+	"cove/internal/process"
 	"cove/internal/remote"
 	"cove/internal/updater"
 
@@ -280,8 +281,8 @@ type App struct {
 	persistJobs     []persistJob
 	threadsPrune    bool
 
-	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
-	// demand; tests disable both to stay deterministic and headless.
+	// Headless tests disable live port discovery and PTY creation.
+	portListeners         func(context.Context) (map[int]string, error)
 	openTerminal          func(dir string, env []string) (*terminal.Terminal, error)
 	openAgentTerminal     func(dir string, command []string, env []string) (*terminal.Terminal, error)
 	history               historyImport
@@ -381,6 +382,7 @@ func NewApp() *App {
 		MobileSyncEnabled:     true,
 	}
 	a.chatLayout = &paneLayout{pane: a.Panes[0]}
+	a.portListeners = process.LocalListeners
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	a.loadSessionTranscript = agent.LoadSessionTranscript
@@ -1469,6 +1471,7 @@ func (a *App) OpenOnboarding() {
 // DisableLiveTerminal disables spawning real PTY subprocesses (useful in
 // headless tests where only the fallback log view should run).
 func (a *App) DisableLiveTerminal() {
+	a.portListeners = nil
 	a.openTerminal = nil
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil

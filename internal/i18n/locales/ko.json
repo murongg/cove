@@ -323,6 +323,8 @@
   "chat.questionSubmit": "답변 제출",
   "chat.questionAnswered": "✓ 답변 완료",
   "chat.questionProgress": "{answered} / {total} 선택됨",
+  "ports.conflict": "포트 {port} 사용 중",
+  "ports.unavailable": "포트를 감지할 수 없습니다",
   "chat.terminal": "터미널",
   "chat.hideTray": "숨기기 ⌃`",
   "chat.trayPlaceholder": "이 Worktree에서 셸 명령 실행 (Enter로 전송)…",

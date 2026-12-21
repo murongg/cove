@@ -323,6 +323,8 @@
   "chat.questionSubmit": "Antworten senden",
   "chat.questionAnswered": "✓ Beantwortet",
   "chat.questionProgress": "{answered} / {total} beantwortet",
+  "ports.conflict": "Port {port} belegt",
+  "ports.unavailable": "Porterkennung nicht verfügbar",
   "chat.terminal": "Terminal",
   "chat.hideTray": "Ausblenden ⌃`",
   "chat.trayPlaceholder": "Shell-Befehl in diesem Worktree ausführen (Enter zum Senden)…",

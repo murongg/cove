@@ -323,6 +323,8 @@
   "chat.questionSubmit": "送出回答",
   "chat.questionAnswered": "✓ 已回答",
   "chat.questionProgress": "已選 {answered} / {total}",
+  "ports.conflict": "連接埠 {port} 已被占用",
+  "ports.unavailable": "無法偵測連接埠",
   "chat.terminal": "終端機",
   "chat.hideTray": "收合 ⌃`",
   "chat.trayPlaceholder": "在目前 Worktree 執行指令（Enter 送出）…",

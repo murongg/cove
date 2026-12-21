@@ -323,6 +323,8 @@
   "chat.questionSubmit": "Submit answers",
   "chat.questionAnswered": "✓ Answered",
   "chat.questionProgress": "{answered} / {total} answered",
+  "ports.conflict": "Port {port} in use",
+  "ports.unavailable": "Port discovery unavailable",
   "chat.terminal": "Terminal",
   "chat.hideTray": "Hide ⌃`",
   "chat.trayPlaceholder": "Run a shell command in this worktree (Enter to send)…",
