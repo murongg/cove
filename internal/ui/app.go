@@ -211,6 +211,8 @@ type App struct {
 	cancelTurnPreview     context.CancelFunc
 	mdPreviewOverride     map[string]bool
 	review                reviewPanelState
+	relay                 *relayForm
+	relayOpen             *ui.Signal[bool]
 	handoff               *handoffForm
 	handoffOpen           *ui.Signal[bool]
 	LightboxImagePath     string
@@ -1752,6 +1754,9 @@ func (a *App) hasBlockingOverlayOpen() bool {
 	if a.quotaPopoverOpen != nil && a.quotaPopoverOpen.Peek() {
 		return true
 	}
+	if a.relayOpen != nil && a.relayOpen.Peek() {
+		return true
+	}
 	if a.handoffOpen != nil && a.handoffOpen.Peek() {
 		return true
 	}
@@ -2903,13 +2908,13 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	a.sendOrQueuePrompt(tab, t, text, refs, atts)
 }
 
-func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
+func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) bool {
 	if busy, _ := threadActiveRun(t); busy {
 		if t.monitoringTasks() && a.continueWithTasks(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
-			return
+			return true
 		}
 		if t.goalActionPending(t.goalControlKey(text)) {
-			return
+			return false
 		}
 		a.enqueueMessage(t, QueuedMessage{
 			ID:          a.nextID("qm"),
@@ -2918,9 +2923,9 @@ func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []str
 			Attachments: atts,
 		})
 		a.toast(a.tf("toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
-		return
+		return true
 	}
-	a.dispatchPromptToThread(tab, t, text, refs, atts)
+	return a.dispatchPromptToThread(tab, t, text, refs, atts)
 }
 
 func (a *App) enqueueMessage(t *Thread, msg QueuedMessage) {
@@ -3176,23 +3181,23 @@ func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
 	t.TerminalLogs = append(t.TerminalLogs, "↯ interrupted by steered prompt")
 }
 
-func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
-	a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
+func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) bool {
+	return a.dispatchQueuedMessage(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
 }
 
-func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) {
+func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) bool {
 	c := a.uiCtx
 	if t == nil {
-		return
+		return false
 	}
 	if a.isRemovingWorktree(t) {
 		a.toast(a.t("confirm.worktreeBusy"))
-		return
+		return false
 	}
 	text := strings.TrimSpace(msg.Text)
 	atts := cloneAttachments(msg.Attachments)
 	if text == "" && len(atts) == 0 {
-		return
+		return false
 	}
 
 	if msg.PermissionMode != "" {
@@ -3253,7 +3258,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		a.savePreferences()
 		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
 		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
-		return
+		return true
 	}
 
 	t.TerminalLogs = append(t.TerminalLogs, fmt.Sprintf("$ %s %q", t.Provider, text))
@@ -3291,6 +3296,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	})
 	t.Status = StatusReady
 	t.TerminalLogs = append(t.TerminalLogs, "✓ Updated "+targetFile+" and verified tests.")
+	return true
 }
 
 type existingWorktreeOption struct {

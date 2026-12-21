@@ -116,6 +116,7 @@ func (a *App) renderUserActions(pal components.Palette, pane *ChatPane, tab *Cha
 			components.HoverTransition,
 		).Children(func() {
 			if canCopy {
+				a.relayButton(pal, key, tab, m.Text)
 				copyKey := "copy-user-" + key
 				icon, label := icons.copyIcon, a.t("chat.copyMessage")
 				if a.isCopied(copyKey) {
