@@ -107,6 +107,7 @@ func (a *App) attachBackgroundRun(th *Thread, msg *Message) *backgroundRun {
 	client := a.background.client
 	th.background = run
 	th.runningMessage = msg
+	th.TaskDone = false
 	th.Status = StatusRunning
 	msg.ThinkingLive = true
 	th.tasks = nil

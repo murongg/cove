@@ -248,6 +248,7 @@ const (
 	inboxApprovals
 	inboxFollowUp
 	inboxUnread
+	inboxBoard
 )
 
 var inboxCategories = [...]struct {
@@ -324,12 +325,18 @@ func (a *App) renderInbox(p components.Palette) {
 				})
 				ui.Box().Style(s.Grow(1))
 			})
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Padding(34, 28, 20, 28)).Children(func() {
-				a.renderInboxHeading(p, counts, query)
-				ui.Box().Style(s.Height(24))
-				ui.Box().Style(s.Width(s.Fill), s.MaxWidth(720)).Children(func() { components.Divider(p) })
-				ui.Dynamic(func() {
-					a.renderInboxResults(p, items.Get(), query, selected.Get())
+			ui.Dynamic(func() {
+				if selected.Get() == inboxBoard {
+					a.renderTaskBoard(p)
+					return
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Padding(34, 28, 20, 28)).Children(func() {
+					a.renderInboxHeading(p, counts, query)
+					ui.Box().Style(s.Height(24))
+					ui.Box().Style(s.Width(s.Fill), s.MaxWidth(720)).Children(func() { components.Divider(p) })
+					ui.Dynamic(func() {
+						a.renderInboxResults(p, items.Get(), query, selected.Get())
+					})
 				})
 			})
 		})
@@ -373,6 +380,7 @@ func countInboxItems(items []inboxItem) inboxCounts {
 func (a *App) renderInboxCategories(p components.Palette, counts *ui.Memo[inboxCounts], query *ui.Signal[string]) {
 	selected := a.inboxCategory
 	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(8, 10, 16, 10), s.Gap(3)).Children(func() {
+		components.NavItem(p, "inbox", "nav-board", icons.listChecks, a.t("board.title"), func() bool { return selected.Get() == inboxBoard }).OnClick(func() { selected.Set(inboxBoard); query.Set("") })
 		for i, category := range inboxCategories {
 			if i == inboxUnread {
 				ui.Box().Key("inbox-cat-divider").Style(s.Padding(8, 10), s.Width(s.Fill)).Children(func() { components.Divider(p) })
