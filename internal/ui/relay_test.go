@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
@@ -35,6 +36,8 @@ func TestRelayMessages(t *testing.T) {
 			localMode := local.Mode
 			localTab := a.activeTab()
 			localTab.ComposerInput = "Local unsent"
+			quote := messageQuote{id: "mock-reply", source: "Mock", text: "API ready"}
+			localTab.quote.signal().Set(quote)
 			var attempts atomic.Int32
 			mux := http.NewServeMux()
 			th := core.Thread{ID: "shared", Title: "Backend", Provider: "codex", Status: "ready"}
@@ -110,7 +113,7 @@ func TestRelayMessages(t *testing.T) {
 			tester.Advance(time.Second)
 			click(a.t("hosts.local") + " · Frontend")
 			click(a.t("relay.send"))
-			if len(local.Messages) < 2 || local.Messages[1].Text != "Mock API received" || !local.Messages[1].IsUser || local.Mode != localMode || localTab.ComposerInput != "Local unsent" {
+			if len(local.Messages) < 2 || local.Messages[1].Text != "Mock API received" || !local.Messages[1].IsUser || local.Mode != localMode || localTab.ComposerInput != "Local unsent" || localTab.quote.signal().Peek() != quote {
 				t.Fatal("remote reply was not forwarded to local thread with original draft and permissions intact")
 			}
 		})
@@ -142,5 +145,41 @@ func TestRelayRejectedLocalPrompt(t *testing.T) {
 	a.sendRelay(f)
 	if a.relayOpen.Peek() || len(th.Queue) != 2 || th.Queue[1].Text != "Synthetic follow-up" {
 		t.Fatal("ordinary follow-up did not queue on the busy session")
+	}
+}
+
+func TestRelayToDesktop(t *testing.T) {
+	for _, state := range []string{"starting terminal", "waiting", "running"} {
+		t.Run(state, func(t *testing.T) {
+			a := NewApp()
+			a.DisableLiveTerminal()
+			defer a.Close()
+			a.Runner = &featureCaptureRunner{}
+			th := &Thread{ID: "target", Provider: ProviderCodex, Workspace: WorkspaceQuick, Status: StatusReady, Mode: agent.ModeCodexReadOnly, Unread: true}
+			a.Threads = []*Thread{th}
+			cancelled := false
+			if state == "starting terminal" {
+				th.cancelTUIStart = func() { cancelled = true }
+			} else {
+				th.Status = StatusRunning
+				if state == "waiting" {
+					th.Status = StatusWaiting
+				}
+				th.Messages = []*Message{{ID: "active", ThinkingLive: true}}
+			}
+			before := len(th.Messages)
+			adapter := &desktopRemoteAdapter{app: a}
+			msg, err := adapter.SendMessage(t.Context(), th.ID, core.SendMessageInput{Text: "Synthetic follow-up"})
+			if cancelled || len(th.Messages) != before || th.Mode != agent.ModeCodexReadOnly {
+				t.Fatal("relay interrupted the destination or changed its permissions")
+			}
+			if state == "running" {
+				if err != nil || len(th.Queue) != 1 || th.Queue[0].ID != msg.ID || th.Queue[0].Text != "Synthetic follow-up" || th.Queue[0].PermissionMode != "" {
+					t.Fatalf("expected a queued follow-up without permission overrides, got %+v, %v", th.Queue, err)
+				}
+			} else if err == nil || msg.ID != "" || !th.Unread || len(th.Queue) != 0 {
+				t.Fatalf("expected rejection without a receipt or state changes, got %+v, %v", msg, err)
+			}
+		})
 	}
 }

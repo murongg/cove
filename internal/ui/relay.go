@@ -118,6 +118,11 @@ func (a *App) renderRelayDialog(p components.Palette) {
 	})
 }
 
+func (th *Thread) blocksExternalPrompt() bool {
+	// A new chat turn would close an active or starting agent terminal.
+	return th.WorktreeCreating || th.Status == StatusWaiting || th.AgentTerm != nil || th.cancelTUIStart != nil
+}
+
 func (a *App) sendRelay(f *relayForm) {
 	dst, text := f.selected.Peek(), strings.TrimSpace(f.text.Peek())
 	if dst == nil || text == "" || f.sending.Peek() || a.relay != f {
@@ -158,10 +163,7 @@ func (a *App) sendRelay(f *relayForm) {
 			return
 		}
 		switch {
-		case a.threadByID(dst.id) != th || th.IsDemo || th.WorktreeCreating || a.isRemovingWorktree(th) || th.Status == StatusWaiting:
-			f.problem.Set(a.t("relay.unavailable"))
-		// Starting a chat turn closes the destination's active agent terminal.
-		case th.AgentTerm != nil || th.cancelTUIStart != nil:
+		case a.threadByID(dst.id) != th || th.IsDemo || a.isRemovingWorktree(th) || th.blocksExternalPrompt():
 			f.problem.Set(a.t("relay.unavailable"))
 		case th.worktreeMissing:
 			f.problem.Set(a.t("chat.worktreeMissing"))

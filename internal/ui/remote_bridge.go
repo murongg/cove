@@ -1876,13 +1876,16 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 			result = core.ErrQuestionPending
 			return
 		}
+		if th.blocksExternalPrompt() || th.worktreeMissing {
+			result = errors.New(d.app.t("relay.unavailable"))
+			return
+		}
 		// A timed-out request may have already cleaned up before the UI callback runs.
 		claimed := false
 		ownership.Do(func() { claimed = true })
 		if !claimed {
 			return
 		}
-		result = nil
 		msg := QueuedMessage{
 			ID:          d.app.nextID("msg-u"),
 			Text:        text,
@@ -1892,19 +1895,23 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
 			msg.PermissionMode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
 		}
-		out = remoteQueuedMessage(msg)
-		d.app.setThreadUnread(th, false)
 		if busy, _ := threadActiveRun(th); busy {
-			if th.monitoringTasks() && d.app.continueWithTasks(nil, th, msg) {
+			if !th.monitoringTasks() || !d.app.continueWithTasks(nil, th, msg) {
+				d.app.enqueueMessage(th, msg)
+			}
+		} else {
+			if !d.app.dispatchQueuedMessage(nil, th, msg) {
+				go cleanup()
+				result = core.ErrWorktreeBusy
 				return
 			}
-			d.app.enqueueMessage(th, msg)
-			d.app.markChat()
-			return
+			d.app.markSidebar()
 		}
-		d.app.dispatchQueuedMessage(nil, th, msg)
+		// The attachment endpoint treats a nonempty receipt ID as acceptance.
+		out = remoteQueuedMessage(msg)
+		result = nil
+		d.app.setThreadUnread(th, false)
 		d.app.markChat()
-		d.app.markSidebar()
 	}); err != nil {
 		return core.Message{}, err
 	}
