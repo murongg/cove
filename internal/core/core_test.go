@@ -1105,7 +1105,12 @@ func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 	if err != nil || len(wtDiffs) != 0 {
 		t.Fatalf("composite worktree must be isolated from main-dir edits, got diffs=%+v err=%v", wtDiffs, err)
 	}
-	if err := os.WriteFile(filepath.Join(thMultiWT.WorktreePath, "web", "README.md"), []byte("# web\nisolated\n"), 0o644); err != nil {
+	webReadme := filepath.Join(thMultiWT.WorktreePath, "web", "README.md")
+	origWebReadme, err := os.ReadFile(webReadme)
+	if err != nil {
+		t.Fatalf("read original web/README.md: %v", err)
+	}
+	if err := os.WriteFile(webReadme, []byte("# web\nisolated\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wtDiffs, err = eng.RefreshThreadDiffs(ctx, thMultiWT.ID)
@@ -1116,8 +1121,8 @@ func TestRegisterNonGitAndMultiRepoFolder(t *testing.T) {
 	if err != nil || !remInfo.Dirty || remInfo.DirtyCount != 1 {
 		t.Fatalf("expected dirty removal inspection on composite worktree, got info=%+v err=%v", remInfo, err)
 	}
-	// Restore clean state and remove the composite worktree.
-	if err := os.WriteFile(filepath.Join(thMultiWT.WorktreePath, "web", "README.md"), []byte("# demo\n"), 0o644); err != nil {
+	// Restore exact checked-out bytes (preserving CRLF under Windows core.autocrlf) and remove the composite worktree.
+	if err := os.WriteFile(webReadme, origWebReadme, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng.DeleteThread(ctx, thMultiWT.ID, true, false); err != nil {

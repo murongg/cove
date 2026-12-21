@@ -132,7 +132,7 @@ func TestCreateListDiffAndRemoveMultiRepoWorktree(t *testing.T) {
 		}
 	}
 	runGitTest(filepath.Join(wtPath, "api"), "add", "server.go")
-	runGitTest(filepath.Join(wtPath, "api"), "commit", "-m", "api update")
+	runGitTest(filepath.Join(wtPath, "api"), "-c", "user.name=Test Bot", "-c", "user.email=test@example.com", "commit", "-m", "api update")
 
 	// Committed diff lookup works against recorded base branch.
 	committedCh, err := MultiRepoFileDiffAgainstBase(ctx, wtPath, subRels, "api/server.go")
