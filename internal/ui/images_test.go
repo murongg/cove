@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/bots"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -1207,5 +1208,129 @@ func TestStreamedMixedParagraphListImageTransitionsFromPendingToRendered(t *test
 	}
 	if px := sampleCenterRGBA(tester.Image(), rect); px != teal {
 		t.Fatalf("streamed mixed-paragraph image pixel = %+v, want %+v", px, teal)
+	}
+}
+
+func writeTransparentGlyphPNG(t *testing.T, path string, w, h int, glyph color.RGBA) {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	// Fill center glyph; surrounding pixels remain fully transparent (alpha=0).
+	for y := h / 4; y < h*3/4; y++ {
+		for x := w / 4; x < w*3/4; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: glyph.R, G: glyph.G, B: glyph.B, A: glyph.A})
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTransparentInlineImageVisibleOnLightAndDark(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		dark  bool
+		glyph color.RGBA
+	}{
+		{name: "light-white-glyph", dark: false, glyph: color.RGBA{R: 255, G: 255, B: 255, A: 255}},
+		{name: "dark-black-glyph", dark: true, glyph: color.RGBA{R: 18, G: 18, B: 18, A: 255}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			transPath := filepath.Join(tmp, "glyph.png")
+			opaquePath := filepath.Join(tmp, "opaque.png")
+			writeTransparentGlyphPNG(t, transPath, 160, 120, tc.glyph)
+			opaqueTeal := color.RGBA{R: 35, G: 175, B: 165, A: 255}
+			writeSolidPNG(t, opaquePath, 160, 120, opaqueTeal, time.Now())
+
+			app, tester := newHeadlessApp(tc.dark, "en")
+			defer app.Close()
+
+			th := app.activeThread()
+			th.WorktreePath = tmp
+			th.Messages = []*Message{
+				{ID: "m-trans-u", IsUser: true, Text: "show transparent icon"},
+				{ID: "m-trans-a", Text: "![TransGlyph](glyph.png)\n\n![OpaqueShot](opaque.png)"},
+			}
+			app.Sync()
+			tester.Advance(time.Second)
+
+			rect, ok := tester.Find("TransGlyph")
+			if !ok {
+				t.Fatalf("expected TransGlyph inline image to render")
+			}
+			frame := tester.Image()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "transparent-inline-"+tc.name+".png"), frame)
+			}
+
+			// Sample the center (glyph) and an inner transparent margin (outside the center glyph).
+			center := sampleCenterRGBA(frame, rect)
+			marginX := int(rect.X + 10)
+			marginY := int(rect.Y + 10)
+			bg := frame.RGBAAt(marginX, marginY)
+
+			diff := int(center.R) - int(bg.R)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff < 20 {
+				t.Fatalf("%s: expected transparent image glyph (%+v) to contrast with backdrop (%+v), got delta=%d", tc.name, center, bg, diff)
+			}
+
+			// Verify opaque image keeps its exact pixels without unintended tinting.
+			opaqueRect, ok := tester.Find("OpaqueShot")
+			if !ok {
+				t.Fatalf("expected OpaqueShot inline image to render")
+			}
+			if px := sampleCenterRGBA(frame, opaqueRect); px != opaqueTeal {
+				t.Fatalf("expected opaque image pixel %+v, got %+v", opaqueTeal, px)
+			}
+
+			// Verify bot chat markdown uses the same transparent backdrop.
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.WaitBackgroundRuns()
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Icon Bot", Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			botDir := mgr.Store().BotDir(bot.Slug)
+			botImgPath := filepath.Join(botDir, "bot-glyph.png")
+			writeTransparentGlyphPNG(t, botImgPath, 160, 120, tc.glyph)
+			if _, err := mgr.AppendChatMessage(bot.ID, bot.Chats[0].ID, bots.BotMessage{
+				Kind: "assistant",
+				Text: "![BotTransGlyph](bot-glyph.png)",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			app.InitBotsManager(mgr)
+			app.openBotChat(bot.ID, bot.Chats[0].ID)
+			tester.Advance(time.Second)
+
+			botRect, ok := tester.Find("BotTransGlyph")
+			if !ok {
+				t.Fatalf("expected BotTransGlyph inline image to render in bot chat")
+			}
+			botFrame := tester.Image()
+			botCenter := sampleCenterRGBA(botFrame, botRect)
+			botBg := botFrame.RGBAAt(int(botRect.X+10), int(botRect.Y+10))
+			botDiff := int(botCenter.R) - int(botBg.R)
+			if botDiff < 0 {
+				botDiff = -botDiff
+			}
+			if botDiff < 20 {
+				t.Fatalf("%s (bot chat): expected transparent glyph (%+v) to contrast with backdrop (%+v), got delta=%d", tc.name, botCenter, botBg, botDiff)
+			}
+		})
 	}
 }

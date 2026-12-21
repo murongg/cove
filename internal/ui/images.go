@@ -1009,6 +1009,7 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 				var (
 					src        ui.ImageSource
 					natW, natH float32
+					hasAlpha   bool
 				)
 				if !item.pending {
 					var entry *cachedImage
@@ -1019,7 +1020,7 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 					}
 					if entry != nil {
 						entry.mu.Lock()
-						src, natW, natH = entry.src, entry.w, entry.h
+						src, natW, natH, hasAlpha = entry.src, entry.w, entry.h, entry.hasAlpha
 						entry.mu.Unlock()
 					}
 				}
@@ -1044,10 +1045,19 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 				}
 
 				imgSrc := src
+				pal := components.AdaptivePalette()
 				linkDest := cleanMarkdownDest(item.linkDest)
 				clickable := linkDest != "" || lightboxTarget != ""
 				const maxInlineImageHeight float32 = 520
-				imgAttrs := []style.Attr{style.Radius(4), style.MaxWidth(style.Percent(100)), style.MaxHeight(maxInlineImageHeight)}
+				frameAttrs := []style.Attr{
+					style.Radius(6),
+					style.BorderWidth(1),
+					style.BorderColor(pal.BorderSubtle),
+					style.Overflow(style.Clip),
+					style.MaxWidth(style.Percent(100)),
+					style.MaxHeight(maxInlineImageHeight),
+				}
+				imgAttrs := []style.Attr{style.MaxWidth(style.Percent(100)), style.MaxHeight(maxInlineImageHeight)}
 				if natW > 0 && natH > 0 {
 					w, h := natW, natH
 					if h > maxInlineImageHeight {
@@ -1062,28 +1072,38 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 				if clickable {
 					imgAttrs = append(imgAttrs, style.Cursor(style.CursorPointer))
 				}
-				img := ui.Image(func() ui.ImageSource { return imgSrc }).Key(fmt.Sprintf("%s-%d", itemKeyPrefix, k)).
-					Label(item.alt).
-					Style(imgAttrs...)
-				tip := item.title
-				if tip == "" {
-					tip = item.linkTitle
-				}
-				if tip != "" {
-					img.Tooltip(tip)
-				}
-				if linkDest != "" {
-					dest := linkDest
-					img.OnClick(func() {
-						a.openMarkdownLinkFrom(pane, thread, dest)
-					})
-				} else if lightboxTarget != "" {
-					target := lightboxTarget
-					img.OnClick(func() {
-						a.openImageLightboxWithList(collectThreadImages(thread), target)
-						a.markOverlays()
+				frame := ui.Box().Key(fmt.Sprintf("%s-frame-%d", itemKeyPrefix, k)).Style(frameAttrs...)
+				if hasAlpha {
+					// Paint the checkerboard on the frame before its child image so
+					// white glyphs on light theme and dark glyphs on dark theme stay legible.
+					frame.Draw(func(p *ui.Painter, r ui.Rect) {
+						components.PaintAlphaBackdrop(p, pal, r, 6)
 					})
 				}
+				frame.Children(func() {
+					img := ui.Image(func() ui.ImageSource { return imgSrc }).Key(fmt.Sprintf("%s-%d", itemKeyPrefix, k)).
+						Label(item.alt).
+						Style(imgAttrs...)
+					tip := item.title
+					if tip == "" {
+						tip = item.linkTitle
+					}
+					if tip != "" {
+						img.Tooltip(tip)
+					}
+					if linkDest != "" {
+						dest := linkDest
+						img.OnClick(func() {
+							a.openMarkdownLinkFrom(pane, thread, dest)
+						})
+					} else if lightboxTarget != "" {
+						target := lightboxTarget
+						img.OnClick(func() {
+							a.openImageLightboxWithList(collectThreadImages(thread), target)
+							a.markOverlays()
+						})
+					}
+				})
 			}
 		})
 	})
@@ -1119,7 +1139,7 @@ func (a *App) renderToolImages(pal components.Palette, paths []string) {
 	for index, path := range paths {
 		entry := a.loadCachedImage(path)
 		entry.mu.Lock()
-		src, w, h, done := entry.src, entry.w, entry.h, entry.done
+		src, w, h, hasAlpha, done := entry.src, entry.w, entry.h, entry.hasAlpha, entry.done
 		entry.mu.Unlock()
 		label := a.t("pi.tool.image")
 		if src == nil {
@@ -1129,9 +1149,15 @@ func (a *App) renderToolImages(pal components.Palette, paths []string) {
 			continue
 		}
 		w, h = fitImageSize(w, h, 200, 140)
-		ui.ButtonBase().Key(fmt.Sprintf("tool-image-%d", index)).Label(label).
-			Style(style.AlignSelf(style.Start), style.Cursor(style.CursorPointer), style.Radius(6), style.Overflow(style.Clip)).
-			OnClick(func() { a.openImageLightboxWithList(paths, path); a.markOverlays() }).Children(func() {
+		btn := ui.ButtonBase().Key(fmt.Sprintf("tool-image-%d", index)).Label(label).
+			Style(style.AlignSelf(style.Start), style.Cursor(style.CursorPointer), style.Radius(6), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Overflow(style.Clip)).
+			OnClick(func() { a.openImageLightboxWithList(paths, path); a.markOverlays() })
+		if hasAlpha {
+			btn.Draw(func(p *ui.Painter, r ui.Rect) {
+				components.PaintAlphaBackdrop(p, pal, r, 6)
+			})
+		}
+		btn.Children(func() {
 			ui.Image(func() ui.ImageSource { return src }).Style(style.Width(w), style.Height(h), style.MaxWidth(style.Percent(100)))
 		})
 	}
@@ -1155,7 +1181,7 @@ func (a *App) renderMessageImageGalleryPaths(pal components.Palette, t *Thread, 
 			imgPath := p
 			entry := a.loadCachedImage(imgPath)
 			entry.mu.Lock()
-			src, natW, natH, done := entry.src, entry.w, entry.h, entry.done
+			src, natW, natH, hasAlpha, done := entry.src, entry.w, entry.h, entry.hasAlpha, entry.done
 			entry.mu.Unlock()
 
 			baseName := filepath.Base(imgPath)
@@ -1175,6 +1201,11 @@ func (a *App) renderMessageImageGalleryPaths(pal components.Palette, t *Thread, 
 							a.openImageLightboxWithList(collectThreadImages(t), imgPath)
 							a.markOverlays()
 						})
+					if hasAlpha {
+						previewBtn.Draw(func(p *ui.Painter, r ui.Rect) {
+							components.PaintAlphaBackdrop(p, pal, r, 0)
+						})
+					}
 
 					previewBtn.Children(func() {
 						ui.Image(func() ui.ImageSource { return imgSrc }).Style(style.Width(dispW), style.Height(dispH))
@@ -1586,7 +1617,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 
 				entry := a.loadLightboxImage(imgTarget, isRemoteOrData)
 				entry.mu.Lock()
-				src, natW, natH := entry.src, entry.w, entry.h
+				src, natW, natH, hasAlpha := entry.src, entry.w, entry.h, entry.hasAlpha
 				entry.mu.Unlock()
 
 				maxW := float32(840)
@@ -1830,10 +1861,23 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 								dispH = max(1, natH*eff)
 							}
 							renderImg := func() {
-								ui.Image(func() ui.ImageSource { return imgSrc }).Key("img-lightbox-img").
-									Label(baseName).
-									Style(style.Width(dispW), style.Height(dispH), style.Radius(8), style.Cursor(style.CursorPointer)).
-									OnClick(toggleZoom)
+								wrap := ui.Box().Key("img-lightbox-frame").Style(
+									style.Radius(8),
+									style.BorderWidth(1),
+									style.BorderColor(pal.BorderSubtle),
+									style.Overflow(style.Clip),
+								)
+								if hasAlpha {
+									wrap.Draw(func(p *ui.Painter, r ui.Rect) {
+										components.PaintAlphaBackdrop(p, pal, r, 8)
+									})
+								}
+								wrap.Children(func() {
+									ui.Image(func() ui.ImageSource { return imgSrc }).Key("img-lightbox-img").
+										Label(baseName).
+										Style(style.Width(dispW), style.Height(dispH), style.Cursor(style.CursorPointer)).
+										OnClick(toggleZoom)
+								})
 							}
 							if dispW > maxW+1 || dispH > maxH+1 {
 								ui.ScrollView().Key("img-lightbox-scroll").Style(

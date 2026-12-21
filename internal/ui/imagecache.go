@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"image"
+	"image/color"
 	"os"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ const (
 type imageResult struct {
 	src       ui.ImageSource
 	w, h      float32 // original dimensions, including JPEG orientation
+	hasAlpha  bool    // true when decoded image contains non-opaque pixels (or vector SVG)
 	err       error
 	modTime   time.Time
 	size      int64
@@ -126,31 +128,120 @@ func (c *imageCache) trim() {
 	}
 }
 
-func decodeImage(data []byte, maxSide int) imageResult {
-	if maxSide > 0 {
-		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
-			bitmap, err := ui.DecodeBitmapScaled(data, maxSide)
-			if err != nil {
-				return imageResult{err: err}
-			}
-			w, h := bitmap.Size()
-			// MyGo rotates JPEGs from EXIF after DecodeConfig reads the header.
-			if (w > h && cfg.Width < cfg.Height) || (h > w && cfg.Height < cfg.Width) {
-				cfg.Width, cfg.Height = cfg.Height, cfg.Width
-			}
-			return imageResult{src: bitmap, w: float32(cfg.Width), h: float32(cfg.Height), cost: int64(w*h) * 4}
+// imageDataHasTransparency reports whether a raster image payload actually
+// contains at least one non-opaque pixel. Formats and color models without an
+// alpha channel return false without full pixel decoding.
+func imageDataHasTransparency(data []byte, format string, cm color.Model) bool {
+	switch format {
+	case "jpeg", "jpg":
+		return false
+	}
+	switch cm {
+	case color.YCbCrModel, color.GrayModel, color.Gray16Model, color.CMYKModel, color.NYCbCrAModel:
+		if cm != color.NYCbCrAModel {
+			return false
 		}
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil || img == nil {
+		return false
+	}
+	switch m := img.(type) {
+	case *image.NRGBA:
+		b := m.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := m.PixOffset(b.Min.X, y)
+			for x := b.Min.X; x < b.Max.X; x++ {
+				if m.Pix[off+3] < 255 {
+					return true
+				}
+				off += 4
+			}
+		}
+		return false
+	case *image.RGBA:
+		b := m.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := m.PixOffset(b.Min.X, y)
+			for x := b.Min.X; x < b.Max.X; x++ {
+				if m.Pix[off+3] < 255 {
+					return true
+				}
+				off += 4
+			}
+		}
+		return false
+	case *image.Paletted:
+		hasTransparentIdx := false
+		for _, c := range m.Palette {
+			if _, _, _, a := c.RGBA(); a < 0xffff {
+				hasTransparentIdx = true
+				break
+			}
+		}
+		if !hasTransparentIdx {
+			return false
+		}
+		b := m.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := m.PixOffset(b.Min.X, y)
+			for x := b.Min.X; x < b.Max.X; x++ {
+				if _, _, _, a := m.Palette[m.Pix[off]].RGBA(); a < 0xffff {
+					return true
+				}
+				off++
+			}
+		}
+		return false
+	case *image.YCbCr, *image.Gray, *image.Gray16, *image.CMYK:
+		return false
+	default:
+		b := img.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				if _, _, _, a := img.At(x, y).RGBA(); a < 0xffff {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}
+
+func decodeImage(data []byte, maxSide int) imageResult {
+	cfg, format, cfgErr := image.DecodeConfig(bytes.NewReader(data))
+	if maxSide > 0 && cfgErr == nil {
+		bitmap, err := ui.DecodeBitmapScaled(data, maxSide)
+		if err != nil {
+			return imageResult{err: err}
+		}
+		w, h := bitmap.Size()
+		// MyGo rotates JPEGs from EXIF after DecodeConfig reads the header.
+		if (w > h && cfg.Width < cfg.Height) || (h > w && cfg.Height < cfg.Width) {
+			cfg.Width, cfg.Height = cfg.Height, cfg.Width
+		}
+		hasAlpha := imageDataHasTransparency(data, format, cfg.ColorModel)
+		return imageResult{src: bitmap, w: float32(cfg.Width), h: float32(cfg.Height), hasAlpha: hasAlpha, cost: int64(w*h) * 4}
 	}
 	// SVGs stay vector images. The lightbox also uses this full-size path.
 	src, err := ui.DecodeImage(data)
 	w, h := ui.ImageSize(src)
+	hasAlpha := false
+	if src != nil {
+		if cfgErr == nil {
+			hasAlpha = imageDataHasTransparency(data, format, cfg.ColorModel)
+		} else {
+			// Vector SVGs generally have transparent backgrounds.
+			hasAlpha = true
+		}
+	}
 	// Vector dimensions do not describe an allocated pixel buffer. Charge
 	// the source length as an estimate of the retained drawing commands.
 	var cost int64
 	if src != nil {
 		cost = int64(len(data))
 	}
-	return imageResult{src: src, w: w, h: h, err: err, cost: cost}
+	return imageResult{src: src, w: w, h: h, hasAlpha: hasAlpha, err: err, cost: cost}
 }
 
 func readLocalImage(path string, maxSide int, previousMod time.Time, previousSize int64) imageResult {

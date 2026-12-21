@@ -73,6 +73,29 @@ func Divider(pal Palette) ui.Element {
 	return ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(pal.BorderSubtle))
 }
 
+// PaintAlphaBackdrop paints a calm monochrome checkerboard inside r clipped to
+// radius so transparent images with light or dark foreground glyphs remain
+// legible on both light and dark themes.
+func PaintAlphaBackdrop(p *ui.Painter, pal Palette, r ui.Rect, radius float32) {
+	if p == nil || r.W <= 0 || r.H <= 0 {
+		return
+	}
+	const tile float32 = 8
+	p.Clip(r, radius, func() {
+		p.Fill(r, pal.AlphaCheckLight, 0)
+		for row, y := 0, r.Y; y < r.Y+r.H; row, y = row+1, y+tile {
+			h := min(tile, r.Y+r.H-y)
+			for col, x := 0, r.X; x < r.X+r.W; col, x = col+1, x+tile {
+				if (row+col)&1 == 0 {
+					continue
+				}
+				w := min(tile, r.X+r.W-x)
+				p.Fill(ui.Rect{X: x, Y: y, W: w, H: h}, pal.AlphaCheckDark, 0)
+			}
+		}
+	})
+}
+
 // LabelledDivider renders a quiet metadata pill with an optional leading icon,
 // a horizontal hairline rule, and an optional trailing caption (e.g. a timestamp).
 // Long labels elide cleanly without crowding the trailing caption.
