@@ -41,12 +41,14 @@ func codexServiceTiers(list []ServiceTier, legacy []string) []ServiceTier {
 	return tiers
 }
 
-func appendClaudeSettings(args []string, tier, hookURL string) []string {
+func appendClaudeSettings(args []string, tier, hookURL string, disableAllHooks ...bool) []string {
 	settings := map[string]any{}
 	if tier == "fast" || tier == "default" {
 		settings["fastMode"] = tier == "fast"
 	}
-	if hookURL != "" {
+	if len(disableAllHooks) > 0 && disableAllHooks[0] {
+		settings["disableAllHooks"] = true
+	} else if hookURL != "" {
 		// Stop runs after the turn, when the transcript can be resumed on disk.
 		settings["hooks"] = map[string]any{"Stop": []any{map[string]any{
 			"hooks": []any{map[string]any{"type": "http", "url": hookURL, "timeout": 3}},

@@ -1044,7 +1044,7 @@ echo '{"type":"item.completed","item":{"id":"mock","type":"agent_message","text"
 func TestEphemeralNoToolsArgs(t *testing.T) {
 	claudeArgs := buildClaudeStreamArgs(RunRequest{Ephemeral: true, NoTools: true, Mode: ModeClaudePlan})
 	joinedClaude := strings.Join(claudeArgs, " ")
-	for _, want := range []string{"--no-session-persistence", "--strict-mcp-config", "--tools"} {
+	for _, want := range []string{"--no-session-persistence", "--strict-mcp-config", "--tools", `"disableAllHooks":true`} {
 		if !strings.Contains(joinedClaude, want) {
 			t.Errorf("claude args missing %q: %q", want, joinedClaude)
 		}
@@ -1082,5 +1082,18 @@ func TestEphemeralNoToolsArgs(t *testing.T) {
 	}
 	if strings.Contains(codexArgs, "synthetic distill prompt") || !strings.HasSuffix(codexArgs, " -") {
 		t.Fatalf("codex ephemeral/no-tools should read prompt over stdin, got %q", codexArgs)
+	}
+}
+
+func TestFinalTextCollectorIgnoresPostTurnHookEvents(t *testing.T) {
+	var c FinalTextCollector
+	c.Apply(Event{Kind: EventToolStart, ToolID: "h-start", ToolKind: "status", ToolHookName: "SessionStart:startup"})
+	c.Apply(Event{Kind: EventToolEnd, ToolID: "h-start", ToolKind: "status", ToolHookName: "SessionStart:startup"})
+	c.Apply(Event{Kind: EventText, Text: `{"add": ["Use pnpm"], "forget_ids": ["mem-1"]}`})
+	// Post-turn Stop hooks arrive after the final assistant text and must never wipe it.
+	c.Apply(Event{Kind: EventToolStart, ToolID: "h-stop", ToolKind: "status", ToolHookName: "Stop"})
+	c.Apply(Event{Kind: EventToolEnd, ToolID: "h-stop", ToolKind: "status", ToolHookName: "Stop"})
+	if got := c.String(); got != `{"add": ["Use pnpm"], "forget_ids": ["mem-1"]}` {
+		t.Fatalf("FinalTextCollector wiped reply after Stop hook: got %q", got)
 	}
 }

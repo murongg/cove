@@ -178,6 +178,12 @@ type FinalTextCollector struct {
 func (c *FinalTextCollector) Apply(ev Event) {
 	switch ev.Kind {
 	case EventToolStart, EventToolEnd:
+		// Hook and status notifications (e.g. Claude SessionStart/Stop hooks)
+		// are lifecycle events emitted outside the model's tool loop; a post-turn
+		// Stop hook must never wipe the final assistant reply.
+		if ev.ToolHookName != "" || ev.ToolKind == "status" {
+			return
+		}
 		// Reset on both start and end: providers like Pi can emit a final
 		// snapshot for the pre-tool message between proposed tool start and
 		// tool_execution_end, and resetting on end discards that stale narration.
