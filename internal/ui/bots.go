@@ -2022,7 +2022,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							return true
 						}).
 						Key("bots-composer-input").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 
 					ui.Dynamic(func() {
 						a.sig.botsRev.Get()
@@ -3190,7 +3190,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 							return true
 						}).
 						Key("bots-wk-composer").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 					ui.Dynamic(func() {
 						a.sig.botsRev.Get()
 						curBot, curWk := lookupWorker()
@@ -3449,7 +3449,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							return true
 						}).
 						Key("bots-grp-composer").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 
 					// Clean bottom toolbar: subtle "@ Mention" trigger + live mentioned recipient pills + Send/Stop
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {

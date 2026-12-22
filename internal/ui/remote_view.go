@@ -565,7 +565,7 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 				}
 				return true
 			})
-			area.Key(keyPrefix+"-composer-"+id).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(p.Text))
+			area.Key(keyPrefix + "-composer-" + id).Style(components.ComposerInputStyle(p))
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
 				r.composerTools(p, keyPrefix, tab, id, compact, modelMenuOpen, modeMenuOpen)

@@ -50,6 +50,22 @@ func ComposerSurface(pal Palette) ui.Element {
 	)
 }
 
+// ComposerInputStyle styles a borderless multi-line TextAreaBase inside a
+// ComposerSurface. MyGo clips TextAreaBase strictly to its own rect and Inter's
+// default line gap is 0, so explicit line-height and small vertical padding keep
+// last-line descenders (g, y, p, q, j) and CJK glyph bottoms from being clipped
+// across zoom levels, DPI scales, and custom UI fonts.
+func ComposerInputStyle(pal Palette) s.Attr {
+	return s.Of(
+		s.Width(s.Fill),
+		s.FontSize(13),
+		s.LineHeight(1.45),
+		s.Padding(1, 0, 3, 0),
+		s.TextColor(pal.Text),
+		s.PlaceholderColor(pal.TextMuted),
+	)
+}
+
 // TooltipStyle clips overflowing tooltip content inside MyGo's inverse tooltip
 // container. MyGo clamps tall tooltips to the available viewport room without
 // setting Overflow(Clip), which would otherwise let text bleed past the box.

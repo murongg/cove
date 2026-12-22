@@ -1642,7 +1642,7 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 							return true
 						}).
 						Key("rb-composer-input").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 
 					ui.Dynamic(func() {
 						rb.rev.Get()
@@ -1800,7 +1800,7 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 							return false
 						}).
 						Key("rb-wk-input").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
 						ui.Dynamic(func() {
 							rb.rev.Get()
@@ -1903,7 +1903,7 @@ func (r *remoteWorkspace) renderRemoteBotGroupStage(pal components.Palette, rb *
 							return false
 						}).
 						Key("rb-grp-input").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 						ui.Dynamic(func() {
 							rb.rev.Get()

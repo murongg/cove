@@ -1592,9 +1592,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						a.Sync()
 						return true
 					})
-				area.Key("new-ta-"+tab.ID).
+				area.Key("new-ta-" + tab.ID).
 					Label(a.t("blank.placeholder")).
-					Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
+					Style(components.ComposerInputStyle(pal))
 
 				ui.Dynamic(func() {
 					_ = a.sig.chatRev.Get()
@@ -4474,9 +4474,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							})
 						}
 					})
-					area.Key("comp-"+tab.ID).
+					area.Key("comp-" + tab.ID).
 						Label(a.t("chat.composerPlaceholder")).
-						Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
+						Style(components.ComposerInputStyle(pal))
 
 					ui.Dynamic(func() {
 						a.trackChat(&t.turnRev)
