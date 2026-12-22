@@ -1316,7 +1316,12 @@ func TestRemoteBotsQueueStripAndAutoDrain(t *testing.T) {
 	if !strings.Contains(turn2.prompt, "remote ui task 2") {
 		t.Fatalf("expected auto-drained remote turn2 'remote ui task 2', got %q", turn2.prompt)
 	}
+	// The queue can look empty and idle between popping turn 2 and starting it.
+	frameUntil(t, tester, "remote second run reflected", func() bool {
+		return rb.isRunActive(chatKey) && len(rb.snap.Queues[chatKey]) == 0
+	})
 	close(turn2.release)
+	<-turn2.done
 	frameUntil(t, tester, "remote queue drained", func() bool {
 		return !rb.isRunActive(chatKey) && len(rb.snap.Queues[chatKey]) == 0
 	})
