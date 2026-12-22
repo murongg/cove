@@ -1838,6 +1838,7 @@
   "bots.apps.mcpEnvLabel": "환경 변수 (선택, 줄당 KEY=VALUE, 키체인에 저장)",
   "bots.tidyingUp": "기억 정리 중…",
   "bots.toastTidySemantic": "MEMORY.md를 의미 통합했습니다 ({before} → {after}개, 실행 취소 가능)",
+  "bots.openFolder": "봇 폴더 열기",
   "bots.avatar.title": "아바타 사용자 지정",
   "bots.avatar.tabMascot": "마스코트",
   "bots.avatar.tabBadge": "이모지 / 텍스트",

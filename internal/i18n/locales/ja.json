@@ -1838,6 +1838,7 @@
   "bots.apps.mcpEnvLabel": "環境変数（任意、1 行ごとに KEY=VALUE、キーチェーンに保存）",
   "bots.tidyingUp": "メモリを整理中…",
   "bots.toastTidySemantic": "MEMORY.md を意味統合しました（{before} → {after} 件、元に戻せます）",
+  "bots.openFolder": "Bot フォルダを開く",
   "bots.avatar.title": "アバターをカスタマイズ",
   "bots.avatar.tabMascot": "マスコット",
   "bots.avatar.tabBadge": "絵文字 / 文字",

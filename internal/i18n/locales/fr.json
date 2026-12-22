@@ -1838,6 +1838,7 @@
   "bots.apps.mcpEnvLabel": "Variables d'environnement (facultatif, KEY=VALUE par ligne, dans Keychain)",
   "bots.tidyingUp": "Consolidation de la mémoire…",
   "bots.toastTidySemantic": "MEMORY.md consolidé ({before} → {after} entrées ; annulation disponible)",
+  "bots.openFolder": "Ouvrir le dossier du bot",
   "bots.avatar.title": "Personnaliser l'avatar",
   "bots.avatar.tabMascot": "Mascottes",
   "bots.avatar.tabBadge": "Emoji / Texte",

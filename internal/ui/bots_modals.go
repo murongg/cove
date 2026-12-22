@@ -1339,10 +1339,11 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 		if mgr == nil {
 			return
 		}
-		const (
-			menuW float32 = 200
-			menuH float32 = 96
-		)
+		const menuW float32 = 200
+		menuH := float32(96)
+		if st.ctxMenuKind == "bot" {
+			menuH = 160
+		}
 		anchor := st.ctxMenuAnchor
 		x, y := components.ClampPosition(anchor.X+16, anchor.Y+anchor.H+4, menuW, menuH, 12, a.currentWinBounds())
 		components.MenuBackdrop("bots-ctx-backdrop", 90, a.closeBotContextMenu)
@@ -1362,6 +1363,10 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 				components.MenuItem(pal, "bot-ctx-avatar", icons.edit, a.t("bots.avatar.title"), "", nil).OnClick(func() {
 					a.closeBotContextMenu()
 					a.openEditBotAvatarModal(b.ID)
+				})
+				components.MenuItem(pal, "bot-ctx-open-folder", icons.folder, a.t("bots.openFolder"), "", nil).OnClick(func() {
+					a.closeBotContextMenu()
+					a.openExternalURL(mgr.Store().BotDir(b.Slug))
 				})
 				components.MenuItem(pal, "bot-ctx-pause", pauseIcon, pauseLabel, "", nil).OnClick(func() {
 					a.closeBotContextMenu()

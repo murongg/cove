@@ -1838,6 +1838,7 @@
   "bots.apps.mcpEnvLabel": "環境變數（選填，每行 KEY=VALUE，加密存系統鑰匙圈）",
   "bots.tidyingUp": "正在語意整理記憶…",
   "bots.toastTidySemantic": "已語意精煉 MEMORY.md（{before} → {after} 條，支援復原）",
+  "bots.openFolder": "開啟 Bot 資料夾",
   "bots.avatar.title": "自訂頭像",
   "bots.avatar.tabMascot": "吉祥物",
   "bots.avatar.tabBadge": "文字 / Emoji",

@@ -229,6 +229,24 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 				savePNG(t, filepath.Join(dir, "bots-home-"+tc.name+".png"), tt.Image())
 			}
+
+			// Scout is active; the folder must belong to the right-clicked Reviewer.
+			var opened string
+			a.openURLFunc = func(path string) { opened = path }
+			if err := tt.RightClick(reviewer.Name); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(220 * time.Millisecond)
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "bots-menu-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.t("bots.openFolder")); err != nil {
+				t.Fatal(err)
+			}
+			if want := mgr.Store().BotDir(reviewer.Slug); opened != want || a.bots.ctxMenuKind != "" {
+				t.Fatalf("opened %q, want %q and closed menu, got menu %q", opened, want, a.bots.ctxMenuKind)
+			}
+			tt.Frame()
 			checkBotInspectorResize(t, a, tt, a.bots.inspectorTab, tc.name)
 
 			// Exercise Orca-style Create Bot modal, Agent & Model dropdown, & Bot Templates two-pane gallery.
