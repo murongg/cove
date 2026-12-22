@@ -35,6 +35,7 @@ func (fakeRemoteBotRunner) Start(ctx context.Context, req agent.RunRequest, onEv
 }
 
 func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	cases := []struct {
 		name   string
 		dark   bool
@@ -294,6 +295,7 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 }
 
 func TestRemoteBotsUnsupportedHostFallback(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	app, tester := newHeadlessApp(true, "zh-Hans")
 
 	tmp := t.TempDir()
@@ -1090,6 +1092,7 @@ func TestRemoteBotsCreateModalListsRemoteHostAgents(t *testing.T) {
 }
 
 func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
+	mockCLIPath(t, ProviderClaude, ProviderCodex)
 	for _, tc := range []struct {
 		name   string
 		dark   bool
@@ -1330,6 +1333,7 @@ func TestRemoteBotsQueueStripAndAutoDrain(t *testing.T) {
 }
 
 func TestRemoteBotsTitleBarInsets(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	for _, tc := range []struct {
 		name   string
 		dark   bool
@@ -1433,6 +1437,7 @@ func TestRemoteBotsTitleBarInsets(t *testing.T) {
 }
 
 func TestRemoteBotComposerDraftIsolatedAcrossViews(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	app, tester := newHeadlessApp(false, "en")
 
 	tmp := t.TempDir()
