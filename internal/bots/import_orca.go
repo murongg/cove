@@ -155,6 +155,9 @@ func ImportBotFromDir(store *Store, source, dir, ownerName, defaultProvider, def
 	if raw, err := os.ReadFile(filepath.Join(dir, "HEARTBEAT.md")); err == nil {
 		heartbeat = strings.TrimSpace(string(raw))
 	}
+	if heartbeat == "" {
+		heartbeat = "# HEARTBEAT.md\n- Check pending items and open pull requests when idle"
+	}
 
 	var abilities []string
 	if abEntries, err := os.ReadDir(filepath.Join(dir, "abilities")); err == nil {

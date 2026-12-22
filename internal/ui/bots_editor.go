@@ -15,16 +15,20 @@ type botEditor struct {
 	persist                 func(string, func())
 }
 
-func (a *App) renderBotFile(pal components.Palette, key, name string, draft *ui.Signal[string], stored string, persist func(string, func())) {
-	a.renderBotReactiveFile(pal, key, name, draft, func() string { return stored }, persist)
+// Keep the saved baseline with the draft so edits made while the tab is hidden
+// can be distinguished from unsaved typing when the editor mounts again.
+type botFileDraft struct {
+	*ui.Signal[string]
+	key   string
+	saved *ui.Signal[string]
 }
 
 // renderBotReactiveFile keeps a file editor or read-only viewer mounted across
 // store refreshes by syncing storedFn into signals instead of rebuilding the widget,
 // preserving internal TextArea scroll position and keyboard focus.
-func (a *App) renderBotReactiveFile(pal components.Palette, key, name string, draft *ui.Signal[string], storedFn func() string, persist func(string, func())) {
+func (a *App) renderBotReactiveFile(pal components.Palette, key, name string, draft *botFileDraft, storedFn func() string, persist func(string, func())) {
 	initial := ui.Untrack(storedFn)
-	e := botEditor{key: key, title: name, placeholder: "# " + name, draft: draft, persist: persist}
+	e := botEditor{key: key, title: name, placeholder: "# " + name, persist: persist}
 	if draft == nil {
 		e.readOnly = true
 		e.draft = ui.NewSignal(initial)
@@ -35,7 +39,10 @@ func (a *App) renderBotReactiveFile(pal components.Palette, key, name string, dr
 			}
 		})
 	} else {
-		e.saved = ui.NewSignal(initial)
+		if draft.key != key {
+			*draft = botFileDraft{key: key, Signal: ui.NewSignal(initial), saved: ui.NewSignal(initial)}
+		}
+		e.draft, e.saved = draft.Signal, draft.saved
 		ui.Effect(func() {
 			next := storedFn()
 			prevSaved := e.saved.Peek()

@@ -65,6 +65,7 @@ type Manager struct {
 	readOnlyRoot      bool
 	revision          string
 	reconcilePending  bool
+	sidecarsPending   bool
 	deliveries        []delivery
 	store             *Store
 	secrets           SecretStore
@@ -301,9 +302,10 @@ func (m *Manager) notifyNeedsYou(bot *Bot, item BotItem) {
 }
 
 func (m *Manager) notifyChange() {
-	m.mu.RLock()
+	m.mu.Lock()
+	m.sidecarsPending = false
 	fn := m.onChange
-	m.mu.RUnlock()
+	m.mu.Unlock()
 	if fn != nil {
 		fn()
 	}
@@ -604,6 +606,16 @@ func (m *Manager) ImportFromDir(source, dir, ownerName, provider, model string) 
 	return bot, cand, nil
 }
 
+// Soul returns the role under the same lock as background refreshes.
+func (m *Manager) Soul(botID string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if bot := m.findBotLocked(botID); bot != nil {
+		return bot.Soul
+	}
+	return ""
+}
+
 // UpdateSoul saves a bot's SOUL.md atomically.
 func (m *Manager) UpdateSoul(botID, soul string) error {
 	if err := m.beginEdit(botID); err != nil {
@@ -625,6 +637,16 @@ func (m *Manager) UpdateSoul(botID, soul string) error {
 		m.notifyChange()
 	}
 	return err
+}
+
+// Heartbeat returns the checklist under the same lock as background refreshes.
+func (m *Manager) Heartbeat(botID string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if bot := m.findBotLocked(botID); bot != nil {
+		return bot.Heartbeat
+	}
+	return ""
 }
 
 // UpdateHeartbeat saves a bot's HEARTBEAT.md atomically.
@@ -2429,7 +2451,7 @@ func (m *Manager) DeleteAutomation(botID, autoID string) error {
 	return err
 }
 
-// SyncBotSidecars reloads automations.json, MEMORY.md, and items.json from disk
+// SyncBotSidecars reloads automations.json, items.json, SOUL.md, MEMORY.md and HEARTBEAT.md from disk
 // for botID when an external CLI or sandboxed agent wrote them directly, updating
 // in-memory state and notifying UI subscribers if anything changed.
 func (m *Manager) SyncBotSidecars(botID string) bool {
@@ -2487,7 +2509,7 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 			notices = m.store.syncGoalNotices(bot)
 			changed = changed || len(notices) > 0
 		}
-		if refreshed, err := m.store.refreshSidecars(bot); err == nil && refreshed {
+		if refreshed, _ := m.store.refreshSidecars(bot); refreshed {
 			changed = true
 		}
 	}

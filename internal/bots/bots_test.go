@@ -1735,6 +1735,132 @@ func TestSharedGoalNoticeSurvivesEdit(t *testing.T) {
 	}
 }
 
+func TestHeartbeatSidecarSync(t *testing.T) {
+	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateBot(CreateBotInput{Name: "Mock checklist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.Store().BotDir(b.Slug), heartbeatFileName)
+	if err := os.WriteFile(path, []byte("- Mock check\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncAllSidecars() || m.BotByID(b.ID).Heartbeat != "- Mock check" {
+		t.Fatal("missed external heartbeat edit")
+	}
+	if m.SyncAllSidecars() {
+		t.Fatal("unchanged heartbeat triggered another refresh")
+	}
+	if err := os.WriteFile(path, []byte("- Second check\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdateSoul(b.ID, "Mock purpose"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "- Second check\n" {
+		t.Fatalf("unrelated save lost pending heartbeat edit: %q, %v", raw, err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdateSoul(b.ID, "Another purpose"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || len(raw) != 0 {
+		t.Fatalf("unrelated save restored cleared checklist: %q, %v", raw, err)
+	}
+}
+
+func TestSoulSidecarSync(t *testing.T) {
+	m, id := goalFixture(t)
+	path := filepath.Join(m.Store().BotDir(m.BotByID(id).Slug), soulFileName)
+	if err := os.WriteFile(path, []byte("Mock role\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncBotSidecars(id) || m.BotByID(id).Soul != "Mock role" || m.SyncBotSidecars(id) {
+		t.Fatal("external role change should refresh once")
+	}
+	if err := os.WriteFile(path, []byte("New mock role\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdateHeartbeat(id, "Mock checklist"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "New mock role\n" {
+		t.Fatalf("saving the checklist overwrote the role: %q, %v", raw, err)
+	}
+}
+
+func TestMemorySidecarFormatting(t *testing.T) {
+	m, id := goalFixture(t)
+	entry, err := m.AddMemory(id, "Mock fact")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.Store().BotDir(m.BotByID(id).Slug), memoryFileName)
+	raw := strings.ReplaceAll(FormatMemoryMarkdown(m.MemoryEntries(id)), "\n", "\r\n")
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if m.SyncAllSidecars() || m.MemoryEntries(id)[0].ID != entry.ID {
+		t.Fatal("line endings alone invalidated live memory IDs")
+	}
+	if err := os.WriteFile(path, []byte("* [2030-01-02] New mock fact\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncAllSidecars() || m.MemoryEntries(id)[0].Fact != "New mock fact" || m.SyncAllSidecars() {
+		t.Fatal("external memory change should refresh once")
+	}
+}
+
+func TestSidecarSyncWithInvalidJSON(t *testing.T) {
+	m, id := goalFixture(t)
+	if _, err := m.AddAutomation(id, Automation{Title: "Mock rule"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := m.Store().BotDir(m.BotByID(id).Slug)
+	path := filepath.Join(dir, automationsFileName)
+	if err := os.WriteFile(path, []byte("["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, soulFileName), []byte("Mock role\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SyncAllSidecars() || m.Soul(id) != "Mock role" || m.SyncAllSidecars() {
+		t.Fatal("invalid automation JSON blocked independent role update")
+	}
+	if len(m.BotByID(id).Automations) != 1 {
+		t.Fatal("lost last valid automation")
+	}
+	if _, err := m.TogglePause(id); err == nil {
+		t.Fatal("full save must fail when a sidecar is unreadable")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "[" {
+		t.Fatalf("overwrote broken file: %q, %v", raw, err)
+	}
+}
+
+func TestSidecarRefreshDuringNoOpEdit(t *testing.T) {
+	m, id := goalFixture(t)
+	path := filepath.Join(m.Store().BotDir(m.BotByID(id).Slug), heartbeatFileName)
+	if err := os.WriteFile(path, []byte("Mock change\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changes := 0
+	m.SetOnChange(func() { changes++ })
+	if n, err := m.ForgetMemoryByFact(id, "absent mock fact"); err != nil || n != 0 {
+		t.Fatalf("unexpected forget result: %d, %v", n, err)
+	}
+	m.SyncAllSidecars()
+	m.SyncAllSidecars()
+	if changes != 1 || m.Heartbeat(id) != "Mock change" {
+		t.Fatalf("expected one notification for external edit, got %d", changes)
+	}
+}
+
 func TestSandboxedBotSidecarEdit(t *testing.T) {
 	m, err := NewManager(t.TempDir(), NewMemorySecretStore())
 	if err != nil {

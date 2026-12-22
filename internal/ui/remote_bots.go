@@ -47,10 +47,8 @@ type remoteBotsState struct {
 	composerDraft    *ui.Signal[string]
 	composerDraftKey string
 	composerDrafts   map[string]string
-	soulDraft        *ui.Signal[string]
-	soulDraftBot     string
-	hbDraft          *ui.Signal[string]
-	hbDraftBot       string
+	soulDraft        botFileDraft
+	hbDraft          botFileDraft
 	newUserDraft     *ui.Signal[string]
 	memory           botMemoryState
 	tidyBusy         bool
@@ -121,8 +119,6 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			inspectorTab:      ui.NewSignal(botInspHome),
 			memoryFileTab:     ui.NewSignal(botMemSoul),
 			composerDraft:     ui.NewSignal(""),
-			soulDraft:         ui.NewSignal(""),
-			hbDraft:           ui.NewSignal(""),
 			newUserDraft:      ui.NewSignal(""),
 			scrollStates:      map[string]*ui.ScrollState{},
 			forceScroll:       map[string]bool{},
@@ -424,14 +420,6 @@ func (rb *remoteBotsState) applySnapshot(snap remote.BotsSnapshot) {
 		rb.composerDraftKey = rb.currentComposerKey()
 	} else {
 		rb.syncComposerDraft(rb.currentComposerKey())
-	}
-	if rb.soulDraftBot != cur.ID {
-		rb.soulDraftBot = cur.ID
-		rb.soulDraft.Set(cur.Soul)
-	}
-	if rb.hbDraftBot != cur.ID {
-		rb.hbDraftBot = cur.ID
-		rb.hbDraft.Set(cur.Heartbeat)
 	}
 	bumpSig(rb.rev)
 }
@@ -982,10 +970,6 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 							s.Width(s.Fill), s.Padding(7, 10), s.Radius(10), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
 						).OnClick(func() {
 							rb.selectChat(b.ID, firstChat)
-							rb.soulDraftBot = b.ID
-							rb.soulDraft.Set(b.Soul)
-							rb.hbDraftBot = b.ID
-							rb.hbDraft.Set(b.Heartbeat)
 							bumpSig(rb.rev)
 						})
 						if selected {
@@ -2205,7 +2189,7 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 		switch tab {
 		case botMemSoul, botMemHeartbeat:
 			heartbeat := tab == botMemHeartbeat
-			key, name, draft := "rb-soul-", "SOUL.md", rb.soulDraft
+			key, name, draft := "rb-soul-", "SOUL.md", &rb.soulDraft
 			storedFn := func() string {
 				rb.rev.Get()
 				if cur := rb.botByID(botID); cur != nil {
@@ -2214,7 +2198,7 @@ func (r *remoteWorkspace) renderRemoteInspMemory(pal components.Palette, rb *rem
 				return ""
 			}
 			if heartbeat {
-				key, name, draft = "rb-hb-", "HEARTBEAT.md", rb.hbDraft
+				key, name, draft = "rb-hb-", "HEARTBEAT.md", &rb.hbDraft
 				storedFn = func() string {
 					rb.rev.Get()
 					if cur := rb.botByID(botID); cur != nil {

@@ -261,28 +261,46 @@ func (s *Store) refreshSidecars(b *Bot) (bool, error) {
 	if !info.IsDir() {
 		return false, fmt.Errorf("bot path is not a directory: %s", dir)
 	}
+	// Publish independent changes, but return read errors so a full save cannot overwrite a broken file.
+	var readErr error
+	readable := func(err error) bool {
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		readErr = errors.Join(readErr, err)
+		return false
+	}
+	changed := false
 	var autos []Automation
-	var items []BotItem
-	if err := readJSONIfExists(filepath.Join(dir, automationsFileName), &autos); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	if err := readJSONIfExists(filepath.Join(dir, itemsFileName), &items); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, memoryFileName))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	changed := !reflect.DeepEqual(b.Automations, autos) || !reflect.DeepEqual(b.Items, items)
-	if changed {
-		b.Automations, b.Items = autos, items
-	}
-	// Markdown stores dates and facts only. Keep live IDs while the text is unchanged.
-	if string(raw) != FormatMemoryMarkdown(b.Memories) {
-		b.Memories = ParseMemoryMarkdown(string(raw))
+	if readable(readJSONIfExists(filepath.Join(dir, automationsFileName), &autos)) && !reflect.DeepEqual(b.Automations, autos) {
+		b.Automations = autos
 		changed = true
 	}
-	return changed, nil
+	var items []BotItem
+	if readable(readJSONIfExists(filepath.Join(dir, itemsFileName), &items)) && !reflect.DeepEqual(b.Items, items) {
+		b.Items = items
+		changed = true
+	}
+	if soul, err := readBotText(dir, soulFileName); readable(err) && soul != b.Soul {
+		b.Soul = soul
+		changed = true
+	}
+	if hb, err := readBotText(dir, heartbeatFileName); readable(err) && hb != b.Heartbeat {
+		b.Heartbeat = hb
+		changed = true
+	}
+	// Markdown omits IDs. Preserve them even if an editor only changed line endings or bullet markers.
+	raw, err := os.ReadFile(filepath.Join(dir, memoryFileName))
+	if readable(err) && string(raw) != FormatMemoryMarkdown(b.Memories) {
+		entries := ParseMemoryMarkdown(string(raw))
+		if !slices.EqualFunc(entries, b.Memories, func(a, b MemoryEntry) bool {
+			return a.Date == b.Date && a.Fact == b.Fact
+		}) {
+			b.Memories = entries
+			changed = true
+		}
+	}
+	return changed, readErr
 }
 
 // QueuePendingOffer appends a connector offer into <botDir>/.pending-offers.json
@@ -360,11 +378,7 @@ func (s *Store) saveBotLocked(bot *Bot) error {
 	if err := writeTextAtomic(filepath.Join(dir, memoryFileName), FormatMemoryMarkdown(bot.Memories)); err != nil {
 		return err
 	}
-	hb := strings.TrimSpace(bot.Heartbeat)
-	if hb == "" {
-		hb = "# HEARTBEAT.md\n- Check pending items and open pull requests when idle\n"
-	}
-	if err := writeTextAtomic(filepath.Join(dir, heartbeatFileName), ensureTrailingNewline(hb)); err != nil {
+	if err := writeTextAtomic(filepath.Join(dir, heartbeatFileName), ensureTrailingNewline(bot.Heartbeat)); err != nil {
 		return err
 	}
 	if err := writeTextAtomic(filepath.Join(dir, agentsFileName), RenderManagedAgentsMD(bot, dir)); err != nil {
@@ -451,6 +465,14 @@ func (s *Store) LoadBot(slug string) (*Bot, error) {
 	return s.loadBotLocked(slug)
 }
 
+func readBotText(dir, name string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(raw), "\n"), nil
+}
+
 func (s *Store) loadBotLocked(slug string) (*Bot, error) {
 	dir := s.BotDir(slug)
 	raw, err := os.ReadFile(filepath.Join(dir, botMetaFileName))
@@ -462,15 +484,11 @@ func (s *Store) loadBotLocked(slug string) (*Bot, error) {
 		return nil, fmt.Errorf("decode %s: %w", botMetaFileName, err)
 	}
 	bot.SecretsStorage = "os_keychain_only"
-	if b, err := os.ReadFile(filepath.Join(dir, soulFileName)); err == nil {
-		bot.Soul = strings.TrimRight(string(b), "\n")
-	}
+	bot.Soul, _ = readBotText(dir, soulFileName)
 	if b, err := os.ReadFile(filepath.Join(dir, memoryFileName)); err == nil {
 		bot.Memories = ParseMemoryMarkdown(string(b))
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, heartbeatFileName)); err == nil {
-		bot.Heartbeat = strings.TrimRight(string(b), "\n")
-	}
+	bot.Heartbeat, _ = readBotText(dir, heartbeatFileName)
 	_ = readJSONIfExists(filepath.Join(dir, itemsFileName), &bot.Items)
 	_ = readJSONIfExists(filepath.Join(dir, automationsFileName), &bot.Automations)
 	_ = readJSONIfExists(filepath.Join(dir, connectorsFileName), &bot.Connectors)

@@ -483,22 +483,16 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 	ui.DynamicOn(st.memoryFileTab.Get, func(tab int) {
 		switch tab {
 		case botMemSoul, botMemHeartbeat:
-			key, name, draft, update := "soul-editor-", "SOUL.md", st.soulDraft, mgr.UpdateSoul
+			key, name, draft, update := "soul-editor-", "SOUL.md", &st.soulDraft, mgr.UpdateSoul
 			storedFn := func() string {
 				a.sig.botsRev.Get()
-				if cur := mgr.BotByID(botID); cur != nil {
-					return cur.Soul
-				}
-				return ""
+				return mgr.Soul(botID)
 			}
 			if tab == botMemHeartbeat {
-				key, name, draft, update = "hb-editor-", "HEARTBEAT.md", st.heartbeatDraft, mgr.UpdateHeartbeat
+				key, name, draft, update = "hb-editor-", "HEARTBEAT.md", &st.heartbeatDraft, mgr.UpdateHeartbeat
 				storedFn = func() string {
 					a.sig.botsRev.Get()
-					if cur := mgr.BotByID(botID); cur != nil {
-						return cur.Heartbeat
-					}
-					return ""
+					return mgr.Heartbeat(botID)
 				}
 			}
 			a.renderBotReactiveFile(pal, key+botID, name, draft, storedFn, func(value string, done func()) {

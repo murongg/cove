@@ -11,6 +11,65 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestBotHeartbeatRefresh(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock checklist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.openBotChat(b.ID, "")
+	st := a.bots
+	st.inspectorTab.Set(botInspMemory)
+	tt.Frame()
+	if err := mgr.UpdateHeartbeat(b.ID, "Mock update"); err != nil {
+		t.Fatal(err)
+	}
+	st.memoryFileTab.Set(botMemHeartbeat)
+	tt.Frame()
+	if got := st.heartbeatDraft.Peek(); got != "Mock update" {
+		t.Errorf("opened stale draft: %q", got)
+	}
+	write := func(text string) {
+		t.Helper()
+		path := filepath.Join(mgr.Store().BotDir(b.Slug), "HEARTBEAT.md")
+		if err := os.WriteFile(path, []byte(text+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mgr.SyncAllSidecars()
+		tt.Frame()
+	}
+	write("External check")
+	if got := st.heartbeatDraft.Peek(); got != "External check" {
+		t.Errorf("visible draft did not refresh: %q", got)
+	}
+	st.memoryFileTab.Set(botMemSoul)
+	tt.Frame()
+	write("Hidden update")
+	st.memoryFileTab.Set(botMemHeartbeat)
+	tt.Frame()
+	if got := st.heartbeatDraft.Peek(); got != "Hidden update" {
+		t.Errorf("reopened stale draft: %q", got)
+	}
+	st.heartbeatDraft.Set("Local draft")
+	st.memoryFileTab.Set(botMemSoul)
+	tt.Frame()
+	write("Another check")
+	st.memoryFileTab.Set(botMemHeartbeat)
+	tt.Frame()
+	if st.heartbeatDraft.Peek() != "Local draft" {
+		t.Fatal("external change replaced unsaved draft")
+	}
+	if _, ok := tt.Find(a.t("bots.unsaved")); !ok {
+		t.Fatal("missing unsaved indication")
+	}
+}
+
 func TestBotMemoryInspector(t *testing.T) {
 	for _, tc := range []struct {
 		name, locale string
