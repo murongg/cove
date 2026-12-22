@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,12 +21,13 @@ func TestSessionSchedules(t *testing.T) {
 			}
 			th := a.activeThread()
 			th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "mock-session"
+			a.deleteOpenCodeSchedule = func(context.Context, string, string) error { return nil }
 			a.listSchedules = func(ctx context.Context, p agent.Provider, session string) ([]agent.Schedule, error) {
 				if p != agent.ProviderOpenCode || session != "mock-session" {
 					return nil, nil
 				}
 				return []agent.Schedule{{ID: "a", Name: "Check build", Next: time.Date(2090, 1, 1, 10, 30, 0, 0, time.Local), Once: true},
-					{ID: "b", Name: "Check review", Interval: "5 min"}}, nil
+					{ID: "b", Name: "Check review", Interval: "5 min", Next: time.Now().Add(3 * time.Minute)}}, nil
 			}
 			a.Sync()
 			interval := a.tf("quota.minutes", map[string]any{"minutes": 5})
@@ -41,6 +43,52 @@ func TestSessionSchedules(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeleteSessionTimer(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "chat"
+	var attempts atomic.Int32
+	a.listSchedules = func(context.Context, agent.Provider, string) ([]agent.Schedule, error) {
+		if attempts.Load() == 2 {
+			return nil, nil
+		}
+		return []agent.Schedule{{ID: "aut_test", Name: "Check preview"}}, nil
+	}
+	a.deleteOpenCodeSchedule = func(ctx context.Context, session, id string) error {
+		if session != "chat" || id != "aut_test" {
+			t.Errorf("wrong target %q %q", session, id)
+		}
+		if attempts.Add(1) == 1 {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	a.Sync()
+	frameUntil(t, tt, "timer", func() bool { return tt.HasText("Check preview") })
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	click(a.t("chat.deleteTimer"))
+	if attempts.Load() != 0 || !tt.HasText(a.t("chat.confirmDeleteTimer")) {
+		t.Fatal("missing confirmation")
+	}
+	tt.Advance(4 * time.Second)
+	click(a.t("chat.deleteTimer"))
+	click(a.t("chat.confirmDeleteTimer"))
+	frameUntil(t, tt, "failure feedback", func() bool { return tt.HasText(a.t("chat.deleteTimerFailed")) })
+	if !tt.HasText("Check preview") {
+		t.Fatal("failed deletion hid the timer")
+	}
+	click(a.t("chat.deleteTimer"))
+	click(a.t("chat.confirmDeleteTimer"))
+	frameUntil(t, tt, "removed timer", func() bool { return !tt.HasText("Check preview") })
 }
 
 func TestSessionTimerRefresh(t *testing.T) {
@@ -94,11 +142,15 @@ func TestLiveClaudeSchedules(t *testing.T) {
 	if tt.HasText("Inspect preview") {
 		t.Fatal("cancelled session timer still visible")
 	}
-	e.Schedules = []agent.Schedule{{ID: "b", Name: "One-time check", Once: true, Next: time.Now().Add(time.Minute)}, e.Schedules[0]}
+	e.Schedules = []agent.Schedule{{ID: "b", Name: "One-time check", Once: true, Next: time.Now().Add(59500 * time.Millisecond)}, e.Schedules[0]}
 	a.applyAgentEvent(th, m, e, nil, false)
 	tt.Frame()
-	if !tt.HasText("One-time check") {
-		t.Fatal("one-shot timer missing")
+	if !tt.HasText("One-time check") || !tt.HasText("in 01:00") {
+		t.Fatal("one-shot countdown missing")
+	}
+	tt.Advance(5 * time.Second)
+	if !tt.HasText("in 00:55") {
+		t.Fatal("countdown did not follow the UI clock")
 	}
 	tt.Advance(2 * time.Minute)
 	if tt.HasText("One-time check") || !tt.HasText("Inspect preview") {

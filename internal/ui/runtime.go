@@ -31,6 +31,7 @@ import (
 // EnableLiveRuntime defer CLI/PATH probing until after the window is visible.
 func (a *App) PrepareLiveWorkspace() {
 	a.listSchedules = agent.ListSchedules
+	a.deleteOpenCodeSchedule = agent.DeleteOpenCodeSchedule
 	a.clearDemoData()
 }
 
