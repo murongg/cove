@@ -52,22 +52,39 @@ func (a *App) track(name string) {
 	}
 }
 
+func (th *Thread) recordTurnStart() analytics.Turn {
+	turn := analytics.Turn{Provider: "other", ChatActivity: "returning"}
+	if isSupportedProvider(th.Provider) {
+		turn.Provider = string(th.Provider)
+	}
+	day := th.StartedAt.Local().Format(time.DateOnly)
+	// The new prompt and reply placeholder are already in Messages. Older chats
+	// can lack a day marker after an upgrade, import or opt-out.
+	switch {
+	case th.analyticsDay == day:
+		turn.ChatActivity = "follow_up"
+	case th.analyticsDay == "" && len(th.Messages) == 2 && th.SessionID == "" && th.ImportedDir == nil && th.ExternalSource == "":
+		turn.ChatActivity = "new"
+		turn.ChatMode = string(th.workspaceMode())
+	}
+	th.analyticsDay = day
+	return turn
+}
+
 func (a *App) trackTurnStart(th *Thread) {
 	c := a.analytics.client
 	if c == nil || th.IsDemo {
 		return
 	}
-	turn := analytics.Turn{Provider: "other"}
-	if isSupportedProvider(th.Provider) {
-		turn.Provider = string(th.Provider)
-	}
 	started := th.StartedAt
-	c.Track("agent_turn_started", a.currentLocaleTag(), turn)
+	start := th.recordTurnStart()
+	c.Track("agent_turn_started", a.currentLocaleTag(), start)
 	// Exclude replayed journals and turns spanning a change in the sharing setting.
 	th.finishAnalytics = func(outcome agent.TurnOutcome) {
 		if a.analytics.client != c {
 			return
 		}
+		turn := analytics.Turn{Provider: start.Provider}
 		switch outcome {
 		case agent.TurnFailed, agent.TurnCancelled, agent.TurnInterrupted:
 			turn.Outcome = string(outcome)

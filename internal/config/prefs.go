@@ -175,6 +175,7 @@ type SavedThread struct {
 	ModelLabel   string            `json:"model_label"`
 	ImportedDir  *string           `json:"imported_dir,omitempty"`
 	SessionID    string            `json:"session_id,omitempty"`
+	AnalyticsDay string            `json:"analytics_day,omitempty"`
 	TUIStartedAt string            `json:"tui_started_at,omitempty"`
 	Mode         int               `json:"mode,omitempty"`
 	ModeKey      string            `json:"mode_key,omitempty"`

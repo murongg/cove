@@ -12,9 +12,11 @@ import (
 
 // Keep the wire schema closed: callers cannot attach arbitrary workspace data.
 type Turn struct {
-	Provider   string `json:"provider,omitempty"`
-	Outcome    string `json:"outcome,omitempty"`
-	DurationMS int64  `json:"duration_ms,omitempty"`
+	ChatActivity string `json:"chat_activity,omitempty"`
+	ChatMode     string `json:"chat_mode,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	Outcome      string `json:"outcome,omitempty"`
+	DurationMS   int64  `json:"duration_ms,omitempty"`
 }
 
 type properties struct {

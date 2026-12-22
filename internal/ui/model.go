@@ -544,6 +544,7 @@ type Thread struct {
 	RunHandle         *agent.RunHandle
 	runningMessage    *Message
 	finishAnalytics   func(agent.TurnOutcome)
+	analyticsDay      string
 	tasks             []agent.BackgroundTask
 	statusSig         *ui.Signal[ThreadStatus]
 	turnRev           *ui.Signal[int]

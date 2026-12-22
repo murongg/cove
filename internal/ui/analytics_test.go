@@ -3,6 +3,7 @@ package coveui
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -92,6 +93,11 @@ func TestAnalyticsOptOutDuringSetup(t *testing.T) {
 	if app.analytics.client != nil || app.sig.analyticsOn.Peek() {
 		t.Fatal("enabled analytics despite setup opt-out")
 	}
+	th := &Thread{StartedAt: time.Now()}
+	app.trackTurnStart(th)
+	if th.analyticsDay != "" || th.finishAnalytics != nil {
+		t.Fatal("tracked a chat while opted out")
+	}
 }
 
 func TestAnalyticsStalledRequestDoesNotBlockChat(t *testing.T) {
@@ -136,6 +142,51 @@ func TestAnalyticsStalledRequestDoesNotBlockChat(t *testing.T) {
 	}
 }
 
+func TestAnalyticsChatActivity(t *testing.T) {
+	check := func(th *Thread, activity, mode string) {
+		t.Helper()
+		if got := th.recordTurnStart(); got.ChatActivity != activity || got.ChatMode != mode {
+			t.Fatalf("got %+v, want activity %q, mode %q", got, activity, mode)
+		}
+	}
+	day := time.Date(2026, 1, 2, 23, 59, 0, 0, time.Local)
+	pair := []*Message{{ID: "u", IsUser: true, Text: "mock task"}, {ID: "a"}}
+	check(&Thread{StartedAt: day, Workspace: WorkspaceWorktree, Messages: pair}, "new", "worktree")
+	check(&Thread{StartedAt: day, Workspace: WorkspaceMainRepo, Messages: pair}, "new", "main")
+	check(&Thread{StartedAt: day, SessionID: "mock-session", Messages: pair}, "returning", "")
+	check(&Thread{StartedAt: day, ExternalSource: "mock", Messages: pair}, "returning", "")
+	check(&Thread{StartedAt: day, ImportedDir: new(string), Messages: pair}, "returning", "")
+	check(&Thread{StartedAt: day, Messages: append(pair, pair...)}, "returning", "")
+
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences(path, config.Preferences{Onboarded: true})
+	th := &Thread{ID: "mock", Provider: ProviderCodex, Workspace: WorkspaceQuick, StartedAt: day, Messages: pair}
+	app.Threads = []*Thread{th}
+	check(th, "new", "quick")
+	th.Provider = ProviderClaude
+	check(th, "follow_up", "")
+	app.Close()
+	p, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app = NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	app.ApplyPreferences(path, p)
+	th = app.threadByID("mock")
+	if th == nil {
+		t.Fatal("missing restored chat")
+	}
+	th.StartedAt = day
+	check(th, "follow_up", "")
+	th.StartedAt = day.Add(time.Minute)
+	check(th, "returning", "")
+	check(th, "follow_up", "")
+}
+
 func TestAnalyticsDesktopEvents(t *testing.T) {
 	requests := make(chan string, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -176,11 +227,17 @@ func TestAnalyticsDesktopEvents(t *testing.T) {
 	status := remote.SyncStatus{Devices: 1, PairedDevices: []remote.PublicDevice{{ID: "private-fixture", PairedAt: app.analytics.lastPair.Add(time.Second)}}}
 	app.applyResidentStatus(status)
 	app.applyResidentStatus(status)
-	th := &Thread{Provider: ProviderCodex, Title: "private-fixture", StartedAt: time.Now()}
+	app.trackTurnStart(&Thread{IsDemo: true})
+	th := &Thread{
+		ID: "private-fixture", Title: "private-fixture", ModelID: "private-fixture",
+		Provider: ProviderCodex, StartedAt: time.Now(), WorktreePath: "/private-fixture",
+		Messages: []*Message{{IsUser: true, Text: "private-fixture"}, {}},
+	}
 	app.trackTurnStart(th)
 	msg := &Message{Text: "private-fixture", outcome: agent.TurnFailed}
 	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
 	th.Provider = "private-fixture"
+	th.SessionID = "private-fixture"
 	app.trackTurnStart(th)
 	th.RunHandle = agent.NewInteractiveRunHandle(func() {}, make(chan struct{}), nil)
 	th.cancelTurn()
@@ -210,6 +267,21 @@ func TestAnalyticsDesktopEvents(t *testing.T) {
 					t.Fatalf("invalid event: %+v", event)
 				}
 				names = append(names, p.Name)
+				if p.Name == "agent_turn_started" {
+					activity, mode := "follow_up", any(nil)
+					if len(outcomes) == 0 {
+						activity, mode = "new", "worktree"
+					}
+					if p.Properties["chat_activity"] != activity || p.Properties["chat_mode"] != mode {
+						t.Fatalf("invalid chat classification: %v", p.Properties)
+					}
+					delete(p.Properties, "chat_mode")
+					if keys := slices.Sorted(maps.Keys(p.Properties)); !slices.Equal(keys, []string{"arch", "chat_activity", "locale", "os", "provider", "version"}) {
+						t.Fatalf("unexpected turn properties: %v", keys)
+					}
+				} else if p.Properties["chat_activity"] != nil || p.Properties["chat_mode"] != nil {
+					t.Fatal("chat classification sent outside turn start")
+				}
 				if p.Name == "agent_turn_finished" {
 					if p.Properties["duration_ms"] == nil || p.Properties["provider"] != []string{"codex", "other"}[len(outcomes)] {
 						t.Fatalf("invalid turn properties: %v", p.Properties)
