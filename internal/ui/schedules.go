@@ -20,6 +20,8 @@ func scheduleTool(provider Provider, label, detail string) bool {
 		return strings.Contains(label, "cronjob") || strings.Contains(detail, "job_id")
 	case ProviderDSH, ProviderCopilot:
 		return strings.Contains(label, "schedule")
+	case ProviderZCode:
+		return strings.Contains(label, "cron") || strings.Contains(detail, "automationId")
 	default:
 		return strings.Contains(label, "automation") || strings.Contains(detail, "nextDueAt")
 	}
@@ -42,7 +44,7 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 		var jobs []agent.Schedule
 		updated := ui.NewSignal(0)
 		switch src.provider {
-		case ProviderCodex, ProviderOpenCode, ProviderDSH, ProviderHermes, ProviderCopilot:
+		case ProviderCodex, ProviderOpenCode, ProviderDSH, ProviderHermes, ProviderCopilot, ProviderZCode:
 			reload := ui.NewSignal(0)
 			ui.Dynamic(func() {
 				reload.Get()
