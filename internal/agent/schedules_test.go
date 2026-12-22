@@ -8,6 +8,29 @@ import (
 	sqlite3 "github.com/ncruces/go-sqlite3"
 )
 
+func TestDSHSessionSchedules(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DSH_HOME", root)
+	dir := filepath.Join(root, "storages")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const data = `{"unit":{"name":"schedule","version":2},"tables":{"tasks":{
+		"a":{"target":{"kind":"session","sessionId":"chat"},"record":{"id":"a","kind":"at","title":"Review","scheduledAt":"2099-01-01T12:00:00Z"}},
+		"b":{"target":{"kind":"new","sessionId":"chat"},"sessionId":"chat","record":{"id":"b","kind":"at","scheduledAt":"2099-01-01T12:00:00Z"}},
+		"c":{"target":{"kind":"session","sessionId":"other"},"sessionId":"chat","record":{"id":"c","kind":"at","scheduledAt":"2099-01-01T12:00:00Z"}},
+		"d":{"sessionId":"chat","status":"paused","record":{"id":"d","kind":"at","scheduledAt":"2099-01-01T12:00:00Z"}},
+		"e":{"sessionId":"chat","status":"active","record":{"id":"e","kind":"every","everySeconds":300,"scheduledAt":"2099-01-02T12:00:00Z"}}
+	}}}`
+	if err := os.WriteFile(filepath.Join(dir, "schedule.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListSchedules(t.Context(), ProviderDSH, "chat")
+	if err != nil || len(got) != 2 || !got[0].Once || got[0].Name != "Review" || got[1].Interval != "5 min" {
+		t.Fatalf("DSH timers: %+v, %v", got, err)
+	}
+}
+
 func TestCodexSessionSchedules(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("CODEX_HOME", root)

@@ -1481,7 +1481,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				target.ExitCode = &code
 			}
 			if !target.Failed && target.Meta != "denied" && target.Meta != "stopped" {
-				if th.scheduleRev != nil && (strings.Contains(strings.ToLower(target.Label), "automation") || strings.Contains(ev.ToolDetail, "nextDueAt")) {
+				if th.scheduleRev != nil && (strings.Contains(strings.ToLower(target.Label), "automation") || strings.Contains(ev.ToolDetail, "nextDueAt") || th.Provider == ProviderDSH && strings.Contains(strings.ToLower(target.Label), "schedule")) {
 					bumpSig(th.scheduleRev)
 				}
 				if pr := extractCreatedPR(target.command, ev.ToolDetail); pr != nil {

@@ -29,7 +29,7 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 	ui.DynamicOn(current.Get, func(src scope) {
 		var jobs []agent.Schedule
 		updated := ui.NewSignal(0)
-		if src.provider == ProviderCodex || src.provider == ProviderOpenCode {
+		if src.provider == ProviderCodex || src.provider == ProviderOpenCode || src.provider == ProviderDSH {
 			reload := ui.NewSignal(0)
 			ui.Dynamic(func() {
 				reload.Get()
