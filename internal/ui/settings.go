@@ -316,6 +316,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	edTitle, edDesc := a.t("settings.general.editor"), a.t("settings.general.editorDesc")
 	backgroundTitle, backgroundDesc := a.t("settings.general.backgroundRuns"), a.t("settings.general.backgroundRunsDesc")
 	sleepTitle, sleepDesc := a.t("settings.general.preventSleep"), a.t("settings.general.preventSleepDesc")
+	predTitle, predDesc := a.t("settings.general.predictions"), a.t("settings.general.predictionsDesc")
 	updTitle := a.t("settings.general.updates")
 	updDesc := a.tf("settings.general.updatesDesc", map[string]any{"version": a.currentAppVersion()})
 	autoUpdTitle, autoUpdDesc := a.t("settings.general.autoUpdate"), a.t("settings.general.autoUpdateDesc")
@@ -326,11 +327,12 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
 	showBackground := a.background.client != nil && matchesQuery(q, backgroundTitle, backgroundDesc, "background", "quit")
 	showSleep := matchesQuery(q, sleepTitle, sleepDesc, "sleep", "awake")
+	showPredictions := matchesQuery(q, predTitle, predDesc, "predictions")
 	showAnalytics := a.analytics.endpoint != "" && matchesQuery(q, a.t("settings.general.analytics"), a.t("settings.general.analyticsDesc"), "privacy")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showBackground && !showSleep && !showAnalytics && !showUpd && !showAutoUpd && !showOb {
+	if !showName && !showLang && !showEd && !showBackground && !showSleep && !showPredictions && !showAnalytics && !showUpd && !showAutoUpd && !showOb {
 		return false
 	}
 
@@ -411,6 +413,20 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 			components.SettingRow(pal, sleepTitle, sleepDesc, func() {
 				components.Switch(pal, "set-prevent-sleep", a.sig.preventSleep, sleepTitle, func(on bool) {
 					a.setPreventSleep(on)
+					a.savePreferences()
+				})
+			})
+		}
+
+		if showPredictions {
+			components.SettingRow(pal, predTitle, predDesc, func() {
+				components.Switch(pal, "set-predictions", a.sig.inputPredictions, predTitle, func(on bool) {
+					a.InputPredictions = on
+					if !on {
+						for _, th := range a.Threads {
+							th.stopPrediction()
+						}
+					}
 					a.savePreferences()
 				})
 			})

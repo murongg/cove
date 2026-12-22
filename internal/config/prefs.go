@@ -297,6 +297,7 @@ type Preferences struct {
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
 	BackgroundRuns    *bool             `json:"background_runs_enabled,omitempty"`
 	PreventSleep      bool              `json:"prevent_sleep,omitempty"`
+	InputPredictions  bool              `json:"input_predictions,omitempty"`
 	DisableAnalytics  bool              `json:"disable_analytics,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:

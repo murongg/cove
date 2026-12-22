@@ -155,6 +155,7 @@ type Event struct {
 	Schedules        []Schedule       `json:",omitempty"`
 	SessionTimers    TimerSource      `json:"-"`
 	SessionID        string
+	TurnID           string `json:",omitempty"` // Completed Codex turn, used to pin follow-up sampling.
 	Text             string
 	TextID           string `json:",omitempty"` // Opaque provider message ID shared by its text deltas.
 	BlockID          string // Ordered content position for streamed text, reasoning, or a tool preview.
@@ -244,11 +245,12 @@ func (t *sessionTitles) bind(id, initial string, emit func(Event)) {
 
 // RunRequest describes one prompt turn to execute inside a worktree.
 type RunRequest struct {
-	GoalResearch bool  `json:",omitempty"` // Restrict unattended Bot research to native web tools.
-	Ephemeral    bool  `json:",omitempty"` // Do not persist CLI session history (e.g. background memory upkeep).
-	NoTools      bool  `json:",omitempty"` // Disable tools and MCP servers for pure text/JSON housekeeping turns.
-	SessionGoal  *Goal `json:",omitempty"` // Last snapshot for this session, never prompt text.
-	MonitorTasks bool  // Desktop can keep the provider attached and stop individual tasks.
+	GoalResearch bool   `json:",omitempty"` // Restrict unattended Bot research to native web tools.
+	Ephemeral    bool   `json:",omitempty"` // Do not persist CLI session history (e.g. background memory upkeep).
+	NoTools      bool   `json:",omitempty"` // Disable tools and MCP servers for pure text/JSON housekeeping turns.
+	SessionGoal  *Goal  `json:",omitempty"` // Last snapshot for this session, never prompt text.
+	MonitorTasks bool   // Desktop can keep the provider attached and stop individual tasks.
+	SampleTurnID string `json:"-"` // Local Codex prediction only; never submit a chat turn.
 	Provider     Provider
 	WorktreePath string
 	Prompt       string

@@ -274,7 +274,24 @@ func TestHelperCodexAppServer(t *testing.T) {
 		case "skills/list":
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "Method not found"}})
 		case "thread/resume":
+			if os.Getenv("COVE_TEST_SAMPLE") != "" {
+				write(map[string]any{"id": msg.ID, "result": json.RawMessage(`{"thread":{"id":"sample-thread"}}`)})
+				continue
+			}
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "mock missing thread"}})
+		case "thread/sample":
+			var p struct {
+				ThreadID, ExpectedTurnID, Prompt string
+				DisableMCP                       bool
+			}
+			if json.Unmarshal(msg.Params, &p) != nil || p.ThreadID != "sample-thread" || p.ExpectedTurnID != "sample-turn" || p.Prompt == "" || !p.DisableMCP {
+				os.Exit(91)
+			}
+			if os.Getenv("COVE_TEST_SAMPLE") == "unsupported" {
+				write(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32601, "message": "unsupported"}})
+			} else {
+				write(map[string]any{"id": msg.ID, "result": map[string]string{"text": os.Getenv("COVE_TEST_SAMPLE")}})
+			}
 		case "thread/start", "thread/fork":
 			tid := "codex-th-1"
 			if msg.Method == "thread/fork" {
@@ -588,6 +605,35 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 	}
 }
 
+func TestCodexPrediction(t *testing.T) {
+	t.Setenv("COVE_TEST_CODEX_APPSERVER", "1")
+	for _, tc := range []struct{ response, want string }{
+		{`{"suggestion":"Run the tests"}`, "Run the tests"},
+		{`{"suggestion":"first\nsecond"}`, ""}, {"unsupported", ""}, {"", ""},
+	} {
+		t.Setenv("COVE_TEST_SAMPLE", tc.response)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		req := RunRequest{Provider: ProviderCodex, SessionID: "sample-thread", SampleTurnID: "sample-turn", WorktreePath: t.TempDir()}
+		var got string
+		h, err := startCodexAppServerWithArgs(ctx, os.Args[0], []string{"-test.run=^TestHelperCodexAppServer$"}, req, func(e Event) {
+			switch e.Kind {
+			case EventSuggestions:
+				got = strings.Join(e.Suggestions, "|")
+			case EventSession, EventText, EventError:
+				t.Errorf("prediction affected chat: %+v", e)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-h.Done()
+		if ctx.Err() != nil || got != tc.want {
+			t.Errorf("sample %q: got %q, err %v", tc.response, got, ctx.Err())
+		}
+		cancel()
+	}
+}
+
 func TestCodexAppServerAsyncQuestions(t *testing.T) {
 	t.Setenv("COVE_TEST_CODEX_APPSERVER", "1")
 	t.Setenv("COVE_TEST_CODEX_ASYNC", "1")
@@ -596,6 +642,7 @@ func TestCodexAppServerAsyncQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var questions []Event
+	var turnID string
 	var text strings.Builder
 	h, err := startCodexAppServerWithArgs(t.Context(), exe, []string{"-test.run=^TestHelperCodexAppServer$"}, RunRequest{
 		Provider: ProviderCodex, WorktreePath: t.TempDir(),
@@ -603,6 +650,8 @@ func TestCodexAppServerAsyncQuestions(t *testing.T) {
 		switch ev.Kind {
 		case EventQuestions:
 			questions = append(questions, ev)
+		case EventDone:
+			turnID = ev.TurnID
 		case EventText:
 			text.WriteString(ev.Text)
 		}
@@ -615,6 +664,9 @@ func TestCodexAppServerAsyncQuestions(t *testing.T) {
 	case <-h.Done():
 	case <-time.After(5 * time.Second):
 		t.Fatal("async questions must not pause the turn")
+	}
+	if turnID != "turn-1" {
+		t.Fatalf("completed turn ID: %q", turnID)
 	}
 	if len(questions) != 2 {
 		t.Fatalf("want two distinct async prompts, got %+v", questions)

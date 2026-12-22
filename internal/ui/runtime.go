@@ -1814,6 +1814,8 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			_, question = pendingTextQuestion(msg, th)
 			if question != nil {
 				a.notifyThreadQuestion(th, msg, question)
+			} else {
+				a.predictCodex(th, msg, ev.TurnID)
 			}
 		}
 		if a.NotifyComplete && (question == nil || !a.NotifyApproval) {
@@ -1969,6 +1971,7 @@ func extractCreatedPR(command, output string) *PRBadge {
 }
 
 func (th *Thread) cancelTurn() {
+	th.stopPrediction()
 	if th.RunHandle == nil {
 		return
 	}

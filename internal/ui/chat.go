@@ -4333,8 +4333,12 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	c := ui.Current()
 	composerSig := tab.ensureComposerSig()
+	ui.OnCleanup(t.stopPrediction)
 	ui.Watch(composerSig.Get, func(v, _ string) {
 		tab.ComposerInput = v
+		if v != "" {
+			t.stopPrediction()
+		}
 		tab.slashDismissed = false
 		if tab.slashSelSig != nil && tab.slashSelSig.Peek() != 0 {
 			tab.slashSelSig.Set(0)
@@ -4441,6 +4445,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							if agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) {
 								return a.t("goal.placeholder")
 							}
+							_ = tab.quote.signal().Get()
+							if prediction := a.composerPrediction(tab, t); prediction != "" {
+								return a.tf("chat.prediction", map[string]any{"text": prediction})
+							}
 							switch {
 							case func() bool { r, _ := threadActiveRun(t); return r && !t.monitoringTasks() }():
 								return a.t("chat.composerPlaceholderRunning")
@@ -4466,6 +4474,12 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						OnTextKey(func(k ui.TextKey) bool {
 							if mentions.handle(k) || a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
 								return true
+							}
+							if k.Key == ui.KeyTab && k.Mods == 0 && composerSig.Peek() == "" {
+								if prediction := a.composerPrediction(tab, t); prediction != "" {
+									area.ReplaceText(0, 0, prediction)
+									return true
+								}
 							}
 							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 && tab.quote.signal().Peek().id == "" {
 								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))

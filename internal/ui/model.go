@@ -386,6 +386,7 @@ type Message struct {
 	usageInherited     bool
 	Usage              *MessageUsage
 	Suggestions        []string
+	prediction         string
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
 	CI                 []config.SavedCI
@@ -542,6 +543,7 @@ type Thread struct {
 	AgentTermCmd      string
 	AgentTermErr      string
 	RunHandle         *agent.RunHandle
+	cancelPrediction  context.CancelFunc
 	runningMessage    *Message
 	finishAnalytics   func(agent.TurnOutcome)
 	analyticsDay      string

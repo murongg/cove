@@ -49,6 +49,138 @@ func (r *featureCaptureRunner) Start(_ context.Context, req agent.RunRequest, on
 	return agent.NewRunHandle(func() {}, done), nil
 }
 
+func TestPredictionSetting(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	p := config.DefaultPreferences()
+	p.Onboarded = true
+	a.ApplyPreferences(path, p)
+	a.SetLocale("en")
+	a.OpenSettings()
+	a.SettingsSearch = "predictions"
+	tt := ui.NewTester(a.View, 1320, 840)
+	if err := tt.Click(a.t("settings.general.predictions")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := config.Load(path)
+	if err != nil || !p.InputPredictions || !a.InputPredictions {
+		t.Fatalf("prediction preference: %v %v", p.InputPredictions, err)
+	}
+}
+
+func TestComposerPredictions(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		a, tt := newHeadlessApp(locale == "zh-Hans", locale)
+		defer a.Close()
+		tab, th := a.activeTab(), a.activeThread()
+		th.Provider, th.Status = ProviderClaude, StatusReady
+		msg := &Message{ID: "mock-reply", Text: "Done", Suggestions: []string{"Run the tests"}}
+		th.Messages = []*Message{msg}
+		a.Sync()
+		tt.Frame()
+		if err := tt.Focus(a.t("chat.composerPlaceholder")); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, ui.KeyTab)
+		if tab.ComposerInput != "" {
+			t.Fatal("predictions enabled by default")
+		}
+		a.InputPredictions = true
+		a.Sync()
+		tt.Frame()
+		if err := tt.Focus(a.tf("chat.prediction", map[string]any{"text": "Run the tests"})); err != nil {
+			t.Fatal(err)
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, "prediction-"+locale+".png"), tt.Image())
+		}
+		tt.Key(0, ui.KeyEnter)
+		if tab.ComposerInput != "" || len(th.Messages) != 1 {
+			t.Fatal("placeholder was submitted")
+		}
+		tt.Key(0, ui.KeyTab)
+		tt.Type("!")
+		if tab.ComposerInput != "Run the tests!" || len(th.Messages) != 1 {
+			t.Fatalf("editable draft: %q", tab.ComposerInput)
+		}
+		tt.Key(0, ui.KeyTab)
+		if tab.ComposerInput != "Run the tests!" {
+			t.Fatal("overwrote draft")
+		}
+	}
+}
+
+func TestCodexComposerPrediction(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.InputPredictions = true
+	tab, th := a.activeTab(), a.activeThread()
+	th.Provider, th.SessionID = ProviderCodex, "mock-session"
+	msg := &Message{ID: "mock-answer", Text: "Done", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		if req.SampleTurnID != "mock-turn" || req.SessionID != "mock-session" {
+			t.Errorf("wrong prediction source: %+v", req)
+		}
+		emit(agent.Event{Kind: agent.EventSuggestions, Suggestions: []string{"Check the output"}})
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	a.Sync()
+	tt.Frame()
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone, TurnID: "mock-turn"}, nil, false)
+	frameUntil(t, tt, "sample", func() bool { return msg.prediction != "" })
+	if err := tt.Focus(a.tf("chat.prediction", map[string]any{"text": "Check the output"})); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyTab)
+	if tab.ComposerInput != "Check the output" || len(th.Messages) != 1 || msg.Text != "Done" {
+		t.Fatalf("draft %q, reply %q", tab.ComposerInput, msg.Text)
+	}
+}
+
+func TestCancelPrediction(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.InputPredictions = true
+	th := a.activeThread()
+	th.Provider, th.SessionID = ProviderCodex, "mock-session"
+	msg := &Message{ID: "mock-reply", Text: "Done"}
+	th.Messages = []*Message{msg}
+	started := make(chan context.Context, 1)
+	a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		started <- ctx
+		done := make(chan struct{})
+		context.AfterFunc(ctx, func() { close(done) })
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	a.Sync()
+	tt.Frame()
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone, TurnID: "mock-turn"}, nil, false)
+	frameUntil(t, tt, "prediction request", func() bool { return len(started) > 0 })
+	ctx := <-started
+	if err := tt.Focus(a.t("chat.composerPlaceholder")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("draft")
+	if ctx.Err() == nil || a.activeTab().ComposerInput != "draft" {
+		t.Fatal("typing did not supersede prediction")
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	a.predictCodex(th, msg, "mock-next-turn")
+	frameUntil(t, tt, "next prediction", func() bool { return len(started) > 0 })
+	ctx = <-started
+	a.NewTab()
+	tt.Frame()
+	if ctx.Err() == nil {
+		t.Fatal("changing tabs left the prediction running")
+	}
+}
+
 func TestSessionTitleFollowsThreadAcrossRenameAndRestore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	prefs := config.DefaultPreferences()

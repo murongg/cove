@@ -11,7 +11,39 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+func codexPrediction(ctx context.Context, rpc func(context.Context, string, any) (codexRPCMessage, error), req RunRequest) string {
+	// A separate app-server keeps sampling off the chat/queue completion path.
+	// Only load the original session: a missing thread must never start a new one.
+	if req.SessionID == "" {
+		return ""
+	}
+	resume, err := rpc(ctx, "thread/resume", map[string]any{"threadId": req.SessionID, "excludeTurns": true})
+	if err != nil || resume.Error != nil {
+		return ""
+	}
+	if id, _ := extractCodexThread(resume.Result); id != req.SessionID {
+		return ""
+	}
+	const prompt = `Predict the single short follow-up the user would naturally type next. Match their language and style. Do not perform the task, call tools, suggest commands, or invent new work. Return only JSON {"suggestion":"..."}, using an empty string if there is no clear next step.`
+	resp, err := rpc(ctx, "thread/sample", map[string]any{
+		"threadId": req.SessionID, "expectedTurnId": req.SampleTurnID, "prompt": prompt,
+		"disableMcp": true, "threadSource": "composer_predictions", "turnTrigger": "composer_predictions",
+	})
+	var result struct{ Text string }
+	var prediction struct{ Suggestion string }
+	if err != nil || resp.Error != nil || json.Unmarshal(resp.Result, &result) != nil || json.Unmarshal([]byte(result.Text), &prediction) != nil {
+		return ""
+	}
+	s := strings.TrimSpace(prediction.Suggestion)
+	if utf8.RuneCountInString(s) > 240 || strings.ContainsFunc(s, unicode.IsControl) || strings.HasPrefix(s, "/") {
+		return ""
+	}
+	return s
+}
 
 func buildCodexAppServerArgs(req RunRequest) []string {
 	mcpArgs, _ := codexMCPArgsAndEnv(req.MCPServers)
@@ -1161,6 +1193,7 @@ func startCodexAppServerWithArgs(
 					doneEvent.Outcome = TurnInterrupted
 					finishTurn(nil)
 				default:
+					doneEvent.TurnID = p.Turn.ID
 					// Some Codex versions emit the same review as an assistant message before completing the turn.
 					if reviewText != "" {
 						msgMu.Lock()
@@ -1212,6 +1245,10 @@ func startCodexAppServerWithArgs(
 					return
 				}
 				hasID := len(msg.ID) > 0 && string(msg.ID) != "null"
+				if req.SampleTurnID != "" && msg.Method != "" {
+					// A sample only consumes RPC replies, never chat events or approvals.
+					return
+				}
 				if msg.Method != "" && hasID {
 					handleServerRequest(msg.ID, msg.Method, msg.Params)
 					return
@@ -1270,8 +1307,7 @@ func startCodexAppServerWithArgs(
 			initParams := map[string]any{
 				"clientInfo": map[string]any{"name": "cove", "version": "1.0.0"},
 			}
-			if req.MonitorTasks {
-				// Codex gates both background terminal RPCs at initialization.
+			if req.MonitorTasks || req.SampleTurnID != "" {
 				initParams["capabilities"] = map[string]bool{"experimentalApi": true}
 			}
 			initResp, err := callRPC(initCtx, "initialize", initParams)
@@ -1286,6 +1322,12 @@ func startCodexAppServerWithArgs(
 				"method":  "initialized",
 			})
 			emit(Event{Kind: EventLog, Text: "codex app-server session initialized"})
+			if req.SampleTurnID != "" {
+				if text := codexPrediction(initCtx, callRPC, req); text != "" {
+					emit(Event{Kind: EventSuggestions, Suggestions: []string{text}})
+				}
+				return nil
+			}
 
 			sandbox, approvalPolicy, reviewer := codexAppServerPolicy(req.Mode)
 			threadParams := map[string]any{
