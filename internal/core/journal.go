@@ -22,6 +22,7 @@ type RunJournal interface {
 // JournalEvent is one frame of a background run's replayable agent stream.
 type JournalEvent struct {
 	Agent              *agent.Event           `json:"agent,omitempty"`
+	TimerThreadID      string                 `json:"timer_thread_id,omitempty"`
 	ApprovalID         string                 `json:"approval_id,omitempty"`
 	Decision           agent.ApprovalDecision `json:"decision,omitempty"`
 	QuestionID         string                 `json:"question_id,omitempty"`
