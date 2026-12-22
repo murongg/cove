@@ -2427,17 +2427,18 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 		a.renderInlineCreateBotOfferCard(pal, b, m)
 	case "user":
 		ui.Column().Key("umsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4)).Children(func() {
+			motion := a.outgoingBubbleMotion(m.ID)
 			if m.Sender != "" {
 				ui.Text(a.botSenderLabel(m.Sender)).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 			}
 			if len(m.Attachments) > 0 {
-				ui.Row().Style(s.MaxWidth(s.Percent(82)), s.Justify(s.End)).Children(func() {
+				ui.Row().Style(motion, s.MaxWidth(s.Percent(82)), s.Justify(s.End)).Children(func() {
 					a.renderAttachmentStrip(pal, "umsg-att-"+m.ID, botAttachmentsFromPaths(m.Attachments), false, nil)
 				})
 			}
 			if strings.TrimSpace(m.Text) != "" {
 				ui.Column().Style(
-					s.Gap(8), s.MaxWidth(s.Percent(82)), s.Padding(10, 14), s.Radius(18),
+					motion, s.Gap(8), s.MaxWidth(s.Percent(82)), s.Padding(10, 14), s.Radius(18),
 					s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
 				).Children(func() {
 					q, text := splitQuote(m.Text)

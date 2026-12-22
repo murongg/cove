@@ -580,6 +580,73 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 	}
 }
 
+func TestOutgoingBubbleBounce(t *testing.T) {
+	const text = "Synthetic outgoing message"
+	check := func(t *testing.T, tt *ui.Tester, stationary bool) {
+		t.Helper()
+		bounds := func() ui.Rect {
+			r, ok := tt.Find(text)
+			if !ok {
+				t.Fatal("outgoing message missing")
+			}
+			return r
+		}
+		tt.Frame()
+		start := bounds()
+		peak := start
+		for range 10 {
+			tt.Advance(30 * time.Millisecond)
+			if r := bounds(); r.W > peak.W {
+				peak = r
+			}
+		}
+		rest := bounds()
+		tt.Advance(time.Second)
+		if bounds() != rest {
+			t.Fatal("bubble did not settle within 300ms")
+		}
+		if stationary {
+			if start != rest || peak != rest {
+				t.Fatalf("unexpected bubble movement: %v, %v, %v", start, peak, rest)
+			}
+		} else if start.Y-rest.Y < 13 || peak.Y >= rest.Y || start.W > rest.W*0.95 || peak.W < rest.W*1.015 ||
+			start.X+start.W < rest.X+rest.W {
+			t.Fatalf("expected a lift and scale rebound anchored at the right: %v, %v, %v", start, peak, rest)
+		}
+	}
+	t.Run("chat", func(t *testing.T) {
+		a, tt := newHeadlessApp(false, "en")
+		defer a.Close()
+		th := a.activeThread()
+		th.Messages = nil
+		th.Status = StatusReady
+		a.Sync()
+		tt.Frame()
+		tab := a.focusedPane().currentTab()
+		a.dispatchPromptToThread(tab, th, text, nil, nil)
+		a.dispatchPromptToThread(tab, th, "Synthetic follow-up", nil, nil)
+		a.Sync()
+		check(t, tt, false)
+		history := th.Messages
+		th.Messages = nil
+		a.Sync()
+		tt.Frame()
+		th.Messages = history
+		a.Sync()
+		check(t, tt, true)
+	})
+	for name, reduced := range map[string]bool{"bot": false, "bot reduced motion": true} {
+		t.Run(name, func(t *testing.T) {
+			a, tt, _, b, _ := setupBotQueueTestApp(t, true, "en")
+			a.Runner = nil
+			tt.SetPreferences(ui.Preferences{ReduceMotion: reduced})
+			a.bots.composerDraft.Set(text)
+			a.sendBotChatPrompt(b.ID, b.Chats[0].ID)
+			check(t, tt, reduced)
+		})
+	}
+}
+
 func TestChatAndBotBubbleCopyAndSelection(t *testing.T) {
 	a, tt := newHeadlessApp(false, "zh-Hans")
 	defer a.Close()

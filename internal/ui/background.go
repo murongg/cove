@@ -437,6 +437,7 @@ func (a *App) applyBackgroundSteer(th *Thread, run *backgroundRun, steer remote.
 	prompt := run.steering[steer.ID]
 	delete(run.steering, steer.ID)
 	user := &Message{ID: "msg-u-" + steer.ID, IsUser: true, Text: steer.Text, Attachments: prompt.Attachments}
+	a.markOutgoingBubble(user.ID)
 	reply := &Message{ID: "msg-a-" + steer.ID, ThinkingLive: true}
 	th.Messages = append(th.Messages, user, reply)
 	th.runningMessage = reply

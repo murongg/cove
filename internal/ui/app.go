@@ -265,6 +265,7 @@ type App struct {
 
 	// pendingToast delivers background goroutine feedback on the next frame.
 	pendingToast    string
+	pendingBubbles  map[string]bool
 	lastLocale      string
 	pendingTabDrop  *tabDropAction
 	chatAreaBounds  ui.Rect
@@ -3135,17 +3136,7 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 		if a.threadByID(t.ID) != t {
 			return
 		}
-		id := prompt.ID
-		if id == "" {
-			id = a.nextID("msg-u")
-		}
-		userMessage := &Message{
-			ID:          id,
-			IsUser:      true,
-			CreatedAt:   time.Now(),
-			Text:        displayText,
-			Attachments: atts,
-		}
+		userMessage := a.outgoingMessage(prompt.ID, displayText, atts)
 		if t.RunHandle == expectedHandle {
 			if t.runningMessage != nil {
 				liveMsg = t.runningMessage
@@ -3283,16 +3274,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 		}
 	}
 
-	if msg.ID == "" {
-		msg.ID = a.nextID("msg-u")
-	}
-	user := &Message{
-		ID:          msg.ID,
-		IsUser:      true,
-		CreatedAt:   time.Now(),
-		Text:        displayText,
-		Attachments: atts,
-	}
+	user := a.outgoingMessage(msg.ID, displayText, atts)
 	if h := msg.handoff; h != nil {
 		// Retries reuse the generated caption but must not repeat the switch marker.
 		user.autoHandoff = h.autoNote
@@ -3551,7 +3533,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:     "0m 00s",
 			IsDemo:      isDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+				a.outgoingMessage("", prompt, atts),
 				reply,
 			},
 		}
@@ -3636,7 +3618,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       repo.IsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+				a.outgoingMessage("", prompt, atts),
 				reply,
 			},
 		}
@@ -3718,7 +3700,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       tab.TargetIsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+				a.outgoingMessage("", prompt, atts),
 				reply,
 			},
 		}
@@ -3775,7 +3757,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       false,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+				a.outgoingMessage("", prompt, atts),
 				reply,
 			},
 		}
@@ -3813,7 +3795,7 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			newDiffFile("handler.go", "internal/"+slug+"/handler.go", "A", "", draft),
 		},
 		Messages: []*Message{
-			{ID: a.nextID("msg-u"), CreatedAt: time.Now(), IsUser: true, Text: prompt, Attachments: atts},
+			a.outgoingMessage("", prompt, atts),
 			{
 				ID:           a.nextID("msg-a"),
 				CreatedAt:    time.Now(),

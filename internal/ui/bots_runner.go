@@ -626,12 +626,13 @@ func (a *App) startBotChatTurnWithAttachments(b *bots.Bot, chatID, userText stri
 			attPaths = append(attPaths, att.Path)
 		}
 	}
-	_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
+	user, _ := mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
 		Kind:        "user",
 		Sender:      "Owner · Cove",
 		Text:        userText,
 		Attachments: attPaths,
 	})
+	a.markOutgoingBubble(user.ID)
 
 	// Headless tests run with Runner == nil; keep deterministic synthetic replies there.
 	if a.Runner == nil {
@@ -742,11 +743,12 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 	if mgr == nil || b == nil {
 		return
 	}
-	_, _ = mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
+	user, _ := mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
 		Kind:   "user",
 		Sender: "Owner · Step in",
 		Text:   userText,
 	})
+	a.markOutgoingBubble(user.ID)
 	if a.Runner == nil {
 		_, _ = mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
 			Kind:  "assistant",
@@ -843,11 +845,12 @@ func (a *App) startBotGroupTurn(groupID, userText string) {
 		return
 	}
 
-	_, _ = mgr.AppendGroupMessage(groupID, bots.BotMessage{
+	user, _ := mgr.AppendGroupMessage(groupID, bots.BotMessage{
 		Kind:   "user",
 		Sender: "Owner",
 		Text:   userText,
 	})
+	a.markOutgoingBubble(user.ID)
 	// Only mentions in the reply should address group members.
 	_, reply := splitQuote(userText)
 	responders := mgr.ResolveGroupResponders(groupID, reply)
@@ -904,7 +907,8 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 				return
 			}
 			// A question in a group belongs to the speaking bot, even when its answer mentions another member.
-			if _, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: answer}); err == nil {
+			if user, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: answer}); err == nil {
+				a.markOutgoingBubble(user.ID)
 				a.startBotGroupReply(mgr, groupID, current, answer, sid)
 			}
 		},
