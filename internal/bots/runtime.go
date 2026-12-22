@@ -2905,6 +2905,19 @@ func (m *Manager) MoveWorkerToChat(botID, workerID, targetChatID string) error {
 
 // AppendChatMessage persists a message onto a bot's chat lane.
 func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMessage, error) {
+	return m.writeChatMessage(botID, chatID, msg, "", "")
+}
+
+// EditLastChatMessage checks the transcript again after loading any peer writes.
+func (m *Manager) EditLastChatMessage(botID, chatID, targetID, tailID, text string, attachments []string) error {
+	if targetID == "" || tailID == "" || (strings.TrimSpace(text) == "" && len(attachments) == 0) {
+		return errors.New("invalid chat edit")
+	}
+	_, err := m.writeChatMessage(botID, chatID, BotMessage{Kind: "user", Sender: "Owner · Cove", Text: text, Attachments: attachments}, targetID, tailID)
+	return err
+}
+
+func (m *Manager) writeChatMessage(botID, chatID string, msg BotMessage, targetID, tailID string) (BotMessage, error) {
 	// Persist only chats.json (matching UpdateChatMessage) so sending messages
 	// neither rewrites 11 unrelated files on the UI thread nor clobbers
 	// sandbox-written sidecars like automations.json.
@@ -2929,12 +2942,32 @@ func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMe
 			break
 		}
 	}
-	if idx < 0 && len(bot.Chats) > 0 {
+	if idx < 0 && targetID == "" && len(bot.Chats) > 0 {
 		idx = 0
 	}
 	if idx < 0 {
 		m.endEdit()
 		return BotMessage{}, errors.New("chat not found")
+	}
+	previous := bot.Chats[idx]
+	if targetID != "" {
+		i := previous.EditableMessageIndex()
+		msgs := previous.Messages
+		if i < 0 || msgs[i].ID != targetID || msgs[len(msgs)-1].ID != tailID {
+			m.endEdit()
+			return BotMessage{}, errors.New("chat changed during edit")
+		}
+		// Keep the old backing array intact for rollback if persistence fails.
+		bot.Chats[idx].Messages = msgs[:i:i]
+		bot.Chats[idx].SessionID = ""
+		// A warm ACP worker can keep its previous session even with an empty session ID.
+		bot.Chats[idx].SessionCacheGeneration = msg.ID
+		if previous.LastDistilledMsgID == targetID || previous.LastDistilledMsgID == tailID {
+			bot.Chats[idx].LastDistilledMsgID = ""
+			if i > 0 {
+				bot.Chats[idx].LastDistilledMsgID = msgs[i-1].ID
+			}
+		}
 	}
 	bot.Chats[idx].Messages = append(bot.Chats[idx].Messages, msg)
 	bot.Chats[idx].UpdatedAt = msg.CreatedAt
@@ -2944,6 +2977,9 @@ func (m *Manager) AppendChatMessage(botID, chatID string, msg BotMessage) (BotMe
 		bot.Chats[idx].LastUserMsgAt = msg.CreatedAt
 	}
 	err := m.store.SaveBotChats(bot)
+	if err != nil {
+		bot.Chats[idx] = previous
+	}
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()

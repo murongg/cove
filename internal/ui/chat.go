@@ -4329,11 +4329,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						a.renderAgentTasks(pal, pane, tab, t)
 					}
 					if tab.edit != nil {
-						ui.Row().Key("editing-"+pane.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Icon(icons.edit).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-							ui.Text(a.t("chat.editing")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(pal.TextSecondary))
-							components.GhostButton(pal, a.t("rename.cancel"), icons.closeX, pal.TextMuted, false).Key("cancel-edit-" + pane.ID + "-" + tab.ID).OnClick(func() { a.finishMessageEdit(tab) })
-						})
+						a.renderMessageEditBanner(pal, pane.ID+"-"+tab.ID, a.t("chat.editing"), func() { a.finishMessageEdit(tab) })
 					}
 					if h := tab.pendingSwitch; h != nil {
 						ui.Row().Key("pending-switch-"+pane.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {

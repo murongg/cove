@@ -2337,7 +2337,11 @@ func (a *App) View() {
 			return
 		}
 		if a.activePage != "" {
-			if a.activePage == "bots" && a.closeBotsTransientMenus() {
+			if a.activePage == "bots" {
+				if !a.closeBotsTransientMenus() && a.bots != nil && a.bots.edit != nil {
+					a.bots.cancelEdit()
+					a.markBots()
+				}
 				return
 			}
 			if a.activePage == "inbox" && a.inboxQuery != nil && strings.TrimSpace(a.inboxQuery.Peek()) != "" {

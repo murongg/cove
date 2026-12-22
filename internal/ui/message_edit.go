@@ -17,6 +17,14 @@ type messageEdit struct {
 	draft        QueuedMessage
 }
 
+func (a *App) renderMessageEditBanner(pal components.Palette, key, label string, cancel func()) {
+	ui.Row().Key("editing-"+key).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+		ui.Icon(icons.edit).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
+		ui.Text(label).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(pal.TextSecondary))
+		components.GhostButton(pal, a.t("rename.cancel"), icons.closeX, pal.TextMuted, false).Key("cancel-edit-" + key).OnClick(cancel)
+	})
+}
+
 func (a *App) editableMessage(tab *ChatTab, t *Thread) *Message {
 	if t == nil || t.Status != StatusReady || t.WorktreeCreating || a.isRemovingWorktree(t) ||
 		tab.pendingSwitch != nil || len(t.Queue) != 0 || t.cancelTUIStart != nil || t.AgentTerm != nil {

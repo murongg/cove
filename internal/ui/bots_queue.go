@@ -74,23 +74,16 @@ func (a *App) moveBotQueuedMessage(key string, from, to int) {
 func (a *App) editBotQueuedMessage(key string, idx int, restoreAttachments bool) {
 	st := a.ensureBotsState()
 	q := st.queues[key]
-	if idx < 0 || idx >= len(q) {
+	if st.edit != nil || idx < 0 || idx >= len(q) {
 		return
 	}
 	qm := q[idx]
-	q = slices.Delete(q, idx, idx+1)
-	if len(q) == 0 {
-		delete(st.queues, key)
-	} else {
-		st.queues[key] = q
-	}
-	qte, body := splitQuote(qm.Text)
-	st.quote.signal().Set(qte)
-	st.composerDraft.Set(body)
+	a.removeBotQueuedMessage(key, idx)
+	var atts []Attachment
 	if restoreAttachments {
-		st.composerAttachments = cloneAttachments(qm.Attachments)
+		atts = cloneAttachments(qm.Attachments)
 	}
-	a.markBots()
+	a.startBotEdit(&botMessageEdit{queueKey: key, queueIndex: idx, queued: qm}, qm.Text, atts)
 }
 
 func (a *App) removeBotQueuedMessage(key string, idx int) {
@@ -165,6 +158,10 @@ func (a *App) cancelBotGroupRuns(g *bots.BotGroup) bool {
 
 func (a *App) steerBotChatPrompt(botID, chatID string) {
 	st := a.ensureBotsState()
+	if st.edit != nil && st.edit.queueKey == "" {
+		a.sendBotChatPrompt(botID, chatID)
+		return
+	}
 	mgr := a.ensureBotsManager()
 	if mgr == nil {
 		return
@@ -450,6 +447,12 @@ func (a *App) renderBotQueueStrip(
 	onClear func(),
 	onMove func(from, to int),
 ) {
+	if edit := a.bots.edit; edit != nil {
+		onEdit = nil
+		if edit.queueKey == queueKey {
+			a.renderMessageEditBanner(pal, queueKey, a.t("chat.queueEdit"), func() { a.bots.cancelEdit(); a.markBots() })
+		}
+	}
 	queue := a.botQueue(queueKey)
 	if len(queue) == 0 {
 		return

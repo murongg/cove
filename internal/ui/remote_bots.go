@@ -1356,7 +1356,7 @@ func (r *remoteWorkspace) renderRemoteBotAssistantTail(pal components.Palette, r
 		}
 	}
 	if !m.Streaming && strings.TrimSpace(fullBodyText) != "" {
-		a.renderBotMessageCopyAction(pal, "rb-a-"+m.ID, fullBodyText, false)
+		a.renderBotMessageCopyAction(pal, "rb-a-"+m.ID, fullBodyText, nil)
 	}
 	if b != nil && m.WorkerRef != "" {
 		for _, wk := range b.Workers {
@@ -1441,7 +1441,7 @@ func (r *remoteWorkspace) renderRemoteBotMessage(pal components.Palette, rb *rem
 			).Children(func() {
 				ui.Text(m.Text).Selectable().Style(s.FontSize(13), s.TextColor(pal.Text))
 			})
-			a.renderBotMessageCopyAction(pal, "rb-u-"+m.ID, m.Text, true)
+			a.renderBotUserActions(pal, "rb-u-"+m.ID, m.Text, nil)
 		})
 	default:
 		ui.Column().Key("rb-amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {

@@ -314,18 +314,45 @@ func NormalizeConnectorIDs(conns []ConnectorConfig) {
 
 // BotChat represents one conversation lane under a Bot (Home or external channel thread).
 type BotChat struct {
-	ID                 string       `json:"id"`
-	Title              string       `json:"title"`
-	Origin             string       `json:"origin"` // "Home", "Feishu", "Telegram", "Webhook", "Slack", ...
-	ChannelLabel       string       `json:"channel_label,omitempty"`
-	ExternalKey        string       `json:"external_key,omitempty"`
-	SessionID          string       `json:"session_id,omitempty"` // CLI agent session ID for multi-turn resume
-	ThreadID           string       `json:"thread_id,omitempty"`  // optional link to live coveui/core Thread
-	LastDistilledMsgID string       `json:"last_distilled_msg_id,omitempty"`
-	LastUserMsgAt      time.Time    `json:"last_user_msg_at,omitempty"`
-	HandoverSummary    string       `json:"handover_summary,omitempty"`
-	Messages           []BotMessage `json:"messages,omitempty"`
-	UpdatedAt          time.Time    `json:"updated_at"`
+	ID                     string       `json:"id"`
+	Title                  string       `json:"title"`
+	Origin                 string       `json:"origin"` // "Home", "Feishu", "Telegram", "Webhook", "Slack", ...
+	ChannelLabel           string       `json:"channel_label,omitempty"`
+	ExternalKey            string       `json:"external_key,omitempty"`
+	SessionID              string       `json:"session_id,omitempty"` // CLI agent session ID for multi-turn resume
+	SessionCacheGeneration string       `json:"session_cache_generation,omitempty"`
+	ThreadID               string       `json:"thread_id,omitempty"` // optional link to live coveui/core Thread
+	LastDistilledMsgID     string       `json:"last_distilled_msg_id,omitempty"`
+	LastUserMsgAt          time.Time    `json:"last_user_msg_at,omitempty"`
+	HandoverSummary        string       `json:"handover_summary,omitempty"`
+	Messages               []BotMessage `json:"messages,omitempty"`
+	UpdatedAt              time.Time    `json:"updated_at"`
+}
+
+func (m BotMessage) IsLocalRequest() bool {
+	return m.Kind == "user" && m.Sender == "Owner · Cove" && m.Channel == "" && !strings.HasPrefix(m.ID, "in-")
+}
+
+// EditableMessageIndex limits replacement to a local request and its own reply.
+// A reset, automation, approval or other delivery must never be truncated.
+func (c BotChat) EditableMessageIndex() int {
+	i := len(c.Messages) - 1
+	if i >= 0 && c.Messages[i].Kind == "assistant" {
+		reply := c.Messages[i]
+		trigger, _, _ := reply.ResolveTrigger(reply.Text)
+		if reply.Streaming || trigger != "" || reply.ItemRef != "" || reply.WorkerRef != "" || reply.Channel != "" {
+			return -1
+		}
+		i--
+	}
+	if i < 0 {
+		return -1
+	}
+	m := c.Messages[i]
+	if !m.IsLocalRequest() || (strings.TrimSpace(m.Text) == "" && len(m.Attachments) == 0) {
+		return -1
+	}
+	return i
 }
 
 // EffectiveLastUserMsgAt returns the timestamp of the most recent real user message

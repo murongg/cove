@@ -90,9 +90,10 @@ type botsUIState struct {
 	showClosed            bool
 
 	// Retained draft signals so inputs never lose focus across rebuilds.
-	composerDraft     *ui.Signal[string]
-	composerDraftKey  string
-	composerDrafts    map[string]string
+	composerDraft    *ui.Signal[string]
+	composerDraftKey string
+	*botDraft
+	composerDrafts    map[string]*botDraft
 	mentionSel        *ui.Signal[int]
 	mentionDismissed  bool
 	mentionForceOpen  bool
@@ -119,15 +120,12 @@ type botsUIState struct {
 	forceScroll    map[string]bool
 	transcriptHold func()
 	quote          quoteComposer
-	quoteChat      string
 
 	// P0/P1 UI state: collapsible worklog, per-chat unread dots, composer attachments.
-	expandedWorklog     map[string]bool
-	unreadChats         map[string]int
-	composerAttachments []Attachment
-	composerAttachMap   map[string][]Attachment
-	tidyBusy            bool
-	distillDismissed    map[string]time.Time
+	expandedWorklog  map[string]bool
+	unreadChats      map[string]int
+	tidyBusy         bool
+	distillDismissed map[string]time.Time
 
 	// Create Group modal state.
 	createGroupOpen    *ui.Signal[bool]
@@ -268,6 +266,8 @@ func (a *App) ensureBotsState() *botsUIState {
 			inspectorTab:          ui.NewSignal(botInspHome),
 			memoryFileTab:         ui.NewSignal(botMemSoul),
 			composerDraft:         ui.NewSignal(""),
+			botDraft:              &botDraft{},
+			composerDrafts:        make(map[string]*botDraft),
 			mentionSel:            ui.NewSignal(0),
 			customDecision:        ui.NewSignal(""),
 			soulDraft:             ui.NewSignal(""),
@@ -475,6 +475,30 @@ func (st *botsUIState) captureComposerDraftKey() {
 	st.composerDraftKey = st.currentComposerKey()
 }
 
+// Each draft owns its attachments so late picker and clipboard callbacks can
+// only modify the draft that initiated them, even after a switch or send.
+type botDraft struct {
+	text                string
+	quoted              messageQuote
+	composerAttachments []Attachment
+	edit                *botMessageEdit
+}
+
+func (st *botsUIState) saveDraft() *botDraft {
+	st.botDraft.text = st.composerDraft.Peek()
+	st.quoted = st.quote.signal().Peek()
+	return st.botDraft
+}
+
+func (st *botsUIState) loadDraft(d *botDraft) {
+	if d == nil {
+		d = &botDraft{}
+	}
+	st.botDraft = d
+	st.composerDraft.Set(d.text)
+	st.quote.signal().Set(d.quoted)
+}
+
 // syncComposerDraft saves the current unsent draft and attachments under the
 // previous conversation key and restores those saved for targetKey.
 func (st *botsUIState) syncComposerDraft(targetKey string) {
@@ -485,31 +509,11 @@ func (st *botsUIState) syncComposerDraft(targetKey string) {
 		return
 	}
 	if st.composerDraftKey != "" {
-		if st.composerDrafts == nil {
-			st.composerDrafts = make(map[string]string)
-		}
-		if txt := st.composerDraft.Peek(); txt != "" {
-			st.composerDrafts[st.composerDraftKey] = txt
-		} else {
-			delete(st.composerDrafts, st.composerDraftKey)
-		}
-		if st.composerAttachMap == nil {
-			st.composerAttachMap = make(map[string][]Attachment)
-		}
-		if len(st.composerAttachments) > 0 {
-			st.composerAttachMap[st.composerDraftKey] = cloneAttachments(st.composerAttachments)
-		} else {
-			delete(st.composerAttachMap, st.composerDraftKey)
-		}
+		st.composerDrafts[st.composerDraftKey] = st.saveDraft()
 	}
 	st.composerDraftKey = targetKey
-	if targetKey != "" {
-		st.composerDraft.Set(st.composerDrafts[targetKey])
-		st.composerAttachments = cloneAttachments(st.composerAttachMap[targetKey])
-	} else {
-		st.composerDraft.Set("")
-		st.composerAttachments = nil
-	}
+	st.loadDraft(st.composerDrafts[targetKey])
+	delete(st.composerDrafts, targetKey)
 	st.mentionDismissed = false
 	st.mentionForceOpen = false
 	st.mentionLastInput = st.composerDraft.Peek()
@@ -522,15 +526,13 @@ func (st *botsUIState) clearComposerDraft(targetKey string) {
 	if st == nil {
 		return
 	}
-	if targetKey != "" {
-		delete(st.composerDrafts, targetKey)
-		delete(st.composerAttachMap, targetKey)
-	}
+	delete(st.composerDrafts, targetKey)
 	if targetKey == "" || st.composerDraftKey == targetKey || st.currentComposerKey() == targetKey {
-		if st.composerDraft != nil {
-			st.composerDraft.Set("")
+		if st.edit != nil {
+			st.finishEdit()
+		} else {
+			st.loadDraft(nil)
 		}
-		st.composerAttachments = nil
 	}
 }
 
@@ -539,13 +541,9 @@ func (st *botsUIState) deleteComposerDraft(key string) {
 		return
 	}
 	delete(st.composerDrafts, key)
-	delete(st.composerAttachMap, key)
 	if st.composerDraftKey == key {
 		st.composerDraftKey = ""
-		if st.composerDraft != nil {
-			st.composerDraft.Set("")
-		}
-		st.composerAttachments = nil
+		st.loadDraft(nil)
 	}
 }
 
@@ -558,17 +556,8 @@ func (st *botsUIState) deleteComposerDraftsByPrefix(prefix string) {
 			delete(st.composerDrafts, k)
 		}
 	}
-	for k := range st.composerAttachMap {
-		if strings.HasPrefix(k, prefix) {
-			delete(st.composerAttachMap, k)
-		}
-	}
 	if strings.HasPrefix(st.composerDraftKey, prefix) {
-		st.composerDraftKey = ""
-		if st.composerDraft != nil {
-			st.composerDraft.Set("")
-		}
-		st.composerAttachments = nil
+		st.deleteComposerDraft(st.composerDraftKey)
 	}
 }
 
@@ -1446,6 +1435,7 @@ type botTriggerSnapshot struct {
 }
 
 type botAssistantBodySnapshot struct {
+	retry        bool
 	locale       string
 	workdir      string
 	bodyText     string
@@ -1473,6 +1463,10 @@ func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir s
 		failed:    m.Failed,
 		workerRef: m.WorkerRef,
 		itemRef:   m.ItemRef,
+	}
+	if st.edit == nil && !m.Streaming {
+		chat, i := a.editableBotChat(b)
+		snap.retry = i >= 0 && i+1 < len(chat.Messages) && chat.Messages[i+1].ID == m.ID
 	}
 	if q := st.questions[m.ID]; q != nil {
 		q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
@@ -1520,6 +1514,7 @@ func snapshotBotWorklogKey(m bots.BotMessage) string {
 }
 
 type botMsgSnapshot struct {
+	editable        bool
 	id              string
 	kind            string
 	triggerKind     string
@@ -1581,6 +1576,10 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 		offerStatus:     m.OfferStatus,
 		workerRef:       m.WorkerRef,
 		itemRef:         m.ItemRef,
+	}
+	if m.Kind == "user" && st.edit == nil {
+		chat, i := a.editableBotChat(b)
+		snap.editable = i >= 0 && chat.Messages[i].ID == m.ID
 	}
 	if q := st.questions[m.ID]; q != nil {
 		q.cards = slices.DeleteFunc(q.cards, func(card *QuestionCardState) bool {
@@ -1652,10 +1651,6 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 		list.FollowEnd().Key("bots-scroll-" + scrollKey).TrackScroll(scrollSt)
 		hold := list.HoldPlace
 		st.transcriptHold = hold
-		if st.quoteChat != scrollKey {
-			st.quoteChat = scrollKey
-			st.quote = quoteComposer{}
-		}
 		st.quote.scroll = scrollSt
 		st.quote.jump = func(q messageQuote) bool {
 			if q.file {
@@ -1795,6 +1790,11 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 		st.activeChat = chatID
 	}
 	scrollKey := "chat:" + botID + ":" + chatID
+	// A peer may have removed the selected conversation without calling openBotChat.
+	if st.composerDraftKey != scrollKey {
+		st.activeBotID, st.viewKind = botID, botViewChat
+		st.syncComposerDraft(scrollKey)
+	}
 
 	lookupBotChat := func() (*bots.Bot, *bots.BotChat) {
 		curBot := mgr.BotByID(botID)
@@ -1975,6 +1975,9 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
 					ui.Dynamic(func() {
 						a.sig.botsRev.Get()
+						if st.edit != nil && st.edit.queueKey == "" {
+							a.renderMessageEditBanner(pal, scrollKey, a.t("chat.editing"), func() { st.cancelEdit(); a.markBots() })
+						}
 						if len(st.composerAttachments) > 0 {
 							a.renderAttachmentStrip(pal, "bots-comp-att-"+botID, st.composerAttachments, true, func(attID string) {
 								st.composerAttachments = slices.DeleteFunc(st.composerAttachments, func(att Attachment) bool { return att.ID == attID })
@@ -2003,6 +2006,9 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							return a.handleBotComposerPaste(c, text)
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyUp && k.Mods == 0 && st.composerDraft.Peek() == "" && len(st.composerAttachments) == 0 && st.quote.signal().Peek().id == "" {
+								return a.beginBotEdit("")
+							}
 							if k.Key != ui.KeyEnter {
 								return false
 							}
@@ -2075,6 +2081,9 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 										a.openBotAttachmentPicker()
 									})
 
+								if st.edit != nil {
+									return
+								}
 								components.IconButton(pal, a.t("bots.quickWorker"), icons.branch, false).
 									Key("bots-quick-wk").
 									Tooltip(a.t("bots.quickWorker")).
@@ -2219,12 +2228,12 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 					return botMsgSnapshot{id: msgID}
 				}
 				return a.snapshotBotMessage(curBot, m)
-			}, func(_ botMsgSnapshot) {
+			}, func(snap botMsgSnapshot) {
 				curBot, m, workdir, ok := lookup()
 				if !ok || curBot == nil {
 					return
 				}
-				a.renderBotMessage(pal, curBot, m, workdir)
+				a.renderBotMessage(pal, curBot, m, workdir, snap.editable)
 			})
 			return
 		}
@@ -2299,13 +2308,13 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 				if !ok || curBot == nil {
 					return
 				}
-				a.renderBotAssistantTail(pal, curBot, m, snap.bodyText, snap.tailText, workdir)
+				a.renderBotAssistantTail(pal, curBot, m, snap.bodyText, snap.tailText, workdir, snap.retry)
 			})
 		})
 	})
 }
 
-func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots.BotMessage, fullBodyText, tailText, workdir string) {
+func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots.BotMessage, fullBodyText, tailText, workdir string, canRetry bool) {
 	if strings.TrimSpace(tailText) != "" {
 		if m.Failed {
 			a.botQuoteSelection(pal, selectableMessage(tailText, pal.Danger), m, b.Name)
@@ -2314,8 +2323,12 @@ func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots
 		}
 	}
 	a.renderBotQuestions(pal, m.ID)
-	if !m.Streaming && strings.TrimSpace(fullBodyText) != "" {
-		a.renderBotMessageCopyAction(pal, "bot-msg-"+m.ID, fullBodyText, false)
+	if !m.Streaming {
+		var retry func()
+		if canRetry {
+			retry = func() { a.retryBotReply(m.ID) }
+		}
+		a.renderBotMessageCopyAction(pal, "bot-msg-"+m.ID, fullBodyText, retry)
 	}
 	if m.WorkerRef != "" {
 		for _, wk := range b.Workers {
@@ -2405,7 +2418,7 @@ func (a *App) renderBotContextResetDivider(pal components.Palette, keyPrefix str
 		}
 	})
 }
-func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string) {
+func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMessage, workdir string, editable bool) {
 	switch m.Kind {
 	case bots.MessageKindContextReset:
 		a.renderBotContextResetDivider(pal, "bot-", m)
@@ -2471,8 +2484,12 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 					}
 					a.botQuoteSelection(pal, selectableMessage(text, pal.Text), m, sender)
 				})
-				a.renderBotMessageCopyAction(pal, "bot-user-"+m.ID, m.Text, true)
 			}
+			var edit func()
+			if editable {
+				edit = func() { a.beginBotEdit(m.ID) }
+			}
+			a.renderBotUserActions(pal, "bot-user-"+m.ID, m.Text, edit)
 		})
 	default:
 		ui.Column().Key("amsg-"+m.ID).Group().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -2491,7 +2508,7 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 			}, func(prose string) {
 				a.renderBotMarkdown(pal, b, m, workdir, prose)
 			})
-			a.renderBotAssistantTail(pal, b, m, bodyText, tailText, workdir)
+			a.renderBotAssistantTail(pal, b, m, bodyText, tailText, workdir, false)
 		})
 	}
 }
@@ -2929,59 +2946,78 @@ func (a *App) renderBotTriggerHeader(pal components.Palette, keyPrefix string, m
 	})
 }
 
-func (a *App) renderBotMessageCopyAction(pal components.Palette, copyKey, text string, isUser bool) {
-	if strings.TrimSpace(text) == "" {
+func (a *App) renderBotUserActions(pal components.Palette, copyKey, text string, edit func()) {
+	canCopy := strings.TrimSpace(text) != ""
+	if !canCopy && edit == nil {
 		return
 	}
 	c := ui.Current()
-	// Subscribing to chatRev (bumped by markCopied) updates only the Copy -> Copied
-	// morph without bumping botsRev or disturbing active text selection/scroll.
 	ui.Dynamic(func() {
 		_ = a.sig.chatRev.Get()
 		_ = a.sig.locale.Get()
-		copied := a.isCopied(copyKey)
-		if isUser {
-			ui.Row().Key("act-"+copyKey).Style(
-				s.Padding(2, 0, 0, 0), s.Gap(2), s.Align(s.Center), s.NoShrink(true),
-				s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1)), components.HoverTransition,
-			).Children(func() {
+		ui.Row().Key("act-"+copyKey).Style(
+			s.Padding(2, 0, 0, 0), s.Gap(2), s.Align(s.Center), s.NoShrink(true),
+			s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1)), components.HoverTransition,
+		).Children(func() {
+			if canCopy {
 				icon, label := icons.copyIcon, a.t("chat.copyMessage")
-				if copied {
+				if a.isCopied(copyKey) {
 					icon, label = icons.check, a.t("common.copied")
 				}
 				components.IconButton(pal, label, icon, false).Key("copy-" + copyKey).OnClick(func() {
 					c.WriteClipboard(text)
 					a.markCopied(copyKey)
 				})
-			})
-			return
-		}
+			}
+			if edit != nil {
+				components.IconButton(pal, a.t("chat.editLast"), icons.edit, false).Key("edit-" + copyKey).OnClick(edit)
+			}
+		})
+	})
+}
+
+func (a *App) renderBotMessageCopyAction(pal components.Palette, copyKey, text string, retry func()) {
+	canCopy := strings.TrimSpace(text) != ""
+	if !canCopy && retry == nil {
+		return
+	}
+	c := ui.Current()
+	// Update Copy -> Copied without disturbing active text selection or scroll.
+	ui.Dynamic(func() {
+		_ = a.sig.chatRev.Get()
+		_ = a.sig.locale.Get()
+		copied := a.isCopied(copyKey)
 		ui.Row().Key("act-"+copyKey).Style(
 			s.Gap(4), s.Align(s.Center), s.Opacity(0.48),
 			s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1)), components.HoverTransition,
 		).Children(func() {
-			attrs := []s.Attr{
-				s.Padding(3, 7), s.Radius(7), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer),
-				components.HoverTransition, components.PressScale(0.96),
-			}
-			if copied {
-				attrs = append(attrs, s.Background(pal.SuccessBg))
-			} else {
-				attrs = append(attrs, s.Hover(s.Background(pal.SurfaceHover)))
-			}
-			btn := ui.ButtonBase().Key("copy-" + copyKey).Style(attrs...).Label(a.t("chat.copyResponse"))
-			btn.Children(func() {
-				ic, fg, lbl := icons.copyIcon, pal.TextMuted, a.t("chat.copyResponse")
-				if copied {
-					ic, fg, lbl = icons.check, pal.Success, a.t("common.copied")
+			if canCopy {
+				attrs := []s.Attr{
+					s.Padding(3, 7), s.Radius(7), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					components.HoverTransition, components.PressScale(0.96),
 				}
-				ui.Icon(ic).Style(s.FontSize(11), s.TextColor(fg)).ContentTransition(ui.ContentTransition{})
-				ui.Text(lbl).Style(s.FontSize(11), s.TextColor(fg), s.SingleLine(true))
-			})
-			btn.OnClick(func() {
-				c.WriteClipboard(text)
-				a.markCopied(copyKey)
-			})
+				if copied {
+					attrs = append(attrs, s.Background(pal.SuccessBg))
+				} else {
+					attrs = append(attrs, s.Hover(s.Background(pal.SurfaceHover)))
+				}
+				btn := ui.ButtonBase().Key("copy-" + copyKey).Style(attrs...).Label(a.t("chat.copyResponse"))
+				btn.Children(func() {
+					ic, fg, lbl := icons.copyIcon, pal.TextMuted, a.t("chat.copyResponse")
+					if copied {
+						ic, fg, lbl = icons.check, pal.Success, a.t("common.copied")
+					}
+					ui.Icon(ic).Style(s.FontSize(11), s.TextColor(fg)).ContentTransition(ui.ContentTransition{})
+					ui.Text(lbl).Style(s.FontSize(11), s.TextColor(fg), s.SingleLine(true))
+				})
+				btn.OnClick(func() {
+					c.WriteClipboard(text)
+					a.markCopied(copyKey)
+				})
+			}
+			if retry != nil {
+				components.GhostButton(pal, a.t("chat.retryResponse"), icons.refresh, pal.TextMuted, false).Key("retry-" + copyKey).OnClick(retry)
+			}
 		})
 	})
 }
@@ -3312,7 +3348,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					continue
 				}
 				if m.Kind == "user" {
-					a.renderBotMessage(pal, &bots.Bot{}, m, "")
+					a.renderBotMessage(pal, &bots.Bot{}, m, "", false)
 					return
 				}
 				mb := mgr.BotByID(m.BotID)
@@ -3353,7 +3389,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 								a.renderBotMarkdown(pal, mb, m, "", m.Text)
 							}
 							if !m.Streaming {
-								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, false)
+								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, nil)
 							}
 						})
 					}
@@ -3811,6 +3847,10 @@ func (a *App) sendBotChatPrompt(botID, chatID string) {
 	txt := strings.TrimSpace(st.composerDraft.Peek())
 	atts := cloneAttachments(st.composerAttachments)
 	if txt == "" && len(atts) == 0 {
+		return
+	}
+	if st.edit != nil && st.edit.queueKey == "" {
+		a.sendBotEdit(botID, chatID, st.edit, st.quote.signal().Peek().prompt(txt), atts)
 		return
 	}
 	txt = st.quote.take(txt)
