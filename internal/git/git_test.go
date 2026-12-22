@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,19 @@ func initSyntheticRepo(t *testing.T) string {
 	run("add", "hello.go", "remove_me.txt")
 	run("commit", "-m", "initial commit")
 	return dir
+}
+
+func TestWorkspacePaths(t *testing.T) {
+	root := initSyntheticRepo(t)
+	for path, body := range map[string]string{".gitignore": "ignored.txt\n", "ignored.txt": "", "new file.txt": ""} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths, err := WorkspacePaths(t.Context(), root)
+	if err != nil || !slices.Contains(paths, "hello.go") || !slices.Contains(paths, "new file.txt") || slices.Contains(paths, "ignored.txt") {
+		t.Fatalf("paths: %q, %v", paths, err)
+	}
 }
 
 func TestRemoveWorktreeProtectsLocalWork(t *testing.T) {

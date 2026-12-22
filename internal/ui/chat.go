@@ -1326,6 +1326,15 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 		return hasRepos, effectiveMode, repo, base
 	}
 
+	workspaceDir := func(mode NewSessionMode, repo Repo) string {
+		switch mode {
+		case NewSessionQuick:
+			return ""
+		case NewSessionExistingWorktree:
+			return expandHome(tab.TargetWorktreePath)
+		}
+		return expandHome(repo.Path)
+	}
 	ui.Column().Key("blank-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 		ui.ScrollView().Key("blank-scroll-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Padding(32, 24)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
@@ -1501,7 +1510,18 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 			})
 		})
 
-		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true), style.Gap(8)).Children(func() {
+			mentions := newMentionMenu(promptSig)
+			ui.Dynamic(func() {
+				var root string
+				if strings.Contains(promptSig.Get(), "@") {
+					a.sig.chatRev.Get()
+					a.sig.sidebarRev.Get()
+					_, mode, repo, _ := resolveMode()
+					root = workspaceDir(mode, repo)
+				}
+				mentions.render(a, pal, pane, tab, nil, tab.NewProvider, root)
+			})
 			surface := components.ComposerSurface(pal).
 				Style(
 					style.MaxWidth(740),
@@ -1576,6 +1596,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						return ok
 					}).
 					OnTextKey(func(k ui.TextKey) bool {
+						if mentions.handle(k) {
+							return true
+						}
 						if k.Key != ui.KeyEnter {
 							return false
 						}
@@ -1592,6 +1615,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						a.Sync()
 						return true
 					})
+				mentions.area = area
 				area.Key("new-ta-" + tab.ID).
 					Label(a.t("blank.placeholder")).
 					Style(components.ComposerInputStyle(pal))
@@ -1756,14 +1780,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							if model.Provider == "" {
 								return
 							}
-							workDir := repo.Path
-							switch effectiveMode {
-							case NewSessionQuick:
-								workDir = ""
-							case NewSessionExistingWorktree:
-								workDir = tab.TargetWorktreePath
-							}
-							workDir = expandHome(workDir)
+							workDir := workspaceDir(effectiveMode, repo)
 							modelWrap := ui.Box().Key("blank-mdl-" + tab.ID)
 							modelWrap.Children(func() {
 								active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID
@@ -4345,10 +4362,12 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					}
 				})
 
+				mentions := newMentionMenu(composerSig)
 				ui.Dynamic(func() {
 					_ = a.sig.locale.Get()
 					a.renderGoalFallback(pal, pane, tab, t)
 					a.renderSlashCommandMenu(pal, pane, tab, t, composerSig)
+					mentions.render(a, pal, pane, tab, t, t.Provider, expandHome(t.WorktreePath))
 				})
 
 				surface := components.ComposerSurface(pal).
@@ -4426,7 +4445,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							return ok
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
-							if a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
+							if mentions.handle(k) || a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
 								return true
 							}
 							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 && tab.quote.signal().Peek().id == "" {
@@ -4458,6 +4477,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							}
 							return true
 						})
+					mentions.area = area
 					tab.quote.area = area
 					ui.Watch(func() *messageEdit {
 						_ = a.sig.chatRev.Get()

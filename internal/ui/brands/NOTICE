@@ -90,6 +90,10 @@ Factory Droid
 https://factory.com/favicon.svg
 The Factory symbol from the published favicon is cropped to the mark and tinted for the current theme.
 
+Google Drive and Google Calendar (SVG Logos / Gil Barbara, CC0 1.0)
+https://github.com/gilbarbara/logos
+Simplified masks, gradients and lettering for the native menu renderer.
+
 Connector Brand Marks (brands/connectors/*.svg)
 - svgl (https://github.com/pheralb/svgl, MIT License): GitHub, Vercel, Cloudflare, Supabase, Neon, Netlify, GitLab, Upstash/Context7, Slack, Sentry, Datadog, PostHog, Linear, Atlassian, Notion, ClickUp, Telegram, Discord, Model Context Protocol.
 - Simple Icons (https://github.com/simple-icons/simple-icons, CC0 1.0): Intercom, Zendesk, Figma, Jira, Confluence, Bitbucket, Gitee.

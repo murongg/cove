@@ -39,6 +39,7 @@ type iconSet struct {
 	pause        *ui.SVG
 	resume       *ui.SVG
 	paperclip    *ui.SVG
+	puzzle       *ui.SVG
 	edit         *ui.SVG
 	send         *ui.SVG
 	closeX       *ui.SVG
@@ -141,6 +142,7 @@ func loadIcons() iconSet {
 		pause:        loadSVG("lucide/pause"),
 		resume:       loadSVG("lucide/play"),
 		paperclip:    loadSVG("lucide/paperclip"),
+		puzzle:       loadSVG("lucide/puzzle"),
 		edit:         loadSVG("lucide/pencil"),
 		send:         loadSVG("lucide/send"),
 		closeX:       loadSVG("lucide/x"),

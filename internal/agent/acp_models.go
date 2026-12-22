@@ -144,6 +144,10 @@ func (rpc modelProbeRPC) call(method string, params any) (json.RawMessage, error
 
 // Model probes issue one request at a time and have their own short-lived process.
 func withModelProbe[T any](ctx context.Context, cmd *agentProcess, probe func(modelProbeRPC) ([]T, error)) ([]T, error) {
+	return withProbeLimit(ctx, cmd, defaultAgentLineLimit, probe)
+}
+
+func withProbeLimit[T any](ctx context.Context, cmd *agentProcess, maxLine int, probe func(modelProbeRPC) ([]T, error)) ([]T, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -189,7 +193,7 @@ func withModelProbe[T any](ctx context.Context, cmd *agentProcess, probe func(mo
 	replies := make(chan acpMessage, 8)
 	go func() {
 		defer close(replies)
-		scanLines(stdout, func(line string) {
+		scanLinesWithLimit(stdout, maxLine, func(line string) {
 			var msg acpMessage
 			if json.Unmarshal([]byte(line), &msg) != nil || msg.Method != "" || len(msg.ID) == 0 {
 				return

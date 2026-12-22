@@ -7,13 +7,12 @@ import (
 	"strings"
 )
 
-func fetchCodexAppServerModels(ctx context.Context, bin, workDir string) ([]ModelChoice, error) {
-	req := RunRequest{Provider: ProviderCodex, WorktreePath: workDir}
+func withCodexProbe[T any](ctx context.Context, bin string, req RunRequest, maxLine int, probe func(modelProbeRPC) ([]T, error)) ([]T, error) {
 	cmd, err := newCLIProcess(req, bin, buildCodexAppServerArgs(req), nil)
 	if err != nil {
 		return nil, err
 	}
-	return withModelProbe(ctx, cmd, func(rpc modelProbeRPC) ([]ModelChoice, error) {
+	return withProbeLimit(ctx, cmd, maxLine, func(rpc modelProbeRPC) ([]T, error) {
 		if _, err := rpc.call("initialize", map[string]any{
 			"clientInfo": map[string]any{"name": "cove", "version": "1.0.0"},
 		}); err != nil {
@@ -22,7 +21,13 @@ func fetchCodexAppServerModels(ctx context.Context, bin, workDir string) ([]Mode
 		if err := rpc.notify("initialized"); err != nil {
 			return nil, err
 		}
+		return probe(rpc)
+	})
+}
 
+func fetchCodexAppServerModels(ctx context.Context, bin, workDir string) ([]ModelChoice, error) {
+	req := RunRequest{Provider: ProviderCodex, WorktreePath: workDir}
+	return withCodexProbe(ctx, bin, req, defaultAgentLineLimit, func(rpc modelProbeRPC) ([]ModelChoice, error) {
 		models := []ModelChoice{{Label: "Default (CLI)", IconKind: "codex"}}
 		seen := map[string]bool{"": true}
 		cursors := map[string]bool{"": true}
