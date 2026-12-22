@@ -1232,6 +1232,7 @@ func TestRemoteBotContextResetDividerDistillStatusAndModelPicker(t *testing.T) {
 }
 
 func TestRemoteBotsQueueStripAndAutoDrain(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
 	app, tester := newHeadlessApp(true, "zh-Hans")
 
 	tmp := t.TempDir()
