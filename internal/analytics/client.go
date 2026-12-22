@@ -72,12 +72,17 @@ func (c *Client) Track(name, locale string, turn Turn) {
 }
 
 func (c *Client) run(ctx context.Context) {
+	var pausedUntil time.Time
 	for {
 		var first event
 		select {
 		case <-ctx.Done():
 			return
 		case first = <-c.queue:
+		}
+		// Drain events during an outage so recovery never triggers a backlog.
+		if time.Now().Before(pausedUntil) {
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -88,24 +93,34 @@ func (c *Client) run(ctx context.Context) {
 		for range min(len(c.queue), 19) {
 			batch = append(batch, <-c.queue)
 		}
-		c.send(ctx, batch)
+		if !c.send(ctx, batch) {
+			pausedUntil = time.Now().Add(time.Minute)
+		}
 	}
 }
 
-func (c *Client) send(ctx context.Context, batch []event) {
+func (c *Client) send(ctx context.Context, batch []event) (ok bool) {
+	// A panic in the optional reporting transport must not terminate Cove.
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
 	body, err := json.Marshal(batch)
 	if err != nil {
-		return
+		return false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// The OpenPanel header selects a different compatibility parser.
 	req.Header.Set("trackdock-client-id", c.publicID)
-	// Delivery is best effort. Never retry activity after consent changes.
-	if resp, err := c.http.Do(req); err == nil {
-		resp.Body.Close()
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false
 	}
+	resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }

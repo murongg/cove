@@ -94,6 +94,48 @@ func TestAnalyticsOptOutDuringSetup(t *testing.T) {
 	}
 }
 
+func TestAnalyticsStalledRequestDoesNotBlockChat(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	defer close(release)
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.AppVersion = "v1.2.3"
+	app.StartAnalytics(server.URL+"/track", "td_pub_mock")
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("analytics request never reached the mock service")
+	}
+	for range 200 {
+		app.track("diff_opened")
+	}
+	runner := &mockQueueRunner{started: make(chan *controllableTurn, 1)}
+	app.Runner = runner
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = t.TempDir()
+	th.Messages = nil
+	app.activeTab().ComposerInput = "mock task"
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Send"); err != nil {
+		t.Fatal(err)
+	}
+	turn := waitTurnStart(t, tester, runner.started)
+	close(turn.release)
+	frameUntil(t, tester, "chat completion", func() bool { return th.RunHandle == nil })
+	if !tester.HasText("Finished: mock task") || app.pendingToast != "" {
+		t.Fatal("expected the chat response without an analytics error")
+	}
+}
+
 func TestAnalyticsDesktopEvents(t *testing.T) {
 	requests := make(chan string, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
