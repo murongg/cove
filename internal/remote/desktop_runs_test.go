@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,58 @@ import (
 
 	"cove/internal/agent"
 )
+
+type timerRunner struct{}
+
+func (*timerRunner) Watch(ctx context.Context, yield func([]agent.Schedule) bool) {
+	yield([]agent.Schedule{{ID: "mock-timer", Name: "Check build"}})
+	<-ctx.Done()
+}
+
+func (r *timerRunner) Start(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	emit(agent.Event{Kind: agent.EventSession, SessionID: "chat", SessionTimers: r})
+	emit(agent.Event{Kind: agent.EventDone})
+	close(done)
+	return agent.NewRunHandle(nil, done), nil
+}
+
+func TestDesktopSessionTimers(t *testing.T) {
+	server := newDesktopRuns(filepath.Join(t.TempDir(), "runs"), &timerRunner{})
+	defer server.close()
+	srv := httptest.NewServer(server)
+	defer srv.Close()
+	c := NewDesktopClient(shortPreferences(t), "")
+	c.http.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	id := NewDesktopRunID()
+	req := agent.RunRequest{ThreadID: "thread", Provider: agent.ProviderQwen, Prompt: "Check build"}
+	if err := c.Start(ctx, id, DesktopRunRequest{RunRequest: req}); err != nil {
+		t.Fatal(err)
+	}
+	var session agent.Event
+	if err := c.Watch(ctx, id, func(ev DesktopEvent) {
+		if ev.Agent != nil && ev.Agent.Kind == agent.EventSession {
+			session = *ev.Agent
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.Acknowledge(id)
+	if session.SessionTimers == nil {
+		t.Fatal("missing live timer stream after journal replay")
+	}
+	var jobs []agent.Schedule
+	session.SessionTimers.Watch(ctx, func(rows []agent.Schedule) bool { jobs = rows; return false })
+	if len(jobs) != 1 || jobs[0].ID != "mock-timer" {
+		t.Fatalf("unexpected timers: %+v", jobs)
+	}
+	c.CloseThread(req.ThreadID)
+	session.SessionTimers.Watch(ctx, func([]agent.Schedule) bool { t.Error("closed thread still has timers"); return false })
+}
 
 type approvalRunner struct {
 	starts atomic.Int32

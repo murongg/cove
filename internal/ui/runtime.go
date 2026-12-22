@@ -1273,9 +1273,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		a.applyGoalReport(th, msg, ev)
 		return
 	}
-	// Claude repeats the session ID on each chunk. A pending fork still
-	// needs the acknowledgement even when the ID happens to be unchanged.
-	if ev.Kind == agent.EventSession && ev.SessionID == th.SessionID && !th.ForkPending {
+	// Claude repeats the ID on each chunk. Forks and new ACP workers can
+	// still require a fresh binding even when the session ID is unchanged.
+	if ev.Kind == agent.EventSession && ev.SessionID == th.SessionID && !th.ForkPending && ev.SessionTimers == th.sessionTimers {
 		return
 	}
 	defer func() {
@@ -1323,9 +1323,8 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.handoff = nil
 		}
 		a.setThreadSession(th, ev.SessionID)
-		if ev.SessionID != "" && th.sessionTimers != ev.SessionTimers {
+		if ev.SessionID != "" {
 			th.sessionTimers = ev.SessionTimers
-			bumpSig(th.sessionRev)
 		}
 
 	case agent.EventSessionConfig:

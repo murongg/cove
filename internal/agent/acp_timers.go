@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -8,15 +9,37 @@ import (
 	"time"
 )
 
+// TimerSource publishes replacement snapshots until the worker exits or the pane detaches.
+type TimerSource interface {
+	Watch(context.Context, func([]Schedule) bool)
+}
+
 // SessionTimers lives with a pooled CLI, including the idle time between turns.
 // Only its stdout reader writes. Each pane observes an immutable snapshot.
 type SessionTimers struct {
 	provider Provider
 	session  string
+	done     <-chan struct{}
 	pending  map[string]acpUpdate
 	mu       sync.Mutex
 	jobs     []Schedule
 	changed  chan struct{}
+}
+
+func (t *SessionTimers) Watch(ctx context.Context, yield func([]Schedule) bool) {
+	for ctx.Err() == nil {
+		rows, changed := t.Snapshot()
+		if !yield(rows) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.done:
+			return
+		case <-changed:
+		}
+	}
 }
 
 func (t *SessionTimers) Snapshot() ([]Schedule, <-chan struct{}) {
