@@ -10,6 +10,31 @@ import (
 	"time"
 )
 
+func TestGrokSessionSchedules(t *testing.T) {
+	n := grokACPConfig(RunRequest{}).Notification
+	var snapshots [][]Schedule
+	for _, raw := range []string{
+		`{"sessionId":"other","update":{"sessionUpdate":"scheduled_task_created","task_id":"foreign","next_fire_at":2200000000000}}`,
+		`{"sessionId":"chat","update":{"sessionUpdate":"scheduled_task_created","task_id":"a","human_schedule":"every minute","next_fire_at":2200000000000}}`,
+		`{"sessionId":"chat","update":{"sessionUpdate":"scheduled_task_fired","task_id":"a","next_fire_at":"2099-01-01T10:00:00Z"}}`,
+		`{"sessionId":"chat","update":{"sessionUpdate":"scheduled_task_created","id":"b","next_fire_at":2200000000}}`,
+		`{"sessionId":"chat","update":{"sessionUpdate":"scheduled_task_deleted","task_id":"a"}}`,
+		`{"sessionId":"chat","update":{"sessionUpdate":"scheduled_task_fired","id":"b"}}`,
+	} {
+		n("session/update", "chat", json.RawMessage(raw), func(e Event) {
+			if e.Kind != EventSchedules || e.SessionID != "chat" {
+				t.Fatalf("wrong event %+v", e)
+			}
+			snapshots = append(snapshots, e.Schedules)
+		})
+	}
+	if len(snapshots) != 5 || len(snapshots[0]) != 1 || snapshots[0][0].ID != "a" || snapshots[0][0].Next.UnixMilli() != 2200000000000 ||
+		len(snapshots[1]) != 1 || snapshots[1][0].Next.Year() != 2099 || snapshots[1][0].Rule != "every minute" ||
+		len(snapshots[2]) != 2 || len(snapshots[3]) != 1 || len(snapshots[4]) != 0 {
+		t.Fatalf("unexpected schedules: %+v", snapshots)
+	}
+}
+
 func TestGrokAdvertisedDefaultAuthentication(t *testing.T) {
 	t.Setenv("XAI_API_KEY", "")
 	for _, method := range []string{"grok.com", "xai.api_key"} {

@@ -41,10 +41,16 @@ type desktopRuns struct {
 	mu          sync.Mutex
 	active      map[string]*desktopRun
 	threads     map[string]string
+	timers      map[string]desktopTimerFeed
 	hookTokens  map[string]string
 	hookThreads map[string]string
 	closed      bool
 	wg          sync.WaitGroup
+}
+
+type desktopTimerFeed struct {
+	runID  string
+	source agent.TimerSource
 }
 
 type desktopQuestionRequest struct {
@@ -78,6 +84,7 @@ func newDesktopRuns(root string, runner agent.Runner) *desktopRuns {
 		mux:         http.NewServeMux(),
 		active:      make(map[string]*desktopRun),
 		threads:     make(map[string]string),
+		timers:      make(map[string]desktopTimerFeed),
 		hookTokens:  make(map[string]string),
 		hookThreads: make(map[string]string),
 	}
@@ -96,6 +103,7 @@ func newDesktopRuns(root string, runner agent.Runner) *desktopRuns {
 	s.mux.HandleFunc("POST /runs/{id}/action", s.action)
 	s.mux.HandleFunc("DELETE /runs/{id}", s.acknowledge)
 	s.mux.HandleFunc("DELETE /threads/{id}", s.closeThread)
+	s.mux.HandleFunc("GET /threads/{id}/timers/{run}", s.watchTimers)
 	return s
 }
 
@@ -200,6 +208,17 @@ func (s *desktopRuns) execute(ctx context.Context, id string, req agent.RunReque
 	last := agent.Event{Kind: agent.EventDone, Outcome: agent.TurnInterrupted}
 	var lastMu sync.Mutex
 	handle, err := s.runner.Start(ctx, req, func(ev agent.Event) {
+		var timerThread string
+		if ev.Kind == agent.EventSession && ev.SessionTimers != nil && ev.SessionID != "" {
+			// The process can outlive its turn journal. Keep the live source
+			// private to this thread and expose only its binding in the journal.
+			s.mu.Lock()
+			if s.threads[req.ThreadID] == id && ctx.Err() == nil {
+				timerThread = req.ThreadID
+				s.timers[timerThread] = desktopTimerFeed{id, ev.SessionTimers}
+			}
+			s.mu.Unlock()
+		}
 		if ev.Kind == agent.EventDone {
 			lastMu.Lock()
 			last = ev
@@ -238,7 +257,7 @@ func (s *desktopRuns) execute(ctx context.Context, id string, req agent.RunReque
 		if ev.Kind == agent.EventApproval && ev.ApprovalID != "" {
 			run.approvals[ev.ApprovalID] = false
 		}
-		run.emit(DesktopEvent{Agent: &ev, StructuredQuestion: structured})
+		run.emit(DesktopEvent{Agent: &ev, StructuredQuestion: structured, TimerThreadID: timerThread})
 	})
 	run.mu.Lock()
 	run.handle = handle
@@ -555,12 +574,29 @@ func (s *desktopRuns) acknowledge(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *desktopRuns) watchTimers(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	feed, ok := s.timers[r.PathValue("id")]
+	s.mu.Unlock()
+	if !ok || feed.runID != r.PathValue("run") {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	enc := json.NewEncoder(w)
+	controller := http.NewResponseController(w)
+	feed.source.Watch(r.Context(), func(rows []agent.Schedule) bool {
+		return enc.Encode(rows) == nil && controller.Flush() == nil
+	})
+}
+
 func (s *desktopRuns) closeThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.mu.Lock()
 	run := s.active[s.threads[id]]
 	delete(s.hookThreads, s.hookTokens[id])
 	delete(s.hookTokens, id)
+	delete(s.timers, id)
 	s.mu.Unlock()
 	if run != nil && run.legacy != nil {
 		run.legacy.CloseThread(id)
