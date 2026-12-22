@@ -2635,6 +2635,70 @@ func TestChannelOfferStatus(t *testing.T) {
 	}
 }
 
+func TestBotStreamApprovalLocale(t *testing.T) {
+	a, tt := newHeadlessApp(false, "fr")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Test Bot", Provider: "claude", PermissionMode: "Ask for approval"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callbacks := make(chan func(agent.Event), 1)
+	decisions := make(chan agent.ApprovalDecision, 1)
+	done := make(chan struct{})
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		callbacks <- emit
+		return agent.NewInteractiveRunHandle(func() {}, done, func(_ string, dec agent.ApprovalDecision) bool {
+			decisions <- dec
+			return true
+		}), nil
+	})
+	deny := a.t("bots.hook.deny")
+	a.startBotChatTurn(b, b.Chats[0].ID, "Request approval")
+	defer func() {
+		close(done)
+		key := a.botRunKey(botViewChat, b.ID+":"+b.Chats[0].ID)
+		frameUntil(t, tt, "bot stream cleanup", func() bool { return !a.isBotRunActive(key) })
+	}()
+	var emit func(agent.Event)
+	select {
+	case emit = <-callbacks:
+	case <-time.After(2 * time.Second):
+		t.Fatal("bot stream did not start")
+	}
+	// Model a callback overlapping a tracked frame without racing the test renderer.
+	runs := 0
+	frame := ui.NewMemo(func() int {
+		runs++
+		if runs == 1 {
+			emit(agent.Event{Kind: agent.EventApproval, ApprovalID: "test-approval", ApprovalHeadline: "Test tool"})
+		}
+		return runs
+	})
+	frame.Get()
+	tt.SetLocale("en")
+	if frame.Get() != 1 {
+		t.Error("stream callback subscribed the frame to the UI locale")
+	}
+	cur := mgr.BotByID(b.ID)
+	if len(cur.Items) != 1 || len(cur.Items[0].Suggestions) != 2 || cur.Items[0].Suggestions[1] != deny {
+		t.Fatalf("expected a localized approval card, got %+v", cur.Items)
+	}
+	a.resolveBotItem(cur, cur.Items[0], deny)
+	select {
+	case dec := <-decisions:
+		if dec != agent.ApprovalDeny {
+			t.Errorf("denial after locale change returned %v", dec)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval was not resolved")
+	}
+}
+
 func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2721,19 +2785,16 @@ func TestDesktopBotGroupChatApprovalFlow(t *testing.T) {
 				t.Fatal("expected group turn RunRequest.HookURL to be populated")
 			}
 
-			// Wait for the Needs-You approval item to be created instead of silently denied.
-			frameUntil(t, tt, "group approval item", func() bool {
-				cur := mgr.BotByID(b.ID)
-				return cur != nil && len(cur.Items) > 0
-			})
+			// The manager creates the item before appending its card to the group transcript.
+			allow := a.t("bots.hook.allow")
+			frameUntil(t, tt, "group approval button", func() bool { return tt.HasText(allow) })
 			select {
 			case dec := <-decCh:
 				t.Fatalf("group approval resolved prematurely with %v before user clicked", dec)
 			default:
 			}
 
-			tt.Frame()
-			if err := tt.Click(a.t("bots.hook.allow")); err != nil {
+			if err := tt.Click(allow); err != nil {
 				t.Fatalf("expected inline approval Allow button in group chat: %v", err)
 			}
 			tt.Frame()

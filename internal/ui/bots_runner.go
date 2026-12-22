@@ -14,6 +14,7 @@ import (
 	"cove/internal/bots"
 	"cove/internal/core"
 	"cove/internal/git"
+	"cove/internal/i18n"
 )
 
 type botRunEntry struct {
@@ -302,6 +303,8 @@ func (a *App) runBotStream(
 	st := a.ensureBotsState()
 	runID := st.runs.set(runKey, cancel)
 	questions := &botQuestions{}
+	// Locale reads register MyGo dependencies, so capture it before leaving the UI thread.
+	locale := a.lang()
 	a.markBots()
 
 	go func() {
@@ -354,7 +357,7 @@ func (a *App) runBotStream(
 		if prepare != nil {
 			prepare(ctx, &req)
 			if ctx.Err() != nil {
-				stoppedTxt := a.t("bots.runStopped")
+				stoppedTxt := i18n.T(locale, "bots.runStopped")
 				elapsedMS := time.Since(startedAt).Milliseconds()
 				onUpdate(func(m *bots.BotMessage) {
 					m.Streaming = false
@@ -414,7 +417,7 @@ func (a *App) runBotStream(
 					return
 				}
 				// Interactive approval: surface a structured Needs-You card in the Bot chat/inbox.
-				a.handleBotStreamApproval(req.ThreadID, ev, func(allow bool) {
+				a.handleBotStreamApproval(req.ThreadID, locale, ev, func(allow bool) {
 					go func(id string, ok bool) {
 						<-handleReady
 						if handleRef != nil {
@@ -487,7 +490,7 @@ func (a *App) runBotStream(
 			case agent.EventStatus:
 				label := strings.TrimSpace(ev.Text)
 				if ev.StatusKey != "" {
-					label = strings.TrimSpace(a.tf(ev.StatusKey, ev.StatusArgs))
+					label = strings.TrimSpace(i18n.Tf(locale, ev.StatusKey, ev.StatusArgs))
 				}
 				if label != "" {
 					lastStatus = label
@@ -499,7 +502,7 @@ func (a *App) runBotStream(
 				}
 			case agent.EventGoalFallback:
 				failed = true
-				fallback := a.t("goal.tuiOnly")
+				fallback := i18n.T(locale, "goal.tuiOnly")
 				onUpdate(func(m *bots.BotMessage) {
 					m.Failed = true
 					m.Text = fallback
@@ -528,7 +531,7 @@ func (a *App) runBotStream(
 				// auto-distill scheduling once per turn so the second event
 				// never triggers a redundant distillation pass.
 				finishOnce.Do(func() {
-					emptyTxt := a.t("bots.runEmptyOutput")
+					emptyTxt := i18n.T(locale, "bots.runEmptyOutput")
 					elapsedMS := time.Since(startedAt).Milliseconds()
 					var finalBotID, finalText string
 					onUpdate(func(m *bots.BotMessage) {
@@ -565,7 +568,7 @@ func (a *App) runBotStream(
 		})
 		if startErr != nil {
 			close(handleReady)
-			failTxt := a.tf("bots.runStartFailed", map[string]any{"provider": string(req.Provider), "err": startErr.Error()})
+			failTxt := i18n.Tf(locale, "bots.runStartFailed", map[string]any{"provider": string(req.Provider), "err": startErr.Error()})
 			onUpdate(func(m *bots.BotMessage) {
 				m.Streaming = false
 				m.Failed = true
@@ -588,7 +591,7 @@ func (a *App) runBotStream(
 		done := finished
 		textMu.Unlock()
 		if !done {
-			stoppedTxt := a.t("bots.runStopped")
+			stoppedTxt := i18n.T(locale, "bots.runStopped")
 			elapsedMS := time.Since(startedAt).Milliseconds()
 			onUpdate(func(m *bots.BotMessage) {
 				m.Streaming = false
@@ -1206,7 +1209,7 @@ func appendBotApprovalMessage(mgr *bots.Manager, b *bots.Bot, groupID, chatID, t
 
 // handleBotStreamApproval bridges a bidirectional CLI EventApproval (Claude
 // stream-json / Codex app-server) into a Needs-You BotItem approval card.
-func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve func(bool)) {
+func (a *App) handleBotStreamApproval(threadID, locale string, ev agent.Event, resolve func(bool)) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil {
 		resolve(false)
@@ -1247,7 +1250,7 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 	chatID, workerID, groupID, origin := resolveBotApprovalContext(mgr, b, target, "Tool approval")
 	streamKey := "stream:" + ev.ApprovalID
 	a.ensureBotsState().runs.setApproval(streamKey, resolve)
-	promptTitle := a.tf("bots.hook.promptTitle", map[string]any{"headline": headline})
+	promptTitle := i18n.Tf(locale, "bots.hook.promptTitle", map[string]any{"headline": headline})
 	it, err := mgr.CreateItem(b.ID, bots.BotItem{
 		Kind:           bots.ItemKindApproval,
 		Title:          promptTitle,
@@ -1256,7 +1259,7 @@ func (a *App) handleBotStreamApproval(threadID string, ev agent.Event, resolve f
 		HookApprovalID: streamKey,
 		ChatID:         chatID,
 		WorkerID:       workerID,
-		Suggestions:    []string{a.t("bots.hook.allow"), a.t("bots.hook.deny")},
+		Suggestions:    []string{i18n.T(locale, "bots.hook.allow"), i18n.T(locale, "bots.hook.deny")},
 	})
 	if err != nil {
 		a.ensureBotsState().runs.resolveApproval(streamKey, false)
@@ -1382,7 +1385,12 @@ func (a *App) resolveBotItem(b *bots.Bot, it bots.BotItem, choice string) {
 
 	// 1. Unblock any waiting CLI PreToolUse hook, bidirectional stream EventApproval,
 	// or a Resident-owned approval whose callback lives in the background daemon.
-	allow := !isBotItemDenied(choice, a.t("bots.hook.deny"), a.t("bots.actionDeny"))
+	// Approval cards retain their original [allow, deny] labels across locale changes.
+	var cardDeny string
+	if it.Kind == bots.ItemKindApproval && it.HookApprovalID != "" && len(it.Suggestions) == 2 {
+		cardDeny = it.Suggestions[1]
+	}
+	allow := !isBotItemDenied(choice, cardDeny, a.t("bots.hook.deny"), a.t("bots.actionDeny"))
 	if !a.resolveLocalBotApproval(it.HookApprovalID, allow) && a.resident != nil && a.resident.client != nil {
 		client := a.resident.client
 		botID, itemID := b.ID, it.ID
