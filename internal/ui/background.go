@@ -87,7 +87,9 @@ func (a *App) ResumeBackgroundRuns() {
 				th.Elapsed = formatRunningElapsed(time.Since(th.StartedAt))
 			}
 			run := a.attachBackgroundRun(th, msg)
-			_ = json.Unmarshal(msg.backgroundRun.Request, &run.request)
+			if len(msg.backgroundRun.Request) > 0 {
+				_ = json.Unmarshal(msg.backgroundRun.Request, &run.request)
+			}
 			run.started.Store(true)
 			close(run.ready)
 			go a.watchBackgroundRun(th, msg, run, turnDiffBaseline{}, true, nil)
@@ -194,6 +196,11 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 		defer run.cancelStart()
 	}
 	emit := func(ev remote.DesktopEvent) {
+		// Even if the journal disappears on reconnect, receiving an event
+		// proves the original submission reached the service.
+		if run.request.ThreadID != "" {
+			run.request = agent.RunRequest{}
+		}
 		a.postOnUI(func() {
 			if th.background != run || run.ctx.Err() != nil || a.threadByID(th.ID) != th {
 				return
@@ -238,6 +245,15 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 				return
 			}
 			event := *ev.Agent
+			if event.Kind == agent.EventBackgroundTasks && len(event.Tasks) > 0 && th.Provider == ProviderOpenCode && len(msg.backgroundRun.Request) > 0 {
+				// Once OpenCode has scheduled work, a missing journal must never
+				// resubmit the original prompt. Keep only the ID for reconnection.
+				saved := *msg.backgroundRun
+				saved.Request = nil
+				msg.backgroundRun = &saved
+				th.savedMsgFP = ""
+				a.savePreferences()
+			}
 			if event.Kind == agent.EventDone {
 				a.finishBackgroundRun(th, msg, run, baseline, event)
 				return

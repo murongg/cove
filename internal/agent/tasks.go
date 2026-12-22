@@ -11,9 +11,13 @@ import (
 // BackgroundTask identifies a provider-owned task within the current run.
 // IDs are opaque provider handles, never operating-system process IDs.
 type BackgroundTask struct {
-	ID     string `json:"task_id"`
-	ToolID string `json:"tool_use_id"`
-	Label  string `json:"description"`
+	ID        string `json:"task_id"`
+	ToolID    string `json:"tool_use_id"`
+	Label     string `json:"description"`
+	Timer     string `json:"timer,omitempty"` // Current state; delivery can precede execution.
+	Trigger   string `json:"trigger,omitempty"`
+	Run       int64  `json:"run,omitempty"`
+	ShellStop bool   `json:"shell_stop,omitempty"`
 }
 
 func uniqueTasks(tasks []BackgroundTask) []BackgroundTask {
@@ -43,9 +47,18 @@ func (l *taskList) replace(tasks []BackgroundTask) bool {
 }
 
 func (l *taskList) contains(id string) bool {
+	return l.lookup(id).ID != ""
+}
+
+func (l *taskList) lookup(id string) BackgroundTask {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return id != "" && slices.ContainsFunc(l.tasks, func(task BackgroundTask) bool { return task.ID == id })
+	for _, t := range l.tasks {
+		if t.ID == id {
+			return t
+		}
+	}
+	return BackgroundTask{}
 }
 
 func (l *taskList) active() bool {

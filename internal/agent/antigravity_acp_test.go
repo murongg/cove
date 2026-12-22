@@ -270,6 +270,22 @@ func runFixtureACPServer() {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/prompt":
+			if scenario == "opencode_background" || scenario == "opencode_timer" {
+				update := func(data string) {
+					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": sid, "update": json.RawMessage(data)}})
+				}
+				if scenario == "opencode_timer" {
+					update(`{"sessionUpdate":"tool_call_update","toolCallId":"mock-schedule","status":"completed","rawOutput":{"metadata":{"toolCalls":[{"tool":"automation.create","status":"completed","input":{"trigger":{"type":"at"},"action":{"type":"prompt"}}}]}}}`)
+				} else if strings.Contains(string(msg.Params), "follow up") {
+					update(`{"sessionUpdate":"agent_message_chunk","text":"follow-up received"}`)
+				} else {
+					update(`{"sessionUpdate":"tool_call","toolCallId":"mock-tool","kind":"execute","title":"watch mock build"}`)
+					update(`{"sessionUpdate":"tool_call_update","toolCallId":"mock-tool","status":"completed","rawOutput":{"metadata":{"status":"running","shellID":"sh_mock"}}}`)
+					update(`{"sessionUpdate":"agent_message_chunk","text":"waiting"}`)
+				}
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]string{"stopReason": "end_turn"}})
+				continue
+			}
 			if scenario == "fixture_cli_modes" || scenario == "opencode_modes" {
 				write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
 					"sessionId": sid,

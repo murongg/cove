@@ -2730,7 +2730,7 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 		_ = a.sig.locale.Get()
 		trackRev(&t.turnRev)
 		if m.activityComplete && m.ThinkingLive && len(t.tasks) > 0 {
-			return a.t("chat.replyComplete")
+			return a.t("chat.monitoringTasks")
 		}
 		if !m.ThinkingLive {
 			return a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})

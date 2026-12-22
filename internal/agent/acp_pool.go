@@ -476,7 +476,8 @@ func startACPWithPool(
 	onEvent func(Event),
 ) (*RunHandle, error) {
 	pooled := pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession
-	if !pooled && !supportsACPCLISessions(req.Provider) {
+	monitorOpenCode := req.Provider == ProviderOpenCode && req.MonitorTasks
+	if !pooled && !supportsACPCLISessions(req.Provider) && !monitorOpenCode {
 		return startACP(ctx, binPath, cfg, req, onEvent)
 	}
 	if strings.TrimSpace(cfg.Label) == "" {
@@ -534,6 +535,13 @@ func startACPWithPool(
 		faultCh         = make(chan error, 1)
 	)
 	mimoDrain := newMiMoCodeDrain(req.Provider)
+	var background openCodeTasks
+	if monitorOpenCode {
+		background.ctx = runCtx
+		background.api = openCodeTaskAPI(req, binPath)
+		background.prompts = make(chan []map[string]any)
+		background.started = time.Now().UnixMilli()
+	}
 
 	var cancelOnce sync.Once
 	var checkedIn atomic.Bool
@@ -631,7 +639,7 @@ func startACPWithPool(
 				upd.SessionUpdate != "available_commands_update" {
 				return
 			}
-			if supportsACPCLISessions(req.Provider) {
+			if supportsACPCLISessions(req.Provider) || monitorOpenCode {
 				sid := req.SessionID
 				if active := worker.session.Load(); active != nil && !replaying {
 					sid = active.SessionID
@@ -717,6 +725,9 @@ func startACPWithPool(
 				}
 			case "tool_call", "tool_call_update":
 				processACPToolUpdate(&toolsMu, tools, upd, formatTool, emit, emitImages)
+				if tool := tools[upd.ToolCallID]; monitorOpenCode && tool != nil && upd.Meta.Child.ID == "" {
+					background.observe(upd, firstNonEmpty(tool.command, tool.title, tool.label))
+				}
 			}
 		}
 
@@ -967,6 +978,11 @@ func startACPWithPool(
 				}
 			}
 			if doneEvent.Outcome == "" {
+				if monitorOpenCode {
+					if err := background.wait(runCtx, req, sid, worker, emit); err != nil {
+						return fmt.Errorf("OpenCode background tasks: %w", err)
+					}
+				}
 				emit(Event{Kind: EventTurnCompleted})
 			}
 			return nil
@@ -1010,14 +1026,35 @@ func startACPWithPool(
 	}()
 
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithTaskStop(func(id string) bool {
+			session := worker.session.Load()
+			if !monitorOpenCode || session == nil || runCtx.Err() != nil {
+				return false
+			}
+			ctx, cancel := context.WithTimeout(runCtx, 10*time.Second)
+			defer cancel()
+			return background.stop(ctx, session.SessionID, id, func(child string) bool {
+				// OpenCode's session/close interrupts the named child on the owning ACP server.
+				resp, err := worker.callRPC(ctx, "session/close", map[string]string{"sessionId": child})
+				return err == nil && resp.Error == nil
+			})
+		}).
 		WithSteer(func(prompt string, images []string) bool {
+			if background.ready.Load() {
+				select {
+				case background.prompts <- buildACPPromptBlocks(prompt, images):
+					return true
+				case <-runCtx.Done():
+					return false
+				}
+			}
 			steeringMu.Lock()
 			defer steeringMu.Unlock()
 			sid := steeringSession.Load()
 			return sid != nil && worker.steer(steeringCtx, *sid, prompt, images)
 		}).
 		WithSteerCheck(func() bool {
-			return steeringSession.Load() != nil && steeringCtx.Err() == nil
+			return background.ready.Load() || (steeringSession.Load() != nil && steeringCtx.Err() == nil)
 		}), nil
 }
 

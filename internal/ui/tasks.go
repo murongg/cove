@@ -28,11 +28,30 @@ func (a *App) renderAgentTasks(pal components.Palette, pane *ChatPane, tab *Chat
 				ui.Column().Key(key+"-"+task.ID).Style(style.Width(style.Fill), style.Gap(4), style.Padding(4, 0)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 						ui.Text(label).Style(style.FontSize(12), style.TextColor(pal.Text), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
-						components.GhostButton(pal, a.t("chat.stopTask"), nil, pal.Danger, false).Key(key + "-stop-" + task.ID).
-							OnClick(func() { a.stopAgentTask(t, task.ID) })
+						button := a.t("chat.stopTask")
+						if task.Timer != "" {
+							button = a.t("goal.pause")
+						}
+						if t.Provider != ProviderOpenCode || task.CanStopOpenCode() {
+							components.GhostButton(pal, button, nil, pal.Danger, false).Key(key + "-stop-" + task.ID).
+								OnClick(func() { a.stopAgentTask(t, task.ID) })
+						}
 					})
-					ui.Text(func() string { a.trackChat(&t.outputRev); return t.taskOutput(task) }).Selectable().
-						Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextSecondary))
+					if task.Timer != "" {
+						status := a.t("chat.taskScheduled")
+						switch task.Timer {
+						case "fired", "draining":
+							status = a.t("chat.taskFired")
+						case "cron", "every":
+							status = a.t("chat.taskRepeating")
+						case "event":
+							status = a.t("chat.taskEvent")
+						}
+						ui.Text(status).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+					} else if task.ToolID != "" || t.Provider != ProviderOpenCode {
+						ui.Text(func() string { a.trackChat(&t.outputRev); return t.taskOutput(task) }).Selectable().
+							Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextSecondary))
+					}
 				})
 			}
 		})
