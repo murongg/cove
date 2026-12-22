@@ -29,13 +29,14 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 	type scope struct {
 		provider Provider
 		session  string
+		timers   *agent.SessionTimers
 	}
 	current := ui.NewMemo(func() scope {
 		a.trackChat(&t.sessionRev)
 		if t.IsDemo || t.ForkPending || t.SessionID == "" {
 			return scope{}
 		}
-		return scope{t.Provider, t.SessionID}
+		return scope{t.Provider, t.SessionID, t.sessionTimers}
 	})
 	key := "timer-" + pane.ID + "-" + tab.ID
 	ui.DynamicOn(current.Get, func(src scope) {
@@ -67,6 +68,28 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 					stop = a.uiCtx.After(delay, func() { bumpSig(reload) })
 				})
 			})
+		case ProviderQwen:
+			if src.timers == nil {
+				return
+			}
+			ctx, cancel := context.WithCancel(a.lifecycleContext())
+			ui.OnCleanup(cancel)
+			go func() {
+				for {
+					rows, changed := src.timers.Snapshot()
+					a.postOnUI(func() {
+						if ctx.Err() == nil {
+							jobs = rows
+							bumpSig(updated)
+						}
+					})
+					select {
+					case <-ctx.Done():
+						return
+					case <-changed:
+					}
+				}
+			}()
 		case ProviderClaude:
 		default:
 			return

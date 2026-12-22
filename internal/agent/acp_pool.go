@@ -192,6 +192,7 @@ type acpPersistentWorker struct {
 
 	commands acpCommandSet
 	session  atomic.Pointer[acpSessionResult]
+	timers   atomic.Pointer[SessionTimers]
 	modeMu   sync.Mutex
 	lastMode string
 	canSteer bool
@@ -236,6 +237,11 @@ func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*ac
 	go func() {
 		defer ioWG.Done()
 		defer close(w.stdoutEOF)
+		defer func() {
+			if timers := w.timers.Load(); timers != nil {
+				timers.replace(nil)
+			}
+		}()
 		scanLines(stdout, func(line string) {
 			line = strings.TrimSpace(line)
 			if line == "" {
@@ -276,6 +282,13 @@ func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*ac
 					w.sink.mu.RUnlock()
 					if fn != nil {
 						fn(msg)
+					} else if timers := w.timers.Load(); timers != nil && msg.Method == "session/update" {
+						// A session can wake up while the worker is between user turns.
+						var env acpUpdateEnvelope
+						var upd acpUpdate
+						if json.Unmarshal(msg.Params, &env) == nil && json.Unmarshal(env.Update, &upd) == nil {
+							timers.update(env.SessionID, upd)
+						}
 					}
 				}
 				return
@@ -640,6 +653,9 @@ func startACPWithPool(
 					return
 				}
 			}
+			if timers := worker.timers.Load(); timers != nil && !replaying {
+				timers.update(env.SessionID, upd)
+			}
 			if mimoDrain != nil {
 				defer mimoDrain.received()
 			}
@@ -857,7 +873,12 @@ func startACPWithPool(
 				return err
 			}
 			worker.commitSessionSetup(session, &configured)
-			emit(Event{Kind: EventSession, SessionID: sid})
+			if req.Provider == ProviderQwen {
+				if timers := worker.timers.Load(); timers == nil || timers.session != sid {
+					worker.timers.Store(&SessionTimers{provider: req.Provider, session: sid})
+				}
+			}
+			emit(Event{Kind: EventSession, SessionID: sid, SessionTimers: worker.timers.Load()})
 			titles.bind(sid, "", emit)
 			goals.bind(sid, emit)
 			worker.commands.bind(sid, modes, emit)

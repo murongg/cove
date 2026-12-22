@@ -87,6 +87,7 @@ func (t *Thread) resetAgentSession() {
 	t.cacheGeneration = rand.Text()
 	t.SessionID, t.SessionMode, t.ForkPending = "", "", false
 	t.liveTimers = nil
+	t.sessionTimers = nil
 	t.ContextUsed, t.ContextWindow = 0, 0
 	t.AvailableCommands = nil
 	t.goal, t.goalUnsupported, t.resumeOnQuota = nil, false, false

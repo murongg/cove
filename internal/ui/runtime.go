@@ -1323,6 +1323,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.handoff = nil
 		}
 		a.setThreadSession(th, ev.SessionID)
+		if ev.SessionID != "" && th.sessionTimers != ev.SessionTimers {
+			th.sessionTimers = ev.SessionTimers
+			bumpSig(th.sessionRev)
+		}
 
 	case agent.EventSessionConfig:
 		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
@@ -2434,6 +2438,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		}
 		th.SessionID = sessionID
 		th.liveTimers = nil
+		th.sessionTimers = nil
 		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
 		th.goalFallback = ""
 		th.SessionMode = ""
