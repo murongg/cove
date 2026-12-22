@@ -396,6 +396,9 @@ func (a *App) renderBotInspConnectors(pal components.Palette, b *bots.Bot) {
 			transport = a.tf("bots.apps.multiMCPTarget", map[string]any{"count": len(urls)})
 		}
 		how := a.botConnectorHowToAsk(c.Kind, meta.HowToAsk)
+		if how == "" {
+			how = a.botConnectorDesc(c.Kind, meta.Desc)
+		}
 		how = strings.ReplaceAll(strings.ReplaceAll(how, "{slug}", b.Slug), "{name}", b.Name)
 		how = strings.ReplaceAll(how, "{hook_id}", c.HookID)
 		swSig := ui.NewSignal(c.Enabled)

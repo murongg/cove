@@ -97,6 +97,14 @@ Grok Build 和 OpenCode（2.4.6 及以上，需提供目标元数据）也能实
 
 对话中无法执行命令时，可选择**在 TUI 中打开**。点击终端工具栏的靶心可插入命令，检查后自行按回车提交。多行目标可复制后手动粘贴。使用插件或旧版 CLI 时，请先确认终端命令列表中有对应命令。
 
+### Bot 的 MCP 连接器
+
+在桌面端打开 Bot → **连接器**，按需添加工具。普通对话可通过 Claude Code 或 Codex 使用这些工具，长期目标的后台调研仍与它们隔离。
+
+- **搜索与调研**：DeepWiki 查询公开 GitHub 仓库，Microsoft Learn 检索官方文档，两者均免登录。Tavily 支持浏览器授权，也可在高级设置中填入 API Key。
+- **设计与浏览器**：先在同一主机的 Figma 桌面端启用 MCP 服务。Playwright 需要主机安装 [Playwright MCP](https://github.com/microsoft/playwright-mcp) 和浏览器，`playwright-mcp` 须在 PATH 中。每次启动都使用隔离的浏览器配置。
+- **文档与项目 → 飞书文档 MCP**：在主机安装 [飞书官方 MCP](https://github.com/larksuite/lark-openapi-mcp)，确保 PATH 中有 `lark-mcp`。填写自建应用的 App ID 和 App Secret，授予只读权限并向应用分享所需文档。可将文档或知识库链接发给 Bot 读取。此连接器与收发消息的「飞书 / Lark」独立配置。
+
 ### Bot 长期目标
 
 <img src="assets/bots-showcase.png" alt="Cove 桌面端与移动端 Bots 工作区，展示飞书消息接入、Worktree Worker 审批、长期目标与定时自动化" width="100%" />

@@ -1416,6 +1416,8 @@ func (m *Manager) ConfigureConnectorWithEndpointSecrets(botID string, cfg Connec
 	return m.ConfigureConnector(botID, cfg, merged)
 }
 
+var ErrFeishuDocsCredentials = errors.New("Feishu Docs MCP: missing App ID or App Secret")
+
 // ConfigureConnector enables/updates a connector and stores any provided secret strictly in SecretStore.
 func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretValue string) (ConnectorConfig, error) {
 	if err := m.beginEdit(botID); err != nil {
@@ -1428,6 +1430,25 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 	}
 	cfg.ID = strings.TrimSpace(cfg.ID)
 	existingIdx, prev, hasPrev := findConnectorForConfig(bot, cfg)
+	for _, meta := range ConnectorCatalog() {
+		if meta.Kind != cfg.Kind || meta.StdioCommand == "" {
+			continue
+		}
+		// Publish the same command to the CLI tool list that the agent will run.
+		cfg.Target = meta.StdioCommand
+		settings := map[string]string{"transport": "stdio", "command": meta.StdioCommand, "args": strings.Join(meta.StdioArgs, " ")}
+		if cfg.Kind == ConnectorFeishuDocs {
+			appID := strings.TrimSpace(cfg.Settings["app_id"])
+			if appID == "" || (prev.Settings["app_id"] != appID && strings.TrimSpace(secretValue) == "") {
+				m.endEdit()
+				return ConnectorConfig{}, ErrFeishuDocsCredentials
+			}
+			settings["app_id"] = appID
+		}
+		cfg.Settings = settings
+		cfg.SecretRef = fmt.Sprintf("bot/%s/connector/%s", bot.Slug, cfg.Kind)
+		break
+	}
 	if IsMultiInstanceConnectorKind(cfg.Kind) && cfg.ID == "" {
 		cfg.ID = newConnectorInstanceID(bot, cfg.Kind)
 	}
@@ -1866,18 +1887,10 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 	conns := slices.Clone(bot.Connectors)
 	m.mu.RUnlock()
 
-	defaults := map[ConnectorKind]string{}
+	catalog := map[ConnectorKind]ConnectorMeta{}
 	presetIDByURL := map[ConnectorKind]map[string]string{}
-	authHeaderByKind := map[ConnectorKind]string{}
-	authModeByKind := map[ConnectorKind]ConnectorAuthMode{}
 	for _, meta := range ConnectorCatalog() {
-		if meta.DefaultMCPURL != "" {
-			defaults[meta.Kind] = meta.DefaultMCPURL
-		}
-		if meta.AuthHeader != "" {
-			authHeaderByKind[meta.Kind] = meta.AuthHeader
-		}
-		authModeByKind[meta.Kind] = meta.AuthMode
+		catalog[meta.Kind] = meta
 		if len(meta.MCPPresets) > 0 {
 			pm := map[string]string{}
 			for _, p := range meta.MCPPresets {
@@ -1931,6 +1944,21 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 		if name == "" {
 			name = string(c.Kind)
 		}
+		meta := catalog[c.Kind]
+		if meta.StdioCommand != "" {
+			entry := map[string]any{"type": "stdio", "command": meta.StdioCommand, "args": meta.StdioArgs}
+			if c.Kind == ConnectorFeishuDocs {
+				secret, err := m.secrets.Get(c.SecretRef)
+				if err != nil || secret == "" || c.Settings["app_id"] == "" {
+					recordMCPWarn(name, ErrFeishuDocsCredentials.Error())
+					continue
+				}
+				entry["env"] = map[string]string{"APP_ID": c.Settings["app_id"], "APP_SECRET": secret}
+			}
+			entry["name"] = claimServerName(name)
+			servers = append(servers, entry)
+			continue
+		}
 		// CLI-mode connectors run via local shell executables (injected via FormatConnectedCLIsPrompt)
 		// and must not fall back to an unauthenticated default remote MCP URL.
 		if strings.EqualFold(strings.TrimSpace(c.Settings["transport"]), "cli") {
@@ -1967,8 +1995,8 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 			continue
 		}
 		urls := MCPURLsFromConfig(c)
-		if len(urls) == 0 && defaults[c.Kind] != "" {
-			urls = []string{defaults[c.Kind]}
+		if len(urls) == 0 && meta.DefaultMCPURL != "" {
+			urls = []string{meta.DefaultMCPURL}
 		}
 		if len(urls) == 0 {
 			continue
@@ -1979,7 +2007,7 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 		var isOAuth bool
 		skipDeadOAuthServer := false
 		if c.SecretRef != "" && m.secrets != nil {
-			noAuth := c.Settings["auth"] == "none" || authModeByKind[c.Kind] == ConnectorAuthNone
+			noAuth := c.Settings["auth"] == "none" || meta.AuthMode == ConnectorAuthNone
 			rawSec, err := m.secrets.Get(c.SecretRef)
 			if err != nil {
 				if !noAuth || !errors.Is(err, os.ErrNotExist) {
@@ -2056,7 +2084,7 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 		if skipDeadOAuthServer {
 			continue
 		}
-		authHeader := authHeaderByKind[c.Kind]
+		authHeader := meta.AuthHeader
 		for i, mcpURL := range urls {
 			srvName := name
 			if pid := presetIDByURL[c.Kind][mcpURL]; pid != "" {

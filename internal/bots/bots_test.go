@@ -934,6 +934,91 @@ func TestMCPOAuthScopePriorityPathInsertionAndLocalCLIConnector(t *testing.T) {
 	}
 }
 
+func TestBotMCPPresets(t *testing.T) {
+	secrets := NewMemorySecretStore()
+	mgr, err := NewManager(t.TempDir(), secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(CreateBotInput{Name: "Research", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, endpoint string }{
+		{"deepwiki", "https://mcp.deepwiki.com/mcp"},
+		{"microsoft-learn", "https://learn.microsoft.com/api/mcp"},
+		{"figma", "http://127.0.0.1:3845/mcp"},
+		{"tavily", "https://mcp.tavily.com/mcp/"},
+		{"playwright", ""},
+		{"feishu-docs", ""},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			kind, ok := NormalizeConnectorKind(tc.kind)
+			if !ok || string(kind) != tc.kind {
+				t.Fatalf("missing preset %s", tc.kind)
+			}
+			cfg := ConnectorConfig{Kind: kind, Enabled: true}
+			secret := ""
+			if kind == "tavily" {
+				secret = "test-token"
+			}
+			if kind == "feishu-docs" {
+				cfg.Settings = map[string]string{"app_id": "cli_example"}
+				if _, err := mgr.ConfigureConnector(bot.ID, cfg, ""); err == nil {
+					t.Fatal("accepted missing app secret")
+				}
+				secret = "test-secret"
+			}
+			saved, err := mgr.ConfigureConnector(bot.ID, cfg, secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			servers := mgr.ResolveMCPServers(bot.ID)
+			if len(servers) != 1 {
+				t.Fatalf("servers: %v", servers)
+			}
+			s := servers[0]
+			if s["name"] != tc.kind {
+				t.Fatalf("unexpected server name: %v", s)
+			}
+			if tc.endpoint == "" && (saved.Settings["command"] != s["command"] || saved.Target != s["command"]) {
+				t.Errorf("missing local MCP command in tool list: %v", saved)
+			}
+			switch kind {
+			case "playwright":
+				if s["command"] != "playwright-mcp" || fmt.Sprint(s["args"]) != "[--isolated]" {
+					t.Fatalf("browser: %v", s)
+				}
+			case "feishu-docs":
+				changed := ConnectorConfig{Kind: kind, Settings: map[string]string{"app_id": "cli_other"}}
+				if _, err := mgr.ConfigureConnector(bot.ID, changed, ""); err == nil {
+					t.Error("changing the app ID must require its own secret even when disabled")
+				}
+				env, _ := s["env"].(map[string]string)
+				if s["command"] != "lark-mcp" || fmt.Sprint(s["args"]) != "[mcp --token-mode tenant_access_token -t docx.v1.document.rawContent,wiki.v2.space.getNode]" || env["APP_ID"] != "cli_example" || env["APP_SECRET"] != secret || strings.Contains(fmt.Sprint(saved), secret) {
+					t.Fatalf("docs: %v", s)
+				}
+				if err := secrets.Delete(saved.SecretRef); err != nil {
+					t.Fatal(err)
+				}
+				if len(mgr.ResolveMCPServers(bot.ID)) != 0 {
+					t.Fatal("started without credentials")
+				}
+			default:
+				if s["url"] != tc.endpoint {
+					t.Fatalf("endpoint: %v", s)
+				}
+				if kind == "tavily" && s["headers"].(map[string]string)["Authorization"] != "Bearer test-token" {
+					t.Fatalf("headers: %v", s)
+				}
+			}
+			if err := mgr.RemoveConnector(bot.ID, kind); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestCloudflareMultiMCPPresetsResolution(t *testing.T) {
 	mgr, err := NewManager(t.TempDir(), NewMemorySecretStore())
 	if err != nil {

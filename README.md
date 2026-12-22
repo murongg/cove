@@ -105,6 +105,14 @@ For other agents, click the **Goal mode** label to see this session’s goal com
 
 When a command is unavailable in chat, choose **Open in TUI**. The target in the terminal toolbar lets you insert a command for review. Press Enter to submit it yourself. Multiline goals are copied instead. Check the CLI’s command list first, especially for plugins and older versions.
 
+### Bot MCP connectors
+
+Open **Connectors** in a desktop Bot chat. Claude Code and Codex can use the selected tools in regular chats. Background goal research stays isolated from these connectors.
+
+- **Search & research**: DeepWiki answers questions about public GitHub repositories and Microsoft Learn searches official documentation. Neither requires a login. For Tavily, sign in through the browser or enter an API key in advanced settings.
+- **Design & browser**: Enable the MCP server in Figma Desktop on the same host. For Playwright, install [Playwright MCP](https://github.com/microsoft/playwright-mcp) and a browser on the host, with `playwright-mcp` on PATH. Each launch uses an isolated browser profile.
+- **Docs & Projects → Feishu Docs MCP**: Install [Feishu MCP](https://github.com/larksuite/lark-openapi-mcp) with `lark-mcp` on the host PATH. Enter the app ID and secret, grant read-only access, and share the documents with the app. Give the Bot a document or wiki link to read. The Feishu / Lark messaging channel is configured separately.
+
 ### Long-term Bot goals
 
 <img src="assets/bots-showcase.png" alt="Cove Bots workspace on desktop and mobile with Feishu inbound routing, worktree worker approval, long-term goals, and scheduled automations" width="100%" />

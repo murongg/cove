@@ -1087,6 +1087,64 @@ func TestBotsP0P1WorklogNotificationsAttachmentsChatsOffersAndModals(t *testing.
 	}
 }
 
+func TestBotMCPApps(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "zh-Hans", locale)
+			defer a.Close()
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Assistant", Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.openBotChat(bot.ID, bot.Chats[0].ID)
+			a.openAddConnectorModal()
+			tt.Advance(260 * time.Millisecond)
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			st := a.ensureBotsState()
+			for i, tc := range []struct {
+				cat  string
+				kind bots.ConnectorKind
+			}{{"research", "deepwiki"}, {"design", "playwright"}, {"docs", "feishu-docs"}} {
+				click(a.t("bots.apps.cat." + tc.cat))
+				if tc.kind == "feishu-docs" {
+					st.connectorSearch.Set("feishu")
+					tt.Frame()
+				}
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "mcp-"+tc.cat+"-"+locale+".png"), tt.Image())
+				}
+				click(a.t("bots.apps.addBtn") + " " + a.botConnectorName(tc.kind))
+				if tc.kind == "feishu-docs" {
+					st.connectorAppID.Set("cli_example")
+					st.connectorToken.Set("test-secret")
+					tt.Frame()
+				}
+				if tc.kind != "deepwiki" {
+					if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+						savePNG(t, filepath.Join(dir, "mcp-setup-"+tc.cat+"-"+locale+".png"), tt.Image())
+					}
+					click(a.t("bots.apps.connectSave"))
+				}
+				if got := mgr.ResolveMCPServers(bot.ID); len(got) != i+1 || got[i]["name"] != string(tc.kind) {
+					t.Fatalf("%s: %v", tc.kind, got)
+				}
+			}
+		})
+	}
+}
+
 func TestConnectorBrandLogosContactSheet(t *testing.T) {
 	catalog := bots.ConnectorCatalog()
 	for _, meta := range catalog {
@@ -1111,7 +1169,7 @@ func TestConnectorBrandLogosContactSheet(t *testing.T) {
 			pal := components.NewPalette(tc.dark)
 			tt := ui.NewTester(func() {
 				ui.Box().Style(
-					s.Width(960), s.Height(420), s.Background(pal.Background), s.Padding(24),
+					s.Width(960), s.Height(560), s.Background(pal.Background), s.Padding(24),
 				).Children(func() {
 					ui.Box().Style(
 						s.Width(s.Fill), s.Columns(s.Repeat(5, s.Fr(1))), s.Gap(14),
@@ -1131,7 +1189,7 @@ func TestConnectorBrandLogosContactSheet(t *testing.T) {
 						}
 					})
 				})
-			}, 960, 420)
+			}, 960, 560)
 			tt.Frame()
 			savePNG(t, filepath.Join(dir, "bots-connector-logos-"+tc.name+".png"), tt.Image())
 		})

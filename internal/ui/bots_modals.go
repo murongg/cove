@@ -2476,8 +2476,11 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 			}{
 				{"", "bots.apps.cat.all"},
 				{"coding", "bots.apps.cat.coding"},
+				{"research", "bots.apps.cat.research"},
+				{"design", "bots.apps.cat.design"},
 				{"messaging", "bots.apps.cat.messaging"},
 				{"monitoring", "bots.apps.cat.monitoring"},
+				{"data", "bots.apps.cat.data"},
 				{"docs", "bots.apps.cat.docs"},
 				{"email", "bots.apps.cat.email"},
 				{"support", "bots.apps.cat.support"},
@@ -2868,13 +2871,20 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 
 						ui.ScrollView().Key("conn-config-body-scroll").Style(s.Width(s.Fill), s.MaxHeight(410)).Children(func() {
 							ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(0, 2, 2, 0)).Children(func() {
+								if confMeta.StdioCommand != "" {
+									a.renderConnectorSetupLink(pal, "conn-setup-"+string(confMeta.Kind), confMeta.SetupURL)
+									ui.Text(a.tf("bots.apps.stdioInstall", map[string]any{"command": confMeta.StdioCommand})).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+									ui.Text(strings.Join(append([]string{confMeta.StdioCommand}, confMeta.StdioArgs...), " ")).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text))
+								}
 								switch confMeta.Kind {
-								case bots.ConnectorFeishu:
-									a.renderConnectorSetupLink(pal, "conn-setup-feishu", confMeta.SetupURL)
+								case bots.ConnectorFeishu, bots.ConnectorFeishuDocs:
+									if confMeta.Kind == bots.ConnectorFeishu {
+										a.renderConnectorSetupLink(pal, "conn-setup-feishu", confMeta.SetupURL)
+									}
 									ui.Text(a.t("bots.modal.feishuCredsLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
 									ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 										components.TextField(pal, "conn-feishu-appid", st.connectorAppID, "cli_xxxxxxxx").Style(s.Grow(1))
-										components.TextField(pal, "conn-feishu-secret", st.connectorToken, a.t("bots.modal.feishuSecretPlaceholder")).Style(s.Grow(1))
+										components.TextField(pal, "conn-feishu-secret", st.connectorToken, a.t("bots.modal.feishuSecretPlaceholder")).Password(true).Style(s.Grow(1))
 									})
 								case bots.ConnectorTelegram:
 									a.renderConnectorSetupLink(pal, "conn-setup-telegram", confMeta.SetupURL)
@@ -2895,7 +2905,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 										})
 									}
 									hasCLIMode := len(confMeta.CLIs) > 0
-									if showManualFields {
+									if showManualFields && confMeta.StdioCommand == "" {
 										if hasCLIMode {
 											components.Segmented(pal, st.connectorMode, true, a.t("bots.apps.modeMCP"), a.t("bots.apps.modeCLI"))
 										}
@@ -3055,7 +3065,7 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 											}
 										}
 										target := cfg.Target
-										if confMeta.Kind == bots.ConnectorFeishu && strings.TrimSpace(st.connectorAppID.Peek()) != "" {
+										if confMeta.Kind == bots.ConnectorFeishuDocs || (confMeta.Kind == bots.ConnectorFeishu && strings.TrimSpace(st.connectorAppID.Peek()) != "") {
 											settings["app_id"] = strings.TrimSpace(st.connectorAppID.Peek())
 										}
 										if confMeta.Kind == bots.ConnectorMCP && st.connectorMCPTransport.Peek() == 1 {
@@ -3133,7 +3143,11 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 										cfg.Target = target
 										cfg.Settings = settings
 										if _, err := mgr.ConfigureConnectorWithEndpointSecrets(b.ID, cfg, st.connectorToken.Peek(), endpointTokens); err != nil {
-											a.showToast(err.Error())
+											if errors.Is(err, bots.ErrFeishuDocsCredentials) {
+												a.showToast(a.t("bots.modal.feishuCredsLabel"))
+											} else {
+												a.showToast(err.Error())
+											}
 											a.markBots()
 											return
 										}
