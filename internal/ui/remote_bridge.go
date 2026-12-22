@@ -985,7 +985,7 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 			Enabled:      enabled,
 			Installed:    installed,
 			DefaultModel: m.Label,
-			Models:       core.ConvertAgentModels(a.modelsForProvider(m.Provider)),
+			Models:       core.ConvertAgentModelsLocalized(a.modelsForProvider(m.Provider), a.t),
 			Permissions:  core.ConvertPermissionChoices(agent.Provider(m.Provider), a.t),
 		})
 	}
@@ -1609,11 +1609,12 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	}
 
 	var (
-		wtPath     string
-		branch     string
-		baseBranch string
-		wsMode     WorkspaceMode
-		repoID     string
+		wtPath          string
+		branch          string
+		baseBranch      string
+		wsMode          WorkspaceMode
+		repoID          string
+		createdWorktree bool
 	)
 	switch {
 	case mode == "quick":
@@ -1696,6 +1697,7 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 			}
 			branch = realBranch
 			wtPath = realWT
+			createdWorktree = true
 		}
 	default:
 		wsMode = WorkspaceMainRepo
@@ -1707,6 +1709,9 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 	var created core.Thread
 	if err := d.app.runOnUISync(ctx, true, func() {
 		a := d.app
+		if createdWorktree {
+			a.track("worktree_created")
+		}
 		modelLabel := strings.TrimSpace(in.Model)
 		var modelID string
 		if in.ModelID != nil {

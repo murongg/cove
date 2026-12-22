@@ -37,6 +37,27 @@ func TestMiMoCodeTrailingUpdates(t *testing.T) {
 	})
 }
 
+func TestMiMoBackgroundFollowUpDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		req := RunRequest{Provider: ProviderMiMoCode, MonitorTasks: true}
+		m := newACPTasks(req)
+		m.set("mock", "", "", true)
+		start := time.Now()
+		rpc := func(context.Context, string, any) (acpMessage, error) {
+			m.set("mock", "", "", false)
+			return acpMessage{Result: []byte(`{"stopReason":"end_turn"}`)}, nil
+		}
+		err := m.wait(t.Context(), nil, &acpSessionResult{SessionID: "mock"}, req, acpConfig{}, "", rpc, newMiMoCodeDrain(req.Provider), func(e Event) {
+			if e.Kind == EventTurnCompleted {
+				go m.steer(t.Context(), "follow up", nil)
+			}
+		})
+		if err != nil || time.Since(start) < miMoCodeQuietPeriod {
+			t.Fatalf("lost trailing update window after follow-up: %v, %v", time.Since(start), err)
+		}
+	})
+}
+
 func TestMiMoCodeDrainStopsAtBound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		drain := newMiMoCodeDrain(ProviderMiMoCode)

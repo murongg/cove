@@ -4,6 +4,28 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.50.0 (2026-12-22)
+
+Changes since `v0.49.0`.
+
+- feat(desktop): add Trackdock usage statistics with an opt-out (#343)
+- fix(zcode): distinguish model sources and prefer configured Coding Plans (#340)
+- fix(ui): prevent composer from clipping last-line descenders (#342)
+- fix(git,ui): skip nested linked worktrees and reconcile on parent deletion (#341)
+
+## v0.49.0 (2026-12-21)
+
+Changes since `v0.48.0`.
+
+- feat(ui): quote and annotate selections in Markdown preview and diff panels (#338)
+- fix(bots): isolate composer drafts and attachments per conversation (#334)
+- fix(bots): overhaul auto memory distillation, tidy catch-up, and idle auto-reset (#337)
+- fix(bots): capture and expand tool call output in bot worklog (#336)
+- fix(ui): render checkerboard backdrop and border for transparent inline images (#335)
+- fix(ui): align remote bots sidebar and header with window title bar insets (#333)
+- feat(git,ui): support composite virtual worktrees for multi-repo workspaces (#332)
+- perf(ui): remove message search, turn checkpoints and port polling (#331)
+
 ## v0.48.0 (2026-12-21)
 
 Changes since `v0.47.0`.

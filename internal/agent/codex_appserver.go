@@ -215,6 +215,7 @@ func startCodexAppServerWithArgs(
 		skills           map[string]codexSkill
 		terminals        = codexTerminals{refresh: make(chan struct{}, 1)}
 		processes        = map[string]string{}
+		children         = make(codexChildren)
 		turnDone         = make(chan error, 1)
 		turnActive       atomic.Bool
 		stdoutEOF        = make(chan struct{})
@@ -1050,6 +1051,11 @@ func startCodexAppServerWithArgs(
 						mappedType = "web_search"
 					} else if it.Type == "collabAgentToolCall" {
 						mappedType = "collab_tool_call"
+						if req.MonitorTasks && completed {
+							stateMu.Lock()
+							children.observe(threadID, it.ID, it.Tool, it.Prompt, it.AgentsStates)
+							stateMu.Unlock()
+						}
 					}
 					ci := &codexItem{
 						ID:           it.ID,
@@ -1416,6 +1422,9 @@ func startCodexAppServerWithArgs(
 			}
 
 			var poll <-chan time.Time
+			var shells []BackgroundTask
+			var listFailures int
+			childFailures := make(map[string]int)
 			for {
 				select {
 				case <-goals.timeout.C:
@@ -1450,17 +1459,50 @@ func startCodexAppServerWithArgs(
 				}
 				stateMu.Lock()
 				known := maps.Clone(processes)
+				pending := maps.Clone(children)
 				stateMu.Unlock()
-				if len(known) == 0 {
-					return nil
-				}
 				// Never wait for an RPC from the stdout callback that resolves it.
-				list, ok := terminals.list(runCtx, sid, known)
-				if ok && terminals.replace(list) {
+				if len(known) > 0 {
+					if next, ok := terminals.list(runCtx, sid, known); ok {
+						shells, listFailures = next, 0
+					} else {
+						listFailures++
+						if listFailures >= 3 && len(shells) == 0 && len(pending) == 0 && !turnActive.Load() {
+							return fmt.Errorf("codex app-server: could not verify background terminals")
+						}
+					}
+				}
+				list := pending.snapshot(shells)
+				if terminals.replace(list) {
 					emit(Event{Kind: EventBackgroundTasks, Tasks: list})
 				}
+				if len(pending) > 0 && !turnActive.Load() {
+					for id, child := range pending {
+						result, done := terminals.readChild(runCtx, sid, id, child)
+						if !done && result.ToolError {
+							childFailures[id]++
+							if childFailures[id] < 3 {
+								continue
+							}
+						} else if !done {
+							delete(childFailures, id)
+							continue
+						}
+						delete(childFailures, id)
+						stateMu.Lock()
+						if children[id] == child {
+							delete(children, id)
+						}
+						stateMu.Unlock()
+						delete(pending, id)
+						emit(result)
+					}
+					if next := pending.snapshot(shells); terminals.replace(next) {
+						emit(Event{Kind: EventBackgroundTasks, Tasks: next})
+					}
+				}
 				// A failed refresh is not evidence that an observed terminal exited.
-				if !terminals.active() {
+				if !terminals.active() && listFailures == 0 {
 					if !turnActive.Load() {
 						return nil
 					}

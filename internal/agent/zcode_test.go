@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -487,6 +488,8 @@ func TestZCodeModesPermissionsAndNormalization(t *testing.T) {
 
 func TestZCodeConfigModelsDiscovery(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "")
 	t.Setenv("ZCODE_HOME", home)
 
 	v2Dir := filepath.Join(home, "v2")
@@ -531,6 +534,271 @@ func TestZCodeConfigModelsDiscovery(t *testing.T) {
 	}
 	if models[2].ID != "custom-openai::glm-5.3-custom" || models[2].IconKind != "zcode" {
 		t.Fatalf("expected personal model second, got %+v", models[2])
+	}
+}
+
+func TestZCodePlanAndAPIModelDiscovery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "")
+	t.Setenv("ZCODE_HOME", home)
+	dir := filepath.Join(home, "v2")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"config":{
+		"defaultModelSelection":{"providerId":"GLM","modelId":"GLM-5.3-Flash"},
+		"providerConfigRules":{"providerRules":[
+			{"providerId":"GLM","config":{"access":{"type":"api-key"},"personalModelIds":["GLM-5.3-Flash","glm-5.4"]}},
+			{"providerId":"account:zai-team-coding-plan","enabled":false,"config":{"modelOrder":["GLM-5.3-Flash"]}},
+			{"providerId":"account:bigmodel-individual-coding-plan","config":{"personalModelIds":[],"modelOrder":["GLM-5.3-Flash","GLM-5.3"]}}
+		]},
+		"modelConfigRules":{"providerModelRules":[
+			{"providerId":"account:bigmodel-individual-coding-plan","modelId":"GLM-5.3","config":{"enabled":false}}
+		]}
+	}}`
+	if err := os.WriteFile(filepath.Join(dir, "provider_config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := zcodeSessionInfo{DefaultProvider: "GLM"}
+	sel, ok := info.modelSelection(RunRequest{Model: "glm-5.3-flash"})
+	if !ok || sel["providerId"] != zcodeChinaPlan || sel["modelId"] != "GLM-5.3-Flash" {
+		t.Fatalf("missing session catalog should use configured plan: %v", sel)
+	}
+	info.AvailableModels = []zcodeModelRef{{ProviderID: "GLM", ModelID: "GLM-5.3-Flash"}}
+	if sel, ok := info.modelSelection(RunRequest{Model: "GLM-5.3-Flash"}); !ok || sel["providerId"] != "GLM" {
+		t.Fatalf("unavailable plan must not override live catalog: %v", sel)
+	}
+	choices, err := FetchZCodeModels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, ch := range choices {
+		if strings.Contains(strings.ToLower(ch.ID), "glm-5.3-flash") || strings.Contains(ch.ID, "::") {
+			ids = append(ids, ch.ID)
+		}
+	}
+	want := []string{zcodeChinaPlan + "::GLM-5.3-Flash", "GLM::GLM-5.3-Flash", "GLM::glm-5.4"}
+	if !slices.Equal(ids, want) || choices[0].ID != "" || choices[1].ID != want[0] {
+		t.Fatalf("unexpected ZCode choices: %+v", choices)
+	}
+}
+
+func TestZCodeBundledPlanModels(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ZCODE_HOME", home)
+	t.Setenv("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "")
+	write := func(rel, contents string) string {
+		t.Helper()
+		path := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("v2/provider_config.json", `{"config":{"providerConfigRules":{"providerRules":[
+		{"providerId":"account:bigmodel-individual-coding-plan","config":{"modelOrder":["GLM-5.3","GLM-5.3-Flash"]}},
+		{"providerId":"GLM","config":{"personalModelIds":["glm-5.4"],"access":{"type":"api-key"}}}
+	]},"modelConfigRules":{"providerModelRules":[
+		{"providerId":"account:bigmodel-individual-coding-plan","modelId":"hidden","config":{"enabled":false}}
+	]}}}`)
+	catalog := `{"config":{"providerConfigRules":{"providerRules":[
+		{"providerId":"account:bigmodel-individual-coding-plan","config":{"builtinModelIds":["GLM-5.4","GLM-5.3","hidden"]}},
+		{"providerId":"account:zai-team-coding-plan","config":{"builtinModelIds":["other-account"]}},
+		{"providerId":"account:bigmodel-start-plan","config":{"builtinModelIds":["other-plan"]}}
+	]}}}`
+	bin := filepath.Join(home, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows LookPath only resolves PATHEXT shims, matching npm's zcode.cmd layout.
+		write("bin/node_modules/zcode-app-cli/vendor/provider/zcode-builtin.json", catalog)
+		write("bin/zcode.cmd", "@echo off\r\n")
+	} else {
+		write("pkg/vendor/provider/zcode-builtin.json", catalog)
+		entry := write("pkg/bin/zcode.js", "")
+		if err := os.Symlink(entry, filepath.Join(bin, "zcode")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	check := func(want ...string) {
+		t.Helper()
+		models, err := FetchZCodeModels()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range models {
+			if strings.Contains(m.ID, "::") {
+				got = append(got, m.ID)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("qualified models = %v, want %v", got, want)
+		}
+	}
+	check(zcodeChinaPlan+"::GLM-5.3", zcodeChinaPlan+"::GLM-5.3-Flash", zcodeChinaPlan+"::GLM-5.4", "GLM::glm-5.4")
+	sel, ok := (zcodeSessionInfo{DefaultProvider: "GLM"}).modelSelection(RunRequest{Model: "glm-5.4"})
+	if !ok || sel["providerId"] != zcodeChinaPlan || sel["modelId"] != "GLM-5.4" {
+		t.Fatalf("missing session catalog: %v", sel)
+	}
+	t.Setenv("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", write("override.json", strings.ReplaceAll(catalog, "GLM-5.4", "GLM-new")))
+	check(zcodeChinaPlan+"::GLM-5.3", zcodeChinaPlan+"::GLM-5.3-Flash", zcodeChinaPlan+"::GLM-new", "GLM::glm-5.4")
+
+	// Also verify legacy @zhipu/zcode npm shim discovery.
+	t.Setenv("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "")
+	legacyBin := filepath.Join(home, "legacy-bin")
+	if err := os.MkdirAll(legacyBin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write("legacy-bin/node_modules/@zhipu/zcode/vendor/provider/zcode-builtin.json", strings.ReplaceAll(catalog, "GLM-5.4", "GLM-legacy"))
+	shimName := "zcode"
+	shimBody := "#!/bin/sh\n"
+	if runtime.GOOS == "windows" {
+		shimName = "zcode.cmd"
+		shimBody = "@echo off\r\n"
+	}
+	write(filepath.Join("legacy-bin", shimName), shimBody)
+	t.Setenv("PATH", legacyBin)
+	check(zcodeChinaPlan+"::GLM-5.3", zcodeChinaPlan+"::GLM-5.3-Flash", zcodeChinaPlan+"::GLM-legacy", "GLM::glm-5.4")
+}
+
+func TestZCodeModelDiscoveryEdgeCases(t *testing.T) {
+	t.Run("coding plan api-key rule is labeled and prioritized as Coding Plan", func(t *testing.T) {
+		cfg := `{"config":{"providerConfigRules":{"providerRules":[
+			{"providerId":"GLM","config":{"access":{"type":"api-key"},"personalModelIds":["GLM-5.3"]}},
+			{"providerId":"explicit-plan","config":{"access":{"type":"zhipu-coding-plan-api-key"},"personalModelIds":["GLM-5.3"]}}
+		]}}}`
+		choices := ParseZCodeConfigModels([]byte(cfg))
+		if len(choices) != 2 {
+			t.Fatalf("choices = %+v, want 2", choices)
+		}
+		if choices[0].ID != "explicit-plan::GLM-5.3" || choices[0].SourceLabelKey != zcodePlanLabelKey || choices[0].BareID != "GLM-5.3" {
+			t.Fatalf("expected coding plan api-key rule first with BareID, got %+v", choices[0])
+		}
+		if choices[1].ID != "GLM::GLM-5.3" || choices[1].SourceLabelKey != "model.zcode.apiKey" {
+			t.Fatalf("expected standard api-key rule second, got %+v", choices[1])
+		}
+	})
+
+	t.Run("api-key-only config sets BareID without overriding session DefaultProvider", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "")
+		t.Setenv("ZCODE_HOME", home)
+		dir := filepath.Join(home, "v2")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg := `{"config":{"providerConfigRules":{"providerRules":[
+			{"providerId":"GLM","config":{"access":{"type":"api-key"},"personalModelIds":["GLM-5.3-Flash"]}}
+		]}}}`
+		if err := os.WriteFile(filepath.Join(dir, "provider_config.json"), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		choices, err := FetchZCodeModels()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(choices) < 2 || choices[1].ID != "GLM::GLM-5.3-Flash" || choices[1].BareID != "GLM-5.3-Flash" {
+			t.Fatalf("expected API-key-only choice to set BareID, got %+v", choices)
+		}
+		if matched, _ := choices[1].MatchesModel("GLM-5.3-Flash", ""); !matched {
+			t.Fatalf("expected bare saved model to match API-key-only choice")
+		}
+		// Without session DefaultProvider, bare model resolves to configured API provider.
+		if sel, ok := (zcodeSessionInfo{}).modelSelection(RunRequest{Model: "glm-5.3-flash"}); !ok || sel["providerId"] != "GLM" {
+			t.Fatalf("expected API-key fallback without session default, got %v", sel)
+		}
+		// With an explicit session DefaultProvider, non-plan local config must not override it.
+		if sel, ok := (zcodeSessionInfo{DefaultProvider: "custom-gw"}).modelSelection(RunRequest{Model: "glm-5.3-flash"}); !ok || sel["providerId"] != "custom-gw" {
+			t.Fatalf("non-plan config overrode session DefaultProvider: %v", sel)
+		}
+	})
+
+	t.Run("case-insensitive same-provider dedup and cross-file disable rules", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "")
+		t.Setenv("ZCODE_HOME", home)
+		dir := filepath.Join(home, "v2")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		providerCfg := `{"config":{"providerConfigRules":{"providerRules":[
+			{"providerId":"account:bigmodel-individual-coding-plan","config":{"modelOrder":["glm-5.4","GLM-5.3"],"builtinModelIds":["GLM-5.4","GLM-5.3"]}},
+			{"providerId":"GLM","config":{"access":{"type":"api-key"},"personalModelIds":["GLM-5.1"]}}
+		]}}}`
+		// Disable rules in the second config file with extra whitespace and different case.
+		secondCfg := `{"config":{
+			"providerConfigRules":{"providerRules":[{"providerId":"GLM","enabled":false}]},
+			"modelConfigRules":{"providerModelRules":[{"providerId":" account:bigmodel-individual-coding-plan ","modelId":" glm-5.3 ","config":{"enabled":false}}]}
+		}}`
+		if err := os.WriteFile(filepath.Join(dir, "provider_config.json"), []byte(providerCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(secondCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		choices, err := FetchZCodeModels()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var qualified []ModelChoice
+		for _, ch := range choices {
+			if strings.Contains(ch.ID, "::") {
+				qualified = append(qualified, ch)
+			}
+		}
+		if len(qualified) != 1 || qualified[0].ID != zcodeChinaPlan+"::glm-5.4" || qualified[0].SourceName != "" {
+			t.Fatalf("expected 1 deduped choice without duplicate SourceName, got %+v", qualified)
+		}
+	})
+
+	t.Run("modelSelection falls back to USERPROFILE when HOME and ZCODE_HOME are unset", func(t *testing.T) {
+		profile := t.TempDir()
+		dir := filepath.Join(profile, ".zcode", "v2")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg := `{"config":{"providerConfigRules":{"providerRules":[
+			{"providerId":"account:bigmodel-individual-coding-plan","config":{"modelOrder":["GLM-5.4"]}}
+		]}}}`
+		if err := os.WriteFile(filepath.Join(dir, "provider_config.json"), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		req := RunRequest{
+			Model:       "glm-5.4",
+			Environment: []string{"USERPROFILE=" + profile, "PATH=" + t.TempDir()},
+		}
+		sel, ok := (zcodeSessionInfo{DefaultProvider: "GLM"}).modelSelection(req)
+		if !ok || sel["providerId"] != zcodeChinaPlan || sel["modelId"] != "GLM-5.4" {
+			t.Fatalf("expected USERPROFILE fallback to resolve Coding Plan, got %v (ok=%v)", sel, ok)
+		}
+	})
+}
+
+func TestZCodeBareModelPrefersOfficialPlan(t *testing.T) {
+	available := []zcodeModelRef{
+		{ProviderID: "GLM", ModelID: "glm-5.3"},
+		{ProviderID: zcodeChinaStartPlan, ModelID: "GLM-5.3"},
+		{ProviderID: zcodeGlobalTeamPlan, ModelID: "GLM-5.3"},
+	}
+	for _, tc := range []struct{ input, provider, model string }{
+		{"glm-5.3", zcodeGlobalTeamPlan, "GLM-5.3"},
+		{"GLM::glm-5.3", "GLM", "glm-5.3"},
+		{"GLM/glm-5.3", "GLM", "glm-5.3"},
+	} {
+		sel, ok := resolveZCodeModelSelection(tc.input, available, "GLM")
+		if !ok || sel["providerId"] != tc.provider || sel["modelId"] != tc.model {
+			t.Errorf("%s resolved to %v", tc.input, sel)
+		}
 	}
 }
 
@@ -1070,8 +1338,9 @@ func TestZCodeModelSelectionResolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "v2", "provider_config.json"), []byte(`{"config":{"defaultModelSelection":{"providerId":"account:zai-individual-coding-plan","modelId":"GLM-5.3"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolveZCodeDefaultProvider(RunRequest{Provider: ProviderZCode}); got != "account:zai-individual-coding-plan" {
-		t.Fatalf("resolveZCodeDefaultProvider(v2) = %q, want account:zai-individual-coding-plan", got)
+	sel, ok = (zcodeSessionInfo{}).modelSelection(RunRequest{Provider: ProviderZCode, Model: "GLM-5.3"})
+	if got := sel["providerId"]; !ok || got != "account:zai-individual-coding-plan" {
+		t.Fatalf("modelSelection(v2) = %q, want account:zai-individual-coding-plan", got)
 	}
 
 	homeCLI := t.TempDir()
@@ -1082,8 +1351,9 @@ func TestZCodeModelSelectionResolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(homeCLI, "cli", "config.json"), []byte(`{"model":{"main":"example-prov/GLM-5"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolveZCodeDefaultProvider(RunRequest{Provider: ProviderZCode}); got != "example-prov" {
-		t.Fatalf("resolveZCodeDefaultProvider(cli) = %q, want example-prov", got)
+	sel, ok = (zcodeSessionInfo{}).modelSelection(RunRequest{Provider: ProviderZCode, Model: "GLM-5"})
+	if got := sel["providerId"]; !ok || got != "example-prov" {
+		t.Fatalf("modelSelection(cli) = %q, want example-prov", got)
 	}
 }
 
@@ -1111,6 +1381,16 @@ func TestZCodeAppServerStrictV018Schema(t *testing.T) {
 			model:     "GLM-5.3",
 			wantSub:   "strict_ok provider=account:bigmodel-individual-coding-plan model=GLM-5.3 mode=build perm=allow+rules answer=Use strict schema",
 			allowEver: true,
+		},
+		{
+			name:    "explicit_bundled_plan",
+			model:   "account:bigmodel-individual-coding-plan::GLM-5.4",
+			wantSub: "strict_ok provider=account:bigmodel-individual-coding-plan model=GLM-5.4",
+		},
+		{
+			name:    "explicit_api_key",
+			model:   "GLM::GLM-5.3",
+			wantSub: "strict_ok provider=GLM model=GLM-5.3",
 		},
 		{
 			name:    "multimodal_strict_attachments",
@@ -1207,6 +1487,48 @@ func TestZCodeAppServerStrictV018Schema(t *testing.T) {
 				t.Fatalf("expected %q in output, got %q", tc.wantSub, got)
 			}
 		})
+	}
+}
+
+func TestZCodeBackgroundShell(t *testing.T) {
+	t.Setenv("ZCODE_HOME", t.TempDir())
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	t.Setenv("COVE_TEST_ZCODE_SCENARIO", "background_shell")
+	events := make(chan Event, 32)
+	req := RunRequest{Provider: ProviderZCode, WorktreePath: t.TempDir(), Prompt: "mock task", MonitorTasks: true}
+	h, err := startZCodeAppServerWithArgs(t.Context(), os.Args[0], []string{"-test.run=^TestHelperZCodeServer$"}, req, func(e Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Cancel()
+	var live, stopped, reply bool
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case e := <-events:
+			switch e.Kind {
+			case EventBackgroundTasks:
+				live = len(e.Tasks) == 1 && e.Tasks[0].ID == "server"
+			case EventTurnCompleted:
+				if live && !stopped {
+					if h.StopTask("unrelated") || !h.StopTask("server") {
+						t.Fatal("incorrect stop scope")
+					}
+					stopped = true
+				}
+			case EventText:
+				reply = e.Text == "mock final"
+			case EventDone:
+				if live || !stopped || !reply {
+					t.Fatalf("live=%v stopped=%v reply=%v", live, stopped, reply)
+				}
+				return
+			case EventError:
+				t.Fatal(e.Err)
+			}
+		case <-timeout:
+			t.Fatal("did not release shell")
+		}
 	}
 }
 
@@ -1408,10 +1730,11 @@ func TestHelperZCodeServer(t *testing.T) {
 					"settings": map[string]any{
 						"model": map[string]any{
 							"available": []map[string]any{
+								{"ref": map[string]any{"providerId": "GLM", "modelId": "GLM-5.3"}},
 								{"ref": map[string]any{"providerId": "account:bigmodel-individual-coding-plan", "modelId": "GLM-5.3"}},
 								{"ref": map[string]any{"providerId": "account:bigmodel-individual-coding-plan", "modelId": "GLM-5.1"}},
 							},
-							"current": map[string]any{"providerId": "account:bigmodel-individual-coding-plan", "modelId": "GLM-5.1"},
+							"current": map[string]any{"providerId": "GLM", "modelId": "GLM-5.1"},
 						},
 					},
 				}
@@ -1614,7 +1937,7 @@ func TestHelperZCodeServer(t *testing.T) {
 			writeObj(map[string]any{"id": id, "result": map[string]any{"accepted": true}})
 
 			switch scenario {
-			case "parallel", "merged", "child_failure", "cancel_wait", "server_cancel":
+			case "parallel", "merged", "child_failure", "cancel_wait", "server_cancel", "background_shell":
 				event := func(kind string, payload any) {
 					writeObj(map[string]any{"method": "session/event", "params": map[string]any{
 						"sessionId": sessionID, "event": map[string]any{"type": kind, "payload": payload},
@@ -1629,6 +1952,11 @@ func TestHelperZCodeServer(t *testing.T) {
 					}})
 				}
 				event("turn.started", nil)
+				if scenario == "background_shell" {
+					event("session.updated", map[string]any{"taskId": "server", "taskKind": "bash", "status": "running", "cancellable": true, "command": "mock run"})
+					event("turn.completed", nil)
+					continue
+				}
 				event("session.updated", map[string]string{"taskId": "server", "taskKind": "bash", "status": "running"})
 				switch scenario {
 				case "parallel", "cancel_wait":
@@ -2096,6 +2424,15 @@ func TestHelperZCodeServer(t *testing.T) {
 				})
 			}
 
+		case "session/cancelBackgroundTask":
+			if params["sessionId"] != sessionID || params["taskId"] != "server" {
+				os.Exit(89)
+			}
+			writeObj(map[string]any{"id": id, "result": map[string]any{"taskId": "server", "cancelled": true}})
+			writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"sess_zcode_001","type":"session.updated","payload":{"taskId":"server","taskKind":"bash","status":"killed"}}}`))
+			writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"sess_zcode_001","type":"turn.started","payload":{"originMeta":{"workId":"server","backgroundSource":"bash"}}}}`))
+			writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"sess_zcode_001","type":"model.streaming","payload":{"kind":"text_delta","delta":"mock final"}}}`))
+			writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"sess_zcode_001","type":"turn.completed","payload":{}}}`))
 		case "session/stop":
 			os.Exit(0)
 		}

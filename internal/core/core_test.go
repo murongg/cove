@@ -1738,3 +1738,26 @@ func TestEngineGoalFallbackSetsMessageAndFailedOutcome(t *testing.T) {
 		t.Fatalf("queued follow-up should stay paused after goal fallback, starts = %d", starts)
 	}
 }
+
+func TestConvertAgentModelsPreservesSourceLabels(t *testing.T) {
+	choices := []agent.ModelChoice{
+		{ID: "", Label: "Default (CLI)"},
+		{ID: "account:bigmodel-individual-coding-plan::GLM-5.3-Flash", Label: "GLM-5.3-Flash", SourceLabelKey: "model.zcode.codingPlan"},
+		{ID: "GLM::GLM-5.3-Flash", Label: "GLM-5.3-Flash", SourceLabelKey: "model.zcode.apiKey"},
+		{ID: "gpt-5.4", Label: "GPT-5.4"},
+	}
+	got := ConvertAgentModels(choices)
+	want := []string{"Default (CLI)", "GLM-5.3-Flash · Coding Plan", "GLM-5.3-Flash · API Key", "GPT-5.4"}
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i].Label != want[i] {
+			t.Errorf("got[%d].Label = %q, want %q", i, got[i].Label, want[i])
+		}
+	}
+	ja := ConvertAgentModelsLocalized(choices, func(key string) string { return i18n.T("ja", key) })
+	if ja[2].Label != "GLM-5.3-Flash · API キー" {
+		t.Fatalf("localized label = %q, want %q", ja[2].Label, "GLM-5.3-Flash · API キー")
+	}
+}

@@ -91,6 +91,8 @@ type botsUIState struct {
 
 	// Retained draft signals so inputs never lose focus across rebuilds.
 	composerDraft     *ui.Signal[string]
+	composerDraftKey  string
+	composerDrafts    map[string]string
 	mentionSel        *ui.Signal[int]
 	mentionDismissed  bool
 	mentionForceOpen  bool
@@ -123,6 +125,7 @@ type botsUIState struct {
 	expandedWorklog     map[string]bool
 	unreadChats         map[string]int
 	composerAttachments []Attachment
+	composerAttachMap   map[string][]Attachment
 	tidyBusy            bool
 	distillDismissed    map[string]time.Time
 
@@ -441,6 +444,134 @@ func (a *App) ensureBotsManager() *bots.Manager {
 	return st.mgr
 }
 
+func (st *botsUIState) currentComposerKey() string {
+	if st == nil {
+		return ""
+	}
+	switch st.viewKind {
+	case botViewGroup:
+		if st.activeGrpID != "" {
+			return "grp:" + st.activeGrpID
+		}
+	case botViewWorker:
+		if st.activeBotID != "" && st.activeWkID != "" {
+			return "wk:" + st.activeBotID + ":" + st.activeWkID
+		}
+	default:
+		if st.activeBotID != "" && st.activeChat != "" {
+			return "chat:" + st.activeBotID + ":" + st.activeChat
+		}
+	}
+	return ""
+}
+
+// captureComposerDraftKey anchors composerDraftKey to the active conversation
+// before a view transition so drafts typed prior to the first explicit switch
+// are still persisted under the originating conversation.
+func (st *botsUIState) captureComposerDraftKey() {
+	if st == nil || st.composerDraftKey != "" {
+		return
+	}
+	st.composerDraftKey = st.currentComposerKey()
+}
+
+// syncComposerDraft saves the current unsent draft and attachments under the
+// previous conversation key and restores those saved for targetKey.
+func (st *botsUIState) syncComposerDraft(targetKey string) {
+	if st == nil || st.composerDraft == nil {
+		return
+	}
+	if st.composerDraftKey == targetKey {
+		return
+	}
+	if st.composerDraftKey != "" {
+		if st.composerDrafts == nil {
+			st.composerDrafts = make(map[string]string)
+		}
+		if txt := st.composerDraft.Peek(); txt != "" {
+			st.composerDrafts[st.composerDraftKey] = txt
+		} else {
+			delete(st.composerDrafts, st.composerDraftKey)
+		}
+		if st.composerAttachMap == nil {
+			st.composerAttachMap = make(map[string][]Attachment)
+		}
+		if len(st.composerAttachments) > 0 {
+			st.composerAttachMap[st.composerDraftKey] = cloneAttachments(st.composerAttachments)
+		} else {
+			delete(st.composerAttachMap, st.composerDraftKey)
+		}
+	}
+	st.composerDraftKey = targetKey
+	if targetKey != "" {
+		st.composerDraft.Set(st.composerDrafts[targetKey])
+		st.composerAttachments = cloneAttachments(st.composerAttachMap[targetKey])
+	} else {
+		st.composerDraft.Set("")
+		st.composerAttachments = nil
+	}
+	st.mentionDismissed = false
+	st.mentionForceOpen = false
+	st.mentionLastInput = st.composerDraft.Peek()
+	if st.mentionSel != nil {
+		st.mentionSel.Set(0)
+	}
+}
+
+func (st *botsUIState) clearComposerDraft(targetKey string) {
+	if st == nil {
+		return
+	}
+	if targetKey != "" {
+		delete(st.composerDrafts, targetKey)
+		delete(st.composerAttachMap, targetKey)
+	}
+	if targetKey == "" || st.composerDraftKey == targetKey || st.currentComposerKey() == targetKey {
+		if st.composerDraft != nil {
+			st.composerDraft.Set("")
+		}
+		st.composerAttachments = nil
+	}
+}
+
+func (st *botsUIState) deleteComposerDraft(key string) {
+	if st == nil || key == "" {
+		return
+	}
+	delete(st.composerDrafts, key)
+	delete(st.composerAttachMap, key)
+	if st.composerDraftKey == key {
+		st.composerDraftKey = ""
+		if st.composerDraft != nil {
+			st.composerDraft.Set("")
+		}
+		st.composerAttachments = nil
+	}
+}
+
+func (st *botsUIState) deleteComposerDraftsByPrefix(prefix string) {
+	if st == nil || prefix == "" {
+		return
+	}
+	for k := range st.composerDrafts {
+		if strings.HasPrefix(k, prefix) {
+			delete(st.composerDrafts, k)
+		}
+	}
+	for k := range st.composerAttachMap {
+		if strings.HasPrefix(k, prefix) {
+			delete(st.composerAttachMap, k)
+		}
+	}
+	if strings.HasPrefix(st.composerDraftKey, prefix) {
+		st.composerDraftKey = ""
+		if st.composerDraft != nil {
+			st.composerDraft.Set("")
+		}
+		st.composerAttachments = nil
+	}
+}
+
 func (a *App) syncActiveBotSelection() {
 	st := a.ensureBotsState()
 	if st.mgr == nil {
@@ -461,6 +592,9 @@ func (a *App) syncActiveBotSelection() {
 		if len(cur.Chats) > 0 {
 			st.activeChat = cur.Chats[0].ID
 		}
+	}
+	if st.composerDraftKey == "" {
+		st.composerDraftKey = st.currentComposerKey()
 	}
 	if st.soulDraftBot != cur.ID {
 		st.soulDraftBot = cur.ID
@@ -532,6 +666,7 @@ func (a *App) botsDotTone() string {
 
 func (a *App) openBotChat(botID, chatID string) {
 	st := a.ensureBotsState()
+	st.captureComposerDraftKey()
 	st.viewKind = botViewChat
 	st.activeBotID = botID
 	st.activeChat = chatID
@@ -547,6 +682,7 @@ func (a *App) openBotChat(botID, chatID string) {
 			st.heartbeatDraft.Set(b.Heartbeat)
 		}
 	}
+	st.syncComposerDraft(st.currentComposerKey())
 	if st.unreadChats != nil && st.activeChat != "" {
 		delete(st.unreadChats, botID+":"+st.activeChat)
 	}
@@ -560,10 +696,12 @@ func (a *App) openBotChat(botID, chatID string) {
 
 func (a *App) openBotWorker(botID, workerID string) {
 	st := a.ensureBotsState()
+	st.captureComposerDraftKey()
 	st.viewKind = botViewWorker
 	st.activeBotID = botID
 	st.activeWkID = workerID
 	st.newMenuOpen = false
+	st.syncComposerDraft(st.currentComposerKey())
 	if a.activePage != "bots" {
 		a.setActivePage("bots")
 	} else {
@@ -573,9 +711,11 @@ func (a *App) openBotWorker(botID, workerID string) {
 
 func (a *App) openBotGroup(groupID string) {
 	st := a.ensureBotsState()
+	st.captureComposerDraftKey()
 	st.viewKind = botViewGroup
 	st.activeGrpID = groupID
 	st.newMenuOpen = false
+	st.syncComposerDraft(st.currentComposerKey())
 	if a.activePage != "bots" {
 		a.setActivePage("bots")
 	} else {
@@ -683,6 +823,7 @@ func (a *App) deleteBotChat(botID, chatID string) {
 	if st.unreadChats != nil {
 		delete(st.unreadChats, botID+":"+chatID)
 	}
+	st.deleteComposerDraft("chat:" + botID + ":" + chatID)
 	if st.activeBotID == botID && st.activeChat == chatID {
 		a.openBotChat(botID, homeID)
 	} else {
@@ -748,6 +889,8 @@ func (a *App) confirmDeleteBotOrGroup() {
 			a.showToast(err.Error())
 			return
 		}
+		st.deleteComposerDraftsByPrefix("chat:" + id + ":")
+		st.deleteComposerDraftsByPrefix("wk:" + id + ":")
 		if st.activeBotID == id {
 			st.activeBotID = ""
 			st.activeChat = ""
@@ -769,6 +912,7 @@ func (a *App) confirmDeleteBotOrGroup() {
 				st.viewKind = botViewGroup
 				st.activeGrpID = grps[0].ID
 			}
+			st.syncComposerDraft(st.currentComposerKey())
 		}
 		a.markSidebar()
 		a.markBots()
@@ -780,6 +924,7 @@ func (a *App) confirmDeleteBotOrGroup() {
 			a.showToast(err.Error())
 			return
 		}
+		st.deleteComposerDraft("grp:" + id)
 		if st.viewKind == botViewGroup && st.activeGrpID == id {
 			st.activeGrpID = ""
 			if rest := mgr.Bots(); len(rest) > 0 {
@@ -792,6 +937,7 @@ func (a *App) confirmDeleteBotOrGroup() {
 			} else if grps := mgr.Groups(); len(grps) > 0 {
 				st.activeGrpID = grps[0].ID
 			}
+			st.syncComposerDraft(st.currentComposerKey())
 		}
 		a.markSidebar()
 		a.markBots()
@@ -1511,8 +1657,11 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 			st.quote = quoteComposer{}
 		}
 		st.quote.scroll = scrollSt
-		st.quote.jump = func(id string) bool {
-			i := slices.Index(idsMemo.Peek(), id)
+		st.quote.jump = func(q messageQuote) bool {
+			if q.file {
+				return false
+			}
+			i := slices.Index(idsMemo.Peek(), q.id)
 			if i < 0 {
 				return false
 			}
@@ -1873,7 +2022,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							return true
 						}).
 						Key("bots-composer-input").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 
 					ui.Dynamic(func() {
 						a.sig.botsRev.Get()
@@ -1932,7 +2081,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 									OnClick(func() {
 										cur := strings.TrimSpace(st.composerDraft.Peek())
 										if cur != "" {
-											st.composerDraft.Set("")
+											st.clearComposerDraft("chat:" + curBot.ID + ":" + chatID)
 											a.dispatchBotWorker(curBot, chatID, cur)
 										} else {
 											st.composerDraft.Set("/worker " + a.t("bots.quickWorkerPrompt"))
@@ -3041,7 +3190,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 							return true
 						}).
 						Key("bots-wk-composer").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 					ui.Dynamic(func() {
 						a.sig.botsRev.Get()
 						curBot, curWk := lookupWorker()
@@ -3300,7 +3449,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							return true
 						}).
 						Key("bots-grp-composer").
-						Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(pal.Text), s.PlaceholderColor(pal.TextMuted))
+						Style(components.ComposerInputStyle(pal))
 
 					// Clean bottom toolbar: subtle "@ Mention" trigger + live mentioned recipient pills + Send/Stop
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
@@ -3665,8 +3814,7 @@ func (a *App) sendBotChatPrompt(botID, chatID string) {
 		return
 	}
 	txt = st.quote.take(txt)
-	st.composerDraft.Set("")
-	st.composerAttachments = nil
+	st.clearComposerDraft("chat:" + botID + ":" + chatID)
 	b := mgr.BotByID(botID)
 	if b == nil {
 		return
@@ -3769,6 +3917,7 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 				_, _, _, err := git.CreateWorktree(ctx, rPath, wPath, br, base, runSetup)
 				if err == nil {
 					a.postOnUI(func() {
+						a.track("worktree_created")
 						a.refreshBotWorkerDiffsAsync(botRef, workerRef)
 						if a.Runner != nil && strings.TrimSpace(taskPrompt) != "" {
 							a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)
@@ -3812,7 +3961,7 @@ func (a *App) sendBotWorkerPrompt(botID, workerID string) {
 		return
 	}
 	txt = st.quote.take(txt)
-	st.composerDraft.Set("")
+	st.clearComposerDraft("wk:" + botID + ":" + workerID)
 	b := mgr.BotByID(botID)
 	if b == nil {
 		return
@@ -3837,7 +3986,7 @@ func (a *App) sendBotGroupPrompt(groupID string) {
 		return
 	}
 	txt = st.quote.take(txt)
-	st.composerDraft.Set("")
+	st.clearComposerDraft("grp:" + groupID)
 	if g := mgr.GroupByID(groupID); a.isBotGroupActive(g) {
 		a.enqueueBotMessage(a.botRunKey(botViewGroup, groupID), QueuedMessage{Text: txt})
 		return

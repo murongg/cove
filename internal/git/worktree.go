@@ -24,14 +24,15 @@ func (e *WorktreeIgnoredError) Unwrap() error { return ErrWorktreeDirty }
 
 // WorktreeRemoval describes Git's current view of a removal candidate.
 type WorktreeRemoval struct {
-	Branch         string
-	Uncommitted    int
-	Ignored        int
-	Unmerged       int // -1 if the base could not be compared
-	PreserveBranch bool
-	DetachedAtRisk bool
-	path           string
-	jjWorkspace    string
+	Branch             string
+	Uncommitted        int
+	Ignored            int
+	Unmerged           int // -1 if the base could not be compared
+	PreserveBranch     bool
+	DetachedAtRisk     bool
+	path               string
+	jjWorkspace        string
+	hasNestedWorktrees bool
 }
 
 // InspectWorktreeRemoval only accepts a Git-registered linked checkout.
@@ -56,6 +57,7 @@ func InspectWorktreeRemoval(ctx context.Context, repoRoot, worktreePath, base st
 		return WorktreeRemoval{}, err
 	}
 	var state WorktreeRemoval
+	var linkedPaths []string
 	// Git always lists the main checkout first. Use the registered path and
 	// branch so stale metadata cannot delete a different directory or branch.
 	_, linked, _ := strings.Cut(listed, "\x00\x00")
@@ -63,6 +65,10 @@ func InspectWorktreeRemoval(ctx context.Context, repoRoot, worktreePath, base st
 		line, rest, _ := strings.Cut(entry, "\x00")
 		registered, ok := strings.CutPrefix(line, "worktree ")
 		if !ok {
+			continue
+		}
+		linkedPaths = append(linkedPaths, registered)
+		if state.path != "" {
 			continue
 		}
 		info, err := os.Stat(registered)
@@ -78,10 +84,20 @@ func InspectWorktreeRemoval(ctx context.Context, repoRoot, worktreePath, base st
 				state.Branch = branch
 			}
 		}
-		break
 	}
 	if state.path == "" {
 		return WorktreeRemoval{}, errors.New("directory is not a registered linked worktree of this repository")
+	}
+	targetCanon := canonicalPath(state.path)
+	targetClean := filepath.Clean(state.path)
+	for _, other := range linkedPaths {
+		if other == state.path {
+			continue
+		}
+		if isNestedPath(targetCanon, canonicalPath(other)) || isNestedPath(targetClean, filepath.Clean(other)) {
+			state.hasNestedWorktrees = true
+			break
+		}
 	}
 	if hasJJMetadata(state.path) {
 		name, err := jjWorkspaceName(ctx, state.path)
@@ -174,10 +190,19 @@ func removeWorktree(ctx context.Context, repoRoot, worktreePath, base string, di
 	root := expandHome(repoRoot)
 	if state.jjWorkspace != "" {
 		_, err := writeJJ(ctx, root, "workspace", "remove", "--", state.jjWorkspace)
+		if err == nil && state.hasNestedWorktrees {
+			// Removing a parent workspace deletes nested checkouts inside it; prune dangling Git metadata.
+			_, _ = runGit(ctx, root, "worktree", "prune")
+		}
 		return state, err
 	}
 	if _, err := runGit(ctx, root, "worktree", "remove", "--", state.path); err != nil {
 		return state, fmt.Errorf("remove worktree: %w", err)
+	}
+	if state.hasNestedWorktrees {
+		// Deleting a checkout removes ignored nested worktrees (e.g. .worktree/*)
+		// without unregistering them from .git/worktrees; prune their stale entries.
+		_, _ = runGit(ctx, root, "worktree", "prune")
 	}
 	if state.Branch != "" && !state.PreserveBranch {
 		if _, err := runGit(ctx, root, "branch", "-d", "--", state.Branch); err != nil {

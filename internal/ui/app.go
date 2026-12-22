@@ -76,6 +76,8 @@ type App struct {
 	LangPicker        LangPickerState
 	FontPicker        FontPickerState
 
+	analytics analyticsState
+
 	// Online software updater state, version metadata, and test hooks.
 	AppVersion              string
 	Updater                 *updater.Client
@@ -430,6 +432,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.SkippedVersion = p.SkippedVersion
 	a.BackgroundRuns = p.BackgroundRuns == nil || *p.BackgroundRuns
 	a.setPreventSleep(p.PreventSleep)
+	a.analytics.disabled = p.DisableAnalytics
+	a.syncAnalytics()
 	a.MobileSyncEnabled = p.MobileSyncOn()
 	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
 	if norm, err := remote.NormalizeCustomEndpointURL(p.CustomSyncURL); err == nil {
@@ -746,6 +750,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				ModelLabel:   lbl,
 				ImportedDir:  st.ImportedDir,
 				SessionID:    st.SessionID,
+				analyticsDay: st.AnalyticsDay,
 				goal:         (*agent.Goal)(st.Goal),
 				Unread:       st.Unread,
 				TaskDone:     st.TaskDone,
@@ -1349,6 +1354,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			ModelLabel:   th.ModelLabel,
 			ImportedDir:  th.ImportedDir,
 			SessionID:    th.SessionID,
+			AnalyticsDay: th.analyticsDay,
 			TUIStartedAt: tuiStartedAt,
 			Goal:         (*config.SavedGoal)(th.goal),
 			Queue:        saveQueue(th.Queue),
@@ -1441,6 +1447,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		SkippedVersion:              a.SkippedVersion,
 		BackgroundRuns:              &backgroundRuns,
 		PreventSleep:                a.PreventSleep,
+		DisableAnalytics:            a.analytics.disabled,
 		MobileSyncEnabled:           &mobileSyncOn,
 		MobileSyncNetwork:           a.MobileSyncNetwork,
 		CustomSyncURL:               strings.TrimSpace(a.CustomSyncURL),
@@ -1760,6 +1767,7 @@ func (a *App) ToggleTerminalTray() {
 			tab.ShowTray = !tab.ShowTray
 			tab.ensureShowTraySig().Set(tab.ShowTray)
 			if tab.ShowTray {
+				a.track("terminal_opened")
 				if rw := a.remoteSessionForTab(tab); rw != nil {
 					rw.ensureTerminal(tab.ThreadID, "shell", false)
 				}
@@ -2016,6 +2024,7 @@ func (a *App) Close() {
 }
 
 func (a *App) closeLocked() {
+	a.analytics.stop()
 	var tuiThreads []*Thread
 	var tuiReleases []<-chan struct{}
 	for _, t := range a.Threads {
@@ -2772,6 +2781,9 @@ func (a *App) navForward() {
 
 func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 	tab.ShowTray = !tab.ShowTray
+	if tab.ShowTray {
+		a.track("terminal_opened")
+	}
 	if !tab.ShowTray || tab.ThreadID == "" {
 		return
 	}

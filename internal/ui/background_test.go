@@ -278,6 +278,84 @@ type pendingBackgroundFixture struct {
 	missing       bool
 }
 
+type taskBackgroundFixture struct{ backgroundFixture }
+
+func (b *taskBackgroundFixture) Watch(ctx context.Context, _ string, emit func(remote.DesktopEvent)) error {
+	for _, event := range []agent.Event{
+		{Kind: agent.EventSession, SessionID: "ses_mock"},
+		{Kind: agent.EventText, Text: "mock scheduled"},
+		{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "aut_mock", Label: "mock schedule", Timer: "cron"}}},
+		{Kind: agent.EventTurnCompleted},
+	} {
+		emit(remote.DesktopEvent{Agent: &event})
+	}
+	if b.watchStarted == nil {
+		return remote.ErrDesktopRunMissing
+	}
+	b.watchStarted <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestOpenCodeLostJournalAfterReplay(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	client := &taskBackgroundFixture{backgroundFixture{started: make(chan string, 1), saved: make(chan struct{}, 1)}}
+	a.EnableBackgroundRuns(client)
+	defer a.background.disconnect()
+	th := a.activeThread()
+	th.Provider = ProviderOpenCode
+	msg := &Message{ID: "mock-reply", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
+	th.Messages = []*Message{msg}
+	run := a.attachBackgroundRun(th, msg)
+	run.request = agent.RunRequest{ThreadID: th.ID, Provider: agent.ProviderOpenCode, Prompt: "mock schedule"}
+	a.watchBackgroundRun(th, msg, run, turnDiffBaseline{}, true, nil)
+	if len(client.started) != 0 {
+		t.Fatal("lost journal resubmitted an already scheduled request")
+	}
+}
+
+func TestReopenTaskJournal(t *testing.T) {
+	for _, provider := range []Provider{ProviderOpenCode, ProviderClaude, ProviderCodex, ProviderGrok, ProviderZCode} {
+		t.Run(string(provider), func(t *testing.T) { testReopenTaskJournal(t, provider) })
+	}
+}
+
+func testReopenTaskJournal(t *testing.T, provider Provider) {
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	prefs := config.DefaultPreferences()
+	prefs.Threads = []config.SavedThread{{ID: "th-1", Workspace: string(WorkspaceQuick), Provider: string(provider), Messages: []config.SavedMessage{{ID: "msg-u-2", IsUser: true, Text: "mock schedule"}, {ID: "msg-a-3"}}}}
+	client := &taskBackgroundFixture{backgroundFixture{started: make(chan string, 2), watchStarted: make(chan struct{}, 1)}}
+	for i := range 2 {
+		a := NewApp()
+		a.DisableLiveTerminal()
+		a.ApplyPreferences(path, prefs)
+		a.EnableBackgroundRuns(client)
+		th := a.threadByID("th-1")
+		if i == 0 {
+			a.launchAgentTurnWithImages(th, th.Messages[1], "mock schedule", nil)
+		} else {
+			a.ResumeBackgroundRuns()
+		}
+		select {
+		case <-client.watchStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no journal attached")
+		}
+		if !th.monitoringTasks() || len(th.tasks) != 1 || th.tasks[0].ID != "aut_mock" || th.Messages[1].Text != "mock scheduled" || len(client.started) != 1 {
+			t.Fatalf("reopen %d: %+v", i, th.tasks)
+		}
+		a.Close()
+		var err error
+		prefs, err = config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if run := prefs.Threads[0].Messages[1].BackgroundRun; run == nil || len(run.Request) != 0 {
+		t.Fatal("a missing journal could resubmit a prompt that already scheduled work")
+	}
+}
+
 func (b *pendingBackgroundFixture) Start(ctx context.Context, id string, req remote.DesktopRunRequest) error {
 	b.startRequests <- req
 	if b.missing {

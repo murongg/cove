@@ -338,6 +338,7 @@ func main() {
 			}
 		}()
 		app.EnableLiveRuntime()
+		app.StartAnalytics("https://analytics.trackdock.dev/track", "td_pub_d2527f95d36743a6")
 		app.ResumeBackgroundRuns()
 		app.StartResidentWorkspace()
 		app.StartAutoUpdateCheck()

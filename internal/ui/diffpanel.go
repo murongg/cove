@@ -321,15 +321,18 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 					previewThread.WorktreePath = baseDir
 					defer a.bindRenderMarkdownContext(nil, &previewThread, &a.MarkdownOpts)()
 					opts := a.markdownLinkOptions(&a.MarkdownOpts, nil, &previewThread)
-					ui.ScrollView().Key("diff-md-preview").Style(
+					renderedMD := formatMarkdownLinks(rawMD, baseDir, false)
+					mdScroll := ui.NewScrollState()
+					ui.ScrollView().Key("diff-md-preview").TrackScroll(mdScroll).Style(
 						s.Grow(1),
 						s.Width(s.Fill),
 						s.MinHeight(0),
 						s.Padding(16, 20),
 						s.Background(pal.Surface),
 					).Children(func() {
-						markdown.View(formatMarkdownLinks(rawMD, baseDir, false), opts).
-							Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
+						mdView := markdown.View(renderedMD, opts)
+						mdView.Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
+						a.bindMarkdownPreviewQuote(pal, mdView.Element, mdScroll, t, cur, rawMD, renderedMD)
 					})
 					return
 				}
@@ -370,7 +373,8 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				}
 				cur.PanelDiff = next
 				a.bindReviewDiff(pal, t, cur, next)
-				editor.DiffView(next).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+				diffEl := editor.DiffView(next).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+				a.bindDiffLineSelectionBar(pal, diffEl, t, cur, next)
 			})
 		})
 

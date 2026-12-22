@@ -31,11 +31,17 @@ func (w *acpPersistentWorker) initialize(ctx context.Context, provider Provider)
 	if provider == ProviderCursor {
 		capabilities["_meta"] = cursorModelCapabilities()
 	}
-	resp, err := w.callRPC(ctx, "initialize", map[string]any{
+	params := map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": capabilities,
 		"clientInfo":         map[string]string{"name": "cove", "version": "1.0.0"},
-	})
+	}
+	if provider == ProviderQwen {
+		params["_meta"] = map[string]any{"qwen.daemon.activeWorkHeartbeat": map[string]any{
+			"v": 1, "intervalMs": 5000, "categories": []string{"agent", "notification", "shell", "session", "workflow", "tool"},
+		}}
+	}
+	resp, err := w.callRPC(ctx, "initialize", params)
 	if err == nil && resp.Error != nil && resp.Error.Code == -32602 {
 		// Strict ACP v1 servers predating elicitation reject unknown clientCapabilities keys.
 		fallbackCaps := map[string]any{}

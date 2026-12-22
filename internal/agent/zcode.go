@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -296,6 +298,7 @@ func startZCodeAppServerWithArgs(
 		return resp, err
 	}
 
+	var monitoring atomic.Bool
 	steerTurn := func(prompt string, images []string) bool {
 		if turnFinished.Load() || runCtx.Err() != nil {
 			return false
@@ -320,6 +323,10 @@ func startZCodeAppServerWithArgs(
 			if err != nil {
 				return false
 			}
+		}
+		if monitoring.Load() {
+			resp, err := sendTurnPayload(steerCtx, "session/send", sid, turn, nil)
+			return err == nil && resp.Error == nil
 		}
 		resp, err := sendTurnPayload(steerCtx, "session/steer", sid, turn, map[string]any{
 			"delivery": "steer",
@@ -376,7 +383,22 @@ func startZCodeAppServerWithArgs(
 	// Only the stdout reader mutates the roster. A result can be consumed in
 	// the current turn or trigger a separate automatic turn, in either order
 	// relative to the task's terminal update.
-	workers := make(zcodeSubagents)
+	workers := make(zcodeTasks)
+	var live taskList
+	publish := func() {
+		if !req.MonitorTasks {
+			return
+		}
+		var tasks []BackgroundTask
+		for _, id := range slices.Sorted(maps.Keys(workers)) {
+			if task := workers[id]; task.ID != "" {
+				tasks = append(tasks, task)
+			}
+		}
+		if live.replace(tasks) {
+			emit(Event{Kind: EventBackgroundTasks, Tasks: tasks})
+		}
+	}
 	parentIdle := false
 	var hasText, separateReply bool
 	drain := time.NewTimer(0)
@@ -390,8 +412,11 @@ func startZCodeAppServerWithArgs(
 			finishTurn(nil)
 			return
 		}
-		for _, running := range workers {
-			if running {
+		for _, task := range workers {
+			if task.ID != "" {
+				if req.MonitorTasks && !monitoring.Swap(true) {
+					emit(Event{Kind: EventTurnCompleted})
+				}
 				return
 			}
 		}
@@ -425,11 +450,14 @@ func startZCodeAppServerWithArgs(
 				emitZCodeTitle(sid, update.Title, update.Source, emit)
 			}
 		case "turn.started":
+			monitoring.Store(false)
 			parentIdle = false
 			drain.Stop()
 			workers.consume(payload)
+			publish()
 		case "session.updated":
-			if workers.update(payload) {
+			if workers.update(payload, req.MonitorTasks, emit) {
+				publish()
 				checkIdle()
 			}
 			if ev, ok := zcodeHookEvent(payload, activeHooks); ok {
@@ -1114,23 +1142,15 @@ func startZCodeAppServerWithArgs(
 			}
 
 			extraSend := map[string]any{}
-			if modelID := strings.TrimSpace(req.Model); modelID != "" {
-				defaultProvider := sessionInfo.DefaultProvider
-				if defaultProvider == "" && req.wsl == nil {
-					defaultProvider = resolveZCodeDefaultProvider(req)
+			if sel, ok := sessionInfo.modelSelection(req); ok {
+				if level := sessionInfo.reasoningLevel(sel, req.Effort); level != "" {
+					sel["options"] = map[string]string{"reasoningLevel": level}
 				}
-				// ZCode's strict schemas require both providerId and modelId; resolve bare
-				// model IDs against the session snapshot/config and omit if unresolvable.
-				if sel, ok := resolveZCodeModelSelection(modelID, sessionInfo.AvailableModels, defaultProvider); ok {
-					if level := sessionInfo.reasoningLevel(sel, req.Effort); level != "" {
-						sel["options"] = map[string]string{"reasoningLevel": level}
-					}
-					extraSend["modelSelection"] = sel
-					_, _ = callRPC(runCtx, "session/setModel", map[string]any{
-						"sessionId": sid,
-						"model":     sel,
-					})
-				}
+				extraSend["modelSelection"] = sel
+				_, _ = callRPC(runCtx, "session/setModel", map[string]any{
+					"sessionId": sid,
+					"model":     sel,
+				})
 			}
 
 			turnSubmitted.Store(true)
@@ -1206,6 +1226,22 @@ func startZCodeAppServerWithArgs(
 	}()
 
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithTaskStop(func(id string) bool {
+			if task := live.lookup(id); task.ID == "" || task.MonitorOnly || turnFinished.Load() {
+				return false
+			}
+			sessionMu.Lock()
+			sid := sessionID
+			sessionMu.Unlock()
+			ctx, cancel := context.WithTimeout(runCtx, 5*time.Second)
+			defer cancel()
+			resp, err := callRPC(ctx, "session/cancelBackgroundTask", map[string]string{"sessionId": sid, "taskId": id})
+			var result struct {
+				TaskID    string
+				Cancelled bool
+			}
+			return err == nil && resp.Error == nil && json.Unmarshal(resp.Result, &result) == nil && result.TaskID == id && result.Cancelled
+		}).
 		WithUserInputResolver(resolveUserInput).
 		WithSteer(steerTurn), nil
 }
@@ -1386,39 +1422,47 @@ func ParseZCodeMCPServers(raw []byte) []map[string]any {
 	return nil
 }
 
-// Keys are tasks awaiting delivery to the parent. A false value means the
-// child has exited but its result may still be queued.
-type zcodeSubagents map[string]bool
+// Keep an empty entry until the parent consumes a task's queued result.
+type zcodeTasks map[string]BackgroundTask
 
-func (workers zcodeSubagents) update(payload json.RawMessage) bool {
+func (workers zcodeTasks) update(payload json.RawMessage, monitor bool, emit func(Event)) bool {
 	var task struct {
-		TaskID, TaskKind, Status string
+		TaskID, TaskKind, Status, ToolCallID, Command, Description, OutputTail string
+		Cancellable                                                            bool
 	}
-	if json.Unmarshal(payload, &task) != nil || task.TaskKind != "subagent" || task.TaskID == "" {
+	if json.Unmarshal(payload, &task) != nil || task.TaskID == "" || (task.TaskKind != "subagent" && !(monitor && (task.TaskKind == "bash" || task.TaskKind == "workflow"))) {
 		return false
 	}
 	switch task.Status {
 	case "running":
-		workers[task.TaskID] = true
+		workers[task.TaskID] = BackgroundTask{ID: task.TaskID, ToolID: task.ToolCallID, Label: firstNonEmpty(task.Description, task.Command), MonitorOnly: !task.Cancellable}
 	case "completed", "failed", "killed", "stopped", "cancelled", "lost":
-		if !workers[task.TaskID] {
+		previous := workers[task.TaskID]
+		if previous.ID == "" {
 			return false
 		}
-		workers[task.TaskID] = false
+		if monitor && previous.ToolID != "" && task.OutputTail != "" {
+			emit(Event{Kind: EventToolEnd, ToolID: previous.ToolID, ToolDetail: truncateBlock(task.OutputTail, 6000), ToolError: task.Status == "failed"})
+		}
+		workers[task.TaskID] = BackgroundTask{}
 	default:
 		return false
 	}
 	return true
 }
 
-func (workers zcodeSubagents) consume(payload json.RawMessage) {
+func (workers zcodeTasks) consume(payload json.RawMessage) {
 	var turn struct {
 		OriginMeta struct {
 			BackgroundSource, WorkID string
 			SubagentResult           *struct{ Status string }
 		}
 	}
-	if json.Unmarshal(payload, &turn) == nil && turn.OriginMeta.BackgroundSource == "subagent" && turn.OriginMeta.SubagentResult != nil {
+	if json.Unmarshal(payload, &turn) != nil {
+		return
+	}
+	source := turn.OriginMeta.BackgroundSource
+	if source == "bash" || source == "subagent" && turn.OriginMeta.SubagentResult != nil || source == "workflow" && workers[turn.OriginMeta.WorkID].ID == "" {
 		delete(workers, turn.OriginMeta.WorkID)
 	}
 }
@@ -1641,62 +1685,6 @@ func (info zcodeSessionInfo) reasoningLevel(sel map[string]any, effort string) s
 	return current
 }
 
-func resolveZCodeDefaultProvider(req RunRequest) string {
-	var baseDirs []string
-	if zcodeHome := strings.TrimSpace(req.getenv("ZCODE_HOME")); zcodeHome != "" {
-		baseDirs = append(baseDirs, zcodeHome)
-	} else if home := req.getenv("HOME"); home != "" {
-		baseDirs = append(baseDirs, filepath.Join(home, ".zcode"))
-	}
-	for _, base := range baseDirs {
-		for _, rel := range []string{
-			filepath.Join("v2", "provider_config.json"),
-			filepath.Join("v2", "config.json"),
-			filepath.Join("cli", "config.json"),
-		} {
-			raw, err := os.ReadFile(filepath.Join(base, rel))
-			if err != nil {
-				continue
-			}
-			var doc struct {
-				Config *struct {
-					DefaultModelSelection *struct {
-						ProviderID string `json:"providerId"`
-					} `json:"defaultModelSelection"`
-				} `json:"config"`
-				DefaultModelSelection *struct {
-					ProviderID string `json:"providerId"`
-				} `json:"defaultModelSelection"`
-				Model *struct {
-					Main    string `json:"main"`
-					Default string `json:"default"`
-				} `json:"model"`
-			}
-			if json.Unmarshal(raw, &doc) != nil {
-				continue
-			}
-			if doc.Config != nil && doc.Config.DefaultModelSelection != nil {
-				if p := strings.TrimSpace(doc.Config.DefaultModelSelection.ProviderID); p != "" {
-					return p
-				}
-			}
-			if doc.DefaultModelSelection != nil {
-				if p := strings.TrimSpace(doc.DefaultModelSelection.ProviderID); p != "" {
-					return p
-				}
-			}
-			if doc.Model != nil {
-				for _, m := range []string{doc.Model.Main, doc.Model.Default} {
-					if prov, id, ok := strings.Cut(strings.TrimSpace(m), "/"); ok && strings.TrimSpace(prov) != "" && strings.TrimSpace(id) != "" {
-						return strings.TrimSpace(prov)
-					}
-				}
-			}
-		}
-	}
-	return ""
-}
-
 func emitZCodeTitle(sid, title, source string, emit func(Event)) {
 	// A default or first_input title is a placeholder, including during replay.
 	if title = strings.TrimSpace(title); title != "" && (source == "generated" || source == "custom") {
@@ -1737,34 +1725,30 @@ func resolveZCodeModelSelection(rawModel string, available []zcodeModelRef, defa
 		}, true
 	}
 	defaultProvider = strings.TrimSpace(defaultProvider)
-	matchCatalog := func(eq func(a, b string) bool) (zcodeModelRef, bool) {
-		var first zcodeModelRef
-		found := false
-		for _, entry := range available {
-			if !eq(entry.ModelID, modelID) {
-				continue
-			}
-			if defaultProvider != "" && entry.ProviderID == defaultProvider {
-				return entry, true
-			}
-			if !found {
-				first = entry
-				found = true
-			}
+	// Only unqualified IDs are eligible for plan preference. Within the
+	// same tier prefer exact spelling, then the session's current provider.
+	var best zcodeModelRef
+	bestRank := 0
+	for _, entry := range available {
+		if !strings.EqualFold(entry.ModelID, modelID) {
+			continue
 		}
-		return first, found
+		rank := 1
+		if zcodeCodingPlan(entry.ProviderID) {
+			rank += 4
+		}
+		if entry.ModelID == modelID {
+			rank += 2
+		}
+		if entry.ProviderID == defaultProvider {
+			rank++
+		}
+		if rank > bestRank {
+			best, bestRank = entry, rank
+		}
 	}
-	if m, ok := matchCatalog(func(a, b string) bool { return a == b }); ok {
-		return map[string]any{
-			"providerId": m.ProviderID,
-			"modelId":    m.ModelID,
-		}, true
-	}
-	if m, ok := matchCatalog(strings.EqualFold); ok {
-		return map[string]any{
-			"providerId": m.ProviderID,
-			"modelId":    m.ModelID,
-		}, true
+	if bestRank > 0 {
+		return map[string]any{"providerId": best.ProviderID, "modelId": best.ModelID}, true
 	}
 	// Check slash-qualified providerId/modelId only after catalog lookup so models
 	// whose own ID contains '/' (e.g. openrouter's "openai/gpt-4o") match verbatim first.

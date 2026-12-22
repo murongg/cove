@@ -21,7 +21,7 @@ func TestGrokSessionSchedules(t *testing.T) {
 		`{"sessionId":"chat","update":{"sessionUpdate":"scheduled_task_deleted","task_id":"a"}}`,
 		`{"sessionId":"chat","update":{"sessionUpdate":"scheduled_task_fired","id":"b"}}`,
 	} {
-		n("session/update", "chat", json.RawMessage(raw), func(e Event) {
+		n("session/update", "chat", json.RawMessage(raw), nil, func(e Event) {
 			if e.Kind != EventSchedules || e.SessionID != "chat" {
 				t.Fatalf("wrong event %+v", e)
 			}

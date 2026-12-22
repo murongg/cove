@@ -23,8 +23,16 @@ func (t *claudeTimers) start(b claudeBlock) {
 
 type claudeCron struct {
 	ID, Prompt, Cron, HumanSchedule string
-	NextFireAt                      int64
+	NextFireAt                      float64
 	Recurring, Durable              bool
+}
+
+// Claude's jitter can produce fractional milliseconds in both timer views.
+type claudeScheduleResult struct {
+	claudeCron
+	Jobs                     []claudeCron
+	ScheduledFor             float64
+	Stopped, EndedLoopWakeup bool
 }
 
 func (t *claudeTimers) add(c claudeCron) {
@@ -33,7 +41,7 @@ func (t *claudeTimers) add(c claudeCron) {
 	}
 	j := Schedule{ID: c.ID, Name: truncateLine(c.Prompt, 120), Rule: firstNonEmpty(c.HumanSchedule, c.Cron), Once: !c.Recurring}
 	if c.NextFireAt > 0 {
-		j.Next = time.UnixMilli(c.NextFireAt)
+		j.Next = time.UnixMilli(int64(c.NextFireAt))
 	}
 	t.jobs = append(t.jobs, j)
 }
@@ -45,12 +53,7 @@ func (t *claudeTimers) finish(b claudeBlock, raw json.RawMessage) bool {
 	}
 	delete(t.pending, b.ToolUseID)
 	// Only a successful structured result confirms a timer, including the CLI's jitter.
-	var result struct {
-		claudeCron
-		Jobs                     []claudeCron
-		ScheduledFor             int64
-		Stopped, EndedLoopWakeup bool
-	}
+	var result claudeScheduleResult
 	if b.IsError || json.Unmarshal(raw, &result) != nil {
 		return false
 	}
@@ -74,7 +77,7 @@ func (t *claudeTimers) finish(b claudeBlock, raw json.RawMessage) bool {
 	case "ScheduleWakeup":
 		t.jobs = slices.DeleteFunc(t.jobs, func(j Schedule) bool { return j.ID == wakeup })
 		if !result.Stopped && result.ScheduledFor > 0 {
-			t.jobs = append(t.jobs, Schedule{ID: wakeup, Name: truncateLine(input.Reason, 120), Next: time.UnixMilli(result.ScheduledFor), Once: true})
+			t.jobs = append(t.jobs, Schedule{ID: wakeup, Name: truncateLine(input.Reason, 120), Next: time.UnixMilli(int64(result.ScheduledFor)), Once: true})
 		}
 	}
 	return true

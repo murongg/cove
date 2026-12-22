@@ -473,7 +473,7 @@ func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) [
 			Enabled:      enabled,
 			Installed:    installed,
 			DefaultModel: defModel,
-			Models:       ConvertAgentModels(agent.DefaultModels(d.id)),
+			Models:       ConvertAgentModelsLocalized(agent.DefaultModels(d.id), func(key string) string { return i18n.T(e.prefs.Locale, key) }),
 			Permissions:  ConvertPermissionChoices(d.id, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
 		})
 	}
@@ -1088,6 +1088,16 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 
 // ConvertAgentModels maps internal/agent.ModelChoice entries to mobile-friendly ModelOption DTOs.
 func ConvertAgentModels(choices []agent.ModelChoice) []ModelOption {
+	return ConvertAgentModelsLocalized(choices, nil)
+}
+
+// ConvertAgentModelsLocalized maps internal/agent.ModelChoice entries to
+// ModelOption DTOs, appending localized source tags when present so remote
+// clients can distinguish models that share a name across providers.
+func ConvertAgentModelsLocalized(choices []agent.ModelChoice, translate func(string) string) []ModelOption {
+	if translate == nil {
+		translate = func(key string) string { return i18n.T("en", key) }
+	}
 	out := make([]ModelOption, 0, len(choices))
 	for _, ch := range choices {
 		var efforts []string
@@ -1096,9 +1106,13 @@ func ConvertAgentModels(choices []agent.ModelChoice) []ModelOption {
 				efforts = append(efforts, ef.Level)
 			}
 		}
+		label := ch.Label
+		if ch.ID != "" {
+			label, _ = ch.DisplayLabel(translate)
+		}
 		out = append(out, ModelOption{
 			ID:            ch.ID,
-			Label:         ch.Label,
+			Label:         label,
 			DefaultEffort: ch.DefaultEffort,
 			Efforts:       efforts,
 		})

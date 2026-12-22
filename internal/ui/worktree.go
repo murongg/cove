@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"cove/internal/core"
 	"cove/internal/git"
@@ -188,7 +189,9 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		a.removingWorktrees = make(map[string]bool)
 	}
 	a.removingWorktrees[key] = true
+	repoID := t.RepoID
 	root, path, base := repo.Path, t.WorktreePath, worktreeBase(t, repo)
+	removedCanon := resolveExistingAncestor(path)
 	isMulti, subRepos := repo.isMultiRepo(), slices.Clone(repo.SubRepos)
 	go func() {
 		// Finish reconciling desktop state even if a remote caller disconnects.
@@ -221,10 +224,80 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 			}
 			if err == nil {
 				a.forgetWorktree(id)
+				if a.reconcileRemovedNestedWorktrees(repoID, path, removedCanon) {
+					a.savePreferences()
+				}
+				if a.Win != nil {
+					if r := a.repoByID(repoID); r != nil && !r.IsDemo {
+						a.syncRealRepoAsync(*r)
+					}
+				}
 			}
 			done(result, err)
 		})
 	}()
+}
+
+// reconcileRemovedNestedWorktrees immediately reconciles any tracked worktrees
+// that lived inside a just-deleted parent worktree directory (e.g. .worktree/*)
+// so empty placeholders disappear in the same frame and sessions with history
+// are marked missing without waiting for a manual repo refresh.
+func (a *App) reconcileRemovedNestedWorktrees(repoID, removedPath, removedCanon string) bool {
+	parentClean := filepath.Clean(expandHome(removedPath))
+	if parentClean == "" || !filepath.IsAbs(parentClean) {
+		return false
+	}
+	nested := make(map[string]string)
+	for _, th := range a.Threads {
+		if th.RepoID != repoID || !th.isWorktree() || th.IsDemo || th.WorktreeCreating {
+			continue
+		}
+		wtPath := expandHome(th.WorktreePath)
+		childClean := filepath.Clean(wtPath)
+		childCanon := resolveExistingAncestor(wtPath)
+		if isNestedWorktreePath(parentClean, childClean) ||
+			(removedCanon != "" && (isNestedWorktreePath(removedCanon, childClean) || isNestedWorktreePath(removedCanon, childCanon))) {
+			nested[wtPath] = ""
+		}
+	}
+	if len(nested) == 0 {
+		return false
+	}
+	return a.reconcileWorktrees(repoID, nested, nil)
+}
+
+func isNestedWorktreePath(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil || rel == "." || rel == "" {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolveExistingAncestor canonicalizes symlinks on the longest existing
+// ancestor of p so nested-path comparisons still match after a parent directory
+// has been deleted on disk (e.g. /var vs /private/var on macOS).
+func resolveExistingAncestor(p string) string {
+	clean := filepath.Clean(expandHome(p))
+	if clean == "" {
+		return ""
+	}
+	cur := clean
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 func (a *App) confirmWorktreeRemoval(discardIgnored bool) {

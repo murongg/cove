@@ -53,38 +53,37 @@ type WorktreeInfo struct {
 	Branch string
 }
 
-// ListWorktrees returns linked (non-main) worktrees that Git hasn't marked prunable.
+// ListWorktrees returns top-level linked (non-main) worktrees that Git hasn't
+// marked prunable. Linked checkouts nested inside another live linked worktree
+// (e.g. agent sub-worktrees under <worktree>/.worktree/*) are skipped so they
+// are not surfaced as independent top-level workspaces.
 func ListWorktrees(ctx context.Context, repoRoot string) ([]WorktreeInfo, error) {
 	root := expandHome(repoRoot)
 	out, err := runGit(ctx, root, "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, err
 	}
-	canonicalRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		canonicalRoot = filepath.Clean(root)
-	}
+	canonicalRoot := canonicalPath(root)
 
-	var res []WorktreeInfo
+	type listedWorktree struct {
+		path   string
+		canon  string
+		branch string
+	}
+	var entries []listedWorktree
 	var curPath, curBranch string
 	flush := func() {
 		if curPath == "" {
 			return
 		}
-		canon, err := filepath.EvalSymlinks(curPath)
-		if err != nil {
-			canon = filepath.Clean(curPath)
-		}
+		canon := canonicalPath(curPath)
 		// Skip the main repository checkout; only surface isolated task worktrees.
 		if canon != canonicalRoot {
-			if curBranch == "" {
-				if label := JJWorkspaceLabel(ctx, curPath); label != "" {
-					curBranch = label
-				} else {
-					curBranch = filepath.Base(curPath)
-				}
-			}
-			res = append(res, WorktreeInfo{Path: curPath, Branch: curBranch})
+			entries = append(entries, listedWorktree{
+				path:   curPath,
+				canon:  canon,
+				branch: curBranch,
+			})
 		}
 		curPath, curBranch = "", ""
 	}
@@ -108,7 +107,38 @@ func ListWorktrees(ctx context.Context, repoRoot string) ([]WorktreeInfo, error)
 		}
 	}
 	flush()
+
+	var res []WorktreeInfo
+	for i, e := range entries {
+		nested := false
+		for j, other := range entries {
+			if i != j && isNestedPath(other.canon, e.canon) {
+				nested = true
+				break
+			}
+		}
+		if nested {
+			continue
+		}
+		branch := e.branch
+		if branch == "" {
+			if label := JJWorkspaceLabel(ctx, e.path); label != "" {
+				branch = label
+			} else {
+				branch = filepath.Base(e.path)
+			}
+		}
+		res = append(res, WorktreeInfo{Path: e.path, Branch: branch})
+	}
 	return res, nil
+}
+
+func isNestedPath(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil || rel == "." || rel == "" {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // FileChange captures old and new file contents for Cove's native DiffView.

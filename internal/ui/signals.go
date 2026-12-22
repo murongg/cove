@@ -64,6 +64,7 @@ type appSignals struct {
 	densitySeg        *ui.Signal[int]
 	backgroundRuns    *ui.Signal[bool]
 	preventSleep      *ui.Signal[bool]
+	analyticsOn       *ui.Signal[bool]
 	autoUpdateOn      *ui.Signal[bool]
 	mobileSyncOn      *ui.Signal[bool]
 	showHookOutput    *ui.Signal[bool]
@@ -161,6 +162,7 @@ func (a *App) ensureSignals() {
 	a.sig.densitySeg = ui.NewSignal(boolToInt(a.CompactDensity))
 	a.sig.backgroundRuns = ui.NewSignal(a.BackgroundRuns)
 	a.sig.preventSleep = ui.NewSignal(a.PreventSleep)
+	a.sig.analyticsOn = ui.NewSignal(!a.analytics.disabled)
 	a.sig.autoUpdateOn = ui.NewSignal(!a.DisableAutoUpdate)
 	a.sig.mobileSyncOn = ui.NewSignal(a.MobileSyncEnabled && a.RemoteRunning())
 	a.sig.showHookOutput = ui.NewSignal(!a.HideHookOutput)
@@ -298,6 +300,8 @@ func (a *App) toggleDiffPanel() {
 	a.ShowDiff = !a.ShowDiff
 	if !a.ShowDiff {
 		a.clearPreviewFile()
+	} else if a.shouldShowDiffPanel() || a.remoteWorkspace() != nil {
+		a.track("diff_opened")
 	}
 }
 
@@ -577,6 +581,7 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.densitySeg, boolToInt(a.CompactDensity))
 	setIfDiff(a.sig.backgroundRuns, a.BackgroundRuns)
 	setIfDiff(a.sig.preventSleep, a.PreventSleep)
+	setIfDiff(a.sig.analyticsOn, !a.analytics.disabled)
 	setIfDiff(a.sig.autoUpdateOn, !a.DisableAutoUpdate)
 	setIfDiff(a.sig.mobileSyncOn, a.MobileSyncEnabled && a.RemoteRunning())
 	setIfDiff(a.sig.showHookOutput, !a.HideHookOutput)

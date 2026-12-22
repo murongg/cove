@@ -70,6 +70,14 @@ For Copilot, Qwen Code, Kiro and Cline, install and sign in to the CLI first, th
 
 After starting or loading a chat, type `/` to see the session’s commands. Cove forwards standard ACP commands with their arguments. Kiro’s extension also accepts commands with a single value, such as `/effort high`. Use the terminal for interactive pickers, sign-in, Kiro commands requiring structured arguments, and CLI-only commands. Cline uses the local session backend. When it advertises the corresponding modes, `/plan` and `/act` switch modes and send any following text as the prompt.
 
+### Background tasks
+
+When a CLI reports work that continues after its reply, open **Background tasks** above the composer to check progress. You can send a follow-up in the same chat. **Stop task** or **Pause** appears only when Cove can target that task individually. For Claude Code schedules, ask Claude to cancel the job or stop the loop in that chat.
+
+The CLI owns scheduling and execution. OpenCode, Claude Code and compatible Qwen Code versions can report session schedules. Codex can report terminals and child threads. ZCode, Grok Build and Oh My Pi expose additional task events. Local Hermes monitoring needs a matching process record and session ID. Other ACP tools must explicitly report ongoing background work. A command detached without any task signals may finish without a chat update.
+
+With background runs enabled, reopening the desktop reconnects to the running service and its journal. If the journal is lost after Cove has recorded a background task, Cove skips automatic resubmission to avoid starting it twice.
+
 ### Goal mode
 
 Click the target beside the attachment button or type `/goal`. The **Goal mode** chip appears below the text, and the editor shows only the objective. Click × to keep the draft as a regular message without changing a saved goal. The agent decides when to continue and when to stop.

@@ -11,9 +11,14 @@ import (
 // BackgroundTask identifies a provider-owned task within the current run.
 // IDs are opaque provider handles, never operating-system process IDs.
 type BackgroundTask struct {
-	ID     string `json:"task_id"`
-	ToolID string `json:"tool_use_id"`
-	Label  string `json:"description"`
+	ID          string `json:"task_id"`
+	ToolID      string `json:"tool_use_id"`
+	Label       string `json:"description"`
+	Timer       string `json:"timer,omitempty"` // Current state; delivery can precede execution.
+	Trigger     string `json:"trigger,omitempty"`
+	Run         int64  `json:"run,omitempty"`
+	ShellStop   bool   `json:"shell_stop,omitempty"`
+	MonitorOnly bool   `json:"monitor_only,omitempty"`
 }
 
 func uniqueTasks(tasks []BackgroundTask) []BackgroundTask {
@@ -42,10 +47,15 @@ func (l *taskList) replace(tasks []BackgroundTask) bool {
 	return true
 }
 
-func (l *taskList) contains(id string) bool {
+func (l *taskList) lookup(id string) BackgroundTask {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return id != "" && slices.ContainsFunc(l.tasks, func(task BackgroundTask) bool { return task.ID == id })
+	for _, t := range l.tasks {
+		if t.ID == id {
+			return t
+		}
+	}
+	return BackgroundTask{}
 }
 
 func (l *taskList) active() bool {
@@ -61,7 +71,7 @@ type codexTerminals struct {
 }
 
 func (c *codexTerminals) stop(ctx context.Context, thread, id string) bool {
-	if !c.contains(id) {
+	if task := c.lookup(id); task.ID == "" || task.MonitorOnly {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -90,6 +100,10 @@ func (c *codexTerminals) list(ctx context.Context, thread string, commands map[s
 		var page struct {
 			Data       []struct{ ProcessID, ItemID, Command string }
 			NextCursor string
+		}
+		if resp.Error != nil && resp.Error.Code == -32601 {
+			// Older app-servers do not implement background terminals.
+			return nil, true
 		}
 		if err != nil || resp.Error != nil || json.Unmarshal(resp.Result, &page) != nil || page.Data == nil {
 			return nil, false

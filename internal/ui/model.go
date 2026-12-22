@@ -543,6 +543,8 @@ type Thread struct {
 	AgentTermErr      string
 	RunHandle         *agent.RunHandle
 	runningMessage    *Message
+	finishAnalytics   func(agent.TurnOutcome)
+	analyticsDay      string
 	tasks             []agent.BackgroundTask
 	liveTimers        []agent.Schedule
 	sessionTimers     agent.TimerSource

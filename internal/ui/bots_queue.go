@@ -175,8 +175,7 @@ func (a *App) steerBotChatPrompt(botID, chatID string) {
 		return
 	}
 	txt = st.quote.take(txt)
-	st.composerDraft.Set("")
-	st.composerAttachments = nil
+	st.clearComposerDraft("chat:" + botID + ":" + chatID)
 	b := mgr.BotByID(botID)
 	if b == nil {
 		return
@@ -265,7 +264,7 @@ func (a *App) steerBotWorkerPrompt(botID, workerID string) {
 		return
 	}
 	txt = st.quote.take(txt)
-	st.composerDraft.Set("")
+	st.clearComposerDraft("wk:" + botID + ":" + workerID)
 	b := mgr.BotByID(botID)
 	if b == nil {
 		return
@@ -347,7 +346,7 @@ func (a *App) steerBotGroupPrompt(groupID string) {
 		return
 	}
 	txt = st.quote.take(txt)
-	st.composerDraft.Set("")
+	st.clearComposerDraft("grp:" + groupID)
 	g := mgr.GroupByID(groupID)
 	if g == nil {
 		return

@@ -166,8 +166,11 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 							list.FollowEnd().Key("scroll-" + tab.ID).TrackScroll(st)
 							pane.chatList = list
 							tab.quote.scroll = st
-							tab.quote.jump = func(id string) bool {
-								i := slices.IndexFunc(t.Messages, func(m *Message) bool { return m.ID == id })
+							tab.quote.jump = func(q messageQuote) bool {
+								if q.file {
+									return a.jumpToFileQuote(t, q.id)
+								}
+								i := slices.IndexFunc(t.Messages, func(m *Message) bool { return m.ID == q.id })
 								if i < 0 {
 									return false
 								}
@@ -1589,9 +1592,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						a.Sync()
 						return true
 					})
-				area.Key("new-ta-"+tab.ID).
+				area.Key("new-ta-" + tab.ID).
 					Label(a.t("blank.placeholder")).
-					Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
+					Style(components.ComposerInputStyle(pal))
 
 				ui.Dynamic(func() {
 					_ = a.sig.chatRev.Get()
@@ -2727,7 +2730,7 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 		_ = a.sig.locale.Get()
 		trackRev(&t.turnRev)
 		if m.activityComplete && m.ThinkingLive && len(t.tasks) > 0 {
-			return a.t("chat.replyComplete")
+			return a.t("chat.monitoringTasks")
 		}
 		if !m.ThinkingLive {
 			return a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
@@ -4472,9 +4475,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							})
 						}
 					})
-					area.Key("comp-"+tab.ID).
+					area.Key("comp-" + tab.ID).
 						Label(a.t("chat.composerPlaceholder")).
-						Style(style.PlaceholderColor(pal.TextMuted), style.FontSize(13), style.TextColor(pal.Text), style.Width(style.Fill))
+						Style(components.ComposerInputStyle(pal))
 
 					ui.Dynamic(func() {
 						a.trackChat(&t.turnRev)

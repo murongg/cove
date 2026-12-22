@@ -32,20 +32,7 @@ func localSessionDB(p Provider) string {
 	case ProviderZCode:
 		return zcodeSessionDB()
 	case ProviderOpenCode:
-		db := strings.TrimSpace(os.Getenv("OPENCODE_DB"))
-		if db == ":memory:" {
-			return ""
-		}
-		if filepath.IsAbs(db) {
-			return db
-		}
-		root := os.Getenv("XDG_DATA_HOME")
-		if root == "" && home != "" {
-			root = filepath.Join(home, ".local", "share")
-		}
-		if root != "" {
-			return filepath.Join(root, "opencode", firstNonEmpty(db, "opencode.db"))
-		}
+		return openCodeDBPath(os.Getenv, home)
 	case ProviderHermes:
 		if root := os.Getenv("HERMES_HOME"); root != "" {
 			return filepath.Join(root, "state.db")
@@ -61,6 +48,24 @@ func localSessionDB(p Provider) string {
 		}
 	}
 	return ""
+}
+
+func openCodeDBPath(getenv func(string) string, home string) string {
+	db := strings.TrimSpace(getenv("OPENCODE_DB"))
+	if db == ":memory:" {
+		return ""
+	}
+	if filepath.IsAbs(db) {
+		return db
+	}
+	root := getenv("XDG_DATA_HOME")
+	if root == "" && home != "" {
+		root = filepath.Join(home, ".local", "share")
+	}
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, "opencode", firstNonEmpty(db, "opencode.db"))
 }
 
 func hasSessionColumn(db *sqlite3.Conn, table, column string) bool {

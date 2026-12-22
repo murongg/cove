@@ -175,6 +175,7 @@ type SavedThread struct {
 	ModelLabel   string            `json:"model_label"`
 	ImportedDir  *string           `json:"imported_dir,omitempty"`
 	SessionID    string            `json:"session_id,omitempty"`
+	AnalyticsDay string            `json:"analytics_day,omitempty"`
 	TUIStartedAt string            `json:"tui_started_at,omitempty"`
 	Mode         int               `json:"mode,omitempty"`
 	ModeKey      string            `json:"mode_key,omitempty"`
@@ -296,6 +297,7 @@ type Preferences struct {
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
 	BackgroundRuns    *bool             `json:"background_runs_enabled,omitempty"`
 	PreventSleep      bool              `json:"prevent_sleep,omitempty"`
+	DisableAnalytics  bool              `json:"disable_analytics,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
 	// "" auto-prefers Relay -> Custom -> Tailscale -> LAN,

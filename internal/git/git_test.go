@@ -145,6 +145,63 @@ func TestListWorktreesSkipsPrunableEntries(t *testing.T) {
 	}
 }
 
+func TestListWorktreesSkipsNestedLinkedWorktrees(t *testing.T) {
+	ctx := context.Background()
+	root := initSyntheticRepo(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	nested := filepath.Join(parent, ".worktree", "child")
+	underMain := filepath.Join(root, ".worktree", "top")
+
+	for _, wt := range []struct{ branch, dir string }{
+		{"parent", parent},
+		{"child", nested},
+		{"top", underMain},
+	} {
+		if _, err := runGit(ctx, root, "worktree", "add", "-b", wt.branch, wt.dir, "main"); err != nil {
+			t.Fatalf("worktree add %s: %v", wt.branch, err)
+		}
+	}
+
+	wts, err := ListWorktrees(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, wt := range wts {
+		got[wt.Branch] = true
+	}
+	if len(wts) != 2 || !got["parent"] || !got["top"] || got["child"] {
+		t.Fatalf("expected parent and top only (skipping nested child), got %+v", wts)
+	}
+}
+
+func TestRemoveWorktreePrunesNestedWorktrees(t *testing.T) {
+	ctx := context.Background()
+	root := initSyntheticRepo(t)
+	if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte(".worktree/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(t.TempDir(), "parent")
+	nested := filepath.Join(parent, ".worktree", "child")
+	if _, err := runGit(ctx, root, "worktree", "add", "-b", "parent", parent, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, root, "worktree", "add", "-b", "child", nested, "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := RemoveWorktreeIncludingIgnored(ctx, root, parent, "main"); err != nil {
+		t.Fatalf("RemoveWorktreeIncludingIgnored: %v", err)
+	}
+	out, err := runGit(ctx, root, "worktree", "list", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "prunable") || strings.Contains(out, "child") {
+		t.Fatalf("expected nested worktree registration to be pruned, got:\n%s", out)
+	}
+}
+
 func TestNestedRemoteKeepsLocalName(t *testing.T) {
 	dir := initSyntheticRepo(t)
 	ctx := context.Background()

@@ -231,6 +231,60 @@ func TestAgentTaskFollowUp(t *testing.T) {
 	}
 }
 
+func TestOpenCodeTaskPanel(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		a, tester := newHeadlessApp(dark, "en")
+		th := a.activeThread()
+		th.IsDemo, th.Provider, th.Status = false, ProviderOpenCode, StatusRunning
+		m := &Message{ID: "mock-turn", ThinkingLive: true, Text: "Reminder scheduled."}
+		th.Messages, th.runningMessage = []*Message{m}, m
+		paused := make(chan string, 1)
+		th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithTaskStop(func(id string) bool { paused <- id; return true })
+		task := agent.BackgroundTask{ID: "aut_mock", Label: "Check mock build", Timer: "scheduled"}
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task}}, nil, false)
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+		a.Sync()
+		tester.Advance(time.Second)
+		if err := tester.Click("Background tasks · 1"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Advance(time.Second)
+		if !tester.HasText("Check mock build") || tester.HasText("Stop task") || !tester.HasText("Scheduled") {
+			t.Fatal("OpenCode should show the pending reminder without an unsupported per-task stop action")
+		}
+		task.Timer = "fired"
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task}}, nil, false)
+		tester.Advance(time.Second)
+		if !tester.HasText("Triggered · Waiting for a result") || !th.monitoringTasks() {
+			t.Fatal("timer delivery must keep the task visible until a result arrives")
+		}
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task, {ID: "aut_event", Timer: "event", Label: "Watch mock events"}}}, nil, false)
+		tester.Advance(time.Second)
+		if !tester.HasText("Waiting for an event") || tester.Click("Pause") != nil {
+			t.Fatal("missing event watch or pause control")
+		}
+		frameUntil(t, tester, "pause automation", func() bool { return len(paused) > 0 })
+		if <-paused != "aut_event" {
+			t.Fatal("wrong automation paused")
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			name := "opencode-light.png"
+			if dark {
+				name = "opencode-dark.png"
+			}
+			savePNG(t, filepath.Join(dir, name), tester.Image())
+		}
+		th.Provider = ProviderClaude
+		task.Timer = "cron"
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task}}, nil, false)
+		a.Sync()
+		tester.Advance(time.Second)
+		if tester.HasText("Pause") || tester.HasText("Stop task") || !tester.HasText(task.Label) {
+			t.Fatal("Claude schedules cannot be paused via stop_task")
+		}
+	}
+}
+
 func TestAgentTaskQueue(t *testing.T) {
 	a, _ := newHeadlessApp(false, "en")
 	th := a.activeThread()

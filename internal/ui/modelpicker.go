@@ -205,6 +205,10 @@ func (a *App) localizedEffortLabel(level, fallback string) string {
 	}
 }
 
+func (a *App) modelChoiceLabel(ch agent.ModelChoice) (label, source string) {
+	return ch.DisplayLabel(a.t)
+}
+
 func (a *App) modelDisplayLabel(p Provider, modelID, effort string) (baseLabel, effortLabel string) {
 	return a.modelDisplayLabelFromChoices(a.modelsForProvider(p), modelID, effort)
 }
@@ -215,10 +219,11 @@ func (a *App) modelDisplayLabelFromChoices(choices []agent.ModelChoice, modelID,
 	}
 	for _, m := range choices {
 		if matched, activeLvl := m.MatchesModel(modelID, effort); matched {
+			label, _ := a.modelChoiceLabel(m)
 			if activeLvl != "" {
-				return m.Label, a.localizedEffortLabel(activeLvl, activeLvl)
+				return label, a.localizedEffortLabel(activeLvl, activeLvl)
 			}
-			return m.Label, ""
+			return label, ""
 		}
 	}
 	if effort != "" {
@@ -233,6 +238,11 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	provName := providerDisplayName(p)
 	if compact {
 		if modelID != "" {
+			if p == ProviderZCode {
+				if _, bare, ok := strings.Cut(modelID, "::"); ok {
+					modelID = bare
+				}
+			}
 			return truncateRunes(modelID, 12)
 		}
 		return provName
@@ -241,6 +251,15 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 		return provName
 	}
 	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
+	if p == ProviderZCode && effLbl == "" {
+		// Fall back to the bare model name when the provider catalog has not
+		// loaded yet (or on WSL) so long provider::model IDs are not truncated
+		// before the model name appears.
+		if _, bare, ok := strings.Cut(baseLbl, "::"); ok && bare != "" {
+			baseLbl = bare
+		}
+		return truncateRunes(baseLbl, 32)
+	}
 	name := baseLbl
 	if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(provName)) && p != ProviderAntigravity && p != ProviderOpenCode && p != ProviderHermes && p != ProviderZCode && p != ProviderPi && p != ProviderMiMoCode && p != ProviderKimi && p != ProviderDSH && p != ProviderDroid {
 		name = provName + " · " + name
@@ -1147,6 +1166,10 @@ func (a *App) renderCustomModelRow(pal components.Palette, keyPrefix string, onA
 	customSig := a.ModelPicker.ensureCustomSig()
 	ui.Watch(customSig.Get, func(v, _ string) {
 		a.ModelPicker.CustomDraft = v
+		if a.ModelPicker.SubmenuIdx != -1 {
+			a.ModelPicker.SubmenuIdx = -1
+			a.ModelPicker.bumpSubmenu()
+		}
 	})
 	submit := func() {
 		id := strings.TrimSpace(customSig.Peek())
@@ -1159,8 +1182,9 @@ func (a *App) renderCustomModelRow(pal components.Palette, keyPrefix string, onA
 	}
 	ui.Row().Key(keyPrefix+"custom-row").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Padding(0, 2, 2, 2)).Children(func() {
 		ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			components.TextField(pal, keyPrefix+"custom-input", customSig, a.t("model.customPlaceholder")).
-				OnSubmit(submit)
+			input := components.SearchInput(pal, customSig, a.t("model.customPlaceholder"), icons.search)
+			input.Key(keyPrefix + "custom-input")
+			input.OnSubmit(submit)
 		})
 		components.SecondaryButton(pal, a.t("model.customApply"), nil).
 			Key(keyPrefix + "custom-apply").
@@ -1283,10 +1307,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						})
 						components.MenuDivider(pal)
 					}
-					listHeight := s.MaxHeight(210)
-					if showAgents {
-						listHeight = s.Of(s.Grow(1), s.MinHeight(0))
-					}
+					listHeight := modelListHeight(len(choices), showAgents)
 					a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
 						a.applyPickedModel(viewingProv, modelID, effort)
 					})
@@ -1488,7 +1509,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 				}
 			})
 
-			a.renderModelChoiceList(pal, "set-mdl-", prov, choices, prov, activeModelID, activeEffort, py, s.MaxHeight(230), onSelect)
+			a.renderModelChoiceList(pal, "set-mdl-", prov, choices, prov, activeModelID, activeEffort, py, s.Height(listH), onSelect)
 			components.MenuDivider(pal)
 			a.renderCustomModelRow(pal, "set-mdl-", func(customID string) {
 				onSelect(customID, "")
@@ -1759,10 +1780,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 						})
 						components.MenuDivider(pal)
 
-						listHeight := s.MaxHeight(210)
-						if showAgents {
-							listHeight = s.Of(s.Grow(1), s.MinHeight(0))
-						}
+						listHeight := modelListHeight(len(choices), showAgents)
 						a.renderModelChoiceList(pal, "bot-mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
 							applyBotModel(viewingProv, modelID, effort, "", true)
 						})
@@ -1822,6 +1840,14 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 	})
 }
 
+// Reserve the unfiltered height so typing cannot move a bottom-anchored picker.
+func modelListHeight(count int, showAgents bool) s.Attr {
+	if showAgents {
+		return s.Of(s.Grow(1), s.MinHeight(0))
+	}
+	return s.Height(min(210, float32(count*37)))
+}
+
 func (a *App) renderModelChoiceList(
 	pal components.Palette,
 	keyPrefix string,
@@ -1833,9 +1859,17 @@ func (a *App) renderModelChoiceList(
 	listHeight s.Attr,
 	onSelect func(modelID, effort string),
 ) {
-	ui.ScrollView().Key(keyPrefix+"scroll").Style(listHeight, s.Width(s.Fill)).Children(func() {
+	search := a.ModelPicker.ensureCustomSig()
+	renderList := func(query string) {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+			found := false
+			// Keep original catalog indices: the effort submenu reads the full catalog.
 			for i, ch := range choices {
+				rowLabel, source := a.modelChoiceLabel(ch)
+				if query != "" && !strings.Contains(strings.ToLower(rowLabel), query) && !strings.Contains(strings.ToLower(ch.ID), query) {
+					continue
+				}
+				found = true
 				idx := i
 				choice := ch
 				matched, matchedEffort := choice.MatchesModel(activeModelID, activeEffort)
@@ -1843,13 +1877,12 @@ func (a *App) renderModelChoiceList(
 				hasEfforts := len(choice.Efforts) > 0
 				subOpen := a.ModelPicker.SubmenuIdx == idx
 
-				label := choice.Label
-				if choice.ID == "" {
-					label = a.t("model.default")
+				label := rowLabel
+				if source != "" {
+					label = choice.Label
 				}
 				ic, icColor := modelIconAndColor(choice.IconKind, pal)
 				multiplier := ""
-				rowLabel := label
 				if choice.TokenMultiplier > 0 {
 					multiplier = strconv.FormatFloat(choice.TokenMultiplier, 'f', -1, 64) + "×"
 					rowLabel += " " + multiplier
@@ -1927,6 +1960,9 @@ func (a *App) renderModelChoiceList(
 							ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						}
 					})
+					if source != "" {
+						ui.Text(source).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MaxWidth(134))
+					}
 					if multiplier != "" {
 						ui.Text(multiplier).Style(s.FontSize(12), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 					}
@@ -1934,12 +1970,22 @@ func (a *App) renderModelChoiceList(
 						ui.Icon(icons.chevronR).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					} else if selected {
 						ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
-					} else if multiplier != "" {
-						// Reserve the checkmark slot so multipliers stay aligned as selection changes.
+					} else if multiplier != "" || source != "" {
+						// Reserve the checkmark slot so trailing labels stay aligned as selection changes.
 						ui.Box().Style(s.Width(12), s.NoShrink(true))
 					}
 				})
 			}
+			if !found && query != "" {
+				ui.Text(a.t("model.noModelsFound")).Style(s.Padding(8), s.FontSize(12), s.TextColor(pal.TextMuted))
+			}
+		})
+	}
+	// Recreate only the scroll view so each query starts at the first result.
+	ui.Dynamic(func() {
+		query := strings.ToLower(strings.TrimSpace(search.Get()))
+		ui.ScrollView().Key(keyPrefix+"scroll").Style(listHeight, s.Width(s.Fill)).Children(func() {
+			renderList(query)
 		})
 	})
 }

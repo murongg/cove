@@ -347,6 +347,29 @@ func TestPiPreparingToolAndRetriedReply(t *testing.T) {
 	}
 }
 
+func TestPiLegacyQueuedFollowUp(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	p := piRPC{stdin: w}
+	emit := func(Event) {}
+	for _, line := range []string{`{"type":"response","command":"prompt","success":true}`, `{"type":"queue_update","steering":[],"followUp":["mock follow-up"]}`, `{"type":"agent_end"}`} {
+		p.parse(line, emit)
+	}
+	if p.finished {
+		t.Fatal("lost queued follow-up after first agent_end")
+	}
+	p.parse(`{"type":"queue_update","steering":[],"followUp":[]}`, emit)
+	p.parse(`{"type":"agent_start"}`, emit)
+	p.parse(`{"type":"agent_end"}`, emit)
+	if !p.finished {
+		t.Fatal("legacy run did not settle after the queue drained")
+	}
+}
+
 func TestPiRPCCompletion(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a Unix shell fixture")

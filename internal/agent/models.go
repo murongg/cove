@@ -32,6 +32,9 @@ type ModelChoice struct {
 	ConfiguredTier  string
 	ID              string         // Base or default CLI model ID
 	Label           string         // Clean display name (e.g. "Gemini 4 Neon", "Claude Opus 5.5")
+	SourceLabelKey  string         // Localized service label for provider-qualified models.
+	SourceName      string         // Provider display name when needed to distinguish services.
+	BareID          string         // Unqualified model ID that resolves to this choice.
 	TokenMultiplier float64        // Relative token usage reported by the CLI, zero when unavailable.
 	IconKind        string         // "gemini", "claude", "codex", "antigravity"
 	DefaultEffort   string         // Default effort level shown inline (e.g. "high", "medium")
@@ -489,156 +492,6 @@ func FetchHermesModels() ([]ModelChoice, error) {
 		out = append(out, m)
 	}
 	return out, nil
-}
-
-// FetchZCodeModels reads ZCode's local provider_config.json / config.json
-// (from $ZCODE_HOME or ~/.zcode) and prepends the user's configured default
-// and personal models ahead of the built-in GLM defaults.
-func FetchZCodeModels() ([]ModelChoice, error) {
-	var baseDirs []string
-	if zcodeHome := strings.TrimSpace(os.Getenv("ZCODE_HOME")); zcodeHome != "" {
-		baseDirs = append(baseDirs, zcodeHome)
-	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
-		baseDirs = append(baseDirs, filepath.Join(home, ".zcode"))
-	}
-
-	var parsed []ModelChoice
-	seen := map[string]bool{}
-	var lastErr error
-	foundAny := false
-	for _, base := range baseDirs {
-		for _, rel := range []string{
-			filepath.Join("v2", "provider_config.json"),
-			filepath.Join("v2", "config.json"),
-			filepath.Join("cli", "config.json"),
-		} {
-			raw, err := os.ReadFile(filepath.Join(base, rel))
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			foundAny = true
-			for _, m := range ParseZCodeConfigModels(raw) {
-				if m.ID == "" || seen[m.ID] {
-					continue
-				}
-				seen[m.ID] = true
-				parsed = append(parsed, m)
-			}
-		}
-	}
-	if !foundAny {
-		return nil, lastErr
-	}
-	if len(parsed) == 0 {
-		return nil, nil
-	}
-
-	defaults := DefaultModels(ProviderZCode)
-	out := make([]ModelChoice, 0, len(parsed)+len(defaults))
-	out = append(out, ModelChoice{ID: "", Label: "Default (CLI)", IconKind: "zcode"})
-	outSeen := map[string]bool{"": true}
-	for _, m := range parsed {
-		if outSeen[m.ID] {
-			continue
-		}
-		outSeen[m.ID] = true
-		out = append(out, m)
-	}
-	for _, m := range defaults {
-		if outSeen[m.ID] {
-			continue
-		}
-		outSeen[m.ID] = true
-		out = append(out, m)
-	}
-	return out, nil
-}
-
-// ParseZCodeConfigModels extracts configured model IDs from ZCode's v2
-// provider_config.json / config.json and legacy cli/config.json files.
-func ParseZCodeConfigModels(raw []byte) []ModelChoice {
-	if len(raw) == 0 {
-		return nil
-	}
-	var doc struct {
-		Config *struct {
-			DefaultModelSelection *struct {
-				ProviderID string `json:"providerId"`
-				ModelID    string `json:"modelId"`
-			} `json:"defaultModelSelection"`
-			ProviderConfigRules *struct {
-				ProviderRules []struct {
-					ProviderID string `json:"providerId"`
-					Config     *struct {
-						PersonalModelIDs []string `json:"personalModelIds"`
-						ModelIDs         []string `json:"modelIds"`
-					} `json:"config"`
-				} `json:"providerRules"`
-			} `json:"providerConfigRules"`
-		} `json:"config"`
-		DefaultModelSelection *struct {
-			ProviderID string `json:"providerId"`
-			ModelID    string `json:"modelId"`
-		} `json:"defaultModelSelection"`
-		Model *struct {
-			Main    string `json:"main"`
-			Default string `json:"default"`
-		} `json:"model"`
-	}
-	if json.Unmarshal(raw, &doc) != nil {
-		return nil
-	}
-
-	seen := map[string]bool{}
-	var out []ModelChoice
-	addModel := func(providerID, modelID string) {
-		id := strings.TrimSpace(modelID)
-		if id == "" {
-			return
-		}
-		key := id
-		if prov := strings.TrimSpace(providerID); prov != "" && !strings.Contains(id, "::") {
-			key = prov + "::" + id
-		}
-		if seen[key] || seen[id] {
-			return
-		}
-		seen[key] = true
-		seen[id] = true
-		out = append(out, ModelChoice{
-			ID:       key,
-			Label:    id,
-			IconKind: inferIconKindWithFallback(id, id, "zcode"),
-		})
-	}
-
-	if doc.Config != nil {
-		if sel := doc.Config.DefaultModelSelection; sel != nil {
-			addModel(sel.ProviderID, sel.ModelID)
-		}
-		if rules := doc.Config.ProviderConfigRules; rules != nil {
-			for _, rule := range rules.ProviderRules {
-				if rule.Config == nil {
-					continue
-				}
-				for _, mid := range rule.Config.PersonalModelIDs {
-					addModel(rule.ProviderID, mid)
-				}
-				for _, mid := range rule.Config.ModelIDs {
-					addModel(rule.ProviderID, mid)
-				}
-			}
-		}
-	}
-	if sel := doc.DefaultModelSelection; sel != nil {
-		addModel(sel.ProviderID, sel.ModelID)
-	}
-	if doc.Model != nil {
-		addModel("", doc.Model.Main)
-		addModel("", doc.Model.Default)
-	}
-	return out
 }
 
 type hermesProviderModels struct {
@@ -1435,6 +1288,37 @@ func mergeModelChoices(p Provider, iconKind string, parsed []ModelChoice) []Mode
 	return out
 }
 
+// DisplayLabel formats a model's full display label and optional trailing
+// source tag using translate (when non-nil) to resolve SourceLabelKey.
+func (m ModelChoice) DisplayLabel(translate func(string) string) (label, source string) {
+	if m.ID == "" {
+		if translate != nil {
+			if def := strings.TrimSpace(translate("model.default")); def != "" {
+				return def, ""
+			}
+		}
+		return m.Label, ""
+	}
+	source = strings.TrimSpace(m.SourceName)
+	if m.SourceLabelKey != "" {
+		kind := ""
+		if translate != nil {
+			kind = strings.TrimSpace(translate(m.SourceLabelKey))
+		}
+		if kind != "" {
+			if source == "" {
+				source = kind
+			} else if !strings.Contains(strings.ToLower(source), strings.ToLower(kind)) {
+				source = kind + " · " + source
+			}
+		}
+	}
+	if source == "" {
+		return m.Label, ""
+	}
+	return m.Label + " · " + source, source
+}
+
 // MatchesModel checks whether (modelID, effort) selects this ModelChoice and
 // returns the matching active effort level (or DefaultEffort if unspecified).
 func (m ModelChoice) MatchesModel(modelID, effort string) (matched bool, activeLevel string) {
@@ -1446,7 +1330,7 @@ func (m ModelChoice) MatchesModel(modelID, effort string) (matched bool, activeL
 			return true, e.Level
 		}
 	}
-	if m.ID == modelID {
+	if m.ID == modelID || (m.BareID != "" && strings.EqualFold(m.BareID, modelID)) {
 		if effort != "" {
 			return true, effort
 		}

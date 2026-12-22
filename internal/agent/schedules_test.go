@@ -144,6 +144,29 @@ func TestOpenCodeSessionSchedules(t *testing.T) {
 	}
 }
 
+func TestClaudeMonitoredTimer(t *testing.T) {
+	parse := claudeParserForSession(RunRequest{Provider: ProviderClaude, MonitorTasks: true})
+	var tasks []BackgroundTask
+	var timers []Schedule
+	for _, line := range []string{
+		`{"type":"system","subtype":"init","session_id":"chat"}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"CronCreate","input":{"prompt":"Check build"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a"}]},"tool_use_result":{"id":"job","recurring":true,"nextFireAt":2200000000000.5}}`,
+	} {
+		parse(line, func(e Event) {
+			switch e.Kind {
+			case EventBackgroundTasks:
+				tasks = e.Tasks
+			case EventSchedules:
+				timers = e.Schedules
+			}
+		})
+	}
+	if len(tasks) != 1 || len(timers) != 1 || timers[0].Next.UnixMilli() != tasks[0].Run || timers[0].Name != tasks[0].Label {
+		t.Fatalf("background and inline schedules disagree: %+v vs %+v", tasks, timers)
+	}
+}
+
 func TestClaudeSessionSchedules(t *testing.T) {
 	var updates [][]Schedule
 	parse := newClaudeParser()

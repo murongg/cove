@@ -398,3 +398,63 @@ func TestExistingWorktreePickerShowsDetachedWorktreeLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteWorktreeReconcilesNestedWorktrees(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "project")
+	initSynthGitRepo(t, root, "main")
+	if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte(".worktree/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parentDir := filepath.Join(t.TempDir(), "parent")
+	emptyNested := filepath.Join(parentDir, ".worktree", "empty-sub")
+	historyNested := filepath.Join(parentDir, ".worktree", "history-sub")
+	runSyntheticGit(t, root, "worktree", "add", "-b", "parent", parentDir, "main")
+	runSyntheticGit(t, root, "worktree", "add", "-b", "empty-sub", emptyNested, "main")
+	runSyntheticGit(t, root, "worktree", "add", "-b", "history-sub", historyNested, "main")
+
+	// Simulate canonical vs symlinked path mismatch (e.g. /var vs /private/var on macOS).
+	emptyNestedCanon, err := filepath.EvalSymlinks(emptyNested)
+	if err != nil {
+		emptyNestedCanon = emptyNested
+	}
+
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.Repos = []Repo{{ID: "repo", Name: "Example", Path: root, BaseBranch: "main"}}
+	parentTh := &Thread{ID: "parent", RepoID: "repo", Title: "parent", Branch: "parent", BaseBranch: "main", WorktreePath: parentDir, Status: StatusReady}
+	emptyTh := &Thread{ID: "empty-sub", RepoID: "repo", Title: "empty-sub", Branch: "empty-sub", BaseBranch: "main", WorktreePath: emptyNestedCanon, Status: StatusReady}
+	historyTh := &Thread{
+		ID: "history-sub", RepoID: "repo", Title: "history-sub", Branch: "history-sub", BaseBranch: "main", WorktreePath: historyNested, Status: StatusReady,
+		Messages: []*Message{{ID: "msg-1", IsUser: true, Text: "Keep me"}},
+	}
+	app.Threads = []*Thread{parentTh, emptyTh, historyTh}
+	app.WorktreeCardCollapsed = map[string]bool{threadWorktreeKey(emptyTh): true}
+	app.resetChatPanes()
+	app.Sync()
+	tester.Frame()
+
+	done := make(chan error, 1)
+	app.deleteThreadByID(ctx, parentTh.ID, true, func(_ git.WorktreeRemoval, err error) {
+		done <- err
+	})
+	frameUntil(t, tester, "parent worktree removal", func() bool { return len(done) > 0 })
+	if err := <-done; err != nil {
+		t.Fatalf("deleteThreadByID: %v", err)
+	}
+	tester.Frame()
+
+	if app.threadByID("parent") != nil {
+		t.Fatal("deleted parent worktree thread still present")
+	}
+	if app.threadByID("empty-sub") != nil {
+		t.Fatal("empty nested worktree survived parent worktree deletion")
+	}
+	if _, ok := app.WorktreeCardCollapsed[threadWorktreeKey(emptyTh)]; ok {
+		t.Fatal("collapsed state for removed empty nested worktree was not cleaned up")
+	}
+	kept := app.threadByID("history-sub")
+	if kept == nil || !kept.worktreeMissing || len(kept.Messages) != 1 {
+		t.Fatalf("nested worktree with history should be preserved and marked missing, got %+v", kept)
+	}
+}

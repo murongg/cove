@@ -1106,10 +1106,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 							ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 								for _, ch := range choices {
 									choice := ch
-									lbl := choice.Label
-									if choice.ID == "" {
-										lbl = a.t("model.default")
-									}
+									lbl, _ := a.modelChoiceLabel(choice)
 									if mq != "" && !strings.Contains(strings.ToLower(lbl), mq) && !strings.Contains(strings.ToLower(choice.ID), mq) {
 										continue
 									}

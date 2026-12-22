@@ -1424,3 +1424,105 @@ func TestRemoteBotsTitleBarInsets(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteBotComposerDraftIsolatedAcrossViews(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "prefs.json"),
+		HostName:  "Lab Studio",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	mgr, err := bots.NewManager(filepath.Join(tmp, "remote-bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.WaitBackgroundRuns()
+
+	botA, err := mgr.CreateBot(bots.CreateBotInput{Name: "Remote Alpha", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botB, err := mgr.CreateBot(bots.CreateBotInput{Name: "Remote Beta", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grp, err := mgr.CreateGroup("Remote Ops", []string{botA.ID, botB.ID}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	auth, err := remote.NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := remote.NewServer(eng, auth)
+	srv.SetBots(mgr, fakeRemoteBotRunner{})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	defer app.Close()
+
+	host, err := remote.PairHost(context.Background(), ts.URL, code, "Desktop Draft Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.switchHost(host)
+	tester.Frame()
+	if err := tester.Click(app.t("bots.title")); err != nil {
+		t.Fatalf("click nav bots: %v", err)
+	}
+	r := app.remoteWorkspace()
+	frameUntil(t, tester, "remote bots loaded", func() bool {
+		return r != nil && r.bots != nil && len(r.bots.snap.Bots) == 2 && len(r.bots.snap.Groups) == 1
+	})
+
+	rb := r.bots
+	rb.composerDraft.Set("draft for remote alpha")
+	tester.Frame()
+
+	// Switch to Remote Beta via sidebar click.
+	if err := tester.Click("Remote Beta"); err != nil {
+		t.Fatalf("click Remote Beta: %v", err)
+	}
+	tester.Frame()
+	if got := rb.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected empty draft after switching to Remote Beta, got %q", got)
+	}
+	rb.composerDraft.Set("draft for remote beta")
+
+	// Switch to group via sidebar click.
+	if err := tester.Click(grp.Name); err != nil {
+		t.Fatalf("click group %q: %v", grp.Name, err)
+	}
+	tester.Frame()
+	if got := rb.composerDraft.Peek(); got != "" {
+		t.Fatalf("expected empty draft after switching to group, got %q", got)
+	}
+	rb.composerDraft.Set("@all remote group draft")
+
+	// Switch back to Remote Alpha: original draft must be restored.
+	if err := tester.Click("Remote Alpha"); err != nil {
+		t.Fatalf("click Remote Alpha: %v", err)
+	}
+	tester.Frame()
+	if got := rb.composerDraft.Peek(); got != "draft for remote alpha" {
+		t.Fatalf("expected restored Remote Alpha draft, got %q", got)
+	}
+
+	// Switch back to Remote Beta and verify its draft survived.
+	if err := tester.Click("Remote Beta"); err != nil {
+		t.Fatalf("click Remote Beta again: %v", err)
+	}
+	tester.Frame()
+	if got := rb.composerDraft.Peek(); got != "draft for remote beta" {
+		t.Fatalf("expected restored Remote Beta draft, got %q", got)
+	}
+}
