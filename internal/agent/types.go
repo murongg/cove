@@ -153,7 +153,7 @@ type Event struct {
 	Goal             *Goal            `json:",omitempty"`
 	Tasks            []BackgroundTask `json:",omitempty"`
 	Schedules        []Schedule       `json:",omitempty"`
-	SessionTimers    *SessionTimers   `json:"-"`
+	SessionTimers    TimerSource      `json:"-"`
 	SessionID        string
 	Text             string
 	TextID           string `json:",omitempty"` // Opaque provider message ID shared by its text deltas.

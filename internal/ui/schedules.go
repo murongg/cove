@@ -29,7 +29,7 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 	type scope struct {
 		provider Provider
 		session  string
-		timers   *agent.SessionTimers
+		timers   agent.TimerSource
 	}
 	current := ui.NewMemo(func() scope {
 		a.trackChat(&t.sessionRev)
@@ -68,36 +68,35 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 					stop = a.uiCtx.After(delay, func() { bumpSig(reload) })
 				})
 			})
-		case ProviderQwen:
+		case ProviderQwen, ProviderAntigravity:
 			if src.timers == nil {
 				return
 			}
 			ctx, cancel := context.WithCancel(a.lifecycleContext())
 			ui.OnCleanup(cancel)
-			go func() {
-				for {
-					rows, changed := src.timers.Snapshot()
-					a.postOnUI(func() {
-						if ctx.Err() == nil {
-							jobs = rows
-							bumpSig(updated)
-						}
-					})
-					select {
-					case <-ctx.Done():
-						return
-					case <-changed:
+			apply := func(rows []agent.Schedule) bool {
+				a.postOnUI(func() {
+					if ctx.Err() == nil {
+						jobs = rows
+						bumpSig(updated)
 					}
+				})
+				return ctx.Err() == nil
+			}
+			go func() {
+				src.timers.Watch(ctx, apply)
+				if ctx.Err() == nil {
+					apply(nil)
 				}
 			}()
-		case ProviderClaude:
+		case ProviderClaude, ProviderGrok:
 		default:
 			return
 		}
 		wall, anchor := time.Now(), a.uiCtx.Now()
 		ui.Dynamic(func() {
 			updated.Get()
-			if src.provider == ProviderClaude {
+			if src.provider == ProviderClaude || src.provider == ProviderGrok {
 				a.trackChat(&t.turnRev)
 				jobs = t.liveTimers
 			}

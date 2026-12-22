@@ -20,6 +20,7 @@ func grokACPConfig(req RunRequest) acpConfig {
 
 type grokNotifications struct {
 	workflows    map[string]string
+	timers       []Schedule
 	hookBatchSeq int
 }
 
@@ -44,17 +45,22 @@ func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage
 			EventID string `json:"eventId"`
 		} `json:"_meta"`
 		Update struct {
-			Kind               string        `json:"sessionUpdate"`
-			SubagentType       string        `json:"subagent_type"`
-			Output             string        `json:"output"`
-			MonitorDescription string        `json:"monitor_description"`
-			RunID              string        `json:"run_id"`
-			Objective          string        `json:"objective"`
-			LastEvent          string        `json:"last_event"`
-			LastEventDetail    string        `json:"last_event_detail"`
-			ResultSummary      string        `json:"result_summary"`
-			HookEventName      string        `json:"event_name"`
-			HookRuns           []grokHookRun `json:"runs"`
+			Kind               string          `json:"sessionUpdate"`
+			TaskID             json.RawMessage `json:"task_id"`
+			ID                 json.RawMessage `json:"id"`
+			HumanSchedule      string          `json:"human_schedule"`
+			NextFireAt         json.RawMessage `json:"next_fire_at"`
+			Prompt             string          `json:"prompt"`
+			SubagentType       string          `json:"subagent_type"`
+			Output             string          `json:"output"`
+			MonitorDescription string          `json:"monitor_description"`
+			RunID              string          `json:"run_id"`
+			Objective          string          `json:"objective"`
+			LastEvent          string          `json:"last_event"`
+			LastEventDetail    string          `json:"last_event_detail"`
+			ResultSummary      string          `json:"result_summary"`
+			HookEventName      string          `json:"event_name"`
+			HookRuns           []grokHookRun   `json:"runs"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(raw, &envelope) != nil || envelope.SessionID != sessionID {
@@ -63,6 +69,28 @@ func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage
 	u := envelope.Update
 	status := Event{Kind: EventStatus}
 	switch u.Kind {
+	case "scheduled_task_created", "scheduled_task_fired", "scheduled_task_deleted":
+		id := strings.Trim(normalizeRPCID(firstMeaningfulRaw(u.TaskID, u.ID)), `"`)
+		if id == "" || sessionID == "" {
+			return
+		}
+		job := Schedule{ID: id, Next: quotaTimestamp(u.NextFireAt), Once: true}
+		n.timers = slices.DeleteFunc(n.timers, func(old Schedule) bool {
+			if old.ID != id {
+				return false
+			}
+			job.Name, job.Rule = old.Name, old.Rule
+			return true
+		})
+		// A recurring task reports another deadline when it fires.
+		if u.Kind != "scheduled_task_deleted" && !job.Next.IsZero() {
+			job.Name = truncateLine(firstNonEmpty(u.Prompt, job.Name), 120)
+			job.Rule = firstNonEmpty(u.HumanSchedule, job.Rule)
+			n.timers = append(n.timers, job)
+		}
+		n.timers = activeSchedules(n.timers)
+		emit(Event{Kind: EventSchedules, SessionID: sessionID, Schedules: slices.Clone(n.timers)})
+		return
 	case "hook_execution":
 		n.emitHooks(envelope.Meta.EventID, u.HookEventName, u.HookRuns, emit)
 		return

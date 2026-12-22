@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -8,15 +9,37 @@ import (
 	"time"
 )
 
+// TimerSource publishes replacement snapshots until the worker exits or the pane detaches.
+type TimerSource interface {
+	Watch(context.Context, func([]Schedule) bool)
+}
+
 // SessionTimers lives with a pooled CLI, including the idle time between turns.
 // Only its stdout reader writes. Each pane observes an immutable snapshot.
 type SessionTimers struct {
 	provider Provider
 	session  string
+	done     <-chan struct{}
 	pending  map[string]acpUpdate
 	mu       sync.Mutex
 	jobs     []Schedule
 	changed  chan struct{}
+}
+
+func (t *SessionTimers) Watch(ctx context.Context, yield func([]Schedule) bool) {
+	for ctx.Err() == nil {
+		rows, changed := t.Snapshot()
+		if !yield(rows) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.done:
+			return
+		case <-changed:
+		}
+	}
 }
 
 func (t *SessionTimers) Snapshot() ([]Schedule, <-chan struct{}) {
@@ -39,10 +62,10 @@ func (t *SessionTimers) replace(jobs []Schedule) {
 }
 
 func (t *SessionTimers) update(session string, u acpUpdate) {
-	if session == "" || session != t.session || t.provider != ProviderQwen {
+	if session == "" || session != t.session {
 		return
 	}
-	if u.SessionUpdate == "user_message_chunk" && u.Meta.Source == "cron" {
+	if t.provider == ProviderQwen && u.SessionUpdate == "user_message_chunk" && u.Meta.Source == "cron" {
 		text := strings.TrimSpace(extractACPTextContent(u.Content, u.Text))
 		jobs, _ := t.Snapshot()
 		t.replace(slices.DeleteFunc(jobs, func(j Schedule) bool { return j.Once && j.Name == text }))
@@ -54,12 +77,12 @@ func (t *SessionTimers) update(session string, u acpUpdate) {
 	id := u.ToolCallID
 	call := t.pending[id]
 	if name := firstNonEmpty(u.Meta.ToolName, u.Name, u.Title); call.Name == "" {
-		switch name {
-		case "cron_create", "cron_delete", "loop_wakeup":
-			call.Name = name
-		default:
+		name = strings.ToLower(name)
+		if !(t.provider == ProviderQwen && (name == "cron_create" || name == "cron_delete" || name == "loop_wakeup") ||
+			t.provider == ProviderAntigravity && (name == "schedule" || name == "manage_task")) {
 			return
 		}
+		call.Name = name
 	}
 	if raw := firstMeaningfulRaw(u.RawInput, u.Args); len(raw) > 0 {
 		call.RawInput = raw
@@ -69,7 +92,11 @@ func (t *SessionTimers) update(session string, u acpUpdate) {
 		delete(t.pending, id)
 	case "completed":
 		delete(t.pending, id)
-		t.qwenResult(call, extractACPToolOutput(u.Content, u.RawOutput))
+		if t.provider == ProviderAntigravity {
+			t.antigravityResult(call, u)
+		} else {
+			t.qwenResult(call, extractACPToolOutput(u.Content, u.RawOutput))
+		}
 	default:
 		if t.pending == nil {
 			t.pending = map[string]acpUpdate{}
