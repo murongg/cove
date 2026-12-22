@@ -31,6 +31,8 @@ func ListSchedules(ctx context.Context, p Provider, session string) ([]Schedule,
 		return codexSchedules(ctx, session)
 	case ProviderDSH:
 		return dshSchedules(session)
+	case ProviderHermes:
+		return hermesSchedules(ctx, session)
 	case ProviderOpenCode:
 		return openCodeSchedules(ctx, session)
 	}

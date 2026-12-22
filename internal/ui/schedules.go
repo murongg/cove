@@ -13,6 +13,18 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func scheduleTool(provider Provider, label, detail string) bool {
+	label = strings.ToLower(label)
+	switch provider {
+	case ProviderHermes:
+		return strings.Contains(label, "cronjob") || strings.Contains(detail, "job_id")
+	case ProviderDSH:
+		return strings.Contains(label, "schedule")
+	default:
+		return strings.Contains(label, "automation") || strings.Contains(detail, "nextDueAt")
+	}
+}
+
 func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	type scope struct {
 		provider Provider
@@ -29,7 +41,8 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 	ui.DynamicOn(current.Get, func(src scope) {
 		var jobs []agent.Schedule
 		updated := ui.NewSignal(0)
-		if src.provider == ProviderCodex || src.provider == ProviderOpenCode || src.provider == ProviderDSH {
+		switch src.provider {
+		case ProviderCodex, ProviderOpenCode, ProviderDSH, ProviderHermes:
 			reload := ui.NewSignal(0)
 			ui.Dynamic(func() {
 				reload.Get()
@@ -54,7 +67,8 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 					stop = a.uiCtx.After(delay, func() { bumpSig(reload) })
 				})
 			})
-		} else if src.provider != ProviderClaude {
+		case ProviderClaude:
+		default:
 			return
 		}
 		wall, anchor := time.Now(), a.uiCtx.Now()
