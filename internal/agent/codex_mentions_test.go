@@ -22,14 +22,17 @@ read -r initialized
 read -r skills
 echo '{"id":2,"result":{"data":[]}}'
 read -r plugins
+echo '{"id":3,"error":{"code":-32601,"message":"Method not found"}}'
+read -r catalog
+case "$catalog" in *plugin/list*) ;; *) exit 1 ;; esac
 cat catalog.json
 read -r apps
-echo '{"id":4,"result":{"data":[]}}'
+echo '{"id":5,"result":{"data":[]}}'
 `
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	frame := `{"id":3,"result":{"marketplaces":[{"plugins":[{"name":"unused","description":"` + strings.Repeat("x", defaultAgentLineLimit) + `"},{"id":"sample@mock","name":"sample","installed":true,"enabled":true}]}]}}` + "\n"
+	frame := `{"id":4,"result":{"marketplaces":[{"plugins":[{"name":"unused","description":"` + strings.Repeat("x", defaultAgentLineLimit) + `"},{"id":"sample@mock","name":"sample","installed":true,"enabled":true}]}]}}` + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(frame), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -44,12 +47,12 @@ func TestCodexMentions(t *testing.T) {
 		switch build(1)["method"] {
 		case "skills/list":
 			return json.RawMessage(`{"data":[{"skills":[{"name":"sample","path":"/mock/SKILL.md"}]}]}`), nil
-		case "plugin/list":
+		case "plugin/installed":
 			return json.RawMessage(`{"marketplaces":[{"plugins":[{"id":"example@mock","name":"example","installed":true,"enabled":true,"interface":{"displayName":"Example Plugin"}},{"id":"other@mock","name":"other","installed":true,"enabled":false}]}]}`), nil
 		case "app/list":
 			return json.RawMessage(`{"data":[{"id":"connector_mock","name":"Mock App","isEnabled":true,"isAccessible":true},{"id":"disabled","name":"Disabled","isEnabled":true}]}`), nil
 		}
-		t.Fatal("unexpected method")
+		t.Fatalf("unexpected method: %s", build(1)["method"])
 		return nil, nil
 	}}
 	items := codexMentions(rpc, "/mock")

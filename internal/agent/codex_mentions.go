@@ -20,7 +20,7 @@ func FetchCodexMentions(ctx context.Context, cli CLIStatus, dir string) ([]Codex
 			return nil, err
 		}
 	}
-	// plugin/list includes the entire marketplace in one unpaginated frame, often over 32 MiB.
+	// Older servers return the whole marketplace in one frame for plugin/list.
 	const catalogLimit = 64 << 20
 	return withCodexProbe(ctx, cli.Path, req, catalogLimit, func(rpc modelProbeRPC) ([]CodexMention, error) {
 		return codexMentions(rpc, req.WorktreePath), nil
@@ -53,7 +53,12 @@ func codexMentions(rpc modelProbeRPC, dir string) []CodexMention {
 			}
 		}
 	}
-	if raw, err := rpc.call("plugin/list", params); err == nil && json.Unmarshal(raw, &plugins) == nil {
+	// The full marketplace can exceed the frame limit even with few installed plugins.
+	raw, err := rpc.call("plugin/installed", params)
+	if err != nil {
+		raw, err = rpc.call("plugin/list", params)
+	}
+	if err == nil && json.Unmarshal(raw, &plugins) == nil {
 		for _, market := range plugins.Marketplaces {
 			for _, p := range market.Plugins {
 				if !p.Installed || !p.Enabled || !codexMentionID.MatchString(p.ID) {
