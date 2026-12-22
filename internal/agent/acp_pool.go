@@ -873,7 +873,7 @@ func startACPWithPool(
 				return err
 			}
 			worker.commitSessionSetup(session, &configured)
-			if req.Provider == ProviderQwen {
+			if req.Provider == ProviderQwen || req.Provider == ProviderAntigravity {
 				if timers := worker.timers.Load(); timers == nil || timers.session != sid {
 					worker.timers.Store(&SessionTimers{provider: req.Provider, session: sid})
 				}

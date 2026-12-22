@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func TestAntigravitySessionTimers(t *testing.T) {
+	timers := SessionTimers{provider: ProviderAntigravity, session: "chat"}
+	start := acpUpdate{SessionUpdate: "tool_call", ToolCallID: "a", Title: "schedule", RawInput: json.RawMessage(`{"DurationSeconds":120,"Prompt":"Check build"}`)}
+	timers.update("chat", start)
+	end := acpUpdate{SessionUpdate: "tool_call_update", ToolCallID: "a", Status: "completed", RawOutput: json.RawMessage(`{"output_for_prompt":"Tool is running as a background task with task id: task-1"}`)}
+	timers.update("other", end)
+	if got, _ := timers.Snapshot(); len(got) != 0 {
+		t.Fatal("unconfirmed timer")
+	}
+	timers.update("chat", end)
+	start.ToolCallID, end.ToolCallID = "b", "b"
+	start.RawInput = json.RawMessage(`{"CronExpression":"*/5 * * * *","Prompt":"Check reviews"}`)
+	end.RawOutput = json.RawMessage(`{"taskId":"task-2"}`)
+	timers.update("chat", start)
+	timers.update("chat", end)
+	got, _ := timers.Snapshot()
+	if len(got) != 2 || !got[0].Once || got[0].ID != "task-1" || got[0].Next.IsZero() || got[1].Rule != "*/5 * * * *" {
+		t.Fatalf("timers: %+v", got)
+	}
+	timers.update("chat", acpUpdate{SessionUpdate: "tool_call", ToolCallID: "c", Title: "manage_task", RawInput: json.RawMessage(`{"Action":"kill","TaskId":"task-2"}`), Status: "completed"})
+	if got, _ := timers.Snapshot(); len(got) != 1 || got[0].Name != "Check build" {
+		t.Fatalf("after kill: %+v", got)
+	}
+}
+
 func TestQwenSessionTimers(t *testing.T) {
 	timers := SessionTimers{provider: ProviderQwen, session: "chat"}
 	timers.update("other", acpUpdate{SessionUpdate: "tool_call", ToolCallID: "call", Name: "cron_delete"})

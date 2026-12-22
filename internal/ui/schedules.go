@@ -68,7 +68,7 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 					stop = a.uiCtx.After(delay, func() { bumpSig(reload) })
 				})
 			})
-		case ProviderQwen:
+		case ProviderQwen, ProviderAntigravity:
 			if src.timers == nil {
 				return
 			}

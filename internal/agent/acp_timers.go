@@ -39,10 +39,10 @@ func (t *SessionTimers) replace(jobs []Schedule) {
 }
 
 func (t *SessionTimers) update(session string, u acpUpdate) {
-	if session == "" || session != t.session || t.provider != ProviderQwen {
+	if session == "" || session != t.session {
 		return
 	}
-	if u.SessionUpdate == "user_message_chunk" && u.Meta.Source == "cron" {
+	if t.provider == ProviderQwen && u.SessionUpdate == "user_message_chunk" && u.Meta.Source == "cron" {
 		text := strings.TrimSpace(extractACPTextContent(u.Content, u.Text))
 		jobs, _ := t.Snapshot()
 		t.replace(slices.DeleteFunc(jobs, func(j Schedule) bool { return j.Once && j.Name == text }))
@@ -54,12 +54,12 @@ func (t *SessionTimers) update(session string, u acpUpdate) {
 	id := u.ToolCallID
 	call := t.pending[id]
 	if name := firstNonEmpty(u.Meta.ToolName, u.Name, u.Title); call.Name == "" {
-		switch name {
-		case "cron_create", "cron_delete", "loop_wakeup":
-			call.Name = name
-		default:
+		name = strings.ToLower(name)
+		if !(t.provider == ProviderQwen && (name == "cron_create" || name == "cron_delete" || name == "loop_wakeup") ||
+			t.provider == ProviderAntigravity && (name == "schedule" || name == "manage_task")) {
 			return
 		}
+		call.Name = name
 	}
 	if raw := firstMeaningfulRaw(u.RawInput, u.Args); len(raw) > 0 {
 		call.RawInput = raw
@@ -69,7 +69,11 @@ func (t *SessionTimers) update(session string, u acpUpdate) {
 		delete(t.pending, id)
 	case "completed":
 		delete(t.pending, id)
-		t.qwenResult(call, extractACPToolOutput(u.Content, u.RawOutput))
+		if t.provider == ProviderAntigravity {
+			t.antigravityResult(call, u)
+		} else {
+			t.qwenResult(call, extractACPToolOutput(u.Content, u.RawOutput))
+		}
 	default:
 		if t.pending == nil {
 			t.pending = map[string]acpUpdate{}
