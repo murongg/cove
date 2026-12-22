@@ -45,6 +45,8 @@ func (a *App) completeOnboarding() {
 		}
 	}
 	a.ShowOnboarding = false
+	a.syncAnalytics()
+	a.track("onboarding_completed")
 	a.OnboardingStep = 0
 	for _, m := range a.enabledModels() {
 		a.offerHistory(m.Provider)
@@ -279,6 +281,9 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 
 	// Keep the footer visible when the list needs to scroll in a short window.
 	maxListHeight := min(float32(460), max(float32(120), ui.Current().Size().Get().Height-276))
+	if a.analytics.endpoint != "" {
+		maxListHeight = min(maxListHeight, max(float32(80), ui.Current().Size().Get().Height-400))
+	}
 	ui.ScrollView().Key("ob-agents-scroll").Style(s.Width(s.Fill), s.MaxHeight(maxListHeight)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(0, 10, 0, 0)).Children(func() {
 			for _, item := range availableModels {
@@ -373,6 +378,9 @@ func (a *App) renderOnboardingAgentsStep(pal components.Palette) {
 		})
 	})
 
+	if a.analytics.endpoint != "" {
+		a.renderAnalyticsSetting(pal)
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 0, 0, 0)).Children(func() {
 		components.SecondaryButton(pal, a.t("onboarding.back"), icons.arrowLeft).OnClick(func() {
 			a.OnboardingStep = 0

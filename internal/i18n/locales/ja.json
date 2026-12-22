@@ -780,6 +780,8 @@
   "settings.general.editorDesc": "チャット上部から「エディタ」を押したときに起動するツール。",
   "settings.general.backgroundRuns": "チャットのタスクをバックグラウンドで実行",
   "settings.general.backgroundRunsDesc": "新しいチャットタスクは Cove を終了しても続行できます。変更は今後開始するタスクに適用されます。",
+  "settings.general.analytics": "利用統計を共有",
+  "settings.general.analyticsDesc": "アプリのアクセス数と機能の利用状況の集計にのみ使用します。会話、コード、ファイルパス、アカウント情報、端末 ID は送信しません。Trackdock には送信元 IP アドレスが見えます。",
   "settings.general.preventSleep": "エージェントの実行中はスリープを防ぐ",
   "settings.general.preventSleepDesc": "バックグラウンドでの実行中も、このコンピュータの自動スリープを防ぎます。画面は消灯できます。",
   "settings.general.setupGuide": "初回セットアップガイド",

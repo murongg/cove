@@ -640,6 +640,7 @@ func (r *remoteWorkspace) composerTools(p components.Palette, keyPrefix string, 
 				tab.ShowTray = !tab.ShowTray
 				tab.ensureShowTraySig().Set(tab.ShowTray)
 				if tab.ShowTray {
+					a.track("terminal_opened")
 					r.ensureTerminal(id, "shell", false)
 				}
 			}

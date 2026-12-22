@@ -780,6 +780,8 @@
   "settings.general.editorDesc": "Ouvert lors d'un clic sur IDE dans une conversation.",
   "settings.general.backgroundRuns": "Exécuter les tâches de chat en arrière-plan",
   "settings.general.backgroundRunsDesc": "Les nouvelles tâches de chat peuvent continuer après avoir quitté Cove. Les changements s’appliquent aux tâches lancées ensuite.",
+  "settings.general.analytics": "Partager les statistiques d’utilisation",
+  "settings.general.analyticsDesc": "Mesure uniquement le trafic et l’usage des fonctions. Aucun échange, code, chemin de fichier, compte ou identifiant d’appareil n’est envoyé. Trackdock voit votre adresse IP.",
   "settings.general.preventSleep": "Empêcher la mise en veille pendant les tâches des agents",
   "settings.general.preventSleepDesc": "Cet ordinateur reste actif même si les agents travaillent en arrière-plan. L’écran peut toujours s’éteindre.",
   "settings.general.setupGuide": "Guide de premier lancement",

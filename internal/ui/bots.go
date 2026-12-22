@@ -3917,6 +3917,7 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 				_, _, _, err := git.CreateWorktree(ctx, rPath, wPath, br, base, runSetup)
 				if err == nil {
 					a.postOnUI(func() {
+						a.track("worktree_created")
 						a.refreshBotWorkerDiffsAsync(botRef, workerRef)
 						if a.Runner != nil && strings.TrimSpace(taskPrompt) != "" {
 							a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)

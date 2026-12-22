@@ -780,6 +780,8 @@
   "settings.general.editorDesc": "在对话顶部点击编辑器按钮时默认唤起的工具。",
   "settings.general.backgroundRuns": "后台运行对话任务",
   "settings.general.backgroundRunsDesc": "新对话任务可在退出 Cove 后继续运行。更改仅影响之后开始的任务。",
+  "settings.general.analytics": "分享使用统计",
+  "settings.general.analyticsDesc": "仅用于统计应用流量和功能使用情况。不会上传对话、代码、文件路径、账号或设备标识。Trackdock 可见请求来源 IP。",
   "settings.general.preventSleep": "任务运行时防止电脑休眠",
   "settings.general.preventSleepDesc": "本机 Agent 在前台或后台运行任务时，电脑不会自动休眠，屏幕仍可正常熄灭。",
   "settings.general.setupGuide": "首次启动引导",

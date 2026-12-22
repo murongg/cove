@@ -111,6 +111,19 @@ func (a *App) updateResidentSync(pair bool) {
 }
 
 func (a *App) applyResidentStatus(info remote.SyncStatus) {
+	// A re-pair can replace an existing device without changing the count.
+	if a.analytics.client != nil {
+		latest := a.analytics.lastPair
+		for _, device := range info.PairedDevices {
+			if device.PairedAt.After(a.analytics.lastPair) {
+				a.track("device_paired")
+				if device.PairedAt.After(latest) {
+					latest = device.PairedAt
+				}
+			}
+		}
+		a.analytics.lastPair = latest
+	}
 	if a.resident != nil && a.bots != nil && a.bots.mgr != nil && a.bots.mgr.Connectors().ApplyResidentStatus(info.ConnectorStatus) {
 		a.markBots()
 	}

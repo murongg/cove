@@ -298,6 +298,17 @@ func renderSettingsSectionHeader(pal components.Palette, title, subtitle string)
 	})
 }
 
+func (a *App) renderAnalyticsSetting(pal components.Palette) {
+	title := a.t("settings.general.analytics")
+	components.SettingRow(pal, title, a.t("settings.general.analyticsDesc"), func() {
+		components.Switch(pal, "set-analytics", a.sig.analyticsOn, title, func(on bool) {
+			a.analytics.disabled = !on
+			a.syncAnalytics()
+			a.savePreferences()
+		})
+	})
+}
+
 func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	c := ui.Current()
 	nameTitle, nameDesc := a.t("settings.general.workspaceName"), a.t("settings.general.workspaceNameDesc")
@@ -315,10 +326,11 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
 	showBackground := a.background.client != nil && matchesQuery(q, backgroundTitle, backgroundDesc, "background", "quit")
 	showSleep := matchesQuery(q, sleepTitle, sleepDesc, "sleep", "awake")
+	showAnalytics := a.analytics.endpoint != "" && matchesQuery(q, a.t("settings.general.analytics"), a.t("settings.general.analyticsDesc"), "privacy")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showBackground && !showSleep && !showUpd && !showAutoUpd && !showOb {
+	if !showName && !showLang && !showEd && !showBackground && !showSleep && !showAnalytics && !showUpd && !showAutoUpd && !showOb {
 		return false
 	}
 
@@ -402,6 +414,10 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					a.savePreferences()
 				})
 			})
+		}
+
+		if showAnalytics {
+			a.renderAnalyticsSetting(pal)
 		}
 
 		if showUpd {

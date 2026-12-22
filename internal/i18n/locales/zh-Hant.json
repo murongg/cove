@@ -780,6 +780,8 @@
   "settings.general.editorDesc": "在對話頂部點擊編輯器按鈕時預設開啟的工具。",
   "settings.general.backgroundRuns": "在背景執行對話任務",
   "settings.general.backgroundRunsDesc": "新的對話任務可在結束 Cove 後繼續執行。變更只會影響之後開始的任務。",
+  "settings.general.analytics": "分享使用統計",
+  "settings.general.analyticsDesc": "僅用於統計應用程式流量和功能使用情況。不會上傳對話、程式碼、檔案路徑、帳號或裝置識別碼。Trackdock 可看到來源 IP。",
   "settings.general.preventSleep": "執行任務時防止電腦進入睡眠",
   "settings.general.preventSleepDesc": "本機 Agent 在前景或背景執行任務時，電腦不會自動進入睡眠，螢幕仍可關閉。",
   "settings.general.setupGuide": "首次啟動引導",

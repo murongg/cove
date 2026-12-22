@@ -816,6 +816,7 @@ func (a *App) registerRealRepo(info git.RepoInfo) Repo {
 		IsDemo:        false,
 	}
 	a.Repos = append([]Repo{repo}, a.Repos...)
+	a.track("repo_added")
 	if allDemo {
 		// Create replacement blank tabs after a.Repos is populated so newBlankTab
 		// picks the right default mode and branch for the newly registered project.
@@ -913,6 +914,7 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 			}
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
+			a.track("worktree_created")
 			th.Title = th.shortBranch()
 			a.savePreferences()
 			a.refreshThreadDiffsAsync(th, nil, false)
@@ -982,6 +984,7 @@ func (a *App) startRealWorktreeAndAgentWithImages(repo Repo, th *Thread, msg *Me
 			}
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
+			a.track("worktree_created")
 			a.savePreferences()
 			a.launchAgentTurnWithImages(th, msg, prompt, images)
 		})
@@ -1025,6 +1028,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.Status = StatusRunning
 	now := time.Now()
 	th.StartedAt = now
+	a.trackTurnStart(th)
 	th.lastActivity = now
 	th.resumeOnQuota = false
 	th.pendingGoal = th.goalControlKey(prompt)
@@ -1217,6 +1221,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				th.RunHandle = nil
 				th.runningMessage = nil
 				msg.outcome = agent.TurnFailed
+				th.trackTurnEnd(msg.outcome)
 				msg.lastError = err.Error()
 				msg.finishStream()
 				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": msg.lastError})
@@ -1711,6 +1716,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
 		}
+		th.trackTurnEnd(msg.outcome)
 		if msg.outcome != agent.TurnFailed {
 			msg.handoff = nil
 		}
@@ -1955,6 +1961,7 @@ func (th *Thread) cancelTurn() {
 	}
 	th.sessionRelease = th.RunHandle.Done()
 	th.RunHandle.Cancel()
+	th.trackTurnEnd(agent.TurnCancelled)
 	th.tasks = nil
 	th.finishGoalTurn()
 	th.RunHandle = nil

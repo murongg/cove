@@ -780,6 +780,8 @@
   "settings.general.editorDesc": "Wird beim Klick auf IDE in einer Unterhaltung geöffnet.",
   "settings.general.backgroundRuns": "Chat-Aufgaben im Hintergrund ausführen",
   "settings.general.backgroundRunsDesc": "Neue Chat-Aufgaben können nach dem Beenden von Cove weiterlaufen. Änderungen gelten für Aufgaben, die danach gestartet werden.",
+  "settings.general.analytics": "Nutzungsstatistiken teilen",
+  "settings.general.analyticsDesc": "Nur zur Messung von Zugriffen und Funktionsnutzung. Cove sendet keine Chats, Code, Dateipfade, Kontodaten oder Geräte-IDs. Trackdock sieht die IP-Adresse.",
   "settings.general.preventSleep": "Ruhezustand bei laufenden Agenten verhindern",
   "settings.general.preventSleepDesc": "Hält diesen Computer auch bei Agenten im Hintergrund wach. Der Bildschirm kann sich weiterhin ausschalten.",
   "settings.general.setupGuide": "Ersteinrichtung",
