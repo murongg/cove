@@ -658,7 +658,7 @@ func (a *App) renderUpdateModal(pal components.Palette) {
 						s.BorderWidth(1),
 						s.BorderColor(pal.Warning.Alpha(0.32)),
 					).Children(func() {
-						ui.Icon(icons.alertCircle).Style(s.FontSize(14), s.TextColor(pal.Warning), s.Margin(2, 0, 0, 0), s.NoShrink(true))
+						ui.Icon(icons.alertCircle).Style(s.FontSize(14), s.TextColor(pal.Warning), s.AlignSelf(s.Start), s.Margin(2, 0, 0, 0), s.NoShrink(true))
 						ui.Text(warnText).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0))
 					})
 				}

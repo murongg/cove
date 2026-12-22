@@ -384,7 +384,7 @@ func (a *App) renderBotTimelineRailContent(pal components.Palette, msgID string,
 				ui.Row().Key(fmt.Sprintf("wl-think-%s-%s-%d", msgID, entry.id, i)).Style(
 					s.Width(s.Fill), s.Align(s.Start), s.Gap(7), s.Padding(3, 6),
 				).Children(func() {
-					ui.Icon(icons.brain).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.Margin(2, 0, 0, 0), s.NoShrink(true))
+					ui.Icon(icons.brain).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.AlignSelf(s.Start), s.Margin(2, 0, 0, 0), s.NoShrink(true))
 					ui.Text(entry.text).Selectable().Style(
 						s.FontSize(11.5), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0),
 					)

@@ -10,8 +10,36 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/components"
 	"cove/internal/remote"
+
+	"github.com/egoist/mygo/ui"
 )
+
+func TestBotThinkingIconStaysOnFirstLine(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	const text = "First line\n\nSecond line\n\nLast line"
+	tt := ui.NewTester(func() {
+		a.renderBotTimelineRailContent(components.NewPalette(false), "msg", []botTimelineEntry{
+			{kind: bots.WorklogKindThinking, text: text},
+		}, false, "")
+	}, 320, 120)
+	body, ok := tt.Find(text)
+	if !ok {
+		t.Fatal("missing thinking text")
+	}
+	// Only the brain icon paints in the gutter left of the text.
+	img := tt.Image()
+	for y := int(body.Y); y < int(body.Y)+14; y++ {
+		for x := 0; x < int(body.X); x++ {
+			if img.At(x, y) != img.At(0, y) {
+				return
+			}
+		}
+	}
+	t.Fatal("missing thinking icon beside the first line")
+}
 
 func TestBotWorklogInterleavedOrderAndBottomCollapse(t *testing.T) {
 	cases := []struct {

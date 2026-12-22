@@ -764,7 +764,7 @@ func (a *App) questionForm(pal components.Palette, paneID, cardID string, tab *C
 								}
 								ui.Row().Key(rowKey).Style(rowAttrs...).Children(func() {
 									if selected {
-										ui.Icon(icons.check).Style(style.FontSize(12), style.TextColor(pal.Success), style.Margin(2, 0, 0, 0), style.NoShrink(true))
+										ui.Icon(icons.check).Style(style.FontSize(12), style.TextColor(pal.Success), style.AlignSelf(style.Start), style.Margin(2, 0, 0, 0), style.NoShrink(true))
 									} else {
 										ui.Text(fmt.Sprintf("%d", option.Number)).Style(
 											style.Font(pal.EffectiveMonoFont()),
@@ -890,7 +890,7 @@ func (a *App) questionForm(pal components.Palette, paneID, cardID string, tab *C
 								style.BorderColor(pal.Border),
 							).
 							Children(func() {
-								ui.Icon(icons.check).Style(style.FontSize(12), style.TextColor(pal.Success), style.Margin(2, 0, 0, 0), style.NoShrink(true))
+								ui.Icon(icons.check).Style(style.FontSize(12), style.TextColor(pal.Success), style.AlignSelf(style.Start), style.Margin(2, 0, 0, 0), style.NoShrink(true))
 								ui.Text(label).Style(
 									style.FontSize(12.5),
 									style.TextColor(pal.Text),

@@ -2400,7 +2400,7 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 							ui.Text(a.t("bots.tpl.included")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 							if selected.SkillTitle != "" {
 								ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
-									ui.Icon(icons.fileCode).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+									ui.Icon(icons.fileCode).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.AlignSelf(s.Start), s.NoShrink(true))
 									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 										ui.Text(selected.SkillTitle).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 										ui.Text(selected.SkillDesc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
@@ -2410,7 +2410,7 @@ func (a *App) renderBotTemplatesModal(pal components.Palette, st *botsUIState) {
 							if selected.TriggerTitle != "" {
 								ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 									ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(8)).Children(func() {
-										ui.Icon(icons.sparkles).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+										ui.Icon(icons.sparkles).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.AlignSelf(s.Start), s.NoShrink(true))
 										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 											ui.Text(selected.TriggerTitle).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 											ui.Text(selected.TriggerDesc).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
