@@ -291,6 +291,7 @@ type App struct {
 	history               historyImport
 	historyChecked        map[string]bool
 	listSessions          func(context.Context, agent.Provider) ([]agent.LocalSession, error)
+	listSchedules         func(context.Context, agent.Provider, string) ([]agent.Schedule, error)
 	pickHistoryDir        func(string) string
 	loadSessionTranscript func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
 	onDiffRefreshDone     func()

@@ -224,6 +224,8 @@
   "detail.removeAttachment": "{name} を削除",
   "chat.thinking": "思考中…",
   "chat.backgroundTasks": "バックグラウンドタスク · {count}",
+  "chat.timerEvery": "{interval} ごと",
+  "chat.timerNext": "次回の実行：{time}",
   "chat.stopTask": "タスクを停止",
   "chat.stopTaskFailed": "タスクを停止できませんでした",
   "chat.replyComplete": "回答完了",

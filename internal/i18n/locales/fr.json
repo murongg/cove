@@ -224,6 +224,8 @@
   "detail.removeAttachment": "Retirer {name}",
   "chat.thinking": "Réflexion…",
   "chat.backgroundTasks": "Tâches en arrière-plan · {count}",
+  "chat.timerEvery": "Toutes les {interval}",
+  "chat.timerNext": "Prochaine exécution : {time}",
   "chat.stopTask": "Arrêter la tâche",
   "chat.stopTaskFailed": "Impossible d’arrêter la tâche",
   "chat.replyComplete": "Réponse terminée",

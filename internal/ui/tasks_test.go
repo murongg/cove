@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,102 @@ import (
 
 	"cove/internal/agent"
 )
+
+func TestSessionSchedules(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "en", locale)
+			defer a.Close()
+			if locale == "en" {
+				tt.Resize(880, 580)
+			}
+			th := a.activeThread()
+			th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "mock-session"
+			a.listSchedules = func(ctx context.Context, p agent.Provider, session string) ([]agent.Schedule, error) {
+				if p != agent.ProviderOpenCode || session != "mock-session" {
+					return nil, nil
+				}
+				return []agent.Schedule{{ID: "a", Name: "Check build", Next: time.Date(2090, 1, 1, 10, 30, 0, 0, time.Local), Once: true},
+					{ID: "b", Name: "Check review", Interval: "5 min"}}, nil
+			}
+			a.Sync()
+			interval := a.tf("quota.minutes", map[string]any{"minutes": 5})
+			frameUntil(t, tt, "visible thread timers", func() bool { return tt.HasText("Check build") && tt.HasText("10:30") && tt.HasText(interval) })
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "schedules-"+locale+".png"), tt.Image())
+			}
+			th.SessionID = "other"
+			a.Sync()
+			tt.Frame()
+			if tt.HasText("Check build") || tt.HasText("Check review") {
+				t.Fatal("timer leaked across sessions")
+			}
+		})
+	}
+}
+
+func TestSessionTimerRefresh(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "first"
+	started, cancelled := make(chan struct{}, 1), make(chan struct{}, 1)
+	a.listSchedules = func(ctx context.Context, p agent.Provider, session string) ([]agent.Schedule, error) {
+		if session == "first" {
+			started <- struct{}{}
+			<-ctx.Done()
+			cancelled <- struct{}{}
+			return []agent.Schedule{{ID: "old", Name: "Old timer"}}, nil
+		}
+		return []agent.Schedule{{ID: "new", Name: "New timer"}}, nil
+	}
+	a.Sync()
+	tt.Frame()
+	frameUntil(t, tt, "first lookup", func() bool { return len(started) > 0 })
+	th.SessionID = "second"
+	a.Sync()
+	tt.Frame()
+	frameUntil(t, tt, "lookup cancellation", func() bool { return len(cancelled) > 0 })
+	frameUntil(t, tt, "new session", func() bool { return tt.HasText("New timer") })
+	if tt.HasText("Old timer") {
+		t.Fatal("cancelled lookup populated a different session")
+	}
+	a.listSchedules = func(context.Context, agent.Provider, string) ([]agent.Schedule, error) { return nil, nil }
+	a.applyAgentEvent(th, &Message{ID: "turn"}, agent.Event{Kind: agent.EventToolEnd, ToolID: "tool", ToolLabel: "automation.delete"}, nil, false)
+	frameUntil(t, tt, "cancelled timer", func() bool { return !tt.HasText("New timer") })
+}
+
+func TestLiveClaudeSchedules(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.SessionID = false, ProviderClaude, "mock-session"
+	m := &Message{ID: "mock-turn"}
+	th.Messages = []*Message{m}
+	a.Sync()
+	tt.Frame()
+	e := agent.Event{Kind: agent.EventSchedules, SessionID: th.SessionID, Schedules: []agent.Schedule{{ID: "a", Name: "Inspect preview", Rule: "*/5 * * * *"}}}
+	a.applyAgentEvent(th, m, e, nil, false)
+	tt.Frame()
+	if !tt.HasText("Inspect preview") {
+		t.Fatal("session timer missing above composer")
+	}
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventSchedules, SessionID: th.SessionID}, nil, false)
+	tt.Frame()
+	if tt.HasText("Inspect preview") {
+		t.Fatal("cancelled session timer still visible")
+	}
+	e.Schedules = []agent.Schedule{{ID: "b", Name: "One-time check", Once: true, Next: time.Now().Add(time.Minute)}, e.Schedules[0]}
+	a.applyAgentEvent(th, m, e, nil, false)
+	tt.Frame()
+	if !tt.HasText("One-time check") {
+		t.Fatal("one-shot timer missing")
+	}
+	tt.Advance(2 * time.Minute)
+	if tt.HasText("One-time check") || !tt.HasText("Inspect preview") {
+		t.Fatal("only the one-shot timer should expire")
+	}
+}
 
 func TestAgentTaskPanel(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")

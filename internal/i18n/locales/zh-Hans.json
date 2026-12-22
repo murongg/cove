@@ -224,6 +224,8 @@
   "detail.removeAttachment": "移除 {name}",
   "chat.thinking": "思考中…",
   "chat.backgroundTasks": "后台任务 · {count}",
+  "chat.timerEvery": "每隔 {interval}",
+  "chat.timerNext": "下次执行 {time}",
   "chat.stopTask": "停止任务",
   "chat.stopTaskFailed": "未能停止任务",
   "chat.replyComplete": "本轮回复已完成",

@@ -224,6 +224,8 @@
   "detail.removeAttachment": "{name} 제거",
   "chat.thinking": "생각 중…",
   "chat.backgroundTasks": "백그라운드 작업 · {count}",
+  "chat.timerEvery": "{interval}마다",
+  "chat.timerNext": "다음 실행: {time}",
   "chat.stopTask": "작업 중지",
   "chat.stopTaskFailed": "작업을 중지하지 못했습니다",
   "chat.replyComplete": "응답 완료",

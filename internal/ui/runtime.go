@@ -30,6 +30,7 @@ import (
 // the first desktop frame never flashes mock repos, while letting
 // EnableLiveRuntime defer CLI/PATH probing until after the window is visible.
 func (a *App) PrepareLiveWorkspace() {
+	a.listSchedules = agent.ListSchedules
 	a.clearDemoData()
 }
 
@@ -1480,6 +1481,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				target.ExitCode = &code
 			}
 			if !target.Failed && target.Meta != "denied" && target.Meta != "stopped" {
+				if th.scheduleRev != nil && (strings.Contains(strings.ToLower(target.Label), "automation") || strings.Contains(ev.ToolDetail, "nextDueAt")) {
+					bumpSig(th.scheduleRev)
+				}
 				if pr := extractCreatedPR(target.command, ev.ToolDetail); pr != nil {
 					// A reply can create several PRs. Keep its most recent creation.
 					msg.CreatedPR = pr
@@ -1694,6 +1698,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": ev.Err})
 		}
 
+	case agent.EventSchedules:
+		if th.Provider == ProviderClaude && ev.SessionID != "" && ev.SessionID == th.SessionID {
+			th.liveTimers = ev.Schedules
+		}
 	case agent.EventBackgroundTasks:
 		th.updateTasks(msg, ev.Tasks)
 		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
@@ -1703,6 +1711,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventDone:
 		th.tasks = nil
+		th.liveTimers = nil
 		a.invalidateLocalImageChecks()
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
@@ -1952,6 +1961,7 @@ func (th *Thread) cancelTurn() {
 	th.sessionRelease = th.RunHandle.Done()
 	th.RunHandle.Cancel()
 	th.tasks = nil
+	th.liveTimers = nil
 	th.finishGoalTurn()
 	th.RunHandle = nil
 	if msg := th.runningMessage; msg != nil {
@@ -2423,6 +2433,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 			th.pendingGoal = ""
 		}
 		th.SessionID = sessionID
+		th.liveTimers = nil
 		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
 		th.goalFallback = ""
 		th.SessionMode = ""

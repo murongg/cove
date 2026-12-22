@@ -4294,6 +4294,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 		Style(style.Width(style.Fill), style.Padding(8, 22, 16, 22), style.Align(style.Center), style.NoShrink(true)).
 		Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(740), style.Gap(8)).Children(func() {
+				a.renderSessionTimers(pal, pane, tab, t)
 				ui.Dynamic(func() {
 					a.trackChat(&t.turnRev)
 					_ = a.sig.locale.Get()

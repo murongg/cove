@@ -70,6 +70,7 @@ const (
 	EventBackgroundTasks // Replacement snapshot scoped to a live provider run.
 	EventGoal            // Session goal changed or cleared.
 	EventGoalFallback    // Text holds a goal command not sent to the model.
+	EventSchedules       // Replacement snapshot of session-only timers.
 )
 
 // SlashCommand describes a slash command available through a CLI agent.
@@ -151,6 +152,7 @@ type Event struct {
 	Kind             EventKind
 	Goal             *Goal            `json:",omitempty"`
 	Tasks            []BackgroundTask `json:",omitempty"`
+	Schedules        []Schedule       `json:",omitempty"`
 	SessionID        string
 	Text             string
 	TextID           string `json:",omitempty"` // Opaque provider message ID shared by its text deltas.
