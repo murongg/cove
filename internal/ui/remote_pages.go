@@ -380,11 +380,13 @@ func (a *App) renderMobileSyncScopeAndDevices(pal components.Palette) {
 			a.t("remote.scopePresetFull"),
 		)
 	})
-	ui.Watch(scopeSig.Get, func(next, prev int) {
-		if next == prev {
+	ui.Watch(scopeSig.Get, func(next, _ int) {
+		// Watch starts with prev=0 on every rebuild, including those caused by a new code.
+		a.remote.mu.Lock()
+		if next == a.remote.pairScopePreset {
+			a.remote.mu.Unlock()
 			return
 		}
-		a.remote.mu.Lock()
 		a.remote.pairScopePreset = next
 		a.remote.mu.Unlock()
 		a.RegenerateRemotePairingCode()
