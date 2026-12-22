@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
@@ -33,6 +35,40 @@ func TestCodexSessionSchedules(t *testing.T) {
 	}
 	if got, err := ListSchedules(t.Context(), ProviderCodex, ""); err != nil || len(got) != 0 {
 		t.Fatalf("blank session got %+v, %v", got, err)
+	}
+}
+
+func runAutomationFixture() {
+	args := strings.Join(os.Args[1:], " ")
+	if args == "api experimental.automation.list --param sessionID=chat" {
+		fmt.Println(`{"data":[{"id":"aut_owned","sessionID":"chat","status":"active","trigger":{"type":"every","every":"1 hour"}},{"id":"aut_other","sessionID":"foreign","status":"active","trigger":{"type":"at"}}]}`)
+		return
+	}
+	if err := os.WriteFile(os.Getenv("COVE_TEST_AUTOMATION_LOG"), []byte(args), 0600); err != nil {
+		os.Exit(2)
+	}
+}
+
+func TestDeleteOpenCodeSchedule(t *testing.T) {
+	dir := t.TempDir()
+	installFixtureACPBinary(t, dir, "opencode")
+	t.Setenv("PATH", dir)
+	t.Setenv("COVE_TEST_ACP_BINARY", "opencode")
+	log := filepath.Join(dir, "command")
+	t.Setenv("COVE_TEST_AUTOMATION_LOG", log)
+	for _, id := range []string{"aut_other", "aut_missing", "aut_../path"} {
+		if err := DeleteOpenCodeSchedule(t.Context(), "chat", id); err == nil {
+			t.Fatalf("accepted %q", id)
+		}
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatal("sent an unauthorized command")
+	}
+	if err := DeleteOpenCodeSchedule(t.Context(), "chat", "aut_owned"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(log); err != nil || string(got) != "api experimental.automation.delete --param automationID=aut_owned" {
+		t.Fatalf("delete: %q, %v", got, err)
 	}
 }
 

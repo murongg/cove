@@ -59,6 +59,13 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 			return
 		}
 		wall, anchor := time.Now(), a.uiCtx.Now()
+		var action func(string)
+		if src.provider == ProviderOpenCode && a.deleteOpenCodeSchedule != nil {
+			busy := ui.NewSignal(false)
+			action = func(id string) {
+				a.renderTimerDelete(p, key, t, src.session, id, busy)
+			}
+		}
 		ui.Dynamic(func() {
 			updated.Get()
 			if src.provider == ProviderClaude {
@@ -66,7 +73,7 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 				jobs = t.liveTimers
 			}
 			now := wall.Add(a.uiCtx.Now().Sub(anchor))
-			if next := a.renderTimers(p, key, jobs, now); !next.IsZero() {
+			if next := a.renderTimers(p, key, jobs, now, action); !next.IsZero() {
 				ui.OnCleanup(a.uiCtx.After(next.Sub(now), func() { bumpSig(updated) }))
 			}
 		})
@@ -97,7 +104,46 @@ func (a *App) loadSessionTimers(p Provider, session string, apply func([]agent.S
 	}()
 }
 
-func (a *App) renderTimers(p components.Palette, key string, jobs []agent.Schedule, now time.Time) time.Time {
+func (a *App) renderTimerDelete(p components.Palette, key string, t *Thread, session, id string, busy *ui.Signal[bool]) {
+	a.sig.chatRev.Get()
+	key += "-delete-" + session + "-" + id
+	label := a.t("chat.deleteTimer")
+	armed := a.isConfirmArmed(key)
+	var button ui.Element
+	if armed {
+		button = components.GhostButton(p, a.t("chat.confirmDeleteTimer"), nil, p.Danger, false)
+	} else {
+		button = components.IconButton(p, label, icons.trash, false).Tooltip(label)
+	}
+	button.Key(key).Disabled(busy.Get()).OnClick(func() {
+		if busy.Peek() || t.SessionID != session || t.Provider != ProviderOpenCode || t.ForkPending {
+			return
+		}
+		if !armed || !a.isConfirmArmed(key) {
+			a.armConfirm(key)
+			return
+		}
+		a.clearConfirm(key)
+		busy.Set(true)
+		remove, ctx := a.deleteOpenCodeSchedule, a.lifecycleContext()
+		go func() {
+			err := remove(ctx, session, id)
+			a.postOnUI(func() {
+				if ctx.Err() != nil || t.SessionID != session || t.Provider != ProviderOpenCode {
+					return
+				}
+				busy.Set(false)
+				if err != nil {
+					a.toast(a.t("chat.deleteTimerFailed"))
+					return
+				}
+				bumpSig(t.scheduleRev)
+			})
+		}()
+	})
+}
+
+func (a *App) renderTimers(p components.Palette, key string, jobs []agent.Schedule, now time.Time, action func(string)) time.Time {
 	_ = a.sig.locale.Get()
 	type row struct{ id, label string }
 	var lines []row
@@ -148,6 +194,9 @@ func (a *App) renderTimers(p components.Palette, key string, jobs []agent.Schedu
 			ui.Row().Key(key+"-"+line.id).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(2, 6)).Children(func() {
 				ui.Icon(icons.schedule).Style(s.FontSize(14), s.TextColor(p.TextSecondary), s.NoShrink(true))
 				ui.Text(line.label).Tooltip(line.label).Style(s.FontSize(12), s.FontFeatures(components.TabularNums), s.TextColor(p.TextSecondary), s.MinWidth(0), s.Grow(1), s.SingleLine(true))
+				if action != nil {
+					action(line.id)
+				}
 			})
 		}
 	})
