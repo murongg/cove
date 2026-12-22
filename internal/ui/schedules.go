@@ -90,14 +90,14 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 					}
 				}
 			}()
-		case ProviderClaude:
+		case ProviderClaude, ProviderGrok:
 		default:
 			return
 		}
 		wall, anchor := time.Now(), a.uiCtx.Now()
 		ui.Dynamic(func() {
 			updated.Get()
-			if src.provider == ProviderClaude {
+			if src.provider == ProviderClaude || src.provider == ProviderGrok {
 				a.trackChat(&t.turnRev)
 				jobs = t.liveTimers
 			}

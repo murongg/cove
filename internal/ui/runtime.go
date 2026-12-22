@@ -1703,7 +1703,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventSchedules:
-		if th.Provider == ProviderClaude && ev.SessionID != "" && ev.SessionID == th.SessionID {
+		if ev.SessionID != "" && ev.SessionID == th.SessionID {
 			th.liveTimers = ev.Schedules
 		}
 	case agent.EventBackgroundTasks:
