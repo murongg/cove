@@ -91,6 +91,16 @@ func TestModelPickerStaysInPlaceWhenSwitchingAgents(t *testing.T) {
 	if got, ok := tester.Find("Model G"); !ok || got.Y >= last.Y {
 		t.Fatal("long model list did not scroll")
 	}
+	if err := tester.Click(app.t("model.customPlaceholder")); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("Model")
+	if got, ok := tester.Find("Model A"); !ok || got.Y < first.Y-3 || got.Y > first.Y+3 {
+		t.Fatalf("expected search results at the top after scrolling, got %+v, want Y near %v", got, first.Y)
+	}
+	if err := tester.Click("Clear search"); err != nil {
+		t.Fatal(err)
+	}
 	app.ProviderModels[ProviderOpenCode] = []agent.ModelChoice{{ID: "updated", Label: "Updated"}}
 	app.markOverlays()
 	tester.Frame()
@@ -114,6 +124,61 @@ func TestModelPickerKeepsAgentScrollPosition(t *testing.T) {
 	}
 	if got, ok := tester.Find("CodeBuddy ›"); !ok || got != last {
 		t.Fatalf("selected agent moved from %+v to %+v", last, got)
+	}
+}
+
+func TestModelPickerSearch(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			app, tester := newHeadlessApp(locale == "en", locale)
+			defer app.Close()
+			app.activeThread().Status = StatusReady
+			app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderOpenCode: true}
+			app.ProviderModels = map[Provider][]agent.ModelChoice{ProviderOpenCode: {
+				{ID: "mock/one", Label: "First model"},
+				{ID: "mock/two", Label: "Second model", DefaultEffort: "low", Efforts: []agent.EffortOption{{Level: "low"}, {Level: "high"}}},
+			}}
+			app.Sync()
+			tester.Frame()
+			click := func(label string) {
+				t.Helper()
+				if err := tester.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tester.Advance(300 * time.Millisecond)
+			}
+			click("Claude ▾")
+			click("OpenCode ›")
+			click(app.t("model.customPlaceholder"))
+			tester.Type(" sEcOnD")
+			if tester.HasText("First model") || !tester.HasText("Second model") || app.activeTab().pendingSwitch != nil {
+				t.Fatal("typing should filter by label without switching models")
+			}
+			click("Second model")
+			if !tester.HasText(app.t("model.thinkingEffort")) {
+				t.Fatal("filtered row lost its effort submenu")
+			}
+			click("Clear search")
+			if !tester.HasText("First model") || tester.HasText(app.t("model.thinkingEffort")) {
+				t.Fatal("clearing should restore the list and dismiss the submenu")
+			}
+			click(app.t("model.customPlaceholder"))
+			tester.Type("Mock/ON")
+			if !tester.HasText("First model") || tester.HasText("Second model") {
+				t.Fatal("expected case-insensitive ID match")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "model-search-"+locale+".png"), tester.Image())
+			}
+			tester.Type("X")
+			if !tester.HasText(app.t("model.noModelsFound")) || tester.HasText("First model") {
+				t.Fatal("missing empty search feedback")
+			}
+			click(app.t("model.customApply"))
+			if prov, id, _, _ := app.activeTab().composerAgent(app.activeThread()); prov != ProviderOpenCode || id != "Mock/ONX" {
+				t.Fatalf("expected original custom ID, got %s %q", prov, id)
+			}
+		})
 	}
 }
 
