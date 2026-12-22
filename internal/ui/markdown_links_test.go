@@ -592,6 +592,17 @@ func TestLocalMarkdownPaths(t *testing.T) {
 	if got := resolveLocalFilePath("notes.md#intro", wt); got != filepath.Join(wt, "notes.md") {
 		t.Errorf("section anchor resolved to %q", got)
 	}
+	for _, dest := range []string{"log#1.json#intro", "file://" + filepath.ToSlash(wt) + "/log#1.json#intro", "./log%231.json#intro"} {
+		if got := resolveLocalFilePath(dest, wt); got != filepath.Join(wt, "log#1.json") {
+			t.Errorf("%q resolved to %q", dest, got)
+		}
+	}
+	if got := resolveLocalFilePath("./part#2%20(copy).png", wt); got != filepath.Join(wt, "part#2 (copy).png") {
+		t.Errorf("mixed literal hash and escaped space resolved to %q", got)
+	}
+	if got, line, col := parseLocalFileRef(testFileURL(filepath.Join(wt, "notes.md"))+"#L3%3A5", wt); got != filepath.Join(wt, "notes.md") || line != 3 || col != 5 {
+		t.Errorf("encoded anchor resolved to %q:%d:%d", got, line, col)
+	}
 	for _, dest := range []string{"file://" + filepath.ToSlash(wt) + "/100%%20ready.json", "100%25%20ready.json"} {
 		if got := resolveLocalFilePath(dest, wt); got != filepath.Join(wt, "100% ready.json") {
 			t.Errorf("%q resolved to %q", dest, got)
@@ -622,7 +633,7 @@ func TestUserAndBareFileLinksWithSpaces(t *testing.T) {
 	if got, ok := formatUserMessageLinksAsMarkdown("[one](file:///demo/a.md)[two](./second file.md)", wt); !ok || got != "[one](file:///demo/a.md)[two](<./second file.md>)" {
 		t.Errorf("adjacent file links: %q", got)
 	}
-	for _, link := range []string{uri, "[Notes](" + uri + ")", "[Notes](./shared notes (2).md)"} {
+	for _, link := range []string{uri, "[Notes](" + uri + ")", "[Notes](./shared notes (2).md)", "[Notes](<./shared notes (2).md>)"} {
 		src := "**literal** " + link + " more text"
 		user, ok := formatUserMessageLinksAsMarkdown(src, wt)
 		if !ok || !strings.HasPrefix(user, `\*\*literal\*\* `) {
@@ -640,6 +651,29 @@ func TestUserAndBareFileLinksWithSpaces(t *testing.T) {
 			}
 			if !slices.Equal(paths, []string{path}) || !strings.HasSuffix(md, " more text") {
 				t.Errorf("got %q from %q, links %q", md, src, paths)
+			}
+		}
+	}
+}
+
+func TestBareFileLinksNextToPunctuation(t *testing.T) {
+	wt := t.TempDir()
+	for _, name := range []string{"notes.pdf", "my report.pdf", "my 报告，终版.pdf"} {
+		path := filepath.Join(wt, name)
+		if err := os.WriteFile(path, []byte("sample"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		uri := "file://" + filepath.ToSlash(path)
+		link := formatMarkdownLink(name, uri)
+		src := "请看：" + uri + "、" + uri + "。下一段"
+		want := "请看：" + link + "、" + link + "。下一段"
+		if files := extractLinkedLocalDeliverableFiles(src, wt); !slices.Equal(files, []string{path}) {
+			t.Errorf("file cards for %q: %q", src, files)
+		}
+		user, _ := formatUserMessageLinksAsMarkdown(src, wt)
+		for _, md := range []string{user, formatAssistantMarkdown(src, wt, false)} {
+			if md != want {
+				t.Errorf("file links next to punctuation: %q, want %q", md, want)
 			}
 		}
 	}

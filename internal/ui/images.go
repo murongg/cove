@@ -96,20 +96,25 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 		return "", 0, 0
 	}
 
-	var (
-		path       string
-		rawNonFile string
-		line, col  int
-	)
 	// Only the final line anchor is metadata. Earlier hashes can be part of
 	// the filename, e.g. report#2.md#L3.
 	if hash := strings.LastIndexByte(s, '#'); hash > 0 {
-		line, col = parseLineFragment(s[hash+1:])
-		if line > 0 {
-			s = s[:hash]
+		fragment, _ := url.PathUnescape(s[hash+1:])
+		if line, col := parseLineFragment(fragment); line > 0 {
+			return resolveLocalPath(s[:hash], worktreePath, line, col)
 		}
+		// Try literal and percent-decoded filenames before dropping a section anchor.
+		if path, line, col := resolveLocalPath(s, worktreePath, 0, 0); cachedLocalStat(path).exists {
+			return path, line, col
+		}
+		s = s[:hash]
 	}
-	if strings.HasPrefix(lower, "file://") {
+	return resolveLocalPath(s, worktreePath, 0, 0)
+}
+
+func resolveLocalPath(s, worktreePath string, line, col int) (string, int, int) {
+	var path, rawNonFile string
+	if isFileURL(s) {
 		uri := strings.ReplaceAll(s, "#", "%23")
 		u, err := url.Parse(uri)
 		if err != nil && strings.Contains(uri, "%") {
@@ -163,11 +168,6 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 		return filepath.Clean(p)
 	}
 	cleaned := resolveAgainstWorktree(path)
-	// Prefer an existing literal filename over a document section fragment.
-	if strings.Contains(s, "#") && line == 0 && !cachedLocalStat(cleaned).exists {
-		base, _, _ := strings.Cut(s, "#")
-		return parseLocalFileRef(base, worktreePath)
-	}
 	// Markdown destinations without file:// often percent-encode spaces/UTF-8
 	// (e.g. "dir%20space/%E6%88%AA%E5%9B%BE.png") or carry cache-busting query
 	// strings ("shot.png?v=1"). Fall back to those decoded variants only when the

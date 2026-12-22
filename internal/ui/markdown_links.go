@@ -24,14 +24,16 @@ import (
 
 const longWebURLThreshold = 52
 const followupPrefix = "#cove-followup="
+const fileLinkPunctuation = "，。；：、！？"
+const fileLinkToken = `file://[^\s<>"` + fileLinkPunctuation + `]+`
 
 var (
 	reDigitsOnly       = regexp.MustCompile(`^[1-9][0-9]*$`)
 	reGitHubHexSHA     = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 	reGitHubLineFrag   = regexp.MustCompile(`^L[1-9][0-9]*(?:-L?[1-9][0-9]*)?$`)
-	reUserInlineURL    = regexp.MustCompile(`(?i)\b(?:https?|file)://[^\s<>"]+|\[[^\[\]\r\n]+\]\(`)
+	reUserInlineURL    = regexp.MustCompile(`(?i)\b(?:https?://[^\s<>"]+|` + fileLinkToken + `)|\[[^\[\]\r\n]+\]\(`)
 	reLinkScheme       = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
-	reBareFileURLInTxt = regexp.MustCompile(`(?i)file://[^\s<>"]+`)
+	reBareFileURLInTxt = regexp.MustCompile(`(?i)` + fileLinkToken)
 )
 
 // githubReservedTopRoutes lists top-level GitHub paths that are platform pages
@@ -488,10 +490,11 @@ func formatAssistantMarkdown(src, worktreePath string, streaming bool) string {
 // A space in an unbracketed destination makes Markdown treat the entire
 // link as text. Find its closing delimiter without splitting names like (2).
 func localLinkDestination(s string) string {
-	if s == "" || s[0] <= ' ' || s[0] == '#' {
-		return ""
-	}
-	if reLinkScheme.MatchString(s) && !isFileURL(s) && !filepath.IsAbs(s) {
+	if strings.HasPrefix(s, "<") {
+		end := strings.IndexAny(s[1:], "<>\r\n") + 1
+		if end > 0 && strings.HasPrefix(s[end:], ">)") && isLocalDestination(s[1:end]) {
+			return s[:end+1]
+		}
 		return ""
 	}
 	depth := 0
@@ -508,7 +511,7 @@ func localLinkDestination(s string) string {
 		case ')':
 			if depth == 0 {
 				dest := s[:i]
-				if strings.ContainsAny(dest, `/\`) || filepath.Ext(dest) != "" {
+				if isLocalDestination(dest) {
 					return dest
 				}
 				return ""
@@ -519,22 +522,37 @@ func localLinkDestination(s string) string {
 	return ""
 }
 
+func isLocalDestination(s string) bool {
+	if s == "" || s[0] <= ' ' || s[0] == '#' {
+		return false
+	}
+	if reLinkScheme.MatchString(s) {
+		return isFileURL(s) || filepath.IsAbs(s)
+	}
+	return strings.ContainsAny(s, `/\`) || filepath.Ext(s) != ""
+}
+
 func isFileURL(s string) bool {
 	return len(s) >= len("file://") && strings.EqualFold(s[:len("file://")], "file://")
 }
 
-// Bare URLs have no closing delimiter. Extend across spaces only to an
-// existing file, bounding the search so a long paragraph stays cheap.
+// Bare URLs have no closing delimiter. Spaces and CJK punctuation may also
+// be part of a filename, so only extend to an existing file.
 func bareFileURL(s string, tokenEnd int, worktree string) string {
 	raw := trimURLTrailingPunct(s[:tokenEnd])
-	if worktree == "" || tokenEnd == len(s) || s[tokenEnd] != ' ' || len(raw) != tokenEnd {
+	if worktree == "" || tokenEnd == len(s) || len(raw) != tokenEnd {
 		return raw
 	}
-	if cachedLocalStat(resolveLocalFilePath(raw, worktree)).exists {
-		return raw
-	}
-	for start, words := tokenEnd+1, 0; start < len(s) && words < 8; words++ {
-		end := strings.IndexAny(s[start:], " \t\r\n<>\"`")
+	for end, parts := tokenEnd, 0; end < len(s) && parts < 8; parts++ {
+		sep, size := utf8.DecodeRuneInString(s[end:])
+		if sep != ' ' && !strings.ContainsRune(fileLinkPunctuation, sep) {
+			break
+		}
+		if parts == 0 && cachedLocalStat(resolveLocalFilePath(raw, worktree)).exists {
+			return raw
+		}
+		start := end + size
+		end = strings.IndexAny(s[start:], " \t\r\n<>\"`"+fileLinkPunctuation)
 		if end < 0 {
 			end = len(s)
 		} else {
@@ -547,10 +565,6 @@ func bareFileURL(s string, tokenEnd int, worktree string) string {
 				return candidate
 			}
 		}
-		if end == len(s) || s[end] != ' ' {
-			break
-		}
-		start = end + 1
 	}
 	return raw
 }
@@ -559,7 +573,7 @@ func bareFileURL(s string, tokenEnd int, worktree string) string {
 func localMarkdownDoc(src, worktree string) *parser.Document {
 	doc := parser.New(parser.Default)
 	doc.Set(src)
-	if strings.Contains(src, " ") && (strings.Contains(src, "](") || reBareFileURLInTxt.MatchString(src)) {
+	if reBareFileURLInTxt.MatchString(src) || (strings.Contains(src, " ") && strings.Contains(src, "](")) {
 		if formatted := formatParsedLinks(doc, worktree, false); formatted != src {
 			doc.Set(formatted)
 		}
@@ -652,7 +666,7 @@ func formatParsedLinks(doc *parser.Document, worktreePath string, streaming bool
 					start := n.Start + offset
 					// A #number in a filename can split the destination across inlines.
 					dest := localLinkDestination(src[start:])
-					if strings.Contains(dest, " ") {
+					if strings.Contains(dest, " ") && !strings.HasPrefix(dest, "<") {
 						path := cleanMarkdownDest(dest)
 						reps = append(reps, mdReplacement{start, start + len(path), "<" + path + ">"})
 						offset += len(dest)
