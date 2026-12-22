@@ -4934,3 +4934,76 @@ func TestBotComposerDraftAndAttachmentsIsolatedAcrossViews(t *testing.T) {
 		t.Fatalf("expected Alpha typed draft restored after clicking back, got %q", got)
 	}
 }
+
+func TestAddConnectorModalInputsKeepFocusWhileTyping(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+		{name: "dark-en", dark: true, locale: "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Budget", Provider: string(agent.ProviderClaude)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.setActivePage("bots")
+			a.openBotChat(bot.ID, bot.Chats[0].ID)
+			a.openAddConnectorModal()
+			tt.Advance(260 * time.Millisecond)
+
+			// 1. Typing into the app catalog search input across frames (and across
+			//    background botsRev ticks) must keep focus and retain all characters.
+			if err := tt.Click(a.t("bots.apps.searchPlaceholder")); err != nil {
+				t.Fatalf("click app search input: %v", err)
+			}
+			tt.Type("g")
+			tt.Frame()
+			tt.Type("it")
+			a.markBots()
+			tt.Frame()
+			tt.Type("hub")
+			tt.Frame()
+
+			if got := a.bots.connectorSearch.Peek(); got != "github" {
+				t.Fatalf("expected app search input to retain focus across frames and capture %q, got %q", "github", got)
+			}
+			if !tt.HasText(a.botConnectorName(bots.ConnectorGitHub)) {
+				t.Fatalf("expected filtered catalog to show %q", a.botConnectorName(bots.ConnectorGitHub))
+			}
+
+			// 2. Typing into the MCP URL field in the "+ Add by URL" config subview
+			//    must keep focus even as the OAuth button reactively appears.
+			if err := tt.Click(a.t("bots.apps.addByURL")); err != nil {
+				t.Fatalf("click add by URL: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click("https://mcp.example.com/mcp"); err != nil {
+				t.Fatalf("click MCP URL field: %v", err)
+			}
+			tt.Type("h")
+			tt.Frame()
+			tt.Type("ttps://mcp.test")
+			tt.Frame()
+
+			if got := a.bots.connectorURL.Peek(); got != "https://mcp.test" {
+				t.Fatalf("expected MCP URL input to retain focus across frames and capture %q, got %q", "https://mcp.test", got)
+			}
+			if _, ok := tt.Find(a.t("bots.apps.oauthBtn")); !ok {
+				t.Fatalf("expected browser OAuth button to appear after typing an MCP URL")
+			}
+		})
+	}
+}
