@@ -34,6 +34,7 @@ func runFixtureACPServer() {
 	}
 
 	var sid string
+	var qwenStep int
 	var authMethod string
 	var sawMode, sawModel, sawImage, exitedPlan bool
 	var lastModeID, lastModelID, lastEffort string
@@ -61,6 +62,10 @@ func runFixtureACPServer() {
 
 		switch msg.Method {
 		case "initialize":
+			if scenario == "qwen_tasks" && !strings.Contains(string(msg.Params), `"qwen.daemon.activeWorkHeartbeat"`) {
+				write(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32600, "message": "missing active work capability"}})
+				continue
+			}
 			if scenario == "grok" {
 				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
 					"protocolVersion": 1,
@@ -269,7 +274,56 @@ func runFixtureACPServer() {
 			}
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
+		case "qwen/status/session/tasks":
+			if scenario != "qwen_tasks" || !strings.Contains(string(msg.Params), sid) {
+				os.Exit(92)
+			}
+			qwenStep++
+			var timers []map[string]any
+			if qwenStep == 1 {
+				timers = append(timers, map[string]any{"id": "mock-timer", "enabled": true, "prompt": "mock reminder"})
+			} else if qwenStep == 2 {
+				for _, source := range []string{"background_task_completed", "background_notification"} {
+					write(json.RawMessage(`{"method":"session/update","params":{"sessionId":"acp-sess-101","update":{"sessionUpdate":"agent_message_chunk","text":"mock notice","_meta":{"source":"` + source + `","qwenDiscreteMessage":true,"backgroundTask":{"taskId":"mock-id"}}}}}`))
+				}
+				write(json.RawMessage(`{"method":"qwen/notify/channel/active-work","params":{"v":1,"seq":2,"sessions":[{"sessionId":"acp-sess-101","holds":[{"category":"session","id":"session:active-turn"}]}]}}`))
+			} else {
+				write(json.RawMessage(`{"method":"session/update","params":{"sessionId":"acp-sess-101","update":{"sessionUpdate":"agent_message_chunk","text":"mock result"}}}`))
+				write(json.RawMessage(`{"method":"qwen/notify/channel/active-work","params":{"v":1,"seq":3,"sessions":[{"sessionId":"other","hasRunningBackgroundTasks":true},{"sessionId":"acp-sess-101","holds":[]}]}}`))
+			}
+			write(map[string]any{"id": msg.ID, "result": map[string]any{"sessionId": sid, "tasks": []any{}, "scheduledTasks": timers}})
 		case "session/prompt":
+			if scenario == "qwen_tasks" {
+				write(json.RawMessage(`{"method":"qwen/notify/channel/active-work","params":{"v":1,"seq":1,"sessions":[{"sessionId":"acp-sess-101","holds":[]}]}}`))
+				write(map[string]any{"id": msg.ID, "result": map[string]string{"stopReason": "end_turn"}})
+				continue
+			}
+			if scenario == "hermes_process" {
+				write(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-101","update":{"sessionUpdate":"tool_call_update","toolCallId":"mock-shell","kind":"execute","status":"completed","content":[{"type":"content","content":{"type":"text","text":"terminal result\n- **output:** Background process started\n- **session_id:** proc_ab12"}}]}}}`))
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]string{"stopReason": "end_turn"}})
+				continue
+			}
+			if scenario == "background_grok" || scenario == "background_tool" {
+				update := func(session, data string) {
+					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": session, "update": json.RawMessage(data)}})
+				}
+				if strings.Contains(string(msg.Params), "follow up") {
+					update(sid, `{"sessionUpdate":"agent_message_chunk","text":"mock result"}`)
+					if scenario == "background_grok" {
+						update(sid, `{"sessionUpdate":"task_completed","output":"mock output"}`)
+					} else {
+						update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"build","status":"completed"}`)
+					}
+				} else if scenario == "background_grok" {
+					update(sid, `{"sessionUpdate":"task_backgrounded","monitor_description":"mock task"}`)
+					update("other", `{"sessionUpdate":"task_completed"}`)
+				} else {
+					update(sid, `{"sessionUpdate":"tool_call","toolCallId":"build","title":"mock task","status":"in_progress","rawInput":{"background":true}}`)
+					update("other", `{"sessionUpdate":"tool_call_update","toolCallId":"build","status":"completed"}`)
+				}
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]string{"stopReason": "end_turn"}})
+				continue
+			}
 			if scenario == "opencode_background" || scenario == "opencode_timer" {
 				update := func(data string) {
 					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": sid, "update": json.RawMessage(data)}})

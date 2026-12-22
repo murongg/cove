@@ -27,7 +27,7 @@ type acpConfig struct {
 	ResolveMode      func(sessRes acpSessionResult, desired string) string
 	SendAddDirs      bool
 	AuthMethod       func(json.RawMessage) (string, error)
-	Notification     func(method, sessionID string, params json.RawMessage, emit func(Event))
+	Notification     func(method, sessionID string, params json.RawMessage, tasks *acpTasks, emit func(Event))
 	FormatToolCall   func(name string, rawInput json.RawMessage) (label, detail string)
 	PreTurnHook      func(sessionID string) any
 	FallbackThinking func(sessionID string, preState any) []string
@@ -63,7 +63,8 @@ type acpSessionResult struct {
 	Meta struct {
 		Hermes struct {
 			SessionProvenance struct {
-				ACPSessionID string `json:"acpSessionId"`
+				ACPSessionID           string `json:"acpSessionId"`
+				CurrentHermesSessionID string `json:"currentHermesSessionId"`
 			} `json:"sessionProvenance"`
 		} `json:"hermes"`
 	} `json:"_meta"`
@@ -410,6 +411,7 @@ func startACP(
 		done            = make(chan struct{})
 	)
 	mimoDrain := newMiMoCodeDrain(req.Provider)
+	tasks := newACPTasks(req)
 
 	writeJSON := func(v any) error {
 		raw, err := json.Marshal(v)
@@ -519,7 +521,6 @@ func startACP(
 	go func() {
 		defer close(done)
 		defer cancelCtx()
-		defer cancelCtx()
 		defer stopWatch()
 
 		var (
@@ -597,6 +598,14 @@ func startACP(
 			// Resume can replay both old chat messages and the only available title.
 			if suppressUpdates.Load() && upd.SessionUpdate != "session_info_update" && upd.SessionUpdate != "available_commands_update" {
 				return
+			}
+			if active := sessionState.Load(); tasks != nil && active != nil {
+				if env.SessionID != "" && env.SessionID != active.SessionID {
+					return
+				}
+				if env.SessionID == active.SessionID {
+					defer tasks.observe(upd)
+				}
 			}
 			if mimoDrain != nil {
 				defer mimoDrain.received()
@@ -1015,7 +1024,7 @@ func startACP(
 						sid := sessionID
 						sessionMu.Unlock()
 						if sid != "" {
-							cfg.Notification(msg.Method, sid, msg.Params, emit)
+							cfg.Notification(msg.Method, sid, msg.Params, tasks, emit)
 						}
 					}
 					return
@@ -1227,6 +1236,9 @@ func startACP(
 				}
 			}
 			if doneEvent.Outcome == "" {
+				if err := tasks.wait(runCtx, stdoutEOF, sessionState.Load(), req, cfg, targetMode, callRPC, mimoDrain, emit); err != nil {
+					return err
+				}
 				emit(Event{Kind: EventTurnCompleted})
 			}
 			return nil
@@ -1277,7 +1289,9 @@ func startACP(
 		emit(doneEvent)
 	}()
 
-	return NewInteractiveRunHandle(cancelAll, done, resolveApproval), nil
+	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithSteer(func(prompt string, images []string) bool { return tasks.steer(runCtx, prompt, images) }).
+		WithSteerCheck(tasks.canSteer), nil
 }
 
 var acpAntigravityModelRetryDelays = []time.Duration{

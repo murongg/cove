@@ -21,9 +21,31 @@ func grokACPConfig(req RunRequest) acpConfig {
 type grokNotifications struct {
 	workflows    map[string]string
 	hookBatchSeq int
+	legacyIDs    map[string][]string
+	legacySeq    int
+	seenTasks    map[string]bool
 }
 
-func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage, emit func(Event)) {
+// Older Grok notifications omit IDs. Pair them in arrival order so one
+// completion cannot release the session while another monitor is pending.
+func (n *grokNotifications) taskID(kind, id string, started bool) string {
+	if id != "" {
+		return kind + ":" + id
+	}
+	if started {
+		if n.legacyIDs == nil {
+			n.legacyIDs = make(map[string][]string)
+		}
+		n.legacySeq++
+		id = fmt.Sprintf("legacy:%s:%d", kind, n.legacySeq)
+		n.legacyIDs[kind] = append(n.legacyIDs[kind], id)
+	} else if ids := n.legacyIDs[kind]; len(ids) > 0 {
+		id, n.legacyIDs[kind] = ids[0], ids[1:]
+	}
+	return id
+}
+
+func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage, tasks *acpTasks, emit func(Event)) {
 	switch method {
 	case "session/update", "_x.ai/session/update", "x.ai/session/update", "x.ai/session_notification":
 	case "_x.ai/session_notification":
@@ -45,6 +67,9 @@ func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage
 		} `json:"_meta"`
 		Update struct {
 			Kind               string        `json:"sessionUpdate"`
+			TaskID             string        `json:"task_id"`
+			SubagentID         string        `json:"subagent_id"`
+			Status             string        `json:"status"`
 			SubagentType       string        `json:"subagent_type"`
 			Output             string        `json:"output"`
 			MonitorDescription string        `json:"monitor_description"`
@@ -61,6 +86,19 @@ func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage
 		return
 	}
 	u := envelope.Update
+	// A notification can arrive on both the generic and vendor-specific routes.
+	switch u.Kind {
+	case "task_backgrounded", "task_completed", "task_failed", "task_cancelled", "subagent_spawned", "subagent_finished":
+		if id := envelope.Meta.EventID; id != "" {
+			if n.seenTasks[id] {
+				return
+			}
+			if n.seenTasks == nil {
+				n.seenTasks = make(map[string]bool)
+			}
+			n.seenTasks[id] = true
+		}
+	}
 	status := Event{Kind: EventStatus}
 	switch u.Kind {
 	case "hook_execution":
@@ -69,14 +107,26 @@ func (n *grokNotifications) handle(method, sessionID string, raw json.RawMessage
 	case "auto_compact_completed":
 		status.StatusKey = "chat.statusContextCompacted"
 	case "subagent_spawned":
+		tasks.set(n.taskID("subagent", u.SubagentID, true), "", u.SubagentType, true)
 		status.StatusKey, status.ToolDetail = "chat.grok.subagentStarted", u.SubagentType
 	case "subagent_finished":
+		defer tasks.set(n.taskID("subagent", u.SubagentID, false), "", "", false)
 		status.StatusKey, status.ToolDetail = "chat.grok.subagentFinished", firstNonEmpty(u.Output, u.SubagentType)
 	case "task_backgrounded":
+		tasks.set(n.taskID("task", u.TaskID, true), "", u.MonitorDescription, true)
 		status.StatusKey, status.ToolDetail = "chat.grok.taskStarted", u.MonitorDescription
-	case "task_completed":
-		status.StatusKey = "chat.grok.taskFinished"
+	case "task_completed", "task_failed", "task_cancelled":
+		defer tasks.set(n.taskID("task", u.TaskID, false), "", "", false)
+		status.StatusKey, status.ToolDetail = "chat.grok.taskFinished", firstNonEmpty(u.Output, u.ResultSummary)
 	case "workflow_updated":
+		if u.RunID != "" {
+			switch firstNonEmpty(u.Status, u.LastEvent) {
+			case "running", "started":
+				tasks.set("workflow:"+u.RunID, "", u.Objective, true)
+			case "completed", "failed", "cancelled", "stopped":
+				defer tasks.set("workflow:"+u.RunID, "", "", false)
+			}
+		}
 		detail := firstNonEmpty(u.ResultSummary, u.LastEventDetail, u.LastEvent)
 		if u.RunID == "" || detail == "" {
 			return

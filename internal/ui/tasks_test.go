@@ -125,6 +125,14 @@ func TestOpenCodeTaskPanel(t *testing.T) {
 			}
 			savePNG(t, filepath.Join(dir, name), tester.Image())
 		}
+		th.Provider = ProviderClaude
+		task.Timer = "cron"
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task}}, nil, false)
+		a.Sync()
+		tester.Advance(time.Second)
+		if tester.HasText("Pause") || tester.HasText("Stop task") || !tester.HasText(task.Label) {
+			t.Fatal("Claude schedules cannot be paused via stop_task")
+		}
 	}
 }
 

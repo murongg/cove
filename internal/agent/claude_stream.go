@@ -112,11 +112,11 @@ func startClaudeStreamWithArgs(
 		questionSeq      int
 		pendingQuestions = map[string]*claudePendingQuestion{}
 		tasks            taskList
-		pendingTurns     atomic.Int32
+		turnMu           sync.Mutex
+		pendingTurns     = 1
 		turnActive       atomic.Bool
 		done             = make(chan struct{})
 	)
-	pendingTurns.Store(1)
 	turnActive.Store(true)
 
 	writeJSON := func(v any) error {
@@ -196,15 +196,16 @@ func startClaudeStreamWithArgs(
 	}
 
 	steerTurn := func(prompt string, images []string) bool {
+		msg := buildClaudeUserMessage(prompt, images)
+		turnMu.Lock()
+		defer turnMu.Unlock()
 		if runCtx.Err() != nil || !turnActive.Load() {
 			return false
 		}
-		msg := buildClaudeUserMessage(prompt, images)
-		pendingTurns.Add(1)
 		if err := writeJSON(msg); err != nil {
-			pendingTurns.Add(-1)
 			return false
 		}
+		pendingTurns++
 		return true
 	}
 
@@ -369,6 +370,20 @@ func startClaudeStreamWithArgs(
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
+			var drain *time.Timer
+			defer func() {
+				if drain != nil {
+					drain.Stop()
+				}
+			}()
+			closeIdle := func() {
+				turnMu.Lock()
+				defer turnMu.Unlock()
+				if pendingTurns == 0 && !tasks.active() {
+					turnActive.Store(false)
+					closeStdin()
+				}
+			}
 			scanLines(stdout, func(line string) {
 				trimmed := strings.TrimSpace(line)
 				if trimmed == "" {
@@ -419,6 +434,17 @@ func startClaudeStreamWithArgs(
 						}
 					}
 				}
+				if req.MonitorTasks && strings.Contains(trimmed, `"requesting"`) {
+					var status struct {
+						Type, Subtype, Status string
+						Parent                string `json:"parent_tool_use_id"`
+					}
+					if json.Unmarshal([]byte(trimmed), &status) == nil && status.Type == "system" && status.Subtype == "status" && status.Status == "requesting" && status.Parent == "" {
+						turnMu.Lock()
+						pendingTurns = max(pendingTurns, 1)
+						turnMu.Unlock()
+					}
+				}
 				parseLine(trimmed, func(ev Event) {
 					// AskUserQuestion uses the live control request. The tool-use
 					// notification alone cannot answer an active request.
@@ -426,19 +452,23 @@ func startClaudeStreamWithArgs(
 						if !req.MonitorTasks {
 							return
 						}
-						tasks.replace(ev.Tasks)
+						if tasks.replace(ev.Tasks) && len(ev.Tasks) == 0 {
+							// A shell exit can precede the automatic follow-up's requesting frame.
+							if drain != nil {
+								drain.Stop()
+							}
+							drain = time.AfterFunc(2*time.Second, closeIdle)
+						}
 					}
 					if ev.Kind != EventQuestions {
 						emit(ev)
 					}
 					failed := ev.Kind == EventError && ev.Outcome == ""
 					if ev.Kind == EventTurnCompleted || failed {
-						pendingTurns.Add(-1)
-					}
-					// The CLI still owns the tasks reported by its latest snapshot.
-					if pendingTurns.Load() <= 0 && (failed || !tasks.active()) {
-						turnActive.Store(false)
-						closeStdin()
+						turnMu.Lock()
+						pendingTurns = max(0, pendingTurns-1)
+						turnMu.Unlock()
+						closeIdle()
 					}
 				})
 			}, func(err error) {
@@ -498,7 +528,7 @@ func startClaudeStreamWithArgs(
 
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
 		WithTaskStop(func(id string) bool {
-			if !tasks.contains(id) || runCtx.Err() != nil {
+			if task := tasks.lookup(id); task.ID == "" || task.Timer != "" || runCtx.Err() != nil {
 				return false
 			}
 			return writeJSON(map[string]any{"type": "control_request", "request_id": "cove-stop-" + id, "request": map[string]any{"subtype": "stop_task", "task_id": id}}) == nil

@@ -120,8 +120,10 @@ func (p *piRPC) parse(line string, emit func(Event)) {
 		}
 	default:
 		p.stream.parse(line, emit)
-		if frame.Type == "agent_end" {
-			p.ended = !frame.WillRetry
+		if frame.Type == "agent_start" {
+			p.ended = false
+		} else if frame.Type == "agent_end" {
+			p.ended = !frame.WillRetry && !p.stream.queued
 		}
 		if frame.Type != "agent_settled" && !(frame.Type == "agent_end" && p.legacy && p.ended) {
 			return

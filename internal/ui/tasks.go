@@ -32,7 +32,7 @@ func (a *App) renderAgentTasks(pal components.Palette, pane *ChatPane, tab *Chat
 						if task.Timer != "" {
 							button = a.t("goal.pause")
 						}
-						if t.Provider != ProviderOpenCode || task.CanStopOpenCode() {
+						if !task.MonitorOnly && (t.Provider == ProviderOpenCode && task.CanStopOpenCode() || t.Provider != ProviderOpenCode && task.Timer == "") {
 							components.GhostButton(pal, button, nil, pal.Danger, false).Key(key + "-stop-" + task.ID).
 								OnClick(func() { a.stopAgentTask(t, task.ID) })
 						}

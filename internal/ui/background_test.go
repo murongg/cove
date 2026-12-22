@@ -314,10 +314,16 @@ func TestOpenCodeLostJournalAfterReplay(t *testing.T) {
 	}
 }
 
-func TestOpenCodeReopenTaskJournal(t *testing.T) {
+func TestReopenTaskJournal(t *testing.T) {
+	for _, provider := range []Provider{ProviderOpenCode, ProviderClaude, ProviderCodex, ProviderGrok, ProviderZCode} {
+		t.Run(string(provider), func(t *testing.T) { testReopenTaskJournal(t, provider) })
+	}
+}
+
+func testReopenTaskJournal(t *testing.T, provider Provider) {
 	path := filepath.Join(t.TempDir(), "prefs.json")
 	prefs := config.DefaultPreferences()
-	prefs.Threads = []config.SavedThread{{ID: "th-1", Workspace: string(WorkspaceQuick), Provider: string(ProviderOpenCode), Messages: []config.SavedMessage{{ID: "msg-u-2", IsUser: true, Text: "mock schedule"}, {ID: "msg-a-3"}}}}
+	prefs.Threads = []config.SavedThread{{ID: "th-1", Workspace: string(WorkspaceQuick), Provider: string(provider), Messages: []config.SavedMessage{{ID: "msg-u-2", IsUser: true, Text: "mock schedule"}, {ID: "msg-a-3"}}}}
 	client := &taskBackgroundFixture{backgroundFixture{started: make(chan string, 2), watchStarted: make(chan struct{}, 1)}}
 	for i := range 2 {
 		a := NewApp()

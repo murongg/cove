@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -296,6 +298,7 @@ func startZCodeAppServerWithArgs(
 		return resp, err
 	}
 
+	var monitoring atomic.Bool
 	steerTurn := func(prompt string, images []string) bool {
 		if turnFinished.Load() || runCtx.Err() != nil {
 			return false
@@ -320,6 +323,10 @@ func startZCodeAppServerWithArgs(
 			if err != nil {
 				return false
 			}
+		}
+		if monitoring.Load() {
+			resp, err := sendTurnPayload(steerCtx, "session/send", sid, turn, nil)
+			return err == nil && resp.Error == nil
 		}
 		resp, err := sendTurnPayload(steerCtx, "session/steer", sid, turn, map[string]any{
 			"delivery": "steer",
@@ -376,7 +383,22 @@ func startZCodeAppServerWithArgs(
 	// Only the stdout reader mutates the roster. A result can be consumed in
 	// the current turn or trigger a separate automatic turn, in either order
 	// relative to the task's terminal update.
-	workers := make(zcodeSubagents)
+	workers := make(zcodeTasks)
+	var live taskList
+	publish := func() {
+		if !req.MonitorTasks {
+			return
+		}
+		var tasks []BackgroundTask
+		for _, id := range slices.Sorted(maps.Keys(workers)) {
+			if task := workers[id]; task.ID != "" {
+				tasks = append(tasks, task)
+			}
+		}
+		if live.replace(tasks) {
+			emit(Event{Kind: EventBackgroundTasks, Tasks: tasks})
+		}
+	}
 	parentIdle := false
 	var hasText, separateReply bool
 	drain := time.NewTimer(0)
@@ -390,8 +412,11 @@ func startZCodeAppServerWithArgs(
 			finishTurn(nil)
 			return
 		}
-		for _, running := range workers {
-			if running {
+		for _, task := range workers {
+			if task.ID != "" {
+				if req.MonitorTasks && !monitoring.Swap(true) {
+					emit(Event{Kind: EventTurnCompleted})
+				}
 				return
 			}
 		}
@@ -425,11 +450,14 @@ func startZCodeAppServerWithArgs(
 				emitZCodeTitle(sid, update.Title, update.Source, emit)
 			}
 		case "turn.started":
+			monitoring.Store(false)
 			parentIdle = false
 			drain.Stop()
 			workers.consume(payload)
+			publish()
 		case "session.updated":
-			if workers.update(payload) {
+			if workers.update(payload, req.MonitorTasks, emit) {
+				publish()
 				checkIdle()
 			}
 			if ev, ok := zcodeHookEvent(payload, activeHooks); ok {
@@ -1198,6 +1226,22 @@ func startZCodeAppServerWithArgs(
 	}()
 
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval).
+		WithTaskStop(func(id string) bool {
+			if task := live.lookup(id); task.ID == "" || task.MonitorOnly || turnFinished.Load() {
+				return false
+			}
+			sessionMu.Lock()
+			sid := sessionID
+			sessionMu.Unlock()
+			ctx, cancel := context.WithTimeout(runCtx, 5*time.Second)
+			defer cancel()
+			resp, err := callRPC(ctx, "session/cancelBackgroundTask", map[string]string{"sessionId": sid, "taskId": id})
+			var result struct {
+				TaskID    string
+				Cancelled bool
+			}
+			return err == nil && resp.Error == nil && json.Unmarshal(resp.Result, &result) == nil && result.TaskID == id && result.Cancelled
+		}).
 		WithUserInputResolver(resolveUserInput).
 		WithSteer(steerTurn), nil
 }
@@ -1378,39 +1422,47 @@ func ParseZCodeMCPServers(raw []byte) []map[string]any {
 	return nil
 }
 
-// Keys are tasks awaiting delivery to the parent. A false value means the
-// child has exited but its result may still be queued.
-type zcodeSubagents map[string]bool
+// Keep an empty entry until the parent consumes a task's queued result.
+type zcodeTasks map[string]BackgroundTask
 
-func (workers zcodeSubagents) update(payload json.RawMessage) bool {
+func (workers zcodeTasks) update(payload json.RawMessage, monitor bool, emit func(Event)) bool {
 	var task struct {
-		TaskID, TaskKind, Status string
+		TaskID, TaskKind, Status, ToolCallID, Command, Description, OutputTail string
+		Cancellable                                                            bool
 	}
-	if json.Unmarshal(payload, &task) != nil || task.TaskKind != "subagent" || task.TaskID == "" {
+	if json.Unmarshal(payload, &task) != nil || task.TaskID == "" || (task.TaskKind != "subagent" && !(monitor && (task.TaskKind == "bash" || task.TaskKind == "workflow"))) {
 		return false
 	}
 	switch task.Status {
 	case "running":
-		workers[task.TaskID] = true
+		workers[task.TaskID] = BackgroundTask{ID: task.TaskID, ToolID: task.ToolCallID, Label: firstNonEmpty(task.Description, task.Command), MonitorOnly: !task.Cancellable}
 	case "completed", "failed", "killed", "stopped", "cancelled", "lost":
-		if !workers[task.TaskID] {
+		previous := workers[task.TaskID]
+		if previous.ID == "" {
 			return false
 		}
-		workers[task.TaskID] = false
+		if monitor && previous.ToolID != "" && task.OutputTail != "" {
+			emit(Event{Kind: EventToolEnd, ToolID: previous.ToolID, ToolDetail: truncateBlock(task.OutputTail, 6000), ToolError: task.Status == "failed"})
+		}
+		workers[task.TaskID] = BackgroundTask{}
 	default:
 		return false
 	}
 	return true
 }
 
-func (workers zcodeSubagents) consume(payload json.RawMessage) {
+func (workers zcodeTasks) consume(payload json.RawMessage) {
 	var turn struct {
 		OriginMeta struct {
 			BackgroundSource, WorkID string
 			SubagentResult           *struct{ Status string }
 		}
 	}
-	if json.Unmarshal(payload, &turn) == nil && turn.OriginMeta.BackgroundSource == "subagent" && turn.OriginMeta.SubagentResult != nil {
+	if json.Unmarshal(payload, &turn) != nil {
+		return
+	}
+	source := turn.OriginMeta.BackgroundSource
+	if source == "bash" || source == "subagent" && turn.OriginMeta.SubagentResult != nil || source == "workflow" && workers[turn.OriginMeta.WorkID].ID == "" {
 		delete(workers, turn.OriginMeta.WorkID)
 	}
 }

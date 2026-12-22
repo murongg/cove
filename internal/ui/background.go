@@ -245,8 +245,8 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 				return
 			}
 			event := *ev.Agent
-			if event.Kind == agent.EventBackgroundTasks && len(event.Tasks) > 0 && th.Provider == ProviderOpenCode && len(msg.backgroundRun.Request) > 0 {
-				// Once OpenCode has scheduled work, a missing journal must never
+			if event.Kind == agent.EventBackgroundTasks && len(event.Tasks) > 0 && len(msg.backgroundRun.Request) > 0 {
+				// Once an agent has scheduled work, a missing journal must never
 				// resubmit the original prompt. Keep only the ID for reconnection.
 				saved := *msg.backgroundRun
 				saved.Request = nil

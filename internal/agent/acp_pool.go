@@ -270,7 +270,7 @@ func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*ac
 				return
 			}
 			if msg.Method != "" {
-				if msg.Method == "session/update" || msg.Method == "_kiro.dev/commands/available" {
+				if msg.Method == "session/update" || msg.Method == "_kiro.dev/commands/available" || msg.Method == qwenActiveWork {
 					w.sink.mu.RLock()
 					fn := w.sink.onUpdate
 					w.sink.mu.RUnlock()
@@ -535,6 +535,7 @@ func startACPWithPool(
 		faultCh         = make(chan error, 1)
 	)
 	mimoDrain := newMiMoCodeDrain(req.Provider)
+	tasks := newACPTasks(req)
 	var background openCodeTasks
 	if monitorOpenCode {
 		background.ctx = runCtx
@@ -616,6 +617,12 @@ func startACPWithPool(
 		}
 
 		handleUpdate := func(msg acpMessage) {
+			if msg.Method == qwenActiveWork {
+				if session := worker.session.Load(); tasks != nil && req.Provider == ProviderQwen && session != nil && !suppressUpdates.Load() {
+					tasks.qwen.observe(session.SessionID, msg.Params)
+				}
+				return
+			}
 			if msg.Method == "_kiro.dev/commands/available" {
 				if req.Provider == ProviderKiro {
 					worker.commands.kiroAvailable(msg.Params, emit)
@@ -648,6 +655,14 @@ func startACPWithPool(
 					return
 				}
 			}
+			if active := worker.session.Load(); tasks != nil && active != nil && !replaying {
+				if env.SessionID != "" && env.SessionID != active.SessionID {
+					return
+				}
+				if env.SessionID == active.SessionID {
+					defer tasks.observe(upd)
+				}
+			}
 			if mimoDrain != nil {
 				defer mimoDrain.received()
 			}
@@ -664,7 +679,12 @@ func startACPWithPool(
 				}
 			case "agent_message_chunk":
 				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
-					emit(Event{Kind: EventText, Text: txt})
+					if tasks != nil && req.Provider == ProviderQwen {
+						txt = tasks.qwen.message(env.Update, txt)
+					}
+					if txt != "" {
+						emit(Event{Kind: EventText, Text: txt})
+					}
 				}
 				emitImages(extractContentImages(upd.Content))
 			case "plan":
@@ -978,6 +998,9 @@ func startACPWithPool(
 				}
 			}
 			if doneEvent.Outcome == "" {
+				if err := tasks.wait(runCtx, worker.stdoutEOF, worker.session.Load(), req, cfg, targetMode, worker.callRPC, mimoDrain, emit); err != nil {
+					return err
+				}
 				if monitorOpenCode {
 					if err := background.wait(runCtx, req, sid, worker, emit); err != nil {
 						return fmt.Errorf("OpenCode background tasks: %w", err)
@@ -1040,6 +1063,9 @@ func startACPWithPool(
 			})
 		}).
 		WithSteer(func(prompt string, images []string) bool {
+			if tasks.canSteer() {
+				return tasks.steer(runCtx, prompt, images)
+			}
 			if background.ready.Load() {
 				select {
 				case background.prompts <- buildACPPromptBlocks(prompt, images):
@@ -1054,7 +1080,7 @@ func startACPWithPool(
 			return sid != nil && worker.steer(steeringCtx, *sid, prompt, images)
 		}).
 		WithSteerCheck(func() bool {
-			return background.ready.Load() || (steeringSession.Load() != nil && steeringCtx.Err() == nil)
+			return tasks.canSteer() || background.ready.Load() || (steeringSession.Load() != nil && steeringCtx.Err() == nil)
 		}), nil
 }
 

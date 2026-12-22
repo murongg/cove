@@ -18,6 +18,7 @@ type piStream struct {
 	blocks    map[int]*piBlock
 	proposed  map[int]*piToolCall
 	retrying  bool
+	queued    bool
 }
 
 type piBlock struct {
@@ -364,6 +365,7 @@ func (p *piStream) status(e piEvent, emit func(Event)) {
 	case "summarization_retry_finished":
 		status("pi.status.summaryRetryFinished", "", nil)
 	case "queue_update":
+		p.queued = len(e.Steering)+len(e.FollowUp) > 0
 		detail := strings.Join(append(slices.Clone(e.Steering), e.FollowUp...), "\n\n")
 		status("pi.status.queue", detail, map[string]any{"steering": len(e.Steering), "followUp": len(e.FollowUp)})
 	case "session_info_changed":

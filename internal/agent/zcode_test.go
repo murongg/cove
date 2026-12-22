@@ -1490,6 +1490,48 @@ func TestZCodeAppServerStrictV018Schema(t *testing.T) {
 	}
 }
 
+func TestZCodeBackgroundShell(t *testing.T) {
+	t.Setenv("ZCODE_HOME", t.TempDir())
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	t.Setenv("COVE_TEST_ZCODE_SCENARIO", "background_shell")
+	events := make(chan Event, 32)
+	req := RunRequest{Provider: ProviderZCode, WorktreePath: t.TempDir(), Prompt: "mock task", MonitorTasks: true}
+	h, err := startZCodeAppServerWithArgs(t.Context(), os.Args[0], []string{"-test.run=^TestHelperZCodeServer$"}, req, func(e Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Cancel()
+	var live, stopped, reply bool
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case e := <-events:
+			switch e.Kind {
+			case EventBackgroundTasks:
+				live = len(e.Tasks) == 1 && e.Tasks[0].ID == "server"
+			case EventTurnCompleted:
+				if live && !stopped {
+					if h.StopTask("unrelated") || !h.StopTask("server") {
+						t.Fatal("incorrect stop scope")
+					}
+					stopped = true
+				}
+			case EventText:
+				reply = e.Text == "mock final"
+			case EventDone:
+				if live || !stopped || !reply {
+					t.Fatalf("live=%v stopped=%v reply=%v", live, stopped, reply)
+				}
+				return
+			case EventError:
+				t.Fatal(e.Err)
+			}
+		case <-timeout:
+			t.Fatal("did not release shell")
+		}
+	}
+}
+
 func TestZCodeSubagentTurns(t *testing.T) {
 	t.Setenv("ZCODE_HOME", t.TempDir())
 	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
@@ -1895,7 +1937,7 @@ func TestHelperZCodeServer(t *testing.T) {
 			writeObj(map[string]any{"id": id, "result": map[string]any{"accepted": true}})
 
 			switch scenario {
-			case "parallel", "merged", "child_failure", "cancel_wait", "server_cancel":
+			case "parallel", "merged", "child_failure", "cancel_wait", "server_cancel", "background_shell":
 				event := func(kind string, payload any) {
 					writeObj(map[string]any{"method": "session/event", "params": map[string]any{
 						"sessionId": sessionID, "event": map[string]any{"type": kind, "payload": payload},
@@ -1910,6 +1952,11 @@ func TestHelperZCodeServer(t *testing.T) {
 					}})
 				}
 				event("turn.started", nil)
+				if scenario == "background_shell" {
+					event("session.updated", map[string]any{"taskId": "server", "taskKind": "bash", "status": "running", "cancellable": true, "command": "mock run"})
+					event("turn.completed", nil)
+					continue
+				}
 				event("session.updated", map[string]string{"taskId": "server", "taskKind": "bash", "status": "running"})
 				switch scenario {
 				case "parallel", "cancel_wait":
@@ -2377,6 +2424,15 @@ func TestHelperZCodeServer(t *testing.T) {
 				})
 			}
 
+		case "session/cancelBackgroundTask":
+			if params["sessionId"] != sessionID || params["taskId"] != "server" {
+				os.Exit(89)
+			}
+			writeObj(map[string]any{"id": id, "result": map[string]any{"taskId": "server", "cancelled": true}})
+			writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"sess_zcode_001","type":"session.updated","payload":{"taskId":"server","taskKind":"bash","status":"killed"}}}`))
+			writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"sess_zcode_001","type":"turn.started","payload":{"originMeta":{"workId":"server","backgroundSource":"bash"}}}}`))
+			writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"sess_zcode_001","type":"model.streaming","payload":{"kind":"text_delta","delta":"mock final"}}}`))
+			writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"sess_zcode_001","type":"turn.completed","payload":{}}}`))
 		case "session/stop":
 			os.Exit(0)
 		}

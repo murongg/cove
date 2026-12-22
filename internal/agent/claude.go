@@ -134,6 +134,12 @@ type claudeEnvelope struct {
 	ExitCode        *int                        `json:"exit_code"`
 	Outcome         string                      `json:"outcome"`
 	ToolUseID       string                      `json:"tool_use_id"`
+	ToolResult      json.RawMessage             `json:"tool_use_result"`
+	Backgrounded    bool                        `json:"is_backgrounded"`
+	WakeupSource    string                      `json:"wakeup_source"`
+	ScheduledFor    int64                       `json:"scheduled_for"`
+	State           string                      `json:"state"`
+	WrittenAt       string                      `json:"written_at"`
 	ElapsedSeconds  float64                     `json:"elapsed_time_seconds"`
 	Tasks           []BackgroundTask            `json:"tasks"`
 	TaskID          string                      `json:"task_id"`
@@ -189,6 +195,7 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 	commands := make(map[string]bool)
 
 	var background []BackgroundTask
+	var schedules claudeSchedules
 	var goal claudeGoal
 	if req.Provider == ProviderClaude && req.SessionGoal != nil && !req.ForkSession && req.SessionID != "" {
 		goal.session = req.SessionID
@@ -215,6 +222,12 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 		// Forwarded subagents interleave message_start, deltas and snapshots.
 		// Dedupe independently so a child never consumes the parent snapshot.
 		parent := env.ParentToolUseID
+		publishTasks := func() {
+			emit(Event{Kind: EventBackgroundTasks, Tasks: slices.Concat(background, schedules.tasks)})
+		}
+		if parent == "" && req.MonitorTasks && schedules.observe(env) {
+			publishTasks()
+		}
 		state := streams[parent]
 		if state == nil {
 			state = &stream{}
@@ -227,7 +240,7 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 				lastSessionID = env.SessionID
 				emit(Event{Kind: EventSession, SessionID: env.SessionID})
 			}
-			goal.observe(env, len(background) > 0, emit)
+			goal.observe(env, len(background)+len(schedules.tasks) > 0, emit)
 		}
 		if parent != "" {
 			if env.Type == "result" {
@@ -297,7 +310,7 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 			case "background_tasks_changed":
 				if env.ParentToolUseID == "" && env.Tasks != nil {
 					background = uniqueTasks(env.Tasks)
-					emit(Event{Kind: EventBackgroundTasks, Tasks: background})
+					publishTasks()
 				}
 			case "task_started", "task_progress", "task_notification":
 				if env.TaskID == "" {
@@ -319,12 +332,16 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 					}
 				}
 				emit(ev)
+				if parent == "" && env.Subtype == "task_started" && env.Backgrounded && !slices.ContainsFunc(background, func(t BackgroundTask) bool { return t.ID == env.TaskID }) {
+					background = append(background, BackgroundTask{ID: env.TaskID, ToolID: env.ToolUseID, Label: env.Description})
+					publishTasks()
+				}
 				if env.ParentToolUseID == "" && ev.Kind == EventToolEnd {
 					// A final notification can arrive without another task snapshot.
 					for i, task := range background {
 						if task.ID == env.TaskID {
-							background = slices.Delete(slices.Clone(background), i, i+1)
-							emit(Event{Kind: EventBackgroundTasks, Tasks: background})
+							background = slices.Delete(background, i, i+1)
+							publishTasks()
 							break
 						}
 					}
