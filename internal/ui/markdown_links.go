@@ -484,6 +484,29 @@ func formatAssistantMarkdown(src, worktreePath string, streaming bool) string {
 	return formatMarkdownLinks(src, worktreePath, streaming)
 }
 
+// A space in an unbracketed destination makes Markdown treat the entire
+// link as text. Find its closing delimiter without splitting names like (2).
+func spacedFileDestination(s string) string {
+	depth := 0
+	for i, r := range s {
+		switch r {
+		case '\n', '\r', '<', '>':
+			return ""
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				if strings.Contains(s[:i], " ") {
+					return s[:i]
+				}
+				return ""
+			}
+			depth--
+		}
+	}
+	return ""
+}
+
 // formatMarkdownLinks rewrites bare GitHub, GitLab, Feishu/Lark doc, file://,
 // and long web URLs (plus redundant links whose label repeats the raw URL) into
 // compact Markdown links for display. Parsing with mygo's Markdown parser
@@ -560,11 +583,18 @@ func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
 					continue
 				}
 				for _, loc := range reBareFileURLInTxt.FindAllStringIndex(seg, -1) {
+					start := n.Start + loc[0]
+					if strings.HasSuffix(src[:start], "](") {
+						if dest := spacedFileDestination(seg[loc[0]:]); dest != "" {
+							reps = append(reps, mdReplacement{start: start, end: start + len(dest), text: "<" + dest + ">"})
+						}
+						// Never turn a partial destination into a nested bare link.
+						continue
+					}
 					raw := trimURLTrailingPunct(seg[loc[0]:loc[1]])
 					if raw == "" {
 						continue
 					}
-					start := n.Start + loc[0]
 					end := start + len(raw)
 					if streaming && end == len(src) {
 						continue
