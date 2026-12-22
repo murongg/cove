@@ -27,6 +27,8 @@ type mentionOption struct {
 type mentionMenu struct {
 	area               *ui.TextAreaElement
 	draft              *ui.Signal[string]
+	body               *ui.Signal[string]
+	view               *ui.Memo[*mentionText]
 	selected, revision *ui.Signal[int]
 	scroll             *ui.ScrollState
 	text               string
@@ -228,6 +230,15 @@ func (a *App) mentionOptions(t *Thread, provider Provider, c *mentionCatalog, qu
 }
 
 func (m *mentionMenu) handle(k ui.TextKey) bool {
+	if k.Mods == 0 && (k.Key == ui.KeyBackspace || k.Key == ui.KeyDelete) && !m.area.Composing() {
+		start, end := m.area.TextSelection()
+		for _, s := range m.view.Peek().spans {
+			if start == end && (k.Key == ui.KeyBackspace && end == s.end || k.Key == ui.KeyDelete && start == s.start) {
+				m.area.ReplaceText(s.start, s.end, "")
+				return true
+			}
+		}
+	}
 	if m.apply == nil || k.Mods != 0 || m.area.Composing() {
 		return false
 	}
@@ -284,7 +295,8 @@ func (m *mentionMenu) render(a *App, pal components.Palette, pane *ChatPane, tab
 		return
 	}
 	start, end := m.area.TextSelection()
-	runes := []rune(text)
+	view := m.view.Get()
+	runes := []rune(view.text)
 	if start != end || end > len(runes) {
 		return
 	}
@@ -296,6 +308,11 @@ func (m *mentionMenu) render(a *App, pal components.Palette, pane *ChatPane, tab
 	}
 	if start == end || runes[start] != '@' {
 		return
+	}
+	for _, s := range view.spans {
+		if start == s.start {
+			return
+		}
 	}
 	// Chinese and Japanese prose often has no space before a reference.
 	if start > 0 {
@@ -337,9 +354,16 @@ func (m *mentionMenu) render(a *App, pal components.Palette, pane *ChatPane, tab
 			m.area.ReplaceText(start, end, "")
 			a.addQuoteRefToTab(tab, "git-diff")
 			a.markChat()
-		case strings.HasPrefix(opt.insert, "/"):
-			// Commands must lead the prompt. Editing through the area keeps the caret after the prefix.
-			m.area.ReplaceText(0, end, opt.insert+" "+string(runes[:start]))
+		case opt.group == "mention.plugins" || strings.HasPrefix(opt.insert, "/"):
+			// Keep IDs in the draft, but use visible offsets for the native caret.
+			prefix, suffix := view.slice(runes, 0, start), view.slice(runes, end, len(runes))
+			if strings.HasPrefix(opt.insert, "/") {
+				m.area.ReplaceText(0, end, opt.insert+" "+string(runes[:start]))
+				m.body.Set(opt.insert + " " + prefix + suffix)
+			} else {
+				m.area.ReplaceText(start, end, compactMentions(opt.insert).text+" ")
+				m.body.Set(prefix + opt.insert + " " + suffix)
+			}
 		default:
 			m.area.ReplaceText(start, end, opt.insert+" ")
 		}

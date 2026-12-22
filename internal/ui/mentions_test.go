@@ -141,6 +141,7 @@ func TestPluginMentions(t *testing.T) {
 	defer a.Close()
 	a.ensureSignals()
 	tab, pane := a.activeTab(), a.focusedPane()
+	tab.NewProvider = ProviderCodex
 	pal := components.NewPalette(false)
 	draft := ui.NewSignal("")
 	m := newMentionMenu(draft)
@@ -154,7 +155,7 @@ func TestPluginMentions(t *testing.T) {
 		ui.Current().SetTheme(components.UITheme(pal))
 		ui.Column().Style(style.Width(style.Fill), style.Background(pal.Background)).Children(func() {
 			ui.Dynamic(func() { m.render(a, pal, pane, tab, nil, ProviderCodex, "") })
-			m.area = ui.TextAreaBase(draft).OnTextKey(m.handle)
+			m.input(a, pal, tab, nil).OnTextKey(m.handle)
 			m.area.Label("mock-input")
 		})
 	}, 620, 380)
@@ -177,9 +178,77 @@ func TestPluginMentions(t *testing.T) {
 	if draft.Peek() != "[$google-calendar](app://mock-events) [@sample](plugin://sample@mock) " {
 		t.Fatalf("plugin: %q", draft.Peek())
 	}
+	if _, end := m.area.TextSelection(); end != len("$google-calendar @sample ") {
+		t.Fatalf("expected compact labels, caret at %d", end)
+	}
+	tt.Type("check")
+	m.area.SetTextSelection(0, 0)
+	tt.Type("请用 ")
+	if got := draft.Peek(); got != "请用 [$google-calendar](app://mock-events) [@sample](plugin://sample@mock) check" {
+		t.Fatalf("editing around links: %q", got)
+	}
+	end := len([]rune("请用 $google-calendar @sample"))
+	m.area.SetTextSelection(end, end)
+	tt.Key(0, ui.KeyBackspace)
+	if got := draft.Peek(); got != "请用 [$google-calendar](app://mock-events)  check" {
+		t.Fatalf("remove one mention: %q", got)
+	}
+	m.area.SetTextSelection(3, 3)
+	tt.Key(0, ui.KeyDelete)
+	if got := draft.Peek(); got != "请用   check" {
+		t.Fatalf("remove second mention: %q", got)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if got := draft.Peek(); got != "请用 [$google-calendar](app://mock-events) [@sample](plugin://sample@mock) check" {
+		t.Fatalf("undo lost plugin: %q", got)
+	}
 	for _, name := range []string{"google-drive", "google-calendar"} {
 		if unsupported := loadSVG("brands/" + name).Unsupported(); len(unsupported) > 0 {
 			t.Fatal(unsupported)
 		}
+	}
+}
+
+func TestComposerPluginLabel(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "zh-Hans", locale)
+			defer a.Close()
+			tab := a.activeTab()
+			a.activeThread().Provider = ProviderCodex
+			const raw = "[@sample](plugin://sample@mock) "
+			tab.ComposerInput = raw
+			a.Sync()
+			tt.Frame()
+			if err := tt.Focus(a.t("chat.composerPlaceholder")); err != nil {
+				t.Fatal(err)
+			}
+			area := tab.quote.area
+			area.SetTextSelection(1000, 1000)
+			if _, end := area.TextSelection(); end != len("@sample ") {
+				t.Fatalf("restored draft shows raw link: caret at %d", end)
+			}
+			tt.Type("检查页面")
+			if tab.ComposerInput != raw+"检查页面" {
+				t.Fatal(tab.ComposerInput)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "mention-label-"+locale+".png"), tt.Image())
+			}
+			area.SetTextSelection(7, 8)
+			tt.Type("请")
+			if tt.HasExactText(a.t("mention.empty")) || tt.HasExactText(a.t("mention.loading")) {
+				t.Fatal("typing beside a linked mention reopened the menu")
+			}
+			a.activeThread().Provider = ProviderClaude
+			a.markChat()
+			tt.Frame()
+			area = tab.quote.area
+			area.SetTextSelection(1000, 1000)
+			if _, end := area.TextSelection(); end != len([]rune(tab.ComposerInput)) {
+				t.Fatal("another provider should show literal markdown")
+			}
+		})
 	}
 }

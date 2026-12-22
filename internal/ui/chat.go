@@ -1554,7 +1554,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 				})
 
 				var area *ui.TextAreaElement
-				area = ui.TextAreaBase(a.goalEditorText(tab, nil, promptSig)).
+				area = mentions.input(a, pal, tab, nil).
 					Placeholder(func() string {
 						_ = a.sig.locale.Get()
 						if agent.IsGoalCommand(agent.Provider(tab.NewProvider), promptSig.Get()) {
@@ -1606,7 +1606,6 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						a.Sync()
 						return true
 					})
-				mentions.area = area
 				area.Key("new-ta-" + tab.ID).
 					Label(a.t("blank.placeholder")).
 					Style(components.ComposerInputStyle(pal))
@@ -4438,7 +4437,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 
 					a.renderQuoteDraft(pal, pane.ID+"-"+tab.ID, &tab.quote)
 					var area *ui.TextAreaElement
-					area = ui.TextAreaBase(a.goalEditorText(tab, t, composerSig)).
+					area = mentions.input(a, pal, tab, t).
 						Placeholder(func() string {
 							a.trackChat(&t.turnRev)
 							_ = a.sig.locale.Get()
@@ -4510,7 +4509,6 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							}
 							return true
 						})
-					mentions.area = area
 					tab.quote.area = area
 					ui.Watch(func() *messageEdit {
 						_ = a.sig.chatRev.Get()
