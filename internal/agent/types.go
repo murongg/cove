@@ -680,7 +680,8 @@ func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRe
 		if req.GoalResearch || (req.SessionID == "" && (req.Ephemeral || req.NoTools)) {
 			// app-server merges MCP tables with user config and persists threads,
 			// so ephemeral/tool-free runs use one-shot `codex exec` over stdin.
-			return startSubprocess(ctx, binPath, buildCodexArgs(req), req, strings.NewReader(req.Prompt), newCodexParser(), onEvent)
+			_, mcpEnv := codexMCPArgsAndEnv(req.MCPServers)
+			return startSubprocessWithEnv(ctx, binPath, buildCodexArgs(req), req, mcpEnv, strings.NewReader(req.Prompt), newCodexParser(), onEvent)
 		}
 		return startCodexAppServer(ctx, binPath, req, onEvent)
 	default:
@@ -697,8 +698,21 @@ func startSubprocess(
 	parseLine func(line string, emit func(Event)),
 	onEvent func(Event),
 ) (*RunHandle, error) {
+	return startSubprocessWithEnv(ctx, binPath, args, req, nil, stdin, parseLine, onEvent)
+}
+
+func startSubprocessWithEnv(
+	ctx context.Context,
+	binPath string,
+	args []string,
+	req RunRequest,
+	extraEnv []string,
+	stdin io.Reader,
+	parseLine func(line string, emit func(Event)),
+	onEvent func(Event),
+) (*RunHandle, error) {
 	runCtx, cancelCtx := context.WithCancel(ctx)
-	cmd, err := newCLIProcess(req, binPath, args, nil)
+	cmd, err := newCLIProcess(req, binPath, args, extraEnv)
 	if err != nil {
 		cancelCtx()
 		return nil, err

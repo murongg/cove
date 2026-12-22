@@ -605,6 +605,9 @@ func (a *App) prepareConnectorForm(st *botsUIState, b *bots.Bot, meta bots.Conne
 			}
 		}
 	}
+	if meta.StdioCommand != "" && strings.TrimSpace(st.connectorMCPArgs.Peek()) == "" {
+		st.connectorMCPArgs.Set(strings.Join(meta.StdioArgs, " "))
+	}
 	st.connectorURL.Set(defURL)
 	if len(meta.CLIs) > 0 {
 		a.probeConnectorCLIsAsync(meta.Kind, existingIsCLI)
@@ -2922,7 +2925,6 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 										if confMeta.StdioCommand != "" {
 											a.renderConnectorSetupLink(pal, "conn-setup-"+string(confMeta.Kind), confMeta.SetupURL)
 											ui.Text(a.tf("bots.apps.stdioInstall", map[string]any{"command": confMeta.StdioCommand})).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
-											ui.Text(strings.Join(append([]string{confMeta.StdioCommand}, confMeta.StdioArgs...), " ")).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.Text))
 										}
 										switch confMeta.Kind {
 										case bots.ConnectorFeishu, bots.ConnectorFeishuDocs:
@@ -3000,6 +3002,24 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 													})
 												})
 											}
+										}
+										if confMeta.StdioCommand != "" {
+											defaultArgs := strings.Join(confMeta.StdioArgs, " ")
+											ui.Text(a.t("bots.apps.mcpArgsLabel")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+											components.TextField(pal, "conn-stdio-args", st.connectorMCPArgs, defaultArgs)
+											// Isolate connectorMCPArgs.Get() in its own ui.Dynamic so typing in
+											// conn-stdio-args updates the preview without remounting the input.
+											ui.Dynamic(func() {
+												previewArgs := strings.TrimSpace(st.connectorMCPArgs.Get())
+												if previewArgs == "" {
+													previewArgs = defaultArgs
+												}
+												cmdLine := confMeta.StdioCommand
+												if previewArgs != "" {
+													cmdLine += " " + previewArgs
+												}
+												ui.Text(cmdLine).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted))
+											})
 										}
 									})
 								})
@@ -3119,6 +3139,9 @@ func (a *App) renderAddConnectorModal(pal components.Palette, st *botsUIState) {
 												target := cfg.Target
 												if confMeta.Kind == bots.ConnectorFeishuDocs || (confMeta.Kind == bots.ConnectorFeishu && strings.TrimSpace(st.connectorAppID.Peek()) != "") {
 													settings["app_id"] = strings.TrimSpace(st.connectorAppID.Peek())
+												}
+												if confMeta.StdioCommand != "" {
+													settings["args"] = strings.TrimSpace(st.connectorMCPArgs.Peek())
 												}
 												if confMeta.Kind == bots.ConnectorMCP && st.connectorMCPTransport.Peek() == 1 {
 													cmd := strings.TrimSpace(st.connectorMCPCmd.Peek())

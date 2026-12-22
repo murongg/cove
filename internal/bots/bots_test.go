@@ -989,6 +989,18 @@ func TestBotMCPPresets(t *testing.T) {
 				if s["command"] != "playwright-mcp" || fmt.Sprint(s["args"]) != "[--isolated]" {
 					t.Fatalf("browser: %v", s)
 				}
+				// Customizing playwright args must also persist and be resolved.
+				pwUpdated, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+					Kind:     kind,
+					Enabled:  true,
+					Settings: map[string]string{"args": "--isolated --headless"},
+				}, "")
+				if err != nil || pwUpdated.Settings["args"] != "--isolated --headless" {
+					t.Fatalf("playwright custom args: cfg=%v err=%v", pwUpdated, err)
+				}
+				if got := mgr.ResolveMCPServers(bot.ID); len(got) != 1 || fmt.Sprint(got[0]["args"]) != "[--isolated --headless]" {
+					t.Fatalf("resolved playwright custom args: %v", got)
+				}
 			case "feishu-docs":
 				changed := ConnectorConfig{Kind: kind, Settings: map[string]string{"app_id": "cli_other"}}
 				if _, err := mgr.ConfigureConnector(bot.ID, changed, ""); err == nil {
@@ -997,6 +1009,58 @@ func TestBotMCPPresets(t *testing.T) {
 				env, _ := s["env"].(map[string]string)
 				if s["command"] != "lark-mcp" || fmt.Sprint(s["args"]) != "[mcp --token-mode tenant_access_token -t docx.v1.document.rawContent,wiki.v2.space.getNode]" || env["APP_ID"] != "cli_example" || env["APP_SECRET"] != secret || strings.Contains(fmt.Sprint(saved), secret) {
 					t.Fatalf("docs: %v", s)
+				}
+				// Updating args without passing app_id (e.g. `cove bot tools add --kind feishu-docs --command lark-mcp --args ...`)
+				// must preserve the existing app_id and persist the custom args.
+				customArgs := "mcp --token-mode auto -t preset.doc.default,docx.v1.documentBlock.list"
+				updated, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+					Kind:    kind,
+					Enabled: true,
+					Settings: map[string]string{
+						"command": "lark-mcp",
+						"args":    customArgs,
+					},
+				}, "")
+				if err != nil {
+					t.Fatalf("update feishu-docs custom args: %v", err)
+				}
+				if updated.Settings["app_id"] != "cli_example" || updated.Settings["args"] != customArgs {
+					t.Fatalf("expected app_id and custom args persisted, got %+v", updated.Settings)
+				}
+				// Updating without passing args (or toggling enabled) must preserve custom args.
+				toggled, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+					Kind:     kind,
+					Enabled:  false,
+					Settings: map[string]string{"app_id": "cli_example"},
+				}, "")
+				if err != nil {
+					t.Fatalf("disable feishu-docs: %v", err)
+				}
+				if toggled.Settings["args"] != customArgs {
+					t.Fatalf("disabling wiped custom args: %q", toggled.Settings["args"])
+				}
+				toggled.Enabled = true
+				if _, err := mgr.ConfigureConnector(bot.ID, toggled, ""); err != nil {
+					t.Fatalf("re-enable feishu-docs: %v", err)
+				}
+				resolved := mgr.ResolveMCPServers(bot.ID)
+				if len(resolved) != 1 || fmt.Sprint(resolved[0]["args"]) != "[mcp --token-mode auto -t preset.doc.default,docx.v1.documentBlock.list]" {
+					t.Fatalf("expected resolved custom args, got %v", resolved)
+				}
+				// Clearing args explicitly resets to the catalog default.
+				resetCfg, err := mgr.ConfigureConnector(bot.ID, ConnectorConfig{
+					Kind:    kind,
+					Enabled: true,
+					Settings: map[string]string{
+						"app_id": "cli_example",
+						"args":   "",
+					},
+				}, "")
+				if err != nil {
+					t.Fatalf("reset feishu-docs args: %v", err)
+				}
+				if resetCfg.Settings["args"] != "mcp --token-mode tenant_access_token -t docx.v1.document.rawContent,wiki.v2.space.getNode" {
+					t.Fatalf("expected default args after clear, got %q", resetCfg.Settings["args"])
 				}
 				if err := secrets.Delete(saved.SecretRef); err != nil {
 					t.Fatal(err)

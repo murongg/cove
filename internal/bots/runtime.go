@@ -1458,9 +1458,24 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 		}
 		// Publish the same command to the CLI tool list that the agent will run.
 		cfg.Target = meta.StdioCommand
-		settings := map[string]string{"transport": "stdio", "command": meta.StdioCommand, "args": strings.Join(meta.StdioArgs, " ")}
+		defaultArgs := strings.Join(meta.StdioArgs, " ")
+		rawArgs, hasArgs := cfg.Settings["args"]
+		rawArgs = strings.TrimSpace(rawArgs)
+		if !hasArgs && hasPrev {
+			// Preserve saved custom CLI flags/tools when callers toggle enabled or update app_id without passing args.
+			rawArgs = strings.TrimSpace(prev.Settings["args"])
+		}
+		if rawArgs == "" {
+			rawArgs = defaultArgs
+		}
+		settings := map[string]string{"transport": "stdio", "command": meta.StdioCommand, "args": rawArgs}
 		if cfg.Kind == ConnectorFeishuDocs {
-			appID := strings.TrimSpace(cfg.Settings["app_id"])
+			appID, hasAppID := cfg.Settings["app_id"]
+			appID = strings.TrimSpace(appID)
+			if !hasAppID && hasPrev {
+				// Preserve existing app_id when callers update args (e.g. `cove bot tools add`) without re-sending credentials.
+				appID = strings.TrimSpace(prev.Settings["app_id"])
+			}
 			if appID == "" || (prev.Settings["app_id"] != appID && strings.TrimSpace(secretValue) == "") {
 				m.endEdit()
 				return ConnectorConfig{}, ErrFeishuDocsCredentials
@@ -1968,7 +1983,13 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 		}
 		meta := catalog[c.Kind]
 		if meta.StdioCommand != "" {
-			entry := map[string]any{"type": "stdio", "command": meta.StdioCommand, "args": meta.StdioArgs}
+			args := slices.Clone(meta.StdioArgs)
+			if rawArgs := strings.TrimSpace(c.Settings["args"]); rawArgs != "" {
+				if parsed := splitCommandArgs(rawArgs); len(parsed) > 0 {
+					args = parsed
+				}
+			}
+			entry := map[string]any{"type": "stdio", "command": meta.StdioCommand, "args": args}
 			if c.Kind == ConnectorFeishuDocs {
 				secret, err := m.secrets.Get(c.SecretRef)
 				if err != nil || secret == "" || c.Settings["app_id"] == "" {

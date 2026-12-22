@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1212,8 +1213,12 @@ func TestBotMCPApps(t *testing.T) {
 				}
 				click(a.t("bots.apps.addBtn") + " " + a.botConnectorName(tc.kind))
 				if tc.kind == "feishu-docs" {
+					if got := st.connectorMCPArgs.Peek(); !strings.Contains(got, "docx.v1.document.rawContent") {
+						t.Fatalf("expected default feishu-docs args prefilled, got %q", got)
+					}
 					st.connectorAppID.Set("cli_example")
 					st.connectorToken.Set("test-secret")
+					st.connectorMCPArgs.Set("mcp --token-mode auto -t preset.doc.default")
 					tt.Frame()
 				}
 				if tc.kind != "deepwiki" {
@@ -1224,6 +1229,16 @@ func TestBotMCPApps(t *testing.T) {
 				}
 				if got := mgr.ResolveMCPServers(bot.ID); len(got) != i+1 || got[i]["name"] != string(tc.kind) {
 					t.Fatalf("%s: %v", tc.kind, got)
+				} else if tc.kind == "feishu-docs" {
+					if fmt.Sprint(got[i]["args"]) != "[mcp --token-mode auto -t preset.doc.default]" {
+						t.Fatalf("expected saved custom feishu-docs args, got %v", got[i]["args"])
+					}
+					// Re-opening the edit form must retain the custom args rather than reverting to defaults.
+					click(a.t("bots.apps.addedBtn") + " " + a.botConnectorName(tc.kind))
+					if reopened := st.connectorMCPArgs.Peek(); reopened != "mcp --token-mode auto -t preset.doc.default" {
+						t.Fatalf("reopened feishu-docs args = %q, want custom args", reopened)
+					}
+					click(a.t("common.cancel"))
 				}
 			}
 		})

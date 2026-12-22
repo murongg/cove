@@ -1402,6 +1402,36 @@ func acpMCPServers(explicit []map[string]any) []any {
 				cp["headers"] = hdrList
 			}
 		}
+		// Official ACP JSON-RPC schema expects stdio MCP env as an array of
+		// {"name": ..., "value": ...} objects (`EnvVariable[]`) rather than a map,
+		// and requires an explicit args array on stdio servers.
+		isStdio := false
+		if cmd, _ := cp["command"].(string); strings.TrimSpace(cmd) != "" {
+			isStdio = true
+		}
+		if rawEnv, ok := cp["env"]; ok {
+			if envMap := extractMCPHeaders(rawEnv); len(envMap) > 0 {
+				keys := make([]string, 0, len(envMap))
+				for k := range envMap {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				envList := make([]map[string]string, 0, len(keys))
+				for _, k := range keys {
+					envList = append(envList, map[string]string{"name": k, "value": envMap[k]})
+				}
+				cp["env"] = envList
+			} else {
+				cp["env"] = []map[string]string{}
+			}
+		} else if isStdio {
+			cp["env"] = []map[string]string{}
+		}
+		if isStdio {
+			if _, hasArgs := cp["args"]; !hasArgs {
+				cp["args"] = []string{}
+			}
+		}
 		out = append(out, cp)
 	}
 	return out

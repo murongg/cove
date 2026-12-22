@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +118,56 @@ func TestACPMCPServersNormalizesHeadersArray(t *testing.T) {
 	}
 }
 
+func TestACPMCPServersNormalizesStdioEnvArray(t *testing.T) {
+	in := []map[string]any{
+		{
+			"name":    "feishu-docs",
+			"type":    "stdio",
+			"command": "lark-mcp",
+			"args":    []string{"mcp", "-t", "preset.doc.default"},
+			"env": map[string]string{
+				"APP_ID":     "cli_synthetic",
+				"APP_SECRET": "sec_synthetic",
+			},
+		},
+		{
+			"name":    "playwright",
+			"type":    "stdio",
+			"command": "playwright-mcp",
+		},
+	}
+	out := acpMCPServers(in)
+	if len(out) != 2 {
+		t.Fatalf("expected 2 servers, got %d", len(out))
+	}
+	feishu, ok := out[0].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected entry type %T", out[0])
+	}
+	envs, ok := feishu["env"].([]map[string]string)
+	if !ok || len(envs) != 2 {
+		t.Fatalf("expected ACP EnvVariable slice of len 2, got %#v", feishu["env"])
+	}
+	if envs[0]["name"] != "APP_ID" || envs[0]["value"] != "cli_synthetic" || envs[1]["name"] != "APP_SECRET" || envs[1]["value"] != "sec_synthetic" {
+		t.Fatalf("unexpected normalized env: %+v", envs)
+	}
+	if _, stillMap := in[0]["env"].(map[string]string); !stillMap {
+		t.Fatalf("acpMCPServers mutated caller input env")
+	}
+	pw, ok := out[1].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected second entry type %T", out[1])
+	}
+	pwEnvs, ok := pw["env"].([]map[string]string)
+	if !ok || len(pwEnvs) != 0 {
+		t.Fatalf("expected empty ACP EnvVariable slice for stdio server without env, got %#v", pw["env"])
+	}
+	pwArgs, ok := pw["args"].([]string)
+	if !ok || len(pwArgs) != 0 {
+		t.Fatalf("expected empty ACP args slice for stdio server without args, got %#v", pw["args"])
+	}
+}
+
 func TestClaudeAndCodexStdioMCPConfig(t *testing.T) {
 	servers := []map[string]any{
 		{
@@ -158,5 +210,31 @@ func TestClaudeAndCodexStdioMCPConfig(t *testing.T) {
 	}
 	if len(env) != 1 || env[0] != "DEMO_API_KEY=secret_synthetic_value" {
 		t.Fatalf("expected secret in extraEnv, got %v", env)
+	}
+}
+
+func TestStartSubprocessWithEnvForwardsExtraEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix sh env check")
+	}
+	var lines []string
+	handle, err := startSubprocessWithEnv(
+		context.Background(),
+		"/bin/sh",
+		[]string{"-c", `printf '%s=%s\n' "$APP_ID" "$APP_SECRET"`},
+		RunRequest{},
+		[]string{"APP_ID=cli_synthetic", "APP_SECRET=sec_synthetic"},
+		nil,
+		func(line string, _ func(Event)) {
+			lines = append(lines, line)
+		},
+		func(Event) {},
+	)
+	if err != nil {
+		t.Fatalf("startSubprocessWithEnv: %v", err)
+	}
+	<-handle.Done()
+	if !slices.Contains(lines, "cli_synthetic=sec_synthetic") {
+		t.Fatalf("expected forwarded extraEnv in subprocess output, got %v", lines)
 	}
 }
