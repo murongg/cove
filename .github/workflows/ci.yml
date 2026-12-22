@@ -57,7 +57,21 @@ jobs:
         run: go build ./...
 
       - name: Test
-        run: go test -count=1 ./...
+        shell: bash
+        run: |
+          packages=$(go list ./... | tr -d '\r' | grep -vx 'cove/internal/ui')
+
+          # UI tests share process-wide state. Split their measured runtime roughly
+          # in half in separate processes, with complementary filters for new tests.
+          group='^Test[A-L]'
+          go test -count=1 -run "$group" ./internal/ui & first=$!
+          go test -count=1 -skip "$group" ./internal/ui & second=$!
+
+          status=0
+          go test -count=1 $packages || status=1
+          wait "$first" || status=1
+          wait "$second" || status=1
+          exit "$status"
 
   cross-build:
     name: Cross-Compile (${{ matrix.goos }}/${{ matrix.goarch }})
